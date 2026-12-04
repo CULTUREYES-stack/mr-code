@@ -17,13 +17,28 @@ import (
 	"github.com/mohamedhajeri/mr-code/internal/tools"
 )
 
+var version = "dev"
+
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "mr-code:", err)
+		fmt.Fprintln(os.Stderr, "mrcode:", err)
 		os.Exit(1)
 	}
 }
+
 func run() error {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "version", "--version", "-v":
+			fmt.Printf("mrcode %s\n", version)
+			return nil
+		case "help", "--help", "-h":
+			fmt.Print("Mr. Code — terminal coding agent\n\nUsage:\n  mrcode [--help|--version]\n\nRun from the project directory. Configure MR_CODE_MODEL and MR_CODE_API_KEY (or compatible OPENAI_* variables).\n")
+			return nil
+		default:
+			return fmt.Errorf("unknown command %q (try mrcode --help)", os.Args[1])
+		}
+	}
 	model := os.Getenv("MR_CODE_MODEL")
 	if model == "" {
 		model = os.Getenv("OPENAI_MODEL")
@@ -58,15 +73,21 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Mr. Code — model-led coding agent\nProject: %s\nProvider: %s (%s)\nTools: list_files, read_file, search_files, write_file, run_command\nWrite and command tools require your approval. Type /quit to exit.\n\n", root, baseURL, model)
-	messages := []provider.Message{{Role: "system", Content: "You are Mr. Code, a coding agent working in the selected project root. Use the provided tools when project inspection or changes are needed. The runtime enforces tool permissions. Never claim an action succeeded unless a tool result confirms it. The owner approves writes and commands. Be direct, explain meaningful decisions, and report checks actually run."}}
-	ag := &agent.Agent{Provider: providerClient, Model: model, Tools: registry, MaxToolRounds: 12, OnToolCall: func(call provider.ToolCall) { fmt.Printf("\n[tool] %s %s\n", call.Name, call.Arguments) }, OnToolResult: func(call provider.ToolCall, result agent.ToolResult, err error) {
-		if err != nil {
-			fmt.Printf("[tool error] %v\n", err)
-		} else {
-			fmt.Printf("[tool result] %s\n", truncate(result.Content, 1200))
-		}
-	}}
+	fmt.Printf("Mr. Code — model-led coding agent\nProject: %s\nProvider: %s (%s)\nTools: list_files, read_file, search_files, write_file, run_command\nWrites and commands require approval. Type /quit to exit.\n\n", root, baseURL, model)
+	messages := []provider.Message{{Role: "system", Content: "You are Mr. Code, a coding agent working in the selected project root. Use provided tools when project inspection or changes are needed. Never claim an action succeeded unless a tool result confirms it. The owner approves writes and commands. Be direct, explain meaningful decisions, and report checks actually run."}}
+	ag := &agent.Agent{
+		Provider: providerClient, Model: model, Tools: registry, MaxToolRounds: 12,
+		OnToolCall: func(call provider.ToolCall) {
+			fmt.Printf("\n[tool] %s %s\n", call.Name, call.Arguments)
+		},
+		OnToolResult: func(_ provider.ToolCall, result agent.ToolResult, err error) {
+			if err != nil {
+				fmt.Printf("[tool error] %v\n", err)
+			} else {
+				fmt.Printf("[tool result] %s\n", truncate(result.Content, 1200))
+			}
+		},
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 4096), 1024*1024)
 	for {
@@ -102,6 +123,7 @@ func run() error {
 	}
 	return scanner.Err()
 }
+
 func approve(ctx context.Context, action, detail string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -114,6 +136,7 @@ func approve(ctx context.Context, action, detail string) (bool, error) {
 	answer := strings.TrimSpace(strings.ToLower(line))
 	return answer == "y" || answer == "yes", nil
 }
+
 func truncate(s string, max int) string {
 	if len(s) <= max {
 		return s

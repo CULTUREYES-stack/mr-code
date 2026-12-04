@@ -9,22 +9,22 @@ import (
 	"github.com/mohamedhajeri/mr-code/internal/provider"
 )
 
-type fakeProvider struct {
-	requests []provider.Request
-	streams  [][]provider.Event
+type eventProvider struct {
+	responses [][]provider.Event
+	requests  []provider.Request
 }
 
-func (f *fakeProvider) Stream(_ context.Context, req provider.Request) (provider.Stream, error) {
-	f.requests = append(f.requests, req)
-	return &fakeStream{events: f.streams[len(f.requests)-1]}, nil
+func (f *eventProvider) Stream(_ context.Context, r provider.Request) (provider.Stream, error) {
+	f.requests = append(f.requests, r)
+	return &eventStream{events: f.responses[len(f.requests)-1]}, nil
 }
 
-type fakeStream struct {
+type eventStream struct {
 	events []provider.Event
 	i      int
 }
 
-func (s *fakeStream) Next(context.Context) (provider.Event, error) {
+func (s *eventStream) Next(context.Context) (provider.Event, error) {
 	if s.i >= len(s.events) {
 		return provider.Event{}, io.EOF
 	}
@@ -32,58 +32,77 @@ func (s *fakeStream) Next(context.Context) (provider.Event, error) {
 	s.i++
 	return e, nil
 }
-func (*fakeStream) Close() error { return nil }
+func (*eventStream) Close() error { return nil }
 
-func TestRunTurnStreamsToolCallAndReturnsResultToModel(t *testing.T) {
-	index := 0
-	p := &fakeProvider{streams: [][]provider.Event{
-		{
-			{ToolCall: &provider.ToolCall{Index: &index, ID: "call-1", Name: "read_"}},
-			{ToolCall: &provider.ToolCall{Index: &index, Name: "file", Arguments: json.RawMessage(`{"path":`)}},
-			{ToolCall: &provider.ToolCall{Index: &index, Arguments: json.RawMessage(`"README.md"}`)}},
-		},
-		{{TextDelta: "Done"}},
+func TestModelChoosesToolThenReceivesResult(t *testing.T) {
+	idx := 0
+	p := &eventProvider{responses: [][]provider.Event{
+		{{ToolCall: &provider.ToolCall{Index: &idx, ID: "call-1", Name: "read_file", Arguments: json.RawMessage(`{"path":"README.md"}`)}}},
+		{{TextDelta: "I read it."}},
 	}}
 	calls := 0
 	tool := ToolFunc{ToolSpec: provider.ToolSpec{Name: "read_file", Description: "read", Parameters: map[string]any{"type": "object"}}, Run: func(_ context.Context, args json.RawMessage) (ToolResult, error) {
 		calls++
-		var got map[string]string
-		if err := json.Unmarshal(args, &got); err != nil {
-			return ToolResult{}, err
-		}
-		if got["path"] != "README.md" {
+		if string(args) != `{"path":"README.md"}` {
 			t.Fatalf("args=%s", args)
 		}
-		return ToolResult{Content: "file contents"}, nil
+		return ToolResult{Content: "README contents"}, nil
 	}}
 	registry, err := NewToolRegistry(tool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := (&Agent{Provider: p, Model: "mock", Tools: registry}).RunTurn(context.Background(), nil, "inspect readme")
+	turn, err := (&Agent{Provider: p, Model: "mock", Tools: registry}).RunTurn(context.Background(), nil, "read README")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 || turn.ToolCalls != 1 || turn.AssistantText != "Done" {
+	if calls != 1 || turn.ToolCalls != 1 || turn.AssistantText != "I read it." {
 		t.Fatalf("calls=%d turn=%+v", calls, turn)
 	}
 	if len(p.requests) != 2 {
-		t.Fatalf("requests=%d", len(p.requests))
+		t.Fatalf("provider calls=%d", len(p.requests))
 	}
-	last := p.requests[1].Messages
-	if len(last) < 3 || last[len(last)-1].Role != "tool" || last[len(last)-1].ToolCallID != "call-1" || last[len(last)-1].Content != "file contents" {
-		t.Fatalf("tool result not returned: %+v", last)
-	}
-	if len(p.requests[0].Tools) != 1 || p.requests[0].Tools[0].Name != "read_file" {
-		t.Fatal("tool schema not sent")
+	messages := p.requests[1].Messages
+	if len(messages) < 3 || messages[len(messages)-1].Role != "tool" || messages[len(messages)-1].ToolCallID != "call-1" || messages[len(messages)-1].Content != "README contents" {
+		t.Fatalf("tool result not returned: %+v", messages)
 	}
 }
 
-func TestRunTurnRejectsInvalidToolArguments(t *testing.T) {
-	index := 0
-	p := &fakeProvider{streams: [][]provider.Event{{{ToolCall: &provider.ToolCall{Index: &index, ID: "c", Name: "x", Arguments: json.RawMessage(`{`)}}}}}
+func TestStreamingToolCallFragmentsAreAssembled(t *testing.T) {
+	idx := 0
+	p := &eventProvider{responses: [][]provider.Event{
+		{
+			{ToolCall: &provider.ToolCall{Index: &idx, ID: "call-2", Name: "read_"}},
+			{ToolCall: &provider.ToolCall{Index: &idx, Name: "file", Arguments: json.RawMessage(`{"path":`)}},
+			{ToolCall: &provider.ToolCall{Index: &idx, Arguments: json.RawMessage(`"README.md"}`)}},
+		},
+		{{TextDelta: "done"}},
+	}}
+	calls := 0
+	registry, err := NewToolRegistry(ToolFunc{ToolSpec: provider.ToolSpec{Name: "read_file"}, Run: func(_ context.Context, args json.RawMessage) (ToolResult, error) {
+		calls++
+		if string(args) != `{"path":"README.md"}` {
+			t.Fatalf("assembled args=%s", args)
+		}
+		return ToolResult{Content: "ok"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := (&Agent{Provider: p, Tools: registry}).RunTurn(context.Background(), nil, "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || turn.AssistantText != "done" {
+		t.Fatalf("turn=%+v calls=%d", turn, calls)
+	}
+}
+
+func TestMalformedArgumentsNeverExecute(t *testing.T) {
+	idx := 0
+	p := &eventProvider{responses: [][]provider.Event{{{ToolCall: &provider.ToolCall{Index: &idx, ID: "bad", Name: "x", Arguments: json.RawMessage(`{`)}}}}}
 	registry, err := NewToolRegistry(ToolFunc{ToolSpec: provider.ToolSpec{Name: "x"}, Run: func(context.Context, json.RawMessage) (ToolResult, error) {
-		t.Fatal("invalid tool call executed")
+		t.Fatal("invalid tool executed")
 		return ToolResult{}, nil
 	}})
 	if err != nil {

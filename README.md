@@ -1,33 +1,56 @@
 # Mr. Code
 
-A model-led coding agent for real software projects.
+Mr. Code is a model-led terminal coding agent. It runs in the current project directory, gives a model project tools and workflow signals, and lets the model decide the next action. The runtime enforces approval for file writes and shell commands.
 
-This repository is the clean-start implementation. It is English-first by default; language and terminal compatibility should be deliberate, user-controlled, and tested.
+## Status
 
-## Product direction
+Early functional release candidate—not feature-equivalent to Claude Code, Hermes, or OpenCode. Current support: OpenAI-compatible Chat Completions streaming/tool calls, project file list/read/search, approval-gated writes and shell commands. Persistent sessions, MCP, skills, Git workflows, additional native provider protocols, strong OS sandboxing, and extensive platform testing remain future work. Mock tests do not prove live-provider compatibility.
 
-Mr. Code provides a capable model with project context, tools, and workflow signals. It does not prescribe a fixed plan/build/test sequence. The model can choose what to do next; the runtime reports state and enforces owner-configured permissions around filesystem, processes, network, and extensions.
+## Install (macOS/Linux)
 
-## Initial vertical slice
+After a tagged GitHub release is published:
 
-- Go CLI that starts in a project directory.
-- OpenAI-compatible chat-completions provider, configurable by endpoint, model, and environment-based API key.
-- Streaming conversation and tool calls.
-- Project-aware tools for listing/reading/searching files, applying explicit edits, inspecting Git state/diff, and running commands with clear approval boundaries.
-- Durable, resumable sessions.
-- Visible workflow state and tool results, not a mandatory workflow.
+```sh
+curl -fsSL https://raw.githubusercontent.com/culturesouq/mr-code/main/scripts/install.sh | sh
+```
 
-MCP, skills, richer terminal UI, provider-specific APIs, sandbox backends, LSP, and team mode are designed as extensions and will be added behind stable interfaces after the first slice runs end-to-end.
+The installer downloads a prebuilt archive from the public release. To inspect first, download `scripts/install.sh` from the repository and read it before running. It installs to `~/.local/bin` by default; set `MRCODE_INSTALL_DIR` to change this. Ensure that directory is on `PATH`.
 
-## Principles
+To uninstall the binary installed in `~/.local/bin`:
 
-1. The model chooses the work; the runtime enforces permissions and records outcomes.
-2. User-visible claims must be backed by tests or an actual run.
-3. Project context is selected for relevance; never blindly inject the entire repository or plan on every turn.
-4. Tools fail visibly and safely. Ambiguous edits must not silently apply.
-5. Provider and tool capabilities are explicit; no implied compatibility.
-6. No telemetry by default; no silent update, background service, or access to secrets.
+```sh
+curl -fsSL https://raw.githubusercontent.com/culturesouq/mr-code/main/scripts/uninstall.sh | sh
+```
 
-## Development status
+The installer is not ready until a release exists and a clean-machine install is verified. Windows has a PowerShell script, but Windows installation is not yet release-verified.
 
-Scaffold started. No provider request or end-to-end coding session has been verified yet. See `PRODUCT.md` and `docs/architecture.md` for the current requirements and design.
+## Configure and run
+
+```sh
+export MR_CODE_MODEL='your-model-id'
+export MR_CODE_API_KEY='your-provider-key'
+# Optional endpoint; defaults to https://api.openai.com/v1
+export MR_CODE_BASE_URL='https://your-provider.example/v1'
+mrcode
+```
+
+Start from a disposable repository first. Approve only commands you understand: an approved shell command runs with your OS-user privileges. Mr. Code is not an OS sandbox. Use `mrcode --help` for available CLI commands.
+
+## Build from source
+
+Requires Go 1.24+:
+
+```sh
+git clone https://github.com/culturesouq/mr-code.git
+cd mr-code
+go test ./...
+go test -race ./...
+go vet ./...
+go build -o ./mrcode ./cmd/mrcode
+```
+
+## Provider configuration
+
+`MR_CODE_MODEL` and `MR_CODE_API_KEY` are required. `MR_CODE_BASE_URL` is optional. `OPENAI_MODEL`, `OPENAI_API_KEY`, and `OPENAI_BASE_URL` are accepted as fallbacks. Never commit credentials. OpSoul is not wired into the coding loop: its provided API reference does not specify streamed tool calls.
+
+See `PRODUCT.md`, `docs/architecture.md`, `RESEARCH.md`, and `PROVIDER_INTEGRATION.md` for product requirements and design.

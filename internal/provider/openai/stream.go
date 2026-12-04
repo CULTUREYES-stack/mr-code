@@ -33,7 +33,6 @@ func New(cfg Config) (*Client, error) {
 	}
 	return &Client{cfg: cfg}, nil
 }
-
 func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Stream, error) {
 	model := req.Model
 	if model == "" {
@@ -135,9 +134,9 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 			if fr := ch.Choices[0].FinishReason; fr != nil {
 				event.FinishReason = *fr
 			}
-			for _, tc := range d.ToolCalls {
-				index := tc.Index
-				event.ToolCall = &provider.ToolCall{Index: &index, ID: tc.ID, Name: tc.Function.Name, Arguments: json.RawMessage(tc.Function.Arguments)}
+			if len(d.ToolCalls) > 0 {
+				index := d.ToolCalls[0].Index
+				event.ToolCall = &provider.ToolCall{Index: &index, ID: d.ToolCalls[0].ID, Name: d.ToolCalls[0].Function.Name, Arguments: json.RawMessage(d.ToolCalls[0].Function.Arguments)}
 				return event, nil
 			}
 		}

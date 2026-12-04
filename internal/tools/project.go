@@ -40,8 +40,17 @@ func NewProject(root string, approve func(context.Context, string, string) (bool
 	}
 	return &Project{Root: real, ApproveCommand: approve, CommandTimeout: 2 * time.Minute}, nil
 }
+func tool(name, description string, props map[string]any, run func(context.Context, json.RawMessage) (agent.ToolResult, error)) agent.Tool {
+	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: name, Description: description, Parameters: obj(props)}, Run: run}
+}
 func (p *Project) Tools() []agent.Tool {
-	return []agent.Tool{agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "list_files", Description: "List project files below a relative directory (default .); ignores .git and common build directories.", Parameters: obj(map[string]any{"path": strSchema()})}, Run: p.list}, agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "read_file", Description: "Read a UTF-8 text file within the project.", Parameters: obj(map[string]any{"path": strSchema()})}, Run: p.read}, agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "search_files", Description: "Search case-insensitively for literal text in project text files.", Parameters: obj(map[string]any{"query": strSchema()})}, Run: p.search}, agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "write_file", Description: "Create or replace a project text file; requires owner approval.", Parameters: obj(map[string]any{"path": strSchema(), "content": strSchema()})}, Run: p.write}, agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "run_command", Description: "Run a shell command in the project after displaying it and receiving owner approval.", Parameters: obj(map[string]any{"command": strSchema()})}, Run: p.runCommand}}
+	return []agent.Tool{
+		tool("list_files", "List files under a project-relative path; ignores common generated directories.", map[string]any{"path": strSchema()}, p.list),
+		tool("read_file", "Read a UTF-8 text file inside the project.", map[string]any{"path": strSchema()}, p.read),
+		tool("search_files", "Search literal text in project files.", map[string]any{"query": strSchema()}, p.search),
+		tool("write_file", "Create or replace a project text file after displaying the exact path and obtaining owner approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.write),
+		tool("run_command", "Run a shell command in the project after displaying it and obtaining owner approval.", map[string]any{"command": strSchema()}, p.runCommand),
+	}
 }
 func obj(props map[string]any) map[string]any {
 	return map[string]any{"type": "object", "properties": props, "required": keys(props), "additionalProperties": false}
@@ -113,8 +122,8 @@ func (p *Project) list(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		if err != nil {
 			return err
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		rel, _ := filepath.Rel(p.Root, path)
 		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "vendor" || d.Name() == ".idea") {
@@ -124,9 +133,15 @@ func (p *Project) list(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		}
 		if !d.IsDir() {
 			out = append(out, rel)
+			if len(out) >= 5000 {
+				return errStop
+			}
 		}
 		return nil
 	})
+	if errors.Is(err, errStop) {
+		err = nil
+	}
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
@@ -171,8 +186,8 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		if err != nil {
 			return err
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "vendor") {
 			return filepath.SkipDir
@@ -208,7 +223,7 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
 }
 
-var errStop = errors.New("search result limit reached")
+var errStop = errors.New("result limit reached")
 
 func (p *Project) write(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var a struct {

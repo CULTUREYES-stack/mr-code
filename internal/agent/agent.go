@@ -81,8 +81,8 @@ type Agent struct {
 	OnToolResult  func(provider.ToolCall, ToolResult, error)
 }
 
-// RunTurn leaves task sequencing to the model; the runtime enforces resource limits,
-// tool registration, and the authorization policy implemented by each tool.
+// RunTurn allows the model to choose its next action. Runtime limits and tool policy
+// remain enforced by the agent and each registered tool.
 func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userText string) (Turn, error) {
 	if a.Provider == nil {
 		return Turn{}, errors.New("agent provider is nil")
