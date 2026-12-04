@@ -8,13 +8,21 @@ Early functional release candidate—not feature-equivalent to Claude Code, Herm
 
 ## Install (macOS/Linux)
 
-After a tagged GitHub release is published:
+Install or update to the latest stable GitHub release (the installer verifies the archive checksum):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/culturesouq/mr-code/main/scripts/install.sh | sh
 ```
 
-The installer downloads a prebuilt archive from the public release. To inspect first, download `scripts/install.sh` from the repository and read it before running. It installs to `~/.local/bin` by default; set `MRCODE_INSTALL_DIR` to change this. Ensure that directory is on `PATH`.
+The same command installs or updates the binary at `~/.local/bin/mrcode` by default; it does not reinstall the agent's configuration or touch project files. It verifies the published SHA-256 checksum before replacing the executable. To inspect first, download `scripts/install.sh` and read it before running. Set `MRCODE_INSTALL_DIR` to change the location. Ensure that directory is on `PATH`.
+
+To update an existing installation explicitly:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/culturesouq/mr-code/main/scripts/update.sh | sh
+```
+
+Updates are **manual and owner-initiated**. Mr. Code does not check in the background, install updates silently, or self-update while running. Use `MRCODE_VERSION=v0.1.1` with either script to install a specific release.
 
 To uninstall the binary installed in `~/.local/bin`:
 
@@ -22,7 +30,7 @@ To uninstall the binary installed in `~/.local/bin`:
 curl -fsSL https://raw.githubusercontent.com/culturesouq/mr-code/main/scripts/uninstall.sh | sh
 ```
 
-The installer is not ready until a release exists and a clean-machine install is verified. Windows has a PowerShell script, but Windows installation is not yet release-verified.
+The macOS/Linux installer path is tested against the current public release when a release is available. Windows has a PowerShell installer; it is not currently checksum-verifying and is not release-verified.
 
 ## Configure and run
 
