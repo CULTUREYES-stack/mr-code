@@ -1,0 +1,91 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestProjectReadWriteApprovalAndTraversal(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("alpha"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	approved := false
+	p, err := NewProject(root, func(context.Context, string, string) (bool, error) { return approved, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := p.read(context.Background(), json.RawMessage(`{"path":"a.txt"}`))
+	if err != nil || read.Content != "alpha" {
+		t.Fatalf("read=%+v err=%v", read, err)
+	}
+	if _, err := p.read(context.Background(), json.RawMessage(`{"path":"../outside"}`)); err == nil {
+		t.Fatal("traversal accepted")
+	}
+	if _, err := p.read(context.Background(), json.RawMessage(`{"path":"escape/secret"}`)); err == nil {
+		t.Fatal("symlink escape accepted")
+	}
+	arg := json.RawMessage(`{"path":"new.txt","content":"created"}`)
+	if _, err := p.write(context.Background(), arg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "new.txt")); !os.IsNotExist(err) {
+		t.Fatal("write occurred without approval")
+	}
+	approved = true
+	if _, err := p.write(context.Background(), arg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "new.txt"))
+	if err != nil || string(got) != "created" {
+		t.Fatalf("written=%q err=%v", got, err)
+	}
+}
+
+func TestCommandExecutionApprovalAndTimeout(t *testing.T) {
+	p, err := NewProject(t.TempDir(), func(_ context.Context, action, detail string) (bool, error) {
+		if action != "run command" || !strings.Contains(detail, "Command: printf safe") {
+			t.Fatalf("approval payload %q %q", action, detail)
+		}
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.runCommand(context.Background(), json.RawMessage(`{"command":"printf safe"}`))
+	if err != nil || got.Content != "safe" {
+		t.Fatalf("result=%+v err=%v", got, err)
+	}
+	calls := 0
+	p.ApproveCommand = func(_ context.Context, action, detail string) (bool, error) {
+		calls++
+		if !strings.Contains(detail, "Command: sleep 2") {
+			t.Fatalf("approval payload %q", detail)
+		}
+		return true, nil
+	}
+	p.CommandTimeout = 20 * time.Millisecond
+	_, err = p.runCommand(context.Background(), json.RawMessage(`{"command":"sleep 2"}`))
+	if err == nil || calls != 1 {
+		t.Fatalf("expected timeout, err=%v approvals=%d", err, calls)
+	}
+}
+
+func TestCommandDeniedDoesNotExecute(t *testing.T) {
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return false, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := p.runCommand(context.Background(), json.RawMessage(`{"command":"touch forbidden"}`))
+	if err != nil || !result.IsError {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+}
