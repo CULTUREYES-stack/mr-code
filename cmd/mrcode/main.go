@@ -21,7 +21,6 @@ import (
 )
 
 var version = "dev"
-
 var (
 	accent         = lipgloss.Color("69")
 	muted          = lipgloss.Color("245")
@@ -29,6 +28,7 @@ var (
 	assistantStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("111"))
 	toolStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
 	mutedStyle     = lipgloss.NewStyle().Foreground(muted)
+	errorStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
 	borderStyle    = lipgloss.NewStyle().Foreground(accent)
 )
 
@@ -41,14 +41,11 @@ type turnDoneMsg struct {
 	turn agent.Turn
 	err  error
 }
-type cancelTurnMsg struct{}
 type approvalMsg struct {
 	prompt string
 	answer chan bool
 }
 type approvalDoneMsg struct{ approved bool }
-type errMsg struct{ err error }
-
 type model struct {
 	provider                 provider.Provider
 	modelName, baseURL, root string
@@ -59,14 +56,12 @@ type model struct {
 	transcript               string
 	input                    textarea.Model
 	width, height            int
-	ready                    bool
-	busy                     bool
+	ready, busy              bool
 	cancelTurn               context.CancelFunc
 	status                   string
 	pending                  *approvalMsg
-	approvalChoice           bool
-	quit                     bool
 	approvalQueue            chan approvalMsg
+	turns                    int
 }
 
 func main() {
@@ -82,16 +77,17 @@ func run() error {
 			fmt.Printf("mrcode %s\n", version)
 			return nil
 		case "help", "--help", "-h":
-			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [--help|--version]\nStart inside a project. Configure MR_CODE_MODEL, MR_CODE_BASE_URL, MR_CODE_API_KEY (or OPENAI_*). Ctrl+C cancels; /quit exits.\n")
+			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [--help|--version]\nRun inside a project. Configure MR_CODE_MODEL, MR_CODE_BASE_URL, MR_CODE_API_KEY (or OPENAI_*).\n\nKeyboard: Enter send · Ctrl+J newline · Ctrl+C cancel/quit · PgUp/PgDn scroll · Ctrl+L latest\nCommands: /help /clear /quit\n")
 			return nil
 		default:
 			return fmt.Errorf("unknown command %q (try mrcode --help)", os.Args[1])
 		}
 	}
-	if !isTerminal(os.Stdin.Fd()) || !isTerminal(os.Stdout.Fd()) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return errors.New("mrcode needs an interactive terminal; run it directly in your terminal")
 	}
 	modelName := firstEnv("MR_CODE_MODEL", "OPENAI_MODEL")
+	modelName = strings.TrimSpace(modelName)
 	if modelName == "" {
 		return errors.New("set MR_CODE_MODEL (or OPENAI_MODEL) to your provider model")
 	}
@@ -112,12 +108,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	m := model{streamQueue: make(chan uiEvent, 128), provider: pc, modelName: modelName, baseURL: baseURL, root: root, status: "Ready"}
+	m := model{streamQueue: make(chan uiEvent, 128), provider: pc, modelName: modelName, baseURL: baseURL, root: root, status: "Ready", approvalQueue: make(chan approvalMsg)}
 	m.input = textarea.New()
 	m.input.Placeholder = "Ask Mr. Code to inspect, change, or explain this project…"
 	m.input.Prompt = "› "
 	m.input.ShowLineNumbers = false
-	m.input.SetHeight(2)
+	m.input.SetHeight(3)
 	m.input.CharLimit = 10000
 	m.input.Focus()
 	m.transcript = m.welcome()
@@ -131,21 +127,17 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	m.agent = &agent.Agent{Provider: pc, Model: modelName, Tools: registry, MaxToolRounds: 12,
-		OnText:     func(s string) { m.streamQueue <- uiEvent{kind: "text", text: s} },
-		OnToolCall: func(c provider.ToolCall) { m.streamQueue <- uiEvent{kind: "tool", call: c} },
-		OnToolResult: func(c provider.ToolCall, r agent.ToolResult, e error) {
-			text := r.Content
-			if e != nil {
-				text = "ERROR: " + e.Error()
-			}
-			m.streamQueue <- uiEvent{kind: "result", text: text, call: c}
-		},
-	}
-	// Approval requests enter the same Bubble Tea event loop as streamed updates.
-	m.approvalQueue = make(chan approvalMsg)
-	// Bridge the project callback without touching terminal I/O from the worker.
+	m.agent = &agent.Agent{Provider: pc, Model: modelName, Tools: registry, MaxToolRounds: 12, OnText: func(s string) { m.streamQueue <- uiEvent{kind: "text", text: s} }, OnToolCall: func(c provider.ToolCall) { m.streamQueue <- uiEvent{kind: "tool", call: c} }, OnToolResult: func(c provider.ToolCall, r agent.ToolResult, e error) {
+		text := r.Content
+		if e != nil {
+			text = "ERROR: " + e.Error()
+		}
+		m.streamQueue <- uiEvent{kind: "result", text: text, call: c}
+	}}
 	project.ApproveCommand = func(ctx context.Context, action, detail string) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		req := approvalMsg{prompt: action + "\n" + detail, answer: make(chan bool, 1)}
 		select {
 		case m.approvalQueue <- req:
@@ -163,11 +155,6 @@ func run() error {
 	_, err = p.Run()
 	return err
 }
-
-func (m *model) waitStream() tea.Cmd {
-	return func() tea.Msg { e := <-m.streamQueue; return streamMsg(e) }
-}
-func isTerminal(fd uintptr) bool { return term.IsTerminal(int(fd)) }
 func firstEnv(names ...string) string {
 	for _, n := range names {
 		if v := strings.TrimSpace(os.Getenv(n)); v != "" {
@@ -176,71 +163,62 @@ func firstEnv(names ...string) string {
 	}
 	return ""
 }
+func (m *model) waitStream() tea.Cmd {
+	return func() tea.Msg { e := <-m.streamQueue; return streamMsg(e) }
+}
+func waitApproval(ch <-chan approvalMsg) tea.Cmd { return func() tea.Msg { return <-ch } }
 func (m *model) welcome() string {
-	return assistantStyle.Render("Mr. Code") + "  " + mutedStyle.Render("coding agent") + "\n\n" + mutedStyle.Render("Project") + "  " + m.root + "\n" + mutedStyle.Render("Model") + "    " + m.modelName + "\n\nDescribe a task below. Mr. Code can inspect project files and propose changes. File writes and shell commands require your approval.\n\n" + mutedStyle.Render("/help for commands  ·  Enter to send · Ctrl+J for newline · Ctrl+C to cancel · /quit to exit")
+	return lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("255")).Render("Mr. Code") + "  " + mutedStyle.Render("AI coding agent") + "\n" + mutedStyle.Render("Project  ") + m.root + "\n" + mutedStyle.Render("Model    ") + m.modelName + "\n\n" + assistantStyle.Render("Ready when you are.") + "\n" + mutedStyle.Render("Describe a change, ask a question, or ask me to inspect this project.") + "\n\n" + mutedStyle.Render("Writes and shell commands always ask first. Start with /help for keys and commands.")
 }
 func (m *model) Init() tea.Cmd {
 	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream())
 }
-func waitApproval(ch <-chan approvalMsg) tea.Cmd { return func() tea.Msg { req := <-ch; return req } }
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
+		m.width, m.height = msg.Width, msg.Height
 		if !m.ready {
-			m.viewport = viewport.New(msg.Width, msg.Height-7)
+			m.viewport = viewport.New(msg.Width, max(3, msg.Height-12))
 			m.viewport.SetContent(m.transcript)
 			m.ready = true
 		} else {
 			m.viewport.Width = msg.Width
-			m.viewport.Height = msg.Height - 7
+			m.viewport.Height = max(3, msg.Height-12)
 		}
-		m.input.SetWidth(msg.Width - 4)
+		m.input.SetWidth(max(10, msg.Width-6))
 		return m, nil
 	case streamMsg:
 		m.handleEvent(uiEvent(msg))
 		return m, m.waitStream()
 	case approvalMsg:
 		m.pending = &msg
-		m.approvalChoice = false
-		m.status = "Approval required"
+		m.status = "Waiting for your approval"
 		return m, nil
 	case approvalDoneMsg:
-		m.pending = nil
-		m.busy = true
 		if msg.approved {
-			m.status = "Running approved action…"
+			m.status = "Running approved action"
 		} else {
 			m.status = "Action denied"
 		}
 		return m, waitApproval(m.approvalQueue)
-	case cancelTurnMsg:
-		if m.cancelTurn != nil {
-			m.cancelTurn()
-			m.status = "Cancelling…"
-		}
-		return m, nil
 	case turnDoneMsg:
 		m.busy = false
 		m.cancelTurn = nil
 		if len(msg.turn.Messages) > 0 {
 			m.messages = msg.turn.Messages
 		}
+		m.turns++
 		if msg.err != nil {
 			if errors.Is(msg.err, context.Canceled) {
-				m.appendLine(mutedStyle.Render("Cancelled."))
+				m.appendLine(mutedStyle.Render("\nCancelled."))
 				m.status = "Cancelled"
 			} else if !errors.Is(msg.err, io.EOF) {
-				m.appendLine(lipgloss.NewStyle().Foreground(lipgloss.Color("196")).Render("Stopped: " + friendlyError(msg.err)))
+				m.appendLine(errorStyle.Render("\nStopped: " + friendlyError(msg.err)))
 				m.status = "Error"
 			}
 		} else {
 			m.status = "Ready"
 		}
-		return m, nil
-	case errMsg:
-		m.status = msg.err.Error()
 		return m, nil
 	case tea.KeyMsg:
 		if m.pending != nil {
@@ -254,27 +232,31 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.pending.answer <- false
 				m.pending = nil
 				m.status = "Denied"
-				return m, func() tea.Msg { return approvalDoneMsg{approved: false} }
+				return m, func() tea.Msg { return approvalDoneMsg{} }
 			}
 			return m, nil
 		}
 		switch msg.String() {
 		case "ctrl+c":
 			if m.busy {
-				return m, func() tea.Msg { return cancelTurnMsg{} }
+				if m.cancelTurn != nil {
+					m.cancelTurn()
+				}
+				m.status = "Cancelling turn…"
+				return m, nil
 			}
 			return m, tea.Quit
 		case "ctrl+l":
 			m.viewport.GotoBottom()
 			return m, nil
 		case "pgup", "pgdown":
-			var vpCmd tea.Cmd
-			m.viewport, vpCmd = m.viewport.Update(msg)
-			return m, vpCmd
+			var c tea.Cmd
+			m.viewport, c = m.viewport.Update(msg)
+			return m, c
 		case "ctrl+j":
-			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(tea.KeyMsg{Type: tea.KeyEnter})
-			return m, cmd
+			var c tea.Cmd
+			m.input, c = m.input.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			return m, c
 		case "enter":
 			text := strings.TrimSpace(m.input.Value())
 			if text == "" {
@@ -285,27 +267,34 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			}
 			if text == "/clear" {
+				if m.busy {
+					m.status = "Wait for the current turn to finish before clearing"
+					return m, nil
+				}
 				m.messages = nil
 				m.transcript = m.welcome()
 				m.viewport.SetContent(m.transcript)
+				m.turns = 0
+				m.status = "Conversation cleared"
 				return m, nil
 			}
 			if text == "/help" {
-				m.appendLine(mutedStyle.Render("Commands: /help  /clear  /quit. Ctrl+C cancels a running turn."))
+				m.appendLine(mutedStyle.Render("\nCommands: /help  /clear  /quit\nEnter sends · Ctrl+J adds a line · Ctrl+C cancels (or quits when idle) · PgUp/PgDn scroll · Ctrl+L jumps to latest"))
 				return m, nil
 			}
 			if m.busy {
+				m.status = "One turn at a time — wait or press Ctrl+C to cancel"
 				return m, nil
 			}
 			m.busy = true
-			m.status = "Thinking…"
-			m.appendLine(userStyle.Render("You") + "\n" + text + "\n\n" + assistantStyle.Render("Mr. Code") + "\n")
+			m.status = "Thinking"
+			m.appendLine(userStyle.Render("\nYou") + "\n" + text + "\n\n" + assistantStyle.Render("Mr. Code") + "\n")
 			return m, m.runTurn(text)
 		}
 	}
-	var cmd tea.Cmd
-	m.input, cmd = m.input.Update(msg)
-	return m, cmd
+	var c tea.Cmd
+	m.input, c = m.input.Update(msg)
+	return m, c
 }
 func (m *model) runTurn(text string) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -322,20 +311,22 @@ func (m *model) handleEvent(e uiEvent) {
 		m.appendLine(e.text)
 	case "tool":
 		args := string(e.call.Arguments)
-		if len(args) > 240 {
-			args = args[:240] + "…"
+		if len(args) > 180 {
+			args = args[:180] + "…"
 		}
-		m.appendLine("\n" + toolStyle.Render("↳ "+e.call.Name) + "  " + mutedStyle.Render(args) + "\n")
+		m.appendLine("\n" + toolStyle.Render("  • "+e.call.Name) + "  " + mutedStyle.Render(args) + "\n")
+		m.status = "Using " + e.call.Name
 	case "result":
-		label := "Done"
+		label := "✓ Completed"
 		if strings.HasPrefix(e.text, "ERROR:") {
-			label = "Failed"
+			label = "✗ Failed"
 		}
 		text := e.text
-		if len(text) > 1800 {
-			text = text[:1800] + "…[truncated]"
+		if len(text) > 1200 {
+			text = text[:1200] + "…[truncated]"
 		}
-		m.appendLine(mutedStyle.Render(label+" · "+e.call.Name) + "\n" + text + "\n\n")
+		m.appendLine(mutedStyle.Render("\n"+label+" · "+e.call.Name) + "\n" + text + "\n")
+		m.status = "Thinking"
 	}
 }
 func (m *model) appendLine(s string) {
@@ -347,28 +338,41 @@ func (m *model) View() string {
 	if m.width == 0 {
 		return "Starting Mr. Code…"
 	}
-	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("255")).Background(accent).Padding(0, 1).Render("MR.CODE") + " " + mutedStyle.Render(filepath.Base(m.root)) + "  " + mutedStyle.Render(m.modelName)
-	sep := borderStyle.Render(strings.Repeat("─", max(1, m.width)))
-	status := mutedStyle.Render(" " + m.status + "  ·  Ctrl+C cancel  ·  /help  ·  /quit ")
-	body := m.viewport.View()
-	inputTitle := mutedStyle.Render(" MESSAGE · Enter send · Ctrl+J newline ")
-	if m.pending != nil {
-		approval := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("214")).Render("APPROVAL REQUIRED") + "\n" + m.pending.prompt + "\n" + lipgloss.NewStyle().Foreground(lipgloss.Color("255")).Render("[Y] approve    [N] deny")
-		return lipgloss.JoinVertical(lipgloss.Left, title, sep, body, sep, approval, sep, status)
+	width := max(1, m.width)
+	brand := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("255")).Background(accent).Padding(0, 1).Render("MR.CODE")
+	title := brand + "  " + lipgloss.NewStyle().Bold(true).Render(filepath.Base(m.root)) + "  " + mutedStyle.Render("· "+m.modelName)
+	title = lipgloss.NewStyle().Width(width).MaxWidth(width).Render(title)
+	sep := borderStyle.Render(strings.Repeat("─", width))
+	left := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("● " + m.status)
+	right := mutedStyle.Render(fmt.Sprintf("%d turns  ·  /help /quit", m.turns))
+	gap := max(1, width-lipgloss.Width(left)-lipgloss.Width(right))
+	if width < lipgloss.Width(left)+lipgloss.Width(right)+1 {
+		right = mutedStyle.Render("/help")
+		gap = max(1, width-lipgloss.Width(left)-lipgloss.Width(right))
 	}
-	return lipgloss.JoinVertical(lipgloss.Left, title, sep, body, sep, inputTitle, m.input.View(), sep, status)
+	status := lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", gap), right)
+	composerLabel := mutedStyle.Render(" MESSAGE " + strings.Repeat("─", max(1, width-18)))
+	m.viewport.Height = max(3, m.height-12)
+	body := m.viewport.View()
+	if m.pending != nil {
+		approval := lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true).Render("APPROVAL REQUIRED") + "\n" + m.pending.prompt + "\n" + lipgloss.NewStyle().Bold(true).Render("[Y] Approve   [N] Deny")
+		approval = lipgloss.NewStyle().Width(max(1, width-4)).MaxWidth(max(1, width-4)).Padding(0, 1).Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("214")).Render(approval)
+		return lipgloss.JoinVertical(lipgloss.Left, title, sep, body, approval, sep, status)
+	}
+	composer := lipgloss.NewStyle().Width(max(1, width-2)).Padding(0, 1).Border(lipgloss.RoundedBorder()).BorderForeground(accent).Render(m.input.View())
+	return lipgloss.JoinVertical(lipgloss.Left, title, sep, body, composerLabel, composer, sep, status)
 }
 func friendlyError(err error) string {
 	s := err.Error()
-	if strings.Contains(s, "HTTP 401") || strings.Contains(strings.ToLower(s), "unauthorized") {
-		return "Authentication failed. Check the provider endpoint and API key; no key is shown here."
+	l := strings.ToLower(s)
+	if strings.Contains(s, "HTTP 401") || strings.Contains(l, "unauthorized") {
+		return "Authentication failed. Check provider endpoint and API key; the key is not shown."
 	}
 	if strings.Contains(s, "HTTP 404") {
 		return "Model or endpoint not found. Check the provider's exact model ID and base URL."
 	}
 	return s
 }
-func (m *model) approvalLoop(ch chan approvalMsg) tea.Cmd { return waitApproval(ch) }
 func max(a, b int) int {
 	if a > b {
 		return a
