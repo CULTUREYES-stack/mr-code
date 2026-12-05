@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
@@ -19,7 +20,12 @@ type Config struct {
 	BaseURL, APIKey, Model string
 	Client                 *http.Client
 }
-type Client struct{ cfg Config }
+type Client struct {
+	cfg         Config
+	idleTimeout time.Duration
+}
+
+var errProviderIdle = errors.New("the provider stopped responding; retry or choose another model with /model")
 
 type Model struct {
 	ID            string `json:"id"`
@@ -46,7 +52,7 @@ func New(cfg Config) (*Client, error) {
 		(endpoint.Scheme != "https" && (endpoint.Scheme != "http" || (cfg.APIKey != "" && endpoint.Hostname() != "localhost" && endpoint.Hostname() != "127.0.0.1" && endpoint.Hostname() != "::1"))) {
 		return nil, errors.New("enter a valid HTTPS API base URL (HTTP with a key is supported only on localhost)")
 	}
-	return &Client{cfg: cfg}, nil
+	return &Client{cfg: cfg, idleTimeout: 45 * time.Second}, nil
 }
 
 func (c *Client) Models(ctx context.Context) ([]Model, error) {
@@ -132,8 +138,10 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	if err != nil {
 		return nil, fmt.Errorf("encode provider request: %w", err)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.BaseURL+"/chat/completions", bytes.NewReader(encoded))
+	requestCtx, cancel := context.WithCancelCause(ctx)
+	httpReq, err := http.NewRequestWithContext(requestCtx, http.MethodPost, c.cfg.BaseURL+"/chat/completions", bytes.NewReader(encoded))
 	if err != nil {
+		cancel(nil)
 		return nil, fmt.Errorf("create provider request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -141,29 +149,47 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	if c.cfg.APIKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 	}
+	timer := time.AfterFunc(c.idleTimeout, func() { cancel(errProviderIdle) })
+	defer timer.Stop()
 	resp, err := c.cfg.Client.Do(httpReq)
 	if err != nil {
+		if cause := context.Cause(requestCtx); cause != nil {
+			err = cause
+		}
+		cancel(nil)
 		return nil, fmt.Errorf("provider request failed: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer cancel(nil)
 		defer resp.Body.Close()
 		limited, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		if cause := context.Cause(requestCtx); cause != nil {
+			return nil, cause
+		}
 		message := strings.TrimSpace(string(limited))
 		if c.cfg.APIKey != "" {
 			message = strings.ReplaceAll(message, c.cfg.APIKey, "[redacted]")
 		}
 		return nil, fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, message)
 	}
-	return &sseStream{body: resp.Body, reader: bufio.NewReader(resp.Body)}, nil
+	return &sseStream{body: resp.Body, reader: bufio.NewReader(resp.Body), ctx: requestCtx, cancel: cancel, idleTimeout: c.idleTimeout, apiKey: c.cfg.APIKey}, nil
 }
 
 type sseStream struct {
-	body     io.ReadCloser
-	reader   *bufio.Reader
-	closed   bool
-	finished bool
+	body        io.ReadCloser
+	reader      *bufio.Reader
+	ctx         context.Context
+	cancel      context.CancelCauseFunc
+	idleTimeout time.Duration
+	apiKey      string
+	closed      bool
+	finished    bool
 }
 type chunk struct {
+	Error *struct {
+		Code    json.RawMessage `json:"code"`
+		Message string          `json:"message"`
+	} `json:"error"`
 	Choices []struct {
 		Delta struct {
 			Content   any `json:"content"`
@@ -185,12 +211,17 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 	if s.closed {
 		return provider.Event{}, io.EOF
 	}
+	timer := time.AfterFunc(s.idleTimeout, func() { s.cancel(errProviderIdle) })
+	defer timer.Stop()
 	for {
 		if err := ctx.Err(); err != nil {
 			return provider.Event{}, err
 		}
 		line, err := s.reader.ReadString('\n')
 		if err != nil && (!errors.Is(err, io.EOF) || line == "") {
+			if cause := context.Cause(s.ctx); cause != nil {
+				return provider.Event{}, cause
+			}
 			if errors.Is(err, io.EOF) && !s.finished {
 				return provider.Event{}, io.ErrUnexpectedEOF
 			}
@@ -208,6 +239,19 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 		var ch chunk
 		if err := json.Unmarshal([]byte(data), &ch); err != nil {
 			return provider.Event{}, fmt.Errorf("decode provider stream event: %w", err)
+		}
+		if ch.Error != nil {
+			message := ch.Error.Message
+			if s.apiKey != "" {
+				message = strings.ReplaceAll(message, s.apiKey, "[redacted]")
+			}
+			code := strings.Trim(string(ch.Error.Code), "\"")
+			switch code {
+			case "401", "402", "403", "404", "429":
+				return provider.Event{}, fmt.Errorf("provider returned HTTP %s: %s", code, message)
+			default:
+				return provider.Event{}, fmt.Errorf("provider reported a stream error: %s", message)
+			}
 		}
 		event := provider.Event{Usage: ch.Usage}
 		if len(ch.Choices) > 0 {
@@ -233,5 +277,6 @@ func (s *sseStream) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.cancel(nil)
 	return s.body.Close()
 }

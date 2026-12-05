@@ -64,8 +64,17 @@ func TestCancelKeyCancelsActiveTurnWithoutQuitting(t *testing.T) {
 	if !ctxCanceled {
 		t.Fatal("Ctrl+C did not cancel active turn")
 	}
-	if got.(*model).status != "Cancelling turn…" {
+	if got.(*model).status != "Cancelling · Ctrl+C exits" {
 		t.Fatalf("unexpected status: %s", got.(*model).status)
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("second Ctrl+C must exit without waiting for the turn")
+	}
+	m.input.SetValue("/quit")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("/quit must exit even while a turn is cancelling")
 	}
 }
 func TestNarrowTerminalViewDoesNotPanic(t *testing.T) {
@@ -80,21 +89,29 @@ func TestSlashCommandPickerFiltersAndShowsActions(t *testing.T) {
 	m := testModel()
 	m.input.SetValue("/m")
 	m.updateCommandPicker()
-	if !m.showCommands || len(m.commandMatches) != 2 {
+	if !m.showCommands || len(m.commandMatches) < 2 {
 		t.Fatalf("expected model and mcp suggestions, got %#v", m.commandMatches)
 	}
 	view := m.View()
-	if !strings.Contains(view, "/model") || !strings.Contains(view, "/mcp") {
+	if !strings.Contains(view, "Commands") || !strings.Contains(view, "/model") {
 		t.Fatalf("slash suggestions absent: %s", view)
 	}
 }
 
 func TestToolOutputIsCollapsedWithPreviewAndToggle(t *testing.T) {
 	m := testModel()
-	m.handleEvent(uiEvent{kind: "result", call: provider.ToolCall{Name: "read_file"}, text: "first line\nmore output"})
+	call := provider.ToolCall{ID: "shell", Name: "run_command"}
+	m.handleEvent(uiEvent{kind: "text", text: "I’ll run the check."})
+	m.handleEvent(uiEvent{kind: "tool", call: call})
+	m.handleEvent(uiEvent{kind: "output", text: "first line\nlive progress"})
+	if view := m.View(); !strings.Contains(view, "Running") || !strings.Contains(view, "live progress") {
+		t.Fatalf("no visible progress while command is active: %s", view)
+	}
+	m.handleEvent(uiEvent{kind: "result", call: call, text: "first line\nmore output"})
+	m.handleEvent(uiEvent{kind: "text", text: "The check passed."})
 	view := m.View()
-	if !strings.Contains(view, "Collapsed") && !strings.Contains(view, "collapsed") {
-		t.Fatalf("tool output should start folded: %s", view)
+	if strings.Count(m.transcript, "▸ run_command") != 1 || strings.Contains(m.transcript, "more output") {
+		t.Fatalf("tool output should occupy one folded row: %s", view)
 	}
 	if !strings.Contains(view, "first line") {
 		t.Fatalf("collapsed preview missing: %s", view)

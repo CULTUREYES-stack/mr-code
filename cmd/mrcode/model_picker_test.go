@@ -78,8 +78,8 @@ func TestTerminalKeepsBordersAndScrollPosition(t *testing.T) {
 				right = true
 			}
 		}
-		if !right {
-			t.Fatal("missing box")
+		if right != (m.pending != nil) {
+			t.Fatal("only approval should be boxed")
 		}
 	}
 	assertBounds()

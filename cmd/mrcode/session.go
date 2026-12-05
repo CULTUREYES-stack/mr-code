@@ -229,7 +229,7 @@ func (m *model) resume() error {
 func (m *model) restoreTranscript() {
 	m.blocks = nil
 	m.inlinePrinted = 0
-	calls := make(map[string]string)
+	calls := make(map[string]int)
 	for _, msg := range m.messages {
 		body := ansi.Strip(msg.Content)
 		switch msg.Role {
@@ -240,11 +240,14 @@ func (m *model) restoreTranscript() {
 				m.blocks = append(m.blocks, transcriptBlock{kind: "assistant", title: "Mr. Code", body: body, open: true})
 			}
 			for _, call := range msg.ToolCalls {
-				calls[call.ID] = call.Name
-				m.blocks = append(m.blocks, transcriptBlock{kind: "tool-running", title: call.Name, body: ansi.Strip(string(call.Arguments))})
+				calls[call.ID] = len(m.blocks)
+				m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: call.Name, toolID: call.ID, toolState: "Interrupted"})
 			}
 		case "tool":
-			m.blocks = append(m.blocks, transcriptBlock{kind: "tool-result", title: calls[msg.ToolCallID] + " · Saved result", body: body})
+			if i, ok := calls[msg.ToolCallID]; ok {
+				m.blocks[i].toolState = "Saved result"
+				m.blocks[i].body = body
+			}
 		}
 	}
 }

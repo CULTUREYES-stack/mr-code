@@ -13,9 +13,9 @@
 
 ## Skills and MCP
 
-Open `/skills` to search project and device skills. Use Enter to read the selected skill or Ctrl+K to draft its activation command. Discovery includes `skills.md`, standard `SKILL.md` directories under `.agents/skills`, and supported Codex, Claude Code, Cursor, and GitHub Copilot paths. Use `project` for the root file and `/skills off` to clear the active skill.
+Open `/skills` to search project and device skills in a dedicated panel. Use Enter to read the selected skill or Ctrl+K to edit its activation command inside the panel. Discovery includes `skills.md`, standard `SKILL.md` directories under `.agents/skills`, and supported Codex, Claude Code, Cursor, and GitHub Copilot paths. Use `project` for the root file and `/skills off` to clear the active skill.
 
-Open `/mcps` to search saved profiles and discover existing servers from supported project and device configs, including Codex, Claude Code, Cursor, VS Code, Copilot CLI, and OpenCode. Use Enter to see where a server came from, or Ctrl+K to draft the displayed setup, connect, or disconnect command. Discovery only reads configuration.
+Open `/mcps` to search saved profiles and discover existing servers from supported project and device configs, including Codex, Claude Code, Cursor, VS Code, Copilot CLI, and OpenCode. Use Enter to see where a server came from, or Ctrl+K to edit and run its setup, connect, or disconnect command inside the MCP panel. Discovery only reads configuration.
 
 - `/mcps connect docs https://example.com/mcp DOCS_MCP_TOKEN` connects to a Streamable HTTP server. Set the token in that environment variable first, or omit the variable for a server without authentication.
 - `/mcps stdio tools ["my-mcp-server","--flag"]` starts a local server. The command must already be installed. Commands and arguments are saved with the profile, so put credentials in the server's environment instead of the argument array.

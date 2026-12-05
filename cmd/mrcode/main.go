@@ -43,6 +43,7 @@ type uiEvent struct {
 }
 type transcriptBlock struct {
 	kind, title, body string
+	toolID, toolState string
 	open              bool
 }
 type streamMsg uiEvent
@@ -110,6 +111,10 @@ type model struct {
 	modelPickerStage           int
 	modelPickerIndex           int
 	extensionChoices           []extensionChoice
+	extensionInput             textinput.Model
+	extensionEditing           bool
+	extensionDetail            string
+	extensionOffset            int
 	modelSearch                textinput.Model
 	catalogAfterConnect        bool
 	transcriptScrolled         bool
@@ -132,13 +137,14 @@ type model struct {
 	commandMatches             []slashCommand
 	commandIndex               int
 	showCommands               bool
-	commandQuery               string
-	workingText                strings.Builder
+	streamBlock                int
 	input                      textarea.Model
 	width, height              int
 	ready, busy                bool
 	steer                      chan string
 	cancelTurn                 context.CancelFunc
+	cancelRequested            bool
+	turnStarted                time.Time
 	status                     string
 	pending                    *approvalMsg
 	approvalOffset             int
@@ -197,8 +203,16 @@ func run() error {
 	m.mcpClients = make(map[string]mcpConnection)
 	defer func() {
 		cancelMCP()
-		for _, server := range m.mcpClients {
-			_ = server.session.Close()
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			for _, server := range m.mcpClients {
+				_ = server.session.Close()
+			}
+		}()
+		select {
+		case <-closed:
+		case <-time.After(500 * time.Millisecond):
 		}
 	}()
 	m.stateDir, err = sessionDir(root)
@@ -236,6 +250,12 @@ func run() error {
 		return err
 	}
 	m.project = project
+	project.OnCommandOutput = func(output string) {
+		select {
+		case m.streamQueue <- streamMsg{kind: "output", text: output}:
+		default:
+		}
+	}
 	project.StateDir = m.stateDir
 	project.TrustedEdits = trusted
 	project.SandboxImage = sandboxImage
@@ -340,7 +360,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		var output strings.Builder
 		for _, block := range m.blocks[m.inlinePrinted:] {
-			if block.kind != "tool-running" {
+			if block.kind == "tool" {
+				fmt.Fprintf(&output, "\n%s · %s\n%s\n", block.title, block.toolState, block.body)
+			} else {
 				fmt.Fprintf(&output, "\n%s\n%s\n", block.title, ansi.Strip(block.body))
 			}
 		}
@@ -353,7 +375,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case mcpResult:
 		m.mcpPending = false
 		if msg.err != nil {
-			m.addBlock("notice", "MCP servers", msg.name+" · "+msg.err.Error())
+			m.mcpNotice("MCP servers", msg.name+" · "+msg.err.Error())
 			return m, nil
 		}
 		var candidates []agent.Tool
@@ -370,11 +392,14 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 		}
 		if err != nil {
-			m.addBlock("notice", "MCP servers", msg.name+" · "+err.Error())
+			m.mcpNotice("MCP servers", msg.name+" · "+err.Error())
 			return m, func() tea.Msg { _ = msg.connection.session.Close(); return nil }
 		}
 		m.mcpClients[msg.name] = msg.connection
-		m.addBlock("notice", "MCP servers", fmt.Sprintf("%s connected · %d tools", msg.name, len(msg.connection.tools)))
+		m.mcpNotice("MCP servers", fmt.Sprintf("%s connected · %d tools", msg.name, len(msg.connection.tools)))
+		if m.modelPickerStage == 4 {
+			m.mcpCommand("/mcps browse")
+		}
 		return m, nil
 	case provider.Usage:
 		m.promptTokens += msg.PromptTokens
@@ -452,6 +477,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.input.SetWidth(max(1, msg.Width-6))
 		m.connectionInput.Width = max(1, msg.Width-8)
 		m.modelSearch.Width = max(1, msg.Width-8)
+		m.extensionInput.Width = max(1, msg.Width-8)
 		m.refreshTranscript()
 		return m, nil
 	case streamMsg:
@@ -476,6 +502,15 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.busy = false
 		m.reviewing = false
 		m.cancelTurn = nil
+		m.cancelRequested = false
+		m.turnStarted = time.Time{}
+		m.streamBlock = 0
+		m.pending = nil
+		for i := range m.blocks {
+			if m.blocks[i].toolState == "Running" {
+				m.blocks[i].toolState = "Interrupted"
+			}
+		}
 		if len(msg.turn.Messages) > 0 {
 			m.messages = msg.turn.Messages
 		}
@@ -509,7 +544,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.steer = nil
 		return m, m.waitStream()
 	case tea.KeyMsg:
-		if m.modelPickerStage != 0 {
+		if msg.Type == tea.KeyCtrlC && m.cancelRequested {
+			return m, tea.Quit
+		}
+		if m.modelPickerStage != 0 && m.pending == nil {
 			return m, m.updateModelPicker(msg)
 		}
 		if m.connectionStep > 0 {
@@ -582,6 +620,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case "n", "N", "esc", "ctrl+c":
 				if (msg.String() == "esc" || msg.String() == "ctrl+c") && m.cancelTurn != nil {
 					m.cancelTurn()
+					m.cancelRequested = true
 				}
 				m.pending.answer <- false
 				m.pending = nil
@@ -602,8 +641,15 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					m.commandIndex++
 				}
 				return m, nil
+			case "pgup":
+				m.commandIndex = max(0, m.commandIndex-max(1, (m.height-9)/2))
+				return m, nil
+			case "pgdown":
+				m.commandIndex = min(len(m.commandMatches)-1, m.commandIndex+max(1, (m.height-9)/2))
+				return m, nil
 			case "esc":
 				m.showCommands = false
+				m.input.Reset()
 				return m, nil
 			case "tab":
 				if len(m.commandMatches) > 0 {
@@ -620,7 +666,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				if m.cancelTurn != nil {
 					m.cancelTurn()
 				}
-				m.status = "Cancelling turn…"
+				m.cancelRequested = true
+				m.status = "Cancelling · Ctrl+C exits"
 				return m, nil
 			}
 			if msg.String() == "ctrl+c" {
@@ -630,10 +677,13 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		case "ctrl+l":
 			m.transcriptScrolled = false
 			m.viewport.GotoBottom()
+			if !m.inline {
+				return m, tea.ClearScreen
+			}
 			return m, nil
 		case "ctrl+o":
 			for i := len(m.blocks) - 1; i >= 0; i-- {
-				if m.blocks[i].kind == "tool-result" || m.blocks[i].kind == "tool-running" {
+				if m.blocks[i].kind == "tool" {
 					m.blocks[i].open = !m.blocks[i].open
 					m.refreshTranscript()
 					break
@@ -652,7 +702,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, c
 		case "enter":
 			for i := len(m.blocks) - 1; i >= 0 && strings.TrimSpace(m.input.Value()) == ""; i-- {
-				if (m.blocks[i].kind == "tool-result" || m.blocks[i].kind == "tool-running") && !m.blocks[i].open {
+				if m.blocks[i].kind == "tool" && !m.blocks[i].open {
 					m.blocks[i].open = true
 					m.refreshTranscript()
 					return m, nil
@@ -668,10 +718,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.input.Reset()
 			m.showCommands = false
 			if text == "/quit" || text == "/exit" {
-				if m.busy {
+				if m.cancelTurn != nil {
 					m.cancelTurn()
-					m.status = "Cancelling turn…"
-					return m, nil
 				}
 				return m, tea.Quit
 			}
@@ -684,7 +732,6 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.sessionPath = ""
 				m.blocks = nil
 				m.inlinePrinted = 0
-				m.workingText.Reset()
 				m.refreshTranscript()
 				m.status = "Conversation cleared"
 				return m, nil
@@ -807,12 +854,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					m.busy = true
 					m.reviewing = true
 					m.status = "Reviewing"
-					m.workingText.Reset()
 					reviewModel := m.reviewModel
 					if reviewModel == "" {
 						reviewModel = m.modelName
 					}
-					m.addBlock("assistant", "Review · "+reviewModel, "")
+					m.status = "Waiting for review · " + reviewModel
 					return m, m.runTurn("Review the current diff against the locked blueprint and project instructions. Report concrete findings with paths and line numbers. Cite recorded command outcomes as evidence. Distinguish what passed from what has not been verified.")
 				case "diff":
 					diff, err := m.projectDiff(context.Background())
@@ -1035,10 +1081,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				return m, nil
 			}
 			m.busy = true
-			m.status = "Thinking"
-			m.workingText.Reset()
+			m.status = "Waiting for model · Esc cancels"
 			m.addBlock("user", "You", text)
-			m.addBlock("assistant", "Mr. Code", "")
 			return m, m.runTurn(text)
 		}
 	}
@@ -1057,6 +1101,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 func (m *model) runTurn(text string) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancelTurn = cancel
+	m.turnStarted = time.Now()
 	m.steer = make(chan string, 16)
 	history, steer, review := m.messages, m.steer, m.reviewing
 	return func() tea.Msg {
@@ -1101,44 +1146,59 @@ func (m *model) runTurn(text string) tea.Cmd {
 func (m *model) handleEvent(e uiEvent) {
 	switch e.kind {
 	case "text":
-		m.workingText.WriteString(e.text)
-		m.updateAssistantBlock()
+		if m.streamBlock == 0 {
+			title := "Mr. Code"
+			if m.reviewing {
+				title = "Review"
+				if m.reviewModel != "" {
+					title += " · " + m.reviewModel
+				}
+			}
+			m.blocks = append(m.blocks, transcriptBlock{kind: "assistant", title: title, open: true})
+			m.streamBlock = len(m.blocks)
+		}
+		m.blocks[m.streamBlock-1].body += ansi.Strip(e.text)
+		m.status = "Writing · Esc cancels"
 	case "tool":
-		args := string(e.call.Arguments)
-		if len(args) > 180 {
-			args = args[:180] + "…"
+		m.streamBlock = 0
+		m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: e.call.Name, toolID: e.call.ID, toolState: "Running"})
+		m.status = "Running " + e.call.Name
+	case "output", "result":
+		i := len(m.blocks) - 1
+		for i >= 0 {
+			block := m.blocks[i]
+			if block.kind == "tool" && block.toolState == "Running" && (e.kind == "output" || block.toolID == e.call.ID) {
+				break
+			}
+			i--
 		}
-		m.addBlock("tool-running", e.call.Name, args)
-		m.status = "Using " + e.call.Name
-	case "result":
-		label := "Completed"
-		if strings.HasPrefix(e.text, "ERROR:") {
-			label = "Failed"
+		if i < 0 {
+			if e.kind == "output" {
+				return
+			}
+			i = len(m.blocks)
+			m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: e.call.Name, toolID: e.call.ID})
 		}
-		body := e.text
-		if len(body) > 12000 {
-			body = body[:12000] + "…[output truncated]"
+		block := &m.blocks[i]
+		block.body = ansi.Strip(e.text)
+		if e.kind == "result" {
+			block.toolState = "Done"
+			if strings.HasPrefix(e.text, "ERROR:") {
+				block.toolState = "Failed"
+			}
+			m.status = "Waiting for model · Esc cancels"
 		}
-		m.addBlock("tool-result", label+" · "+e.call.Name, body)
-		m.status = "Thinking"
 	}
-}
-func (m *model) updateAssistantBlock() {
-	for i := len(m.blocks) - 1; i >= 0; i-- {
-		if m.blocks[i].kind == "assistant" {
-			m.blocks[i].body = m.workingText.String()
-			m.refreshTranscript()
-			return
-		}
-	}
-}
-func (m *model) addBlock(kind, title, body string) {
-	open := kind != "tool-result" && kind != "tool-running"
-	m.blocks = append(m.blocks, transcriptBlock{kind: kind, title: title, body: body, open: open})
 	m.refreshTranscript()
 }
+
+func (m *model) addBlock(kind, title, body string) {
+	m.blocks = append(m.blocks, transcriptBlock{kind: kind, title: title, body: body, open: true})
+	m.refreshTranscript()
+}
+
 func (m *model) refreshTranscript() {
-	w := max(1, m.width-4)
+	w := max(1, m.width-2)
 	if m.width == 0 {
 		w = 76
 	}
@@ -1147,56 +1207,47 @@ func (m *model) refreshTranscript() {
 		rows = append(rows, wrapANSI(m.welcome(), w))
 	}
 	for _, b := range m.blocks {
-		if b.kind == "tool-running" || b.kind == "tool-result" {
-			icon := "◇"
-			if b.kind == "tool-result" {
-				icon = "▸"
+		if b.kind == "tool" {
+			icon := "▸"
+			if b.open {
+				icon = "▾"
 			}
-			title := fmt.Sprintf("%s %s", icon, b.title)
-			if !b.open {
-				rows = append(rows, mutedStyle.Render(wrapANSI(title+"  (collapsed — press Enter to expand)", w)))
-				if b.kind == "tool-result" && b.body != "" {
-					preview := strings.SplitN(b.body, "\n", 2)[0]
-					rows = append(rows, mutedStyle.Render("  "+wrapANSI(preview, min(72, max(1, w-4)))))
+			title := icon + " " + b.title + " · " + b.toolState
+			if !b.open && b.body != "" {
+				preview := strings.TrimSpace(b.body)
+				if b.toolState == "Running" {
+					preview = preview[strings.LastIndex(preview, "\n")+1:]
+				} else {
+					preview, _, _ = strings.Cut(preview, "\n")
 				}
-				continue
+				title += "   " + preview
 			}
-			rows = append(rows, toolStyle.Render(wrapANSI(title, w)))
-			if b.body != "" {
+			rows = append(rows, toolStyle.Render(ansi.Truncate(title, w, "…")))
+			if b.open && b.body != "" {
 				rows = append(rows, indentWrapped(b.body, w, 2))
 			}
 			continue
 		}
 		style := assistantStyle
-		if b.kind == "user" {
+		switch b.kind {
+		case "user":
 			style = userStyle
-		}
-		if b.kind == "notice" {
+		case "notice":
 			style = mutedStyle
 		}
-		title := ansi.Truncate(ansi.Strip(b.title), max(1, w-5), "…")
-		rows = append(rows, style.Render("╭─ "+title+" "+strings.Repeat("─", max(0, w-lipgloss.Width(title)-5))+"╮"))
+		rows = append(rows, "", style.Render(ansi.Truncate(ansi.Strip(b.title), w, "…")))
 		if b.body != "" {
-			rows = append(rows, boxedBody(b.body, w))
+			rows = append(rows, wrapANSI(b.body, w))
 		}
-		rows = append(rows, mutedStyle.Render("╰"+strings.Repeat("─", max(0, w-2))+"╯"))
 	}
 	m.transcript = strings.Join(rows, "\n")
-	m.viewport.Width = max(1, m.width-4)
+	m.viewport.Width = w
 	m.viewport.SetContent(m.transcript)
 	if !m.transcriptScrolled {
 		m.viewport.GotoBottom()
 	}
 }
-func boxedBody(s string, width int) string {
-	inner := max(1, width-4)
-	wrapped := wrapANSI(s, inner)
-	lines := strings.Split(wrapped, "\n")
-	for i := range lines {
-		lines[i] = "│ " + lines[i] + strings.Repeat(" ", max(0, inner-lipgloss.Width(lines[i]))) + " │"
-	}
-	return strings.Join(lines, "\n")
-}
+
 func indentWrapped(s string, width, indent int) string {
 	wrapped := wrapANSI(s, max(1, width-indent))
 	prefix := strings.Repeat(" ", indent)
@@ -1219,10 +1270,17 @@ func (m *model) updateCommandPicker() {
 	if !strings.HasPrefix(v, "/") || strings.ContainsAny(v, " \n") {
 		return
 	}
-	m.commandQuery = strings.TrimPrefix(v, "/")
+	query := strings.ToLower(strings.TrimPrefix(v, "/"))
 	for _, c := range slashCommands {
-		if strings.HasPrefix(c.Name, m.commandQuery) {
+		if strings.HasPrefix(c.Name, query) || strings.Contains(strings.ToLower(c.Description), query) {
 			m.commandMatches = append(m.commandMatches, c)
+		}
+	}
+	for i, command := range m.commandMatches {
+		if command.Name == query {
+			copy(m.commandMatches[1:i+1], m.commandMatches[:i])
+			m.commandMatches[0] = command
+			break
 		}
 	}
 	m.showCommands = len(m.commandMatches) > 0
@@ -1236,6 +1294,12 @@ func friendlyError(err error) string {
 	}
 	if strings.Contains(s, "HTTP 404") {
 		return "Model or endpoint not found. Check the provider's exact model ID and base URL."
+	}
+	if strings.Contains(s, "HTTP 429") {
+		return "The provider's usage or rate limit was reached. Wait and retry, or choose another model with /model."
+	}
+	if strings.Contains(s, "HTTP 402") {
+		return "The provider requires credits for this request. Check your balance or choose another model with /model."
 	}
 	return s
 }
@@ -1272,6 +1336,9 @@ func (m *model) View() string {
 		host = " · " + endpoint.Host
 	}
 	status := "API " + apiStatus + host + "   ·   " + m.status
+	if m.busy && !m.turnStarted.IsZero() {
+		status += " · " + time.Since(m.turnStarted).Truncate(time.Second).String()
+	}
 	if m.blueprintLocked {
 		status += " · Blueprint locked"
 	}
@@ -1284,12 +1351,31 @@ func (m *model) View() string {
 	}
 	footer := mutedStyle.Render(ansi.Truncate(status, width, "…"))
 	panel := m.panel()
-	if (m.inline && !m.busy && len(m.blocks) > 0) || m.height-lipgloss.Height(panel) < 6 {
-		return lipgloss.JoinVertical(lipgloss.Left, title, panel, footer)
+	room := max(0, m.height-3)
+	if lines := strings.Split(panel, "\n"); len(lines) > room {
+		panel = strings.Join(lines[:room], "\n")
+	}
+	if m.inline && !m.busy && len(m.blocks) > 0 {
+		return lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer)
+	}
+	if m.modelPickerStage > 2 && m.pending == nil {
+		var details string
+		if m.extensionDetail != "" {
+			count := max(0, room-lipgloss.Height(panel))
+			lines := strings.Split(wrapANSI(ansi.Strip(m.extensionDetail), max(1, width-2)), "\n")
+			start := min(m.extensionOffset, max(0, len(lines)-count))
+			details = strings.Join(lines[start:min(len(lines), start+count)], "\n")
+		}
+		if details != "" {
+			panel = lipgloss.JoinVertical(lipgloss.Left, panel, details)
+		}
+		return lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer)
+	}
+	if lipgloss.Height(panel) >= room {
+		return lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer)
 	}
 	view := m.transcriptViewport(panel)
-	body := screenBox(view.View(), width, muted)
-	return lipgloss.JoinVertical(lipgloss.Left, title, sep, body, panel, footer)
+	return lipgloss.JoinVertical(lipgloss.Left, title, sep, view.View(), panel, footer)
 }
 
 func screenBox(content string, width int, color lipgloss.Color) string {
@@ -1302,8 +1388,8 @@ func screenBox(content string, width int, color lipgloss.Color) string {
 
 func (m *model) transcriptViewport(panel string) viewport.Model {
 	view := m.viewport
-	view.Width = max(1, m.width-4)
-	view.Height = max(1, m.height-lipgloss.Height(panel)-5)
+	view.Width = max(1, m.width-2)
+	view.Height = max(1, m.height-lipgloss.Height(panel)-3)
 	if !m.transcriptScrolled {
 		view.GotoBottom()
 	} else {
@@ -1315,7 +1401,7 @@ func (m *model) transcriptViewport(panel string) viewport.Model {
 func (m *model) panel() string {
 	width := max(1, m.width)
 	inner := max(1, width-4)
-	composerText := mutedStyle.Render(" MESSAGE · / commands ") + "\n" + m.input.View()
+	composerText := mutedStyle.Render("MESSAGE · / commands · /quit · Ctrl+O tool output") + "\n" + m.input.View()
 	if m.connectionStep > 0 {
 		labels := [3]string{"API base URL (paste a URL or use the suggested one)", "Model ID (optional before browsing)", "API key (Enter uses an available key)"}
 		composerText = labels[m.connectionStep-1] + "\n" + m.connectionInput.View() + "\nEnter continues · Esc cancels"
@@ -1329,8 +1415,6 @@ func (m *model) panel() string {
 	if m.modelPickerStage != 0 {
 		composerText = m.modelPickerView(inner)
 	}
-	composer := screenBox(composerText, width, accent)
-	parts := []string{}
 	if m.pending != nil {
 		lines := strings.Split(wrapANSI(ansi.Strip(m.pending.prompt), max(1, width-10)), "\n")
 		page := max(1, m.height/2-2)
@@ -1342,23 +1426,26 @@ func (m *model) panel() string {
 		approval := lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true).Render("APPROVAL REQUIRED") + "\n" + strings.Join(lines[start:min(len(lines), start+page)], "\n") + "\n" + keys
 		return screenBox(approval, width, lipgloss.Color("214"))
 	}
-	if m.showCommands && m.height >= 16 {
-		var items []string
-		maxItems := min(max(1, m.height-15), len(m.commandMatches))
+	if m.showCommands && m.modelPickerStage == 0 && m.connectionStep == 0 {
+		items := []string{assistantStyle.Render("Commands"), m.input.View()}
+		maxItems := min(max(1, (m.height-9)/2), len(m.commandMatches))
 		start := 0
 		if m.commandIndex >= maxItems {
 			start = m.commandIndex - maxItems + 1
 		}
 		for i := start; i < min(len(m.commandMatches), start+maxItems); i++ {
 			c := m.commandMatches[i]
-			line := ansi.Truncate(fmt.Sprintf("/%-10s %s", c.Name, c.Description), inner, "…")
+			cursor := "  "
 			if i == m.commandIndex {
-				line = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("255")).Background(accent).Width(inner).Render(line)
+				cursor = "› "
 			}
-			items = append(items, line)
+			items = append(items, ansi.Truncate(fmt.Sprintf("%s/%-10s %s", cursor, c.Name, c.Description), inner, "…"))
 		}
-		picker := screenBox(strings.Join(items, "\n"), width, accent)
-		parts = append(parts, picker)
+		composerText = strings.Join(append(items, "↑↓ / PgUp PgDn · Enter runs · Tab adds arguments · Esc closes"), "\n")
 	}
-	return lipgloss.JoinVertical(lipgloss.Left, append(parts, composer)...)
+	lines := strings.Split(composerText, "\n")
+	for i := range lines {
+		lines[i] = ansi.Truncate(lines[i], width, "…")
+	}
+	return mutedStyle.Render(strings.Repeat("─", width)) + "\n" + strings.Join(lines, "\n")
 }

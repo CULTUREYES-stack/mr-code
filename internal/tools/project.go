@@ -23,13 +23,14 @@ import (
 )
 
 type Project struct {
-	Root           string
-	StateDir       string
-	TrustedEdits   bool
-	SandboxImage   string
-	GoNavigation   bool
-	ApproveCommand func(context.Context, string, string) (bool, error)
-	CommandTimeout time.Duration
+	Root            string
+	StateDir        string
+	TrustedEdits    bool
+	SandboxImage    string
+	GoNavigation    bool
+	ApproveCommand  func(context.Context, string, string) (bool, error)
+	OnCommandOutput func(string)
+	CommandTimeout  time.Duration
 }
 
 func NewProject(root string, approve func(context.Context, string, string) (bool, error)) (*Project, error) {
@@ -390,6 +391,7 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 	}
 	var output limitedBuffer
 	output.max = 64 << 10
+	output.onWrite = p.OnCommandOutput
 	cmd.WaitDelay = 250 * time.Millisecond
 	cmd.Stdout = &output
 	cmd.Stderr = &output
@@ -421,6 +423,8 @@ type limitedBuffer struct {
 	b         strings.Builder
 	max       int
 	truncated bool
+	onWrite   func(string)
+	lastWrite time.Time
 }
 
 func (w *limitedBuffer) Write(p []byte) (int, error) {
@@ -432,6 +436,10 @@ func (w *limitedBuffer) Write(p []byte) (int, error) {
 			w.truncated = true
 		}
 		_, _ = w.b.Write(p)
+		if w.onWrite != nil && time.Since(w.lastWrite) >= 80*time.Millisecond {
+			w.lastWrite = time.Now()
+			w.onWrite(w.b.String())
+		}
 	} else {
 		w.truncated = true
 	}

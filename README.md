@@ -55,7 +55,7 @@ Inspect this project and implement the next task in the blueprint.
 
 `/lock` snapshots `REQUIREMENTS.md`, `DESIGN.md`, and `TASKS.md`. For a single file, use `/lock path/to/blueprint.md`. `/review` uses the configured review model on the active provider. Use `/model review default` to use your coding model for both. Switching endpoints clears the review selection.
 
-Use PgUp/PgDn to scroll, Ctrl+L to return to the latest output, and Esc to stop a running turn. Relaunch with `mrcode -c` to resume. Use `--inline` for native scrollback.
+Mr. Code opens in a full-screen terminal view and restores your shell when you exit. Type `/` to browse commands. Use PgUp/PgDn to scroll, Ctrl+L to redraw and jump to the latest output, and Ctrl+O to expand tool output. Esc cancels a turn. Use `/quit` to exit, or press Ctrl+C again if cancellation stalls. Relaunch with `mrcode -c` to resume, or pass `--inline` for native scrollback.
 
 ## Configuration
 

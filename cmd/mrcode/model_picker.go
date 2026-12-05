@@ -33,6 +33,9 @@ func (m *model) activePickerProvider() int {
 
 func (m *model) enterPicker(stage int) tea.Cmd {
 	m.modelPickerStage, m.modelPickerIndex = stage, 0
+	m.extensionDetail = ""
+	m.extensionEditing = false
+	m.extensionOffset = 0
 	m.modelSearch = textinput.New()
 	m.modelSearch.Placeholder = "Search names or model IDs"
 	m.modelSearch.Width = max(1, m.width-8)
@@ -64,6 +67,33 @@ func (m *model) pickerRows() []openai.Model {
 }
 
 func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
+	if m.extensionEditing {
+		switch key.String() {
+		case "esc", "ctrl+c":
+			m.extensionEditing = false
+			return m.modelSearch.Focus()
+		case "enter":
+			text := strings.TrimSpace(m.extensionInput.Value())
+			parts := strings.Fields(text)
+			m.extensionEditing = false
+			if m.modelPickerStage == 4 && len(parts) > 1 && parts[0] == "/mcps" {
+				return tea.Batch(m.modelSearch.Focus(), m.mcpCommand(text))
+			}
+			if m.modelPickerStage == 3 && len(parts) > 1 && parts[0] == "/skills" {
+				body, err := m.skills(parts)
+				if err != nil {
+					body = err.Error()
+				}
+				m.extensionDetail = body
+				m.extensionOffset = 0
+			}
+			return m.modelSearch.Focus()
+		default:
+			var cmd tea.Cmd
+			m.extensionInput, cmd = m.extensionInput.Update(key)
+			return cmd
+		}
+	}
 	count := len(pickerProviders)
 	var rows []openai.Model
 	var choices []extensionChoice
@@ -77,11 +107,21 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 	page := max(1, (m.height-12)/2)
 	switch key.String() {
 	case "ctrl+b", "ctrl+k":
-		if m.modelPickerStage > 2 && key.String() == "ctrl+k" && count != 0 {
-			m.modelPickerStage = 0
-			m.input.SetValue(choices[m.modelPickerIndex].action)
-			m.input.CursorEnd()
-			return m.input.Focus()
+		if m.modelPickerStage > 2 && key.String() == "ctrl+k" {
+			text := "/skills "
+			if m.modelPickerStage == 4 {
+				text = "/mcps "
+			}
+			if count != 0 {
+				text = choices[m.modelPickerIndex].action
+			}
+			m.extensionEditing = true
+			m.modelSearch.Blur()
+			m.extensionInput = textinput.New()
+			m.extensionInput.Width = max(1, m.width-8)
+			m.extensionInput.SetValue(text)
+			m.extensionInput.CursorEnd()
+			return m.extensionInput.Focus()
 		}
 		if m.modelPickerStage == 2 && m.baseURL == openRouterURL {
 			m.modelPickerStage = 0
@@ -89,6 +129,10 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 			return m.startConnection("openrouter", key.String() == "ctrl+b")
 		}
 	case "esc", "ctrl+c":
+		if m.modelPickerStage > 2 && m.extensionDetail != "" && key.String() == "esc" {
+			m.extensionDetail = ""
+			return nil
+		}
 		if m.modelPickerStage == 2 && key.String() == "esc" {
 			return m.enterPicker(1)
 		}
@@ -99,8 +143,16 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 	case "down":
 		m.modelPickerIndex = min(max(0, count-1), m.modelPickerIndex+1)
 	case "pgup":
+		if m.modelPickerStage > 2 && m.extensionDetail != "" {
+			m.extensionOffset = max(0, m.extensionOffset-page)
+			return nil
+		}
 		m.modelPickerIndex = max(0, m.modelPickerIndex-page)
 	case "pgdown":
+		if m.modelPickerStage > 2 && m.extensionDetail != "" {
+			m.extensionOffset = min(max(0, len(strings.Split(wrapANSI(m.extensionDetail, max(1, m.width-2)), "\n"))-1), m.extensionOffset+page)
+			return nil
+		}
 		m.modelPickerIndex = min(max(0, count-1), m.modelPickerIndex+page)
 	case "enter":
 		if m.modelPickerStage == 1 {
@@ -114,21 +166,21 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 		}
 		if count != 0 {
 			stage := m.modelPickerStage
-			m.modelPickerStage = 0
 			if stage == 3 {
 				body, err := m.skills([]string{"/skills", "show", choices[m.modelPickerIndex].name})
 				if err != nil {
 					body = err.Error()
 				}
-				m.addBlock("notice", "Skill · "+choices[m.modelPickerIndex].name, body+"\n\n"+choices[m.modelPickerIndex].action+" to activate")
-				return m.input.Focus()
+				m.extensionDetail = body
+				m.extensionOffset = 0
+				return nil
 			}
 			if stage == 4 {
 				choice := choices[m.modelPickerIndex]
 				m.mcpCommand("/mcps show " + choice.name)
-				m.addBlock("notice", "Next step", choice.action)
-				return m.input.Focus()
+				return nil
 			}
+			m.modelPickerStage = 0
 			m.selectModel(rows[m.modelPickerIndex].ID)
 			if m.baseURL == openRouterURL && m.apiKey == "" {
 				return m.startConnection("openrouter", true)
@@ -198,6 +250,9 @@ func (m *model) modelPickerView(width int) string {
 		if m.modelPickerStage == 4 {
 			heading = "Browse MCP servers"
 		}
+		if m.extensionEditing {
+			return style.Render(heading) + "\n" + m.extensionInput.View() + "\nEnter runs command · Esc returns to list"
+		}
 		rows := m.extensionRows()
 		lines = append(lines, style.Render(fmt.Sprintf("%s · %d of %d", heading, len(rows), len(m.extensionChoices))), m.modelSearch.View())
 		start := min(max(0, m.modelPickerIndex-page+1), max(0, len(rows)-page))
@@ -213,7 +268,7 @@ func (m *model) modelPickerView(width int) string {
 		} else {
 			lines = append(lines, "No matches.")
 		}
-		return strings.Join(append(lines, "↑↓ choose · Enter details · Ctrl+K draft action · Esc closes"), "\n")
+		return strings.Join(append(lines, "↑↓ choose · Enter details · Ctrl+K edit command · Esc back"), "\n")
 	}
 	rows := m.pickerRows()
 	lines = append(lines, style.Render(fmt.Sprintf("Choose a model · %d of %d", len(rows), len(m.modelCatalog))), m.modelSearch.View())

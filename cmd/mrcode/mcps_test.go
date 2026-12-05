@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -71,7 +73,7 @@ func TestMCPRemoteDiscoveryAndApproval(t *testing.T) {
 		t.Fatalf("MCP picker lacks the connected server or action: %s", screen)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
-	if m.input.Value() != "/mcps disconnect fixture" || len(m.mcpClients) != 1 {
+	if m.extensionInput.Value() != "/mcps disconnect fixture" || m.input.Value() != "" || len(m.mcpClients) != 1 {
 		t.Fatal("picker did not draft disconnect without running it")
 	}
 	result, err := active.tools[0].Call(context.Background(), json.RawMessage(`{}`))
@@ -115,7 +117,56 @@ func TestMCPStdio(t *testing.T) {
 	}
 }
 
+func TestMCPStdioRetriesLegacyInitialization(t *testing.T) {
+	t.Setenv("MR_CODE_TEST_STDIO", "legacy")
+	m := testModel()
+	m.root = t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.mcpContext = ctx
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := m.connectMCP("legacy", mcpProfile{Command: []string{executable, "-test.run=^TestMCPStdioServer$"}})
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	defer result.connection.session.Close()
+	if len(result.connection.tools) != 1 || result.connection.tools[0].Spec().Name != "mcp_legacy_lookup" {
+		t.Fatal("legacy server's tool was not discovered")
+	}
+}
+
 func TestMCPStdioServer(t *testing.T) {
+	if os.Getenv("MR_CODE_TEST_STDIO") == "legacy" {
+		input := bufio.NewScanner(os.Stdin)
+		for input.Scan() {
+			var req struct {
+				ID     json.RawMessage
+				Method string
+				Params struct{ ProtocolVersion string }
+			}
+			if json.Unmarshal(input.Bytes(), &req) != nil || len(req.ID) == 0 {
+				continue
+			}
+			var response string
+			switch req.Method {
+			case "initialize":
+				if req.Params.ProtocolVersion == "2025-06-18" {
+					response = `"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"legacy","version":"1"}}`
+				} else {
+					response = `"error":{"code":-32602,"message":"Invalid request parameters"}`
+				}
+			case "tools/list":
+				response = `"result":{"tools":[{"name":"lookup","inputSchema":{"type":"object"}}]}`
+			default:
+				response = `"error":{"code":-32601,"message":"Unknown method"}`
+			}
+			fmt.Printf("{\"jsonrpc\":\"2.0\",\"id\":%s,%s}\n", req.ID, response)
+		}
+		os.Exit(0)
+	}
 	if os.Getenv("MR_CODE_TEST_STDIO") != "1" {
 		return
 	}

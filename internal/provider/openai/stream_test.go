@@ -9,10 +9,59 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
+
+func TestSilentProviderTimesOutAndCanBeRetried(t *testing.T) {
+	for _, headers := range []bool{false, true} {
+		var attempts atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if attempts.Add(1) > 1 {
+				fmt.Fprintln(w, "data: [DONE]")
+				return
+			}
+			if headers {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.(http.Flusher).Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-time.After(time.Second):
+			}
+		}))
+		client, err := New(Config{BaseURL: server.URL, Model: "fixture"})
+		if err != nil {
+			server.Close()
+			t.Fatal(err)
+		}
+		client.idleTimeout = 100 * time.Millisecond
+		stream, err := client.Stream(context.Background(), provider.Request{})
+		if err == nil {
+			_, err = stream.Next(context.Background())
+			_ = stream.Close()
+		}
+		if !errors.Is(err, errProviderIdle) {
+			server.Close()
+			t.Fatalf("headers=%t: expected an idle timeout, got %v", headers, err)
+		}
+		stream, err = client.Stream(context.Background(), provider.Request{})
+		if err != nil {
+			server.Close()
+			t.Fatal(err)
+		}
+		_, err = stream.Next(context.Background())
+		_ = stream.Close()
+		server.Close()
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("retry after idle timeout failed: %v", err)
+		}
+	}
+}
 
 func TestStreamRequiresACompletionSignal(t *testing.T) {
 	for _, tc := range []struct {
@@ -141,6 +190,26 @@ func TestHTTPErrorRedactsAPIKey(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "super-secret") {
 		t.Fatalf("credential leaked: %v", err)
+	}
+}
+
+func TestProviderStreamReportsUsageLimitAndRedactsCredential(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintln(w, `data: {"error":{"code":429,"message":"limit reached for fixture-key"}}`)
+	}))
+	defer server.Close()
+	client, err := New(Config{BaseURL: server.URL, APIKey: "fixture-key", Model: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.Stream(context.Background(), provider.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	_, err = stream.Next(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "HTTP 429") || strings.Contains(err.Error(), "fixture-key") {
+		t.Fatalf("unexpected stream error: %v", err)
 	}
 }
 

@@ -49,11 +49,14 @@ func TestProjectSkillsAreLoadedOnlyWhenSelected(t *testing.T) {
 		t.Fatalf("skill picker lacks results or action: %s", screen)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
-	if m.input.Value() != "/skills use review" || m.activeSkill != "" {
+	if m.extensionInput.Value() != "/skills use review" || m.input.Value() != "" || m.activeSkill != "" {
 		t.Fatal("picker did not draft the action without applying it")
 	}
 	m.Update(enter)
 	if !strings.Contains(m.activeSkill, "Check untracked files") {
 		t.Fatal("drafted skill action did not activate the skill")
+	}
+	if m.modelPickerStage != 3 || !strings.Contains(m.extensionDetail, "Active for this session") || len(m.blocks) != 0 {
+		t.Fatal("skill activation should stay in its own panel")
 	}
 }
