@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 
-	"github.com/mohamedhajeri/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
 type eventProvider struct {
@@ -37,7 +38,7 @@ func (*eventStream) Close() error { return nil }
 func TestModelChoosesToolThenReceivesResult(t *testing.T) {
 	idx := 0
 	p := &eventProvider{responses: [][]provider.Event{
-		{{ToolCall: &provider.ToolCall{Index: &idx, ID: "call-1", Name: "read_file", Arguments: json.RawMessage(`{"path":"README.md"}`)}}},
+		{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "call-1", Name: "read_file", Arguments: json.RawMessage(`{"path":"README.md"}`)}}}},
 		{{TextDelta: "I read it."}},
 	}}
 	calls := 0
@@ -68,13 +69,48 @@ func TestModelChoosesToolThenReceivesResult(t *testing.T) {
 	}
 }
 
+func TestSteeringSkipsRemainingToolsAndKeepsCompletedResult(t *testing.T) {
+	steer := make(chan string, 1)
+	p := &eventProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{
+			{ID: "first", Name: "check", Arguments: json.RawMessage(`{}`)},
+			{Index: new(int), ID: "second", Name: "check", Arguments: json.RawMessage(`{}`)},
+		}}},
+		{{TextDelta: "Following the new direction."}},
+	}}
+	*p.responses[0][0].ToolCalls[1].Index = 1
+	var saved []provider.Message
+	registry, err := NewToolRegistry(ToolFunc{ToolSpec: provider.ToolSpec{Name: "check"}, Run: func(context.Context, json.RawMessage) (ToolResult, error) {
+		if len(saved) != 4 || !strings.Contains(saved[2].Content, "Outcome unknown") {
+			t.Fatalf("tool started before its checkpoint: %+v", saved)
+		}
+		steer <- "Change direction"
+		return ToolResult{Content: "check passed"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := Agent{Provider: p, Tools: registry, Steer: steer, Checkpoint: func(messages []provider.Message) error {
+		saved = append([]provider.Message(nil), messages...)
+		return nil
+	}}
+	turn, err := a.RunTurn(context.Background(), nil, "Do the work")
+	if err != nil || turn.ToolCalls != 1 || len(p.requests) != 2 {
+		t.Fatalf("unexpected result: %+v, %v", turn, err)
+	}
+	messages := p.requests[1].Messages
+	if messages[2].Content != "check passed" || !strings.Contains(messages[3].Content, "Skipped") || messages[4].Content != "Change direction" {
+		t.Fatalf("steered request missing context: %+v", messages)
+	}
+}
+
 func TestStreamingToolCallFragmentsAreAssembled(t *testing.T) {
 	idx := 0
 	p := &eventProvider{responses: [][]provider.Event{
 		{
-			{ToolCall: &provider.ToolCall{Index: &idx, ID: "call-2", Name: "read_"}},
-			{ToolCall: &provider.ToolCall{Index: &idx, Name: "file", Arguments: json.RawMessage(`{"path":`)}},
-			{ToolCall: &provider.ToolCall{Index: &idx, Arguments: json.RawMessage(`"README.md"}`)}},
+			{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "call-2", Name: "read_"}}},
+			{ToolCalls: []provider.ToolCall{{Index: &idx, Name: "file", Arguments: json.RawMessage(`{"path":`)}}},
+			{ToolCalls: []provider.ToolCall{{Index: &idx, Arguments: json.RawMessage(`"README.md"}`)}}},
 		},
 		{{TextDelta: "done"}},
 	}}
@@ -100,7 +136,7 @@ func TestStreamingToolCallFragmentsAreAssembled(t *testing.T) {
 
 func TestMalformedArgumentsNeverExecute(t *testing.T) {
 	idx := 0
-	p := &eventProvider{responses: [][]provider.Event{{{ToolCall: &provider.ToolCall{Index: &idx, ID: "bad", Name: "x", Arguments: json.RawMessage(`{`)}}}}}
+	p := &eventProvider{responses: [][]provider.Event{{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "bad", Name: "x", Arguments: json.RawMessage(`{`)}}}}}}
 	registry, err := NewToolRegistry(ToolFunc{ToolSpec: provider.ToolSpec{Name: "x"}, Run: func(context.Context, json.RawMessage) (ToolResult, error) {
 		t.Fatal("invalid tool executed")
 		return ToolResult{}, nil

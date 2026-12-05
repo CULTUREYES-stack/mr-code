@@ -2,22 +2,32 @@ package tools
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"time"
+	"unicode/utf16"
 
-	"github.com/mohamedhajeri/mr-code/internal/agent"
-	"github.com/mohamedhajeri/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
 type Project struct {
 	Root           string
+	StateDir       string
+	TrustedEdits   bool
+	SandboxImage   string
+	GoNavigation   bool
 	ApproveCommand func(context.Context, string, string) (bool, error)
 	CommandTimeout time.Duration
 }
@@ -44,13 +54,79 @@ func tool(name, description string, props map[string]any, run func(context.Conte
 	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: name, Description: description, Parameters: obj(props)}, Run: run}
 }
 func (p *Project) Tools() []agent.Tool {
-	return []agent.Tool{
+	result := []agent.Tool{
 		tool("list_files", "List files under a project-relative path; ignores common generated directories.", map[string]any{"path": strSchema()}, p.list),
 		tool("read_file", "Read a UTF-8 text file inside the project.", map[string]any{"path": strSchema()}, p.read),
 		tool("search_files", "Search literal text in project files.", map[string]any{"query": strSchema()}, p.search),
-		tool("write_file", "Create or replace a project text file after displaying the exact path and obtaining owner approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.write),
+		tool("write_file", "Create or replace a project text file after displaying the exact path and obtaining owner approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
+		tool("edit_file", "Replace one uniquely matching passage and show the change for approval.", map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema()}, p.edit),
+		tool("project_map", "List declarations in a Git project with paths and line numbers. Use an empty filter for a general map, or a name to focus the results.", map[string]any{"filter": strSchema()}, p.projectMap),
 		tool("run_command", "Run a shell command in the project after displaying it and obtaining owner approval.", map[string]any{"command": strSchema()}, p.runCommand),
 	}
+	if p.GoNavigation {
+		integer := map[string]any{"type": "integer", "minimum": 1}
+		result = append(result, tool("go_navigation", "Find a Go definition or references (kind: definition or references) at a one-based line and byte column.", map[string]any{"path": strSchema(), "kind": strSchema(), "line": integer, "column": integer}, p.goNavigation))
+	}
+	return result
+}
+
+func (p *Project) goNavigation(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	var args struct {
+		Path, Kind   string
+		Line, Column int
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return agent.ToolResult{}, err
+	}
+	if (args.Kind != "definition" && args.Kind != "references") || args.Line < 1 || args.Column < 1 || filepath.Ext(args.Path) != ".go" {
+		return agent.ToolResult{}, errors.New("provide a Go file, a positive line and column, and definition or references")
+	}
+	path, err := p.resolve(args.Path, false)
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "gopls", args.Kind, fmt.Sprintf("%s:%d:%d", path, args.Line, args.Column))
+	cmd.Dir = p.Root
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly")
+	var buf limitedBuffer
+	buf.max = 32 << 10
+	cmd.Stdout, cmd.Stderr = &buf, &buf
+	outputErr := cmd.Run()
+	return agent.ToolResult{Content: buf.String()}, outputErr
+}
+
+func (p *Project) projectMap(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
+	var args struct{ Filter string }
+	if err := json.Unmarshal(b, &args); err != nil {
+		return agent.ToolResult{}, err
+	}
+	pattern := `^[[:space:]]*(export[[:space:]]+|pub[[:space:]]+|async[[:space:]]+|public[[:space:]]+)*(func|fn|function|def|class|struct|interface|type|trait|enum)[[:space:]]+`
+	if filter := strings.TrimSpace(args.Filter); filter != "" {
+		pattern += ".*" + regexp.QuoteMeta(filter)
+	}
+	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "grep", "-n", "-I", "-i", "-E", "-e", pattern, "--", "*.go", "*.py", "*.ts", "*.tsx", "*.js", "*.jsx", "*.rs", "*.java")
+	cmd.Dir = p.Root
+	var buf limitedBuffer
+	buf.max = 128 << 10
+	cmd.Stdout = &buf
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+		return agent.ToolResult{}, fmt.Errorf("project map requires a Git working tree: %w", err)
+	}
+	var out []string
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if line != "" {
+			out = append(out, line)
+		}
+		if len(out) == 150 {
+			out = append(out, "[Narrow the filter for more results.]")
+			break
+		}
+	}
+	return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
 }
 func obj(props map[string]any) map[string]any {
 	return map[string]any{"type": "object", "properties": props, "required": keys(props), "additionalProperties": false}
@@ -152,14 +228,30 @@ func (p *Project) read(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
 	}
-	path, err := p.resolve(a.Path, false)
+	if a.Path == "" || filepath.IsAbs(a.Path) {
+		return agent.ToolResult{}, errors.New("provide a project-relative path")
+	}
+	root, err := os.OpenRoot(p.Root)
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
+	defer root.Close()
 	if err := ctx.Err(); err != nil {
 		return agent.ToolResult{}, err
 	}
-	data, err := os.ReadFile(path)
+	info, err := root.Stat(a.Path)
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return agent.ToolResult{}, errors.New("read requires a regular file")
+	}
+	file, err := root.Open(a.Path)
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, (1<<20)+1))
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
@@ -181,8 +273,13 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	if a.Query == "" {
 		return agent.ToolResult{}, errors.New("query is required")
 	}
+	root, err := os.OpenRoot(p.Root)
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	defer root.Close()
 	var out []string
-	err := filepath.WalkDir(p.Root, func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(p.Root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -196,16 +293,21 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 			return nil
 		}
 		info, e := d.Info()
-		if e != nil || info.Size() > 1<<20 {
+		if e != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
 			return nil
 		}
-		data, e := os.ReadFile(path)
-		if e != nil || strings.ContainsRune(string(data), '\x00') {
+		rel, _ := filepath.Rel(p.Root, path)
+		file, e := root.Open(rel)
+		if e != nil {
+			return nil
+		}
+		data, e := io.ReadAll(io.LimitReader(file, (1<<20)+1))
+		file.Close()
+		if e != nil || len(data) > 1<<20 || strings.ContainsRune(string(data), '\x00') {
 			return nil
 		}
 		for i, line := range strings.Split(string(data), "\n") {
 			if strings.Contains(strings.ToLower(line), strings.ToLower(a.Query)) {
-				rel, _ := filepath.Rel(p.Root, path)
 				out = append(out, fmt.Sprintf("%s:%d:%s", rel, i+1, line))
 				if len(out) >= 200 {
 					return errStop
@@ -225,58 +327,6 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 
 var errStop = errors.New("result limit reached")
 
-func (p *Project) write(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
-	var a struct {
-		Path    string `json:"path"`
-		Content string `json:"content"`
-	}
-	if err := json.Unmarshal(b, &a); err != nil {
-		return agent.ToolResult{}, err
-	}
-	if len(a.Content) > 2<<20 {
-		return agent.ToolResult{}, errors.New("file exceeds 2 MiB write limit")
-	}
-	path, err := p.resolve(a.Path, true)
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	if p.ApproveCommand == nil {
-		return agent.ToolResult{}, errors.New("writes disabled: no owner approval handler configured")
-	}
-	ok, err := p.ApproveCommand(ctx, "write file", fmt.Sprintf("Path: %s\nBytes: %d", a.Path, len(a.Content)))
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	if !ok {
-		return agent.ToolResult{Content: "Owner denied file write", IsError: true}, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return agent.ToolResult{}, err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return agent.ToolResult{}, err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".mrcode-*")
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err = tmp.WriteString(a.Content); err != nil {
-		tmp.Close()
-		return agent.ToolResult{}, err
-	}
-	if err = tmp.Chmod(0644); err != nil {
-		tmp.Close()
-		return agent.ToolResult{}, err
-	}
-	if err = tmp.Close(); err != nil {
-		return agent.ToolResult{}, err
-	}
-	if err = os.Rename(tmp.Name(), path); err != nil {
-		return agent.ToolResult{}, err
-	}
-	return agent.ToolResult{Content: fmt.Sprintf("Wrote %s (%d bytes)", a.Path, len(a.Content))}, nil
-}
 func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var a struct {
 		Command string `json:"command"`
@@ -287,15 +337,21 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 	if strings.TrimSpace(a.Command) == "" {
 		return agent.ToolResult{}, errors.New("command is required")
 	}
-	if p.ApproveCommand == nil {
-		return agent.ToolResult{}, errors.New("commands disabled: no owner approval handler configured")
-	}
-	ok, err := p.ApproveCommand(ctx, "run command", fmt.Sprintf("Working directory: %s\nCommand: %s", p.Root, a.Command))
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	if !ok {
-		return agent.ToolResult{Content: "Owner denied command", IsError: true}, nil
+	if p.SandboxImage == "" || !p.TrustedEdits {
+		if p.ApproveCommand == nil {
+			return agent.ToolResult{}, errors.New("commands disabled: no owner approval handler configured")
+		}
+		detail := fmt.Sprintf("Working directory: %s\nCommand: %s", p.Root, a.Command)
+		if p.SandboxImage != "" {
+			detail = "Container image: " + p.SandboxImage + "\n" + detail
+		}
+		ok, err := p.ApproveCommand(ctx, "run command", detail)
+		if err != nil {
+			return agent.ToolResult{}, err
+		}
+		if !ok {
+			return agent.ToolResult{Content: "Owner denied command", IsError: true, Execution: &provider.Execution{Command: a.Command, Status: "not run"}}, nil
+		}
 	}
 	timeout := p.CommandTimeout
 	if timeout <= 0 {
@@ -303,21 +359,62 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	before := p.Workspace(runCtx)
 	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", a.Command)
+	if runtime.GOOS == "windows" {
+		script := a.Command + "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
+		units := utf16.Encode([]rune(script))
+		encoded := make([]byte, 2*len(units))
+		for i, unit := range units {
+			binary.LittleEndian.PutUint16(encoded[2*i:], unit)
+		}
+		cmd = exec.CommandContext(runCtx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
+	}
 	cmd.Dir = p.Root
+	if p.SandboxImage != "" {
+		if os.Getuid() <= 0 || strings.Contains(p.Root, ":") || strings.HasPrefix(p.SandboxImage, "-") {
+			return agent.ToolResult{}, errors.New("container mode requires a non-root macOS or Linux user, a project path without colons, and an image name")
+		}
+		name := fmt.Sprintf("mrcode-%d-%d", os.Getpid(), time.Now().UnixNano())
+		cmd = exec.CommandContext(runCtx, "docker", "run", "--rm", "--name", name, "--pull=never", "--network=none", "--read-only",
+			"--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+			"--tmpfs", "/tmp:rw,nosuid,nodev", "--env", "HOME=/tmp", "--volume", p.Root+":/workspace:rw", "--workdir", "/workspace",
+			p.SandboxImage, "/bin/sh", "-c", a.Command)
+		defer func() {
+			if runCtx.Err() != nil {
+				cleanupCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+				defer stop()
+				_ = exec.CommandContext(cleanupCtx, "docker", "rm", "-f", name).Run()
+			}
+		}()
+	}
 	var output limitedBuffer
 	output.max = 64 << 10
+	cmd.WaitDelay = 250 * time.Millisecond
 	cmd.Stdout = &output
 	cmd.Stderr = &output
 	runErr := cmd.Run()
-	content := output.String()
+	evidence := &provider.Execution{Command: a.Command, Status: "passed"}
+	result := agent.ToolResult{Content: output.String(), Execution: evidence}
 	if runCtx.Err() != nil {
-		return agent.ToolResult{Content: content}, fmt.Errorf("command stopped: %w", runCtx.Err())
+		evidence.Status = "interrupted"
+		return result, fmt.Errorf("command stopped: %w", runCtx.Err())
+	}
+	if cmd.ProcessState != nil {
+		code := cmd.ProcessState.ExitCode()
+		evidence.ExitCode = &code
 	}
 	if runErr != nil {
-		return agent.ToolResult{Content: content}, fmt.Errorf("command failed: %w", runErr)
+		evidence.Status = "failed"
+		if cmd.ProcessState == nil {
+			evidence.Status = "not run"
+		}
+		return result, fmt.Errorf("command failed: %w", runErr)
 	}
-	return agent.ToolResult{Content: content}, nil
+	if before != "" && before == p.Workspace(runCtx) {
+		evidence.Workspace = before
+	}
+	return result, nil
 }
 
 type limitedBuffer struct {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mohamedhajeri/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
 func TestStreamTextToolFragmentsAndUsage(t *testing.T) {
@@ -58,9 +58,7 @@ func TestStreamTextToolFragmentsAndUsage(t *testing.T) {
 			break
 		}
 		text.WriteString(event.TextDelta)
-		if event.ToolCall != nil {
-			fragments = append(fragments, *event.ToolCall)
-		}
+		fragments = append(fragments, event.ToolCalls...)
 		if event.FinishReason == "tool_calls" {
 			sawFinish = true
 		}
@@ -106,5 +104,53 @@ func TestHTTPErrorRedactsAPIKey(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "super-secret") {
 		t.Fatalf("credential leaked: %v", err)
+	}
+}
+
+func TestToolRoundTripWireFormat(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Messages []struct {
+				Role       string `json:"role"`
+				ToolCallID string `json:"tool_call_id"`
+				ToolCalls  []struct {
+					ID       string `json:"id"`
+					Type     string `json:"type"`
+					Function struct {
+						Name      string `json:"name"`
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode request: %v", err)
+		} else if len(request.Messages) != 2 || len(request.Messages[0].ToolCalls) != 1 {
+			t.Errorf("missing tool exchange: %+v", request)
+		} else {
+			call := request.Messages[0].ToolCalls[0]
+			if call.ID != "earlier" || call.Type != "function" || call.Function.Name != "read_file" ||
+				call.Function.Arguments != `{"path":"README.md"}` || request.Messages[1].ToolCallID != "earlier" {
+				t.Errorf("unexpected tool exchange: %+v", request)
+			}
+		}
+		fmt.Fprintln(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"one","arguments":"{}"}},{"index":1,"id":"b","function":{"name":"two","arguments":"{}"}}]}}]}`)
+	}))
+	defer server.Close()
+	client, err := New(Config{BaseURL: server.URL, Model: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.Stream(context.Background(), provider.Request{Messages: []provider.Message{
+		{Role: "assistant", ToolCalls: []provider.ToolCall{{ID: "earlier", Name: "read_file", Arguments: json.RawMessage(`{"path":"README.md"}`)}}},
+		{Role: "tool", ToolCallID: "earlier", Content: "saved result"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	event, err := stream.Next(context.Background())
+	if err != nil || len(event.ToolCalls) != 2 || event.ToolCalls[0].ID != "a" || event.ToolCalls[1].ID != "b" {
+		t.Fatalf("lost simultaneous tool calls: %+v, %v", event, err)
 	}
 }

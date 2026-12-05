@@ -1,0 +1,333 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+var mcpAlias = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)
+var mcpToolChar = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+type mcpProfile struct {
+	URL      string   `json:"url,omitempty"`
+	TokenEnv string   `json:"token_env,omitempty"`
+	Command  []string `json:"command,omitempty"`
+}
+
+type mcpConnection struct {
+	profile mcpProfile
+	session *mcp.ClientSession
+	tools   []agent.Tool
+}
+
+type mcpResult struct {
+	name       string
+	connection mcpConnection
+	err        error
+}
+
+type mcpBearer string
+
+func (token mcpBearer) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+string(token))
+	}
+	response, err := http.DefaultTransport.RoundTrip(req)
+	if err == nil {
+		response.Body = http.MaxBytesReader(nil, response.Body, 4<<20)
+	}
+	return response, err
+}
+
+func (m *model) mcpCommand(text string) tea.Cmd {
+	if m.busy || m.mcpPending {
+		m.addBlock("notice", "MCP servers", "Finish the active request before changing MCP connections.")
+		return nil
+	}
+	parts := strings.Fields(text)
+	dir := filepath.Join(m.stateDir, "mcps")
+	home, _ := os.UserHomeDir()
+	configDir, _ := os.UserConfigDir()
+	discovered := discoverMCP(m.root, home, configDir)
+	if len(parts) == 1 || (len(parts) >= 2 && (parts[1] == "list" || parts[1] == "browse")) {
+		var lines []string
+		seen := make(map[string]bool)
+		filter := ""
+		if len(parts) > 2 {
+			filter = strings.ToLower(strings.Join(parts[2:], " "))
+		}
+		files, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			m.addBlock("notice", "MCP servers", err.Error())
+			return nil
+		}
+		for _, file := range files {
+			name := strings.TrimSuffix(file.Name(), ".json")
+			if !mcpAlias.MatchString(name) || !file.Type().IsRegular() || !strings.HasSuffix(file.Name(), ".json") {
+				continue
+			}
+			seen[name] = true
+			if !strings.Contains(name, filter) {
+				continue
+			}
+			status := "disconnected"
+			if server, ok := m.mcpClients[name]; ok {
+				status = fmt.Sprintf("connected · %d tools", len(server.tools))
+			}
+			lines = append(lines, name+" · "+status)
+		}
+		for name, server := range discovered {
+			if seen[name] || !strings.Contains(strings.ToLower(name+" "+server.source), filter) {
+				continue
+			}
+			status := "discovered"
+			if server.unsupported {
+				status = "manual setup required"
+			} else if server.authRequired {
+				status = "needs Mr. Code authentication"
+			}
+			lines = append(lines, name+" · "+status+" · "+server.source)
+		}
+		sort.Strings(lines)
+		lines = append(lines, "", "/mcps show <name>", "/mcps connect <name> [URL [TOKEN_ENV]]", "/mcps auth <name> <TOKEN_ENV>", "/mcps stdio <name> [\"command\",\"arg\"]", "/mcps disconnect <name>")
+		m.addBlock("notice", "MCP servers", strings.Join(lines, "\n"))
+		return nil
+	}
+	if len(parts) < 3 || !mcpAlias.MatchString(parts[2]) {
+		m.addBlock("notice", "MCP servers", "Use /mcps to list commands. Server names use lowercase letters, digits, hyphens, and underscores.")
+		return nil
+	}
+	name := parts[2]
+	path := filepath.Join(dir, name+".json")
+	var profile mcpProfile
+	switch {
+	case parts[1] == "show" && len(parts) == 3:
+		source := path
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			server, exists := discovered[name]
+			if !exists {
+				m.addBlock("notice", "MCP servers", "No saved or installed server named "+name+".")
+				return nil
+			}
+			profile, source = server.mcpProfile, server.source
+		} else if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &profile) != nil {
+			m.addBlock("notice", "MCP servers", "Could not read the saved profile.")
+			return nil
+		}
+		destination := "Invalid endpoint"
+		if len(profile.Command) != 0 {
+			destination = "Local executable: " + filepath.Base(profile.Command[0])
+		} else if endpoint, err := url.Parse(profile.URL); err == nil && endpoint.Hostname() != "" {
+			destination = "Remote origin: " + endpoint.Scheme + "://" + endpoint.Host
+		}
+		m.addBlock("notice", "MCP server · "+name, destination+"\nSource: "+source)
+		return nil
+	case parts[1] == "disconnect" && len(parts) == 3:
+		server, ok := m.mcpClients[name]
+		if !ok {
+			m.addBlock("notice", "MCP servers", name+" is disconnected.")
+			return nil
+		}
+		delete(m.mcpClients, name)
+		m.addBlock("notice", "MCP servers", name+" disconnected.")
+		return func() tea.Msg { _ = server.session.Close(); return nil }
+	case parts[1] == "connect" && len(parts) == 3, parts[1] == "auth" && len(parts) == 4:
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			server, ok := discovered[name]
+			if !ok {
+				m.addBlock("notice", "MCP servers", "No saved or installed server named "+name+".")
+				return nil
+			}
+			if server.unsupported {
+				m.addBlock("notice", "MCP servers", name+" uses settings Mr. Code cannot reuse from "+server.source+". Configure its Streamable HTTP URL or stdio command explicitly.")
+				return nil
+			}
+			if server.authRequired && parts[1] != "auth" {
+				m.addBlock("notice", "MCP servers", name+" has separate authentication. Use /mcps auth "+name+" <TOKEN_ENV> to supply a token for Mr. Code.")
+				return nil
+			}
+			profile = server.mcpProfile
+			m.addBlock("notice", "MCP servers", "Using "+name+" from "+server.source+".")
+		} else if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &profile) != nil {
+			m.addBlock("notice", "MCP servers", "Saved server configuration is unavailable. Specify its URL or stdio command.")
+			return nil
+		}
+		if parts[1] == "auth" {
+			if profile.URL == "" {
+				m.addBlock("notice", "MCP servers", "Set local server credentials in that server's environment.")
+				return nil
+			}
+			profile.TokenEnv = parts[3]
+		}
+	case parts[1] == "connect" && (len(parts) == 4 || len(parts) == 5):
+		profile.URL = parts[3]
+		if len(parts) == 5 {
+			profile.TokenEnv = parts[4]
+		}
+	case parts[1] == "stdio" && len(parts) >= 4:
+		// Keep arguments as one JSON array so whitespace and Windows paths survive intact.
+		_, args, found := strings.Cut(text, "[")
+		if !found || json.Unmarshal([]byte("["+args), &profile.Command) != nil || len(profile.Command) == 0 {
+			m.addBlock("notice", "MCP servers", "Use /mcps stdio <name> [\"command\",\"arg\"]")
+			return nil
+		}
+	default:
+		m.addBlock("notice", "MCP servers", "Use /mcps to list commands.")
+		return nil
+	}
+	if _, ok := m.mcpClients[name]; ok {
+		m.addBlock("notice", "MCP servers", "Disconnect "+name+" before reconnecting it.")
+		return nil
+	}
+	m.mcpPending = true
+	m.addBlock("notice", "MCP servers", "Connecting "+name+"…")
+	return func() tea.Msg { return m.connectMCP(name, profile) }
+}
+
+func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
+	result := mcpResult{name: name}
+	var transport mcp.Transport
+	token := ""
+	if profile.URL != "" && len(profile.Command) == 0 {
+		endpoint, err := url.Parse(profile.URL)
+		if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" ||
+			(endpoint.Scheme != "https" && !(endpoint.Scheme == "http" && (endpoint.Hostname() == "localhost" || endpoint.Hostname() == "127.0.0.1" || endpoint.Hostname() == "::1"))) {
+			result.err = errors.New("use an HTTPS MCP URL, or HTTP on localhost, without credentials or query parameters")
+			return result
+		}
+		if profile.TokenEnv != "" {
+			if !envName.MatchString(profile.TokenEnv) {
+				result.err = errors.New("provide the environment variable name for the token")
+				return result
+			}
+			token = strings.TrimSpace(os.Getenv(profile.TokenEnv))
+			if token == "" {
+				result.err = errors.New("the MCP token environment variable is empty")
+				return result
+			}
+		}
+		transport = &mcp.StreamableClientTransport{
+			Endpoint: profile.URL, DisableStandaloneSSE: true, MaxEventSize: 1 << 20,
+			HTTPClient: &http.Client{Timeout: 45 * time.Second, Transport: mcpBearer(token), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		}
+	} else if profile.URL == "" && len(profile.Command) > 0 && profile.Command[0] != "" {
+		cmd := exec.CommandContext(m.mcpContext, profile.Command[0], profile.Command[1:]...)
+		cmd.Dir = m.root
+		cmd.Env = append(os.Environ(), "MR_CODE_API_KEY=", "OPENAI_API_KEY=", "OPENROUTER_API_KEY=")
+		transport = &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second, MaxLineLength: 1 << 20}
+	} else {
+		result.err = errors.New("configure either a Streamable HTTP URL or a stdio command")
+		return result
+	}
+	ctx, cancel := context.WithTimeout(m.mcpContext, 15*time.Second)
+	defer cancel()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "Mr. Code", Version: version}, nil).Connect(ctx, transport, nil)
+	if err != nil {
+		result.err = mcpError(err, token)
+		return result
+	}
+	connection := mcpConnection{profile: profile, session: session}
+	for tool, err := range session.Tools(ctx, nil) {
+		if err != nil {
+			result.err = mcpError(err, token)
+			break
+		}
+		original := "mcp_" + name + "_" + tool.Name
+		qualified := mcpToolChar.ReplaceAllString(original, "_")
+		if qualified != original || len(qualified) > 64 || strings.Contains(name, "_") {
+			sum := sha256.Sum256([]byte(original))
+			qualified = qualified[:min(len(qualified), 51)] + "_" + fmt.Sprintf("%x", sum[:6])
+		}
+		if len(connection.tools) == 100 {
+			result.err = errors.New("this MCP server exposes more than 100 usable tools")
+			break
+		}
+		description := []rune(ansi.Strip(tool.Description))
+		connection.tools = append(connection.tools, agent.ToolFunc{
+			ToolSpec: provider.ToolSpec{Name: qualified, Description: string(description[:min(len(description), 2048)]), Parameters: tool.InputSchema},
+			Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
+				if len(args) > 32<<10 {
+					return agent.ToolResult{}, errors.New("MCP tool arguments exceed 32 KiB")
+				}
+				if m.project.ApproveCommand == nil {
+					return agent.ToolResult{}, errors.New("MCP tool calls require owner approval")
+				}
+				ok, err := m.project.ApproveCommand(ctx, "Send MCP tool arguments", name+" · "+tool.Name+"\n"+string(args))
+				if err != nil {
+					return agent.ToolResult{}, err
+				}
+				if !ok {
+					return agent.ToolResult{Content: "Owner denied MCP tool call.", IsError: true}, nil
+				}
+				if err := ctx.Err(); err != nil {
+					return agent.ToolResult{}, err
+				}
+				ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+				defer cancel()
+				call, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool.Name, Arguments: args})
+				if err != nil {
+					return agent.ToolResult{}, mcpError(err, token)
+				}
+				var body strings.Builder
+				for _, content := range call.Content {
+					if item, ok := content.(*mcp.TextContent); ok {
+						fmt.Fprintln(&body, item.Text)
+					}
+				}
+				if call.StructuredContent != nil && body.Len() == 0 {
+					text, err := json.Marshal(call.StructuredContent)
+					if err == nil {
+						body.Write(text)
+					}
+				}
+				text := ansi.Strip(body.String())
+				if token != "" {
+					text = strings.ReplaceAll(text, token, "[redacted]")
+				}
+				if len(text) > 64<<10 {
+					text = text[:64<<10] + "\n[MCP result truncated]"
+				}
+				if text == "" {
+					text = "MCP tool returned no text or structured result."
+				}
+				return agent.ToolResult{Content: text, IsError: call.IsError}, nil
+			},
+		})
+	}
+	if result.err != nil {
+		_ = session.Close()
+		return result
+	}
+	result.connection = connection
+	return result
+}
+
+func mcpError(err error, token string) error {
+	message := ansi.Strip(err.Error())
+	if token != "" {
+		message = strings.ReplaceAll(message, token, "[redacted]")
+	}
+	return errors.New(message)
+}

@@ -1,0 +1,105 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+)
+
+func TestModelPickerConnectsFirstThenShowsPricesAndSearch(t *testing.T) {
+	m := testModel()
+	m.input.SetValue("/model")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if screen := m.View(); !strings.Contains(screen, "OpenRouter") || !strings.Contains(screen, "Ollama") {
+		t.Fatalf("missing providers: %s", screen)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.connectionStep != 3 || m.connectionDraft.BaseURL != openRouterURL || !m.catalogAfterConnect {
+		t.Fatal("a new provider did not open its connection flow")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	m.baseURL, m.apiKey = openRouterURL, "fixture"
+	var err error
+	m.client, err = openai.New(openai.Config{BaseURL: m.baseURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 90 {
+		m.modelCatalog = append(m.modelCatalog, openai.Model{ID: fmt.Sprintf("provider/model-%d", i)})
+	}
+	var priced openai.Model
+	if err := json.Unmarshal([]byte("{\"id\":\"deepseek/priced\",\"name\":\"DeepSeek Flash\",\"pricing\":{\"prompt\":\"0.00000015\",\"completion\":\"0.0000006\"}}"), &priced); err != nil {
+		t.Fatal(err)
+	}
+	m.modelCatalog = append(m.modelCatalog, priced)
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modelPickerStage != 2 {
+		t.Fatal("a connected provider did not go directly to its catalog")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("deepseek")})
+	if screen := m.View(); !strings.Contains(screen, "1 of 91") || !strings.Contains(screen, "$0.15 in / $0.6 out per 1M") {
+		t.Fatalf("search or price unavailable: %s", screen)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modelPickerStage != 0 || m.modelName != "deepseek/priced" {
+		t.Fatal("model selection did not apply")
+	}
+}
+
+func TestTerminalKeepsBordersAndScrollPosition(t *testing.T) {
+	m := testModel()
+	m.Update(tea.WindowSizeMsg{Width: 42, Height: 16})
+	var lines []string
+	for i := range 60 {
+		lines = append(lines, fmt.Sprintf("row-%02d %s", i, strings.Repeat("測", 26)))
+	}
+	m.addBlock("assistant", "A long title must fit the actual border", strings.Join(lines, "\n"))
+	assertBounds := func() {
+		t.Helper()
+		frame := strings.Split(ansi.Strip(m.View()), "\n")
+		if len(frame) > m.height {
+			t.Fatalf("rendered %d rows in %d", len(frame), m.height)
+		}
+		right := false
+		for _, line := range frame {
+			if w := lipgloss.Width(line); w > m.width {
+				t.Fatalf("overwide line (%d cells): %s", w, line)
+			}
+			if strings.HasPrefix(line, "│") {
+				if !strings.HasSuffix(line, "│") {
+					t.Fatalf("missing right border: %s", line)
+				}
+				right = true
+			}
+		}
+		if !right {
+			t.Fatal("missing box")
+		}
+	}
+	assertBounds()
+	m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	if !m.transcriptScrolled {
+		t.Fatal("page up did not leave the bottom")
+	}
+	offset := m.viewport.YOffset
+	m.addBlock("assistant", "New output", "This must stay outside the page being read.")
+	if m.viewport.YOffset != offset || strings.Contains(m.View(), "must stay outside") {
+		t.Fatal("new output moved the reader to the bottom")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	if m.transcriptScrolled || !strings.Contains(m.View(), "must stay outside") {
+		t.Fatal("Ctrl+L did not return to latest output")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 30, Height: 12})
+	m.pending = &approvalMsg{prompt: strings.Join(lines, "\n")}
+	assertBounds()
+	m.pending = nil
+	m.enterPicker(1)
+	assertBounds()
+}

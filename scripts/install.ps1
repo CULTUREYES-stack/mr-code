@@ -1,19 +1,55 @@
 $ErrorActionPreference = 'Stop'
-$Repo = if ($env:MRCODE_REPOSITORY) { $env:MRCODE_REPOSITORY } else { 'culturesouq/mr-code' }
+$Repo = if ($env:MRCODE_REPOSITORY) { $env:MRCODE_REPOSITORY } else { 'CULTUREYES-stack/mr-code' }
 $Version = if ($env:MRCODE_VERSION) { $env:MRCODE_VERSION } else { 'latest' }
 $InstallDir = if ($env:MRCODE_INSTALL_DIR) { $env:MRCODE_INSTALL_DIR } else { Join-Path $HOME '.local\bin' }
 $Api = "https://api.github.com/repos/$Repo/releases"
 $Release = if ($Version -eq 'latest') { Invoke-RestMethod "$Api/latest" } else { Invoke-RestMethod "$Api/tags/$Version" }
-$Asset = $Release.assets | Where-Object { $_.name -eq 'mrcode_windows_amd64.zip' } | Select-Object -First 1
-if (-not $Asset) { throw 'No Windows amd64 release archive found.' }
+$NativeArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+$Arch = switch ($NativeArch) {
+  'AMD64' { 'amd64' }
+  'ARM64' { 'arm64' }
+  default { throw "Unsupported Windows architecture: $NativeArch" }
+}
+$Asset = $Release.assets | Where-Object { $_.name -eq "mrcode_windows_$Arch.zip" } | Select-Object -First 1
+if (-not $Asset -and $Arch -eq 'arm64') {
+  $Asset = $Release.assets | Where-Object { $_.name -eq 'mrcode_windows_amd64.zip' } | Select-Object -First 1
+}
+if (-not $Asset) { throw "No Windows $Arch release archive found." }
+$Checksums = $Release.assets | Where-Object { $_.name -eq 'checksums.txt' } | Select-Object -First 1
+if (-not $Checksums) { throw 'Release has no checksums.txt.' }
 $Temp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $Temp | Out-Null
+$Staged = $null
 try {
-  Invoke-WebRequest $Asset.browser_download_url -OutFile (Join-Path $Temp 'release.zip')
-  Expand-Archive (Join-Path $Temp 'release.zip') -DestinationPath $Temp
+  $Archive = Join-Path $Temp 'release.zip'
+  $ChecksumFile = Join-Path $Temp 'checksums.txt'
+  Invoke-WebRequest $Asset.browser_download_url -OutFile $Archive
+  Invoke-WebRequest $Checksums.browser_download_url -OutFile $ChecksumFile
+  $Name = [regex]::Escape($Asset.name)
+  $Expected = Get-Content $ChecksumFile | ForEach-Object {
+    if ($_ -match "^([a-fA-F0-9]{64})\s+\*?$Name$") { $Matches[1] }
+  } | Select-Object -First 1
+  if (-not $Expected -or (Get-FileHash $Archive -Algorithm SHA256).Hash -ne $Expected) {
+    throw 'Release checksum verification failed.'
+  }
+  Expand-Archive $Archive -DestinationPath $Temp
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-  Copy-Item (Join-Path $Temp 'mrcode.exe') (Join-Path $InstallDir 'mrcode.exe') -Force
-  Write-Host "Installed Mr. Code to $(Join-Path $InstallDir 'mrcode.exe'). Add $InstallDir to PATH if needed."
+  $Target = Join-Path $InstallDir 'mrcode.exe'
+  $Staged = Join-Path $InstallDir ("mrcode-" + [guid]::NewGuid() + ".exe")
+  Copy-Item (Join-Path $Temp 'mrcode.exe') $Staged
+  $Candidate = & $Staged --version
+  if ($LASTEXITCODE -ne 0 -or $Candidate -notmatch '^mrcode \d+\.\d+\.\d+$') {
+    throw 'Downloaded executable did not identify itself.'
+  }
+  if (Test-Path $Target) {
+    [IO.File]::Replace($Staged, $Target, $null)
+    $Action = 'Updated'
+  } else {
+    [IO.File]::Move($Staged, $Target)
+    $Action = 'Installed'
+  }
+  Write-Host "$Action $Candidate at $Target. Add $InstallDir to PATH if needed."
 } finally {
+  if ($Staged -and (Test-Path $Staged)) { Remove-Item $Staged -Force }
   Remove-Item $Temp -Recurse -Force -ErrorAction SilentlyContinue
 }

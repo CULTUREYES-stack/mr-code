@@ -18,6 +18,13 @@ func TestProjectReadWriteApprovalAndTraversal(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
 		t.Fatal(err)
 	}
+	outsideFile := filepath.Join(outside, "secret")
+	if err := os.WriteFile(outsideFile, []byte("matches-query"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(root, "outside-link")); err != nil {
+		t.Fatal(err)
+	}
 	approved := false
 	p, err := NewProject(root, func(context.Context, string, string) (bool, error) { return approved, nil })
 	if err != nil {
@@ -33,15 +40,19 @@ func TestProjectReadWriteApprovalAndTraversal(t *testing.T) {
 	if _, err := p.read(context.Background(), json.RawMessage(`{"path":"escape/secret"}`)); err == nil {
 		t.Fatal("symlink escape accepted")
 	}
+	search, err := p.search(context.Background(), json.RawMessage(`{"query":"matches-query"}`))
+	if err != nil || search.Content != "" {
+		t.Fatalf("search reached a file outside the project: %+v %v", search, err)
+	}
 	arg := json.RawMessage(`{"path":"new.txt","content":"created"}`)
-	if _, err := p.write(context.Background(), arg); err != nil {
+	if _, err := p.edit(context.Background(), arg); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "new.txt")); !os.IsNotExist(err) {
 		t.Fatal("write occurred without approval")
 	}
 	approved = true
-	if _, err := p.write(context.Background(), arg); err != nil {
+	if _, err := p.edit(context.Background(), arg); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(root, "new.txt"))

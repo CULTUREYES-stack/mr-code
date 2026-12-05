@@ -1,0 +1,169 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"strings"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+)
+
+type pickerProvider struct{ id, label, endpoint string }
+
+var pickerProviders = []pickerProvider{
+	{"openrouter", "OpenRouter", openRouterURL},
+	{"openai", "OpenAI", openAIURL},
+	{"ollama", "Ollama", "http://127.0.0.1:11434/v1"},
+	{"custom", "Custom OpenAI-compatible provider", ""},
+}
+
+func (m *model) activePickerProvider() int {
+	for i, item := range pickerProviders {
+		if item.endpoint != "" && item.endpoint == m.baseURL {
+			return i
+		}
+	}
+	return len(pickerProviders) - 1
+}
+
+func (m *model) enterPicker(stage int) tea.Cmd {
+	m.modelPickerStage, m.modelPickerIndex = stage, 0
+	m.modelSearch = textinput.New()
+	m.modelSearch.Placeholder = "Search names or model IDs"
+	m.modelSearch.Width = max(1, m.width-8)
+	m.input.Blur()
+	if stage == 2 {
+		return m.modelSearch.Focus()
+	}
+	if m.client != nil && len(m.modelCatalog) != 0 {
+		m.modelPickerIndex = m.activePickerProvider()
+	}
+	return nil
+}
+
+func (m *model) pickerRows() []openai.Model {
+	query := strings.ToLower(strings.TrimSpace(m.modelSearch.Value()))
+	if query == "" {
+		return m.modelCatalog
+	}
+	var matches []openai.Model
+	for _, entry := range m.modelCatalog {
+		if strings.Contains(strings.ToLower(entry.ID+" "+entry.Name), query) {
+			matches = append(matches, entry)
+		}
+	}
+	return matches
+}
+
+func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
+	count := len(pickerProviders)
+	var rows []openai.Model
+	if m.modelPickerStage == 2 {
+		rows = m.pickerRows()
+		count = len(rows)
+	}
+	page := max(1, (m.height-12)/2)
+	switch key.String() {
+	case "ctrl+b", "ctrl+k":
+		if m.modelPickerStage == 2 && m.baseURL == openRouterURL {
+			m.modelPickerStage = 0
+			m.catalogAfterConnect = true
+			return m.startConnection("openrouter", key.String() == "ctrl+b")
+		}
+	case "esc", "ctrl+c":
+		if m.modelPickerStage == 2 && key.String() == "esc" {
+			return m.enterPicker(1)
+		}
+		m.modelPickerStage = 0
+		return m.input.Focus()
+	case "up":
+		m.modelPickerIndex = max(0, m.modelPickerIndex-1)
+	case "down":
+		m.modelPickerIndex = min(max(0, count-1), m.modelPickerIndex+1)
+	case "pgup":
+		m.modelPickerIndex = max(0, m.modelPickerIndex-page)
+	case "pgdown":
+		m.modelPickerIndex = min(max(0, count-1), m.modelPickerIndex+page)
+	case "enter":
+		if m.modelPickerStage == 1 {
+			choice := pickerProviders[m.modelPickerIndex]
+			if m.modelPickerIndex == m.activePickerProvider() && len(m.modelCatalog) != 0 && m.client != nil {
+				return m.enterPicker(2)
+			}
+			m.modelPickerStage = 0
+			m.catalogAfterConnect = true
+			return m.startConnection(choice.id, false)
+		}
+		if count != 0 {
+			m.selectModel(rows[m.modelPickerIndex].ID)
+			m.modelPickerStage = 0
+			return m.input.Focus()
+		}
+	default:
+		if m.modelPickerStage == 2 {
+			before := m.modelSearch.Value()
+			var cmd tea.Cmd
+			m.modelSearch, cmd = m.modelSearch.Update(key)
+			if m.modelSearch.Value() != before {
+				m.modelPickerIndex = 0
+			}
+			return cmd
+		}
+	}
+	return nil
+}
+
+func (m *model) modelPickerView(width int) string {
+	style := lipgloss.NewStyle().Bold(true).Foreground(accent)
+	var lines []string
+	page := max(1, (m.height-12)/2)
+	if m.modelPickerStage == 1 {
+		lines = append(lines, style.Render("Choose a provider"))
+		start := min(max(0, m.modelPickerIndex-page+1), max(0, len(pickerProviders)-page))
+		for i := start; i < min(len(pickerProviders), start+page); i++ {
+			item := pickerProviders[i]
+			status := " · set up"
+			if m.client != nil && i == m.activePickerProvider() {
+				status = " · current"
+			}
+			cursor := "  "
+			if i == m.modelPickerIndex {
+				cursor = "› "
+			}
+			lines = append(lines, ansi.Truncate(cursor+item.label+status, width, "…"))
+		}
+		return strings.Join(append(lines, "↑↓ choose · Enter opens · Esc closes"), "\n")
+	}
+	rows := m.pickerRows()
+	lines = append(lines, style.Render(fmt.Sprintf("Choose a model · %d of %d", len(rows), len(m.modelCatalog))), m.modelSearch.View())
+	start := min(max(0, m.modelPickerIndex-page+1), max(0, len(rows)-page))
+	for i := start; i < min(len(rows), start+page); i++ {
+		item := rows[i]
+		cursor := "  "
+		if i == m.modelPickerIndex {
+			cursor = "› "
+		}
+		lines = append(lines, ansi.Truncate(cursor+ansi.Strip(item.ID), width, "…"))
+		in, inErr := item.Pricing.Prompt.Float64()
+		out, outErr := item.Pricing.Completion.Float64()
+		detail := "Price unavailable"
+		if inErr == nil && outErr == nil && in >= 0 && out >= 0 && !math.IsInf(in*1e6, 0) && !math.IsInf(out*1e6, 0) {
+			detail = fmt.Sprintf("$%.4g in / $%.4g out per 1M", in*1e6, out*1e6)
+		}
+		if item.ContextLength > 0 {
+			detail += fmt.Sprintf(" · %d context", item.ContextLength)
+		}
+		lines = append(lines, ansi.Truncate("  "+detail, width, "…"))
+	}
+	if len(rows) == 0 {
+		lines = append(lines, "No matching models.")
+	}
+	if m.baseURL == openRouterURL && m.apiKey == "" {
+		lines = append(lines, "Ctrl+B get an API key · Ctrl+K enter a key")
+	}
+	return strings.Join(append(lines, "↑↓ / PgUp PgDn · Enter selects · Esc providers"), "\n")
+}

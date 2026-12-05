@@ -9,9 +9,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
-	"github.com/mohamedhajeri/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
 type Config struct {
@@ -20,25 +21,106 @@ type Config struct {
 }
 type Client struct{ cfg Config }
 
+type Model struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	ContextLength int    `json:"context_length"`
+	Pricing       struct {
+		Prompt     json.Number `json:"prompt"`
+		Completion json.Number `json:"completion"`
+	} `json:"pricing"`
+}
+
 func New(cfg Config) (*Client, error) {
 	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = "https://api.openai.com/v1"
 	}
-	if cfg.Model == "" {
-		return nil, errors.New("provider model is required")
-	}
 	if cfg.Client == nil {
-		cfg.Client = http.DefaultClient
+		cfg.Client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
+	}
+	endpoint, err := url.Parse(cfg.BaseURL)
+	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" ||
+		(endpoint.Scheme != "https" && (endpoint.Scheme != "http" || (cfg.APIKey != "" && endpoint.Hostname() != "localhost" && endpoint.Hostname() != "127.0.0.1" && endpoint.Hostname() != "::1"))) {
+		return nil, errors.New("enter a valid HTTPS API base URL (HTTP with a key is supported only on localhost)")
 	}
 	return &Client{cfg: cfg}, nil
+}
+
+func (c *Client) Models(ctx context.Context) ([]Model, error) {
+	if c.cfg.BaseURL == "https://openrouter.ai/api/v1" && c.cfg.APIKey != "" {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.BaseURL+"/key", nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+		check, err := c.cfg.Client.Do(req)
+		if err != nil {
+			return nil, errors.New("could not verify the OpenRouter key")
+		}
+		check.Body.Close()
+		if check.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("OpenRouter key check returned HTTP %d", check.StatusCode)
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.BaseURL+"/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	}
+	resp, err := c.cfg.Client.Do(req)
+	if err != nil {
+		return nil, errors.New("could not reach the provider")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("provider returned HTTP %d while listing models", resp.StatusCode)
+	}
+	var list struct {
+		Data []Model `json:"data"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&list) != nil || list.Data == nil {
+		return nil, errors.New("provider did not return a model list")
+	}
+	var models []Model
+	for _, model := range list.Data {
+		if model.ID != "" {
+			models = append(models, model)
+		}
+	}
+	return models, nil
 }
 func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Stream, error) {
 	model := req.Model
 	if model == "" {
 		model = c.cfg.Model
 	}
-	body := map[string]any{"model": model, "messages": req.Messages, "stream": true, "stream_options": map[string]any{"include_usage": true}}
+	if model == "" {
+		return nil, errors.New("choose a provider model before sending a prompt")
+	}
+	messages := make([]map[string]any, 0, len(req.Messages))
+	for _, msg := range req.Messages {
+		wire := map[string]any{"role": msg.Role}
+		if msg.Content != "" || len(msg.ToolCalls) == 0 {
+			wire["content"] = msg.Content
+		}
+		if msg.ToolCallID != "" {
+			wire["tool_call_id"] = msg.ToolCallID
+		}
+		if len(msg.ToolCalls) > 0 {
+			calls := make([]map[string]any, 0, len(msg.ToolCalls))
+			for _, call := range msg.ToolCalls {
+				calls = append(calls, map[string]any{"id": call.ID, "type": "function", "function": map[string]string{"name": call.Name, "arguments": string(call.Arguments)}})
+			}
+			wire["tool_calls"] = calls
+		}
+		messages = append(messages, wire)
+	}
+	body := map[string]any{"model": model, "messages": messages, "stream": true, "stream_options": map[string]any{"include_usage": true}}
 	if len(req.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(req.Tools))
 		for _, t := range req.Tools {
@@ -107,10 +189,7 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 			return provider.Event{}, err
 		}
 		line, err := s.reader.ReadString('\n')
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return provider.Event{}, io.EOF
-			}
+		if err != nil && (!errors.Is(err, io.EOF) || line == "") {
 			return provider.Event{}, err
 		}
 		line = strings.TrimSpace(line)
@@ -134,13 +213,11 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 			if fr := ch.Choices[0].FinishReason; fr != nil {
 				event.FinishReason = *fr
 			}
-			if len(d.ToolCalls) > 0 {
-				index := d.ToolCalls[0].Index
-				event.ToolCall = &provider.ToolCall{Index: &index, ID: d.ToolCalls[0].ID, Name: d.ToolCalls[0].Function.Name, Arguments: json.RawMessage(d.ToolCalls[0].Function.Arguments)}
-				return event, nil
+			for _, call := range d.ToolCalls {
+				event.ToolCalls = append(event.ToolCalls, provider.ToolCall{Index: &call.Index, ID: call.ID, Name: call.Function.Name, Arguments: json.RawMessage(call.Function.Arguments)})
 			}
 		}
-		if event.TextDelta != "" || event.FinishReason != "" || event.Usage != nil {
+		if event.TextDelta != "" || len(event.ToolCalls) != 0 || event.FinishReason != "" || event.Usage != nil {
 			return event, nil
 		}
 	}

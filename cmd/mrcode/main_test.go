@@ -1,20 +1,24 @@
 package main
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/mohamedhajeri/mr-code/internal/provider"
 )
 
 func testModel() model {
 	input := textarea.New()
 	input.SetHeight(3)
 	v := viewport.New(80, 20)
-	return model{modelName: "test-model", root: "/tmp/project", input: input, viewport: v, width: 80, height: 24, status: "Ready", transcript: "", streamQueue: make(chan uiEvent, 8), approvalQueue: make(chan approvalMsg)}
+	return model{modelName: "test-model", root: "/tmp/project", input: input, viewport: v, width: 80, height: 24, status: "Ready", apiStatus: "Setup required", streamQueue: make(chan tea.Msg, 8), approvalQueue: make(chan approvalMsg)}
 }
 func TestTUILayoutShowsProjectComposerAndStatus(t *testing.T) {
 	m := testModel()
@@ -70,4 +74,97 @@ func TestNarrowTerminalViewDoesNotPanic(t *testing.T) {
 	m.height = 10
 	m.viewport = viewport.New(20, 3)
 	_ = m.View()
+}
+
+func TestSlashCommandPickerFiltersAndShowsActions(t *testing.T) {
+	m := testModel()
+	m.input.SetValue("/m")
+	m.updateCommandPicker()
+	if !m.showCommands || len(m.commandMatches) != 2 {
+		t.Fatalf("expected model and mcp suggestions, got %#v", m.commandMatches)
+	}
+	view := m.View()
+	if !strings.Contains(view, "/model") || !strings.Contains(view, "/mcp") {
+		t.Fatalf("slash suggestions absent: %s", view)
+	}
+}
+
+func TestToolOutputIsCollapsedWithPreviewAndToggle(t *testing.T) {
+	m := testModel()
+	m.handleEvent(uiEvent{kind: "result", call: provider.ToolCall{Name: "read_file"}, text: "first line\nmore output"})
+	view := m.View()
+	if !strings.Contains(view, "Collapsed") && !strings.Contains(view, "collapsed") {
+		t.Fatalf("tool output should start folded: %s", view)
+	}
+	if !strings.Contains(view, "first line") {
+		t.Fatalf("collapsed preview missing: %s", view)
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	if !strings.Contains(m.viewport.View(), "more output") {
+		t.Fatalf("tool output did not expand: %s", m.viewport.View())
+	}
+}
+
+func TestSlashModelCommandChangesModelForNextTurn(t *testing.T) {
+	m := testModel()
+	m.input.SetValue("/model openrouter/new-model")
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := updated.(*model).modelName; got != "openrouter/new-model" {
+		t.Fatalf("model not updated: %q", got)
+	}
+	if m.agent != nil {
+		t.Fatal("test fixture unexpectedly initialized agent")
+	}
+}
+
+func TestConnectChecksProviderAndKeepsLastWorkingConnection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+			t.Errorf("unexpected probe: %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer fixture-key" {
+			http.Error(w, "rejected", http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"id":"working-model"}]}`)
+	}))
+	defer server.Close()
+
+	m := testModel()
+	m.agent = &agent.Agent{}
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	for _, key := range []string{"fixture-key", "bad-key"} {
+		m.input.SetValue("/connect")
+		m.Update(enter)
+		m.connectionInput.SetValue(server.URL + "/v1")
+		m.Update(enter)
+		m.connectionInput.SetValue("working-model")
+		m.Update(enter)
+		m.connectionInput.SetValue(key)
+		if strings.Contains(m.View(), key) {
+			t.Fatal("API key visible in connection form")
+		}
+		_, cmd := m.Update(enter)
+		if !strings.Contains(m.View(), "Checking") {
+			t.Fatal("API check is missing from status")
+		}
+		batch, ok := cmd().(tea.BatchMsg)
+		if !ok {
+			t.Fatal("expected connection request")
+		}
+		var received bool
+		for _, work := range batch {
+			if result, ok := work().(connectionMsg); ok {
+				m.Update(result)
+				received = true
+			}
+		}
+		if !received || m.client == nil || m.agent.Provider != m.client ||
+			m.modelName != "working-model" || len(m.models) != 1 || !strings.Contains(m.View(), "API Connected") {
+			t.Fatalf("working provider missing: %s", m.View())
+		}
+	}
+	if !strings.Contains(m.transcript, "Authentication failed") || strings.Contains(m.transcript, "bad-key") {
+		t.Fatalf("connection error not shown safely: %s", m.transcript)
+	}
 }
