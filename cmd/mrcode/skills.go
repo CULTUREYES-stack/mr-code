@@ -109,6 +109,9 @@ func (m *model) skills(parts []string) (string, error) {
 		}
 		if parts[1] == "use" {
 			m.activeSkill = body
+			if m.busy {
+				return "Active from your next turn: " + parts[2] + " · " + location.source, nil
+			}
 			return "Active for this session: " + parts[2] + " · " + location.source, nil
 		}
 		return ansi.Strip(body), nil

@@ -2,6 +2,7 @@
 
 ## Project continuity
 
+- Use `/new` to start a conversation, `/sessions` to browse previous conversations, or `/resume` to open the most recent one. A continued conversation is saved separately so the earlier copy stays available.
 - Lock `REQUIREMENTS.md`, `DESIGN.md`, and `TASKS.md` from the project root with `/lock`, or lock a single file with `/lock path/to/blueprint.md`. Use `/unlock` before locking a revised snapshot. Each request gets the locked content and the current root instructions (`AGENTS.md`, with `CLAUDE.md` and `GEMINI.md` as fallbacks).
 - Send a message during a run to steer it before the next tool, or press Esc to stop. Start `mrcode -c` from the same project directory to reopen its latest session, then send a message to continue. Completed tool results are saved locally. If a run stopped before a result was recorded, Mr. Code shows the outcome as unknown. Use `/diff` to inspect changes against Git HEAD, including new files that Git does not ignore.
 - Sessions are saved in the operating system's user configuration directory. They contain conversation and tool output. The provider connection is configured separately, so you can resume with a different model.
@@ -16,6 +17,8 @@
 Open `/skills` to search project and device skills in a dedicated panel. Use Enter to read the selected skill or Ctrl+K to edit its activation command inside the panel. Discovery includes `skills.md`, standard `SKILL.md` directories under `.agents/skills`, and supported Codex, Claude Code, Cursor, and GitHub Copilot paths. Use `project` for the root file and `/skills off` to clear the active skill.
 
 Open `/mcps` to search saved profiles and discover existing servers from supported project and device configs, including Codex, Claude Code, Cursor, VS Code, Copilot CLI, and OpenCode. Use Enter to see where a server came from, or Ctrl+K to edit and run its setup, connect, or disconnect command inside the MCP panel. Discovery only reads configuration.
+
+You can browse and inspect skills and servers while the model is working. A skill you activate or a server you connect during a turn is available from the next turn.
 
 - `/mcps connect docs https://example.com/mcp DOCS_MCP_TOKEN` connects to a Streamable HTTP server. Set the token in that environment variable first, or omit the variable for a server without authentication.
 - `/mcps stdio tools ["my-mcp-server","--flag"]` starts a local server. The command must already be installed. Commands and arguments are saved with the profile, so put credentials in the server's environment instead of the argument array.

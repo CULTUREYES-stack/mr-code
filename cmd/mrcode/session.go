@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -189,41 +190,64 @@ func (m *model) commandEvidence() string {
 	return strings.Join(lines, "\n\n")
 }
 
-func (m *model) resume() error {
+type savedSession struct {
+	id      string
+	updated time.Time
+}
+
+func (m *model) savedSessions() ([]savedSession, error) {
 	files, err := os.ReadDir(m.stateDir)
 	if errors.Is(err, os.ErrNotExist) {
-		return errors.New("no saved session for this project")
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var path string
-	var updated time.Time
+	var sessions []savedSession
 	for _, file := range files {
 		if !file.Type().IsRegular() || !strings.HasPrefix(file.Name(), "session-") || filepath.Ext(file.Name()) != ".json" {
 			continue
 		}
 		info, err := file.Info()
-		if err != nil {
-			return err
-		}
-		if !info.ModTime().Before(updated) {
-			path, updated = filepath.Join(m.stateDir, file.Name()), info.ModTime()
+		if err == nil {
+			sessions = append(sessions, savedSession{strings.TrimSuffix(file.Name(), ".json"), info.ModTime()})
 		}
 	}
-	if path == "" {
-		return errors.New("no saved session for this project")
-	}
-	data, err := os.ReadFile(path)
+	sort.SliceStable(sessions, func(i, j int) bool { return sessions[i].updated.After(sessions[j].updated) })
+	return sessions, nil
+}
+
+func (m *model) resume(names ...string) error {
+	sessions, err := m.savedSessions()
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(data, &m.messages); err != nil {
-		return fmt.Errorf("read saved session: %w", err)
+	for _, session := range sessions {
+		path := filepath.Join(m.stateDir, session.id+".json")
+		if len(names) > 0 && names[0] != session.id {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var messages []provider.Message
+		if err := json.Unmarshal(data, &messages); err != nil {
+			return fmt.Errorf("read saved session: %w", err)
+		}
+		m.messages = messages
+		m.sessionPath = ""
+		m.restoreTranscript()
+		if m.width != 0 {
+			m.refreshTranscript()
+		}
+		m.status = "Session resumed"
+		return nil
 	}
-	m.restoreTranscript()
-	m.status = "Session resumed"
-	return nil
+	if len(names) > 0 {
+		return errors.New("no matching session for this project; use /sessions")
+	}
+	return errors.New("no saved session for this project")
 }
 
 func (m *model) restoreTranscript() {
@@ -284,7 +308,7 @@ func projectText(root *os.Root, names []string, fallback bool) (string, error) {
 	return contents.String(), nil
 }
 
-func (m *model) turnInstructions(ctx context.Context) (string, error) {
+func (m *model) turnInstructions(ctx context.Context, activeSkill string) (string, error) {
 	root, err := os.OpenRoot(m.root)
 	if err != nil {
 		return "", err
@@ -316,8 +340,8 @@ func (m *model) turnInstructions(ctx context.Context) (string, error) {
 	if instructions != "" {
 		note += "\n\nProject instructions\n" + instructions
 	}
-	if m.activeSkill != "" {
-		note += "\n\nProject skill selected by the owner. It provides guidance and does not change tool permissions.\n" + m.activeSkill
+	if activeSkill != "" {
+		note += "\n\nProject skill selected by the owner. It provides guidance and does not change tool permissions.\n" + activeSkill
 	}
 	if len(status) > 0 {
 		note += "\n\nCurrent git status\n" + string(status)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -67,12 +68,19 @@ type slashCommand struct{ Name, Description string }
 
 var slashCommands = []slashCommand{
 	{"help", "Show commands and keyboard shortcuts"},
-	{"clear", "Clear this conversation"},
+	{"new", "Start a new conversation and keep earlier sessions"},
+	{"clear", "Start a new conversation"},
+	{"sessions", "Browse saved conversations for this project"},
+	{"resume", "Resume the latest conversation or open one by ID"},
+	{"cancel", "Stop the current model turn"},
 	{"connect", "Connect OpenRouter, OpenAI, Ollama, or a custom provider"},
 	{"providers", "Show provider shortcuts and sign-in options"},
 	{"remember", "Save the current provider credential securely"},
 	{"status", "Show the API connection and installed version"},
+	{"usage", "Show model token use and reported cost"},
 	{"model", "Browse provider models or set a review model"},
+	{"models", "Browse provider models"},
+	{"update", "Check for an update and show how to install it"},
 	{"lock", "Lock the project blueprint"},
 	{"unlock", "Unlock the project blueprint"},
 	{"diff", "Show the current tracked changes"},
@@ -86,7 +94,9 @@ var slashCommands = []slashCommand{
 	{"import", "Open a Mr. Code handoff file in this project"},
 	{"skills", "List, inspect, or activate project skills"},
 	{"mcps", "List, connect, or disconnect MCP servers"},
+	{"mcp", "Browse and manage MCP servers"},
 	{"quit", "Exit Mr. Code"},
+	{"exit", "Exit Mr. Code"},
 }
 
 type model struct {
@@ -102,6 +112,7 @@ type model struct {
 	blueprintLocked            bool
 	client                     *openai.Client
 	apiStatus, updateVersion   string
+	updateInstalled            bool
 	checking                   bool
 	connectionStep             int
 	connectionInput            textinput.Model
@@ -333,7 +344,7 @@ func (m *model) Init() tea.Cmd {
 	if m.client != nil {
 		check = m.checkConnection(openai.Config{}, false)
 	}
-	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, checkUpdate)
+	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, func() tea.Msg { return checkUpdate(false) })
 }
 
 func (m *model) checkConnection(config openai.Config, switchProvider bool) tea.Cmd {
@@ -411,7 +422,33 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		return m, nil
 	case updateMsg:
-		m.updateVersion = string(msg)
+		if m.updateInstalled {
+			return m, nil
+		}
+		if msg.err == nil {
+			m.updateVersion = msg.tag
+		}
+		if msg.requested {
+			body := "Mr. Code " + version + " is up to date."
+			switch {
+			case msg.err != nil:
+				body = msg.err.Error()
+			case msg.tag != "" && runtime.GOOS == "windows":
+				body = msg.tag + " is available. Close Mr. Code and follow the Windows update instructions at " + installGuide
+			case msg.tag != "":
+				body = msg.tag + " is available. Run /update install, then restart Mr. Code."
+			}
+			m.addBlock("notice", "Update", body)
+		}
+		return m, nil
+	case updateInstalledMsg:
+		if msg.err != nil {
+			m.addBlock("notice", "Update failed", msg.err.Error()+"\nTry mrcode update from your regular shell.")
+		} else {
+			m.updateInstalled = true
+			m.updateVersion = ""
+			m.addBlock("notice", "Update installed", "Type /quit and start mrcode again to use the new version.")
+		}
 		return m, nil
 	case connectionMsg:
 		m.checking = false
@@ -723,7 +760,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				}
 				return m, tea.Quit
 			}
-			if text == "/clear" {
+			if text == "/clear" || text == "/new" || text == "/reset" {
 				if m.busy {
 					m.status = "Wait for the current turn to finish before clearing"
 					return m, nil
@@ -740,6 +777,70 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				parts := strings.Fields(text)
 				command := strings.TrimPrefix(parts[0], "/")
 				switch command {
+				case "cancel":
+					if m.cancelTurn != nil {
+						m.cancelTurn()
+						m.cancelRequested = true
+						m.status = "Cancelling · Ctrl+C exits"
+					} else {
+						m.addBlock("notice", "Cancel", "There is no active turn.")
+					}
+					return m, nil
+				case "sessions":
+					sessions, err := m.savedSessions()
+					if err != nil || len(sessions) == 0 {
+						body := "Your conversations will appear here after you send a message."
+						if err != nil {
+							body = err.Error()
+						}
+						m.addBlock("notice", "Sessions", body)
+						return m, nil
+					}
+					m.extensionChoices = nil
+					for _, session := range sessions {
+						detail := session.updated.Local().Format("Jan 2, 2006 at 15:04")
+						if filepath.Base(m.sessionPath) == session.id+".json" {
+							detail += " · current"
+						}
+						m.extensionChoices = append(m.extensionChoices, extensionChoice{name: session.id, detail: detail})
+					}
+					return m, m.enterPicker(5)
+				case "resume":
+					if m.busy {
+						m.addBlock("notice", "Resume", "Finish or cancel the current turn before switching conversations.")
+						return m, nil
+					}
+					if err := m.resume(parts[1:]...); err != nil {
+						m.addBlock("notice", "Resume", err.Error())
+					}
+					return m, nil
+				case "update":
+					if m.updateInstalled {
+						m.addBlock("notice", "Update installed", "Type /quit and start mrcode again.")
+						return m, nil
+					}
+					if len(parts) == 1 {
+						m.addBlock("notice", "Update", "Checking for the latest release…")
+						return m, func() tea.Msg { return checkUpdate(true) }
+					}
+					if len(parts) != 2 || parts[1] != "install" {
+						m.addBlock("notice", "Update", "Use /update to check or /update install to install the latest release.")
+						return m, nil
+					}
+					if m.busy {
+						m.addBlock("notice", "Update", "Finish or cancel the current turn before installing an update.")
+						return m, nil
+					}
+					if runtime.GOOS == "windows" {
+						m.addBlock("notice", "Update", "Close Mr. Code and follow the Windows update instructions at "+installGuide)
+						return m, nil
+					}
+					executable, err := os.Executable()
+					if err != nil {
+						m.addBlock("notice", "Update failed", err.Error())
+						return m, nil
+					}
+					return m, tea.ExecProcess(exec.Command(executable, "update"), func(err error) tea.Msg { return updateInstalledMsg{err} })
 				case "rewind":
 					if m.busy {
 						m.status = "Stop or finish the current turn first"
@@ -847,7 +948,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					m.addBlock("notice", "Fresh context", note+"\n\n"+proof)
 					return m, nil
 				case "review":
-					if m.busy || m.client == nil || m.checking || m.mcpPending || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
+					if m.busy || m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
 						m.status = "Connect a provider and finish the current turn before review"
 						return m, nil
 					}
@@ -946,7 +1047,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						m.addBlock("notice", "Provider saved", "This project will reload the credential from the system credential store. Environment credentials take precedence.")
 					}
 					return m, nil
-				case "status":
+				case "status", "usage":
 					endpoint, _ := url.Parse(m.baseURL)
 					host := ""
 					if endpoint != nil {
@@ -961,7 +1062,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					}
 					release := version
 					if m.updateVersion != "" {
-						release += " · update " + m.updateVersion + " available · run mrcode update"
+						release += " · update " + m.updateVersion + " available · type /update"
 					}
 					reviewModel := m.reviewModel
 					if reviewModel == "" {
@@ -976,7 +1077,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					}
 					m.addBlock("notice", "Commands", strings.Join(lines, "\n")+"\n\nEnter sends · Ctrl+J adds a line · Ctrl+C cancels/quits · PgUp/PgDn scroll · Ctrl+L latest")
 					return m, nil
-				case "model":
+				case "model", "models":
 					if len(parts) >= 2 && parts[1] == "review" {
 						if len(parts) != 3 || m.client == nil || m.busy || m.checking {
 							m.addBlock("notice", "Review model", "With a provider connected and idle, use /model review <id> or /model review default.")
@@ -996,7 +1097,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						return m, nil
 					}
 					if len(parts) == 1 {
-						if m.busy || m.checking || m.mcpPending {
+						if m.busy || m.checking {
 							m.status = "Wait for the active request before choosing a model"
 							return m, nil
 						}
@@ -1023,10 +1124,6 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					}
 					return m, nil
 				case "skill", "skills":
-					if m.busy {
-						m.status = "Stop or finish the current turn before changing skills"
-						return m, nil
-					}
 					browse := len(parts) == 1 || parts[1] == "browse"
 					if len(parts) == 1 {
 						parts = append(parts, "browse")
@@ -1070,7 +1167,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				}
 				return m, nil
 			}
-			if m.client == nil || m.checking || m.mcpPending || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
+			if m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
 				m.input.SetValue(text)
 				m.input.CursorEnd()
 				if m.baseURL == openRouterURL && m.apiKey == "" {
@@ -1104,6 +1201,14 @@ func (m *model) runTurn(text string) tea.Cmd {
 	m.turnStarted = time.Now()
 	m.steer = make(chan string, 16)
 	history, steer, review := m.messages, m.steer, m.reviewing
+	activeSkill := m.activeSkill
+	var toolset []agent.Tool
+	if !review && len(m.mcpClients) > 0 {
+		toolset = m.project.Tools()
+		for _, server := range m.mcpClients {
+			toolset = append(toolset, server.tools...)
+		}
+	}
 	return func() tea.Msg {
 		defer cancel()
 		work := *m.agent
@@ -1121,12 +1226,8 @@ func (m *model) runTurn(text string) tea.Cmd {
 				return nil
 			}
 			text += "\n\nProject diff (including unignored new files):\n" + diff + "\n\n" + m.commandEvidence()
-		} else if len(m.mcpClients) > 0 {
-			tools := m.project.Tools()
-			for _, server := range m.mcpClients {
-				tools = append(tools, server.tools...)
-			}
-			registry, err := agent.NewToolRegistry(tools...)
+		} else if len(toolset) > 0 {
+			registry, err := agent.NewToolRegistry(toolset...)
 			if err != nil {
 				m.streamQueue <- turnDoneMsg{err: err}
 				return nil
@@ -1134,7 +1235,7 @@ func (m *model) runTurn(text string) tea.Cmd {
 			work.Tools = registry
 		}
 		var turn agent.Turn
-		instructions, err := m.turnInstructions(ctx)
+		instructions, err := m.turnInstructions(ctx, activeSkill)
 		if err == nil {
 			work.Instructions = instructions
 			turn, err = work.RunTurn(ctx, history, text)
@@ -1342,12 +1443,10 @@ func (m *model) View() string {
 	if m.blueprintLocked {
 		status += " · Blueprint locked"
 	}
-	if m.updateVersion != "" {
-		update := "mrcode update"
-		if runtime.GOOS == "windows" {
-			update = "PowerShell installer"
-		}
-		status = "Update " + m.updateVersion + " · " + update + "   │   " + status
+	if m.updateInstalled {
+		status = "Update installed · restart Mr. Code   │   " + status
+	} else if m.updateVersion != "" {
+		status = "Update " + m.updateVersion + " · type /update   │   " + status
 	}
 	footer := mutedStyle.Render(ansi.Truncate(status, width, "…"))
 	panel := m.panel()

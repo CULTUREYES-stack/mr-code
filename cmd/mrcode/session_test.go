@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -18,6 +19,41 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 )
+
+func TestSessionPickerOpensTheSelectedConversation(t *testing.T) {
+	m := testModel()
+	m.stateDir = t.TempDir()
+	base := time.Now()
+	for index, id := range []string{"session-earlier", "session-later"} {
+		path := filepath.Join(m.stateDir, id+".json")
+		if err := os.WriteFile(path, []byte(`[{"role":"user","content":"`+id+`"}]`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		updated := base.Add(time.Duration(index) * time.Second)
+		if err := os.Chtimes(path, updated, updated); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	m.input.SetValue("/resume")
+	m.Update(enter)
+	if len(m.messages) != 1 || m.messages[0].Content != "session-later" {
+		t.Fatal("resume did not open the latest saved conversation")
+	}
+	m.input.SetValue("/new")
+	m.Update(enter)
+	if m.sessionPath != "" || len(m.messages) != 0 {
+		t.Fatal("new conversation retained the old history")
+	}
+	m.input.SetValue("/sessions")
+	m.Update(enter)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("earlier")})
+	m.Update(enter)
+	if m.modelPickerStage != 0 || m.sessionPath != "" ||
+		len(m.messages) != 1 || m.messages[0].Content != "session-earlier" {
+		t.Fatalf("wrong session opened: %s %+v", m.sessionPath, m.messages)
+	}
+}
 
 func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
 	m := testModel()

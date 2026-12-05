@@ -107,7 +107,7 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 	page := max(1, (m.height-12)/2)
 	switch key.String() {
 	case "ctrl+b", "ctrl+k":
-		if m.modelPickerStage > 2 && key.String() == "ctrl+k" {
+		if (m.modelPickerStage == 3 || m.modelPickerStage == 4) && key.String() == "ctrl+k" {
 			text := "/skills "
 			if m.modelPickerStage == 4 {
 				text = "/mcps "
@@ -180,6 +180,20 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 				m.mcpCommand("/mcps show " + choice.name)
 				return nil
 			}
+			if stage == 5 {
+				if m.busy {
+					m.extensionDetail = "Finish or cancel the current turn before switching conversations."
+					m.extensionOffset = 0
+					return nil
+				}
+				if err := m.resume(choices[m.modelPickerIndex].name); err != nil {
+					m.extensionDetail = err.Error()
+					m.extensionOffset = 0
+					return nil
+				}
+				m.modelPickerStage = 0
+				return m.input.Focus()
+			}
 			m.modelPickerStage = 0
 			m.selectModel(rows[m.modelPickerIndex].ID)
 			if m.baseURL == openRouterURL && m.apiKey == "" {
@@ -247,8 +261,11 @@ func (m *model) modelPickerView(width int) string {
 	}
 	if m.modelPickerStage > 2 {
 		heading := "Browse skills"
-		if m.modelPickerStage == 4 {
+		switch m.modelPickerStage {
+		case 4:
 			heading = "Browse MCP servers"
+		case 5:
+			heading = "Saved sessions"
 		}
 		if m.extensionEditing {
 			return style.Render(heading) + "\n" + m.extensionInput.View() + "\nEnter runs command · Esc returns to list"
@@ -263,10 +280,20 @@ func (m *model) modelPickerView(width int) string {
 			}
 			lines = append(lines, ansi.Truncate(cursor+ansi.Strip(rows[i].name+" · "+rows[i].detail), width, "…"))
 		}
-		if len(rows) > 0 {
+		if len(rows) > 0 && m.modelPickerStage != 5 {
 			lines = append(lines, ansi.Truncate("Next: "+rows[m.modelPickerIndex].action, width, "…"))
-		} else {
-			lines = append(lines, "No matches.")
+		} else if len(rows) == 0 {
+			message := "No matches."
+			if len(m.extensionChoices) == 0 && m.modelPickerStage == 3 {
+				message = "No skills found. Add skills.md or .agents/skills/<name>/SKILL.md."
+			}
+			if len(m.extensionChoices) == 0 && m.modelPickerStage == 4 {
+				message = "No servers found. Press Ctrl+K to enter a setup command."
+			}
+			lines = append(lines, message)
+		}
+		if m.modelPickerStage == 5 {
+			return strings.Join(append(lines, "↑↓ choose · Enter resumes · Esc back"), "\n")
 		}
 		return strings.Join(append(lines, "↑↓ choose · Enter details · Ctrl+K edit command · Esc back"), "\n")
 	}

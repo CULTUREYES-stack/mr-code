@@ -13,62 +13,78 @@ import (
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/scripts"
-	tea "github.com/charmbracelet/bubbletea"
 )
 
-type updateMsg string
+const installGuide = "https://github.com/CULTUREYES-stack/mr-code#install-or-update"
 
-func checkUpdate() tea.Msg {
+type updateMsg struct {
+	tag       string
+	requested bool
+	err       error
+}
+type updateInstalledMsg struct{ err error }
+
+func checkUpdate(requested bool) updateMsg {
+	result := updateMsg{requested: requested}
 	var current, latest [3]int
 	if n, _ := fmt.Sscanf(version, "%d.%d.%d", &current[0], &current[1], &current[2]); n != 3 ||
 		version != fmt.Sprintf("%d.%d.%d", current[0], current[1], current[2]) {
-		return updateMsg("")
+		result.err = errors.New("This build has no release version. Install an official build from " + installGuide)
+		return result
 	}
 	cacheDir, err := os.UserCacheDir()
-	if err != nil {
-		return updateMsg("")
+	if err != nil && !requested {
+		return result
 	}
 	cache := filepath.Join(cacheDir, "mrcode", "latest")
 	var tag string
-	if info, err := os.Stat(cache); err == nil && info.Size() < 100 && time.Since(info.ModTime()) < 10*time.Minute {
+	if info, err := os.Stat(cache); !requested && cacheDir != "" && err == nil && info.Size() < 100 && time.Since(info.ModTime()) < 10*time.Minute {
 		data, _ := os.ReadFile(cache)
 		tag = string(data)
 	} else {
 		client := http.Client{Timeout: 4 * time.Second}
 		resp, err := client.Get("https://api.github.com/repos/CULTUREYES-stack/mr-code/releases/latest")
 		if err != nil {
-			return updateMsg("")
+			result.err = fmt.Errorf("could not check GitHub: %w", err)
+			return result
 		}
 		defer resp.Body.Close()
 		var release struct {
 			Tag string `json:"tag_name"`
 		}
-		if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&release) != nil {
-			return updateMsg("")
+		if resp.StatusCode != http.StatusOK {
+			result.err = fmt.Errorf("GitHub returned HTTP %d. Try /update again later.", resp.StatusCode)
+			return result
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&release); err != nil {
+			result.err = errors.New("GitHub returned an invalid release response.")
+			return result
 		}
 		tag = release.Tag
-		if len(tag) < 100 && os.MkdirAll(filepath.Dir(cache), 0700) == nil {
+		if cacheDir != "" && len(tag) < 100 && os.MkdirAll(filepath.Dir(cache), 0700) == nil {
 			_ = os.WriteFile(cache, []byte(tag), 0600)
 		}
 	}
 	if n, _ := fmt.Sscanf(tag, "v%d.%d.%d", &latest[0], &latest[1], &latest[2]); n != 3 ||
 		tag != fmt.Sprintf("v%d.%d.%d", latest[0], latest[1], latest[2]) {
-		return updateMsg("")
+		result.err = errors.New("GitHub did not report a stable release version.")
+		return result
 	}
 	for i, part := range latest {
 		if part > current[i] {
-			return updateMsg(tag)
+			result.tag = tag
+			return result
 		}
 		if part < current[i] {
 			break
 		}
 	}
-	return updateMsg("")
+	return result
 }
 
 func installUpdate() error {
 	if runtime.GOOS == "windows" {
-		return errors.New("close Mr. Code and follow the Windows PowerShell update instructions at https://github.com/CULTUREYES-stack/mr-code#install-or-update")
+		return errors.New("close Mr. Code and follow the Windows PowerShell update instructions at " + installGuide)
 	}
 	executable, err := os.Executable()
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -196,5 +197,21 @@ func TestUnknownSlashCommandStaysLocal(t *testing.T) {
 	if cmd != nil || m.busy || len(m.messages) != 0 ||
 		!strings.Contains(m.transcript, "Try /model") {
 		t.Fatalf("expected a local /model suggestion, got %s", m.transcript)
+	}
+}
+
+func TestUpdateNoticeShowsAnInAppAction(t *testing.T) {
+	m := testModel()
+	m.Update(updateMsg{tag: "v9.0.0", requested: true})
+	next := "/update install"
+	if runtime.GOOS == "windows" {
+		next = installGuide
+	}
+	if !strings.Contains(m.View(), "type /update") || !strings.Contains(m.transcript, next) {
+		t.Fatal("the updater must show the next action")
+	}
+	m.Update(updateInstalledMsg{})
+	if !m.updateInstalled || m.updateVersion != "" || !strings.Contains(m.transcript, "start mrcode again") {
+		t.Fatal("the updater must show how to restart")
 	}
 }

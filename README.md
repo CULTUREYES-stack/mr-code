@@ -31,7 +31,7 @@ $installer = Invoke-RestMethod 'https://raw.githubusercontent.com/CULTUREYES-sta
 
 The default location is `$HOME\.local\bin\mrcode.exe`. Add its directory to your user PATH and open a new terminal if needed. Repeat the PowerShell command to update.
 
-Run `mrcode --version` to verify the installed binary. The terminal footer and `/status` show newer stable releases when detected. Updates preserve saved sessions, provider settings, credentials, and project files. Set `MRCODE_INSTALL_DIR` for a custom directory or `MRCODE_VERSION` to install a particular release. You can inspect the installers in [scripts](scripts) before running them.
+Run `mrcode --version` to verify the installed binary. The terminal footer shows newer stable releases and points to `/update`. Inside Mr. Code, `/update` checks immediately and shows the install step for your platform. Updates preserve saved sessions, provider settings, credentials, and project files. Set `MRCODE_INSTALL_DIR` for a custom directory or `MRCODE_VERSION` to install a particular release. You can inspect the installers in [scripts](scripts) before running them.
 
 ## Connect a model
 

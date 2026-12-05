@@ -52,9 +52,14 @@ func TestMCPRemoteDiscoveryAndApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.busy = true
 	cmd := m.mcpCommand("/mcps connect fixture " + httpServer.URL + "/mcp TEST_MCP_TOKEN")
 	if cmd == nil {
 		t.Fatal(m.transcript)
+	}
+	m.mcpCommand("/mcp")
+	if screen := m.View(); !strings.Contains(screen, "Browse MCP servers") || !m.mcpPending {
+		t.Fatalf("connection in progress prevented browsing: %s", screen)
 	}
 	message := cmd()
 	m.Update(message)
@@ -75,6 +80,10 @@ func TestMCPRemoteDiscoveryAndApproval(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
 	if m.extensionInput.Value() != "/mcps disconnect fixture" || m.input.Value() != "" || len(m.mcpClients) != 1 {
 		t.Fatal("picker did not draft disconnect without running it")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(m.mcpClients) != 1 || !strings.Contains(m.extensionDetail, "current turn") {
+		t.Fatal("disconnect should wait if a running turn may use the server")
 	}
 	result, err := active.tools[0].Call(context.Background(), json.RawMessage(`{}`))
 	if err != nil || !result.IsError || calls.Load() != 0 {

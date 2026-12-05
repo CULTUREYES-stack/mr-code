@@ -102,11 +102,23 @@ func (m *model) mcpNotice(title, body string) {
 }
 
 func (m *model) mcpCommand(text string) tea.Cmd {
-	if m.busy || m.mcpPending {
-		m.mcpNotice("MCP servers", "Finish the active request before changing MCP connections.")
+	parts := strings.Fields(text)
+	if len(parts) == 0 {
 		return nil
 	}
-	parts := strings.Fields(text)
+	if len(parts) > 1 {
+		switch parts[1] {
+		case "connect", "auth", "stdio", "disconnect":
+			if m.mcpPending {
+				m.mcpNotice("MCP servers", "A connection is still being set up. Browse or inspect servers while it finishes.")
+				return nil
+			}
+			if m.busy && parts[1] == "disconnect" {
+				m.mcpNotice("MCP servers", "Finish or cancel the current turn before disconnecting a server it may be using.")
+				return nil
+			}
+		}
+	}
 	dir := filepath.Join(m.stateDir, "mcps")
 	home, _ := os.UserHomeDir()
 	configDir, _ := os.UserConfigDir()
@@ -268,7 +280,11 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		return nil
 	}
 	m.mcpPending = true
-	m.mcpNotice("MCP servers", "Connecting "+name+"…")
+	message := "Connecting " + name + "…"
+	if m.busy {
+		message += " Its tools will be available on the next turn."
+	}
+	m.mcpNotice("MCP servers", message)
 	return func() tea.Msg { return m.connectMCP(name, profile) }
 }
 
