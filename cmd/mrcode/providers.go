@@ -23,7 +23,10 @@ func (m *model) startConnection(kind string, browser bool) tea.Cmd {
 	switch kind {
 	case "custom":
 		m.connectionStep = 1
-		m.connectionInput.SetValue(m.baseURL)
+		m.connectionInput.Placeholder = m.baseURL
+		if m.connectionInput.Placeholder == "" {
+			m.connectionInput.Placeholder = openAIURL
+		}
 	case "github", "copilot":
 		m.addBlock("notice", "GitHub Copilot", "GitHub Models was retired. Copilot needs its own adapter.")
 		return nil
@@ -54,7 +57,7 @@ func (m *model) startConnection(kind string, browser bool) tea.Cmd {
 					}
 				}
 			}
-			if cfg.APIKey != "" || kind == "ollama" {
+			if cfg.APIKey != "" || kind == "ollama" || kind == "openrouter" {
 				m.connectionDraft = openai.Config{}
 				return m.checkConnection(cfg, true)
 			}

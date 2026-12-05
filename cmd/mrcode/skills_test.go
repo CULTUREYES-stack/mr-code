@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestProjectSkillsAreLoadedOnlyWhenSelected(t *testing.T) {
@@ -38,5 +40,20 @@ func TestProjectSkillsAreLoadedOnlyWhenSelected(t *testing.T) {
 	}
 	if _, err := m.skills([]string{"/skills", "off"}); err != nil || m.activeSkill != "" {
 		t.Fatal("skill could not be deactivated")
+	}
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	m.input.SetValue("/skills")
+	m.Update(enter)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("review")})
+	if screen := m.View(); !strings.Contains(screen, "Browse skills") || !strings.Contains(screen, "/skills use review") {
+		t.Fatalf("skill picker lacks results or action: %s", screen)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
+	if m.input.Value() != "/skills use review" || m.activeSkill != "" {
+		t.Fatal("picker did not draft the action without applying it")
+	}
+	m.Update(enter)
+	if !strings.Contains(m.activeSkill, "Check untracked files") {
+		t.Fatal("drafted skill action did not activate the skill")
 	}
 }

@@ -20,10 +20,10 @@ func TestModelPickerConnectsFirstThenShowsPricesAndSearch(t *testing.T) {
 		t.Fatalf("missing providers: %s", screen)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.connectionStep != 3 || m.connectionDraft.BaseURL != openRouterURL || !m.catalogAfterConnect {
-		t.Fatal("a new provider did not open its connection flow")
+	if m.connectionStep != 0 || !m.checking || !m.catalogAfterConnect {
+		t.Fatal("OpenRouter should load its public catalog first")
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	m.Update(connectionMsg{err: fmt.Errorf("fixture catalog unavailable"), switchProvider: true})
 	m.baseURL, m.apiKey = openRouterURL, "fixture"
 	var err error
 	m.client, err = openai.New(openai.Config{BaseURL: m.baseURL})

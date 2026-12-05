@@ -158,9 +158,10 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 }
 
 type sseStream struct {
-	body   io.ReadCloser
-	reader *bufio.Reader
-	closed bool
+	body     io.ReadCloser
+	reader   *bufio.Reader
+	closed   bool
+	finished bool
 }
 type chunk struct {
 	Choices []struct {
@@ -190,6 +191,9 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 		}
 		line, err := s.reader.ReadString('\n')
 		if err != nil && (!errors.Is(err, io.EOF) || line == "") {
+			if errors.Is(err, io.EOF) && !s.finished {
+				return provider.Event{}, io.ErrUnexpectedEOF
+			}
 			return provider.Event{}, err
 		}
 		line = strings.TrimSpace(line)
@@ -198,6 +202,7 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
+			s.finished = true
 			return provider.Event{}, io.EOF
 		}
 		var ch chunk
@@ -212,6 +217,7 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 			}
 			if fr := ch.Choices[0].FinishReason; fr != nil {
 				event.FinishReason = *fr
+				s.finished = s.finished || *fr != ""
 			}
 			for _, call := range d.ToolCalls {
 				event.ToolCalls = append(event.ToolCalls, provider.ToolCall{Index: &call.Index, ID: call.ID, Name: call.Function.Name, Arguments: json.RawMessage(call.Function.Arguments)})

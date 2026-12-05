@@ -3,7 +3,9 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +13,41 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
+
+func TestStreamRequiresACompletionSignal(t *testing.T) {
+	for _, tc := range []struct {
+		name, ending string
+		want         error
+	}{
+		{"dropped", "", io.ErrUnexpectedEOF},
+		{"done", "data: [DONE]\n\n", io.EOF},
+		{"finish", "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n", io.EOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"+tc.ending)
+			}))
+			defer server.Close()
+			client, err := New(Config{BaseURL: server.URL, Model: "fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := client.Stream(context.Background(), provider.Request{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Close()
+			for {
+				if _, err = stream.Next(context.Background()); err != nil {
+					break
+				}
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("stream ended with %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
 
 func TestStreamTextToolFragmentsAndUsage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

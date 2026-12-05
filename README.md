@@ -20,7 +20,7 @@ installer=$(curl -fsSL https://raw.githubusercontent.com/CULTUREYES-stack/mr-cod
   sh -c "$installer"
 ```
 
-The default location is `~/.local/bin/mrcode`. Follow the installer’s PATH instructions if `mrcode` is unavailable. Run `mrcode update` from outside Mr. Code or repeat the install command.
+The default location is `~/.local/bin/mrcode`. Follow the installer’s PATH instructions if `mrcode` is unavailable. Run `mrcode update` from outside Mr. Code. If an older version does not recognize that command, repeat the install command.
 
 **Windows** · Run in PowerShell and close Mr. Code before updating.
 
@@ -36,7 +36,7 @@ Run `mrcode --version` to verify the installed binary. The terminal footer and `
 ## Connect a model
 
 1. Run `mrcode` from your project directory and enter `/model`.
-2. Choose OpenRouter, OpenAI, Ollama, or a custom OpenAI-compatible endpoint. Enter a key when needed. For OpenRouter, Ctrl+B shows where to create a key. Ollama uses its local catalog.
+2. Choose OpenRouter, OpenAI, Ollama, or a custom OpenAI-compatible endpoint. OpenRouter opens its public catalog first and prompts for an API key when you select a model. Ollama uses its local catalog.
 3. Search by model name or ID, then select a model with streaming tool-call support. The picker shows input and output prices per million tokens when the provider reports them.
 4. Use `/remember` to store a key in your operating system credential store. The project keeps its selected provider and model across launches.
 
@@ -72,4 +72,4 @@ File writes and shell commands ask for approval by default. Approved host comman
 
 ## License and feedback
 
-Mr. Code is maintained by CULTUREYES and released under the [MIT License](LICENSE). If it helps you ship, star the [repository](https://github.com/CULTUREYES-stack/mr-code). For bugs, include your version, operating system, provider type, and steps to reproduce in a [GitHub issue](https://github.com/CULTUREYES-stack/mr-code/issues). Omit API keys, source you cannot share, and private tool output.
+Created and maintained by **Mohamed Al Hajeri - CULTUREYES**. Released under the [MIT License](LICENSE). If it helps you ship, star the [repository](https://github.com/CULTUREYES-stack/mr-code). For bugs, include your version, operating system, provider type, and steps to reproduce in a [GitHub issue](https://github.com/CULTUREYES-stack/mr-code/issues). Omit API keys, source you cannot share, and private tool output.

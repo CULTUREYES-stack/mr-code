@@ -113,6 +113,17 @@ func TestReviewModelUsesTheSameBlueprintAndReadOnlyTools(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(m.stateDir, "blueprint.md"), []byte("locked release criteria"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	for name, contents := range map[string]string{
+		"new file.txt": "new work under review\n", ".gitignore": "secret.txt\n", "secret.txt": "ignored content\n",
+	} {
+		if err := os.WriteFile(filepath.Join(m.root, name), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	diff, err := m.projectDiff(context.Background())
+	if err != nil || !strings.Contains(diff, "+new work under review") || strings.Contains(diff, "ignored content") {
+		t.Fatalf("wrong project diff: %q, %v", diff, err)
+	}
 	type modelRequest struct {
 		Model    string
 		Messages []provider.Message
@@ -129,7 +140,6 @@ func TestReviewModelUsesTheSameBlueprintAndReadOnlyTools(t *testing.T) {
 	}))
 	defer server.Close()
 	m.baseURL = server.URL
-	var err error
 	m.client, err = openai.New(openai.Config{BaseURL: server.URL})
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +174,8 @@ func TestReviewModelUsesTheSameBlueprintAndReadOnlyTools(t *testing.T) {
 	build, review := <-requests, <-requests
 	if build.Model != m.modelName || review.Model != "reviewer" || len(build.Tools) == 0 || len(review.Tools) != 0 ||
 		len(build.Messages) == 0 || len(review.Messages) == 0 || build.Messages[0].Content != review.Messages[0].Content ||
-		!strings.Contains(review.Messages[0].Content, "locked release criteria") {
+		!strings.Contains(review.Messages[0].Content, "locked release criteria") ||
+		!strings.Contains(review.Messages[len(review.Messages)-1].Content, "+new work under review") {
 		t.Fatalf("unexpected requests: build %+v, review %+v", build, review)
 	}
 }

@@ -85,10 +85,16 @@ func (m *model) skills(parts []string) (string, error) {
 			filter = strings.ToLower(strings.Join(parts[2:], " "))
 		}
 		var rows []string
+		var choices []extensionChoice
 		for name, location := range paths {
 			if strings.Contains(strings.ToLower(name+" "+location.source), filter) {
 				rows = append(rows, name+" · "+location.source)
+				choices = append(choices, extensionChoice{name, location.source, "/skills use " + name})
 			}
+		}
+		if len(parts) >= 2 && parts[1] == "browse" {
+			sort.Slice(choices, func(i, j int) bool { return choices[i].name < choices[j].name })
+			m.extensionChoices = choices
 		}
 		sort.Strings(rows)
 		return fmt.Sprintf("%d skills\n%s\n\n/skills list [filter] · /skills show <name> · /skills use <name> · /skills off", len(rows), strings.Join(rows, "\n")), nil

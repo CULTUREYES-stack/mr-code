@@ -109,6 +109,7 @@ type model struct {
 	modelCatalog               []openai.Model
 	modelPickerStage           int
 	modelPickerIndex           int
+	extensionChoices           []extensionChoice
 	modelSearch                textinput.Model
 	catalogAfterConnect        bool
 	transcriptScrolled         bool
@@ -419,7 +420,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.addBlock("notice", "Provider settings", err.Error())
 			}
 			if m.modelName == "" {
-				m.addBlock("notice", "Model catalog ready", "Use /model list [filter] and /model <id>. Use /remember to keep a API key.")
+				m.addBlock("notice", "Model catalog ready", "Use /model to browse and /remember to save an API key.")
 			}
 		}
 		m.models = nil
@@ -532,10 +533,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				switch m.connectionStep {
 				case 1:
 					if value == "" {
-						return m, nil
+						value = m.connectionInput.Placeholder
 					}
 					m.connectionDraft.BaseURL = value
 					m.connectionInput.Reset()
+					m.connectionInput.Placeholder = ""
 					if strings.TrimRight(value, "/") == m.baseURL {
 						m.connectionInput.SetValue(m.modelName)
 					}
@@ -815,9 +817,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				case "diff":
 					diff, err := m.projectDiff(context.Background())
 					if err != nil {
-						m.addBlock("notice", "Project diff", "Could not compare tracked files with HEAD.")
+						m.addBlock("notice", "Project diff", err.Error())
 					} else if len(diff) == 0 {
-						m.addBlock("notice", "Project diff", "No tracked changes.")
+						m.addBlock("notice", "Project diff", "No Git changes.")
 					} else {
 						m.addBlock("notice", "Project diff", diff)
 					}
@@ -979,16 +981,34 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						m.status = "Stop or finish the current turn before changing skills"
 						return m, nil
 					}
+					browse := len(parts) == 1 || parts[1] == "browse"
+					if len(parts) == 1 {
+						parts = append(parts, "browse")
+					}
 					body, err := m.skills(parts)
 					if err != nil {
 						body = err.Error()
+					} else if browse {
+						return m, m.enterPicker(3)
 					}
 					m.addBlock("notice", "Skills", body)
 					return m, nil
 				case "mcp", "mcps":
 					return m, m.mcpCommand(text)
 				default:
-					m.addBlock("notice", "Unknown command", "No command /"+command+". Type / to browse available commands.")
+					message := "No command /" + command + ". Type / to browse available commands."
+					if len(command) >= 2 {
+						var matches []string
+						for _, candidate := range slashCommands {
+							if strings.HasPrefix(candidate.Name, command[:2]) {
+								matches = append(matches, "/"+candidate.Name)
+							}
+						}
+						if len(matches) != 0 {
+							message += " Try " + strings.Join(matches, ", ") + "."
+						}
+					}
+					m.addBlock("notice", "Unknown command", message)
 					return m, nil
 				}
 			}
@@ -1006,6 +1026,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			if m.client == nil || m.checking || m.mcpPending || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
 				m.input.SetValue(text)
+				m.input.CursorEnd()
+				if m.baseURL == openRouterURL && m.apiKey == "" {
+					m.status = "OpenRouter needs an API key before sending"
+					return m, m.startConnection("openrouter", true)
+				}
 				m.status = "Use /connect and choose a model with /model"
 				return m, nil
 			}
@@ -1050,7 +1075,7 @@ func (m *model) runTurn(text string) tea.Cmd {
 				m.streamQueue <- turnDoneMsg{err: err}
 				return nil
 			}
-			text += "\n\nTracked project diff:\n" + diff + "\n\n" + m.commandEvidence()
+			text += "\n\nProject diff (including unignored new files):\n" + diff + "\n\n" + m.commandEvidence()
 		} else if len(m.mcpClients) > 0 {
 			tools := m.project.Tools()
 			for _, server := range m.mcpClients {
@@ -1292,7 +1317,7 @@ func (m *model) panel() string {
 	inner := max(1, width-4)
 	composerText := mutedStyle.Render(" MESSAGE · / commands ") + "\n" + m.input.View()
 	if m.connectionStep > 0 {
-		labels := [3]string{"API base URL", "Model ID (optional before browsing)", "API key (Enter uses an available key)"}
+		labels := [3]string{"API base URL (paste a URL or use the suggested one)", "Model ID (optional before browsing)", "API key (Enter uses an available key)"}
 		composerText = labels[m.connectionStep-1] + "\n" + m.connectionInput.View() + "\nEnter continues · Esc cancels"
 		if m.connectionStep == 3 && m.connectionDraft.BaseURL == openRouterURL {
 			composerText += "\nCtrl+B shows where to create an OpenRouter key"

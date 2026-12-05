@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -63,6 +64,15 @@ func TestMCPRemoteDiscoveryAndApproval(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(m.stateDir, "mcps", "fixture.json"))
 	if err != nil || strings.Contains(string(data), token) || !strings.Contains(string(data), "TEST_MCP_TOKEN") {
 		t.Fatalf("unexpected saved profile: %s %v", data, err)
+	}
+	m.mcpCommand("/mcps")
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("fixture")})
+	if screen := m.View(); !strings.Contains(screen, "Browse MCP servers") || !strings.Contains(screen, "/mcps disconnect fixture") {
+		t.Fatalf("MCP picker lacks the connected server or action: %s", screen)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
+	if m.input.Value() != "/mcps disconnect fixture" || len(m.mcpClients) != 1 {
+		t.Fatal("picker did not draft disconnect without running it")
 	}
 	result, err := active.tools[0].Call(context.Background(), json.RawMessage(`{}`))
 	if err != nil || !result.IsError || calls.Load() != 0 {

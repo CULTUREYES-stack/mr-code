@@ -13,6 +13,7 @@ import (
 )
 
 type pickerProvider struct{ id, label, endpoint string }
+type extensionChoice struct{ name, detail, action string }
 
 var pickerProviders = []pickerProvider{
 	{"openrouter", "OpenRouter", openRouterURL},
@@ -36,7 +37,10 @@ func (m *model) enterPicker(stage int) tea.Cmd {
 	m.modelSearch.Placeholder = "Search names or model IDs"
 	m.modelSearch.Width = max(1, m.width-8)
 	m.input.Blur()
-	if stage == 2 {
+	if stage >= 2 {
+		if stage > 2 {
+			m.modelSearch.Placeholder = "Search names or sources"
+		}
 		return m.modelSearch.Focus()
 	}
 	if m.client != nil && len(m.modelCatalog) != 0 {
@@ -62,13 +66,23 @@ func (m *model) pickerRows() []openai.Model {
 func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 	count := len(pickerProviders)
 	var rows []openai.Model
+	var choices []extensionChoice
 	if m.modelPickerStage == 2 {
 		rows = m.pickerRows()
 		count = len(rows)
+	} else if m.modelPickerStage > 2 {
+		choices = m.extensionRows()
+		count = len(choices)
 	}
 	page := max(1, (m.height-12)/2)
 	switch key.String() {
 	case "ctrl+b", "ctrl+k":
+		if m.modelPickerStage > 2 && key.String() == "ctrl+k" && count != 0 {
+			m.modelPickerStage = 0
+			m.input.SetValue(choices[m.modelPickerIndex].action)
+			m.input.CursorEnd()
+			return m.input.Focus()
+		}
 		if m.modelPickerStage == 2 && m.baseURL == openRouterURL {
 			m.modelPickerStage = 0
 			m.catalogAfterConnect = true
@@ -99,12 +113,30 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 			return m.startConnection(choice.id, false)
 		}
 		if count != 0 {
-			m.selectModel(rows[m.modelPickerIndex].ID)
+			stage := m.modelPickerStage
 			m.modelPickerStage = 0
+			if stage == 3 {
+				body, err := m.skills([]string{"/skills", "show", choices[m.modelPickerIndex].name})
+				if err != nil {
+					body = err.Error()
+				}
+				m.addBlock("notice", "Skill · "+choices[m.modelPickerIndex].name, body+"\n\n"+choices[m.modelPickerIndex].action+" to activate")
+				return m.input.Focus()
+			}
+			if stage == 4 {
+				choice := choices[m.modelPickerIndex]
+				m.mcpCommand("/mcps show " + choice.name)
+				m.addBlock("notice", "Next step", choice.action)
+				return m.input.Focus()
+			}
+			m.selectModel(rows[m.modelPickerIndex].ID)
+			if m.baseURL == openRouterURL && m.apiKey == "" {
+				return m.startConnection("openrouter", true)
+			}
 			return m.input.Focus()
 		}
 	default:
-		if m.modelPickerStage == 2 {
+		if m.modelPickerStage >= 2 {
 			before := m.modelSearch.Value()
 			var cmd tea.Cmd
 			m.modelSearch, cmd = m.modelSearch.Update(key)
@@ -115,6 +147,29 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+func (m *model) extensionRows() []extensionChoice {
+	query := strings.ToLower(strings.TrimSpace(m.modelSearch.Value()))
+	if query == "" {
+		return m.extensionChoices
+	}
+	var rows []extensionChoice
+	exact := -1
+	for _, choice := range m.extensionChoices {
+		if strings.Contains(strings.ToLower(choice.name+" "+choice.detail), query) {
+			if strings.EqualFold(choice.name, query) {
+				exact = len(rows)
+			}
+			rows = append(rows, choice)
+		}
+	}
+	if exact > 0 {
+		selected := rows[exact]
+		copy(rows[1:exact+1], rows[:exact])
+		rows[0] = selected
+	}
+	return rows
 }
 
 func (m *model) modelPickerView(width int) string {
@@ -137,6 +192,28 @@ func (m *model) modelPickerView(width int) string {
 			lines = append(lines, ansi.Truncate(cursor+item.label+status, width, "…"))
 		}
 		return strings.Join(append(lines, "↑↓ choose · Enter opens · Esc closes"), "\n")
+	}
+	if m.modelPickerStage > 2 {
+		heading := "Browse skills"
+		if m.modelPickerStage == 4 {
+			heading = "Browse MCP servers"
+		}
+		rows := m.extensionRows()
+		lines = append(lines, style.Render(fmt.Sprintf("%s · %d of %d", heading, len(rows), len(m.extensionChoices))), m.modelSearch.View())
+		start := min(max(0, m.modelPickerIndex-page+1), max(0, len(rows)-page))
+		for i := start; i < min(len(rows), start+page); i++ {
+			cursor := "  "
+			if i == m.modelPickerIndex {
+				cursor = "› "
+			}
+			lines = append(lines, ansi.Truncate(cursor+ansi.Strip(rows[i].name+" · "+rows[i].detail), width, "…"))
+		}
+		if len(rows) > 0 {
+			lines = append(lines, ansi.Truncate("Next: "+rows[m.modelPickerIndex].action, width, "…"))
+		} else {
+			lines = append(lines, "No matches.")
+		}
+		return strings.Join(append(lines, "↑↓ choose · Enter details · Ctrl+K draft action · Esc closes"), "\n")
 	}
 	rows := m.pickerRows()
 	lines = append(lines, style.Render(fmt.Sprintf("Choose a model · %d of %d", len(rows), len(m.modelCatalog))), m.modelSearch.View())

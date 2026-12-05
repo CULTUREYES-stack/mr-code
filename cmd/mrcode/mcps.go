@@ -71,6 +71,7 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 	discovered := discoverMCP(m.root, home, configDir)
 	if len(parts) == 1 || (len(parts) >= 2 && (parts[1] == "list" || parts[1] == "browse")) {
 		var lines []string
+		var choices []extensionChoice
 		seen := make(map[string]bool)
 		filter := ""
 		if len(parts) > 2 {
@@ -90,23 +91,35 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 			if !strings.Contains(name, filter) {
 				continue
 			}
-			status := "disconnected"
+			status, action := "disconnected", "/mcps connect "+name
 			if server, ok := m.mcpClients[name]; ok {
 				status = fmt.Sprintf("connected · %d tools", len(server.tools))
+				action = "/mcps disconnect " + name
 			}
 			lines = append(lines, name+" · "+status)
+			choices = append(choices, extensionChoice{name, status, action})
 		}
 		for name, server := range discovered {
 			if seen[name] || !strings.Contains(strings.ToLower(name+" "+server.source), filter) {
 				continue
 			}
-			status := "discovered"
+			status, action := "discovered", "/mcps connect "+name
 			if server.unsupported {
-				status = "manual setup required"
+				status, action = "enter the server URL", "/mcps connect "+name+" "
+				if len(server.Command) != 0 {
+					status, action = "enter a local command", "/mcps stdio "+name+" "
+				}
 			} else if server.authRequired {
-				status = "needs Mr. Code authentication"
+				status, action = "enter a token environment variable", "/mcps auth "+name+" "
 			}
-			lines = append(lines, name+" · "+status+" · "+server.source)
+			detail := status + " · " + server.source
+			lines = append(lines, name+" · "+detail)
+			choices = append(choices, extensionChoice{name, detail, action})
+		}
+		if len(parts) == 1 || parts[1] == "browse" {
+			sort.Slice(choices, func(i, j int) bool { return choices[i].name < choices[j].name })
+			m.extensionChoices = choices
+			return m.enterPicker(4)
 		}
 		sort.Strings(lines)
 		lines = append(lines, "", "/mcps show <name>", "/mcps connect <name> [URL [TOKEN_ENV]]", "/mcps auth <name> <TOKEN_ENV>", "/mcps stdio <name> [\"command\",\"arg\"]", "/mcps disconnect <name>")
@@ -161,7 +174,11 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 				return nil
 			}
 			if server.unsupported {
-				m.addBlock("notice", "MCP servers", name+" uses settings Mr. Code cannot reuse from "+server.source+". Configure its Streamable HTTP URL or stdio command explicitly.")
+				setup := "/mcps connect " + name + " <Streamable HTTP URL> [TOKEN_ENV]"
+				if len(server.Command) != 0 {
+					setup = "/mcps stdio " + name + " [\"command\",\"arg\"]"
+				}
+				m.addBlock("notice", "MCP servers", name+" needs explicit configuration. Use "+setup+". Source: "+server.source)
 				return nil
 			}
 			if server.authRequired && parts[1] != "auth" {

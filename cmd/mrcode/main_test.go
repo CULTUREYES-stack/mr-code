@@ -136,7 +136,10 @@ func TestConnectChecksProviderAndKeepsLastWorkingConnection(t *testing.T) {
 	for _, key := range []string{"fixture-key", "bad-key"} {
 		m.input.SetValue("/connect")
 		m.Update(enter)
-		m.connectionInput.SetValue(server.URL + "/v1")
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(server.URL + "/v1")})
+		if got := m.connectionInput.Value(); got != server.URL+"/v1" {
+			t.Fatalf("pasted endpoint = %q", got)
+		}
 		m.Update(enter)
 		m.connectionInput.SetValue("working-model")
 		m.Update(enter)
@@ -166,5 +169,15 @@ func TestConnectChecksProviderAndKeepsLastWorkingConnection(t *testing.T) {
 	}
 	if !strings.Contains(m.transcript, "Authentication failed") || strings.Contains(m.transcript, "bad-key") {
 		t.Fatalf("connection error not shown safely: %s", m.transcript)
+	}
+}
+
+func TestUnknownSlashCommandStaysLocal(t *testing.T) {
+	m := testModel()
+	m.input.SetValue("/modle")
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd != nil || m.busy || len(m.messages) != 0 ||
+		!strings.Contains(m.transcript, "Try /model") {
+		t.Fatalf("expected a local /model suggestion, got %s", m.transcript)
 	}
 }

@@ -68,33 +68,91 @@ func (m *model) saveSession(messages []provider.Message) error {
 }
 
 func (m *model) projectDiff(ctx context.Context) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	git := exec.CommandContext(ctx, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "HEAD", "--")
-	git.Dir = m.root
-	pipe, err := git.StdoutPipe()
-	if err != nil {
-		return "", err
+	const limit = 256 << 10
+	const maxNewFiles = 64
+	var diff strings.Builder
+	var paths []string
+	for index := 0; index < 2 || index-2 < len(paths); index++ {
+		if index == maxNewFiles+2 {
+			fmt.Fprintf(&diff, "\n[Showing the first %d new files. %d more omitted.]\n", maxNewFiles, len(paths)-maxNewFiles)
+			break
+		}
+		var args []string
+		switch index {
+		case 0:
+			args = []string{"ls-files", "--others", "--exclude-standard", "-z"}
+		case 1:
+			args = []string{"diff", "--no-ext-diff", "--no-textconv", "HEAD", "--"}
+			head := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "HEAD")
+			head.Dir = m.root
+			if head.Run() != nil {
+				empty := exec.CommandContext(ctx, "git", "hash-object", "-t", "tree", "--stdin")
+				empty.Dir = m.root
+				tree, err := empty.Output()
+				if err != nil {
+					return "", fmt.Errorf("find the initial Git tree: %w", err)
+				}
+				args[3] = strings.TrimSpace(string(tree))
+			}
+		default:
+			name := paths[index-2]
+			info, err := os.Lstat(filepath.Join(m.root, name))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return "", err
+			}
+			if !info.Mode().IsRegular() || info.Size() > limit {
+				fmt.Fprintf(&diff, "New file %q (contents omitted)\n", name)
+				if diff.Len() > limit {
+					return ansi.Strip(diff.String()[:limit]) + "\n[Diff truncated. Inspect individual files for the rest.]", nil
+				}
+				continue
+			}
+			args = []string{"diff", "--no-index", "--no-ext-diff", "--no-textconv", "--", "/dev/null", name}
+		}
+		git := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false"}, args...)...)
+		git.Dir = m.root
+		pipe, err := git.StdoutPipe()
+		if err != nil {
+			return "", err
+		}
+		if err := git.Start(); err != nil {
+			return "", err
+		}
+		maxBytes := limit - diff.Len()
+		data, readErr := io.ReadAll(io.LimitReader(pipe, int64(maxBytes)+1))
+		overLimit := len(data) > maxBytes
+		if readErr != nil || overLimit {
+			_ = pipe.Close()
+		}
+		runErr := git.Wait()
+		if readErr != nil {
+			return "", readErr
+		}
+		if index == 0 && overLimit {
+			return "", errors.New("too many new Git paths to review; narrow the workspace or ignore generated files")
+		}
+		if overLimit {
+			diff.Write(data[:maxBytes])
+			return ansi.Strip(diff.String()) + "\n[Diff truncated. Inspect individual files for the rest.]", nil
+		}
+		var exit *exec.ExitError
+		if runErr != nil && !(index >= 2 && errors.As(runErr, &exit) && exit.ExitCode() == 1) {
+			return "", fmt.Errorf("read Git changes: %w", runErr)
+		}
+		if index == 0 {
+			if len(data) > 0 {
+				paths = strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
+			}
+			continue
+		}
+		diff.Write(data)
 	}
-	if err := git.Start(); err != nil {
-		return "", err
-	}
-	const maxBytes = 256 << 10
-	diff, readErr := io.ReadAll(io.LimitReader(pipe, maxBytes+1))
-	if readErr != nil || len(diff) > maxBytes {
-		cancel()
-	}
-	runErr := git.Wait()
-	if readErr != nil {
-		return "", readErr
-	}
-	if len(diff) > maxBytes {
-		return ansi.Strip(string(diff[:maxBytes])) + "\n[Diff truncated. Inspect individual files for the rest.]", nil
-	}
-	if runErr != nil {
-		return "", fmt.Errorf("compare tracked files with Git HEAD: %w", runErr)
-	}
-	return ansi.Strip(string(diff)), nil
+	return ansi.Strip(diff.String()), nil
 }
 
 func (m *model) commandEvidence() string {
