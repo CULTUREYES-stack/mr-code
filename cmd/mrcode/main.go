@@ -361,6 +361,7 @@ func run() error {
 	m.input.MaxHeight = 6
 	m.input.CharLimit = 10000
 	m.input.Focus()
+	m.input.KeyMap.InsertNewline.SetEnabled(false)
 	m.viewport = viewport.New(80, 20)
 	m.refreshTranscript()
 	project, err := tools.NewProject(root, nil)
