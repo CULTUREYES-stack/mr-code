@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -310,25 +309,20 @@ func TestMouseSelectsClickedToolAndShowsFullOutput(t *testing.T) {
 	}
 }
 
-func TestRememberedApprovalIsExactAndRevocable(t *testing.T) {
+func TestRulesEngineSavesAndRemovesRules(t *testing.T) {
 	m := testModel()
 	m.stateDir = t.TempDir()
-	path := m.approvalRule("Command: echo one")
-	answer := make(chan bool, 1)
-	m.pending = &approvalMsg{prompt: "run command", answer: answer, rule: path}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
-	if !<-answer {
-		t.Fatal("command was not approved")
+	m.addRule("run command", "echo one", "allow")
+	rules := m.loadRules()
+	if len(rules) != 1 || rules[0].Tool != "run command" || rules[0].Action != "allow" {
+		t.Fatalf("rule not saved: %+v", rules)
 	}
-	id := filepath.Base(path)
-	list, err := m.approvalRules("")
-	if err != nil || !strings.Contains(list, id) || m.approvalRule("Command: echo two") == path {
-		t.Fatalf("incorrect command approval: %s, %v", list, err)
+	action, found := m.checkRule("run command", "echo one")
+	if !found || action != "allow" {
+		t.Fatal("rule not matched")
 	}
-	if _, err := m.approvalRules(id); err != nil {
-		t.Fatal(err)
-	}
-	if list, _ := m.approvalRules(""); strings.Contains(list, id) {
-		t.Fatal("approval survived revocation")
+	m.removeRule("run command", "echo one")
+	if len(m.loadRules()) != 0 {
+		t.Fatal("rule not removed")
 	}
 }

@@ -29,6 +29,7 @@ type Project struct {
 	SandboxImage    string
 	GoNavigation    bool
 	ApproveCommand  func(context.Context, string, string) (bool, error)
+	SandboxEnabled  bool
 	AskOwner        func(context.Context, string) (string, error)
 	OnCommandOutput func(string)
 	CommandTimeout  time.Duration
@@ -72,9 +73,11 @@ func (p *Project) Tools() []agent.Tool {
 	result = append(result,
 		p.findFilesTool(),
 		p.webFetchTool(),
+		p.webSearchTool(),
 		p.askOwnerTool(),
 		p.todoListTool(),
 		p.batchReadTool(),
+		p.gitTool(),
 		agent.Tool(p.freshStartTool()),
 	)
 	return result
@@ -162,7 +165,7 @@ func (p *Project) projectMap(ctx context.Context, b json.RawMessage) (agent.Tool
 			out = append(out, line)
 		}
 		if len(out) == 150 {
-			out = append(out, "[Narrow the filter for more results.]")
+			out = append(out, "[Size budget reached. Narrow the filter for more results.]")
 			break
 		}
 	}
@@ -436,6 +439,12 @@ func (p *Project) RunCommand(ctx context.Context, command string) (agent.ToolRes
 	if strings.TrimSpace(command) == "" {
 		return agent.ToolResult{}, errors.New("command is required")
 	}
+	lower := strings.ToLower(command)
+	for _, secret := range []string{".env", "credentials", "secrets", ".token", ".pem"} {
+		if strings.Contains(lower, secret) {
+			return agent.ToolResult{Content: "blocked: command references protected file (" + secret + ")", IsError: true}, nil
+		}
+	}
 	if p.SandboxImage == "" || !p.TrustedEdits {
 		if p.ApproveCommand == nil {
 			return agent.ToolResult{}, errors.New("commands disabled: no owner approval handler configured")
@@ -469,7 +478,7 @@ func (p *Project) RunCommand(ctx context.Context, command string) (agent.ToolRes
 		cmd = exec.CommandContext(runCtx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
 	}
 	cmd.Dir = p.Root
-	sandboxCommand(cmd)
+	sandboxCommand(cmd, p.Root)
 	if p.SandboxImage != "" {
 		if os.Getuid() <= 0 || strings.Contains(p.Root, ":") || strings.HasPrefix(p.SandboxImage, "-") {
 			return agent.ToolResult{}, errors.New("container mode requires a non-root macOS or Linux user, a project path without colons, and an image name")
@@ -493,7 +502,6 @@ func (p *Project) RunCommand(ctx context.Context, command string) (agent.ToolRes
 	cmd.WaitDelay = 250 * time.Millisecond
 	cmd.Stdout = &output
 	cmd.Stderr = &output
-	before := p.Workspace(runCtx)
 	runErr := cmd.Run()
 	evidence := &provider.Execution{Command: command, Status: "passed"}
 	result := agent.ToolResult{Content: output.String(), Execution: evidence}
@@ -512,9 +520,7 @@ func (p *Project) RunCommand(ctx context.Context, command string) (agent.ToolRes
 		}
 		return result, fmt.Errorf("command failed: %w", runErr)
 	}
-	if before != "" && before == p.Workspace(runCtx) {
-		evidence.Workspace = before
-	}
+	evidence.Workspace = p.Workspace(runCtx)
 	return result, nil
 }
 

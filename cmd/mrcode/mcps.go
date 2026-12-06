@@ -118,13 +118,23 @@ func (m *model) mcpToggle(parts []string, enable bool) string {
 }
 
 func (m *model) mcpFilteredTools() []agent.Tool {
+	denied := make(map[string]bool)
+	for _, r := range m.loadRules() {
+		if r.Action == "deny" {
+			denied[r.Tool] = true
+		}
+	}
 	var tools []agent.Tool
 	if m.project != nil {
-		tools = m.project.Tools()
+		for _, t := range m.project.Tools() {
+			if !denied[t.Spec().Name] {
+				tools = append(tools, t)
+			}
+		}
 	}
 	for _, server := range m.mcpClients {
 		for _, tool := range server.tools {
-			if !m.mcpDisabled[tool.Spec().Name] {
+			if !m.mcpDisabled[tool.Spec().Name] && !denied[tool.Spec().Name] {
 				tools = append(tools, tool)
 			}
 		}

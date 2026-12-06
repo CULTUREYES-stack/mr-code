@@ -37,7 +37,7 @@ func checkUpdate(requested bool) updateMsg {
 	}
 	cache := filepath.Join(cacheDir, "mrcode", "latest")
 	var tag string
-	if info, err := os.Stat(cache); !requested && cacheDir != "" && err == nil && info.Size() < 100 && time.Since(info.ModTime()) < 10*time.Minute {
+	if info, err := os.Stat(cache); !requested && cacheDir != "" && err == nil && info.Size() < 100 && time.Since(info.ModTime()) < 24*time.Hour {
 		data, _ := os.ReadFile(cache)
 		tag = string(data)
 	} else {

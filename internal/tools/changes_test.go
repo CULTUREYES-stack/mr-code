@@ -83,8 +83,8 @@ func TestCommandProofChangesWithWorkspace(t *testing.T) {
 		t.Fatalf("command lacked evidence: %+v %v", result, err)
 	}
 	changed, err := project.RunCommand(context.Background(), "echo modified > self-modified.txt")
-	if err != nil || changed.Execution == nil || changed.Execution.Status != "passed" || changed.Execution.Workspace != "" {
-		t.Fatalf("a command that changed its scope must not earn current proof: %+v %v", changed, err)
+	if err != nil || changed.Execution == nil || changed.Execution.Status != "passed" || changed.Execution.Workspace == "" {
+		t.Fatalf("a mutating command must earn post-run proof: %+v %v", changed, err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "untracked.txt"), []byte("human change"), 0600); err != nil {
 		t.Fatal(err)

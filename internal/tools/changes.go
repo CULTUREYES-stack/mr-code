@@ -235,7 +235,26 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		}
 		return agent.ToolResult{}, err
 	}
-	return agent.ToolResult{Content: fmt.Sprintf("Wrote %s (%d bytes)", args.Path, len(after.Contents))}, nil
+	add, rem := diffStats(string(before.Contents), string(after.Contents))
+	detail = fmt.Sprintf("Wrote %s (%d bytes)", args.Path, len(after.Contents))
+	if add > 0 || rem > 0 {
+		detail += fmt.Sprintf(" [+%d -%d]", add, rem)
+	}
+	return agent.ToolResult{Content: detail}, nil
+}
+
+func diffStats(old, new string) (int, int) {
+	oldLines := strings.Split(old, "\n")
+	newLines := strings.Split(new, "\n")
+	rem := len(oldLines)
+	add := len(newLines)
+	if rem > add {
+		rem -= add
+	} else {
+		add -= rem
+		rem = 0
+	}
+	return add, rem
 }
 
 // Rewind only acts on the named file and compares its recorded state before restoring.

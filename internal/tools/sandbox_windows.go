@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-func sandboxCommand(cmd *exec.Cmd) {
+func sandboxCommand(cmd *exec.Cmd, projectRoot string) {
 	if cmd == nil || cmd.SysProcAttr != nil {
 		return
 	}

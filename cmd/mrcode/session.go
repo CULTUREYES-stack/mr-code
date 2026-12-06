@@ -20,11 +20,15 @@ import (
 )
 
 func sessionDir(root string) (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
+	dataDir := os.Getenv("XDG_DATA_HOME")
+	if dataDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		dataDir = filepath.Join(home, ".local", "share")
 	}
-	return filepath.Join(dir, "mrcode", "projects", fmt.Sprintf("%x", sha256.Sum256([]byte(root)))), nil
+	return filepath.Join(dataDir, "mrcode", "projects", fmt.Sprintf("%x", sha256.Sum256([]byte(root)))), nil
 }
 
 func writeState(path string, data []byte, exclusive bool) error {
@@ -186,6 +190,10 @@ func (m *model) savedSessions() ([]savedSession, error) {
 	}
 	sort.SliceStable(sessions, func(i, j int) bool { return sessions[i].updated.After(sessions[j].updated) })
 	for i := range sessions[:min(100, len(sessions))] {
+		if name, err := os.ReadFile(filepath.Join(m.stateDir, sessions[i].id+".name")); err == nil && len(name) > 0 {
+			sessions[i].preview = string(name)
+			continue
+		}
 		file, err := os.Open(filepath.Join(m.stateDir, sessions[i].id+".json"))
 		if err != nil {
 			continue

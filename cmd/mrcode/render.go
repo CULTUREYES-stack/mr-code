@@ -17,6 +17,23 @@ var (
 	shKW = regexp.MustCompile(`\b(echo|cd|ls|rm|mv|cp|mkdir|cat|grep|find|export|source|exit|if|then|else|elif|fi|for|do|done|while|case|esac)\b`)
 )
 
+func detectLang(s string) string {
+	switch {
+	case strings.Contains(s, "def ") || strings.Contains(s, "import ") && strings.Contains(s, ":"):
+		return ".py"
+	case strings.Contains(s, "func ") || strings.Contains(s, "package main"):
+		return ".go"
+	case strings.Contains(s, "const ") || strings.Contains(s, "function ") || strings.Contains(s, "=>"):
+		return ".ts"
+	case strings.Contains(s, "fn ") || strings.Contains(s, "let mut "):
+		return ".rs"
+	case strings.Contains(s, "#!/bin/") || strings.Contains(s, "echo ") || strings.Contains(s, "$("):
+		return ".sh"
+	default:
+		return ".go"
+	}
+}
+
 func highlightCode(s string, ext string) string {
 	switch ext {
 	case ".py", ".pyi":

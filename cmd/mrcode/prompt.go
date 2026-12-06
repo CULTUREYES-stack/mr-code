@@ -125,7 +125,7 @@ func (m *model) saveHistory(text string) {
 func (m *model) copyLastResponse() {
 	for i := len(m.blocks) - 1; i >= 0; i-- {
 		if m.blocks[i].kind == "assistant" && m.blocks[i].body != "" {
-			osc52Copy(m.blocks[i].body)
+			osc52Copy(strings.ReplaceAll(m.blocks[i].body, "│ ", ""))
 			m.status = "Copied last response"
 			return
 		}

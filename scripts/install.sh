@@ -49,7 +49,17 @@ case "$INSTALLED_VERSION" in
 esac
 if [ "${MRCODE_UPDATE:-0}" = 1 ] || [ -x "$INSTALL_DIR/mrcode" ]; then ACTION=Updated; else ACTION=Installed; fi
 [ ! -d "$INSTALL_DIR/mrcode" ] || { echo "mrcode installer: executable path is a directory" >&2; exit 1; }
+if [ -f "$INSTALL_DIR/mrcode" ]; then
+  cp "$INSTALL_DIR/mrcode" "$INSTALL_DIR/mrcode.old"
+fi
 mv -f "$STAGED" "$INSTALL_DIR/mrcode"
+if ! "$INSTALL_DIR/mrcode" --version >/dev/null 2>&1; then
+  if [ -f "$INSTALL_DIR/mrcode.old" ]; then
+    mv -f "$INSTALL_DIR/mrcode.old" "$INSTALL_DIR/mrcode"
+    echo "Update failed, rolled back to previous version." >&2
+    exit 1
+  fi
+fi
 STAGED=
 printf '%s\n' "$INSTALLED_VERSION"
 printf '%s Mr. Code at %s/mrcode\n' "$ACTION" "$INSTALL_DIR"

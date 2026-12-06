@@ -89,6 +89,7 @@ type slashCommand struct{ Name, Description string }
 
 var slashCommands = []slashCommand{
 	{"help", "Show commands and keyboard shortcuts"},
+	{"todo", "Show the current task list"},
 	{"clear", "Start a new conversation"},
 	{"sessions", "Browse saved conversations for this project"},
 	{"resume", "Choose a saved conversation, or use /resume latest"},
@@ -181,6 +182,7 @@ type model struct {
 	guided                     bool
 	inline                     bool
 	jobStep                    string
+	lastEsc                    time.Time
 	judgeModels                []string
 	tabs                       []tabContext
 	tabIndex                   int
@@ -256,6 +258,18 @@ func run() error {
 			sessionPicker = true
 		case arg == "exec":
 			execTask = "run"
+		case arg == "run":
+			if len(os.Args) > 2 {
+				execTask = os.Args[2]
+			} else {
+				return fmt.Errorf("usage: mrcode run \"task\"")
+			}
+		case arg == "-p":
+			if len(os.Args) > 2 {
+				execTask = os.Args[2]
+			} else {
+				return fmt.Errorf("usage: mrcode -p \"task\"")
+			}
 		case strings.HasPrefix(arg, "--exec="):
 			execTask = arg[7:]
 		case arg == "--json":
@@ -321,6 +335,9 @@ func run() error {
 	if mode, err := os.ReadFile(filepath.Join(m.stateDir, "mode")); err == nil {
 		m.guided = string(mode) == "guided"
 	}
+	if tuiMode, err := os.ReadFile(filepath.Join(m.stateDir, "tui-mode")); err == nil {
+		m.inline = string(tuiMode) == "Scrollback"
+	}
 	profile := m.startupProvider()
 	m.modelName, m.baseURL, m.apiKey, m.protocol = profile.Model, profile.BaseURL, profile.Key, profile.Protocol
 	m.reviewModel = profile.ReviewModel
@@ -330,7 +347,10 @@ func run() error {
 	}
 	_, err = os.Stat(filepath.Join(m.stateDir, "blueprint.md"))
 	m.blueprintLocked = err == nil
-	m.trustProject()
+	projectTrusted, _ := m.trustProject()
+	if !projectTrusted {
+		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Trust this project?", body: "First time in this folder. Mr. Code will load project instruction files and MCP servers.\nType /trust yes to trust, /trust no to decline.\n\nThis is asked once per project.", open: true, at: time.Now()})
+	}
 	if resume {
 		if sessionPicker {
 			sessions, err := m.savedSessions()
@@ -397,8 +417,10 @@ func run() error {
 	}
 	m.agent = &agent.Agent{Model: m.modelName, Tools: registry, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnToolCall: func(c provider.ToolCall) {
 		logEvent("tool", "start "+c.Name, nil)
+		m.runHooks("before")
 		m.streamQueue <- streamMsg{kind: "tool", call: c}
 	}, OnToolResult: func(c provider.ToolCall, r agent.ToolResult, e error) {
+		m.runHooks("after")
 		text := r.Content
 		if e != nil {
 			text = "ERROR: " + e.Error() + "\n" + text
@@ -420,8 +442,7 @@ func run() error {
 		}
 		req := approvalMsg{prompt: action + "\n" + detail, answer: make(chan bool, 1)}
 		if action == "run command" {
-			req.rule = m.approvalRule(detail)
-			if info, err := os.Lstat(req.rule); err == nil && info.Mode().IsRegular() && info.Size() == 0 {
+			if allowed, found := m.checkRule(action, detail); found && allowed == "allow" {
 				return true, nil
 			}
 		}
@@ -464,6 +485,15 @@ func run() error {
 		}
 		turn, err := work.RunTurn(ctx, nil, execTask)
 		if err != nil {
+			errStr := err.Error()
+			if strings.Contains(errStr, "refused") || strings.Contains(errStr, "Owner denied") {
+				fmt.Fprintf(os.Stderr, "mrcode: refused: %v\n", err)
+				os.Exit(2)
+			}
+			if errors.Is(err, context.Canceled) {
+				fmt.Fprintf(os.Stderr, "mrcode: stopped\n")
+				os.Exit(3)
+			}
 			fmt.Fprintf(os.Stderr, "mrcode: %v\n", err)
 			os.Exit(1)
 		}
@@ -492,13 +522,17 @@ func run() error {
 			return "", ctx.Err()
 		}
 	}
-	update := checkUpdate(false)
-	if update.err == nil && update.tag != "" {
-		m.updateVersion = update.tag
+	if os.Getenv("MRCODE_NO_UPDATE") == "" {
+		go func() {
+			update := checkUpdate(false)
+			if update.err == nil && update.tag != "" {
+				m.streamQueue <- updateMsg{tag: update.tag}
+			}
+		}()
 	}
 	var opts []tea.ProgramOption
 	if !inline {
-		opts = append(opts, tea.WithAltScreen(), tea.WithMouseCellMotion())
+		opts = append(opts, tea.WithAltScreen())
 	}
 	p := tea.NewProgram(&m, opts...)
 	_, err = p.Run()
@@ -531,6 +565,12 @@ func (m *model) welcome() string {
 	rows = append(rows, "", mutedStyle.Render("Workspace  ")+ansi.Strip(m.root))
 	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == m.root {
 		rows = append(rows, mutedStyle.Render("Open inside a project folder to narrow this workspace."))
+	}
+	if data, err := os.ReadFile(filepath.Join(m.root, "AGENTS.md")); err == nil && len(data) > 0 {
+		rows = append(rows, mutedStyle.Render("AGENTS.md found"))
+	}
+	if sessions, _ := m.savedSessions(); len(sessions) > 0 {
+		rows = append(rows, mutedStyle.Render(fmt.Sprintf("%d saved session(s) · mrcode -r to pick", len(sessions))))
 	}
 	rows = append(rows, "")
 	if m.modelName == "" {
@@ -939,6 +979,18 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			return m, nil
 		}
+		if msg.Type == tea.KeyTab && m.busy && len(m.queued) > 0 {
+			next := m.queued[0]
+			m.queued = m.queued[1:]
+			select {
+			case m.steer <- next:
+				m.status = "Steered: " + next
+			default:
+				m.queued = append([]string{next}, m.queued...)
+				m.status = "Steer channel full"
+			}
+			return m, nil
+		}
 		if msg.Type == tea.KeyCtrlC && m.cancelRequested {
 			return m, tea.Quit
 		}
@@ -1040,13 +1092,22 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				return m, nil
 			case "y", "Y", "a", "A":
 				if msg.String() == "a" || msg.String() == "A" {
-					if m.pending.rule == "" {
-						return m, nil
-					}
-					if err := writeState(m.pending.rule, nil, true); err != nil && !errors.Is(err, os.ErrExist) {
-						m.addBlock("notice", "Approval", "Approved once. Could not save approval: "+err.Error())
-					} else {
-						m.addBlock("notice", "Approval saved", "Only this exact command can reuse the approval. Use /rules to revoke it.")
+					detail := ""
+					if m.pending != nil {
+						detail = strings.TrimSpace(m.pending.prompt)
+						lines := strings.SplitN(detail, "\n", 2)
+						tool := lines[0]
+						pattern := ""
+						if len(lines) > 1 {
+							pattern = strings.TrimSpace(lines[1])
+							if idx := strings.Index(pattern, "\n"); idx > 0 {
+								pattern = pattern[:idx]
+							}
+						}
+						if tool != "" {
+							m.addRule(tool, pattern, "allow")
+							m.addBlock("notice", "Rule saved", tool+" → allow. Future matching commands auto-approved.")
+						}
 					}
 				}
 				m.pending.answer <- true
@@ -1108,6 +1169,14 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			if msg.String() == "ctrl+c" {
 				return m, tea.Quit
 			}
+			now := time.Now()
+			if now.Sub(m.lastEsc) < 500*time.Millisecond {
+				m.lastEsc = time.Time{}
+				m.addBlock("notice", "Rewind", "Use /rewind chat or /rewind code. Files unchanged by Esc Esc.")
+				return m, nil
+			}
+			m.lastEsc = now
+			m.status = "Esc again to rewind"
 			return m, nil
 		case "ctrl+l":
 			m.transcriptScrolled = false
@@ -1147,7 +1216,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					return m, nil
 				}
 			}
-			if m.showCommands && len(m.commandMatches) > 0 {
+			if m.showCommands && len(m.fileMatches) > 0 {
+				m.input.SetValue("@" + m.fileMatches[m.commandIndex] + " ")
+			} else if m.showCommands && len(m.commandMatches) > 0 {
 				m.input.SetValue("/" + m.commandMatches[m.commandIndex].Name)
 			}
 			text := strings.TrimSpace(m.input.Value())
@@ -1333,31 +1404,86 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						m.status = "Stop or finish the current turn first"
 						return m, nil
 					}
-					var body string
-					var err error
 					if command == "handoff" {
-						body, err = m.exportHandoff()
-					} else {
-						body, err = m.importHandoff(strings.TrimSpace(strings.TrimPrefix(text, "/import")))
+						body, err := m.exportHandoff()
+						if err != nil {
+							body = err.Error()
+						}
+						m.addBlock("notice", "Project handoff", body)
+						return m, nil
 					}
+					arg := strings.TrimSpace(strings.TrimPrefix(text, "/import"))
+					if arg == "" {
+						home, _ := os.UserHomeDir()
+						configDir, _ := os.UserConfigDir()
+						if configDir == "" {
+							configDir = filepath.Join(home, ".config")
+						}
+						var found []string
+						if data, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json")); err == nil {
+							var s struct{ Model string }
+							if json.Unmarshal(data, &s) == nil && s.Model != "" {
+								found = append(found, "Claude Code: model="+s.Model)
+							}
+						}
+						if data, err := os.ReadFile(filepath.Join(configDir, "opencode", "opencode.json")); err == nil {
+							var s struct{ Model string }
+							if json.Unmarshal(data, &s) == nil && s.Model != "" {
+								found = append(found, "OpenCode: model="+s.Model)
+							}
+						}
+						if _, err := os.Stat(filepath.Join(m.root, "CLAUDE.md")); err == nil {
+							found = append(found, "CLAUDE.md found")
+						}
+						if _, err := os.Stat(filepath.Join(m.root, "AGENTS.md")); err == nil {
+							found = append(found, "AGENTS.md found")
+						}
+						if len(found) == 0 {
+							found = append(found, "No settings found from other agents.")
+						}
+						m.addBlock("notice", "Import", strings.Join(found, "\n")+"\n\nUse /connect, /model, /mcps to set these up. Use /import <path> to import a handoff file.")
+						return m, nil
+					}
+					body, err := m.importHandoff(arg)
 					if err != nil {
 						body = err.Error()
 					}
 					m.addBlock("notice", "Project handoff", body)
 					return m, nil
+				case "trust":
+					answer := strings.TrimSpace(strings.TrimPrefix(text, "/trust"))
+					if answer == "yes" {
+						os.WriteFile(filepath.Join(m.stateDir, "trusted"), []byte("yes"), 0600)
+						m.addBlock("notice", "Trust", "Project trusted. Instruction files and MCP servers will load.")
+					} else if answer == "no" {
+						m.addBlock("notice", "Trust", "Project not trusted. Only explicit commands will run.")
+					} else {
+						m.addBlock("notice", "Trust", "Use /trust yes or /trust no.")
+					}
+					return m, nil
 				case "rules":
-					revoke := ""
-					if len(parts) == 3 && parts[1] == "revoke" {
-						revoke = parts[2]
-					} else if len(parts) > 1 {
-						m.addBlock("notice", "Approval rules", "Use /rules or /rules revoke <ID>.")
+					if len(parts) == 1 {
+						m.addBlock("notice", "Approval rules", m.rulesDisplay())
 						return m, nil
 					}
-					body, err := m.approvalRules(revoke)
-					if err != nil {
-						body = err.Error()
+					if parts[1] == "remove" && len(parts) >= 4 {
+						if m.removeRule(parts[2], strings.Join(parts[3:], " ")) {
+							m.addBlock("notice", "Rule removed", parts[2]+" → removed")
+						} else {
+							m.addBlock("notice", "Rule remove", "No matching rule found.")
+						}
+						return m, nil
 					}
-					m.addBlock("notice", "Approval rules", body)
+					if parts[1] == "add" && len(parts) >= 4 {
+						action := "allow"
+						if len(parts) >= 5 {
+							action = parts[4]
+						}
+						m.addRule(parts[2], strings.Join(parts[3:], " "), action)
+						m.addBlock("notice", "Rule added", parts[2]+" → "+action)
+						return m, nil
+					}
+					m.addBlock("notice", "Approval rules", "Use /rules to view, /rules add <tool> <pattern> <allow|deny>, /rules remove <tool> <pattern>.")
 					return m, nil
 			case "fork":
 				if m.busy {
@@ -1380,7 +1506,18 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					m.addBlock("notice", "Rename", "Use /rename <name> to name this session.")
 					return m, nil
 				}
+				if m.sessionPath != "" {
+					metaPath := strings.TrimSuffix(m.sessionPath, ".json") + ".name"
+					writeState(metaPath, []byte(name), false)
+				}
 				m.addBlock("notice", "Session renamed", name)
+				return m, nil
+			case "todo":
+				if data, err := os.ReadFile(filepath.Join(m.stateDir, "todo.md")); err == nil && len(data) > 0 {
+					m.addBlock("notice", "Task list", string(data))
+				} else {
+					m.addBlock("notice", "Task list", "No task list yet. Ask Mr. Code to create one with the todo_list tool.")
+				}
 				return m, nil
 			case "memory":
 				action := strings.TrimSpace(strings.TrimPrefix(text, "/memory"))
@@ -1414,9 +1551,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					info += "\nBlueprint: locked"
 				}
 				info += "\nState: " + m.stateDir
-				approvals, _ := m.approvalRules("")
-				if approvals != "" && !strings.HasPrefix(approvals, "Saved approvals") {
-					info += "\nApprovals saved"
+				rules := m.loadRules()
+				if len(rules) > 0 {
+					info += fmt.Sprintf("\nRules: %d saved", len(rules))
 				}
 				m.addBlock("notice", "Settings", info)
 				return m, nil
@@ -1429,12 +1566,15 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				return m, nil
 			case "tui":
 				m.inline = !m.inline
-					mode := "Fullscreen"
-					if m.inline {
-						mode = "Scrollback"
-					}
-					m.addBlock("notice", "Display mode", mode+"\nRestart mrcode to apply. Use --inline flag to start in scrollback mode.")
-					return m, nil
+				mode := "Fullscreen"
+				if m.inline {
+					mode = "Scrollback"
+				}
+				if m.stateDir != "" {
+					writeState(filepath.Join(m.stateDir, "tui-mode"), []byte(mode), false)
+				}
+				m.addBlock("notice", "Display mode", mode+"\nApplied on next launch.")
+				return m, nil
 				case "doctor":
 					m.addBlock("notice", "Diagnostics", m.doctorReport())
 					return m, nil
@@ -2175,6 +2315,10 @@ func (m *model) handleEvent(e uiEvent) {
 				block.toolState = "Failed"
 				block.open = true
 			}
+			if strings.HasPrefix(e.text, "FRESH_START:") {
+				note := strings.TrimPrefix(e.text, "FRESH_START:")
+				m.addBlock("notice", "Fresh context requested", "Mr. Code wants to start fresh with this note:\n"+note+"\n\nUse /fresh <note> to confirm. The current session stays on disk.")
+			}
 			m.status = "Waiting for model · Esc cancels"
 		}
 	}
@@ -2253,7 +2397,7 @@ func (m *model) refreshTranscript() {
 		if b.body != "" {
 			body := b.body
 			if strings.Contains(body, "```") || strings.Contains(body, "func ") || strings.Contains(body, "def ") {
-				body = highlightCode(body, "")
+				body = highlightCode(body, detectLang(body))
 			}
 			if b.kind == "notice" && b.title == "Project diff" {
 				body = colorizeDiff(body)
@@ -2397,6 +2541,9 @@ func (m *model) View() string {
 	if m.jobStep != "" {
 		status += " · " + m.jobStep
 	}
+	if len(m.judgeModels) > 0 {
+		status += fmt.Sprintf(" · %d judge(s)", len(m.judgeModels))
+	}
 	if m.updateInstalled {
 		status = "Update installed · restart Mr. Code   │   " + status
 	} else if m.updateVersion != "" {
@@ -2461,6 +2608,9 @@ func (m *model) panel() string {
 			qs = append(qs, mutedStyle.Render("▹ "+ansi.Truncate(q, inner-4, "…")))
 		}
 		composerText += strings.Join(qs, "\n") + "\n"
+		if m.busy {
+			composerText += mutedStyle.Render("Tab: steer now · Enter: send after turn") + "\n"
+		}
 	}
 	composerText += mutedStyle.Render("MESSAGE · / commands · F2 model · Ctrl+O tools") + "\n" + m.input.View()
 	if m.connectionStep > 0 {

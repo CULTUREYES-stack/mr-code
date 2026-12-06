@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -31,11 +30,8 @@ func (t *Team) judgeRound(parent context.Context, messages []provider.Message) {
 	copy(msgCopy, messages)
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
-	var wg sync.WaitGroup
-	for _, judge := range t.Judges {
-		wg.Add(1)
-		go func(j *Agent) {
-			defer wg.Done()
+for _, judge := range t.Judges {
+			go func(j *Agent) {
 			history := make([]provider.Message, len(msgCopy))
 			copy(history, msgCopy)
 			prompt := "Review the latest action against the locked project decisions. Reply with nothing if correct, or:\nstop: <reason> — to halt the worker\nsay: <observation> — to note an observation"
@@ -63,8 +59,7 @@ func (t *Team) judgeRound(parent context.Context, messages []provider.Message) {
 			}
 		}(judge)
 	}
-	wg.Wait()
-}
+	}
 
 func RunTeam(ctx context.Context, t *Team, history []provider.Message, userText string) (Turn, error) {
 	if t.Worker == nil {

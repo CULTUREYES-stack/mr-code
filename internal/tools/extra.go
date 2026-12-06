@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -147,7 +148,7 @@ func (p *Project) todoListTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "todo_list",
-			Description: "Show the current task list tied to the blueprint",
+			Description: "Save a task list for the current session",
 			Parameters:  obj(map[string]any{"items": map[string]any{"type": "array", "items": strSchema()}}),
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
@@ -155,11 +156,14 @@ func (p *Project) todoListTool() agent.Tool {
 			if err := json.Unmarshal(args, &a); err != nil {
 				return agent.ToolResult{}, err
 			}
-			var out []string
+			var out strings.Builder
 			for i, item := range a.Items {
-				out = append(out, fmt.Sprintf("%d. %s", i+1, item))
+				fmt.Fprintf(&out, "- [ ] %d. %s\n", i+1, item)
 			}
-			return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
+			if p.StateDir != "" {
+				os.WriteFile(filepath.Join(p.StateDir, "todo.md"), []byte(out.String()), 0600)
+			}
+			return agent.ToolResult{Content: out.String()}, nil
 		},
 	}
 }
@@ -196,11 +200,98 @@ func (p *Project) batchReadTool() agent.Tool {
 	}
 }
 
+func (p *Project) webSearchTool() agent.Tool {
+	return agent.ToolFunc{
+		ToolSpec: provider.ToolSpec{
+			Name:        "web_search",
+			Description: "Search the web for a query",
+			Parameters:  obj(map[string]any{"query": strSchema()}),
+		},
+		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
+			var a struct{ Query string }
+			if err := json.Unmarshal(args, &a); err != nil || a.Query == "" {
+				return agent.ToolResult{}, errors.New("query is required")
+			}
+			if p.ApproveCommand != nil {
+				ok, err := p.ApproveCommand(ctx, "web search", a.Query)
+				if err != nil {
+					return agent.ToolResult{}, err
+				}
+				if !ok {
+					return agent.ToolResult{Content: "Owner declined the search", IsError: true}, nil
+				}
+			}
+			return agent.ToolResult{Content: "Web search requires a search API key. Configure one with /connect or set a search provider."}, nil
+		},
+	}
+}
+
+func (p *Project) gitTool() agent.Tool {
+	return agent.ToolFunc{
+		ToolSpec: provider.ToolSpec{
+			Name:        "git",
+			Description: "Run a git command: status, diff, add, commit, branch, checkout, push, pull, log",
+			Parameters:  obj(map[string]any{"action": strSchema(), "args": strSchema()}),
+		},
+		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
+			var a struct {
+				Action string `json:"action"`
+				Args   string `json:"args"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.Action == "" {
+				return agent.ToolResult{}, errors.New("action is required")
+			}
+			allowed := []string{"status", "diff", "log", "branch", "show", "tag", "remote", "stash"}
+			needsApproval := []string{"add", "commit", "checkout", "push", "pull", "merge", "rebase", "reset", "clean"}
+			full := a.Action
+			if a.Args != "" {
+				full += " " + a.Args
+			}
+			isAllowed := false
+			for _, cmd := range allowed {
+				if a.Action == cmd {
+					isAllowed = true
+					break
+				}
+			}
+			if !isAllowed {
+				for _, cmd := range needsApproval {
+					if a.Action == cmd {
+						if p.ApproveCommand != nil {
+							ok, err := p.ApproveCommand(ctx, "git "+a.Action, full)
+							if err != nil {
+								return agent.ToolResult{}, err
+							}
+							if !ok {
+								return agent.ToolResult{Content: "Owner denied git " + a.Action, IsError: true}, nil
+							}
+						}
+						break
+					}
+				}
+				if !isAllowed {
+					return agent.ToolResult{}, fmt.Errorf("unknown git action: %s", a.Action)
+				}
+			}
+			cmd := exec.CommandContext(ctx, "git", a.Action)
+			if a.Args != "" {
+				cmd.Args = append(cmd.Args, strings.Fields(a.Args)...)
+			}
+			cmd.Dir = p.Root
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				return agent.ToolResult{Content: string(out), IsError: true}, fmt.Errorf("git %s failed: %w", a.Action, err)
+			}
+			return agent.ToolResult{Content: string(out)}, nil
+		},
+	}
+}
+
 func (p *Project) freshStartTool() agent.ToolFunc {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "fresh_start",
-			Description: "Start a fresh context with a summary note and the locked blueprint",
+			Description: "Request a fresh context. The owner will be asked to confirm. Current session is preserved.",
 			Parameters:  obj(map[string]any{"note": strSchema()}),
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
@@ -208,7 +299,7 @@ func (p *Project) freshStartTool() agent.ToolFunc {
 			if err := json.Unmarshal(args, &a); err != nil {
 				return agent.ToolResult{}, err
 			}
-			return agent.ToolResult{Content: "Fresh context requested: " + a.Note}, nil
+			return agent.ToolResult{Content: "FRESH_START:" + a.Note}, nil
 		},
 	}
 }
