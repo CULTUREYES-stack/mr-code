@@ -26,11 +26,10 @@ type updateInstalledMsg struct{ err error }
 
 func checkUpdate(requested bool) updateMsg {
 	result := updateMsg{requested: requested}
+	currentParsed := false
 	var current, latest [3]int
-	if n, _ := fmt.Sscanf(version, "%d.%d.%d", &current[0], &current[1], &current[2]); n != 3 ||
-		version != fmt.Sprintf("%d.%d.%d", current[0], current[1], current[2]) {
-		result.err = errors.New("This build has no release version. Install an official build from " + installGuide)
-		return result
+	if n, _ := fmt.Sscanf(version, "%d.%d.%d", &current[0], &current[1], &current[2]); n == 3 && version == fmt.Sprintf("%d.%d.%d", current[0], current[1], current[2]) {
+		currentParsed = true
 	}
 	cacheDir, err := os.UserCacheDir()
 	if err != nil && !requested {
@@ -68,6 +67,10 @@ func checkUpdate(requested bool) updateMsg {
 	if n, _ := fmt.Sscanf(tag, "v%d.%d.%d", &latest[0], &latest[1], &latest[2]); n != 3 ||
 		tag != fmt.Sprintf("v%d.%d.%d", latest[0], latest[1], latest[2]) {
 		result.err = errors.New("GitHub did not report a stable release version.")
+		return result
+	}
+	if !currentParsed {
+		result.tag = tag
 		return result
 	}
 	for i, part := range latest {
