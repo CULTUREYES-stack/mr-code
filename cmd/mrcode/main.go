@@ -494,6 +494,17 @@ func run() error {
 	update := checkUpdate(false)
 	if update.err == nil && update.tag != "" {
 		m.updateVersion = update.tag
+		fmt.Printf("Mr. Code %s → %s available.\nInstall now? [Y/n] ", version, update.tag)
+		var answer string
+		fmt.Scanln(&answer)
+		if answer == "" || strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes") {
+			fmt.Println("Updating…")
+			if err := installUpdate(); err != nil {
+				fmt.Fprintf(os.Stderr, "Update failed: %v\n", err)
+			} else {
+				os.Exit(0)
+			}
+		}
 	}
 	var opts []tea.ProgramOption
 	if !inline {
