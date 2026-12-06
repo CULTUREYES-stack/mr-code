@@ -149,3 +149,37 @@ func TestMalformedArgumentsNeverExecute(t *testing.T) {
 		t.Fatal("expected malformed arguments error")
 	}
 }
+
+func TestDriverContinuesAfterUnsupportedCompletion(t *testing.T) {
+	p := &eventProvider{responses: [][]provider.Event{
+		{{TextDelta: "Everything is finished."}},
+		{{ToolCalls: []provider.ToolCall{{ID: "check", Name: "verify", Arguments: json.RawMessage("{}")}}}},
+	}}
+	verified := false
+	registry, err := NewToolRegistry(ToolFunc{
+		ToolSpec: provider.ToolSpec{Name: "verify", Parameters: map[string]string{"type": "object"}},
+		Run: func(context.Context, json.RawMessage) (ToolResult, error) {
+			return ToolResult{Content: "check passed", Execution: &provider.Execution{Status: "passed"}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := Agent{
+		Provider: p, Tools: registry, Drive: true, PlanID: "fixture-plan",
+		Progress: func(context.Context, []provider.Message) (string, bool, error) {
+			return "Locked goal: verify checkout", !verified, nil
+		},
+		RecordExecution: func(run provider.Execution) error {
+			verified = run.Plan == "fixture-plan" && run.Status == "passed"
+			return nil
+		},
+	}
+	turn, err := a.RunTurn(context.Background(), nil, "start")
+	if err != nil || !verified || turn.ToolCalls != 1 || len(p.requests) != 2 {
+		t.Fatalf("verification was not required: %+v, %v", turn, err)
+	}
+	if address := p.requests[1].Messages[0].Content; !strings.Contains(address, "verify checkout") || !strings.Contains(address, "did not advance") {
+		t.Fatal(address)
+	}
+}

@@ -14,8 +14,8 @@ import (
 )
 
 type providerProfile struct {
-	BaseURL, Model, Key string
-	ReviewModel         string `json:",omitempty"`
+	BaseURL, Model, Key   string
+	ReviewModel, Protocol string `json:",omitempty"`
 }
 
 func providerKeychain(stateDir string, profile *providerProfile) (providerProfile, error) {

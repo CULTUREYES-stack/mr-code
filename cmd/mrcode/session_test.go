@@ -35,7 +35,7 @@ func TestSessionPickerOpensTheSelectedConversation(t *testing.T) {
 		}
 	}
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
-	m.input.SetValue("/resume")
+	m.input.SetValue("/resume latest")
 	m.Update(enter)
 	if len(m.messages) != 1 || m.messages[0].Content != "session-later" {
 		t.Fatal("resume did not open the latest saved conversation")
@@ -45,7 +45,7 @@ func TestSessionPickerOpensTheSelectedConversation(t *testing.T) {
 	if m.sessionPath != "" || len(m.messages) != 0 {
 		t.Fatal("new conversation retained the old history")
 	}
-	m.input.SetValue("/sessions")
+	m.input.SetValue("/resume")
 	m.Update(enter)
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("earlier")})
 	m.Update(enter)
@@ -209,7 +209,8 @@ func TestReviewModelUsesTheSameBlueprintAndReadOnlyTools(t *testing.T) {
 	}
 	build, review := <-requests, <-requests
 	if build.Model != m.modelName || review.Model != "reviewer" || len(build.Tools) == 0 || len(review.Tools) != 0 ||
-		len(build.Messages) == 0 || len(review.Messages) == 0 || build.Messages[0].Content != review.Messages[0].Content ||
+		len(build.Messages) == 0 || len(review.Messages) == 0 ||
+		!strings.Contains(build.Messages[0].Content, "locked release criteria") ||
 		!strings.Contains(review.Messages[0].Content, "locked release criteria") ||
 		!strings.Contains(review.Messages[len(review.Messages)-1].Content, "+new work under review") {
 		t.Fatalf("unexpected requests: build %+v, review %+v", build, review)

@@ -18,8 +18,15 @@ import (
 
 type Config struct {
 	BaseURL, APIKey, Model string
+	Protocol               string
 	Client                 *http.Client
 }
+
+const (
+	Responses = "responses"
+	Messages  = "messages"
+)
+
 type Client struct {
 	cfg         Config
 	idleTimeout time.Duration
@@ -30,6 +37,7 @@ var errProviderIdle = errors.New("the provider stopped responding; retry or choo
 type Model struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
+	DisplayName   string `json:"display_name"`
 	ContextLength int    `json:"context_length"`
 	Pricing       struct {
 		Prompt     json.Number `json:"prompt"`
@@ -38,6 +46,9 @@ type Model struct {
 }
 
 func New(cfg Config) (*Client, error) {
+	if cfg.Protocol != "" && cfg.Protocol != Responses && cfg.Protocol != Messages {
+		return nil, errors.New("unsupported provider protocol")
+	}
 	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = "https://api.openai.com/v1"
@@ -71,13 +82,15 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 			return nil, fmt.Errorf("OpenRouter key check returned HTTP %d", check.StatusCode)
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.BaseURL+"/models", nil)
+	catalog := c.cfg.BaseURL + "/models"
+	if c.cfg.Protocol == Messages {
+		catalog += "?limit=1000"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, catalog, nil)
 	if err != nil {
 		return nil, err
 	}
-	if c.cfg.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-	}
+	c.authorize(req)
 	resp, err := c.cfg.Client.Do(req)
 	if err != nil {
 		return nil, errors.New("could not reach the provider")
@@ -95,6 +108,9 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 	var models []Model
 	for _, model := range list.Data {
 		if model.ID != "" {
+			if model.Name == "" {
+				model.Name = model.DisplayName
+			}
 			models = append(models, model)
 		}
 	}
@@ -108,47 +124,51 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	if model == "" {
 		return nil, errors.New("choose a provider model before sending a prompt")
 	}
-	messages := make([]map[string]any, 0, len(req.Messages))
-	for _, msg := range req.Messages {
-		wire := map[string]any{"role": msg.Role}
-		if msg.Content != "" || len(msg.ToolCalls) == 0 {
-			wire["content"] = msg.Content
-		}
-		if msg.ToolCallID != "" {
-			wire["tool_call_id"] = msg.ToolCallID
-		}
-		if len(msg.ToolCalls) > 0 {
-			calls := make([]map[string]any, 0, len(msg.ToolCalls))
-			for _, call := range msg.ToolCalls {
-				calls = append(calls, map[string]any{"id": call.ID, "type": "function", "function": map[string]string{"name": call.Name, "arguments": string(call.Arguments)}})
+	path, scope := "/chat/completions", ""
+	var body map[string]any
+	if c.cfg.Protocol != "" {
+		body, path, scope = c.nativePayload(model, req)
+	} else {
+		messages := make([]map[string]any, 0, len(req.Messages))
+		for _, msg := range req.Messages {
+			wire := map[string]any{"role": msg.Role}
+			if msg.Content != "" || len(msg.ToolCalls) == 0 {
+				wire["content"] = msg.Content
 			}
-			wire["tool_calls"] = calls
+			if msg.ToolCallID != "" {
+				wire["tool_call_id"] = msg.ToolCallID
+			}
+			if len(msg.ToolCalls) > 0 {
+				calls := make([]map[string]any, 0, len(msg.ToolCalls))
+				for _, call := range msg.ToolCalls {
+					calls = append(calls, map[string]any{"id": call.ID, "type": "function", "function": map[string]string{"name": call.Name, "arguments": string(call.Arguments)}})
+				}
+				wire["tool_calls"] = calls
+			}
+			messages = append(messages, wire)
 		}
-		messages = append(messages, wire)
-	}
-	body := map[string]any{"model": model, "messages": messages, "stream": true, "stream_options": map[string]any{"include_usage": true}}
-	if len(req.Tools) > 0 {
-		tools := make([]map[string]any, 0, len(req.Tools))
-		for _, t := range req.Tools {
-			tools = append(tools, map[string]any{"type": "function", "function": map[string]any{"name": t.Name, "description": t.Description, "parameters": t.Parameters}})
+		body = map[string]any{"model": model, "messages": messages, "stream": true, "stream_options": map[string]any{"include_usage": true}}
+		if len(req.Tools) > 0 {
+			tools := make([]map[string]any, 0, len(req.Tools))
+			for _, t := range req.Tools {
+				tools = append(tools, map[string]any{"type": "function", "function": map[string]any{"name": t.Name, "description": t.Description, "parameters": t.Parameters}})
+			}
+			body["tools"] = tools
 		}
-		body["tools"] = tools
 	}
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("encode provider request: %w", err)
 	}
 	requestCtx, cancel := context.WithCancelCause(ctx)
-	httpReq, err := http.NewRequestWithContext(requestCtx, http.MethodPost, c.cfg.BaseURL+"/chat/completions", bytes.NewReader(encoded))
+	httpReq, err := http.NewRequestWithContext(requestCtx, http.MethodPost, c.cfg.BaseURL+path, bytes.NewReader(encoded))
 	if err != nil {
 		cancel(nil)
 		return nil, fmt.Errorf("create provider request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
-	if c.cfg.APIKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-	}
+	c.authorize(httpReq)
 	timer := time.AfterFunc(c.idleTimeout, func() { cancel(errProviderIdle) })
 	defer timer.Stop()
 	resp, err := c.cfg.Client.Do(httpReq)
@@ -172,18 +192,21 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 		}
 		return nil, fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, message)
 	}
-	return &sseStream{body: resp.Body, reader: bufio.NewReader(resp.Body), ctx: requestCtx, cancel: cancel, idleTimeout: c.idleTimeout, apiKey: c.cfg.APIKey}, nil
+	return &sseStream{body: resp.Body, reader: bufio.NewReader(resp.Body), ctx: requestCtx, cancel: cancel, idleTimeout: c.idleTimeout, apiKey: c.cfg.APIKey, protocol: c.cfg.Protocol, scope: scope}, nil
 }
 
 type sseStream struct {
-	body        io.ReadCloser
-	reader      *bufio.Reader
-	ctx         context.Context
-	cancel      context.CancelCauseFunc
-	idleTimeout time.Duration
-	apiKey      string
-	closed      bool
-	finished    bool
+	body                    io.ReadCloser
+	reader                  *bufio.Reader
+	ctx                     context.Context
+	cancel                  context.CancelCauseFunc
+	idleTimeout             time.Duration
+	apiKey                  string
+	closed                  bool
+	finished                bool
+	protocol, scope, finish string
+	usage                   provider.Usage
+	toolInput               map[int]json.RawMessage
 }
 type chunk struct {
 	Error *struct {
@@ -208,7 +231,7 @@ type chunk struct {
 }
 
 func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
-	if s.closed {
+	if s.closed || s.protocol != "" && s.finished {
 		return provider.Event{}, io.EOF
 	}
 	timer := time.AfterFunc(s.idleTimeout, func() { s.cancel(errProviderIdle) })
@@ -235,6 +258,13 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 		if data == "[DONE]" {
 			s.finished = true
 			return provider.Event{}, io.EOF
+		}
+		if s.protocol != "" {
+			event, err := s.nativeEvent([]byte(data))
+			if err != nil || event.TextDelta != "" || len(event.ToolCalls) != 0 || event.FinishReason != "" || event.Usage != nil {
+				return event, err
+			}
+			continue
 		}
 		var ch chunk
 		if err := json.Unmarshal([]byte(data), &ch); err != nil {

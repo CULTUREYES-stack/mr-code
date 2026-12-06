@@ -53,19 +53,23 @@ func writeState(path string, data []byte, exclusive bool) error {
 	return os.Rename(file.Name(), path)
 }
 
-func (m *model) saveSession(messages []provider.Message) error {
+func (m *model) saveSession(messages []provider.Message, target ...string) error {
 	if m.stateDir == "" {
 		return nil
 	}
-	if m.sessionPath == "" {
+	path := m.sessionPath
+	if len(target) > 0 {
+		path = target[0]
+	} else if path == "" {
 		name := fmt.Sprintf("session-%s-%d.json", time.Now().UTC().Format("20060102T150405.000000000"), os.Getpid())
-		m.sessionPath = filepath.Join(m.stateDir, name)
+		path = filepath.Join(m.stateDir, name)
+		m.sessionPath = path
 	}
 	data, err := json.Marshal(messages)
 	if err != nil {
 		return err
 	}
-	return writeState(m.sessionPath, data, false)
+	return writeState(path, data, false)
 }
 
 func (m *model) projectDiff(ctx context.Context) (string, error) {
@@ -156,43 +160,10 @@ func (m *model) projectDiff(ctx context.Context) (string, error) {
 	return ansi.Strip(diff.String()), nil
 }
 
-func (m *model) commandEvidence() string {
-	if m.project == nil {
-		return "No command results were recorded."
-	}
-	workspace := m.project.Workspace(context.Background())
-	var lines []string
-	for i := len(m.messages) - 1; i >= 0 && len(lines) < 10; i-- {
-		msg := m.messages[i]
-		if msg.Execution == nil {
-			continue
-		}
-		run := msg.Execution
-		status := run.Status
-		if run.ExitCode != nil {
-			status += fmt.Sprintf(" (exit %d)", *run.ExitCode)
-		}
-		if status != "not run" {
-			switch {
-			case run.Workspace == "" || workspace == "":
-				status += " · workspace match unknown"
-			case run.Workspace != workspace:
-				status += " · workspace changed since this run"
-			default:
-				status += " · matches tracked and unignored files"
-			}
-		}
-		lines = append(lines, status+"\n"+ansi.Strip(run.Command))
-	}
-	if len(lines) == 0 {
-		return "No command results were recorded. Verification has not been run in this context."
-	}
-	return strings.Join(lines, "\n\n")
-}
-
 type savedSession struct {
 	id      string
 	updated time.Time
+	preview string
 }
 
 func (m *model) savedSessions() ([]savedSession, error) {
@@ -210,10 +181,22 @@ func (m *model) savedSessions() ([]savedSession, error) {
 		}
 		info, err := file.Info()
 		if err == nil {
-			sessions = append(sessions, savedSession{strings.TrimSuffix(file.Name(), ".json"), info.ModTime()})
+			sessions = append(sessions, savedSession{id: strings.TrimSuffix(file.Name(), ".json"), updated: info.ModTime()})
 		}
 	}
 	sort.SliceStable(sessions, func(i, j int) bool { return sessions[i].updated.After(sessions[j].updated) })
+	for i := range sessions[:min(100, len(sessions))] {
+		file, err := os.Open(filepath.Join(m.stateDir, sessions[i].id+".json"))
+		if err != nil {
+			continue
+		}
+		decoder := json.NewDecoder(io.LimitReader(file, 32<<10))
+		var first provider.Message
+		if token, err := decoder.Token(); err == nil && token == json.Delim('[') && decoder.Decode(&first) == nil {
+			sessions[i].preview = ansi.Truncate(strings.Join(strings.Fields(ansi.Strip(first.Content)), " "), 56, "…")
+		}
+		file.Close()
+	}
 	return sessions, nil
 }
 
@@ -308,19 +291,19 @@ func projectText(root *os.Root, names []string, fallback bool) (string, error) {
 	return contents.String(), nil
 }
 
-func (m *model) turnInstructions(ctx context.Context, activeSkill string) (string, error) {
+func (m *model) turnInstructions(ctx context.Context, activeSkill string) (string, *job, error) {
 	root, err := os.OpenRoot(m.root)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer root.Close()
 	instructions, err := projectText(root, []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"}, true)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	locked, err := os.ReadFile(filepath.Join(m.stateDir, "blueprint.md"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
+	j, err := m.loadJob()
+	if err != nil {
+		return "", nil, err
 	}
 	gitCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
@@ -334,8 +317,18 @@ func (m *model) turnInstructions(ctx context.Context, activeSkill string) (strin
 	if runtime.GOOS == "windows" && (m.project == nil || m.project.SandboxImage == "") {
 		note += " Local commands use Windows PowerShell."
 	}
-	if len(locked) > 0 {
-		note += "\n\nLocked blueprint. Follow these project decisions and raise conflicts with the owner. Only the owner can unlock this snapshot.\n" + string(locked)
+	snapshot, _ := os.ReadFile(filepath.Join(m.stateDir, "blueprint.md"))
+	if len(snapshot) > 0 {
+		note += "\n\nLocked blueprint. Follow these project decisions and raise conflicts with the owner. Only the owner can unlock this snapshot.\n" + string(snapshot)
+	}
+	if j != nil {
+		if j.objective != "" {
+			note += "\n\nOwner's locked objective: " + j.objective
+		}
+		if j.decisions != "" {
+			note += "\n\nRecorded decisions: " + j.decisions
+		}
+		note += "\n\nCurrent road step: " + j.roadLabel()
 	}
 	if instructions != "" {
 		note += "\n\nProject instructions\n" + instructions
@@ -346,5 +339,5 @@ func (m *model) turnInstructions(ctx context.Context, activeSkill string) (strin
 	if len(status) > 0 {
 		note += "\n\nCurrent git status\n" + string(status)
 	}
-	return note, nil
+	return note, j, nil
 }

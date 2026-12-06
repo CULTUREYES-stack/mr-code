@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -12,19 +13,21 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-type pickerProvider struct{ id, label, endpoint string }
+type pickerProvider struct{ id, label, endpoint, protocol string }
 type extensionChoice struct{ name, detail, action string }
 
 var pickerProviders = []pickerProvider{
-	{"openrouter", "OpenRouter", openRouterURL},
-	{"openai", "OpenAI", openAIURL},
-	{"ollama", "Ollama", "http://127.0.0.1:11434/v1"},
-	{"custom", "Custom OpenAI-compatible provider", ""},
+	{"openrouter", "OpenRouter", openRouterURL, ""},
+	{"openai", "OpenAI Chat Completions", openAIURL, ""},
+	{"responses", "OpenAI Responses", openAIURL, openai.Responses},
+	{"anthropic", "Anthropic Messages", anthropicURL, openai.Messages},
+	{"ollama", "Ollama", "http://127.0.0.1:11434/v1", ""},
+	{"custom", "Custom OpenAI-compatible provider", "", ""},
 }
 
 func (m *model) activePickerProvider() int {
 	for i, item := range pickerProviders {
-		if item.endpoint != "" && item.endpoint == m.baseURL {
+		if item.endpoint != "" && item.endpoint == m.baseURL && item.protocol == m.protocol {
 			return i
 		}
 	}
@@ -41,6 +44,9 @@ func (m *model) enterPicker(stage int) tea.Cmd {
 	m.modelSearch.Width = max(1, m.width-8)
 	m.input.Blur()
 	if stage >= 2 {
+		if stage == 2 && m.client != nil && len(m.modelCatalog) > 0 && time.Since(m.catalogUpdated) > 10*time.Minute {
+			return tea.Batch(m.modelSearch.Focus(), m.checkConnection(openai.Config{}, false))
+		}
 		if stage > 2 {
 			m.modelSearch.Placeholder = "Search names or sources"
 		}
@@ -48,6 +54,8 @@ func (m *model) enterPicker(stage int) tea.Cmd {
 	}
 	if m.client != nil && len(m.modelCatalog) != 0 {
 		m.modelPickerIndex = m.activePickerProvider()
+	} else if m.client != nil {
+		return m.checkConnection(openai.Config{}, false)
 	}
 	return nil
 }
@@ -278,7 +286,11 @@ func (m *model) modelPickerView(width int) string {
 			if i == m.modelPickerIndex {
 				cursor = "› "
 			}
-			lines = append(lines, ansi.Truncate(cursor+ansi.Strip(rows[i].name+" · "+rows[i].detail), width, "…"))
+			label := rows[i].name + " · " + rows[i].detail
+			if m.modelPickerStage == 5 {
+				label = rows[i].detail
+			}
+			lines = append(lines, ansi.Truncate(cursor+ansi.Strip(label), width, "…"))
 		}
 		if len(rows) > 0 && m.modelPickerStage != 5 {
 			lines = append(lines, ansi.Truncate("Next: "+rows[m.modelPickerIndex].action, width, "…"))
@@ -306,7 +318,14 @@ func (m *model) modelPickerView(width int) string {
 		if i == m.modelPickerIndex {
 			cursor = "› "
 		}
-		lines = append(lines, ansi.Truncate(cursor+ansi.Strip(item.ID), width, "…"))
+		label := item.Name
+		if label == "" {
+			label = item.DisplayName
+		}
+		if label == "" {
+			label = item.ID
+		}
+		lines = append(lines, ansi.Truncate(cursor+ansi.Strip(label), width, "…"))
 		in, inErr := item.Pricing.Prompt.Float64()
 		out, outErr := item.Pricing.Completion.Float64()
 		detail := "Price unavailable"

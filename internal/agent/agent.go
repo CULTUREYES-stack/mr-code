@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
@@ -73,17 +74,23 @@ type Turn struct {
 	ToolCalls     int
 }
 type Agent struct {
-	Provider      provider.Provider
-	Model         string
-	Tools         *ToolRegistry
-	MaxToolRounds int
-	Instructions  string
-	Checkpoint    func([]provider.Message) error
-	Steer         <-chan string
-	OnText        func(string)
-	OnToolCall    func(provider.ToolCall)
-	OnToolResult  func(provider.ToolCall, ToolResult, error)
-	OnUsage       func(provider.Usage)
+	Provider        provider.Provider
+	Model           string
+	Tools           *ToolRegistry
+	MaxToolRounds   int
+	Instructions    string
+	PlanID          string
+	Progress        func(context.Context, []provider.Message) (string, bool, error)
+	RecordExecution func(provider.Execution) error
+	Drive           bool
+	ContextBytes    int
+	Checkpoint      func([]provider.Message) error
+	Steer           <-chan string
+	OnText          func(string)
+	OnToolCall      func(provider.ToolCall)
+	OnToolResult    func(provider.ToolCall, ToolResult, error)
+	OnUsage         func(provider.Usage)
+	OnRoundComplete func([]provider.Message)
 }
 
 // RunTurn allows the model to choose its next action. Runtime limits and tool policy
@@ -110,6 +117,10 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	if err := save(); err != nil {
 		return result, err
 	}
+	retried := false
+	driverNote := ""
+	var previousBatch string
+	repeatedBatch := false
 	for round := 0; a.MaxToolRounds <= 0 || round < a.MaxToolRounds; round++ {
 		if err := ctx.Err(); err != nil {
 			result.Messages = messages
@@ -124,8 +135,43 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 		}
 		request := messages
-		if a.Instructions != "" {
-			request = append([]provider.Message{{Role: "system", Content: a.Instructions}}, messages...)
+		instructions := a.Instructions
+		if a.Progress != nil {
+			progress, pending, err := a.Progress(ctx, messages)
+			if err != nil {
+				return result, err
+			}
+			if a.Drive && !pending {
+				return result, nil
+			}
+			instructions += progress
+		}
+		instructions += driverNote
+		driverNote = ""
+		if a.ContextBytes > 0 {
+			size, start := 0, 0
+			for i := len(messages) - 1; i >= 0; i-- {
+				message := messages[i]
+				size += len(message.Content)
+				for _, call := range message.ToolCalls {
+					size += len(call.Name) + len(call.Arguments)
+				}
+				if message.Replay != nil {
+					for _, item := range message.Replay.Items {
+						size += len(item)
+					}
+				}
+				if size > a.ContextBytes && start != 0 {
+					break
+				}
+				if message.Role == "user" && (i == 0 || messages[i-1].Role != "user") {
+					start = i
+				}
+			}
+			request = messages[start:]
+		}
+		if instructions != "" {
+			request = append([]provider.Message{{Role: "system", Content: instructions}}, request...)
 		}
 		stream, err := a.Provider.Stream(ctx, provider.Request{Model: a.Model, Messages: request, Tools: a.Tools.Specs()})
 		if err != nil {
@@ -136,6 +182,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		var order []int
 		var text string
 		var finish string
+		var replay *provider.Replay
 		for {
 			event, nextErr := stream.Next(ctx)
 			if errors.Is(nextErr, io.EOF) {
@@ -157,6 +204,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			if event.FinishReason != "" {
 				finish = event.FinishReason
+			}
+			if event.Replay != nil {
+				replay = event.Replay
 			}
 			for _, f := range event.ToolCalls {
 				idx := 0
@@ -186,9 +236,23 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			return result, fmt.Errorf("provider stopped before completing the response: %s", finish)
 		}
 		if len(order) == 0 {
-			messages = append(messages, provider.Message{Role: "assistant", Content: text})
-			err := save()
-			return result, err
+			messages = append(messages, provider.Message{Role: "assistant", Content: text, Replay: replay})
+			if err := save(); err != nil {
+				return result, err
+			}
+			if !a.Drive || a.Progress == nil || strings.HasPrefix(strings.TrimSpace(text), "NEEDS_OWNER:") {
+				return result, nil
+			}
+			_, pending, err := a.Progress(ctx, messages)
+			if err != nil || !pending {
+				return result, err
+			}
+			if retried {
+				return result, errors.New("job is still open; see /proof and use /work to resume")
+			}
+			retried = true
+			driverNote = "\n\nThe last reply did not advance the open acceptance checks. Choose a different concrete step or state the exact blocker."
+			continue
 		}
 		assistantCalls := make([]provider.ToolCall, 0, len(order))
 		for _, idx := range order {
@@ -199,7 +263,22 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			assistantCalls = append(assistantCalls, *c)
 		}
-		messages = append(messages, provider.Message{Role: "assistant", Content: text, ToolCalls: assistantCalls})
+		var batch strings.Builder
+		if a.Drive {
+			for _, call := range assistantCalls {
+				fmt.Fprintf(&batch, "%s:%s\n", call.Name, call.Arguments)
+			}
+			if previousBatch == batch.String() {
+				if repeatedBatch {
+					return result, errors.New("job is still open; model repeated the same tool action")
+				}
+				repeatedBatch = true
+				driverNote = "\n\nThe same tool actions were already attempted without an intervening change. Inspect their recorded results and choose a different step."
+				continue
+			}
+			repeatedBatch = false
+		}
+		messages = append(messages, provider.Message{Role: "assistant", Content: text, ToolCalls: assistantCalls, Replay: replay})
 		resultsStart := len(messages)
 		for _, call := range assistantCalls {
 			messages = append(messages, provider.Message{Role: "tool", ToolCallID: call.ID, Content: "Interrupted before a result was recorded. Outcome unknown. Inspect current project state before trying again."})
@@ -207,6 +286,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		if err := save(); err != nil {
 			return result, err
 		}
+		previousBatch = batch.String()
 		for i, call := range assistantCalls {
 			if len(a.Steer) > 0 {
 				for j := resultsStart + i; j < len(messages); j++ {
@@ -215,6 +295,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				if err := save(); err != nil {
 					return result, err
 				}
+				previousBatch = ""
 				break
 			}
 			if err := ctx.Err(); err != nil {
@@ -239,7 +320,16 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				content = "Tool error: " + content
 			}
 			messages[resultsStart+i].Content = content
-			messages[resultsStart+i].Execution = tr.Execution
+			if tr.Execution != nil {
+				execution := *tr.Execution
+				execution.Plan = a.PlanID
+				messages[resultsStart+i].Execution = &execution
+				if execution.Plan != "" && a.RecordExecution != nil {
+					if err := a.RecordExecution(execution); err != nil {
+						return result, fmt.Errorf("record command evidence: %w", err)
+					}
+				}
+			}
 			result.ToolCalls++
 			if err := save(); err != nil {
 				return result, err
@@ -247,6 +337,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			if a.OnToolResult != nil {
 				a.OnToolResult(call, tr, toolErr)
 			}
+		}
+		if a.OnRoundComplete != nil {
+			a.OnRoundComplete(messages)
 		}
 	}
 	result.Messages = messages

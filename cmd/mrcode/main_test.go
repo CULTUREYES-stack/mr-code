@@ -26,10 +26,21 @@ func TestTUILayoutShowsProjectComposerAndStatus(t *testing.T) {
 	m.transcript = m.welcome()
 	m.viewport.SetContent(m.transcript)
 	view := m.View()
-	for _, want := range []string{"MR.CODE", "project", "test-model", "MESSAGE", "Ready", "/help", "/quit"} {
+	for _, want := range []string{"C✓ Mr. Code", "project", "test-model", "MESSAGE", "Ready", "/help", "/quit", "/skills", "/mcp"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("view lacks %q: %s", want, view)
 		}
+	}
+}
+
+func TestProvidersOpensActionablePicker(t *testing.T) {
+	m := testModel()
+	m.input.SetValue("/providers")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	view := m.View()
+	if m.modelPickerStage != 1 || !strings.Contains(view, "Choose a provider") ||
+		!strings.Contains(view, "OpenRouter") || strings.Contains(view, "retired") || len(m.blocks) != 0 {
+		t.Fatalf("expected the supported provider picker, got %s", view)
 	}
 }
 func TestApprovalRenderedInUIAndApprovalDecisionDelivered(t *testing.T) {
@@ -213,5 +224,44 @@ func TestUpdateNoticeShowsAnInAppAction(t *testing.T) {
 	m.Update(updateInstalledMsg{})
 	if !m.updateInstalled || m.updateVersion != "" || !strings.Contains(m.transcript, "start mrcode again") {
 		t.Fatal("the updater must show how to restart")
+	}
+}
+
+func TestStreamingUsageAndMouseScroll(t *testing.T) {
+	m := testModel()
+	m.streamQueue = make(chan tea.Msg, 4)
+	m.busy = true
+	m.addBlock("assistant", "Mr. Code", "earlier line\n"+strings.Repeat("more lines\n", 35))
+	_, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+	offset := m.viewport.YOffset
+	if !m.transcriptScrolled {
+		t.Fatal("scroll did not pause following output")
+	}
+	m.streamQueue <- streamMsg(uiEvent{kind: "text", text: "second delta"})
+	m.streamQueue <- provider.Usage{PromptTokens: 13}
+	m.streamQueue <- turnDoneMsg{}
+	_, next := m.Update(streamMsg(uiEvent{kind: "text", text: "first delta "}))
+	if !strings.Contains(m.transcript, "first delta second delta") || m.viewport.YOffset != offset {
+		t.Fatal("stream chunks changed the scroll position or lost output")
+	}
+	_, next = m.Update(next())
+	if next == nil || m.promptTokens != 13 {
+		t.Fatal("usage interrupted stream delivery")
+	}
+	m.Update(next())
+	if m.busy {
+		t.Fatal("turn could not finish after usage")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	if m.transcriptScrolled {
+		t.Fatal("Ctrl+L did not return to live output")
+	}
+}
+
+func TestFarewell(t *testing.T) {
+	got := farewell("Alice")
+	want := "Goodbye, Alice!"
+	if got != want {
+		t.Errorf("farewell() = %q; want %q", got, want)
 	}
 }

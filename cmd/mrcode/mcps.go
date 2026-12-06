@@ -101,6 +101,37 @@ func (m *model) mcpNotice(title, body string) {
 	m.addBlock("notice", title, body)
 }
 
+func (m *model) mcpToggle(parts []string, enable bool) string {
+	if len(parts) < 3 {
+		return "Use /mcp " + map[bool]string{true: "enable", false: "disable"}[enable] + " <server> <tool>"
+	}
+	toolName := "mcp_" + parts[1] + "_" + mcpToolChar.ReplaceAllString(parts[2], "_")
+	if m.mcpDisabled == nil {
+		m.mcpDisabled = make(map[string]bool)
+	}
+	if enable {
+		delete(m.mcpDisabled, toolName)
+		return "Enabled " + toolName
+	}
+	m.mcpDisabled[toolName] = true
+	return "Disabled " + toolName
+}
+
+func (m *model) mcpFilteredTools() []agent.Tool {
+	var tools []agent.Tool
+	if m.project != nil {
+		tools = m.project.Tools()
+	}
+	for _, server := range m.mcpClients {
+		for _, tool := range server.tools {
+			if !m.mcpDisabled[tool.Spec().Name] {
+				tools = append(tools, tool)
+			}
+		}
+	}
+	return tools
+}
+
 func (m *model) mcpCommand(text string) tea.Cmd {
 	parts := strings.Fields(text)
 	if len(parts) == 0 {
@@ -271,6 +302,9 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 			m.mcpNotice("MCP servers", "Use /mcps stdio <name> [\"command\",\"arg\"]")
 			return nil
 		}
+	case (parts[1] == "enable" || parts[1] == "disable") && len(parts) == 4:
+		m.mcpNotice("MCP servers", m.mcpToggle(parts[1:], parts[1] == "enable"))
+		return nil
 	default:
 		m.mcpNotice("MCP servers", "Use /mcps to list commands.")
 		return nil
@@ -329,7 +363,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 		} else {
 			cmd := exec.CommandContext(m.mcpContext, profile.Command[0], profile.Command[1:]...)
 			cmd.Dir = m.root
-			cmd.Env = append(os.Environ(), "MR_CODE_API_KEY=", "OPENAI_API_KEY=", "OPENROUTER_API_KEY=")
+			cmd.Env = append(os.Environ(), "MR_CODE_API_KEY=", "OPENAI_API_KEY=", "OPENROUTER_API_KEY=", "ANTHROPIC_API_KEY=")
 			cmd.Stderr = &diagnostic
 			transport = &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second, MaxLineLength: 1 << 20}
 		}

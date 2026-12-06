@@ -27,14 +27,14 @@ func TestProjectSkillsAreLoadedOnlyWhenSelected(t *testing.T) {
 	if err != nil || !strings.Contains(rows, "project") || !strings.Contains(rows, "review") {
 		t.Fatalf("skills missing: %s %v", rows, err)
 	}
-	note, err := m.turnInstructions(context.Background(), m.activeSkill)
+	note, _, err := m.turnInstructions(context.Background(), m.activeSkill)
 	if err != nil || strings.Contains(note, "Check untracked files") {
 		t.Fatalf("unselected skill was used: %s %v", note, err)
 	}
 	if _, err := m.skills([]string{"/skills", "use", "review"}); err != nil {
 		t.Fatal(err)
 	}
-	note, err = m.turnInstructions(context.Background(), m.activeSkill)
+	note, _, err = m.turnInstructions(context.Background(), m.activeSkill)
 	if err != nil || !strings.Contains(note, "Check untracked files") {
 		t.Fatalf("selected skill was not used: %s %v", note, err)
 	}

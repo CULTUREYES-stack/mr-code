@@ -76,11 +76,14 @@ func (m *model) importHandoff(path string) (string, error) {
 	if len(payload) > handoffLimit || json.Unmarshal(payload, &record) != nil || record.Version != 1 || len(record.Messages) == 0 || len(record.Blueprint) > 128<<10 {
 		return "", errors.New("invalid Mr. Code handoff")
 	}
-	for _, msg := range record.Messages {
+	for i, msg := range record.Messages {
 		switch msg.Role {
 		case "user", "assistant", "tool":
 		default:
 			return "", fmt.Errorf("unsupported role in imported session: %q", msg.Role)
+		}
+		if msg.Execution != nil {
+			record.Messages[i].Execution.Plan = ""
 		}
 	}
 	blueprintPath := filepath.Join(m.stateDir, "blueprint.md")

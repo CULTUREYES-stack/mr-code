@@ -49,9 +49,12 @@ type transcriptBlock struct {
 }
 type streamMsg uiEvent
 type turnDoneMsg struct {
-	turn agent.Turn
-	err  error
+	turn       agent.Turn
+	err        error
+	taskStatus string
 }
+
+type judgeEventMsg struct{ event agent.JudgeEvent }
 type approvalMsg struct {
 	prompt string
 	answer chan bool
@@ -71,13 +74,15 @@ var slashCommands = []slashCommand{
 	{"new", "Start a new conversation and keep earlier sessions"},
 	{"clear", "Start a new conversation"},
 	{"sessions", "Browse saved conversations for this project"},
-	{"resume", "Resume the latest conversation or open one by ID"},
+	{"resume", "Choose a saved conversation, or use /resume latest"},
 	{"cancel", "Stop the current model turn"},
-	{"connect", "Connect OpenRouter, OpenAI, Ollama, or a custom provider"},
-	{"providers", "Show provider shortcuts and sign-in options"},
+	{"connect", "Set up a model provider or custom endpoint"},
+	{"providers", "Choose a model provider"},
 	{"remember", "Save the current provider credential securely"},
 	{"status", "Show the API connection and installed version"},
 	{"usage", "Show model token use and reported cost"},
+	{"context", "Show the current workspace and model context"},
+	{"permissions", "Show approval rules for this session"},
 	{"model", "Browse provider models or set a review model"},
 	{"models", "Browse provider models"},
 	{"update", "Check for an update and show how to install it"},
@@ -88,6 +93,14 @@ var slashCommands = []slashCommand{
 	{"redo", "Preview or redo the latest recorded file edit"},
 	{"rewind", "Rewind chat to the last prompt or preview a file undo"},
 	{"proof", "Show recorded command outcomes for this workspace"},
+	{"plan", "Draft a plan with acceptance checks before building"},
+	{"work", "Start or resume a job against the locked blueprint"},
+	{"judge", "Add a judge model to catch drift, or /judge off to disable"},
+	{"team", "Show which models are active in the team"},
+	{"helper", "Start a sub-agent with /helper <model-id> <task>"},
+	{"tab", "Switch tabs: /tab new, /tab <n>, /tab close, or /tabs to list"},
+	{"discuss", "Discuss or investigate without editing the project"},
+	{"mode", "Choose Guided or Developer mode"},
 	{"review", "Ask the model to review the diff with read-only tools"},
 	{"fresh", "Start a fresh context with your note and recent command evidence"},
 	{"handoff", "Export a portable session with its blueprint and command evidence"},
@@ -103,9 +116,10 @@ type model struct {
 	activeSkill                string
 	mcpContext                 context.Context
 	mcpClients                 map[string]mcpConnection
+	mcpDisabled                map[string]bool
 	mcpPending                 bool
 	modelName, reviewModel     string
-	baseURL, root              string
+	baseURL, root, protocol    string
 	apiKey                     string
 	providerKeys               map[string]string
 	stateDir, sessionPath      string
@@ -119,6 +133,7 @@ type model struct {
 	connectionDraft            openai.Config
 	models                     []string
 	modelCatalog               []openai.Model
+	catalogUpdated             time.Time
 	modelPickerStage           int
 	modelPickerIndex           int
 	extensionChoices           []extensionChoice
@@ -135,7 +150,12 @@ type model struct {
 	project                    *tools.Project
 	reviewTools                *agent.ToolRegistry
 	reviewing                  bool
+	guided                     bool
 	inline                     bool
+	jobStep                    string
+	judgeModels                []string
+	tabs                       []tabContext
+	tabIndex                   int
 	inlinePrinted              int
 	promptTokens, outputTokens int
 	reportedCost               float64
@@ -168,26 +188,37 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// farewell returns a farewell message for the given name.
+func farewell(name string) string {
+	return "Goodbye, " + name + "!"
+}
 func run() error {
-	var resume, inline, trusted, gopls bool
-	var sandboxImage string
+	var resume, inline, trusted, gopls, jsonOut bool
+	var sandboxImage, execTask string
 	for _, arg := range os.Args[1:] {
-		switch arg {
-		case "version", "--version", "-v":
+		switch {
+		case arg == "version" || arg == "--version" || arg == "-v":
 			fmt.Printf("mrcode %s\n", version)
 			return nil
-		case "help", "--help", "-h":
-			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-c] [--inline] [--trusted] [--sandbox-image=IMAGE]\n-c resumes. --inline keeps native terminal scrollback.\n--sandbox-image runs commands in a local Docker image without network access.\n--trusted allows project edits and, with a sandbox image, container commands without prompts for this launch.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
+		case arg == "help" || arg == "--help" || arg == "-h":
+			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-c] [--inline] [--trusted] [--sandbox-image=IMAGE] [--exec \"task\"]\n-c resumes. --inline keeps native terminal scrollback.\n--exec runs a task headlessly and prints the result.\n--json outputs JSON events with --exec.\n--sandbox-image runs commands in a local Docker image without network access.\n--trusted allows project edits and, with a sandbox image, container commands without prompts for this launch.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
 			return nil
-		case "update":
+		case arg == "update":
 			return installUpdate()
-		case "-c", "--continue":
+		case arg == "exec":
+			execTask = "run"
+		case strings.HasPrefix(arg, "--exec="):
+			execTask = arg[7:]
+		case arg == "--json":
+			jsonOut = true
+		case arg == "-c" || arg == "--continue":
 			resume = true
-		case "--inline":
+		case arg == "--inline":
 			inline = true
-		case "--trusted":
+		case arg == "--trusted":
 			trusted = true
-		case "--gopls":
+		case arg == "--gopls":
 			gopls = true
 		default:
 			if image, ok := strings.CutPrefix(arg, "--sandbox-image="); ok && image != "" {
@@ -197,8 +228,8 @@ func run() error {
 			return fmt.Errorf("unknown command %q (try mrcode --help)", arg)
 		}
 	}
-	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-		return errors.New("mrcode needs an interactive terminal; run it directly in your terminal")
+	if execTask == "" && (!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd()))) {
+		return errors.New("mrcode needs an interactive terminal; run it directly in your terminal, or use --exec=\"task\" for headless mode")
 	}
 	root, err := os.Getwd()
 	if err != nil {
@@ -230,8 +261,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if mode, err := os.ReadFile(filepath.Join(m.stateDir, "mode")); err == nil {
+		m.guided = string(mode) == "guided"
+	}
 	profile := m.startupProvider()
-	m.modelName, m.baseURL, m.apiKey = profile.Model, profile.BaseURL, profile.Key
+	m.modelName, m.baseURL, m.apiKey, m.protocol = profile.Model, profile.BaseURL, profile.Key, profile.Protocol
 	m.reviewModel = profile.ReviewModel
 	_, err = os.Stat(filepath.Join(m.stateDir, "blueprint.md"))
 	m.blueprintLocked = err == nil
@@ -241,7 +275,7 @@ func run() error {
 		}
 	}
 	if m.modelName != "" || m.apiKey != "" || m.baseURL != openAIURL {
-		m.client, err = openai.New(openai.Config{BaseURL: m.baseURL, APIKey: m.apiKey, Model: m.modelName})
+		m.client, err = openai.New(openai.Config{BaseURL: m.baseURL, APIKey: m.apiKey, Model: m.modelName, Protocol: m.protocol})
 		if err != nil {
 			m.apiStatus = "Invalid configuration · /connect"
 		}
@@ -316,9 +350,47 @@ func run() error {
 			return false, ctx.Err()
 		}
 	}
+	if execTask != "" {
+		if execTask == "run" {
+			return fmt.Errorf("use --exec=\"task\" to specify a task")
+		}
+	if m.modelName == "" {
+			return fmt.Errorf("headless mode requires a configured provider: set MR_CODE_BASE_URL, MR_CODE_MODEL, and MR_CODE_API_KEY")
+		}
+		project.TrustedEdits = true
+		project.ApproveCommand = func(ctx context.Context, action, detail string) (bool, error) {
+			return true, nil
+		}
+		ctx := context.Background()
+		instructions, j, _ := m.turnInstructions(ctx, "")
+		work := *m.agent
+		work.Instructions = instructions + "\n\nExecute this task directly: " + execTask
+		if j != nil {
+			work.PlanID = j.id
+		}
+		turn, err := work.RunTurn(ctx, nil, execTask)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mrcode: %v\n", err)
+			os.Exit(1)
+		}
+		if jsonOut {
+			data, _ := json.Marshal(map[string]interface{}{
+				"result":  turn.AssistantText,
+				"tool_calls": turn.ToolCalls,
+			})
+			fmt.Println(string(data))
+		} else {
+			fmt.Println(turn.AssistantText)
+		}
+		return nil
+	}
+	update := checkUpdate(false)
+	if update.err == nil && update.tag != "" {
+		m.updateVersion = update.tag
+	}
 	var opts []tea.ProgramOption
 	if !inline {
-		opts = append(opts, tea.WithAltScreen())
+		opts = append(opts, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	}
 	p := tea.NewProgram(&m, opts...)
 	_, err = p.Run()
@@ -337,14 +409,54 @@ func (m *model) waitStream() tea.Cmd {
 }
 func waitApproval(ch <-chan approvalMsg) tea.Cmd { return func() tea.Msg { return <-ch } }
 func (m *model) welcome() string {
-	return mutedStyle.Render(m.root) + "\n\n/connect   Set up the API connection\n/model     List provider models\n/help      Show shortcuts and commands including /quit"
+	width := max(1, m.width-2)
+	if m.width == 0 {
+		width = 76
+	}
+	rows := []string{"", assistantStyle.Render("Mr. Code  " + version)}
+	if m.updateVersion != "" {
+		rows = append(rows, mutedStyle.Render("New version "+m.updateVersion+" · type  /update"))
+	}
+	rows = append(rows, "", mutedStyle.Render("Workspace  ")+ansi.Strip(m.root))
+	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == m.root {
+		rows = append(rows, mutedStyle.Render("Open inside a project folder to narrow this workspace."))
+	}
+	rows = append(rows, "")
+	if m.modelName == "" {
+		if width >= 64 {
+			rows = append(rows, userStyle.Render("To start, connect a model:"),
+				"  /connect openrouter     OpenRouter (own key or browser)",
+				"  /connect openai         OpenAI API key",
+				"  /connect ollama         Local Ollama models", "")
+		} else {
+			rows = append(rows, userStyle.Render("Connect a model:"),
+				"  /connect openrouter",
+				"  /connect openai",
+				"  /connect ollama", "")
+		}
+	} else {
+		if width >= 64 {
+			rows = append(rows, "/model     Choose a model        /skills  Browse skills",
+				"/sessions  Open a conversation   /mcp     Manage MCP servers")
+		} else {
+			rows = append(rows, "/model     Choose a model", "/skills    Browse skills",
+				"/sessions  Open a conversation", "/mcp       Manage MCP servers")
+		}
+		next := "/plan  Draft a plan    /mode  Choose how to work"
+		if m.blueprintLocked {
+			next = "/work  Start or resume    /proof  Inspect progress"
+		}
+		rows = append(rows, "", next)
+	}
+	rows = append(rows, mutedStyle.Render("/  All commands    /help  Shortcuts    /quit"))
+	return lipgloss.NewStyle().Width(width).Align(lipgloss.Center).Render(strings.Join(rows, "\n"))
 }
 func (m *model) Init() tea.Cmd {
 	var check tea.Cmd
 	if m.client != nil {
 		check = m.checkConnection(openai.Config{}, false)
 	}
-	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, func() tea.Msg { return checkUpdate(false) })
+	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check)
 }
 
 func (m *model) checkConnection(config openai.Config, switchProvider bool) tea.Cmd {
@@ -420,7 +532,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.reportedCost += *msg.Cost
 			m.hasCost = true
 		}
-		return m, nil
+		return m, m.waitStream()
 	case updateMsg:
 		if m.updateInstalled {
 			return m, nil
@@ -439,6 +551,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				body = msg.tag + " is available. Run /update install, then restart Mr. Code."
 			}
 			m.addBlock("notice", "Update", body)
+		} else if len(m.blocks) == 0 {
+			m.refreshTranscript()
 		}
 		return m, nil
 	case updateInstalledMsg:
@@ -464,11 +578,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, nil
 		}
 		if msg.switchProvider {
-			if strings.TrimRight(msg.config.BaseURL, "/") != m.baseURL {
+			if strings.TrimRight(msg.config.BaseURL, "/") != m.baseURL || msg.config.Protocol != m.protocol {
 				m.reviewModel = ""
 			}
 			m.client, m.baseURL, m.modelName = msg.client, strings.TrimRight(msg.config.BaseURL, "/"), msg.config.Model
-			m.apiKey = msg.config.APIKey
+			m.apiKey, m.protocol = msg.config.APIKey, msg.config.Protocol
 			if m.apiKey != "" {
 				if m.providerKeys == nil {
 					m.providerKeys = make(map[string]string)
@@ -487,6 +601,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		m.models = nil
 		m.modelCatalog = msg.models
+		m.catalogUpdated = time.Now()
 		m.contextLimits = make(map[string]int, len(msg.models))
 		for _, entry := range msg.models {
 			m.models = append(m.models, entry.ID)
@@ -517,9 +632,68 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.extensionInput.Width = max(1, msg.Width-8)
 		m.refreshTranscript()
 		return m, nil
+	case helperMsg:
+		if msg.err != nil {
+			m.addBlock("notice", "Helper "+msg.id, "Failed: "+msg.err.Error())
+		} else {
+			m.addBlock("notice", "Helper "+msg.model, msg.result)
+		}
+		return m, nil
+	case judgeEventMsg:
+		prefix := "■"
+		if msg.event.Kind == "say" {
+			prefix = "●"
+		}
+		title := fmt.Sprintf("%s %s (%s)", prefix, msg.event.Model, msg.event.Kind)
+		m.addBlock("notice", title, msg.event.Text)
+		if msg.event.Kind == "stop" {
+			m.status = "Judge stopped the work"
+		}
+		return m, nil
 	case streamMsg:
-		m.handleEvent(uiEvent(msg))
+		event := uiEvent(msg)
+		if event.kind == "text" {
+			var chunks strings.Builder
+			chunks.WriteString(event.text)
+		drain:
+			for range 63 {
+				select {
+				case next := <-m.streamQueue:
+					part, ok := next.(streamMsg)
+					if !ok || part.kind != "text" {
+						event.text = chunks.String()
+						m.handleEvent(event)
+						return m, func() tea.Msg { return next }
+					}
+					chunks.WriteString(part.text)
+				default:
+					break drain
+				}
+			}
+			event.text = chunks.String()
+		}
+		m.handleEvent(event)
 		return m, m.waitStream()
+	case tea.MouseMsg:
+		if msg.Button != tea.MouseButtonWheelUp && msg.Button != tea.MouseButtonWheelDown {
+			return m, nil
+		}
+		up := msg.Button == tea.MouseButtonWheelUp
+		if m.pending != nil || m.modelPickerStage != 0 || m.showCommands {
+			key := tea.KeyPgDown
+			if up {
+				key = tea.KeyPgUp
+			}
+			return m.Update(tea.KeyMsg{Type: key})
+		}
+		m.viewport = m.transcriptViewport(m.panel())
+		if up {
+			m.viewport.ScrollUp(3)
+		} else {
+			m.viewport.ScrollDown(3)
+		}
+		m.transcriptScrolled = !m.viewport.AtBottom()
+		return m, nil
 	case approvalMsg:
 		m.pending = &msg
 		m.approvalOffset = 0
@@ -566,6 +740,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.status = "Ready"
 			m.apiStatus = "Connected"
 		}
+		if msg.taskStatus != "" {
+			m.status = msg.taskStatus
+			m.addBlock("notice", "Work", msg.taskStatus)
+		}
 		if len(m.steer) > 0 {
 			var drafts []string
 			for len(m.steer) > 0 {
@@ -581,8 +759,20 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.steer = nil
 		return m, m.waitStream()
 	case tea.KeyMsg:
+		m.initTabs()
 		if msg.Type == tea.KeyCtrlC && m.cancelRequested {
 			return m, tea.Quit
+		}
+		if msg.Type == tea.KeyCtrlC && m.busy && m.cancelTurn != nil {
+			m.cancelTurn()
+			m.cancelRequested = true
+			m.status = "Cancelling · Ctrl+C exits"
+			if m.pending != nil {
+				m.pending.answer <- false
+				m.pending = nil
+				return m, func() tea.Msg { return approvalDoneMsg{} }
+			}
+			return m, nil
 		}
 		if m.modelPickerStage != 0 && m.pending == nil {
 			return m, m.updateModelPicker(msg)
@@ -627,6 +817,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					}
 					if value == "" && strings.TrimRight(m.connectionDraft.BaseURL, "/") == m.baseURL {
 						value = m.apiKey
+					}
+					if value == "" {
+						value = m.rememberedProvider(m.connectionDraft.BaseURL).Key
 					}
 					m.connectionDraft.APIKey = value
 					check := m.checkConnection(m.connectionDraft, true)
@@ -786,7 +979,24 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						m.addBlock("notice", "Cancel", "There is no active turn.")
 					}
 					return m, nil
-				case "sessions":
+				case "resume", "sessions":
+					if command == "resume" && len(parts) > 1 {
+						if len(parts) != 2 {
+							m.addBlock("notice", "Resume", "Use /resume, /resume latest, or /resume <session ID>.")
+							return m, nil
+						}
+						if m.busy {
+							m.addBlock("notice", "Resume", "Finish or cancel the current turn before switching conversations.")
+							return m, nil
+						}
+						if parts[1] == "latest" {
+							parts = parts[:1]
+						}
+						if err := m.resume(parts[1:]...); err != nil {
+							m.addBlock("notice", "Resume", err.Error())
+						}
+						return m, nil
+					}
 					sessions, err := m.savedSessions()
 					if err != nil || len(sessions) == 0 {
 						body := "Your conversations will appear here after you send a message."
@@ -799,20 +1009,47 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					m.extensionChoices = nil
 					for _, session := range sessions {
 						detail := session.updated.Local().Format("Jan 2, 2006 at 15:04")
+						if session.preview != "" {
+							detail = session.preview + " · " + detail
+						}
 						if filepath.Base(m.sessionPath) == session.id+".json" {
 							detail += " · current"
 						}
 						m.extensionChoices = append(m.extensionChoices, extensionChoice{name: session.id, detail: detail})
 					}
 					return m, m.enterPicker(5)
-				case "resume":
-					if m.busy {
-						m.addBlock("notice", "Resume", "Finish or cancel the current turn before switching conversations.")
-						return m, nil
+				case "context":
+					body := fmt.Sprintf("Workspace: %s\nModel: %s\nSaved messages in context: %d", m.root, m.modelName, len(m.messages))
+					if m.blueprintLocked {
+						body += "\nLocked blueprint is included."
 					}
-					if err := m.resume(parts[1:]...); err != nil {
-						m.addBlock("notice", "Resume", err.Error())
+					if m.activeSkill != "" {
+						body += "\nA selected skill is included."
 					}
+					if m.lastPromptTokens > 0 {
+						body += fmt.Sprintf("\nLast reported prompt: %d tokens", m.lastPromptTokens)
+					}
+					m.addBlock("notice", "Context", body)
+					return m, nil
+				case "permissions":
+					body := "Project reads are scoped to " + m.root + ".\nMCP tool calls ask for approval."
+					trusted := m.project != nil && m.project.TrustedEdits
+					if trusted {
+						body += "\nTrusted mode permits direct file edits."
+					} else {
+						body += "\nDirect file edits ask for approval."
+					}
+					if m.project != nil && m.project.SandboxImage != "" {
+						body += "\nShell commands use Docker without network access."
+						if trusted {
+							body += " Trusted mode permits those commands without a prompt."
+						} else {
+							body += " Commands ask for approval."
+						}
+					} else {
+						body += "\nShell commands ask for approval and run with your OS account’s permissions."
+					}
+					m.addBlock("notice", "Permissions", body)
 					return m, nil
 				case "update":
 					if m.updateInstalled {
@@ -919,14 +1156,174 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					}
 					m.addBlock("notice", "File history", body)
 					return m, nil
-				case "proof", "fresh":
+					case "tab", "tabs":
+				m.initTabs()
+				if command == "tabs" || len(parts) == 1 {
+					var items []string
+					for i, t := range m.tabs {
+						marker := " "
+						if i == m.tabIndex {
+							marker = "*"
+						}
+						preview := "empty"
+						if len(t.messages) > 0 {
+							preview = t.messages[0].Content
+							if len(preview) > 40 {
+								preview = preview[:40] + "..."
+							}
+						}
+						items = append(items, fmt.Sprintf("%s %d. %s", marker, i+1, preview))
+					}
+					m.addBlock("notice", "Tabs", fmt.Sprintf("%d tab(s)\n%s", len(m.tabs), strings.Join(items, "\n")))
+					return m, nil
+				}
+				if m.busy {
+					m.status = "Stop or finish the current turn first"
+					return m, nil
+				}
+				switch parts[1] {
+				case "new":
+					m.newTab()
+				case "close":
+					m.closeTab(m.tabIndex)
+				default:
+					var n int
+					if _, scanErr := fmt.Sscanf(parts[1], "%d", &n); scanErr == nil {
+						m.switchTab(n - 1)
+					} else {
+						m.addBlock("notice", "Tab", "Use /tab new, /tab <number>, /tab close, or /tabs.")
+					}
+				}
+				return m, nil
+			case "helper":
+				if len(parts) < 3 {
+					m.addBlock("notice", "Helper", "Use /helper <model-id> <task> to start a sub-agent for a specific piece of work.")
+					return m, nil
+				}
+				modelID := parts[1]
+				if modelID == "" {
+					m.addBlock("notice", "Helper", "Set a helper model ID first.")
+					return m, nil
+				}
+				task := strings.Join(parts[2:], " ")
+				m.addBlock("notice", "Helper started", modelID+" · "+task)
+				return m, m.startHelper(modelID, task)
+			case "judge", "team":
+				if command == "team" {
+					msg := "Worker: " + m.modelName
+					if len(m.judgeModels) == 0 {
+						msg += "\nNo judges active. Use /judge <model-id> to add one."
+					} else {
+						for _, j := range m.judgeModels {
+							msg += "\nJudge: " + j
+						}
+					}
+					m.addBlock("notice", "Team", msg)
+					return m, nil
+				}
+				if m.busy || m.client == nil {
+					m.status = "Stop the current turn or connect a provider first"
+					return m, nil
+				}
+				if len(parts) == 1 {
+					m.addBlock("notice", "Judge", "Use /judge <model-id> to add a judge, or /judge off to remove all judges.")
+					return m, nil
+				}
+				if parts[1] == "off" {
+					m.judgeModels = nil
+					m.addBlock("notice", "Judge", "All judges removed.")
+					return m, nil
+				}
+				modelID := strings.Join(parts[1:], " ")
+				if m.modelName == "" {
+					m.addBlock("notice", "Judge", "Set a worker model first with /model <id>.")
+					return m, nil
+				}
+				if modelID == m.modelName {
+					m.addBlock("notice", "Judge", "The judge model must be different from the worker.")
+					return m, nil
+				}
+				for _, existing := range m.judgeModels {
+					if existing == modelID {
+						m.addBlock("notice", "Judge", modelID+" is already a judge.")
+						return m, nil
+					}
+				}
+				m.judgeModels = append(m.judgeModels, modelID)
+				m.addBlock("notice", "Judge", "Added judge: "+modelID+"\n"+fmt.Sprintf("%d judge(s) active. The team will judge after each tool action.", len(m.judgeModels)))
+				return m, nil
+			case "mode":
+					switch {
+					case len(parts) == 1:
+						mode := "Developer"
+						if m.guided {
+							mode = "Guided"
+						}
+						m.addBlock("notice", "Working mode", mode+" · /mode guided or /mode developer")
+					case len(parts) == 2 && (parts[1] == "guided" || parts[1] == "developer"):
+						if m.busy {
+							m.status = "Stop or finish the current turn first"
+							return m, nil
+						}
+						if err := writeState(filepath.Join(m.stateDir, "mode"), []byte(parts[1]), false); err != nil {
+							m.addBlock("notice", "Working mode", err.Error())
+							return m, nil
+						}
+						m.guided = parts[1] == "guided"
+						help := "Send a prompt to work directly. Use /discuss for read-only investigation."
+						if m.guided {
+							help = "Talk through your idea here. Use /plan to draft, /lock draft to approve, and /work to build."
+						}
+						m.addBlock("notice", "Working mode", help)
+					default:
+						m.addBlock("notice", "Working mode", "Use /mode guided or /mode developer.")
+					}
+					return m, nil
+				case "work", "discuss", "plan":
+					if m.busy || m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
+						m.status = "Connect a model and finish the current turn first"
+						return m, nil
+					}
+					prompt := strings.TrimSpace(strings.TrimPrefix(text, "/"+command))
+					if command != "work" && prompt == "" {
+						m.addBlock("notice", "Discuss and plan", "Use /"+command+" followed by your request.")
+						return m, nil
+					}
+					m.busy = true
+					m.status = "Waiting for model · Esc cancels"
+					m.addBlock("user", "You", text)
+					return m, m.runTurn(prompt, command)
+				case "proof", "tasks", "fresh":
 					if m.busy {
 						m.status = "Stop or finish the current turn first"
 						return m, nil
 					}
-					proof := m.commandEvidence()
-					if command == "proof" {
-						m.addBlock("notice", "Command evidence", proof)
+					j, err := m.loadJob()
+					if err != nil {
+						m.addBlock("notice", "Job", err.Error())
+						return m, nil
+					}
+					stateDir := m.stateDir
+					projectWorkspace := func(ctx context.Context) string {
+						if m.project != nil {
+							return m.project.Workspace(ctx)
+						}
+						return ""
+					}
+					var status jobStatus
+					if j != nil {
+						status, err = j.evaluate(context.Background(), stateDir, projectWorkspace, m.messages)
+					} else {
+						status.summary = "Open · no blueprint is locked; use /lock to take a snapshot"
+						status.pending = true
+					}
+					if err != nil {
+						m.addBlock("notice", "Job", err.Error())
+						return m, nil
+					}
+					body := strings.TrimSpace(status.summary + "\n\n" + status.details)
+					if command != "fresh" {
+						m.addBlock("notice", "Job", body)
 						return m, nil
 					}
 					note := strings.TrimSpace(strings.TrimPrefix(text, "/fresh"))
@@ -934,7 +1331,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						m.addBlock("notice", "Fresh context", "Use /fresh <what to carry forward>. The old session stays on disk.")
 						return m, nil
 					}
-					fresh := []provider.Message{{Role: "user", Content: "Context carried forward by the owner:\n" + note + "\n\n" + proof}}
+					fresh := []provider.Message{{Role: "user", Content: "Context carried forward by the owner:\n" + note + "\n\n" + body}}
 					previous := m.sessionPath
 					m.sessionPath = ""
 					if err := m.saveSession(fresh); err != nil {
@@ -945,7 +1342,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					m.messages = fresh
 					m.blocks = nil
 					m.inlinePrinted = 0
-					m.addBlock("notice", "Fresh context", note+"\n\n"+proof)
+					m.addBlock("notice", "Fresh context", note+"\n\n"+body)
 					return m, nil
 				case "review":
 					if m.busy || m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
@@ -976,8 +1373,13 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						m.status = "Stop or finish the current turn first"
 						return m, nil
 					}
+					guard, err := m.lockWork()
+					if err != nil {
+						m.addBlock("notice", "Blueprint", err.Error())
+						return m, nil
+					}
+					defer guard.Close()
 					path := filepath.Join(m.stateDir, "blueprint.md")
-					var err error
 					if command == "unlock" {
 						err = os.Remove(path)
 						if err == nil || errors.Is(err, os.ErrNotExist) {
@@ -987,18 +1389,29 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						}
 					} else {
 						names := []string{"REQUIREMENTS.md", "DESIGN.md", "TASKS.md"}
-						if file := strings.TrimSpace(strings.TrimPrefix(text, "/lock")); file != "" {
-							names = []string{file}
-						}
-						var root *os.Root
-						root, err = os.OpenRoot(m.root)
-						if err == nil {
-							var body string
-							body, err = projectText(root, names, false)
-							root.Close()
-							if err == nil {
-								err = writeState(path, []byte(body), true)
+						file := strings.TrimSpace(strings.TrimPrefix(text, "/lock"))
+						var body []byte
+						if file == "draft" {
+							names = []string{"Reviewed draft"}
+							body, err = os.ReadFile(filepath.Join(m.stateDir, "blueprint-draft.md"))
+							if errors.Is(err, os.ErrNotExist) {
+								err = errors.New("use /plan to prepare a draft before locking it")
 							}
+						} else {
+							if file != "" {
+								names = []string{file}
+							}
+							var root *os.Root
+							root, err = os.OpenRoot(m.root)
+							if err == nil {
+								var source string
+								source, err = projectText(root, names, false)
+								root.Close()
+								body = []byte(source)
+							}
+						}
+						if err == nil {
+							err = writeState(path, body, true)
 						}
 						if err == nil {
 							m.blueprintLocked = true
@@ -1011,9 +1424,6 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						}
 					}
 					m.addBlock("notice", "Blueprint", err.Error())
-					return m, nil
-				case "providers":
-					m.addBlock("notice", "Providers", "/connect openrouter · existing key or catalog without sign-in\n/connect openrouter browser · show the OpenRouter API key page\n/connect openai · OpenAI API key\n/connect ollama · local catalog\n/connect · custom OpenAI-compatible URL\nGitHub Models was retired. GitHub Copilot requires its own adapter.")
 					return m, nil
 				case "connect":
 					if m.busy || m.checking {
@@ -1040,7 +1450,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						m.addBlock("notice", "Provider", "The endpoint and model are saved separately. There is no credential to remember.")
 						return m, nil
 					}
-					_, err := providerKeychain(m.providerCredentialDir(m.baseURL), &providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey})
+					_, err := providerKeychain(m.providerCredentialDir(m.baseURL), &providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol})
 					if err != nil {
 						m.addBlock("notice", "Provider", err.Error())
 					} else {
@@ -1068,7 +1478,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					if reviewModel == "" {
 						reviewModel = m.modelName
 					}
-					m.addBlock("notice", "API and version", fmt.Sprintf("API %s\nProvider %s\nModel %s\nReview model %s\nMr. Code %s\n%s", m.apiStatus, host, m.modelName, reviewModel, release, usage))
+					statusBlock := fmt.Sprintf("API %s\nProvider %s\nModel %s\nReview model %s\nMr. Code %s\n%s", m.apiStatus, host, m.modelName, reviewModel, release, usage)
+				if len(m.modelCatalog) > 0 && !m.catalogUpdated.IsZero() {
+					statusBlock += fmt.Sprintf("\n%d models · updated %s", len(m.modelCatalog), m.catalogUpdated.Local().Format("15:04"))
+				}
+				m.addBlock("notice", "API and version", statusBlock)
 					return m, nil
 				case "help":
 					var lines []string
@@ -1077,7 +1491,14 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					}
 					m.addBlock("notice", "Commands", strings.Join(lines, "\n")+"\n\nEnter sends · Ctrl+J adds a line · Ctrl+C cancels/quits · PgUp/PgDn scroll · Ctrl+L latest")
 					return m, nil
-				case "model", "models":
+				case "model", "models", "providers":
+					if command == "providers" || len(parts) == 1 {
+						if m.busy || m.checking {
+							m.status = "Wait for the active request before choosing a model"
+							return m, nil
+						}
+						return m, m.enterPicker(1)
+					}
 					if len(parts) >= 2 && parts[1] == "review" {
 						if len(parts) != 3 || m.client == nil || m.busy || m.checking {
 							m.addBlock("notice", "Review model", "With a provider connected and idle, use /model review <id> or /model review default.")
@@ -1095,13 +1516,6 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 							m.addBlock("notice", "Review model", parts[2])
 						}
 						return m, nil
-					}
-					if len(parts) == 1 {
-						if m.busy || m.checking {
-							m.status = "Wait for the active request before choosing a model"
-							return m, nil
-						}
-						return m, m.enterPicker(1)
 					}
 					if len(parts) == 2 && parts[1] != "list" {
 						if m.busy || m.checking {
@@ -1180,6 +1594,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.busy = true
 			m.status = "Waiting for model · Esc cancels"
 			m.addBlock("user", "You", text)
+			if m.guided {
+				return m, m.runTurn(text, "discuss")
+			}
 			return m, m.runTurn(text)
 		}
 	}
@@ -1195,26 +1612,29 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	}
 	return m, c
 }
-func (m *model) runTurn(text string) tea.Cmd {
+func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancelTurn = cancel
 	m.turnStarted = time.Now()
 	m.steer = make(chan string, 16)
 	history, steer, review := m.messages, m.steer, m.reviewing
 	activeSkill := m.activeSkill
+	draft := len(action) != 0 && action[0] == "plan"
+	discuss := draft || len(action) != 0 && action[0] == "discuss"
+	build := len(action) != 0 && action[0] == "work"
 	var toolset []agent.Tool
-	if !review && len(m.mcpClients) > 0 {
-		toolset = m.project.Tools()
-		for _, server := range m.mcpClients {
-			toolset = append(toolset, server.tools...)
-		}
+	if !review && !discuss {
+		toolset = m.mcpFilteredTools()
 	}
 	return func() tea.Msg {
 		defer cancel()
 		work := *m.agent
 		work.Steer = steer
 		work.OnUsage = func(usage provider.Usage) { m.streamQueue <- usage }
-		work.Checkpoint = m.saveSession
+		work.Checkpoint = func(msgs []provider.Message) error { return m.saveSession(msgs) }
+		if discuss {
+			work.Tools = m.reviewTools
+		}
 		if review {
 			if m.reviewModel != "" {
 				work.Model = m.reviewModel
@@ -1225,7 +1645,7 @@ func (m *model) runTurn(text string) tea.Cmd {
 				m.streamQueue <- turnDoneMsg{err: err}
 				return nil
 			}
-			text += "\n\nProject diff (including unignored new files):\n" + diff + "\n\n" + m.commandEvidence()
+			text += "\n\nProject diff (including unignored new files):\n" + diff
 		} else if len(toolset) > 0 {
 			registry, err := agent.NewToolRegistry(toolset...)
 			if err != nil {
@@ -1234,13 +1654,130 @@ func (m *model) runTurn(text string) tea.Cmd {
 			}
 			work.Tools = registry
 		}
+		if build {
+			guard, err := m.lockWork()
+			if err != nil {
+				m.streamQueue <- turnDoneMsg{err: err}
+				return nil
+			}
+			defer guard.Close()
+		}
 		var turn agent.Turn
-		instructions, err := m.turnInstructions(ctx, activeSkill)
+		instructions, j, err := m.turnInstructions(ctx, activeSkill)
+		var taskStatus string
+		if err == nil && build && j != nil && len(j.obligations) == 0 {
+			err = errors.New("add acceptance checks to the blueprint and use /lock before starting /work")
+		}
+		if err == nil && build && j != nil {
+			path := filepath.Join(m.stateDir, "jobs", j.id, "objective")
+			objective, readErr := os.ReadFile(path)
+			if errors.Is(readErr, os.ErrNotExist) && text != "" {
+				readErr = writeState(path, []byte(text), true)
+				if readErr == nil || errors.Is(readErr, os.ErrExist) {
+					objective, readErr = os.ReadFile(path)
+				}
+			}
+			if errors.Is(readErr, os.ErrNotExist) {
+				readErr = errors.New("use /work <objective> to start the job")
+			}
+			if readErr == nil && text != "" && text != string(objective) {
+				readErr = errors.New("a job already has a locked objective; use /work to resume it or /unlock and /lock to agree a revised blueprint")
+			}
+			err = readErr
+			if err == nil {
+				session := filepath.Join(m.stateDir, "session-job-"+j.id+".json")
+				if data, loadErr := os.ReadFile(session); loadErr == nil {
+					err = json.Unmarshal(data, &history)
+				} else if !errors.Is(loadErr, os.ErrNotExist) {
+					err = loadErr
+				}
+				work.Checkpoint = func(messages []provider.Message) error { return m.saveSession(messages, session) }
+				j.objective = string(objective)
+				text = "Continue the locked objective from the next open acceptance check. Inspect current files before editing, especially after interruption."
+			}
+		}
 		if err == nil {
 			work.Instructions = instructions
-			turn, err = work.RunTurn(ctx, history, text)
+			work.RecordExecution = m.recordExecution
+			work.Drive = build
+			if j != nil {
+				work.PlanID = j.id
+			}
+			if discuss {
+				work.Instructions += "\n\nDiscuss the owner's intent and investigate using read-only tools. Explain tradeoffs or ask a focused question if the answer would change what gets built."
+			}
+			if draft {
+				work.Instructions += "\nDraft the objective, design and acceptance checks together. Use plain Markdown without a surrounding code fence. Each testable requirement uses: - [ ] Requirement :: exact shell command. Propose checks for the installed or real user entry point. Ask about material ambiguity before presenting a draft."
+			}
+			if (build || review) && j != nil {
+				stateDir := m.stateDir
+				projectWorkspace := func(ctx context.Context) string {
+					if m.project != nil {
+						return m.project.Workspace(ctx)
+					}
+					return ""
+				}
+				work.Progress = func(ctx context.Context, messages []provider.Message) (string, bool, error) {
+					s, err := j.evaluate(ctx, stateDir, projectWorkspace, messages)
+					return "\n\nProof from actual results:\n" + s.summary + "\n" + s.details, s.pending, err
+				}
+			}
+			if build {
+				work.ContextBytes = 96 << 10
+				if limit := m.contextLimits[work.Model]; limit > 0 {
+					work.ContextBytes = min(work.ContextBytes, limit*2)
+				}
+				work.Instructions += "\nChoose implementation steps within the original plan. Compare alternatives when a design choice matters. Run the exact locked checks through normal approval and verify the actual project. For a decision that changes the locked plan, start your reply with NEEDS_OWNER: and state the evidence and choice."
+			}
+			if build && len(m.judgeModels) > 0 && m.client != nil {
+				team := &agent.Team{Worker: &work, Stop: cancel, OnJudgeEvent: func(e agent.JudgeEvent) {
+					m.streamQueue <- judgeEventMsg{e}
+				}}
+				for _, judgeID := range m.judgeModels {
+					judge := &agent.Agent{
+						Provider:      m.client,
+						Model:         judgeID,
+						Tools:         m.reviewTools,
+						Instructions:  instructions + "\nYou are a judge. Use list_files, read_file, search_files, and project_map to verify claims. NEVER edit or run commands.",
+						PlanID:        work.PlanID,
+						RecordExecution: m.recordExecution,
+						ContextBytes:  48 << 10,
+					}
+					if limit := m.contextLimits[judgeID]; limit > 0 {
+						judge.ContextBytes = min(judge.ContextBytes, limit*2)
+					}
+					team.Judges = append(team.Judges, judge)
+				}
+				turn, err = agent.RunTeam(ctx, team, history, text)
+			} else {
+				turn, err = work.RunTurn(ctx, history, text)
+			}
+			if draft && err == nil && len(turn.Messages) > 0 {
+				body := turn.Messages[len(turn.Messages)-1].Content
+				if _, obligations := parseObligations(body); len(obligations) != 0 {
+					err = writeState(filepath.Join(m.stateDir, "blueprint-draft.md"), []byte(body), false)
+					if err == nil {
+						taskStatus = "Draft ready · review it, then use /lock draft"
+					}
+				}
+			}
+			if j != nil && !discuss && !errors.Is(err, context.Canceled) {
+				stateDir := m.stateDir
+				projectWorkspace := func(ctx context.Context) string {
+					if m.project != nil {
+						return m.project.Workspace(ctx)
+					}
+					return ""
+				}
+				s, proofErr := j.evaluate(context.Background(), stateDir, projectWorkspace, turn.Messages)
+				if proofErr == nil {
+					taskStatus = s.summary
+				} else if err == nil {
+					err = proofErr
+				}
+			}
 		}
-		m.streamQueue <- turnDoneMsg{turn: turn, err: err}
+		m.streamQueue <- turnDoneMsg{turn: turn, err: err, taskStatus: taskStatus}
 		return nil
 	}
 }
@@ -1373,8 +1910,15 @@ func (m *model) updateCommandPicker() {
 	}
 	query := strings.ToLower(strings.TrimPrefix(v, "/"))
 	for _, c := range slashCommands {
-		if strings.HasPrefix(c.Name, query) || strings.Contains(strings.ToLower(c.Description), query) {
+		if strings.HasPrefix(c.Name, query) {
 			m.commandMatches = append(m.commandMatches, c)
+		}
+	}
+	if len(m.commandMatches) == 0 {
+		for _, command := range slashCommands {
+			if strings.Contains(strings.ToLower(command.Description), query) {
+				m.commandMatches = append(m.commandMatches, command)
+			}
 		}
 	}
 	for i, command := range m.commandMatches {
@@ -1404,18 +1948,6 @@ func friendlyError(err error) string {
 	}
 	return s
 }
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
 func (m *model) View() string {
 	if m.width == 0 {
 		return "Starting Mr. Code…"
@@ -1424,8 +1956,8 @@ func (m *model) View() string {
 	if width < 24 || m.height < 12 {
 		return ansi.Truncate("Resize terminal to continue", width, "…")
 	}
-	brand := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("255")).Background(accent).Padding(0, 1).Render("MR.CODE")
-	title := brand + "  " + lipgloss.NewStyle().Bold(true).Render(filepath.Base(m.root)) + "  " + mutedStyle.Render("· "+m.modelName)
+	mark := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#4161FB")).Render("C✓")
+	title := mark + " " + lipgloss.NewStyle().Bold(true).Render("Mr. Code") + "  " + mutedStyle.Render(filepath.Base(m.root)+" · "+m.modelName)
 	title = lipgloss.NewStyle().Width(width).Render(ansi.Truncate(title, width, "…"))
 	sep := borderStyle.Render(strings.Repeat("─", width))
 	apiStatus := m.apiStatus
@@ -1442,6 +1974,9 @@ func (m *model) View() string {
 	}
 	if m.blueprintLocked {
 		status += " · Blueprint locked"
+	}
+	if m.jobStep != "" {
+		status += " · " + m.jobStep
 	}
 	if m.updateInstalled {
 		status = "Update installed · restart Mr. Code   │   " + status

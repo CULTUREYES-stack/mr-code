@@ -36,9 +36,9 @@ Run `mrcode --version` to verify the installed binary. The terminal footer shows
 ## Connect a model
 
 1. Run `mrcode` from your project directory and enter `/model`.
-2. Choose OpenRouter, OpenAI, Ollama, or a custom OpenAI-compatible endpoint. OpenRouter opens its public catalog first and prompts for an API key when you select a model. Ollama uses its local catalog.
+2. Choose OpenRouter, OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Ollama, or a custom OpenAI-compatible endpoint. OpenRouter opens its public catalog first and prompts for an API key when you select a model. Ollama uses its local catalog. OpenAI and Anthropic accept their provider keys in the masked field or from `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`.
 3. Search by model name or ID, then select a model with streaming tool-call support. The picker shows input and output prices per million tokens when the provider reports them.
-4. Use `/remember` to store a key in your operating system credential store. The project keeps its selected provider and model across launches.
+4. Use `/remember` to store a key in your operating system credential store. To replace a key, run `/connect openrouter`, `/connect openai`, `/connect responses`, or `/connect anthropic`. The project keeps its selected provider and model across launches.
 
 Mr. Code is free to use. Hosted model providers bill usage separately. Model requests send relevant project context and conversation to the selected endpoint. Choose a local Ollama model if you want that traffic to stay on your machine.
 
@@ -53,7 +53,7 @@ Inspect this project and implement the next task in the blueprint.
 /review
 ```
 
-`/lock` snapshots `REQUIREMENTS.md`, `DESIGN.md`, and `TASKS.md`. For a single file, use `/lock path/to/blueprint.md`. `/review` uses the configured review model on the active provider. Use `/model review default` to use your coding model for both. Switching endpoints clears the review selection.
+`/lock` snapshots `REQUIREMENTS.md`, `DESIGN.md`, and `TASKS.md`. For a single file, use `/lock path/to/blueprint.md`. `/review` uses the configured review model on the active provider. Use `/model review default` to use your coding model for both. Switching provider endpoints or protocols clears the review selection.
 
 Mr. Code opens in a full-screen terminal view and restores your shell when you exit. Type `/` to browse commands. Use PgUp/PgDn to scroll, Ctrl+L to redraw and jump to the latest output, and Ctrl+O to expand tool output. Esc cancels a turn. Use `/quit` to exit, or press Ctrl+C again if cancellation stalls. Relaunch with `mrcode -c` to resume, or pass `--inline` for native scrollback.
 

@@ -15,63 +15,58 @@ import (
 
 const openRouterURL = "https://openrouter.ai/api/v1"
 const openAIURL = "https://api.openai.com/v1"
+const anthropicURL = "https://api.anthropic.com/v1"
 
 func (m *model) startConnection(kind string, browser bool) tea.Cmd {
 	m.connectionDraft = openai.Config{}
 	m.connectionInput = textinput.New()
 	m.connectionInput.Width = max(1, m.width-8)
-	switch kind {
-	case "custom":
+	m.input.Blur()
+	for _, item := range pickerProviders {
+		if item.id == kind || kind == "local" && item.id == "ollama" {
+			m.connectionDraft.BaseURL, m.connectionDraft.Protocol = item.endpoint, item.protocol
+			break
+		}
+	}
+	switch {
+	case kind == "ollama":
+		return m.checkConnection(m.connectionDraft, true)
+	case kind == "openrouter" || kind == "openai" || kind == "anthropic":
+		cfg := m.connectionDraft
+		cfg.APIKey = providerEnvKey(cfg.BaseURL)
+		if cfg.APIKey == "" && cfg.BaseURL == m.baseURL {
+			cfg.APIKey = m.apiKey
+		}
+		if cfg.APIKey == "" {
+			remembered := m.rememberedProvider(cfg.BaseURL)
+			cfg.APIKey = remembered.Key
+			if cfg.Model == "" {
+				cfg.Model = remembered.Model
+			}
+		}
+		if cfg.APIKey != "" || cfg.BaseURL == "" {
+			m.connectionDraft = openai.Config{}
+			return m.checkConnection(cfg, true)
+		}
+		m.connectionStep = 3
+		m.catalogAfterConnect = true
+		if browser || kind == "openrouter" {
+			m.transcriptScrolled = false
+			m.addBlock("notice", "Connect "+kind, "Paste an API key below, or type /connect "+kind+" for options.")
+		}
+		m.connectionInput.EchoMode = textinput.EchoPassword
+		m.connectionInput.Placeholder = "Paste API key"
+		m.connectionInput.CursorEnd()
+		return m.connectionInput.Focus()
+	default:
 		m.connectionStep = 1
 		m.connectionInput.Placeholder = m.baseURL
 		if m.connectionInput.Placeholder == "" {
 			m.connectionInput.Placeholder = openAIURL
 		}
-	case "github", "copilot":
-		m.addBlock("notice", "GitHub Copilot", "GitHub Models was retired. Copilot needs its own adapter.")
-		return nil
-	default:
-		for _, item := range pickerProviders {
-			if item.id == kind || kind == "local" && item.id == "ollama" {
-				m.connectionDraft.BaseURL = item.endpoint
-				break
-			}
-		}
-		if m.connectionDraft.BaseURL == "" {
-			m.addBlock("notice", "Providers", "Use /providers to see supported shortcuts.")
-			return nil
-		}
-		if m.connectionDraft.BaseURL == m.baseURL {
-			m.connectionDraft.Model = m.modelName
-		}
-		if m.catalogAfterConnect && !browser {
-			cfg := m.connectionDraft
-			cfg.APIKey = providerEnvKey(cfg.BaseURL)
-			if cfg.APIKey == "" {
-				cfg.APIKey = m.providerKeys[cfg.BaseURL]
-				if cfg.APIKey == "" {
-					remembered := m.rememberedProvider(cfg.BaseURL)
-					cfg.APIKey = remembered.Key
-					if cfg.Model == "" {
-						cfg.Model = remembered.Model
-					}
-				}
-			}
-			if cfg.APIKey != "" || kind == "ollama" || kind == "openrouter" {
-				m.connectionDraft = openai.Config{}
-				return m.checkConnection(cfg, true)
-			}
-		}
-		m.connectionStep = 3
-		m.connectionInput.EchoMode = textinput.EchoPassword
+		m.connectionInput.CursorEnd()
+		return m.connectionInput.Focus()
 	}
-	if browser {
-		m.transcriptScrolled = false
-		m.addBlock("notice", "OpenRouter API key", "Sign in at https://openrouter.ai/settings/keys, create a key, and paste it in the masked field.")
-	}
-	m.connectionInput.CursorEnd()
-	m.input.Blur()
-	return m.connectionInput.Focus()
 }
 
 func (m *model) selectModel(id string) {
@@ -106,7 +101,7 @@ func (m *model) saveProvider() error {
 	if m.stateDir == "" {
 		return nil
 	}
-	data, err := json.Marshal(providerProfile{BaseURL: m.baseURL, Model: m.modelName, ReviewModel: m.reviewModel})
+	data, err := json.Marshal(providerProfile{BaseURL: m.baseURL, Model: m.modelName, ReviewModel: m.reviewModel, Protocol: m.protocol})
 	if err != nil {
 		return err
 	}
@@ -122,7 +117,7 @@ func (m *model) startupProvider() providerProfile {
 	if override := firstEnv("MR_CODE_BASE_URL", "OPENAI_BASE_URL"); override != "" {
 		if strings.TrimRight(override, "/") != strings.TrimRight(profile.BaseURL, "/") {
 			profile.Model = ""
-			profile.ReviewModel = ""
+			profile.ReviewModel, profile.Protocol = "", ""
 		}
 		profile.BaseURL = override
 	}
@@ -132,7 +127,7 @@ func (m *model) startupProvider() providerProfile {
 	if providerEnvKey(profile.BaseURL) == "" {
 		keychain := m.rememberedProvider(profile.BaseURL)
 		if profile.BaseURL == "" {
-			profile.BaseURL = keychain.BaseURL
+			profile.BaseURL, profile.Protocol = keychain.BaseURL, keychain.Protocol
 		}
 		profile.Key = keychain.Key
 		if profile.Model == "" {
@@ -143,9 +138,14 @@ func (m *model) startupProvider() providerProfile {
 		profile.BaseURL = openAIURL
 		if firstEnv("OPENAI_API_KEY", "MR_CODE_API_KEY") == "" && firstEnv("OPENROUTER_API_KEY") != "" {
 			profile.BaseURL = openRouterURL
+		} else if firstEnv("OPENAI_API_KEY", "MR_CODE_API_KEY", "OPENROUTER_API_KEY") == "" && firstEnv("ANTHROPIC_API_KEY") != "" {
+			profile.BaseURL = anthropicURL
 		}
 	}
 	profile.BaseURL = strings.TrimRight(strings.TrimSpace(profile.BaseURL), "/")
+	if profile.BaseURL == anthropicURL {
+		profile.Protocol = openai.Messages
+	}
 	if key := providerEnvKey(profile.BaseURL); key != "" {
 		profile.Key = key
 	}
@@ -158,9 +158,16 @@ func providerEnvKey(endpoint string) string {
 		return ""
 	}
 	if endpoint == strings.TrimRight(firstEnv("MR_CODE_BASE_URL", "OPENAI_BASE_URL"), "/") {
-		return firstEnv("MR_CODE_API_KEY", "OPENAI_API_KEY")
+		if key := firstEnv("MR_CODE_API_KEY"); key != "" {
+			return key
+		}
+		if endpoint != anthropicURL {
+			return firstEnv("OPENAI_API_KEY")
+		}
 	}
 	switch endpoint {
+	case anthropicURL:
+		return firstEnv("ANTHROPIC_API_KEY")
 	case openRouterURL:
 		return firstEnv("OPENROUTER_API_KEY")
 	case openAIURL:

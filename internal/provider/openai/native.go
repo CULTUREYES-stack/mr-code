@@ -1,0 +1,235 @@
+package openai
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+)
+
+func (c *Client) authorize(req *http.Request) {
+	if c.cfg.Protocol == Messages {
+		req.Header.Set("anthropic-version", "2023-06-01")
+		if c.cfg.APIKey != "" {
+			req.Header.Set("x-api-key", c.cfg.APIKey)
+		}
+	} else if c.cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	}
+}
+
+func effectiveArguments(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage("{}")
+	}
+	return raw
+}
+
+func (c *Client) nativePayload(model string, req provider.Request) (map[string]any, string, string) {
+	body := map[string]any{"model": model, "stream": true}
+	input := []any{}
+	tools := []any{}
+	if c.cfg.Protocol == Responses {
+		scope := fmt.Sprintf("%x", sha256.Sum256([]byte(c.cfg.BaseURL+"\x00"+model+"\x00"+c.cfg.APIKey)))
+		for _, message := range req.Messages {
+			if message.Replay != nil && message.Role == "assistant" && message.Replay.Scope == scope {
+				for _, item := range message.Replay.Items {
+					input = append(input, item)
+				}
+				continue
+			}
+			if message.Role == "tool" {
+				input = append(input, map[string]any{"type": "function_call_output", "call_id": message.ToolCallID, "output": message.Content})
+				continue
+			}
+			if message.Content != "" {
+				input = append(input, map[string]any{"role": message.Role, "content": message.Content})
+			}
+			for _, call := range message.ToolCalls {
+				input = append(input, map[string]any{"type": "function_call", "call_id": call.ID, "name": call.Name, "arguments": string(effectiveArguments(call.Arguments))})
+			}
+		}
+		for _, tool := range req.Tools {
+			tools = append(tools, map[string]any{"type": "function", "name": tool.Name, "description": tool.Description, "parameters": tool.Parameters, "strict": false})
+		}
+		body["store"], body["input"], body["include"] = false, input, []string{"reasoning.encrypted_content"}
+		if len(tools) > 0 {
+			body["tools"] = tools
+		}
+		return body, "/responses", scope
+	}
+	var system []string
+	type turn struct {
+		Role    string `json:"role"`
+		Content []any  `json:"content"`
+	}
+	var turns []turn
+	for _, message := range req.Messages {
+		role := message.Role
+		if role == "system" {
+			system = append(system, message.Content)
+			continue
+		}
+		var blocks []any
+		if role == "tool" {
+			role = "user"
+			blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": message.ToolCallID, "content": message.Content})
+		} else if message.Content != "" {
+			blocks = append(blocks, map[string]any{"type": "text", "text": message.Content})
+		}
+		for _, call := range message.ToolCalls {
+			blocks = append(blocks, map[string]any{"type": "tool_use", "id": call.ID, "name": call.Name, "input": effectiveArguments(call.Arguments)})
+		}
+		if len(blocks) == 0 {
+			continue
+		}
+		if last := len(turns) - 1; last >= 0 && turns[last].Role == role {
+			turns[last].Content = append(turns[last].Content, blocks...)
+		} else {
+			turns = append(turns, turn{role, blocks})
+		}
+	}
+	for _, tool := range req.Tools {
+		tools = append(tools, map[string]any{"name": tool.Name, "description": tool.Description, "input_schema": tool.Parameters})
+	}
+	body["messages"], body["max_tokens"] = turns, 8192
+	if len(system) > 0 {
+		body["system"] = strings.Join(system, "\n\n")
+	}
+	if len(tools) > 0 {
+		body["tools"] = tools
+	}
+	return body, "/messages", ""
+}
+
+func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
+	type usage struct {
+		Input      int `json:"input_tokens"`
+		Output     int `json:"output_tokens"`
+		CacheRead  int `json:"cache_read_input_tokens"`
+		CacheWrite int `json:"cache_creation_input_tokens"`
+	}
+	type item struct {
+		Type, ID, Name, Text string
+		CallID               string `json:"call_id"`
+		Input                json.RawMessage
+	}
+	var frame struct {
+		Type        string
+		Index       int
+		OutputIndex int `json:"output_index"`
+		Item        item
+		Block       item `json:"content_block"`
+		Delta       json.RawMessage
+		Arguments   string
+		Usage       usage
+		Message     struct{ Usage usage }
+		Response    struct {
+			Usage      usage
+			Output     []json.RawMessage
+			Incomplete struct{ Reason string } `json:"incomplete_details"`
+		}
+	}
+	if err := json.Unmarshal(data, &frame); err != nil {
+		return provider.Event{}, fmt.Errorf("decode provider stream event: %w", err)
+	}
+	var event provider.Event
+	switch frame.Type {
+	case "response.output_text.delta", "response.refusal.delta":
+		if err := json.Unmarshal(frame.Delta, &event.TextDelta); err != nil {
+			return event, err
+		}
+	case "response.output_item.added":
+		if frame.Item.Type == "function_call" {
+			event.ToolCalls = []provider.ToolCall{{Index: &frame.OutputIndex, ID: frame.Item.CallID, Name: frame.Item.Name}}
+		}
+	case "response.function_call_arguments.delta", "response.function_call_arguments.done":
+		key := frame.OutputIndex
+		if s.toolInput == nil {
+			s.toolInput = make(map[int]json.RawMessage)
+		}
+		var fragment string
+		if frame.Type == "response.function_call_arguments.delta" {
+			if err := json.Unmarshal(frame.Delta, &fragment); err != nil {
+				return event, err
+			}
+			if fragment != "" {
+				s.toolInput[key] = nil
+			}
+		} else if _, streamed := s.toolInput[key]; !streamed {
+			fragment = frame.Arguments
+		}
+		if fragment != "" {
+			event.ToolCalls = []provider.ToolCall{{Index: &key, Arguments: json.RawMessage(fragment)}}
+		}
+	case "response.completed", "response.incomplete":
+		s.finished = true
+		event.Usage = &provider.Usage{PromptTokens: frame.Response.Usage.Input, CompletionTokens: frame.Response.Usage.Output}
+		event.FinishReason = "stop"
+		if frame.Type == "response.completed" && len(frame.Response.Output) > 0 {
+			event.Replay = &provider.Replay{Scope: s.scope, Items: frame.Response.Output}
+		}
+		if frame.Type == "response.incomplete" {
+			event.FinishReason = "length"
+			if frame.Response.Incomplete.Reason == "content_filter" {
+				event.FinishReason = "content_filter"
+			}
+		}
+	case "message_start":
+		u := frame.Message.Usage
+		s.usage.PromptTokens = u.Input + u.CacheRead + u.CacheWrite
+	case "content_block_start":
+		if frame.Block.Type == "text" {
+			event.TextDelta = frame.Block.Text
+		} else if frame.Block.Type == "tool_use" {
+			if s.toolInput == nil {
+				s.toolInput = make(map[int]json.RawMessage)
+			}
+			s.toolInput[frame.Index] = effectiveArguments(frame.Block.Input)
+			event.ToolCalls = []provider.ToolCall{{Index: &frame.Index, ID: frame.Block.ID, Name: frame.Block.Name}}
+		}
+	case "content_block_delta", "message_delta":
+		var delta struct {
+			Type, Text  string
+			PartialJSON string `json:"partial_json"`
+			StopReason  string `json:"stop_reason"`
+		}
+		if err := json.Unmarshal(frame.Delta, &delta); err != nil {
+			return event, err
+		}
+		switch delta.Type {
+		case "text_delta":
+			event.TextDelta = delta.Text
+		case "input_json_delta":
+			if delta.PartialJSON != "" {
+				delete(s.toolInput, frame.Index)
+				event.ToolCalls = []provider.ToolCall{{Index: &frame.Index, Arguments: json.RawMessage(delta.PartialJSON)}}
+			}
+		}
+		if frame.Type == "message_delta" {
+			s.usage.CompletionTokens = frame.Usage.Output
+			s.finish = delta.StopReason
+		}
+	case "content_block_stop":
+		if input, ok := s.toolInput[frame.Index]; ok {
+			event.ToolCalls = []provider.ToolCall{{Index: &frame.Index, Arguments: input}}
+			delete(s.toolInput, frame.Index)
+		}
+	case "message_stop":
+		s.finished = true
+		event.Usage, event.FinishReason = &s.usage, "stop"
+		switch s.finish {
+		case "max_tokens", "model_context_window_exceeded":
+			event.FinishReason = "length"
+		case "refusal":
+			event.FinishReason = "content_filter"
+		}
+	case "response.failed", "error":
+		return event, errors.New("provider reported a stream error; retry or choose another model with /model")
+	}
+	return event, nil
+}

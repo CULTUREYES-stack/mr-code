@@ -11,6 +11,13 @@ type Message struct {
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	Execution  *Execution `json:"execution,omitempty"`
+	Replay     *Replay    `json:"replay,omitempty"`
+}
+
+// Replay preserves provider-native output items for the same model connection.
+type Replay struct {
+	Scope string            `json:"scope"`
+	Items []json.RawMessage `json:"items"`
 }
 
 type Execution struct {
@@ -18,6 +25,7 @@ type Execution struct {
 	Status    string `json:"status"`
 	ExitCode  *int   `json:"exit_code,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
+	Plan      string `json:"plan,omitempty"`
 }
 
 type ToolCall struct {
@@ -44,6 +52,7 @@ type Event struct {
 	ToolCalls    []ToolCall
 	FinishReason string
 	Usage        *Usage
+	Replay       *Replay
 }
 
 type Usage struct {
