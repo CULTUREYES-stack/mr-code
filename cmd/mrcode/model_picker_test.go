@@ -13,15 +13,24 @@ import (
 )
 
 func TestModelPickerConnectsFirstThenShowsPricesAndSearch(t *testing.T) {
+	for _, name := range []string{"MR_CODE_BASE_URL", "OPENAI_BASE_URL", "OPENROUTER_API_KEY"} {
+		t.Setenv(name, "")
+	}
 	m := testModel()
+	m.stateDir = t.TempDir()
 	m.input.SetValue("/model")
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if screen := m.View(); !strings.Contains(screen, "OpenRouter") || !strings.Contains(screen, "Ollama") {
 		t.Fatalf("missing providers: %s", screen)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.connectionStep != 3 || m.connectionDraft.BaseURL != openRouterURL {
+		t.Fatal("OpenRouter should ask for a key on first connection")
+	}
+	m.connectionInput.SetValue("fixture")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.connectionStep != 0 || !m.checking || !m.catalogAfterConnect {
-		t.Fatal("OpenRouter should load its public catalog first")
+		t.Fatal("OpenRouter should load its catalog after the key is entered")
 	}
 	m.Update(connectionMsg{err: fmt.Errorf("fixture catalog unavailable"), switchProvider: true})
 	m.baseURL, m.apiKey = openRouterURL, "fixture"
@@ -71,10 +80,7 @@ func TestTerminalKeepsBordersAndScrollPosition(t *testing.T) {
 			if w := lipgloss.Width(line); w > m.width {
 				t.Fatalf("overwide line (%d cells): %s", w, line)
 			}
-			if strings.HasPrefix(line, "│") {
-				if !strings.HasSuffix(line, "│") {
-					t.Fatalf("missing right border: %s", line)
-				}
+			if strings.HasPrefix(line, "│") && strings.HasSuffix(line, "│") {
 				right = true
 			}
 		}

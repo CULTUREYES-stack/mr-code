@@ -102,7 +102,7 @@ func (m *model) loadJob() (*job, error) {
 	if id == "" {
 		return nil, nil
 	}
-	j := &job{id: id, step: roadBuild, obligations: obligations}
+	j := &job{id: id, step: roadAgree, obligations: obligations}
 	objective, err := os.ReadFile(filepath.Join(m.stateDir, "jobs", id, "objective"))
 	if err == nil {
 		j.objective = string(objective)
@@ -213,24 +213,21 @@ func (j *job) evaluate(ctx context.Context, stateDir string, projectWorkspace fu
 		rows = append(rows, ansi.Strip(state.status+" · "+check.requirement+"\n  "+check.command))
 	}
 	s.pending = passed < len(j.obligations)
+	s.step = roadBuild
+	if len(latest) > 0 {
+		s.step = roadVerify
+	}
 	s.blocked = blocked || s.pending
 	s.next = next
 	s.summary = fmt.Sprintf("%d/%d locked checks passed", passed, len(j.obligations))
 	if s.pending {
 		s.summary += " · Open · Next: " + ansi.Strip(next)
 	} else {
+		s.step = roadClose
 		s.summary += " · Verified"
 	}
 	s.details = strings.Join(rows, "\n") + "\n\nRecent command results\n" + s.details
 	return s, nil
-}
-
-func (j *job) advance(to roadStep) error {
-	if to < j.step {
-		return fmt.Errorf("cannot move backward from %s to %s", roadLabels[j.step], roadLabels[to])
-	}
-	j.step = to
-	return nil
 }
 
 func (j *job) roadLabel() string {

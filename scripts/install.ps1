@@ -1,6 +1,8 @@
+param([string]$Version)
 $ErrorActionPreference = 'Stop'
 $Repo = if ($env:MRCODE_REPOSITORY) { $env:MRCODE_REPOSITORY } else { 'CULTUREYES-stack/mr-code' }
-$Version = if ($env:MRCODE_VERSION) { $env:MRCODE_VERSION } else { 'latest' }
+if (-not $Version) { $Version = if ($env:MRCODE_VERSION) { $env:MRCODE_VERSION } else { 'latest' } }
+if ($Version -ne 'latest' -and $Version -notmatch '^v\d+\.\d+\.\d+$') { throw 'Use a release tag such as v0.1.5.' }
 $InstallDir = if ($env:MRCODE_INSTALL_DIR) { $env:MRCODE_INSTALL_DIR } else { Join-Path $HOME '.local\bin' }
 $Api = "https://api.github.com/repos/$Repo/releases"
 $Release = if ($Version -eq 'latest') { Invoke-RestMethod "$Api/latest" } else { Invoke-RestMethod "$Api/tags/$Version" }
@@ -38,7 +40,7 @@ try {
   $Staged = Join-Path $InstallDir ("mrcode-" + [guid]::NewGuid() + ".exe")
   Copy-Item (Join-Path $Temp 'mrcode.exe') $Staged
   $Candidate = & $Staged --version
-  if ($LASTEXITCODE -ne 0 -or $Candidate -notmatch '^mrcode \d+\.\d+\.\d+$') {
+  if ($LASTEXITCODE -ne 0 -or $Candidate -ne ("mrcode " + ($Release.tag_name -replace '^v', ''))) {
     throw 'Downloaded executable did not identify itself.'
   }
   if (Test-Path $Target) {

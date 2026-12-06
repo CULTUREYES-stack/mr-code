@@ -1,0 +1,53 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/charmbracelet/x/ansi"
+)
+
+var (
+	pyKW = regexp.MustCompile(`\b(def|class|import|from|return|if|else|elif|for|while|try|except|raise|with|as|pass|yield|lambda|and|or|not|in|is|None|True|False|self)\b`)
+	tsKW = regexp.MustCompile(`\b(function|const|let|var|return|if|else|for|while|class|interface|type|export|import|from|async|await|new|this|true|false|null|undefined)\b`)
+	rsKW = regexp.MustCompile(`\b(fn|let|mut|struct|enum|impl|trait|pub|use|mod|return|if|else|for|while|loop|match|async|await|self|Self|true|false|None|Some|Ok|Err)\b`)
+	shKW = regexp.MustCompile(`\b(echo|cd|ls|rm|mv|cp|mkdir|cat|grep|find|export|source|exit|if|then|else|elif|fi|for|do|done|while|case|esac)\b`)
+)
+
+func highlightCode(s string, ext string) string {
+	switch ext {
+	case ".py", ".pyi":
+		s = goStr.ReplaceAllStringFunc(s, func(m string) string { return stringStyle.Render(m) })
+		s = pyKW.ReplaceAllStringFunc(s, func(m string) string { return keywordStyle.Render(m) })
+	case ".ts", ".tsx", ".js", ".jsx":
+		s = goStr.ReplaceAllStringFunc(s, func(m string) string { return stringStyle.Render(m) })
+		s = tsKW.ReplaceAllStringFunc(s, func(m string) string { return keywordStyle.Render(m) })
+	case ".rs":
+		s = goStr.ReplaceAllStringFunc(s, func(m string) string { return stringStyle.Render(m) })
+		s = rsKW.ReplaceAllStringFunc(s, func(m string) string { return keywordStyle.Render(m) })
+	case ".sh":
+		s = shKW.ReplaceAllStringFunc(s, func(m string) string { return keywordStyle.Render(m) })
+	default:
+		s = highlightGo(s)
+	}
+	return s
+}
+
+func (m *model) flushTranscript() {
+	if len(m.blocks) <= 500 {
+		return
+	}
+	dir := filepath.Join(m.stateDir, "transcript")
+	os.MkdirAll(dir, 0700)
+	name := fmt.Sprintf("block-%d.txt", m.blocks[0].at.UnixNano())
+	var out strings.Builder
+	for _, b := range m.blocks[:100] {
+		fmt.Fprintf(&out, "[%s] %s: %s\n", b.kind, ansi.Strip(b.title), ansi.Strip(b.body))
+	}
+	os.WriteFile(filepath.Join(dir, name), []byte(out.String()), 0600)
+	m.blocks = m.blocks[100:]
+	m.refreshTranscript()
+}

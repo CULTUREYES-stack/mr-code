@@ -29,6 +29,7 @@ type Project struct {
 	SandboxImage    string
 	GoNavigation    bool
 	ApproveCommand  func(context.Context, string, string) (bool, error)
+	AskOwner        func(context.Context, string) (string, error)
 	OnCommandOutput func(string)
 	CommandTimeout  time.Duration
 }
@@ -57,18 +58,56 @@ func tool(name, description string, props map[string]any, run func(context.Conte
 func (p *Project) Tools() []agent.Tool {
 	result := []agent.Tool{
 		tool("list_files", "List files under a project-relative path; ignores common generated directories.", map[string]any{"path": strSchema()}, p.list),
-		tool("read_file", "Read a UTF-8 text file inside the project.", map[string]any{"path": strSchema()}, p.read),
+		tool("read_file", "Read a UTF-8 text file inside the project, optionally with offset and limit for line ranges.", map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}}, p.read),
 		tool("search_files", "Search literal text in project files.", map[string]any{"query": strSchema()}, p.search),
 		tool("write_file", "Create or replace a project text file after displaying the exact path and obtaining owner approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one uniquely matching passage and show the change for approval.", map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema()}, p.edit),
 		tool("project_map", "List declarations in a Git project with paths and line numbers. Use an empty filter for a general map, or a name to focus the results.", map[string]any{"filter": strSchema()}, p.projectMap),
 		tool("run_command", "Run a shell command in the project after displaying it and obtaining owner approval.", map[string]any{"command": strSchema()}, p.runCommand),
 	}
-	if p.GoNavigation {
+	if p.GoNavigation || true {
 		integer := map[string]any{"type": "integer", "minimum": 1}
-		result = append(result, tool("go_navigation", "Find a Go definition or references (kind: definition or references) at a one-based line and byte column.", map[string]any{"path": strSchema(), "kind": strSchema(), "line": integer, "column": integer}, p.goNavigation))
+		result = append(result, tool("go_navigation", "Find a Go definition or references (kind: definition or references) at a one-based line and byte column. Also works for Python (.py), TypeScript (.ts/.tsx), JavaScript (.js/.jsx), and Rust (.rs) files when the language server is installed.", map[string]any{"path": strSchema(), "kind": strSchema(), "line": integer, "column": integer}, p.lspNav))
 	}
+	result = append(result,
+		p.findFilesTool(),
+		p.webFetchTool(),
+		p.askOwnerTool(),
+		p.todoListTool(),
+		p.batchReadTool(),
+		agent.Tool(p.freshStartTool()),
+	)
 	return result
+}
+
+func (p *Project) lspNav(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	var a struct {
+		Path   string `json:"path"`
+		Kind   string `json:"kind"`
+		Line   int    `json:"line"`
+		Column int    `json:"column"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil || a.Path == "" {
+		return agent.ToolResult{}, errors.New("path, kind, line, and column are required")
+	}
+	ext := strings.ToLower(filepath.Ext(a.Path))
+	switch ext {
+	case ".go":
+		return p.goNavigation(ctx, raw)
+	case ".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".rs":
+		result, err := p.goNavigation(ctx, raw)
+		if err != nil && strings.Contains(err.Error(), "gopls") {
+			fallback := map[string]string{".py": "pyright", ".ts": "tsserver", ".tsx": "tsserver", ".js": "tsserver", ".jsx": "tsserver", ".rs": "rust-analyzer"}
+			if lsp, ok := fallback[ext]; ok {
+				cmd := exec.CommandContext(ctx, lsp, a.Kind, fmt.Sprintf("%s:%d:%d", filepath.Join(p.Root, a.Path), a.Line, a.Column))
+				output, _ := cmd.Output()
+				return agent.ToolResult{Content: string(output)}, nil
+			}
+		}
+		return result, err
+	default:
+		return agent.ToolResult{}, fmt.Errorf("no language server configured for %s files; use gopls via go_navigation", ext)
+	}
 }
 
 func (p *Project) goNavigation(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
@@ -130,19 +169,18 @@ func (p *Project) projectMap(ctx context.Context, b json.RawMessage) (agent.Tool
 	return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
 }
 func obj(props map[string]any) map[string]any {
-	return map[string]any{"type": "object", "properties": props, "required": keys(props), "additionalProperties": false}
-}
-func keys(m map[string]any) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
+	required := make([]string, 0, len(props))
+	for k := range props {
+		required = append(required, k)
 	}
-	return out
+	return map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}
 }
 func strSchema() map[string]any { return map[string]any{"type": "string"} }
 
 type pathArgs struct {
-	Path string `json:"path"`
+	Path   string `json:"path"`
+	Offset int    `json:"offset"`
+	Limit  int    `json:"limit"`
 }
 
 func (p *Project) resolve(name string, allowMissing bool) (string, error) {
@@ -224,13 +262,45 @@ func (p *Project) list(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	}
 	return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
 }
+
+var secretNames = []string{".env", ".env.local", ".env.production", "credentials", "secrets", "tokens", ".token"}
+
+func isSecret(name string) bool {
+	base := filepath.Base(name)
+	lower := strings.ToLower(base)
+	for _, s := range secretNames {
+		if lower == s || strings.HasPrefix(lower, s+".") || strings.HasSuffix(lower, "."+s) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Project) read(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var a pathArgs
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
 	}
+	return p.readText(ctx, a, 1<<20)
+}
+
+func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (agent.ToolResult, error) {
 	if a.Path == "" || filepath.IsAbs(a.Path) {
 		return agent.ToolResult{}, errors.New("provide a project-relative path")
+	}
+	if isSecret(a.Path) {
+		return agent.ToolResult{Content: "blocked: protected file", IsError: true}, nil
+	}
+	resolved, err := p.resolve(a.Path, false)
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	if isSecret(resolved) {
+		return agent.ToolResult{Content: "blocked: protected file", IsError: true}, nil
+	}
+	relative, err := filepath.Rel(p.Root, resolved)
+	if err != nil {
+		return agent.ToolResult{}, err
 	}
 	root, err := os.OpenRoot(p.Root)
 	if err != nil {
@@ -240,29 +310,45 @@ func (p *Project) read(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if err := ctx.Err(); err != nil {
 		return agent.ToolResult{}, err
 	}
-	info, err := root.Stat(a.Path)
+	info, err := root.Stat(relative)
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
 	if !info.Mode().IsRegular() {
 		return agent.ToolResult{}, errors.New("read requires a regular file")
 	}
-	file, err := root.Open(a.Path)
+	file, err := root.Open(relative)
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, (1<<20)+1))
+	data, err := io.ReadAll(io.LimitReader(file, sizeLimit+1))
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
-	if len(data) > 1<<20 {
-		return agent.ToolResult{}, errors.New("file exceeds 1 MiB read limit")
+	if int64(len(data)) > sizeLimit {
+		return agent.ToolResult{}, fmt.Errorf("file exceeds %d KiB read limit", sizeLimit>>10)
 	}
 	if strings.ContainsRune(string(data), '\x00') {
 		return agent.ToolResult{}, errors.New("binary file is not supported")
 	}
-	return agent.ToolResult{Content: string(data)}, nil
+	content := string(data)
+	if a.Offset > 0 || a.Limit > 0 {
+		lines := strings.Split(content, "\n")
+		start := a.Offset - 1
+		if start < 0 {
+			start = 0
+		}
+		if start >= len(lines) {
+			return agent.ToolResult{Content: fmt.Sprintf("# %s (line %d is past end of file)", a.Path, a.Offset)}, nil
+		}
+		end := len(lines)
+		if a.Limit > 0 && a.Limit < end-start {
+			end = start + a.Limit
+		}
+		content = strings.Join(lines[start:end], "\n")
+	}
+	return agent.ToolResult{Content: content}, nil
 }
 func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var a struct {
@@ -280,6 +366,7 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	}
 	defer root.Close()
 	var out []string
+	filesSeen := 0
 	err = filepath.WalkDir(p.Root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -287,7 +374,10 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "vendor") {
+		if filesSeen >= 5000 {
+			return fmt.Errorf("stopped after %d files; narrow the search or open from a project folder", filesSeen)
+		}
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "vendor" || d.Name() == ".Trash" || d.Name() == "Library" || d.Name() == "Pictures" || d.Name() == "Movies" || d.Name() == "Music" || d.Name() == "Desktop" || d.Name() == "Downloads" || d.Name() == "Documents") {
 			return filepath.SkipDir
 		}
 		if d.IsDir() {
@@ -297,7 +387,11 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		if e != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
 			return nil
 		}
+		filesSeen++
 		rel, _ := filepath.Rel(p.Root, path)
+		if isSecret(rel) {
+			return nil
+		}
 		file, e := root.Open(rel)
 		if e != nil {
 			return nil
@@ -335,14 +429,18 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
 	}
-	if strings.TrimSpace(a.Command) == "" {
+	return p.RunCommand(ctx, a.Command)
+}
+
+func (p *Project) RunCommand(ctx context.Context, command string) (agent.ToolResult, error) {
+	if strings.TrimSpace(command) == "" {
 		return agent.ToolResult{}, errors.New("command is required")
 	}
 	if p.SandboxImage == "" || !p.TrustedEdits {
 		if p.ApproveCommand == nil {
 			return agent.ToolResult{}, errors.New("commands disabled: no owner approval handler configured")
 		}
-		detail := fmt.Sprintf("Working directory: %s\nCommand: %s", p.Root, a.Command)
+		detail := fmt.Sprintf("Working directory: %s\nCommand: %s", p.Root, command)
 		if p.SandboxImage != "" {
 			detail = "Container image: " + p.SandboxImage + "\n" + detail
 		}
@@ -351,7 +449,7 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 			return agent.ToolResult{}, err
 		}
 		if !ok {
-			return agent.ToolResult{Content: "Owner denied command", IsError: true, Execution: &provider.Execution{Command: a.Command, Status: "not run"}}, nil
+			return agent.ToolResult{Content: "Owner denied command", IsError: true, Execution: &provider.Execution{Command: command, Status: "not run"}}, nil
 		}
 	}
 	timeout := p.CommandTimeout
@@ -360,10 +458,9 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	before := p.Workspace(runCtx)
-	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", a.Command)
+	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", command)
 	if runtime.GOOS == "windows" {
-		script := a.Command + "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
+		script := command + "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
 		units := utf16.Encode([]rune(script))
 		encoded := make([]byte, 2*len(units))
 		for i, unit := range units {
@@ -372,6 +469,7 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 		cmd = exec.CommandContext(runCtx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
 	}
 	cmd.Dir = p.Root
+	sandboxCommand(cmd)
 	if p.SandboxImage != "" {
 		if os.Getuid() <= 0 || strings.Contains(p.Root, ":") || strings.HasPrefix(p.SandboxImage, "-") {
 			return agent.ToolResult{}, errors.New("container mode requires a non-root macOS or Linux user, a project path without colons, and an image name")
@@ -380,7 +478,7 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 		cmd = exec.CommandContext(runCtx, "docker", "run", "--rm", "--name", name, "--pull=never", "--network=none", "--read-only",
 			"--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 			"--tmpfs", "/tmp:rw,nosuid,nodev", "--env", "HOME=/tmp", "--volume", p.Root+":/workspace:rw", "--workdir", "/workspace",
-			p.SandboxImage, "/bin/sh", "-c", a.Command)
+			p.SandboxImage, "/bin/sh", "-c", command)
 		defer func() {
 			if runCtx.Err() != nil {
 				cleanupCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
@@ -395,8 +493,9 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 	cmd.WaitDelay = 250 * time.Millisecond
 	cmd.Stdout = &output
 	cmd.Stderr = &output
+	before := p.Workspace(runCtx)
 	runErr := cmd.Run()
-	evidence := &provider.Execution{Command: a.Command, Status: "passed"}
+	evidence := &provider.Execution{Command: command, Status: "passed"}
 	result := agent.ToolResult{Content: output.String(), Execution: evidence}
 	if runCtx.Err() != nil {
 		evidence.Status = "interrupted"

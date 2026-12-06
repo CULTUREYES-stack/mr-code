@@ -235,12 +235,13 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			return result, fmt.Errorf("provider stopped before completing the response: %s", finish)
 		}
-		if len(order) == 0 {
+		needsOwner := a.Drive && strings.HasPrefix(strings.TrimSpace(text), "NEEDS_OWNER:")
+		if len(order) == 0 || needsOwner {
 			messages = append(messages, provider.Message{Role: "assistant", Content: text, Replay: replay})
 			if err := save(); err != nil {
 				return result, err
 			}
-			if !a.Drive || a.Progress == nil || strings.HasPrefix(strings.TrimSpace(text), "NEEDS_OWNER:") {
+			if !a.Drive || a.Progress == nil || needsOwner {
 				return result, nil
 			}
 			_, pending, err := a.Progress(ctx, messages)

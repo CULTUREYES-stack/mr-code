@@ -42,9 +42,6 @@ func (m *model) startHelper(modelID, task string) tea.Cmd {
 		if j != nil {
 			helper.PlanID = j.id
 		}
-		helper.Progress = func(ctx context.Context, msgs []provider.Message) (string, bool, error) {
-			return "", false, nil
-		}
 		tools := m.project.Tools()
 		helper.Tools, _ = agent.NewToolRegistry(tools...)
 		session := filepath.Join(m.stateDir, "session-"+id+".json")

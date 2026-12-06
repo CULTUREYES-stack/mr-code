@@ -4,11 +4,15 @@ package tools
 
 import (
 	"os/exec"
+	"syscall"
 )
 
 func sandboxCommand(cmd *exec.Cmd) {
-	if cmd == nil {
+	if cmd == nil || cmd.SysProcAttr != nil {
 		return
 	}
-	cmd.SysProcAttr = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP,
+	}
 }

@@ -12,21 +12,25 @@ type tabContext struct {
 	blocks      []transcriptBlock
 }
 
-func (m *model) tabCount() int {
-	return len(m.tabs)
+func (m *model) headerRows() int {
+	if len(m.tabs) > 1 {
+		return 3
+	}
+	return 2
+}
+
+func (m *model) saveTabState() {
+	if m.tabIndex < 0 || m.tabIndex >= len(m.tabs) {
+		return
+	}
+	m.tabs[m.tabIndex] = tabContext{messages: m.messages, sessionPath: m.sessionPath, blocks: m.blocks}
 }
 
 func (m *model) switchTab(index int) {
 	if index < 0 || index >= len(m.tabs) {
 		return
 	}
-	if m.tabIndex >= 0 && m.tabIndex < len(m.tabs) {
-		m.tabs[m.tabIndex] = tabContext{
-			messages:    m.messages,
-			sessionPath: m.sessionPath,
-			blocks:      m.blocks,
-		}
-	}
+	m.saveTabState()
 	ctx := m.tabs[index]
 	m.messages = ctx.messages
 	m.sessionPath = ctx.sessionPath
@@ -38,13 +42,7 @@ func (m *model) switchTab(index int) {
 }
 
 func (m *model) newTab() {
-	if m.tabIndex >= 0 && m.tabIndex < len(m.tabs) {
-		m.tabs[m.tabIndex] = tabContext{
-			messages:    m.messages,
-			sessionPath: m.sessionPath,
-			blocks:      m.blocks,
-		}
-	}
+	m.saveTabState()
 	m.tabs = append(m.tabs, tabContext{})
 	m.messages = nil
 	m.sessionPath = ""

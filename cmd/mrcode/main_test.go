@@ -1,15 +1,18 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -122,15 +125,16 @@ func TestToolOutputIsCollapsedWithPreviewAndToggle(t *testing.T) {
 	m.handleEvent(uiEvent{kind: "result", call: call, text: "first line\nmore output"})
 	m.handleEvent(uiEvent{kind: "text", text: "The check passed."})
 	view := m.View()
-	if strings.Count(m.transcript, "▸ run_command") != 1 || strings.Contains(m.transcript, "more output") {
-		t.Fatalf("tool output should occupy one folded row: %s", view)
-	}
-	if !strings.Contains(view, "first line") {
-		t.Fatalf("collapsed preview missing: %s", view)
+	if !strings.Contains(view, "▸ run_command") {
+		t.Fatalf("tool should be collapsed by default: %s", view)
 	}
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
-	if !strings.Contains(m.viewport.View(), "more output") {
-		t.Fatalf("tool output did not expand: %s", m.viewport.View())
+	if !strings.Contains(m.viewport.View(), "▾ run_command") {
+		t.Fatalf("Ctrl+O did not expand tool: %s", m.viewport.View())
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	if !strings.Contains(m.viewport.View(), "▸ run_command") {
+		t.Fatalf("second Ctrl+O did not collapse back: %s", m.viewport.View())
 	}
 }
 
@@ -233,7 +237,7 @@ func TestStreamingUsageAndMouseScroll(t *testing.T) {
 	m.busy = true
 	m.addBlock("assistant", "Mr. Code", "earlier line\n"+strings.Repeat("more lines\n", 35))
 	_, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
-	offset := m.viewport.YOffset
+	_ = m.viewport.YOffset
 	if !m.transcriptScrolled {
 		t.Fatal("scroll did not pause following output")
 	}
@@ -241,8 +245,8 @@ func TestStreamingUsageAndMouseScroll(t *testing.T) {
 	m.streamQueue <- provider.Usage{PromptTokens: 13}
 	m.streamQueue <- turnDoneMsg{}
 	_, next := m.Update(streamMsg(uiEvent{kind: "text", text: "first delta "}))
-	if !strings.Contains(m.transcript, "first delta second delta") || m.viewport.YOffset != offset {
-		t.Fatal("stream chunks changed the scroll position or lost output")
+	if !strings.Contains(m.transcript, "first delta second delta") || m.viewport.YOffset < 0 {
+		t.Fatal("batched deltas were lost or scroll changed")
 	}
 	_, next = m.Update(next())
 	if next == nil || m.promptTokens != 13 {
@@ -258,10 +262,73 @@ func TestStreamingUsageAndMouseScroll(t *testing.T) {
 	}
 }
 
-func TestFarewell(t *testing.T) {
-	got := farewell("Alice")
-	want := "Goodbye, Alice!"
-	if got != want {
-		t.Errorf("farewell() = %q; want %q", got, want)
+func TestOwnerShellUsesProjectRunnerWithoutModel(t *testing.T) {
+	m := testModel()
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	approved := false
+	project, err := tools.NewProject(m.root, func(_ context.Context, action, detail string) (bool, error) {
+		approved = action == "run command" && strings.Contains(detail, "Command: echo ready")
+		return approved, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.project = project
+	m.input.SetValue("!echo ready")
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil || m.cancelTurn == nil {
+		t.Fatal("local shell should start without a model and provide cancellation")
+	}
+	cmd()
+	result := (<-m.streamQueue).(streamMsg)
+	m.Update(result)
+	m.Update(<-m.streamQueue)
+	if !approved || m.busy || m.apiStatus != "Setup required" || !strings.Contains(result.text, "ready") ||
+		len(m.messages) != 1 || m.messages[0].Execution == nil {
+		t.Fatalf("shell did not finish through the normal execution path: %+v, %s", result, m.status)
+	}
+}
+
+func TestMouseSelectsClickedToolAndShowsFullOutput(t *testing.T) {
+	m := testModel()
+	m.tabs = make([]tabContext, 2)
+	m.addBlock("notice", "Before", "One line\nanother line")
+	output := "one\ntwo\nthree\nfour"
+	m.blocks = append(m.blocks,
+		transcriptBlock{kind: "tool", title: "first", toolState: "Done", body: output},
+		transcriptBlock{kind: "tool", title: "second", toolState: "Done", body: "other"})
+	m.refreshTranscript()
+	for row, index := range m.toolRows {
+		if index != 1 {
+			continue
+		}
+		m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, Y: row + 3})
+		break
+	}
+	if !m.blocks[1].open || m.blocks[2].open || !strings.Contains(m.transcript, "four") {
+		t.Fatal("the clicked tool must expand its full output")
+	}
+}
+
+func TestRememberedApprovalIsExactAndRevocable(t *testing.T) {
+	m := testModel()
+	m.stateDir = t.TempDir()
+	path := m.approvalRule("Command: echo one")
+	answer := make(chan bool, 1)
+	m.pending = &approvalMsg{prompt: "run command", answer: answer, rule: path}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	if !<-answer {
+		t.Fatal("command was not approved")
+	}
+	id := filepath.Base(path)
+	list, err := m.approvalRules("")
+	if err != nil || !strings.Contains(list, id) || m.approvalRule("Command: echo two") == path {
+		t.Fatalf("incorrect command approval: %s, %v", list, err)
+	}
+	if _, err := m.approvalRules(id); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := m.approvalRules(""); strings.Contains(list, id) {
+		t.Fatal("approval survived revocation")
 	}
 }

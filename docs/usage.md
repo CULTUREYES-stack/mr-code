@@ -28,6 +28,12 @@ Run `/work <objective>` to start the job, or `/work` to resume it with the same 
 
 Use `/proof` for the checks and recorded command results. The same records apply across conversations. A passing result only counts for the workspace it verified. A later failure or tracked or unignored change can reopen the job. Use commands that cover the real user workflow, since the score measures the checks you defined.
 
+## Shell shortcuts and approvals
+
+Enter `!command` to run a shell command in the current project. It uses the same approval, execution, and evidence path as model-requested shell commands. Esc cancels the active command. A passing check receives workspace credit when the tracked and unignored files match before and after it runs.
+
+Choose `A` on a shell approval to remember that exact command in this project. Use `/rules` to list the approval IDs and `/rules revoke <ID>` to remove one. Other approval prompts offer one-time consent.
+
 ## Skills and MCP
 
 Open `/skills` to search project and device skills in a dedicated panel. Use Enter to read the selected skill or Ctrl+K to edit its activation command inside the panel. Skills are listed by name and marked as project or installed. To add a skill from [NVIDIA](https://github.com/NVIDIA/skills) or another GitHub repository, place its whole folder, including `SKILL.md` and any supporting files, under your project’s `.agents/skills/` or your home directory’s `.agents/skills/`. Open `/skills` again to see it. Discovery also includes existing `.github/skills` project directories and supported device install paths. Use `project` for the root file and `/skills off` to clear the active skill.
