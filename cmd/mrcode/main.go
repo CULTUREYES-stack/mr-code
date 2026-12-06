@@ -934,7 +934,19 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, nil
 		}
 		if (msg.Type == tea.KeyUp || msg.Type == tea.KeyDown) && !m.busy && m.connectionStep == 0 && m.modelPickerStage == 0 && m.pending == nil {
-			m.promptHistory(msg.Type == tea.KeyUp)
+			if m.showCommands {
+				if msg.Type == tea.KeyUp {
+					m.commandIndex = max(0, m.commandIndex-1)
+				} else {
+					count := len(m.commandMatches)
+					if len(m.fileMatches) > 0 {
+						count = len(m.fileMatches)
+					}
+					m.commandIndex = min(count-1, m.commandIndex+1)
+				}
+			} else {
+				m.promptHistory(msg.Type == tea.KeyUp)
+			}
 			return m, nil
 		}
 		if msg.Type == tea.KeyCtrlC && m.cancelRequested {
@@ -1115,6 +1127,19 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			return m, nil
 		case "pgup", "pgdown":
+			if m.showCommands && m.modelPickerStage == 0 && m.connectionStep == 0 {
+				page := max(1, (m.height-9)/2)
+				count := len(m.commandMatches)
+				if len(m.fileMatches) > 0 {
+					count = len(m.fileMatches)
+				}
+				if msg.String() == "pgup" {
+					m.commandIndex = max(0, m.commandIndex-page)
+				} else {
+					m.commandIndex = min(count-1, m.commandIndex+page)
+				}
+				return m, nil
+			}
 			m.viewport = m.transcriptViewport(m.panel())
 			var c tea.Cmd
 			m.viewport, c = m.viewport.Update(msg)
