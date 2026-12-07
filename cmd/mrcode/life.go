@@ -49,10 +49,19 @@ func (m *model) doctorReport() string {
 	} else {
 		checks = append(checks, "Git: not found")
 	}
-	if _, err := exec.LookPath("gopls"); err == nil {
-		checks = append(checks, "Code navigation: gopls found (Go)")
-	} else {
-		checks = append(checks, "Code navigation: gopls not installed (Go navigation unavailable)")
+	var langs, missing []string
+	for _, srv := range []struct{ name, label string }{
+		{"gopls", "Go"}, {"pyright-langserver", "Python"}, {"typescript-language-server", "TypeScript/JS"}, {"rust-analyzer", "Rust"},
+	} {
+		if _, err := exec.LookPath(srv.name); err == nil {
+			langs = append(langs, srv.label)
+		} else {
+			missing = append(missing, srv.name)
+		}
+	}
+	checks = append(checks, "Code navigation: "+strings.Join(langs, ", "))
+	if len(missing) > 0 {
+		checks = append(checks, "Missing language servers: "+strings.Join(missing, ", "))
 	}
 	checks = append(checks, fmt.Sprintf("Mr. Code %s on %s/%s", version, runtime.GOOS, runtime.GOARCH))
 	return strings.Join(checks, "\n")

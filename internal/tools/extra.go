@@ -71,7 +71,7 @@ func (p *Project) findFilesTool() agent.Tool {
 				if relErr != nil {
 					return nil
 				}
-				if !globMatch(pattern, rel) || isSecret(rel) {
+				if junkFile(d.Name()) || !globMatch(pattern, rel) || isSecret(rel) {
 					return nil
 				}
 				result = append(result, rel)

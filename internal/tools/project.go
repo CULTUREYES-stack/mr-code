@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -219,8 +220,11 @@ func (p *Project) list(ctx context.Context, b json.RawMessage) (agent.ToolResult
 			}
 		}
 		if !d.IsDir() {
+			if junkFile(d.Name()) {
+				return nil
+			}
 			out = append(out, rel)
-			if len(out) >= 5000 {
+			if len(out) >= maxScanFiles() {
 				return errStop
 			}
 		}
@@ -298,7 +302,7 @@ func (p *Project) read(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
 	}
-	return p.readText(ctx, a, 1<<20)
+	return p.readText(ctx, a, maxFileBytes())
 }
 
 func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (agent.ToolResult, error) {
@@ -384,6 +388,9 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	defer root.Close()
 	var out []string
 	filesSeen := 0
+	truncated := false
+	cap := maxScanFiles()
+	size := maxFileBytes()
 	err = filepath.WalkDir(p.Root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -391,17 +398,18 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if filesSeen >= 5000 {
-			return fmt.Errorf("stopped after %d files; narrow the search or open from a project folder", filesSeen)
+		if filesSeen >= cap {
+			truncated = true
+			return filepath.SkipAll
 		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "vendor" || d.Name() == ".Trash" || d.Name() == "Library" || d.Name() == "Pictures" || d.Name() == "Movies" || d.Name() == "Music" || d.Name() == "Desktop" || d.Name() == "Downloads" || d.Name() == "Documents") {
+		if d.IsDir() && isSkippedDir(d.Name()) {
 			return filepath.SkipDir
 		}
 		if d.IsDir() {
 			return nil
 		}
 		info, e := d.Info()
-		if e != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		if e != nil || !info.Mode().IsRegular() || info.Size() > size || junkFile(d.Name()) {
 			return nil
 		}
 		filesSeen++
@@ -413,15 +421,16 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		if e != nil {
 			return nil
 		}
-		data, e := io.ReadAll(io.LimitReader(file, (1<<20)+1))
+		data, e := io.ReadAll(io.LimitReader(file, size+1))
 		file.Close()
-		if e != nil || len(data) > 1<<20 || strings.ContainsRune(string(data), '\x00') {
+		if e != nil || int64(len(data)) > size || strings.ContainsRune(string(data), '\x00') {
 			return nil
 		}
 		for i, line := range strings.Split(string(data), "\n") {
 			if strings.Contains(strings.ToLower(line), strings.ToLower(a.Query)) {
 				out = append(out, fmt.Sprintf("%s:%d:%s", rel, i+1, line))
 				if len(out) >= 200 {
+					truncated = true
 					return errStop
 				}
 			}
@@ -434,7 +443,48 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
-	return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
+	content := strings.Join(out, "\n")
+	if truncated {
+		content += "\n[search truncated — narrow the query or folder]"
+	}
+	return agent.ToolResult{Content: content}, nil
+}
+
+// maxFileBytes is the per-file read size limit (default 4 MiB, MRCODE_FILE_KB overrides).
+func maxFileBytes() int64 {
+	if v := os.Getenv("MRCODE_FILE_KB"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return int64(n) << 10
+		}
+	}
+	return 4 << 20
+}
+
+// maxScanFiles bounds how many files a search will scan (default 50000).
+func maxScanFiles() int {
+	if v := os.Getenv("MRCODE_MAX_SCAN_FILES"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 50000
+}
+
+func isSkippedDir(name string) bool {
+	switch name {
+	case ".git", "node_modules", "vendor", ".Trash", "Library", "Pictures", "Movies", "Music", "Desktop", "Downloads", "Documents", ".cache", ".npm", ".cargo", ".rustup":
+		return true
+	}
+	return false
+}
+
+// junkFile filters OS cruft that shouldn't appear in listings or search.
+func junkFile(name string) bool {
+	switch name {
+	case ".DS_Store", ".CFUserTextEncoding", ".localized", "Thumbs.db", "desktop.ini", ".Spotlight-V100", ".fseventsd", ".TemporaryItems", ".apdisk":
+		return true
+	}
+	return false
 }
 
 var errStop = errors.New("result limit reached")

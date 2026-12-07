@@ -103,9 +103,26 @@ func patternMatches(pattern, target string) bool {
 func (m *model) checkRule(action, detail string) (string, bool) {
 	rules := m.loadRules()
 	want := normalizeTool(action)
-	targets := []string{detail}
-	if want == "run command" {
-		targets = splitCommand(detail)
+	if want == "edit file" {
+		target := editPathOf(detail)
+		foundAllow := false
+		for _, r := range rules {
+			if normalizeTool(r.Tool) != want || !pathWithinDir(target, r.Pattern) {
+				continue
+			}
+			if r.Action == "deny" {
+				return "deny", true
+			}
+			foundAllow = true
+		}
+		if foundAllow {
+			return "allow", true
+		}
+		return "", false
+	}
+	targets := splitCommand(detail)
+	if want != "run command" {
+		targets = []string{detail}
 	}
 	foundAllow := false
 	for _, target := range targets {
@@ -128,6 +145,25 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 	return "", false
 }
 
+// editPathOf pulls the "Path: X" value out of an edit approval detail.
+func editPathOf(detail string) string {
+	for _, line := range strings.Split(detail, "\n") {
+		if p, ok := strings.CutPrefix(line, "Path: "); ok {
+			return strings.TrimSpace(p)
+		}
+	}
+	return ""
+}
+
+// pathWithinDir reports whether path is the directory dir or lives inside it.
+func pathWithinDir(path, dir string) bool {
+	if dir == "" || path == "" {
+		return false
+	}
+	dir = strings.TrimRight(dir, string(filepath.Separator))
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
+}
+
 // rulePattern extracts the stable identifier [A] should save: the command for
 // shell actions, the file path for edit actions.
 func rulePattern(action, detail string) string {
@@ -139,10 +175,9 @@ func rulePattern(action, detail string) string {
 			}
 		}
 	case "edit file":
-		for _, line := range strings.Split(detail, "\n") {
-			if path, ok := strings.CutPrefix(line, "Path: "); ok {
-				return strings.TrimSpace(path)
-			}
+		// [A] on an edit allows the whole directory, not just one file.
+		if p := editPathOf(detail); p != "" {
+			return filepath.Dir(p)
 		}
 	}
 	return ""

@@ -146,6 +146,7 @@ var slashCommands = []slashCommand{
 	{"btw", "Ask a side question without changing the conversation"},
 	{"goal", "Set a goal the team judges until it is met"},
 	{"tui", "Toggle fullscreen or scrollback mode"},
+	{"mouse", "Toggle mouse capture — off lets you select and copy text"},
 	{"theme", "Switch color theme: dark, light, monokai, ocean"},
 	{"rules", "Show approval rules for this project"},
 	{"fork", "Create a new session from the current conversation"},
@@ -201,6 +202,7 @@ type model struct {
 	lastEsc                    time.Time
 	projectTrusted             bool
 	draftReady                 bool
+	mouseOn                    bool
 	judgeModels                []string
 	tabs                       []tabContext
 	tabIndex                   int
@@ -593,7 +595,7 @@ func run() error {
 	}
 	var opts []tea.ProgramOption
 	if !inline {
-		opts = append(opts, tea.WithAltScreen(), tea.WithMouseCellMotion())
+		opts = append(opts, tea.WithAltScreen())
 	}
 	p := tea.NewProgram(&m, opts...)
 	_, err = p.Run()
@@ -1627,6 +1629,14 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				}
 				m.addBlock("notice", "Theme", m.applyTheme(name))
 				return m, nil
+			case "mouse":
+				m.mouseOn = !m.mouseOn
+				if m.mouseOn {
+					m.addBlock("notice", "Mouse", "ON — wheel scrolls. To select text, use your terminal's select (Option/Shift+drag) or turn mouse off with /mouse.")
+					return m, func() tea.Msg { return tea.EnableMouseCellMotion() }
+				}
+				m.addBlock("notice", "Mouse", "OFF — select and copy text natively. Scroll with PgUp/PgDn. /copy copies the last reply.")
+				return m, func() tea.Msg { return tea.DisableMouse() }
 			case "tui":
 				m.inline = !m.inline
 				mode := "Fullscreen"
@@ -2444,6 +2454,14 @@ func (m *model) refreshTranscript() {
 	if len(m.blocks) == 0 {
 		rows = append(rows, wrapANSI(m.welcome(), w))
 	}
+	indent := func(s string, pad int) string {
+		prefix := strings.Repeat(" ", pad)
+		var out []string
+		for _, line := range strings.Split(s, "\n") {
+			out = append(out, prefix+line)
+		}
+		return strings.Join(out, "\n")
+	}
 	for i, b := range m.blocks {
 		if b.kind == "tool" {
 			m.toolRows[row] = i
@@ -2452,13 +2470,13 @@ func (m *model) refreshTranscript() {
 			if b.open {
 				icon = "▾"
 			}
-			title := "  " + toolStyle.Render(icon+" "+b.title+" · "+b.toolState)
-			if elapsed := b.elapsed(); elapsed != "" {
-				title += dimStyle.Render(" · " + elapsed)
+			meta := "  · " + b.toolState
+			if e := b.elapsed(); e != "" {
+				meta += " · " + e
+			} else if b.toolState == "Running" {
+				meta += " · " + time.Since(b.started).Truncate(time.Second).String()
 			}
-			if b.toolState == "Running" {
-				title += dimStyle.Render(" · " + time.Since(b.started).Truncate(time.Second).String())
-			}
+			line := "    " + toolStyle.Render(icon+" "+b.title) + dimStyle.Render(meta)
 			if !b.open && b.body != "" {
 				preview := strings.TrimSpace(b.body)
 				if b.toolState == "Running" {
@@ -2466,18 +2484,20 @@ func (m *model) refreshTranscript() {
 				} else {
 					preview, _, _ = strings.Cut(preview, "\n")
 				}
-				title += "   " + dimStyle.Render(preview)
+				if preview != "" {
+					line += "   " + dimStyle.Render(ansi.Truncate(preview, 60, "…"))
+				}
 			}
-			rows = append(rows, ansi.Truncate(title, w, "…"))
+			rows = append(rows, ansi.Truncate(line, w, "…"))
+			row++
 			if b.open && b.body != "" {
-				bar := toolStyle.Render("  │ ")
-				body := wrapANSI(b.body, w-4)
-				rows = append(rows, bar+strings.ReplaceAll(body, "\n", "\n"+bar))
-				row += strings.Count(body, "\n") + 1
+				for _, bl := range strings.Split(wrapANSI(b.body, w-8), "\n") {
+					rows = append(rows, dimStyle.Render("      "+bl))
+					row++
+				}
 			}
 			continue
 		}
-		// Breathing room: a blank line before each new message.
 		if len(rows) > 0 {
 			rows = append(rows, "")
 			row++
@@ -2485,7 +2505,7 @@ func (m *model) refreshTranscript() {
 		if b.kind == "notice" {
 			head := "  " + accentStyle.Render("· "+ansi.Strip(b.title))
 			if !b.at.IsZero() {
-				head += dimStyle.Render("  " + b.at.Local().Format("15:04"))
+				head += dimStyle.Render("   " + b.at.Local().Format("15:04"))
 			}
 			rows = append(rows, ansi.Truncate(head, w, "…"))
 			row++
@@ -2494,24 +2514,20 @@ func (m *model) refreshTranscript() {
 				if b.title == "Project diff" {
 					body = colorizeDiff(body)
 				}
-				bar := borderStyle.Render("  │ ")
-				wrapped := wrapANSI(body, w-4)
-				rows = append(rows, bar+strings.ReplaceAll(wrapped, "\n", "\n"+bar))
-				row += strings.Count(wrapped, "\n") + 1
+				rows = append(rows, indent(wrapANSI(body, w-6), 4))
+				row += strings.Count(body, "\n") + 1
 			}
 			continue
 		}
 		style := assistantStyle
-		borderColor := colAssistant
 		label := "Mr. Code"
 		if b.kind == "user" {
 			style = userStyle
-			borderColor = colUser
 			label = "You"
 		}
 		head := "  " + style.Render(label)
 		if !b.at.IsZero() {
-			head += dimStyle.Render("  " + b.at.Local().Format("15:04"))
+			head += dimStyle.Render("   " + b.at.Local().Format("15:04"))
 		}
 		rows = append(rows, ansi.Truncate(head, w, "…"))
 		row++
@@ -2520,9 +2536,8 @@ func (m *model) refreshTranscript() {
 			if strings.Contains(body, "```") || strings.Contains(body, "func ") || strings.Contains(body, "def ") {
 				body = highlightCode(body, detectLang(body))
 			}
-			bar := lipgloss.NewStyle().Foreground(borderColor).Render("  │ ")
 			wrapped := wrapANSI(body, w-4)
-			rows = append(rows, bar+strings.ReplaceAll(wrapped, "\n", "\n"+bar))
+			rows = append(rows, indent(wrapped, 4))
 			row += strings.Count(wrapped, "\n") + 1
 		}
 	}

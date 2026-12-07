@@ -53,7 +53,11 @@ func (m *model) approvalView(width int) string {
 	border := colWarning
 	keys := accentStyle.Render("[Y]") + " approve    " + accentStyle.Render("[N]") + " deny"
 	if m.pending.rulePattern != "" {
-		keys += "    " + accentStyle.Render("[A]") + " always allow"
+		label := "always allow"
+		if strings.Contains(strings.ToLower(m.pending.ruleTool), "edit") {
+			label = "always allow this folder"
+		}
+		keys += "    " + accentStyle.Render("[A]") + " " + label
 	}
 	if m.pending.reply != nil {
 		title = accentBold.Render("? Question")
