@@ -86,7 +86,9 @@ func renderMarkdown(body string, width int) string {
 		if name == "" {
 			name = "code"
 		}
-		out = append(out, borderStyle.Render("  ╭─ "+name))
+		if lang != "" {
+			out = append(out, dimStyle.Render("    "+lang))
+		}
 		ext := "." + name
 		switch name {
 		case "python":
@@ -105,9 +107,8 @@ func renderMarkdown(body string, width int) string {
 			if name == "code" {
 				hl = codeStyle.Render(cl)
 			}
-			out = append(out, ansi.Truncate(borderStyle.Render("  │ ")+hl, width, "…"))
+			out = append(out, ansi.Truncate("    "+hl, width, "…"))
 		}
-		out = append(out, borderStyle.Render("  ╰─"))
 		code, lang = nil, ""
 	}
 	for _, raw := range lines {

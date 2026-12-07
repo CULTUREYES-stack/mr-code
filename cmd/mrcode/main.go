@@ -53,7 +53,7 @@ var (
 	accentStyle    = lipgloss.NewStyle().Foreground(colAccent)
 	accentBold     = lipgloss.NewStyle().Bold(true).Foreground(colAccent)
 	codeStyle      = lipgloss.NewStyle().Foreground(colCode)
-	strongStyle    = lipgloss.NewStyle().Bold(true).Foreground(colAssistant)
+	strongStyle    = lipgloss.NewStyle().Bold(true)
 )
 
 type uiEvent struct {
