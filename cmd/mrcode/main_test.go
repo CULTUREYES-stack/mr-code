@@ -336,3 +336,33 @@ func TestRulesEngineSavesAndRemovesRules(t *testing.T) {
 		t.Fatal("rule not removed")
 	}
 }
+
+func TestEditRuleFolderScope(t *testing.T) {
+	m := testModel()
+	m.root = "/proj"
+	m.stateDir = t.TempDir()
+	m.addRule("Edit file", ".", "allow")
+	for _, d := range []string{"Path: index.html\nx", "Path: ./index.html\nx", "Path: src/a.ts\nx", "Path: ./src/deep/b.ts\nx"} {
+		if a, found := m.checkRule("Edit file", d); !found || a != "allow" {
+			t.Fatalf("workspace-root rule did not cover %q", d)
+		}
+	}
+	n := len(m.loadRules())
+	m.addRule("Edit file", ".", "allow")
+	if len(m.loadRules()) != n {
+		t.Fatal("duplicate folder rule was not deduped")
+	}
+
+	m2 := testModel()
+	m2.root = "/proj"
+	m2.stateDir = t.TempDir()
+	m2.addRule("Edit file", "src", "allow")
+	for _, d := range []string{"Path: src/a.ts\nx", "Path: ./src/deep/b.ts\nx"} {
+		if a, found := m2.checkRule("Edit file", d); !found || a != "allow" {
+			t.Fatalf("subfolder rule did not cover %q", d)
+		}
+	}
+	if _, found := m2.checkRule("Edit file", "Path: index.html\nx"); found {
+		t.Fatal("a src/ rule must not cover the root")
+	}
+}

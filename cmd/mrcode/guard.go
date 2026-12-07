@@ -105,9 +105,23 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 	want := normalizeTool(action)
 	if want == "edit file" {
 		target := editPathOf(detail)
+		if target == "" {
+			return "", false
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(m.root, target)
+		}
+		target = filepath.Clean(target)
 		foundAllow := false
 		for _, r := range rules {
-			if normalizeTool(r.Tool) != want || !pathWithinDir(target, r.Pattern) {
+			if normalizeTool(r.Tool) != want {
+				continue
+			}
+			dir := r.Pattern
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(m.root, dir)
+			}
+			if !pathWithinDir(target, filepath.Clean(dir)) {
 				continue
 			}
 			if r.Action == "deny" {
