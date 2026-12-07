@@ -303,6 +303,8 @@ func run() error {
 			inline = true
 		case arg == "--trusted":
 			trusted = true
+		case arg == "--sandbox":
+			os.Setenv("MRCODE_SANDBOX", "1")
 		case arg == "--gopls":
 			gopls = true
 		default:

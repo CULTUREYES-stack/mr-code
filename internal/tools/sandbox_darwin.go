@@ -17,6 +17,7 @@ func sandboxCommand(cmd *exec.Cmd, projectRoot string) {
 (deny default)
 (allow file-read* (subpath "/usr"))
 (allow file-read* (subpath "/bin"))
+(allow file-read* (subpath "/sbin"))
 (allow file-read* (subpath "/etc"))
 (allow file-read* (subpath "/var"))
 (allow file-read* (subpath "/dev"))
@@ -25,7 +26,13 @@ func sandboxCommand(cmd *exec.Cmd, projectRoot string) {
 (allow file-read* (subpath "/System/Library"))
 (allow file-read* (subpath "/Library/Developer/CommandLineTools"))
 (allow file-read* (subpath "/opt/homebrew"))
+(allow file-read* (subpath "/usr/local"))
+(allow file-write* (subpath "/dev"))
 `
+	if home, herr := os.UserHomeDir(); herr == nil && home != "" {
+		profile += `(allow file-read* (subpath "` + home + `"))
+`
+	}
 	if projectRoot != "" {
 		profile += `(allow file-read* (subpath "` + projectRoot + `"))
 (allow file-write* (subpath "` + projectRoot + `"))

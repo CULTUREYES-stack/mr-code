@@ -1,6 +1,6 @@
 {
   "name": "mrcode",
-  "version": "0.1.6",
+  "version": "0.1.8",
   "description": "Mr. Code — terminal coding agent",
   "bin": { "mrcode": "bin/mrcode" },
   "scripts": {

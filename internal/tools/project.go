@@ -71,7 +71,7 @@ func (p *Project) Tools() []agent.Tool {
 	}
 	if p.GoNavigation || true {
 		integer := map[string]any{"type": "integer", "minimum": 1}
-		result = append(result, tool("go_navigation", "Find a Go definition or references (kind: definition or references) at a one-based line and column, using gopls. Go files only.", map[string]any{"path": strSchema(), "kind": strSchema(), "line": integer, "column": integer}, p.lspNav))
+		result = append(result, tool("go_navigation", "Find a definition or references (kind: definition or references) at a one-based line and column, using the language server for Go, Python, TypeScript/JavaScript, or Rust.", map[string]any{"path": strSchema(), "kind": strSchema(), "line": integer, "column": integer}, p.lspNav))
 	}
 	result = append(result,
 		p.findFilesTool(),
@@ -95,39 +95,19 @@ func (p *Project) lspNav(ctx context.Context, raw json.RawMessage) (agent.ToolRe
 	if err := json.Unmarshal(raw, &a); err != nil || a.Path == "" {
 		return agent.ToolResult{}, errors.New("path, kind, line, and column are required")
 	}
-	ext := strings.ToLower(filepath.Ext(a.Path))
-	if ext != ".go" {
-		return agent.ToolResult{}, fmt.Errorf("code navigation is implemented for Go files via gopls; %s navigation is not supported yet", ext)
+	if a.Kind != "definition" && a.Kind != "references" {
+		return agent.ToolResult{}, errors.New("kind must be definition or references")
 	}
-	return p.goNavigation(ctx, raw)
+	if a.Line < 1 || a.Column < 1 {
+		return agent.ToolResult{}, errors.New("line and column must be positive")
+	}
+	out, err := p.lspNavigate(ctx, a.Path, a.Kind, a.Line, a.Column)
+	if err != nil {
+		return agent.ToolResult{Content: err.Error(), IsError: true}, nil
+	}
+	return agent.ToolResult{Content: out}, nil
 }
 
-func (p *Project) goNavigation(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
-	var args struct {
-		Path, Kind   string
-		Line, Column int
-	}
-	if err := json.Unmarshal(raw, &args); err != nil {
-		return agent.ToolResult{}, err
-	}
-	if (args.Kind != "definition" && args.Kind != "references") || args.Line < 1 || args.Column < 1 || filepath.Ext(args.Path) != ".go" {
-		return agent.ToolResult{}, errors.New("provide a Go file, a positive line and column, and definition or references")
-	}
-	path, err := p.resolve(args.Path, false)
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "gopls", args.Kind, fmt.Sprintf("%s:%d:%d", path, args.Line, args.Column))
-	cmd.Dir = p.Root
-	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly")
-	var buf limitedBuffer
-	buf.max = 32 << 10
-	cmd.Stdout, cmd.Stderr = &buf, &buf
-	outputErr := cmd.Run()
-	return agent.ToolResult{Content: buf.String()}, outputErr
-}
 
 func (p *Project) projectMap(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var args struct{ Filter string }
