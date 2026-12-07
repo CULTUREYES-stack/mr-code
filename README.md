@@ -1,8 +1,14 @@
 # Mr. Code
 
-**Keep the project decisions when you change models.** Mr. Code is an open-source terminal coding agent for macOS, Linux, and Windows. Bring a hosted or local model, lock the requirements for your project, and pick up the work from a saved session.
+[![Stars](https://img.shields.io/github/stars/CULTUREYES-stack/mr-code?style=social)](https://github.com/CULTUREYES-stack/mr-code/stargazers)
+[![Release](https://img.shields.io/github/v/release/CULTUREYES-stack/mr-code)](https://github.com/CULTUREYES-stack/mr-code/releases)
+[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue)](LICENSE)
+
+**Keep the project decisions when you change models.** Mr. Code is a source-available terminal coding agent for macOS, Linux, and Windows (free for noncommercial use). Bring a hosted or local model, lock the requirements for your project, and pick up the work from a saved session.
 
 [Releases](https://github.com/CULTUREYES-stack/mr-code/releases) · [User guide](docs/usage.md) · [Issues](https://github.com/CULTUREYES-stack/mr-code/issues) · [PolyForm Noncommercial 1.0.0](LICENSE)
+
+> If Mr. Code helps you, a **star** or a quick **comment/issue** means a lot — it's how other people find it.
 
 - **Lock the blueprint.** `/lock` snapshots project requirements, design, and tasks. Coding and review get the same snapshot and project instructions.
 - **Choose the model for the job.** Use a tool-capable model for coding. Set a second model for `/review` when you want an independent read-only check against the blueprint, Git diff, and recorded command results.
