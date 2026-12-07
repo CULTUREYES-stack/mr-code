@@ -2755,9 +2755,11 @@ func (m *model) View() string {
 		footer = warningStyle.Render("Update "+m.updateVersion+" · type /update") + dimStyle.Render("   │   ") + hints
 	}
 	var tags []string
+	mode, modeStyle := "ASK", dimStyle
 	if m.autoMode {
-		tags = append(tags, warningStyle.Render("AUTO"))
+		mode, modeStyle = "AUTO", warningStyle
 	}
+	tags = append(tags, dimStyle.Render("mode ")+modeStyle.Render(mode)+dimStyle.Render(" (/auto)"))
 	if m.modelName != "" {
 		tags = append(tags, accentStyle.Render(m.modelName))
 	}

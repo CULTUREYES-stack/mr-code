@@ -2,7 +2,7 @@
 
 **Keep the project decisions when you change models.** Mr. Code is an open-source terminal coding agent for macOS, Linux, and Windows. Bring a hosted or local model, lock the requirements for your project, and pick up the work from a saved session.
 
-[Releases](https://github.com/CULTUREYES-stack/mr-code/releases) · [User guide](docs/usage.md) · [Issues](https://github.com/CULTUREYES-stack/mr-code/issues) · [MIT license](LICENSE)
+[Releases](https://github.com/CULTUREYES-stack/mr-code/releases) · [User guide](docs/usage.md) · [Issues](https://github.com/CULTUREYES-stack/mr-code/issues) · [PolyForm Noncommercial 1.0.0](LICENSE)
 
 - **Lock the blueprint.** `/lock` snapshots project requirements, design, and tasks. Coding and review get the same snapshot and project instructions.
 - **Choose the model for the job.** Use a tool-capable model for coding. Set a second model for `/review` when you want an independent read-only check against the blueprint, Git diff, and recorded command results.
@@ -72,4 +72,4 @@ File writes and shell commands ask for approval by default. Approved host comman
 
 ## License and feedback
 
-Created and maintained by **Mohamed Al Hajeri - CULTUREYES**. Released under the [MIT License](LICENSE). If it helps you ship, star the [repository](https://github.com/CULTUREYES-stack/mr-code). For bugs, include your version, operating system, provider type, and steps to reproduce in a [GitHub issue](https://github.com/CULTUREYES-stack/mr-code/issues). Omit API keys, source you cannot share, and private tool output.
+Created and maintained by **Mohamed Al Hajeri - CULTUREYES**. Released under the [PolyForm Noncommercial License 1.0.0](LICENSE) — free for noncommercial use; commercial use requires a separate license from the author. If it helps you ship, star the [repository](https://github.com/CULTUREYES-stack/mr-code). For bugs, include your version, operating system, provider type, and steps to reproduce in a [GitHub issue](https://github.com/CULTUREYES-stack/mr-code/issues). Omit API keys, source you cannot share, and private tool output.

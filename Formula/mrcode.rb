@@ -2,7 +2,7 @@ class Mrcode < Formula
   desc "Terminal coding agent that keeps project decisions across models"
   homepage "https://github.com/CULTUREYES-stack/mr-code"
   version "0.1.8"
-  license "MIT"
+  license "PolyForm-Noncommercial-1.0.0"
 
   # Checksums are filled in at release time from checksums.txt. Until this
   # formula is published to a tap, install with the one-line script instead:
