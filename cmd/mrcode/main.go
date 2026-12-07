@@ -63,6 +63,10 @@ type transcriptBlock struct {
 	open              bool
 	at                time.Time
 	started, ended    time.Time
+	cacheBody         string
+	cacheWidth        int
+	cacheRender       string
+	cacheOK           bool
 }
 
 func (b transcriptBlock) elapsed() string {
@@ -618,7 +622,7 @@ func (m *model) waitStream() tea.Cmd {
 func waitApproval(ch <-chan approvalMsg) tea.Cmd { return func() tea.Msg { return <-ch } }
 func (m *model) welcome() string {
 	row := func(s string) string { return "  " + s }
-	rows := []string{"", row(accentBold.Render("C✓ Mr. Code")+dimStyle.Render("   "+version))}
+	rows := []string{"", row(accentBold.Render("C✓ Mr. Code") + dimStyle.Render("   "+version))}
 	if m.updateVersion != "" {
 		rows = append(rows, row(warningStyle.Render("New version "+m.updateVersion)+dimStyle.Render(" · /update")))
 	}
@@ -1550,104 +1554,104 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					}
 					m.addBlock("notice", "Approval rules", "Use /rules to view, /rules add <tool> <pattern> <allow|deny>, /rules remove <tool> <pattern>.")
 					return m, nil
-			case "fork":
-				if m.busy {
-					m.status = "Stop or finish the current turn first"
-					return m, nil
-				}
-				if err := m.saveSession(m.messages); err != nil {
-					m.addBlock("notice", "Fork failed", err.Error())
-					return m, nil
-				}
-				oldPath := m.sessionPath
-				m.sessionPath = ""
-				m.messages = append([]provider.Message(nil), m.messages...)
-				m.addBlock("notice", "Session forked", "Original session preserved. This copy can diverge independently.")
-				logEvent("session", fmt.Sprintf("forked from %s", oldPath), nil)
-				return m, nil
-			case "rename":
-				name := strings.TrimSpace(strings.TrimPrefix(text, "/rename"))
-				if name == "" {
-					m.addBlock("notice", "Rename", "Use /rename <name> to name this session.")
-					return m, nil
-				}
-				if m.sessionPath != "" {
-					metaPath := strings.TrimSuffix(m.sessionPath, ".json") + ".name"
-					writeState(metaPath, []byte(name), false)
-				}
-				m.addBlock("notice", "Session renamed", name)
-				return m, nil
-			case "todo":
-				if data, err := os.ReadFile(filepath.Join(m.stateDir, "todo.md")); err == nil && len(data) > 0 {
-					m.addBlock("notice", "Task list", string(data))
-				} else {
-					m.addBlock("notice", "Task list", "No task list yet. Ask Mr. Code to create one with the todo_list tool.")
-				}
-				return m, nil
-			case "memory":
-				action := strings.TrimSpace(strings.TrimPrefix(text, "/memory"))
-				memFile := filepath.Join(m.stateDir, "memory.md")
-				if action == "" || action == "show" {
-					data, err := os.ReadFile(memFile)
-					if err != nil || len(data) == 0 {
-						m.addBlock("notice", "Memory", "No project memory yet. Use /memory add <entry> to record a decision.")
+				case "fork":
+					if m.busy {
+						m.status = "Stop or finish the current turn first"
 						return m, nil
 					}
-					m.addBlock("notice", "Memory", string(data))
-					return m, nil
-				}
-				if strings.HasPrefix(action, "add ") {
-					entry := strings.TrimPrefix(action, "add ")
-					f, err := os.OpenFile(memFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-					if err != nil {
-						m.addBlock("notice", "Memory", err.Error())
+					if err := m.saveSession(m.messages); err != nil {
+						m.addBlock("notice", "Fork failed", err.Error())
 						return m, nil
 					}
-					defer f.Close()
-					fmt.Fprintf(f, "- %s (%s)\n", entry, time.Now().Local().Format("2006-01-02 15:04"))
-					m.addBlock("notice", "Memory saved", entry)
+					oldPath := m.sessionPath
+					m.sessionPath = ""
+					m.messages = append([]provider.Message(nil), m.messages...)
+					m.addBlock("notice", "Session forked", "Original session preserved. This copy can diverge independently.")
+					logEvent("session", fmt.Sprintf("forked from %s", oldPath), nil)
 					return m, nil
-				}
-				m.addBlock("notice", "Memory", "Use /memory show to view, or /memory add <entry> to save.")
-				return m, nil
-			case "settings":
-				info := fmt.Sprintf("Version: %s\nModel: %s\nProvider: %s\nWorkspace: %s\nInline: %t\nGuided: %t", version, m.modelName, m.baseURL, m.root, m.inline, m.guided)
-				if m.blueprintLocked {
-					info += "\nBlueprint: locked"
-				}
-				info += "\nState: " + m.stateDir
-				rules := m.loadRules()
-				if len(rules) > 0 {
-					info += fmt.Sprintf("\nRules: %d saved", len(rules))
-				}
-				m.addBlock("notice", "Settings", info)
-				return m, nil
-			case "theme":
-				name := strings.TrimSpace(strings.TrimPrefix(text, "/theme"))
-				if name == "" {
-					name = "dark"
-				}
-				m.addBlock("notice", "Theme", m.applyTheme(name))
-				return m, nil
-			case "mouse":
-				m.mouseOn = !m.mouseOn
-				if m.mouseOn {
-					m.addBlock("notice", "Mouse", "ON — wheel scrolls. To select text, use your terminal's select (Option/Shift+drag) or turn mouse off with /mouse.")
-					return m, func() tea.Msg { return tea.EnableMouseCellMotion() }
-				}
-				m.addBlock("notice", "Mouse", "OFF — select and copy text natively. Scroll with PgUp/PgDn. /copy copies the last reply.")
-				return m, func() tea.Msg { return tea.DisableMouse() }
-			case "tui":
-				m.inline = !m.inline
-				mode := "Fullscreen"
-				if m.inline {
-					mode = "Scrollback"
-				}
-				if m.stateDir != "" {
-					writeState(filepath.Join(m.stateDir, "tui-mode"), []byte(mode), false)
-				}
-				m.addBlock("notice", "Display mode", mode+"\nApplied on next launch.")
-				return m, nil
+				case "rename":
+					name := strings.TrimSpace(strings.TrimPrefix(text, "/rename"))
+					if name == "" {
+						m.addBlock("notice", "Rename", "Use /rename <name> to name this session.")
+						return m, nil
+					}
+					if m.sessionPath != "" {
+						metaPath := strings.TrimSuffix(m.sessionPath, ".json") + ".name"
+						writeState(metaPath, []byte(name), false)
+					}
+					m.addBlock("notice", "Session renamed", name)
+					return m, nil
+				case "todo":
+					if data, err := os.ReadFile(filepath.Join(m.stateDir, "todo.md")); err == nil && len(data) > 0 {
+						m.addBlock("notice", "Task list", string(data))
+					} else {
+						m.addBlock("notice", "Task list", "No task list yet. Ask Mr. Code to create one with the todo_list tool.")
+					}
+					return m, nil
+				case "memory":
+					action := strings.TrimSpace(strings.TrimPrefix(text, "/memory"))
+					memFile := filepath.Join(m.stateDir, "memory.md")
+					if action == "" || action == "show" {
+						data, err := os.ReadFile(memFile)
+						if err != nil || len(data) == 0 {
+							m.addBlock("notice", "Memory", "No project memory yet. Use /memory add <entry> to record a decision.")
+							return m, nil
+						}
+						m.addBlock("notice", "Memory", string(data))
+						return m, nil
+					}
+					if strings.HasPrefix(action, "add ") {
+						entry := strings.TrimPrefix(action, "add ")
+						f, err := os.OpenFile(memFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+						if err != nil {
+							m.addBlock("notice", "Memory", err.Error())
+							return m, nil
+						}
+						defer f.Close()
+						fmt.Fprintf(f, "- %s (%s)\n", entry, time.Now().Local().Format("2006-01-02 15:04"))
+						m.addBlock("notice", "Memory saved", entry)
+						return m, nil
+					}
+					m.addBlock("notice", "Memory", "Use /memory show to view, or /memory add <entry> to save.")
+					return m, nil
+				case "settings":
+					info := fmt.Sprintf("Version: %s\nModel: %s\nProvider: %s\nWorkspace: %s\nInline: %t\nGuided: %t", version, m.modelName, m.baseURL, m.root, m.inline, m.guided)
+					if m.blueprintLocked {
+						info += "\nBlueprint: locked"
+					}
+					info += "\nState: " + m.stateDir
+					rules := m.loadRules()
+					if len(rules) > 0 {
+						info += fmt.Sprintf("\nRules: %d saved", len(rules))
+					}
+					m.addBlock("notice", "Settings", info)
+					return m, nil
+				case "theme":
+					name := strings.TrimSpace(strings.TrimPrefix(text, "/theme"))
+					if name == "" {
+						name = "dark"
+					}
+					m.addBlock("notice", "Theme", m.applyTheme(name))
+					return m, nil
+				case "mouse":
+					m.mouseOn = !m.mouseOn
+					if m.mouseOn {
+						m.addBlock("notice", "Mouse", "ON — wheel scrolls. To select text, use your terminal's select (Option/Shift+drag) or turn mouse off with /mouse.")
+						return m, func() tea.Msg { return tea.EnableMouseCellMotion() }
+					}
+					m.addBlock("notice", "Mouse", "OFF — select and copy text natively. Scroll with PgUp/PgDn. /copy copies the last reply.")
+					return m, func() tea.Msg { return tea.DisableMouse() }
+				case "tui":
+					m.inline = !m.inline
+					mode := "Fullscreen"
+					if m.inline {
+						mode = "Scrollback"
+					}
+					if m.stateDir != "" {
+						writeState(filepath.Join(m.stateDir, "tui-mode"), []byte(mode), false)
+					}
+					m.addBlock("notice", "Display mode", mode+"\nApplied on next launch.")
+					return m, nil
 				case "doctor":
 					m.addBlock("notice", "Diagnostics", m.doctorReport())
 					return m, nil
@@ -2532,7 +2536,12 @@ func (m *model) refreshTranscript() {
 		rows = append(rows, ansi.Truncate(head, w, "…"))
 		row++
 		if b.body != "" {
-			rendered := renderMarkdown(b.body, w-2)
+			bw := w - 2
+			rendered := b.cacheRender
+			if !b.cacheOK || b.cacheBody != b.body || b.cacheWidth != bw {
+				rendered = renderMarkdown(b.body, bw)
+				m.blocks[i].cacheBody, m.blocks[i].cacheWidth, m.blocks[i].cacheRender, m.blocks[i].cacheOK = b.body, bw, rendered, true
+			}
 			rows = append(rows, rendered)
 			row += strings.Count(rendered, "\n") + 1
 		}
@@ -2627,6 +2636,7 @@ func friendlyError(err error) string {
 	}
 	return s
 }
+
 // clampLines guarantees no rendered line exceeds width (display cells),
 // protecting against wide-glyph (CJK) overflow from wrapping.
 func clampLines(s string, width int) string {
