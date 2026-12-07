@@ -2679,9 +2679,6 @@ func (m *model) View() string {
 	// ---- Header: brand + workspace left, live status right ----
 	brand := accentBold.Render("C✓ Mr. Code")
 	headLeft := brand + dimStyle.Render("  "+filepath.Base(m.root))
-	if m.modelName != "" {
-		headLeft += dimStyle.Render(" · " + m.modelName)
-	}
 	apiStatus := m.apiStatus
 	if m.checking {
 		apiStatus = "Checking"
@@ -2709,16 +2706,6 @@ func (m *model) View() string {
 	if m.blueprintLocked {
 		headRight = append(headRight, accentStyle.Render("locked"))
 	}
-	if limit := m.contextLimits[m.modelName]; limit > 0 && m.lastPromptTokens > 0 {
-		pct := int(float64(m.lastPromptTokens) / float64(limit) * 100)
-		headRight = append(headRight, dimStyle.Render(fmt.Sprintf("ctx %d%%", pct)))
-	}
-	if cost, est := m.costInfo(); cost != "" {
-		if est {
-			cost += " est"
-		}
-		headRight = append(headRight, dimStyle.Render(cost))
-	}
 	title := spread(headLeft, strings.Join(headRight, dimStyle.Render(" · ")), width)
 	if len(m.tabs) > 1 {
 		title += "\n" + m.tabBar(width)
@@ -2734,6 +2721,23 @@ func (m *model) View() string {
 		footer = successStyle.Render("Update installed · restart Mr. Code") + dimStyle.Render("   │   ") + hints
 	} else if m.updateVersion != "" {
 		footer = warningStyle.Render("Update "+m.updateVersion+" · type /update") + dimStyle.Render("   │   ") + hints
+	}
+	var tags []string
+	if m.modelName != "" {
+		tags = append(tags, accentStyle.Render(m.modelName))
+	}
+	if limit := m.contextLimits[m.modelName]; limit > 0 && m.lastPromptTokens > 0 {
+		pct := int(float64(m.lastPromptTokens) / float64(limit) * 100)
+		tags = append(tags, dimStyle.Render(fmt.Sprintf("ctx %d%%", pct)))
+	}
+	if cost, est := m.costInfo(); cost != "" {
+		if est {
+			cost += " est"
+		}
+		tags = append(tags, dimStyle.Render(cost))
+	}
+	if len(tags) > 0 {
+		footer = strings.Join(tags, dimStyle.Render(" · ")) + dimStyle.Render("   │   ") + footer
 	}
 	footer = ansi.Truncate(footer, width, "…")
 	panel := m.panel()
