@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,49 +17,108 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/charmbracelet/x/ansi"
 )
+
+// lookupRaw returns the raw JSON value for a key from a JSON object.
+func lookupRaw(raw json.RawMessage, key string) (json.RawMessage, bool) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return nil, false
+	}
+	v, ok := m[key]
+	return v, ok
+}
 
 func (p *Project) findFilesTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "find_files",
-			Description: "Find files by glob pattern within the project",
+			Description: "Find files by glob pattern within the project. Supports * and ** (e.g. *.go, src/**/*.ts).",
 			Parameters:  obj(map[string]any{"pattern": strSchema()}),
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
 			var a struct{ Pattern string }
-			if err := json.Unmarshal(args, &a); err != nil || a.Pattern == "" {
+			if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Pattern) == "" {
 				return agent.ToolResult{}, errors.New("pattern is required")
 			}
-			root, _ := os.OpenRoot(p.Root)
-			if root != nil {
-				defer root.Close()
-			}
-			matches, _ := filepath.Glob(filepath.Join(p.Root, a.Pattern))
-			if len(matches) == 0 {
-				matches, _ = filepath.Glob(filepath.Join(p.Root, "**", a.Pattern))
+			pattern := strings.TrimSpace(a.Pattern)
+			for _, seg := range strings.Split(pattern, "/") {
+				if seg == ".." {
+					return agent.ToolResult{Content: "blocked: pattern cannot traverse outside the project", IsError: true}, nil
+				}
 			}
 			var result []string
-			for _, m := range matches {
+			truncated := false
+			err := filepath.WalkDir(p.Root, func(path string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return nil
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if d.IsDir() {
+					if d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "vendor" {
+						return filepath.SkipDir
+					}
+					return nil
+				}
 				if len(result) >= 500 {
-					break
+					truncated = true
+					return filepath.SkipAll
 				}
-				info, err := os.Stat(m)
-				if err != nil || info.IsDir() {
-					continue
+				rel, relErr := filepath.Rel(p.Root, path)
+				if relErr != nil {
+					return nil
 				}
-				rel, _ := filepath.Rel(p.Root, m)
-				if isSecret(rel) {
-					continue
+				if !globMatch(pattern, rel) || isSecret(rel) {
+					return nil
 				}
 				result = append(result, rel)
+				return nil
+			})
+			if err != nil {
+				return agent.ToolResult{}, err
 			}
 			if len(result) == 0 {
-				return agent.ToolResult{Content: "No files matched: " + a.Pattern}, nil
+				return agent.ToolResult{Content: "No files matched: " + pattern}, nil
 			}
-			return agent.ToolResult{Content: strings.Join(result, "\n")}, nil
+			out := strings.Join(result, "\n")
+			if truncated {
+				out += "\n[result capped at 500 — narrow the pattern]"
+			}
+			return agent.ToolResult{Content: out}, nil
 		},
 	}
+}
+
+// globMatch matches a relative path against a pattern supporting * , ? and **
+// (** matches any number of path segments).
+func globMatch(pattern, name string) bool {
+	p := strings.Split(pattern, "/")
+	n := strings.Split(name, "/")
+	return matchParts(p, n)
+}
+
+func matchParts(p, n []string) bool {
+	if len(p) == 0 {
+		return len(n) == 0
+	}
+	if p[0] == "**" {
+		for i := 0; i <= len(n); i++ {
+			if matchParts(p[1:], n[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(n) == 0 {
+		return false
+	}
+	if ok, _ := filepath.Match(p[0], n[0]); !ok {
+		return false
+	}
+	return matchParts(p[1:], n[1:])
 }
 
 func (p *Project) webFetchTool() agent.Tool {
@@ -200,91 +260,96 @@ func (p *Project) batchReadTool() agent.Tool {
 	}
 }
 
-func (p *Project) webSearchTool() agent.Tool {
-	return agent.ToolFunc{
-		ToolSpec: provider.ToolSpec{
-			Name:        "web_search",
-			Description: "Search the web for a query",
-			Parameters:  obj(map[string]any{"query": strSchema()}),
-		},
-		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
-			var a struct{ Query string }
-			if err := json.Unmarshal(args, &a); err != nil || a.Query == "" {
-				return agent.ToolResult{}, errors.New("query is required")
-			}
-			if p.ApproveCommand != nil {
-				ok, err := p.ApproveCommand(ctx, "web search", a.Query)
-				if err != nil {
-					return agent.ToolResult{}, err
-				}
-				if !ok {
-					return agent.ToolResult{Content: "Owner declined the search", IsError: true}, nil
-				}
-			}
-			return agent.ToolResult{Content: "Web search requires a search API key. Configure one with /connect or set a search provider."}, nil
-		},
-	}
+
+
+// gitReadOnly lists subcommands that never change state, so they run free.
+// Every other subcommand — including branch/tag/remote/stash/config, which can
+// mutate — requires owner approval. Safety over convenience.
+var gitReadOnly = map[string]bool{
+	"status": true, "diff": true, "log": true, "show": true, "rev-parse": true,
+	"describe": true, "shortlog": true, "whatchanged": true, "blame": true,
+	"ls-files": true, "ls-tree": true, "cat-file": true, "diff-tree": true,
+	"name-rev": true, "rev-list": true, "grep": true,
 }
 
 func (p *Project) gitTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "git",
-			Description: "Run a git command: status, diff, add, commit, branch, checkout, push, pull, log",
-			Parameters:  obj(map[string]any{"action": strSchema(), "args": strSchema()}),
+			Description: "Run a git command. Read-only (status, diff, log, show) run free; anything that changes state (add, commit, push, branch, checkout, reset, clean, etc.) requires owner approval. Pass args as an array, e.g. [\"-m\", \"message\"].",
+			Parameters: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"action": strSchema(), "args": map[string]any{"type": "array", "items": strSchema()}},
+				"required":   []string{"action"},
+			},
 		},
-		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
+		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var a struct {
 				Action string `json:"action"`
-				Args   string `json:"args"`
 			}
-			if err := json.Unmarshal(args, &a); err != nil || a.Action == "" {
+			if err := json.Unmarshal(raw, &a); err != nil || strings.TrimSpace(a.Action) == "" {
 				return agent.ToolResult{}, errors.New("action is required")
 			}
-			allowed := []string{"status", "diff", "log", "branch", "show", "tag", "remote", "stash"}
-			needsApproval := []string{"add", "commit", "checkout", "push", "pull", "merge", "rebase", "reset", "clean"}
-			full := a.Action
-			if a.Args != "" {
-				full += " " + a.Args
-			}
-			isAllowed := false
-			for _, cmd := range allowed {
-				if a.Action == cmd {
-					isAllowed = true
-					break
-				}
-			}
-			if !isAllowed {
-				for _, cmd := range needsApproval {
-					if a.Action == cmd {
-						if p.ApproveCommand != nil {
-							ok, err := p.ApproveCommand(ctx, "git "+a.Action, full)
-							if err != nil {
-								return agent.ToolResult{}, err
-							}
-							if !ok {
-								return agent.ToolResult{Content: "Owner denied git " + a.Action, IsError: true}, nil
-							}
-						}
-						break
+			// args: prefer an array; tolerate a string from the model
+			var args []string
+			if rawArgs, ok := lookupRaw(raw, "args"); ok {
+				if err := json.Unmarshal(rawArgs, &args); err != nil {
+					var s string
+					if json.Unmarshal(rawArgs, &s) == nil && s != "" {
+						args = strings.Fields(s)
 					}
 				}
-				if !isAllowed {
-					return agent.ToolResult{}, fmt.Errorf("unknown git action: %s", a.Action)
+			}
+			action := strings.TrimSpace(a.Action)
+			if !validGitAction(action) {
+				return agent.ToolResult{}, fmt.Errorf("unknown or unsafe git action: %s", action)
+			}
+			display := "git " + action
+			if len(args) > 0 {
+				display += " " + strings.Join(args, " ")
+			}
+			if !gitReadOnly[action] {
+				if p.ApproveCommand == nil {
+					return agent.ToolResult{Content: "git " + action + " requires approval but no approval handler is configured", IsError: true}, nil
+				}
+				ok, err := p.ApproveCommand(ctx, "git "+action, display)
+				if err != nil {
+					return agent.ToolResult{}, err
+				}
+				if !ok {
+					return agent.ToolResult{Content: "Owner denied git " + action, IsError: true}, nil
 				}
 			}
-			cmd := exec.CommandContext(ctx, "git", a.Action)
-			if a.Args != "" {
-				cmd.Args = append(cmd.Args, strings.Fields(a.Args)...)
-			}
+			cmd := exec.CommandContext(ctx, "git", append([]string{action}, args...)...)
 			cmd.Dir = p.Root
-			out, err := cmd.CombinedOutput()
+			const limit = 64 << 10
+			var buf limitedBuffer
+			buf.max = limit
+			cmd.Stdout = &buf
+			cmd.Stderr = &buf
+			err := cmd.Run()
+			out := ansi.Truncate(buf.String(), limit, "\n[output truncated]")
 			if err != nil {
-				return agent.ToolResult{Content: string(out), IsError: true}, fmt.Errorf("git %s failed: %w", a.Action, err)
+				return agent.ToolResult{Content: out, IsError: true}, fmt.Errorf("git %s failed: %w", action, err)
 			}
-			return agent.ToolResult{Content: string(out)}, nil
+			return agent.ToolResult{Content: out}, nil
 		},
 	}
+}
+
+func validGitAction(action string) bool {
+	if gitReadOnly[action] {
+		return true
+	}
+	mutating := map[string]bool{
+		"add": true, "commit": true, "checkout": true, "switch": true, "push": true,
+		"pull": true, "fetch": true, "merge": true, "rebase": true, "reset": true,
+		"clean": true, "branch": true, "tag": true, "remote": true, "stash": true,
+		"config": true, "cherry-pick": true, "revert": true, "rm": true, "mv": true,
+		"apply": true, "am": true, "bisect": true, "restore": true, "clone": true,
+		"init": true, "worktree": true, "submodule": true, "notes": true, "gc": true,
+	}
+	return mutating[action]
 }
 
 func (p *Project) freshStartTool() agent.ToolFunc {

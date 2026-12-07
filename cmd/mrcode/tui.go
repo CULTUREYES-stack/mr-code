@@ -45,23 +45,25 @@ func colorizeDiff(s string) string {
 }
 
 func (m *model) approvalView(width int) string {
-	lines := strings.Split(wrapANSI(ansi.Strip(m.pending.prompt), max(1, width-10)), "\n")
+	lines := strings.Split(wrapANSI(ansi.Strip(m.pending.prompt), max(1, width-8)), "\n")
 	page := max(1, m.height/2-2)
 	start := min(m.approvalOffset, max(0, len(lines)-page))
-	keys := "[Y] Approve once  [N] Deny"
-	if m.pending.rule != "" {
-		keys += "  [A] Remember exact command"
+	body := strings.Join(lines[start:min(len(lines), start+page)], "\n")
+	title := warningStyle.Bold(true).Render("⚑ Approval required")
+	border := colWarning
+	keys := accentStyle.Render("[Y]") + " approve    " + accentStyle.Render("[N]") + " deny"
+	if m.pending.rulePattern != "" {
+		keys += "    " + accentStyle.Render("[A]") + " always allow"
+	}
+	if m.pending.reply != nil {
+		title = accentBold.Render("? Question")
+		border = colAccent
+		keys = m.questionInput.View() + "\n" + dimStyle.Render("Enter answers · Esc skips")
 	}
 	if len(lines) > page {
-		keys += "  PgUp/PgDn"
+		keys += dimStyle.Render("    PgUp/PgDn")
 	}
-	title := "APPROVAL REQUIRED"
-	if m.pending.reply != nil {
-		title = "QUESTION"
-		keys = m.questionInput.View() + "\nEnter answers · Esc skips"
-	}
-	return screenBox(lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true).Render(title)+"\n"+
-		strings.Join(lines[start:min(len(lines), start+page)], "\n")+"\n"+keys, width, lipgloss.Color("214"))
+	return screenBox(title+"\n"+body+"\n"+keys, width, border)
 }
 
 func (m *model) tabBar(width int) string {

@@ -28,14 +28,31 @@ import (
 
 var version = "dev"
 var (
-	accent         = lipgloss.Color("69")
-	muted          = lipgloss.Color("245")
-	userStyle      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86"))
-	assistantStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("111"))
-	toolStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
-	mutedStyle     = lipgloss.NewStyle().Foreground(muted)
-	errorStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
-	borderStyle    = lipgloss.NewStyle().Foreground(accent)
+	// Refined indigo + mint palette (hex, one cohesive identity).
+	colAccent    = lipgloss.Color("#7A8BFF")
+	colAccentHi  = lipgloss.Color("#9DAAFF")
+	colUser      = lipgloss.Color("#7BD88F")
+	colAssistant = lipgloss.Color("#8EA2FF")
+	colTool      = lipgloss.Color("#E6B673")
+	colSuccess   = lipgloss.Color("#7BD88F")
+	colWarning   = lipgloss.Color("#E6B673")
+	colError     = lipgloss.Color("#FF7A85")
+	colDim       = lipgloss.Color("#5C6370")
+	colFaint     = lipgloss.Color("#3A3F4B")
+
+	accent         = colAccent
+	muted          = colDim
+	userStyle      = lipgloss.NewStyle().Bold(true).Foreground(colUser)
+	assistantStyle = lipgloss.NewStyle().Bold(true).Foreground(colAssistant)
+	toolStyle      = lipgloss.NewStyle().Foreground(colTool)
+	mutedStyle     = lipgloss.NewStyle().Foreground(colDim)
+	errorStyle     = lipgloss.NewStyle().Foreground(colError)
+	borderStyle    = lipgloss.NewStyle().Foreground(colFaint)
+	dimStyle       = lipgloss.NewStyle().Foreground(colDim)
+	successStyle   = lipgloss.NewStyle().Foreground(colSuccess)
+	warningStyle   = lipgloss.NewStyle().Foreground(colWarning)
+	accentStyle    = lipgloss.NewStyle().Foreground(colAccent)
+	accentBold     = lipgloss.NewStyle().Bold(true).Foreground(colAccent)
 )
 
 type uiEvent struct {
@@ -72,10 +89,11 @@ type turnDoneMsg struct {
 
 type judgeEventMsg struct{ event agent.JudgeEvent }
 type approvalMsg struct {
-	prompt string
-	answer chan bool
-	reply  chan string
-	rule   string
+	prompt      string
+	answer      chan bool
+	reply       chan string
+	ruleTool    string
+	rulePattern string
 }
 type approvalDoneMsg struct{ approved bool }
 type connectionMsg struct {
@@ -183,6 +201,7 @@ type model struct {
 	inline                     bool
 	jobStep                    string
 	lastEsc                    time.Time
+	projectTrusted             bool
 	judgeModels                []string
 	tabs                       []tabContext
 	tabIndex                   int
@@ -241,13 +260,24 @@ func run() error {
 		return uninstall(dryRun, purge)
 	}
 	var sandboxImage, execTask string
-	for _, arg := range os.Args[1:] {
+	// nextTask returns the first following argument that is not a flag, used as
+	// the task for run/-p/exec regardless of where other flags sit.
+	nextTask := func(from int) (string, int) {
+		for j := from; j < len(os.Args); j++ {
+			if !strings.HasPrefix(os.Args[j], "-") {
+				return os.Args[j], j + 1
+			}
+		}
+		return "", from
+	}
+	for i := 1; i < len(os.Args); i++ {
+		arg := os.Args[i]
 		switch {
 		case arg == "version" || arg == "--version" || arg == "-v":
 			fmt.Printf("mrcode %s\n", version)
 			return nil
 		case arg == "help" || arg == "--help" || arg == "-h":
-			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-c] [--inline] [--trusted] [--sandbox-image=IMAGE] [--exec \"task\"]\n-c resumes. --inline keeps native terminal scrollback.\n--exec runs a task headlessly and prints the result.\n--json outputs JSON events with --exec.\n--sandbox-image runs commands in a local Docker image without network access.\n--trusted allows project edits and, with a sandbox image, container commands without prompts for this launch.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
+			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-c] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n-c resumes. --inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands in a local Docker image without network access.\n--trusted allows project edits and removes prompts for this launch.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
 			return nil
 		case arg == "update":
 			return installUpdate()
@@ -256,20 +286,13 @@ func run() error {
 		case arg == "-r", arg == "--resume":
 			resume = true
 			sessionPicker = true
-		case arg == "exec":
-			execTask = "run"
-		case arg == "run":
-			if len(os.Args) > 2 {
-				execTask = os.Args[2]
-			} else {
-				return fmt.Errorf("usage: mrcode run \"task\"")
+		case arg == "exec", arg == "run", arg == "-p":
+			task, next := nextTask(i + 1)
+			if task == "" {
+				return fmt.Errorf("usage: mrcode %s \"task\"", arg)
 			}
-		case arg == "-p":
-			if len(os.Args) > 2 {
-				execTask = os.Args[2]
-			} else {
-				return fmt.Errorf("usage: mrcode -p \"task\"")
-			}
+			execTask = task
+			i = next - 1
 		case strings.HasPrefix(arg, "--exec="):
 			execTask = arg[7:]
 		case arg == "--json":
@@ -347,9 +370,13 @@ func run() error {
 	}
 	_, err = os.Stat(filepath.Join(m.stateDir, "blueprint.md"))
 	m.blueprintLocked = err == nil
-	projectTrusted, _ := m.trustProject()
-	if !projectTrusted {
-		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Trust this project?", body: "First time in this folder. Mr. Code will load project instruction files and MCP servers.\nType /trust yes to trust, /trust no to decline.\n\nThis is asked once per project.", open: true, at: time.Now()})
+	var trustedNow, decided bool
+	trustedNow, decided = m.trustProject()
+	m.projectTrusted = trustedNow
+	if !decided {
+		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Trust this project?", body: "First time in this folder. If trusted, Mr. Code loads this project's instruction files (AGENTS.md) and runs its hooks.\nType /trust yes to trust, /trust no to decline.\nUntil you decide, project files are not loaded.", open: true, at: time.Now()})
+	} else if !trustedNow {
+		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Project not trusted", body: "This project's instruction files and hooks are not loaded. Use /trust yes to trust it.", open: true, at: time.Now()})
 	}
 	if resume {
 		if sessionPicker {
@@ -417,10 +444,8 @@ func run() error {
 	}
 	m.agent = &agent.Agent{Model: m.modelName, Tools: registry, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnToolCall: func(c provider.ToolCall) {
 		logEvent("tool", "start "+c.Name, nil)
-		m.runHooks("before")
 		m.streamQueue <- streamMsg{kind: "tool", call: c}
 	}, OnToolResult: func(c provider.ToolCall, r agent.ToolResult, e error) {
-		m.runHooks("after")
 		text := r.Content
 		if e != nil {
 			text = "ERROR: " + e.Error() + "\n" + text
@@ -440,11 +465,17 @@ func run() error {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		req := approvalMsg{prompt: action + "\n" + detail, answer: make(chan bool, 1)}
-		if action == "run command" {
-			if allowed, found := m.checkRule(action, detail); found && allowed == "allow" {
-				return true, nil
+		if allowed, found := m.checkRule(action, detail); found {
+			if allowed == "deny" {
+				return false, nil
 			}
+			return true, nil
+		}
+		req := approvalMsg{
+			prompt:      action + "\n" + detail,
+			answer:      make(chan bool, 1),
+			ruleTool:    action,
+			rulePattern: rulePattern(action, detail),
 		}
 		select {
 		case m.approvalQueue <- req:
@@ -458,17 +489,29 @@ func run() error {
 			return false, ctx.Err()
 		}
 	}
+	project.BeforeHook = func(ctx context.Context, command string) (bool, string) {
+		return m.runHook("before")
+	}
+	project.AfterHook = func(ctx context.Context, command, output string) {
+		m.runHook("after")
+	}
 	if execTask != "" {
-		if execTask == "run" {
-			return fmt.Errorf("use --exec=\"task\" to specify a task")
-		}
 		if m.modelName == "" {
 			return fmt.Errorf("headless mode requires a configured provider: set MR_CODE_BASE_URL, MR_CODE_MODEL, and MR_CODE_API_KEY")
 		}
+		emit := func(ev map[string]interface{}) {
+			if jsonOut {
+				if data, err := json.Marshal(ev); err == nil {
+					fmt.Println(string(data))
+				}
+			}
+		}
 		project.TrustedEdits = trusted
+		var refused bool
 		if !trusted {
 			project.ApproveCommand = func(ctx context.Context, action, detail string) (bool, error) {
-				fmt.Fprintf(os.Stderr, "mrcode: refused %s: %s\n", action, detail)
+				refused = true
+				emit(map[string]interface{}{"type": "refused", "action": action})
 				return false, nil
 			}
 		} else {
@@ -476,6 +519,9 @@ func run() error {
 				return true, nil
 			}
 		}
+		// Headless has no TUI consuming streamQueue, so bypass it: emit JSON
+		// events directly (or drop them) instead of blocking on the channel.
+		project.OnCommandOutput = func(output string) { emit(map[string]interface{}{"type": "output", "text": output}) }
 		ctx := context.Background()
 		instructions, j, _ := m.turnInstructions(ctx, "")
 		work := *m.agent
@@ -483,15 +529,28 @@ func run() error {
 		if j != nil {
 			work.PlanID = j.id
 		}
-		turn, err := work.RunTurn(ctx, nil, execTask)
-		if err != nil {
-			errStr := err.Error()
-			if strings.Contains(errStr, "refused") || strings.Contains(errStr, "Owner denied") {
-				fmt.Fprintf(os.Stderr, "mrcode: refused: %v\n", err)
-				os.Exit(2)
+		work.OnText = func(s string) { emit(map[string]interface{}{"type": "text", "text": s}) }
+		work.OnToolCall = func(c provider.ToolCall) { emit(map[string]interface{}{"type": "tool_call", "name": c.Name}) }
+		work.OnToolResult = func(c provider.ToolCall, r agent.ToolResult, e error) {
+			ev := map[string]interface{}{"type": "tool_result", "name": c.Name}
+			switch {
+			case e != nil:
+				ev["error"] = e.Error()
+			case r.IsError:
+				ev["error"] = r.Content
+			default:
+				ev["result"] = r.Content
 			}
+			emit(ev)
+		}
+		turn, err := work.RunTurn(ctx, nil, execTask)
+		if refused {
+			fmt.Fprintln(os.Stderr, "mrcode: a step required approval and was refused (not trusted)")
+			os.Exit(2)
+		}
+		if err != nil {
 			if errors.Is(err, context.Canceled) {
-				fmt.Fprintf(os.Stderr, "mrcode: stopped\n")
+				fmt.Fprintln(os.Stderr, "mrcode: stopped")
 				os.Exit(3)
 			}
 			fmt.Fprintf(os.Stderr, "mrcode: %v\n", err)
@@ -499,6 +558,7 @@ func run() error {
 		}
 		if jsonOut {
 			data, _ := json.Marshal(map[string]interface{}{
+				"type":       "result",
 				"result":     turn.AssistantText,
 				"tool_calls": turn.ToolCalls,
 			})
@@ -532,7 +592,7 @@ func run() error {
 	}
 	var opts []tea.ProgramOption
 	if !inline {
-		opts = append(opts, tea.WithAltScreen())
+		opts = append(opts, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	}
 	p := tea.NewProgram(&m, opts...)
 	_, err = p.Run()
@@ -554,53 +614,29 @@ func (m *model) waitStream() tea.Cmd {
 }
 func waitApproval(ch <-chan approvalMsg) tea.Cmd { return func() tea.Msg { return <-ch } }
 func (m *model) welcome() string {
-	width := max(1, m.width-2)
-	if m.width == 0 {
-		width = 76
-	}
-	rows := []string{"", assistantStyle.Render("Mr. Code  " + version)}
+	row := func(s string) string { return "  " + s }
+	rows := []string{"", row(accentBold.Render("◆ Mr. Code")+dimStyle.Render("   "+version))}
 	if m.updateVersion != "" {
-		rows = append(rows, mutedStyle.Render("New version "+m.updateVersion+" · type  /update"))
+		rows = append(rows, row(warningStyle.Render("New version "+m.updateVersion)+dimStyle.Render(" · /update")))
 	}
-	rows = append(rows, "", mutedStyle.Render("Workspace  ")+ansi.Strip(m.root))
+	rows = append(rows, "", row(dimStyle.Render("Workspace  ")+ansi.Strip(m.root)))
 	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == m.root {
-		rows = append(rows, mutedStyle.Render("Open inside a project folder to narrow this workspace."))
-	}
-	if data, err := os.ReadFile(filepath.Join(m.root, "AGENTS.md")); err == nil && len(data) > 0 {
-		rows = append(rows, mutedStyle.Render("AGENTS.md found"))
-	}
-	if sessions, _ := m.savedSessions(); len(sessions) > 0 {
-		rows = append(rows, mutedStyle.Render(fmt.Sprintf("%d saved session(s) · mrcode -r to pick", len(sessions))))
+		rows = append(rows, row(dimStyle.Render("Open inside a project folder to narrow this workspace.")))
 	}
 	rows = append(rows, "")
 	if m.modelName == "" {
-		if width >= 64 {
-			rows = append(rows, userStyle.Render("To start, connect a model:"),
-				"  /connect openrouter     OpenRouter (own key or browser)",
-				"  /connect openai         OpenAI API key",
-				"  /connect ollama         Local Ollama models", "")
-		} else {
-			rows = append(rows, userStyle.Render("Connect a model:"),
-				"  /connect openrouter",
-				"  /connect openai",
-				"  /connect ollama", "")
-		}
+		rows = append(rows, row(userStyle.Render("Connect a model to start")))
+		rows = append(rows, row(accentStyle.Render("/connect openrouter")+dimStyle.Render("   OpenRouter (own key or browser)")))
+		rows = append(rows, row(accentStyle.Render("/connect openai")+"       "+dimStyle.Render("OpenAI API key")))
+		rows = append(rows, row(accentStyle.Render("/connect ollama")+"       "+dimStyle.Render("Local Ollama models")))
 	} else {
-		if width >= 64 {
-			rows = append(rows, "/model     Choose a model        /skills  Browse skills",
-				"/sessions  Open a conversation   /mcp     Manage MCP servers")
-		} else {
-			rows = append(rows, "/model     Choose a model", "/skills    Browse skills",
-				"/sessions  Open a conversation", "/mcp       Manage MCP servers")
-		}
-		next := "/plan  Draft a plan    /mode  Choose how to work"
-		if m.blueprintLocked {
-			next = "/work  Start or resume    /proof  Inspect progress"
-		}
-		rows = append(rows, "", next)
+		rows = append(rows, row(dimStyle.Render("Quick start")))
+		rows = append(rows, row(accentStyle.Render("/model")+dimStyle.Render("      choose a model        ")+accentStyle.Render("/skills")+dimStyle.Render("   browse skills")))
+		rows = append(rows, row(accentStyle.Render("/plan")+dimStyle.Render("       draft a plan          ")+accentStyle.Render("/mcp")+dimStyle.Render("      MCP servers")))
+		rows = append(rows, row(accentStyle.Render("/sessions")+dimStyle.Render("   open a conversation   ")+accentStyle.Render("/mode")+dimStyle.Render("     guided / developer")))
 	}
-	rows = append(rows, mutedStyle.Render("/  All commands    /help  Shortcuts    /quit"))
-	return lipgloss.NewStyle().Width(width).Align(lipgloss.Center).Render(strings.Join(rows, "\n"))
+	rows = append(rows, "", row(dimStyle.Render("/ commands    /help shortcuts    /quit")))
+	return strings.Join(rows, "\n")
 }
 func (m *model) Init() tea.Cmd {
 	var check tea.Cmd
@@ -890,6 +926,34 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if len(msg.turn.Messages) > 0 {
 			m.messages = msg.turn.Messages
 		}
+		// If the model called fresh_start, honour it: carry the note and evidence
+		// into a fresh context. The old session stays on disk.
+		if note, ok := extractFreshStart(msg.turn.Messages); ok && msg.err == nil {
+			stateDir := m.stateDir
+			projectWorkspace := func(ctx context.Context) string {
+				if m.project != nil {
+					return m.project.Workspace(ctx)
+				}
+				return ""
+			}
+			var evidence string
+			if j, err := m.loadJob(); err == nil && j != nil {
+				if s, err := j.evaluate(context.Background(), stateDir, projectWorkspace, msg.turn.Messages); err == nil {
+					evidence = s.summary
+				}
+			}
+			fresh := []provider.Message{{Role: "user", Content: "Context carried forward by the model:\n" + note + "\n\n" + evidence}}
+			previous := m.sessionPath
+			m.sessionPath = ""
+			if err := m.saveSession(fresh); err != nil {
+				m.sessionPath = previous
+			} else {
+				m.messages = fresh
+				m.blocks = nil
+				m.inlinePrinted = 0
+				m.addBlock("notice", "Fresh context", "Started fresh as the model requested.\n"+note)
+			}
+		}
 		if msg.err != nil {
 			if errors.Is(msg.err, context.Canceled) {
 				m.addBlock("notice", "Mr. Code", "Cancelled.")
@@ -1091,24 +1155,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.approvalOffset = min(max(0, len(lines)-page), m.approvalOffset+page)
 				return m, nil
 			case "y", "Y", "a", "A":
-				if msg.String() == "a" || msg.String() == "A" {
-					detail := ""
-					if m.pending != nil {
-						detail = strings.TrimSpace(m.pending.prompt)
-						lines := strings.SplitN(detail, "\n", 2)
-						tool := lines[0]
-						pattern := ""
-						if len(lines) > 1 {
-							pattern = strings.TrimSpace(lines[1])
-							if idx := strings.Index(pattern, "\n"); idx > 0 {
-								pattern = pattern[:idx]
-							}
-						}
-						if tool != "" {
-							m.addRule(tool, pattern, "allow")
-							m.addBlock("notice", "Rule saved", tool+" → allow. Future matching commands auto-approved.")
-						}
-					}
+				if (msg.String() == "a" || msg.String() == "A") && m.pending != nil && m.pending.rulePattern != "" {
+					m.addRule(m.pending.ruleTool, m.pending.rulePattern, "allow")
+					m.addBlock("notice", "Rule saved", m.pending.ruleTool+" · "+m.pending.rulePattern+" → allow. Matching actions auto-approved. Manage with /rules.")
 				}
 				m.pending.answer <- true
 				m.pending = nil
@@ -1452,12 +1501,22 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					return m, nil
 				case "trust":
 					answer := strings.TrimSpace(strings.TrimPrefix(text, "/trust"))
-					if answer == "yes" {
-						os.WriteFile(filepath.Join(m.stateDir, "trusted"), []byte("yes"), 0600)
-						m.addBlock("notice", "Trust", "Project trusted. Instruction files and MCP servers will load.")
-					} else if answer == "no" {
-						m.addBlock("notice", "Trust", "Project not trusted. Only explicit commands will run.")
-					} else {
+					switch answer {
+					case "yes":
+						if err := m.setTrust(true); err != nil {
+							m.addBlock("notice", "Trust", err.Error())
+							return m, nil
+						}
+						m.projectTrusted = true
+						m.addBlock("notice", "Trust", "Project trusted. Its instruction files and hooks will load on the next turn.")
+					case "no":
+						if err := m.setTrust(false); err != nil {
+							m.addBlock("notice", "Trust", err.Error())
+							return m, nil
+						}
+						m.projectTrusted = false
+						m.addBlock("notice", "Trust", "Project not trusted. Instruction files and hooks stay unloaded. Use /trust yes to change.")
+					default:
 						m.addBlock("notice", "Trust", "Use /trust yes or /trust no.")
 					}
 					return m, nil
@@ -2224,7 +2283,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				if _, obligations := parseObligations(body); len(obligations) != 0 {
 					err = writeState(filepath.Join(m.stateDir, "blueprint-draft.md"), []byte(body), false)
 					if err == nil {
-						taskStatus = "Draft ready · review it, then use /lock draft"
+						taskStatus = fmt.Sprintf("Plan drafted · %d acceptance check(s). Review above, then /lock draft to approve or /plan again to revise.", len(obligations))
 					}
 				}
 			}
@@ -2325,6 +2384,45 @@ func (m *model) handleEvent(e uiEvent) {
 	m.refreshTranscript()
 }
 
+// costInfo returns the session cost string and whether it is an estimate.
+// Uses the provider-reported cost when available, otherwise estimates from the
+// model's published per-million-token prices.
+func (m *model) costInfo() (string, bool) {
+	if m.hasCost {
+		return fmt.Sprintf("$%.4f", m.reportedCost), false
+	}
+	if m.promptTokens == 0 && m.outputTokens == 0 {
+		return "", false
+	}
+	for _, entry := range m.modelCatalog {
+		if entry.ID != m.modelName {
+			continue
+		}
+		prompt, err1 := entry.Pricing.Prompt.Float64()
+		completion, err2 := entry.Pricing.Completion.Float64()
+		if err1 != nil || err2 != nil {
+			return "", false
+		}
+		est := float64(m.promptTokens)/1e6*prompt + float64(m.outputTokens)/1e6*completion
+		if est <= 0 {
+			return "", false
+		}
+		return fmt.Sprintf("$%.4f", est), true
+	}
+	return "", false
+}
+
+// extractFreshStart finds a fresh_start tool result in the turn and returns its
+// note. The tool returns "FRESH_START:<note>" as its result content.
+func extractFreshStart(messages []provider.Message) (string, bool) {
+	for _, msg := range messages {
+		if msg.Role == "tool" && strings.HasPrefix(strings.TrimSpace(msg.Content), "FRESH_START:") {
+			return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(msg.Content), "FRESH_START:")), true
+		}
+	}
+	return "", false
+}
+
 func (m *model) addBlock(kind, title, body string) {
 	m.blocks = append(m.blocks, transcriptBlock{kind: kind, title: title, body: body, open: true, at: time.Now()})
 	m.refreshTranscript()
@@ -2349,12 +2447,12 @@ func (m *model) refreshTranscript() {
 			if b.open {
 				icon = "▾"
 			}
-			title := icon + " " + b.title + " · " + b.toolState
+			title := "  " + toolStyle.Render(icon+" "+b.title+" · "+b.toolState)
 			if elapsed := b.elapsed(); elapsed != "" {
-				title += " · " + elapsed
+				title += dimStyle.Render(" · " + elapsed)
 			}
 			if b.toolState == "Running" {
-				title += " · " + time.Since(b.started).Truncate(time.Second).String()
+				title += dimStyle.Render(" · " + time.Since(b.started).Truncate(time.Second).String())
 			}
 			if !b.open && b.body != "" {
 				preview := strings.TrimSpace(b.body)
@@ -2363,49 +2461,64 @@ func (m *model) refreshTranscript() {
 				} else {
 					preview, _, _ = strings.Cut(preview, "\n")
 				}
-				title += "   " + preview
+				title += "   " + dimStyle.Render(preview)
 			}
-			rows = append(rows, toolStyle.Render(ansi.Truncate(title, w, "…")))
+			rows = append(rows, ansi.Truncate(title, w, "…"))
 			if b.open && b.body != "" {
-				bar := lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Render("│ ")
-				body := wrapANSI(b.body, w-2)
+				bar := toolStyle.Render("  │ ")
+				body := wrapANSI(b.body, w-4)
 				rows = append(rows, bar+strings.ReplaceAll(body, "\n", "\n"+bar))
 				row += strings.Count(body, "\n") + 1
 			}
 			continue
 		}
+		// Breathing room: a blank line before each new message.
+		if len(rows) > 0 {
+			rows = append(rows, "")
+			row++
+		}
+		if b.kind == "notice" {
+			head := "  " + accentStyle.Render("· "+ansi.Strip(b.title))
+			if !b.at.IsZero() {
+				head += dimStyle.Render("  " + b.at.Local().Format("15:04"))
+			}
+			rows = append(rows, ansi.Truncate(head, w, "…"))
+			row++
+			if b.body != "" {
+				body := b.body
+				if b.title == "Project diff" {
+					body = colorizeDiff(body)
+				}
+				bar := borderStyle.Render("  │ ")
+				wrapped := wrapANSI(body, w-4)
+				rows = append(rows, bar+strings.ReplaceAll(wrapped, "\n", "\n"+bar))
+				row += strings.Count(wrapped, "\n") + 1
+			}
+			continue
+		}
 		style := assistantStyle
-		borderColor := lipgloss.Color("69")
-		switch b.kind {
-		case "user":
-			style = userStyle
-			borderColor = lipgloss.Color("86")
-		case "notice":
-			style = mutedStyle
-			borderColor = lipgloss.Color("245")
-		}
-		separator := borderStyle.Render(strings.Repeat("─", min(4, w)))
+		borderColor := colAssistant
+		label := "Mr. Code"
 		if b.kind == "user" {
-			separator = userStyle.Render("▸")
+			style = userStyle
+			borderColor = colUser
+			label = "You"
 		}
-		title := ansi.Strip(b.title)
+		head := "  " + style.Render(label)
 		if !b.at.IsZero() {
-			title += mutedStyle.Render("  " + b.at.Local().Format("15:04:05"))
+			head += dimStyle.Render("  " + b.at.Local().Format("15:04"))
 		}
-		rows = append(rows, separator+" "+style.Render(ansi.Truncate(title, w-2, "…")))
+		rows = append(rows, ansi.Truncate(head, w, "…"))
 		row++
 		if b.body != "" {
 			body := b.body
 			if strings.Contains(body, "```") || strings.Contains(body, "func ") || strings.Contains(body, "def ") {
 				body = highlightCode(body, detectLang(body))
 			}
-			if b.kind == "notice" && b.title == "Project diff" {
-				body = colorizeDiff(body)
-			}
-			barStyle := lipgloss.NewStyle().Foreground(borderColor)
-			barred := barStyle.Render("│ ") + strings.ReplaceAll(wrapANSI(body, w-4), "\n", "\n"+barStyle.Render("│ "))
-			rows = append(rows, barred)
-			row += strings.Count(barred, "\n") + 1
+			bar := lipgloss.NewStyle().Foreground(borderColor).Render("  │ ")
+			wrapped := wrapANSI(body, w-4)
+			rows = append(rows, bar+strings.ReplaceAll(wrapped, "\n", "\n"+bar))
+			row += strings.Count(wrapped, "\n") + 1
 		}
 	}
 	m.transcript = strings.Join(rows, "\n")
@@ -2498,6 +2611,34 @@ func friendlyError(err error) string {
 	}
 	return s
 }
+// clampLines guarantees no rendered line exceeds width (display cells),
+// protecting against wide-glyph (CJK) overflow from wrapping.
+func clampLines(s string, width int) string {
+	if width < 1 {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		if lipgloss.Width(l) > width {
+			lines[i] = ansi.Truncate(l, width, "")
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// spread places left and right at opposite ends of a width-wide line, then
+// guarantees the result never exceeds width (safe with wide glyphs).
+func spread(left, right string, width int) string {
+	lw, rw := lipgloss.Width(left), lipgloss.Width(right)
+	var line string
+	if lw+rw+1 < width {
+		line = left + strings.Repeat(" ", width-lw-rw) + right
+	} else {
+		line = left + "  " + right
+	}
+	return ansi.Truncate(line, width, "…")
+}
+
 func (m *model) View() string {
 	if m.width == 0 {
 		return "Starting Mr. Code…"
@@ -2506,57 +2647,67 @@ func (m *model) View() string {
 	if width < 24 || m.height < 12 {
 		return ansi.Truncate("Resize terminal to continue", width, "…")
 	}
-	mark := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#4161FB")).Render("C✓")
-	prefix := ""
-	if m.busy {
-		prefix = userStyle.Render("▸ ") + mutedStyle.Render(m.status+" ")
+	// ---- Header: brand + workspace left, live status right ----
+	brand := accentBold.Render("◆ Mr. Code")
+	headLeft := brand + dimStyle.Render("  "+filepath.Base(m.root))
+	if m.modelName != "" {
+		headLeft += dimStyle.Render(" · " + m.modelName)
 	}
-	title := prefix + mark + " " + lipgloss.NewStyle().Bold(true).Render("Mr. Code") + "  " + mutedStyle.Render(filepath.Base(m.root)+" · "+m.modelName)
-	title = lipgloss.NewStyle().Width(width).Render(ansi.Truncate(title, width, "…"))
+	apiStatus := m.apiStatus
+	if m.checking {
+		apiStatus = "Checking"
+	}
+	var headRight []string
+	lowerAPI := strings.ToLower(apiStatus)
+	switch {
+	case strings.Contains(lowerAPI, "fail") || strings.Contains(lowerAPI, "setup") || strings.Contains(lowerAPI, "error"):
+		headRight = append(headRight, errorStyle.Render("● "+apiStatus))
+	case m.busy:
+		elapsed := ""
+		if !m.turnStarted.IsZero() {
+			elapsed = " " + time.Since(m.turnStarted).Truncate(time.Second).String()
+		}
+		headRight = append(headRight, warningStyle.Render("● Working"+elapsed))
+	case strings.Contains(lowerAPI, "connected"):
+		headRight = append(headRight, successStyle.Render("● "+apiStatus))
+	default:
+		headRight = append(headRight, dimStyle.Render("● "+apiStatus))
+	}
+	if m.blueprintLocked {
+		headRight = append(headRight, accentStyle.Render("locked"))
+	}
+	if limit := m.contextLimits[m.modelName]; limit > 0 && m.lastPromptTokens > 0 {
+		pct := int(float64(m.lastPromptTokens) / float64(limit) * 100)
+		headRight = append(headRight, dimStyle.Render(fmt.Sprintf("ctx %d%%", pct)))
+	}
+	if cost, est := m.costInfo(); cost != "" {
+		if est {
+			cost += " est"
+		}
+		headRight = append(headRight, dimStyle.Render(cost))
+	}
+	title := spread(headLeft, strings.Join(headRight, dimStyle.Render(" · ")), width)
 	if len(m.tabs) > 1 {
 		title += "\n" + m.tabBar(width)
 	}
 	sep := borderStyle.Render(strings.Repeat("─", width))
-	apiStatus := m.apiStatus
-	if m.checking {
-		apiStatus = "Checking…"
-	}
-	host := ""
-	if endpoint, err := url.Parse(m.baseURL); err == nil && endpoint.Hostname() != "" {
-		host = " · " + endpoint.Host
-	}
-	status := "API " + apiStatus + host + "   ·   " + m.status
-	if m.promptTokens > 0 {
-		status += fmt.Sprintf(" · %dk tokens", (m.promptTokens+m.outputTokens)/1000)
-	}
-	if m.hasCost {
-		status += fmt.Sprintf(" · $%.4f", m.reportedCost)
-	}
-	if m.busy && !m.turnStarted.IsZero() {
-		status += " · " + time.Since(m.turnStarted).Truncate(time.Second).String()
-	}
-	if m.blueprintLocked {
-		status += " · locked"
-	}
-	if m.jobStep != "" {
-		status += " · " + m.jobStep
-	}
-	if len(m.judgeModels) > 0 {
-		status += fmt.Sprintf(" · %d judge(s)", len(m.judgeModels))
-	}
+
+	// ---- Footer: update notice + keybinding hints ----
+	hints := dimStyle.Render("/ commands") + dimStyle.Render("   F2 model   Ctrl+O tools   ? help")
+	footer := hints
 	if m.updateInstalled {
-		status = "Update installed · restart Mr. Code   │   " + status
+		footer = successStyle.Render("Update installed · restart Mr. Code") + dimStyle.Render("   │   ") + hints
 	} else if m.updateVersion != "" {
-		status = "Update " + m.updateVersion + " · type /update   │   " + status
+		footer = warningStyle.Render("Update "+m.updateVersion+" · type /update") + dimStyle.Render("   │   ") + hints
 	}
-	footer := mutedStyle.Render(ansi.Truncate(status, width, "…"))
+	footer = ansi.Truncate(footer, width, "…")
 	panel := m.panel()
 	room := max(0, m.height-m.headerRows()-1)
 	if lines := strings.Split(panel, "\n"); len(lines) > room {
 		panel = strings.Join(lines[:room], "\n")
 	}
 	if m.inline && !m.busy && len(m.blocks) > 0 {
-		return lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer)
+		return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer), width)
 	}
 	if m.modelPickerStage > 2 && m.pending == nil {
 		var details string
@@ -2569,13 +2720,13 @@ func (m *model) View() string {
 		if details != "" {
 			panel = lipgloss.JoinVertical(lipgloss.Left, panel, details)
 		}
-		return lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer)
+		return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer), width)
 	}
 	if lipgloss.Height(panel) >= room {
-		return lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer)
+		return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer), width)
 	}
 	view := m.transcriptViewport(panel)
-	return lipgloss.JoinVertical(lipgloss.Left, title, sep, view.View(), panel, footer)
+	return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, view.View(), panel, footer), width)
 }
 
 func screenBox(content string, width int, color lipgloss.Color) string {
@@ -2601,74 +2752,73 @@ func (m *model) transcriptViewport(panel string) viewport.Model {
 func (m *model) panel() string {
 	width := max(1, m.width)
 	inner := max(1, width-4)
-	composerText := ""
+	var above []string
 	if len(m.queued) > 0 {
-		var qs []string
 		for _, q := range m.queued {
-			qs = append(qs, mutedStyle.Render("▹ "+ansi.Truncate(q, inner-4, "…")))
+			above = append(above, mutedStyle.Render("▹ "+ansi.Truncate(q, inner-4, "…")))
 		}
-		composerText += strings.Join(qs, "\n") + "\n"
 		if m.busy {
-			composerText += mutedStyle.Render("Tab: steer now · Enter: send after turn") + "\n"
+			above = append(above, mutedStyle.Render("Tab: steer now · Enter: send after turn"))
 		}
-	}
-	composerText += mutedStyle.Render("MESSAGE · / commands · F2 model · Ctrl+O tools") + "\n" + m.input.View()
-	if m.connectionStep > 0 {
-		labels := [3]string{"API base URL (paste a URL or use the suggested one)", "Model ID (optional before browsing)", "API key (Enter uses an available key)"}
-		composerText = labels[m.connectionStep-1] + "\n" + m.connectionInput.View() + "\nEnter continues · Esc cancels"
-		if m.connectionStep == 3 && m.connectionDraft.BaseURL == openRouterURL {
-			composerText += "\nCtrl+B shows where to create an OpenRouter key"
-		}
-		if m.connectionStep == 1 && len(m.messages) > 0 {
-			composerText += "\nLater turns send this conversation to the active provider."
-		}
-	}
-	if m.modelPickerStage != 0 {
-		composerText = m.modelPickerView(inner)
 	}
 	if m.pending != nil {
 		return m.approvalView(width)
 	}
-	if m.showCommands && m.modelPickerStage == 0 && m.connectionStep == 0 {
+	if m.modelPickerStage != 0 {
+		return m.modelPickerView(inner)
+	}
+	var body string
+	switch {
+	case m.connectionStep > 0:
+		labels := [3]string{"API base URL (paste a URL or use the suggested one)", "Model ID (optional before browsing)", "API key (Enter uses an available key)"}
+		body = accentStyle.Render(labels[m.connectionStep-1]) + "\n" + m.connectionInput.View() + "\n" + dimStyle.Render("Enter continues · Esc cancels")
+		if m.connectionStep == 3 && m.connectionDraft.BaseURL == openRouterURL {
+			body += "\n" + dimStyle.Render("Ctrl+B: where to create an OpenRouter key")
+		}
+		if m.connectionStep == 1 && len(m.messages) > 0 {
+			body += "\n" + dimStyle.Render("Later turns send this conversation to the active provider.")
+		}
+	case m.showCommands:
 		label := "Commands"
 		if len(m.fileMatches) > 0 {
 			label = "Files"
 		}
-		items := []string{assistantStyle.Render(label), m.input.View()}
+		items := []string{m.input.View(), dimStyle.Render("  " + label)}
 		if len(m.fileMatches) > 0 {
 			maxItems := min(max(1, (m.height-9)/2), len(m.fileMatches))
 			for i := 0; i < min(len(m.fileMatches), maxItems); i++ {
 				cursor := "  "
 				if i == m.commandIndex {
-					cursor = "› "
+					cursor = accentStyle.Render("› ")
 				}
 				items = append(items, ansi.Truncate(cursor+m.fileMatches[i], inner, "…"))
 			}
-			composerText = strings.Join(append(items, "↑↓ choose · Enter selects · Esc closes"), "\n")
-			lines := strings.Split(composerText, "\n")
-			for i := range lines {
-				lines[i] = ansi.Truncate(lines[i], width, "…")
+		} else {
+			maxItems := min(max(1, (m.height-9)/2), len(m.commandMatches))
+			start := 0
+			if m.commandIndex >= maxItems {
+				start = m.commandIndex - maxItems + 1
 			}
-			return mutedStyle.Render(strings.Repeat("─", width)) + "\n" + strings.Join(lines, "\n")
-		}
-		maxItems := min(max(1, (m.height-9)/2), len(m.commandMatches))
-		start := 0
-		if m.commandIndex >= maxItems {
-			start = m.commandIndex - maxItems + 1
-		}
-		for i := start; i < min(len(m.commandMatches), start+maxItems); i++ {
-			c := m.commandMatches[i]
-			cursor := "  "
-			if i == m.commandIndex {
-				cursor = "› "
+			for i := start; i < min(len(m.commandMatches), start+maxItems); i++ {
+				c := m.commandMatches[i]
+				cursor := "  "
+				if i == m.commandIndex {
+					cursor = accentStyle.Render("› ")
+				}
+				items = append(items, ansi.Truncate(cursor+"/"+c.Name+"  "+dimStyle.Render(c.Description), inner, "…"))
 			}
-			items = append(items, ansi.Truncate(fmt.Sprintf("%s/%-10s %s", cursor, c.Name, c.Description), inner, "…"))
 		}
-		composerText = strings.Join(append(items, "↑↓ / PgUp PgDn · Enter runs · Tab adds arguments · Esc closes"), "\n")
+		body = strings.Join(items, "\n")
+	default:
+		body = m.input.View()
 	}
-	lines := strings.Split(composerText, "\n")
-	for i := range lines {
-		lines[i] = ansi.Truncate(lines[i], width, "…")
-	}
-	return mutedStyle.Render(strings.Repeat("─", width)) + "\n" + strings.Join(lines, "\n")
+	box := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(colAccent).
+		Padding(0, 1).
+		Width(max(1, width-2)).
+		Render(body)
+	rows := above
+	rows = append(rows, box)
+	return strings.Join(rows, "\n")
 }

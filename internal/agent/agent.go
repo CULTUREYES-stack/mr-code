@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,10 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
+
+// defaultMaxToolRounds caps a turn when no limit is set, so a model making
+// novel tool calls each round cannot loop forever and burn tokens.
+const defaultMaxToolRounds = 200
 
 var ErrTurnLimit = errors.New("agent reached the maximum tool-call rounds")
 
@@ -121,7 +126,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	driverNote := ""
 	var previousBatch string
 	repeatedBatch := false
-	for round := 0; a.MaxToolRounds <= 0 || round < a.MaxToolRounds; round++ {
+	maxRounds := a.MaxToolRounds
+	if maxRounds <= 0 {
+		maxRounds = defaultMaxToolRounds
+	}
+	for round := 0; round < maxRounds; round++ {
 		if err := ctx.Err(); err != nil {
 			result.Messages = messages
 			return result, err
@@ -222,7 +231,16 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				if f.ID != "" {
 					call.ID = f.ID
 				}
-				call.Name += f.Name
+				// Names may arrive fragmented ("read_"+"file") or be re-sent whole by
+				// some providers. Append a genuine continuation, but ignore a fragment
+				// the accumulated name already ends with (a repeat → avoids "foofoo").
+				if f.Name != "" {
+					if call.Name == "" {
+						call.Name = f.Name
+					} else if !strings.HasSuffix(call.Name, f.Name) {
+						call.Name += f.Name
+					}
+				}
 				call.Arguments = append(call.Arguments, f.Arguments...)
 			}
 		}
@@ -258,6 +276,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		assistantCalls := make([]provider.ToolCall, 0, len(order))
 		for _, idx := range order {
 			c := calls[idx]
+			// No-arg tools: some providers stream empty arguments. Normalize to
+			// an empty object so the call is not rejected as malformed.
+			if len(bytes.TrimSpace(c.Arguments)) == 0 {
+				c.Arguments = json.RawMessage("{}")
+			}
 			if c.ID == "" || c.Name == "" || !json.Valid(c.Arguments) {
 				result.Messages = messages
 				return result, fmt.Errorf("provider returned incomplete tool call at index %d", idx)

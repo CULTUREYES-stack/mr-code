@@ -305,9 +305,14 @@ func (m *model) turnInstructions(ctx context.Context, activeSkill string) (strin
 		return "", nil, err
 	}
 	defer root.Close()
-	instructions, err := projectText(root, []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"}, true)
-	if err != nil {
-		return "", nil, err
+	var instructions string
+	if m.projectTrusted {
+		instructions, err = projectText(root, []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"}, true)
+		if err != nil {
+			return "", nil, err
+		}
+	} else {
+		instructions = "(project not trusted — its instruction files are not loaded)"
 	}
 	j, err := m.loadJob()
 	if err != nil {

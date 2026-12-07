@@ -58,6 +58,7 @@ func TestSessionPickerOpensTheSelectedConversation(t *testing.T) {
 func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
 	m := testModel()
 	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	m.projectTrusted = true
 	blueprint := filepath.Join(m.root, "DESIGN.md")
 	rules := filepath.Join(m.root, "AGENTS.md")
 	if err := os.WriteFile(blueprint, []byte("locked decision"), 0600); err != nil {
@@ -118,6 +119,7 @@ func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
 
 	reopened := testModel()
 	reopened.root, reopened.stateDir = m.root, m.stateDir
+	reopened.projectTrusted = m.projectTrusted
 	if err := reopened.resume(); err != nil {
 		t.Fatal(err)
 	}

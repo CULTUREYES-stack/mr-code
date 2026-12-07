@@ -42,6 +42,11 @@ tar -xzf "$TMP/$ARCHIVE_NAME" -C "$TMP"
 mkdir -p "$INSTALL_DIR"
 STAGED=$(mktemp "$INSTALL_DIR/.mrcode.XXXXXXXX")
 install -m 0755 "$TMP/mrcode" "$STAGED"
+# macOS kills binaries with a broken signature (SIGKILL/137) after copy/extract;
+# re-sign ad-hoc so the staged binary runs for the smoke test and in place.
+if [ "$(uname -s)" = "Darwin" ]; then
+  codesign --force --sign - "$STAGED" >/dev/null 2>&1 || true
+fi
 INSTALLED_VERSION=$("$STAGED" --version)
 case "$INSTALLED_VERSION" in
   "mrcode "[0-9]*) ;;

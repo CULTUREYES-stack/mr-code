@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"time"
 )
 
 type approvalRule struct {
@@ -15,12 +18,24 @@ type approvalRule struct {
 	Action  string `json:"action"`
 }
 
-func (m *model) trustProject() (bool, error) {
-	trustFile := filepath.Join(m.stateDir, "trusted")
-	if _, err := os.Stat(trustFile); err == nil {
-		return true, nil
+// trustProject reports whether the project is trusted and whether the owner has
+// already decided. An untrusted project must not have its instruction files,
+// hooks, or auto-discovered MCP servers loaded. A "no" decision persists so the
+// prompt does not reappear every session.
+func (m *model) trustProject() (trusted bool, decided bool) {
+	data, err := os.ReadFile(filepath.Join(m.stateDir, "trusted"))
+	if err != nil {
+		return false, false
 	}
-	return false, fmt.Errorf("project trust not yet confirmed")
+	return strings.TrimSpace(string(data)) == "yes", true
+}
+
+func (m *model) setTrust(trusted bool) error {
+	value := "no"
+	if trusted {
+		value = "yes"
+	}
+	return writeState(filepath.Join(m.stateDir, "trusted"), []byte(value), false)
 }
 
 func (m *model) loadRules() []approvalRule {
@@ -53,21 +68,84 @@ func (m *model) addRule(tool, pattern, action string) {
 	m.saveRules(rules)
 }
 
+func normalizeTool(action string) string {
+	a := strings.ToLower(strings.TrimSpace(action))
+	switch {
+	case strings.Contains(a, "command") || strings.Contains(a, "shell") || strings.Contains(a, "run"):
+		return "run command"
+	case strings.Contains(a, "edit") || strings.Contains(a, "write") || strings.Contains(a, "file"):
+		return "edit file"
+	case strings.Contains(a, "web") || strings.Contains(a, "fetch") || strings.Contains(a, "search"):
+		return "web"
+	case strings.Contains(a, "mcp"):
+		return "mcp"
+	default:
+		return a
+	}
+}
+
+func patternMatches(pattern, target string) bool {
+	pattern = strings.TrimSpace(pattern)
+	target = strings.TrimSpace(target)
+	if pattern == "" {
+		return false
+	}
+	if strings.Contains(pattern, "*") {
+		matched, _ := filepath.Match(pattern, target)
+		return matched
+	}
+	return target == pattern || strings.HasPrefix(target, pattern+" ")
+}
+
+// checkRule reports allow, deny, or "" (no rule) for an action+detail pair.
+// A rule matches only when its tool matches the action AND its pattern matches
+// the target (command part or file path). Deny wins over allow.
 func (m *model) checkRule(action, detail string) (string, bool) {
-	parts := splitCommand(detail)
 	rules := m.loadRules()
-	for _, part := range parts {
+	want := normalizeTool(action)
+	targets := []string{detail}
+	if want == "run command" {
+		targets = splitCommand(detail)
+	}
+	foundAllow := false
+	for _, target := range targets {
 		for _, r := range rules {
-			if strings.Contains(strings.ToLower(action), strings.ToLower(r.Tool)) ||
-				strings.Contains(strings.ToLower(part), strings.ToLower(r.Pattern)) {
-				if r.Action == "deny" {
-					return "deny", true
-				}
-				return r.Action, true
+			if normalizeTool(r.Tool) != want {
+				continue
+			}
+			if !patternMatches(r.Pattern, target) {
+				continue
+			}
+			if r.Action == "deny" {
+				return "deny", true
+			}
+			foundAllow = true
+		}
+	}
+	if foundAllow {
+		return "allow", true
+	}
+	return "", false
+}
+
+// rulePattern extracts the stable identifier [A] should save: the command for
+// shell actions, the file path for edit actions.
+func rulePattern(action, detail string) string {
+	switch normalizeTool(action) {
+	case "run command":
+		for _, line := range strings.Split(detail, "\n") {
+			if cmd, ok := strings.CutPrefix(line, "Command: "); ok {
+				return strings.TrimSpace(cmd)
+			}
+		}
+	case "edit file":
+		for _, line := range strings.Split(detail, "\n") {
+			if path, ok := strings.CutPrefix(line, "Path: "); ok {
+				return strings.TrimSpace(path)
 			}
 		}
 	}
-	return "", false
+	return ""
 }
 
 func splitCommand(cmd string) []string {
@@ -75,6 +153,12 @@ func splitCommand(cmd string) []string {
 	current := strings.Builder{}
 	inQuote := false
 	quoteChar := byte(0)
+	flush := func() {
+		if s := strings.TrimSpace(current.String()); s != "" {
+			parts = append(parts, s)
+		}
+		current.Reset()
+	}
 	for i := 0; i < len(cmd); i++ {
 		c := cmd[i]
 		if inQuote {
@@ -85,24 +169,20 @@ func splitCommand(cmd string) []string {
 			continue
 		}
 		switch c {
-		case '"', '\'':
+		case '"', '\'', '`':
 			inQuote = true
 			quoteChar = c
 			current.WriteByte(c)
+		case '\n', '\r':
+			flush()
 		case ';':
-			if current.Len() > 0 {
-				parts = append(parts, strings.TrimSpace(current.String()))
-				current.Reset()
-			}
+			flush()
 		case '&':
 			if i+1 < len(cmd) && cmd[i+1] == '&' {
-				if current.Len() > 0 {
-					parts = append(parts, strings.TrimSpace(current.String()))
-					current.Reset()
-				}
+				flush()
 				i++
 			} else {
-				current.WriteByte(c)
+				flush()
 			}
 		case '|':
 			if i+1 < len(cmd) && cmd[i+1] == '|' {
@@ -110,20 +190,34 @@ func splitCommand(cmd string) []string {
 				current.WriteByte('|')
 				i++
 			} else {
-				if current.Len() > 0 {
-					parts = append(parts, strings.TrimSpace(current.String()))
-					current.Reset()
-				}
+				flush()
 			}
+		case '$':
+			// command substitution $(...) or ${...}: treat the whole thing as one token boundary
+			if i+1 < len(cmd) && cmd[i+1] == '(' {
+				depth := 0
+				for i < len(cmd) {
+					if cmd[i] == '(' {
+						depth++
+					} else if cmd[i] == ')' {
+						depth--
+					}
+					current.WriteByte(cmd[i])
+					i++
+					if depth == 0 {
+						break
+					}
+				}
+				continue
+			}
+			current.WriteByte(c)
 		default:
 			current.WriteByte(c)
 		}
 	}
-	if current.Len() > 0 {
-		parts = append(parts, strings.TrimSpace(current.String()))
-	}
+	flush()
 	if len(parts) <= 1 {
-		return []string{cmd}
+		return []string{strings.TrimSpace(cmd)}
 	}
 	return parts
 }
@@ -145,20 +239,29 @@ func (m *model) removeRule(tool, pattern string) bool {
 	return found
 }
 
-func (m *model) runHooks(phase string) {
+// runHook executes .mrcode/hooks/<phase> with a timeout. It returns whether the
+// hook allowed the action (exit 0) and any captured output. A missing hook allows.
+func (m *model) runHook(phase string) (bool, string) {
+	if !m.projectTrusted {
+		return true, ""
+	}
 	hookPath := filepath.Join(m.root, ".mrcode", "hooks", phase)
-	if info, err := os.Stat(hookPath); err != nil || !info.Mode().IsRegular() {
-		return
+	info, err := os.Stat(hookPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return true, ""
 	}
-	cmd := exec.Command("/bin/sh", hookPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-File", hookPath)
+	} else {
+		cmd = exec.CommandContext(ctx, "/bin/sh", hookPath)
+	}
 	cmd.Dir = m.root
-	out, err := cmd.CombinedOutput()
-	if len(out) > 0 {
-		m.addBlock("notice", "Hook "+phase, string(out))
-	}
-	if err != nil {
-		m.addBlock("notice", "Hook "+phase+" failed", err.Error())
-	}
+	out, runErr := cmd.CombinedOutput()
+	blocked := runErr != nil
+	return !blocked, string(out)
 }
 
 func (m *model) rulesDisplay() string {
@@ -168,7 +271,7 @@ func (m *model) rulesDisplay() string {
 	}
 	var lines []string
 	for _, r := range rules {
-		lines = append(lines, fmt.Sprintf("%s %s %s → %s", r.Tool, r.Pattern, "", r.Action))
+		lines = append(lines, fmt.Sprintf("%s · %s → %s", r.Tool, r.Pattern, r.Action))
 	}
 	return strings.Join(lines, "\n")
 }

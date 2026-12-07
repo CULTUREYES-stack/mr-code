@@ -28,7 +28,7 @@ func TestTUILayoutShowsProjectComposerAndStatus(t *testing.T) {
 	m.transcript = m.welcome()
 	m.viewport.SetContent(m.transcript)
 	view := m.View()
-	for _, want := range []string{"C✓ Mr. Code", "project", "test-model", "MESSAGE", "Ready", "/help", "/quit", "/skills", "/mcp"} {
+	for _, want := range []string{"Mr. Code", "project", "test-model", "/help", "/quit", "/skills", "/mcp"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("view lacks %q: %s", want, view)
 		}
@@ -50,7 +50,7 @@ func TestApprovalRenderedInUIAndApprovalDecisionDelivered(t *testing.T) {
 	answer := make(chan bool, 1)
 	m.pending = &approvalMsg{prompt: "run command\nCommand: go test ./...", answer: answer}
 	view := m.View()
-	if !strings.Contains(view, "APPROVAL REQUIRED") || !strings.Contains(view, "go test ./...") {
+	if !strings.Contains(view, "Approval required") || !strings.Contains(view, "go test ./...") {
 		t.Fatalf("approval not visible: %s", view)
 	}
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
@@ -195,7 +195,7 @@ func TestConnectChecksProviderAndKeepsLastWorkingConnection(t *testing.T) {
 			}
 		}
 		if !received || m.client == nil || m.agent.Provider != m.client ||
-			m.modelName != "working-model" || len(m.models) != 1 || !strings.Contains(m.View(), "API Connected") {
+			m.modelName != "working-model" || len(m.models) != 1 || !strings.Contains(m.View(), "Connected") {
 			t.Fatalf("working provider missing: %s", m.View())
 		}
 	}

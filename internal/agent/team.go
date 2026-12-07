@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -28,10 +29,15 @@ func (t *Team) judgeRound(parent context.Context, messages []provider.Message) {
 	}
 	msgCopy := make([]provider.Message, len(messages))
 	copy(msgCopy, messages)
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-	defer cancel()
-for _, judge := range t.Judges {
-			go func(j *Agent) {
+	// Judges review detached from the worker: they get their own timeout so a
+	// hung judge cannot leak, but judgeRound returns immediately and never
+	// makes the worker wait. The context is cancelled once all judges finish.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	var wg sync.WaitGroup
+	for _, judge := range t.Judges {
+		wg.Add(1)
+		go func(j *Agent) {
+			defer wg.Done()
 			history := make([]provider.Message, len(msgCopy))
 			copy(history, msgCopy)
 			prompt := "Review the latest action against the locked project decisions. Reply with nothing if correct, or:\nstop: <reason> — to halt the worker\nsay: <observation> — to note an observation"
@@ -59,7 +65,11 @@ for _, judge := range t.Judges {
 			}
 		}(judge)
 	}
-	}
+	go func() {
+		wg.Wait()
+		cancel()
+	}()
+}
 
 func RunTeam(ctx context.Context, t *Team, history []provider.Message, userText string) (Turn, error) {
 	if t.Worker == nil {

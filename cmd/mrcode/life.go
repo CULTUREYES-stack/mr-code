@@ -16,28 +16,33 @@ func (m *model) doctorReport() string {
 	checks = append(checks, fmt.Sprintf("Home: %s", home))
 	checks = append(checks, fmt.Sprintf("Config: %s", filepath.Join(configDir, "mrcode")))
 	if m.root != "" {
-		info, err := os.Stat(m.root)
-		if err == nil && info.IsDir() {
+		if info, err := os.Stat(m.root); err == nil && info.IsDir() {
 			checks = append(checks, fmt.Sprintf("Workspace: %s (writable: %v)", m.root, isWritable(m.root)))
 		}
 	}
-	if m.client != nil {
-		checks = append(checks, fmt.Sprintf("Provider: %s · model %s", m.baseURL, m.modelName))
+	if m.client != nil && m.modelName != "" {
+		checks = append(checks, fmt.Sprintf("Provider: %s · model %s · %s", m.baseURL, m.modelName, m.apiStatus))
 	} else {
-		checks = append(checks, "Provider: not connected")
+		checks = append(checks, "Provider: not connected (use /connect)")
 	}
-	term := os.Getenv("TERM_PROGRAM")
-	checks = append(checks, fmt.Sprintf("Terminal: %s", term))
-	if runtime.GOOS == "darwin" {
+	if term := os.Getenv("TERM_PROGRAM"); term != "" {
+		checks = append(checks, "Terminal: "+term)
+	}
+	switch runtime.GOOS {
+	case "darwin":
 		if _, err := exec.LookPath("sandbox-exec"); err == nil {
-			checks = append(checks, "Sandbox: sandbox-exec available (MRCODE_SANDBOX=1 to enable)")
+			checks = append(checks, "Sandbox: sandbox-exec available (enable with MRCODE_SANDBOX=1)")
+		} else {
+			checks = append(checks, "Sandbox: sandbox-exec not found")
 		}
-	} else if runtime.GOOS == "linux" {
+	case "linux":
 		if _, err := exec.LookPath("bwrap"); err == nil {
 			checks = append(checks, "Sandbox: bubblewrap available")
 		} else {
-			checks = append(checks, "Sandbox: bubblewrap not installed (commands run unsandboxed)")
+			checks = append(checks, "Sandbox: bubblewrap not installed — commands run unsandboxed")
 		}
+	case "windows":
+		checks = append(checks, "Sandbox: none on Windows — commands run with your account; use --sandbox-image for isolation")
 	}
 	if git, err := exec.LookPath("git"); err == nil {
 		checks = append(checks, "Git: "+git)
@@ -45,33 +50,9 @@ func (m *model) doctorReport() string {
 		checks = append(checks, "Git: not found")
 	}
 	if _, err := exec.LookPath("gopls"); err == nil {
-		checks = append(checks, "Go LSP: gopls found")
+		checks = append(checks, "Code navigation: gopls found (Go)")
 	} else {
-		checks = append(checks, "Go LSP: not installed")
-	}
-	if _, err := exec.LookPath("pyright"); err == nil {
-		checks = append(checks, "Python LSP: pyright found")
-	}
-	if _, err := exec.LookPath("tsserver"); err == nil {
-		checks = append(checks, "TypeScript LSP: tsserver found")
-	}
-	if runtime.GOOS == "linux" {
-		if _, err := exec.LookPath("bwrap"); err == nil {
-			checks = append(checks, "Sandbox: bubblewrap available")
-		} else {
-			checks = append(checks, "Sandbox: bubblewrap not installed")
-		}
-	} else if runtime.GOOS == "darwin" {
-		if _, err := exec.LookPath("sandbox-exec"); err == nil {
-			checks = append(checks, "Sandbox: sandbox-exec available (opt-in with MRCODE_SANDBOX=1)")
-		} else {
-			checks = append(checks, "Sandbox: sandbox-exec not found")
-		}
-	}
-	if m.modelName != "" {
-		checks = append(checks, fmt.Sprintf("Provider configured: %s · model %s · %s", m.baseURL, m.modelName, m.apiStatus))
-	} else {
-		checks = append(checks, "Provider: not connected")
+		checks = append(checks, "Code navigation: gopls not installed (Go navigation unavailable)")
 	}
 	checks = append(checks, fmt.Sprintf("Mr. Code %s on %s/%s", version, runtime.GOOS, runtime.GOARCH))
 	return strings.Join(checks, "\n")

@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 
@@ -29,6 +30,8 @@ type Project struct {
 	SandboxImage    string
 	GoNavigation    bool
 	ApproveCommand  func(context.Context, string, string) (bool, error)
+	BeforeHook      func(context.Context, string) (bool, string)
+	AfterHook       func(context.Context, string, string)
 	SandboxEnabled  bool
 	AskOwner        func(context.Context, string) (string, error)
 	OnCommandOutput func(string)
@@ -68,12 +71,11 @@ func (p *Project) Tools() []agent.Tool {
 	}
 	if p.GoNavigation || true {
 		integer := map[string]any{"type": "integer", "minimum": 1}
-		result = append(result, tool("go_navigation", "Find a Go definition or references (kind: definition or references) at a one-based line and byte column. Also works for Python (.py), TypeScript (.ts/.tsx), JavaScript (.js/.jsx), and Rust (.rs) files when the language server is installed.", map[string]any{"path": strSchema(), "kind": strSchema(), "line": integer, "column": integer}, p.lspNav))
+		result = append(result, tool("go_navigation", "Find a Go definition or references (kind: definition or references) at a one-based line and column, using gopls. Go files only.", map[string]any{"path": strSchema(), "kind": strSchema(), "line": integer, "column": integer}, p.lspNav))
 	}
 	result = append(result,
 		p.findFilesTool(),
 		p.webFetchTool(),
-		p.webSearchTool(),
 		p.askOwnerTool(),
 		p.todoListTool(),
 		p.batchReadTool(),
@@ -94,23 +96,10 @@ func (p *Project) lspNav(ctx context.Context, raw json.RawMessage) (agent.ToolRe
 		return agent.ToolResult{}, errors.New("path, kind, line, and column are required")
 	}
 	ext := strings.ToLower(filepath.Ext(a.Path))
-	switch ext {
-	case ".go":
-		return p.goNavigation(ctx, raw)
-	case ".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".rs":
-		result, err := p.goNavigation(ctx, raw)
-		if err != nil && strings.Contains(err.Error(), "gopls") {
-			fallback := map[string]string{".py": "pyright", ".ts": "tsserver", ".tsx": "tsserver", ".js": "tsserver", ".jsx": "tsserver", ".rs": "rust-analyzer"}
-			if lsp, ok := fallback[ext]; ok {
-				cmd := exec.CommandContext(ctx, lsp, a.Kind, fmt.Sprintf("%s:%d:%d", filepath.Join(p.Root, a.Path), a.Line, a.Column))
-				output, _ := cmd.Output()
-				return agent.ToolResult{Content: string(output)}, nil
-			}
-		}
-		return result, err
-	default:
-		return agent.ToolResult{}, fmt.Errorf("no language server configured for %s files; use gopls via go_navigation", ext)
+	if ext != ".go" {
+		return agent.ToolResult{}, fmt.Errorf("code navigation is implemented for Go files via gopls; %s navigation is not supported yet", ext)
 	}
+	return p.goNavigation(ctx, raw)
 }
 
 func (p *Project) goNavigation(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
@@ -266,17 +255,62 @@ func (p *Project) list(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
 }
 
-var secretNames = []string{".env", ".env.local", ".env.production", "credentials", "secrets", "tokens", ".token"}
+var secretExact = map[string]bool{
+	".netrc": true, "_netrc": true, ".npmrc": true, ".git-credentials": true,
+	".htpasswd": true, "master.key": true, "id_rsa": true, "id_dsa": true,
+	"id_ecdsa": true, "id_ed25519": true,
+}
 
+var secretStem = map[string]bool{
+	"credentials": true, "secrets": true, "tokens": true, "token": true,
+	"passwords": true, "password": true, "privatekey": true, "private_key": true,
+	"passwd": true,
+}
+
+var secretExt = map[string]bool{
+	".pem": true, ".key": true, ".p12": true, ".pfx": true,
+	".keystore": true, ".jks": true, ".gpg": true, ".asc": true,
+}
+
+// isSecret reports whether a path is a credential/secret file. Precise on
+// purpose: it catches env files, private keys, and known credential names —
+// not ordinary code that happens to mention "secret".
 func isSecret(name string) bool {
-	base := filepath.Base(name)
-	lower := strings.ToLower(base)
-	for _, s := range secretNames {
-		if lower == s || strings.HasPrefix(lower, s+".") || strings.HasSuffix(lower, "."+s) {
+	base := strings.ToLower(filepath.Base(name))
+	if base == ".env" || strings.HasPrefix(base, ".env.") {
+		return true
+	}
+	if secretExact[base] {
+		return true
+	}
+	for ext := range secretExt {
+		if strings.HasSuffix(base, ext) {
 			return true
 		}
 	}
-	return false
+	stem := base
+	if i := strings.LastIndexByte(stem, '.'); i > 0 {
+		stem = stem[:i]
+	}
+	return secretStem[stem]
+}
+
+// commandSecretRef reports whether a shell command references a protected file.
+// It tokenizes on whitespace/shell operators and checks each token as a path.
+// Best-effort: the sandbox is the real boundary; this catches direct references.
+func commandSecretRef(command string) (string, bool) {
+	seps := " \t\n|&;()<>"
+	fields := strings.FieldsFunc(command, func(r rune) bool { return strings.ContainsRune(seps, r) })
+	for _, f := range fields {
+		tok := strings.Trim(f, "\"'`")
+		if tok == "" {
+			continue
+		}
+		if isSecret(tok) {
+			return strings.ToLower(filepath.Base(tok)), true
+		}
+	}
+	return "", false
 }
 
 func (p *Project) read(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
@@ -439,11 +473,8 @@ func (p *Project) RunCommand(ctx context.Context, command string) (agent.ToolRes
 	if strings.TrimSpace(command) == "" {
 		return agent.ToolResult{}, errors.New("command is required")
 	}
-	lower := strings.ToLower(command)
-	for _, secret := range []string{".env", "credentials", "secrets", ".token", ".pem"} {
-		if strings.Contains(lower, secret) {
-			return agent.ToolResult{Content: "blocked: command references protected file (" + secret + ")", IsError: true}, nil
-		}
+	if ref, blocked := commandSecretRef(command); blocked {
+		return agent.ToolResult{Content: "blocked: command references protected file (" + ref + ")", IsError: true}, nil
 	}
 	if p.SandboxImage == "" || !p.TrustedEdits {
 		if p.ApproveCommand == nil {
@@ -459,6 +490,12 @@ func (p *Project) RunCommand(ctx context.Context, command string) (agent.ToolRes
 		}
 		if !ok {
 			return agent.ToolResult{Content: "Owner denied command", IsError: true, Execution: &provider.Execution{Command: command, Status: "not run"}}, nil
+		}
+	}
+	if p.BeforeHook != nil {
+		allowed, output := p.BeforeHook(ctx, command)
+		if !allowed {
+			return agent.ToolResult{Content: "blocked by before hook: " + output, IsError: true, Execution: &provider.Execution{Command: command, Status: "hook blocked"}}, nil
 		}
 	}
 	timeout := p.CommandTimeout
@@ -521,10 +558,14 @@ func (p *Project) RunCommand(ctx context.Context, command string) (agent.ToolRes
 		return result, fmt.Errorf("command failed: %w", runErr)
 	}
 	evidence.Workspace = p.Workspace(runCtx)
+	if p.AfterHook != nil {
+		p.AfterHook(ctx, command, output.String())
+	}
 	return result, nil
 }
 
 type limitedBuffer struct {
+	mu        sync.Mutex
 	b         strings.Builder
 	max       int
 	truncated bool
@@ -533,6 +574,8 @@ type limitedBuffer struct {
 }
 
 func (w *limitedBuffer) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	n := len(p)
 	remaining := w.max - w.b.Len()
 	if remaining > 0 {
@@ -551,6 +594,8 @@ func (w *limitedBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 func (w *limitedBuffer) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.truncated {
 		return w.b.String() + "\n[output truncated]"
 	}

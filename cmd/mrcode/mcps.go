@@ -373,7 +373,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 		} else {
 			cmd := exec.CommandContext(m.mcpContext, profile.Command[0], profile.Command[1:]...)
 			cmd.Dir = m.root
-			cmd.Env = append(os.Environ(), "MR_CODE_API_KEY=", "OPENAI_API_KEY=", "OPENROUTER_API_KEY=", "ANTHROPIC_API_KEY=")
+			cmd.Env = scrubEnv(os.Environ())
 			cmd.Stderr = &diagnostic
 			transport = &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second, MaxLineLength: 1 << 20}
 		}
@@ -475,4 +475,26 @@ func mcpError(err error, token string) error {
 		message = strings.ReplaceAll(message, token, "[redacted]")
 	}
 	return errors.New(message)
+}
+
+// scrubEnv removes credential-bearing environment variables so a spawned MCP
+// subprocess can never read the user's provider keys. Matching is on the name.
+func scrubEnv(env []string) []string {
+	secret := func(name string) bool {
+		u := strings.ToUpper(name)
+		for _, s := range []string{"API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "PRIVATE_KEY", "ACCESS_KEY", "AUTH"} {
+			if strings.Contains(u, s) {
+				return true
+			}
+		}
+		return u == "GITHUB_TOKEN" || u == "GH_TOKEN" || u == "AWS_SESSION_TOKEN" || u == "NPM_TOKEN" || u == "DOCKER_PASSWORD"
+	}
+	out := make([]string, 0, len(env))
+	for _, e := range env {
+		name, _, _ := strings.Cut(e, "=")
+		if !secret(name) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
