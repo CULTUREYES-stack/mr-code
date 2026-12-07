@@ -47,3 +47,15 @@ You can browse and inspect skills and servers while the model is working. A skil
 - `/mcps connect docs` connects a discovered server or reconnects a saved profile. For a discovered remote server that needs credentials, `/mcps auth docs DOCS_MCP_TOKEN` connects using the token you supply for Mr. Code. Other apps' sign-ins remain separate. `/mcps disconnect docs` closes the connection. Saved servers stay disconnected at startup.
 
 Mr. Code exposes the connected server's tools to the selected model and asks before sending arguments to a server. MCP auth values provided through the environment are omitted from the profile. The integration supports MCP tools over stdio or Streamable HTTP.
+
+## Browser and computer control (via MCP)
+
+Browser and desktop control are added by connecting existing MCP servers — no extra flags.
+
+- **Browser (Playwright MCP).** With Node.js installed, register and connect it:
+  - `/mcps stdio playwright ["npx","-y","@playwright/mcp@latest"]`
+  - `/mcps connect playwright`
+  The model then gets tools to open pages, click, type, and screenshot.
+- **Desktop computer use.** Connect a computer-use MCP server for your OS the same way (`/mcps stdio <name> ["<command>","<args>"]`, then `/mcps connect <name>`). Only enable it when you intend to hand over the machine; every MCP tool call still goes through your approval mode (Auto / Allow / Deny).
+
+Saved servers stay disconnected at startup; reconnect with `/mcps connect <name>`.
