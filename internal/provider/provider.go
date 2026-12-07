@@ -3,7 +3,12 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 )
+
+// ErrTransient marks a provider failure that is safe to retry (a stalled or
+// dropped stream), as opposed to an auth/usage error that should surface.
+var ErrTransient = errors.New("transient provider stream failure")
 
 type Message struct {
 	Role       string     `json:"role"`

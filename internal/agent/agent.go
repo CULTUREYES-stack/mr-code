@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
@@ -18,6 +20,35 @@ import (
 const defaultMaxToolRounds = 200
 
 var ErrTurnLimit = errors.New("agent reached the maximum tool-call rounds")
+
+// maxStreamRetries re-opens a stalled/dropped model stream before surfacing an error.
+const maxStreamRetries = 2
+
+func streamBackoff(attempt int) time.Duration {
+	return time.Duration(600*(attempt+1)) * time.Millisecond
+}
+
+// retryableStreamErr reports whether a stream failure is a transient stall/drop
+// (safe to retry) rather than an auth/usage/context error that should surface.
+func retryableStreamErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, provider.ErrTransient) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{"connection reset", "broken pipe", "stopped responding", "unexpected eof", "timeout", "temporarily unavailable"} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
 
 type ToolResult struct {
 	Content   string
@@ -92,6 +123,7 @@ type Agent struct {
 	Checkpoint      func([]provider.Message) error
 	Steer           <-chan string
 	OnText          func(string)
+	OnReset         func()
 	OnToolCall      func(provider.ToolCall)
 	OnToolResult    func(provider.ToolCall, ToolResult, error)
 	OnUsage         func(provider.Usage)
@@ -182,69 +214,92 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		if instructions != "" {
 			request = append([]provider.Message{{Role: "system", Content: instructions}}, request...)
 		}
-		stream, err := a.Provider.Stream(ctx, provider.Request{Model: a.Model, Messages: request, Tools: a.Tools.Specs()})
-		if err != nil {
-			result.Messages = messages
-			return result, fmt.Errorf("start model stream: %w", err)
-		}
 		calls := map[int]*provider.ToolCall{}
 		var order []int
-		var text string
-		var finish string
+		var text, finish string
 		var replay *provider.Replay
-		for {
-			event, nextErr := stream.Next(ctx)
-			if errors.Is(nextErr, io.EOF) {
-				break
-			}
-			if nextErr != nil {
-				_ = stream.Close()
-				result.Messages = messages
-				return result, fmt.Errorf("read model stream: %w", nextErr)
-			}
-			if event.TextDelta != "" {
-				text += event.TextDelta
-				if a.OnText != nil {
-					a.OnText(event.TextDelta)
-				}
-			}
-			if event.Usage != nil && a.OnUsage != nil {
-				a.OnUsage(*event.Usage)
-			}
-			if event.FinishReason != "" {
-				finish = event.FinishReason
-			}
-			if event.Replay != nil {
-				replay = event.Replay
-			}
-			for _, f := range event.ToolCalls {
-				idx := 0
-				if f.Index != nil {
-					idx = *f.Index
-				}
-				call, ok := calls[idx]
-				if !ok {
-					call = &provider.ToolCall{}
-					calls[idx] = call
-					order = append(order, idx)
-				}
-				if f.ID != "" {
-					call.ID = f.ID
-				}
-				// Names may arrive fragmented ("read_"+"file") or be re-sent whole by
-				// some providers. Append a genuine continuation, but ignore a fragment
-				// the accumulated name already ends with (a repeat → avoids "foofoo").
-				if f.Name != "" {
-					if call.Name == "" {
-						call.Name = f.Name
-					} else if !strings.HasSuffix(call.Name, f.Name) {
-						call.Name += f.Name
+		var readErr error
+		for attempt := 0; ; attempt++ {
+			calls, order, text, finish, replay = map[int]*provider.ToolCall{}, nil, "", "", nil
+			opened := false
+			stream, serr := a.Provider.Stream(ctx, provider.Request{Model: a.Model, Messages: request, Tools: a.Tools.Specs()})
+			if serr != nil {
+				readErr = serr
+			} else {
+				opened = true
+				for {
+					event, nextErr := stream.Next(ctx)
+					if errors.Is(nextErr, io.EOF) {
+						readErr = nil
+						break
+					}
+					if nextErr != nil {
+						readErr = nextErr
+						break
+					}
+					if event.TextDelta != "" {
+						text += event.TextDelta
+						if a.OnText != nil {
+							a.OnText(event.TextDelta)
+						}
+					}
+					if event.Usage != nil && a.OnUsage != nil {
+						a.OnUsage(*event.Usage)
+					}
+					if event.FinishReason != "" {
+						finish = event.FinishReason
+					}
+					if event.Replay != nil {
+						replay = event.Replay
+					}
+					for _, f := range event.ToolCalls {
+						idx := 0
+						if f.Index != nil {
+							idx = *f.Index
+						}
+						call, ok := calls[idx]
+						if !ok {
+							call = &provider.ToolCall{}
+							calls[idx] = call
+							order = append(order, idx)
+						}
+						if f.ID != "" {
+							call.ID = f.ID
+						}
+						// Names may arrive fragmented ("read_"+"file") or be re-sent whole.
+						// Append a genuine continuation; ignore a fragment already suffixed.
+						if f.Name != "" {
+							if call.Name == "" {
+								call.Name = f.Name
+							} else if !strings.HasSuffix(call.Name, f.Name) {
+								call.Name += f.Name
+							}
+						}
+						call.Arguments = append(call.Arguments, f.Arguments...)
 					}
 				}
-				call.Arguments = append(call.Arguments, f.Arguments...)
+				_ = stream.Close()
+			}
+			if readErr == nil {
+				break
+			}
+			if !retryableStreamErr(readErr) || attempt >= maxStreamRetries || ctx.Err() != nil {
+				result.Messages = messages
+				if !opened {
+					return result, fmt.Errorf("start model stream: %w", readErr)
+				}
+				return result, fmt.Errorf("read model stream: %w", readErr)
+			}
+			if a.OnReset != nil {
+				a.OnReset()
+			}
+			select {
+			case <-time.After(streamBackoff(attempt)):
+			case <-ctx.Done():
+				result.Messages = messages
+				return result, fmt.Errorf("read model stream: %w", readErr)
 			}
 		}
-		_ = stream.Close()
 		result.AssistantText += text
 		if finish == "length" || finish == "content_filter" {
 			messages = append(messages, provider.Message{Role: "assistant", Content: text + "\n\n[Provider stopped before completing the response: " + finish + "]"})

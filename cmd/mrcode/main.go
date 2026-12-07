@@ -452,7 +452,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	m.agent = &agent.Agent{Model: m.modelName, Tools: registry, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnToolCall: func(c provider.ToolCall) {
+	m.agent = &agent.Agent{Model: m.modelName, Tools: registry, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnToolCall: func(c provider.ToolCall) {
 		logEvent("tool", "start "+c.Name, nil)
 		m.streamQueue <- streamMsg{kind: "tool", call: c}
 	}, OnToolResult: func(c provider.ToolCall, r agent.ToolResult, e error) {
@@ -2374,6 +2374,12 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 }
 func (m *model) handleEvent(e uiEvent) {
 	switch e.kind {
+	case "reset":
+		if m.streamBlock > 0 && m.streamBlock <= len(m.blocks) {
+			m.blocks = append(m.blocks[:m.streamBlock-1], m.blocks[m.streamBlock:]...)
+		}
+		m.streamBlock = 0
+		m.status = "Stream stalled · retrying"
 	case "text":
 		if m.streamBlock == 0 {
 			title := "Mr. Code"

@@ -32,7 +32,7 @@ type Client struct {
 	idleTimeout time.Duration
 }
 
-var errProviderIdle = errors.New("the provider stopped responding; retry or choose another model with /model")
+var errProviderIdle = fmt.Errorf("%w: the provider stopped responding; retry or choose another model with /model", provider.ErrTransient)
 
 type Model struct {
 	ID            string `json:"id"`
