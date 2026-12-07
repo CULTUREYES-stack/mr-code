@@ -30,7 +30,6 @@ var version = "dev"
 var (
 	// Refined indigo + mint palette (hex, one cohesive identity).
 	colAccent    = lipgloss.Color("#7A8BFF")
-	colAccentHi  = lipgloss.Color("#9DAAFF")
 	colUser      = lipgloss.Color("#7BD88F")
 	colAssistant = lipgloss.Color("#8EA2FF")
 	colTool      = lipgloss.Color("#E6B673")
@@ -41,7 +40,6 @@ var (
 	colFaint     = lipgloss.Color("#3A3F4B")
 
 	accent         = colAccent
-	muted          = colDim
 	userStyle      = lipgloss.NewStyle().Bold(true).Foreground(colUser)
 	assistantStyle = lipgloss.NewStyle().Bold(true).Foreground(colAssistant)
 	toolStyle      = lipgloss.NewStyle().Foreground(colTool)
@@ -202,6 +200,7 @@ type model struct {
 	jobStep                    string
 	lastEsc                    time.Time
 	projectTrusted             bool
+	draftReady                 bool
 	judgeModels                []string
 	tabs                       []tabContext
 	tabIndex                   int
@@ -979,6 +978,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if msg.taskStatus != "" {
 			m.status = msg.taskStatus
 			m.addBlock("notice", "Work", msg.taskStatus)
+			if strings.Contains(msg.taskStatus, "Plan drafted") {
+				m.draftReady = true
+			}
 		}
 		if len(m.steer) > 0 {
 			var drafts []string
@@ -1942,6 +1944,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						}
 						if err == nil {
 							m.blueprintLocked = true
+							m.draftReady = false
 							j, _ := m.loadJob()
 							if j != nil {
 								m.jobStep = j.roadLabel()
@@ -2697,7 +2700,9 @@ func (m *model) View() string {
 	// ---- Footer: update notice + keybinding hints ----
 	hints := dimStyle.Render("/ commands") + dimStyle.Render("   F2 model   Ctrl+O tools   ? help")
 	footer := hints
-	if m.updateInstalled {
+	if m.draftReady && !m.blueprintLocked {
+		footer = accentBold.Render("Plan ready · /lock draft to approve") + dimStyle.Render("   │   ") + hints
+	} else if m.updateInstalled {
 		footer = successStyle.Render("Update installed · restart Mr. Code") + dimStyle.Render("   │   ") + hints
 	} else if m.updateVersion != "" {
 		footer = warningStyle.Render("Update "+m.updateVersion+" · type /update") + dimStyle.Render("   │   ") + hints

@@ -31,7 +31,6 @@ func (m *model) applyTheme(name string) string {
 		colTool = t.tool
 		colError = t.errColor
 		accent = t.accent
-		muted = t.muted
 		userStyle = lipgloss.NewStyle().Bold(true).Foreground(t.user)
 		assistantStyle = lipgloss.NewStyle().Bold(true).Foreground(t.assistant)
 		toolStyle = lipgloss.NewStyle().Foreground(t.tool)

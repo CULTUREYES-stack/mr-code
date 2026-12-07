@@ -53,18 +53,22 @@ func highlightCode(s string, ext string) string {
 	return s
 }
 
+// flushTranscript keeps memory flat in very long sessions. Normal sessions
+// (up to 3000 blocks) never flush, so scrollback is never lost in practice;
+// beyond that, the oldest blocks are archived to disk to bound memory.
 func (m *model) flushTranscript() {
-	if len(m.blocks) <= 500 {
+	const keep, drop = 3000, 1500
+	if len(m.blocks) <= keep {
 		return
 	}
 	dir := filepath.Join(m.stateDir, "transcript")
 	os.MkdirAll(dir, 0700)
 	name := fmt.Sprintf("block-%d.txt", m.blocks[0].at.UnixNano())
 	var out strings.Builder
-	for _, b := range m.blocks[:100] {
+	for _, b := range m.blocks[:drop] {
 		fmt.Fprintf(&out, "[%s] %s: %s\n", b.kind, ansi.Strip(b.title), ansi.Strip(b.body))
 	}
 	os.WriteFile(filepath.Join(dir, name), []byte(out.String()), 0600)
-	m.blocks = m.blocks[100:]
+	m.blocks = m.blocks[drop:]
 	m.refreshTranscript()
 }
