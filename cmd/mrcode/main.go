@@ -91,11 +91,9 @@ type turnDoneMsg struct {
 
 type judgeEventMsg struct{ event agent.JudgeEvent }
 type approvalMsg struct {
-	prompt      string
-	answer      chan bool
-	reply       chan string
-	ruleTool    string
-	rulePattern string
+	prompt string
+	answer chan bool
+	reply  chan string
 }
 type approvalDoneMsg struct{ approved bool }
 type connectionMsg struct {
@@ -153,6 +151,7 @@ var slashCommands = []slashCommand{
 	{"mouse", "Toggle mouse capture — off lets you select and copy text"},
 	{"theme", "Switch color theme: dark, light, monokai, ocean"},
 	{"rules", "Show approval rules for this project"},
+	{"auto", "Autonomous approvals: /auto on|off (no prompts when on)"},
 	{"fork", "Create a new session from the current conversation"},
 	{"rename", "Rename the current session"},
 	{"memory", "Show or add to project memory file"},
@@ -207,6 +206,7 @@ type model struct {
 	projectTrusted             bool
 	draftReady                 bool
 	mouseOn                    bool
+	autoMode                   bool
 	judgeModels                []string
 	tabs                       []tabContext
 	tabIndex                   int
@@ -368,6 +368,9 @@ func run() error {
 	if tuiMode, err := os.ReadFile(filepath.Join(m.stateDir, "tui-mode")); err == nil {
 		m.inline = string(tuiMode) == "Scrollback"
 	}
+	if v, err := os.ReadFile(filepath.Join(m.stateDir, "auto-mode")); err == nil {
+		m.autoMode = strings.TrimSpace(string(v)) == "on"
+	}
 	profile := m.startupProvider()
 	m.modelName, m.baseURL, m.apiKey, m.protocol = profile.Model, profile.BaseURL, profile.Key, profile.Protocol
 	m.reviewModel = profile.ReviewModel
@@ -478,11 +481,12 @@ func run() error {
 			}
 			return true, nil
 		}
+		if m.autoMode {
+			return true, nil
+		}
 		req := approvalMsg{
-			prompt:      action + "\n" + detail,
-			answer:      make(chan bool, 1),
-			ruleTool:    action,
-			rulePattern: rulePattern(action, detail),
+			prompt: action + "\n" + detail,
+			answer: make(chan bool, 1),
 		}
 		select {
 		case m.approvalQueue <- req:
@@ -1166,11 +1170,13 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				page := max(1, m.height/2-2)
 				m.approvalOffset = min(max(0, len(lines)-page), m.approvalOffset+page)
 				return m, nil
-			case "y", "Y", "a", "A":
-				if (msg.String() == "a" || msg.String() == "A") && m.pending != nil && m.pending.rulePattern != "" {
-					m.addRule(m.pending.ruleTool, m.pending.rulePattern, "allow")
-					m.addBlock("notice", "Rule saved", m.pending.ruleTool+" · "+m.pending.rulePattern+" → allow. Matching actions auto-approved. Manage with /rules.")
-				}
+			case "y", "Y":
+				m.pending.answer <- true
+				m.pending = nil
+				return m, func() tea.Msg { return approvalDoneMsg{approved: true} }
+			case "a", "A":
+				m.setAutoMode(true)
+				m.addBlock("notice", "Auto mode", "On — Mr. Code will proceed without asking. Use /auto off to turn it back to approvals.")
 				m.pending.answer <- true
 				m.pending = nil
 				return m, func() tea.Msg { return approvalDoneMsg{approved: true} }
@@ -1530,6 +1536,26 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						m.addBlock("notice", "Trust", "Project not trusted. Instruction files and hooks stay unloaded. Use /trust yes to change.")
 					default:
 						m.addBlock("notice", "Trust", "Use /trust yes or /trust no.")
+					}
+					return m, nil
+				case "auto":
+					arg := ""
+					if len(parts) > 1 {
+						arg = strings.ToLower(parts[1])
+					}
+					switch arg {
+					case "on", "yes", "true":
+						m.setAutoMode(true)
+						m.addBlock("notice", "Auto mode", "On — Mr. Code proceeds without asking. /auto off to stop.")
+					case "off", "no", "false":
+						m.setAutoMode(false)
+						m.addBlock("notice", "Auto mode", "Off — approvals are back.")
+					default:
+						state := "off"
+						if m.autoMode {
+							state = "on"
+						}
+						m.addBlock("notice", "Auto mode", "Currently "+state+". Use /auto on or /auto off.")
 					}
 					return m, nil
 				case "rules":
@@ -2723,6 +2749,9 @@ func (m *model) View() string {
 		footer = warningStyle.Render("Update "+m.updateVersion+" · type /update") + dimStyle.Render("   │   ") + hints
 	}
 	var tags []string
+	if m.autoMode {
+		tags = append(tags, warningStyle.Render("AUTO"))
+	}
 	if m.modelName != "" {
 		tags = append(tags, accentStyle.Render(m.modelName))
 	}

@@ -330,3 +330,16 @@ func (m *model) rulesDisplay() string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// setAutoMode turns autonomous approvals on/off and persists the choice.
+func (m *model) setAutoMode(on bool) {
+	m.autoMode = on
+	if m.stateDir == "" {
+		return
+	}
+	value := "off"
+	if on {
+		value = "on"
+	}
+	_ = writeState(filepath.Join(m.stateDir, "auto-mode"), []byte(value), false)
+}

@@ -37,14 +37,7 @@ func (m *model) approvalView(width int) string {
 	body := strings.Join(lines[start:min(len(lines), start+page)], "\n")
 	title := warningStyle.Bold(true).Render("⚑ Approval required")
 	border := colWarning
-	keys := accentStyle.Render("[Y]") + " approve    " + accentStyle.Render("[N]") + " deny"
-	if m.pending.rulePattern != "" {
-		label := "always allow"
-		if strings.Contains(strings.ToLower(m.pending.ruleTool), "edit") {
-			label = "always allow this folder"
-		}
-		keys += "    " + accentStyle.Render("[A]") + " " + label
-	}
+	keys := accentStyle.Render("[Y]") + " allow once    " + accentStyle.Render("[N]") + " deny once    " + accentStyle.Render("[A]") + " auto (stop asking)"
 	if m.pending.reply != nil {
 		title = accentBold.Render("? Question")
 		border = colAccent
