@@ -375,9 +375,9 @@ func run() error {
 	trustedNow, decided = m.trustProject()
 	m.projectTrusted = trustedNow
 	if !decided {
-		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Trust this project?", body: "First time in this folder. If trusted, Mr. Code loads this project's instruction files (AGENTS.md) and runs its hooks.\nType /trust yes to trust, /trust no to decline.\nUntil you decide, project files are not loaded.", open: true, at: time.Now()})
+		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Trust this project?", body: "Load this project's instruction files and hooks?\n  /trust yes    /trust no", open: true, at: time.Now()})
 	} else if !trustedNow {
-		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Project not trusted", body: "This project's instruction files and hooks are not loaded. Use /trust yes to trust it.", open: true, at: time.Now()})
+		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Project not trusted", body: "Not loading project instructions or hooks.  /trust yes to enable.", open: true, at: time.Now()})
 	}
 	if resume {
 		if sessionPicker {
@@ -616,7 +616,7 @@ func (m *model) waitStream() tea.Cmd {
 func waitApproval(ch <-chan approvalMsg) tea.Cmd { return func() tea.Msg { return <-ch } }
 func (m *model) welcome() string {
 	row := func(s string) string { return "  " + s }
-	rows := []string{"", row(accentBold.Render("◆ Mr. Code")+dimStyle.Render("   "+version))}
+	rows := []string{"", row(accentBold.Render("C✓ Mr. Code")+dimStyle.Render("   "+version))}
 	if m.updateVersion != "" {
 		rows = append(rows, row(warningStyle.Render("New version "+m.updateVersion)+dimStyle.Render(" · /update")))
 	}
@@ -2653,7 +2653,7 @@ func (m *model) View() string {
 		return ansi.Truncate("Resize terminal to continue", width, "…")
 	}
 	// ---- Header: brand + workspace left, live status right ----
-	brand := accentBold.Render("◆ Mr. Code")
+	brand := accentBold.Render("C✓ Mr. Code")
 	headLeft := brand + dimStyle.Render("  "+filepath.Base(m.root))
 	if m.modelName != "" {
 		headLeft += dimStyle.Render(" · " + m.modelName)

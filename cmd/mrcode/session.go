@@ -20,15 +20,11 @@ import (
 )
 
 func sessionDir(root string) (string, error) {
-	dataDir := os.Getenv("XDG_DATA_HOME")
-	if dataDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		dataDir = filepath.Join(home, ".local", "share")
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
 	}
-	return filepath.Join(dataDir, "mrcode", "projects", fmt.Sprintf("%x", sha256.Sum256([]byte(root)))), nil
+	return filepath.Join(dir, "mrcode", "projects", fmt.Sprintf("%x", sha256.Sum256([]byte(root)))), nil
 }
 
 func writeState(path string, data []byte, exclusive bool) error {
