@@ -165,6 +165,7 @@ type model struct {
 	mcpContext                 context.Context
 	mcpClients                 map[string]mcpConnection
 	mcpDisabled                map[string]bool
+	mcpLabels                  map[string]string
 	mcpPending                 bool
 	modelName, reviewModel     string
 	baseURL, root, protocol    string
@@ -342,6 +343,7 @@ func run() error {
 	var cancelMCP context.CancelFunc
 	m.mcpContext, cancelMCP = context.WithCancel(context.Background())
 	m.mcpClients = make(map[string]mcpConnection)
+	m.mcpLabels = make(map[string]string)
 	defer func() {
 		cancelMCP()
 		closed := make(chan struct{})
@@ -719,6 +721,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, func() tea.Msg { _ = msg.connection.session.Close(); return nil }
 		}
 		m.mcpClients[msg.name] = msg.connection
+		if m.mcpLabels == nil {
+			m.mcpLabels = make(map[string]string)
+		}
+		for qualified, label := range msg.connection.labels {
+			m.mcpLabels[qualified] = label
+		}
 		m.mcpNotice("MCP servers", fmt.Sprintf("%s connected · %d tools", msg.name, len(msg.connection.tools)))
 		if m.modelPickerStage == 4 {
 			m.mcpCommand("/mcps browse")
@@ -2396,12 +2404,14 @@ func (m *model) handleEvent(e uiEvent) {
 		m.status = "Writing · Esc cancels"
 	case "tool":
 		m.streamBlock = 0
-		toolTitle := e.call.Name
-		if args := toolArgs(e.call.Arguments); args != "" {
-			toolTitle += "  " + args
+		toolTitle := m.mcpDisplay(e.call.Name)
+		if _, isMCP := m.mcpLabels[e.call.Name]; !isMCP {
+			if args := toolArgs(e.call.Arguments); args != "" {
+				toolTitle += "  " + args
+			}
 		}
 		m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: toolTitle, toolID: e.call.ID, toolState: "Running", at: time.Now(), started: time.Now()})
-		m.status = "Running " + e.call.Name
+		m.status = "Running " + m.mcpDisplay(e.call.Name)
 	case "output", "result":
 		i := len(m.blocks) - 1
 		for i >= 0 {
@@ -2416,7 +2426,7 @@ func (m *model) handleEvent(e uiEvent) {
 				return
 			}
 			i = len(m.blocks)
-			m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: e.call.Name, toolID: e.call.ID})
+			m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: m.mcpDisplay(e.call.Name), toolID: e.call.ID})
 		}
 		block := &m.blocks[i]
 		block.body = ansi.Strip(e.text)

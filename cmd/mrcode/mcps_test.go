@@ -44,7 +44,7 @@ func TestMCPRemoteDiscoveryAndApproval(t *testing.T) {
 	approved := false
 	var err error
 	m.project, err = tools.NewProject(m.root, func(_ context.Context, name, detail string) (bool, error) {
-		if name != "Send MCP tool arguments" || !strings.Contains(detail, "fixture · lookup") {
+		if name != "MCP · fixture · lookup" || strings.TrimSpace(detail) == "" {
 			t.Errorf("unexpected approval: %s %s", name, detail)
 		}
 		return approved, nil

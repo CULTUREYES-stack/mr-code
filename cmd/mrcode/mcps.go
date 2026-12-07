@@ -39,6 +39,7 @@ type mcpConnection struct {
 	profile mcpProfile
 	session *mcp.ClientSession
 	tools   []agent.Tool
+	labels  map[string]string
 }
 
 type mcpResult struct {
@@ -262,6 +263,9 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 			return nil
 		}
 		delete(m.mcpClients, name)
+		for qualified := range server.labels {
+			delete(m.mcpLabels, qualified)
+		}
 		m.mcpNotice("MCP servers", name+" disconnected.")
 		if m.modelPickerStage == 4 {
 			m.mcpCommand("/mcps browse")
@@ -393,7 +397,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 		result.err = mcpError(err, token)
 		return result
 	}
-	connection := mcpConnection{profile: profile, session: session}
+	connection := mcpConnection{profile: profile, session: session, labels: make(map[string]string)}
 	for tool, err := range session.Tools(ctx, nil) {
 		if err != nil {
 			result.err = mcpError(err, token)
@@ -405,6 +409,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 			sum := sha256.Sum256([]byte(original))
 			qualified = qualified[:min(len(qualified), 51)] + "_" + fmt.Sprintf("%x", sum[:6])
 		}
+		connection.labels[qualified] = name + " · " + tool.Name
 		if len(connection.tools) == 100 {
 			result.err = errors.New("this MCP server exposes more than 100 usable tools")
 			break
@@ -419,7 +424,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 				if m.project.ApproveCommand == nil {
 					return agent.ToolResult{}, errors.New("MCP tool calls require owner approval")
 				}
-				ok, err := m.project.ApproveCommand(ctx, "Send MCP tool arguments", name+" · "+tool.Name+"\n"+string(args))
+				ok, err := m.project.ApproveCommand(ctx, "MCP · "+name+" · "+tool.Name, string(args))
 				if err != nil {
 					return agent.ToolResult{}, err
 				}
@@ -497,4 +502,12 @@ func scrubEnv(env []string) []string {
 		}
 	}
 	return out
+}
+
+// mcpDisplay returns a native-looking label ("server · tool") for an MCP tool.
+func (m *model) mcpDisplay(name string) string {
+	if label, ok := m.mcpLabels[name]; ok {
+		return label
+	}
+	return name
 }
