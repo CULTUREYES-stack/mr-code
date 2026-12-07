@@ -17,23 +17,6 @@ var (
 	shKW = regexp.MustCompile(`\b(echo|cd|ls|rm|mv|cp|mkdir|cat|grep|find|export|source|exit|if|then|else|elif|fi|for|do|done|while|case|esac)\b`)
 )
 
-func detectLang(s string) string {
-	switch {
-	case strings.Contains(s, "def ") || strings.Contains(s, "import ") && strings.Contains(s, ":"):
-		return ".py"
-	case strings.Contains(s, "func ") || strings.Contains(s, "package main"):
-		return ".go"
-	case strings.Contains(s, "const ") || strings.Contains(s, "function ") || strings.Contains(s, "=>"):
-		return ".ts"
-	case strings.Contains(s, "fn ") || strings.Contains(s, "let mut "):
-		return ".rs"
-	case strings.Contains(s, "#!/bin/") || strings.Contains(s, "echo ") || strings.Contains(s, "$("):
-		return ".sh"
-	default:
-		return ".go"
-	}
-}
-
 func highlightCode(s string, ext string) string {
 	switch ext {
 	case ".py", ".pyi":
@@ -71,4 +54,134 @@ func (m *model) flushTranscript() {
 	os.WriteFile(filepath.Join(dir, name), []byte(out.String()), 0600)
 	m.blocks = m.blocks[drop:]
 	m.refreshTranscript()
+}
+
+var (
+	inlineCodeRe = regexp.MustCompile("`([^`]+)`")
+	boldRe       = regexp.MustCompile(`\*\*([^*]+)\*\*`)
+)
+
+func styleInline(s string) string {
+	s = boldRe.ReplaceAllStringFunc(s, func(m string) string {
+		return strongStyle.Render(strings.Trim(m, "*"))
+	})
+	return inlineCodeRe.ReplaceAllStringFunc(s, func(m string) string {
+		return codeStyle.Render(strings.Trim(m, "`"))
+	})
+}
+
+// renderMarkdown turns an assistant reply into distinct, coloured blocks:
+// code fences get a bordered, syntax-highlighted box, headings and lists get
+// their own styling, inline code is tinted, and prose is wrapped to width.
+func renderMarkdown(body string, width int) string {
+	if width < 8 {
+		width = 8
+	}
+	var out []string
+	lines := strings.Split(body, "\n")
+	inCode, lang := false, ""
+	var code []string
+	flush := func() {
+		name := lang
+		if name == "" {
+			name = "code"
+		}
+		out = append(out, borderStyle.Render("  ╭─ "+name))
+		ext := "." + name
+		switch name {
+		case "python":
+			ext = ".py"
+		case "js", "javascript", "tsx", "jsx":
+			ext = ".ts"
+		case "golang":
+			ext = ".go"
+		case "bash":
+			ext = ".sh"
+		case "rust":
+			ext = ".rs"
+		}
+		for _, cl := range code {
+			hl := highlightCode(cl, ext)
+			if name == "code" {
+				hl = codeStyle.Render(cl)
+			}
+			out = append(out, ansi.Truncate(borderStyle.Render("  │ ")+hl, width, "…"))
+		}
+		out = append(out, borderStyle.Render("  ╰─"))
+		code, lang = nil, ""
+	}
+	for _, raw := range lines {
+		trim := strings.TrimSpace(raw)
+		if strings.HasPrefix(trim, "```") || strings.HasPrefix(trim, "~~~") {
+			if inCode {
+				flush()
+				inCode = false
+			} else {
+				inCode = true
+				lang = strings.TrimSpace(trim[3:])
+			}
+			continue
+		}
+		if inCode {
+			code = append(code, raw)
+			continue
+		}
+		switch {
+		case trim == "":
+			out = append(out, "")
+		case strings.HasPrefix(trim, "#"):
+			out = append(out, strings.Split(wrapANSI("  "+accentBold.Render(strings.TrimSpace(strings.TrimLeft(trim, "#"))), width), "\n")...)
+		case strings.HasPrefix(trim, "> "):
+			out = append(out, strings.Split(wrapANSI(borderStyle.Render("  │ ")+dimStyle.Render(strings.TrimSpace(trim[2:])), width), "\n")...)
+		case isListItem(trim):
+			wrapList("•", styleInline(strings.TrimSpace(trim[1:])), width, &out)
+		case isNumbered(trim):
+			n, rest, _ := numberedItem(trim)
+			wrapList(n, styleInline(strings.TrimSpace(rest)), width, &out)
+		case strings.HasPrefix(trim, "---") || strings.HasPrefix(trim, "***"):
+			out = append(out, borderStyle.Render("  "+strings.Repeat("─", min(width-4, 40))))
+		default:
+			out = append(out, strings.Split(wrapANSI("  "+styleInline(trim), width), "\n")...)
+		}
+	}
+	if inCode {
+		flush()
+	}
+	return strings.Join(out, "\n")
+}
+
+func isListItem(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	return (s[0] == '-' || s[0] == '*' || s[0] == '+') && s[1] == ' '
+}
+
+func isNumbered(s string) bool {
+	_, _, ok := numberedItem(s)
+	return ok
+}
+
+func numberedItem(s string) (bullet, rest string, ok bool) {
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i > 0 && i+1 < len(s) && (s[i] == '.' || s[i] == ')') && s[i+1] == ' ' {
+		return s[:i+1], s[i+2:], true
+	}
+	return "", "", false
+}
+
+func wrapList(bullet, text string, width int, out *[]string) {
+	marker := "  " + accentStyle.Render(bullet) + " "
+	pad := strings.Repeat(" ", 2+len([]rune(bullet))+1)
+	wrapped := strings.Split(wrapANSI(text, width-2-len([]rune(bullet))-1), "\n")
+	for i, l := range wrapped {
+		if i == 0 {
+			*out = append(*out, marker+l)
+		} else {
+			*out = append(*out, pad+l)
+		}
+	}
 }

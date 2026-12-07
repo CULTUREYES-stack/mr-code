@@ -38,6 +38,7 @@ var (
 	colError     = lipgloss.Color("#FF7A85")
 	colDim       = lipgloss.Color("#5C6370")
 	colFaint     = lipgloss.Color("#3A3F4B")
+	colCode      = lipgloss.Color("#8FD3C7")
 
 	accent         = colAccent
 	userStyle      = lipgloss.NewStyle().Bold(true).Foreground(colUser)
@@ -51,6 +52,8 @@ var (
 	warningStyle   = lipgloss.NewStyle().Foreground(colWarning)
 	accentStyle    = lipgloss.NewStyle().Foreground(colAccent)
 	accentBold     = lipgloss.NewStyle().Bold(true).Foreground(colAccent)
+	codeStyle      = lipgloss.NewStyle().Foreground(colCode)
+	strongStyle    = lipgloss.NewStyle().Bold(true).Foreground(colAssistant)
 )
 
 type uiEvent struct {
@@ -2532,13 +2535,9 @@ func (m *model) refreshTranscript() {
 		rows = append(rows, ansi.Truncate(head, w, "…"))
 		row++
 		if b.body != "" {
-			body := b.body
-			if strings.Contains(body, "```") || strings.Contains(body, "func ") || strings.Contains(body, "def ") {
-				body = highlightCode(body, detectLang(body))
-			}
-			wrapped := wrapANSI(body, w-4)
-			rows = append(rows, indent(wrapped, 4))
-			row += strings.Count(wrapped, "\n") + 1
+			rendered := renderMarkdown(b.body, w-2)
+			rows = append(rows, rendered)
+			row += strings.Count(rendered, "\n") + 1
 		}
 	}
 	m.transcript = strings.Join(rows, "\n")
