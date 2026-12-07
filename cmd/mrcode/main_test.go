@@ -322,7 +322,16 @@ func TestRulesEngineSavesAndRemovesRules(t *testing.T) {
 	if !found || action != "allow" {
 		t.Fatal("rule not matched")
 	}
+	realDetail := "Working directory: /tmp\nCommand: echo one"
+	if action, found := m.checkRule("run command", realDetail); !found || action != "allow" {
+		t.Fatal("rule did not match the real approval detail format")
+	}
+	m.addRule("run command", "cd build && make", "allow")
+	if action, found := m.checkRule("run command", "Working directory: /tmp\nCommand: cd build && make"); !found || action != "allow" {
+		t.Fatal("compound command rule did not match")
+	}
 	m.removeRule("run command", "echo one")
+	m.removeRule("run command", "cd build && make")
 	if len(m.loadRules()) != 0 {
 		t.Fatal("rule not removed")
 	}

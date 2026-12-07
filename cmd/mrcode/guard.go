@@ -120,8 +120,14 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 		}
 		return "", false
 	}
-	targets := splitCommand(detail)
-	if want != "run command" {
+	var targets []string
+	if want == "run command" {
+		cmd := rulePattern("run command", detail)
+		if cmd == "" {
+			cmd = strings.TrimSpace(detail)
+		}
+		targets = append(splitCommand(cmd), cmd)
+	} else {
 		targets = []string{detail}
 	}
 	foundAllow := false
