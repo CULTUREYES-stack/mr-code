@@ -2696,7 +2696,11 @@ func (m *model) View() string {
 		if !m.turnStarted.IsZero() {
 			elapsed = " " + time.Since(m.turnStarted).Truncate(time.Second).String()
 		}
-		headRight = append(headRight, warningStyle.Render("● Working"+elapsed))
+		label := "Working"
+		if strings.HasPrefix(m.status, "Waiting for model") || strings.HasPrefix(m.status, "Waiting for review") {
+			label = "Thinking…"
+		}
+		headRight = append(headRight, warningStyle.Render("● "+label+elapsed))
 	case strings.Contains(lowerAPI, "connected"):
 		headRight = append(headRight, successStyle.Render("● "+apiStatus))
 	default:
