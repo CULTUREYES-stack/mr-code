@@ -601,6 +601,8 @@ func run() error {
 	if !inline {
 		opts = append(opts, tea.WithAltScreen())
 	}
+	m.mouseOn = true
+	opts = append(opts, tea.WithMouseCellMotion())
 	p := tea.NewProgram(&m, opts...)
 	_, err = p.Run()
 	if m.cancelTurn != nil {
@@ -2548,6 +2550,7 @@ func (m *model) refreshTranscript() {
 	}
 	m.transcript = strings.Join(rows, "\n")
 	m.viewport.Width = w
+	m.viewport.Height = m.transcriptHeight()
 	m.viewport.SetContent(m.transcript)
 	if m.transcriptScrolled {
 		m.viewport.SetYOffset(m.viewport.YOffset)
@@ -2768,13 +2771,17 @@ func screenBox(content string, width int, color lipgloss.Color) string {
 func (m *model) transcriptViewport(panel string) viewport.Model {
 	view := m.viewport
 	view.Width = max(1, m.width-2)
-	view.Height = max(1, m.height-lipgloss.Height(panel)-m.headerRows()-1)
+	view.Height = m.transcriptHeight()
 	if !m.transcriptScrolled {
 		view.GotoBottom()
 	} else {
 		view.SetYOffset(view.YOffset)
 	}
 	return view
+}
+
+func (m *model) transcriptHeight() int {
+	return max(1, m.height-lipgloss.Height(m.panel())-m.headerRows()-1)
 }
 
 func (m *model) panel() string {

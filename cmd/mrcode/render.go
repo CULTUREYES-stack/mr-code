@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/glamour"
 	gansi "github.com/charmbracelet/glamour/ansi"
 	"github.com/charmbracelet/glamour/styles"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -23,63 +24,61 @@ func mdStr(s string) *string { return &s }
 func mdBool(b bool) *bool    { return &b }
 func mdUint(u uint) *uint    { return &u }
 
+// macStyles themes glamour with the app palette. Body text is deliberately
+// left on the terminal's default foreground so it is readable on light and
+// dark backgrounds; the palette shows in headings, code, lists and links.
 func macStyles() gansi.StyleConfig {
 	s := styles.DarkStyleConfig
-	accent, assistant := string(colAccent), string(colAssistant)
-	green, amber := string(colUser), string(colTool)
-	dim, faint, danger := string(colDim), string(colFaint), string(colError)
-	text, bright := "#D7DAE0", "#E6ECFF"
+	accent, fn := string(colAccent), string(colAssistant)
+	str, num, danger, dim := "#57A773", "#C8933E", "#E05561", "#7A828E"
 
 	s.Document.Margin = mdUint(1)
-	s.Document.Color = mdStr(text)
+	s.Document.Color = nil
+	s.Text = gansi.StylePrimitive{}
 	s.Heading.Color, s.Heading.Bold = mdStr(accent), mdBool(true)
 	for _, h := range []*gansi.StyleBlock{&s.H1, &s.H2, &s.H3, &s.H4, &s.H5, &s.H6} {
 		h.Color, h.Bold = mdStr(accent), mdBool(true)
 		h.BackgroundColor, h.Suffix = nil, ""
 		h.Prefix = "▍ "
 	}
-	s.Text.Color = mdStr(text)
-	s.Strong.Color, s.Strong.Bold = mdStr(bright), mdBool(true)
-	s.Emph.Italic = mdBool(true)
-	s.Code.Color, s.Code.BackgroundColor = mdStr(green), nil
+	s.Strong = gansi.StylePrimitive{Bold: mdBool(true)}
+	s.Emph = gansi.StylePrimitive{Italic: mdBool(true)}
+	s.Code.Color, s.Code.BackgroundColor = mdStr(str), nil
 	s.Code.Prefix, s.Code.Suffix = "", ""
+	s.CodeBlock.Color = nil
 	s.CodeBlock.Margin, s.CodeBlock.Indent = mdUint(1), mdUint(1)
-	s.CodeBlock.Color = mdStr(text)
 	s.Link.Color, s.Link.Underline = mdStr(accent), mdBool(true)
 	s.LinkText.Color = mdStr(accent)
 	s.Item.Color = mdStr(accent)
 	s.Enumeration.Color = mdStr(accent)
-	s.HorizontalRule.Color = mdStr(faint)
+	s.HorizontalRule.Color = mdStr(dim)
 	s.BlockQuote.Color = mdStr(dim)
 	s.CodeBlock.Chroma = &gansi.Chroma{
-		Text:                gansi.StylePrimitive{Color: mdStr(text)},
 		Error:               gansi.StylePrimitive{Color: mdStr(danger)},
 		Comment:             gansi.StylePrimitive{Color: mdStr(dim), Italic: mdBool(true)},
-		CommentPreproc:      gansi.StylePrimitive{Color: mdStr(amber)},
+		CommentPreproc:      gansi.StylePrimitive{Color: mdStr(num)},
 		Keyword:             gansi.StylePrimitive{Color: mdStr(accent)},
 		KeywordReserved:     gansi.StylePrimitive{Color: mdStr(accent)},
-		KeywordNamespace:    gansi.StylePrimitive{Color: mdStr(assistant)},
-		KeywordType:         gansi.StylePrimitive{Color: mdStr(assistant)},
+		KeywordNamespace:    gansi.StylePrimitive{Color: mdStr(fn)},
+		KeywordType:         gansi.StylePrimitive{Color: mdStr(fn)},
 		Operator:            gansi.StylePrimitive{Color: mdStr(dim)},
 		Punctuation:         gansi.StylePrimitive{Color: mdStr(dim)},
-		Name:                gansi.StylePrimitive{Color: mdStr(text)},
-		NameBuiltin:         gansi.StylePrimitive{Color: mdStr(amber)},
+		NameBuiltin:         gansi.StylePrimitive{Color: mdStr(num)},
 		NameTag:             gansi.StylePrimitive{Color: mdStr(danger)},
-		NameAttribute:       gansi.StylePrimitive{Color: mdStr(amber)},
-		NameClass:           gansi.StylePrimitive{Color: mdStr(bright), Bold: mdBool(true)},
-		NameConstant:        gansi.StylePrimitive{Color: mdStr(amber)},
-		NameDecorator:       gansi.StylePrimitive{Color: mdStr(green)},
+		NameAttribute:       gansi.StylePrimitive{Color: mdStr(num)},
+		NameClass:           gansi.StylePrimitive{Bold: mdBool(true)},
+		NameConstant:        gansi.StylePrimitive{Color: mdStr(num)},
+		NameDecorator:       gansi.StylePrimitive{Color: mdStr(str)},
 		NameException:       gansi.StylePrimitive{Color: mdStr(danger)},
-		NameFunction:        gansi.StylePrimitive{Color: mdStr(assistant)},
-		NameOther:           gansi.StylePrimitive{Color: mdStr(text)},
-		Literal:             gansi.StylePrimitive{Color: mdStr(green)},
-		LiteralNumber:       gansi.StylePrimitive{Color: mdStr(amber)},
-		LiteralDate:         gansi.StylePrimitive{Color: mdStr(amber)},
-		LiteralString:       gansi.StylePrimitive{Color: mdStr(green)},
+		NameFunction:        gansi.StylePrimitive{Color: mdStr(fn)},
+		Literal:             gansi.StylePrimitive{Color: mdStr(str)},
+		LiteralNumber:       gansi.StylePrimitive{Color: mdStr(num)},
+		LiteralDate:         gansi.StylePrimitive{Color: mdStr(num)},
+		LiteralString:       gansi.StylePrimitive{Color: mdStr(str)},
 		LiteralStringEscape: gansi.StylePrimitive{Color: mdStr(danger)},
 		GenericDeleted:      gansi.StylePrimitive{Color: mdStr(danger)},
 		GenericEmph:         gansi.StylePrimitive{Italic: mdBool(true)},
-		GenericInserted:     gansi.StylePrimitive{Color: mdStr(green)},
+		GenericInserted:     gansi.StylePrimitive{Color: mdStr(str)},
 		GenericStrong:       gansi.StylePrimitive{Bold: mdBool(true)},
 		GenericSubheading:   gansi.StylePrimitive{Color: mdStr(accent)},
 	}
@@ -94,6 +93,7 @@ func termRenderer(width int) *glamour.TermRenderer {
 			glamour.WithStyles(macStyles()),
 			glamour.WithWordWrap(width),
 			glamour.WithPreservedNewLines(),
+			glamour.WithColorProfile(lipgloss.ColorProfile()),
 		)
 		if err != nil {
 			return nil
