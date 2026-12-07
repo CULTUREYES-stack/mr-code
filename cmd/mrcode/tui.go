@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -10,24 +9,11 @@ import (
 )
 
 var (
-	keywordStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("141")).Bold(true)
-	stringStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("179"))
-	commentStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
 	diffAddStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("114"))
 	diffDelStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
 	tabActive    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("111"))
 	tabInactive  = mutedStyle
-	goKW         = regexp.MustCompile(`\b(func|package|import|return|if|else|for|range|switch|case|type|struct|interface|map|chan|go|defer|select|var|const|break|continue|fallthrough|goto)\b`)
-	goStr        = regexp.MustCompile(`"[^"]*"|` + "`" + `[^` + "`" + `]*` + "`")
-	goComment    = regexp.MustCompile(`//.*$`)
 )
-
-func highlightGo(s string) string {
-	s = goStr.ReplaceAllStringFunc(s, func(m string) string { return stringStyle.Render(m) })
-	s = goComment.ReplaceAllStringFunc(s, func(m string) string { return commentStyle.Render(m) })
-	s = goKW.ReplaceAllStringFunc(s, func(m string) string { return keywordStyle.Render(m) })
-	return s
-}
 
 func colorizeDiff(s string) string {
 	var out strings.Builder

@@ -38,7 +38,6 @@ var (
 	colError     = lipgloss.Color("#FF7A85")
 	colDim       = lipgloss.Color("#5C6370")
 	colFaint     = lipgloss.Color("#3A3F4B")
-	colCode      = lipgloss.Color("#8FD3C7")
 
 	accent         = colAccent
 	userStyle      = lipgloss.NewStyle().Bold(true).Foreground(colUser)
@@ -52,8 +51,6 @@ var (
 	warningStyle   = lipgloss.NewStyle().Foreground(colWarning)
 	accentStyle    = lipgloss.NewStyle().Foreground(colAccent)
 	accentBold     = lipgloss.NewStyle().Bold(true).Foreground(colAccent)
-	codeStyle      = lipgloss.NewStyle().Foreground(colCode)
-	strongStyle    = lipgloss.NewStyle().Bold(true)
 )
 
 type uiEvent struct {

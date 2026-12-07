@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func testModel() model {
@@ -244,7 +245,7 @@ func TestStreamingUsageAndMouseScroll(t *testing.T) {
 	m.streamQueue <- provider.Usage{PromptTokens: 13}
 	m.streamQueue <- turnDoneMsg{}
 	_, next := m.Update(streamMsg(uiEvent{kind: "text", text: "first delta "}))
-	if !strings.Contains(m.transcript, "first delta second delta") || m.viewport.YOffset < 0 {
+	if !strings.Contains(ansi.Strip(m.transcript), "first delta second delta") || m.viewport.YOffset < 0 {
 		t.Fatal("batched deltas were lost or scroll changed")
 	}
 	_, next = m.Update(next())
