@@ -175,13 +175,35 @@ func checkWholeJourney(exe, root string) []verifyResult {
 		fmt.Sprintf("%d project folder(s) in the owner's data area", sessions),
 	})
 
-	// 3. A command that a sandbox should allow still runs.
-	output, err = run("--exec=run test -f a.txt", "--trusted")
-	out = append(out, verifyResult{
-		"an ordinary command runs", err == nil,
-		describe(err, output),
-	})
+	// 3. A real build runs inside the sandbox. This is the check that would have
+	// caught a sandbox that stopped every compiler: `test -f` passed while
+	// `go build` failed, and the owner would have found it instead of this.
+	out = append(out, checkRealBuild(root))
 	return out
+}
+
+// checkRealBuild compiles a small program through the same tool path the agent
+// uses, so the sandbox, the timeout and the evidence are all exercised.
+func checkRealBuild(root string) verifyResult {
+	if _, err := exec.LookPath("go"); err != nil {
+		return verifyResult{"a real build runs", true, "go is not installed here, so nothing to build"}
+	}
+	dir, err := os.MkdirTemp(root, "build-")
+	if err != nil {
+		return verifyResult{"a real build runs", false, err.Error()}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example\n\ngo 1.21\n"), 0600); err != nil {
+		return verifyResult{"a real build runs", false, err.Error()}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0600); err != nil {
+		return verifyResult{"a real build runs", false, err.Error()}
+	}
+	p := &tools.Project{Root: dir, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
+	r, err := p.RunCommand(context.Background(), "go build ./... && echo BUILT", 90*time.Second)
+	if err != nil || !strings.Contains(r.Content, "BUILT") {
+		return verifyResult{"a real build runs", false, describe(err, r.Content)}
+	}
+	return verifyResult{"a real build runs", true, "compiled inside the sandbox"}
 }
 
 // describe turns an error and output into one line the owner can act on.
