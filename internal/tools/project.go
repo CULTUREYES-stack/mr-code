@@ -619,6 +619,11 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	runErr := cmd.Run()
 	evidence := &provider.Execution{Command: command, Status: "passed"}
 	result := agent.ToolResult{Content: output.String(), Execution: evidence}
+	// A command that succeeds quietly must say so. An empty result leaves the
+	// model to fill the silence, and it invents an error that never happened.
+	if runErr == nil && strings.TrimSpace(result.Content) == "" {
+		result.Content = "(no output; the command succeeded)"
+	}
 	if mode != SandboxNone {
 		// Say what protected it, beside the result the owner reads.
 		result.Content = sandboxNote(mode) + "\n" + result.Content
@@ -630,6 +635,11 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	if cmd.ProcessState != nil {
 		code := cmd.ProcessState.ExitCode()
 		evidence.ExitCode = &code
+		// State the exit code with the output, so a quiet success and a quiet
+		// failure cannot be confused by anyone reading the result.
+		if runErr == nil {
+			result.Content += fmt.Sprintf("\n(exit %d)", code)
+		}
 	}
 	if runErr != nil {
 		evidence.Status = "failed"
