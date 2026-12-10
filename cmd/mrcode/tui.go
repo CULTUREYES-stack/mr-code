@@ -9,10 +9,11 @@ import (
 )
 
 var (
-	diffAddStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("114"))
-	diffDelStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
-	tabActive    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("111"))
-	tabInactive  = mutedStyle
+	diffAddStyle  lipgloss.Style
+	diffDelStyle  lipgloss.Style
+	reversedStyle lipgloss.Style
+	tabActive     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("111"))
+	tabInactive   = mutedStyle
 )
 
 func colorizeDiff(s string) string {
@@ -31,22 +32,62 @@ func colorizeDiff(s string) string {
 }
 
 func (m *model) approvalView(width int) string {
+	if m.pending.reply != nil {
+		lines := strings.Split(wrapANSI(ansi.Strip(m.pending.prompt), max(1, width-8)), "\n")
+		page := max(1, m.height/2-2)
+		start := min(m.approvalOffset, max(0, len(lines)-page))
+		body := strings.Join(lines[start:min(len(lines), start+page)], "\n")
+		keys := m.questionInput.View() + "\n" + dimStyle.Render("Enter answers · Esc skips")
+		return screenBox(accentBold.Render("? Question")+"\n"+body+"\n"+keys, width, colAccent)
+	}
+	// The card states what will happen, what will not be touched, and what
+	// cannot be undone. The safe answer is the default: Enter does the
+	// reversible thing, so an owner who does not read it still cannot lose
+	// anything.
 	lines := strings.Split(wrapANSI(ansi.Strip(m.pending.prompt), max(1, width-8)), "\n")
-	page := max(1, m.height/2-2)
+	page := max(1, m.height/2-3)
 	start := min(m.approvalOffset, max(0, len(lines)-page))
 	body := strings.Join(lines[start:min(len(lines), start+page)], "\n")
-	title := warningStyle.Bold(true).Render("⚑ Approval required")
-	border := colWarning
-	keys := accentStyle.Render("[Y]") + " allow once    " + accentStyle.Render("[N]") + " deny once    " + accentStyle.Render("[A]") + " auto (stop asking)"
-	if m.pending.reply != nil {
-		title = accentBold.Render("? Question")
-		border = colAccent
-		keys = m.questionInput.View() + "\n" + dimStyle.Render("Enter answers · Esc skips")
+
+	var facts []string
+	facts = append(facts, dimStyle.Render("Touches:  ")+ansi.Truncate(m.pending.scope, max(8, width-16), "…"))
+	facts = append(facts, dimStyle.Render("Untouched: ")+dimStyle.Render("everything else in this project"))
+	if m.pending.irreversible {
+		facts = append(facts, errorStyle.Render("Cannot be undone. Read the step above before answering."))
+	} else {
+		facts = append(facts, dimStyle.Render("Undo: /undo restores the previous state"))
+	}
+
+	keys := accentStyle.Render("[Enter]") + " no, keep it safe    " +
+		accentStyle.Render("[Y]") + " do it    " +
+		accentStyle.Render("[N]") + " no    "
+	if m.pending.rule != "" {
+		keys += accentStyle.Render("[A]") + " always: " + ansi.Truncate(m.pending.rule, max(8, width/3), "…")
+	} else {
+		keys += dimStyle.Render("[A] not available for this step")
 	}
 	if len(lines) > page {
-		keys += dimStyle.Render("    PgUp/PgDn")
+		keys += dimStyle.Render("   PgUp/PgDn")
 	}
-	return screenBox(title+"\n"+body+"\n"+keys, width, border)
+	title := warningStyle.Bold(true).Render("⚑ " + m.pending.title())
+	card := title + "\n" + body + "\n" + strings.Join(facts, "\n") + "\n" + keys
+	return screenBox(card, width, colWarning)
+}
+
+// title names the step in plain words, so the owner knows what they are
+// approving without reading the whole body.
+func (a *approvalMsg) title() string {
+	switch a.tool {
+	case "edit file":
+		return "Change a file"
+	case "run command":
+		return "Run a command"
+	case "web":
+		return "Reach the network"
+	case "mcp":
+		return "Use a connected tool"
+	}
+	return "Approve a step"
 }
 
 func (m *model) tabBar(width int) string {

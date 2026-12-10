@@ -24,6 +24,9 @@ var ErrTurnLimit = errors.New("agent reached the maximum tool-call rounds")
 // maxStreamRetries re-opens a stalled/dropped model stream before surfacing an error.
 const maxStreamRetries = 2
 
+// snip is how many bytes survive at each end of a trimmed tool result.
+const snip = 2 << 10
+
 func streamBackoff(attempt int) time.Duration {
 	return time.Duration(600*(attempt+1)) * time.Millisecond
 }
@@ -140,7 +143,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		return Turn{}, errors.New("agent tool registry is nil")
 	}
 	messages := append([]provider.Message(nil), history...)
-	messages = append(messages, provider.Message{Role: "user", Content: userText})
+	// An empty instruction is not a message; adding one puts an empty turn in
+	// front of the model and hides the real task during trimming.
+	if strings.TrimSpace(userText) != "" {
+		messages = append(messages, provider.Message{Role: "user", Content: userText})
+	}
 	result := Turn{}
 	save := func() error {
 		result.Messages = messages
@@ -154,10 +161,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	if err := save(); err != nil {
 		return result, err
 	}
-	retried := false
-	driverNote := ""
 	var previousBatch string
-	repeatedBatch := false
 	maxRounds := a.MaxToolRounds
 	if maxRounds <= 0 {
 		maxRounds = defaultMaxToolRounds
@@ -187,10 +191,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			instructions += progress
 		}
-		instructions += driverNote
-		driverNote = ""
 		if a.ContextBytes > 0 {
-			size, start := 0, 0
+			// Cut only at instruction boundaries, so a tool call keeps its result.
+			// The newest instruction always stays: a request without the task asks
+			// the model to work on nothing.
+			size, start := 0, len(messages)
 			for i := len(messages) - 1; i >= 0; i-- {
 				message := messages[i]
 				size += len(message.Content)
@@ -202,14 +207,71 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 						size += len(item)
 					}
 				}
-				if size > a.ContextBytes && start != 0 {
+				if message.Role != "user" || (i > 0 && messages[i-1].Role == "user") {
+					continue
+				}
+				if start == len(messages) {
+					start = i // the newest instruction is never dropped
+				}
+				if size > a.ContextBytes {
 					break
 				}
-				if message.Role == "user" && (i == 0 || messages[i-1].Role != "user") {
-					start = i
+				start = i
+			}
+			request = append([]provider.Message(nil), messages[start:]...)
+			// One turn can still be too large. Shorten the longest results in
+			// place, keeping the instruction and the call/result pairing.
+			size = 0
+			for _, message := range request {
+				size += len(message.Content)
+				for _, call := range message.ToolCalls {
+					size += len(call.Name) + len(call.Arguments)
+				}
+				if message.Replay != nil {
+					for _, item := range message.Replay.Items {
+						size += len(item)
+					}
 				}
 			}
-			request = messages[start:]
+			// Share what is left evenly across the results and hold each result to
+			// its share. The instruction and the call/result pairing stay whole.
+			for pass := 0; size > a.ContextBytes && pass < 8; pass++ {
+				results, fixed := 0, 0
+				for _, message := range request {
+					if message.Role == "tool" {
+						results++
+						continue
+					}
+					fixed += len(message.Content)
+					for _, call := range message.ToolCalls {
+						fixed += len(call.Name) + len(call.Arguments)
+					}
+				}
+				if results == 0 || fixed >= a.ContextBytes {
+					break
+				}
+				share := (a.ContextBytes - fixed) / results
+				if share > 2*snip {
+					share = 2 * snip
+				}
+				size = fixed
+				for i := range request {
+					if request[i].Role != "tool" {
+						continue
+					}
+					content := request[i].Content
+					if len(content) > share {
+						omitted := len(content) - share
+						note := fmt.Sprintf("\n[%d bytes omitted; read a line range or narrow the search]\n", omitted)
+						body := max(0, share-len(note))
+						content = strings.TrimSpace(content[:body/2]) + note + strings.TrimSpace(content[len(content)-(body-body/2):])
+					}
+					request[i].Content = content
+					size += len(content)
+				}
+			}
+		} else {
+			request = messages
 		}
 		if instructions != "" {
 			request = append([]provider.Message{{Role: "system", Content: instructions}}, request...)
@@ -321,12 +383,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			if err != nil || !pending {
 				return result, err
 			}
-			if retried {
-				return result, errors.New("job is still open; see /proof and use /work to resume")
-			}
-			retried = true
-			driverNote = "\n\nThe last reply did not advance the open acceptance checks. Choose a different concrete step or state the exact blocker."
-			continue
+			// The design says the driver never nudges: when the work stalls it
+			// shows the gap and stops. Handing the model a line telling it to try
+			// again is the machinery the owner ruled out, and it buries the gap
+			// in the prompt instead of showing it to the owner.
+			return result, errors.New("job is still open; the next unproven check is shown above and /work resumes from it")
 		}
 		assistantCalls := make([]provider.ToolCall, 0, len(order))
 		for _, idx := range order {
@@ -348,14 +409,12 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				fmt.Fprintf(&batch, "%s:%s\n", call.Name, call.Arguments)
 			}
 			if previousBatch == batch.String() {
-				if repeatedBatch {
-					return result, errors.New("job is still open; model repeated the same tool action")
-				}
-				repeatedBatch = true
-				driverNote = "\n\nThe same tool actions were already attempted without an intervening change. Inspect their recorded results and choose a different step."
-				continue
+				// The same actions again, with nothing changed between them, is a
+				// loop. Stop and say so; do not hand the model a line telling it
+				// to do better, which hides the loop from the owner.
+				return result, errors.New("the model repeated the same actions without a change in between; the work is stopped here, nothing was undone")
 			}
-			repeatedBatch = false
+			previousBatch = batch.String()
 		}
 		messages = append(messages, provider.Message{Role: "assistant", Content: text, ToolCalls: assistantCalls, Replay: replay})
 		resultsStart := len(messages)

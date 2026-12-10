@@ -60,8 +60,8 @@ func newLSPClient(ctx context.Context, args []string, rootPath string, languageI
 		"rootUri":   rootURI,
 		"capabilities": map[string]any{
 			"textDocument": map[string]any{
-				"definition":  map[string]any{"linkSupport": true},
-				"references":  map[string]any{},
+				"definition": map[string]any{"linkSupport": true},
+				"references": map[string]any{},
 			},
 		},
 	}
@@ -288,4 +288,3 @@ func parseLocations(raw json.RawMessage) []lspLocation {
 	}
 	return out
 }
-

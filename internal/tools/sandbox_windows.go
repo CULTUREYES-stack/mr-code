@@ -2,19 +2,17 @@
 
 package tools
 
-import (
-	"os/exec"
-)
+import "os/exec"
 
-// sandboxCommand is a no-op on Windows. There is no in-process file sandbox for
-// Windows in Mr. Code; a restricted token / job-object isolation is not implemented.
-// Commands run with the owner's account permissions. For real isolation, use
-// --sandbox-image=IMAGE (a local Docker/Podman container). The doctor and the
-// approval prompt state this plainly rather than implying a sandbox that is not
-// there.
-func sandboxCommand(cmd *exec.Cmd, projectRoot string) {
-	if cmd == nil {
-		return
-	}
-	cmd.SysProcAttr = nil
+// wrapNative reports the truth on Windows: there is no in-process file sandbox
+// yet, so a command runs with the owner's account. The note beside the approval
+// says exactly that. Real isolation on Windows is `--sandbox-image`, which is a
+// container and behaves like every other system.
+//
+// This is a gap, not a decision. It is listed as not built until a native
+// restricted-process sandbox exists.
+func wrapNative(cmd *exec.Cmd, projectRoot string) SandboxMode {
+	_ = cmd
+	_ = projectRoot
+	return SandboxNone
 }

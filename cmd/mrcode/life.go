@@ -28,21 +28,23 @@ func (m *model) doctorReport() string {
 	if term := os.Getenv("TERM_PROGRAM"); term != "" {
 		checks = append(checks, "Terminal: "+term)
 	}
+	// The sandbox is on by default, so doctor states which one is actually
+	// protecting commands rather than telling the owner to switch it on.
 	switch runtime.GOOS {
 	case "darwin":
 		if _, err := exec.LookPath("sandbox-exec"); err == nil {
-			checks = append(checks, "Sandbox: sandbox-exec available (enable with MRCODE_SANDBOX=1)")
+			checks = append(checks, "Sandbox: on by default — writes limited to the project, network closed")
 		} else {
-			checks = append(checks, "Sandbox: sandbox-exec not found")
+			checks = append(checks, "Sandbox: none — sandbox-exec not found; commands run with your full account")
 		}
 	case "linux":
 		if _, err := exec.LookPath("bwrap"); err == nil {
-			checks = append(checks, "Sandbox: bubblewrap available")
+			checks = append(checks, "Sandbox: on by default — project writable, rest read-only, network closed")
 		} else {
-			checks = append(checks, "Sandbox: bubblewrap not installed — commands run unsandboxed")
+			checks = append(checks, "Sandbox: none — install bubblewrap (bwrap) to isolate commands")
 		}
 	case "windows":
-		checks = append(checks, "Sandbox: none on Windows — commands run with your account; use --sandbox-image for isolation")
+		checks = append(checks, "Sandbox: none on Windows yet — use --sandbox-image=IMAGE for a container")
 	}
 	if git, err := exec.LookPath("git"); err == nil {
 		checks = append(checks, "Git: "+git)

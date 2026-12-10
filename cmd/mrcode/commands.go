@@ -1,0 +1,848 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// runCommand handles a line that starts with a slash and returns the next
+// command, or nil when the line was not a command. It is separate from Update so
+// the event loop and the commands are not one function doing two jobs.
+func (m *model) runCommand(text string) (*model, tea.Cmd) {
+	if !strings.HasPrefix(text, "/") {
+		// Not a command: the caller carries on with it as a request.
+		return nil, nil
+	}
+	parts := strings.Fields(text)
+	command := strings.TrimPrefix(parts[0], "/")
+	switch command {
+	case "cancel":
+		if m.cancelTurn != nil {
+			m.cancelTurn()
+			m.cancelRequested = true
+			m.status = "Cancelling · Ctrl+C exits"
+		} else {
+			m.addBlock("notice", "Cancel", "There is no active turn.")
+		}
+		return m, nil
+	case "resume", "sessions":
+		if command == "resume" && len(parts) > 1 {
+			if len(parts) != 2 {
+				m.addBlock("notice", "Resume", "Use /resume, /resume latest, or /resume <session ID>.")
+				return m, nil
+			}
+			if m.busy {
+				m.addBlock("notice", "Resume", "Finish or cancel the current turn before switching conversations.")
+				return m, nil
+			}
+			if parts[1] == "latest" {
+				parts = parts[:1]
+			}
+			if err := m.resume(parts[1:]...); err != nil {
+				m.addBlock("notice", "Resume", err.Error())
+			}
+			return m, nil
+		}
+		sessions, err := m.savedSessions()
+		if err != nil || len(sessions) == 0 {
+			body := "Your conversations will appear here after you send a message."
+			if err != nil {
+				body = err.Error()
+			}
+			m.addBlock("notice", "Sessions", body)
+			return m, nil
+		}
+		m.extensionChoices = nil
+		for _, session := range sessions {
+			detail := session.updated.Local().Format("Jan 2, 2006 at 15:04")
+			if session.preview != "" {
+				detail = session.preview + " · " + detail
+			}
+			if filepath.Base(m.sessionPath) == session.id+".json" {
+				detail += " · current"
+			}
+			m.extensionChoices = append(m.extensionChoices, extensionChoice{name: session.id, detail: detail})
+		}
+		return m, m.enterPicker(5)
+	case "context":
+		body := fmt.Sprintf("Workspace: %s\nModel: %s\nSaved messages in context: %d", m.root, m.modelName, len(m.messages))
+		if m.blueprintLocked {
+			body += "\nLocked blueprint is included."
+		}
+		if m.activeSkill != "" {
+			body += "\nA selected skill is included."
+		}
+		if m.lastPromptTokens > 0 {
+			body += fmt.Sprintf("\nLast reported prompt: %d tokens", m.lastPromptTokens)
+		}
+		m.addBlock("notice", "Context", body)
+		return m, nil
+	case "permissions":
+		body := "Project reads are scoped to " + m.root + ".\nMCP tool calls ask for approval."
+		trusted := m.project != nil && m.project.TrustedEdits
+		if trusted {
+			body += "\nTrusted mode permits direct file edits."
+		} else {
+			body += "\nDirect file edits ask for approval."
+		}
+		if m.project != nil && m.project.SandboxImage != "" {
+			body += "\nShell commands use Docker without network access."
+			if trusted {
+				body += " Trusted mode permits those commands without a prompt."
+			} else {
+				body += " Commands ask for approval."
+			}
+		} else {
+			body += "\nShell commands ask for approval and run with your OS account’s permissions."
+		}
+		m.addBlock("notice", "Permissions", body)
+		return m, nil
+	case "update":
+		if m.updateInstalled {
+			m.addBlock("notice", "Update installed", "Type /quit and start mrcode again.")
+			return m, nil
+		}
+		if len(parts) == 1 {
+			m.addBlock("notice", "Update", "Checking for the latest release…")
+			return m, func() tea.Msg { return checkUpdate(true) }
+		}
+		if len(parts) != 2 || parts[1] != "install" {
+			m.addBlock("notice", "Update", "Use /update to check or /update install to install the latest release.")
+			return m, nil
+		}
+		if m.busy {
+			m.addBlock("notice", "Update", "Finish or cancel the current turn before installing an update.")
+			return m, nil
+		}
+		if runtime.GOOS == "windows" {
+			m.addBlock("notice", "Update", "Close Mr. Code and follow the Windows update instructions at "+installGuide)
+			return m, nil
+		}
+		executable, err := os.Executable()
+		if err != nil {
+			m.addBlock("notice", "Update failed", err.Error())
+			return m, nil
+		}
+		return m, tea.ExecProcess(exec.Command(executable, "update"), func(err error) tea.Msg { return updateInstalledMsg{err} })
+	case "rewind":
+		if m.busy {
+			m.status = "Stop or finish the current turn first"
+			return m, nil
+		}
+		switch {
+		case len(parts) == 2 && parts[1] == "chat":
+			for i := len(m.messages) - 1; i >= 0; i-- {
+				if m.messages[i].Role != "user" {
+					continue
+				}
+				if i == 0 {
+					m.addBlock("notice", "Rewind chat", "Use /clear to start over. The saved session remains on disk.")
+					return m, nil
+				}
+				draft := m.messages[i].Content
+				path := m.sessionPath
+				m.sessionPath = ""
+				if err := m.saveSession(m.messages[:i]); err != nil {
+					m.sessionPath = path
+					m.addBlock("notice", "Rewind chat", err.Error())
+					return m, nil
+				}
+				m.messages = m.messages[:i]
+				m.restoreTranscript()
+				m.input.SetValue(draft)
+				m.input.CursorEnd()
+				m.addBlock("notice", "Chat rewound", "Files are unchanged. The previous conversation remains saved.")
+				return m, nil
+			}
+			m.addBlock("notice", "Rewind chat", "No earlier prompt to rewind to.")
+		case len(parts) == 2 && parts[1] == "code":
+			body, err := m.project.Rewind(false, "")
+			if err != nil {
+				body = err.Error()
+			}
+			m.addBlock("notice", "File history", body)
+		default:
+			m.addBlock("notice", "Rewind", "Use /rewind chat to open the last prompt as a draft, or /rewind code to preview a file undo.")
+		}
+		return m, nil
+	case "handoff", "import":
+		if m.busy {
+			m.status = "Stop or finish the current turn first"
+			return m, nil
+		}
+		if command == "handoff" {
+			body, err := m.exportHandoff()
+			if err != nil {
+				body = err.Error()
+			}
+			m.addBlock("notice", "Project handoff", body)
+			return m, nil
+		}
+		arg := strings.TrimSpace(strings.TrimPrefix(text, "/import"))
+		if arg == "" {
+			home, _ := os.UserHomeDir()
+			configDir, _ := os.UserConfigDir()
+			if configDir == "" {
+				configDir = filepath.Join(home, ".config")
+			}
+			var found []string
+			if data, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json")); err == nil {
+				var s struct{ Model string }
+				if json.Unmarshal(data, &s) == nil && s.Model != "" {
+					found = append(found, "Claude Code: model="+s.Model)
+				}
+			}
+			if data, err := os.ReadFile(filepath.Join(configDir, "opencode", "opencode.json")); err == nil {
+				var s struct{ Model string }
+				if json.Unmarshal(data, &s) == nil && s.Model != "" {
+					found = append(found, "OpenCode: model="+s.Model)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(m.root, "CLAUDE.md")); err == nil {
+				found = append(found, "CLAUDE.md found")
+			}
+			if _, err := os.Stat(filepath.Join(m.root, "AGENTS.md")); err == nil {
+				found = append(found, "AGENTS.md found")
+			}
+			if len(found) == 0 {
+				found = append(found, "No settings found from other agents.")
+			}
+			m.addBlock("notice", "Import", strings.Join(found, "\n")+"\n\nUse /connect, /model, /mcps to set these up. Use /import <path> to import a handoff file.")
+			return m, nil
+		}
+		body, err := m.importHandoff(arg)
+		if err != nil {
+			body = err.Error()
+		}
+		m.addBlock("notice", "Project handoff", body)
+		return m, nil
+	case "trust":
+		answer := strings.TrimSpace(strings.TrimPrefix(text, "/trust"))
+		switch answer {
+		case "yes":
+			if err := m.setTrust(true); err != nil {
+				m.addBlock("notice", "Trust", err.Error())
+				return m, nil
+			}
+			m.projectTrusted = true
+			m.addBlock("notice", "Trust", "Project trusted. Its instruction files and hooks will load on the next turn.")
+		case "no":
+			if err := m.setTrust(false); err != nil {
+				m.addBlock("notice", "Trust", err.Error())
+				return m, nil
+			}
+			m.projectTrusted = false
+			m.addBlock("notice", "Trust", "Project not trusted. Instruction files and hooks stay unloaded. Use /trust yes to change.")
+		default:
+			m.addBlock("notice", "Trust", "Use /trust yes or /trust no.")
+		}
+		return m, nil
+	case "auto":
+		arg := ""
+		if len(parts) > 1 {
+			arg = strings.ToLower(parts[1])
+		}
+		switch arg {
+		case "on", "yes", "true":
+			m.setAutoMode(true)
+			m.addBlock("notice", "Auto mode", "On — Mr. Code proceeds without asking. /auto off to stop.")
+		case "off", "no", "false":
+			m.setAutoMode(false)
+			m.addBlock("notice", "Auto mode", "Off — approvals are back.")
+		default:
+			state := "off"
+			if m.autoMode {
+				state = "on"
+			}
+			m.addBlock("notice", "Auto mode", "Currently "+state+". Use /auto on or /auto off.")
+		}
+		return m, nil
+	case "rules":
+		if len(parts) == 1 {
+			m.addBlock("notice", "Approval rules", m.rulesDisplay())
+			return m, nil
+		}
+		if parts[1] == "remove" && len(parts) >= 4 {
+			if m.removeRule(parts[2], strings.Join(parts[3:], " ")) {
+				m.addBlock("notice", "Rule removed", parts[2]+" → removed")
+			} else {
+				m.addBlock("notice", "Rule remove", "No matching rule found.")
+			}
+			return m, nil
+		}
+		if parts[1] == "add" && len(parts) >= 4 {
+			action := "allow"
+			if len(parts) >= 5 {
+				action = parts[4]
+			}
+			m.addRule(parts[2], strings.Join(parts[3:], " "), action)
+			m.addBlock("notice", "Rule added", parts[2]+" → "+action)
+			return m, nil
+		}
+		m.addBlock("notice", "Approval rules", "Use /rules to view, /rules add <tool> <pattern> <allow|deny>, /rules remove <tool> <pattern>.")
+		return m, nil
+	case "fork":
+		if m.busy {
+			m.status = "Stop or finish the current turn first"
+			return m, nil
+		}
+		if err := m.saveSession(m.messages); err != nil {
+			m.addBlock("notice", "Fork failed", err.Error())
+			return m, nil
+		}
+		oldPath := m.sessionPath
+		m.sessionPath = ""
+		m.messages = append([]provider.Message(nil), m.messages...)
+		m.addBlock("notice", "Session forked", "Original session preserved. This copy can diverge independently.")
+		logEvent("session", fmt.Sprintf("forked from %s", oldPath), nil)
+		return m, nil
+	case "rename":
+		name := strings.TrimSpace(strings.TrimPrefix(text, "/rename"))
+		if name == "" {
+			m.addBlock("notice", "Rename", "Use /rename <name> to name this session.")
+			return m, nil
+		}
+		if m.sessionPath != "" {
+			metaPath := strings.TrimSuffix(m.sessionPath, ".json") + ".name"
+			writeState(metaPath, []byte(name), false)
+		}
+		m.addBlock("notice", "Session renamed", name)
+		return m, nil
+	case "todo":
+		if data, err := os.ReadFile(filepath.Join(m.stateDir, "todo.md")); err == nil && len(data) > 0 {
+			m.addBlock("notice", "Task list", string(data))
+		} else {
+			m.addBlock("notice", "Task list", "No task list yet. Ask Mr. Code to create one with the todo_list tool.")
+		}
+		return m, nil
+	case "memory":
+		action := strings.TrimSpace(strings.TrimPrefix(text, "/memory"))
+		memFile := filepath.Join(m.stateDir, "memory.md")
+		if action == "" || action == "show" {
+			data, err := os.ReadFile(memFile)
+			if err != nil || len(data) == 0 {
+				m.addBlock("notice", "Memory", "No project memory yet. Use /memory add <entry> to record a decision.")
+				return m, nil
+			}
+			m.addBlock("notice", "Memory", string(data))
+			return m, nil
+		}
+		if strings.HasPrefix(action, "add ") {
+			entry := strings.TrimPrefix(action, "add ")
+			f, err := os.OpenFile(memFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+			if err != nil {
+				m.addBlock("notice", "Memory", err.Error())
+				return m, nil
+			}
+			defer f.Close()
+			fmt.Fprintf(f, "- %s (%s)\n", entry, time.Now().Local().Format("2006-01-02 15:04"))
+			m.addBlock("notice", "Memory saved", entry)
+			return m, nil
+		}
+		m.addBlock("notice", "Memory", "Use /memory show to view, or /memory add <entry> to save.")
+		return m, nil
+	case "settings":
+		info := fmt.Sprintf("Version: %s\nModel: %s\nProvider: %s\nWorkspace: %s\nInline: %t\nGuided: %t", version, m.modelName, m.baseURL, m.root, m.inline, m.guided)
+		if m.blueprintLocked {
+			info += "\nBlueprint: locked"
+		}
+		info += "\nState: " + m.stateDir
+		rules := m.loadRules()
+		if len(rules) > 0 {
+			info += fmt.Sprintf("\nRules: %d saved", len(rules))
+		}
+		m.addBlock("notice", "Settings", info)
+		return m, nil
+	case "theme":
+		name := strings.TrimSpace(strings.TrimPrefix(text, "/theme"))
+		if name == "" {
+			name = "dark"
+		}
+		m.addBlock("notice", "Theme", m.applyTheme(name))
+		return m, nil
+	case "mouse":
+		m.mouseOn = !m.mouseOn
+		if m.stateDir != "" {
+			value := "off"
+			if m.mouseOn {
+				value = "on"
+			}
+			writeState(filepath.Join(m.stateDir, "mouse"), []byte(value), false)
+		}
+		if m.mouseOn {
+			m.addBlock("notice", "Mouse", "ON — wheel scrolls. To select text, use your terminal's select (Option/Shift+drag) or turn mouse off with /mouse.")
+			return m, func() tea.Msg { return tea.EnableMouseCellMotion() }
+		}
+		m.addBlock("notice", "Mouse", "OFF — select and copy text natively. Scroll with PgUp/PgDn. /copy copies the last reply.")
+		return m, func() tea.Msg { return tea.DisableMouse() }
+	case "tui":
+		m.inline = !m.inline
+		mode := "Fullscreen"
+		if m.inline {
+			mode = "Scrollback"
+		}
+		if m.stateDir != "" {
+			writeState(filepath.Join(m.stateDir, "tui-mode"), []byte(mode), false)
+		}
+		m.addBlock("notice", "Display mode", mode+"\nApplied on next launch.")
+		return m, nil
+	case "doctor":
+		m.addBlock("notice", "Diagnostics", m.doctorReport())
+		return m, nil
+	case "copy":
+		m.copyLastResponse()
+		return m, nil
+	case "undo", "redo":
+		if m.busy {
+			m.status = "Stop or finish the current turn first"
+			return m, nil
+		}
+		confirm := ""
+		if len(parts) > 1 {
+			confirm = parts[1]
+		}
+		body, err := m.project.Rewind(command == "redo", confirm)
+		if err != nil {
+			body = err.Error()
+		} else if confirm != "" {
+			m.messages = append(m.messages, provider.Message{Role: "user", Content: "Workspace change made by the owner: " + body + ". Inspect the current file before further edits."})
+			if err := m.saveSession(m.messages); err != nil {
+				body += "\nSession note could not be saved: " + err.Error()
+			}
+		}
+		m.addBlock("notice", "File history", body)
+		return m, nil
+	case "tab", "tabs":
+		m.initTabs()
+		if command == "tabs" || len(parts) == 1 {
+			var items []string
+			for i, t := range m.tabs {
+				marker := " "
+				if i == m.tabIndex {
+					marker = "*"
+				}
+				preview := "empty"
+				if len(t.messages) > 0 {
+					preview = t.messages[0].Content
+					if len(preview) > 40 {
+						preview = preview[:40] + "..."
+					}
+				}
+				items = append(items, fmt.Sprintf("%s %d. %s", marker, i+1, preview))
+			}
+			m.addBlock("notice", "Tabs", fmt.Sprintf("%d tab(s)\n%s", len(m.tabs), strings.Join(items, "\n")))
+			return m, nil
+		}
+		if m.busy {
+			m.status = "Stop or finish the current turn first"
+			return m, nil
+		}
+		switch parts[1] {
+		case "new":
+			m.newTab()
+		case "close":
+			m.closeTab(m.tabIndex)
+		default:
+			var n int
+			if _, scanErr := fmt.Sscanf(parts[1], "%d", &n); scanErr == nil {
+				m.switchTab(n - 1)
+			} else {
+				m.addBlock("notice", "Tab", "Use /tab new, /tab <number>, /tab close, or /tabs.")
+			}
+		}
+		return m, nil
+	case "helper":
+		if len(parts) < 3 {
+			m.addBlock("notice", "Helper", "Use /helper <model-id> <task> to start a sub-agent for a specific piece of work.")
+			return m, nil
+		}
+		modelID := parts[1]
+		if modelID == "" {
+			m.addBlock("notice", "Helper", "Set a helper model ID first.")
+			return m, nil
+		}
+		task := strings.Join(parts[2:], " ")
+		m.addBlock("notice", "Helper started", modelID+" · "+task)
+		return m, m.startHelper(modelID, task)
+	case "judge", "team":
+		if command == "team" {
+			msg := "Worker: " + m.modelName
+			if len(m.judgeModels) == 0 {
+				msg += "\nNo judges active. Use /judge <model-id> to add one."
+			} else {
+				for _, j := range m.judgeModels {
+					msg += "\nJudge: " + j
+				}
+			}
+			m.addBlock("notice", "Team", msg)
+			return m, nil
+		}
+		if m.busy || m.client == nil {
+			m.status = "Stop the current turn or connect a provider first"
+			return m, nil
+		}
+		if len(parts) == 1 {
+			m.addBlock("notice", "Judge", "Use /judge <model-id> to add a judge, or /judge off to remove all judges.")
+			return m, nil
+		}
+		if parts[1] == "off" {
+			m.judgeModels = nil
+			m.addBlock("notice", "Judge", "All judges removed.")
+			return m, nil
+		}
+		modelID := strings.Join(parts[1:], " ")
+		if m.modelName == "" {
+			m.addBlock("notice", "Judge", "Set a worker model first with /model <id>.")
+			return m, nil
+		}
+		if modelID == m.modelName {
+			m.addBlock("notice", "Judge", "The judge model must be different from the worker.")
+			return m, nil
+		}
+		for _, existing := range m.judgeModels {
+			if existing == modelID {
+				m.addBlock("notice", "Judge", modelID+" is already a judge.")
+				return m, nil
+			}
+		}
+		m.judgeModels = append(m.judgeModels, modelID)
+		m.addBlock("notice", "Judge", "Added judge: "+modelID+"\n"+fmt.Sprintf("%d judge(s) active. The team will judge after each tool action.", len(m.judgeModels)))
+		return m, nil
+	case "mode":
+		switch {
+		case len(parts) == 1:
+			mode := "Developer"
+			if m.guided {
+				mode = "Guided"
+			}
+			m.addBlock("notice", "Working mode", mode+" · /mode guided or /mode developer")
+		case len(parts) == 2 && (parts[1] == "guided" || parts[1] == "developer"):
+			if m.busy {
+				m.status = "Stop or finish the current turn first"
+				return m, nil
+			}
+			if err := writeState(filepath.Join(m.stateDir, "mode"), []byte(parts[1]), false); err != nil {
+				m.addBlock("notice", "Working mode", err.Error())
+				return m, nil
+			}
+			m.guided = parts[1] == "guided"
+			help := "Send a prompt to work directly. Use /discuss for read-only investigation."
+			if m.guided {
+				help = "Talk through your idea here. Use /plan to draft, /lock draft to approve, and /work to build."
+			}
+			m.addBlock("notice", "Working mode", help)
+		default:
+			m.addBlock("notice", "Working mode", "Use /mode guided or /mode developer.")
+		}
+		return m, nil
+	case "work", "goal", "discuss", "plan", "btw":
+		return m.runTaskCommand(command, text)
+	case "proof", "tasks", "fresh":
+		if m.busy {
+			m.status = "Stop or finish the current turn first"
+			return m, nil
+		}
+		// The one evaluator: the same answer the header and the cards read.
+		if !m.blueprintLocked {
+			m.addBlock("notice", "Job", "Open · no blueprint is locked; use /plan and approve the card, or /lock to take a snapshot")
+			return m, nil
+		}
+		board, err := m.evaluateSpec(context.Background(), m.readSpec())
+		if err != nil {
+			m.addBlock("notice", "Job", err.Error())
+			return m, nil
+		}
+		m.board = board
+		body := strings.TrimSpace(board.Summary() + "\n\n" + board.Details)
+		if command != "fresh" {
+			m.addBlock("notice", "Job", body)
+			return m, nil
+		}
+		note := strings.TrimSpace(strings.TrimPrefix(text, "/fresh"))
+		if note == "" {
+			m.addBlock("notice", "Fresh context", "Use /fresh <what to carry forward>. The old session stays on disk.")
+			return m, nil
+		}
+		fresh := []provider.Message{{Role: "user", Content: "Context carried forward by the owner:\n" + note + "\n\n" + body}}
+		previous := m.sessionPath
+		m.sessionPath = ""
+		if err := m.saveSession(fresh); err != nil {
+			m.sessionPath = previous
+			m.addBlock("notice", "Session could not be saved", err.Error())
+			return m, nil
+		}
+		m.messages = fresh
+		m.blocks = nil
+		m.inlinePrinted = 0
+		m.addBlock("notice", "Fresh context", note+"\n\n"+body)
+		return m, nil
+	case "review":
+		if m.busy || m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
+			m.status = "Connect a provider and finish the current turn before review"
+			return m, nil
+		}
+		m.busy = true
+		m.reviewing = true
+		m.status = "Reviewing"
+		reviewModel := m.reviewModel
+		if reviewModel == "" {
+			reviewModel = m.modelName
+		}
+		m.status = "Waiting for review · " + reviewModel
+		return m, m.runTurn("Review the current diff against the locked blueprint and project instructions. Report concrete findings with paths and line numbers. Cite recorded command outcomes as evidence. Distinguish what passed from what has not been verified.")
+	case "diff":
+		diff, err := m.projectDiff(context.Background())
+		if err != nil {
+			m.addBlock("notice", "Project diff", err.Error())
+		} else if len(diff) == 0 {
+			m.addBlock("notice", "Project diff", "No Git changes.")
+		} else {
+			m.addBlock("notice", "Project diff", diff)
+		}
+		return m, nil
+	case "lock", "unlock":
+		if m.busy {
+			m.status = "Stop or finish the current turn first"
+			return m, nil
+		}
+		guard, err := m.lockWork()
+		if err != nil {
+			m.addBlock("notice", "Blueprint", err.Error())
+			return m, nil
+		}
+		defer guard.Close()
+		path := filepath.Join(m.stateDir, "blueprint.md")
+		if command == "unlock" {
+			err = os.Remove(path)
+			if err == nil || errors.Is(err, os.ErrNotExist) {
+				m.blueprintLocked = false
+				m.addBlock("notice", "Blueprint unlocked", "Use /lock to take a new snapshot.")
+				return m, nil
+			}
+		} else {
+			names := []string{"REQUIREMENTS.md", "DESIGN.md", "TASKS.md"}
+			file := strings.TrimSpace(strings.TrimPrefix(text, "/lock"))
+			var body []byte
+			if file == "draft" {
+				names = []string{"Reviewed draft"}
+				body, err = os.ReadFile(filepath.Join(m.stateDir, "blueprint-draft.md"))
+				if errors.Is(err, os.ErrNotExist) {
+					err = errors.New("use /plan to prepare a draft before locking it")
+				}
+			} else {
+				if file != "" {
+					names = []string{file}
+				}
+				var root *os.Root
+				root, err = os.OpenRoot(m.root)
+				if err == nil {
+					var source string
+					source, err = projectText(root, names, false)
+					root.Close()
+					body = []byte(source)
+				}
+			}
+			if err == nil {
+				// Re-locking replaces the snapshot: an owner who unlocks,
+				// revises, and locks again must not hit "file exists".
+				err = writeState(path, body, false)
+			}
+			if err == nil {
+				m.blueprintLocked = true
+				m.draftReady = false
+				j, _ := m.loadJob()
+				if j != nil {
+					m.jobStep = j.roadLabel()
+				}
+				m.addBlock("notice", "Blueprint locked", strings.Join(names, "\n"))
+				return m, nil
+			}
+			if errors.Is(err, os.ErrExist) {
+				m.blueprintLocked = true
+				err = errors.New("a blueprint is already locked; use /unlock to replace it")
+			}
+		}
+		m.addBlock("notice", "Blueprint", err.Error())
+		return m, nil
+	case "open":
+		index := 0
+		if len(parts) > 1 {
+			fmt.Sscanf(parts[1], "%d", &index)
+		}
+		m.addBlock("notice", "Pasted text", m.openPaste(index))
+		return m, nil
+	case "stop":
+		if m.workerRunning {
+			m.stopWorker("/stop")
+			return m, nil
+		}
+		if m.cancelTurn != nil {
+			m.cancelTurn()
+			m.cancelRequested = true
+			m.status = "Cancelling · Ctrl+C exits"
+		} else {
+			m.addBlock("notice", "Stop", "Nothing is running.")
+		}
+		return m, nil
+	case "state":
+		m.addBlock("notice", "State", m.stateReport())
+		return m, nil
+	case "start":
+		m.addBlock("notice", "Where things stand", m.startSession())
+		return m, nil
+	case "connect":
+		if m.busy || m.checking {
+			m.status = "Wait for the active request before changing the API connection"
+			return m, nil
+		}
+		kind, browser := "custom", false
+		if len(parts) > 1 {
+			kind = strings.ToLower(parts[1])
+		}
+		if len(parts) == 3 && kind == "openrouter" && parts[2] == "browser" {
+			browser = true
+		} else if len(parts) > 2 {
+			m.addBlock("notice", "Providers", "Use /providers to see supported shortcuts.")
+			return m, nil
+		}
+		return m, m.startConnection(kind, browser)
+	case "remember":
+		if m.client == nil || m.checking {
+			m.addBlock("notice", "Provider", "Connect a provider first.")
+			return m, nil
+		}
+		if m.apiKey == "" {
+			m.addBlock("notice", "Provider", "The endpoint and model are saved separately. There is no credential to remember.")
+			return m, nil
+		}
+		_, err := providerKeychain(m.providerCredentialDir(m.baseURL), &providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol})
+		if err != nil {
+			m.addBlock("notice", "Provider", err.Error())
+		} else {
+			m.addBlock("notice", "Provider saved", "This project will reload the credential from the system credential store. Environment credentials take precedence.")
+		}
+		return m, nil
+	case "status", "usage":
+		endpoint, _ := url.Parse(m.baseURL)
+		host := ""
+		if endpoint != nil {
+			host = endpoint.Host
+		}
+		usage := fmt.Sprintf("%d input tokens · %d output tokens reported this run", m.promptTokens, m.outputTokens)
+		if m.hasCost {
+			usage += fmt.Sprintf(" · $%.4f reported cost", m.reportedCost)
+		}
+		if limit := m.contextLimits[m.modelName]; limit > 0 && m.lastPromptTokens > 0 {
+			usage += fmt.Sprintf("\nLatest prompt: %d of %d context tokens before the reply", m.lastPromptTokens, limit)
+		}
+		release := version
+		if m.updateVersion != "" {
+			release += " · update " + m.updateVersion + " available · type /update"
+		}
+		reviewModel := m.reviewModel
+		if reviewModel == "" {
+			reviewModel = m.modelName
+		}
+		statusBlock := fmt.Sprintf("API %s\nProvider %s\nModel %s\nReview model %s\nMr. Code %s\n%s", m.apiStatus, host, m.modelName, reviewModel, release, usage)
+		if len(m.modelCatalog) > 0 && !m.catalogUpdated.IsZero() {
+			statusBlock += fmt.Sprintf("\n%d models · updated %s", len(m.modelCatalog), m.catalogUpdated.Local().Format("15:04"))
+		}
+		m.addBlock("notice", "API and version", statusBlock)
+		return m, nil
+	case "help":
+		var lines []string
+		for _, c := range slashCommands {
+			lines = append(lines, fmt.Sprintf("/%-10s %s", c.Name, c.Description))
+		}
+		m.addBlock("notice", "Commands", strings.Join(lines, "\n")+"\n\nEnter sends · Ctrl+J adds a line · Ctrl+C cancels/quits · PgUp/PgDn scroll · Ctrl+L latest")
+		return m, nil
+	case "model", "models", "providers":
+		if command == "providers" || len(parts) == 1 {
+			if m.busy || m.checking {
+				m.status = "Wait for the active request before choosing a model"
+				return m, nil
+			}
+			return m, m.enterPicker(1)
+		}
+		if len(parts) >= 2 && parts[1] == "review" {
+			if len(parts) != 3 || m.client == nil || m.busy || m.checking {
+				m.addBlock("notice", "Review model", "With a provider connected and idle, use /model review <id> or /model review default.")
+				return m, nil
+			}
+			previous := m.reviewModel
+			m.reviewModel = parts[2]
+			if m.reviewModel == "default" {
+				m.reviewModel = ""
+			}
+			if err := m.saveProvider(); err != nil {
+				m.reviewModel = previous
+				m.addBlock("notice", "Provider settings", err.Error())
+			} else {
+				m.addBlock("notice", "Review model", parts[2])
+			}
+			return m, nil
+		}
+		if len(parts) == 2 && parts[1] != "list" {
+			if m.busy || m.checking {
+				m.status = "Wait for the active request before switching models"
+				return m, nil
+			}
+			m.selectModel(parts[1])
+		} else {
+			filter := ""
+			if len(parts) > 2 {
+				filter = strings.ToLower(strings.Join(parts[2:], " "))
+			}
+			var matches []string
+			for _, id := range m.models {
+				if strings.Contains(strings.ToLower(id), filter) {
+					matches = append(matches, id)
+				}
+			}
+			m.addBlock("notice", "Models", fmt.Sprintf("Active: %s · %d matches. /model list [filter] searches. /model <id> selects.\n%s", m.modelName, len(matches), strings.Join(matches[:min(len(matches), 40)], "\n")))
+		}
+		return m, nil
+	case "skill", "skills":
+		browse := len(parts) == 1 || parts[1] == "browse"
+		if len(parts) == 1 {
+			parts = append(parts, "browse")
+		}
+		body, err := m.skills(parts)
+		if err != nil {
+			body = err.Error()
+		} else if browse {
+			return m, m.enterPicker(3)
+		}
+		m.addBlock("notice", "Skills", body)
+		return m, nil
+	case "mcp", "mcps":
+		return m, m.mcpCommand(text)
+	default:
+		message := "No command /" + command + ". Type / to browse available commands."
+		if len(command) >= 2 {
+			var matches []string
+			for _, candidate := range slashCommands {
+				if strings.HasPrefix(candidate.Name, command[:2]) {
+					matches = append(matches, "/"+candidate.Name)
+				}
+			}
+			if len(matches) != 0 {
+				message += " Try " + strings.Join(matches, ", ") + "."
+			}
+		}
+		m.addBlock("notice", "Unknown command", message)
+		return m, nil
+	}
+}

@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -29,7 +31,9 @@ func (p *Project) Workspace(ctx context.Context) string {
 		buf.max = 4 << 20
 		cmd.Stdout = &buf
 		if err := cmd.Run(); err != nil || buf.truncated {
-			return ""
+			// No Git history here: fingerprint the files themselves, so a new
+			// project can still record and verify its evidence.
+			return p.filesDigest(ctx)
 		}
 		output := buf.String()
 		fmt.Fprintf(hash, "%d:", len(output))
@@ -63,6 +67,44 @@ func (p *Project) Workspace(ctx context.Context) string {
 			return ""
 		}
 		total += n
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil))
+}
+
+// filesDigest fingerprints the project files when Git has nothing to compare.
+// It answers the same question: has anything changed since the evidence ran?
+func (p *Project) filesDigest(ctx context.Context) string {
+	hash := sha256.New()
+	var total int64
+	err := filepath.WalkDir(p.Root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() && path != p.Root && (isSkippedDir(d.Name()) || d.Name() == ".git") {
+			return filepath.SkipDir
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !d.Type().IsRegular() || isSecret(path) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || total+info.Size() > 8<<20 {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		total += int64(len(data))
+		rel, _ := filepath.Rel(p.Root, path)
+		fmt.Fprintf(hash, "%s:%d:", rel, len(data))
+		hash.Write(data)
+		return nil
+	})
+	if err != nil {
+		return ""
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil))
 }

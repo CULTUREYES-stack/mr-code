@@ -124,7 +124,9 @@ func (m *model) startupProvider() providerProfile {
 	if model := firstEnv("MR_CODE_MODEL", "OPENAI_MODEL"); model != "" {
 		profile.Model = model
 	}
-	if providerEnvKey(profile.BaseURL) == "" {
+	if key := providerEnvKey(profile.BaseURL); key != "" {
+		profile.Key = key
+	} else {
 		keychain := m.rememberedProvider(profile.BaseURL)
 		if profile.BaseURL == "" {
 			profile.BaseURL, profile.Protocol = keychain.BaseURL, keychain.Protocol
@@ -157,24 +159,18 @@ func providerEnvKey(endpoint string) string {
 	if endpoint == "" {
 		return ""
 	}
-	if endpoint == strings.TrimRight(firstEnv("MR_CODE_BASE_URL", "OPENAI_BASE_URL"), "/") {
-		if key := firstEnv("MR_CODE_API_KEY"); key != "" {
-			return key
-		}
-		if endpoint != anthropicURL {
-			return firstEnv("OPENAI_API_KEY")
-		}
+	if key := firstEnv("MR_CODE_API_KEY"); key != "" {
+		return key
 	}
+	// The endpoint decides which variable carries its key. Checking the
+	// configured base URL first would answer for a provider we are not using.
 	switch endpoint {
 	case anthropicURL:
 		return firstEnv("ANTHROPIC_API_KEY")
 	case openRouterURL:
 		return firstEnv("OPENROUTER_API_KEY")
 	case openAIURL:
-		if firstEnv("MR_CODE_BASE_URL", "OPENAI_BASE_URL") == "" {
-			return firstEnv("MR_CODE_API_KEY", "OPENAI_API_KEY")
-		}
 		return firstEnv("OPENAI_API_KEY")
 	}
-	return ""
+	return firstEnv("OPENAI_API_KEY")
 }

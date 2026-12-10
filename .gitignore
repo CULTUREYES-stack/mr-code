@@ -6,3 +6,21 @@
 /bin/
 /mrcode
 /dist/
+
+# Planning and working notes stay on the owner's machine. They are not the
+# product and must never reach the public repository: a spec that ships with the
+# code rots into a lie the moment the code moves on.
+/DESIGN.md
+/REQUIREMENTS.md
+/TASKS.md
+/PROOF.md
+/SCREEN.md
+/NEXT.md
+/STUDY_WHOLE.md
+/STATE.md
+/PLAN.md
+/CLEANUP.md
+/REPORT-*.md
+/PROOF-*.md
+/PHASES.md
+/REMARKS.md

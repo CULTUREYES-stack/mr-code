@@ -34,9 +34,9 @@ func (m *model) startHelper(modelID, task string) tea.Cmd {
 			instructions += "\n\nLocked job objective: " + j.objective
 		}
 		helper := &agent.Agent{
-			Provider:      m.client,
-			Model:         modelID,
-			Instructions:  instructions,
+			Provider:        m.client,
+			Model:           modelID,
+			Instructions:    instructions,
 			RecordExecution: m.recordExecution,
 		}
 		if j != nil {

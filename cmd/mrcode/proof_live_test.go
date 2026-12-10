@@ -1,0 +1,123 @@
+package main
+
+import (
+	"context"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
+)
+
+// TestProofRecordsTheModelRun is the end-to-end proof path: the model asks for a
+// command, the command really runs through the tool, and the result becomes
+// evidence the gate can judge. A claim without this record must not close a job.
+func TestProofRecordsTheModelRun(t *testing.T) {
+	root := t.TempDir()
+	for _, args := range [][]string{{"init"}, {"-c", "user.name=T", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "init"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "hello.txt"), []byte("hi\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	project, err := tools.NewProject(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project.TrustedEdits = true
+	project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
+	m := testModel()
+	m.root, m.stateDir, m.project = root, t.TempDir(), project
+
+	snapshot := "- [ ] **1** Greeting exists\n      needs —\n      touches hello.txt\n      scope: keep the greeting\n      check: test -f hello.txt && grep -q hi hello.txt"
+	parsed := spec.Parse(snapshot)
+	if len(parsed.Tasks) != 1 || parsed.Tasks[0].Check == "" {
+		t.Fatalf("blueprint has no readable check: %+v", parsed.Tasks)
+	}
+	planID := parsed.ID
+	if err := os.WriteFile(filepath.Join(m.stateDir, "blueprint.md"), []byte(snapshot), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.blueprintLocked = true
+	_ = planID
+
+	// The gate must be open before any real run.
+	if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err != nil || !board.Pending {
+		t.Fatalf("job started verified: %+v %v", board, err)
+	}
+
+	// Run the exact locked command through the real tool, recording evidence.
+	registry, err := agent.NewToolRegistry(project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := 0
+	p := &scriptProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "c1", Name: "run_command", Arguments: []byte(`{"command":"test -f hello.txt && grep -q hi hello.txt"}`)}}}},
+		{{TextDelta: "The greeting file exists."}},
+	}}
+	a := &agent.Agent{Provider: p, Tools: registry, PlanID: planID, RecordExecution: m.recordExecution}
+	if _, err := a.RunTurn(context.Background(), nil, "verify the greeting"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+
+	status, err := m.evaluateSpec(context.Background(), m.readSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Pending {
+		t.Fatalf("real evidence did not close the check: %s", status.Summary())
+	}
+	if !strings.Contains(status.Summary(), "1/1") {
+		t.Fatalf("summary=%q", status.Summary())
+	}
+
+	// An edit after the run must make that evidence stale again.
+	if err := os.WriteFile(filepath.Join(root, "hello.txt"), []byte("changed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := m.evaluateSpec(context.Background(), m.readSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stale.Pending {
+		t.Fatalf("stale evidence still counted as proof: %s", stale.Summary())
+	}
+}
+
+// scriptProvider replays a fixed script of stream events.
+type scriptProvider struct {
+	responses [][]provider.Event
+	i         int
+}
+
+func (s *scriptProvider) Stream(context.Context, provider.Request) (provider.Stream, error) {
+	events := s.responses[s.i]
+	s.i++
+	return &scriptStream{events: events}, nil
+}
+
+type scriptStream struct {
+	events []provider.Event
+	i      int
+}
+
+func (s *scriptStream) Next(context.Context) (provider.Event, error) {
+	if s.i >= len(s.events) {
+		return provider.Event{}, io.EOF
+	}
+	e := s.events[s.i]
+	s.i++
+	return e, nil
+}
+func (s *scriptStream) Close() error { return nil }

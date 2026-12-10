@@ -260,8 +260,6 @@ func (p *Project) batchReadTool() agent.Tool {
 	}
 }
 
-
-
 // gitReadOnly lists subcommands that never change state, so they run free.
 // Every other subcommand — including branch/tag/remote/stash/config, which can
 // mutate — requires owner approval. Safety over convenience.

@@ -49,10 +49,13 @@ func TestProvidersOpensActionablePicker(t *testing.T) {
 func TestApprovalRenderedInUIAndApprovalDecisionDelivered(t *testing.T) {
 	m := testModel()
 	answer := make(chan bool, 1)
-	m.pending = &approvalMsg{prompt: "run command\nCommand: go test ./...", answer: answer}
+	m.pending = &approvalMsg{prompt: "run command\nCommand: go test ./...", answer: answer, tool: "run command", scope: "one command"}
 	view := m.View()
-	if !strings.Contains(view, "Approval required") || !strings.Contains(view, "go test ./...") {
-		t.Fatalf("approval not visible: %s", view)
+	// The card says what the step is, what it touches, and that it can be undone.
+	for _, want := range []string{"Run a command", "go test ./...", "everything else in this project", "Undo"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("approval card missing %q: %s", want, view)
+		}
 	}
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	if got := <-answer; !got {
@@ -63,7 +66,8 @@ func TestToolAndStreamEventsAreVisibleInViewport(t *testing.T) {
 	m := testModel()
 	m.handleEvent(uiEvent{kind: "tool", call: provider.ToolCall{Name: "read_file", Arguments: []byte(`{"path":"README.md"}`)}})
 	m.handleEvent(uiEvent{kind: "result", call: provider.ToolCall{Name: "read_file"}, text: "read contents"})
-	if !strings.Contains(m.viewport.View(), "read_file") || !strings.Contains(m.viewport.View(), "read contents") {
+	// The row reads like a line in a terminal, not a function call.
+	if !strings.Contains(m.viewport.View(), "README.md") || !strings.Contains(m.viewport.View(), "read contents") {
 		t.Fatalf("tool activity absent: %s", m.viewport.View())
 	}
 }
@@ -115,7 +119,7 @@ func TestSlashCommandPickerFiltersAndShowsActions(t *testing.T) {
 
 func TestToolOutputIsCollapsedWithPreviewAndToggle(t *testing.T) {
 	m := testModel()
-	call := provider.ToolCall{ID: "shell", Name: "run_command"}
+	call := provider.ToolCall{ID: "shell", Name: "run_command", Arguments: []byte(`{"command":"run the check"}`)}
 	m.handleEvent(uiEvent{kind: "text", text: "I’ll run the check."})
 	m.handleEvent(uiEvent{kind: "tool", call: call})
 	m.handleEvent(uiEvent{kind: "output", text: "first line\nlive progress"})
@@ -125,15 +129,16 @@ func TestToolOutputIsCollapsedWithPreviewAndToggle(t *testing.T) {
 	m.handleEvent(uiEvent{kind: "result", call: call, text: "first line\nmore output"})
 	m.handleEvent(uiEvent{kind: "text", text: "The check passed."})
 	view := m.View()
-	if !strings.Contains(view, "▸ run_command") {
-		t.Fatalf("tool should be collapsed by default: %s", view)
+	// Folded: one row, with the command readable as typed.
+	if !strings.Contains(view, "$ run the check") || !strings.Contains(view, "▸") {
+		t.Fatalf("tool should be collapsed by default and readable: %s", view)
 	}
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
-	if !strings.Contains(m.viewport.View(), "▾ run_command") {
+	if !strings.Contains(m.viewport.View(), "▾") {
 		t.Fatalf("Ctrl+O did not expand tool: %s", m.viewport.View())
 	}
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
-	if !strings.Contains(m.viewport.View(), "▸ run_command") {
+	if !strings.Contains(m.viewport.View(), "▸") {
 		t.Fatalf("second Ctrl+O did not collapse back: %s", m.viewport.View())
 	}
 }
@@ -302,7 +307,10 @@ func TestMouseSelectsClickedToolAndShowsFullOutput(t *testing.T) {
 		if index != 1 {
 			continue
 		}
+		// A click is a press and a release in the same place: that opens the
+		// step, because a drag in one place selects nothing.
 		m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, Y: row + 3})
+		m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, Y: row + 3})
 		break
 	}
 	if !m.blocks[1].open || m.blocks[2].open || !strings.Contains(m.transcript, "four") {

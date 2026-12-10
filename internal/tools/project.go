@@ -68,7 +68,7 @@ func (p *Project) Tools() []agent.Tool {
 		tool("write_file", "Create or replace a project text file after displaying the exact path and obtaining owner approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one uniquely matching passage and show the change for approval.", map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema()}, p.edit),
 		tool("project_map", "List declarations in a Git project with paths and line numbers. Use an empty filter for a general map, or a name to focus the results.", map[string]any{"filter": strSchema()}, p.projectMap),
-		tool("run_command", "Run a shell command in the project after displaying it and obtaining owner approval.", map[string]any{"command": strSchema()}, p.runCommand),
+		tool("run_command", "Run a shell command in the project after displaying it and obtaining owner approval. Set timeout_seconds for builds or test suites that need longer than 2 minutes.", map[string]any{"command": strSchema(), "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "How long the command may run before it is stopped"}}, p.runCommand),
 	}
 	if p.GoNavigation || true {
 		integer := map[string]any{"type": "integer", "minimum": 1}
@@ -109,7 +109,6 @@ func (p *Project) lspNav(ctx context.Context, raw json.RawMessage) (agent.ToolRe
 	return agent.ToolResult{Content: out}, nil
 }
 
-
 func (p *Project) projectMap(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var args struct{ Filter string }
 	if err := json.Unmarshal(b, &args); err != nil {
@@ -127,7 +126,9 @@ func (p *Project) projectMap(ctx context.Context, b json.RawMessage) (agent.Tool
 	err := cmd.Run()
 	var exit *exec.ExitError
 	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
-		return agent.ToolResult{}, fmt.Errorf("project map requires a Git working tree: %w", err)
+		// Not a Git tree: map the files directly, so a new project can be read
+		// and its evidence can still be verified.
+		return p.mapFiles(ctx, pattern)
 	}
 	var out []string
 	for _, line := range strings.Split(buf.String(), "\n") {
@@ -141,6 +142,54 @@ func (p *Project) projectMap(ctx context.Context, b json.RawMessage) (agent.Tool
 	}
 	return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
 }
+
+// mapFiles is the project map for a folder that is not a Git tree: it walks the
+// project and reports declarations, so a new project can be read from the start.
+func (p *Project) mapFiles(ctx context.Context, pattern string) (agent.ToolResult, error) {
+	re, err := regexp.Compile("(?i)" + pattern)
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	var out []string
+	err = filepath.WalkDir(p.Root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() && path != p.Root && (isSkippedDir(d.Name()) || d.Name() == ".git") {
+			return filepath.SkipDir
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() || isSecret(path) {
+			return nil
+		}
+		switch filepath.Ext(path) {
+		case ".go", ".py", ".ts", ".tsx", ".js", ".jsx", ".rs", ".java":
+		default:
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(p.Root, path)
+		for n, line := range strings.Split(string(data), "\n") {
+			if re.MatchString(line) {
+				out = append(out, fmt.Sprintf("%s:%d:%s", rel, n+1, strings.TrimSpace(line)))
+				if len(out) >= 150 {
+					return filepath.SkipAll
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
+}
+
 func obj(props map[string]any) map[string]any {
 	required := make([]string, 0, len(props))
 	for k := range props {
@@ -491,15 +540,16 @@ var errStop = errors.New("result limit reached")
 
 func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var a struct {
-		Command string `json:"command"`
+		Command        string `json:"command"`
+		TimeoutSeconds int    `json:"timeout_seconds"`
 	}
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
 	}
-	return p.RunCommand(ctx, a.Command)
+	return p.RunCommand(ctx, a.Command, time.Duration(a.TimeoutSeconds)*time.Second)
 }
 
-func (p *Project) RunCommand(ctx context.Context, command string) (agent.ToolResult, error) {
+func (p *Project) RunCommand(ctx context.Context, command string, timeout time.Duration) (agent.ToolResult, error) {
 	if strings.TrimSpace(command) == "" {
 		return agent.ToolResult{}, errors.New("command is required")
 	}
@@ -528,7 +578,9 @@ func (p *Project) RunCommand(ctx context.Context, command string) (agent.ToolRes
 			return agent.ToolResult{Content: "blocked by before hook: " + output, IsError: true, Execution: &provider.Execution{Command: command, Status: "hook blocked"}}, nil
 		}
 	}
-	timeout := p.CommandTimeout
+	if timeout <= 0 {
+		timeout = p.CommandTimeout
+	}
 	if timeout <= 0 {
 		timeout = 2 * time.Minute
 	}
@@ -545,24 +597,19 @@ func (p *Project) RunCommand(ctx context.Context, command string) (agent.ToolRes
 		cmd = exec.CommandContext(runCtx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
 	}
 	cmd.Dir = p.Root
-	sandboxCommand(cmd, p.Root)
-	if p.SandboxImage != "" {
-		if os.Getuid() <= 0 || strings.Contains(p.Root, ":") || strings.HasPrefix(p.SandboxImage, "-") {
-			return agent.ToolResult{}, errors.New("container mode requires a non-root macOS or Linux user, a project path without colons, and an image name")
-		}
-		name := fmt.Sprintf("mrcode-%d-%d", os.Getpid(), time.Now().UnixNano())
-		cmd = exec.CommandContext(runCtx, "docker", "run", "--rm", "--name", name, "--pull=never", "--network=none", "--read-only",
-			"--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
-			"--tmpfs", "/tmp:rw,nosuid,nodev", "--env", "HOME=/tmp", "--volume", p.Root+":/workspace:rw", "--workdir", "/workspace",
-			p.SandboxImage, "/bin/sh", "-c", command)
+	// One call decides what protection this command gets, and reports which one
+	// ran, so the owner is told the truth rather than a promise.
+	mode, container := sandbox(cmd, p.Root, p.SandboxImage)
+	if container != "" {
 		defer func() {
 			if runCtx.Err() != nil {
 				cleanupCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 				defer stop()
-				_ = exec.CommandContext(cleanupCtx, "docker", "rm", "-f", name).Run()
+				_ = exec.CommandContext(cleanupCtx, "docker", "rm", "-f", container).Run()
 			}
 		}()
 	}
+	_ = mode
 	var output limitedBuffer
 	output.max = 64 << 10
 	output.onWrite = p.OnCommandOutput
@@ -572,6 +619,10 @@ func (p *Project) RunCommand(ctx context.Context, command string) (agent.ToolRes
 	runErr := cmd.Run()
 	evidence := &provider.Execution{Command: command, Status: "passed"}
 	result := agent.ToolResult{Content: output.String(), Execution: evidence}
+	if mode != SandboxNone {
+		// Say what protected it, beside the result the owner reads.
+		result.Content = sandboxNote(mode) + "\n" + result.Content
+	}
 	if runCtx.Err() != nil {
 		evidence.Status = "interrupted"
 		return result, fmt.Errorf("command stopped: %w", runCtx.Err())

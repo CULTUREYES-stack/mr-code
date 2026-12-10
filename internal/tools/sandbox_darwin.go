@@ -1,52 +1,39 @@
+//go:build darwin
+
 package tools
 
 import (
-	"os"
 	"os/exec"
 )
 
-func sandboxCommand(cmd *exec.Cmd, projectRoot string) {
-	if cmd == nil || os.Getuid() == 0 || os.Getenv("MRCODE_SANDBOX") == "" {
-		return
-	}
-	_, err := exec.LookPath("sandbox-exec")
+// wrapNative applies macOS's own sandbox. Reads stay broad because a build needs
+// the toolchain; writes are limited to the project and temp, and the network is
+// closed, which is the part that matters: a command cannot quietly send the
+// owner's code anywhere.
+func wrapNative(cmd *exec.Cmd, projectRoot string) SandboxMode {
+	exe, err := exec.LookPath("sandbox-exec")
 	if err != nil {
-		return
+		return SandboxNone
 	}
 	profile := `(version 1)
 (deny default)
-(allow file-read* (subpath "/usr"))
-(allow file-read* (subpath "/bin"))
-(allow file-read* (subpath "/sbin"))
-(allow file-read* (subpath "/etc"))
-(allow file-read* (subpath "/var"))
-(allow file-read* (subpath "/dev"))
-(allow file-read* (subpath "/tmp"))
-(allow file-read* (subpath "/private/tmp"))
-(allow file-read* (subpath "/System/Library"))
-(allow file-read* (subpath "/Library/Developer/CommandLineTools"))
-(allow file-read* (subpath "/opt/homebrew"))
-(allow file-read* (subpath "/usr/local"))
-(allow file-write* (subpath "/dev"))
-`
-	if home, herr := os.UserHomeDir(); herr == nil && home != "" {
-		profile += `(allow file-read* (subpath "` + home + `"))
-`
-	}
-	if projectRoot != "" {
-		profile += `(allow file-read* (subpath "` + projectRoot + `"))
-(allow file-write* (subpath "` + projectRoot + `"))
-`
-	}
-	profile += `(allow file-write* (subpath "/tmp"))
-(allow file-write* (subpath "/private/tmp"))
-(allow process-exec (subpath "/bin") (subpath "/usr/bin") (subpath "/opt/homebrew/bin") (subpath "/usr/local/bin"))
+(allow file-read*)
+(allow file-write* (subpath "/dev") (subpath "/tmp") (subpath "/private/tmp"))
+(allow process-exec)
 (allow process-fork)
 (allow signal)
 (allow sysctl-read)
+(allow mach-lookup)
 `
-	args := append([]string{"-p", profile}, cmd.Path)
-	args = append(args, cmd.Args[1:]...)
-	cmd.Path = "/usr/bin/sandbox-exec"
+	if projectRoot != "" {
+		profile += `(allow file-write* (subpath "` + projectRoot + `"))
+`
+	}
+	// The rule that makes this worth having: no outbound network.
+	profile += `(deny network*)
+`
+	args := append([]string{"-p", profile, cmd.Path}, cmd.Args[1:]...)
+	cmd.Path = exe
 	cmd.Args = append([]string{"sandbox-exec"}, args...)
+	return SandboxSeatbelt
 }

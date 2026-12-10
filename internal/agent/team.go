@@ -21,6 +21,9 @@ type Team struct {
 	Judges       []*Agent
 	OnJudgeEvent func(JudgeEvent)
 	Stop         func()
+	// stopReason carries a judge's reason back to the worker, so a stop is not
+	// a silent kill: the next round reads why.
+	stopReason string
 }
 
 func (t *Team) judgeRound(parent context.Context, messages []provider.Message) {
@@ -29,12 +32,21 @@ func (t *Team) judgeRound(parent context.Context, messages []provider.Message) {
 	}
 	msgCopy := make([]provider.Message, len(messages))
 	copy(msgCopy, messages)
-	// Judges review detached from the worker: they get their own timeout so a
-	// hung judge cannot leak, but judgeRound returns immediately and never
-	// makes the worker wait. The context is cancelled once all judges finish.
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// Judges read the same transcript the worker just produced, and their verdict
+	// is waited for. Firing them into the dark meant a stop arrived after the
+	// worker had already moved on, which is not judging: it is a comment.
+	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
+	defer cancel()
 	var wg sync.WaitGroup
 	for _, judge := range t.Judges {
+		if judge.Tools == nil {
+			// A judge with no tools cannot check anything. Say so rather than
+			// failing silently, which looks like a judge that found no fault.
+			if t.OnJudgeEvent != nil {
+				t.OnJudgeEvent(JudgeEvent{Model: judge.Model, Kind: "say", Text: "judge has no tools and cannot verify anything"})
+			}
+			continue
+		}
 		wg.Add(1)
 		go func(j *Agent) {
 			defer wg.Done()
@@ -53,6 +65,9 @@ func (t *Team) judgeRound(parent context.Context, messages []provider.Message) {
 					if t.OnJudgeEvent != nil {
 						t.OnJudgeEvent(JudgeEvent{Model: j.Model, Kind: "stop", Text: reason})
 					}
+					// The worker is told why, through the reason it reads next
+					// round, and stopped here rather than later.
+					t.stopReason = reason
 					if t.Stop != nil {
 						t.Stop()
 					}
@@ -65,10 +80,7 @@ func (t *Team) judgeRound(parent context.Context, messages []provider.Message) {
 			}
 		}(judge)
 	}
-	go func() {
-		wg.Wait()
-		cancel()
-	}()
+	wg.Wait()
 }
 
 func RunTeam(ctx context.Context, t *Team, history []provider.Message, userText string) (Turn, error) {
@@ -77,6 +89,12 @@ func RunTeam(ctx context.Context, t *Team, history []provider.Message, userText 
 	}
 	t.Worker.OnRoundComplete = func(messages []provider.Message) {
 		t.judgeRound(ctx, messages)
+		if t.stopReason != "" {
+			// The judge stopped the work. The worker learns why and does not
+			// wander; the owner sees the same line.
+			t.Worker.Instructions += "\n\nA judge stopped the last action: " + t.stopReason + "\nAddress this before continuing."
+			t.stopReason = ""
+		}
 	}
 	return t.Worker.RunTurn(ctx, history, userText)
 }

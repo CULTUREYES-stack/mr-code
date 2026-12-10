@@ -1,0 +1,60 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+// TestTaskBoard covers 2.1: the owner sees the job as cards, done struck
+// through, active open, next dimmed, and the count from the evaluator.
+func TestTaskBoard(t *testing.T) {
+	m := testModel()
+	m.width, m.height = 80, 30
+	m.blueprintLocked = true
+	m.board = taskBoard{
+		Total:   3,
+		Proven:  1,
+		Next:    "2 Second task",
+		Pending: true,
+		Rows: []taskRow{
+			{ID: "1", Name: "First task", State: "proven", Passed: true, Check: "test -f a.txt"},
+			{ID: "2", Name: "Second task", State: "pending", Note: "keep it simple", Check: "go test"},
+			{ID: "3", Name: "Third task", State: "waiting", Check: "go build"},
+		},
+	}
+	view := strings.Join(m.boardView(m.board, 78), "\n")
+	// A waiting task is a dim row above the one it waits for. The words "waits
+	// for" were removed because they cost a row on every waiting task.
+	for _, want := range []string{"✓", "1 of 3 proven", "Second task", "keep it simple", "Third task"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("board missing %q:\n%s", want, view)
+		}
+	}
+}
+
+// TestHeaderShowsJob covers 2.2: the header carries the proven count, not the
+// word "locked".
+func TestHeaderShowsJob(t *testing.T) {
+	m := testModel()
+	m.width, m.height = 80, 30
+	m.blueprintLocked = true
+	m.apiStatus = "Connected"
+	m.board = taskBoard{Total: 4, Proven: 2, Pending: true}
+	view := m.View()
+	if !strings.Contains(view, "2/4 proven") {
+		t.Fatalf("header does not show the job:\n%s", view)
+	}
+}
+
+// TestStaleTaskIsVisible covers 2.1 for a broken chain: a stale task says so.
+func TestStaleTaskIsVisible(t *testing.T) {
+	m := testModel()
+	m.width = 80
+	m.board = taskBoard{Total: 2, Proven: 1, Rows: []taskRow{
+		{ID: "1", Name: "First", State: "stale", Check: "test -f a.txt"},
+	}}
+	view := strings.Join(m.boardView(m.board, 78), "\n")
+	if !strings.Contains(view, "stale") {
+		t.Fatalf("a stale task must say so:\n%s", view)
+	}
+}

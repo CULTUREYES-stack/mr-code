@@ -72,8 +72,13 @@ func TestCommandExecutionApprovalAndTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := p.runCommand(context.Background(), json.RawMessage(`{"command":"printf safe"}`))
-	if err != nil || got.Content != "safe" {
+	// The result carries the sandbox note first, because an owner reading output
+	// should know what protected it.
+	if err != nil || !strings.HasSuffix(got.Content, "safe") {
 		t.Fatalf("result=%+v err=%v", got, err)
+	}
+	if strings.Contains(got.Content, "safe\n") {
+		t.Fatalf("the command output is not last: %q", got.Content)
 	}
 	calls := 0
 	p.ApproveCommand = func(_ context.Context, action, detail string) (bool, error) {

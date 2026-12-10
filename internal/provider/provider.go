@@ -31,6 +31,7 @@ type Execution struct {
 	ExitCode  *int   `json:"exit_code,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
 	Plan      string `json:"plan,omitempty"`
+	Task      string `json:"task,omitempty"`
 }
 
 type ToolCall struct {

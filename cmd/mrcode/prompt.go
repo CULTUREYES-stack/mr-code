@@ -38,9 +38,9 @@ func (m *model) sendMessage(text string) tea.Cmd {
 	m.busy = true
 	m.status = "Waiting for model · Esc cancels"
 	m.addBlock("user", "You", text)
-	if m.guided {
-		return m.runTurn(text, "discuss")
-	}
+	// A plain request carries no label. The model reads everything the owner
+	// said and decides whether to discuss, investigate, or build. Labelling it
+	// here would make one word decide the work.
 	return m.runTurn(text)
 }
 
@@ -75,7 +75,7 @@ func (m *model) runShell(cmdText string) tea.Cmd {
 			finish.err = err
 			return nil
 		}
-		result, err := m.project.RunCommand(ctx, command)
+		result, err := m.project.RunCommand(ctx, command, 0)
 		body := result.Content
 		if err != nil {
 			body = "ERROR: " + err.Error() + "\n" + body

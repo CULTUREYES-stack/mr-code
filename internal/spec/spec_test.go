@@ -1,0 +1,142 @@
+package spec
+
+import (
+	"os"
+	"testing"
+)
+
+// TestTaskParse proves the engine reads the owner's own blueprint: every task
+// with its wires, scopes and checks. A task without a check is kept and marked
+// unproved rather than silently dropped.
+func TestTaskParse(t *testing.T) {
+	text := `# Tasks
+
+- [ ] **1.1 Read tasks**
+      needs —
+      touches internal/spec/
+      scope: parse name, needs, touches, scope and check.
+      check: go test ./internal/spec
+
+- [ ] **1.2 Order is enforced**
+      needs 1.1
+      touches cmd/mrcode/job.go
+      scope: no task starts early.
+      check: go test ./cmd/mrcode -run TestTaskOrder
+
+- [ ] **1.3 A decision without a command**
+      needs 1.1
+      touches DESIGN.md
+      scope: preference, owner judges.
+`
+	s := Parse(text)
+	if len(s.Tasks) != 3 {
+		t.Fatalf("read %d tasks, want 3", len(s.Tasks))
+	}
+	first := s.Tasks[0]
+	if first.ID != "1.1" || first.Name != "Read tasks" {
+		t.Fatalf("first task is %+v", first)
+	}
+	if len(first.Needs) != 0 {
+		t.Fatalf("a dash means no wire, got %v", first.Needs)
+	}
+	if len(first.Touches) != 1 || first.Touches[0] != "internal/spec/" {
+		t.Fatalf("touches = %v", first.Touches)
+	}
+	if first.Check == "" || first.Unproved {
+		t.Fatalf("first task should be proved by a command: %+v", first)
+	}
+	second := s.Tasks[1]
+	if len(second.Needs) != 1 || second.Needs[0] != "1.1" {
+		t.Fatalf("second task needs 1.1, got %v", second.Needs)
+	}
+	third := s.Tasks[2]
+	if !third.Unproved {
+		t.Fatal("a task without a check must be marked unproved, not dropped")
+	}
+	if s.ID == "" {
+		t.Fatal("no spec id")
+	}
+}
+
+// TestOwnerSpecRuns checks the parser against the blueprint actually locked in
+// this project. If it reads nothing, the engine cannot govern its own work.
+func TestOwnerSpecRuns(t *testing.T) {
+	data, err := os.ReadFile("../../TASKS.md")
+	if err != nil {
+		t.Skip("TASKS.md not present")
+	}
+	s := Parse(string(data))
+	if len(s.Tasks) < 20 {
+		t.Fatalf("read %d tasks from the owner's blueprint, expected the whole list", len(s.Tasks))
+	}
+	for _, task := range s.Tasks {
+		if len(task.Needs) == 0 && task.ID != "1.1" {
+			t.Errorf("task %s has no wire; only 1.1 may be a root", task.ID)
+		}
+	}
+	for _, tsk := range s.Tasks {
+		for _, need := range tsk.Needs {
+			if _, ok := s.Task(need); !ok {
+				t.Errorf("task %s needs %s, which does not exist", tsk.ID, need)
+			}
+		}
+	}
+}
+
+// TestWiresOrdersTheWork covers the agenda: what must be proven first, and what
+// stands on a task.
+func TestWiresOrdersTheWork(t *testing.T) {
+	text := `- [ ] **1** root
+      needs —
+      check: true
+- [ ] **2** second
+      needs 1
+      check: true
+- [ ] **3** third
+      needs 2
+      check: true
+- [ ] **9** beside
+      needs 1
+      check: true
+`
+	s := Parse(text)
+	if got := s.Standing("3"); len(got) != 2 || got[0] != "1" || got[1] != "2" {
+		t.Fatalf("standing for 3 = %v, want [1 2]", got)
+	}
+	if got := s.Depending("2"); len(got) != 1 || got[0] != "3" {
+		t.Fatalf("depending on 2 = %v, want [3]", got)
+	}
+	if got := s.Depending("1"); len(got) != 3 {
+		t.Fatalf("depending on 1 = %v, want 2, 3 and 9", got)
+	}
+}
+
+// TestModelWrittenForms covers the shapes models actually write: a name inside
+// the bold, a name after it, backticks around paths, and prose inside a check.
+// A plan that cannot be read cannot be approved, so the reader must tolerate
+// what the planner really produces.
+func TestModelWrittenForms(t *testing.T) {
+	text := "### Tasks\n" +
+		"- [ ] **1** Implement days of the week\n" +
+		"      needs — (no dependencies)\n" +
+		"      touches `main.go`\n" +
+		"      scope: Write a Go program.\n" +
+		"      check: Run `go run main.go` and verify the output lists the days.\n"
+	s := Parse(text)
+	if len(s.Tasks) != 1 {
+		t.Fatalf("read %d tasks", len(s.Tasks))
+	}
+	task := s.Tasks[0]
+	if task.Name != "Implement days of the week" {
+		t.Fatalf("name = %q", task.Name)
+	}
+	if len(task.Needs) != 0 {
+		t.Fatalf("a dash with a note must still mean no wire, got %v", task.Needs)
+	}
+	if len(task.Touches) != 1 || task.Touches[0] != "main.go" {
+		t.Fatalf("touches = %v, want main.go without backticks", task.Touches)
+	}
+	if task.Check != "go run main.go" {
+		t.Fatalf("check = %q, want the command from the backticks", task.Check)
+	}
+}

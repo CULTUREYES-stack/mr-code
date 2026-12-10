@@ -150,12 +150,14 @@ func TestMalformedArgumentsNeverExecute(t *testing.T) {
 	}
 }
 
-func TestDriverContinuesAfterUnsupportedCompletion(t *testing.T) {
+// TestDriverStopsOnUnprovenCompletion covers the rule the design sets: a turn
+// that claims completion while a locked check is unproven does not close, and
+// the model is not pushed to try again. Mr. Code shows the gap and stops; the
+// owner decides what happens next.
+func TestDriverStopsOnUnprovenCompletion(t *testing.T) {
 	p := &eventProvider{responses: [][]provider.Event{
 		{{TextDelta: "Everything is finished."}},
-		{{ToolCalls: []provider.ToolCall{{ID: "check", Name: "verify", Arguments: json.RawMessage("{}")}}}},
 	}}
-	verified := false
 	registry, err := NewToolRegistry(ToolFunc{
 		ToolSpec: provider.ToolSpec{Name: "verify", Parameters: map[string]string{"type": "object"}},
 		Run: func(context.Context, json.RawMessage) (ToolResult, error) {
@@ -168,18 +170,16 @@ func TestDriverContinuesAfterUnsupportedCompletion(t *testing.T) {
 	a := Agent{
 		Provider: p, Tools: registry, Drive: true, PlanID: "fixture-plan",
 		Progress: func(context.Context, []provider.Message) (string, bool, error) {
-			return "Locked goal: verify checkout", !verified, nil
-		},
-		RecordExecution: func(run provider.Execution) error {
-			verified = run.Plan == "fixture-plan" && run.Status == "passed"
-			return nil
+			return "Locked goal: verify checkout", true, nil
 		},
 	}
-	turn, err := a.RunTurn(context.Background(), nil, "start")
-	if err != nil || !verified || turn.ToolCalls != 1 || len(p.requests) != 2 {
-		t.Fatalf("verification was not required: %+v, %v", turn, err)
+	// The claim is refused, and the reason names the gap rather than nudging.
+	_, err = a.RunTurn(context.Background(), nil, "start")
+	if err == nil || !strings.Contains(err.Error(), "still open") {
+		t.Fatalf("an unproven completion was accepted: %v", err)
 	}
-	if address := p.requests[1].Messages[0].Content; !strings.Contains(address, "verify checkout") || !strings.Contains(address, "did not advance") {
-		t.Fatal(address)
+	// The model was asked once. A second request would be the nudge.
+	if len(p.requests) != 1 {
+		t.Fatalf("the model was asked %d times; the driver must not nudge", len(p.requests))
 	}
 }

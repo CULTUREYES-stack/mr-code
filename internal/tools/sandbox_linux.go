@@ -7,21 +7,16 @@ import (
 	"os/exec"
 )
 
-// sandboxCommand wraps a command in bubblewrap when MRCODE_SANDBOX is set. It is
-// opt-in because a wrongly-scoped sandbox silently breaks normal commands. When
-// enabled: system dirs and the home directory are read-only, the project and
-// /tmp are writable, and networking is preserved (the network control point is
-// not yet implemented). Requires bwrap; otherwise the command runs unwrapped.
-func sandboxCommand(cmd *exec.Cmd, projectRoot string) {
-	if cmd == nil || os.Getenv("MRCODE_SANDBOX") == "" {
-		return
-	}
+// wrapNative applies Linux's own sandbox. The project is writable, everything
+// else is read-only and the network is closed, so an approved command cannot
+// reach out or rewrite the system even though the owner said yes to a build.
+func wrapNative(cmd *exec.Cmd, projectRoot string) SandboxMode {
 	bwrap, err := exec.LookPath("bwrap")
 	if err != nil {
-		return
+		return SandboxNone
 	}
 	args := []string{"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"}
-	for _, d := range []string{"/usr", "/bin", "/sbin", "/etc", "/lib", "/lib64", "/usr/lib", "/usr/lib64", "/opt", "/var"} {
+	for _, d := range []string{"/usr", "/bin", "/sbin", "/etc", "/lib", "/lib64", "/opt"} {
 		if info, statErr := os.Stat(d); statErr == nil && info.IsDir() {
 			args = append(args, "--ro-bind", d, d)
 		}
@@ -31,9 +26,13 @@ func sandboxCommand(cmd *exec.Cmd, projectRoot string) {
 	}
 	if projectRoot != "" {
 		args = append(args, "--bind", projectRoot, projectRoot)
+		args = append(args, "--chdir", projectRoot)
 	}
-	args = append(args, "--share-net", "--die-with-parent")
+	// No --share-net: the network stays closed. The old code passed it, which
+	// left the one hole this is meant to close.
+	args = append(args, "--unshare-net", "--die-with-parent", "--")
 	args = append(args, cmd.Args...)
 	cmd.Path = bwrap
 	cmd.Args = append([]string{bwrap}, args...)
+	return SandboxBubblewrap
 }

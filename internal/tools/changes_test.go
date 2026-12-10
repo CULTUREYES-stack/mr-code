@@ -82,7 +82,7 @@ func TestCommandProofChangesWithWorkspace(t *testing.T) {
 	if err != nil || result.Execution == nil || result.Execution.ExitCode == nil || *result.Execution.ExitCode != 0 || result.Execution.Workspace == "" {
 		t.Fatalf("command lacked evidence: %+v %v", result, err)
 	}
-	changed, err := project.RunCommand(context.Background(), "echo modified > self-modified.txt")
+	changed, err := project.RunCommand(context.Background(), "echo modified > self-modified.txt", 0)
 	if err != nil || changed.Execution == nil || changed.Execution.Status != "passed" || changed.Execution.Workspace == "" {
 		t.Fatalf("a mutating command must earn post-run proof: %+v %v", changed, err)
 	}
