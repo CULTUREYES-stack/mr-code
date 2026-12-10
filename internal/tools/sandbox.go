@@ -59,8 +59,10 @@ func sandbox(cmd *exec.Cmd, projectRoot, image string) (SandboxMode, string) {
 // what ran and what it could reach.
 func sandboxNote(mode SandboxMode) string {
 	switch mode {
-	case SandboxSeatbelt, SandboxBubblewrap:
-		return "sandboxed: writes limited to the project, network closed"
+	case SandboxSeatbelt:
+		return "sandboxed: writes limited to the project and temp folders, network closed"
+	case SandboxBubblewrap:
+		return "sandboxed: project writable, the rest read-only, network closed"
 	case SandboxContainer:
 		return "in a container: no network, only the project mounted"
 	}

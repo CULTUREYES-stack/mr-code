@@ -33,7 +33,7 @@ func (m *model) doctorReport() string {
 	switch runtime.GOOS {
 	case "darwin":
 		if _, err := exec.LookPath("sandbox-exec"); err == nil {
-			checks = append(checks, "Sandbox: on by default — writes limited to the project, network closed")
+			checks = append(checks, "Sandbox: on by default — writes limited to the project and temp folders, network closed")
 		} else {
 			checks = append(checks, "Sandbox: none — sandbox-exec not found; commands run with your full account")
 		}
