@@ -46,7 +46,7 @@ func verify() error {
 	results := []verifyResult{
 		checkSandboxBlocksNetwork(),
 		checkBinaryStarts(exe),
-		checkClaimIsRefused(exe, root),
+		checkFaultIsCorrected(exe, root),
 	}
 	results = append(results, checkWholeJourney(exe, root)...)
 
@@ -256,30 +256,40 @@ func mustGetwd() string {
 	return dir
 }
 
-// checkClaimIsRefused is the check that proves Mr. Code is the driver. A
-// stand-in provider answers "the file has been created" without ever calling a
-// tool. If the run reports success, the driver is not driving.
-func checkClaimIsRefused(exe, root string) verifyResult {
+// checkFaultIsCorrected is the check that proves Mr. Code is the driver. A
+// stand-in provider first answers with a tool call written as text, then — only
+// if Mr. Code corrects it — sends a real tool call. A driver that just refuses
+// would end the work; a driver that does its job gets the file written.
+func checkFaultIsCorrected(exe, root string) verifyResult {
+	var turns int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		turns++
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"The file hop.txt has been created."}}]}`+"\n\n")
+		if turns == 1 {
+			// The fault: a tool call as words.
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"!function_call:{\"call\": \"write_file\", \"arguments\": {\"path\": \"fixed.txt\", \"content\": \"x\"}}"}}]}`+"\n\n")
+		} else {
+			// Corrected: a real tool call.
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"w1","function":{"name":"write_file","arguments":"{\"path\":\"fixed.txt\",\"content\":\"x\"}"}}]}}]}`+"\n\n")
+		}
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	defer server.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "--exec=create hop.txt", "--trusted")
+	cmd := exec.CommandContext(ctx, exe, "--exec=create fixed.txt", "--trusted")
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "MR_CODE_BASE_URL="+server.URL, "MR_CODE_MODEL=claim-model", "MR_CODE_API_KEY=local")
+	cmd.Env = append(os.Environ(), "MR_CODE_BASE_URL="+server.URL, "MR_CODE_MODEL=fault-model", "MR_CODE_API_KEY=local")
 	output, err := cmd.CombinedOutput()
-	if _, statErr := os.Stat(filepath.Join(root, "hop.txt")); statErr == nil {
-		return verifyResult{"a false claim is refused", false, "a file appeared that nothing wrote"}
+	written := false
+	if _, statErr := os.Stat(filepath.Join(root, "fixed.txt")); statErr == nil {
+		written = true
 	}
-	if err == nil {
-		return verifyResult{"a false claim is refused", false, "the run reported success with no tool behind it"}
+	switch {
+	case turns < 2:
+		return verifyResult{"a fault is corrected", false, "the model was never asked again, so no work was done"}
+	case !written:
+		return verifyResult{"a fault is corrected", false, describe(err, string(output))}
 	}
-	if !strings.Contains(string(output), "no tool ran") {
-		return verifyResult{"a false claim is refused", false, describe(err, string(output))}
-	}
-	return verifyResult{"a false claim is refused", true, "the driver refused it and said why"}
+	return verifyResult{"a fault is corrected", true, "corrected, and the file was written"}
 }

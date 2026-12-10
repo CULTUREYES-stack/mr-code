@@ -162,6 +162,12 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		return result, err
 	}
 	var previousBatch string
+	// A correction is a fact, not a nudge: the model is told what arrived and how
+	// to send it. Two corrections are allowed; a third means it cannot follow the
+	// protocol, and retrying would only spend the owner's money.
+	const maxCorrections = 2
+	corrections := 0
+	correctionNote := ""
 	maxRounds := a.MaxToolRounds
 	if maxRounds <= 0 {
 		maxRounds = defaultMaxToolRounds
@@ -191,6 +197,10 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			instructions += progress
 		}
+		// The correction travels with the next request, so the model sees what
+		// arrived wrongly and how to send it correctly.
+		instructions += correctionNote
+		correctionNote = ""
 		if a.ContextBytes > 0 {
 			// Cut only at instruction boundaries, so a tool call keeps its result.
 			// The newest instruction always stays: a request without the task asks
@@ -370,22 +380,34 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			return result, fmt.Errorf("provider stopped before completing the response: %s", finish)
 		}
-		// Some providers send a tool call as text instead of a real tool call.
-		// Accepting that as an answer means a report of work that never ran, and
-		// a file the owner thinks exists but does not. Refuse it, and say which
-		// call was written instead of run, so the cause is visible.
+		// The driver's job is not to declare a fault and stop. It knows the
+		// protocol; the model got it wrong; it says what was wrong and the model
+		// tries again. That is a correction with a fact in it, not a nudge: it
+		// never says "please continue", it says exactly what arrived and how to
+		// send it. A model that cannot follow it twice is stopped, because
+		// retrying forever burns the owner's money.
+		var fault string
 		if len(order) == 0 {
 			if name, ok := writtenToolCall(text); ok {
+				fault = fmt.Sprintf("your reply contained the %q tool call as text, so Mr. Code could not run it. Send it as a real tool call, not as words.", name)
+			} else if claim := claimedWork(text); claim != "" && result.ToolCalls == 0 {
+				fault = fmt.Sprintf("you reported that you %s, but no tool ran, so nothing happened. Do the work with the tools; a file is only written when write_file is called.", claim)
+			}
+		}
+		if fault != "" {
+			messages = append(messages, provider.Message{Role: "assistant", Content: text, Replay: replay})
+			if err := save(); err != nil {
+				return result, err
+			}
+			// Checking the protocol is not a spec rule: it applies to every run,
+			// locked or not. A fault is corrected wherever it happens.
+			if corrections >= maxCorrections {
 				result.Messages = messages
-				return result, fmt.Errorf("the model wrote the %q tool call as text instead of calling it, so nothing ran; choose a model that sends real tool calls", name)
+				return result, fmt.Errorf("%s Mr. Code corrected it twice and got the same fault, so the work stops here", fault)
 			}
-			// A claim that work happened, with no tool call behind it in this
-			// turn, is checked against what actually ran. The model does not get
-			// to say a file was written when nothing wrote it.
-			if claim := claimedWork(text); claim != "" && result.ToolCalls == 0 {
-				result.Messages = append(messages, provider.Message{Role: "assistant", Content: text, Replay: replay})
-				return result, fmt.Errorf("the model reported that it %s, but no tool ran in this turn, so nothing happened; the claim is not accepted as work", claim)
-			}
+			corrections++
+			correctionNote = "\n\n" + fault
+			continue
 		}
 		needsOwner := a.Drive && strings.HasPrefix(strings.TrimSpace(text), "NEEDS_OWNER:")
 		if len(order) == 0 || needsOwner {
