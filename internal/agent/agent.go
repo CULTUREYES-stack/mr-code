@@ -355,6 +355,40 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			if readErr == nil {
 				break
 			}
+
+			// Context overflow recovery: halve the budget and retry once in-session.
+			msg := strings.ToLower(readErr.Error())
+			if strings.Contains(msg, "context_length_exceeded") && a.ContextBytes > 8192 {
+				a.ContextBytes = a.ContextBytes / 2
+				// Recompute the trimmed request with the new budget
+				if a.ContextBytes > 0 {
+					size, start := 0, len(messages)
+					for i := len(messages) - 1; i >= 0; i-- {
+						message := messages[i]
+						size += len(message.Content)
+						for _, call := range message.ToolCalls {
+							size += len(call.Name) + len(call.Arguments)
+						}
+						if message.Replay != nil {
+							for _, item := range message.Replay.Items {
+								size += len(item)
+							}
+						}
+						if message.Role != "user" || (i > 0 && messages[i-1].Role == "user") {
+							continue
+						}
+						if start == len(messages) {
+							start = i // the newest instruction is never dropped
+						}
+						if size > a.ContextBytes {
+							break
+						}
+						start = i
+					}
+					request = append([]provider.Message(nil), messages[start:]...)
+				}
+				continue
+			}
 			if !retryableStreamErr(readErr) || attempt >= maxStreamRetries || ctx.Err() != nil {
 				result.Messages = messages
 				if !opened {

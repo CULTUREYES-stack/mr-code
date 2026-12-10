@@ -149,11 +149,12 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 					return "\n\nProof from actual results:\n" + board.Summary() + "\n" + board.Details, board.Pending, nil
 				}
 			}
+			// Context budget: apply to every turn so overflow can't wedge the session.
+			work.ContextBytes = 96 << 10
+			if limit := m.contextLimits[work.Model]; limit > 0 {
+				work.ContextBytes = min(work.ContextBytes, limit*2)
+			}
 			if work.Drive {
-				work.ContextBytes = 96 << 10
-				if limit := m.contextLimits[work.Model]; limit > 0 {
-					work.ContextBytes = min(work.ContextBytes, limit*2)
-				}
 				work.Instructions += "\nChoose implementation steps within the original plan. Compare alternatives when a design choice matters. Run the exact locked checks through normal approval and verify the actual project. For a decision that changes the locked plan, start your reply with NEEDS_OWNER: and state the evidence and choice."
 			}
 			if build && len(m.judgeModels) > 0 && m.client != nil {
