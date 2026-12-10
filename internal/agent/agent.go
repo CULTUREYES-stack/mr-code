@@ -370,6 +370,16 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			return result, fmt.Errorf("provider stopped before completing the response: %s", finish)
 		}
+		// Some providers send a tool call as text instead of a real tool call.
+		// Accepting that as an answer means a report of work that never ran, and
+		// a file the owner thinks exists but does not. Refuse it, and say which
+		// call was written instead of run, so the cause is visible.
+		if len(order) == 0 {
+			if name, ok := writtenToolCall(text); ok {
+				result.Messages = messages
+				return result, fmt.Errorf("the model wrote the %q tool call as text instead of calling it, so nothing ran; choose a model that sends real tool calls", name)
+			}
+		}
 		needsOwner := a.Drive && strings.HasPrefix(strings.TrimSpace(text), "NEEDS_OWNER:")
 		if len(order) == 0 || needsOwner {
 			messages = append(messages, provider.Message{Role: "assistant", Content: text, Replay: replay})
@@ -482,4 +492,69 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	}
 	result.Messages = messages
 	return result, ErrTurnLimit
+}
+
+// writtenToolCall reports whether a reply is really a tool call written as text,
+// which some providers and every weak local model do. It returns the tool's name
+// so the error can name it. The shapes it looks for are the ones actually seen:
+// `!function_call:{"call": "name", ...}`, a fenced json block with a "name" and
+// "arguments" pair, and the older `{"name": ..., "arguments": ...}` object.
+func writtenToolCall(text string) (string, bool) {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return "", false
+	}
+	for _, marker := range []string{"!function_call:", "function_call:", "<|tool_call|>"} {
+		if at := strings.Index(t, marker); at >= 0 {
+			rest := t[at+len(marker):]
+			var probe struct {
+				Call string `json:"call"`
+				Name string `json:"name"`
+			}
+			if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rest), "```json"))), &probe) == nil {
+				if probe.Call != "" {
+					return probe.Call, true
+				}
+				if probe.Name != "" {
+					return probe.Name, true
+				}
+			}
+			return "unknown", true
+		}
+	}
+	// A whole reply that is one JSON object naming a tool and its arguments,
+	// possibly inside a json fence.
+	var probe struct {
+		Name      string          `json:"name"`
+		Call      string          `json:"call"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if json.Unmarshal([]byte(t), &probe) == nil {
+		switch {
+		case probe.Call != "":
+			return probe.Call, true
+		case probe.Name != "":
+			return probe.Name, true
+		}
+	}
+	// The same object inside a fenced block.
+	for _, fence := range []string{"```json", "```"} {
+		at := strings.Index(t, fence)
+		if at < 0 {
+			continue
+		}
+		body := strings.TrimPrefix(t[at+len(fence):], "\n")
+		if end := strings.Index(body, "```"); end >= 0 {
+			body = body[:end]
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(body)), &probe) == nil {
+			switch {
+			case probe.Call != "":
+				return probe.Call, true
+			case probe.Name != "":
+				return probe.Name, true
+			}
+		}
+	}
+	return "", false
 }

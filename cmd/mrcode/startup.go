@@ -337,20 +337,35 @@ func run() error {
 			work.PlanID = j.id
 		}
 		work.OnText = func(s string) { emit(map[string]interface{}{"type": "text", "text": s}) }
-		work.OnToolCall = func(c provider.ToolCall) { emit(map[string]interface{}{"type": "tool_call", "name": c.Name}) }
+		work.OnToolCall = func(c provider.ToolCall) {
+			// A headless run must leave the same record as an interactive one,
+			// or nobody can say afterwards what actually ran.
+			logEvent("tool", "start "+c.Name, nil)
+			emit(map[string]interface{}{"type": "tool_call", "name": c.Name})
+		}
 		work.OnToolResult = func(c provider.ToolCall, r agent.ToolResult, e error) {
 			ev := map[string]interface{}{"type": "tool_result", "name": c.Name}
 			switch {
 			case e != nil:
 				ev["error"] = e.Error()
+				logEvent("tool", "fail "+c.Name, e)
 			case r.IsError:
 				ev["error"] = r.Content
+				logEvent("tool", "fail "+c.Name, nil)
 			default:
 				ev["result"] = r.Content
+				logEvent("tool", "done "+c.Name, nil)
 			}
 			emit(ev)
 		}
 		turn, err := work.RunTurn(ctx, nil, execTask)
+		// A headless run leaves the same record as an interactive one. Without
+		// this, nobody can say afterwards which steps ran and in what order —
+		// and an order mistake looks identical to a tool failure.
+		if len(turn.Messages) > 0 {
+			_ = m.saveSession(turn.Messages)
+		}
+		logEvent("turn", fmt.Sprintf("done tools=%d err=%v", turn.ToolCalls, err), err)
 		if refused {
 			fmt.Fprintln(os.Stderr, "mrcode: a step required approval and was refused (not trusted)")
 			os.Exit(2)
