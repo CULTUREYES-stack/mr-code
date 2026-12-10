@@ -60,6 +60,8 @@ func run() error {
 			return installUpdate()
 		case strings.HasPrefix(arg, "--self-check="):
 			return selfCheck(strings.TrimPrefix(arg, "--self-check="))
+		case arg == "verify":
+			return verify()
 		case arg == "--demo":
 			return runDemo()
 		case arg == "--demo-plain":

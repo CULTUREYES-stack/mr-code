@@ -15,6 +15,12 @@ import (
 func (m *model) startSession() string {
 	var lines []string
 	lines = append(lines, "Mr. Code · "+filepath.Base(m.root))
+	// If this build has never proved itself, say so before anything else. A
+	// person cannot test everything; the product can at least admit when it has
+	// not been checked.
+	if hint := verifyHint(m.stateDir); hint != "" {
+		lines = append(lines, "  ! "+hint)
+	}
 
 	// 1. Is there a model to think with?
 	connected := m.client != nil && m.modelName != "" && m.apiStatus != "Setup required"

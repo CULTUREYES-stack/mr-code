@@ -18,6 +18,16 @@ jobs:
       - run: go test -race ./...
       - run: go vet ./...
       - run: go build ./cmd/mrcode
+      # The product must be able to check itself before it can be released. This
+      # runs the real binary through start, turn, write, command and session, so
+      # a build that only compiles cannot reach the owner.
+      - name: The product checks itself
+        run: |
+          go build -o /tmp/mrcode ./cmd/mrcode
+          /tmp/mrcode verify || {
+            echo "::error::Mr. Code failed its own verification. Not releasing."
+            exit 1
+          }
 
   release:
     needs: test
