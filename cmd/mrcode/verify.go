@@ -46,6 +46,7 @@ func verify() error {
 	results := []verifyResult{
 		checkSandboxBlocksNetwork(),
 		checkBinaryStarts(exe),
+		checkClaimIsRefused(exe, root),
 	}
 	results = append(results, checkWholeJourney(exe, root)...)
 
@@ -69,8 +70,9 @@ func verify() error {
 		recordSelfCheck(dir)
 	}
 	fmt.Printf("All %d checks passed on this machine.\n", len(results))
-	fmt.Println("What this proves: the product starts, talks, writes, proves, stops and resumes.")
-	fmt.Println("What it does not prove: how any particular model behaves.")
+	fmt.Println("What this proves: Mr. Code starts, talks, writes, compiles, proves, stops and resumes.")
+	fmt.Println("What it does not prove: that a live provider answers on your key in your folder.")
+	fmt.Println("That last part is a connection you own, not a behaviour Mr. Code leaves to the model.")
 	return nil
 }
 
@@ -252,4 +254,32 @@ func mustGetwd() string {
 		return ""
 	}
 	return dir
+}
+
+// checkClaimIsRefused is the check that proves Mr. Code is the driver. A
+// stand-in provider answers "the file has been created" without ever calling a
+// tool. If the run reports success, the driver is not driving.
+func checkClaimIsRefused(exe, root string) verifyResult {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"The file hop.txt has been created."}}]}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "--exec=create hop.txt", "--trusted")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "MR_CODE_BASE_URL="+server.URL, "MR_CODE_MODEL=claim-model", "MR_CODE_API_KEY=local")
+	output, err := cmd.CombinedOutput()
+	if _, statErr := os.Stat(filepath.Join(root, "hop.txt")); statErr == nil {
+		return verifyResult{"a false claim is refused", false, "a file appeared that nothing wrote"}
+	}
+	if err == nil {
+		return verifyResult{"a false claim is refused", false, "the run reported success with no tool behind it"}
+	}
+	if !strings.Contains(string(output), "no tool ran") {
+		return verifyResult{"a false claim is refused", false, describe(err, string(output))}
+	}
+	return verifyResult{"a false claim is refused", true, "the driver refused it and said why"}
 }

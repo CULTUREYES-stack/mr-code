@@ -336,6 +336,20 @@ func run() error {
 		if j != nil {
 			work.PlanID = j.id
 		}
+		// The driver is armed in a headless run too. Without it the gate was off
+		// and a claim of completion was accepted with nothing proven — the one
+		// thing Mr. Code exists to prevent.
+		if j != nil && len(j.tasks) > 0 {
+			work.Drive = true
+			progress := func(ctx context.Context, messages []provider.Message) (string, bool, error) {
+				board, err := m.evaluateSpec(ctx, m.readSpec())
+				if err != nil {
+					return "", true, err
+				}
+				return "\n\nProof from actual results:\n" + board.Summary() + "\n" + board.Details, board.Pending, nil
+			}
+			work.Progress = progress
+		}
 		work.OnText = func(s string) { emit(map[string]interface{}{"type": "text", "text": s}) }
 		work.OnToolCall = func(c provider.ToolCall) {
 			// A headless run must leave the same record as an interactive one,

@@ -379,6 +379,13 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				result.Messages = messages
 				return result, fmt.Errorf("the model wrote the %q tool call as text instead of calling it, so nothing ran; choose a model that sends real tool calls", name)
 			}
+			// A claim that work happened, with no tool call behind it in this
+			// turn, is checked against what actually ran. The model does not get
+			// to say a file was written when nothing wrote it.
+			if claim := claimedWork(text); claim != "" && result.ToolCalls == 0 {
+				result.Messages = append(messages, provider.Message{Role: "assistant", Content: text, Replay: replay})
+				return result, fmt.Errorf("the model reported that it %s, but no tool ran in this turn, so nothing happened; the claim is not accepted as work", claim)
+			}
 		}
 		needsOwner := a.Drive && strings.HasPrefix(strings.TrimSpace(text), "NEEDS_OWNER:")
 		if len(order) == 0 || needsOwner {
@@ -557,4 +564,29 @@ func writtenToolCall(text string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// claimedWork returns what a reply claims to have done, when the claim is about
+// work that would have needed a tool. It is deliberately narrow: a claim about
+// creating, writing, editing, deleting or running something. An ordinary answer
+// or an offer to help claims nothing and passes through.
+func claimedWork(text string) string {
+	lower := strings.ToLower(text)
+	for _, claim := range []struct{ phrase, what string }{
+		{"has been created", "created a file"},
+		{"has been written", "wrote a file"},
+		{"has been updated", "updated a file"},
+		{"has been modified", "changed a file"},
+		{"has been deleted", "deleted a file"},
+		{"has been removed", "removed a file"},
+		{"successfully created", "created a file"},
+		{"successfully wrote", "wrote a file"},
+		{"the build succeeded", "ran the build"},
+		{"the tests passed", "ran the tests"},
+	} {
+		if strings.Contains(lower, claim.phrase) {
+			return claim.what
+		}
+	}
+	return ""
 }
