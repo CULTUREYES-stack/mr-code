@@ -36,6 +36,9 @@ func (p *Project) Workspace(ctx context.Context) string {
 			return p.filesDigest(ctx)
 		}
 		output := buf.String()
+		if args[0] == "ls-files" {
+			output = withoutHarness(output)
+		}
 		fmt.Fprintf(hash, "%d:", len(output))
 		io.WriteString(hash, output)
 		if args[0] == "ls-files" {
@@ -49,7 +52,7 @@ func (p *Project) Workspace(ctx context.Context) string {
 	defer root.Close()
 	var total int64
 	for _, name := range strings.Split(strings.TrimSuffix(untracked, "\x00"), "\x00") {
-		if name == "" {
+		if name == "" || name == ".mrcode" || strings.HasPrefix(name, ".mrcode/") {
 			continue
 		}
 		info, err := root.Lstat(name)
@@ -107,4 +110,20 @@ func (p *Project) filesDigest(ctx context.Context) string {
 		return ""
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil))
+}
+
+// withoutHarness drops .mrcode (the project SOT/harness) from an untracked-file
+// list, so writing evidence never invalidates the fingerprint it is recorded against.
+func withoutHarness(list string) string {
+	var kept []string
+	for _, name := range strings.Split(strings.TrimSuffix(list, "\x00"), "\x00") {
+		if name == ".mrcode" || strings.HasPrefix(name, ".mrcode/") {
+			continue
+		}
+		kept = append(kept, name)
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	return strings.Join(kept, "\x00") + "\x00"
 }

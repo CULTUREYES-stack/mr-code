@@ -154,8 +154,10 @@ func TestMalformedArgumentsNeverExecute(t *testing.T) {
 // that claims completion while a locked check is unproven does not close, and
 // the model is not pushed to try again. Mr. Code shows the gap and stops; the
 // owner decides what happens next.
-func TestDriverStopsOnUnprovenCompletion(t *testing.T) {
+func TestDriverCorrectsUnprovenCompletion(t *testing.T) {
 	p := &eventProvider{responses: [][]provider.Event{
+		{{TextDelta: "Everything is finished."}},
+		{{TextDelta: "Everything is finished."}},
 		{{TextDelta: "Everything is finished."}},
 	}}
 	registry, err := NewToolRegistry(ToolFunc{
@@ -173,13 +175,13 @@ func TestDriverStopsOnUnprovenCompletion(t *testing.T) {
 			return "Locked goal: verify checkout", true, nil
 		},
 	}
-	// The claim is refused, and the reason names the gap rather than nudging.
+	// The driver sends the model back with the gap (correct, don't refuse), then
+	// stops after the bounded corrections so it cannot burn the owner's money.
 	_, err = a.RunTurn(context.Background(), nil, "start")
 	if err == nil || !strings.Contains(err.Error(), "still open") {
 		t.Fatalf("an unproven completion was accepted: %v", err)
 	}
-	// The model was asked once. A second request would be the nudge.
-	if len(p.requests) != 1 {
-		t.Fatalf("the model was asked %d times; the driver must not nudge", len(p.requests))
+	if len(p.requests) < 2 {
+		t.Fatalf("the model was asked %d time(s); the driver must send it back with the gap", len(p.requests))
 	}
 }

@@ -29,7 +29,7 @@ func TestTUILayoutShowsProjectComposerAndStatus(t *testing.T) {
 	m.transcript = m.welcome()
 	m.viewport.SetContent(m.transcript)
 	view := m.View()
-	for _, want := range []string{"Mr. Code", "project", "test-model", "/help", "/quit", "/skills", "/mcp"} {
+	for _, want := range []string{"Mr. Code", "project", "test-model", "/help"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("view lacks %q: %s", want, view)
 		}

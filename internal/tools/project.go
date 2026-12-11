@@ -521,7 +521,7 @@ func maxScanFiles() int {
 
 func isSkippedDir(name string) bool {
 	switch name {
-	case ".git", "node_modules", "vendor", ".Trash", "Library", "Pictures", "Movies", "Music", "Desktop", "Downloads", "Documents", ".cache", ".npm", ".cargo", ".rustup":
+	case ".git", ".mrcode", "node_modules", "vendor", ".Trash", "Library", "Pictures", "Movies", "Music", "Desktop", "Downloads", "Documents", ".cache", ".npm", ".cargo", ".rustup":
 		return true
 	}
 	return false

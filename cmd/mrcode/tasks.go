@@ -19,12 +19,15 @@ func (m *model) recordExecution(run provider.Execution) error {
 	if run.Task == "" {
 		run.Task = m.taskForCommand(run.Command)
 	}
+	if run.At == "" {
+		run.At = time.Now().UTC().Format(time.RFC3339)
+	}
 	data, err := json.Marshal(run)
 	if err != nil {
 		return err
 	}
 	name := fmt.Sprintf("%s-%d.json", time.Now().UTC().Format("20060102T150405.000000000"), os.Getpid())
-	return writeState(filepath.Join(m.stateDir, "jobs", run.Plan, name), data, true)
+	return writeState(filepath.Join(m.root, ".mrcode", "sot", run.Plan, name), data, true)
 }
 
 // taskForCommand returns the task whose check this command is, or "" when the

@@ -26,6 +26,7 @@ type Replay struct {
 }
 
 type Execution struct {
+	At        string `json:"at,omitempty"`
 	Command   string `json:"command"`
 	Status    string `json:"status"`
 	ExitCode  *int   `json:"exit_code,omitempty"`

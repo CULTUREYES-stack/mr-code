@@ -321,27 +321,12 @@ func (m *model) welcome() string {
 	}
 	rows = append(rows, "", row(dimStyle.Render("Workspace  ")+ansi.Strip(m.root)))
 	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == m.root {
-		rows = append(rows, row(dimStyle.Render("Open inside a project folder to narrow this workspace.")))
+		rows = append(rows, row(dimStyle.Render("Tip: open a project folder to narrow the workspace.")))
 	}
-	rows = append(rows, "")
 	if m.modelName == "" {
-		rows = append(rows, row(userStyle.Render("Connect a model to start")))
-		rows = append(rows, row(accentStyle.Render("/connect openrouter")+dimStyle.Render("   OpenRouter (own key or browser)")))
-		rows = append(rows, row(accentStyle.Render("/connect openai")+"       "+dimStyle.Render("OpenAI API key")))
-		rows = append(rows, row(accentStyle.Render("/connect ollama")+"       "+dimStyle.Render("Local Ollama models")))
-		rows = append(rows, "")
-		rows = append(rows, row(dimStyle.Render("Then type what you want, in your own words. For example:")))
-		rows = append(rows, row(mutedStyle.Render("  “the total on the receipt is wrong when a discount is applied”")))
-		rows = append(rows, "")
-		rows = append(rows, row(accentStyle.Render("/state")+dimStyle.Render("        where this project stands: commit, pushed, changes")))
-		rows = append(rows, row(accentStyle.Render("/help")+"         "+dimStyle.Render("every command and key")))
-	} else {
-		rows = append(rows, row(dimStyle.Render("Quick start")))
-		rows = append(rows, row(accentStyle.Render("/model")+dimStyle.Render("      choose a model        ")+accentStyle.Render("/skills")+dimStyle.Render("   browse skills")))
-		rows = append(rows, row(accentStyle.Render("/plan")+dimStyle.Render("       draft a plan          ")+accentStyle.Render("/mcp")+dimStyle.Render("      MCP servers")))
-		rows = append(rows, row(accentStyle.Render("/sessions")+dimStyle.Render("   open a conversation   ")+accentStyle.Render("/mode")+dimStyle.Render("     guided / developer")))
+		rows = append(rows, "", row(userStyle.Render("Connect a model to start")), row(accentStyle.Render("/connect")+dimStyle.Render(" openrouter · openai · ollama")))
 	}
-	rows = append(rows, "", row(dimStyle.Render("/ commands    /help shortcuts    /quit")))
+	rows = append(rows, "", row(dimStyle.Render("Type what you want, or /help for commands.")))
 	return strings.Join(rows, "\n")
 }
 func (m *model) Init() tea.Cmd {

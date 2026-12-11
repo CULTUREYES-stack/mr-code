@@ -628,6 +628,7 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 			err = os.Remove(path)
 			if err == nil || errors.Is(err, os.ErrNotExist) {
 				m.blueprintLocked = false
+				removeHarness(m.root)
 				m.addBlock("notice", "Blueprint unlocked", "Use /lock to take a new snapshot.")
 				return m, nil
 			}
@@ -658,6 +659,13 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 				// Re-locking replaces the snapshot: an owner who unlocks,
 				// revises, and locks again must not hit "file exists".
 				err = writeState(path, body, false)
+			}
+			if err == nil {
+				// Keep the durable harness in the project folder so the same
+				// locked blueprint, scopes and tasks reconnect on any future open.
+				if saveErr := saveHarness(m.root, string(body)); saveErr != nil {
+					m.addBlock("notice", "Harness", "Locked, but could not save the project harness: "+saveErr.Error())
+				}
 			}
 			if err == nil {
 				m.blueprintLocked = true

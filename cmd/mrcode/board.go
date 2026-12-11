@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -91,19 +92,16 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		workspace = m.project.Workspace(ctx)
 	}
 
-	// Latest result per task, newest first.
+	// Latest result per task, newest first. Facts live in the project SOT
+	// (.mrcode/sot); older sessions kept them in the app state dir, read too so
+	// nothing already recorded is lost.
 	latest := map[string]evidenceItem{}
-	dir := filepath.Join(m.stateDir, "jobs", s.ID)
-	files, err := os.ReadDir(dir)
-	if err != nil && !os.IsNotExist(err) {
+	paths, err := m.evidenceFiles(s.ID)
+	if err != nil {
 		return board, err
 	}
-	for i := len(files) - 1; i >= 0; i-- {
-		file := files[i]
-		if !file.Type().IsRegular() || !strings.HasSuffix(file.Name(), ".json") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(dir, file.Name()))
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
 		if err != nil {
 			return board, err
 		}
@@ -239,4 +237,30 @@ func contains(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// evidenceFiles lists fact files for a plan newest-first: the project SOT first,
+// then the legacy app-data location for older sessions.
+func (m *model) evidenceFiles(plan string) ([]string, error) {
+	dirs := []string{
+		filepath.Join(m.root, ".mrcode", "sot", plan),
+		filepath.Join(m.stateDir, "jobs", plan),
+	}
+	var paths []string
+	for _, dir := range dirs {
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		for _, f := range files {
+			if f.Type().IsRegular() && strings.HasSuffix(f.Name(), ".json") {
+				paths = append(paths, filepath.Join(dir, f.Name()))
+			}
+		}
+	}
+	sort.Slice(paths, func(i, j int) bool { return filepath.Base(paths[i]) > filepath.Base(paths[j]) })
+	return paths, nil
 }

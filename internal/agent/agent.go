@@ -131,6 +131,9 @@ type Agent struct {
 	OnToolResult    func(provider.ToolCall, ToolResult, error)
 	OnUsage         func(provider.Usage)
 	OnRoundComplete func([]provider.Message)
+	// Spill saves an oversized tool output to a file and returns the path to read
+	// it from, so the request fits the model window without losing the output.
+	Spill func(string) (string, error)
 }
 
 // RunTurn allows the model to choose its next action. Runtime limits and tool policy
@@ -294,6 +297,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		for attempt := 0; ; attempt++ {
 			calls, order, text, finish, replay = map[int]*provider.ToolCall{}, nil, "", "", nil
 			opened := false
+			request = a.offloadOversized(request)
 			stream, serr := a.Provider.Stream(ctx, provider.Request{Model: a.Model, Messages: request, Tools: a.Tools.Specs()})
 			if serr != nil {
 				readErr = serr
@@ -449,18 +453,25 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			if err := save(); err != nil {
 				return result, err
 			}
-			if !a.Drive || a.Progress == nil || needsOwner {
+			if needsOwner || !a.Drive || a.Progress == nil {
 				return result, nil
 			}
-			_, pending, err := a.Progress(ctx, messages)
-			if err != nil || !pending {
+			gap, pending, err := a.Progress(ctx, messages)
+			if err != nil {
 				return result, err
 			}
-			// The design says the driver never nudges: when the work stalls it
-			// shows the gap and stops. Handing the model a line telling it to try
-			// again is the machinery the owner ruled out, and it buries the gap
-			// in the prompt instead of showing it to the owner.
-			return result, errors.New("job is still open; the next unproven check is shown above and /work resumes from it")
+			if !pending {
+				return result, nil
+			}
+			// The owner wants the driver to send the model back with the gap so it
+			// can do the right thing, not just stop. Bound it so it can't burn money.
+			if corrections >= maxCorrections {
+				result.Messages = messages
+				return result, fmt.Errorf("the job is still open after %d corrections; the unproven checks are shown above and /work resumes from them", maxCorrections)
+			}
+			corrections++
+			correctionNote = "\n\nThe job is not complete. Still unproven:\n" + strings.TrimSpace(gap) + "\nTake the next concrete step that makes one unproven check pass and record its result. Act with tools; do not restate the plan."
+			continue
 		}
 		assistantCalls := make([]provider.ToolCall, 0, len(order))
 		for _, idx := range order {
@@ -645,4 +656,49 @@ func claimedWork(text string) string {
 		}
 	}
 	return ""
+}
+
+// requestBytes is the size of the message text actually sent to the model.
+func requestBytes(messages []provider.Message) int {
+	total := 0
+	for _, m := range messages {
+		total += len(m.Content)
+		for _, call := range m.ToolCalls {
+			total += len(call.Name) + len(call.Arguments)
+		}
+	}
+	return total
+}
+
+// offloadOversized keeps a request inside the context budget by saving the
+// largest tool outputs to files and replacing them with a short pointer. Only
+// tool results are offloaded: the system instructions (the foundation) and the
+// owner's messages are never touched, and the stored conversation is unchanged
+// because this works on a copy. The session keeps going without switching models.
+func (a *Agent) offloadOversized(request []provider.Message) []provider.Message {
+	if a.Spill == nil || a.ContextBytes <= 0 || requestBytes(request) <= a.ContextBytes {
+		return request
+	}
+	out := make([]provider.Message, len(request))
+	copy(out, request)
+	for requestBytes(out) > a.ContextBytes {
+		idx, largest := -1, 0
+		for i, m := range out {
+			if m.Role != "tool" || strings.HasPrefix(m.Content, "[full output saved to ") {
+				continue
+			}
+			if len(m.Content) > largest {
+				largest, idx = len(m.Content), i
+			}
+		}
+		if idx < 0 {
+			break
+		}
+		path, err := a.Spill(out[idx].Content)
+		if err != nil {
+			break
+		}
+		out[idx].Content = "[full output saved to " + path + " — read it with read_file using offset/limit]"
+	}
+	return out
 }

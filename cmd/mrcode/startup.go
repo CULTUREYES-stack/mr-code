@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"golang.org/x/term"
 )
 
@@ -177,6 +178,9 @@ func run() error {
 	} else if !trustedNow {
 		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Project not trusted", body: "Not loading project instructions or hooks.  /trust yes to enable.", open: true, at: time.Now()})
 	}
+	if notice := m.hydrateHarness(); notice != "" {
+		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Harness", body: notice, open: true, at: time.Now()})
+	}
 	if resume {
 		if sessionPicker {
 			sessions, err := m.savedSessions()
@@ -209,6 +213,10 @@ func run() error {
 	// half the screen, then scrolls like every other terminal editor.
 	m.input.MaxHeight = 14
 	m.input.CharLimit = 10000
+	// The library shades the cursor line black by default; clear it so the
+	// owner can always read what they type.
+	m.input.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	m.input.BlurredStyle.CursorLine = lipgloss.NewStyle()
 	m.input.Focus()
 	m.input.KeyMap.InsertNewline.SetEnabled(false)
 	m.viewport = viewport.New(80, 20)
@@ -244,7 +252,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	m.agent = &agent.Agent{Model: m.modelName, Tools: registry, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnToolCall: func(c provider.ToolCall) {
+	m.agent = &agent.Agent{Model: m.modelName, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnToolCall: func(c provider.ToolCall) {
 		logEvent("tool", "start "+c.Name, nil)
 		m.streamQueue <- streamMsg{kind: "tool", call: c}
 	}, OnToolResult: func(c provider.ToolCall, r agent.ToolResult, e error) {
