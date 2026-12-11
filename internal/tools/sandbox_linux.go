@@ -15,7 +15,12 @@ func wrapNative(cmd *exec.Cmd, projectRoot string) SandboxMode {
 	if err != nil {
 		return SandboxNone
 	}
-	args := []string{"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"}
+	args := []string{"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+		// Give compilers a writable cache and temp inside the sandbox; the home
+		// directory is read-only, so Go's default cache location fails a build.
+		"--setenv", "GOCACHE", "/tmp/gocache",
+		"--setenv", "GOTMPDIR", "/tmp",
+		"--setenv", "TMPDIR", "/tmp"}
 	for _, d := range []string{"/usr", "/bin", "/sbin", "/etc", "/lib", "/lib64", "/opt"} {
 		if info, statErr := os.Stat(d); statErr == nil && info.IsDir() {
 			args = append(args, "--ro-bind", d, d)
