@@ -122,6 +122,31 @@ func TestMouseCopiesOnlySelectedWordsOnOneLine(t *testing.T) {
 	}
 }
 
+func TestMouseOpensSecondActivityRow(t *testing.T) {
+	m := testModel()
+	m.blocks = []transcriptBlock{
+		{kind: "assistant", body: "Checking the project."},
+		{kind: "tool", title: "Read cart.go", toolState: "Done"},
+		{kind: "tool", title: "Run receipt check", toolState: "Done",
+			body: "first output line\n" + strings.Repeat("more output\n", 30) + "last output line"},
+	}
+	m.refreshTranscript()
+	for y, row := range strings.Split(m.View(), "\n") {
+		if strings.Contains(ansi.Strip(row), "Run receipt check") {
+			m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 4, Y: y})
+			m.Update(tea.MouseMsg{Action: tea.MouseActionRelease, X: 4, Y: y})
+			break
+		}
+	}
+	if m.blocks[1].open || !m.blocks[2].open {
+		t.Fatal("click should open only the second tool")
+	}
+	if !strings.Contains(m.transcript, "last output line") || !strings.Contains(m.View(), "first output line") ||
+		!strings.Contains(m.View(), "Run receipt check") {
+		t.Fatal("the opened tool should retain its full output and keep its header and opening lines in view")
+	}
+}
+
 func TestMouseMovesCursorAndPasteEditsDraft(t *testing.T) {
 	m := testModel()
 	m.input.SetValue("alpha omega\nsecond line")

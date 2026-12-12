@@ -48,7 +48,7 @@ func (m *model) View() (frame string) {
 	// ---- Header: brand + workspace left, live status right ----
 	// On a narrow screen the name still leads, but the folder gives way first:
 	// the owner needs to know what is running more than where it is.
-	brand := accentBold.Render("C✓") + " " + assistantStyle.Render("Mr. Code")
+	brand := brandBlue.Render("C") + brandViolet.Render("✓") + " " + assistantStyle.Render("Mr. Code")
 	headLeft := brand + dimStyle.Render("  "+filepath.Base(m.root))
 	if width < 56 {
 		headLeft = brand
@@ -421,7 +421,6 @@ func (m *model) refreshTranscript() {
 		}
 		if b.kind == "tool" {
 			m.toolRows[row] = i
-			row++
 			// The fold arrow says whether the body is shown; the state symbol
 			// says what happened. Neither is inferred from the other.
 			symbol, stateStyle := "·", dimStyle
@@ -435,9 +434,6 @@ func (m *model) refreshTranscript() {
 			}
 			arrow := "▸"
 			if b.open {
-				arrow = "▾"
-			}
-			if b.toolState == "Running" {
 				arrow = "▾"
 			}
 			meta := ""
@@ -470,22 +466,12 @@ func (m *model) refreshTranscript() {
 					body = colorizeDiff(body)
 				}
 				lines := strings.Split(wrapANSI(body, w-8), "\n")
-				// A step never spreads. A running command shows its newest lines;
-				// a finished one shows a window with a count of what is folded
-				// away, so a long build log cannot push the board off screen.
-				limit := openLines
-				switch b.toolState {
-				case "Running":
-					limit = runningLines
-				case "Failed":
-					// A failure is the one thing the owner must read in full: the
-					// reason is usually one line inside a long log.
-					limit = len(lines)
-				}
+				// Keep live output compact. Open a finished result to read
+				// all the output retained by the tool.
 				folded := 0
-				if len(lines) > limit {
-					folded = len(lines) - limit
-					lines = lines[len(lines)-limit:]
+				if b.toolState == "Running" && len(lines) > runningLines {
+					folded = len(lines) - runningLines
+					lines = lines[folded:]
 				}
 				gutter := borderStyle.Render("    │  ")
 				if b.detail != "" {

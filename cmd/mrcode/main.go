@@ -780,8 +780,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			if msg.Type == tea.KeyCtrlO || (msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == '\x0f') {
 				for i := len(m.blocks) - 1; i >= 0; i-- {
 					if m.blocks[i].kind == "tool" {
-						m.blocks[i].open = !m.blocks[i].open
-						m.refreshTranscript()
+						m.toggleTool(i)
 						break
 					}
 				}

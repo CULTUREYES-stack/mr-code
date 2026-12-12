@@ -109,8 +109,24 @@ func (m *model) clickTool(y int) {
 	if line < 0 || line >= view.Height || m.inline && !m.busy {
 		return
 	}
-	if i, ok := m.toolRows[view.YOffset+line]; ok && m.blocks[i].toolState != "Running" {
-		m.blocks[i].open = !m.blocks[i].open
-		m.refreshTranscript()
+	if i, ok := m.toolRows[view.YOffset+line]; ok {
+		m.toggleTool(i)
+	}
+}
+
+func (m *model) toggleTool(index int) {
+	block := &m.blocks[index]
+	block.open = !block.open
+	m.refreshTranscript()
+	if !block.open || (m.inline && !m.busy) {
+		return
+	}
+	view := m.transcriptViewport(m.panel())
+	for row, i := range m.toolRows {
+		if i == index && (row < view.YOffset || row >= view.YOffset+view.Height) {
+			m.viewport.SetYOffset(row)
+			m.transcriptScrolled = !m.viewport.AtBottom()
+			break
+		}
 	}
 }

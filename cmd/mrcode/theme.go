@@ -13,13 +13,16 @@ type theme struct {
 }
 
 var themes = []theme{
-	{"dark", "#8AB6C9", "#A2ABB5", "#58636F", "#91C0A5", "#F39498", "#DDB47E"},
-	{"light", "#245C74", "#536170", "#83919E", "#27664A", "#982C3E", "#80520F"},
-	{"monokai", "#BED293", "#AAA89A", "#686855", "#B2CB84", "#F393A7", "#DDB182"},
-	{"ocean", "#8ABDE0", "#9CAFC1", "#526B80", "#86C6B0", "#F49CA5", "#DFC08A"},
+	{"dark", "#8AB6C9", "#A2ABB5", "#58636F", "#91C0A5", "#7D39FA", "#DDB47E"},
+	{"light", "#245C74", "#536170", "#83919E", "#27664A", "#7D39FA", "#80520F"},
+	{"monokai", "#BED293", "#AAA89A", "#686855", "#B2CB84", "#7D39FA", "#DDB182"},
+	{"ocean", "#8ABDE0", "#9CAFC1", "#526B80", "#86C6B0", "#7D39FA", "#DFC08A"},
 }
 
 var (
+	// Blue and violet sampled from the CULTUREYES logo.
+	brandBlue                       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#2982FB"))
+	brandViolet                     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#7D39FA"))
 	colAccent, colFaint, colWarning lipgloss.Color
 	accent, colDim                  lipgloss.Color
 	userStyle, assistantStyle       lipgloss.Style
