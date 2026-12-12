@@ -372,6 +372,25 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 		}
 		m.addBlock("notice", "Settings", info)
 		return m, nil
+	case "activity":
+		mode := strings.TrimSpace(strings.TrimPrefix(text, "/activity"))
+		switch mode {
+		case "compact", "normal", "full":
+			if m.stateDir != "" {
+				if err := writeState(filepath.Join(m.stateDir, "activity"), []byte(mode), false); err != nil {
+					m.addBlock("notice", "Tool activity", "Could not save preference: "+err.Error())
+					return m, nil
+				}
+			}
+			m.activityMode = mode
+			m.activityFocus = nil
+		}
+		current := m.activityMode
+		if current == "" {
+			current = "normal"
+		}
+		m.addBlock("notice", "Tool activity", "Mode: "+current+" · /activity compact, normal, or full\nClick a row to expand it. Ctrl+Up/Down selects a row; Ctrl+O expands it.")
+		return m, nil
 	case "theme":
 		name := strings.TrimSpace(strings.TrimPrefix(text, "/theme"))
 		if name == "" {

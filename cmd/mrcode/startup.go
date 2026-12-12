@@ -211,6 +211,9 @@ func run(args []string) error {
 	}
 	m.input = newComposer()
 	m.viewport = viewport.New(80, 20)
+	if data, err := os.ReadFile(filepath.Join(m.stateDir, "activity")); err == nil {
+		m.activityMode = strings.TrimSpace(string(data))
+	}
 	if data, err := os.ReadFile(filepath.Join(m.stateDir, "theme")); err == nil {
 		m.applyTheme(strings.TrimSpace(string(data)))
 	} else if !lipgloss.HasDarkBackground() {

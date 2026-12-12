@@ -31,9 +31,11 @@ type uiEvent struct {
 	call       provider.ToolCall
 }
 type transcriptBlock struct {
-	kind, title, body string
-	toolID, toolState string
-	open              bool
+	kind, title, body       string
+	toolID, toolState       string
+	toolName                string
+	groupOpen, foldedInFull bool
+	open                    bool
 	// detail is what the step actually did, shown when it is opened: the exact
 	// command, its exit code and the files it touched.
 	detail         string
@@ -165,6 +167,7 @@ var slashCommands = []slashCommand{
 	{"goal", "Set a goal the team judges until it is met"},
 	{"tui", "Toggle fullscreen or scrollback mode"},
 	{"mouse", "Mouse scrolling, selection and draft editing: /mouse on or off"},
+	{"activity", "Set tool detail: compact, normal, or full"},
 	{"theme", "Switch color theme: dark, light, monokai, ocean"},
 	{"rules", "Show approval rules for this project"},
 	{"auto", "Autonomous approvals: /auto on|off (no prompts when on)"},
@@ -258,6 +261,10 @@ type model struct {
 	viewport                   viewport.Model
 	transcript                 string
 	toolRows                   map[int]int
+	activityFocus              *int
+	activityMode               string
+	specReview                 bool
+	phaseStarted               time.Time
 	blocks                     []transcriptBlock
 	commandMatches             []slashCommand
 	fileMatches                []string
@@ -354,6 +361,12 @@ func (m *model) checkConnection(config openai.Config, switchProvider bool) tea.C
 
 func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	wasWorking := m.busy || m.workerRunning
+	previousPhase, previousTurn := m.turnPhase(), m.turnStarted
+	defer func() {
+		if m.busy && (m.turnPhase() != previousPhase || m.turnStarted != previousTurn) {
+			m.phaseStarted = time.Now()
+		}
+	}()
 	defer func() {
 		if !wasWorking && (m.busy || m.workerRunning) {
 			cmd = tea.Batch(cmd, m.started())
@@ -364,9 +377,18 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return
 		}
 		var output strings.Builder
-		for _, block := range m.blocks[m.inlinePrinted:] {
+		for i := m.inlinePrinted; i < len(m.blocks); i++ {
+			if end := m.activityEnd(i); end > i {
+				fmt.Fprintf(&output, "\n%s\n", m.activitySummary(i, end))
+				i = end - 1
+				continue
+			}
+			block := m.blocks[i]
 			if block.kind == "tool" {
-				fmt.Fprintf(&output, "\n%s · %s\n%s\n", block.title, block.toolState, block.body)
+				fmt.Fprintf(&output, "\n%s · %s\n", block.title, block.toolState)
+				if m.toolOutputOpen(block) || block.toolState == "Failed" {
+					fmt.Fprintln(&output, block.body)
+				}
 			} else {
 				fmt.Fprintf(&output, "\n%s\n%s\n", block.title, ansi.Strip(block.body))
 			}
@@ -602,7 +624,13 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				return m, nil
 			}
 			m.sel = selection{}
-			planOpen := m.specCard != nil && m.draftReady && !m.blueprintLocked
+			planOpen := m.planReviewOpen()
+			if !planOpen && m.planReviewReady() && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 &&
+				msg.Y == m.headerRows()+m.transcriptHeight() && (!m.inline || m.busy) {
+				m.specReview = true
+				m.approvalOffset = 0
+				return m, nil
+			}
 			if !planOpen && m.pending == nil && m.modelPickerStage == 0 && !m.showCommands && m.connectionStep == 0 {
 				if m.placeInputCursor(msg.X, msg.Y) {
 					return m, m.input.Focus()
@@ -616,7 +644,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		up := msg.Button == tea.MouseButtonWheelUp
 		m.sel = selection{}
-		if m.pending != nil || m.modelPickerStage != 0 || m.showCommands || (m.specCard != nil && m.draftReady && !m.blueprintLocked) {
+		if m.pending != nil || m.modelPickerStage != 0 || m.showCommands || m.planReviewOpen() {
 			key := tea.KeyPgDown
 			if up {
 				key = tea.KeyPgUp
@@ -708,6 +736,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.draftReady = true
 				if card, err := m.buildSpecCard(); err == nil {
 					m.specCard = &card
+					m.specReview = false
 					m.approvalOffset = 0
 				}
 			}
@@ -761,10 +790,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.initTabs()
 		// A ready spec card answers before anything else, so a stray key cannot
 		// slip past the one decision the owner has to make.
-		if m.specCard != nil && m.draftReady && !m.blueprintLocked && m.pending == nil {
+		if m.planReviewOpen() {
 			switch msg.String() {
 			case "pgup", "pgdown":
-				delta := max(1, m.height-6)
+				delta := m.specPageSize()
 				if msg.Type == tea.KeyPgUp {
 					delta = -delta
 				}
@@ -780,20 +809,22 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.addBlock("notice", "Spec approved", "Saved and locked. Nothing has started yet: use /work to begin the first task.")
 				return m, nil
 			case "n", "N", "esc":
-				m.specCard = nil
-				m.addBlock("notice", "Spec kept as a draft", "Nothing was locked. Use /plan to revise it, or /lock draft to approve it later.")
+				m.specReview = false
 				return m, nil
 			}
 			return m, nil
 		}
 		if m.pending == nil && m.connectionStep == 0 && m.modelPickerStage == 0 {
 			if msg.Type == tea.KeyCtrlO || (msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == '\x0f') {
-				for i := len(m.blocks) - 1; i >= 0; i-- {
-					if m.blocks[i].kind == "tool" {
-						m.toggleTool(i)
-						break
-					}
-				}
+				m.navigateActivity(0)
+				return m, nil
+			}
+			switch msg.String() {
+			case "ctrl+up":
+				m.navigateActivity(-1)
+				return m, nil
+			case "ctrl+down":
+				m.navigateActivity(1)
 				return m, nil
 			}
 			if msg.Type == tea.KeyF2 && !m.busy {
@@ -1044,6 +1075,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.status = "Esc again to rewind"
 			return m, nil
 		case "ctrl+l":
+			m.activityFocus = nil
+			m.refreshTranscript()
 			m.transcriptScrolled = false
 			m.viewport.GotoBottom()
 			if !m.inline {
@@ -1203,7 +1236,7 @@ func (m *model) handleEvent(e uiEvent) {
 			// Readable: the command or the file, never the raw arguments.
 			toolTitle = stepTitle(e.call.Name, e.call.Arguments)
 		}
-		m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: toolTitle, toolID: e.call.ID, toolState: "Running", at: time.Now(), started: time.Now()})
+		m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: toolTitle, toolID: e.call.ID, toolName: e.call.Name, detail: toolDetail(e.call.Name, e.call.Arguments), toolState: "Running", at: time.Now(), started: time.Now()})
 		m.apiStatus = "Connected"
 		m.status = "Running " + m.mcpDisplay(e.call.Name)
 	case "output", "result":
@@ -1220,7 +1253,7 @@ func (m *model) handleEvent(e uiEvent) {
 				return
 			}
 			i = len(m.blocks)
-			m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: m.mcpDisplay(e.call.Name), toolID: e.call.ID})
+			m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: m.mcpDisplay(e.call.Name), toolID: e.call.ID, toolName: e.call.Name, detail: toolDetail(e.call.Name, e.call.Arguments)})
 		}
 		block := &m.blocks[i]
 		block.body = ansi.Strip(e.text)

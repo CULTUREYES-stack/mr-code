@@ -63,6 +63,11 @@ Inspect this project and implement the next task in the blueprint.
 
 Mr. Code opens in a full-screen terminal view and restores your shell when you exit. Type `/` to browse commands. Use PgUp/PgDn to scroll, Ctrl+L to redraw and jump to the latest output, and Ctrl+O to expand tool output. Esc cancels a turn. Use `/quit` to exit, or press Ctrl+C again if cancellation stalls. Relaunch with `mrcode -c` to resume, or pass `--inline` for native scrollback.
 
+Successful reads, searches, and project scans are grouped in the chat. The current command, failures, approvals, and checks have their own rows. Click an activity row to expand it, or select it with Ctrl+Up/Ctrl+Down and press Ctrl+O. Use `/activity compact`, `/activity normal`, or `/activity full` to choose the detail level for this workspace.
+
+When a draft is ready, the response stays in the conversation. Click **Plan ready** or type `/plan review` to open the review panel. Page through the draft with PgUp/PgDn, press Y to lock it, or press Esc to return to the chat with the draft saved.
+
+
 ## Configuration
 
 | Setting | Purpose |

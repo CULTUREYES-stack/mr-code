@@ -61,28 +61,35 @@ func (m *model) View() (frame string) {
 	lowerAPI := strings.ToLower(apiStatus)
 	switch {
 	case m.busy:
-		elapsed := ""
-		if !m.turnStarted.IsZero() {
-			elapsed = " " + time.Since(m.turnStarted).Truncate(time.Second).String()
+		label := m.turnPhase()
+		style := accentBold
+		if m.pending != nil || label == "Running tool" || label == "Reconnecting" {
+			style = warningStyle.Bold(true)
 		}
-		label, style := "Working", accentBold
-		switch {
-		case m.pending != nil:
-			label, style = "Waiting for you", warningStyle.Bold(true)
-		case strings.HasPrefix(m.status, "Waiting for model"), strings.HasPrefix(m.status, "Waiting for review"):
-			label = "Thinking"
-		case strings.HasPrefix(m.status, "Writing"):
-			label = "Responding"
-		case strings.HasPrefix(m.status, "Running"):
-			label, style = "Running tool", warningStyle.Bold(true)
-		case strings.HasPrefix(m.status, "Stream stalled"):
-			label, style = "Reconnecting", warningStyle.Bold(true)
+		started := m.phaseStarted
+		if started.IsZero() {
+			started = m.turnStarted
+		}
+		if label == "Running tool" {
+			for i := len(m.blocks) - 1; i >= 0; i-- {
+				if b := m.blocks[i]; b.toolState == "Running" && !b.started.IsZero() {
+					started = b.started
+					break
+				}
+			}
+		}
+		timing := ""
+		if !started.IsZero() {
+			timing = " " + time.Since(started).Truncate(time.Second).String()
+		}
+		if width >= 62 && !m.turnStarted.IsZero() {
+			timing += " · Turn " + time.Since(m.turnStarted).Truncate(time.Second).String()
 		}
 		mark := "●"
 		if m.pending == nil && m.frame%2 == 0 {
 			mark = "◉"
 		}
-		headRight = append(headRight, style.Render(mark+" "+label)+dimStyle.Render(elapsed+" · Esc stops"))
+		headRight = append(headRight, style.Render(mark+" "+label)+dimStyle.Render(timing+" · Esc stops"))
 	case strings.Contains(lowerAPI, "fail") || strings.Contains(lowerAPI, "setup") || strings.Contains(lowerAPI, "error"):
 		headRight = append(headRight, errorStyle.Render("● "+apiStatus))
 	case strings.Contains(lowerAPI, "connected"):
@@ -115,19 +122,10 @@ func (m *model) View() (frame string) {
 	sep := borderStyle.Render(strings.Repeat("─", width))
 	clipboardStatus := strings.HasPrefix(m.status, "Copied") || m.status == "Sent to terminal clipboard" || m.status == "Clipboard unavailable"
 
-	// The spec card takes the screen when a draft is ready: the owner approves
-	// what they can see, not a transcript they have to scroll.
-	if m.specCard != nil && m.draftReady && !m.blueprintLocked && m.pending == nil {
-		rows := m.specCardView(*m.specCard, width)
-		if clipboardStatus {
-			rows = append(rows, m.status)
-		}
-		return clampLines(strings.Join(rows, "\n"), width)
-	}
 	// ---- Footer: update notice + keybinding hints ----
 	hints := accentStyle.Render("/") + dimStyle.Render(" commands   ") + accentStyle.Render("F2") + dimStyle.Render(" model")
 	if width >= 65 {
-		hints += dimStyle.Render("   ") + accentStyle.Render("Ctrl+O") + dimStyle.Render(" tools   ") + accentStyle.Render("/help")
+		hints += dimStyle.Render("   ") + accentStyle.Render("Ctrl+O") + dimStyle.Render(" expand   ") + accentStyle.Render("/help")
 	}
 	var tags []string
 	if m.modelName != "" {
@@ -160,8 +158,6 @@ func (m *model) View() (frame string) {
 		left = successStyle.Render(m.status)
 	case m.transcriptScrolled:
 		left = accentStyle.Render("Ctrl+L") + dimStyle.Render(" follow output")
-	case m.draftReady && !m.blueprintLocked:
-		left = accentBold.Render("Plan ready · /lock draft")
 	case m.updateInstalled:
 		left = successStyle.Render("Restart to use the update")
 	case m.updateInstalling:
@@ -175,7 +171,7 @@ func (m *model) View() (frame string) {
 	if lines := strings.Split(panel, "\n"); len(lines) > room {
 		panel = strings.Join(lines[:room], "\n")
 	}
-	if m.inline && !m.busy && len(m.blocks) > 0 {
+	if m.inline && !m.busy && len(m.blocks) > 0 && m.activityFocus == nil {
 		return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer), width)
 	}
 	if m.modelPickerStage > 2 && m.pending == nil {
@@ -226,6 +222,12 @@ func (m *model) panel() string {
 	width := max(1, m.width)
 	inner := max(1, width-4)
 	var above []string
+	if m.planReviewOpen() {
+		return strings.Join(m.specCardView(*m.specCard, width), "\n")
+	}
+	if m.planReviewReady() && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 {
+		above = append(above, accentBold.Render("  Plan ready")+dimStyle.Render(" · /plan review"))
+	}
 	if m.blueprintLocked && m.board.Total > 0 && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 {
 		proof := fmt.Sprintf("  tasks · %d/%d proven", m.board.Proven, m.board.Total)
 		if m.board.Next != "" {
@@ -414,7 +416,30 @@ func (m *model) refreshTranscript() {
 	if len(m.blocks) == 0 {
 		rows = append(rows, wrapANSI(m.welcome(), w))
 	}
-	for i, b := range m.blocks {
+	for i, groupEnd := 0, 0; i < len(m.blocks); i++ {
+		b := m.blocks[i]
+		if i >= groupEnd {
+			groupEnd = m.activityEnd(i)
+			if groupEnd > i {
+				id := ^i
+				m.toolRows[row] = id
+				arrow := "▸ "
+				if b.groupOpen {
+					arrow = "▾ "
+				}
+				title := m.activitySummary(i, groupEnd)
+				line := "  " + accentStyle.Render(arrow) + title
+				if m.activityFocus != nil && *m.activityFocus == id {
+					line = reversedStyle.Render(line)
+				}
+				rows = append(rows, ansi.Truncate(line, w, "…"))
+				row++
+				if !b.groupOpen {
+					i = groupEnd - 1
+					continue
+				}
+			}
+		}
 		// A run of tool steps stays together with no gap between them; every
 		// other kind is a new thought and gets space above it.
 		if b.kind != "tool" && len(rows) > 0 {
@@ -435,7 +460,8 @@ func (m *model) refreshTranscript() {
 				symbol, stateStyle = "▸", warningStyle
 			}
 			arrow := "▸"
-			if b.open {
+			open := m.toolOutputOpen(b)
+			if open {
 				arrow = "▾"
 			}
 			meta := ""
@@ -449,7 +475,7 @@ func (m *model) refreshTranscript() {
 			if meta != "" {
 				line += "  " + stateStyle.Render(meta)
 			}
-			if !b.open && b.body != "" {
+			if !open && b.body != "" && (m.activityMode != "compact" || b.toolState == "Running") {
 				preview := strings.TrimSpace(b.body)
 				if b.toolState == "Running" {
 					preview = preview[strings.LastIndex(preview, "\n")+1:]
@@ -460,9 +486,12 @@ func (m *model) refreshTranscript() {
 					line += "   " + dimStyle.Render(ansi.Truncate(preview, 60, "…"))
 				}
 			}
+			if m.activityFocus != nil && *m.activityFocus == i {
+				line = reversedStyle.Render(line)
+			}
 			rows = append(rows, ansi.Truncate(line, w, "…"))
 			row++
-			if b.open && b.body != "" {
+			if open && (b.body != "" || b.detail != "") {
 				body := b.body
 				if strings.Contains(body, "\n@@ ") || strings.HasPrefix(strings.TrimSpace(body), "diff --git") {
 					body = colorizeDiff(body)
@@ -477,8 +506,10 @@ func (m *model) refreshTranscript() {
 				}
 				gutter := borderStyle.Render("    │  ")
 				if b.detail != "" {
-					rows = append(rows, gutter+b.detail)
-					row++
+					for _, detail := range strings.Split(wrapANSI(b.detail, max(1, w-8)), "\n") {
+						rows = append(rows, gutter+detail)
+						row++
+					}
 				}
 				if folded > 0 {
 					rows = append(rows, gutter+dimStyle.Render(fmt.Sprintf("… %d earlier lines", folded)))

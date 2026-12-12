@@ -16,7 +16,6 @@ import (
 // decision.
 type specCard struct {
 	blueprint  []byte
-	Response   string
 	Objective  string
 	Decisions  []string
 	OutOfScope []string
@@ -32,15 +31,6 @@ func (m *model) buildSpecCard() (specCard, error) {
 	text := string(data)
 	parsed := spec.Parse(text)
 	card := specCard{blueprint: data, Tasks: parsed.Tasks}
-	for i := len(m.blocks) - 1; i >= 0; i-- {
-		if m.blocks[i].kind == "user" {
-			break
-		}
-		if m.blocks[i].kind == "assistant" && strings.TrimSpace(m.blocks[i].body) != "" {
-			card.Response = strings.TrimSpace(m.blocks[i].body)
-			break
-		}
-	}
 	card.Objective, card.Decisions, card.OutOfScope = readSpecSections(text)
 	return card, nil
 }
@@ -120,20 +110,24 @@ func readSpecSections(text string) (objective string, decisions, outOfScope []st
 	return objective, decisions, outOfScope
 }
 
+func (m *model) planReviewReady() bool {
+	return m.specCard != nil && m.draftReady && !m.blueprintLocked
+}
+
+func (m *model) planReviewOpen() bool {
+	return m.specReview && m.planReviewReady() && m.pending == nil
+}
+
+func (m *model) specPageSize() int {
+	return max(1, (m.height-m.headerRows()-1)/2-4)
+}
+
 // specCardView draws the card, so the owner sees exactly what they approve.
 func (m *model) specCardView(card specCard, width int) []string {
 	inner := max(20, width-6)
 	var lines []string
 	head := " " + accentBold.Render("Spec ready") + dimStyle.Render(fmt.Sprintf("  %d tasks · %d with a command", len(card.Tasks), countChecks(card.Tasks)))
 	lines = append(lines, head, "")
-	if card.Response != "" {
-		lines = append(lines, dimStyle.Render("  Mr. Code's response"))
-		for _, line := range wrapText(card.Response, inner) {
-			lines = append(lines, "  "+line)
-		}
-		lines = append(lines, "")
-	}
-
 	if card.Objective != "" {
 		lines = append(lines, dimStyle.Render("  Objective"))
 		for _, line := range wrapText(card.Objective, inner) {
@@ -174,7 +168,9 @@ func (m *model) specCardView(card specCard, width int) []string {
 			lines = append(lines, dimStyle.Render("      no command: you judge this one"))
 		}
 	}
-	page := max(1, m.height-6)
+	body := strings.Split(wrapANSI(strings.Join(lines[2:], "\n"), inner), "\n")
+	lines = append(lines[:2:2], body...)
+	page := m.specPageSize()
 	if m.height > 0 && len(lines)-2 > page {
 		body := lines[2:]
 		m.approvalOffset = min(m.approvalOffset, len(body)-page)
@@ -183,7 +179,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 		lines = append(lines, dimStyle.Render(fmt.Sprintf("  %d–%d of %d · PgUp/PgDn", m.approvalOffset+1, end, len(body))))
 	}
 	lines = append(lines, "  "+accentStyle.Render("[Y]")+" Lock plan   "+
-		accentStyle.Render("[N]")+" Keep draft")
+		accentStyle.Render("[Esc]")+" Back to chat")
 	box := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(colAccent).
@@ -204,6 +200,7 @@ func (m *model) approveSpec(blueprint []byte, replace bool) error {
 	}
 	m.blueprintLocked = true
 	m.draftReady = false
+	m.specReview = false
 	m.reviewing = false
 	m.board = taskBoard{}
 	if m.root != "" {

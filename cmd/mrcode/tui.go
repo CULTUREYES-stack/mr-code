@@ -106,7 +106,7 @@ func (m *model) tabBar(width int) string {
 func (m *model) clickTool(y int) {
 	view := m.transcriptViewport(m.panel())
 	line := y - m.headerRows()
-	if line < 0 || line >= view.Height || m.inline && !m.busy {
+	if line < 0 || line >= view.Height || m.inline && !m.busy && m.activityFocus == nil {
 		return
 	}
 	if i, ok := m.toolRows[view.YOffset+line]; ok {
@@ -115,12 +115,19 @@ func (m *model) clickTool(y int) {
 }
 
 func (m *model) toggleTool(index int) {
-	block := &m.blocks[index]
-	block.open = !block.open
-	m.refreshTranscript()
-	if !block.open || (m.inline && !m.busy) {
-		return
+	if index < 0 {
+		block := &m.blocks[^index]
+		block.groupOpen = !block.groupOpen
+	} else {
+		block := &m.blocks[index]
+		open := m.toolOutputOpen(*block)
+		block.open, block.foldedInFull = !open, open
 	}
+	m.refreshTranscript()
+	m.revealActivity(index)
+}
+
+func (m *model) revealActivity(index int) {
 	view := m.transcriptViewport(m.panel())
 	for row, i := range m.toolRows {
 		if i == index && (row < view.YOffset || row >= view.YOffset+view.Height) {

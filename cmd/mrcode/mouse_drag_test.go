@@ -80,6 +80,7 @@ func TestMouseCopiesFromPlanApprovalAndDraft(t *testing.T) {
 	for _, from := range []string{"plan", "approval", "draft"} {
 		const phrase = "receipt discount"
 		m.draftReady = from == "plan"
+		m.specReview = m.draftReady
 		if m.draftReady {
 			m.specCard = &specCard{Tasks: []spec.Task{{ID: "1", Name: phrase}}}
 		}

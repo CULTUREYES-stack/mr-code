@@ -87,6 +87,7 @@ func TestApproveThenStart(t *testing.T) {
 	}
 	m.specCard = &card
 	m.draftReady = true
+	m.specReview = true
 
 	draftFor(t, &m, "newer draft")
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})

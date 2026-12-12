@@ -13,8 +13,8 @@ type theme struct {
 }
 
 var themes = []theme{
-	{"dark", "#8AB6C9", "#A2ABB5", "#58636F", "#91C0A5", "#7D39FA", "#DDB47E"},
-	{"light", "#245C74", "#536170", "#83919E", "#27664A", "#7D39FA", "#80520F"},
+	{"dark", "#71AFFF", "#A2ABB5", "#58636F", "#91C0A5", "#7D39FA", "#DDB47E"},
+	{"light", "#155AB7", "#536170", "#83919E", "#27664A", "#7D39FA", "#80520F"},
 	{"monokai", "#BED293", "#AAA89A", "#686855", "#B2CB84", "#7D39FA", "#DDB182"},
 	{"ocean", "#8ABDE0", "#9CAFC1", "#526B80", "#86C6B0", "#7D39FA", "#DFC08A"},
 }

@@ -44,6 +44,7 @@ func (m *model) switchTab(index int) {
 	m.transcriptScrolled = false
 	m.resetReading()
 	m.blocks = ctx.blocks
+	m.activityFocus = nil
 	m.tabIndex = index
 	m.refreshTranscript()
 	m.status = "Tab " + fmt.Sprintf("%d/%d", index+1, len(m.tabs))
