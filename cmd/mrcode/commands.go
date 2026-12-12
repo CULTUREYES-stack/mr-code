@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -114,6 +113,10 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 			m.addBlock("notice", "Update installed", "Type /quit and start mrcode again.")
 			return m, nil
 		}
+		if m.updateInstalling {
+			m.addBlock("notice", "Update", "An update is already installing.")
+			return m, nil
+		}
 		if len(parts) == 2 && parts[1] == "later" {
 			m.updateVersion = ""
 			m.addBlock("notice", "Update deferred", "Use /update whenever you want to check again.")
@@ -135,12 +138,11 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 			m.addBlock("notice", "Update", "Close Mr. Code and follow the Windows update instructions at "+installGuide)
 			return m, nil
 		}
-		executable, err := os.Executable()
-		if err != nil {
-			m.addBlock("notice", "Update failed", err.Error())
-			return m, nil
+		m.updateInstalling = true
+		return m, func() tea.Msg {
+			output, err := installUpdate()
+			return updateInstalledMsg{err: err, output: output}
 		}
-		return m, tea.ExecProcess(exec.Command(executable, "update"), func(err error) tea.Msg { return updateInstalledMsg{err} })
 	case "rewind":
 		if m.busy {
 			m.status = "Stop or finish the current turn first"

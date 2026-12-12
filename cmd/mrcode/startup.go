@@ -58,7 +58,9 @@ func run(args []string) error {
 			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n       mrcode --demo   shows the interface with a realistic job, no model needed\n-C opens a workspace folder. -c resumes its last conversation.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands in a local Docker image without network access.\n--trusted allows project edits and removes prompts for this launch.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
 			return nil
 		case arg == "update":
-			return installUpdate()
+			output, err := installUpdate()
+			fmt.Print(output)
+			return err
 		case strings.HasPrefix(arg, "--self-check="):
 			return selfCheck(strings.TrimPrefix(arg, "--self-check="))
 		case arg == "verify":

@@ -27,8 +27,8 @@ TMP=$(mktemp -d)
 STAGED=
 trap 'rm -rf "$TMP"; if [ -n "$STAGED" ]; then rm -f "$STAGED"; fi' EXIT
 trap 'exit 1' HUP INT TERM
-curl -fsSL "$RELEASE_URL/$ARCHIVE_NAME" -o "$TMP/$ARCHIVE_NAME"
-curl -fsSL "$RELEASE_URL/checksums.txt" -o "$TMP/checksums.txt"
+curl --connect-timeout 15 --max-time 180 -fsSL "$RELEASE_URL/$ARCHIVE_NAME" -o "$TMP/$ARCHIVE_NAME"
+curl --connect-timeout 15 --max-time 30 -fsSL "$RELEASE_URL/checksums.txt" -o "$TMP/checksums.txt"
 EXPECTED=$(awk -v name="$ARCHIVE_NAME" '$2 == name || $2 == "*" name {print $1; exit}' "$TMP/checksums.txt")
 if command -v sha256sum >/dev/null 2>&1; then
   ACTUAL=$(sha256sum "$TMP/$ARCHIVE_NAME" | awk '{print $1}')

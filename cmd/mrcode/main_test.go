@@ -251,6 +251,18 @@ func TestUpdateNoticeShowsAnInAppAction(t *testing.T) {
 	}
 }
 
+func TestUpdateInstallKeepsTheUIResponsive(t *testing.T) {
+	m := testModel()
+	_, cmd := m.runCommand("/update install")
+	if cmd == nil || !m.updateInstalling || !strings.Contains(m.View(), "Installing update") {
+		t.Fatal("install should run asynchronously with a visible status")
+	}
+	m.Update(updateInstalledMsg{output: "mrcode 0.2.8\nUpdated Mr. Code"})
+	if m.updateInstalling || !strings.Contains(m.transcript, "Updated Mr. Code") {
+		t.Fatal("install completion should restore status and show installer output")
+	}
+}
+
 func TestStreamingUsageAndMouseScroll(t *testing.T) {
 	m := testModel()
 	m.streamQueue = make(chan tea.Msg, 4)

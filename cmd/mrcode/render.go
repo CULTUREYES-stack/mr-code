@@ -164,6 +164,8 @@ func (m *model) View() (frame string) {
 		left = accentBold.Render("Plan ready · /lock draft")
 	case m.updateInstalled:
 		left = successStyle.Render("Restart to use the update")
+	case m.updateInstalling:
+		left = accentStyle.Render("Installing update…")
 	case m.updateVersion != "":
 		left = warningStyle.Render("Update " + m.updateVersion + " · type /update")
 	}

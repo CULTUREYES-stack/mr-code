@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,7 +23,10 @@ type updateMsg struct {
 	requested bool
 	err       error
 }
-type updateInstalledMsg struct{ err error }
+type updateInstalledMsg struct {
+	err    error
+	output string
+}
 
 func checkUpdate(requested bool) updateMsg {
 	result := updateMsg{requested: requested}
@@ -85,29 +89,30 @@ func checkUpdate(requested bool) updateMsg {
 	return result
 }
 
-func installUpdate() error {
+func installUpdate() (string, error) {
 	if runtime.GOOS == "windows" {
-		return errors.New("close Mr. Code and follow the Windows PowerShell update instructions at " + installGuide)
+		return "", errors.New("close Mr. Code and follow the Windows PowerShell update instructions at " + installGuide)
 	}
 	executable, err := os.Executable()
 	if err != nil {
-		return err
+		return "", err
 	}
 	executable, err = filepath.EvalSymlinks(executable)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if filepath.Base(executable) != "mrcode" {
-		return errors.New("expected an executable named mrcode")
+		return "", errors.New("expected an executable named mrcode")
 	}
 	cmd := exec.Command("sh", "-c", scripts.Install)
 	cmd.Env = append(os.Environ(), "MRCODE_INSTALL_DIR="+filepath.Dir(executable), "MRCODE_UPDATE=1")
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("update failed: %w", err)
+		return output.String(), fmt.Errorf("update failed: %w", err)
 	}
 	if dir, err := os.UserCacheDir(); err == nil {
 		_ = os.Remove(filepath.Join(dir, "mrcode", "latest"))
 	}
-	return nil
+	return output.String(), nil
 }

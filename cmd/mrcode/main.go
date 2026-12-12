@@ -194,6 +194,7 @@ type model struct {
 	client                     *openai.Client
 	apiStatus, updateVersion   string
 	updateInstalled            bool
+	updateInstalling           bool
 	checking                   bool
 	connectionStep             int
 	connectionInput            textinput.Model
@@ -447,12 +448,21 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		return m, nil
 	case updateInstalledMsg:
+		m.updateInstalling = false
 		if msg.err != nil {
-			m.addBlock("notice", "Update failed", msg.err.Error()+"\nTry mrcode update from your regular shell.")
+			body := msg.err.Error() + "\nTry /update install again or run mrcode update from your regular shell."
+			if strings.TrimSpace(msg.output) != "" {
+				body += "\n\n" + strings.TrimSpace(msg.output)
+			}
+			m.addBlock("notice", "Update failed", body)
 		} else {
 			m.updateInstalled = true
 			m.updateVersion = ""
-			m.addBlock("notice", "Update installed", "Type /quit and start mrcode again to use the new version.")
+			body := "Type /quit and start mrcode again to use the new version."
+			if strings.TrimSpace(msg.output) != "" {
+				body = strings.TrimSpace(msg.output) + "\n\n" + body
+			}
+			m.addBlock("notice", "Update installed", body)
 		}
 		return m, nil
 	case connectionMsg:
