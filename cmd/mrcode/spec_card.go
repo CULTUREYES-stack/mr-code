@@ -16,6 +16,7 @@ import (
 // decision.
 type specCard struct {
 	blueprint  []byte
+	Response   string
 	Objective  string
 	Decisions  []string
 	OutOfScope []string
@@ -31,6 +32,15 @@ func (m *model) buildSpecCard() (specCard, error) {
 	text := string(data)
 	parsed := spec.Parse(text)
 	card := specCard{blueprint: data, Tasks: parsed.Tasks}
+	for i := len(m.blocks) - 1; i >= 0; i-- {
+		if m.blocks[i].kind == "user" {
+			break
+		}
+		if m.blocks[i].kind == "assistant" && strings.TrimSpace(m.blocks[i].body) != "" {
+			card.Response = strings.TrimSpace(m.blocks[i].body)
+			break
+		}
+	}
 	card.Objective, card.Decisions, card.OutOfScope = readSpecSections(text)
 	return card, nil
 }
@@ -51,6 +61,7 @@ func readSpecSections(text string) (objective string, decisions, outOfScope []st
 			}
 		}
 		lower := strings.ToLower(strings.TrimRight(heading, ":"))
+		lower = strings.TrimSpace(strings.TrimPrefix(lower, "the "))
 		// A heading may carry its value on the same line: "Objective: ...".
 		if at := strings.Index(line, ":"); at > 0 {
 			head := strings.ToLower(strings.TrimSpace(line[:at]))
@@ -115,6 +126,13 @@ func (m *model) specCardView(card specCard, width int) []string {
 	var lines []string
 	head := " " + accentBold.Render("Spec ready") + dimStyle.Render(fmt.Sprintf("  %d tasks · %d with a command", len(card.Tasks), countChecks(card.Tasks)))
 	lines = append(lines, head, "")
+	if card.Response != "" {
+		lines = append(lines, dimStyle.Render("  Mr. Code's response"))
+		for _, line := range wrapText(card.Response, inner) {
+			lines = append(lines, "  "+line)
+		}
+		lines = append(lines, "")
+	}
 
 	if card.Objective != "" {
 		lines = append(lines, dimStyle.Render("  Objective"))
