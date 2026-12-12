@@ -114,12 +114,17 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 			m.addBlock("notice", "Update installed", "Type /quit and start mrcode again.")
 			return m, nil
 		}
+		if len(parts) == 2 && parts[1] == "later" {
+			m.updateVersion = ""
+			m.addBlock("notice", "Update deferred", "Use /update whenever you want to check again.")
+			return m, nil
+		}
 		if len(parts) == 1 {
 			m.addBlock("notice", "Update", "Checking for the latest release…")
 			return m, func() tea.Msg { return checkUpdate(true) }
 		}
 		if len(parts) != 2 || parts[1] != "install" {
-			m.addBlock("notice", "Update", "Use /update to check or /update install to install the latest release.")
+			m.addBlock("notice", "Update", "Use /update to check, /update install to install, or /update later to dismiss.")
 			return m, nil
 		}
 		if m.busy {
@@ -358,7 +363,7 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 		if m.blueprintLocked {
 			info += "\nBlueprint: locked"
 		}
-		info += "\nState: " + m.stateDir
+		info += fmt.Sprintf("\nTheme: %s\nMouse: %t\nState: %s", m.themeName, m.mouseOn, m.stateDir)
 		rules := m.loadRules()
 		if len(rules) > 0 {
 			info += fmt.Sprintf("\nRules: %d saved", len(rules))
@@ -370,10 +375,26 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 		if name == "" {
 			name = "dark"
 		}
-		m.addBlock("notice", "Theme", m.applyTheme(name))
+		message := m.applyTheme(name)
+		if name == m.themeName && m.stateDir != "" {
+			if err := writeState(filepath.Join(m.stateDir, "theme"), []byte(name), false); err != nil {
+				message += "\nCould not save the preference: " + err.Error()
+			}
+		}
+		m.addBlock("notice", "Theme", message)
 		return m, nil
 	case "mouse":
-		m.mouseOn = !m.mouseOn
+		switch strings.TrimSpace(strings.TrimPrefix(text, "/mouse")) {
+		case "":
+			m.mouseOn = !m.mouseOn
+		case "on":
+			m.mouseOn = true
+		case "off":
+			m.mouseOn = false
+		default:
+			m.addBlock("notice", "Mouse", "Use /mouse on or /mouse off.")
+			return m, nil
+		}
 		if m.stateDir != "" {
 			value := "off"
 			if m.mouseOn {
@@ -382,7 +403,7 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 			writeState(filepath.Join(m.stateDir, "mouse"), []byte(value), false)
 		}
 		if m.mouseOn {
-			m.addBlock("notice", "Mouse", "ON — wheel scrolls. To select text, use your terminal's select (Option/Shift+drag) or turn mouse off with /mouse.")
+			m.addBlock("notice", "Mouse", "On. Drag across visible text and release to copy. Click a tool to open it or click in the draft to move the cursor.")
 			return m, func() tea.Msg { return tea.EnableMouseCellMotion() }
 		}
 		m.addBlock("notice", "Mouse", "OFF — select and copy text natively. Scroll with PgUp/PgDn. /copy copies the last reply.")
@@ -617,20 +638,23 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 			m.status = "Stop or finish the current turn first"
 			return m, nil
 		}
-		guard, err := m.lockWork()
-		if err != nil {
-			m.addBlock("notice", "Blueprint", err.Error())
-			return m, nil
-		}
-		defer guard.Close()
-		path := filepath.Join(m.stateDir, "blueprint.md")
+		var err error
 		if command == "unlock" {
-			err = os.Remove(path)
-			if err == nil || errors.Is(err, os.ErrNotExist) {
-				m.blueprintLocked = false
-				removeHarness(m.root)
-				m.addBlock("notice", "Blueprint unlocked", "Use /lock to take a new snapshot.")
+			guard, lockErr := m.lockWork()
+			if lockErr != nil {
+				m.addBlock("notice", "Blueprint", lockErr.Error())
 				return m, nil
+			}
+			defer guard.Close()
+			err = os.Remove(harnessFile(m.root))
+			if err == nil || errors.Is(err, os.ErrNotExist) {
+				err = os.Remove(filepath.Join(m.stateDir, "blueprint.md"))
+				if err == nil || errors.Is(err, os.ErrNotExist) {
+					m.blueprintLocked = false
+					m.board = taskBoard{}
+					m.addBlock("notice", "Blueprint unlocked", "Use /lock to take a new snapshot.")
+					return m, nil
+				}
 			}
 		} else {
 			names := []string{"REQUIREMENTS.md", "DESIGN.md", "TASKS.md"}
@@ -656,30 +680,11 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 				}
 			}
 			if err == nil {
-				// Re-locking replaces the snapshot: an owner who unlocks,
-				// revises, and locks again must not hit "file exists".
-				err = writeState(path, body, false)
+				err = m.approveSpec(body, true)
 			}
 			if err == nil {
-				// Keep the durable harness in the project folder so the same
-				// locked blueprint, scopes and tasks reconnect on any future open.
-				if saveErr := saveHarness(m.root, string(body)); saveErr != nil {
-					m.addBlock("notice", "Harness", "Locked, but could not save the project harness: "+saveErr.Error())
-				}
-			}
-			if err == nil {
-				m.blueprintLocked = true
-				m.draftReady = false
-				j, _ := m.loadJob()
-				if j != nil {
-					m.jobStep = j.roadLabel()
-				}
 				m.addBlock("notice", "Blueprint locked", strings.Join(names, "\n"))
 				return m, nil
-			}
-			if errors.Is(err, os.ErrExist) {
-				m.blueprintLocked = true
-				err = errors.New("a blueprint is already locked; use /unlock to replace it")
 			}
 		}
 		m.addBlock("notice", "Blueprint", err.Error())
@@ -707,6 +712,35 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 	case "state":
 		m.addBlock("notice", "State", m.stateReport())
 		return m, nil
+	case "project":
+		path := strings.TrimSpace(strings.TrimPrefix(text, "/project"))
+		if path == "" {
+			m.addBlock("notice", "Project", m.root+"\n/project <folder> opens a different workspace. /tab new starts another chat here.")
+			return m, nil
+		}
+		if m.busy || m.workerRunning {
+			m.status = "Stop or finish the current turn first"
+			return m, nil
+		}
+		if strings.HasPrefix(path, "~/") {
+			if home, err := os.UserHomeDir(); err == nil {
+				path = filepath.Join(home, path[2:])
+			}
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(m.root, path)
+		}
+		path, err := filepath.EvalSymlinks(path)
+		if err != nil || path == m.root {
+			m.addBlock("notice", "Project", "Choose an existing folder outside the current workspace, or use /tab new to keep this workspace.")
+			return m, nil
+		}
+		if info, err := os.Stat(path); err != nil || !info.IsDir() {
+			m.addBlock("notice", "Project", "Choose an existing folder.")
+			return m, nil
+		}
+		m.nextProject = path
+		return m, tea.Quit
 	case "start":
 		m.addBlock("notice", "Where things stand", m.startSession())
 		return m, nil

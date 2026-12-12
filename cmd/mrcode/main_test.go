@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -21,8 +22,10 @@ import (
 func testModel() model {
 	input := textarea.New()
 	input.SetHeight(3)
+	input.Prompt = "› "
+	input.ShowLineNumbers = false
 	v := viewport.New(80, 20)
-	return model{modelName: "test-model", root: "/tmp/project", input: input, viewport: v, width: 80, height: 24, status: "Ready", apiStatus: "Setup required", streamQueue: make(chan tea.Msg, 8), approvalQueue: make(chan approvalMsg)}
+	return model{clipboardWrite: func(string) error { return nil }, modelName: "test-model", root: "/tmp/project", input: input, viewport: v, width: 80, height: 24, status: "Ready", apiStatus: "Setup required", streamQueue: make(chan tea.Msg, 8), approvalQueue: make(chan approvalMsg)}
 }
 func TestTUILayoutShowsProjectComposerAndStatus(t *testing.T) {
 	m := testModel()
@@ -51,8 +54,8 @@ func TestApprovalRenderedInUIAndApprovalDecisionDelivered(t *testing.T) {
 	answer := make(chan bool, 1)
 	m.pending = &approvalMsg{prompt: "run command\nCommand: go test ./...", answer: answer, tool: "run command", scope: "one command"}
 	view := m.View()
-	// The card says what the step is, what it touches, and that it can be undone.
-	for _, want := range []string{"Run a command", "go test ./...", "everything else in this project", "Undo"} {
+	// The card shows the command, its scope, and the decision.
+	for _, want := range []string{"Run a command", "go test ./...", "Allow once", "Decline"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("approval card missing %q: %s", want, view)
 		}
@@ -220,6 +223,18 @@ func TestUnknownSlashCommandStaysLocal(t *testing.T) {
 	}
 }
 
+func TestStartupUpdateOfferCanBeDeferred(t *testing.T) {
+	m := testModel()
+	_, cmd := m.Update(updateMsg{tag: "v9.0.0"})
+	if cmd != nil || m.updateVersion != "v9.0.0" || !strings.Contains(m.transcript, "/update later") {
+		t.Fatal("startup should show a dismissible update offer without running commands")
+	}
+	_, cmd = m.runCommand("/update later")
+	if cmd != nil || m.updateVersion != "" || m.updateInstalled {
+		t.Fatal("deferring the offer should leave the installed version in place")
+	}
+}
+
 func TestUpdateNoticeShowsAnInAppAction(t *testing.T) {
 	m := testModel()
 	m.Update(updateMsg{tag: "v9.0.0", requested: true})
@@ -267,6 +282,22 @@ func TestStreamingUsageAndMouseScroll(t *testing.T) {
 	}
 }
 
+func TestOpenProjectRequestsFreshWorkspace(t *testing.T) {
+	m := testModel()
+	m.root = t.TempDir()
+	target, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cmd := m.runCommand("/project " + target)
+	if m.nextProject != target || m.root == target || cmd == nil {
+		t.Fatalf("root=%q target=%q cmd=%v", m.root, m.nextProject, cmd != nil)
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("project switch should close the current TUI before opening the new one")
+	}
+}
+
 func TestOwnerShellUsesProjectRunnerWithoutModel(t *testing.T) {
 	m := testModel()
 	m.root, m.stateDir = t.TempDir(), t.TempDir()
@@ -284,7 +315,11 @@ func TestOwnerShellUsesProjectRunnerWithoutModel(t *testing.T) {
 	if cmd == nil || m.cancelTurn == nil {
 		t.Fatal("local shell should start without a model and provide cancellation")
 	}
-	cmd()
+	if batch, ok := cmd().(tea.BatchMsg); ok {
+		for _, run := range batch {
+			run()
+		}
+	}
 	result := (<-m.streamQueue).(streamMsg)
 	m.Update(result)
 	m.Update(<-m.streamQueue)

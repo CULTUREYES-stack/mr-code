@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,18 +15,17 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
-	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"golang.org/x/term"
 )
 
-func run() error {
+func run(args []string) error {
 	var resume, inline, trusted, gopls, jsonOut, sessionPicker, doctor bool
-	if len(os.Args) > 1 && os.Args[1] == "uninstall" {
+	if len(args) > 1 && args[1] == "uninstall" {
 		var dryRun, purge bool
-		for _, arg := range os.Args[2:] {
+		for _, arg := range args[2:] {
 			switch arg {
 			case "--dry-run":
 				dryRun = true
@@ -37,25 +37,25 @@ func run() error {
 		}
 		return uninstall(dryRun, purge)
 	}
-	var sandboxImage, execTask string
+	var sandboxImage, execTask, directory string
 	// nextTask returns the first following argument that is not a flag, used as
 	// the task for run/-p/exec regardless of where other flags sit.
 	nextTask := func(from int) (string, int) {
-		for j := from; j < len(os.Args); j++ {
-			if !strings.HasPrefix(os.Args[j], "-") {
-				return os.Args[j], j + 1
+		for j := from; j < len(args); j++ {
+			if !strings.HasPrefix(args[j], "-") {
+				return args[j], j + 1
 			}
 		}
 		return "", from
 	}
-	for i := 1; i < len(os.Args); i++ {
-		arg := os.Args[i]
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
 		switch {
 		case arg == "version" || arg == "--version" || arg == "-v":
 			fmt.Printf("mrcode %s\n", version)
 			return nil
 		case arg == "help" || arg == "--help" || arg == "-h":
-			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-c] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n       mrcode --demo   shows the interface with a realistic job, no model needed\n-c resumes. --inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands in a local Docker image without network access.\n--trusted allows project edits and removes prompts for this launch.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
+			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n       mrcode --demo   shows the interface with a realistic job, no model needed\n-C opens a workspace folder. -c resumes its last conversation.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands in a local Docker image without network access.\n--trusted allows project edits and removes prompts for this launch.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
 			return nil
 		case arg == "update":
 			return installUpdate()
@@ -85,6 +85,12 @@ func run() error {
 			jsonOut = true
 		case arg == "-c" || arg == "--continue":
 			resume = true
+		case arg == "-C" || arg == "--project":
+			i++
+			if i == len(args) || args[i] == "" {
+				return fmt.Errorf("%s requires a project folder", arg)
+			}
+			directory = args[i]
 		case arg == "--inline":
 			inline = true
 		case arg == "--trusted":
@@ -104,11 +110,9 @@ func run() error {
 	if !doctor && execTask == "" && (!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd()))) {
 		return errors.New("mrcode needs an interactive terminal; run it directly in your terminal, or use --exec=\"task\" for headless mode")
 	}
-	if execTask == "" && !resume && len(os.Args) > 1 {
-		if info, err := os.Stat(os.Args[len(os.Args)-1]); err == nil && info.IsDir() {
-			if err := os.Chdir(os.Args[len(os.Args)-1]); err == nil {
-				resume = false
-			}
+	if directory != "" {
+		if err := os.Chdir(directory); err != nil {
+			return fmt.Errorf("open project folder: %w", err)
 		}
 	}
 	root, err := os.Getwd()
@@ -203,23 +207,15 @@ func run() error {
 			m.apiStatus = "Invalid configuration · /connect"
 		}
 	}
-	m.input = textarea.New()
-	m.input.Placeholder = "Ask for a change, or type / for commands…"
-	m.input.Prompt = "› "
-	m.input.ShowLineNumbers = false
-	m.input.SetHeight(3)
-	// A message box that stops growing at six rows hides the start of anything
-	// longer, and the owner cannot read what they are about to send. It grows to
-	// half the screen, then scrolls like every other terminal editor.
-	m.input.MaxHeight = 14
-	m.input.CharLimit = 10000
-	// The library shades the cursor line black by default; clear it so the
-	// owner can always read what they type.
-	m.input.FocusedStyle.CursorLine = lipgloss.NewStyle()
-	m.input.BlurredStyle.CursorLine = lipgloss.NewStyle()
-	m.input.Focus()
-	m.input.KeyMap.InsertNewline.SetEnabled(false)
+	m.input = newComposer()
 	m.viewport = viewport.New(80, 20)
+	if data, err := os.ReadFile(filepath.Join(m.stateDir, "theme")); err == nil {
+		m.applyTheme(strings.TrimSpace(string(data)))
+	} else if !lipgloss.HasDarkBackground() {
+		m.applyTheme("light")
+	} else {
+		m.applyTheme("dark")
+	}
 	m.refreshTranscript()
 	project, err := tools.NewProject(root, nil)
 	if err != nil {
@@ -337,20 +333,27 @@ func run() error {
 		// Headless has no TUI consuming streamQueue, so bypass it: emit JSON
 		// events directly (or drop them) instead of blocking on the channel.
 		project.OnCommandOutput = func(output string) { emit(map[string]interface{}{"type": "output", "text": output}) }
-		ctx := context.Background()
-		instructions, j, _ := m.turnInstructions(ctx, "")
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		instructions, j, err := m.turnInstructions(ctx, "")
+		if err != nil {
+			return err
+		}
 		work := *m.agent
+		work.RecordExecution = m.recordExecution
+		work.Checkpoint = func(messages []provider.Message) error { return m.saveSession(messages) }
+		work.ContextBytes = contextBudgetBytes
 		work.Instructions = instructions + "\n\nExecute this task directly: " + execTask
 		if j != nil {
-			work.PlanID = j.id
+			work.PlanID = j.ID
 		}
 		// The driver is armed in a headless run too. Without it the gate was off
 		// and a claim of completion was accepted with nothing proven — the one
 		// thing Mr. Code exists to prevent.
-		if j != nil && len(j.tasks) > 0 {
+		if j != nil && len(j.Tasks) > 0 {
 			work.Drive = true
 			progress := func(ctx context.Context, messages []provider.Message) (string, bool, error) {
-				board, err := m.evaluateSpec(ctx, m.readSpec())
+				board, err := m.evaluateSpec(ctx, j.Spec)
 				if err != nil {
 					return "", true, err
 				}
@@ -380,13 +383,7 @@ func run() error {
 			}
 			emit(ev)
 		}
-		turn, err := work.RunTurn(ctx, nil, execTask)
-		// A headless run leaves the same record as an interactive one. Without
-		// this, nobody can say afterwards which steps ran and in what order —
-		// and an order mistake looks identical to a tool failure.
-		if len(turn.Messages) > 0 {
-			_ = m.saveSession(turn.Messages)
-		}
+		turn, err := work.RunTurn(ctx, m.messages, execTask)
 		logEvent("turn", fmt.Sprintf("done tools=%d err=%v", turn.ToolCalls, err), err)
 		if refused {
 			fmt.Fprintln(os.Stderr, "mrcode: a step required approval and was refused (not trusted)")
@@ -398,6 +395,10 @@ func run() error {
 				os.Exit(3)
 			}
 			fmt.Fprintf(os.Stderr, "mrcode: %v\n", err)
+			os.Exit(1)
+		}
+		if turn.NeedsOwner {
+			fmt.Fprintln(os.Stderr, turn.Messages[len(turn.Messages)-1].Content)
 			os.Exit(1)
 		}
 		if jsonOut {
@@ -426,26 +427,11 @@ func run() error {
 			return "", ctx.Err()
 		}
 	}
-	if os.Getenv("MRCODE_NO_UPDATE") == "" {
-		go func() {
-			update := checkUpdate(false)
-			if update.err == nil && update.tag != "" {
-				m.streamQueue <- updateMsg{tag: update.tag}
-			}
-		}()
-	}
-	var opts []tea.ProgramOption
+	opts := []tea.ProgramOption{withTerminalInput()}
 	if !inline {
 		opts = append(opts, tea.WithAltScreen())
 	}
-	// Mouse capture follows what people already expect from Claude Code and
-	// Crush: on by default, so the wheel scrolls and a click opens a step. Copy
-	// is still one key away — /copy takes the last reply, and /mouse hands the
-	// mouse back to the terminal so its own select works. The choice persists.
-	m.mouseOn = true
-	if data, err := os.ReadFile(filepath.Join(m.stateDir, "mouse")); err == nil {
-		m.mouseOn = strings.TrimSpace(string(data)) == "on"
-	}
+	m.mouseOn = initialMouseOn(m.stateDir)
 	if m.mouseOn {
 		opts = append(opts, tea.WithMouseCellMotion())
 	}
@@ -453,6 +439,9 @@ func run() error {
 	_, err = p.Run()
 	if m.cancelTurn != nil {
 		m.cancelTurn()
+	}
+	if err == nil && m.nextProject != "" {
+		return projectSwitch{m.nextProject}
 	}
 	return err
 }

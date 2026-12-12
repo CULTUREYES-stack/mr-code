@@ -597,9 +597,13 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 		cmd = exec.CommandContext(runCtx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
 	}
 	cmd.Dir = p.Root
+	cmd.Env = CommandEnv(os.Environ())
 	// One call decides what protection this command gets, and reports which one
 	// ran, so the owner is told the truth rather than a promise.
 	mode, container := sandbox(cmd, p.Root, p.SandboxImage)
+	if p.SandboxImage != "" && mode != SandboxContainer {
+		return agent.ToolResult{}, errors.New("requested container is unavailable; check Docker and the sandbox configuration")
+	}
 	if container != "" {
 		defer func() {
 			if runCtx.Err() != nil {
@@ -624,10 +628,7 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	if runErr == nil && strings.TrimSpace(result.Content) == "" {
 		result.Content = "(no output; the command succeeded)"
 	}
-	if mode != SandboxNone {
-		// Say what protected it, beside the result the owner reads.
-		result.Content = sandboxNote(mode) + "\n" + result.Content
-	}
+	result.Content = sandboxNote(mode) + "\n" + result.Content
 	if runCtx.Err() != nil {
 		evidence.Status = "interrupted"
 		return result, fmt.Errorf("command stopped: %w", runCtx.Err())
@@ -653,6 +654,27 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 		p.AfterHook(ctx, command, output.String())
 	}
 	return result, nil
+}
+
+// CommandEnv removes credential-bearing environment variables from model-controlled child processes. Matching is on the name.
+func CommandEnv(env []string) []string {
+	secret := func(name string) bool {
+		u := strings.ToUpper(name)
+		for _, s := range []string{"API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "PRIVATE_KEY", "ACCESS_KEY", "AUTH"} {
+			if strings.Contains(u, s) {
+				return true
+			}
+		}
+		return u == "GITHUB_TOKEN" || u == "GH_TOKEN" || u == "AWS_SESSION_TOKEN" || u == "NPM_TOKEN" || u == "DOCKER_PASSWORD"
+	}
+	out := make([]string, 0, len(env))
+	for _, e := range env {
+		name, _, _ := strings.Cut(e, "=")
+		if !secret(name) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 type limitedBuffer struct {

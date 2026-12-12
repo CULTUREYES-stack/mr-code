@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // TestInputGrowsWithTheText covers the complaint that the box hides what you
@@ -52,5 +54,16 @@ func TestInputStaysWithinTheScreen(t *testing.T) {
 	m.fitInput()
 	if m.input.Height() > m.input.MaxHeight {
 		t.Fatalf("the box is %d rows with a maximum of %d", m.input.Height(), m.input.MaxHeight)
+	}
+}
+
+func TestOversizeBracketedPasteKeepsDraft(t *testing.T) {
+	m := testModel()
+	m.input.Focus()
+	m.input.CharLimit = 12
+	m.input.SetValue("keep this")
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("another sentence"), Paste: true})
+	if m.input.Value() != "keep this" || m.status != "Paste too long" {
+		t.Fatalf("oversize paste was silently changed: %q (%s)", m.input.Value(), m.status)
 	}
 }

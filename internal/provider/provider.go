@@ -54,6 +54,9 @@ type Request struct {
 	Tools    []ToolSpec
 }
 
+// DeepSeekTrailer starts an internal classification suffix occasionally sent as text.
+const DeepSeekTrailer = "<ds_safety>"
+
 type Event struct {
 	TextDelta    string
 	ToolCalls    []ToolCall

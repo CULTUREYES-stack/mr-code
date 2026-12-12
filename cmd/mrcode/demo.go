@@ -5,7 +5,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -17,23 +16,16 @@ import (
 func demoModel() model {
 	m := model{
 		root:          "~/projects/checkout",
-		modelName:     "deepseek-chat",
-		apiStatus:     "Connected",
+		apiStatus:     "Demo · sample transcript",
 		status:        "Ready",
 		width:         92,
 		height:        34,
-		input:         textarea.New(),
+		input:         newComposer(),
 		viewport:      viewport.New(92, 20),
 		streamQueue:   make(chan tea.Msg, 8),
 		approvalQueue: make(chan approvalMsg),
 		mouseOn:       true,
 	}
-	m.input.Placeholder = "Ask for a change, or type / for commands…"
-	m.input.ShowLineNumbers = false
-	m.input.Prompt = "› "
-	m.input.SetHeight(1)
-	m.input.MaxHeight = 14
-	m.input.Focus()
 	m.blueprintLocked = true
 
 	now := time.Now()
@@ -58,9 +50,6 @@ func demoModel() model {
 			{ID: "4", Name: "Show the receipt", State: "waiting", Check: "go run . | grep -q Total"},
 		},
 	}
-	m.workerRunning = true
-	m.workerTask = "3"
-	m.workerStarted = now.Add(-2 * time.Minute)
 	m.reading = "fix a discount applied twice in the receipt"
 	// The transcript is built from the blocks, exactly as the real app builds it.
 	m.refreshTranscript()
@@ -71,7 +60,7 @@ func demoModel() model {
 // real app uses, so what is seen here is what work looks like.
 func runDemo() error {
 	m := demoModel()
-	p := tea.NewProgram(&m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	p := tea.NewProgram(&m, withTerminalInput(), tea.WithAltScreen(), tea.WithMouseCellMotion())
 	_, err := p.Run()
 	return err
 }

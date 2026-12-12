@@ -25,7 +25,11 @@ const runningLines = 6
 // be thousands of lines; it gets a window, not the whole screen.
 const openLines = 14
 
-func (m *model) View() string {
+func (m *model) View() (frame string) {
+	if m.sel.active && (m.sel.anchor != m.sel.focus || m.sel.anchorCol != m.sel.focusCol) {
+		return m.sel.highlight()
+	}
+	defer func() { m.screen = frame }()
 	m.fitInput()
 	if m.width == 0 {
 		return "Starting Mr. Code…"
@@ -44,10 +48,10 @@ func (m *model) View() string {
 	// ---- Header: brand + workspace left, live status right ----
 	// On a narrow screen the name still leads, but the folder gives way first:
 	// the owner needs to know what is running more than where it is.
-	brand := accentBold.Render("C✓ Mr. Code")
+	brand := accentBold.Render("C✓") + " " + assistantStyle.Render("Mr. Code")
 	headLeft := brand + dimStyle.Render("  "+filepath.Base(m.root))
 	if width < 56 {
-		headLeft = accentBold.Render("C✓")
+		headLeft = brand
 	}
 	apiStatus := m.apiStatus
 	if m.checking {
@@ -61,17 +65,30 @@ func (m *model) View() string {
 		if !m.turnStarted.IsZero() {
 			elapsed = " " + time.Since(m.turnStarted).Truncate(time.Second).String()
 		}
-		label := "Working"
-		if strings.HasPrefix(m.status, "Waiting for model") || strings.HasPrefix(m.status, "Waiting for review") {
-			label = "Thinking…"
+		label, style := "Working", accentBold
+		switch {
+		case m.pending != nil:
+			label, style = "Waiting for you", warningStyle.Bold(true)
+		case strings.HasPrefix(m.status, "Waiting for model"), strings.HasPrefix(m.status, "Waiting for review"):
+			label = "Thinking"
+		case strings.HasPrefix(m.status, "Writing"):
+			label = "Responding"
+		case strings.HasPrefix(m.status, "Running"):
+			label, style = "Running tool", warningStyle.Bold(true)
+		case strings.HasPrefix(m.status, "Stream stalled"):
+			label, style = "Reconnecting", warningStyle.Bold(true)
 		}
-		headRight = append(headRight, warningStyle.Render("● "+label+elapsed))
+		mark := "●"
+		if m.pending == nil && m.frame%2 == 0 {
+			mark = "◉"
+		}
+		headRight = append(headRight, style.Render(mark+" "+label)+dimStyle.Render(elapsed+" · Esc stops"))
 	case strings.Contains(lowerAPI, "fail") || strings.Contains(lowerAPI, "setup") || strings.Contains(lowerAPI, "error"):
 		headRight = append(headRight, errorStyle.Render("● "+apiStatus))
 	case strings.Contains(lowerAPI, "connected"):
-		headRight = append(headRight, successStyle.Render("● "+apiStatus))
+		headRight = append(headRight, dimStyle.Render(apiStatus))
 	default:
-		headRight = append(headRight, dimStyle.Render("● "+apiStatus))
+		headRight = append(headRight, dimStyle.Render(apiStatus))
 	}
 	if m.workerRunning {
 		// The worker is the most important thing on the screen while it runs.
@@ -81,17 +98,10 @@ func (m *model) View() string {
 		if width < 60 {
 			line = fmt.Sprintf("▶ %d/%d", m.board.Proven, m.board.Total)
 		}
-		headRight = append(headRight, warningStyle.Render(line))
+		headRight = append(headRight, dimStyle.Render(line))
 	}
-	if m.blueprintLocked {
-		if m.workerRunning {
-			// the count is already in the worker line
-		} else if m.board.Total > 0 {
-			// The header carries the job: how much is proven, and what is next.
-			headRight = append(headRight, successStyle.Render(fmt.Sprintf("%d/%d proven", m.board.Proven, m.board.Total)))
-		} else {
-			headRight = append(headRight, accentStyle.Render("locked"))
-		}
+	if m.blueprintLocked && !m.workerRunning && m.board.Total == 0 {
+		headRight = append(headRight, dimStyle.Render("Plan locked"))
 	}
 	title := spread(headLeft, strings.Join(headRight, dimStyle.Render(" · ")), width)
 	// The reading sits on its own line, so a wrong understanding is visible
@@ -103,35 +113,40 @@ func (m *model) View() string {
 		title += "\n" + m.tabBar(width)
 	}
 	sep := borderStyle.Render(strings.Repeat("─", width))
+	clipboardStatus := strings.HasPrefix(m.status, "Copied") || m.status == "Sent to terminal clipboard" || m.status == "Clipboard unavailable"
 
 	// The spec card takes the screen when a draft is ready: the owner approves
 	// what they can see, not a transcript they have to scroll.
 	if m.specCard != nil && m.draftReady && !m.blueprintLocked && m.pending == nil {
-		footer := dimStyle.Render("  /lock draft also approves · Esc keeps the draft")
-		return clampLines(strings.Join(append(m.specCardView(*m.specCard, width), footer), "\n"), width)
+		rows := m.specCardView(*m.specCard, width)
+		if clipboardStatus {
+			rows = append(rows, m.status)
+		}
+		return clampLines(strings.Join(rows, "\n"), width)
 	}
 	// ---- Footer: update notice + keybinding hints ----
-	hints := dimStyle.Render("/ commands") + dimStyle.Render("   F2 model   Ctrl+O tools   ? help")
-	footer := hints
-	if m.draftReady && !m.blueprintLocked {
-		footer = accentBold.Render("Plan ready · /lock draft to approve") + dimStyle.Render("   │   ") + hints
-	} else if m.updateInstalled {
-		footer = successStyle.Render("Update installed · restart Mr. Code") + dimStyle.Render("   │   ") + hints
-	} else if m.updateVersion != "" {
-		footer = warningStyle.Render("Update "+m.updateVersion+" · type /update") + dimStyle.Render("   │   ") + hints
+	hints := accentStyle.Render("/") + dimStyle.Render(" commands   ") + accentStyle.Render("F2") + dimStyle.Render(" model")
+	if width >= 65 {
+		hints += dimStyle.Render("   ") + accentStyle.Render("Ctrl+O") + dimStyle.Render(" tools   ") + accentStyle.Render("/help")
 	}
 	var tags []string
-	mode, modeStyle := "ASK", dimStyle
-	if m.autoMode {
-		mode, modeStyle = "AUTO", warningStyle
-	}
-	tags = append(tags, dimStyle.Render("mode ")+modeStyle.Render(mode)+dimStyle.Render(" (/auto)"))
 	if m.modelName != "" {
-		tags = append(tags, accentStyle.Render(m.modelName))
+		_, name, namespaced := strings.Cut(m.modelName, "/")
+		if !namespaced {
+			name = m.modelName
+		}
+		tags = append(tags, ansi.Truncate(name, min(28, max(8, width/3)), "…"))
+	}
+	if m.autoMode {
+		tags = append(tags, warningStyle.Render("Auto"))
 	}
 	if limit := m.contextLimits[m.modelName]; limit > 0 && m.lastPromptTokens > 0 {
 		pct := int(float64(m.lastPromptTokens) / float64(limit) * 100)
-		tags = append(tags, dimStyle.Render(fmt.Sprintf("ctx %d%%", pct)))
+		usage := fmt.Sprintf("%d%% ctx", pct)
+		if pct == 0 {
+			usage = "<1% ctx"
+		}
+		tags = append(tags, dimStyle.Render(usage))
 	}
 	if cost, est := m.costInfo(); cost != "" {
 		if est {
@@ -139,10 +154,20 @@ func (m *model) View() string {
 		}
 		tags = append(tags, dimStyle.Render(cost))
 	}
-	if len(tags) > 0 {
-		footer = strings.Join(tags, dimStyle.Render(" · ")) + dimStyle.Render("   │   ") + footer
+	left := strings.Join(tags, dimStyle.Render(" · "))
+	switch {
+	case clipboardStatus:
+		left = successStyle.Render(m.status)
+	case m.transcriptScrolled:
+		left = accentStyle.Render("Ctrl+L") + dimStyle.Render(" follow output")
+	case m.draftReady && !m.blueprintLocked:
+		left = accentBold.Render("Plan ready · /lock draft")
+	case m.updateInstalled:
+		left = successStyle.Render("Restart to use the update")
+	case m.updateVersion != "":
+		left = warningStyle.Render("Update " + m.updateVersion + " · type /update")
 	}
-	footer = ansi.Truncate(footer, width, "…")
+	footer := spread(ansi.Truncate(left, max(1, width-ansi.StringWidth(hints)-2), "…"), hints, width)
 	panel := m.panel()
 	room := max(0, m.height-m.headerRows()-1)
 	if lines := strings.Split(panel, "\n"); len(lines) > room {
@@ -199,18 +224,21 @@ func (m *model) panel() string {
 	width := max(1, m.width)
 	inner := max(1, width-4)
 	var above []string
-	// The locked board sits above the composer, so the owner sees the job while
-	// working: what is done, what is moving, what is next.
-	if m.blueprintLocked && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 {
-		above = append(above, m.boardView(m.board, width)...)
+	if m.blueprintLocked && m.board.Total > 0 && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 {
+		proof := fmt.Sprintf("  tasks · %d/%d proven", m.board.Proven, m.board.Total)
+		if m.board.Next != "" {
+			proof += " · next " + m.board.Next
+		} else if m.board.Pending {
+			proof += " · check /proof"
+		}
+		above = append(above, dimStyle.Render(ansi.Truncate(proof, width, "…")))
 	}
 	if len(m.queued) > 0 {
-		for _, q := range m.queued {
-			above = append(above, mutedStyle.Render("▹ "+ansi.Truncate(q, inner-4, "…")))
-		}
+		queue := fmt.Sprintf("  %d queued", len(m.queued))
 		if m.busy {
-			above = append(above, mutedStyle.Render("Tab: steer now · Enter: send after turn"))
+			queue += " · Tab steers now"
 		}
+		above = append(above, mutedStyle.Render(ansi.Truncate(queue, width, "…")))
 	}
 	if m.pending != nil {
 		return m.approvalView(width)
@@ -236,7 +264,7 @@ func (m *model) panel() string {
 		}
 		items := []string{m.input.View(), dimStyle.Render("  " + label)}
 		if len(m.fileMatches) > 0 {
-			maxItems := min(max(1, (m.height-9)/2), len(m.fileMatches))
+			maxItems := min(max(1, (m.height-m.headerRows()-lipgloss.Height(m.input.View())-len(above)-6)/2), len(m.fileMatches))
 			for i := 0; i < min(len(m.fileMatches), maxItems); i++ {
 				cursor := "  "
 				if i == m.commandIndex {
@@ -245,7 +273,7 @@ func (m *model) panel() string {
 				items = append(items, ansi.Truncate(cursor+m.fileMatches[i], inner, "…"))
 			}
 		} else {
-			maxItems := min(max(1, (m.height-9)/2), len(m.commandMatches))
+			maxItems := min(max(1, (m.height-m.headerRows()-lipgloss.Height(m.input.View())-len(above)-6)/2), len(m.commandMatches))
 			start := 0
 			if m.commandIndex >= maxItems {
 				start = m.commandIndex - maxItems + 1
@@ -263,9 +291,13 @@ func (m *model) panel() string {
 	default:
 		body = m.input.View()
 	}
+	composerBorder := colFaint
+	if m.input.Value() != "" {
+		composerBorder = colAccent
+	}
 	box := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(colAccent).
+		BorderForeground(composerBorder).
 		Padding(0, 1).
 		Width(max(1, width-2)).
 		Render(body)
@@ -327,64 +359,24 @@ func mdStr(s string) *string { return &s }
 func mdBool(b bool) *bool    { return &b }
 func mdUint(u uint) *uint    { return &u }
 
-// macStyles themes glamour with the app palette. Body text stays on the
-// terminal's default foreground so it is readable on light and dark
-// backgrounds; the palette shows in headings, code, lists and links.
-func macStyles() gansi.StyleConfig {
+// Chat inherits the terminal foreground. Accent is reserved for links.
+func chatStyles() gansi.StyleConfig {
 	s := styles.DarkStyleConfig
-	accent, fn := string(colAccent), string(colAssistant)
-	str, num, danger, dim := "#57A773", "#C8933E", "#E05561", "#7A828E"
-
-	s.Document.Margin = mdUint(1)
-	s.Document.Color = nil
+	s.Document.Margin, s.Document.Color = mdUint(0), nil
 	s.Text = gansi.StylePrimitive{}
-	s.Heading.Color, s.Heading.Bold = mdStr(accent), mdBool(true)
+	s.Heading = gansi.StyleBlock{StylePrimitive: gansi.StylePrimitive{Bold: mdBool(true)}}
 	for _, h := range []*gansi.StyleBlock{&s.H1, &s.H2, &s.H3, &s.H4, &s.H5, &s.H6} {
-		h.Color, h.Bold = mdStr(accent), mdBool(true)
-		h.BackgroundColor, h.Suffix = nil, ""
-		h.Prefix = "▍ "
+		*h = s.Heading
 	}
 	s.Strong = gansi.StylePrimitive{Bold: mdBool(true)}
 	s.Emph = gansi.StylePrimitive{Italic: mdBool(true)}
-	s.Code.Color, s.Code.BackgroundColor = mdStr(str), nil
-	s.Code.Prefix, s.Code.Suffix = "", ""
+	s.Code = gansi.StyleBlock{StylePrimitive: gansi.StylePrimitive{Color: mdStr(string(colAccent)), Bold: mdBool(true)}}
 	s.CodeBlock.Color = nil
-	s.CodeBlock.Margin, s.CodeBlock.Indent = mdUint(1), mdUint(1)
-	s.Link.Color, s.Link.Underline = mdStr(accent), mdBool(true)
-	s.LinkText.Color = mdStr(accent)
-	s.Item.Color = mdStr(accent)
-	s.Enumeration.Color = mdStr(accent)
-	s.HorizontalRule.Color = mdStr(dim)
-	s.BlockQuote.Color = mdStr(dim)
-	s.CodeBlock.Chroma = &gansi.Chroma{
-		Error:               gansi.StylePrimitive{Color: mdStr(danger)},
-		Comment:             gansi.StylePrimitive{Color: mdStr(dim), Italic: mdBool(true)},
-		CommentPreproc:      gansi.StylePrimitive{Color: mdStr(num)},
-		Keyword:             gansi.StylePrimitive{Color: mdStr(accent)},
-		KeywordReserved:     gansi.StylePrimitive{Color: mdStr(accent)},
-		KeywordNamespace:    gansi.StylePrimitive{Color: mdStr(fn)},
-		KeywordType:         gansi.StylePrimitive{Color: mdStr(fn)},
-		Operator:            gansi.StylePrimitive{Color: mdStr(dim)},
-		Punctuation:         gansi.StylePrimitive{Color: mdStr(dim)},
-		NameBuiltin:         gansi.StylePrimitive{Color: mdStr(num)},
-		NameTag:             gansi.StylePrimitive{Color: mdStr(danger)},
-		NameAttribute:       gansi.StylePrimitive{Color: mdStr(num)},
-		NameClass:           gansi.StylePrimitive{Bold: mdBool(true)},
-		NameConstant:        gansi.StylePrimitive{Color: mdStr(num)},
-		NameDecorator:       gansi.StylePrimitive{Color: mdStr(str)},
-		NameException:       gansi.StylePrimitive{Color: mdStr(danger)},
-		NameFunction:        gansi.StylePrimitive{Color: mdStr(fn)},
-		Literal:             gansi.StylePrimitive{Color: mdStr(str)},
-		LiteralNumber:       gansi.StylePrimitive{Color: mdStr(num)},
-		LiteralDate:         gansi.StylePrimitive{Color: mdStr(num)},
-		LiteralString:       gansi.StylePrimitive{Color: mdStr(str)},
-		LiteralStringEscape: gansi.StylePrimitive{Color: mdStr(danger)},
-		GenericDeleted:      gansi.StylePrimitive{Color: mdStr(danger)},
-		GenericEmph:         gansi.StylePrimitive{Italic: mdBool(true)},
-		GenericInserted:     gansi.StylePrimitive{Color: mdStr(str)},
-		GenericStrong:       gansi.StylePrimitive{Bold: mdBool(true)},
-		GenericSubheading:   gansi.StylePrimitive{Color: mdStr(accent)},
-	}
+	s.CodeBlock.Chroma = nil
+	s.Link.Color, s.Link.Underline = mdStr(string(colAccent)), mdBool(true)
+	s.LinkText.Color = s.Link.Color
+	s.Item.Color, s.Enumeration.Color = nil, nil
+	s.BlockQuote.Color = mdStr(string(colDim))
 	return s
 }
 
@@ -393,7 +385,7 @@ func termRenderer(width int) *glamour.TermRenderer {
 	defer mdMu.Unlock()
 	if mdRend == nil || mdWidth != width {
 		r, err := glamour.NewTermRenderer(
-			glamour.WithStyles(macStyles()),
+			glamour.WithStyles(chatStyles()),
 			glamour.WithWordWrap(width),
 			glamour.WithPreservedNewLines(),
 			glamour.WithColorProfile(lipgloss.ColorProfile()),
@@ -455,9 +447,9 @@ func (m *model) refreshTranscript() {
 			default:
 				meta = b.elapsed()
 			}
-			line := "    " + stateStyle.Render(symbol+" ") + dimStyle.Render(arrow+" ") + accentStyle.Render(b.title)
+			line := "  " + stateStyle.Render(symbol+" ") + accentStyle.Render(arrow+" ") + b.title
 			if meta != "" {
-				line += "  " + dimStyle.Render(meta)
+				line += "  " + stateStyle.Render(meta)
 			}
 			if !b.open && b.body != "" {
 				preview := strings.TrimSpace(b.body)
@@ -495,20 +487,17 @@ func (m *model) refreshTranscript() {
 					folded = len(lines) - limit
 					lines = lines[len(lines)-limit:]
 				}
-				style := borderStyle
-				if b.toolState == "Failed" {
-					style = errorStyle
-				}
+				gutter := borderStyle.Render("    │  ")
 				if b.detail != "" {
-					rows = append(rows, style.Render("    │  "+b.detail))
+					rows = append(rows, gutter+b.detail)
 					row++
 				}
 				if folded > 0 {
-					rows = append(rows, style.Render(fmt.Sprintf("    │  … %d earlier line(s) folded · Ctrl+O closes this step", folded)))
+					rows = append(rows, gutter+dimStyle.Render(fmt.Sprintf("… %d earlier lines", folded)))
 					row++
 				}
 				for _, bl := range lines {
-					rows = append(rows, style.Render("    │  "+bl))
+					rows = append(rows, gutter+bl)
 					row++
 				}
 			}
@@ -516,7 +505,7 @@ func (m *model) refreshTranscript() {
 		}
 		// Words: the owner's message, the answer, or a notice. The owner's own
 		// words are never rendered as markdown back at them.
-		marker, label, head := borderStyle.Render("│ "), assistantStyle, "Mr. Code"
+		marker, label, head := accentStyle.Render("│ "), assistantStyle, "Mr. Code"
 		switch b.kind {
 		case "user":
 			marker, label, head = userStyle.Render("│ "), userStyle, "You"
@@ -524,17 +513,18 @@ func (m *model) refreshTranscript() {
 			marker, label, head = accentStyle.Render("· "), accentStyle, ansi.Strip(b.title)
 		}
 		line := "  " + marker + label.Render(head)
-		if !b.at.IsZero() {
-			line += dimStyle.Render("   " + b.at.Local().Format("15:04"))
+		if m.busy && i+1 == m.streamBlock && b.kind == "assistant" {
+			line += dimStyle.Render("  · responding")
 		}
+
 		rows = append(rows, ansi.Truncate(line, w, "…"))
 		row++
 		if b.body == "" {
 			continue
 		}
 		if b.kind == "user" {
-			for _, bl := range strings.Split(wrapANSI(b.body, w-4), "\n") {
-				rows = append(rows, "     "+userStyle.Render(bl))
+			for _, bl := range strings.Split(wrapANSI(b.body, max(1, min(84, w-5))), "\n") {
+				rows = append(rows, "    "+bl)
 				row++
 			}
 			continue
@@ -543,27 +533,24 @@ func (m *model) refreshTranscript() {
 		if b.title == "Project diff" {
 			body = colorizeDiff(body)
 		}
-		bw := w - 4
+		bw := max(1, min(86, w-4))
 		rendered := b.cacheRender
 		if !b.cacheOK || b.cacheBody != body || b.cacheWidth != bw {
-			rendered = renderMarkdown(body, bw)
+			if b.title == "Project diff" {
+				rendered = wrapANSI(body, w-4)
+			} else {
+				rendered = renderMarkdown(body, bw)
+			}
 			m.blocks[i].cacheBody, m.blocks[i].cacheWidth, m.blocks[i].cacheRender, m.blocks[i].cacheOK = body, bw, rendered, true
 		}
 		// An answer's body carries the same bar as the owner's message, so the
 		// two read as one conversation rather than two different documents.
 		var barred []string
 		for _, bl := range strings.Split(rendered, "\n") {
-			barred = append(barred, "  "+bl)
+			barred = append(barred, "    "+bl)
 		}
 		rows = append(rows, strings.Join(barred, "\n"))
 		row += len(barred)
-	}
-	// The selection is applied last, to the finished rows, so a drag survives
-	// every redraw and never disturbs the layout.
-	if m.sel.active {
-		for i := range rows {
-			rows[i] = m.highlight(i, rows[i])
-		}
 	}
 	m.transcript = strings.Join(rows, "\n")
 	m.viewport.Width = w

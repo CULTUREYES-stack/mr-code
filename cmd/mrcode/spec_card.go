@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
@@ -14,6 +15,7 @@ import (
 // of scope, and every task next to the command that proves it. One card, one
 // decision.
 type specCard struct {
+	blueprint  []byte
 	Objective  string
 	Decisions  []string
 	OutOfScope []string
@@ -28,7 +30,7 @@ func (m *model) buildSpecCard() (specCard, error) {
 	}
 	text := string(data)
 	parsed := spec.Parse(text)
-	card := specCard{Tasks: parsed.Tasks}
+	card := specCard{blueprint: data, Tasks: parsed.Tasks}
 	card.Objective, card.Decisions, card.OutOfScope = readSpecSections(text)
 	return card, nil
 }
@@ -42,7 +44,13 @@ func readSpecSections(text string) (objective string, decisions, outOfScope []st
 		if line == "" {
 			continue
 		}
-		lower := strings.ToLower(strings.TrimRight(line, ":"))
+		heading := strings.TrimSpace(strings.TrimLeft(line, "#"))
+		if number, remainder, found := strings.Cut(heading, ". "); found {
+			if _, err := strconv.Atoi(number); err == nil {
+				heading = remainder
+			}
+		}
+		lower := strings.ToLower(strings.TrimRight(heading, ":"))
 		// A heading may carry its value on the same line: "Objective: ...".
 		if at := strings.Index(line, ":"); at > 0 {
 			head := strings.ToLower(strings.TrimSpace(line[:at]))
@@ -136,14 +144,8 @@ func (m *model) specCardView(card specCard, width int) []string {
 		lines = append(lines, "")
 	}
 	lines = append(lines, dimStyle.Render("  Tasks"))
-	shown := 0
 	for _, t := range card.Tasks {
-		if shown >= 12 {
-			lines = append(lines, dimStyle.Render(fmt.Sprintf("  … and %d more", len(card.Tasks)-shown)))
-			break
-		}
-		shown++
-		mark := successStyle.Render("✓")
+		mark := dimStyle.Render("○")
 		if t.Unproved {
 			mark = warningStyle.Render("?")
 		}
@@ -154,9 +156,16 @@ func (m *model) specCardView(card specCard, width int) []string {
 			lines = append(lines, dimStyle.Render("      no command: you judge this one"))
 		}
 	}
-	lines = append(lines, "")
-	lines = append(lines, "  "+accentStyle.Render("[Y]")+" approve and save    "+
-		accentStyle.Render("[N]")+" no    "+dimStyle.Render("approving saves it; starting is separate"))
+	page := max(1, m.height-6)
+	if m.height > 0 && len(lines)-2 > page {
+		body := lines[2:]
+		m.approvalOffset = min(m.approvalOffset, len(body)-page)
+		end := m.approvalOffset + page
+		lines = append(lines[:2:2], body[m.approvalOffset:end]...)
+		lines = append(lines, dimStyle.Render(fmt.Sprintf("  %d–%d of %d · PgUp/PgDn", m.approvalOffset+1, end, len(body))))
+	}
+	lines = append(lines, "  "+accentStyle.Render("[Y]")+" Lock plan   "+
+		accentStyle.Render("[N]")+" Keep draft")
 	box := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(colAccent).
@@ -165,19 +174,28 @@ func (m *model) specCardView(card specCard, width int) []string {
 	return []string{box}
 }
 
-// approveSpec saves the reviewed draft as the locked blueprint. It does not
-// start the work: approving is what will be done, starting is when.
-func (m *model) approveSpec() error {
-	draft, err := os.ReadFile(filepath.Join(m.stateDir, "blueprint-draft.md"))
+// approveSpec locks the reviewed bytes through the same path for the card and /lock.
+func (m *model) approveSpec(blueprint []byte, replace bool) error {
+	guard, err := m.lockWork()
 	if err != nil {
 		return err
 	}
-	if err := writeState(filepath.Join(m.stateDir, "blueprint.md"), draft, false); err != nil {
+	defer guard.Close()
+	if err := writeState(filepath.Join(m.stateDir, "blueprint.md"), blueprint, !replace); err != nil {
 		return err
 	}
 	m.blueprintLocked = true
 	m.draftReady = false
 	m.reviewing = false
+	m.board = taskBoard{}
+	if m.root != "" {
+		if err := saveHarness(m.root, string(blueprint)); err != nil {
+			m.addBlock("notice", "Plan locked locally", "Project copy could not be saved: "+err.Error())
+		}
+	}
+	if j, _ := m.loadJob(); j != nil {
+		m.jobStep = j.roadLabel()
+	}
 	return nil
 }
 

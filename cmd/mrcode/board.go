@@ -29,6 +29,7 @@ type taskBoard struct {
 	Proven   int
 	Total    int
 	Next     string
+	NextID   string
 	NextName string
 	Pending  bool
 	Blocked  bool
@@ -92,9 +93,8 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		workspace = m.project.Workspace(ctx)
 	}
 
-	// Latest result per task, newest first. Facts live in the project SOT
-	// (.mrcode/sot); older sessions kept them in the app state dir, read too so
-	// nothing already recorded is lost.
+	// Use receipts from the app's state directory to decide what is proven.
+	// The project copy is a readable history alongside the editable workspace.
 	latest := map[string]evidenceItem{}
 	paths, err := m.evidenceFiles(s.ID)
 	if err != nil {
@@ -109,10 +109,11 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		if err := json.Unmarshal(data, &run); err != nil {
 			continue
 		}
-		if run.Task == "" || run.Plan != s.ID {
+		if run.Plan != s.ID {
 			continue
 		}
-		if _, seen := latest[run.Task]; seen {
+		command := strings.TrimSpace(run.Command)
+		if command == "" {
 			continue
 		}
 		state := evidenceItem{status: run.Status}
@@ -129,83 +130,61 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		default:
 			state.status = "failed"
 		}
-		latest[run.Task] = state
-	}
-
-	// Every task, in the order the owner wrote them.
-	for _, t := range s.Tasks {
-		state := latest[t.ID]
-		row := taskRow{ID: t.ID, Name: t.Name, Check: t.Check, Note: t.Scope, Passed: state.passed}
-		switch {
-		case t.Unproved:
-			row.State = "unproved"
-		case state.status == "":
-			if reason := s.Refuse(t.ID, provenSet(latest)); reason != "" {
-				row.State = "waiting"
-			} else {
-				row.State = "pending"
+		for _, task := range s.Tasks {
+			if (run.Task != "" && run.Task != task.ID) || strings.TrimSpace(task.Check) != command {
+				continue
 			}
-		case state.status == "stale":
-			row.State = "stale"
-			board.Stale = append(board.Stale, t.ID)
-		case state.passed:
-			row.State = "proven"
-			board.Proven++
-		default:
-			row.State = state.status
+			if _, seen := latest[task.ID]; !seen {
+				latest[task.ID] = state
+			}
 		}
-		board.Rows = append(board.Rows, row)
 	}
 
-	// Cumulative: a task is only proven if everything under it is proven too.
-	for i := range board.Rows {
-		row := &board.Rows[i]
-		if !row.Passed {
+	// A successful check only counts when the full dependency chain passed.
+	proven := make(map[string]bool, len(latest))
+	for id, item := range latest {
+		if !item.passed {
 			continue
 		}
-		for _, need := range s.Standing(row.ID) {
+		proven[id] = true
+		for _, need := range s.Standing(id) {
 			if !latest[need].passed {
-				row.State = "blocked"
-				row.Passed = false
-				board.Blocked = true
-				if !contains(board.Stale, row.ID) {
-					board.Stale = append(board.Stale, row.ID)
-				}
+				delete(proven, id)
 				break
 			}
 		}
 	}
-	// Recount after the cumulative pass.
-	board.Proven = 0
-	for _, row := range board.Rows {
-		if row.Passed {
+	for _, t := range s.Tasks {
+		state := latest[t.ID]
+		row := taskRow{ID: t.ID, Name: t.Name, Check: t.Check, Note: t.Scope, Passed: proven[t.ID], State: state.status}
+		switch {
+		case t.Unproved:
+			row.State = "unproved"
+		case row.Passed:
 			board.Proven++
+		case state.passed:
+			row.State = "blocked"
+			board.Blocked = true
+			board.Stale = append(board.Stale, t.ID)
+		case state.status == "stale":
+			board.Stale = append(board.Stale, t.ID)
+		case state.status == "":
+			row.State = "pending"
+			if s.Refuse(t.ID, proven) != "" {
+				row.State = "waiting"
+			}
 		}
+		board.Rows = append(board.Rows, row)
+		board.Details += rowLine(row) + "\n"
 	}
 
 	board.Pending = board.Proven < board.Total
-	if id, ok := s.Next(provenSet(latest)); ok {
-		board.Next = id
-		if t, found := s.Task(id); found {
-			board.NextName = t.Name
-			board.Next = id + " " + t.Name
-		}
-	}
-	for _, row := range board.Rows {
-		board.Details += rowLine(row) + "\n"
+	if id, ok := s.Next(proven); ok {
+		task, _ := s.Task(id)
+		board.NextID, board.NextName = id, task.Name
+		board.Next = strings.TrimSpace(id + " " + task.Name)
 	}
 	return board, nil
-}
-
-// provenSet turns the latest results into the set of tasks that passed.
-func provenSet(latest map[string]evidenceItem) map[string]bool {
-	set := map[string]bool{}
-	for id, item := range latest {
-		if item.passed {
-			set[id] = true
-		}
-	}
-	return set
 }
 
 // rowLine is how one task reads on the board and in /proof.
@@ -230,37 +209,22 @@ func rowLine(row taskRow) string {
 	return line
 }
 
-func contains(list []string, want string) bool {
-	for _, item := range list {
-		if item == want {
-			return true
-		}
-	}
-	return false
-}
-
-// evidenceFiles lists fact files for a plan newest-first: the project SOT first,
-// then the legacy app-data location for older sessions.
+// evidenceFiles lists local execution receipts, newest first.
 func (m *model) evidenceFiles(plan string) ([]string, error) {
-	dirs := []string{
-		filepath.Join(m.root, ".mrcode", "sot", plan),
-		filepath.Join(m.stateDir, "jobs", plan),
+	dir := filepath.Join(m.stateDir, "jobs", plan)
+	files, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	var paths []string
-	for _, dir := range dirs {
-		files, err := os.ReadDir(dir)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return nil, err
-		}
-		for _, f := range files {
-			if f.Type().IsRegular() && strings.HasSuffix(f.Name(), ".json") {
-				paths = append(paths, filepath.Join(dir, f.Name()))
-			}
+	for _, f := range files {
+		if f.Type().IsRegular() && strings.HasSuffix(f.Name(), ".json") {
+			paths = append(paths, filepath.Join(dir, f.Name()))
 		}
 	}
-	sort.Slice(paths, func(i, j int) bool { return filepath.Base(paths[i]) > filepath.Base(paths[j]) })
+	sort.Sort(sort.Reverse(sort.StringSlice(paths)))
 	return paths, nil
 }

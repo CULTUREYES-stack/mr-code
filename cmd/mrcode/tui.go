@@ -35,43 +35,40 @@ func (m *model) approvalView(width int) string {
 	if m.pending.reply != nil {
 		lines := strings.Split(wrapANSI(ansi.Strip(m.pending.prompt), max(1, width-8)), "\n")
 		page := max(1, m.height/2-2)
-		start := min(m.approvalOffset, max(0, len(lines)-page))
+		m.approvalOffset = min(m.approvalOffset, max(0, len(lines)-page))
+		start := m.approvalOffset
 		body := strings.Join(lines[start:min(len(lines), start+page)], "\n")
 		keys := m.questionInput.View() + "\n" + dimStyle.Render("Enter answers · Esc skips")
 		return screenBox(accentBold.Render("? Question")+"\n"+body+"\n"+keys, width, colAccent)
 	}
-	// The card states what will happen, what will not be touched, and what
-	// cannot be undone. The safe answer is the default: Enter does the
-	// reversible thing, so an owner who does not read it still cannot lose
-	// anything.
-	lines := strings.Split(wrapANSI(ansi.Strip(m.pending.prompt), max(1, width-8)), "\n")
-	page := max(1, m.height/2-3)
-	start := min(m.approvalOffset, max(0, len(lines)-page))
-	body := strings.Join(lines[start:min(len(lines), start+page)], "\n")
-
-	var facts []string
-	facts = append(facts, dimStyle.Render("Touches:  ")+ansi.Truncate(m.pending.scope, max(8, width-16), "…"))
-	facts = append(facts, dimStyle.Render("Untouched: ")+dimStyle.Render("everything else in this project"))
-	if m.pending.irreversible {
-		facts = append(facts, errorStyle.Render("Cannot be undone. Read the step above before answering."))
-	} else {
-		facts = append(facts, dimStyle.Render("Undo: /undo restores the previous state"))
+	prompt := ansi.Strip(m.pending.prompt)
+	if _, details, ok := strings.Cut(prompt, "\n"); ok {
+		prompt = details
 	}
-
-	keys := accentStyle.Render("[Enter]") + " no, keep it safe    " +
-		accentStyle.Render("[Y]") + " do it    " +
-		accentStyle.Render("[N]") + " no    "
-	if m.pending.rule != "" {
-		keys += accentStyle.Render("[A]") + " always: " + ansi.Truncate(m.pending.rule, max(8, width/3), "…")
-	} else {
-		keys += dimStyle.Render("[A] not available for this step")
+	lines := strings.Split(wrapANSI(prompt, max(1, width-6)), "\n")
+	page := max(1, m.height/2-3)
+	m.approvalOffset = min(m.approvalOffset, max(0, len(lines)-page))
+	start := m.approvalOffset
+	end := min(len(lines), start+page)
+	var facts []string
+	if m.pending.scope != "" {
+		facts = append(facts, "Touches: "+m.pending.scope)
+	}
+	if m.pending.irreversible {
+		facts = append(facts, errorStyle.Render("Cannot be undone"))
+	} else if m.pending.tool == "edit file" {
+		facts = append(facts, dimStyle.Render("Undo: /undo"))
 	}
 	if len(lines) > page {
-		keys += dimStyle.Render("   PgUp/PgDn")
+		facts = append(facts, dimStyle.Render(fmt.Sprintf("Lines %d–%d of %d   PgUp/PgDn", start+1, end, len(lines))))
 	}
-	title := warningStyle.Bold(true).Render("⚑ " + m.pending.title())
-	card := title + "\n" + body + "\n" + strings.Join(facts, "\n") + "\n" + keys
-	return screenBox(card, width, colWarning)
+	keys := accentStyle.Render("[Y]") + " Allow once    " + dimStyle.Render("[Enter/N] Decline")
+	if m.pending.rule != "" {
+		keys += "\n" + dimStyle.Render("[A] Always allow ") + m.pending.rule
+	}
+	title := assistantStyle.Render(m.pending.title())
+	card := strings.Join(append(append([]string{title}, lines[start:end]...), append(facts, keys)...), "\n")
+	return screenBox(card, width, colFaint)
 }
 
 // title names the step in plain words, so the owner knows what they are

@@ -74,7 +74,7 @@ func checkDaily() error {
 func checkThemes() error {
 	seen := map[string]string{}
 	for _, t := range themes {
-		key := string(t.accent) + string(t.user) + string(t.add)
+		key := string(t.accent) + string(t.muted) + string(t.add)
 		if other, dup := seen[key]; dup {
 			return fmt.Errorf("themes: %s and %s are the same palette", t.name, other)
 		}

@@ -1,18 +1,51 @@
 package main
 
 import (
+	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
+
+func TestTerminalInputKeepsSplitMouseReportTogether(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	prefix := strings.Repeat("x", 248)
+	report := "\x1b[<64;39;17M"
+	if _, err := w.WriteString(prefix + report + "typed"); err != nil {
+		w.Close()
+		t.Fatal(err)
+	}
+	w.Close()
+	input := &terminalInput{File: r}
+	buf := make([]byte, 256)
+	n, err := input.Read(buf)
+	if err != nil || string(buf[:n]) != prefix {
+		t.Fatalf("first read split a mouse report: %q, %v", buf[:n], err)
+	}
+	n, err = input.Read(buf)
+	if err != nil || string(buf[:n]) != report+"typed" {
+		t.Fatalf("second read lost terminal input: %q, %v", buf[:n], err)
+	}
+	if _, err := input.Read(buf); err != io.EOF {
+		t.Fatalf("expected EOF, got %v", err)
+	}
+}
 
 // TestDragThroughUpdate covers the real event path: press, motion and release as
 // the terminal sends them, ending with the lines on the clipboard.
 func TestDragThroughUpdate(t *testing.T) {
 	m := testModel()
 	m.width, m.height = 90, 30
+	m.clipboardWrite = func(string) error { return nil }
 	m.blocks = []transcriptBlock{
 		{kind: "assistant", title: "Mr. Code", body: "alpha line", at: time.Now()},
 		{kind: "assistant", title: "Mr. Code", body: "beta line", at: time.Now()},
@@ -37,5 +70,71 @@ func TestDragThroughUpdate(t *testing.T) {
 	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, Y: base + to})
 	if !strings.Contains(m.status, "Copied") {
 		t.Fatalf("a drag did not copy: status=%q\n%s", m.status, m.transcript)
+	}
+}
+
+func TestMouseCopiesFromPlanApprovalAndDraft(t *testing.T) {
+	m := testModel()
+	var copied string
+	m.clipboardWrite = func(text string) error { copied = text; return nil }
+	for _, from := range []string{"plan", "approval", "draft"} {
+		const phrase = "receipt discount"
+		m.draftReady = from == "plan"
+		if m.draftReady {
+			m.specCard = &specCard{Tasks: []spec.Task{{ID: "1", Name: phrase}}}
+		}
+		if from == "approval" {
+			m.pending = &approvalMsg{tool: "run command", prompt: "Command\n" + phrase}
+		} else {
+			m.pending = nil
+		}
+		if from == "draft" {
+			m.input.SetValue("the " + phrase + " check")
+		}
+		copied = ""
+		for y, row := range strings.Split(m.View(), "\n") {
+			if before, _, found := strings.Cut(ansi.Strip(row), phrase); found {
+				x := ansi.StringWidth(before)
+				m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: x, Y: y})
+				m.Update(tea.MouseMsg{Action: tea.MouseActionRelease, X: x + len(phrase), Y: y})
+				break
+			}
+		}
+		if copied != phrase {
+			t.Fatalf("%s copied %q", from, copied)
+		}
+	}
+}
+
+func TestMouseCopiesOnlySelectedWordsOnOneLine(t *testing.T) {
+	m := testModel()
+	m.blocks = []transcriptBlock{{kind: "user", body: "keep this phrase please"}}
+	var copied string
+	m.clipboardWrite = func(text string) error { copied = text; return nil }
+	m.refreshTranscript()
+	m.View()
+	y := m.headerRows() + 1
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, X: 9, Y: y})
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion, X: 20, Y: y})
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, X: 20, Y: y})
+	if copied != "this phrase" {
+		t.Fatalf("copied %q", copied)
+	}
+}
+
+func TestMouseMovesCursorAndPasteEditsDraft(t *testing.T) {
+	m := testModel()
+	m.input.SetValue("alpha omega\nsecond line")
+	m.View()
+	y := m.height - m.input.Height() - 2
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, X: 10, Y: y})
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, X: 10, Y: y})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("and "), Paste: true})
+	if got := m.input.Value(); got != "alpha and omega\nsecond line" {
+		t.Fatalf("paste did not land at the clicked cursor: %q", got)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlJ})
+	if got := m.input.Value(); got != "alpha and \nomega\nsecond line" {
+		t.Fatalf("Ctrl+J did not add a draft line: %q", got)
 	}
 }

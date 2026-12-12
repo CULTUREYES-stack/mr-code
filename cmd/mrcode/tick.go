@@ -32,9 +32,7 @@ func (m *model) animating() bool {
 	return false
 }
 
-// tickEvery is slow enough to be invisible as a cost and fast enough that a
-// spinner reads as motion rather than a stutter.
-const tickEvery = 120 * time.Millisecond
+const tickEvery = 500 * time.Millisecond
 
 // handleTick advances one frame and returns the next tick, or nil when nothing
 // is moving any more.

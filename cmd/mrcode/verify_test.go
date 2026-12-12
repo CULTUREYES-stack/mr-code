@@ -3,6 +3,7 @@ package main
 import (
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -30,6 +31,21 @@ func TestVerifyReportsInWords(t *testing.T) {
 	}
 	if len(r.Name) < 5 {
 		t.Fatalf("a check has no readable name: %q", r.Name)
+	}
+}
+
+func TestVerifyJourneyThroughBinary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fixture uses the POSIX shell")
+	}
+	binary := binFor(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	for _, result := range checkWholeJourney(binary, t.TempDir()) {
+		if !result.Passed {
+			t.Errorf("%s: %s", result.Name, result.Detail)
+		}
 	}
 }
 

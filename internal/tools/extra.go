@@ -320,6 +320,7 @@ func (p *Project) gitTool() agent.Tool {
 			}
 			cmd := exec.CommandContext(ctx, "git", append([]string{action}, args...)...)
 			cmd.Dir = p.Root
+			cmd.Env = CommandEnv(os.Environ())
 			const limit = 64 << 10
 			var buf limitedBuffer
 			buf.max = limit

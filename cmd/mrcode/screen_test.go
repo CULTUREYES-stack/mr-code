@@ -106,11 +106,18 @@ func TestFitsEveryWidth(t *testing.T) {
 			{ID: "2", Name: "Second", State: "pending", Note: "keep the totals exact", Check: "go run . --discount 10"},
 			{ID: "3", Name: "Third", State: "waiting"},
 		}}
+		m.input.Placeholder = "Composer stays visible"
+		for i := 0; i < 30; i++ {
+			m.queued = append(m.queued, "queued prompt")
+		}
 		m.blocks = []transcriptBlock{
 			{kind: "user", title: "You", body: "a long message that must wrap cleanly at every width without overflowing the screen edge"},
 			{kind: "tool", title: "run_command  make build", toolState: "Running", body: "compiling\nlinking\n", started: time.Now()},
 		}
 		view := m.View()
+		if !strings.Contains(view, "Composer stays visible") {
+			t.Fatalf("at %dx%d the composer is hidden:\n%s", size.w, size.h, view)
+		}
 		for _, line := range strings.Split(view, "\n") {
 			if w := widthOf(line); w > size.w {
 				t.Fatalf("at %dx%d a line is %d wide: %q", size.w, size.h, w, line)
@@ -160,7 +167,7 @@ func TestStepOpensInFull(t *testing.T) {
 	m.width, m.height = 90, 30
 	call := provider.ToolCall{ID: "c1", Name: "run_command", Arguments: []byte(`{"command":"go test ./..."}`)}
 	m.handleEvent(uiEvent{kind: "tool", call: call})
-	m.handleEvent(uiEvent{kind: "result", call: call, text: "ok  pkg 0.2s"})
+	m.handleEvent(uiEvent{kind: "result", call: call, text: "ok  pkg 0.2s\n(exit 0)"})
 	m.blocks[len(m.blocks)-1].open = true
 	m.refreshTranscript()
 

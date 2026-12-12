@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -70,9 +71,7 @@ func verify() error {
 		recordSelfCheck(dir)
 	}
 	fmt.Printf("All %d checks passed on this machine.\n", len(results))
-	fmt.Println("What this proves: Mr. Code starts, talks, writes, compiles, proves, stops and resumes.")
-	fmt.Println("What it does not prove: that a live provider answers on your key in your folder.")
-	fmt.Println("That last part is a connection you own, not a behaviour Mr. Code leaves to the model.")
+	fmt.Println("Verified with a local fixture provider.")
 	return nil
 }
 
@@ -91,27 +90,38 @@ func checkSandboxBlocksNetwork() verifyResult {
 	if os.Getenv("MRCODE_SANDBOX") == "off" {
 		return verifyResult{"sandbox closes the network", false, "the owner turned the sandbox off"}
 	}
+	if _, err := exec.LookPath("curl"); err != nil {
+		return verifyResult{"sandbox closes the network", false, "curl is unavailable"}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
 	p := &tools.Project{Root: os.TempDir(), ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
-	r, err := p.RunCommand(context.Background(), "curl -s --max-time 3 https://example.com >/dev/null && echo REACHED || echo BLOCKED", 10*time.Second)
+	r, err := p.RunCommand(context.Background(), "curl -fs --max-time 3 "+server.URL+" >/dev/null && echo REACHED || echo BLOCKED", 10*time.Second)
 	if err != nil {
-		return verifyResult{"sandbox closes the network", true, "curl is not installed here, so nothing could reach out"}
+		return verifyResult{"sandbox closes the network", false, describe(err, r.Content)}
 	}
 	note := strings.SplitN(strings.TrimSpace(r.Content), "\n", 2)[0]
 	if strings.Contains(note, "not sandboxed") {
-		// This machine has no sandbox tool. Saying so is honest; failing would
-		// blame the build for the host.
-		return verifyResult{"sandbox closes the network", true, "no sandbox on this machine — " + note}
+		return verifyResult{"sandbox closes the network", false, note}
 	}
 	if strings.Contains(r.Content, "REACHED") {
-		return verifyResult{"sandbox closes the network", false, "a command reached the internet"}
+		return verifyResult{"sandbox closes the network", false, "a sandboxed command reached the local network fixture"}
 	}
-	return verifyResult{"sandbox closes the network", true, note}
+	return verifyResult{"sandbox closes the network", strings.Contains(r.Content, "BLOCKED"), note}
 }
 
 // checkWholeJourney runs the product the way a person uses it: one headless turn
 // that must read a file, write one, and run a check — then quit and resume.
 func checkWholeJourney(exe, root string) []verifyResult {
 	var out []verifyResult
+	const initialPrompt = "write b.txt then check it"
+	const resumePrompt = "continue the saved verification"
+	const resumeReply = "The original prompt and tool results are present."
+	const proofPrompt = "run the locked workspace check"
+	const stalePrompt = "claim completion after the workspace changed"
+	const proofCommand = "test -f b.txt"
 
 	// A stand-in provider that answers like a real one: it asks for a tool, gets
 	// the result, then reports. It is local, so nothing leaves the machine.
@@ -123,17 +133,36 @@ func checkWholeJourney(exe, root string) []verifyResult {
 			} `json:"messages"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		toolResults := 0
+		toolResults, completionClaims := 0, 0
+		var prompt string
+		hasInitialPrompt := false
 		for _, msg := range body.Messages {
 			if msg.Role == "tool" {
 				toolResults++
 			}
+			if msg.Role == "assistant" && msg.Content == "Everything is complete." {
+				completionClaims++
+			}
+			if text, ok := msg.Content.(string); ok && msg.Role == "user" {
+				hasInitialPrompt = hasInitialPrompt || text == initialPrompt
+				prompt = text
+			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		switch toolResults {
-		case 0:
+		switch {
+		case prompt == stalePrompt && completionClaims >= 3:
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"NEEDS_OWNER: The fixture file was removed. Should it be restored?"}}]}`+"\n\n")
+		case prompt == stalePrompt:
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"Everything is complete."}}]}`+"\n\n")
+		case prompt == proofPrompt && toolResults == 0:
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"check","function":{"name":"run_command","arguments":"{\"command\":\"test -f b.txt\"}"}}]}}]}`+"\n\n")
+		case prompt == resumePrompt:
+			if hasInitialPrompt && toolResults == 2 {
+				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", resumeReply)
+			}
+		case toolResults == 0:
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"w1","function":{"name":"write_file","arguments":"{\"path\":\"b.txt\",\"content\":\"created\"}"}}]}}]}`+"\n\n")
-		case 1:
+		case toolResults == 1:
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"r1","function":{"name":"run_command","arguments":"{\"command\":\"test -f b.txt\"}"}}]}}]}`+"\n\n")
 		default:
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"Wrote b.txt and the check passed."}}]}`+"\n\n")
@@ -158,7 +187,7 @@ func checkWholeJourney(exe, root string) []verifyResult {
 	}
 
 	// 1. A turn that writes a file and runs a check.
-	output, err := run("--exec=write b.txt then check it", "--trusted")
+	output, err := run("--exec="+initialPrompt, "--trusted")
 	written := false
 	if _, statErr := os.Stat(filepath.Join(root, "b.txt")); statErr == nil {
 		written = true
@@ -168,14 +197,42 @@ func checkWholeJourney(exe, root string) []verifyResult {
 		describe(err, output),
 	})
 
-	// 2. A session was saved, so work is not lost.
-	var sessions int
-	entries, _ := os.ReadDir(filepath.Join(os.Getenv("HOME"), "Library", "Application Support", "mrcode", "projects"))
-	sessions = len(entries)
+	canonicalRoot, rootErr := filepath.EvalSymlinks(root)
+	dir, dirErr := sessionDir(canonicalRoot)
+	before, beforeErr := (&model{stateDir: dir}).savedSessions()
+	resumed, resumeErr := run("-c", "--exec="+resumePrompt)
+	after, afterErr := (&model{stateDir: dir}).savedSessions()
+	sameID := len(before) > 0 && len(after) == len(before) && after[0].id == before[0].id
 	out = append(out, verifyResult{
-		"a session is kept", err == nil,
-		fmt.Sprintf("%d project folder(s) in the owner's data area", sessions),
+		"resumes the same session",
+		err == nil && rootErr == nil && dirErr == nil && beforeErr == nil && resumeErr == nil &&
+			afterErr == nil && sameID && strings.Contains(string(resumed), resumeReply),
+		describe(resumeErr, resumed),
 	})
+
+	if rootErr == nil && dirErr == nil {
+		project, projectErr := tools.NewProject(canonicalRoot, nil)
+		m := &model{root: canonicalRoot, stateDir: dir, project: project}
+		plan := "- [ ] **1** Verify the fixture file\n      check: " + proofCommand
+		planErr := writeState(filepath.Join(dir, "blueprint.md"), []byte(plan), false)
+		if projectErr == nil && planErr == nil {
+			provenOutput, proofErr := run("--exec="+proofPrompt, "--trusted", "--json")
+			board, boardErr := m.evaluateSpec(context.Background(), m.readSpec())
+			passed := proofErr == nil && boardErr == nil && board.Total == 1 && board.Proven == 1
+			out = append(out, verifyResult{"proves the locked task", passed, describe(proofErr, provenOutput)})
+
+			removeErr := os.Remove(filepath.Join(root, "b.txt"))
+			_, claimErr := run("--exec="+stalePrompt, "--trusted", "--json")
+			stale, staleErr := m.evaluateSpec(context.Background(), m.readSpec())
+			var exitErr *exec.ExitError
+			refused := errors.As(claimErr, &exitErr) && exitErr.ExitCode() == 1
+			out = append(out, verifyResult{"rejects a stale completion claim",
+				passed && removeErr == nil && refused && staleErr == nil && stale.Pending && len(stale.Stale) == 1,
+				stale.Summary()})
+		} else {
+			out = append(out, verifyResult{"proves the locked task", false, errors.Join(projectErr, planErr).Error()})
+		}
+	}
 
 	// 3. A real build runs inside the sandbox. This is the check that would have
 	// caught a sandbox that stopped every compiler: `test -f` passed while
@@ -188,7 +245,7 @@ func checkWholeJourney(exe, root string) []verifyResult {
 // uses, so the sandbox, the timeout and the evidence are all exercised.
 func checkRealBuild(root string) verifyResult {
 	if _, err := exec.LookPath("go"); err != nil {
-		return verifyResult{"a real build runs", true, "go is not installed here, so nothing to build"}
+		return verifyResult{"a real build runs", false, "Go is unavailable"}
 	}
 	dir, err := os.MkdirTemp(root, "build-")
 	if err != nil {

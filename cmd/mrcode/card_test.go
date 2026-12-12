@@ -20,7 +20,7 @@ func TestApprovalCard(t *testing.T) {
 		rule:   "cmd/mrcode",
 	}
 	view := m.View()
-	for _, want := range []string{"Change a file", "Touches:", "cmd/mrcode", "Untouched:", "Undo:", "[A]"} {
+	for _, want := range []string{"Change a file", "Touches:", "cmd/mrcode", "Undo:", "[A]"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("card missing %q:\n%s", want, view)
 		}

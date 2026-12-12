@@ -35,10 +35,6 @@ func saveHarness(root, blueprint string) error {
 	if strings.TrimSpace(blueprint) == "" {
 		return nil
 	}
-	dir := filepath.Join(root, ".mrcode")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
 	record := harnessFoundation{
 		Version:   1,
 		SHA256:    blueprintHash(blueprint),
@@ -49,11 +45,7 @@ func saveHarness(root, blueprint string) error {
 	if err != nil {
 		return err
 	}
-	tmp := harnessFile(root) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, harnessFile(root))
+	return writeState(harnessFile(root), data, false)
 }
 
 // loadHarness reads the project foundation and verifies its hash. found is
@@ -76,10 +68,6 @@ func loadHarness(root string) (harnessFoundation, bool, error) {
 	return record, true, nil
 }
 
-func removeHarness(root string) {
-	_ = os.Remove(harnessFile(root))
-}
-
 // hydrateHarness reconnects the live runtime to the project's stored foundation
 // when the project is opened or resumed: it verifies the hash, restores the
 // locked blueprint the spec/board/gate read from, and re-locks it so the same
@@ -97,10 +85,16 @@ func (m *model) hydrateHarness() string {
 		return err.Error() + "\nNot loading it; /lock a fresh blueprint to replace it."
 	}
 	path := filepath.Join(m.stateDir, "blueprint.md")
-	if existing, readErr := os.ReadFile(path); readErr != nil || string(existing) != record.Blueprint {
-		if writeErr := writeState(path, []byte(record.Blueprint), false); writeErr != nil {
-			return "Could not restore the project blueprint: " + writeErr.Error()
+	existing, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		if err := writeState(path, []byte(record.Blueprint), true); err != nil {
+			return "Could not restore the project blueprint: " + err.Error()
 		}
+	case err != nil:
+		return "Could not read the locked blueprint: " + err.Error()
+	case string(existing) != record.Blueprint:
+		return "The project copy differs from the locked blueprint. Use /lock to review and select a replacement."
 	}
 	m.blueprintLocked = true
 	return "Reconnected to this project's locked harness (blueprint, scopes, tasks) — " + record.SavedAt

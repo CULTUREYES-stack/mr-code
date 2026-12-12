@@ -6,118 +6,82 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// selection marks a run of transcript lines the owner dragged over. It is held
-// as line numbers in the transcript, not in the rendered string, so a redraw
-// keeps it.
 type selection struct {
-	active    bool
-	anchor    int
-	focus     int
-	scrolling bool
+	active              bool
+	anchor, focus       int
+	anchorCol, focusCol int
+	rows                []string
 }
 
-// beginSelection starts a drag at a screen row.
-func (m *model) beginSelection(row int) {
-	line := m.transcriptLineAt(row)
-	if line < 0 {
-		return
+func (m *model) beginSelection(row, col int) {
+	if m.screen == "" {
+		m.View()
 	}
-	m.sel = selection{active: true, anchor: line, focus: line}
-	m.refreshTranscript()
+	rows := strings.Split(m.screen, "\n")
+	if row >= 0 && row < len(rows) {
+		m.sel = selection{active: true, anchor: row, focus: row, anchorCol: col, focusCol: col, rows: rows}
+	}
 }
 
-// extendSelection moves the moving end of the drag.
-func (m *model) extendSelection(row int) {
-	if !m.sel.active {
-		return
-	}
-	line := m.transcriptLineAt(row)
-	if line < 0 {
-		return
-	}
-	m.sel.focus = line
-	m.refreshTranscript()
+func (m *model) extendSelection(row, col int) {
+	m.sel.focus, m.sel.focusCol = min(max(0, row), len(m.sel.rows)-1), col
 }
 
-// transcriptLineAt turns a screen row into a transcript line number, or -1 when
-// the row is outside the transcript.
-func (m *model) transcriptLineAt(row int) int {
-	view := m.transcriptViewport(m.panel())
-	local := row - m.headerRows()
-	if local < 0 || local >= view.Height {
-		return -1
+func (s selection) span(line, width int) (int, int, bool) {
+	first, last := s.anchor, s.focus
+	start, end := s.anchorCol, s.focusCol
+	if first > last || (first == last && start > end) {
+		first, last, start, end = last, first, end, start
 	}
-	line := view.YOffset + local
-	if line < 0 {
-		return -1
+	if !s.active || line < first || line > last {
+		return 0, 0, false
 	}
-	total := strings.Count(m.transcript, "\n")
-	if line > total {
-		return total
+	left, right := 0, width
+	if line == first {
+		left = min(max(0, start), width)
 	}
-	return line
+	if line == last {
+		right = min(max(0, end), width)
+	}
+	return left, max(left, right), true
 }
 
-// selectedText returns what the owner dragged over, without the decoration this
-// app adds: the bar, the status marks and the strike-through.
 func (m *model) selectedText() string {
-	if !m.sel.active {
-		return ""
-	}
-	lo, hi := m.sel.anchor, m.sel.focus
-	if lo > hi {
-		lo, hi = hi, lo
-	}
-	lines := strings.Split(m.transcript, "\n")
-	if lo >= len(lines) {
-		return ""
-	}
-	if hi >= len(lines) {
-		hi = len(lines) - 1
-	}
 	var out []string
-	for _, line := range lines[lo : hi+1] {
+	for i, line := range m.sel.rows {
 		plain := ansi.Strip(line)
-		// Remove this app's own decoration: the leading indent and the bar that
-		// marks a block. What is left is the text the owner meant to copy.
-		plain = strings.TrimPrefix(plain, "    ")
-		plain = strings.TrimPrefix(plain, "  ")
-		plain = strings.TrimPrefix(plain, "│ ")
-		plain = strings.TrimPrefix(plain, "│")
-		out = append(out, strings.Map(func(r rune) rune {
-			if r == '\u0336' { // strike-through combining mark
-				return -1
-			}
-			return r
-		}, plain))
+		left, right, ok := m.sel.span(i, ansi.StringWidth(plain))
+		if !ok {
+			continue
+		}
+		text := ansi.Cut(plain, left, right)
+		if left == 0 {
+			text = strings.TrimPrefix(strings.TrimPrefix(text, "  "), "  ")
+			text = strings.TrimPrefix(text, "│ ")
+		}
+		out = append(out, strings.ReplaceAll(text, "\u0336", ""))
 	}
 	return strings.TrimRight(strings.Join(out, "\n"), " \n")
 }
 
-// copySelection puts the dragged text where the terminal's clipboard goes, and
-// clears the highlight so the owner sees it worked.
 func (m *model) copySelection() {
 	text := m.selectedText()
-	if text == "" {
-		return
-	}
-	osc52Copy(text)
 	m.sel = selection{}
-	m.refreshTranscript()
-	m.status = "Copied the selected lines"
+	if text != "" {
+		m.copyText(text)
+	}
 }
 
-// highlight applies the selection to one rendered transcript line.
-func (m *model) highlight(line int, text string) string {
-	if !m.sel.active {
-		return text
+func (s selection) highlight() string {
+	rows := append([]string(nil), s.rows...)
+	for i, text := range rows {
+		width := ansi.StringWidth(text)
+		left, right, ok := s.span(i, width)
+		if ok && left != right {
+			rows[i] = ansi.Cut(text, 0, left) +
+				reversedStyle.Render(ansi.Strip(ansi.Cut(text, left, right))) +
+				ansi.Cut(text, right, width)
+		}
 	}
-	lo, hi := m.sel.anchor, m.sel.focus
-	if lo > hi {
-		lo, hi = hi, lo
-	}
-	if line < lo || line > hi {
-		return text
-	}
-	return reversedStyle.Render(ansi.Strip(text))
+	return strings.Join(rows, "\n")
 }

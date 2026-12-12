@@ -87,7 +87,7 @@ func (m *model) runShell(cmdText string) tea.Cmd {
 		finish.err = err
 		if result.Execution != nil {
 			if job != nil {
-				result.Execution.Plan = job.id
+				result.Execution.Plan = job.ID
 				finish.err = errors.Join(err, m.recordExecution(*result.Execution))
 			}
 			history = append(history, provider.Message{Role: "user", Content: "Command run by the owner: " + command, Execution: result.Execution})
@@ -125,8 +125,7 @@ func (m *model) saveHistory(text string) {
 func (m *model) copyLastResponse() {
 	for i := len(m.blocks) - 1; i >= 0; i-- {
 		if m.blocks[i].kind == "assistant" && m.blocks[i].body != "" {
-			osc52Copy(strings.ReplaceAll(m.blocks[i].body, "│ ", ""))
-			m.status = "Copied last response"
+			m.copyText(m.blocks[i].body)
 			return
 		}
 	}

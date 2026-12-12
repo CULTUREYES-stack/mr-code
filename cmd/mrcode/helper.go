@@ -3,10 +3,9 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -28,31 +27,27 @@ func (m *model) startHelper(modelID, task string) tea.Cmd {
 	h := sha256.Sum256([]byte(task))
 	id := fmt.Sprintf("helper-%x", h[:4])
 	return func() tea.Msg {
-		j, _ := m.loadJob()
-		instructions := "You are a helper agent. Complete the assigned task and report results. Read files before editing. Do not plan or discuss — just execute."
-		if j != nil {
-			instructions += "\n\nLocked job objective: " + j.objective
+		ctx := context.Background()
+		instructions, j, err := m.turnInstructions(ctx, "")
+		if err != nil {
+			return helperMsg{id: id, model: modelID, err: err}
 		}
+		instructions += "\n\nComplete the assigned task and report the actual results. Read files before editing."
 		helper := &agent.Agent{
 			Provider:        m.client,
 			Model:           modelID,
 			Instructions:    instructions,
 			RecordExecution: m.recordExecution,
+			ContextBytes:    contextBudgetBytes,
 		}
 		if j != nil {
-			helper.PlanID = j.id
+			helper.PlanID = j.ID
 		}
 		tools := m.project.Tools()
 		helper.Tools, _ = agent.NewToolRegistry(tools...)
-		session := filepath.Join(m.stateDir, "session-"+id+".json")
-		helper.Checkpoint = func(msgs []provider.Message) error {
-			data, err := json.Marshal(msgs)
-			if err != nil {
-				return err
-			}
-			return os.WriteFile(session, data, 0600)
-		}
-		turn, runErr := helper.RunTurn(context.Background(), nil, task)
+		session := filepath.Join(m.stateDir, fmt.Sprintf("session-%s-%d.json", id, time.Now().UnixNano()))
+		helper.Checkpoint = func(messages []provider.Message) error { return m.saveSession(messages, session) }
+		turn, runErr := helper.RunTurn(ctx, nil, task)
 		if runErr != nil {
 			return helperMsg{id: id, model: modelID, err: runErr}
 		}

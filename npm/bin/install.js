@@ -1,17 +1,25 @@
-const { execSync } = require("child_process");
+const { execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const https = require("https");
+const { createHash } = require("crypto");
 
 const repo = "CULTUREYES-stack/mr-code";
-const arch = process.arch === "arm64" ? "arm64" : "x64";
+const arch = process.arch === "x64" ? "amd64" : process.arch;
 const platform = process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "windows" : "linux";
 const ext = platform === "windows" ? ".zip" : ".tar.gz";
 
-function get(url) {
+function get(url, redirects = 5) {
   return new Promise((resolve, reject) => {
-    https.get(url, (res) => {
-      if (res.statusCode === 302) return get(res.headers.location).then(resolve, reject);
+    https.get(url, { headers: { "User-Agent": "mrcode-installer" } }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
+        res.resume();
+        return get(new URL(res.headers.location, url), redirects - 1).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`Download failed (HTTP ${res.statusCode})`));
+      }
       let data = [];
       res.on("data", (c) => data.push(c));
       res.on("end", () => resolve(Buffer.concat(data)));
@@ -23,20 +31,28 @@ function get(url) {
 async function main() {
   const releases = JSON.parse(await get(`https://api.github.com/repos/${repo}/releases/latest`));
   const tag = releases.tag_name;
-  const asset = releases.assets.find((a) => a.name.includes(platform) && a.name.includes(arch));
-  if (!asset) { console.error("No binary for " + platform + "/" + arch); process.exit(1); }
-  const binDir = path.join(__dirname, "bin");
-  fs.mkdirSync(binDir, { recursive: true });
+  const asset = releases.assets.find((a) => a.name === `mrcode_${platform}_${arch}${ext}`);
+  const checksums = releases.assets.find((a) => a.name === "checksums.txt");
+  if (!asset || !checksums) throw new Error(`Missing release asset or checksums for ${platform}/${arch}`);
+  const binDir = __dirname;
   const tmp = path.join(binDir, "mrcode" + ext);
   console.log("Downloading " + asset.name + "...");
   const buf = await get(asset.browser_download_url);
-  fs.writeFileSync(tmp, buf);
-  if (ext === ".tar.gz") {
-    execSync(`tar xzf "${tmp}" -C "${binDir}" mrcode`);
-  } else {
-    execSync(`powershell -Command "Expand-Archive -Force '${tmp}' '${binDir}'"`);
+  const lines = (await get(checksums.browser_download_url)).toString().split(/\r?\n/);
+  const expected = lines.map((line) => line.trim().split(/\s+/)).find(([, name]) => name?.replace(/^\*/, "") === asset.name)?.[0];
+  if (createHash("sha256").update(buf).digest("hex") !== expected) {
+    throw new Error("Release checksum verification failed");
   }
-  fs.unlinkSync(tmp);
+  fs.writeFileSync(tmp, buf);
+  try {
+    if (ext === ".tar.gz") {
+      execFileSync("tar", ["xzf", tmp, "-C", binDir, "mrcode"]);
+    } else {
+      execFileSync("tar", ["xf", tmp, "-C", binDir, "mrcode.exe"]);
+    }
+  } finally {
+    fs.unlinkSync(tmp);
+  }
   const bin = path.join(binDir, "mrcode" + (platform === "windows" ? ".exe" : ""));
   fs.chmodSync(bin, 0o755);
   console.log("Installed mrcode " + tag);

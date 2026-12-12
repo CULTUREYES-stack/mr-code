@@ -22,7 +22,7 @@ func (p *Project) Workspace(ctx context.Context) string {
 	var untracked string
 	for _, args := range [][]string{
 		{"rev-parse", "HEAD"},
-		{"diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--"},
+		{"diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--", ".", ":(exclude).mrcode", ":(exclude).mrcode/**"},
 		{"ls-files", "--others", "--exclude-standard", "-z"},
 	} {
 		cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false"}, args...)...)
@@ -81,7 +81,7 @@ func (p *Project) filesDigest(ctx context.Context) string {
 	var total int64
 	err := filepath.WalkDir(p.Root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err
 		}
 		if d.IsDir() && path != p.Root && (isSkippedDir(d.Name()) || d.Name() == ".git") {
 			return filepath.SkipDir
@@ -93,17 +93,24 @@ func (p *Project) filesDigest(ctx context.Context) string {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || total+info.Size() > 8<<20 {
-			return nil
-		}
-		data, err := os.ReadFile(path)
 		if err != nil {
-			return nil
+			return err
 		}
-		total += int64(len(data))
+		if total+info.Size() > 8<<20 {
+			return fmt.Errorf("workspace too large to fingerprint")
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
 		rel, _ := filepath.Rel(p.Root, path)
-		fmt.Fprintf(hash, "%s:%d:", rel, len(data))
-		hash.Write(data)
+		fmt.Fprintf(hash, "%s:%d:%d:", rel, info.Mode().Perm(), info.Size())
+		n, err := io.Copy(hash, io.LimitReader(file, info.Size()+1))
+		file.Close()
+		if err != nil || n != info.Size() {
+			return fmt.Errorf("workspace changed while fingerprinting %s", rel)
+		}
+		total += n
 		return nil
 	})
 	if err != nil {

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -63,5 +64,37 @@ func TestContextKeepsNewestTurn(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("the newest instruction was dropped from the request")
+	}
+}
+
+type overflowProvider struct {
+	eventProvider
+}
+
+func (p *overflowProvider) Stream(ctx context.Context, request provider.Request) (provider.Stream, error) {
+	if len(p.requests) == 0 {
+		p.requests = append(p.requests, request)
+		return nil, errors.New("context_length_exceeded")
+	}
+	return p.eventProvider.Stream(ctx, request)
+}
+
+func TestOverflowRetryKeepsLockedInstructions(t *testing.T) {
+	p := &overflowProvider{eventProvider{responses: [][]provider.Event{nil, {{TextDelta: "ok"}}}}}
+	a := &Agent{Provider: p, Tools: &ToolRegistry{}, ContextBytes: 16 << 10, Instructions: "Locked blueprint"}
+	history := []provider.Message{
+		{Role: "user", Content: strings.Repeat("older ", 1700)},
+		{Role: "assistant", Content: "old reply"},
+	}
+	if _, err := a.RunTurn(context.Background(), history, "current request"); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.requests) != 2 || len(p.requests[0].Messages) <= len(p.requests[1].Messages) {
+		t.Fatalf("expected a retry with less history: %+v", p.requests)
+	}
+	for _, r := range p.requests {
+		if got := r.Messages; got[0].Role != "system" || got[0].Content != "Locked blueprint" || got[len(got)-1].Content != "current request" {
+			t.Fatal("request lost the locked blueprint or current instruction")
+		}
 	}
 }

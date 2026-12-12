@@ -25,31 +25,6 @@ import (
 )
 
 var version = "dev"
-var (
-	// Refined indigo + mint palette (hex, one cohesive identity).
-	colAccent    = lipgloss.Color("#7A8BFF")
-	colUser      = lipgloss.Color("#7BD88F")
-	colAssistant = lipgloss.Color("#8EA2FF")
-	colTool      = lipgloss.Color("#E6B673")
-	colSuccess   = lipgloss.Color("#7BD88F")
-	colWarning   = lipgloss.Color("#E6B673")
-	colError     = lipgloss.Color("#FF7A85")
-	colDim       = lipgloss.Color("#5C6370")
-	colFaint     = lipgloss.Color("#3A3F4B")
-
-	accent         = colAccent
-	userStyle      = lipgloss.NewStyle().Bold(true).Foreground(colUser)
-	assistantStyle = lipgloss.NewStyle().Bold(true).Foreground(colAssistant)
-	toolStyle      = lipgloss.NewStyle().Foreground(colTool)
-	mutedStyle     = lipgloss.NewStyle().Foreground(colDim)
-	errorStyle     = lipgloss.NewStyle().Foreground(colError)
-	borderStyle    = lipgloss.NewStyle().Foreground(colFaint)
-	dimStyle       = lipgloss.NewStyle().Foreground(colDim)
-	successStyle   = lipgloss.NewStyle().Foreground(colSuccess)
-	warningStyle   = lipgloss.NewStyle().Foreground(colWarning)
-	accentStyle    = lipgloss.NewStyle().Foreground(colAccent)
-	accentBold     = lipgloss.NewStyle().Bold(true).Foreground(colAccent)
-)
 
 type uiEvent struct {
 	kind, text string
@@ -95,9 +70,7 @@ type approvalMsg struct {
 	prompt string
 	answer chan bool
 	reply  chan string
-	// rule is the [A] scope: a directory for file work, a command for the
-	// shell. Empty when the step has no scope worth saving, so [A] falls back
-	// to auto mode.
+	// rule is the scope eligible for [A]. Empty means approve once or decline.
 	rule string
 	tool string
 	// scope names what this step may touch, so the card can say what will
@@ -124,7 +97,10 @@ func exitNote(output string) string {
 	if strings.HasPrefix(output, "ERROR:") {
 		return "failed"
 	}
-	return "exit 0"
+	if strings.HasSuffix(strings.TrimSpace(output), "(exit 0)") {
+		return "exit 0"
+	}
+	return ""
 }
 
 type editorDoneMsg struct {
@@ -157,6 +133,7 @@ var slashCommands = []slashCommand{
 	{"status", "Show the API connection and installed version"},
 	{"usage", "Show model token use and reported cost"},
 	{"context", "Show the current workspace and model context"},
+	{"project", "Open another workspace: /project <folder>"},
 	{"permissions", "Show approval rules for this session"},
 	{"model", "Browse provider models or set a review model"},
 	{"models", "Browse provider models"},
@@ -187,7 +164,7 @@ var slashCommands = []slashCommand{
 	{"btw", "Ask a side question without changing the conversation"},
 	{"goal", "Set a goal the team judges until it is met"},
 	{"tui", "Toggle fullscreen or scrollback mode"},
-	{"mouse", "Toggle mouse capture — off lets you select and copy text"},
+	{"mouse", "Mouse scrolling, selection and draft editing: /mouse on or off"},
 	{"theme", "Switch color theme: dark, light, monokai, ocean"},
 	{"rules", "Show approval rules for this project"},
 	{"auto", "Autonomous approvals: /auto on|off (no prompts when on)"},
@@ -200,6 +177,7 @@ var slashCommands = []slashCommand{
 }
 
 type model struct {
+	nextProject                string
 	activeSkill                string
 	mcpContext                 context.Context
 	mcpClients                 map[string]mcpConnection
@@ -211,6 +189,7 @@ type model struct {
 	apiKey                     string
 	providerKeys               map[string]string
 	stateDir, sessionPath      string
+	sessionDigest              [32]byte
 	blueprintLocked            bool
 	client                     *openai.Client
 	apiStatus, updateVersion   string
@@ -248,10 +227,10 @@ type model struct {
 	workerRunning              bool
 	workerStopped              bool
 	workerTask                 string
-	workerStalled              int
 	workerStarted              time.Time
 	reading                    string
 	readingBuffer              string
+	readingCaptured            bool
 	pasteSeq                   int
 	foldedPastes               []string
 	lastEsc                    time.Time
@@ -259,6 +238,9 @@ type model struct {
 	draftReady                 bool
 	specCard                   *specCard
 	mouseOn                    bool
+	themeName                  string
+	clipboardWrite             func(string) error
+	screen                     string
 	autoMode                   bool
 	judgeModels                []string
 	tabs                       []tabContext
@@ -294,8 +276,22 @@ type model struct {
 	approvalQueue              chan approvalMsg
 }
 
+type projectSwitch struct{ path string }
+
+func (p projectSwitch) Error() string { return "open project " + p.path }
+
 func main() {
-	if err := run(); err != nil {
+	args := os.Args
+	for {
+		err := run(args)
+		var next projectSwitch
+		if errors.As(err, &next) {
+			args = []string{os.Args[0], "-C", next.path}
+			continue
+		}
+		if err == nil {
+			return
+		}
 		fmt.Fprintln(os.Stderr, "mrcode:", err)
 		os.Exit(1)
 	}
@@ -314,27 +310,28 @@ func (m *model) waitStream() tea.Cmd {
 }
 func waitApproval(ch <-chan approvalMsg) tea.Cmd { return func() tea.Msg { return <-ch } }
 func (m *model) welcome() string {
-	row := func(s string) string { return "  " + s }
-	rows := []string{"", row(accentBold.Render("C✓ Mr. Code") + dimStyle.Render("   "+version))}
-	if m.updateVersion != "" {
-		rows = append(rows, row(warningStyle.Render("New version "+m.updateVersion)+dimStyle.Render(" · /update")))
-	}
-	rows = append(rows, "", row(dimStyle.Render("Workspace  ")+ansi.Strip(m.root)))
+	rows := []string{"", "  " + dimStyle.Render(ansi.Strip(m.root))}
 	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == m.root {
-		rows = append(rows, row(dimStyle.Render("Tip: open a project folder to narrow the workspace.")))
+		rows = append(rows, "  Open a project folder to give Mr. Code a smaller workspace.")
 	}
 	if m.modelName == "" {
-		rows = append(rows, "", row(userStyle.Render("Connect a model to start")), row(accentStyle.Render("/connect")+dimStyle.Render(" openrouter · openai · ollama")))
+		rows = append(rows, "", "  Choose a model with "+accentStyle.Render("/connect")+".")
+	} else {
+		rows = append(rows, "", "  Ask about this project or start a change from the composer.")
 	}
-	rows = append(rows, "", row(dimStyle.Render("Type what you want, or /help for commands.")))
 	return strings.Join(rows, "\n")
 }
+
 func (m *model) Init() tea.Cmd {
 	var check tea.Cmd
 	if m.client != nil {
 		check = m.checkConnection(openai.Config{}, false)
 	}
-	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, m.started())
+	var update tea.Cmd
+	if m.stateDir != "" && os.Getenv("MRCODE_NO_UPDATE") == "" {
+		update = func() tea.Msg { return checkUpdate(false) }
+	}
+	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, update, m.started())
 }
 
 func (m *model) checkConnection(config openai.Config, switchProvider bool) tea.Cmd {
@@ -355,6 +352,12 @@ func (m *model) checkConnection(config openai.Config, switchProvider bool) tea.C
 }
 
 func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
+	wasWorking := m.busy || m.workerRunning
+	defer func() {
+		if !wasWorking && (m.busy || m.workerRunning) {
+			cmd = tea.Batch(cmd, m.started())
+		}
+	}()
 	defer func() {
 		if !m.inline || m.busy || m.inlinePrinted >= len(m.blocks) {
 			return
@@ -435,8 +438,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				body = msg.tag + " is available. Run /update install, then restart Mr. Code."
 			}
 			m.addBlock("notice", "Update", body)
-		} else if len(m.blocks) == 0 {
-			m.refreshTranscript()
+		} else if msg.err == nil && msg.tag != "" {
+			body := msg.tag + " is available. Install now with /update install, or dismiss with /update later."
+			if runtime.GOOS == "windows" {
+				body = msg.tag + " is available. Use /update for installation instructions or /update later to dismiss."
+			}
+			m.addBlock("notice", "Update available", body)
 		}
 		return m, nil
 	case updateInstalledMsg:
@@ -510,6 +517,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.status = "Draft returned from your editor · Enter sends"
 		return m, nil
 	case tea.WindowSizeMsg:
+		m.sel = selection{}
 		m.width, m.height = msg.Width, msg.Height
 		if !m.ready {
 			m.viewport = viewport.New(msg.Width, max(3, msg.Height-12))
@@ -570,37 +578,35 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case tickMsg:
 		return m, m.handleTick()
 	case tea.MouseMsg:
-		// Dragging over the transcript selects text, the way it does in every
-		// other terminal app; releasing copies it. A plain click still opens a
-		// step, because that is what a click means on a row with a fold arrow.
-		if msg.Button == tea.MouseButtonLeft {
-			switch msg.Action {
-			case tea.MouseActionPress:
-				if m.pending == nil && m.modelPickerStage == 0 && !m.showCommands && m.connectionStep == 0 {
-					m.beginSelection(msg.Y)
-				}
-				return m, nil
-			case tea.MouseActionMotion:
-				m.extendSelection(msg.Y)
-				return m, nil
-			case tea.MouseActionRelease:
-				if m.sel.active && m.sel.anchor != m.sel.focus {
-					m.copySelection()
-				} else {
-					m.sel = selection{}
-					if m.pending == nil && m.modelPickerStage == 0 && !m.showCommands && m.connectionStep == 0 {
-						m.clickTool(msg.Y)
-					}
-					m.refreshTranscript()
-				}
+		switch {
+		case msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft:
+			m.beginSelection(msg.Y, msg.X)
+			return m, nil
+		case msg.Action == tea.MouseActionMotion && m.sel.active:
+			m.extendSelection(msg.Y, msg.X)
+			return m, nil
+		case msg.Action == tea.MouseActionRelease && m.sel.active:
+			m.extendSelection(msg.Y, msg.X)
+			if m.sel.anchor != m.sel.focus || m.sel.anchorCol != m.sel.focusCol {
+				m.copySelection()
 				return m, nil
 			}
+			m.sel = selection{}
+			planOpen := m.specCard != nil && m.draftReady && !m.blueprintLocked
+			if !planOpen && m.pending == nil && m.modelPickerStage == 0 && !m.showCommands && m.connectionStep == 0 {
+				if m.placeInputCursor(msg.X, msg.Y) {
+					return m, m.input.Focus()
+				}
+				m.clickTool(msg.Y)
+			}
+			return m, nil
 		}
 		if msg.Button != tea.MouseButtonWheelUp && msg.Button != tea.MouseButtonWheelDown {
 			return m, nil
 		}
 		up := msg.Button == tea.MouseButtonWheelUp
-		if m.pending != nil || m.modelPickerStage != 0 || m.showCommands {
+		m.sel = selection{}
+		if m.pending != nil || m.modelPickerStage != 0 || m.showCommands || (m.specCard != nil && m.draftReady && !m.blueprintLocked) {
 			key := tea.KeyPgDown
 			if up {
 				key = tea.KeyPgUp
@@ -637,6 +643,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.status = "Action denied"
 		}
 		return m, waitApproval(m.approvalQueue)
+	case workerDoneMsg:
+		m.workerRunning = false
+		m.status = m.board.Summary()
+		m.addBlock("notice", "Work", m.status)
+		return m, nil
 	case turnDoneMsg:
 		m.busy = false
 		m.reviewing = false
@@ -654,26 +665,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if len(msg.turn.Messages) > 0 {
 			m.messages = msg.turn.Messages
 		}
-		// If the model called fresh_start, honour it: carry the note and evidence
-		// into a fresh context. The old session stays on disk.
-		if note, ok := extractFreshStart(msg.turn.Messages); ok && msg.err == nil {
-			// The one evaluator, so what is carried forward is what the owner saw.
-			var evidence string
-			if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err == nil {
-				evidence = board.Summary()
-			}
-			fresh := []provider.Message{{Role: "user", Content: "Context carried forward by the model:\n" + note + "\n\n" + evidence}}
-			previous := m.sessionPath
-			m.sessionPath = ""
-			if err := m.saveSession(fresh); err != nil {
-				m.sessionPath = previous
-			} else {
-				m.messages = fresh
-				m.blocks = nil
-				m.inlinePrinted = 0
-				m.addBlock("notice", "Fresh context", "Started fresh as the model requested.\n"+note)
-			}
-		}
+
 		if msg.err != nil {
 			if errors.Is(msg.err, context.Canceled) {
 				m.addBlock("notice", "Mr. Code", "Cancelled.")
@@ -685,8 +677,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			} else {
 				m.addBlock("notice", "Mr. Code", errorStyle.Render("Stopped: "+friendlyError(msg.err)))
 				m.status = "Error"
-				if strings.Contains(msg.err.Error(), "model stream:") {
-					m.apiStatus = "Request failed · /connect"
+				failure := strings.ToLower(msg.err.Error())
+				if strings.Contains(failure, "http 401") || strings.Contains(failure, "unauthorized") {
+					m.apiStatus = "Authentication failed · /connect"
 				}
 			}
 		} else {
@@ -705,6 +698,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.draftReady = true
 				if card, err := m.buildSpecCard(); err == nil {
 					m.specCard = &card
+					m.approvalOffset = 0
 				}
 			}
 		}
@@ -722,31 +716,23 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		m.flushTranscript()
 		m.steer = nil
-		// The worker keeps going on its own. It reads the board after every step,
-		// so a step that did not move the proof forward does not become an
-		// endless loop: after two steps with no progress it stops and says so.
+		// Continue from the proof board unless the owner must make a decision.
 		if msg.err == nil {
-			before := m.board.Proven
 			if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err == nil {
 				m.board = board
 			}
 			switch {
+			case !m.workerRunning:
 			case !m.board.Pending:
 				m.workerRunning = false
 				m.addBlock("notice", "Worker finished", fmt.Sprintf("Every locked task is proven: %d of %d. Nothing is claimed beyond what ran.", m.board.Proven, m.board.Total))
-			case m.board.Proven > before:
-				m.workerStalled = 0
+			case msg.turn.NeedsOwner:
+				m.workerRunning = false
+				m.addBlock("notice", "Worker paused", "An owner decision is needed. See the message above.")
 			default:
-				m.workerStalled++
-			}
-			if m.workerRunning && m.workerStalled < 2 {
 				if cmd := m.workerStepCmd(); cmd != nil {
 					return m, tea.Batch(m.waitStream(), cmd)
 				}
-			}
-			if m.workerRunning {
-				m.workerRunning = false
-				m.addBlock("notice", "Worker paused", fmt.Sprintf("Two steps without a new proof. Next open task: %s.\nNothing was lost. /work starts again from here.", m.board.Next))
 			}
 		} else if m.workerRunning && !errors.Is(msg.err, context.Canceled) {
 			// A failed turn must not leave the worker marked as running: it would
@@ -767,8 +753,16 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		// slip past the one decision the owner has to make.
 		if m.specCard != nil && m.draftReady && !m.blueprintLocked && m.pending == nil {
 			switch msg.String() {
+			case "pgup", "pgdown":
+				delta := max(1, m.height-6)
+				if msg.Type == tea.KeyPgUp {
+					delta = -delta
+				}
+				m.approvalOffset = max(0, m.approvalOffset+delta)
+				return m, nil
+
 			case "y", "Y", "enter":
-				if err := m.approveSpec(); err != nil {
+				if err := m.approveSpec(m.specCard.blueprint, false); err != nil {
 					m.addBlock("notice", "Spec", err.Error())
 					return m, nil
 				}
@@ -952,22 +946,18 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.approvalOffset = max(0, m.approvalOffset-max(1, m.height/2-2))
 				return m, nil
 			case "pgdown":
-				lines := strings.Split(wrapANSI(ansi.Strip(m.pending.prompt), max(1, m.width-10)), "\n")
-				page := max(1, m.height/2-2)
-				m.approvalOffset = min(max(0, len(lines)-page), m.approvalOffset+page)
+				m.approvalOffset += max(1, m.height/2-3)
 				return m, nil
 			case "y", "Y":
 				m.pending.answer <- true
 				m.pending = nil
 				return m, func() tea.Msg { return approvalDoneMsg{approved: true} }
 			case "a", "A":
-				if m.pending.rule != "" {
-					m.addRule(m.pending.tool, m.pending.rule, "allow")
-					m.addBlock("notice", "Approval saved", m.pending.rule+" — further steps here will not ask. Use /rules to change it.")
-				} else {
-					m.setAutoMode(true)
-					m.addBlock("notice", "Auto mode", "On — Mr. Code will proceed without asking. Use /auto off to turn it back to approvals.")
+				if m.pending.rule == "" {
+					return m, nil
 				}
+				m.addRule(m.pending.tool, m.pending.rule, "allow")
+				m.addBlock("notice", "Approval saved", m.pending.rule+" — further steps here will not ask. Use /rules to change it.")
 				m.pending.answer <- true
 				m.pending = nil
 				return m, func() tea.Msg { return approvalDoneMsg{approved: true} }
@@ -1071,9 +1061,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.transcriptScrolled = !m.viewport.AtBottom()
 			return m, c
 		case "ctrl+j":
-			var c tea.Cmd
-			m.input, c = m.input.Update(tea.KeyMsg{Type: tea.KeyEnter})
-			return m, c
+			m.input.InsertString("\n")
+			m.updateCommandPicker()
+			return m, nil
 		case "enter":
 			for i := len(m.blocks) - 1; i >= 0 && strings.TrimSpace(m.input.Value()) == ""; i-- {
 				if m.blocks[i].kind == "tool" && !m.blocks[i].open {
@@ -1142,6 +1132,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.connectionInput, c = m.connectionInput.Update(msg)
 		return m, c
 	}
+	if key, ok := msg.(tea.KeyMsg); ok && key.Paste &&
+		m.input.CharLimit > 0 && m.input.Length()+len(key.Runes) > m.input.CharLimit {
+		m.status = "Paste too long"
+		m.addBlock("notice", "Paste too long", "The draft is intact. Paste a smaller portion or put the text in a project file and ask Mr. Code to read it.")
+		return m, nil
+	}
 	before := m.input.Value()
 	m.input, c = m.input.Update(msg)
 	if m.input.Value() != before {
@@ -1161,10 +1157,20 @@ func (m *model) handleEvent(e uiEvent) {
 		// The first words of a reply are how the model understood the request.
 		// Pin them in the header, so the owner can correct a wrong reading before
 		// any file is touched.
-		if m.reading == "" {
+		if !m.readingCaptured {
 			m.readingBuffer += e.text
 			if at := strings.IndexAny(m.readingBuffer, ".\n"); at > 0 {
-				m.reading = strings.TrimSpace(m.readingBuffer[:at])
+				line := strings.TrimSpace(m.readingBuffer[:at])
+				if objective, ok := strings.CutPrefix(line, "Understanding:"); ok {
+					m.reading = strings.TrimSpace(objective)
+				} else if strings.HasPrefix(line, "The request is ") {
+					m.reading = line
+				}
+				m.readingCaptured = true
+				m.readingBuffer = ""
+			} else if len(m.readingBuffer) > 240 {
+				m.readingCaptured = true
+				m.readingBuffer = ""
 			}
 		}
 		if m.streamBlock == 0 {
@@ -1223,7 +1229,7 @@ func (m *model) handleEvent(e uiEvent) {
 				block.toolState = "Failed"
 				block.open = true
 			}
-			if strings.HasPrefix(e.text, "FRESH_START:") {
+			if e.call.Name == "fresh_start" && strings.HasPrefix(e.text, "FRESH_START:") {
 				note := strings.TrimPrefix(e.text, "FRESH_START:")
 				m.addBlock("notice", "Fresh context requested", "Mr. Code wants to start fresh with this note:\n"+note+"\n\nUse /fresh <note> to confirm. The current session stays on disk.")
 			}
@@ -1257,17 +1263,6 @@ func (m *model) costInfo() (string, bool) {
 			return "", false
 		}
 		return fmt.Sprintf("$%.4f", est), true
-	}
-	return "", false
-}
-
-// extractFreshStart finds a fresh_start tool result in the turn and returns its
-// note. The tool returns "FRESH_START:<note>" as its result content.
-func extractFreshStart(messages []provider.Message) (string, bool) {
-	for _, msg := range messages {
-		if msg.Role == "tool" && strings.HasPrefix(strings.TrimSpace(msg.Content), "FRESH_START:") {
-			return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(msg.Content), "FRESH_START:")), true
-		}
 	}
 	return "", false
 }

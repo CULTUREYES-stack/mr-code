@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // draftFor writes a plan draft the way the planner does, so the card can be
@@ -77,7 +78,7 @@ func TestSpecCard(t *testing.T) {
 // start the work. Starting is a separate act.
 func TestApproveThenStart(t *testing.T) {
 	m := testModel()
-	m.stateDir = t.TempDir()
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
 	draftFor(t, &m, sampleDraft)
 
 	card, err := m.buildSpecCard()
@@ -87,8 +88,16 @@ func TestApproveThenStart(t *testing.T) {
 	m.specCard = &card
 	m.draftReady = true
 
-	if err := m.approveSpec(); err != nil {
-		t.Fatal(err)
+	draftFor(t, &m, "newer draft")
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	record, found, err := loadHarness(m.root)
+	if err != nil || !found || record.Blueprint != sampleDraft {
+		t.Fatalf("project harness did not keep the reviewed draft: found=%v err=%v", found, err)
+	}
+	reopened := testModel()
+	reopened.root, reopened.stateDir, reopened.projectTrusted = m.root, t.TempDir(), true
+	if notice := reopened.hydrateHarness(); notice == "" || !reopened.blueprintLocked {
+		t.Fatal("a fresh session could not restore the approved blueprint")
 	}
 	if !m.blueprintLocked {
 		t.Fatal("approving did not lock the spec")

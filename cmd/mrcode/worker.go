@@ -15,9 +15,8 @@ type workerDoneMsg struct{}
 // workerTurn is one step of the background worker: it drives the next unproven
 // task, or stops when there is nothing left or the owner stopped it.
 type workerTurn struct {
-	text   string // what the worker tells the model
-	action string
-	task   string
+	text string // what the worker tells the model
+	task string
 }
 
 // workerMsg returns the next thing the worker should do. It reads the board, not
@@ -36,26 +35,7 @@ func (m *model) workerStep() (workerTurn, bool) {
 		return workerTurn{}, false
 	}
 	m.board = board
-	if !board.Pending {
-		return workerTurn{}, false
-	}
-	// A task in focus that is already proven moves on; an unproven one is the
-	// next piece of work.
-	id := ""
-	for _, row := range board.Rows {
-		if row.State == "proven" {
-			continue
-		}
-		if row.State == "waiting" {
-			continue
-		}
-		id = row.ID
-		break
-	}
-	if id == "" {
-		return workerTurn{}, false
-	}
-	task, ok := s.Task(id)
+	task, ok := s.Task(board.NextID)
 	if !ok {
 		return workerTurn{}, false
 	}
@@ -77,7 +57,7 @@ func (m *model) workerStep() (workerTurn, bool) {
 		fmt.Fprintf(&b, "A task is not done until that command passes on the code as it is now. If it fails, fix the cause, not the check.\n")
 	}
 	b.WriteString("When the work for this task is finished, stop and say so in one line.")
-	return workerTurn{text: b.String(), action: "work", task: task.ID}, true
+	return workerTurn{text: b.String(), task: task.ID}, true
 }
 
 // startWorker runs the tasks in order, without asking between them. The owner
@@ -112,7 +92,9 @@ func (m *model) workerStepCmd() tea.Cmd {
 	m.workerTask = step.task
 	// The worker's turn runs through the same path as any other, so the gate,
 	// the approvals and the evidence all apply to it.
-	return m.runTurn(step.text, step.action)
+	m.busy = true
+	m.status = "Waiting for model · Esc cancels"
+	return m.runTurn(step.text, "worker")
 }
 
 // stopWorker stops the loop and the turn it is running. What was done stays

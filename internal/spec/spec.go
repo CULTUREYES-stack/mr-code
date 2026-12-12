@@ -29,11 +29,42 @@ type Spec struct {
 }
 
 var (
-	taskLine = regexp.MustCompile(`^-\s*\[[ xX]\]\s*\*\*\s*(\d+(?:\.\d+)*)\.?\s*(.*?)\s*\*\*`)
+	taskLine   = regexp.MustCompile(`^-\s*\[[ xX]\]\s*\*\*\s*(\d+(?:\.\d+)*)\.?\s*(.*?)\s*\*\*`)
+	draftFence = regexp.MustCompile("(?m)^[ \\t]*`{3}([^`\\r\\n]*)\\r?$")
 	// A field is written as "check: ..." or "needs 1.2", because the owner
 	// writes the blueprint by hand and should not have to remember punctuation.
 	fieldLine = regexp.MustCompile(`^(needs|touches|scope|check)\s*:?\s*(.*)$`)
 )
+
+// Draft accepts a plain spec or one wrapped in a Markdown text block by the
+// model. Keep the strict fence handling for project and locked blueprints.
+func Draft(reply string) (string, Spec) {
+	if parsed := Parse(reply); len(parsed.Tasks) != 0 {
+		return reply, parsed
+	}
+	var body string
+	var parsed Spec
+	fences := draftFence.FindAllStringSubmatchIndex(reply, -1)
+	for i := 0; i+1 < len(fences); i += 2 {
+		start, end := fences[i], fences[i+1]
+		switch strings.TrimSpace(reply[start[2]:start[3]]) {
+		case "", "markdown", "md", "text", "plaintext":
+		default:
+			continue
+		}
+		if strings.TrimSpace(reply[end[2]:end[3]]) != "" {
+			continue
+		}
+		candidate := strings.TrimSpace(reply[start[1]:end[0]]) + "\n"
+		if found := Parse(candidate); len(found.Tasks) != 0 {
+			if body != "" {
+				return "", Spec{}
+			}
+			body, parsed = candidate, found
+		}
+	}
+	return body, parsed
+}
 
 // Parse reads a spec from text. It never fails on a missing field: a task
 // without a check is kept and marked unproved, so the owner sees it rather than

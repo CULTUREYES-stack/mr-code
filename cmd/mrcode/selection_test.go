@@ -18,10 +18,9 @@ func TestDragSelectsAndCopies(t *testing.T) {
 		{kind: "assistant", title: "Mr. Code", body: "the second line worth copying", at: time.Now()},
 	}
 	m.refreshTranscript()
+	m.clipboardWrite = func(string) error { return nil }
 
-	// Drag from the first body line to the last body line of the transcript.
-	_ = m.transcriptViewport(m.panel())
-	lines := strings.Split(m.transcript, "\n")
+	lines := strings.Split(m.View(), "\n")
 	var first, last int
 	for i, line := range lines {
 		if strings.Contains(line, "first line") {
@@ -31,8 +30,8 @@ func TestDragSelectsAndCopies(t *testing.T) {
 			last = i
 		}
 	}
-	m.sel = selection{active: true, anchor: first, focus: last}
-	m.refreshTranscript()
+	m.beginSelection(first, 0)
+	m.extendSelection(last, m.width)
 	got := m.selectedText()
 	if !strings.Contains(got, "first line") || !strings.Contains(got, "second line") {
 		t.Fatalf("the drag did not select the lines: %q", got)
@@ -63,10 +62,12 @@ func TestClickStillOpensAStep(t *testing.T) {
 		row = r
 		break
 	}
-	m.beginSelection(row + m.headerRows())
-	m.sel.focus = m.sel.anchor
-	if m.selectedText() != "" && m.sel.anchor != m.sel.focus {
-		t.Fatal("a press with no drag should not select a range")
+	m.View()
+	y := row + m.headerRows()
+	m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, Y: y})
+	m.Update(tea.MouseMsg{Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft, Y: y})
+	if !m.blocks[0].open || m.sel.active {
+		t.Fatal("click should open the tool and clear the selection")
 	}
 }
 
@@ -77,9 +78,10 @@ func TestSelectionSurvivesRedraw(t *testing.T) {
 	m.width = 80
 	m.blocks = []transcriptBlock{{kind: "assistant", title: "Mr. Code", body: "line one\nline two"}}
 	m.refreshTranscript()
-	m.sel = selection{active: true, anchor: 0, focus: 0}
-	m.refreshTranscript()
-	if !m.sel.active {
+	frame := m.View()
+	m.beginSelection(m.headerRows()+1, 4)
+	m.extendSelection(m.headerRows()+1, 9)
+	if !m.sel.active || m.screen != frame {
 		t.Fatal("a redraw dropped the selection")
 	}
 }
@@ -100,7 +102,10 @@ func TestCopyKeyCopiesTheReply(t *testing.T) {
 	m.width, m.height = 80, 30
 	m.blocks = []transcriptBlock{{kind: "assistant", title: "Mr. Code", body: "an answer worth copying"}}
 	m.refreshTranscript()
-	m.sel = selection{active: true, anchor: 0, focus: 1}
+	m.clipboardWrite = func(string) error { return nil }
+	m.View()
+	m.beginSelection(m.headerRows()+1, 4)
+	m.extendSelection(m.headerRows()+1, 13)
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}, Alt: true})
 	if !strings.Contains(m.status, "Copied") {
 		t.Fatalf("option+c did not copy: %q", m.status)

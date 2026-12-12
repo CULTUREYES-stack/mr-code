@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -105,5 +106,22 @@ func TestCommandDeniedDoesNotExecute(t *testing.T) {
 	result, err := p.runCommand(context.Background(), json.RawMessage(`{"command":"touch forbidden"}`))
 	if err != nil || !result.IsError {
 		t.Fatalf("result=%+v err=%v", result, err)
+	}
+}
+
+func TestModelCommandDoesNotInheritProviderCredentials(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture")
+	t.Setenv("MR_CODE_API_KEY", "fixture")
+	t.Setenv("MRCODE_TEST_BUILD_VALUE", "keep")
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("uses the POSIX command runner")
+	}
+	result, err := p.RunCommand(context.Background(), `test -z "$OPENROUTER_API_KEY$MR_CODE_API_KEY" && test "$MRCODE_TEST_BUILD_VALUE" = keep`, 0)
+	if err != nil || result.Execution == nil || result.Execution.ExitCode == nil || *result.Execution.ExitCode != 0 {
+		t.Fatalf("command did not preserve the build variable while stripping credentials: %s (%v)", result.Content, err)
 	}
 }

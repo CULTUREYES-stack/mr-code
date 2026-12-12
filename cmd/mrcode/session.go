@@ -63,13 +63,39 @@ func (m *model) saveSession(messages []provider.Message, target ...string) error
 	} else if path == "" {
 		name := fmt.Sprintf("session-%s-%d.json", time.Now().UTC().Format("20060102T150405.000000000"), os.Getpid())
 		path = filepath.Join(m.stateDir, name)
-		m.sessionPath = path
 	}
 	data, err := json.Marshal(messages)
 	if err != nil {
 		return err
 	}
-	return writeState(path, data, false)
+	if len(target) > 0 {
+		return writeState(path, data, false)
+	}
+	if err := os.MkdirAll(m.stateDir, 0700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := lockWorkFile(lock.Fd()); err != nil {
+		return fmt.Errorf("session is being saved in another terminal: %w", err)
+	}
+	if m.sessionPath != "" {
+		current, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if sha256.Sum256(current) != m.sessionDigest {
+			return errors.New("session changed in another terminal; reopen it before continuing")
+		}
+	}
+	if err := writeState(path, data, m.sessionPath == ""); err != nil {
+		return err
+	}
+	m.sessionPath, m.sessionDigest = path, sha256.Sum256(data)
+	return nil
 }
 
 func (m *model) projectDiff(ctx context.Context) (string, error) {
@@ -223,7 +249,7 @@ func (m *model) resume(names ...string) error {
 			return fmt.Errorf("read saved session: %w", err)
 		}
 		m.messages = messages
-		m.sessionPath = ""
+		m.sessionPath, m.sessionDigest = path, sha256.Sum256(data)
 		m.restoreTranscript()
 		if m.width != 0 {
 			m.refreshTranscript()
@@ -247,17 +273,35 @@ func (m *model) restoreTranscript() {
 		case "user":
 			m.blocks = append(m.blocks, transcriptBlock{kind: "user", title: "You", body: body, open: true})
 		case "assistant":
+			body, _, _ = strings.Cut(body, provider.DeepSeekTrailer)
 			if body != "" {
 				m.blocks = append(m.blocks, transcriptBlock{kind: "assistant", title: "Mr. Code", body: body, open: true})
 			}
 			for _, call := range msg.ToolCalls {
 				calls[call.ID] = len(m.blocks)
-				m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: call.Name, toolID: call.ID, toolState: "Interrupted"})
+				m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: stepTitle(call.Name, call.Arguments), toolID: call.ID, toolState: "Interrupted"})
 			}
 		case "tool":
 			if i, ok := calls[msg.ToolCallID]; ok {
 				m.blocks[i].toolState = "Saved result"
 				m.blocks[i].body = body
+				if strings.HasPrefix(body, "Tool error:") {
+					m.blocks[i].toolState = "Failed"
+				}
+				if run := msg.Execution; run != nil {
+					m.blocks[i].detail = "$ " + ansi.Strip(run.Command)
+					if run.ExitCode != nil {
+						m.blocks[i].detail += fmt.Sprintf(" · exit %d", *run.ExitCode)
+					}
+					switch run.Status {
+					case "passed":
+						m.blocks[i].toolState = "Done"
+					case "failed":
+						m.blocks[i].toolState = "Failed"
+					case "interrupted":
+						m.blocks[i].toolState = "Interrupted"
+					}
+				}
 			}
 		}
 	}
@@ -326,11 +370,8 @@ func (m *model) turnInstructions(ctx context.Context, activeSkill string) (strin
 	if runtime.GOOS == "windows" && (m.project == nil || m.project.SandboxImage == "") {
 		note += " Local commands use Windows PowerShell."
 	}
-	snapshot, _ := os.ReadFile(filepath.Join(m.stateDir, "blueprint.md"))
-	if len(snapshot) > 0 {
-		note += "\n\nLocked blueprint. Follow these project decisions and raise conflicts with the owner. Only the owner can unlock this snapshot.\n" + string(snapshot)
-	}
 	if j != nil {
+		note += "\n\nLocked blueprint. Follow these project decisions and raise conflicts with the owner. Only the owner can unlock this snapshot.\n" + j.blueprint
 		if j.objective != "" {
 			note += "\n\nOwner's locked objective: " + j.objective
 		}

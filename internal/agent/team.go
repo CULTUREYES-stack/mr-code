@@ -38,6 +38,7 @@ func (t *Team) judgeRound(parent context.Context, messages []provider.Message) {
 	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
 	defer cancel()
 	var wg sync.WaitGroup
+	var stopOnce sync.Once
 	for _, judge := range t.Judges {
 		if judge.Tools == nil {
 			// A judge with no tools cannot check anything. Say so rather than
@@ -62,15 +63,15 @@ func (t *Team) judgeRound(parent context.Context, messages []provider.Message) {
 			case strings.HasPrefix(text, "stop:"):
 				reason := strings.TrimSpace(strings.TrimPrefix(text, "stop:"))
 				if reason != "" {
-					if t.OnJudgeEvent != nil {
-						t.OnJudgeEvent(JudgeEvent{Model: j.Model, Kind: "stop", Text: reason})
-					}
-					// The worker is told why, through the reason it reads next
-					// round, and stopped here rather than later.
-					t.stopReason = reason
-					if t.Stop != nil {
-						t.Stop()
-					}
+					stopOnce.Do(func() {
+						t.stopReason = reason
+						if t.OnJudgeEvent != nil {
+							t.OnJudgeEvent(JudgeEvent{Model: j.Model, Kind: "stop", Text: reason})
+						}
+						if t.Stop != nil {
+							t.Stop()
+						}
+					})
 				}
 			case strings.HasPrefix(text, "say:"):
 				obs := strings.TrimSpace(strings.TrimPrefix(text, "say:"))

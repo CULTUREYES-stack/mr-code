@@ -7,23 +7,29 @@ import (
 )
 
 type tabContext struct {
-	messages    []provider.Message
-	sessionPath string
-	blocks      []transcriptBlock
+	messages      []provider.Message
+	sessionPath   string
+	sessionDigest [32]byte
+	inlinePrinted int
+	blocks        []transcriptBlock
 }
 
 func (m *model) headerRows() int {
-	if len(m.tabs) > 1 {
-		return 3
+	rows := 2
+	if m.reading != "" {
+		rows++
 	}
-	return 2
+	if len(m.tabs) > 1 {
+		rows++
+	}
+	return rows
 }
 
 func (m *model) saveTabState() {
 	if m.tabIndex < 0 || m.tabIndex >= len(m.tabs) {
 		return
 	}
-	m.tabs[m.tabIndex] = tabContext{messages: m.messages, sessionPath: m.sessionPath, blocks: m.blocks}
+	m.tabs[m.tabIndex] = tabContext{messages: m.messages, sessionPath: m.sessionPath, sessionDigest: m.sessionDigest, inlinePrinted: m.inlinePrinted, blocks: m.blocks}
 }
 
 func (m *model) switchTab(index int) {
@@ -33,10 +39,12 @@ func (m *model) switchTab(index int) {
 	m.saveTabState()
 	ctx := m.tabs[index]
 	m.messages = ctx.messages
-	m.sessionPath = ctx.sessionPath
+	m.sessionPath, m.sessionDigest = ctx.sessionPath, ctx.sessionDigest
+	m.inlinePrinted = ctx.inlinePrinted
+	m.transcriptScrolled = false
+	m.resetReading()
 	m.blocks = ctx.blocks
 	m.tabIndex = index
-	m.restoreTranscript()
 	m.refreshTranscript()
 	m.status = "Tab " + fmt.Sprintf("%d/%d", index+1, len(m.tabs))
 }
@@ -46,7 +54,11 @@ func (m *model) newTab() {
 	m.tabs = append(m.tabs, tabContext{})
 	m.messages = nil
 	m.sessionPath = ""
+	m.sessionDigest = [32]byte{}
 	m.blocks = nil
+	m.inlinePrinted = 0
+	m.transcriptScrolled = false
+	m.resetReading()
 	m.tabIndex = len(m.tabs) - 1
 	m.refreshTranscript()
 	m.status = fmt.Sprintf("New tab %d/%d", m.tabIndex+1, len(m.tabs))
@@ -65,9 +77,11 @@ func (m *model) closeTab(index int) {
 	}
 	ctx := m.tabs[m.tabIndex]
 	m.messages = ctx.messages
-	m.sessionPath = ctx.sessionPath
+	m.sessionPath, m.sessionDigest = ctx.sessionPath, ctx.sessionDigest
+	m.inlinePrinted = ctx.inlinePrinted
+	m.transcriptScrolled = false
+	m.resetReading()
 	m.blocks = ctx.blocks
-	m.restoreTranscript()
 	m.refreshTranscript()
 	m.status = fmt.Sprintf("Tab %d/%d", m.tabIndex+1, len(m.tabs))
 }

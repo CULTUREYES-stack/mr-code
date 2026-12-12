@@ -49,10 +49,29 @@ func TestSessionPickerOpensTheSelectedConversation(t *testing.T) {
 	m.Update(enter)
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("earlier")})
 	m.Update(enter)
-	if m.modelPickerStage != 0 || m.sessionPath != "" ||
+	if m.modelPickerStage != 0 || m.sessionPath != filepath.Join(m.stateDir, "session-earlier.json") ||
 		len(m.messages) != 1 || m.messages[0].Content != "session-earlier" {
 		t.Fatalf("wrong session opened: %s %+v", m.sessionPath, m.messages)
 	}
+	stale := testModel()
+	stale.stateDir = m.stateDir
+	if err := stale.resume("session-earlier"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.saveSession(append(m.messages, provider.Message{Role: "assistant", Content: "continued"})); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.saveSession(append(stale.messages, provider.Message{Role: "user", Content: "stale turn"})); err == nil {
+		t.Fatal("a stale terminal overwrote a newer continuation")
+	}
+	if err := stale.resume("session-earlier"); err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := stale.savedSessions()
+	if err != nil || len(sessions) != 2 || len(stale.messages) != 2 || stale.messages[1].Content != "continued" {
+		t.Fatalf("continuation changed the session identity or history: %+v, %+v, %v", sessions, stale.messages, err)
+	}
+
 }
 
 func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {

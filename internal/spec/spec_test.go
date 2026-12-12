@@ -5,6 +5,28 @@ import (
 	"testing"
 )
 
+func TestDraftReadsFencedModelReply(t *testing.T) {
+	body := "SPEC — Receipt CLI\n\n1. OBJECTIVE\nApply the discount once.\n\n3. TASKS\n\n" +
+		"- [ ] **1** Receipt discount CLI and tests\n" +
+		"      needs — nothing (first task)\n" +
+		"      touches go.mod, main.go, main_test.go\n" +
+		"      scope: implement the receipt CLI.\n" +
+		"      check: go test ./...\n"
+	fenced := "Project is empty. Spec below.\n\n" + "```\n" + body + "```"
+	draft, parsed := Draft(fenced)
+	if draft != body || len(parsed.Tasks) != 1 || parsed.Commands["1"] != "go test ./..." {
+		t.Fatalf("draft=%q tasks=%+v", draft, parsed.Tasks)
+	}
+	if len(Parse(fenced).Tasks) != 0 || Parse(draft).ID != parsed.ID {
+		t.Fatal("the reviewed draft must use the same blueprint parser and hash")
+	}
+	for _, invalid := range []string{fenced + "\n" + fenced, "Example:\n```go\n" + body + "```"} {
+		if _, parsed := Draft(invalid); len(parsed.Tasks) != 0 {
+			t.Fatal("an ambiguous or code example was accepted as a draft")
+		}
+	}
+}
+
 // TestTaskParse proves the engine reads the owner's own blueprint: every task
 // with its wires, scopes and checks. A task without a check is kept and marked
 // unproved rather than silently dropped.

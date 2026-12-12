@@ -15,11 +15,11 @@ var roadOrder = [...]string{"understand", "investigate", "agree", "build", "veri
 // job is the loaded spec plus what the owner has decided about it. It holds no
 // evidence: that lives in one place, the evaluator.
 type job struct {
-	id        string
+	spec.Spec
+	blueprint string
 	objective string
 	step      string
 	decisions string
-	tasks     []spec.Task
 }
 
 // loadJob reads the locked blueprint and the owner's decisions for it. It returns
@@ -37,8 +37,8 @@ func (m *model) loadJob() (*job, error) {
 	if parsed.ID == "" {
 		return nil, nil
 	}
-	j := &job{id: parsed.ID, step: "agree", tasks: parsed.Tasks}
-	dir := filepath.Join(m.stateDir, "jobs", j.id)
+	j := &job{Spec: parsed, blueprint: snapshot, step: "agree"}
+	dir := filepath.Join(m.stateDir, "jobs", j.ID)
 	if body, err := os.ReadFile(filepath.Join(dir, "objective")); err == nil {
 		j.objective = string(body)
 	}
@@ -62,7 +62,7 @@ func (m *model) saveJobStep(j *job) error {
 	if j == nil {
 		return nil
 	}
-	return writeState(filepath.Join(m.stateDir, "jobs", j.id, "step"), []byte(j.step), false)
+	return writeState(filepath.Join(m.stateDir, "jobs", j.ID, "step"), []byte(j.step), false)
 }
 
 // roadLabel names the current step for the screen.

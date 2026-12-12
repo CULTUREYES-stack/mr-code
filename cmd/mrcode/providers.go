@@ -21,7 +21,6 @@ func (m *model) startConnection(kind string, browser bool) tea.Cmd {
 	m.connectionDraft = openai.Config{}
 	m.connectionInput = textinput.New()
 	m.connectionInput.Width = max(1, m.width-8)
-	m.input.Blur()
 	for _, item := range pickerProviders {
 		if item.id == kind || kind == "local" && item.id == "ollama" {
 			m.connectionDraft.BaseURL, m.connectionDraft.Protocol = item.endpoint, item.protocol
@@ -49,6 +48,7 @@ func (m *model) startConnection(kind string, browser bool) tea.Cmd {
 			return m.checkConnection(cfg, true)
 		}
 		m.connectionStep = 3
+		m.input.Blur()
 		m.catalogAfterConnect = true
 		if browser || kind == "openrouter" {
 			m.transcriptScrolled = false
@@ -60,6 +60,7 @@ func (m *model) startConnection(kind string, browser bool) tea.Cmd {
 		return m.connectionInput.Focus()
 	default:
 		m.connectionStep = 1
+		m.input.Blur()
 		m.connectionInput.Placeholder = m.baseURL
 		if m.connectionInput.Placeholder == "" {
 			m.connectionInput.Placeholder = openAIURL

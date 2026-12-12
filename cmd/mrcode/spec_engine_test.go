@@ -125,6 +125,36 @@ func TestCumulativeProof(t *testing.T) {
 	}
 }
 
+func TestNextTaskRequiresCumulativeProof(t *testing.T) {
+	m, _ := specModel(t, chainBlueprint)
+	s := m.readSpec()
+	passTask(t, m, s.ID, "2")
+
+	board, err := m.evaluateSpec(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if board.NextID != "1" || board.Rows[1].State != "blocked" || board.Rows[2].State != "waiting" {
+		t.Fatalf("a dependent task moved ahead of the check it requires: %+v", board.Rows)
+	}
+}
+
+func TestOneCheckCanProveSharedRequirements(t *testing.T) {
+	m, _ := specModel(t, chainBlueprint)
+	s := m.readSpec()
+	code := 0
+	if err := m.recordExecution(provider.Execution{
+		Plan: s.ID, Command: "test -f a.txt", Status: "passed", ExitCode: &code,
+		Workspace: m.project.Workspace(context.Background()),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	board, err := m.evaluateSpec(context.Background(), s)
+	if err != nil || board.Proven != len(s.Tasks) || board.Pending {
+		t.Fatalf("shared check is not reflected across the blueprint: %+v, %v", board, err)
+	}
+}
+
 // TestBlastRadius covers 1.4: changing a file marks only the affected tasks
 // stale, never the whole project.
 func TestBlastRadius(t *testing.T) {

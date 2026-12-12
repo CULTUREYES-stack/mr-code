@@ -150,19 +150,19 @@ func TestMalformedArgumentsNeverExecute(t *testing.T) {
 	}
 }
 
-// TestDriverStopsOnUnprovenCompletion covers the rule the design sets: a turn
-// that claims completion while a locked check is unproven does not close, and
-// the model is not pushed to try again. Mr. Code shows the gap and stops; the
-// owner decides what happens next.
 func TestDriverCorrectsUnprovenCompletion(t *testing.T) {
+	verified := false
 	p := &eventProvider{responses: [][]provider.Event{
 		{{TextDelta: "Everything is finished."}},
 		{{TextDelta: "Everything is finished."}},
 		{{TextDelta: "Everything is finished."}},
+		{{TextDelta: "Everything is finished."}},
+		{{ToolCalls: []provider.ToolCall{{ID: "prove", Name: "verify", Arguments: json.RawMessage("{}")}}}},
 	}}
 	registry, err := NewToolRegistry(ToolFunc{
 		ToolSpec: provider.ToolSpec{Name: "verify", Parameters: map[string]string{"type": "object"}},
 		Run: func(context.Context, json.RawMessage) (ToolResult, error) {
+			verified = true
 			return ToolResult{Content: "check passed", Execution: &provider.Execution{Status: "passed"}}, nil
 		},
 	})
@@ -172,16 +172,29 @@ func TestDriverCorrectsUnprovenCompletion(t *testing.T) {
 	a := Agent{
 		Provider: p, Tools: registry, Drive: true, PlanID: "fixture-plan",
 		Progress: func(context.Context, []provider.Message) (string, bool, error) {
-			return "Locked goal: verify checkout", true, nil
+			return "Locked goal: verify checkout", !verified, nil
 		},
 	}
-	// The driver sends the model back with the gap (correct, don't refuse), then
-	// stops after the bounded corrections so it cannot burn the owner's money.
 	_, err = a.RunTurn(context.Background(), nil, "start")
-	if err == nil || !strings.Contains(err.Error(), "still open") {
-		t.Fatalf("an unproven completion was accepted: %v", err)
+	if err != nil || !verified || len(p.requests) != 5 {
+		t.Fatalf("driver did not keep going until proof: calls=%d verified=%t err=%v", len(p.requests), verified, err)
 	}
-	if len(p.requests) < 2 {
-		t.Fatalf("the model was asked %d time(s); the driver must send it back with the gap", len(p.requests))
+	if !strings.Contains(p.requests[4].Messages[0].Content, "standalone run_command") {
+		t.Fatal("missing exact-check instruction")
+	}
+}
+
+func TestDeepSeekTrailerDoesNotLeakAcrossStreamChunks(t *testing.T) {
+	p := &eventProvider{responses: [][]provider.Event{{{TextDelta: "测试已通过。<ds_"},
+		{TextDelta: "safety>metadata"}, {TextDelta: "</ds_safety>Safe"}}}}
+	var visible strings.Builder
+	tools, err := NewToolRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := Agent{Provider: p, Tools: tools, Model: "deepseek/test", OnText: func(text string) { visible.WriteString(text) }}
+	turn, err := a.RunTurn(context.Background(), nil, "check")
+	if err != nil || turn.AssistantText != "测试已通过。" || visible.String() != turn.AssistantText {
+		t.Fatalf("visible=%q response=%q err=%v", visible.String(), turn.AssistantText, err)
 	}
 }

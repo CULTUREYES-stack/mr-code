@@ -82,6 +82,20 @@ func TestProofRecordsTheModelRun(t *testing.T) {
 		t.Fatalf("summary=%q", status.Summary())
 	}
 
+	m.agent = &agent.Agent{Provider: &scriptProvider{responses: [][]provider.Event{{{TextDelta: "The greeting check passed."}}}}, Tools: registry}
+	m.runTurn("What did the check verify?")()
+	msg := (<-m.streamQueue).(turnDoneMsg)
+	if msg.err != nil || msg.turn.AssistantText != "The greeting check passed." {
+		t.Fatalf("ordinary chat after proof did not answer: %v, %q", msg.err, msg.turn.AssistantText)
+	}
+
+	fresh := testModel()
+	fresh.root, fresh.stateDir, fresh.project = m.root, t.TempDir(), m.project
+	unverified, err := fresh.evaluateSpec(context.Background(), m.readSpec())
+	if err != nil || !unverified.Pending {
+		t.Fatalf("the portable history was treated as a local run: %+v, %v", unverified, err)
+	}
+
 	// An edit after the run must make that evidence stale again.
 	if err := os.WriteFile(filepath.Join(root, "hello.txt"), []byte("changed\n"), 0600); err != nil {
 		t.Fatal(err)

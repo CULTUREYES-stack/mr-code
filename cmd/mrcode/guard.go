@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 type approvalRule struct {
@@ -314,6 +316,7 @@ func (m *model) runHook(phase string) (bool, string) {
 		cmd = exec.CommandContext(ctx, "/bin/sh", hookPath)
 	}
 	cmd.Dir = m.root
+	cmd.Env = tools.CommandEnv(os.Environ())
 	out, runErr := cmd.CombinedOutput()
 	blocked := runErr != nil
 	return !blocked, string(out)

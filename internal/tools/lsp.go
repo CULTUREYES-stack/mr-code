@@ -40,6 +40,7 @@ type lspLocation struct {
 
 func newLSPClient(ctx context.Context, args []string, rootPath string, languageID string, filePath string, content []byte) (*lspClient, error) {
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd.Env = CommandEnv(os.Environ())
 	cmd.Dir = rootPath
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

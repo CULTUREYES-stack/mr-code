@@ -111,6 +111,7 @@ type Turn struct {
 	Messages      []provider.Message
 	AssistantText string
 	ToolCalls     int
+	NeedsOwner    bool
 }
 type Agent struct {
 	Provider        provider.Provider
@@ -165,17 +166,15 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		return result, err
 	}
 	var previousBatch string
-	// A correction is a fact, not a nudge: the model is told what arrived and how
-	// to send it. Two corrections are allowed; a third means it cannot follow the
-	// protocol, and retrying would only spend the owner's money.
-	const maxCorrections = 2
-	corrections := 0
+	const maxProtocolCorrections = 2
+	protocolCorrections := 0
+	deepSeek := strings.Contains(strings.ToLower(a.Model), "deepseek")
 	correctionNote := ""
 	maxRounds := a.MaxToolRounds
-	if maxRounds <= 0 {
+	if maxRounds <= 0 && !a.Drive {
 		maxRounds = defaultMaxToolRounds
 	}
-	for round := 0; round < maxRounds; round++ {
+	for round := 0; maxRounds <= 0 || round < maxRounds; round++ {
 		if err := ctx.Err(); err != nil {
 			result.Messages = messages
 			return result, err
@@ -188,7 +187,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				return result, err
 			}
 		}
-		request := messages
+		var request []provider.Message
 		instructions := a.Instructions
 		if a.Progress != nil {
 			progress, pending, err := a.Progress(ctx, messages)
@@ -204,108 +203,123 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		// arrived wrongly and how to send it correctly.
 		instructions += correctionNote
 		correctionNote = ""
-		if a.ContextBytes > 0 {
-			// Cut only at instruction boundaries, so a tool call keeps its result.
-			// The newest instruction always stays: a request without the task asks
-			// the model to work on nothing.
-			size, start := 0, len(messages)
-			for i := len(messages) - 1; i >= 0; i-- {
-				message := messages[i]
-				size += len(message.Content)
-				for _, call := range message.ToolCalls {
-					size += len(call.Name) + len(call.Arguments)
-				}
-				if message.Replay != nil {
-					for _, item := range message.Replay.Items {
-						size += len(item)
-					}
-				}
-				if message.Role != "user" || (i > 0 && messages[i-1].Role == "user") {
-					continue
-				}
-				if start == len(messages) {
-					start = i // the newest instruction is never dropped
-				}
-				if size > a.ContextBytes {
-					break
-				}
-				start = i
-			}
-			request = append([]provider.Message(nil), messages[start:]...)
-			// One turn can still be too large. Shorten the longest results in
-			// place, keeping the instruction and the call/result pairing.
-			size = 0
-			for _, message := range request {
-				size += len(message.Content)
-				for _, call := range message.ToolCalls {
-					size += len(call.Name) + len(call.Arguments)
-				}
-				if message.Replay != nil {
-					for _, item := range message.Replay.Items {
-						size += len(item)
-					}
-				}
-			}
-			// Share what is left evenly across the results and hold each result to
-			// its share. The instruction and the call/result pairing stay whole.
-			for pass := 0; size > a.ContextBytes && pass < 8; pass++ {
-				results, fixed := 0, 0
-				for _, message := range request {
-					if message.Role == "tool" {
-						results++
-						continue
-					}
-					fixed += len(message.Content)
-					for _, call := range message.ToolCalls {
-						fixed += len(call.Name) + len(call.Arguments)
-					}
-				}
-				if results == 0 || fixed >= a.ContextBytes {
-					break
-				}
-				share := (a.ContextBytes - fixed) / results
-				if share > 2*snip {
-					share = 2 * snip
-				}
-				size = fixed
-				for i := range request {
-					if request[i].Role != "tool" {
-						continue
-					}
-					content := request[i].Content
-					if len(content) > share {
-						omitted := len(content) - share
-						note := fmt.Sprintf("\n[%d bytes omitted; read a line range or narrow the search]\n", omitted)
-						body := max(0, share-len(note))
-						content = strings.TrimSpace(content[:body/2]) + note + strings.TrimSpace(content[len(content)-(body-body/2):])
-					}
-					request[i].Content = content
-					size += len(content)
-				}
-			}
-		} else {
-			request = messages
-		}
-		if instructions != "" {
-			request = append([]provider.Message{{Role: "system", Content: instructions}}, request...)
-		}
+
 		calls := map[int]*provider.ToolCall{}
 		var order []int
 		var text, finish string
 		var replay *provider.Replay
 		var readErr error
 		for attempt := 0; ; attempt++ {
+			if request == nil {
+				if a.ContextBytes > 0 {
+					budget := max(1, a.ContextBytes-len(instructions))
+					// Cut only at instruction boundaries, so a tool call keeps its result.
+					// The newest instruction always stays: a request without the task asks
+					// the model to work on nothing.
+					size, start := 0, len(messages)
+					for i := len(messages) - 1; i >= 0; i-- {
+						message := messages[i]
+						size += len(message.Content)
+						for _, call := range message.ToolCalls {
+							size += len(call.Name) + len(call.Arguments)
+						}
+						if message.Replay != nil {
+							for _, item := range message.Replay.Items {
+								size += len(item)
+							}
+						}
+						if message.Role != "user" || (i > 0 && messages[i-1].Role == "user") {
+							continue
+						}
+						if start == len(messages) {
+							start = i // the newest instruction is never dropped
+						}
+						if size > budget {
+							break
+						}
+						start = i
+					}
+					request = append([]provider.Message(nil), messages[start:]...)
+					// One turn can still be too large. Shorten the longest results in
+					// place, keeping the instruction and the call/result pairing.
+					size = 0
+					for _, message := range request {
+						size += len(message.Content)
+						for _, call := range message.ToolCalls {
+							size += len(call.Name) + len(call.Arguments)
+						}
+						if message.Replay != nil {
+							for _, item := range message.Replay.Items {
+								size += len(item)
+							}
+						}
+					}
+					// Share what is left evenly across the results and hold each result to
+					// its share. The instruction and the call/result pairing stay whole.
+					for pass := 0; size > budget && pass < 8; pass++ {
+						results, fixed := 0, 0
+						for _, message := range request {
+							if message.Role == "tool" {
+								results++
+								continue
+							}
+							fixed += len(message.Content)
+							for _, call := range message.ToolCalls {
+								fixed += len(call.Name) + len(call.Arguments)
+							}
+						}
+						if results == 0 || fixed >= budget {
+							break
+						}
+						share := (budget - fixed) / results
+						if share > 2*snip {
+							share = 2 * snip
+						}
+						size = fixed
+						for i := range request {
+							if request[i].Role != "tool" {
+								continue
+							}
+							content := request[i].Content
+							if len(content) > share {
+								omitted := len(content) - share
+								note := fmt.Sprintf("\n[%d bytes omitted; read a line range or narrow the search]\n", omitted)
+								body := max(0, share-len(note))
+								content = strings.TrimSpace(content[:body/2]) + note + strings.TrimSpace(content[len(content)-(body-body/2):])
+							}
+							request[i].Content = content
+							size += len(content)
+						}
+					}
+				} else {
+					request = messages
+				}
+				if instructions != "" {
+					request = append([]provider.Message{{Role: "system", Content: instructions}}, request...)
+				}
+				request = a.offloadOversized(request)
+			}
 			calls, order, text, finish, replay = map[int]*provider.ToolCall{}, nil, "", "", nil
 			opened := false
-			request = a.offloadOversized(request)
 			stream, serr := a.Provider.Stream(ctx, provider.Request{Model: a.Model, Messages: request, Tools: a.Tools.Specs()})
 			if serr != nil {
 				readErr = serr
 			} else {
 				opened = true
+				var tail string
+				hideTrailer := false
+				emitText := func(delta string) {
+					if delta != "" {
+						text += delta
+						if a.OnText != nil {
+							a.OnText(delta)
+						}
+					}
+				}
 				for {
 					event, nextErr := stream.Next(ctx)
 					if errors.Is(nextErr, io.EOF) {
+						emitText(tail)
 						readErr = nil
 						break
 					}
@@ -313,11 +327,22 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 						readErr = nextErr
 						break
 					}
-					if event.TextDelta != "" {
-						text += event.TextDelta
-						if a.OnText != nil {
-							a.OnText(event.TextDelta)
+					if event.TextDelta != "" && !hideTrailer {
+						delta := tail + event.TextDelta
+						tail = ""
+						if deepSeek {
+							delta, _, hideTrailer = strings.Cut(delta, provider.DeepSeekTrailer)
+							if !hideTrailer {
+								n := min(len(delta), len(provider.DeepSeekTrailer)-1)
+								for ; n > 0; n-- {
+									if strings.HasSuffix(delta, provider.DeepSeekTrailer[:n]) {
+										tail, delta = delta[len(delta)-n:], delta[:len(delta)-n]
+										break
+									}
+								}
+							}
 						}
+						emitText(delta)
 					}
 					if event.Usage != nil && a.OnUsage != nil {
 						a.OnUsage(*event.Usage)
@@ -360,36 +385,12 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				break
 			}
 
-			// Context overflow recovery: halve the budget and retry once in-session.
 			msg := strings.ToLower(readErr.Error())
-			if strings.Contains(msg, "context_length_exceeded") && a.ContextBytes > 8192 {
-				a.ContextBytes = a.ContextBytes / 2
-				// Recompute the trimmed request with the new budget
-				if a.ContextBytes > 0 {
-					size, start := 0, len(messages)
-					for i := len(messages) - 1; i >= 0; i-- {
-						message := messages[i]
-						size += len(message.Content)
-						for _, call := range message.ToolCalls {
-							size += len(call.Name) + len(call.Arguments)
-						}
-						if message.Replay != nil {
-							for _, item := range message.Replay.Items {
-								size += len(item)
-							}
-						}
-						if message.Role != "user" || (i > 0 && messages[i-1].Role == "user") {
-							continue
-						}
-						if start == len(messages) {
-							start = i // the newest instruction is never dropped
-						}
-						if size > a.ContextBytes {
-							break
-						}
-						start = i
-					}
-					request = append([]provider.Message(nil), messages[start:]...)
+			if (strings.Contains(msg, "context_length_exceeded") || strings.Contains(msg, "maximum context length")) && a.ContextBytes > 8192 {
+				a.ContextBytes /= 2
+				request = nil
+				if a.OnReset != nil {
+					a.OnReset()
 				}
 				continue
 			}
@@ -439,16 +440,18 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			// Checking the protocol is not a spec rule: it applies to every run,
 			// locked or not. A fault is corrected wherever it happens.
-			if corrections >= maxCorrections {
+			if protocolCorrections >= maxProtocolCorrections {
 				result.Messages = messages
 				return result, fmt.Errorf("%s Mr. Code corrected it twice and got the same fault, so the work stops here", fault)
 			}
-			corrections++
+			protocolCorrections++
 			correctionNote = "\n\n" + fault
 			continue
 		}
+		protocolCorrections = 0
 		needsOwner := a.Drive && strings.HasPrefix(strings.TrimSpace(text), "NEEDS_OWNER:")
 		if len(order) == 0 || needsOwner {
+			result.NeedsOwner = needsOwner
 			messages = append(messages, provider.Message{Role: "assistant", Content: text, Replay: replay})
 			if err := save(); err != nil {
 				return result, err
@@ -463,14 +466,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			if !pending {
 				return result, nil
 			}
-			// The owner wants the driver to send the model back with the gap so it
-			// can do the right thing, not just stop. Bound it so it can't burn money.
-			if corrections >= maxCorrections {
-				result.Messages = messages
-				return result, fmt.Errorf("the job is still open after %d corrections; the unproven checks are shown above and /work resumes from them", maxCorrections)
-			}
-			corrections++
-			correctionNote = "\n\nThe job is not complete. Still unproven:\n" + strings.TrimSpace(gap) + "\nTake the next concrete step that makes one unproven check pass and record its result. Act with tools; do not restate the plan."
+			correctionNote = "\n\nThe job is not complete. Still unproven:\n" + strings.TrimSpace(gap) + "\nRun the next locked check as a standalone run_command with exactly the listed command string, without extra flags, wrappers, or other commands. If the check fails, fix the cause and rerun the exact command. Act with tools; do not restate the plan."
 			continue
 		}
 		assistantCalls := make([]provider.ToolCall, 0, len(order))

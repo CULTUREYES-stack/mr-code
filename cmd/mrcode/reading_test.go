@@ -34,3 +34,11 @@ func TestReadingClearsBetweenTurns(t *testing.T) {
 		t.Fatalf("a previous reading survived: %q / %q", m.reading, m.readingBuffer)
 	}
 }
+
+func TestGreetingDoesNotSetWorkHeading(t *testing.T) {
+	m := testModel()
+	m.handleEvent(uiEvent{kind: "text", text: "Hi! Good to see you.\nI can help."})
+	if m.reading != "" || !strings.Contains(m.View(), "Good to see you") {
+		t.Fatal("the greeting belongs in chat, without a work heading")
+	}
+}
