@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -38,6 +39,13 @@ const tickEvery = 500 * time.Millisecond
 // is moving any more.
 func (m *model) handleTick() tea.Cmd {
 	m.frame++
+	// While the worker runs, keep the board's proven count live. This is the only
+	// periodic evaluation: every 500ms, bounded, and never on a keystroke.
+	if m.workerRunning || m.busy {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		m.refreshBoard(ctx)
+		cancel()
+	}
 	if !m.animating() {
 		return nil
 	}

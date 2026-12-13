@@ -647,6 +647,13 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			event.text = chunks.String()
 		}
 		m.handleEvent(event)
+		// A finished check can change what is proven. Re-evaluate here, once per
+		// result, never from View() — that path ran git on every keystroke.
+		if event.kind == "result" && m.blueprintLocked && m.project != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+			m.refreshBoard(ctx)
+			cancel()
+		}
 		if m.coderModel != "" && m.blueprintLocked && event.kind == "result" && event.call.Name == "run_command" && strings.HasPrefix(event.call.ID, "orchestra-") {
 			turn := m.turnStarted
 			return m, tea.Batch(m.waitStream(), func() tea.Msg {

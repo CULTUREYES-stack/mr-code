@@ -269,8 +269,10 @@ func TestWorkerTellsTheTruth(t *testing.T) {
 	m.workerRunning = true
 	m.workerTask = "1"
 	m.workerStarted = time.Now()
-	// The screen recomputes from the locked spec, so the test proves by evidence.
+	// The board is refreshed when a check finishes (a result event in the real
+	// loop); the test mirrors that by re-evaluating after recording evidence.
 	passTask(t, m, m.readSpec().ID, "1")
+	m.refreshBoard(context.Background())
 
 	first := m.View()
 	if !strings.Contains(first, "1/2 proven") {

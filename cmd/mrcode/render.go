@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -38,19 +37,9 @@ func (m *model) View() (frame string) {
 	if width < 24 || m.height < 12 {
 		return ansi.Truncate("Resize terminal to continue", width, "…")
 	}
-	// The board is refreshed from the one evaluator before anything is drawn, so
-	// the header, the cards and /proof all read the same answer.
-	if m.blueprintLocked && m.project != nil {
-		budget := 750 * time.Millisecond
-		if m.coderModel != "" {
-			budget = 10 * time.Millisecond
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), budget)
-		if board, err := m.evaluateSpec(ctx, m.readSpec()); err == nil && (board.Total == 0 || board.WorkspaceID != "" || board.SpecID != m.board.SpecID) {
-			m.board = board
-		}
-		cancel()
-	}
+	// The board is kept current by refreshBoard, called when proof can change.
+	// It is never re-evaluated here: doing that on every frame ran git on every
+	// keystroke, which made typing feel slow.
 	// ---- Header: brand + workspace left, live status right ----
 	// On a narrow screen the name still leads, but the folder gives way first:
 	// the owner needs to know what is running more than where it is.

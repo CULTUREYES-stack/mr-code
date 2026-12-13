@@ -77,6 +77,21 @@ func (m *model) readSpec() spec.Spec {
 	return spec.Parse(string(data))
 }
 
+// refreshBoard re-evaluates the locked blueprint and stores the result. It is
+// called only at the moments proof can change — a check finished, a lock or
+// unlock, /proof — never from View(). Evaluating runs git and hashes files, so
+// doing it on every keystroke is what made the composer feel slow.
+func (m *model) refreshBoard(ctx context.Context) {
+	if !m.blueprintLocked || m.project == nil {
+		return
+	}
+	board, err := m.evaluateSpec(ctx, m.readSpec())
+	if err != nil {
+		return
+	}
+	m.board = board
+}
+
 // Receipts written before these checks were unified cannot establish proof.
 const currentProofVersion = 1
 

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"github.com/charmbracelet/lipgloss"
@@ -214,6 +216,11 @@ func (m *model) approveSpec(blueprint []byte, replace bool) error {
 	if j, _ := m.loadJob(); j != nil {
 		m.jobStep = j.roadLabel()
 	}
+	// Evaluate once now so the board appears immediately. It is not re-evaluated
+	// on every frame; refreshBoard is called only when proof can change.
+	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+	m.refreshBoard(ctx)
+	cancel()
 	return nil
 }
 
