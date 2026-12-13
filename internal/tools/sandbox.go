@@ -46,7 +46,8 @@ func sandbox(cmd *exec.Cmd, projectRoot, image string) (SandboxMode, string) {
 				"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 				"--tmpfs", "/tmp:rw,nosuid,nodev", "--env", "HOME=/tmp",
 				"--volume", projectRoot + ":/workspace:rw", "--workdir", "/workspace",
-				image, "/bin/sh", "-c", strings.Join(cmd.Args[2:], " ")}
+				image}
+			args = append(args, cmd.Args...)
 			cmd.Path, cmd.Args = "docker", append([]string{"docker"}, args...)
 			return SandboxContainer, name
 		}

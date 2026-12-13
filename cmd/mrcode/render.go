@@ -41,9 +41,15 @@ func (m *model) View() (frame string) {
 	// The board is refreshed from the one evaluator before anything is drawn, so
 	// the header, the cards and /proof all read the same answer.
 	if m.blueprintLocked && m.project != nil {
-		if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err == nil {
+		budget := 750 * time.Millisecond
+		if m.coderModel != "" {
+			budget = 10 * time.Millisecond
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), budget)
+		if board, err := m.evaluateSpec(ctx, m.readSpec()); err == nil && (board.Total == 0 || board.WorkspaceID != "" || board.SpecID != m.board.SpecID) {
 			m.board = board
 		}
+		cancel()
 	}
 	// ---- Header: brand + workspace left, live status right ----
 	// On a narrow screen the name still leads, but the folder gives way first:
@@ -63,7 +69,7 @@ func (m *model) View() (frame string) {
 	case m.busy:
 		label := m.turnPhase()
 		style := accentBold
-		if m.pending != nil || label == "Running tool" || label == "Reconnecting" {
+		if m.pending != nil || label == "Running tool" || label == "Reconnecting" || label == "Retrying" {
 			style = warningStyle.Bold(true)
 		}
 		started := m.phaseStarted
@@ -89,7 +95,13 @@ func (m *model) View() (frame string) {
 		if m.pending == nil && m.frame%2 == 0 {
 			mark = "◉"
 		}
+		if (m.coderModel != "" || m.orchestraRole != "") && m.pending == nil {
+			role, _ := m.activeOrchestraRole()
+			label = role + " · " + label
+		}
 		headRight = append(headRight, style.Render(mark+" "+label)+dimStyle.Render(timing+" · Esc stops"))
+	case m.turnStopped:
+		headRight = append(headRight, warningStyle.Render("Stopped · see chat"))
 	case strings.Contains(lowerAPI, "fail") || strings.Contains(lowerAPI, "setup") || strings.Contains(lowerAPI, "error"):
 		headRight = append(headRight, errorStyle.Render("● "+apiStatus))
 	case strings.Contains(lowerAPI, "connected"):
@@ -128,17 +140,21 @@ func (m *model) View() (frame string) {
 		hints += dimStyle.Render("   ") + accentStyle.Render("Ctrl+O") + dimStyle.Render(" expand   ") + accentStyle.Render("/help")
 	}
 	var tags []string
-	if m.modelName != "" {
-		_, name, namespaced := strings.Cut(m.modelName, "/")
+	activeModel := m.modelName
+	if m.coderModel != "" || m.orchestraRole != "" {
+		_, activeModel = m.activeOrchestraRole()
+	}
+	if activeModel != "" {
+		_, name, namespaced := strings.Cut(activeModel, "/")
 		if !namespaced {
-			name = m.modelName
+			name = activeModel
 		}
 		tags = append(tags, ansi.Truncate(name, min(28, max(8, width/3)), "…"))
 	}
 	if m.autoMode {
 		tags = append(tags, warningStyle.Render("Auto"))
 	}
-	if limit := m.contextLimits[m.modelName]; limit > 0 && m.lastPromptTokens > 0 {
+	if limit := m.contextLimits[activeModel]; limit > 0 && m.lastPromptTokens > 0 {
 		pct := int(float64(m.lastPromptTokens) / float64(limit) * 100)
 		usage := fmt.Sprintf("%d%% ctx", pct)
 		if pct == 0 {
@@ -222,6 +238,12 @@ func (m *model) panel() string {
 	width := max(1, m.width)
 	inner := max(1, width-4)
 	var above []string
+	if m.coderModel != "" || m.orchestraRole != "" {
+		above = append(above, dimStyle.Render(ansi.Truncate("  Folder "+ansi.Strip(m.root), width, "…")))
+	}
+	if m.modelRetry != "" {
+		above = append(above, warningStyle.Render(ansi.Truncate("  "+m.modelRetry, width, "…")))
+	}
 	if m.planReviewOpen() {
 		return strings.Join(m.specCardView(*m.specCard, width), "\n")
 	}
@@ -491,7 +513,7 @@ func (m *model) refreshTranscript() {
 			}
 			rows = append(rows, ansi.Truncate(line, w, "…"))
 			row++
-			if open && (b.body != "" || b.detail != "") {
+			if open && (b.body != "" || b.detail != "" || b.actor != "") {
 				body := b.body
 				if strings.Contains(body, "\n@@ ") || strings.HasPrefix(strings.TrimSpace(body), "diff --git") {
 					body = colorizeDiff(body)
@@ -505,8 +527,8 @@ func (m *model) refreshTranscript() {
 					lines = lines[folded:]
 				}
 				gutter := borderStyle.Render("    │  ")
-				if b.detail != "" {
-					for _, detail := range strings.Split(wrapANSI(b.detail, max(1, w-8)), "\n") {
+				if b.detail != "" || b.actor != "" {
+					for _, detail := range strings.Split(wrapANSI(strings.TrimSpace(b.actor+"\n"+b.detail), max(1, w-8)), "\n") {
 						rows = append(rows, gutter+detail)
 						row++
 					}

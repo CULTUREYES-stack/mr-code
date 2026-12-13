@@ -52,7 +52,7 @@ Mr. Code is free to use. Hosted model providers bill usage separately. Model req
 
 ```text
 /lock
-Inspect this project and implement the next task in the blueprint.
+/work
 /diff
 /proof
 /model review YOUR-REVIEW-MODEL-ID
@@ -65,7 +65,17 @@ Mr. Code opens in a full-screen terminal view and restores your shell when you e
 
 Successful reads, searches, and project scans are grouped in the chat. The current command, failures, approvals, and checks have their own rows. Click an activity row to expand it, or select it with Ctrl+Up/Ctrl+Down and press Ctrl+O. Use `/activity compact`, `/activity normal`, or `/activity full` to choose the detail level for this workspace.
 
-When a draft is ready, the response stays in the conversation. Click **Plan ready** or type `/plan review` to open the review panel. Page through the draft with PgUp/PgDn, press Y to lock it, or press Esc to return to the chat with the draft saved.
+Describe the work in chat and Mr. Code can propose a blueprint or ask a clarifying question. `/plan` still opens the same planner. The response stays in the conversation. Click **Plan ready** or type `/plan review` to reopen the review panel. Page through the draft with PgUp/PgDn, press Y to approve and start, or press Esc to return to chat and give feedback.
+
+`/work` uses the locked tasks, scopes, and checks to drive the whole project. If an attempt fails, Mr. Code changes its instructions using the recorded result. It finishes when every check passes on the current files. Use `/stop` or Esc to pause and `/work` to continue from the next open check. Chat requests that make changes use the same rules. Manual commands can run a check through the same proof path. Results recorded before that path was unified must be rechecked.
+
+Use `/model <id>` to choose the worker and `/advisor <id>` to add a read-only model from the same provider. Advisors suggest what to try after a failed action. The worker follows the blueprint, and its locked checks determine completion. `/team` shows the roles, and `/advisor off` removes the advisors. The project remembers its choices.
+
+Open `/team` to pick models for Main, Coder, and advisors. Use `/specialist <role>` to open the picker for a new specialty. `/orchestra <coder-model-id>`, `/advisor <model-id>`, and `/specialist <role> <model-id>` also accept model IDs directly. Main is the only model needed by default. It can ask an advisor or delegate a locked task on demand. Mr. Code asks before sending work to a different model that has not been assigned to that role.
+
+For delegated work, the Coder edits through the existing project tools and reports when it is ready. Mr. Code runs the exact locked check. A failed check returns to Main for another attempt. The same task list and proof record carry across sessions. `/team status` prints the assignments, and `/orchestra off` returns editing to Main by default.
+
+During an Orchestra run, the terminal shows the current role, tool activity, handoffs, and verification results. Model waits and locked checks continue until they finish, return an error, or you stop the run with `Esc`. A provider disconnection is reported with the retry reason. Recovery uses the actual error and current proof.
 
 
 ## Configuration

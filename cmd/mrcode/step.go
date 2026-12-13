@@ -30,8 +30,16 @@ var stepIcons = map[string]string{
 func stepTitle(name string, raw json.RawMessage) string {
 	var a struct {
 		Command, Path, Query, URL, Pattern, Kind string
+		Role                                     string
+		TaskID                                   string `json:"task_id"`
 	}
 	_ = json.Unmarshal(raw, &a)
+	switch name {
+	case "consult_specialist":
+		return "Consult " + firstLineOf(a.Role)
+	case "delegate_task":
+		return "Coder · task " + firstLineOf(a.TaskID)
+	}
 	icon, known := stepIcons[name]
 	if !known {
 		icon = "▸"

@@ -169,8 +169,15 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
 	c.authorize(httpReq)
-	timer := time.AfterFunc(c.idleTimeout, func() { cancel(errProviderIdle) })
-	defer timer.Stop()
+	idle := c.idleTimeout
+	if req.WaitForModel {
+		idle = 0
+	}
+	var timer *time.Timer
+	if idle > 0 {
+		timer = time.AfterFunc(idle, func() { cancel(errProviderIdle) })
+		defer timer.Stop()
+	}
 	resp, err := c.cfg.Client.Do(httpReq)
 	if err != nil {
 		if cause := context.Cause(requestCtx); cause != nil {
@@ -192,7 +199,7 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 		}
 		return nil, fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, message)
 	}
-	return &sseStream{body: resp.Body, reader: bufio.NewReader(resp.Body), ctx: requestCtx, cancel: cancel, idleTimeout: c.idleTimeout, apiKey: c.cfg.APIKey, protocol: c.cfg.Protocol, scope: scope}, nil
+	return &sseStream{body: resp.Body, reader: bufio.NewReader(resp.Body), ctx: requestCtx, cancel: cancel, idleTimeout: idle, apiKey: c.cfg.APIKey, protocol: c.cfg.Protocol, scope: scope}, nil
 }
 
 type sseStream struct {
@@ -234,13 +241,18 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 	if s.closed || s.protocol != "" && s.finished {
 		return provider.Event{}, io.EOF
 	}
-	timer := time.AfterFunc(s.idleTimeout, func() { s.cancel(errProviderIdle) })
-	defer timer.Stop()
 	for {
 		if err := ctx.Err(); err != nil {
 			return provider.Event{}, err
 		}
+		var timer *time.Timer
+		if s.idleTimeout > 0 {
+			timer = time.AfterFunc(s.idleTimeout, func() { s.cancel(errProviderIdle) })
+		}
 		line, err := s.reader.ReadString('\n')
+		if timer != nil {
+			timer.Stop()
+		}
 		if err != nil && (!errors.Is(err, io.EOF) || line == "") {
 			if cause := context.Cause(s.ctx); cause != nil {
 				return provider.Event{}, cause
@@ -280,7 +292,7 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 			case "401", "402", "403", "404", "429":
 				return provider.Event{}, fmt.Errorf("provider returned HTTP %s: %s", code, message)
 			default:
-				return provider.Event{}, fmt.Errorf("provider reported a stream error: %s", message)
+				return provider.Event{}, fmt.Errorf("provider reported a stream error: %s %s", code, message)
 			}
 		}
 		event := provider.Event{Usage: ch.Usage}

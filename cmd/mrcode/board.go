@@ -24,17 +24,19 @@ type evidenceItem struct {
 // the job. It is the single answer every screen reads, so the header, the cards
 // and /proof can never disagree.
 type taskBoard struct {
-	SpecID   string
-	Rows     []taskRow
-	Proven   int
-	Total    int
-	Next     string
-	NextID   string
-	NextName string
-	Pending  bool
-	Blocked  bool
-	Stale    []string
-	Details  string
+	SpecID       string
+	WorkspaceID  string
+	ScopePending bool
+	Rows         []taskRow
+	Proven       int
+	Total        int
+	Next         string
+	NextID       string
+	NextName     string
+	Pending      bool
+	Blocked      bool
+	Stale        []string
+	Details      string
 }
 
 type taskRow struct {
@@ -52,6 +54,9 @@ func (b taskBoard) Summary() string {
 		return "Locked · no checks in the blueprint"
 	}
 	line := fmt.Sprintf("%d/%d proven", b.Proven, b.Total)
+	if b.ScopePending {
+		return line + " · Scope check pending"
+	}
 	if b.Pending {
 		line += " · Open"
 		if b.Next != "" {
@@ -72,12 +77,8 @@ func (m *model) readSpec() spec.Spec {
 	return spec.Parse(string(data))
 }
 
-// recordTaskEvidence stores a result against the task it belongs to, bound to the
-// workspace that produced it, so a later edit can make it stale.
-func (m *model) recordTaskEvidence(taskID string, run provider.Execution) error {
-	run.Task = taskID
-	return m.recordExecution(run)
-}
+// Receipts written before these checks were unified cannot establish proof.
+const currentProofVersion = 1
 
 // evaluateSpec is the one evaluator. It answers, from recorded results and the
 // current workspace: what is proven, what is stale, what may start now, and what
@@ -86,12 +87,21 @@ func (m *model) recordTaskEvidence(taskID string, run provider.Execution) error 
 func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error) {
 	board := taskBoard{SpecID: s.ID, Total: len(s.Tasks)}
 	if len(s.Tasks) == 0 {
+		board.Pending = s.ID != ""
 		return board, nil
+	}
+	if err := s.Validate(); err != nil {
+		board.Pending = true
+		return board, err
 	}
 	workspace := ""
 	if m.project != nil {
 		workspace = m.project.Workspace(ctx)
 	}
+
+	board.WorkspaceID = workspace
+	_, pendingErr := os.Stat(filepath.Join(m.stateDir, "jobs", s.ID, "scope-pending"))
+	board.ScopePending = !os.IsNotExist(pendingErr)
 
 	// Use receipts from the app's state directory to decide what is proven.
 	// The project copy is a readable history alongside the editable workspace.
@@ -120,6 +130,8 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		switch {
 		case run.Status != "passed":
 			state.status = "failed"
+		case run.ProofVersion != currentProofVersion || run.Task == "":
+			state.status = "stale"
 		case workspace == "" || run.Workspace == "":
 			state.status = "unknown"
 		case run.Workspace != workspace:
@@ -178,7 +190,7 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		board.Details += rowLine(row) + "\n"
 	}
 
-	board.Pending = board.Proven < board.Total
+	board.Pending = board.ScopePending || board.Proven < board.Total
 	if id, ok := s.Next(proven); ok {
 		task, _ := s.Task(id)
 		board.NextID, board.NextName = id, task.Name

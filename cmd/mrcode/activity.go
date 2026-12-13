@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -75,6 +76,11 @@ func toolDetail(name string, arguments []byte) string {
 		}
 	case discoveryTool(name) && len(arguments) > 0:
 		return name + " " + ansi.Strip(string(arguments))
+	case name == "consult_specialist" || name == "delegate_task":
+		var args struct{ Question, Instructions string }
+		if json.Unmarshal(arguments, &args) == nil {
+			return ansi.Strip(args.Question + args.Instructions)
+		}
 	}
 	return ""
 }
@@ -115,15 +121,41 @@ func (m *model) turnPhase() string {
 	switch {
 	case m.pending != nil:
 		return "Waiting for you"
-	case strings.HasPrefix(m.status, "Waiting for model"), strings.HasPrefix(m.status, "Waiting for review"):
+	case strings.HasPrefix(m.status, "Waiting for review"):
+		return "Advisor reviewing"
+	case strings.HasPrefix(m.status, "Waiting for model"):
 		return "Thinking"
 	case strings.HasPrefix(m.status, "Writing"):
 		return "Responding"
+	case strings.HasPrefix(m.status, "Running locked check"):
+		return "Verifying"
 	case strings.HasPrefix(m.status, "Running"):
 		return "Running tool"
+	case strings.HasPrefix(m.status, "Reworking"):
+		return "Reworking"
+	case strings.HasPrefix(m.status, "Waiting to retry"):
+		return "Retrying"
 	case strings.HasPrefix(m.status, "Stream stalled"):
 		return "Reconnecting"
 	default:
 		return "Working"
 	}
+}
+
+func (m *model) activeOrchestraRole() (string, string) {
+	if m.orchestraRole != "" {
+		return m.orchestraRole, m.orchestraModel
+	}
+	return "Main", m.modelName
+}
+
+func modelRetryMessage(reason string, attempt int) string {
+	message := "Provider connection interrupted"
+	switch reason {
+	case "empty":
+		message = "Model sent an empty reply"
+	case "context":
+		message = "Model ran out of room; retrying with less history"
+	}
+	return fmt.Sprintf("Retry %d · %s", attempt, message)
 }

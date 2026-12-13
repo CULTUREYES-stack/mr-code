@@ -133,15 +133,16 @@ func checkWholeJourney(exe, root string) []verifyResult {
 			} `json:"messages"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		toolResults, completionClaims := 0, 0
+		toolResults := 0
+		correctedThreeTimes := false
 		var prompt string
 		hasInitialPrompt := false
 		for _, msg := range body.Messages {
 			if msg.Role == "tool" {
 				toolResults++
 			}
-			if msg.Role == "assistant" && msg.Content == "Everything is complete." {
-				completionClaims++
+			if text, ok := msg.Content.(string); ok && msg.Role == "system" {
+				correctedThreeTimes = strings.Contains(text, "Recovery attempt 3.")
 			}
 			if text, ok := msg.Content.(string); ok && msg.Role == "user" {
 				hasInitialPrompt = hasInitialPrompt || text == initialPrompt
@@ -150,7 +151,7 @@ func checkWholeJourney(exe, root string) []verifyResult {
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		switch {
-		case prompt == stalePrompt && completionClaims >= 3:
+		case prompt == stalePrompt && correctedThreeTimes:
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"NEEDS_OWNER: The fixture file was removed. Should it be restored?"}}]}`+"\n\n")
 		case prompt == stalePrompt:
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"Everything is complete."}}]}`+"\n\n")

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -84,5 +85,64 @@ func TestPhaseTimeIsSeparateFromTurnTime(t *testing.T) {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in %s", want, view)
 		}
+	}
+}
+
+func TestModelRetryAndFinalStopStayVisible(t *testing.T) {
+	m := testModel()
+	m.busy = true
+	m.turnStarted = time.Now().Add(-time.Minute)
+	m.Update(streamMsg{kind: "retry", text: modelRetryMessage("context", 2)})
+	view := m.View()
+	if !strings.Contains(view, "Retrying") || !strings.Contains(view, "Retry 2") || !strings.Contains(view, "less history") {
+		t.Fatalf("retry is not visible: %s", view)
+	}
+	m.Update(turnDoneMsg{err: agent.ErrModelContext, taskStatus: "0/1 proven · Open"})
+	view = m.View()
+	if !strings.Contains(view, "Stopped · see chat") || !strings.Contains(m.transcript, "ran out of room") ||
+		!strings.Contains(m.transcript, "Saved work stays available") || strings.Contains(view, "Retrying") {
+		t.Fatalf("stopped run was not reported: %s", view)
+	}
+}
+
+func TestAdvisorEventsKeepTheTurnStreamMoving(t *testing.T) {
+	m := testModel()
+	m.busy = true
+	m.streamQueue = make(chan tea.Msg, 1)
+	_, next := m.Update(judgeEventMsg{agent.JudgeEvent{Model: "reviewer", Kind: "start"}})
+	if next == nil || m.turnPhase() != "Advisor reviewing" {
+		t.Fatal("starting a review must show its phase and keep receiving events")
+	}
+	m.streamQueue <- judgeEventMsg{agent.JudgeEvent{Model: "reviewer", Kind: "ok", Text: "Check confirmed"}}
+	_, next = m.Update(next())
+	if next == nil || !strings.Contains(m.transcript, "Check confirmed") {
+		t.Fatal("the review must be shown and the final turn event must still be read")
+	}
+	m.streamQueue <- turnDoneMsg{}
+	m.Update(next())
+	if m.busy {
+		t.Fatal("the turn stayed busy after the advisor finished")
+	}
+}
+
+func TestOrchestraShowsWhichModelActedInWhichFolder(t *testing.T) {
+	m := testModel()
+	m.root, m.modelName, m.coderModel = "/projects/orchestra-fixture", "provider/main", "provider/coder"
+	m.busy = true
+	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Coder", Model: m.coderModel, Kind: "start", Text: "Task 1"}})
+	m.Update(streamMsg{kind: "tool", call: provider.ToolCall{ID: "write-1", Name: "write_file", Arguments: []byte(`{"path":"answer.txt"}`)}})
+	last := &m.blocks[len(m.blocks)-1]
+	if !strings.Contains(last.title, "Coder") || !strings.Contains(last.actor, "provider/coder") || !strings.Contains(last.actor, m.root) {
+		t.Fatalf("missing model or folder on the edit: %+v", last)
+	}
+	last.open = true
+	m.refreshTranscript()
+	if view := m.View(); !strings.Contains(view, "Folder /projects/orchestra-fixture") || !strings.Contains(view, "provider/coder") {
+		t.Fatalf("expanded edit or folder hidden from the terminal:\n%s", view)
+	}
+	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Main", Model: m.modelName, Kind: "verify", Text: "Checking task 1"}})
+	m.Update(streamMsg{kind: "tool", call: provider.ToolCall{ID: "proof", Name: "run_command", Arguments: []byte(`{"command":"test -f answer.txt"}`)}})
+	if actor := m.blocks[len(m.blocks)-1].actor; !strings.Contains(actor, "Main · provider/main") {
+		t.Fatalf("verification attributed to the wrong model: %q", actor)
 	}
 }

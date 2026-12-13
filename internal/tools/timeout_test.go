@@ -17,3 +17,14 @@ func TestPerCallTimeout(t *testing.T) {
 		t.Fatalf("the one-off timeout leaked into the project: %v", p.CommandTimeout)
 	}
 }
+
+func TestLockedCheckWaitsForTheCommandInsteadOfTheDefaultTimeout(t *testing.T) {
+	p := &Project{Root: t.TempDir(), CommandTimeout: 20 * time.Millisecond,
+		ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result, err := p.RunCommand(ProofCommand(ctx), "sleep 0.15", 0)
+	if err != nil || result.Execution == nil || result.Execution.Status != "passed" {
+		t.Fatalf("default timeout interrupted the locked check: %+v, %v", result, err)
+	}
+}

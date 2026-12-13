@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -549,6 +550,13 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 	return p.RunCommand(ctx, a.Command, time.Duration(a.TimeoutSeconds)*time.Second)
 }
 
+type proofCommandKey struct{}
+
+// ProofCommand applies stricter exit handling to the exact check in a blueprint.
+func ProofCommand(ctx context.Context) context.Context {
+	return context.WithValue(ctx, proofCommandKey{}, true)
+}
+
 func (p *Project) RunCommand(ctx context.Context, command string, timeout time.Duration) (agent.ToolResult, error) {
 	if strings.TrimSpace(command) == "" {
 		return agent.ToolResult{}, errors.New("command is required")
@@ -578,17 +586,46 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 			return agent.ToolResult{Content: "blocked by before hook: " + output, IsError: true, Execution: &provider.Execution{Command: command, Status: "hook blocked"}}, nil
 		}
 	}
-	if timeout <= 0 {
-		timeout = p.CommandTimeout
+	strict, _ := ctx.Value(proofCommandKey{}).(bool)
+	runCtx := ctx
+	if !strict || timeout > 0 {
+		if timeout <= 0 {
+			timeout = p.CommandTimeout
+		}
+		if timeout <= 0 {
+			timeout = 2 * time.Minute
+		}
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
-	if timeout <= 0 {
-		timeout = 2 * time.Minute
-	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", command)
+	if strict && runtime.GOOS != "windows" {
+		// Dash lacks pipefail. Use Bash if present; otherwise allow simple
+		// commands with errexit and fail closed when a pipeline is possible.
+		script := `if (set -o pipefail) 2>/dev/null; then
+  set -e -o pipefail
+  eval "$1"
+elif command -v bash >/dev/null 2>&1; then
+  exec bash -e -o pipefail -c "$1"
+else
+  case "$1" in *'|'*) printf '%s\n' 'This check needs a shell with pipefail.' >&2; exit 1;; esac
+  set -e
+  eval "$1"
+fi`
+		cmd = exec.CommandContext(runCtx, "/bin/sh", "-c", script, "mrcode-check", command)
+	}
 	if runtime.GOOS == "windows" {
 		script := command + "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
+		if strict {
+			// Windows PowerShell 5 cannot reliably propagate native failures
+			// from intermediate pipeline stages. Require a single command.
+			encodedCheck := strings.ReplaceAll(command, "'", "''")
+			script = "$ErrorActionPreference = 'Stop'; $check = '" + encodedCheck + "'; $tokens = $null; $parseErrors = $null; " +
+				"$ast = [System.Management.Automation.Language.Parser]::ParseInput($check,[ref]$tokens,[ref]$parseErrors); " +
+				"if ($parseErrors.Count -or $ast.EndBlock.Statements.Count -ne 1 -or $ast.EndBlock.Statements[0] -isnot [System.Management.Automation.Language.PipelineAst] -or $ast.EndBlock.Statements[0].PipelineElements.Count -ne 1) { Write-Error 'Use one command or a test script that exits on failure'; exit 1 }; " +
+				"& ([scriptblock]::Create($check)); if (-not $?) { exit 1 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }"
+		}
 		units := utf16.Encode([]rune(script))
 		encoded := make([]byte, 2*len(units))
 		for i, unit := range units {
@@ -598,6 +635,12 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	}
 	cmd.Dir = p.Root
 	cmd.Env = CommandEnv(os.Environ())
+	if strict {
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return name == "BASH_ENV" || name == "ENV"
+		})
+	}
 	// One call decides what protection this command gets, and reports which one
 	// ran, so the owner is told the truth rather than a promise.
 	mode, container := sandbox(cmd, p.Root, p.SandboxImage)

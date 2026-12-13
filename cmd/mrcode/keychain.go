@@ -14,8 +14,10 @@ import (
 )
 
 type providerProfile struct {
-	BaseURL, Model, Key   string
-	ReviewModel, Protocol string `json:",omitempty"`
+	BaseURL, Model, Key           string
+	ReviewModel, Protocol, Judges string            `json:",omitempty"`
+	CoderModel                    string            `json:",omitempty"`
+	Specialists                   map[string]string `json:",omitempty"`
 }
 
 func providerKeychain(stateDir string, profile *providerProfile) (providerProfile, error) {
@@ -90,9 +92,10 @@ func providerKeychain(stateDir string, profile *providerProfile) (providerProfil
 	if err != nil {
 		return providerProfile{}, errors.New("could not read the provider from the operating system credential store")
 	}
-	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimSpace(string(saved)))
+	savedValue := strings.TrimSpace(string(saved))
+	raw, err := base64.RawStdEncoding.DecodeString(savedValue)
 	var result providerProfile
-	if err != nil || json.Unmarshal(raw, &result) != nil || (profile != nil && result != *profile) {
+	if err != nil || json.Unmarshal(raw, &result) != nil || (profile != nil && savedValue != encoded) {
 		return providerProfile{}, errors.New("could not verify the credential store result")
 	}
 	if profile != nil {

@@ -178,7 +178,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 		lines = append(lines[:2:2], body[m.approvalOffset:end]...)
 		lines = append(lines, dimStyle.Render(fmt.Sprintf("  %d–%d of %d · PgUp/PgDn", m.approvalOffset+1, end, len(body))))
 	}
-	lines = append(lines, "  "+accentStyle.Render("[Y]")+" Lock plan   "+
+	lines = append(lines, "  "+accentStyle.Render("[Y]")+" Approve and start   "+
 		accentStyle.Render("[Esc]")+" Back to chat")
 	box := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
@@ -190,6 +190,9 @@ func (m *model) specCardView(card specCard, width int) []string {
 
 // approveSpec locks the reviewed bytes through the same path for the card and /lock.
 func (m *model) approveSpec(blueprint []byte, replace bool) error {
+	if err := spec.Parse(string(blueprint)).Validate(); err != nil {
+		return err
+	}
 	guard, err := m.lockWork()
 	if err != nil {
 		return err

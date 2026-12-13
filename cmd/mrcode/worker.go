@@ -2,62 +2,36 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-type workerDoneMsg struct{}
+type workerDoneMsg struct{ err error }
 
-// workerTurn is one step of the background worker: it drives the next unproven
-// task, or stops when there is nothing left or the owner stopped it.
+// workerTurn carries only screen state. The shared flow owns all instructions
+// about what to change and what counts as proof.
 type workerTurn struct {
-	text string // what the worker tells the model
 	task string
+	err  error
 }
 
-// workerMsg returns the next thing the worker should do. It reads the board, not
-// the conversation, so the owner can talk meanwhile without disturbing it. It
-// returns no message when the job is done, blocked, or the owner stopped it.
 func (m *model) workerStep() (workerTurn, bool) {
 	if !m.blueprintLocked || m.workerStopped {
 		return workerTurn{}, false
 	}
 	s := m.readSpec()
 	if len(s.Tasks) == 0 {
-		return workerTurn{}, false
+		return workerTurn{err: errors.New("the locked plan has no acceptance checks")}, false
 	}
 	board, err := m.evaluateSpec(context.Background(), s)
 	if err != nil {
-		return workerTurn{}, false
+		return workerTurn{err: err}, false
 	}
 	m.board = board
-	task, ok := s.Task(board.NextID)
-	if !ok {
-		return workerTurn{}, false
-	}
-	// The worker is told the task, its wire, its scope and its check. It is not
-	// asked to decide what to do next: the spec already did.
-	var b strings.Builder
-	fmt.Fprintf(&b, "Work on task %s: %s\n", task.ID, task.Name)
-	if len(task.Needs) > 0 {
-		fmt.Fprintf(&b, "It stands on task %s, which is already proven. Keep what it decided.\n", strings.Join(task.Needs, ", "))
-	}
-	if len(task.Touches) > 0 {
-		fmt.Fprintf(&b, "Only change: %s. Nothing outside that.\n", strings.Join(task.Touches, ", "))
-	}
-	if task.Scope != "" {
-		fmt.Fprintf(&b, "What to get right here: %s\n", task.Scope)
-	}
-	if task.Check != "" {
-		fmt.Fprintf(&b, "When done, run this exact command through run_command: %s\n", task.Check)
-		fmt.Fprintf(&b, "A task is not done until that command passes on the code as it is now. If it fails, fix the cause, not the check.\n")
-	}
-	b.WriteString("When the work for this task is finished, stop and say so in one line.")
-	return workerTurn{text: b.String(), task: task.ID}, true
+	return workerTurn{task: board.NextID}, board.Pending
 }
 
 // startWorker runs the tasks in order, without asking between them. The owner
@@ -87,14 +61,14 @@ func (m *model) startWorker() tea.Cmd {
 func (m *model) workerStepCmd() tea.Cmd {
 	step, ok := m.workerStep()
 	if !ok {
-		return func() tea.Msg { return workerDoneMsg{} }
+		return func() tea.Msg { return workerDoneMsg{err: step.err} }
 	}
 	m.workerTask = step.task
 	// The worker's turn runs through the same path as any other, so the gate,
 	// the approvals and the evidence all apply to it.
 	m.busy = true
 	m.status = "Waiting for model · Esc cancels"
-	return m.runTurn(step.text, "worker")
+	return m.runTurn("Continue the locked plan from its recorded proof.", "worker")
 }
 
 // stopWorker stops the loop and the turn it is running. What was done stays
@@ -119,7 +93,10 @@ func (m *model) workerSummary() string {
 	if !m.workerRunning {
 		return ""
 	}
-	task := m.workerTask
+	task := m.board.NextID
+	if task == "" {
+		task = m.workerTask
+	}
 	if task == "" {
 		task = "starting"
 	} else {
@@ -127,16 +104,4 @@ func (m *model) workerSummary() string {
 	}
 	return fmt.Sprintf("worker %s · %s · %d/%d proven",
 		time.Since(m.workerStarted).Truncate(time.Second), task, m.board.Proven, m.board.Total)
-}
-
-// specTaskNames returns the task names for use in a message, without repeating
-// the id, so the owner reads words rather than numbers.
-func specTaskNames(s spec.Spec, ids []string) string {
-	var names []string
-	for _, id := range ids {
-		if t, ok := s.Task(id); ok {
-			names = append(names, t.Name)
-		}
-	}
-	return strings.Join(names, ", ")
 }

@@ -98,3 +98,18 @@ func TestOverflowRetryKeepsLockedInstructions(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderContextLimitRetriesThenExplainsStop(t *testing.T) {
+	p := &eventProvider{responses: [][]provider.Event{
+		{{FinishReason: "context_limit"}},
+		{{FinishReason: "context_limit"}},
+	}}
+	var retries []string
+	a := &Agent{Provider: p, Tools: &ToolRegistry{}, ContextBytes: 16 << 10, Instructions: "Keep the locked scope",
+		OnRetry: func(reason string, _ int) { retries = append(retries, reason) }}
+	turn, err := a.RunTurn(context.Background(), nil, "work on the project")
+	if !errors.Is(err, ErrModelContext) || len(retries) != 1 || retries[0] != "context" ||
+		len(turn.Messages) != 1 || turn.Messages[0].Content != "work on the project" {
+		t.Fatalf("err=%v retries=%v saved=%+v", err, retries, turn.Messages)
+	}
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -55,7 +56,8 @@ func (m *model) runShell(cmdText string) tea.Cmd {
 	m.turnStarted = time.Now()
 	m.busy = true
 	m.status = "Running shell · Esc cancels"
-	call := provider.ToolCall{ID: "owner-shell", Name: "run_command"}
+	args, _ := json.Marshal(map[string]string{"command": command})
+	call := provider.ToolCall{ID: "owner-shell", Name: "run_command", Arguments: args}
 	m.addBlock("user", "You · Shell", cmdText)
 	m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: command, toolID: call.ID, toolState: "Running", at: m.turnStarted, started: m.turnStarted, open: true})
 	m.refreshTranscript()
@@ -64,18 +66,34 @@ func (m *model) runShell(cmdText string) tea.Cmd {
 		defer cancel()
 		finish := turnDoneMsg{shell: true}
 		defer func() { m.streamQueue <- finish }()
-		guard, err := m.lockWork()
-		if err != nil {
-			finish.err = err
-			return nil
-		}
-		defer guard.Close()
 		job, err := m.loadJob()
 		if err != nil {
 			finish.err = err
 			return nil
 		}
-		result, err := m.project.RunCommand(ctx, command, 0)
+		registry, err := agent.NewToolRegistry(m.project.Tools()...)
+		if err != nil {
+			finish.err = err
+			return nil
+		}
+		work := agent.Agent{Tools: registry, Checkpoint: func(messages []provider.Message) error { return m.saveSession(messages) }}
+		saved, guard, err := m.prepareProjectFlow(&work, job, history, false)
+		if err != nil {
+			finish.err = err
+			return nil
+		}
+		defer guard.Close()
+		if work.Drive {
+			if _, pending, err := work.Progress(ctx, saved); err != nil {
+				finish.err = err
+				return nil
+			} else if !pending {
+				// An owner can still use the shell after the plan is proven.
+				// Keep those later commands separate from its proof.
+				work.Drive = false
+			}
+		}
+		result, err := work.RunTool(ctx, call)
 		body := result.Content
 		if err != nil {
 			body = "ERROR: " + err.Error() + "\n" + body
@@ -85,14 +103,14 @@ func (m *model) runShell(cmdText string) tea.Cmd {
 		}
 		m.streamQueue <- streamMsg{kind: "result", text: body, call: call}
 		finish.err = err
-		if result.Execution != nil {
-			if job != nil {
-				result.Execution.Plan = job.ID
-				finish.err = errors.Join(err, m.recordExecution(*result.Execution))
-			}
-			history = append(history, provider.Message{Role: "user", Content: "Command run by the owner: " + command, Execution: result.Execution})
-			finish.err = errors.Join(finish.err, m.saveSession(history))
-			finish.turn = agent.Turn{Messages: history}
+		saved = append(saved, provider.Message{Role: "user", Content: "Command run by the owner: " + command, Execution: result.Execution})
+		finish.err = errors.Join(finish.err, work.Checkpoint(saved))
+		finish.turn = agent.Turn{Messages: saved}
+		if work.Drive {
+			// A manual command is one action. Report the remaining work without
+			// automatically asking the model to continue.
+			manual := agent.Turn{NeedsOwner: true}
+			finish.taskStatus, finish.jobStep = m.finishPlan(ctx, job, &manual, &finish.err)
 		}
 		return nil
 	}

@@ -118,7 +118,10 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 		CallID               string `json:"call_id"`
 		Input                json.RawMessage
 	}
+	type streamError struct{ Code, Type, Message string }
 	var frame struct {
+		streamError
+		Error       *streamError
 		Type        string
 		Index       int
 		OutputIndex int `json:"output_index"`
@@ -130,6 +133,7 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 		Message     struct{ Usage usage }
 		Response    struct {
 			Usage      usage
+			Error      *streamError
 			Output     []json.RawMessage
 			Incomplete struct{ Reason string } `json:"incomplete_details"`
 		}
@@ -175,8 +179,11 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 		}
 		if frame.Type == "response.incomplete" {
 			event.FinishReason = "length"
-			if frame.Response.Incomplete.Reason == "content_filter" {
+			switch frame.Response.Incomplete.Reason {
+			case "content_filter":
 				event.FinishReason = "content_filter"
+			case "context_length_exceeded", "context_window_exceeded", "model_context_window_exceeded":
+				event.FinishReason = "context_limit"
 			}
 		}
 	case "message_start":
@@ -223,12 +230,28 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 		s.finished = true
 		event.Usage, event.FinishReason = &s.usage, "stop"
 		switch s.finish {
-		case "max_tokens", "model_context_window_exceeded":
+		case "max_tokens":
 			event.FinishReason = "length"
+		case "model_context_window_exceeded":
+			event.FinishReason = "context_limit"
 		case "refusal":
 			event.FinishReason = "content_filter"
 		}
 	case "response.failed", "error":
+		failure := frame.Error
+		if failure == nil {
+			failure = frame.Response.Error
+		}
+		if failure == nil {
+			failure = &frame.streamError
+		}
+		detail := strings.TrimSpace(failure.Code + " " + failure.Type + " " + failure.Message)
+		if s.apiKey != "" {
+			detail = strings.ReplaceAll(detail, s.apiKey, "[redacted]")
+		}
+		if detail != "" {
+			return event, fmt.Errorf("provider reported a stream error: %s", detail)
+		}
 		return event, errors.New("provider reported a stream error; retry or choose another model with /model")
 	}
 	return event, nil

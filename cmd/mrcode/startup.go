@@ -162,6 +162,8 @@ func run(args []string) error {
 	profile := m.startupProvider()
 	m.modelName, m.baseURL, m.apiKey, m.protocol = profile.Model, profile.BaseURL, profile.Key, profile.Protocol
 	m.reviewModel = profile.ReviewModel
+	m.judgeModels = strings.Fields(profile.Judges)
+	m.coderModel, m.specialists = profile.CoderModel, profile.Specialists
 	if doctor {
 		fmt.Println(m.doctorReport())
 		return nil
@@ -253,7 +255,13 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	m.agent = &agent.Agent{Model: m.modelName, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnToolCall: func(c provider.ToolCall) {
+	m.agent = &agent.Agent{Model: m.modelName, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnResponse: func() {
+		m.streamQueue <- streamMsg{kind: "response"}
+	}, OnRecovery: func() {
+		m.streamQueue <- streamMsg{kind: "recovery"}
+	}, OnRetry: func(reason string, attempt int) {
+		m.streamQueue <- streamMsg{kind: "retry", text: modelRetryMessage(reason, attempt)}
+	}, OnToolCall: func(c provider.ToolCall) {
 		logEvent("tool", "start "+c.Name, nil)
 		m.streamQueue <- streamMsg{kind: "tool", call: c}
 	}, OnToolResult: func(c provider.ToolCall, r agent.ToolResult, e error) {
@@ -323,11 +331,14 @@ func run(args []string) error {
 			}
 		}
 		project.TrustedEdits = trusted
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
 		var refused bool
 		if !trusted {
 			project.ApproveCommand = func(ctx context.Context, action, detail string) (bool, error) {
 				refused = true
 				emit(map[string]interface{}{"type": "refused", "action": action})
+				stop()
 				return false, nil
 			}
 		} else {
@@ -338,43 +349,38 @@ func run(args []string) error {
 		// Headless has no TUI consuming streamQueue, so bypass it: emit JSON
 		// events directly (or drop them) instead of blocking on the channel.
 		project.OnCommandOutput = func(output string) { emit(map[string]interface{}{"type": "output", "text": output}) }
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		defer stop()
 		instructions, j, err := m.turnInstructions(ctx, "")
 		if err != nil {
 			return err
 		}
 		work := *m.agent
-		work.RecordExecution = m.recordExecution
 		work.Checkpoint = func(messages []provider.Message) error { return m.saveSession(messages) }
 		work.ContextBytes = contextBudgetBytes
 		work.Instructions = instructions + "\n\nExecute this task directly: " + execTask
-		if j != nil {
-			work.PlanID = j.ID
-		}
-		// The driver is armed in a headless run too. Without it the gate was off
-		// and a claim of completion was accepted with nothing proven — the one
-		// thing Mr. Code exists to prevent.
-		if j != nil && len(j.Tasks) > 0 {
-			work.Drive = true
-			progress := func(ctx context.Context, messages []provider.Message) (string, bool, error) {
-				board, err := m.evaluateSpec(ctx, j.Spec)
-				if err != nil {
-					return "", true, err
-				}
-				return "\n\nProof from actual results:\n" + board.Summary() + "\n" + board.Details, board.Pending, nil
+		work.OnReset, work.OnResponse = nil, nil
+		work.OnRecovery = func() { emit(map[string]interface{}{"type": "recovery"}) }
+		work.OnRetry = func(reason string, attempt int) {
+			if jsonOut {
+				emit(map[string]interface{}{"type": "retry", "reason": reason, "attempt": attempt})
+			} else {
+				fmt.Fprintln(os.Stderr, modelRetryMessage(reason, attempt))
 			}
-			work.Progress = progress
 		}
+		history, guard, err := m.prepareProjectFlow(&work, j, m.messages, false)
+		if err != nil {
+			return err
+		}
+		defer guard.Close()
+		activeRole, activeModel := "Main", work.Model
 		work.OnText = func(s string) { emit(map[string]interface{}{"type": "text", "text": s}) }
 		work.OnToolCall = func(c provider.ToolCall) {
 			// A headless run must leave the same record as an interactive one,
 			// or nobody can say afterwards what actually ran.
 			logEvent("tool", "start "+c.Name, nil)
-			emit(map[string]interface{}{"type": "tool_call", "name": c.Name})
+			emit(map[string]interface{}{"type": "tool_call", "name": c.Name, "role": activeRole, "model": activeModel, "folder": m.root})
 		}
 		work.OnToolResult = func(c provider.ToolCall, r agent.ToolResult, e error) {
-			ev := map[string]interface{}{"type": "tool_result", "name": c.Name}
+			ev := map[string]interface{}{"type": "tool_result", "name": c.Name, "role": activeRole, "model": activeModel, "folder": m.root}
 			switch {
 			case e != nil:
 				ev["error"] = e.Error()
@@ -388,7 +394,33 @@ func run(args []string) error {
 			}
 			emit(ev)
 		}
-		turn, err := work.RunTurn(ctx, m.messages, execTask)
+		turn, err := m.runWithTeam(ctx, &work, history, execTask, func(event agent.JudgeEvent) {
+			activeRole, activeModel = "Main", work.Model
+			if event.Role != "" && (event.Kind == "start" || event.Kind == "verify") {
+				activeRole, activeModel = event.Role, event.Model
+			}
+			if jsonOut {
+				kind := "advisor"
+				if event.Role != "" {
+					kind = "role"
+				}
+				emit(map[string]interface{}{"type": kind, "role": event.Role, "model": event.Model, "folder": m.root, "state": event.Kind, "text": event.Text})
+			} else {
+				role := event.Role
+				if role == "" {
+					role = "Advisor"
+				}
+				fmt.Fprintf(os.Stderr, "%s %s · %s\n", role, event.Model, event.Text)
+			}
+		})
+		if work.Drive {
+			proof, _ := m.finishPlan(ctx, j, &turn, &err)
+			if jsonOut {
+				emit(map[string]interface{}{"type": "proof", "status": proof})
+			} else if proof != "" {
+				fmt.Fprintln(os.Stderr, proof)
+			}
+		}
 		logEvent("turn", fmt.Sprintf("done tools=%d err=%v", turn.ToolCalls, err), err)
 		if refused {
 			fmt.Fprintln(os.Stderr, "mrcode: a step required approval and was refused (not trusted)")
@@ -399,7 +431,7 @@ func run(args []string) error {
 				fmt.Fprintln(os.Stderr, "mrcode: stopped")
 				os.Exit(3)
 			}
-			fmt.Fprintf(os.Stderr, "mrcode: %v\n", err)
+			fmt.Fprintf(os.Stderr, "mrcode: %s\n", friendlyError(err))
 			os.Exit(1)
 		}
 		if turn.NeedsOwner {

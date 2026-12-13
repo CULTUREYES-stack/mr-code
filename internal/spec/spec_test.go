@@ -162,3 +162,12 @@ func TestModelWrittenForms(t *testing.T) {
 		t.Fatalf("check = %q, want the command from the backticks", task.Check)
 	}
 }
+
+func TestModelScopeLabelKeepsTheActualFilename(t *testing.T) {
+	draft := "- [ ] **1** Write greeting\n  touches the files it may change: greeting.txt\n  scope: keep one line\n  check: grep -qx FLOW_AUDIT_OK greeting.txt"
+	spec := Parse(draft)
+	task, ok := spec.Task("1")
+	if !ok || len(task.Touches) != 1 || !task.AllowsPath("greeting.txt") || task.AllowsPath("other.txt") {
+		t.Fatalf("the approved file scope was misread: %+v", task)
+	}
+}

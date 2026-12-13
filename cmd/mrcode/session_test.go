@@ -94,7 +94,7 @@ func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
 		}
 	}
 
-	registry, err := agent.NewToolRegistry(agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "check", Parameters: map[string]string{"type": "object"}}, Run: func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+	registry, err := agent.NewToolRegistry(agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "read_file", Parameters: map[string]string{"type": "object"}}, Run: func(context.Context, json.RawMessage) (agent.ToolResult, error) {
 		return agent.ToolResult{Content: "tests passed"}, nil
 	}})
 	if err != nil {
@@ -119,7 +119,7 @@ func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
 			}
 			fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"Resumed with prior result."}}]}`)
 		} else if len(request.Messages) == 2 {
-			fmt.Fprintln(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"check-1","function":{"name":"check","arguments":"{}"}}]}}]}`)
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"check-1","function":{"name":"read_file","arguments":"{}"}}]}}]}`)
 		} else {
 			fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"Verified."}}]}`)
 		}
@@ -192,7 +192,12 @@ func TestReviewModelUsesTheSameBlueprintAndReadOnlyTools(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
-		requests <- request
+		select {
+		case requests <- request:
+		case <-r.Context().Done():
+			return
+		}
+		fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"I reviewed the project."}}]}`)
 		fmt.Fprintln(w, "data: [DONE]")
 	}))
 	defer server.Close()

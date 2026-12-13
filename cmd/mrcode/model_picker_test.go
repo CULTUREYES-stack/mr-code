@@ -61,6 +61,31 @@ func TestModelPickerConnectsFirstThenShowsPricesAndSearch(t *testing.T) {
 	}
 }
 
+func TestTeamPickerAssignsCoderWithoutReplacingMain(t *testing.T) {
+	m := testModel()
+	m.stateDir = t.TempDir()
+	var err error
+	m.client, err = openai.New(openai.Config{BaseURL: openRouterURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.modelCatalog = []openai.Model{{ID: "provider/coder", Name: "Coder model"}}
+	m.runCommand("/team")
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modelPickerStage != 2 || m.pickerAssignment != "/orchestra" {
+		t.Fatal("Coder role did not open the model catalog")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.coderModel != "provider/coder" || m.modelName != "test-model" {
+		t.Fatalf("picker replaced the wrong role: Main=%q, Coder=%q", m.modelName, m.coderModel)
+	}
+	m.runCommand("/orchestra off")
+	if m.coderModel != "" || m.modelName != "test-model" {
+		t.Fatal("returning to one model changed Main")
+	}
+}
+
 func TestTerminalKeepsBordersAndScrollPosition(t *testing.T) {
 	m := testModel()
 	m.Update(tea.WindowSizeMsg{Width: 42, Height: 16})

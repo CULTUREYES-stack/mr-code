@@ -66,7 +66,8 @@ func TestProofRecordsTheModelRun(t *testing.T) {
 		{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "c1", Name: "run_command", Arguments: []byte(`{"command":"test -f hello.txt && grep -q hi hello.txt"}`)}}}},
 		{{TextDelta: "The greeting file exists."}},
 	}}
-	a := &agent.Agent{Provider: p, Tools: registry, PlanID: planID, RecordExecution: m.recordExecution}
+	a := &agent.Agent{Provider: p, Tools: registry}
+	m.drivePlan(a, parsed)
 	if _, err := a.RunTurn(context.Background(), nil, "verify the greeting"); err != nil {
 		t.Fatalf("turn: %v", err)
 	}

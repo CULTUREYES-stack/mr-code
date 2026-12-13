@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 )
@@ -66,14 +67,11 @@ func TestWorkerPicksTheNextOpenTask(t *testing.T) {
 	if step.task != "1" {
 		t.Fatalf("worker picked task %s, want the root", step.task)
 	}
-	if !strings.Contains(step.text, "test -f a.txt") {
-		t.Fatalf("the worker did not carry the check:\n%s", step.text)
-	}
-	if !strings.Contains(step.text, "keep it simple") {
-		t.Fatalf("the worker did not carry the scope note:\n%s", step.text)
-	}
-	if !strings.Contains(step.text, "Only change: a.txt") {
-		t.Fatalf("the worker did not carry the scope:\n%s", step.text)
+	var work agent.Agent
+	m.drivePlan(&work, m.readSpec())
+	prompt, _, err := work.Progress(context.Background(), nil)
+	if err != nil || !strings.Contains(prompt, "test -f a.txt") || !strings.Contains(prompt, "keep it simple") || !strings.Contains(prompt, "Allowed files: a.txt") {
+		t.Fatalf("shared work path did not carry the check and scope: %s, %v", prompt, err)
 	}
 }
 
@@ -91,8 +89,11 @@ func TestWorkerWaitsForTheWire(t *testing.T) {
 	if step.task != "2" {
 		t.Fatalf("worker picked %s, want 2 now that 1 is proven", step.task)
 	}
-	if !strings.Contains(step.text, "stands on task 1") {
-		t.Fatalf("the worker did not tell the model what the task stands on:\n%s", step.text)
+	var work agent.Agent
+	m.drivePlan(&work, s)
+	prompt, _, err := work.Progress(context.Background(), nil)
+	if err != nil || !strings.Contains(prompt, "Upstream tasks: 1") {
+		t.Fatalf("shared work path did not carry the prerequisite: %s, %v", prompt, err)
 	}
 }
 

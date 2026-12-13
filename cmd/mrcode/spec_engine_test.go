@@ -139,7 +139,12 @@ func TestNextTaskRequiresCumulativeProof(t *testing.T) {
 	}
 }
 
-func TestOneCheckCanProveSharedRequirements(t *testing.T) {
+func (m *model) recordTaskEvidence(taskID string, run provider.Execution) error {
+	run.Task, run.ProofVersion = taskID, currentProofVersion
+	return m.recordExecution(run)
+}
+
+func TestUnboundLegacyCheckRequiresRecheckingEachTask(t *testing.T) {
 	m, _ := specModel(t, chainBlueprint)
 	s := m.readSpec()
 	code := 0
@@ -150,8 +155,13 @@ func TestOneCheckCanProveSharedRequirements(t *testing.T) {
 		t.Fatal(err)
 	}
 	board, err := m.evaluateSpec(context.Background(), s)
-	if err != nil || board.Proven != len(s.Tasks) || board.Pending {
-		t.Fatalf("shared check is not reflected across the blueprint: %+v, %v", board, err)
+	if err != nil || board.Proven != 0 || !board.Pending {
+		t.Fatalf("legacy result counted as current proof: %+v, %v", board, err)
+	}
+	passTask(t, m, s.ID, "1")
+	board, err = m.evaluateSpec(context.Background(), s)
+	if err != nil || board.Proven != 1 || board.NextID != "2" {
+		t.Fatalf("one execution should prove only its own task: %+v, %v", board, err)
 	}
 }
 

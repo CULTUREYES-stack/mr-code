@@ -130,6 +130,9 @@ func Parse(text string) Spec {
 					}
 				}
 			case "touches":
+				if label, paths, ok := strings.Cut(value, ":"); ok && strings.EqualFold(strings.TrimSpace(label), "the files it may change") {
+					value = strings.TrimSpace(paths)
+				}
 				for _, path := range strings.Split(value, ",") {
 					path = strings.Trim(strings.TrimSpace(path), "`\"'")
 					if path != "" && path != "—" {
@@ -380,4 +383,44 @@ func cleanCheck(value string) string {
 		return value
 	}
 	return value
+}
+
+// AllowsPath reports whether an edit is inside the task's declared file scope.
+// Existing blueprints without a file list still use project-wide permissions.
+func (t Task) AllowsPath(path string) bool {
+	if len(t.Touches) == 0 {
+		return true
+	}
+	for _, area := range t.Touches {
+		if area == "." || pathMatches(area, path) {
+			return true
+		}
+	}
+	return false
+}
+
+// Validate rejects blueprints whose task order cannot be evaluated reliably.
+func (s Spec) Validate() error {
+	ids := make(map[string]bool, len(s.Tasks))
+	for _, task := range s.Tasks {
+		if ids[task.ID] {
+			return fmt.Errorf("the blueprint lists task %s more than once", task.ID)
+		}
+		ids[task.ID] = true
+	}
+	for _, task := range s.Tasks {
+		for _, need := range task.Needs {
+			if !ids[need] {
+				return fmt.Errorf("task %s depends on missing task %s", task.ID, need)
+			}
+		}
+		proven := map[string]bool{}
+		for _, need := range s.Standing(task.ID) {
+			proven[need] = true
+		}
+		if proven[task.ID] {
+			return fmt.Errorf("task %s is part of a circular dependency", task.ID)
+		}
+	}
+	return nil
 }

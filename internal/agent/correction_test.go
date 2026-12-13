@@ -46,6 +46,11 @@ func TestFaultIsCorrectedAndWorkGetsDone(t *testing.T) {
 	if !strings.Contains(second, "as text") || !strings.Contains(second, "real tool call") {
 		t.Fatalf("the correction did not say how to send it: %q", second)
 	}
+	for _, message := range p.requests[1].Messages {
+		if message.Role == "assistant" && strings.Contains(message.Content, "!function_call") {
+			t.Fatal("the rejected reply was replayed back as conversation history")
+		}
+	}
 }
 
 // TestAClaimIsCorrectedAndWorkGetsDone covers the same rule for a claim of work
@@ -79,22 +84,59 @@ func TestAClaimIsCorrectedAndWorkGetsDone(t *testing.T) {
 	}
 }
 
-// TestATooStubbornModelIsStopped covers the other side: a model that cannot
-// follow the protocol twice does not get a third try, because retrying forever
-// spends the owner's money for nothing.
-func TestATooStubbornModelIsStopped(t *testing.T) {
-	p := &eventProvider{responses: [][]provider.Event{
-		{{TextDelta: `!function_call:{"call": "write_file", "arguments": {}}`}},
-		{{TextDelta: `!function_call:{"call": "write_file", "arguments": {}}`}},
-		{{TextDelta: `!function_call:{"call": "write_file", "arguments": {}}`}},
-	}}
-	a := &Agent{Provider: p, Tools: &ToolRegistry{tools: map[string]Tool{}}, Drive: true}
-	_, err := a.RunTurn(context.Background(), nil, "create a file")
-	if err == nil {
-		t.Fatal("a model that never followed the protocol was accepted")
+func TestRecoveryChangesInstructionsPastTwoCorrections(t *testing.T) {
+	var wrote bool
+	registry, err := NewToolRegistry(ToolFunc{
+		ToolSpec: provider.ToolSpec{Name: "write_file"},
+		Run: func(context.Context, json.RawMessage) (ToolResult, error) {
+			wrote = true
+			return ToolResult{Content: "saved"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(p.requests) > 3 {
-		t.Fatalf("the model was asked %d times; it stops after two corrections", len(p.requests))
+	fault := provider.Event{TextDelta: `!function_call:{"call":"write_file","arguments":{}}`}
+	p := &eventProvider{responses: [][]provider.Event{
+		{fault}, {fault}, {fault}, {fault},
+		{{ToolCalls: []provider.ToolCall{{ID: "edit", Name: "write_file", Arguments: []byte("{}")}}}},
+	}}
+	work := Agent{Provider: p, Tools: registry, Drive: true, MaxToolRounds: 1,
+		Progress: func(context.Context, []provider.Message) (string, bool, error) {
+			return "Task 1: create a file", !wrote, nil
+		}}
+	if _, err := work.RunTurn(context.Background(), nil, "create a file"); err != nil || !wrote {
+		t.Fatalf("work did not reach proof: %v", err)
+	}
+	for i := 2; i < len(p.requests); i++ {
+		if p.requests[i].Messages[0].Content == p.requests[i-1].Messages[0].Content {
+			t.Fatal("recovery repeated the same instructions")
+		}
+	}
+}
+
+func TestRepeatedActionFindsAnotherWayWithoutExecutingTwice(t *testing.T) {
+	calls := 0
+	registry, err := NewToolRegistry(ToolFunc{ToolSpec: provider.ToolSpec{Name: "check"},
+		Run: func(_ context.Context, args json.RawMessage) (ToolResult, error) {
+			calls++
+			return ToolResult{Content: string(args)}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &eventProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{ID: "a", Name: "check", Arguments: []byte(`{"a":1,"b":2}`)}}}},
+		{{ToolCalls: []provider.ToolCall{{ID: "b", Name: "check", Arguments: []byte(`{"b":2,"a":1}`)}}}},
+		{{ToolCalls: []provider.ToolCall{{ID: "c", Name: "check", Arguments: []byte(`{"a":3}`)}}}},
+	}}
+	work := Agent{Provider: p, Tools: registry, Drive: true,
+		Progress: func(context.Context, []provider.Message) (string, bool, error) {
+			return "Open check", calls < 2, nil
+		}}
+	if _, err := work.RunTurn(context.Background(), nil, "finish"); err != nil || calls != 2 ||
+		!strings.Contains(p.requests[2].Messages[0].Content, "Choose a different action") {
+		t.Fatalf("did not recover from duplicate action: calls=%d err=%v", calls, err)
 	}
 }
 

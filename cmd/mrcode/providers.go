@@ -102,7 +102,7 @@ func (m *model) saveProvider() error {
 	if m.stateDir == "" {
 		return nil
 	}
-	data, err := json.Marshal(providerProfile{BaseURL: m.baseURL, Model: m.modelName, ReviewModel: m.reviewModel, Protocol: m.protocol})
+	data, err := json.Marshal(providerProfile{BaseURL: m.baseURL, Model: m.modelName, ReviewModel: m.reviewModel, Protocol: m.protocol, Judges: strings.Join(m.judgeModels, "\n"), CoderModel: m.coderModel, Specialists: m.specialists})
 	if err != nil {
 		return err
 	}
@@ -118,7 +118,8 @@ func (m *model) startupProvider() providerProfile {
 	if override := firstEnv("MR_CODE_BASE_URL", "OPENAI_BASE_URL"); override != "" {
 		if strings.TrimRight(override, "/") != strings.TrimRight(profile.BaseURL, "/") {
 			profile.Model = ""
-			profile.ReviewModel, profile.Protocol = "", ""
+			profile.ReviewModel, profile.Protocol, profile.Judges = "", "", ""
+			profile.CoderModel, profile.Specialists = "", nil
 		}
 		profile.BaseURL = override
 	}

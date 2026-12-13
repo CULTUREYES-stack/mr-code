@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -506,6 +508,10 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 		}
 		return m, nil
 	case "helper":
+		if m.coderModel != "" {
+			m.addBlock("notice", "Orchestra", "Send the task to Main or use /work. Main delegates through the locked blueprint.")
+			return m, nil
+		}
 		if len(parts) < 3 {
 			m.addBlock("notice", "Helper", "Use /helper <model-id> <task> to start a sub-agent for a specific piece of work.")
 			return m, nil
@@ -518,14 +524,85 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 		task := strings.Join(parts[2:], " ")
 		m.addBlock("notice", "Helper started", modelID+" · "+task)
 		return m, m.startHelper(modelID, task)
-	case "judge", "team":
+	case "orchestra", "specialist":
+		if m.busy || m.workerRunning || m.client == nil {
+			m.addBlock("notice", "Orchestra", "Finish the current turn and connect a provider before changing roles.")
+			return m, nil
+		}
+		if command == "orchestra" && len(parts) == 1 || command == "specialist" && len(parts) == 2 {
+			return m, m.pickModelFor(text)
+		}
+		previousCoder, previousSpecialists := m.coderModel, m.specialists
+		var status string
+		if command == "orchestra" {
+			if len(parts) != 2 {
+				m.addBlock("notice", "Orchestra", "Use /orchestra <coder-model-id> to enable Orchestra, /orchestra off to disable, and /team to see the roles.")
+				return m, nil
+			}
+			m.coderModel = parts[1]
+			status = "Main: " + m.modelName + "\nCoder: " + m.coderModel + "\nUse /work after the blueprint is locked."
+			if parts[1] == "off" {
+				m.coderModel = ""
+				status = "Orchestra off."
+			}
+		} else {
+			if len(parts) != 3 {
+				m.addBlock("notice", "Specialist", "Use /specialist <role> <model-id> to assign a role, or /specialist <role> off to remove it.")
+				return m, nil
+			}
+			m.specialists = maps.Clone(m.specialists)
+			if m.specialists == nil {
+				m.specialists = make(map[string]string)
+			}
+			if parts[2] == "off" {
+				delete(m.specialists, parts[1])
+				status = "Removed specialist " + parts[1] + "."
+			} else {
+				m.specialists[parts[1]] = parts[2]
+				status = "Specialist " + parts[1] + " uses " + parts[2] + "."
+			}
+		}
+		if err := m.saveProvider(); err != nil {
+			m.coderModel, m.specialists = previousCoder, previousSpecialists
+			status = err.Error()
+		}
+		m.addBlock("notice", "Orchestra", status)
+		return m, nil
+	case "advisor", "judge", "team":
 		if command == "team" {
+			if len(parts) == 1 && m.client != nil && !m.busy && !m.workerRunning {
+				coder := m.coderModel
+				if coder == "" {
+					coder = "Main handles edits"
+				}
+				m.extensionChoices = []extensionChoice{
+					{name: "Main", detail: m.modelName, action: "/model"},
+					{name: "Coder", detail: coder, action: "/orchestra"},
+					{name: "Add advisor", detail: strings.Join(m.judgeModels, ", "), action: "/advisor"},
+				}
+				for _, name := range slices.Sorted(maps.Keys(m.specialists)) {
+					m.extensionChoices = append(m.extensionChoices, extensionChoice{name: "Specialist " + name, detail: m.specialists[name], action: "/specialist " + name})
+				}
+				if m.coderModel != "" {
+					m.extensionChoices = append(m.extensionChoices, extensionChoice{name: "Use Main for edits", detail: "Remove the dedicated Coder", action: "/orchestra off"})
+				}
+				if len(m.judgeModels) > 0 {
+					m.extensionChoices = append(m.extensionChoices, extensionChoice{name: "Clear advisors", detail: "Remove advisor assignments", action: "/advisor off"})
+				}
+				return m, m.enterPicker(6)
+			}
 			msg := "Worker: " + m.modelName
+			if m.coderModel != "" {
+				msg = "Folder: " + m.root + "\nMain: " + m.modelName + "\nCoder: " + m.coderModel
+			}
+			for _, name := range slices.Sorted(maps.Keys(m.specialists)) {
+				msg += "\nSpecialist " + name + ": " + m.specialists[name]
+			}
 			if len(m.judgeModels) == 0 {
-				msg += "\nNo judges active. Use /judge <model-id> to add one."
+				msg += "\nNo advisors active. Use /advisor <model-id> to add one."
 			} else {
 				for _, j := range m.judgeModels {
-					msg += "\nJudge: " + j
+					msg += "\nAdvisor: " + j
 				}
 			}
 			m.addBlock("notice", "Team", msg)
@@ -536,31 +613,42 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 			return m, nil
 		}
 		if len(parts) == 1 {
-			m.addBlock("notice", "Judge", "Use /judge <model-id> to add a judge, or /judge off to remove all judges.")
-			return m, nil
+			return m, m.pickModelFor("/advisor")
 		}
 		if parts[1] == "off" {
+			previous := m.judgeModels
 			m.judgeModels = nil
-			m.addBlock("notice", "Judge", "All judges removed.")
+			if err := m.saveProvider(); err != nil {
+				m.judgeModels = previous
+				m.addBlock("notice", "Advisor", err.Error())
+			} else {
+				m.addBlock("notice", "Advisor", "All advisors removed.")
+			}
 			return m, nil
 		}
 		modelID := strings.Join(parts[1:], " ")
 		if m.modelName == "" {
-			m.addBlock("notice", "Judge", "Set a worker model first with /model <id>.")
+			m.addBlock("notice", "Advisor", "Set a worker model first with /model <id>.")
 			return m, nil
 		}
 		if modelID == m.modelName {
-			m.addBlock("notice", "Judge", "The judge model must be different from the worker.")
+			m.addBlock("notice", "Advisor", "The advisor model must be different from the worker.")
 			return m, nil
 		}
 		for _, existing := range m.judgeModels {
 			if existing == modelID {
-				m.addBlock("notice", "Judge", modelID+" is already a judge.")
+				m.addBlock("notice", "Advisor", modelID+" is already an advisor.")
 				return m, nil
 			}
 		}
+		previous := m.judgeModels
 		m.judgeModels = append(m.judgeModels, modelID)
-		m.addBlock("notice", "Judge", "Added judge: "+modelID+"\n"+fmt.Sprintf("%d judge(s) active. The team will judge after each tool action.", len(m.judgeModels)))
+		if err := m.saveProvider(); err != nil {
+			m.judgeModels = previous
+			m.addBlock("notice", "Advisor", err.Error())
+			return m, nil
+		}
+		m.addBlock("notice", "Advisor", "Added advisor: "+modelID)
 		return m, nil
 	case "mode":
 		switch {

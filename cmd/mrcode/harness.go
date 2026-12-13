@@ -103,13 +103,15 @@ func (m *model) hydrateHarness() string {
 // spillArtifact saves an oversized tool output inside the project's harness and
 // returns a short pointer the model can page with read_file. Nothing is lost.
 func (m *model) spillArtifact(content string) (string, error) {
-	dir := filepath.Join(m.root, ".mrcode", "artifacts")
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	name := fmt.Sprintf("output-%x.txt", sha256.Sum256([]byte(content)))
+	rel := filepath.Join(".mrcode", "artifacts", name)
+	path := filepath.Join(m.root, rel)
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if err := writeState(path, []byte(content), true); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	} else if err != nil {
 		return "", err
 	}
-	name := fmt.Sprintf("output-%d.txt", time.Now().UnixNano())
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
-		return "", err
-	}
-	return filepath.ToSlash(filepath.Join(".mrcode", "artifacts", name)), nil
+	return filepath.ToSlash(rel), nil
 }

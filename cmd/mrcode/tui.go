@@ -51,6 +51,10 @@ func (m *model) approvalView(width int) string {
 	start := m.approvalOffset
 	end := min(len(lines), start+page)
 	var facts []string
+	if (m.coderModel != "" || m.orchestraRole != "") && m.busy {
+		role, model := m.activeOrchestraRole()
+		facts = append(facts, role+" · "+ansi.Strip(model), "Folder "+ansi.Strip(m.root))
+	}
 	if m.pending.scope != "" {
 		facts = append(facts, "Touches: "+m.pending.scope)
 	}
@@ -79,6 +83,8 @@ func (a *approvalMsg) title() string {
 		return "Change a file"
 	case "run command":
 		return "Run a command"
+	case "assign model":
+		return "Assign a model"
 	case "web":
 		return "Reach the network"
 	case "mcp":

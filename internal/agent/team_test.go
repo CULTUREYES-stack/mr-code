@@ -9,11 +9,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
-// TestJudgeStopReachesTheWorker covers the difference between a comment and a
-// judge: when a judge says stop, the worker is told why before it continues.
-// The old code fired the judges into the dark, so the stop arrived after the
-// worker had already moved on.
-func TestJudgeStopReachesTheWorker(t *testing.T) {
+func TestAdvisorFindingReachesTheWorker(t *testing.T) {
 	registry, err := NewToolRegistry(ToolFunc{
 		ToolSpec: provider.ToolSpec{Name: "verify", Parameters: map[string]string{"type": "object"}},
 		Run:      func(context.Context, json.RawMessage) (ToolResult, error) { return ToolResult{Content: "ok"}, nil },
@@ -38,10 +34,10 @@ func TestJudgeStopReachesTheWorker(t *testing.T) {
 	if _, err := RunTeam(context.Background(), team, nil, "go"); err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 1 || events[0].Kind != "stop" {
-		t.Fatalf("the stop never reached the owner: %+v", events)
+	if len(events) != 2 || events[0].Kind != "start" || events[1].Kind != "say" {
+		t.Fatalf("the advice never reached the owner: %+v", events)
 	}
-	if !strings.Contains(events[0].Text, "receipts") {
-		t.Fatalf("the stop carried no reason: %q", events[0].Text)
+	if !strings.Contains(events[1].Text, "receipts") {
+		t.Fatalf("the advice carried no reason: %q", events[1].Text)
 	}
 }

@@ -63,6 +63,40 @@ func TestSilentProviderTimesOutAndCanBeRetried(t *testing.T) {
 	}
 }
 
+func TestWaitingTurnCanOutlastTransportIdleSettingAndStillCancel(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		time.Sleep(120 * time.Millisecond)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush()
+		time.Sleep(120 * time.Millisecond)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ready\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	client, err := New(Config{BaseURL: server.URL, Model: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.idleTimeout = 40 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := client.Stream(ctx, provider.Request{WaitForModel: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	event, err := stream.Next(ctx)
+	if err != nil || event.TextDelta != "ready" {
+		t.Fatalf("a long wait lost the model response: %+v, %v", event, err)
+	}
+	cancel()
+	if _, err := stream.Next(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stop did not interrupt the waiting turn: %v", err)
+	}
+}
+
 func TestStreamRequiresACompletionSignal(t *testing.T) {
 	for _, tc := range []struct {
 		name, ending string

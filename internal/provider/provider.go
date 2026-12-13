@@ -26,13 +26,14 @@ type Replay struct {
 }
 
 type Execution struct {
-	At        string `json:"at,omitempty"`
-	Command   string `json:"command"`
-	Status    string `json:"status"`
-	ExitCode  *int   `json:"exit_code,omitempty"`
-	Workspace string `json:"workspace,omitempty"`
-	Plan      string `json:"plan,omitempty"`
-	Task      string `json:"task,omitempty"`
+	At           string `json:"at,omitempty"`
+	Command      string `json:"command"`
+	Status       string `json:"status"`
+	ExitCode     *int   `json:"exit_code,omitempty"`
+	Workspace    string `json:"workspace,omitempty"`
+	Plan         string `json:"plan,omitempty"`
+	Task         string `json:"task,omitempty"`
+	ProofVersion int    `json:"proof_version,omitempty"`
 }
 
 type ToolCall struct {
@@ -52,6 +53,8 @@ type Request struct {
 	Model    string
 	Messages []Message
 	Tools    []ToolSpec
+	// WaitForModel leaves provider waits under the caller's cancellation.
+	WaitForModel bool
 }
 
 // DeepSeekTrailer starts an internal classification suffix occasionally sent as text.

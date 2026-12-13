@@ -34,6 +34,7 @@ type transcriptBlock struct {
 	kind, title, body       string
 	toolID, toolState       string
 	toolName                string
+	actor                   string
 	groupOpen, foldedInFull bool
 	open                    bool
 	// detail is what the step actually did, shown when it is opened: the exact
@@ -65,6 +66,7 @@ type turnDoneMsg struct {
 	taskStatus string
 	jobStep    string
 	shell      bool
+	openPlan   bool
 }
 
 type judgeEventMsg struct{ event agent.JudgeEvent }
@@ -82,6 +84,10 @@ type approvalMsg struct {
 	irreversible bool
 }
 type approvalDoneMsg struct{ approved bool }
+type orchestraProofMsg struct {
+	board taskBoard
+	turn  time.Time
+}
 
 // commandFromArgs reads the command out of a run_command call.
 func commandFromArgs(raw json.RawMessage) (string, bool) {
@@ -150,7 +156,9 @@ var slashCommands = []slashCommand{
 	{"proof", "Show recorded command outcomes for this workspace"},
 	{"plan", "Draft a plan with acceptance checks before building"},
 	{"work", "Start or resume a job against the locked blueprint"},
-	{"judge", "Add a judge model to catch drift, or /judge off to disable"},
+	{"advisor", "Add a read-only model to help after a failure"},
+	{"orchestra", "Choose a Coder model for Orchestra, or turn it off"},
+	{"specialist", "Assign a read-only model to a named specialty"},
 	{"team", "Show which models are active in the team"},
 	{"helper", "Start a sub-agent with /helper <model-id> <task>"},
 	{"tab", "Switch tabs: /tab new, /tab <n>, /tab close, or /tabs to list"},
@@ -208,6 +216,7 @@ type model struct {
 	catalogUpdated             time.Time
 	modelPickerStage           int
 	modelPickerIndex           int
+	pickerAssignment           string
 	extensionChoices           []extensionChoice
 	extensionInput             textinput.Model
 	extensionEditing           bool
@@ -247,6 +256,8 @@ type model struct {
 	screen                     string
 	autoMode                   bool
 	judgeModels                []string
+	coderModel                 string
+	specialists                map[string]string
 	tabs                       []tabContext
 	tabIndex                   int
 	queued                     []string
@@ -265,6 +276,10 @@ type model struct {
 	activityMode               string
 	specReview                 bool
 	phaseStarted               time.Time
+	modelRetry                 string
+	orchestraRole              string
+	orchestraModel             string
+	turnStopped                bool
 	blocks                     []transcriptBlock
 	commandMatches             []slashCommand
 	fileMatches                []string
@@ -365,6 +380,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	defer func() {
 		if m.busy && (m.turnPhase() != previousPhase || m.turnStarted != previousTurn) {
 			m.phaseStarted = time.Now()
+		}
+		if m.busy && m.turnStarted != previousTurn {
+			m.turnStopped = false
+			m.modelRetry = ""
+			m.orchestraRole, m.orchestraModel = "", ""
 		}
 	}()
 	defer func() {
@@ -503,6 +523,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if msg.switchProvider {
 			if strings.TrimRight(msg.config.BaseURL, "/") != m.baseURL || msg.config.Protocol != m.protocol {
 				m.reviewModel = ""
+				m.judgeModels = nil
+				m.coderModel, m.specialists = "", nil
 			}
 			m.client, m.baseURL, m.modelName = msg.client, strings.TrimRight(msg.config.BaseURL, "/"), msg.config.Model
 			m.apiKey, m.protocol = msg.config.APIKey, msg.config.Protocol
@@ -565,22 +587,39 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.extensionInput.Width = max(1, msg.Width-8)
 		m.refreshTranscript()
 		return m, nil
-	case helperMsg:
-		if msg.err != nil {
-			m.addBlock("notice", "Helper "+msg.id, "Failed: "+msg.err.Error())
-		} else {
-			m.addBlock("notice", "Helper "+msg.model, msg.result)
-		}
-		return m, nil
+
 	case judgeEventMsg:
+		if msg.event.Role != "" {
+			m.addBlock("notice", msg.event.Role+" · "+msg.event.Model, msg.event.Text)
+			m.orchestraRole, m.orchestraModel = "Main", m.modelName
+			m.lastPromptTokens = 0
+			m.status = "Waiting for model · Esc cancels"
+			if msg.event.Kind == "start" {
+				m.orchestraRole, _, _ = strings.Cut(msg.event.Role, " · ")
+				m.orchestraModel = msg.event.Model
+			}
+			if msg.event.Kind == "verify" {
+				m.status = "Running locked check · Esc cancels"
+			}
+			m.phaseStarted = time.Now()
+			return m, m.waitStream()
+		}
 		prefix := "■"
 		if msg.event.Kind == "say" {
 			prefix = "●"
 		}
 		title := fmt.Sprintf("%s %s (%s)", prefix, msg.event.Model, msg.event.Kind)
 		m.addBlock("notice", title, msg.event.Text)
-		if msg.event.Kind == "stop" {
-			m.status = "Judge stopped the work"
+		switch msg.event.Kind {
+		case "start":
+			m.status = "Waiting for review · Esc cancels"
+		case "ok", "say", "error":
+			m.status = "Waiting for model · Esc cancels"
+		}
+		return m, m.waitStream()
+	case orchestraProofMsg:
+		if m.blueprintLocked && msg.turn == m.turnStarted && msg.board.SpecID == m.readSpec().ID && msg.board.WorkspaceID != "" {
+			m.board = msg.board
 		}
 		return m, nil
 	case streamMsg:
@@ -606,6 +645,13 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			event.text = chunks.String()
 		}
 		m.handleEvent(event)
+		if m.coderModel != "" && m.blueprintLocked && event.kind == "result" && event.call.Name == "run_command" && strings.HasPrefix(event.call.ID, "orchestra-") {
+			turn := m.turnStarted
+			return m, tea.Batch(m.waitStream(), func() tea.Msg {
+				board, _ := m.evaluateSpec(context.Background(), m.readSpec())
+				return orchestraProofMsg{board: board, turn: turn}
+			})
+		}
 		return m, m.waitStream()
 	case tickMsg:
 		return m, m.handleTick()
@@ -683,11 +729,18 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, waitApproval(m.approvalQueue)
 	case workerDoneMsg:
 		m.workerRunning = false
+		m.turnStopped = msg.err != nil
 		m.status = m.board.Summary()
-		m.addBlock("notice", "Work", m.status)
+		if msg.err != nil {
+			m.addBlock("notice", "Worker stopped", friendlyError(msg.err))
+		} else {
+			m.addBlock("notice", "Work", m.status)
+		}
 		return m, nil
 	case turnDoneMsg:
 		m.busy = false
+		m.modelRetry = ""
+		m.turnStopped = msg.err != nil || msg.turn.NeedsOwner
 		m.reviewing = false
 		m.cancelTurn = nil
 		m.cancelRequested = false
@@ -736,7 +789,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.draftReady = true
 				if card, err := m.buildSpecCard(); err == nil {
 					m.specCard = &card
-					m.specReview = false
+					m.specReview = msg.openPlan && len(m.queued) == 0
 					m.approvalOffset = 0
 				}
 			}
@@ -769,9 +822,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.workerRunning = false
 				m.addBlock("notice", "Worker paused", "An owner decision is needed. See the message above.")
 			default:
-				if cmd := m.workerStepCmd(); cmd != nil {
-					return m, tea.Batch(m.waitStream(), cmd)
-				}
+				m.workerRunning = false
+				m.addBlock("notice", "Worker paused", "An acceptance check is still open. Use /work to continue.")
 			}
 		} else if m.workerRunning && !errors.Is(msg.err, context.Canceled) {
 			// A failed turn must not leave the worker marked as running: it would
@@ -779,7 +831,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.workerRunning = false
 			m.addBlock("notice", "Worker paused", "The step failed: "+friendlyError(msg.err)+"\nNothing is lost. /work starts again from the next open task once the cause is fixed.")
 		}
-		if msg.err == nil {
+		if msg.err == nil && !m.planReviewOpen() {
 			if cmd := m.sendQueued(); cmd != nil {
 				return m, tea.Batch(m.waitStream(), cmd)
 			}
@@ -801,13 +853,16 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				return m, nil
 
 			case "y", "Y", "enter":
+				if m.busy {
+					return m, nil
+				}
 				if err := m.approveSpec(m.specCard.blueprint, false); err != nil {
 					m.addBlock("notice", "Spec", err.Error())
 					return m, nil
 				}
 				m.specCard = nil
-				m.addBlock("notice", "Spec approved", "Saved and locked. Nothing has started yet: use /work to begin the first task.")
-				return m, nil
+				m.addBlock("notice", "Spec approved", "Saved and locked. Starting from the first open check.")
+				return m, m.startWorker()
 			case "n", "N", "esc":
 				m.specReview = false
 				return m, nil
@@ -1189,6 +1244,17 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 }
 func (m *model) handleEvent(e uiEvent) {
 	switch e.kind {
+	case "response":
+		m.streamBlock = 0
+		m.modelRetry = ""
+		if !strings.HasPrefix(m.status, "Reworking") {
+			m.status = "Waiting for model · Esc cancels"
+		}
+	case "retry":
+		m.modelRetry = e.text
+		m.status = "Waiting to retry · Esc cancels"
+	case "recovery":
+		m.status = "Reworking next step · Esc cancels"
 	case "reset":
 		if m.streamBlock > 0 && m.streamBlock <= len(m.blocks) {
 			m.blocks = append(m.blocks[:m.streamBlock-1], m.blocks[m.streamBlock:]...)
@@ -1196,6 +1262,7 @@ func (m *model) handleEvent(e uiEvent) {
 		m.streamBlock = 0
 		m.status = "Stream stalled · retrying"
 	case "text":
+		m.modelRetry = ""
 		// The first words of a reply are how the model understood the request.
 		// Pin them in the header, so the owner can correct a wrong reading before
 		// any file is touched.
@@ -1217,6 +1284,9 @@ func (m *model) handleEvent(e uiEvent) {
 		}
 		if m.streamBlock == 0 {
 			title := "Mr. Code"
+			if m.coderModel != "" {
+				title = "Main · " + m.modelName
+			}
 			if m.reviewing {
 				title = "Review"
 				if m.reviewModel != "" {
@@ -1230,13 +1300,20 @@ func (m *model) handleEvent(e uiEvent) {
 		m.apiStatus = "Connected"
 		m.status = "Writing · Esc cancels"
 	case "tool":
+		m.modelRetry = ""
 		m.streamBlock = 0
 		toolTitle := m.mcpDisplay(e.call.Name)
 		if _, isMCP := m.mcpLabels[e.call.Name]; !isMCP {
 			// Readable: the command or the file, never the raw arguments.
 			toolTitle = stepTitle(e.call.Name, e.call.Arguments)
 		}
-		m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: toolTitle, toolID: e.call.ID, toolName: e.call.Name, detail: toolDetail(e.call.Name, e.call.Arguments), toolState: "Running", at: time.Now(), started: time.Now()})
+		block := transcriptBlock{kind: "tool", title: toolTitle, toolID: e.call.ID, toolName: e.call.Name, detail: toolDetail(e.call.Name, e.call.Arguments), toolState: "Running", at: time.Now(), started: time.Now()}
+		if m.coderModel != "" || m.orchestraRole != "" {
+			role, model := m.activeOrchestraRole()
+			block.title = role + " · " + toolTitle
+			block.actor = role + " · " + ansi.Strip(model) + "\nFolder " + ansi.Strip(m.root)
+		}
+		m.blocks = append(m.blocks, block)
 		m.apiStatus = "Connected"
 		m.status = "Running " + m.mcpDisplay(e.call.Name)
 	case "output", "result":
@@ -1378,7 +1455,16 @@ func toolArgs(raw json.RawMessage) string {
 }
 
 func friendlyError(err error) string {
+	if errors.Is(err, agent.ErrModelContext) {
+		return "The model ran out of room even after shortening the conversation. Use /model to choose one that can hold more. Saved work stays available."
+	}
+	if errors.Is(err, agent.ErrEmptyModelReply) {
+		return "The model sent no reply after retrying. Try again or choose another model with /model."
+	}
 	s := err.Error()
+	if strings.Contains(s, "provider stopped before completing the response: length") {
+		return "The model hit its reply length limit before finishing. Ask for a shorter part or try another model."
+	}
 	l := strings.ToLower(s)
 	if strings.Contains(s, "HTTP 401") || strings.Contains(l, "unauthorized") {
 		return "Authentication failed. Check provider endpoint and API key; the key is not shown."

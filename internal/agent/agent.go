@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,20 +16,15 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
-// defaultMaxToolRounds caps a turn when no limit is set, so a model making
-// novel tool calls each round cannot loop forever and burn tokens.
-const defaultMaxToolRounds = 200
-
 var ErrTurnLimit = errors.New("agent reached the maximum tool-call rounds")
+var ErrModelContext = errors.New("the model cannot fit the remaining request")
+var ErrEmptyModelReply = errors.New("the model ended its reply without sending any text or tool calls")
 
-// maxStreamRetries re-opens a stalled/dropped model stream before surfacing an error.
+// maxStreamRetries caps retries on ordinary chat. Locked work waits for a recoverable provider.
 const maxStreamRetries = 2
 
-// snip is how many bytes survive at each end of a trimmed tool result.
-const snip = 2 << 10
-
 func streamBackoff(attempt int) time.Duration {
-	return time.Duration(600*(attempt+1)) * time.Millisecond
+	return time.Duration(600*min(attempt+1, 25)) * time.Millisecond
 }
 
 // retryableStreamErr reports whether a stream failure is a transient stall/drop
@@ -37,7 +33,7 @@ func retryableStreamErr(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, provider.ErrTransient) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.Is(err, provider.ErrTransient) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, ErrEmptyModelReply) {
 		return true
 	}
 	var ne net.Error
@@ -45,8 +41,21 @@ func retryableStreamErr(err error) bool {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
-	for _, needle := range []string{"connection reset", "broken pipe", "stopped responding", "unexpected eof", "timeout", "temporarily unavailable"} {
+	for _, needle := range []string{"connection reset", "broken pipe", "stopped responding", "unexpected eof", "timeout", "temporarily unavailable", "http 502", "http 503", "http 504"} {
 		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func modelContextError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	for _, reason := range []string{"context_length_exceeded", "context_window_exceeded", "maximum context length", "context length exceeded", "context window exceeded", "prompt is too long", "input is too long", "input too long"} {
+		if strings.Contains(message, reason) {
 			return true
 		}
 	}
@@ -76,6 +85,13 @@ func (t ToolFunc) Call(ctx context.Context, args json.RawMessage) (ToolResult, e
 }
 
 type ToolRegistry struct{ tools map[string]Tool }
+
+func (r *ToolRegistry) Lookup(name string) Tool {
+	if r == nil {
+		return nil
+	}
+	return r.tools[name]
+}
 
 func NewToolRegistry(tools ...Tool) (*ToolRegistry, error) {
 	r := &ToolRegistry{tools: make(map[string]Tool, len(tools))}
@@ -124,10 +140,20 @@ type Agent struct {
 	RecordExecution func(provider.Execution) error
 	Drive           bool
 	ContextBytes    int
+	WaitForModel    bool
 	Checkpoint      func([]provider.Message) error
 	Steer           <-chan string
 	OnText          func(string)
 	OnReset         func()
+	OnResponse      func()
+	OnRecovery      func()
+	OnRetry         func(string, int)
+	AllowEmptyReply bool
+	StartWork       func(provider.ToolCall) bool
+	ToolContext     func(context.Context, provider.ToolCall) context.Context
+	BeforeTool      func(context.Context, provider.ToolCall) error
+	AfterTool       func(context.Context, provider.ToolCall, *ToolResult) error
+	CheckResponse   func(string) error
 	OnToolCall      func(provider.ToolCall)
 	OnToolResult    func(provider.ToolCall, ToolResult, error)
 	OnUsage         func(provider.Usage)
@@ -165,21 +191,35 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	if err := save(); err != nil {
 		return result, err
 	}
-	var previousBatch string
-	const maxProtocolCorrections = 2
-	protocolCorrections := 0
+	var previousProgress string
+	var attempted map[[sha256.Size]byte]string
+	managed := a.Drive || a.CheckResponse != nil
+	var lastProblem string
+	recoveryAttempt := 0
+	budgetBytes := a.ContextBytes
+	recoverWork := func(problem string) string {
+		if a.OnRecovery != nil {
+			a.OnRecovery()
+		}
+		if problem != lastProblem {
+			lastProblem, recoveryAttempt = problem, 0
+		}
+		recoveryAttempt++
+		return fmt.Sprintf("\n\nRecovery attempt %d. What happened: %s\nAddress that specific result using the current proof and actual tool output. Keep work already recorded. If an owner decision is required, state the exact decision as NEEDS_OWNER:.", recoveryAttempt, problem)
+	}
 	deepSeek := strings.Contains(strings.ToLower(a.Model), "deepseek")
 	correctionNote := ""
 	maxRounds := a.MaxToolRounds
-	if maxRounds <= 0 && !a.Drive {
-		maxRounds = defaultMaxToolRounds
+	if a.Drive {
+		maxRounds = 0
 	}
-	for round := 0; maxRounds <= 0 || round < maxRounds; round++ {
+	for round := 0; a.Drive || maxRounds <= 0 || round < maxRounds; round++ {
 		if err := ctx.Err(); err != nil {
 			result.Messages = messages
 			return result, err
 		}
 		if len(a.Steer) > 0 {
+			attempted = nil
 			for len(a.Steer) > 0 {
 				messages = append(messages, provider.Message{Role: "user", Content: <-a.Steer})
 			}
@@ -189,8 +229,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		}
 		var request []provider.Message
 		instructions := a.Instructions
+		progress := ""
 		if a.Progress != nil {
-			progress, pending, err := a.Progress(ctx, messages)
+			var pending bool
+			var err error
+			progress, pending, err = a.Progress(ctx, messages)
 			if err != nil {
 				return result, err
 			}
@@ -199,9 +242,10 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			instructions += progress
 		}
-		// The correction travels with the next request, so the model sees what
-		// arrived wrongly and how to send it correctly.
 		instructions += correctionNote
+		if a.OnResponse != nil {
+			a.OnResponse()
+		}
 		correctionNote = ""
 
 		calls := map[int]*provider.ToolCall{}
@@ -209,10 +253,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		var text, finish string
 		var replay *provider.Replay
 		var readErr error
-		for attempt := 0; ; attempt++ {
+		networkRetries, contextRetries := 0, 0
+		for {
 			if request == nil {
-				if a.ContextBytes > 0 {
-					budget := max(1, a.ContextBytes-len(instructions))
+				if budgetBytes > 0 {
+					budget := max(1, budgetBytes-len(instructions))
 					// Cut only at instruction boundaries, so a tool call keeps its result.
 					// The newest instruction always stays: a request without the task asks
 					// the model to work on nothing.
@@ -240,68 +285,42 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 						start = i
 					}
 					request = append([]provider.Message(nil), messages[start:]...)
-					// One turn can still be too large. Shorten the longest results in
-					// place, keeping the instruction and the call/result pairing.
-					size = 0
-					for _, message := range request {
-						size += len(message.Content)
-						for _, call := range message.ToolCalls {
-							size += len(call.Name) + len(call.Arguments)
-						}
-						if message.Replay != nil {
-							for _, item := range message.Replay.Items {
-								size += len(item)
-							}
-						}
-					}
-					// Share what is left evenly across the results and hold each result to
-					// its share. The instruction and the call/result pairing stay whole.
-					for pass := 0; size > budget && pass < 8; pass++ {
-						results, fixed := 0, 0
-						for _, message := range request {
-							if message.Role == "tool" {
-								results++
-								continue
-							}
-							fixed += len(message.Content)
-							for _, call := range message.ToolCalls {
-								fixed += len(call.Name) + len(call.Arguments)
-							}
-						}
-						if results == 0 || fixed >= budget {
-							break
-						}
-						share := (budget - fixed) / results
-						if share > 2*snip {
-							share = 2 * snip
-						}
-						size = fixed
-						for i := range request {
-							if request[i].Role != "tool" {
-								continue
-							}
-							content := request[i].Content
-							if len(content) > share {
-								omitted := len(content) - share
-								note := fmt.Sprintf("\n[%d bytes omitted; read a line range or narrow the search]\n", omitted)
-								body := max(0, share-len(note))
-								content = strings.TrimSpace(content[:body/2]) + note + strings.TrimSpace(content[len(content)-(body-body/2):])
-							}
-							request[i].Content = content
-							size += len(content)
-						}
-					}
+
 				} else {
 					request = messages
 				}
 				if instructions != "" {
 					request = append([]provider.Message{{Role: "system", Content: instructions}}, request...)
 				}
-				request = a.offloadOversized(request)
+				requestAgent := *a
+				requestAgent.ContextBytes = budgetBytes
+				request = requestAgent.offloadOversized(request)
+				if budgetBytes > 0 && requestBytes(request) > budgetBytes {
+					request = append([]provider.Message(nil), request...)
+					fixed, outputs := 0, 0
+					for _, message := range request {
+						if message.Role == "tool" && !strings.HasPrefix(message.Content, "[full output saved to ") {
+							outputs++
+						} else {
+							fixed += requestBytes([]provider.Message{message})
+						}
+					}
+					if outputs > 0 {
+						share := max(0, budgetBytes-fixed) / outputs
+						for i, message := range request {
+							if message.Role == "tool" && len(message.Content) > share && !strings.HasPrefix(message.Content, "[full output saved to ") {
+								note := "[output shortened; full result remains in the session]"
+								n := min(share, len(note))
+								keep := share - n
+								request[i].Content = message.Content[:keep/2] + note[:n] + message.Content[len(message.Content)-(keep-keep/2):]
+							}
+						}
+					}
+				}
 			}
 			calls, order, text, finish, replay = map[int]*provider.ToolCall{}, nil, "", "", nil
 			opened := false
-			stream, serr := a.Provider.Stream(ctx, provider.Request{Model: a.Model, Messages: request, Tools: a.Tools.Specs()})
+			stream, serr := a.Provider.Stream(ctx, provider.Request{Model: a.Model, Messages: request, Tools: a.Tools.Specs(), WaitForModel: a.WaitForModel})
 			if serr != nil {
 				readErr = serr
 			} else {
@@ -381,20 +400,31 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				}
 				_ = stream.Close()
 			}
-			if readErr == nil {
+			if readErr == nil && !a.AllowEmptyReply && strings.TrimSpace(text) == "" && len(order) == 0 &&
+				(finish == "" || finish == "stop" || finish == "tool_calls") {
+				readErr = ErrEmptyModelReply
+			}
+			if readErr == nil && finish != "context_limit" {
 				break
 			}
 
-			msg := strings.ToLower(readErr.Error())
-			if (strings.Contains(msg, "context_length_exceeded") || strings.Contains(msg, "maximum context length")) && a.ContextBytes > 8192 {
-				a.ContextBytes /= 2
+			if finish == "context_limit" || modelContextError(readErr) {
+				if budgetBytes <= 8192 {
+					return result, ErrModelContext
+				}
+				budgetBytes = max(8192, budgetBytes/2)
 				request = nil
+				contextRetries++
 				if a.OnReset != nil {
 					a.OnReset()
 				}
+				if a.OnRetry != nil {
+					a.OnRetry("context", contextRetries)
+				}
 				continue
 			}
-			if !retryableStreamErr(readErr) || attempt >= maxStreamRetries || ctx.Err() != nil {
+			emptyReply := errors.Is(readErr, ErrEmptyModelReply)
+			if !retryableStreamErr(readErr) || a.WaitForModel && emptyReply || ((!managed || emptyReply) && networkRetries >= maxStreamRetries) || ctx.Err() != nil {
 				result.Messages = messages
 				if !opened {
 					return result, fmt.Errorf("start model stream: %w", readErr)
@@ -404,14 +434,29 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			if a.OnReset != nil {
 				a.OnReset()
 			}
+			reason := "connection"
+			if emptyReply {
+				reason = "empty"
+			}
+			if a.OnRetry != nil {
+				a.OnRetry(reason, networkRetries+1)
+			}
+			delay := streamBackoff(networkRetries)
+			networkRetries++
 			select {
-			case <-time.After(streamBackoff(attempt)):
+			case <-time.After(delay):
 			case <-ctx.Done():
 				result.Messages = messages
 				return result, fmt.Errorf("read model stream: %w", readErr)
 			}
 		}
-		result.AssistantText += text
+		if finish == "length" && managed {
+			if a.OnReset != nil {
+				a.OnReset()
+			}
+			correctionNote = recoverWork("The provider cut off the response at its output limit. Send a single short tool call or a brief owner question.")
+			continue
+		}
 		if finish == "length" || finish == "content_filter" {
 			messages = append(messages, provider.Message{Role: "assistant", Content: text + "\n\n[Provider stopped before completing the response: " + finish + "]"})
 			if err := save(); err != nil {
@@ -419,12 +464,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			return result, fmt.Errorf("provider stopped before completing the response: %s", finish)
 		}
-		// The driver's job is not to declare a fault and stop. It knows the
-		// protocol; the model got it wrong; it says what was wrong and the model
-		// tries again. That is a correction with a fact in it, not a nudge: it
-		// never says "please continue", it says exactly what arrived and how to
-		// send it. A model that cannot follow it twice is stopped, because
-		// retrying forever burns the owner's money.
+
 		var fault string
 		if len(order) == 0 {
 			if name, ok := writtenToolCall(text); ok {
@@ -433,41 +473,39 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				fault = fmt.Sprintf("you reported that you %s, but no tool ran, so nothing happened. Do the work with the tools; a file is only written when write_file is called.", claim)
 			}
 		}
+		if fault == "" && len(order) == 0 && a.CheckResponse != nil {
+			if err := a.CheckResponse(text); err != nil {
+				fault = err.Error()
+			}
+		}
 		if fault != "" {
-			messages = append(messages, provider.Message{Role: "assistant", Content: text, Replay: replay})
-			if err := save(); err != nil {
-				return result, err
+			if a.OnReset != nil {
+				a.OnReset()
 			}
-			// Checking the protocol is not a spec rule: it applies to every run,
-			// locked or not. A fault is corrected wherever it happens.
-			if protocolCorrections >= maxProtocolCorrections {
-				result.Messages = messages
-				return result, fmt.Errorf("%s Mr. Code corrected it twice and got the same fault, so the work stops here", fault)
-			}
-			protocolCorrections++
-			correctionNote = "\n\n" + fault
+			correctionNote = recoverWork(fault)
 			continue
 		}
-		protocolCorrections = 0
 		needsOwner := a.Drive && strings.HasPrefix(strings.TrimSpace(text), "NEEDS_OWNER:")
 		if len(order) == 0 || needsOwner {
-			result.NeedsOwner = needsOwner
+			if a.Drive && !needsOwner && a.Progress != nil {
+				gap, pending, err := a.Progress(ctx, messages)
+				if err != nil {
+					return result, err
+				}
+				if pending {
+					if a.OnReset != nil {
+						a.OnReset()
+					}
+					correctionNote = recoverWork("The response ended before the current task was proven. Use a standalone run_command with its exact check once the work is ready. Fix the cause of a failing check; never change what counts as proof.\n" + strings.TrimSpace(gap))
+					continue
+				}
+			}
+			result.NeedsOwner, result.AssistantText = needsOwner, text
 			messages = append(messages, provider.Message{Role: "assistant", Content: text, Replay: replay})
 			if err := save(); err != nil {
 				return result, err
 			}
-			if needsOwner || !a.Drive || a.Progress == nil {
-				return result, nil
-			}
-			gap, pending, err := a.Progress(ctx, messages)
-			if err != nil {
-				return result, err
-			}
-			if !pending {
-				return result, nil
-			}
-			correctionNote = "\n\nThe job is not complete. Still unproven:\n" + strings.TrimSpace(gap) + "\nRun the next locked check as a standalone run_command with exactly the listed command string, without extra flags, wrappers, or other commands. If the check fails, fix the cause and rerun the exact command. Act with tools; do not restate the plan."
-			continue
+			return result, nil
 		}
 		assistantCalls := make([]provider.ToolCall, 0, len(order))
 		for _, idx := range order {
@@ -478,24 +516,57 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				c.Arguments = json.RawMessage("{}")
 			}
 			if c.ID == "" || c.Name == "" || !json.Valid(c.Arguments) {
-				result.Messages = messages
-				return result, fmt.Errorf("provider returned incomplete tool call at index %d", idx)
+				if !managed {
+					return result, fmt.Errorf("provider returned incomplete tool call at index %d", idx)
+				}
+				correctionNote = recoverWork(fmt.Sprintf("The call at position %d was incomplete. Use a declared tool and send a complete JSON object.", idx+1))
+				break
 			}
 			assistantCalls = append(assistantCalls, *c)
 		}
+		if correctionNote != "" {
+			if a.OnReset != nil {
+				a.OnReset()
+			}
+			continue
+		}
+		if !a.Drive && a.StartWork != nil {
+			for _, call := range assistantCalls {
+				if a.StartWork(call) {
+					a.Drive, managed = true, true
+					correctionNote = recoverWork("This request will change the project. Start from the next open task in the locked plan and use its scope and check.")
+					break
+				}
+			}
+			if a.Drive {
+				if a.OnReset != nil {
+					a.OnReset()
+				}
+				continue
+			}
+		}
 		var batch strings.Builder
+		var signature [sha256.Size]byte
 		if a.Drive {
 			for _, call := range assistantCalls {
-				fmt.Fprintf(&batch, "%s:%s\n", call.Name, call.Arguments)
+				var arguments any
+				decoder := json.NewDecoder(bytes.NewReader(call.Arguments))
+				decoder.UseNumber()
+				_ = decoder.Decode(&arguments)
+				normalized, _ := json.Marshal(arguments)
+				fmt.Fprintf(&batch, "%s:%s\n", call.Name, normalized)
 			}
-			if previousBatch == batch.String() {
-				// The same actions again, with nothing changed between them, is a
-				// loop. Stop and say so; do not hand the model a line telling it
-				// to do better, which hides the loop from the owner.
-				return result, errors.New("the model repeated the same actions without a change in between; the work is stopped here, nothing was undone")
+			if attempted == nil || previousProgress != progress {
+				attempted = make(map[[sha256.Size]byte]string)
+				previousProgress = progress
 			}
-			previousBatch = batch.String()
+			signature = sha256.Sum256([]byte(batch.String()))
+			if lastOutcome, seen := attempted[signature]; seen {
+				correctionNote = recoverWork("The same tool actions were already run with no change in proof. Their last results: " + lastOutcome + "\nChoose a different action before retrying.")
+				continue
+			}
 		}
+		result.AssistantText = text
 		messages = append(messages, provider.Message{Role: "assistant", Content: text, ToolCalls: assistantCalls, Replay: replay})
 		resultsStart := len(messages)
 		for _, call := range assistantCalls {
@@ -504,7 +575,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		if err := save(); err != nil {
 			return result, err
 		}
-		previousBatch = batch.String()
+		var outcomes strings.Builder
 		for i, call := range assistantCalls {
 			if len(a.Steer) > 0 {
 				for j := resultsStart + i; j < len(messages); j++ {
@@ -513,24 +584,14 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				if err := save(); err != nil {
 					return result, err
 				}
-				previousBatch = ""
+				attempted = nil
 				break
 			}
 			if err := ctx.Err(); err != nil {
 				result.Messages = messages
 				return result, err
 			}
-			if a.OnToolCall != nil {
-				a.OnToolCall(call)
-			}
-			tool, ok := a.Tools.tools[call.Name]
-			var tr ToolResult
-			var toolErr error
-			if !ok {
-				toolErr = fmt.Errorf("unknown tool %q", call.Name)
-			} else {
-				tr, toolErr = tool.Call(ctx, call.Arguments)
-			}
+			tr, toolErr, stopErr := a.executeTool(ctx, call)
 			content := tr.Content
 			if toolErr != nil {
 				content = "Tool error: " + toolErr.Error() + "\n" + content
@@ -538,23 +599,19 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				content = "Tool error: " + content
 			}
 			messages[resultsStart+i].Content = content
-			if tr.Execution != nil {
-				execution := *tr.Execution
-				execution.Plan = a.PlanID
-				messages[resultsStart+i].Execution = &execution
-				if execution.Plan != "" && a.RecordExecution != nil {
-					if err := a.RecordExecution(execution); err != nil {
-						return result, fmt.Errorf("record command evidence: %w", err)
-					}
-				}
-			}
+			fmt.Fprintf(&outcomes, "%s: %s\n", call.Name, strings.TrimSpace(content[:min(len(content), 360)]))
+			messages[resultsStart+i].Execution = tr.Execution
 			result.ToolCalls++
 			if err := save(); err != nil {
 				return result, err
 			}
-			if a.OnToolResult != nil {
-				a.OnToolResult(call, tr, toolErr)
+			if stopErr != nil {
+				return result, stopErr
 			}
+		}
+		if attempted != nil {
+			summary := outcomes.String()
+			attempted[signature] = summary[:min(len(summary), 1600)]
 		}
 		if a.OnRoundComplete != nil {
 			a.OnRoundComplete(messages)
@@ -562,6 +619,62 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	}
 	result.Messages = messages
 	return result, ErrTurnLimit
+}
+
+// RunTool executes an owner-selected action through the same guard and receipt
+// path as a model tool call. The caller chooses how to display the result.
+func (a *Agent) RunTool(ctx context.Context, call provider.ToolCall) (ToolResult, error) {
+	result, toolErr, stopErr := a.executeTool(ctx, call)
+	if stopErr != nil {
+		return result, stopErr
+	}
+	return result, toolErr
+}
+
+func (a *Agent) executeTool(ctx context.Context, call provider.ToolCall) (ToolResult, error, error) {
+	if a.OnToolCall != nil {
+		a.OnToolCall(call)
+	}
+	var result ToolResult
+	var toolErr, stopErr error
+	tool, ok := a.Tools.tools[call.Name]
+	if !ok {
+		toolErr = fmt.Errorf("unknown tool %q", call.Name)
+	} else {
+		if a.BeforeTool != nil {
+			toolErr = a.BeforeTool(ctx, call)
+		}
+		if toolErr == nil {
+			if a.ToolContext != nil {
+				ctx = a.ToolContext(ctx, call)
+			}
+			result, toolErr = tool.Call(ctx, call.Arguments)
+			if a.AfterTool != nil {
+				stopErr = a.AfterTool(ctx, call, &result)
+				if stopErr != nil {
+					toolErr = errors.Join(toolErr, stopErr)
+					if result.Execution != nil && result.Execution.Status == "passed" {
+						result.Execution.Status = "unverified"
+					}
+				}
+			}
+		}
+	}
+	if result.Execution != nil {
+		execution := *result.Execution
+		execution.Plan = a.PlanID
+		result.Execution = &execution
+		if execution.Plan != "" && a.RecordExecution != nil {
+			if err := a.RecordExecution(execution); err != nil {
+				stopErr = errors.Join(stopErr, fmt.Errorf("record command evidence: %w", err))
+				toolErr = errors.Join(toolErr, stopErr)
+			}
+		}
+	}
+	if a.OnToolResult != nil {
+		a.OnToolResult(call, result, toolErr)
+	}
+	return result, toolErr, stopErr
 }
 
 // writtenToolCall reports whether a reply is really a tool call written as text,
@@ -683,7 +796,7 @@ func (a *Agent) offloadOversized(request []provider.Message) []provider.Message 
 			if m.Role != "tool" || strings.HasPrefix(m.Content, "[full output saved to ") {
 				continue
 			}
-			if len(m.Content) > largest {
+			if len(m.Content) > largest && len(m.Content) > 160 {
 				largest, idx = len(m.Content), i
 			}
 		}
@@ -694,7 +807,11 @@ func (a *Agent) offloadOversized(request []provider.Message) []provider.Message 
 		if err != nil {
 			break
 		}
-		out[idx].Content = "[full output saved to " + path + " — read it with read_file using offset/limit]"
+		pointer := "[full output saved to " + path + " — read it with read_file using offset/limit]"
+		if len(pointer) >= largest {
+			break
+		}
+		out[idx].Content = pointer
 	}
 	return out
 }
