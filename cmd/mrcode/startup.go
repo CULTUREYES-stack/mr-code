@@ -170,14 +170,6 @@ func run(args []string) error {
 	}
 	_, err = os.Stat(filepath.Join(m.stateDir, "blueprint.md"))
 	m.blueprintLocked = err == nil
-	// A draft that was never approved shows its card again on the next start, so
-	// the owner can approve it later without asking for a new plan.
-	if !m.blueprintLocked {
-		if card, cardErr := m.buildSpecCard(); cardErr == nil && len(card.Tasks) > 0 {
-			m.specCard = &card
-			m.draftReady = true
-		}
-	}
 	var trustedNow, decided bool
 	trustedNow, decided = m.trustProject()
 	m.projectTrusted = trustedNow
@@ -284,19 +276,19 @@ func run(args []string) error {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-	if allowed, found := m.checkRule(action, detail); found {
-		if allowed == "deny" {
-			return false, nil
+		if allowed, found := m.checkRule(action, detail); found {
+			if allowed == "deny" {
+				return false, nil
+			}
+			return true, nil
 		}
-		return true, nil
-	}
-	if m.autoMode {
-		// Auto mode takes over approvals: the agent may start anything without
-		// asking. The owner sees the action in the transcript and can turn auto
-		// mode off with /auto off at any time.
-		logEvent("approval", "auto-approved "+action, nil)
-		return true, nil
-	}
+		if m.autoMode {
+			// Auto mode takes over approvals: the agent may start anything without
+			// asking. The owner sees the action in the transcript and can turn auto
+			// mode off with /auto off at any time.
+			logEvent("approval", "auto-approved "+action, nil)
+			return true, nil
+		}
 		req := approvalMsg{
 			prompt:       action + "\n" + detail,
 			answer:       make(chan bool, 1),
@@ -353,12 +345,14 @@ func run(args []string) error {
 		// Headless has no TUI consuming streamQueue, so bypass it: emit JSON
 		// events directly (or drop them) instead of blocking on the channel.
 		project.OnCommandOutput = func(output string) { emit(map[string]interface{}{"type": "output", "text": output}) }
-		instructions, j, err := m.turnInstructions(ctx, nil)
+		instructions, j, err := m.turnInstructions(ctx, nil, true)
 		if err != nil {
 			return err
 		}
 		work := *m.agent
-		work.Checkpoint = func(messages []provider.Message) error { return m.saveSession(messages) }
+		if j == nil || len(j.Tasks) == 0 {
+			work.Checkpoint = func(messages []provider.Message) error { return m.saveSession(messages) }
+		}
 		work.ContextBytes = contextBudgetBytes
 		work.Instructions = instructions + "\n\nExecute this task directly: " + execTask
 		work.OnReset, work.OnResponse = nil, nil

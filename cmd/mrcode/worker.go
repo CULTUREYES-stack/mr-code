@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -10,29 +8,6 @@ import (
 )
 
 type workerDoneMsg struct{ err error }
-
-// workerTurn carries only screen state. The shared flow owns all instructions
-// about what to change and what counts as proof.
-type workerTurn struct {
-	task string
-	err  error
-}
-
-func (m *model) workerStep() (workerTurn, bool) {
-	if !m.blueprintLocked || m.workerStopped {
-		return workerTurn{}, false
-	}
-	s := m.readSpec()
-	if len(s.Tasks) == 0 {
-		return workerTurn{err: errors.New("the locked plan has no acceptance checks")}, false
-	}
-	board, err := m.evaluateSpec(context.Background(), s)
-	if err != nil {
-		return workerTurn{err: err}, false
-	}
-	m.board = board
-	return workerTurn{task: board.NextID}, board.Pending
-}
 
 // startWorker runs the tasks in order, without asking between them. The owner
 // can keep typing; their messages are queued and answered between steps.
@@ -50,7 +25,6 @@ func (m *model) startWorker() tea.Cmd {
 		return nil
 	}
 	m.workerRunning = true
-	m.workerStopped = false
 	m.workerStarted = time.Now()
 	m.addBlock("notice", "Worker started", "Working through the locked tasks in order. You can keep typing; your messages are answered between steps. /stop stops it.")
 	return m.workerStepCmd()
@@ -59,13 +33,11 @@ func (m *model) startWorker() tea.Cmd {
 // workerStepCmd asks the model to do the current task. Its completion comes back
 // as a workerDoneMsg so the loop can decide the next step on the main loop.
 func (m *model) workerStepCmd() tea.Cmd {
-	step, ok := m.workerStep()
-	if !ok {
-		return func() tea.Msg { return workerDoneMsg{err: step.err} }
+	// The driver selects and verifies the next task off the UI thread.
+	if err := m.readSpec().Validate(); err != nil {
+		return func() tea.Msg { return workerDoneMsg{err: err} }
 	}
-	m.workerTask = step.task
-	// The worker's turn runs through the same path as any other, so the gate,
-	// the approvals and the evidence all apply to it.
+	m.workerTask = m.board.NextID
 	m.busy = true
 	m.status = "Waiting for model · Esc cancels"
 	return m.runTurn("Continue the locked plan from its recorded proof.", "worker")
@@ -78,7 +50,6 @@ func (m *model) stopWorker(reason string) {
 		return
 	}
 	m.workerRunning = false
-	m.workerStopped = true
 	if m.cancelTurn != nil {
 		m.cancelTurn()
 	}

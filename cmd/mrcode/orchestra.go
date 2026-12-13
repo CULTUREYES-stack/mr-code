@@ -49,7 +49,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	handoffs := 0
 	consultations := 0
 	delegated := false
-	work.Instructions += "\n\nYou are the Main model working inside Mr. Code. Mr. Code controls the locked blueprint, permissions, checks, and completion. Work directly when your tools allow it. Consult a read-only advisor or hand off the current locked task to a Coder when useful or when the owner asks. For a handoff, provide the current task ID and focused instructions. Mr. Code runs the exact locked check when the Coder reports ready. Use actual results before deciding what to do next."
+	work.Instructions += "\n\nYou are the Main model working inside Mr. Code. Mr. Code controls the locked blueprint, permissions, checks, and completion. A saved plan is context, not a request to start work. Answer greetings and questions directly. Work only when the owner asks or approves the plan. Consult a read-only advisor or hand off the current locked task to a Coder when useful or when the owner asks. For a handoff, provide the current task ID and focused instructions. Mr. Code runs the exact locked check when the Coder reports ready. Use actual results before deciding what to do next."
 	if m.coderModel != "" {
 		work.Instructions += " Use the configured Coder for edits."
 	}

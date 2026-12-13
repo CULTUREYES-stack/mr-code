@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -40,10 +39,10 @@ func (m *model) startSession() string {
 	}
 
 	// 2. Is there a spec to work from?
-	_, lockErr := os.Stat(filepath.Join(m.stateDir, "blueprint.md"))
-	_, draftErr := os.Stat(filepath.Join(m.stateDir, "blueprint-draft.md"))
+	card, draftErr := m.buildSpecCard()
+	locked := m.sessionPlan != "" && m.sessionPlan == m.readSpec().ID
 	switch {
-	case lockErr == nil:
+	case locked:
 		m.blueprintLocked = true
 		if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err == nil {
 			m.board = board
@@ -55,6 +54,7 @@ func (m *model) startSession() string {
 			lines = append(lines, "  ✓ spec      locked")
 		}
 	case draftErr == nil:
+		m.specCard, m.draftReady = &card, true
 		lines = append(lines, "  ! spec      a draft is waiting for your approval")
 		lines = append(lines, "              press [Y] on the card, or type /lock draft")
 	default:
@@ -64,7 +64,7 @@ func (m *model) startSession() string {
 
 	// 3. What happens next, in one line.
 	switch {
-	case connected && lockErr == nil:
+	case connected && locked:
 		lines = append(lines, "", "  Ready. Type what you want changed, or /work to continue the spec.")
 	case connected && draftErr == nil:
 		lines = append(lines, "", "  One step left: approve the spec card.")

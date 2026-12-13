@@ -14,7 +14,12 @@ import (
 // built from real text.
 func draftFor(t *testing.T, m *model, body string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(m.stateDir, "blueprint-draft.md"), []byte(body), 0600); err != nil {
+	if m.sessionPath == "" {
+		if err := m.saveSession(m.messages); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(m.sessionPath+".draft.md", []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -97,7 +102,7 @@ func TestApproveThenStart(t *testing.T) {
 	}
 	reopened := testModel()
 	reopened.root, reopened.stateDir, reopened.projectTrusted = m.root, t.TempDir(), true
-	if notice := reopened.hydrateHarness(); notice == "" || !reopened.blueprintLocked {
+	if notice := reopened.hydrateHarness(); notice != "" || !reopened.blueprintLocked {
 		t.Fatal("a fresh session could not restore the approved blueprint")
 	}
 	if !m.blueprintLocked {

@@ -97,7 +97,7 @@ func (m *model) hydrateHarness() string {
 		return "The project copy differs from the locked blueprint. Use /lock to review and select a replacement."
 	}
 	m.blueprintLocked = true
-	return "Reconnected to this project's locked harness (blueprint, scopes, tasks) — " + record.SavedAt
+	return ""
 }
 
 // spillArtifact saves an oversized tool output inside the project's harness and

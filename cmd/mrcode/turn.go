@@ -51,12 +51,6 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	m.resetReading()
 	return func() tea.Msg {
 		defer cancel()
-		// A turn-level deadline so a hung provider stream can never wedge the
-		// session forever. The UI always recovers with an error instead of
-		// staying "Waiting for model" indefinitely.
-		deadlineCtx, cancelDeadline := context.WithTimeout(ctx, 120*time.Second)
-		defer cancelDeadline()
-		ctx = deadlineCtx
 		// Expand @file#lines references so the model can see the referenced
 		// content. Only files inside the project are readable.
 		text = m.expandFileRefs(text)
@@ -67,7 +61,17 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		}
 		work.Steer = steer
 		work.OnUsage = func(usage provider.Usage) { m.streamQueue <- usage }
-		work.Checkpoint = func(msgs []provider.Message) error { return m.saveSession(msgs) }
+		attach := build && m.sessionPlan == ""
+		work.Checkpoint = func(msgs []provider.Message) error {
+			if err := m.saveSession(msgs); err != nil {
+				return err
+			}
+			if attach && work.PlanID != "" {
+				attach = false
+				return writeState(m.sessionPath+".plan", []byte(work.PlanID), false)
+			}
+			return nil
+		}
 		if side {
 			work.Checkpoint = nil
 		}
@@ -94,8 +98,8 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			work.Tools = registry
 		}
 		var turn agent.Turn
-		instructions, j, err := m.turnInstructions(ctx, activeSkills)
-		canPropose := act == "" && !review && j == nil
+		instructions, j, err := m.turnInstructions(ctx, activeSkills, build || review)
+		canPropose := !build && !discuss && !review && j == nil
 		if canPropose {
 			work.Tools = m.reviewTools
 			if work.Tools == nil {
@@ -103,6 +107,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			}
 		}
 		var taskStatus, step string
+		var board taskBoard
 		work.Instructions = instructions
 		if err == nil && changeable && !canPropose {
 			var guard io.Closer
@@ -113,6 +118,9 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		}
 		if err == nil && build && j == nil {
 			err = errors.New("use /plan and /lock draft before building a job")
+		}
+		if err == nil && build && m.sessionPlan != "" && j.ID != m.sessionPlan {
+			err = errors.New("the approved plan changed in another session; review the project before continuing")
 		}
 		if err == nil && build && j != nil {
 			path := filepath.Join(m.stateDir, "jobs", j.ID, "objective")
@@ -158,11 +166,11 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 					return err
 				}
 				if canPropose {
-					work.Instructions += "\n\nIn ordinary chat, answer questions and keep discussing while the owner is exploring. If the intent is ambiguous, ask a focused question or ask whether they want a blueprint. When the owner asks for a change and the goal is clear, propose the blueprint in the format below. The owner can revise or approve it before work starts."
+					work.Instructions += "\n\nAnswer greetings directly. Never treat a greeting as a request to work or use tools. In ordinary chat, answer questions and keep discussing while the owner is exploring. If the intent is ambiguous, ask a focused question or ask whether they want a blueprint. When the owner asks for a change and the goal is clear, propose the blueprint in the format below. The owner can revise or approve it before work starts."
 				}
 				work.Instructions += "\n\nFor a blueprint, read the project with the read-only tools and use project-relative paths. Write it in plain text with three parts:\n1. The objective\n2. The decisions taken\n3. The tasks\n- [ ] **1** short name\n      needs: — (or comma-separated task numbers)\n      touches: comma-separated project paths\n      scope: what to get right here\n      check: the exact command that proves it\nUse one task when implementation and testing belong together. For larger work, include an integrated acceptance check. Each check must cover its task, use only the files already available at that step, and leave project files unchanged. Put build artifacts outside the project folder. Drafting uses read-only tools. The owner approves the blueprint in the card."
 			}
-			if !changeable && j != nil && len(j.Tasks) > 0 && !draft {
+			if review && j != nil && len(j.Tasks) > 0 {
 				work.Progress = func(ctx context.Context, _ []provider.Message) (string, bool, error) {
 					board, err := m.evaluateSpec(ctx, j.Spec)
 					return "\n\nRecorded proof:\n" + board.Summary() + "\n" + board.Details, board.Pending, err
@@ -186,7 +194,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				if validationErr != nil {
 					err = validationErr
 				} else if tasks > 0 {
-					err = writeState(filepath.Join(m.stateDir, "blueprint-draft.md"), []byte(body), false)
+					err = writeState(m.sessionPath+".draft.md", []byte(body), false)
 					if err == nil {
 						taskStatus = fmt.Sprintf("Plan drafted · %d task(s). Review and approve to start.", tasks)
 					}
@@ -194,6 +202,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			}
 			if work.Drive {
 				taskStatus, step = m.finishPlan(ctx, j, &turn, &err)
+				board = j.board
 			}
 		}
 		if draft && taskStatus != "" {
@@ -207,7 +216,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		if side {
 			turn.Messages = nil
 		}
-		m.streamQueue <- turnDoneMsg{turn: turn, err: err, taskStatus: taskStatus, jobStep: step, openPlan: canPropose && taskStatus != ""}
+		m.streamQueue <- turnDoneMsg{turn: turn, err: err, taskStatus: taskStatus, jobStep: step, board: board, openPlan: canPropose && taskStatus != ""}
 		return nil
 	}
 }

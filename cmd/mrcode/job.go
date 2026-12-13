@@ -19,6 +19,7 @@ type job struct {
 	blueprint string
 	objective string
 	step      string
+	board     taskBoard
 	decisions string
 }
 

@@ -36,7 +36,7 @@ func TestHydrateHarnessRestoresBlueprint(t *testing.T) {
 	if err := saveHarness(m.root, blueprint); err != nil {
 		t.Fatal(err)
 	}
-	if notice := m.hydrateHarness(); notice == "" {
+	if notice := m.hydrateHarness(); notice != "" {
 		t.Fatal("a trusted project with a harness did not reconnect")
 	}
 	if !m.blueprintLocked {

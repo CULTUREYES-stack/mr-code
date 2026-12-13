@@ -40,7 +40,7 @@ func workerModel(t *testing.T, blueprint string) (*model, string) {
 	if err := os.WriteFile(filepath.Join(m.stateDir, "blueprint.md"), []byte(blueprint), 0600); err != nil {
 		t.Fatal(err)
 	}
-	m.blueprintLocked = true
+	m.blueprintLocked, m.sessionPlan = true, m.readSpec().ID
 	return &m, root
 }
 
@@ -60,17 +60,10 @@ const workerBlueprint = `- [ ] **1** first
 // board and asks for the task that may run now, not the first in the file.
 func TestWorkerPicksTheNextOpenTask(t *testing.T) {
 	m, _ := workerModel(t, workerBlueprint)
-	step, ok := m.workerStep()
-	if !ok {
-		t.Fatal("the worker found nothing to do with two open tasks")
-	}
-	if step.task != "1" {
-		t.Fatalf("worker picked task %s, want the root", step.task)
-	}
 	var work agent.Agent
 	m.drivePlan(&work, m.readSpec())
 	prompt, _, err := work.Progress(context.Background(), nil)
-	if err != nil || !strings.Contains(prompt, "test -f a.txt") || !strings.Contains(prompt, "keep it simple") || !strings.Contains(prompt, "Allowed files: a.txt") {
+	if err != nil || !strings.Contains(prompt, "Current task 1:") || !strings.Contains(prompt, "test -f a.txt") || !strings.Contains(prompt, "keep it simple") || !strings.Contains(prompt, "Allowed files: a.txt") {
 		t.Fatalf("shared work path did not carry the check and scope: %s, %v", prompt, err)
 	}
 }
@@ -82,17 +75,10 @@ func TestWorkerWaitsForTheWire(t *testing.T) {
 	s := m.readSpec()
 	passTask(t, m, s.ID, "1")
 
-	step, ok := m.workerStep()
-	if !ok {
-		t.Fatal("the worker stopped with task 2 open")
-	}
-	if step.task != "2" {
-		t.Fatalf("worker picked %s, want 2 now that 1 is proven", step.task)
-	}
 	var work agent.Agent
 	m.drivePlan(&work, s)
 	prompt, _, err := work.Progress(context.Background(), nil)
-	if err != nil || !strings.Contains(prompt, "Upstream tasks: 1") {
+	if err != nil || !strings.Contains(prompt, "Current task 2:") || !strings.Contains(prompt, "Upstream tasks: 1") {
 		t.Fatalf("shared work path did not carry the prerequisite: %s, %v", prompt, err)
 	}
 }
@@ -104,8 +90,10 @@ func TestWorkerStopsWhenEverythingIsProven(t *testing.T) {
 	passTask(t, m, s.ID, "1")
 	passTask(t, m, s.ID, "2")
 
-	if step, ok := m.workerStep(); ok {
-		t.Fatalf("the worker wanted to keep going on %s after everything was proven", step.task)
+	var work agent.Agent
+	m.drivePlan(&work, s)
+	if _, pending, err := work.Progress(context.Background(), nil); pending || err != nil {
+		t.Fatalf("worker did not stop after all tasks passed: %v", err)
 	}
 }
 

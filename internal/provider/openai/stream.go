@@ -58,7 +58,6 @@ func New(cfg Config) (*Client, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
-			Timeout: 60 * time.Second,
 		}
 	}
 	endpoint, err := url.Parse(cfg.BaseURL)

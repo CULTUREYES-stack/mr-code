@@ -26,7 +26,10 @@ type specCard struct {
 
 // buildSpecCard reads the draft the planner wrote and turns it into the card.
 func (m *model) buildSpecCard() (specCard, error) {
-	data, err := os.ReadFile(filepath.Join(m.stateDir, "blueprint-draft.md"))
+	if m.sessionPath == "" {
+		return specCard{}, fmt.Errorf("no draft in this conversation")
+	}
+	data, err := os.ReadFile(m.sessionPath + ".draft.md")
 	if err != nil {
 		return specCard{}, fmt.Errorf("use /plan first: %w", err)
 	}
@@ -46,18 +49,18 @@ func readSpecSections(text string) (objective string, decisions, outOfScope []st
 		if line == "" {
 			continue
 		}
-		heading := strings.TrimSpace(strings.TrimLeft(line, "#"))
+		heading := strings.Trim(line, "#* ")
 		if number, remainder, found := strings.Cut(heading, ". "); found {
 			if _, err := strconv.Atoi(number); err == nil {
-				heading = remainder
+				heading = strings.Trim(remainder, "* ")
 			}
 		}
 		lower := strings.ToLower(strings.TrimRight(heading, ":"))
 		lower = strings.TrimSpace(strings.TrimPrefix(lower, "the "))
 		// A heading may carry its value on the same line: "Objective: ...".
-		if at := strings.Index(line, ":"); at > 0 {
-			head := strings.ToLower(strings.TrimSpace(line[:at]))
-			value := strings.TrimSpace(line[at+1:])
+		if at := strings.Index(heading, ":"); at > 0 {
+			head := strings.TrimPrefix(strings.ToLower(strings.Trim(heading[:at], "* ")), "the ")
+			value := strings.TrimSpace(strings.TrimPrefix(heading[at+1:], "**"))
 			if value != "" {
 				switch head {
 				case "objective":
@@ -68,7 +71,7 @@ func readSpecSections(text string) (objective string, decisions, outOfScope []st
 					}
 					section = "objective"
 					continue
-				case "decision", "decisions":
+				case "decision", "decisions", "decisions taken":
 					decisions = append(decisions, value)
 					section = "decisions"
 					continue
@@ -113,7 +116,7 @@ func readSpecSections(text string) (objective string, decisions, outOfScope []st
 }
 
 func (m *model) planReviewReady() bool {
-	return m.specCard != nil && m.draftReady && !m.blueprintLocked
+	return m.specCard != nil && m.draftReady
 }
 
 func (m *model) planReviewOpen() bool {
@@ -191,8 +194,9 @@ func (m *model) specCardView(card specCard, width int) []string {
 }
 
 // approveSpec locks the reviewed bytes through the same path for the card and /lock.
-func (m *model) approveSpec(blueprint []byte, replace bool) error {
-	if err := spec.Parse(string(blueprint)).Validate(); err != nil {
+func (m *model) approveSpec(blueprint []byte) error {
+	plan := spec.Parse(string(blueprint))
+	if err := plan.Validate(); err != nil {
 		return err
 	}
 	guard, err := m.lockWork()
@@ -200,11 +204,26 @@ func (m *model) approveSpec(blueprint []byte, replace bool) error {
 		return err
 	}
 	defer guard.Close()
-	if err := writeState(filepath.Join(m.stateDir, "blueprint.md"), blueprint, !replace); err != nil {
+	path := filepath.Join(m.stateDir, "blueprint.md")
+	if current, err := os.ReadFile(path); err != nil && !os.IsNotExist(err) {
+		return err
+	} else if err == nil && blueprintHash(string(current)) != plan.ID {
+		return fmt.Errorf("This project already has an approved plan. Your draft is saved separately. Resume the approved plan or use /unlock before replacing it.")
+	}
+	if m.sessionPath == "" {
+		if err := m.saveSession(m.messages); err != nil {
+			return err
+		}
+	}
+	if err := writeState(path, blueprint, false); err != nil {
 		return err
 	}
+	if err := writeState(m.sessionPath+".plan", []byte(plan.ID), false); err != nil {
+		return err
+	}
+	m.sessionPlan = plan.ID
 	m.blueprintLocked = true
-	m.draftReady = false
+	m.specCard, m.draftReady = nil, false
 	m.specReview = false
 	m.reviewing = false
 	m.board = taskBoard{}

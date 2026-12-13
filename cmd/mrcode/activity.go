@@ -119,6 +119,8 @@ func (m *model) navigateActivity(direction int) {
 
 func (m *model) turnPhase() string {
 	switch {
+	case m.cancelRequested:
+		return "Cancelling"
 	case m.pending != nil:
 		return "Waiting for you"
 	case strings.HasPrefix(m.status, "Waiting for review"):

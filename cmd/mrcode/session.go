@@ -91,6 +91,11 @@ func (m *model) saveSession(messages []provider.Message, target ...string) error
 			return errors.New("session changed in another terminal; reopen it before continuing")
 		}
 	}
+	if m.sessionPath == "" && m.sessionPlan != "" {
+		if err := writeState(path+".plan", []byte(m.sessionPlan), true); err != nil {
+			return err
+		}
+	}
 	if err := writeState(path, data, m.sessionPath == ""); err != nil {
 		return err
 	}
@@ -263,7 +268,28 @@ func (m *model) resume(names ...string) error {
 	return errors.New("no saved session for this project")
 }
 
+// Only the plan ID travels with a conversation. The project owns the approved bytes and proof.
+func (m *model) restoreSessionPlan() {
+	m.sessionPlan, m.jobStep, m.board = "", "", taskBoard{}
+	m.specCard, m.draftReady, m.specReview, m.approvalOffset = nil, false, false, 0
+	m.queued, m.history, m.historyPos = nil, nil, 0
+	m.workerTask, m.modelRetry, m.orchestraRole, m.orchestraModel = "", "", "", ""
+	m.turnStopped, m.transcriptScrolled, m.lastPromptTokens = false, false, 0
+	m.resetReading()
+	if m.sessionPath == "" {
+		return
+	}
+	id, _ := os.ReadFile(m.sessionPath + ".plan")
+	if plan := m.readSpec(); plan.ID != "" && (string(id) == plan.ID || filepath.Base(m.sessionPath) == "session-job-"+plan.ID+".json") {
+		m.sessionPlan, m.blueprintLocked = plan.ID, true
+	}
+	if card, err := m.buildSpecCard(); err == nil && len(card.Tasks) > 0 && blueprintHash(string(card.blueprint)) != string(id) {
+		m.specCard, m.draftReady = &card, true
+	}
+}
+
 func (m *model) restoreTranscript() {
+	m.restoreSessionPlan()
 	m.blocks = nil
 	m.activityFocus = nil
 	m.inlinePrinted = 0
@@ -341,76 +367,54 @@ func projectText(root *os.Root, names []string, fallback bool) (string, error) {
 	return contents.String(), nil
 }
 
-// nestedInstructions walks the project tree and gathers AGENTS.md, CLAUDE.md,
-// and GEMINI.md from subdirectories, closest to root first. This lets each
-// folder carry its own instruction file without only the root one counting.
-func nestedInstructions(projectRoot string) (string, error) {
-	type foundFile struct {
-		path  string
-		depth int
-	}
-	var found []foundFile
-	walkFn := func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		name := d.Name()
-		if name == "AGENTS.md" || name == "CLAUDE.md" || name == "GEMINI.md" {
-			// Skip the root-level file; projectText already handles it.
-			if path == name || path == "./"+name {
-				return nil
-			}
-			depth := strings.Count(path, string(filepath.Separator))
-			found = append(found, foundFile{path: path, depth: depth})
-		}
-		return nil
-	}
-	if err := filepath.WalkDir(projectRoot, walkFn); err != nil {
-		return "", err
-	}
-	// Sort by depth so root-most instruction files load first.
-	sort.SliceStable(found, func(i, j int) bool {
-		return found[i].depth < found[j].depth
-	})
-	var contents strings.Builder
-	for _, f := range found {
-		data, err := os.ReadFile(filepath.Join(projectRoot, f.path))
-		if err != nil {
-			continue
-		}
-		fmt.Fprintf(&contents, "\n## %s\n%s\n", f.path, string(data))
-	}
-	return contents.String(), nil
-}
-
-func (m *model) turnInstructions(ctx context.Context, activeSkills []string) (string, *job, error) {
+func (m *model) turnInstructions(ctx context.Context, activeSkills []string, projectWork bool) (string, *job, error) {
 	root, err := os.OpenRoot(m.root)
 	if err != nil {
 		return "", nil, err
 	}
 	defer root.Close()
+	var j *job
+	if projectWork || m.sessionPlan != "" {
+		j, err = m.loadJob()
+		if err != nil {
+			return "", nil, err
+		}
+		if !projectWork && j != nil && j.ID != m.sessionPlan {
+			j = nil
+		}
+	}
 	var instructions string
 	if m.projectTrusted {
-		instructions, err = projectText(root, []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"}, true)
-		if err != nil {
-			return "", nil, err
+		// Only visit the root and ancestors of files in this plan. Walking
+		// every descendant here made even a greeting scan a whole home folder.
+		dirs := []string{"."}
+		seen := map[string]bool{".": true}
+		if j != nil {
+			for _, task := range j.Tasks {
+				for _, path := range task.Touches {
+					for dir := filepath.Dir(filepath.FromSlash(path)); !seen[dir] && filepath.IsLocal(dir); dir = filepath.Dir(dir) {
+						seen[dir] = true
+						dirs = append(dirs, dir)
+					}
+				}
+			}
+			sort.Strings(dirs)
 		}
-		nested, err := nestedInstructions(m.root)
-		if err != nil {
-			return "", nil, err
-		}
-		if nested != "" {
-			instructions += "\n\n" + nested
+		for _, dir := range dirs {
+			if err := ctx.Err(); err != nil {
+				return "", nil, err
+			}
+			text, err := projectText(root, []string{filepath.Join(dir, "AGENTS.md"), filepath.Join(dir, "CLAUDE.md"), filepath.Join(dir, "GEMINI.md")}, true)
+			if err != nil {
+				return "", nil, err
+			}
+			if len(instructions)+len(text) > 128<<10 {
+				return "", nil, errors.New("project instructions exceed 128 KiB")
+			}
+			instructions += text
 		}
 	} else {
 		instructions = "(project not trusted — its instruction files are not loaded)"
-	}
-	j, err := m.loadJob()
-	if err != nil {
-		return "", nil, err
 	}
 	gitCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()

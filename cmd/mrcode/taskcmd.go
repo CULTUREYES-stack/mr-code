@@ -11,7 +11,7 @@ import (
 // model is told to do — not in how the turn runs.
 func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 	if command == "plan" && strings.TrimSpace(strings.TrimPrefix(text, "/plan")) == "review" {
-		if m.busy || m.blueprintLocked {
+		if m.busy {
 			m.addBlock("notice", "Plan", "Review is available for an unlocked draft when the current turn finishes.")
 		} else if card, err := m.buildSpecCard(); err != nil {
 			m.addBlock("notice", "Plan", err.Error())
@@ -30,13 +30,17 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 
 	// /goal is decided once, here, instead of being rewritten later.
 	switch {
-	case command == "goal" && m.blueprintLocked:
+	case command == "goal" && m.sessionPlan != "":
 		command = "work"
 	case command == "goal":
 		command = "plan"
 	}
 
 	// A bare command explains itself rather than starting a turn with nothing.
+	if command == "work" && m.planReviewReady() {
+		m.addBlock("notice", "Plan", "This conversation has an unapproved draft. Use /plan review, or resume the conversation for the approved plan.")
+		return m, nil
+	}
 	if prompt == "" {
 		switch command {
 		case "plan":

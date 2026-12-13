@@ -201,6 +201,7 @@ func TestReviewModelUsesTheSameBlueprintAndReadOnlyTools(t *testing.T) {
 		fmt.Fprintln(w, "data: [DONE]")
 	}))
 	defer server.Close()
+	m.sessionPlan = m.readSpec().ID
 	m.baseURL = server.URL
 	m.client, err = openai.New(openai.Config{BaseURL: server.URL})
 	if err != nil {
@@ -253,6 +254,7 @@ func TestHandoffTransfersContextWithoutApplyingFiles(t *testing.T) {
 	if err := writeState(filepath.Join(from.stateDir, "blueprint.md"), []byte("locked decision"), true); err != nil {
 		t.Fatal(err)
 	}
+	from.sessionPlan = from.readSpec().ID
 	if _, err := from.exportHandoff(); err != nil {
 		t.Fatal(err)
 	}
@@ -272,5 +274,89 @@ func TestHandoffTransfersContextWithoutApplyingFiles(t *testing.T) {
 	}
 	if _, err := to.importHandoff(files[0]); err == nil {
 		t.Fatal("import replaced the destination's locked blueprint")
+	}
+}
+
+func TestNewChatIsolatedFromProjectAndOtherDrafts(t *testing.T) {
+	m, root := workerModel(t, workerBlueprint)
+	m.projectTrusted, m.autoMode = true, true
+	plan := m.readSpec().ID
+	jobPath := filepath.Join(m.stateDir, "session-job-"+plan+".json")
+	old := []byte(`[{"role":"user","content":"old session"}]`)
+	if err := os.WriteFile(jobPath, old, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.resume(); err != nil || m.sessionPlan != plan {
+		t.Fatal("could not resume existing work", err)
+	}
+	m.input.SetValue("/new")
+	m.updateCommandPicker()
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.sessionPlan != "" || m.sessionPath != "" || len(m.messages) != 0 || strings.Contains(m.View(), "Plan locked") {
+		t.Fatal("chat retained the old plan")
+	}
+	trace := filepath.Join(m.stateDir, "trace")
+	t.Setenv("GIT_TRACE", trace)
+	tools, _ := agent.NewToolRegistry(m.project.Tools()...)
+	m.reviewTools, _ = agent.NewToolRegistry(tools.Lookup("read_file"))
+	m.agent = &agent.Agent{Tools: tools, Provider: orchestraScript(func(req provider.Request) (provider.Stream, error) {
+		for _, msg := range req.Messages {
+			if strings.Contains(msg.Content, "old session") || strings.Contains(msg.Content, "test -f a.txt") {
+				t.Fatal("old work leaked into new chat")
+			}
+		}
+		for _, tool := range req.Tools {
+			if projectChange(provider.ToolCall{Name: tool.Name}) {
+				t.Fatal("new chat has work tools", tool.Name)
+			}
+		}
+		return &scriptStream{events: []provider.Event{{TextDelta: "Hello!"}}}, nil
+	})}
+	cmd := m.sendMessage("hi")
+	m.handleTick()
+	m.queueEnter("next")
+	if m.turnPhase() != "Thinking" {
+		t.Fatal("queue changed turn phase")
+	}
+	m.queued = nil
+	cmd()
+	done := (<-m.streamQueue).(turnDoneMsg)
+	m.Update(done)
+	data, _ := os.ReadFile(jobPath)
+	calls, _ := os.ReadFile(trace)
+	if done.err != nil || done.turn.AssistantText != "Hello!" || m.busy || string(data) != string(old) || strings.Contains(string(calls), "rev-parse HEAD") {
+		t.Fatal("chat triggered work", done.err, string(calls))
+	}
+	a := strings.TrimSuffix(filepath.Base(m.sessionPath), ".json")
+	first := "**1. Objective**\nCreate the orange file.\n**2. Decisions taken**\n- Plain text\n**3. Tasks**\n" + workerBlueprint
+	if _, n, err := proposedBlueprint(first, false); err != nil || n != 2 {
+		t.Fatal("missed live model's bold headings", err)
+	}
+	draftFor(t, m, first)
+	m.runCommand("/plan review")
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m.initTabs()
+	m.newTab()
+	if m.planReviewReady() {
+		t.Fatal("draft crossed tabs")
+	}
+	draftFor(t, m, sampleDraft)
+	m.switchTab(0)
+	if !m.planReviewReady() || string(m.specCard.blueprint) != first {
+		t.Fatal("tab lost its draft")
+	}
+	fresh := testModel()
+	fresh.root, fresh.stateDir = root, m.stateDir
+	if err := fresh.resume(a); err != nil || !fresh.planReviewReady() || string(fresh.specCard.blueprint) != first {
+		t.Fatal("resume loaded another draft", err)
+	}
+	fresh.runCommand("/lock draft")
+	if fresh.readSpec().ID != plan {
+		t.Fatal("another session replaced an approved plan")
+	}
+	fresh.runCommand("/unlock")
+	fresh.runCommand("/lock draft")
+	if fresh.readSpec().ID != blueprintHash(first) {
+		t.Fatal("locked the wrong draft")
 	}
 }

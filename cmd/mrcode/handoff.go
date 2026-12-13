@@ -27,7 +27,11 @@ func (m *model) exportHandoff() (string, error) {
 	if len(m.messages) == 0 {
 		return "", errors.New("there is no conversation to export")
 	}
-	data, err := os.ReadFile(filepath.Join(m.stateDir, "blueprint.md"))
+	var data []byte
+	var err error
+	if m.sessionPlan != "" && m.sessionPlan == m.readSpec().ID {
+		data, err = os.ReadFile(filepath.Join(m.stateDir, "blueprint.md"))
+	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
@@ -104,10 +108,13 @@ func (m *model) importHandoff(path string) (string, error) {
 		match = "Tracked and unignored files match the export. No code changes were applied."
 	}
 	history := append(record.Messages, provider.Message{Role: "user", Content: "Session imported from a Mr. Code handoff. " + match})
-	previous := m.sessionPath
-	m.sessionPath = ""
+	previous, previousPlan := m.sessionPath, m.sessionPlan
+	m.sessionPath, m.sessionPlan = "", ""
+	if record.Blueprint != "" {
+		m.sessionPlan = m.readSpec().ID
+	}
 	if err := m.saveSession(history); err != nil {
-		m.sessionPath = previous
+		m.sessionPath, m.sessionPlan = previous, previousPlan
 		return "", err
 	}
 	m.messages = history

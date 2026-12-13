@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -17,7 +16,6 @@ func (m *model) queueEnter(text string) tea.Cmd {
 	if m.busy {
 		m.queued = append(m.queued, text)
 		m.input.Reset()
-		m.status = fmt.Sprintf("%d queued · Esc cancels", len(m.queued))
 		return nil
 	}
 	return m.sendMessage(text)
@@ -111,6 +109,7 @@ func (m *model) runShell(cmdText string) tea.Cmd {
 			// automatically asking the model to continue.
 			manual := agent.Turn{NeedsOwner: true}
 			finish.taskStatus, finish.jobStep = m.finishPlan(ctx, job, &manual, &finish.err)
+			finish.board = job.board
 		}
 		return nil
 	}

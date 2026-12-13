@@ -31,7 +31,7 @@ func (m *model) prepareProjectFlow(work *agent.Agent, j *job, history []provider
 	if j == nil {
 		return history, guard, nil
 	}
-	if len(j.Tasks) > 0 {
+	if !auto && len(j.Tasks) > 0 && work.Checkpoint == nil {
 		history, err = m.resumePlan(work, j.ID, history)
 		if err != nil {
 			guard.Close()
@@ -59,15 +59,18 @@ func projectChange(call provider.ToolCall) bool {
 // same proof gate and the same task scope.
 func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	work.PlanID, work.Drive = plan.ID, true
-	work.Instructions += "\nWork through the locked blueprint in order. Inspect what each task depends on and what depends on it. Follow the current scope. Only an actual passing check for every task on the current project state completes the work. Run each exact check by itself. Ask the owner only for decisions or permissions you cannot supply."
+	work.Instructions += "\nOnly when the owner requests work, work through the locked blueprint in order. Inspect what each task depends on and what depends on it. Follow the current scope. Only an actual passing check for every task on the current project state completes the work. Run each exact check by itself. Ask the owner only for decisions or permissions you cannot supply."
 	var task spec.Task
 	var scopeBefore, checkBefore string
 	scopePath := filepath.Join(m.stateDir, "jobs", plan.ID, "scope-pending")
 	work.Progress = func(ctx context.Context, _ []provider.Message) (string, bool, error) {
-		if work.Drive && len(plan.Tasks) == 0 {
+		if !work.Drive {
+			return "", false, nil
+		}
+		if len(plan.Tasks) == 0 {
 			return "", true, errors.New("the locked plan has no tasks; add tasks with acceptance checks and lock the revised plan")
 		}
-		if data, err := os.ReadFile(scopePath); work.Drive && err == nil {
+		if data, err := os.ReadFile(scopePath); err == nil {
 			id, fingerprint, found := strings.Cut(string(data), "\n")
 			previous, valid := plan.Task(id)
 			if !found || !valid || fingerprint == "" || m.project == nil {
@@ -83,7 +86,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if err := os.Remove(scopePath); err != nil {
 				return "", true, err
 			}
-		} else if work.Drive && !errors.Is(err, os.ErrNotExist) {
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return "", true, err
 		}
 		board, err := m.evaluateSpec(ctx, plan)
@@ -92,10 +95,10 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		report := "\n\nRecorded proof:\n" + board.Summary() + "\n" + board.Details + "\nProject state for these results: " + board.WorkspaceID
 		task, _ = plan.Task(board.NextID)
-		if work.Drive && board.Pending && board.WorkspaceID == "" {
+		if board.Pending && board.WorkspaceID == "" {
 			return report, true, errors.New("could not verify the current project files; check workspace access before continuing")
 		}
-		if work.Drive && board.Pending && (task.ID == "" || task.Unproved) {
+		if board.Pending && (task.ID == "" || task.Unproved) {
 			return report, true, fmt.Errorf("the locked plan needs your decision before work can continue. %s", board.Summary())
 		}
 		if board.Pending {
@@ -204,6 +207,7 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 		*runErr = errors.Join(*runErr, fmt.Errorf("could not check project proof: %w", err))
 		return "", j.roadLabel()
 	}
+	j.board = board
 	if !board.Pending {
 		j.step = "close"
 	} else {
@@ -216,7 +220,7 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 	return board.Summary(), j.roadLabel()
 }
 
-// resumePlan uses the same on-disk conversation for every way of running a job.
+// Headless jobs have no interactive session. Keep their existing history by plan ID.
 func (m *model) resumePlan(work *agent.Agent, planID string, history []provider.Message) ([]provider.Message, error) {
 	session := filepath.Join(m.stateDir, "session-job-"+planID+".json")
 	data, err := os.ReadFile(session)

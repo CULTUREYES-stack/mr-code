@@ -65,6 +65,7 @@ type turnDoneMsg struct {
 	err        error
 	taskStatus string
 	jobStep    string
+	board      taskBoard
 	shell      bool
 	openPlan   bool
 }
@@ -134,6 +135,8 @@ var slashCommands = []slashCommand{
 	{"help", "Show commands and keyboard shortcuts"},
 	{"todo", "Show the current task list"},
 	{"clear", "Start a new conversation"},
+	{"new", "Start a new conversation"},
+	{"reset", "Start a new conversation"},
 	{"sessions", "Browse saved conversations for this project"},
 	{"resume", "Choose a saved conversation, or use /resume latest"},
 	{"cancel", "Stop the current model turn"},
@@ -191,7 +194,7 @@ var slashCommands = []slashCommand{
 
 type model struct {
 	nextProject                string
-	activeSkills            []string
+	activeSkills               []string
 	mcpContext                 context.Context
 	mcpClients                 map[string]mcpConnection
 	mcpDisabled                map[string]bool
@@ -204,6 +207,7 @@ type model struct {
 	stateDir, sessionPath      string
 	sessionDigest              [32]byte
 	blueprintLocked            bool
+	sessionPlan                string
 	client                     *openai.Client
 	apiStatus, updateVersion   string
 	updateInstalled            bool
@@ -240,7 +244,6 @@ type model struct {
 	frame                      int
 	sel                        selection
 	workerRunning              bool
-	workerStopped              bool
 	workerTask                 string
 	workerStarted              time.Time
 	reading                    string
@@ -647,17 +650,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			event.text = chunks.String()
 		}
 		m.handleEvent(event)
-		// A finished check can change what is proven. Re-evaluate here, once per
-		// result, never from View() — that path ran git on every keystroke.
-		if event.kind == "result" && m.blueprintLocked && m.project != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
-			m.refreshBoard(ctx)
-			cancel()
-		}
-		if m.coderModel != "" && m.blueprintLocked && event.kind == "result" && event.call.Name == "run_command" && strings.HasPrefix(event.call.ID, "orchestra-") {
+		if event.kind == "result" && projectChange(event.call) && m.blueprintLocked && m.project != nil {
 			turn := m.turnStarted
 			return m, tea.Batch(m.waitStream(), func() tea.Msg {
-				board, _ := m.evaluateSpec(context.Background(), m.readSpec())
+				ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+				defer cancel()
+				board, _ := m.evaluateSpec(ctx, m.readSpec())
 				return orchestraProofMsg{board: board, turn: turn}
 			})
 		}
@@ -818,13 +816,16 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.flushTranscript()
 		m.steer = nil
 		// Continue from the proof board unless the owner must make a decision.
-		if msg.err == nil {
-			if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err == nil {
-				m.board = board
+		if msg.board.SpecID != "" {
+			m.board = msg.board
+			if !msg.shell {
+				m.sessionPlan = msg.board.SpecID
 			}
+		}
+		if msg.err == nil {
 			switch {
 			case !m.workerRunning:
-			case !m.board.Pending:
+			case msg.board.SpecID != "" && !msg.board.Pending:
 				m.workerRunning = false
 				m.addBlock("notice", "Worker finished", fmt.Sprintf("Every locked task is proven: %d of %d. Nothing is claimed beyond what ran.", m.board.Proven, m.board.Total))
 			case msg.turn.NeedsOwner:
@@ -865,7 +866,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				if m.busy {
 					return m, nil
 				}
-				if err := m.approveSpec(m.specCard.blueprint, false); err != nil {
+				if err := m.approveSpec(m.specCard.blueprint); err != nil {
+					m.specReview = false
 					m.addBlock("notice", "Spec", err.Error())
 					return m, nil
 				}
@@ -1201,10 +1203,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					m.status = "Wait for the current turn to finish before clearing"
 					return m, nil
 				}
-				m.messages = nil
-				m.sessionPath = ""
-				m.blocks = nil
-				m.inlinePrinted = 0
+				m.messages, m.sessionPath, m.sessionDigest = nil, "", [32]byte{}
+				m.restoreTranscript()
 				m.refreshTranscript()
 				m.status = "Conversation cleared"
 				return m, nil

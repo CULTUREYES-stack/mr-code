@@ -42,7 +42,7 @@ func (m *model) switchTab(index int) {
 	m.sessionPath, m.sessionDigest = ctx.sessionPath, ctx.sessionDigest
 	m.inlinePrinted = ctx.inlinePrinted
 	m.transcriptScrolled = false
-	m.resetReading()
+	m.restoreSessionPlan()
 	m.blocks = ctx.blocks
 	m.activityFocus = nil
 	m.tabIndex = index
@@ -59,7 +59,7 @@ func (m *model) newTab() {
 	m.blocks = nil
 	m.inlinePrinted = 0
 	m.transcriptScrolled = false
-	m.resetReading()
+	m.restoreSessionPlan()
 	m.tabIndex = len(m.tabs) - 1
 	m.refreshTranscript()
 	m.status = fmt.Sprintf("New tab %d/%d", m.tabIndex+1, len(m.tabs))
@@ -72,7 +72,11 @@ func (m *model) closeTab(index int) {
 	if index < 0 || index >= len(m.tabs) {
 		index = m.tabIndex
 	}
+	m.saveTabState()
 	m.tabs = append(m.tabs[:index], m.tabs[index+1:]...)
+	if index < m.tabIndex {
+		m.tabIndex--
+	}
 	if m.tabIndex >= len(m.tabs) {
 		m.tabIndex = len(m.tabs) - 1
 	}
@@ -81,7 +85,7 @@ func (m *model) closeTab(index int) {
 	m.sessionPath, m.sessionDigest = ctx.sessionPath, ctx.sessionDigest
 	m.inlinePrinted = ctx.inlinePrinted
 	m.transcriptScrolled = false
-	m.resetReading()
+	m.restoreSessionPlan()
 	m.blocks = ctx.blocks
 	m.refreshTranscript()
 	m.status = fmt.Sprintf("Tab %d/%d", m.tabIndex+1, len(m.tabs))

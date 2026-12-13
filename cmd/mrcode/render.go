@@ -112,7 +112,7 @@ func (m *model) View() (frame string) {
 		}
 		headRight = append(headRight, dimStyle.Render(line))
 	}
-	if m.blueprintLocked && !m.workerRunning && m.board.Total == 0 {
+	if m.sessionPlan != "" && !m.workerRunning && m.board.Total == 0 {
 		headRight = append(headRight, dimStyle.Render("Plan locked"))
 	}
 	title := spread(headLeft, strings.Join(headRight, dimStyle.Render(" · ")), width)
@@ -519,7 +519,7 @@ func (m *model) refreshTranscript() {
 				// so the owner knows Ctrl+O or a click will open it.
 				totalLines := strings.Count(b.body, "\n") + 1
 				if totalLines > 1 {
-					line += "  " + dimStyle.Render("▾ " + ansi.Truncate("more output", 40, "…"))
+					line += "  " + dimStyle.Render("▾ "+ansi.Truncate("more output", 40, "…"))
 				}
 			}
 			if m.activityFocus != nil && *m.activityFocus == i {

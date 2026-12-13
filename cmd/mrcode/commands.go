@@ -233,7 +233,7 @@ func (m *model) handleCancel() (*model, tea.Cmd) {
 // handleContext handles /context.
 func (m *model) handleContext() (*model, tea.Cmd) {
 	body := fmt.Sprintf("Workspace: %s\nModel: %s\nSaved messages in context: %d", m.root, m.modelName, len(m.messages))
-	if m.blueprintLocked {
+	if m.sessionPlan != "" {
 		body += "\nLocked blueprint is included."
 	}
 	if len(m.activeSkills) > 0 {
@@ -601,6 +601,7 @@ func (m *model) handleFork() (*model, tea.Cmd) {
 	oldPath := m.sessionPath
 	m.sessionPath = ""
 	m.messages = append([]provider.Message(nil), m.messages...)
+	m.restoreSessionPlan()
 	m.addBlock("notice", "Session forked", "Original session preserved. This copy can diverge independently.")
 	logEvent("session", fmt.Sprintf("forked from %s", oldPath), nil)
 	return m, nil
@@ -663,7 +664,7 @@ func (m *model) handleMemory(text string) (*model, tea.Cmd) {
 // handleSettings handles /settings.
 func (m *model) handleSettings() (*model, tea.Cmd) {
 	info := fmt.Sprintf("Version: %s\nModel: %s\nProvider: %s\nWorkspace: %s\nInline: %t\nGuided: %t", version, m.modelName, m.baseURL, m.root, m.inline, m.guided)
-	if m.blueprintLocked {
+	if m.sessionPlan != "" {
 		info += "\nBlueprint: locked"
 	}
 	info += fmt.Sprintf("\nTheme: %s\nMouse: %t\nState: %s", m.themeName, m.mouseOn, m.stateDir)
@@ -973,8 +974,7 @@ func (m *model) handleProof(command, text string) (*model, tea.Cmd) {
 		return m, nil
 	}
 	m.messages = fresh
-	m.blocks = nil
-	m.inlinePrinted = 0
+	m.restoreTranscript()
 	m.addBlock("notice", "Fresh context", note+"\n\n"+body)
 	return m, nil
 }
@@ -1014,7 +1014,7 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 		if err == nil || errors.Is(err, os.ErrNotExist) {
 			err = os.Remove(filepath.Join(m.stateDir, "blueprint.md"))
 			if err == nil || errors.Is(err, os.ErrNotExist) {
-				m.blueprintLocked = false
+				m.blueprintLocked, m.sessionPlan = false, ""
 				m.board = taskBoard{}
 				m.addBlock("notice", "Blueprint unlocked", "Use /lock to take a new snapshot.")
 				return m, nil
@@ -1026,9 +1026,10 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 		var body []byte
 		if file == "draft" {
 			names = []string{"Reviewed draft"}
-			body, err = os.ReadFile(filepath.Join(m.stateDir, "blueprint-draft.md"))
-			if errors.Is(err, os.ErrNotExist) {
-				err = errors.New("use /plan to prepare a draft before locking it")
+			if !m.planReviewReady() {
+				err = errors.New("review this conversation's draft with /plan review first")
+			} else {
+				body = m.specCard.blueprint
 			}
 		} else {
 			if file != "" {
@@ -1044,7 +1045,7 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 			}
 		}
 		if err == nil {
-			err = m.approveSpec(body, true)
+			err = m.approveSpec(body)
 		}
 		if err == nil {
 			m.addBlock("notice", "Blueprint locked", strings.Join(names, "\n"))
