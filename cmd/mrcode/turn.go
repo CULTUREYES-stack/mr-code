@@ -51,6 +51,12 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	m.resetReading()
 	return func() tea.Msg {
 		defer cancel()
+		// A turn-level deadline so a hung provider stream can never wedge the
+		// session forever. The UI always recovers with an error instead of
+		// staying "Waiting for model" indefinitely.
+		deadlineCtx, cancelDeadline := context.WithTimeout(ctx, 120*time.Second)
+		defer cancelDeadline()
+		ctx = deadlineCtx
 		// Expand @file#lines references so the model can see the referenced
 		// content. Only files inside the project are readable.
 		text = m.expandFileRefs(text)
