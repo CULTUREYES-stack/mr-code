@@ -385,9 +385,29 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 	}
 	var instructions string
 	if m.projectTrusted {
+		// The home directory is a launch location, not a project. Its AGENTS.md
+		// can contain rules for one of the user's projects.
+		home, _ := os.UserHomeDir()
+		configDir, _ := os.UserConfigDir()
+		if configDir != "" {
+			path := filepath.Join(configDir, "mrcode", "INSTRUCTIONS.md")
+			data, readErr := os.ReadFile(path)
+			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+				return "", nil, readErr
+			}
+			if readErr == nil {
+				if len(instructions)+len(data) > 128<<10 {
+					return "", nil, errors.New("shared instructions exceed 128 KiB")
+				}
+				instructions += "## Shared instructions\n" + string(data) + "\n\n"
+			}
+		}
 		// Only visit the root and ancestors of files in this plan. Walking
 		// every descendant here made even a greeting scan a whole home folder.
-		dirs := []string{"."}
+		dirs := []string{}
+		if filepath.Clean(home) != m.root {
+			dirs = append(dirs, ".")
+		}
 		seen := map[string]bool{".": true}
 		if j != nil {
 			for _, task := range j.Tasks {
@@ -425,6 +445,8 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 		status = append(status[:8192], []byte("\n[status truncated]")...)
 	}
 	note := "You are Mr. Code, a coding agent working in " + m.root + ". Choose your own steps. Tool results describe what actually happened."
+	configDir, _ := os.UserConfigDir()
+	note += "\n\nInstruction file locations: Mr. Code's planning, approval and proof workflow is built in and applies to every project. Put guidance meant for every project in " + filepath.Join(configDir, "mrcode", "INSTRUCTIONS.md") + ". Put project-specific rules in that project's root AGENTS.md (or CLAUDE.md/GEMINI.md). Never put one project's rules in a shared file. When the opened folder is the user's home directory, treat it as a launch location and do not treat its AGENTS.md as project instructions. If asked where a rule belongs, classify it by scope and recommend that location."
 	if runtime.GOOS == "windows" && (m.project == nil || m.project.SandboxImage == "") {
 		note += " Local commands use Windows PowerShell."
 	}
