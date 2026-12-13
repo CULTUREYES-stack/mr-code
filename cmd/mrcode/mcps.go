@@ -30,6 +30,22 @@ var mcpAlias = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)
 var mcpToolChar = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// mcpPreset is a curated MCP server the owner can connect to without knowing its URL.
+type mcpPreset struct {
+	Name, URL, Description string
+}
+
+var mcpPresets = []mcpPreset{
+	{"fetch", "https://mcp.fetch.ai/sse", "Fetch web pages and search the internet"},
+	{"filesystem", "", "Local file system access (stdio)"},
+	{"github", "https://api.github.com/mcp", "GitHub issues, PRs, and repository data"},
+	{"postgres", "", "PostgreSQL database access (stdio)"},
+	{"sqlite", "", "SQLite database access (stdio)"},
+	{"memory", "", "Persistent knowledge graph (stdio)"},
+	{"puppeteer", "", "Browser automation (stdio)"},
+	{"sequential-thinking", "", "Structured problem-solving (stdio)"},
+}
+
 type mcpProfile struct {
 	URL      string   `json:"url,omitempty"`
 	TokenEnv string   `json:"token_env,omitempty"`
@@ -40,7 +56,25 @@ type mcpConnection struct {
 	profile mcpProfile
 	session *mcp.ClientSession
 	tools   []agent.Tool
-	labels  map[string]string
+	// resources are MCP resources the model can read; prompts are prompt
+	// templates the owner can invoke.
+	resources []mcpResource
+	prompts   []mcpPrompt
+	labels    map[string]string
+}
+
+// mcpResource is a read-only data source an MCP server exposes.
+type mcpResource struct {
+	URI        string `json:"uri"`
+	Name       string `json:"name"`
+	Description string `json:"description,omitempty"`
+	MimeType   string `json:"mimeType,omitempty"`
+}
+
+// mcpPrompt is a prompt template an MCP server exposes.
+type mcpPrompt struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 }
 
 type mcpResult struct {
@@ -151,7 +185,7 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 	}
 	if len(parts) > 1 {
 		switch parts[1] {
-		case "connect", "auth", "stdio", "disconnect":
+		case "connect", "auth", "stdio", "disconnect", "resources", "prompts", "read", "prompt":
 			if m.mcpPending {
 				m.mcpNotice("MCP servers", "A connection is still being set up. Browse or inspect servers while it finishes.")
 				return nil
@@ -213,6 +247,19 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 			lines = append(lines, name+" · "+detail)
 			choices = append(choices, extensionChoice{name, detail, action})
 		}
+		for _, preset := range mcpPresets {
+			if seen[preset.Name] || !strings.Contains(strings.ToLower(preset.Name+" "+preset.Description), filter) {
+				continue
+			}
+			status, action := "preset", "/mcps connect "+preset.Name+" "
+			if preset.URL != "" {
+				status = "preset · " + preset.URL
+			} else {
+				status = "preset · stdio"
+			}
+			lines = append(lines, preset.Name+" · "+status+" · "+preset.Description)
+			choices = append(choices, extensionChoice{preset.Name, status, action})
+		}
 		if len(parts) == 1 || parts[1] == "browse" {
 			sort.Slice(choices, func(i, j int) bool { return choices[i].name < choices[j].name })
 			m.extensionChoices = choices
@@ -223,7 +270,7 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 			return m.enterPicker(4)
 		}
 		sort.Strings(lines)
-		lines = append(lines, "", "/mcps show <name>", "/mcps connect <name> [URL [TOKEN_ENV]]", "/mcps auth <name> <TOKEN_ENV>", "/mcps stdio <name> [\"command\",\"arg\"]", "/mcps disconnect <name>")
+		lines = append(lines, "", "/mcps show <name>", "/mcps connect <name> [URL [TOKEN_ENV]]", "/mcps auth <name> <TOKEN_ENV>", "/mcps stdio <name> [\"command\",\"arg\"]", "/mcps resources <name>", "/mcps prompts <name>", "/mcps read <name> <uri>", "/mcps prompt <name> <prompt> [key=value...]", "/mcps presets", "/mcps disconnect <name>")
 		m.mcpNotice("MCP servers", strings.Join(lines, "\n"))
 		return nil
 	}
@@ -319,6 +366,91 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		}
 	case (parts[1] == "enable" || parts[1] == "disable") && len(parts) == 4:
 		m.mcpNotice("MCP servers", m.mcpToggle(parts[1:], parts[1] == "enable"))
+		return nil
+	case parts[1] == "resources" && len(parts) == 3:
+		resources, err := m.listMCPResources(parts[2])
+		if err != nil {
+			m.mcpNotice("MCP servers", err.Error())
+			return nil
+		}
+		if len(resources) == 0 {
+			m.mcpNotice("MCP servers · "+parts[2], "No resources exposed.")
+			return nil
+		}
+		var lines []string
+		for _, r := range resources {
+			line := "- " + r.Name
+			if r.Description != "" {
+				line += " — " + r.Description
+			}
+			if r.MimeType != "" {
+				line += " (" + r.MimeType + ")"
+			}
+			line += " · " + r.URI
+			lines = append(lines, line)
+		}
+		m.mcpNotice("MCP resources · "+parts[2], strings.Join(lines, "\n"))
+		return nil
+	case parts[1] == "prompts" && len(parts) == 3:
+		prompts, err := m.listMCPPrompts(parts[2])
+		if err != nil {
+			m.mcpNotice("MCP servers", err.Error())
+			return nil
+		}
+		if len(prompts) == 0 {
+			m.mcpNotice("MCP servers · "+parts[2], "No prompt templates exposed.")
+			return nil
+		}
+		var lines []string
+		for _, p := range prompts {
+			line := "- " + p.Name
+			if p.Description != "" {
+				line += " — " + p.Description
+			}
+			lines = append(lines, line)
+		}
+		m.mcpNotice("MCP prompts · "+parts[2], strings.Join(lines, "\n"))
+		return nil
+	case parts[1] == "read" && len(parts) == 4:
+		text, err := m.readMCPResource(parts[2], parts[3])
+		if err != nil {
+			m.mcpNotice("MCP servers", err.Error())
+			return nil
+		}
+		m.mcpNotice("MCP resource · "+parts[2]+" · "+parts[3], text)
+		return nil
+	case parts[1] == "prompt" && len(parts) >= 4:
+		args := map[string]string{}
+		for _, a := range parts[4:] {
+			key, value, found := strings.Cut(a, "=")
+			if !found {
+				m.mcpNotice("MCP servers", "Prompt arguments use key=value format: /mcps prompt <server> <prompt> key=value...")
+				return nil
+			}
+			args[key] = value
+		}
+		text, err := m.getMCPPrompt(parts[2], parts[3], args)
+		if err != nil {
+			m.mcpNotice("MCP servers", err.Error())
+			return nil
+		}
+		m.mcpNotice("MCP prompt · "+parts[2]+" · "+parts[3], text)
+		return nil
+	case parts[1] == "presets" && len(parts) == 2:
+		var lines []string
+		for _, p := range mcpPresets {
+			line := "- " + p.Name
+			if p.Description != "" {
+				line += " — " + p.Description
+			}
+			if p.URL != "" {
+				line += " · " + p.URL
+			} else {
+				line += " · stdio"
+			}
+			lines = append(lines, line)
+		}
+		m.mcpNotice("MCP presets", "Curated servers you can connect to:\n"+strings.Join(lines, "\n"))
 		return nil
 	default:
 		m.mcpNotice("MCP servers", "Use /mcps to list commands.")
@@ -471,8 +603,130 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 		_ = session.Close()
 		return result
 	}
+	connection.resources, connection.prompts, _ = loadMCPExtras(session, ctx)
 	result.connection = connection
 	return result
+}
+
+// loadMCPExtras reads resources and prompts from a connected MCP server.
+// Servers that don't expose resources or prompts are fine — those features
+// are optional in the MCP spec.
+func loadMCPExtras(session *mcp.ClientSession, ctx context.Context) ([]mcpResource, []mcpPrompt, error) {
+	var resources []mcpResource
+	for res, err := range session.Resources(ctx, nil) {
+		if err != nil {
+			// The server may not expose resources; that is optional.
+			break
+		}
+		resources = append(resources, mcpResource{
+			URI:          res.URI,
+			Name:         res.Name,
+			Description:  res.Description,
+			MimeType:     res.MIMEType,
+		})
+	}
+	var prompts []mcpPrompt
+	for prompt, err := range session.Prompts(ctx, nil) {
+		if err != nil {
+			// The server may not expose prompts; that is optional.
+			break
+		}
+		prompts = append(prompts, mcpPrompt{Name: prompt.Name, Description: prompt.Description})
+	}
+	return resources, prompts, nil
+}
+
+// listMCPResources reads all resources a connected MCP server exposes and
+// returns them as read-only tool specs the model can use.
+func (m *model) listMCPResources(name string) ([]mcpResource, error) {
+	server, ok := m.mcpClients[name]
+	if !ok || server.session == nil {
+		return nil, errors.New(name + " is not connected")
+	}
+	ctx, cancel := context.WithTimeout(m.mcpContext, 15*time.Second)
+	defer cancel()
+	var out []mcpResource
+	for res, err := range server.session.Resources(ctx, nil) {
+		if err != nil {
+			return out, mcpError(err, "")
+		}
+	out = append(out, mcpResource{
+		URI:        res.URI,
+		Name:       res.Name,
+		Description: res.Description,
+		MimeType:   res.MIMEType,
+	})
+	}
+	return out, nil
+}
+
+// readMCPResource reads a single MCP resource by URI.
+func (m *model) readMCPResource(name, uri string) (string, error) {
+	server, ok := m.mcpClients[name]
+	if !ok || server.session == nil {
+		return "", errors.New(name + " is not connected")
+	}
+	ctx, cancel := context.WithTimeout(m.mcpContext, 30*time.Second)
+	defer cancel()
+	result, err := server.session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+	if err != nil {
+		return "", mcpError(err, "")
+	}
+	var body strings.Builder
+	for _, content := range result.Contents {
+		if content != nil && content.Text != "" {
+			fmt.Fprintln(&body, content.Text)
+		}
+	}
+	text := ansi.Strip(body.String())
+	if text == "" {
+		text = "Resource returned no text content."
+	}
+	return text, nil
+}
+
+// listMCPPrompts reads all prompt templates a connected MCP server exposes.
+func (m *model) listMCPPrompts(name string) ([]mcpPrompt, error) {
+	server, ok := m.mcpClients[name]
+	if !ok || server.session == nil {
+		return nil, errors.New(name + " is not connected")
+	}
+	ctx, cancel := context.WithTimeout(m.mcpContext, 15*time.Second)
+	defer cancel()
+	var out []mcpPrompt
+	for prompt, err := range server.session.Prompts(ctx, nil) {
+		if err != nil {
+			return out, mcpError(err, "")
+		}
+		out = append(out, mcpPrompt{Name: prompt.Name, Description: prompt.Description})
+	}
+	return out, nil
+}
+
+// getMCPPrompt renders a prompt template from an MCP server.
+func (m *model) getMCPPrompt(name, promptName string, args map[string]string) (string, error) {
+	server, ok := m.mcpClients[name]
+	if !ok || server.session == nil {
+		return "", errors.New(name + " is not connected")
+	}
+	ctx, cancel := context.WithTimeout(m.mcpContext, 30*time.Second)
+	defer cancel()
+	params := &mcp.GetPromptParams{Name: promptName, Arguments: args}
+	result, err := server.session.GetPrompt(ctx, params)
+	if err != nil {
+		return "", mcpError(err, "")
+	}
+	var body strings.Builder
+	for _, message := range result.Messages {
+		if content, ok := message.Content.(*mcp.TextContent); ok {
+			fmt.Fprintln(&body, content.Text)
+		}
+	}
+	text := ansi.Strip(body.String())
+	if text == "" {
+		text = "Prompt returned no text content."
+	}
+	return text, nil
 }
 
 func mcpError(err error, token string) error {

@@ -20,10 +20,19 @@ func (m *model) boardView(b taskBoard, width int) []string {
 	for _, row := range b.Rows {
 		body = append(body, m.cardRow(row, inner)...)
 	}
-	title := "  " + accentBold.Render("tasks") + dimStyle.Render(fmt.Sprintf("  %d of %d proven", b.Proven, b.Total))
+	// Title shows proven count with a clear status.
+	var status string
+	switch {
+	case b.Proven == b.Total:
+		status = successStyle.Render("all verified")
+	case b.Proven > 0:
+		status = warningStyle.Render(fmt.Sprintf("%d/%d verified", b.Proven, b.Total))
+	default:
+		status = dimStyle.Render(fmt.Sprintf("0/%d verified", b.Total))
+	}
+	title := "  " + accentBold.Render("tasks") + dimStyle.Render("  " + status)
 	if b.Next != "" && b.Pending {
-		title = "  " + accentBold.Render("tasks") + dimStyle.Render("  ") +
-			successStyle.Render(fmt.Sprintf("%d", b.Proven)) + dimStyle.Render(fmt.Sprintf(" of %d proven", b.Total))
+		title += dimStyle.Render("  · next: " + b.Next)
 	}
 	hint := dimStyle.Render("  Esc stops · Ctrl+O opens a step · /proof shows the commands")
 	box := lipgloss.NewStyle().
@@ -51,7 +60,7 @@ func (m *model) cardRow(row taskRow, width int) []string {
 		// reading a word.
 		symbol, style = m.pulse(), accentStyle
 	case "waiting":
-		symbol, style = "·", dimStyle
+		symbol, style = "○", dimStyle
 	case "unproved":
 		symbol, style = "?", warningStyle
 	default:
@@ -62,28 +71,27 @@ func (m *model) cardRow(row taskRow, width int) []string {
 		// Done is struck through, so the eye skips it.
 		name = strike(name)
 	}
-	line := " " + style.Render(symbol) + " " + dimStyle.Render(row.ID) + " " + style.Render(name)
+	line := " " + style.Render(symbol) + " " + dimStyle.Render("["+row.ID+"]") + " " + style.Render(name)
 	lines := []string{ansi.Truncate(line, width, "…")}
 
 	switch row.State {
 	case "pending":
 		if row.Note != "" {
-			lines = append(lines, dimStyle.Render("     "+wrapOne(row.Note, width-6)))
+			lines = append(lines, dimStyle.Render("    ▸ "+wrapOne(row.Note, width-6)))
 		}
 		if m.busy {
-			lines = append(lines, dimStyle.Render("     running"))
+			lines = append(lines, dimStyle.Render("    status: running"))
 		}
 	case "waiting":
-		// One line: who it waits for is in the rows above it.
 	case "stale", "blocked":
-		lines = append(lines, warningStyle.Render("     stale: the code changed after this passed"))
+		lines = append(lines, warningStyle.Render("    ⚠ stale: the code changed after this passed"))
 	case "unproved":
-		lines = append(lines, dimStyle.Render("     no command: the owner judges this one"))
+		lines = append(lines, dimStyle.Render("    ⚪ no command: the owner judges this one"))
 	}
 	// Only the task in hand shows its command. A proven task already proved it,
 	// and repeating twelve commands makes the board taller than the work.
 	if row.Check != "" && (row.State == "pending" || row.State == "failed") {
-		lines = append(lines, dimStyle.Render("     $ "+wrapOne(row.Check, width-8)))
+		lines = append(lines, dimStyle.Render("    $ "+wrapOne(row.Check, width-8)))
 	}
 	return lines
 }

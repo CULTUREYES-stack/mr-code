@@ -110,6 +110,7 @@ func NewToolRegistry(tools ...Tool) (*ToolRegistry, error) {
 	}
 	return r, nil
 }
+
 func (r *ToolRegistry) Specs() []provider.ToolSpec {
 	names := make([]string, 0, len(r.tools))
 	for n := range r.tools {
@@ -143,6 +144,10 @@ type Agent struct {
 	WaitForModel    bool
 	Checkpoint      func([]provider.Message) error
 	Steer           <-chan string
+	// StopCh is closed by a judge (or the owner) to interrupt in-flight tool
+	// execution. executeCalls checks it between tool calls so a judge stop
+	// lands on the next tool, not the next round.
+	StopCh          chan struct{}
 	OnText          func(string)
 	OnReset         func()
 	OnResponse      func()
@@ -163,8 +168,279 @@ type Agent struct {
 	Spill func(string) (string, error)
 }
 
-// RunTurn allows the model to choose its next action. Runtime limits and tool policy
-// remain enforced by the agent and each registered tool.
+// streamResult collects one streamed model reply: its text, tool calls, finish
+// reason, and any replay payload.
+type streamResult struct {
+	text    string
+	calls   map[int]*provider.ToolCall
+	order   []int
+	finish  string
+	replay  *provider.Replay
+	readErr error
+}
+
+// streamRound builds the request, trims to budget, streams one reply, and
+// collects text, tool calls, and finish reason.
+func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, instructions string, budgetBytes int, deepSeek bool) (streamResult, error) {
+	res := streamResult{}
+	var request []provider.Message
+	if budgetBytes > 0 {
+		budget := max(1, budgetBytes-len(instructions))
+		size, start := 0, len(messages)
+		for i := len(messages) - 1; i >= 0; i-- {
+			message := messages[i]
+			size += len(message.Content)
+			for _, call := range message.ToolCalls {
+				size += len(call.Name) + len(call.Arguments)
+			}
+			if message.Replay != nil {
+				for _, item := range message.Replay.Items {
+					size += len(item)
+				}
+			}
+			if message.Role != "user" || (i > 0 && messages[i-1].Role == "user") {
+				continue
+			}
+			if start == len(messages) {
+				start = i
+			}
+			if size > budget {
+				break
+			}
+			start = i
+		}
+		request = append([]provider.Message(nil), messages[start:]...)
+	} else {
+		request = messages
+	}
+	if instructions != "" {
+		request = append([]provider.Message{{Role: "system", Content: instructions}}, request...)
+	}
+	requestAgent := *a
+	requestAgent.ContextBytes = budgetBytes
+	request = requestAgent.offloadOversized(request)
+	if budgetBytes > 0 && requestBytes(request) > budgetBytes {
+		request = append([]provider.Message(nil), request...)
+		fixed, outputs := 0, 0
+		for _, message := range request {
+			if message.Role == "tool" && !strings.HasPrefix(message.Content, "[full output saved to ") {
+				outputs++
+			} else {
+				fixed += requestBytes([]provider.Message{message})
+			}
+		}
+		if outputs > 0 {
+			share := max(0, budgetBytes-fixed) / outputs
+			for i, message := range request {
+				if message.Role == "tool" && len(message.Content) > share && !strings.HasPrefix(message.Content, "[full output saved to ") {
+					note := "[output shortened; full result remains in the session]"
+					n := min(share, len(note))
+					keep := share - n
+					request[i].Content = message.Content[:keep/2] + note[:n] + message.Content[len(message.Content)-(keep-keep/2):]
+				}
+			}
+		}
+	}
+	stream, serr := a.Provider.Stream(ctx, provider.Request{Model: a.Model, Messages: request, Tools: a.Tools.Specs(), WaitForModel: a.WaitForModel})
+	if serr != nil {
+		res.readErr = serr
+		return res, nil
+	}
+	var tail string
+	hideTrailer := false
+	emitText := func(delta string) {
+		if delta != "" {
+			res.text += delta
+			if a.OnText != nil {
+				a.OnText(delta)
+			}
+		}
+	}
+	calls := map[int]*provider.ToolCall{}
+	var order []int
+	for {
+		event, nextErr := stream.Next(ctx)
+		if errors.Is(nextErr, io.EOF) {
+			emitText(tail)
+			res.readErr = nil
+			break
+		}
+		if nextErr != nil {
+			res.readErr = nextErr
+			break
+		}
+		if event.TextDelta != "" && !hideTrailer {
+			delta := tail + event.TextDelta
+			tail = ""
+			if deepSeek {
+				delta, _, hideTrailer = strings.Cut(delta, provider.DeepSeekTrailer)
+				if !hideTrailer {
+					n := min(len(delta), len(provider.DeepSeekTrailer)-1)
+					for ; n > 0; n-- {
+						if strings.HasSuffix(delta, provider.DeepSeekTrailer[:n]) {
+							tail, delta = delta[len(delta)-n:], delta[:len(delta)-n]
+							break
+						}
+					}
+				}
+			}
+			emitText(delta)
+		}
+		if event.Usage != nil && a.OnUsage != nil {
+			a.OnUsage(*event.Usage)
+		}
+		if event.FinishReason != "" {
+			res.finish = event.FinishReason
+		}
+		if event.Replay != nil {
+			res.replay = event.Replay
+		}
+		for _, f := range event.ToolCalls {
+			idx := 0
+			if f.Index != nil {
+				idx = *f.Index
+			}
+			call, ok := calls[idx]
+			if !ok {
+				call = &provider.ToolCall{}
+				calls[idx] = call
+				order = append(order, idx)
+			}
+			if f.ID != "" {
+				call.ID = f.ID
+			}
+			if f.Name != "" {
+				if call.Name == "" {
+					call.Name = f.Name
+				} else if !strings.HasSuffix(call.Name, f.Name) {
+					call.Name += f.Name
+				}
+			}
+			call.Arguments = append(call.Arguments, f.Arguments...)
+		}
+	}
+	_ = stream.Close()
+	res.calls = calls
+	res.order = order
+	return res, nil
+}
+
+// handleContextLimit recovers when the provider hit a context limit by halving
+// the budget. It returns the new budget and whether to retry.
+func (a *Agent) handleContextLimit(budgetBytes int, finish string, readErr error) (int, bool) {
+	if finish != "context_limit" && !modelContextError(readErr) {
+		return budgetBytes, false
+	}
+	if budgetBytes <= 8192 {
+		return budgetBytes, false
+	}
+	budgetBytes = max(8192, budgetBytes/2)
+	if a.OnReset != nil {
+		a.OnReset()
+	}
+	if a.OnRetry != nil {
+		a.OnRetry("context", 0)
+	}
+	return budgetBytes, true
+}
+
+// detectFault inspects a stream result and returns a fault message when the
+// reply is not usable: empty, a tool call written as text, or claimed work with
+// no tool call. An empty fault means no fault.
+func (a *Agent) detectFault(text string, order []int, toolCallCount int) string {
+	if len(order) == 0 {
+		if name, ok := writtenToolCall(text); ok {
+			return fmt.Sprintf("your reply contained the %q tool call as text, so Mr. Code could not run it. Send it as a real tool call, not as words.", name)
+		} else if claim := claimedWork(text); claim != "" && toolCallCount == 0 {
+			return fmt.Sprintf("you reported that you %s, but no tool ran, so nothing happened. Do the work with the tools; a file is only written when write_file is called.", claim)
+		}
+	}
+	if len(order) == 0 && a.CheckResponse != nil {
+		if err := a.CheckResponse(text); err != nil {
+			return err.Error()
+		}
+	}
+	return ""
+}
+
+// recoverWork builds the recovery note appended after a fault or context cut.
+func (a *Agent) recoverWork(problem string, lastProblem *string, recoveryAttempt *int) string {
+	if a.OnRecovery != nil {
+		a.OnRecovery()
+	}
+	if problem != *lastProblem {
+		*lastProblem, *recoveryAttempt = problem, 0
+	}
+	*recoveryAttempt++
+	return fmt.Sprintf("\n\nRecovery attempt %d. What happened: %s\nAddress that specific result using the current proof and actual tool output. Keep work already recorded. If an owner decision is required, state the exact decision as NEEDS_OWNER:.", *recoveryAttempt, problem)
+}
+
+// executeCalls runs every tool call, recording results into messages. It returns
+// the number of calls actually executed and a stop error if a judge stop arrived.
+func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, resultsStart int, assistantCalls []provider.ToolCall, attempted map[[sha256.Size]byte]string, signature [sha256.Size]byte, steer <-chan string, save func([]provider.Message) error) (int, error) {
+	var executed int
+	var outcomes strings.Builder
+	for i, call := range assistantCalls {
+		if len(steer) > 0 {
+			for j := resultsStart + i; j < len(messages); j++ {
+				messages[j].Content = "Skipped before execution after the owner sent new direction."
+			}
+			if err := save(messages); err != nil {
+				return executed, err
+			}
+			attempted = nil
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return executed, ctx.Err()
+		}
+		if a.StopCh != nil {
+			select {
+			case <-a.StopCh:
+				return executed, errors.New("judge stop: execution interrupted by a reviewer")
+			default:
+			}
+		}
+		tr, toolErr, stopErr := a.executeTool(ctx, call)
+		content := tr.Content
+		if toolErr != nil {
+			content = "Tool error: " + toolErr.Error() + "\n" + content
+		} else if tr.IsError {
+			content = "Tool error: " + content
+		}
+		messages[resultsStart+i].Content = content
+		fmt.Fprintf(&outcomes, "%s: %s\n", call.Name, strings.TrimSpace(content[:min(len(content), 360)]))
+		messages[resultsStart+i].Execution = tr.Execution
+		if err := save(messages); err != nil {
+			return executed, err
+		}
+		executed++
+		if stopErr != nil {
+			return executed, stopErr
+		}
+	}
+	if attempted != nil {
+		summary := outcomes.String()
+		attempted[signature] = summary[:min(len(summary), 1600)]
+	}
+	return executed, nil
+}
+
+// prepareMessages copies history, appends the user text, and saves the initial
+// checkpoint.
+func (a *Agent) prepareMessages(ctx context.Context, history []provider.Message, userText string, save func([]provider.Message) error) ([]provider.Message, error) {
+	messages := append([]provider.Message(nil), history...)
+	if strings.TrimSpace(userText) != "" {
+		messages = append(messages, provider.Message{Role: "user", Content: userText})
+	}
+	if err := save(messages); err != nil {
+		return nil, err
+	}
+	return messages, nil
+}
+
+// RunTurn allows the model to choose its next action. Runtime limits and tool
+// policy remain enforced by the agent and each registered tool.
 func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userText string) (Turn, error) {
 	if a.Provider == nil {
 		return Turn{}, errors.New("agent provider is nil")
@@ -172,14 +448,8 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	if a.Tools == nil {
 		return Turn{}, errors.New("agent tool registry is nil")
 	}
-	messages := append([]provider.Message(nil), history...)
-	// An empty instruction is not a message; adding one puts an empty turn in
-	// front of the model and hides the real task during trimming.
-	if strings.TrimSpace(userText) != "" {
-		messages = append(messages, provider.Message{Role: "user", Content: userText})
-	}
 	result := Turn{}
-	save := func() error {
+	save := func(messages []provider.Message) error {
 		result.Messages = messages
 		if a.Checkpoint != nil {
 			if err := a.Checkpoint(messages); err != nil {
@@ -188,31 +458,23 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		}
 		return nil
 	}
-	if err := save(); err != nil {
+	messages, err := a.prepareMessages(ctx, history, userText, save)
+	if err != nil {
 		return result, err
 	}
 	var previousProgress string
 	var attempted map[[sha256.Size]byte]string
-	managed := a.Drive || a.CheckResponse != nil
-	var lastProblem string
-	recoveryAttempt := 0
-	budgetBytes := a.ContextBytes
-	recoverWork := func(problem string) string {
-		if a.OnRecovery != nil {
-			a.OnRecovery()
+		managed := a.Drive || a.CheckResponse != nil
+		var lastProblem string
+		recoveryAttempt := 0
+		budgetBytes := a.ContextBytes
+		deepSeek := strings.Contains(strings.ToLower(a.Model), "deepseek")
+		correctionNote := ""
+		maxRounds := a.MaxToolRounds
+		if a.Drive {
+			maxRounds = 0
 		}
-		if problem != lastProblem {
-			lastProblem, recoveryAttempt = problem, 0
-		}
-		recoveryAttempt++
-		return fmt.Sprintf("\n\nRecovery attempt %d. What happened: %s\nAddress that specific result using the current proof and actual tool output. Keep work already recorded. If an owner decision is required, state the exact decision as NEEDS_OWNER:.", recoveryAttempt, problem)
-	}
-	deepSeek := strings.Contains(strings.ToLower(a.Model), "deepseek")
-	correctionNote := ""
-	maxRounds := a.MaxToolRounds
-	if a.Drive {
-		maxRounds = 0
-	}
+		var networkRetries int
 	for round := 0; a.Drive || maxRounds <= 0 || round < maxRounds; round++ {
 		if err := ctx.Err(); err != nil {
 			result.Messages = messages
@@ -223,21 +485,23 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			for len(a.Steer) > 0 {
 				messages = append(messages, provider.Message{Role: "user", Content: <-a.Steer})
 			}
-			if err := save(); err != nil {
+			if err := save(messages); err != nil {
+				result.Messages = messages
 				return result, err
 			}
 		}
-		var request []provider.Message
-		instructions := a.Instructions
+		var instructions string
+		instructions = a.Instructions
 		progress := ""
 		if a.Progress != nil {
 			var pending bool
-			var err error
 			progress, pending, err = a.Progress(ctx, messages)
 			if err != nil {
+				result.Messages = messages
 				return result, err
 			}
 			if a.Drive && !pending {
+				result.Messages = messages
 				return result, nil
 			}
 			instructions += progress
@@ -248,241 +512,80 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		}
 		correctionNote = ""
 
-		calls := map[int]*provider.ToolCall{}
-		var order []int
-		var text, finish string
-		var replay *provider.Replay
-		var readErr error
-		networkRetries, contextRetries := 0, 0
-		for {
-			if request == nil {
-				if budgetBytes > 0 {
-					budget := max(1, budgetBytes-len(instructions))
-					// Cut only at instruction boundaries, so a tool call keeps its result.
-					// The newest instruction always stays: a request without the task asks
-					// the model to work on nothing.
-					size, start := 0, len(messages)
-					for i := len(messages) - 1; i >= 0; i-- {
-						message := messages[i]
-						size += len(message.Content)
-						for _, call := range message.ToolCalls {
-							size += len(call.Name) + len(call.Arguments)
-						}
-						if message.Replay != nil {
-							for _, item := range message.Replay.Items {
-								size += len(item)
-							}
-						}
-						if message.Role != "user" || (i > 0 && messages[i-1].Role == "user") {
-							continue
-						}
-						if start == len(messages) {
-							start = i // the newest instruction is never dropped
-						}
-						if size > budget {
-							break
-						}
-						start = i
-					}
-					request = append([]provider.Message(nil), messages[start:]...)
+		res, serr := a.streamRound(ctx, messages, instructions, budgetBytes, deepSeek)
+		if serr != nil {
+			result.Messages = messages
+			return result, serr
+		}
+		text, calls, order := res.text, res.calls, res.order
+		finish, replay, readErr := res.finish, res.replay, res.readErr
 
-				} else {
-					request = messages
-				}
-				if instructions != "" {
-					request = append([]provider.Message{{Role: "system", Content: instructions}}, request...)
-				}
-				requestAgent := *a
-				requestAgent.ContextBytes = budgetBytes
-				request = requestAgent.offloadOversized(request)
-				if budgetBytes > 0 && requestBytes(request) > budgetBytes {
-					request = append([]provider.Message(nil), request...)
-					fixed, outputs := 0, 0
-					for _, message := range request {
-						if message.Role == "tool" && !strings.HasPrefix(message.Content, "[full output saved to ") {
-							outputs++
-						} else {
-							fixed += requestBytes([]provider.Message{message})
-						}
-					}
-					if outputs > 0 {
-						share := max(0, budgetBytes-fixed) / outputs
-						for i, message := range request {
-							if message.Role == "tool" && len(message.Content) > share && !strings.HasPrefix(message.Content, "[full output saved to ") {
-								note := "[output shortened; full result remains in the session]"
-								n := min(share, len(note))
-								keep := share - n
-								request[i].Content = message.Content[:keep/2] + note[:n] + message.Content[len(message.Content)-(keep-keep/2):]
-							}
-						}
-					}
-				}
+		if readErr == nil && !a.AllowEmptyReply && strings.TrimSpace(text) == "" && len(order) == 0 &&
+			(finish == "" || finish == "stop" || finish == "tool_calls") {
+			readErr = ErrEmptyModelReply
+		}
+		if readErr == nil && finish != "context_limit" {
+			// normal path: no context overflow
+	} else {
+		newBudget, retry := a.handleContextLimit(budgetBytes, finish, readErr)
+		if retry {
+			budgetBytes = newBudget
+			if a.OnReset != nil {
+				a.OnReset()
 			}
-			calls, order, text, finish, replay = map[int]*provider.ToolCall{}, nil, "", "", nil
-			opened := false
-			stream, serr := a.Provider.Stream(ctx, provider.Request{Model: a.Model, Messages: request, Tools: a.Tools.Specs(), WaitForModel: a.WaitForModel})
-			if serr != nil {
-				readErr = serr
-			} else {
-				opened = true
-				var tail string
-				hideTrailer := false
-				emitText := func(delta string) {
-					if delta != "" {
-						text += delta
-						if a.OnText != nil {
-							a.OnText(delta)
-						}
-					}
+			continue
+		}
+		if finish == "context_limit" || modelContextError(readErr) {
+			result.Messages = messages
+			return result, ErrModelContext
+		}
+		if readErr != nil {
+				emptyReply := errors.Is(readErr, ErrEmptyModelReply)
+				if !retryableStreamErr(readErr) || a.WaitForModel && emptyReply || ((!managed || emptyReply) && networkRetries >= maxStreamRetries) || ctx.Err() != nil {
+					result.Messages = messages
+					return result, fmt.Errorf("read model stream: %w", readErr)
 				}
-				for {
-					event, nextErr := stream.Next(ctx)
-					if errors.Is(nextErr, io.EOF) {
-						emitText(tail)
-						readErr = nil
-						break
-					}
-					if nextErr != nil {
-						readErr = nextErr
-						break
-					}
-					if event.TextDelta != "" && !hideTrailer {
-						delta := tail + event.TextDelta
-						tail = ""
-						if deepSeek {
-							delta, _, hideTrailer = strings.Cut(delta, provider.DeepSeekTrailer)
-							if !hideTrailer {
-								n := min(len(delta), len(provider.DeepSeekTrailer)-1)
-								for ; n > 0; n-- {
-									if strings.HasSuffix(delta, provider.DeepSeekTrailer[:n]) {
-										tail, delta = delta[len(delta)-n:], delta[:len(delta)-n]
-										break
-									}
-								}
-							}
-						}
-						emitText(delta)
-					}
-					if event.Usage != nil && a.OnUsage != nil {
-						a.OnUsage(*event.Usage)
-					}
-					if event.FinishReason != "" {
-						finish = event.FinishReason
-					}
-					if event.Replay != nil {
-						replay = event.Replay
-					}
-					for _, f := range event.ToolCalls {
-						idx := 0
-						if f.Index != nil {
-							idx = *f.Index
-						}
-						call, ok := calls[idx]
-						if !ok {
-							call = &provider.ToolCall{}
-							calls[idx] = call
-							order = append(order, idx)
-						}
-						if f.ID != "" {
-							call.ID = f.ID
-						}
-						// Names may arrive fragmented ("read_"+"file") or be re-sent whole.
-						// Append a genuine continuation; ignore a fragment already suffixed.
-						if f.Name != "" {
-							if call.Name == "" {
-								call.Name = f.Name
-							} else if !strings.HasSuffix(call.Name, f.Name) {
-								call.Name += f.Name
-							}
-						}
-						call.Arguments = append(call.Arguments, f.Arguments...)
-					}
-				}
-				_ = stream.Close()
-			}
-			if readErr == nil && !a.AllowEmptyReply && strings.TrimSpace(text) == "" && len(order) == 0 &&
-				(finish == "" || finish == "stop" || finish == "tool_calls") {
-				readErr = ErrEmptyModelReply
-			}
-			if readErr == nil && finish != "context_limit" {
-				break
-			}
-
-			if finish == "context_limit" || modelContextError(readErr) {
-				if budgetBytes <= 8192 {
-					return result, ErrModelContext
-				}
-				budgetBytes = max(8192, budgetBytes/2)
-				request = nil
-				contextRetries++
 				if a.OnReset != nil {
 					a.OnReset()
 				}
+				reason := "connection"
+				if emptyReply {
+					reason = "empty"
+				}
 				if a.OnRetry != nil {
-					a.OnRetry("context", contextRetries)
+					a.OnRetry(reason, networkRetries+1)
+				}
+				delay := streamBackoff(networkRetries)
+				networkRetries++
+				select {
+				case <-time.After(delay):
+				case <-ctx.Done():
+					result.Messages = messages
+					return result, fmt.Errorf("read model stream: %w", readErr)
 				}
 				continue
 			}
-			emptyReply := errors.Is(readErr, ErrEmptyModelReply)
-			if !retryableStreamErr(readErr) || a.WaitForModel && emptyReply || ((!managed || emptyReply) && networkRetries >= maxStreamRetries) || ctx.Err() != nil {
-				result.Messages = messages
-				if !opened {
-					return result, fmt.Errorf("start model stream: %w", readErr)
-				}
-				return result, fmt.Errorf("read model stream: %w", readErr)
-			}
-			if a.OnReset != nil {
-				a.OnReset()
-			}
-			reason := "connection"
-			if emptyReply {
-				reason = "empty"
-			}
-			if a.OnRetry != nil {
-				a.OnRetry(reason, networkRetries+1)
-			}
-			delay := streamBackoff(networkRetries)
-			networkRetries++
-			select {
-			case <-time.After(delay):
-			case <-ctx.Done():
-				result.Messages = messages
-				return result, fmt.Errorf("read model stream: %w", readErr)
-			}
 		}
+
 		if finish == "length" && managed {
-			if a.OnReset != nil {
-				a.OnReset()
-			}
-			correctionNote = recoverWork("The provider cut off the response at its output limit. Send a single short tool call or a brief owner question.")
+			correctionNote = a.recoverWork("The provider cut off the response at its output limit. Send a single short tool call or a brief owner question.", &lastProblem, &recoveryAttempt)
 			continue
 		}
 		if finish == "length" || finish == "content_filter" {
 			messages = append(messages, provider.Message{Role: "assistant", Content: text + "\n\n[Provider stopped before completing the response: " + finish + "]"})
-			if err := save(); err != nil {
+			if err := save(messages); err != nil {
+				result.Messages = messages
 				return result, err
 			}
 			return result, fmt.Errorf("provider stopped before completing the response: %s", finish)
 		}
 
-		var fault string
-		if len(order) == 0 {
-			if name, ok := writtenToolCall(text); ok {
-				fault = fmt.Sprintf("your reply contained the %q tool call as text, so Mr. Code could not run it. Send it as a real tool call, not as words.", name)
-			} else if claim := claimedWork(text); claim != "" && result.ToolCalls == 0 {
-				fault = fmt.Sprintf("you reported that you %s, but no tool ran, so nothing happened. Do the work with the tools; a file is only written when write_file is called.", claim)
-			}
-		}
-		if fault == "" && len(order) == 0 && a.CheckResponse != nil {
-			if err := a.CheckResponse(text); err != nil {
-				fault = err.Error()
-			}
-		}
+		fault := a.detectFault(text, order, result.ToolCalls)
 		if fault != "" {
 			if a.OnReset != nil {
 				a.OnReset()
 			}
-			correctionNote = recoverWork(fault)
+			correctionNote = a.recoverWork(fault, &lastProblem, &recoveryAttempt)
 			continue
 		}
 		needsOwner := a.Drive && strings.HasPrefix(strings.TrimSpace(text), "NEEDS_OWNER:")
@@ -490,36 +593,37 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			if a.Drive && !needsOwner && a.Progress != nil {
 				gap, pending, err := a.Progress(ctx, messages)
 				if err != nil {
+					result.Messages = messages
 					return result, err
 				}
 				if pending {
 					if a.OnReset != nil {
 						a.OnReset()
 					}
-					correctionNote = recoverWork("The response ended before the current task was proven. Use a standalone run_command with its exact check once the work is ready. Fix the cause of a failing check; never change what counts as proof.\n" + strings.TrimSpace(gap))
+					correctionNote = a.recoverWork("The response ended before the current task was proven. Use a standalone run_command with its exact check once the work is ready. Fix the cause of a failing check; never change what counts as proof.\n"+strings.TrimSpace(gap), &lastProblem, &recoveryAttempt)
 					continue
 				}
 			}
-			result.NeedsOwner, result.AssistantText = needsOwner, text
 			messages = append(messages, provider.Message{Role: "assistant", Content: text, Replay: replay})
-			if err := save(); err != nil {
+			if err := save(messages); err != nil {
+				result.Messages = messages
 				return result, err
 			}
+			result.NeedsOwner, result.AssistantText = needsOwner, text
 			return result, nil
 		}
 		assistantCalls := make([]provider.ToolCall, 0, len(order))
 		for _, idx := range order {
 			c := calls[idx]
-			// No-arg tools: some providers stream empty arguments. Normalize to
-			// an empty object so the call is not rejected as malformed.
 			if len(bytes.TrimSpace(c.Arguments)) == 0 {
 				c.Arguments = json.RawMessage("{}")
 			}
 			if c.ID == "" || c.Name == "" || !json.Valid(c.Arguments) {
 				if !managed {
+					result.Messages = messages
 					return result, fmt.Errorf("provider returned incomplete tool call at index %d", idx)
 				}
-				correctionNote = recoverWork(fmt.Sprintf("The call at position %d was incomplete. Use a declared tool and send a complete JSON object.", idx+1))
+				correctionNote = a.recoverWork(fmt.Sprintf("The call at position %d was incomplete. Use a declared tool and send a complete JSON object.", idx+1), &lastProblem, &recoveryAttempt)
 				break
 			}
 			assistantCalls = append(assistantCalls, *c)
@@ -534,7 +638,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			for _, call := range assistantCalls {
 				if a.StartWork(call) {
 					a.Drive, managed = true, true
-					correctionNote = recoverWork("This request will change the project. Start from the next open task in the locked plan and use its scope and check.")
+					correctionNote = a.recoverWork("This request will change the project. Start from the next open task in the locked plan and use its scope and check.", &lastProblem, &recoveryAttempt)
 					break
 				}
 			}
@@ -562,57 +666,25 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			signature = sha256.Sum256([]byte(batch.String()))
 			if lastOutcome, seen := attempted[signature]; seen {
-				correctionNote = recoverWork("The same tool actions were already run with no change in proof. Their last results: " + lastOutcome + "\nChoose a different action before retrying.")
+				correctionNote = a.recoverWork("The same tool actions were already run with no change in proof. Their last results: "+lastOutcome+"\nChoose a different action before retrying.", &lastProblem, &recoveryAttempt)
 				continue
 			}
 		}
-		result.AssistantText = text
 		messages = append(messages, provider.Message{Role: "assistant", Content: text, ToolCalls: assistantCalls, Replay: replay})
 		resultsStart := len(messages)
 		for _, call := range assistantCalls {
 			messages = append(messages, provider.Message{Role: "tool", ToolCallID: call.ID, Content: "Interrupted before a result was recorded. Outcome unknown. Inspect current project state before trying again."})
 		}
-		if err := save(); err != nil {
+		if err := save(messages); err != nil {
+			result.Messages = messages
 			return result, err
 		}
-		var outcomes strings.Builder
-		for i, call := range assistantCalls {
-			if len(a.Steer) > 0 {
-				for j := resultsStart + i; j < len(messages); j++ {
-					messages[j].Content = "Skipped before execution after the owner sent new direction."
-				}
-				if err := save(); err != nil {
-					return result, err
-				}
-				attempted = nil
-				break
-			}
-			if err := ctx.Err(); err != nil {
-				result.Messages = messages
-				return result, err
-			}
-			tr, toolErr, stopErr := a.executeTool(ctx, call)
-			content := tr.Content
-			if toolErr != nil {
-				content = "Tool error: " + toolErr.Error() + "\n" + content
-			} else if tr.IsError {
-				content = "Tool error: " + content
-			}
-			messages[resultsStart+i].Content = content
-			fmt.Fprintf(&outcomes, "%s: %s\n", call.Name, strings.TrimSpace(content[:min(len(content), 360)]))
-			messages[resultsStart+i].Execution = tr.Execution
-			result.ToolCalls++
-			if err := save(); err != nil {
-				return result, err
-			}
-			if stopErr != nil {
-				return result, stopErr
-			}
+		executed, err := a.executeCalls(ctx, messages, resultsStart, assistantCalls, attempted, signature, a.Steer, save)
+		if err != nil {
+			result.Messages = messages
+			return result, err
 		}
-		if attempted != nil {
-			summary := outcomes.String()
-			attempted[signature] = summary[:min(len(summary), 1600)]
-		}
+		result.ToolCalls += executed
 		if a.OnRoundComplete != nil {
 			a.OnRoundComplete(messages)
 		}

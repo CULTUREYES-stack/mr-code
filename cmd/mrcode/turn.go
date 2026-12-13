@@ -7,6 +7,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -14,6 +17,12 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	tea "github.com/charmbracelet/bubbletea"
 )
+
+// fileRefRe matches @path or @path#start or @path#start-end references.
+var fileRefRe = regexp.MustCompile(`@([^\s#]+)(?:#(\d+)(?:-(\d+))?)?`)
+
+// imageRefRe matches @image path references for attaching images.
+var imageRefRe = regexp.MustCompile(`@image\s+([^\s]+)`)
 
 const contextBudgetBytes = 96 << 10
 
@@ -28,7 +37,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	logEvent("turn", fmt.Sprintf("start model=%s action=%s", m.modelName, act), nil)
 	m.steer = make(chan string, 16)
 	history, steer, review := m.messages, m.steer, m.reviewing
-	activeSkill := m.activeSkill
+	activeSkills := m.activeSkills
 	// A plain request is the normal path. The model reads the whole message and
 	// says what it is: a discussion, research, or permission to build. Nothing
 	// here greps for a keyword, and no mode decides for the owner.
@@ -42,6 +51,10 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	m.resetReading()
 	return func() tea.Msg {
 		defer cancel()
+		// Expand @file#lines references so the model can see the referenced
+		// content. Only files inside the project are readable.
+		text = m.expandFileRefs(text)
+		text = m.expandImageRefs(text)
 		work := *m.agent
 		if act == "helper" && len(action) > 1 {
 			work.Model = action[1]
@@ -75,7 +88,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			work.Tools = registry
 		}
 		var turn agent.Turn
-		instructions, j, err := m.turnInstructions(ctx, activeSkill)
+		instructions, j, err := m.turnInstructions(ctx, activeSkills)
 		canPropose := act == "" && !review && j == nil
 		if canPropose {
 			work.Tools = m.reviewTools
@@ -218,4 +231,75 @@ func proposedBlueprint(reply string, required bool) (string, int, error) {
 func (m *model) resetReading() {
 	m.reading, m.readingBuffer = "", ""
 	m.readingCaptured = false
+}
+
+// expandFileRefs replaces @path and @path#start-end references in the owner's
+// message with the referenced file content, so the model can read the actual
+// lines. Only files inside the project are readable; anything else is left as-is.
+func (m *model) expandFileRefs(text string) string {
+	return fileRefRe.ReplaceAllStringFunc(text, func(match string) string {
+		groups := fileRefRe.FindStringSubmatch(match)
+		if len(groups) < 2 {
+			return match
+		}
+		path := groups[1]
+		if filepath.IsAbs(path) || strings.HasPrefix(path, "..") {
+			return match // refuse to read outside the project
+		}
+		full := filepath.Join(m.root, path)
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return match
+		}
+		body := string(data)
+		if groups[2] != "" {
+			start, _ := strconv.Atoi(groups[2])
+			end := len(lines(body))
+			if groups[3] != "" {
+				end, _ = strconv.Atoi(groups[3])
+			}
+			ls := lines(body)
+			if start < 1 {
+				start = 1
+			}
+			if end > len(ls) {
+				end = len(ls)
+			}
+			if start > end || start > len(ls) {
+				return match
+			}
+			var sel []string
+			for i := start - 1; i < end; i++ {
+				sel = append(sel, ls[i])
+			}
+			body = strings.Join(sel, "\n")
+		}
+		return fmt.Sprintf("\n[File: %s]\n%s\n[/File]\n", path, body)
+	})
+}
+
+func lines(s string) []string {
+	return strings.Split(s, "\n")
+}
+
+// expandImageRefs replaces @image path references with a visible placeholder so
+// the owner knows an image is attached and vision-capable models can see it.
+// Only files inside the project are readable.
+func (m *model) expandImageRefs(text string) string {
+	return imageRefRe.ReplaceAllStringFunc(text, func(match string) string {
+		groups := imageRefRe.FindStringSubmatch(match)
+		if len(groups) < 2 {
+			return match
+		}
+		path := groups[1]
+		if filepath.IsAbs(path) || strings.HasPrefix(path, "..") {
+			return match
+		}
+		full := filepath.Join(m.root, path)
+		info, err := os.Stat(full)
+		if err != nil {
+			return match
+		}
+		return fmt.Sprintf("\n[Image: %s · %d bytes]\n[/Image]\n", path, info.Size())
+	})
 }

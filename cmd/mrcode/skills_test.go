@@ -27,18 +27,18 @@ func TestProjectSkillsAreLoadedOnlyWhenSelected(t *testing.T) {
 	if err != nil || !strings.Contains(rows, "project") || !strings.Contains(rows, "review") {
 		t.Fatalf("skills missing: %s %v", rows, err)
 	}
-	note, _, err := m.turnInstructions(context.Background(), m.activeSkill)
+	note, _, err := m.turnInstructions(context.Background(), m.activeSkills)
 	if err != nil || strings.Contains(note, "Check untracked files") {
 		t.Fatalf("unselected skill was used: %s %v", note, err)
 	}
 	if _, err := m.skills([]string{"/skills", "use", "review"}); err != nil {
 		t.Fatal(err)
 	}
-	note, _, err = m.turnInstructions(context.Background(), m.activeSkill)
+	note, _, err = m.turnInstructions(context.Background(), m.activeSkills)
 	if err != nil || !strings.Contains(note, "Check untracked files") {
 		t.Fatalf("selected skill was not used: %s %v", note, err)
 	}
-	if _, err := m.skills([]string{"/skills", "off"}); err != nil || m.activeSkill != "" {
+	if _, err := m.skills([]string{"/skills", "off"}); err != nil || len(m.activeSkills) != 0 {
 		t.Fatal("skill could not be deactivated")
 	}
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
@@ -50,11 +50,11 @@ func TestProjectSkillsAreLoadedOnlyWhenSelected(t *testing.T) {
 		t.Fatalf("skill picker lacks results or action: %s", screen)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
-	if m.extensionInput.Value() != "/skills use review" || m.input.Value() != "" || m.activeSkill != "" {
+	if m.extensionInput.Value() != "/skills use review" || m.input.Value() != "" || len(m.activeSkills) != 0 {
 		t.Fatal("picker did not draft the action without applying it")
 	}
 	m.Update(enter)
-	if !strings.Contains(m.activeSkill, "Check untracked files") {
+	if !strings.Contains(m.activeSkills[0], "Check untracked files") {
 		t.Fatal("drafted skill action did not activate the skill")
 	}
 	if m.modelPickerStage != 3 || !strings.Contains(m.extensionDetail, "Active from your next turn") || len(m.blocks) != 0 {

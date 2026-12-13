@@ -77,6 +77,8 @@ type approvalMsg struct {
 	// rule is the scope eligible for [A]. Empty means approve once or decline.
 	rule string
 	tool string
+	// global marks an [A] Always allow rule as covering every project.
+	global bool
 	// scope names what this step may touch, so the card can say what will
 	// change and what will not.
 	scope string
@@ -189,7 +191,7 @@ var slashCommands = []slashCommand{
 
 type model struct {
 	nextProject                string
-	activeSkill                string
+	activeSkills            []string
 	mcpContext                 context.Context
 	mcpClients                 map[string]mcpConnection
 	mcpDisabled                map[string]bool
@@ -338,9 +340,9 @@ func (m *model) welcome() string {
 		rows = append(rows, "  Open a project folder to give Mr. Code a smaller workspace.")
 	}
 	if m.modelName == "" {
-		rows = append(rows, "", "  Choose a model with "+accentStyle.Render("/connect")+".")
+		rows = append(rows, "", "  "+accentStyle.Render("/connect")+" to choose a model, then type what you want in your own words.")
 	} else {
-		rows = append(rows, "", "  Ask about this project or start a change from the composer.")
+		rows = append(rows, "", "  Ask about this project, or describe a change and Mr. Code will plan it, ask before editing, and prove each step.")
 	}
 	return strings.Join(rows, "\n")
 }
@@ -1051,8 +1053,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				if m.pending.rule == "" {
 					return m, nil
 				}
-				m.addRule(m.pending.tool, m.pending.rule, "allow")
-				m.addBlock("notice", "Approval saved", m.pending.rule+" — further steps here will not ask. Use /rules to change it.")
+				m.pending.global = true
+				m.addRule(m.pending.tool, m.pending.rule, "allow", true)
+				m.addBlock("notice", "Approval saved", m.pending.rule+" — allowed in all projects. Use /rules to change it.")
 				m.pending.answer <- true
 				m.pending = nil
 				return m, func() tea.Msg { return approvalDoneMsg{approved: true} }

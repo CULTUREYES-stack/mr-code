@@ -17,6 +17,8 @@ var themes = []theme{
 	{"light", "#155AB7", "#536170", "#83919E", "#27664A", "#7D39FA", "#80520F"},
 	{"monokai", "#BED293", "#AAA89A", "#686855", "#B2CB84", "#7D39FA", "#DDB182"},
 	{"ocean", "#8ABDE0", "#9CAFC1", "#526B80", "#86C6B0", "#7D39FA", "#DFC08A"},
+	{"nord", "#88C0D0", "#4C566A", "#3B4252", "#8FBCBB", "#B48EAD", "#D8DEE9"},
+	{"cyber", "#00FFA3", "#4A4A4A", "#1A1A1A", "#FF00FF", "#00FFFF", "#FFFFFF"},
 }
 
 var (

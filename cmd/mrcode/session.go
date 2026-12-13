@@ -341,7 +341,52 @@ func projectText(root *os.Root, names []string, fallback bool) (string, error) {
 	return contents.String(), nil
 }
 
-func (m *model) turnInstructions(ctx context.Context, activeSkill string) (string, *job, error) {
+// nestedInstructions walks the project tree and gathers AGENTS.md, CLAUDE.md,
+// and GEMINI.md from subdirectories, closest to root first. This lets each
+// folder carry its own instruction file without only the root one counting.
+func nestedInstructions(projectRoot string) (string, error) {
+	type foundFile struct {
+		path  string
+		depth int
+	}
+	var found []foundFile
+	walkFn := func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if name == "AGENTS.md" || name == "CLAUDE.md" || name == "GEMINI.md" {
+			// Skip the root-level file; projectText already handles it.
+			if path == name || path == "./"+name {
+				return nil
+			}
+			depth := strings.Count(path, string(filepath.Separator))
+			found = append(found, foundFile{path: path, depth: depth})
+		}
+		return nil
+	}
+	if err := filepath.WalkDir(projectRoot, walkFn); err != nil {
+		return "", err
+	}
+	// Sort by depth so root-most instruction files load first.
+	sort.SliceStable(found, func(i, j int) bool {
+		return found[i].depth < found[j].depth
+	})
+	var contents strings.Builder
+	for _, f := range found {
+		data, err := os.ReadFile(filepath.Join(projectRoot, f.path))
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(&contents, "\n## %s\n%s\n", f.path, string(data))
+	}
+	return contents.String(), nil
+}
+
+func (m *model) turnInstructions(ctx context.Context, activeSkills []string) (string, *job, error) {
 	root, err := os.OpenRoot(m.root)
 	if err != nil {
 		return "", nil, err
@@ -352,6 +397,13 @@ func (m *model) turnInstructions(ctx context.Context, activeSkill string) (strin
 		instructions, err = projectText(root, []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"}, true)
 		if err != nil {
 			return "", nil, err
+		}
+		nested, err := nestedInstructions(m.root)
+		if err != nil {
+			return "", nil, err
+		}
+		if nested != "" {
+			instructions += "\n\n" + nested
 		}
 	} else {
 		instructions = "(project not trusted — its instruction files are not loaded)"
@@ -385,8 +437,11 @@ func (m *model) turnInstructions(ctx context.Context, activeSkill string) (strin
 	if instructions != "" {
 		note += "\n\nProject instructions\n" + instructions
 	}
-	if activeSkill != "" {
-		note += "\n\nProject skill selected by the owner. It provides guidance and does not change tool permissions.\n" + activeSkill
+	if len(activeSkills) > 0 {
+		note += "\n\nProject skills selected by the owner. They provide guidance and do not change tool permissions."
+		for _, skill := range activeSkills {
+			note += "\n\n— " + skill
+		}
 	}
 	if len(status) > 0 {
 		note += "\n\nCurrent git status\n" + string(status)

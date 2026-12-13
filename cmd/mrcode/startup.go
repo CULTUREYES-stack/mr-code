@@ -284,15 +284,19 @@ func run(args []string) error {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		if allowed, found := m.checkRule(action, detail); found {
-			if allowed == "deny" {
-				return false, nil
-			}
-			return true, nil
+	if allowed, found := m.checkRule(action, detail); found {
+		if allowed == "deny" {
+			return false, nil
 		}
-		if m.autoMode {
-			return true, nil
-		}
+		return true, nil
+	}
+	if m.autoMode {
+		// Auto mode takes over approvals: the agent may start anything without
+		// asking. The owner sees the action in the transcript and can turn auto
+		// mode off with /auto off at any time.
+		logEvent("approval", "auto-approved "+action, nil)
+		return true, nil
+	}
 		req := approvalMsg{
 			prompt:       action + "\n" + detail,
 			answer:       make(chan bool, 1),
@@ -349,7 +353,7 @@ func run(args []string) error {
 		// Headless has no TUI consuming streamQueue, so bypass it: emit JSON
 		// events directly (or drop them) instead of blocking on the channel.
 		project.OnCommandOutput = func(output string) { emit(map[string]interface{}{"type": "output", "text": output}) }
-		instructions, j, err := m.turnInstructions(ctx, "")
+		instructions, j, err := m.turnInstructions(ctx, nil)
 		if err != nil {
 			return err
 		}

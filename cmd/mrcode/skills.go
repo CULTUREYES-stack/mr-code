@@ -13,8 +13,21 @@ import (
 
 func (m *model) skills(parts []string) (string, error) {
 	if len(parts) == 2 && parts[1] == "off" {
-		m.activeSkill = ""
-		return "Project skill instructions cleared for this session.", nil
+		m.activeSkills = nil
+		return "All project skill instructions cleared for this session.", nil
+	}
+	if len(parts) == 2 && parts[1] == "list" {
+		if len(m.activeSkills) == 0 {
+			return "No skills active. Use /skills use <name> to activate one.", nil
+		}
+		lines := []string{"Active skills:"}
+		for _, s := range m.activeSkills {
+			// Show the first line of each skill as its name.
+			firstLine := strings.SplitN(s, "\n", 2)[0]
+			lines = append(lines, "  • "+firstLine)
+		}
+		lines = append(lines, "\nUse /skills off to clear all, or /skills show <name> to view a skill file.")
+		return strings.Join(lines, "\n"), nil
 	}
 	root, err := os.OpenRoot(m.root)
 	if err != nil {
@@ -108,7 +121,13 @@ func (m *model) skills(parts []string) (string, error) {
 			return "", err
 		}
 		if parts[1] == "use" {
-			m.activeSkill = body
+			// Avoid activating the same skill twice.
+			for _, s := range m.activeSkills {
+				if s == body {
+					return "Already active: " + parts[2] + " · " + location.source, nil
+				}
+			}
+			m.activeSkills = append(m.activeSkills, body)
 			if m.busy {
 				return "Active from your next turn: " + parts[2] + " · " + location.source, nil
 			}

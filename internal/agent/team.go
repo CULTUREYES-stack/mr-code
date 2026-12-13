@@ -45,7 +45,16 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 			case err != nil:
 				event.Kind, event.Text = "error", err.Error()
 			case strings.HasPrefix(text, "stop:"):
-				event.Kind, event.Text = "say", strings.TrimSpace(strings.TrimPrefix(text, "stop:"))
+				reason := strings.TrimSpace(strings.TrimPrefix(text, "stop:"))
+				event.Kind, event.Text = "say", reason
+				// Signal the worker to stop in-flight tool execution on the
+				// next tool call, so a judge stop doesn't wait for a full round.
+				if t.Worker != nil && t.Worker.StopCh != nil {
+					select {
+					case t.Worker.StopCh <- struct{}{}:
+					default:
+					}
+				}
 			case text == "":
 				event.Kind, event.Text = "error", "The advisor returned no review."
 			case strings.EqualFold(text, "OK"):
@@ -75,8 +84,13 @@ func RunTeam(ctx context.Context, t *Team, history []provider.Message, userText 
 	}
 	base := t.Worker.Instructions
 	previous := t.Worker.OnRoundComplete
+	// Create a stop channel so judges can interrupt in-flight tool execution.
+	stopCh := make(chan struct{}, 1)
+	t.Worker.StopCh = stopCh
 	defer func() {
 		t.Worker.Instructions, t.Worker.OnRoundComplete = base, previous
+		t.Worker.StopCh = nil
+		close(stopCh)
 	}()
 	t.Worker.OnRoundComplete = func(messages []provider.Message) {
 		if previous != nil {

@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test -race ./...
+
+      - name: go build
+        run: go build ./...
+
+      # Cross-compile for Windows from every runner so the .exe always builds.
+      - name: Cross-compile Windows binary
+        if: matrix.os != 'windows-latest'
+        run: |
+          GOOS=windows GOARCH=amd64 go build -o /tmp/mrcode-windows.exe ./cmd/mrcode
+          echo "Windows binary built: $(stat -c%s /tmp/mrcode-windows.exe 2>/dev/null || stat -f%z /tmp/mrcode-windows.exe) bytes"
+
+      # On Windows, actually run the binary so a Windows runtime test exists.
+      - name: Run Windows binary self-check
+        if: matrix.os == 'windows-latest'
+        run: |
+          go build -o mrcode.exe ./cmd/mrcode
+          .\mrcode.exe verify || {
+            echo "::error::Mr. Code failed its own verification on Windows."
+            exit 1
+          }
+
+      # On macOS and Linux, run the real binary through start → turn → write → check.
+      - name: Run binary self-check (non-Windows)
+        if: matrix.os != 'windows-latest'
+        run: |
+          go build -o /tmp/mrcode ./cmd/mrcode
+          /tmp/mrcode verify || {
+            echo "::error::Mr. Code failed its own verification on ${{ matrix.os }}."
+            exit 1
+          }

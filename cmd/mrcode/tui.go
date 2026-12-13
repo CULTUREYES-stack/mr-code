@@ -50,25 +50,30 @@ func (m *model) approvalView(width int) string {
 	m.approvalOffset = min(m.approvalOffset, max(0, len(lines)-page))
 	start := m.approvalOffset
 	end := min(len(lines), start+page)
+
+	// Build the approval card in clear sections: what, where, risk, and how to answer.
 	var facts []string
 	if (m.coderModel != "" || m.orchestraRole != "") && m.busy {
 		role, model := m.activeOrchestraRole()
-		facts = append(facts, role+" · "+ansi.Strip(model), "Folder "+ansi.Strip(m.root))
+		facts = append(facts, accentStyle.Render("Actor")+dimStyle.Render("  "+role+" · "+ansi.Strip(model)))
 	}
+	facts = append(facts, accentStyle.Render("Workspace")+dimStyle.Render("  "+ansi.Strip(m.root)))
 	if m.pending.scope != "" {
-		facts = append(facts, "Touches: "+m.pending.scope)
+		facts = append(facts, accentStyle.Render("Touches")+dimStyle.Render("  "+m.pending.scope))
 	}
 	if m.pending.irreversible {
-		facts = append(facts, errorStyle.Render("Cannot be undone"))
+		facts = append(facts, errorStyle.Render("⚠ Cannot be undone"))
 	} else if m.pending.tool == "edit file" {
 		facts = append(facts, dimStyle.Render("Undo: /undo"))
 	}
 	if len(lines) > page {
 		facts = append(facts, dimStyle.Render(fmt.Sprintf("Lines %d–%d of %d   PgUp/PgDn", start+1, end, len(lines))))
 	}
+
+	// Primary action: [Y] Allow once. Secondary: [N] Decline. Optional: [A] Always allow (all projects).
 	keys := accentStyle.Render("[Y]") + " Allow once    " + dimStyle.Render("[Enter/N] Decline")
 	if m.pending.rule != "" {
-		keys += "\n" + dimStyle.Render("[A] Always allow ") + m.pending.rule
+		keys += "\n" + accentStyle.Render("[A]") + " Always allow (" + m.pending.rule + ")   " + dimStyle.Render("saved to all projects")
 	}
 	title := assistantStyle.Render(m.pending.title())
 	card := strings.Join(append(append([]string{title}, lines[start:end]...), append(facts, keys)...), "\n")

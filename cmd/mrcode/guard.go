@@ -18,6 +18,7 @@ type approvalRule struct {
 	Tool    string `json:"tool"`
 	Pattern string `json:"pattern"`
 	Action  string `json:"action"`
+	Global  bool   `json:"global,omitempty"`
 }
 
 // trustProject reports whether the project is trusted and whether the owner has
@@ -57,16 +58,18 @@ func (m *model) saveRules(rules []approvalRule) {
 	os.WriteFile(filepath.Join(m.stateDir, "rules.json"), data, 0600)
 }
 
-func (m *model) addRule(tool, pattern, action string) {
+func (m *model) addRule(tool, pattern, action string, global ...bool) {
 	rules := m.loadRules()
+	isGlobal := len(global) > 0 && global[0]
 	for _, r := range rules {
-		if r.Tool == tool && r.Pattern == pattern {
+		if r.Tool == tool && r.Pattern == pattern && r.Global == isGlobal {
 			r.Action = action
+			r.Global = isGlobal
 			m.saveRules(rules)
 			return
 		}
 	}
-	rules = append(rules, approvalRule{Tool: tool, Pattern: pattern, Action: action})
+	rules = append(rules, approvalRule{Tool: tool, Pattern: pattern, Action: action, Global: isGlobal})
 	m.saveRules(rules)
 }
 
@@ -101,7 +104,8 @@ func patternMatches(pattern, target string) bool {
 
 // checkRule reports allow, deny, or "" (no rule) for an action+detail pair.
 // A rule matches only when its tool matches the action AND its pattern matches
-// the target (command part or file path). Deny wins over allow.
+// the target (command part or file path). Deny wins over allow. Global rules
+// match every project; project-relative rules match only this project.
 func (m *model) checkRule(action, detail string) (string, bool) {
 	rules := m.loadRules()
 	want := normalizeTool(action)
@@ -119,11 +123,19 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 			if normalizeTool(r.Tool) != want {
 				continue
 			}
-			dir := r.Pattern
-			if !filepath.IsAbs(dir) {
-				dir = filepath.Join(m.root, dir)
+			// Global rules match every project; project-relative rules match
+			// only this project.
+			var matched bool
+			if r.Global {
+				matched = pathWithinDir(target, filepath.Clean(r.Pattern))
+			} else {
+				dir := r.Pattern
+				if !filepath.IsAbs(dir) {
+					dir = filepath.Join(m.root, dir)
+				}
+				matched = pathWithinDir(target, filepath.Clean(dir))
 			}
-			if !pathWithinDir(target, filepath.Clean(dir)) {
+			if !matched {
 				continue
 			}
 			if r.Action == "deny" {
@@ -152,7 +164,15 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 			if normalizeTool(r.Tool) != want {
 				continue
 			}
-			if !patternMatches(r.Pattern, target) {
+			var matched bool
+			if r.Global {
+				matched = patternMatches(r.Pattern, target)
+			} else if !patternMatches(r.Pattern, target) {
+				continue
+			} else {
+				matched = true
+			}
+			if !matched {
 				continue
 			}
 			if r.Action == "deny" {

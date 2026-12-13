@@ -125,3 +125,34 @@ func TestModelCommandDoesNotInheritProviderCredentials(t *testing.T) {
 		t.Fatalf("command did not preserve the build variable while stripping credentials: %s (%v)", result.Content, err)
 	}
 }
+
+func TestComputerToolsAreRegistered(t *testing.T) {
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, tool := range p.Tools() {
+		names[tool.Spec().Name] = true
+	}
+	for _, wanted := range []string{"computer_screenshot", "computer_click", "computer_type", "computer_hotkey", "computer_launch"} {
+		if !names[wanted] {
+			t.Fatal("computer tool not registered: " + wanted)
+		}
+	}
+}
+
+func TestComputerActionDeniedByOwner(t *testing.T) {
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return false, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := p.computerClick(context.Background(), json.RawMessage(`{"x":100,"y":200}`))
+	if err != nil || !result.IsError {
+		t.Fatalf("denied click should error: %+v %v", result, err)
+	}
+	result, err = p.computerLaunch(context.Background(), json.RawMessage(`{"app":"TextEdit"}`))
+	if err != nil || !result.IsError {
+		t.Fatalf("denied launch should error: %+v %v", result, err)
+	}
+}

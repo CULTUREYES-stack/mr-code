@@ -55,9 +55,13 @@ func (m *model) View() (frame string) {
 	// On a narrow screen the name still leads, but the folder gives way first:
 	// the owner needs to know what is running more than where it is.
 	brand := brandBlue.Render("C") + brandViolet.Render("✓") + " " + assistantStyle.Render("Mr. Code")
-	headLeft := brand + dimStyle.Render("  "+filepath.Base(m.root))
+	autoTag := ""
+	if m.autoMode {
+		autoTag = warningStyle.Render(" · AUTO")
+	}
+	headLeft := brand + autoTag + dimStyle.Render("  "+filepath.Base(m.root))
 	if width < 56 {
-		headLeft = brand
+		headLeft = brand + autoTag
 	}
 	apiStatus := m.apiStatus
 	if m.checking {
@@ -134,11 +138,7 @@ func (m *model) View() (frame string) {
 	sep := borderStyle.Render(strings.Repeat("─", width))
 	clipboardStatus := strings.HasPrefix(m.status, "Copied") || m.status == "Sent to terminal clipboard" || m.status == "Clipboard unavailable"
 
-	// ---- Footer: update notice + keybinding hints ----
-	hints := accentStyle.Render("/") + dimStyle.Render(" commands   ") + accentStyle.Render("F2") + dimStyle.Render(" model")
-	if width >= 65 {
-		hints += dimStyle.Render("   ") + accentStyle.Render("Ctrl+O") + dimStyle.Render(" expand   ") + accentStyle.Render("/help")
-	}
+	// ---- Footer: status pill + keybinding hints ----
 	var tags []string
 	activeModel := m.modelName
 	if m.coderModel != "" || m.orchestraRole != "" {
@@ -181,7 +181,26 @@ func (m *model) View() (frame string) {
 	case m.updateVersion != "":
 		left = warningStyle.Render("Update " + m.updateVersion + " · type /update")
 	}
-	footer := spread(ansi.Truncate(left, max(1, width-ansi.StringWidth(hints)-2), "…"), hints, width)
+
+	// Build keybinding hints as a compact row.
+	var keys []string
+	keys = append(keys, accentStyle.Render("/")+dimStyle.Render(" commands"))
+	keys = append(keys, accentStyle.Render("F2")+dimStyle.Render(" model"))
+	if width >= 65 {
+		keys = append(keys, accentStyle.Render("Ctrl+O")+dimStyle.Render(" expand"))
+		keys = append(keys, accentStyle.Render("/help"))
+	}
+	if m.busy {
+		keys = append(keys, accentStyle.Render("Esc")+dimStyle.Render(" stop"))
+	}
+	hints := strings.Join(keys, dimStyle.Render("  ·  "))
+
+	// The footer is its own styled band so it reads as a control strip,
+	// not part of the transcript.
+	footerBox := lipgloss.NewStyle().
+		Foreground(colFaint).
+		Render(spread(left, hints, width))
+	footer := footerBox
 	panel := m.panel()
 	room := max(0, m.height-m.headerRows()-1)
 	if lines := strings.Split(panel, "\n"); len(lines) > room {
@@ -506,6 +525,12 @@ func (m *model) refreshTranscript() {
 				}
 				if preview != "" {
 					line += "   " + dimStyle.Render(ansi.Truncate(preview, 60, "…"))
+				}
+				// Show a fold hint when there is more output than the preview line,
+				// so the owner knows Ctrl+O or a click will open it.
+				totalLines := strings.Count(b.body, "\n") + 1
+				if totalLines > 1 {
+					line += "  " + dimStyle.Render("▾ " + ansi.Truncate("more output", 40, "…"))
 				}
 			}
 			if m.activityFocus != nil && *m.activityFocus == i {

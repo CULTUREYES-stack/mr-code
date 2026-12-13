@@ -25,7 +25,7 @@ func TestTaskBoard(t *testing.T) {
 	view := strings.Join(m.boardView(m.board, 78), "\n")
 	// A waiting task is a dim row above the one it waits for. The words "waits
 	// for" were removed because they cost a row on every waiting task.
-	for _, want := range []string{"✓", "1 of 3 proven", "Second task", "keep it simple", "Third task"} {
+	for _, want := range []string{"✓", "1/3 verified", "Second task", "keep it simple", "Third task"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("board missing %q:\n%s", want, view)
 		}

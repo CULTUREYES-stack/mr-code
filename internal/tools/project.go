@@ -38,6 +38,7 @@ type Project struct {
 	AskOwner        func(context.Context, string) (string, error)
 	OnCommandOutput func(string)
 	CommandTimeout  time.Duration
+	worktree        *worktreeManager
 }
 
 func NewProject(root string, approve func(context.Context, string, string) (bool, error)) (*Project, error) {
@@ -56,7 +57,7 @@ func NewProject(root string, approve func(context.Context, string, string) (bool
 	if !info.IsDir() {
 		return nil, errors.New("project root is not a directory")
 	}
-	return &Project{Root: real, ApproveCommand: approve, CommandTimeout: 2 * time.Minute}, nil
+	return &Project{Root: real, ApproveCommand: approve, CommandTimeout: 2 * time.Minute, worktree: newWorktreeManager(real)}, nil
 }
 func tool(name, description string, props map[string]any, run func(context.Context, json.RawMessage) (agent.ToolResult, error)) agent.Tool {
 	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: name, Description: description, Parameters: obj(props)}, Run: run}
@@ -84,6 +85,8 @@ func (p *Project) Tools() []agent.Tool {
 		p.gitTool(),
 		agent.Tool(p.freshStartTool()),
 	)
+	result = append(result, p.computerTools()...)
+	result = append(result, p.worktree.worktreeTools()...)
 	return result
 }
 
@@ -756,4 +759,203 @@ func (w *limitedBuffer) String() string {
 		return w.b.String() + "\n[output truncated]"
 	}
 	return w.b.String()
+}
+
+// computerTools returns the computer use tools: screenshot, click, type,
+// hotkey, and launch. Every computer action requires owner approval through
+// ApproveCommand, so nothing happens on the owner's computer without their
+// explicit yes.
+func (p *Project) computerTools() []agent.Tool {
+	return []agent.Tool{
+		tool("computer_screenshot", "Take a screenshot of the owner's desktop and return it as a base64-encoded PNG. Requires owner approval.", map[string]any{}, p.computerScreenshot),
+		tool("computer_click", "Click at screen coordinates x,y. Requires owner approval.", map[string]any{"x": map[string]any{"type": "integer", "minimum": 0, "description": "Horizontal screen coordinate"}, "y": map[string]any{"type": "integer", "minimum": 0, "description": "Vertical screen coordinate"}}, p.computerClick),
+		tool("computer_type", "Type text at the current cursor position. Requires owner approval.", map[string]any{"text": strSchema()}, p.computerType),
+		tool("computer_hotkey", "Press a key combination (e.g. cmd+space, ctrl+c). Requires owner approval.", map[string]any{"keys": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Keys to press together, e.g. [\"cmd\", \"space\"]"}}, p.computerHotkey),
+		tool("computer_launch", "Launch an application by name. Requires owner approval.", map[string]any{"app": strSchema()}, p.computerLaunch),
+	}
+}
+
+func (p *Project) computerScreenshot(ctx context.Context, _ json.RawMessage) (agent.ToolResult, error) {
+	ok, err := p.approveComputer(ctx, "screenshot", "Take a screenshot of the desktop")
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	if !ok {
+		return agent.ToolResult{Content: "Owner denied computer action", IsError: true}, nil
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin", "linux":
+		cmd = exec.CommandContext(ctx, "screencapture", "-x", "-t", "png", "-")
+	default:
+		return agent.ToolResult{}, errors.New("computer screenshot is not supported on " + runtime.GOOS)
+	}
+	data, err := cmd.Output()
+	if err != nil {
+		return agent.ToolResult{}, fmt.Errorf("screenshot failed: %w", err)
+	}
+	return agent.ToolResult{Content: base64.StdEncoding.EncodeToString(data)}, nil
+}
+
+func (p *Project) computerClick(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	var a struct {
+		X int `json:"x"`
+		Y int `json:"y"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return agent.ToolResult{}, err
+	}
+	ok, err := p.approveComputer(ctx, "click", fmt.Sprintf("Click at %d,%d", a.X, a.Y))
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	if !ok {
+		return agent.ToolResult{Content: "Owner denied computer action", IsError: true}, nil
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		script := fmt.Sprintf(`tell application "System Events" to click at {%d, %d}`, a.X, a.Y)
+		if out, err := exec.CommandContext(ctx, "osascript", "-e", script).CombinedOutput(); err != nil {
+			return agent.ToolResult{}, fmt.Errorf("click failed: %w: %s", err, string(out))
+		}
+	case "linux":
+		return agent.ToolResult{}, errors.New("computer click is not implemented on Linux yet")
+	default:
+		return agent.ToolResult{}, errors.New("computer click is not supported on " + runtime.GOOS)
+	}
+	return agent.ToolResult{Content: fmt.Sprintf("Clicked at %d,%d", a.X, a.Y)}, nil
+}
+
+func (p *Project) computerType(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	var a struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return agent.ToolResult{}, err
+	}
+	ok, err := p.approveComputer(ctx, "type", fmt.Sprintf("Type: %q", a.Text))
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	if !ok {
+		return agent.ToolResult{Content: "Owner denied computer action", IsError: true}, nil
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		// Escape double quotes and backslashes for AppleScript.
+		escaped := strings.ReplaceAll(a.Text, "\\", "\\\\")
+		escaped = strings.ReplaceAll(escaped, "\"", "\\\"")
+		script := fmt.Sprintf(`tell application "System Events" to keystroke "%s"`, escaped)
+		if out, err := exec.CommandContext(ctx, "osascript", "-e", script).CombinedOutput(); err != nil {
+			return agent.ToolResult{}, fmt.Errorf("type failed: %w: %s", err, string(out))
+		}
+	default:
+		return agent.ToolResult{}, errors.New("computer type is not supported on " + runtime.GOOS)
+	}
+	return agent.ToolResult{Content: "Typed text"}, nil
+}
+
+func (p *Project) computerHotkey(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	var a struct {
+		Keys []string `json:"keys"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return agent.ToolResult{}, err
+	}
+	if len(a.Keys) == 0 {
+		return agent.ToolResult{}, errors.New("at least one key is required")
+	}
+	ok, err := p.approveComputer(ctx, "hotkey", fmt.Sprintf("Press %s", strings.Join(a.Keys, "+")))
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	if !ok {
+		return agent.ToolResult{Content: "Owner denied computer action", IsError: true}, nil
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		// Build AppleScript: key down each key, then key up in reverse order.
+		var down, up strings.Builder
+		for i, k := range a.Keys {
+			if i > 0 {
+				down.WriteString(", ")
+				up.WriteString(", ")
+			}
+			down.WriteString(`key down `)
+			down.WriteString(appleScriptKey(k))
+			up.WriteString(`key up `)
+			up.WriteString(appleScriptKey(k))
+		}
+		script := fmt.Sprintf(`tell application "System Events" to %s\n%s`, down.String(), up.String())
+		if out, err := exec.CommandContext(ctx, "osascript", "-e", script).CombinedOutput(); err != nil {
+			return agent.ToolResult{}, fmt.Errorf("hotkey failed: %w: %s", err, string(out))
+		}
+	default:
+		return agent.ToolResult{}, errors.New("computer hotkey is not supported on " + runtime.GOOS)
+	}
+	return agent.ToolResult{Content: "Pressed " + strings.Join(a.Keys, "+")}, nil
+}
+
+// appleScriptKey converts a key name to an AppleScript key code reference.
+func appleScriptKey(key string) string {
+	switch strings.ToLower(key) {
+	case "cmd", "command":
+		return "command"
+	case "ctrl", "control":
+		return "control"
+	case "opt", "option", "alt":
+		return "option"
+	case "shift":
+		return "shift"
+	case "space":
+		return "space"
+	case "return", "enter":
+		return "return"
+	case "tab":
+		return "tab"
+	case "esc", "escape":
+		return "escape"
+	case "delete", "backspace":
+		return "delete"
+	default:
+		// Single character keys are passed as a quoted string.
+		return `"` + key + `"`
+	}
+}
+
+func (p *Project) computerLaunch(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	var a struct {
+		App string `json:"app"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return agent.ToolResult{}, err
+	}
+	if a.App == "" {
+		return agent.ToolResult{}, errors.New("app name is required")
+	}
+	ok, err := p.approveComputer(ctx, "launch", fmt.Sprintf("Launch application: %s", a.App))
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	if !ok {
+		return agent.ToolResult{Content: "Owner denied computer action", IsError: true}, nil
+	}
+	switch runtime.GOOS {
+	case "darwin", "linux":
+		cmd := exec.CommandContext(ctx, "open", "-a", a.App)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return agent.ToolResult{}, fmt.Errorf("launch failed: %w: %s", err, string(out))
+		}
+	default:
+		return agent.ToolResult{}, errors.New("computer launch is not supported on " + runtime.GOOS)
+	}
+	return agent.ToolResult{Content: "Launched " + a.App}, nil
+}
+
+func (p *Project) approveComputer(ctx context.Context, action, detail string) (bool, error) {
+	if p.ApproveCommand == nil {
+		return false, errors.New("computer use disabled: no owner approval handler configured")
+	}
+	fullDetail := fmt.Sprintf("Computer: %s\n%s\nThis controls the owner's local computer.", action, detail)
+	return p.ApproveCommand(ctx, "computer "+action, fullDetail)
 }
