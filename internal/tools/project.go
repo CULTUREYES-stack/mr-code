@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -64,8 +66,8 @@ func tool(name, description string, props map[string]any, run func(context.Conte
 }
 func (p *Project) Tools() []agent.Tool {
 	result := []agent.Tool{
-		tool("list_files", "List files under a project-relative path; ignores common generated directories.", map[string]any{"path": strSchema()}, p.list),
-		tool("read_file", "Read a UTF-8 text file inside the project, optionally with offset and limit for line ranges.", map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}}, p.read),
+		tool("list_files", "List files under a project path; absolute paths are accepted only inside the open project. If unsure of a folder name, list the project root first.", map[string]any{"path": strSchema()}, p.list),
+		tool("read_file", "Read a UTF-8 text file inside the open project. Large files can be read in sections with offset and limit. If a single line is too long, continue with byte_offset shown in the result.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
 		tool("search_files", "Search literal text in project files.", map[string]any{"query": strSchema()}, p.search),
 		tool("write_file", "Create or replace a project text file after displaying the exact path and obtaining owner approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one uniquely matching passage and show the change for approval.", map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema()}, p.edit),
@@ -204,9 +206,10 @@ func obj(props map[string]any) map[string]any {
 func strSchema() map[string]any { return map[string]any{"type": "string"} }
 
 type pathArgs struct {
-	Path   string `json:"path"`
-	Offset int    `json:"offset"`
-	Limit  int    `json:"limit"`
+	Path       string `json:"path"`
+	Offset     int    `json:"offset"`
+	Limit      int    `json:"limit"`
+	ByteOffset *int64 `json:"byte_offset"`
 }
 
 func (p *Project) resolve(name string, allowMissing bool) (string, error) {
@@ -214,7 +217,23 @@ func (p *Project) resolve(name string, allowMissing bool) (string, error) {
 		return "", errors.New("path is required")
 	}
 	if filepath.IsAbs(name) {
-		return "", errors.New("absolute paths are not allowed")
+		absolute := filepath.Clean(name)
+		if resolved, err := filepath.EvalSymlinks(absolute); err == nil {
+			absolute = resolved
+		} else if errors.Is(err, fs.ErrNotExist) {
+			parent, parentErr := filepath.EvalSymlinks(filepath.Dir(absolute))
+			if parentErr != nil {
+				return "", err
+			}
+			absolute = filepath.Join(parent, filepath.Base(absolute))
+		} else {
+			return "", err
+		}
+		relative, err := filepath.Rel(p.Root, absolute)
+		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return "", errors.New("path is outside the open project")
+		}
+		name = relative
 	}
 	clean := filepath.Clean(name)
 	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
@@ -256,6 +275,9 @@ func (p *Project) list(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	}
 	target, err := p.resolve(dir, false)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return agent.ToolResult{Content: p.missingPath(dir)}, nil
+		}
 		return agent.ToolResult{}, err
 	}
 	var out []string
@@ -355,11 +377,30 @@ func (p *Project) read(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
 	}
-	return p.readText(ctx, a, maxFileBytes())
+	result, err := p.readText(ctx, a, maxFileBytes())
+	if errors.Is(err, fs.ErrNotExist) {
+		return agent.ToolResult{Content: p.missingPath(a.Path)}, nil
+	}
+	return result, err
+}
+
+func (p *Project) missingPath(name string) string {
+	parent, base := filepath.Dir(name), strings.ToLower(filepath.Base(name))
+	if dir, err := p.resolve(parent, false); err == nil {
+		if entries, err := os.ReadDir(dir); err == nil {
+			for _, entry := range entries {
+				if entry.IsDir() && strings.HasPrefix(strings.ToLower(entry.Name()), base) {
+					relativeParent, _ := filepath.Rel(p.Root, dir)
+					return fmt.Sprintf("Folder %q was not found. Did you mean %q? Use that project path or list the project root.", name, filepath.ToSlash(filepath.Join(relativeParent, entry.Name())))
+				}
+			}
+		}
+	}
+	return fmt.Sprintf("Path %q was not found in this project. Check its name or list the project root to see available paths.", name)
 }
 
 func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (agent.ToolResult, error) {
-	if a.Path == "" || filepath.IsAbs(a.Path) {
+	if a.Path == "" {
 		return agent.ToolResult{}, errors.New("provide a project-relative path")
 	}
 	if isSecret(a.Path) {
@@ -396,33 +437,94 @@ func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (ag
 		return agent.ToolResult{}, err
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, sizeLimit+1))
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	if int64(len(data)) > sizeLimit {
-		return agent.ToolResult{}, fmt.Errorf("file exceeds %d KiB read limit", sizeLimit>>10)
-	}
-	if strings.ContainsRune(string(data), '\x00') {
+	probe := make([]byte, 512)
+	n, _ := file.Read(probe)
+	if strings.ContainsRune(string(probe[:n]), '\x00') {
 		return agent.ToolResult{}, errors.New("binary file is not supported")
 	}
-	content := string(data)
-	if a.Offset > 0 || a.Limit > 0 {
-		lines := strings.Split(content, "\n")
-		start := a.Offset - 1
-		if start < 0 {
-			start = 0
-		}
-		if start >= len(lines) {
-			return agent.ToolResult{Content: fmt.Sprintf("# %s (line %d is past end of file)", a.Path, a.Offset)}, nil
-		}
-		end := len(lines)
-		if a.Limit > 0 && a.Limit < end-start {
-			end = start + a.Limit
-		}
-		content = strings.Join(lines[start:end], "\n")
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return agent.ToolResult{}, err
 	}
-	return agent.ToolResult{Content: content}, nil
+	if sizeLimit < 1 {
+		return agent.ToolResult{}, errors.New("read limit must be positive")
+	}
+	newlineBytes := int64(1)
+	if bytes.Contains(probe[:n], []byte("\r\n")) {
+		newlineBytes = 2
+	}
+	if a.ByteOffset != nil {
+		if _, err := file.Seek(*a.ByteOffset, io.SeekStart); err != nil {
+			return agent.ToolResult{}, err
+		}
+		data, err := io.ReadAll(io.LimitReader(file, sizeLimit+1))
+		if err != nil {
+			return agent.ToolResult{}, err
+		}
+		more := int64(len(data)) > sizeLimit
+		if more {
+			data = data[:sizeLimit]
+		}
+		content := strings.ToValidUTF8(string(data), "�")
+		if more {
+			content += fmt.Sprintf("\n[Showing part of a long line. Continue with byte_offset=%d.]", *a.ByteOffset+sizeLimit)
+		}
+		return agent.ToolResult{Content: content}, nil
+	}
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, min(int(sizeLimit), 64<<10)), int(sizeLimit))
+	start := max(1, a.Offset)
+	var position int64
+	for line := 1; line < start; line++ {
+		if err := ctx.Err(); err != nil {
+			return agent.ToolResult{}, err
+		}
+		if !scanner.Scan() {
+			if err := scanner.Err(); err != nil {
+				return agent.ToolResult{}, err
+			}
+			return agent.ToolResult{Content: fmt.Sprintf("# %s (line %d is past end of file)", a.Path, start)}, nil
+		}
+		position += int64(len(scanner.Bytes())) + newlineBytes
+	}
+	var content strings.Builder
+	line, read := start, int64(0)
+	for {
+		lineStart := position
+		if !scanner.Scan() {
+			if errors.Is(scanner.Err(), bufio.ErrTooLong) {
+				return agent.ToolResult{Content: fmt.Sprintf("%s\n[Line %d is too long to show in one piece. Continue with byte_offset=%d.]", content.String(), line, lineStart)}, nil
+			}
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return agent.ToolResult{}, err
+		}
+		text := scanner.Text()
+		need := int64(len(text))
+		if read > 0 {
+			need++
+		}
+		if read+need > sizeLimit {
+			return agent.ToolResult{Content: fmt.Sprintf("%s\n[Read stopped at line %d. Continue with offset=%d.]", content.String(), line-1, line)}, nil
+		}
+		if read > 0 {
+			content.WriteByte('\n')
+		}
+		content.WriteString(text)
+		read += need
+		position += int64(len(scanner.Bytes())) + newlineBytes
+		if a.Limit > 0 && line-start+1 >= a.Limit {
+			if scanner.Scan() || scanner.Err() != nil {
+				return agent.ToolResult{Content: fmt.Sprintf("%s\n[Read lines %d–%d. Continue with offset=%d.]", content.String(), start, line, line+1)}, nil
+			}
+			return agent.ToolResult{Content: content.String()}, nil
+		}
+		line++
+	}
+	if err := scanner.Err(); err != nil {
+		return agent.ToolResult{}, fmt.Errorf("line %d exceeds the %d KiB read limit", line, sizeLimit>>10)
+	}
+	return agent.ToolResult{Content: content.String()}, nil
 }
 func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var a struct {

@@ -33,6 +33,8 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 		return m.handleCancel()
 	case "resume", "sessions":
 		return m.handleResume(command, parts)
+	case "instructions":
+		return m.handleInstructions(parts)
 	case "context":
 		return m.handleContext()
 	case "permissions":
@@ -101,6 +103,9 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 	case "tui":
 		return m.handleTUI()
 	case "doctor":
+		if len(parts) == 2 && parts[1] == "organize" {
+			return m, m.doctorOrganize()
+		}
 		return m.handleDoctor()
 	case "copy":
 		return m.handleCopy()
@@ -277,7 +282,7 @@ func (m *model) handleCopy() (*model, tea.Cmd) {
 
 // handleDoctor handles /doctor.
 func (m *model) handleDoctor() (*model, tea.Cmd) {
-	m.addBlock("notice", "Diagnostics", m.doctorReport())
+	m.addBlock("notice", "Diagnostics", m.doctorReport()+"\n\nUse /doctor organize for a read-only proposal to shorten and sort your instructions. Review them with /instructions; removals require a separate confirmation.")
 	return m, nil
 }
 
@@ -376,6 +381,34 @@ func (m *model) handleUpdate(parts []string) (*model, tea.Cmd) {
 
 // handleResume handles /resume and /sessions.
 func (m *model) handleResume(command string, parts []string) (*model, tea.Cmd) {
+	if command == "sessions" && len(parts) > 1 && parts[1] == "delete" {
+		if m.busy {
+			m.addBlock("notice", "Remove a conversation", "Finish or stop the current turn first.")
+			return m, nil
+		}
+		if len(parts) < 3 || len(parts) > 4 {
+			m.addBlock("notice", "Remove a conversation", "Use /sessions delete <ID>, then review the message and repeat it with confirm. The project blueprint and files stay in place.")
+			return m, nil
+		}
+		id := parts[2]
+		if len(parts) == 3 {
+			m.sessionDeletePending = id
+			m.addBlock("notice", "Confirm conversation removal", fmt.Sprintf("This removes the saved chat, its draft, and its link to the project plan:\n%s\n\nThe project blueprint and files stay in place. Close any other Mr. Code window using this chat first. To continue, type:\n/sessions delete %s confirm", id, id))
+			return m, nil
+		}
+		if parts[3] != "confirm" || m.sessionDeletePending != id {
+			m.sessionDeletePending = ""
+			m.addBlock("notice", "Conversation kept", "Nothing was removed. Start again with /sessions delete <ID> if you still want to remove it.")
+			return m, nil
+		}
+		m.sessionDeletePending = ""
+		if err := m.deleteSavedSession(id); err != nil {
+			m.addBlock("notice", "Conversation kept", err.Error())
+		} else {
+			m.addBlock("notice", "Conversation removed", "The saved chat and its conversation-only attachments were removed. The project blueprint and files remain.")
+		}
+		return m, nil
+	}
 	if command == "resume" && len(parts) > 1 {
 		if len(parts) != 2 {
 			m.addBlock("notice", "Resume", "Use /resume, /resume latest, or /resume <session ID>.")
@@ -1136,6 +1169,12 @@ func (m *model) handleStatus() (*model, tea.Cmd) {
 	usage := fmt.Sprintf("%d input tokens · %d output tokens reported this run", m.promptTokens, m.outputTokens)
 	if m.hasCost {
 		usage += fmt.Sprintf(" · $%.4f reported cost", m.reportedCost)
+	}
+	if m.cachedPromptTokens > 0 || m.cacheWriteTokens > 0 {
+		usage += fmt.Sprintf("\nPrompt cache: %d tokens read · %d written this run", m.cachedPromptTokens, m.cacheWriteTokens)
+	}
+	if m.lastCachedPromptTokens > 0 {
+		usage += fmt.Sprintf("\nLatest reply reused %d cached input tokens", m.lastCachedPromptTokens)
 	}
 	if limit := m.contextLimits[m.modelName]; limit > 0 && m.lastPromptTokens > 0 {
 		usage += fmt.Sprintf("\nLatest prompt: %d of %d context tokens before the reply", m.lastPromptTokens, limit)

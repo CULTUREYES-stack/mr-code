@@ -156,8 +156,24 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 	}
 	m.runTurn("Yes, make a note that says hello.")()
 	m.Update(<-m.streamQueue)
-	if !m.planReviewOpen() || m.blueprintLocked || m.workerRunning {
-		t.Fatal("a proposed blueprint should wait for owner approval")
+	if m.planReviewOpen() || !m.planReviewReady() || m.blueprintLocked || m.workerRunning {
+		t.Fatal("a proposed blueprint should remain ready without covering the reply")
+	}
+	// The plan action stays in the chat until the owner opens the review card.
+	planY := -1
+	for y, line := range strings.Split(m.View(), "\n") {
+		if strings.Contains(line, "Plan ready") {
+			planY = y
+			break
+		}
+	}
+	if planY < 0 {
+		t.Fatal("the plan review action is not visible")
+	}
+	m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 4, Y: planY})
+	m.Update(tea.MouseMsg{Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft, X: 4, Y: planY})
+	if !m.planReviewOpen() {
+		t.Fatal("the visible plan action should open its approval card")
 	}
 	if _, err := os.Stat(filepath.Join(m.root, "note.txt")); !os.IsNotExist(err) {
 		t.Fatalf("work happened before approval: %v", err)

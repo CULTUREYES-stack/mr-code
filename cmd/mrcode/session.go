@@ -268,9 +268,83 @@ func (m *model) resume(names ...string) error {
 	return errors.New("no saved session for this project")
 }
 
+func (m *model) deleteSavedSession(id string) error {
+	if m.stateDir == "" || id == "" || filepath.Base(id) != id || !strings.HasPrefix(id, "session-") {
+		return errors.New("choose a saved conversation from this project's /sessions list")
+	}
+	if filepath.Base(m.sessionPath) == id+".json" {
+		return errors.New("this conversation is open here; switch to another conversation before removing it")
+	}
+	for _, tab := range m.tabs {
+		if filepath.Base(tab.sessionPath) == id+".json" {
+			return errors.New("this conversation is open in another tab; close that tab before removing it")
+		}
+	}
+	path := filepath.Join(m.stateDir, id+".json")
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return errors.New("that saved conversation was not found in this project")
+	}
+	lockPath := path + ".lock"
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	if err := lockWorkFile(lock.Fd()); err != nil {
+		lock.Close()
+		return errors.New("that conversation is being saved right now; try again when it finishes")
+	}
+	defer lock.Close()
+	staging, err := os.MkdirTemp(m.stateDir, ".remove-session-")
+	if err != nil {
+		return err
+	}
+	var moved []string
+	for _, suffix := range []string{".json", ".plan", ".draft.md", ".name"} {
+		from := filepath.Join(m.stateDir, id+suffix)
+		info, err := os.Lstat(from)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			for _, name := range moved {
+				_ = os.Rename(filepath.Join(staging, name), filepath.Join(m.stateDir, name))
+			}
+			_ = os.Remove(staging)
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			for _, name := range moved {
+				_ = os.Rename(filepath.Join(staging, name), filepath.Join(m.stateDir, name))
+			}
+			_ = os.Remove(staging)
+			return errors.New("a conversation attachment is not a regular file; nothing was removed")
+		}
+		if err := os.Rename(from, filepath.Join(staging, id+suffix)); err != nil {
+			for _, name := range moved {
+				_ = os.Rename(filepath.Join(staging, name), filepath.Join(m.stateDir, name))
+			}
+			_ = os.Remove(staging)
+			return err
+		}
+		moved = append(moved, id+suffix)
+	}
+	if len(moved) == 0 {
+		_ = os.Remove(staging)
+		return errors.New("no removable conversation files were found")
+	}
+	if err := lock.Close(); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(staging); err != nil {
+		return err
+	}
+	return nil
+}
+
 // Only the plan ID travels with a conversation. The project owns the approved bytes and proof.
 func (m *model) restoreSessionPlan() {
 	m.sessionPlan, m.jobStep, m.board = "", "", taskBoard{}
+	m.blueprintLocked = m.readSpec().ID != ""
 	m.specCard, m.draftReady, m.specReview, m.approvalOffset = nil, false, false, 0
 	m.queued, m.history, m.historyPos = nil, nil, 0
 	m.workerTask, m.modelRetry, m.orchestraRole, m.orchestraModel = "", "", "", ""
@@ -311,7 +385,7 @@ func (m *model) restoreTranscript() {
 		case "tool":
 			if i, ok := calls[msg.ToolCallID]; ok {
 				m.blocks[i].toolState = "Saved result"
-				m.blocks[i].body = body
+				m.blocks[i].body = displayToolResult(body)
 				if strings.HasPrefix(body, "Tool error:") {
 					m.blocks[i].toolState = "Failed"
 				}
@@ -374,12 +448,12 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 	}
 	defer root.Close()
 	var j *job
-	if projectWork || m.sessionPlan != "" {
+	if projectWork || m.sessionPlan != "" || m.blueprintLocked {
 		j, err = m.loadJob()
 		if err != nil {
 			return "", nil, err
 		}
-		if !projectWork && j != nil && j.ID != m.sessionPlan {
+		if !projectWork && m.sessionPlan != "" && j != nil && j.ID != m.sessionPlan {
 			j = nil
 		}
 	}
@@ -446,7 +520,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 	}
 	note := "You are Mr. Code, a coding agent working in " + m.root + ". Choose your own steps. Tool results describe what actually happened."
 	configDir, _ := os.UserConfigDir()
-	note += "\n\nInstruction file locations: Mr. Code's planning, approval and proof workflow is built in and applies to every project. Put guidance meant for every project in " + filepath.Join(configDir, "mrcode", "INSTRUCTIONS.md") + ". Put project-specific rules in that project's root AGENTS.md (or CLAUDE.md/GEMINI.md). Never put one project's rules in a shared file. When the opened folder is the user's home directory, treat it as a launch location and do not treat its AGENTS.md as project instructions. If asked where a rule belongs, classify it by scope and recommend that location."
+	note += "\n\nInstruction file locations: Mr. Code's planning, approval and proof workflow is built in and applies to every project. Put guidance meant for every project in " + filepath.Join(configDir, "mrcode", "INSTRUCTIONS.md") + ". Put project-specific rules in that project's root AGENTS.md (or CLAUDE.md/GEMINI.md). Never put one project's rules in a shared file. When the opened folder is the user's home directory, treat it as a launch location and do not treat its AGENTS.md as project instructions. If asked where a rule belongs, classify it by scope and recommend that location. Earlier discussion is saved. When the owner refers to previous decisions, plans, or requests, search this conversation and the project's saved conversations before saying they are unavailable; identify the source session and keep conversations separate."
 	if runtime.GOOS == "windows" && (m.project == nil || m.project.SandboxImage == "") {
 		note += " Local commands use Windows PowerShell."
 	}

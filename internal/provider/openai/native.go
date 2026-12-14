@@ -94,11 +94,19 @@ func (c *Client) nativePayload(model string, req provider.Request) (map[string]a
 		}
 	}
 	for _, tool := range req.Tools {
-		tools = append(tools, map[string]any{"name": tool.Name, "description": tool.Description, "input_schema": tool.Parameters})
+		entry := map[string]any{"name": tool.Name, "description": tool.Description, "input_schema": tool.Parameters}
+		if c.cfg.BaseURL == "https://api.anthropic.com" {
+			entry["cache_control"] = map[string]string{"type": "ephemeral"}
+		}
+		tools = append(tools, entry)
 	}
 	body["messages"], body["max_tokens"] = turns, 8192
 	if len(system) > 0 {
-		body["system"] = strings.Join(system, "\n\n")
+		if c.cfg.BaseURL == "https://api.anthropic.com" {
+			body["system"] = []any{map[string]any{"type": "text", "text": strings.Join(system, "\n\n"), "cache_control": map[string]string{"type": "ephemeral"}}}
+		} else {
+			body["system"] = strings.Join(system, "\n\n")
+		}
 	}
 	if len(tools) > 0 {
 		body["tools"] = tools
@@ -112,6 +120,9 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 		Output     int `json:"output_tokens"`
 		CacheRead  int `json:"cache_read_input_tokens"`
 		CacheWrite int `json:"cache_creation_input_tokens"`
+		InputDetails struct {
+			Cached int `json:"cached_tokens"`
+		} `json:"input_tokens_details"`
 	}
 	type item struct {
 		Type, ID, Name, Text string
@@ -172,7 +183,8 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 		}
 	case "response.completed", "response.incomplete":
 		s.finished = true
-		event.Usage = &provider.Usage{PromptTokens: frame.Response.Usage.Input, CompletionTokens: frame.Response.Usage.Output}
+		event.Usage = &provider.Usage{PromptTokens: frame.Response.Usage.Input, CompletionTokens: frame.Response.Usage.Output,
+			CachedTokens: frame.Response.Usage.InputDetails.Cached}
 		event.FinishReason = "stop"
 		if frame.Type == "response.completed" && len(frame.Response.Output) > 0 {
 			event.Replay = &provider.Replay{Scope: s.scope, Items: frame.Response.Output}
@@ -189,6 +201,7 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 	case "message_start":
 		u := frame.Message.Usage
 		s.usage.PromptTokens = u.Input + u.CacheRead + u.CacheWrite
+		s.usage.CachedTokens, s.usage.CacheWriteTokens = u.CacheRead, u.CacheWrite
 	case "content_block_start":
 		if frame.Block.Type == "text" {
 			event.TextDelta = frame.Block.Text

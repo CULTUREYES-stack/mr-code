@@ -158,6 +158,14 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 			body["tools"] = tools
 		}
 	}
+	if req.SessionID != "" {
+		switch c.cfg.BaseURL {
+		case "https://openrouter.ai/api/v1":
+			body["session_id"] = req.SessionID
+		case "https://api.openai.com/v1":
+			body["prompt_cache_key"] = req.SessionID
+		}
+	}
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("encode provider request: %w", err)
@@ -236,7 +244,14 @@ type chunk struct {
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
-	Usage *provider.Usage `json:"usage"`
+	Usage *struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+		Details          struct {
+			CachedTokens     int `json:"cached_tokens"`
+			CacheWriteTokens int `json:"cache_write_tokens"`
+		} `json:"prompt_tokens_details"`
+	} `json:"usage"`
 }
 
 func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
@@ -297,7 +312,12 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 				return provider.Event{}, fmt.Errorf("provider reported a stream error: %s %s", code, message)
 			}
 		}
-		event := provider.Event{Usage: ch.Usage}
+		var usage *provider.Usage
+		if ch.Usage != nil {
+			usage = &provider.Usage{PromptTokens: ch.Usage.PromptTokens, CompletionTokens: ch.Usage.CompletionTokens,
+				CachedTokens: ch.Usage.Details.CachedTokens, CacheWriteTokens: ch.Usage.Details.CacheWriteTokens}
+		}
+		event := provider.Event{Usage: usage}
 		if len(ch.Choices) > 0 {
 			d := ch.Choices[0].Delta
 			if text, ok := d.Content.(string); ok {

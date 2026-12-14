@@ -30,14 +30,14 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 
 	// /goal is decided once, here, instead of being rewritten later.
 	switch {
-	case command == "goal" && m.sessionPlan != "":
+	case command == "goal" && m.blueprintLocked:
 		command = "work"
 	case command == "goal":
 		command = "plan"
 	}
 
 	// A bare command explains itself rather than starting a turn with nothing.
-	if command == "work" && m.planReviewReady() {
+	if command == "work" && m.planReviewReady() && !m.blueprintLocked {
 		m.addBlock("notice", "Plan", "This conversation has an unapproved draft. Use /plan review, or resume the conversation for the approved plan.")
 		return m, nil
 	}

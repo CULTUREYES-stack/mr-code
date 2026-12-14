@@ -219,6 +219,7 @@ func TestStepTitleIsReadable(t *testing.T) {
 	}{
 		{"run_command", `{"command":"go test ./..."}`, "$ go test ./..."},
 		{"read_file", `{"path":"cmd/mrcode/render.go"}`, "▤ cmd/mrcode/render.go"},
+		{"read_file", `{"path":".mrcode/artifacts/output-abc123.txt"}`, "▤ Saved command output"},
 		{"edit_file", `{"path":"main.go"}`, "✎ main.go"},
 		{"search_files", `{"query":"TODO"}`, "⌕ TODO"},
 		{"find_files", `{"pattern":"*.go"}`, "⌕ *.go"},

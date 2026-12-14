@@ -132,6 +132,71 @@ func TestStreamRequiresACompletionSignal(t *testing.T) {
 	}
 }
 
+type providerFixtureTransport struct {
+	url       string
+	transport http.RoundTripper
+}
+
+func (t providerFixtureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	copy := req.Clone(req.Context())
+	copy.URL.Scheme = "http"
+	copy.URL.Host = strings.TrimPrefix(t.url, "http://")
+	return t.transport.RoundTrip(copy)
+}
+
+func TestOpenRouterUsesStableSessionAndReportsCache(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["session_id"] != "same-chat" {
+			t.Errorf("session id not forwarded: %v, %v", body["session_id"], err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintln(w, `data: {"choices":[],"usage":{"prompt_tokens":1200,"completion_tokens":8,"prompt_tokens_details":{"cached_tokens":900,"cache_write_tokens":100}}}`)
+		fmt.Fprintln(w, "data: [DONE]")
+	}))
+	defer server.Close()
+	client, err := New(Config{BaseURL: "https://openrouter.ai/api/v1", Model: "fixture", Client: &http.Client{Transport: providerFixtureTransport{server.URL, server.Client().Transport}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.Stream(context.Background(), provider.Request{SessionID: "same-chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	event, err := stream.Next(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event.Usage == nil || event.Usage.PromptTokens != 1200 || event.Usage.CachedTokens != 900 || event.Usage.CacheWriteTokens != 100 {
+		t.Fatalf("usage=%+v", event.Usage)
+	}
+}
+
+func TestOpenAISendsTheSavedSessionAsPromptCacheKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["prompt_cache_key"] != "same-chat" {
+			t.Errorf("prompt cache key not forwarded: %v, %v", body["prompt_cache_key"], err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintln(w, "data: [DONE]")
+	}))
+	defer server.Close()
+	client, err := New(Config{BaseURL: "https://api.openai.com/v1", Model: "fixture", Client: &http.Client{Transport: providerFixtureTransport{server.URL, server.Client().Transport}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.Stream(context.Background(), provider.Request{SessionID: "same-chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if _, err := stream.Next(context.Background()); err != io.EOF {
+		t.Fatalf("stream end=%v", err)
+	}
+}
+
 func TestStreamTextToolFragmentsAndUsage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
@@ -156,7 +221,7 @@ func TestStreamTextToolFragmentsAndUsage(t *testing.T) {
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read_\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n")
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"file\",\"arguments\":\"\\\"README.md\\\"}\"}}]}}]}\n\n")
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n")
-		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":3}}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":3,\"prompt_tokens_details\":{\"cached_tokens\":7,\"cache_write_tokens\":2}}}\n\n")
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	defer server.Close()
@@ -183,7 +248,7 @@ func TestStreamTextToolFragmentsAndUsage(t *testing.T) {
 			sawFinish = true
 		}
 		if event.Usage != nil {
-			if event.Usage.PromptTokens != 11 {
+			if event.Usage.PromptTokens != 11 || event.Usage.CachedTokens != 7 || event.Usage.CacheWriteTokens != 2 {
 				t.Errorf("usage=%+v", event.Usage)
 			}
 			sawUsage = true

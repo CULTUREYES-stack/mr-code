@@ -132,13 +132,18 @@ func TestMouseOpensSecondActivityRow(t *testing.T) {
 			body: "first output line\n" + strings.Repeat("more output\n", 30) + "last output line"},
 	}
 	m.refreshTranscript()
-	for y, row := range strings.Split(m.View(), "\n") {
-		if strings.Contains(ansi.Strip(row), "Run receipt check") {
-			m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 4, Y: y})
-			m.Update(tea.MouseMsg{Action: tea.MouseActionRelease, X: 4, Y: y})
-			break
+	click := func(want string) {
+		for y, row := range strings.Split(m.View(), "\n") {
+			if strings.Contains(ansi.Strip(row), want) {
+				m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 4, Y: y})
+				m.Update(tea.MouseMsg{Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft, X: 4, Y: y})
+				return
+			}
 		}
+		t.Fatalf("could not find %q in chat", want)
 	}
+	click("Activity ·")
+	click("Run receipt check")
 	if m.blocks[1].open || !m.blocks[2].open {
 		t.Fatal("click should open only the second tool")
 	}

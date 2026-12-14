@@ -74,6 +74,38 @@ func TestSessionPickerOpensTheSelectedConversation(t *testing.T) {
 
 }
 
+func TestDeleteSavedSessionRequiresASeparateConfirmationAndKeepsProjectBlueprint(t *testing.T) {
+	m := testModel()
+	m.stateDir, m.root = t.TempDir(), t.TempDir()
+	m.projectTrusted = true
+	path := filepath.Join(m.stateDir, "session-old.json")
+	for name, data := range map[string]string{
+		path: `[{"role":"user","content":"old chat"}]`,
+		filepath.Join(m.stateDir, "session-old.draft.md"): "draft plan",
+		filepath.Join(m.stateDir, "session-old.plan"):     "locked-project-plan",
+		filepath.Join(m.root, "REQUIREMENTS.md"):          "project blueprint",
+	} {
+		if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.input.SetValue("/sessions delete session-old")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if _, err := os.Stat(path); err != nil || m.sessionDeletePending != "session-old" {
+		t.Fatalf("first request should only ask confirmation: pending=%q err=%v", m.sessionDeletePending, err)
+	}
+	m.input.SetValue("/sessions delete session-old confirm")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	for _, name := range []string{path, filepath.Join(m.stateDir, "session-old.draft.md"), filepath.Join(m.stateDir, "session-old.plan")} {
+		if _, err := os.Stat(name); !os.IsNotExist(err) {
+			t.Errorf("conversation file remains %s: %v", name, err)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(m.root, "REQUIREMENTS.md")); err != nil || string(data) != "project blueprint" {
+		t.Fatalf("project blueprint changed: %q, %v", data, err)
+	}
+}
+
 func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
 	m := testModel()
 	m.root, m.stateDir = t.TempDir(), t.TempDir()
@@ -154,6 +186,34 @@ func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
 	result := (<-reopened.streamQueue).(turnDoneMsg)
 	if result.err != nil || result.turn.AssistantText != "Resumed with prior result." {
 		t.Fatalf("resume failed: %+v", result)
+	}
+}
+
+func TestNewConversationFindsProjectPlanWithoutAttachingOldSession(t *testing.T) {
+	m := testModel()
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	blueprint := filepath.Join(m.stateDir, "blueprint.md")
+	if err := os.WriteFile(blueprint, []byte(sampleDraft), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.sessionPath = filepath.Join(m.stateDir, "session-new.json")
+	if err := os.WriteFile(m.sessionPath, []byte("[]"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.sessionPath+".draft.md", []byte(strings.Replace(sampleDraft, "days of the week", "weekdays", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.restoreSessionPlan()
+	if !m.blueprintLocked || m.sessionPlan != "" || !m.planReviewReady() {
+		t.Fatalf("new chat must see the project plan and retain its own draft: locked=%t sessionPlan=%q draft=%t", m.blueprintLocked, m.sessionPlan, m.planReviewReady())
+	}
+	client, err := openai.New(openai.Config{BaseURL: "https://example.test/v1", Model: "test-model", APIKey: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.client, m.modelName, m.baseURL = client, "test-model", "https://example.test/v1"
+	if _, cmd := m.runTaskCommand("work", "/work"); cmd == nil || !m.workerRunning {
+		t.Fatal("a new conversation did not start from the project's approved plan")
 	}
 }
 
@@ -292,8 +352,8 @@ func TestNewChatIsolatedFromProjectAndOtherDrafts(t *testing.T) {
 	m.input.SetValue("/new")
 	m.updateCommandPicker()
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.sessionPlan != "" || m.sessionPath != "" || len(m.messages) != 0 || strings.Contains(m.View(), "Plan locked") {
-		t.Fatal("chat retained the old plan")
+	if m.sessionPlan != "" || m.sessionPath != "" || len(m.messages) != 0 || !m.blueprintLocked {
+		t.Fatal("new chat lost the project blueprint or retained the old conversation")
 	}
 	trace := filepath.Join(m.stateDir, "trace")
 	t.Setenv("GIT_TRACE", trace)
@@ -301,13 +361,8 @@ func TestNewChatIsolatedFromProjectAndOtherDrafts(t *testing.T) {
 	m.reviewTools, _ = agent.NewToolRegistry(tools.Lookup("read_file"))
 	m.agent = &agent.Agent{Tools: tools, Provider: orchestraScript(func(req provider.Request) (provider.Stream, error) {
 		for _, msg := range req.Messages {
-			if strings.Contains(msg.Content, "old session") || strings.Contains(msg.Content, "test -f a.txt") {
-				t.Fatal("old work leaked into new chat")
-			}
-		}
-		for _, tool := range req.Tools {
-			if projectChange(provider.ToolCall{Name: tool.Name}) {
-				t.Fatal("new chat has work tools", tool.Name)
+			if strings.Contains(msg.Content, "old session") {
+				t.Fatal("old conversation leaked into new chat")
 			}
 		}
 		return &scriptStream{events: []provider.Event{{TextDelta: "Hello!"}}}, nil

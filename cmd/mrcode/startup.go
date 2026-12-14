@@ -231,7 +231,7 @@ func run(args []string) error {
 	project.TrustedEdits = trusted
 	project.SandboxImage = sandboxImage
 	project.GoNavigation = gopls
-	allTools := project.Tools()
+	allTools := append(project.Tools(), conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }))
 	registry, err := agent.NewToolRegistry(allTools...)
 	if err != nil {
 		return err
@@ -239,7 +239,7 @@ func run(args []string) error {
 	var readTools []agent.Tool
 	for _, tool := range allTools {
 		switch tool.Spec().Name {
-		case "read_file", "search_files", "list_files", "project_map", "go_navigation":
+		case "read_file", "search_files", "list_files", "project_map", "go_navigation", "search_conversation":
 			readTools = append(readTools, tool)
 		}
 	}
@@ -259,15 +259,15 @@ func run(args []string) error {
 	}, OnToolResult: func(c provider.ToolCall, r agent.ToolResult, e error) {
 		text := r.Content
 		if e != nil {
-			text = "ERROR: " + e.Error() + "\n" + text
+			text = "Could not complete this step: " + friendlyError(e)
 			logEvent("tool", fmt.Sprintf("fail %s", c.Name), e)
 		} else if r.IsError {
-			text = "ERROR: " + text
+			text = displayToolResult(text)
 			logEvent("tool", fmt.Sprintf("fail %s", c.Name), nil)
 		} else {
 			logEvent("tool", fmt.Sprintf("done %s", c.Name), nil)
 		}
-		m.streamQueue <- streamMsg{kind: "result", text: text, call: c}
+		m.streamQueue <- streamMsg{kind: "result", text: text, call: c, failed: e != nil || r.IsError}
 	}}
 	if m.client != nil {
 		m.agent.Provider = m.client

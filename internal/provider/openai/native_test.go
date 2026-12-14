@@ -103,7 +103,7 @@ func TestNativeProviderCatalogAndToolContinuation(t *testing.T) {
 				}
 			}
 			stream.Close()
-			if reply.Content != "First" || call.ID != "call_1" || call.Name != "lookup" || string(call.Arguments) != `{"q":"x"}` || usage == nil || usage.PromptTokens != 3 || usage.CompletionTokens != 4 {
+			if reply.Content != "First" || call.ID != "call_1" || call.Name != "lookup" || string(call.Arguments) != `{"q":"x"}` || usage == nil || usage.PromptTokens != 3 || usage.CompletionTokens != 4 || (tc.protocol == Messages && usage.CachedTokens != 1) {
 				t.Fatalf("reply=%+v, call=%+v, usage=%+v", reply, call, usage)
 			}
 			reply.ToolCalls = []provider.ToolCall{call}
@@ -136,5 +136,25 @@ func TestNativeProviderCatalogAndToolContinuation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAnthropicPayloadMarksReusablePrefixForPromptCaching(t *testing.T) {
+	client, err := New(Config{BaseURL: "https://api.anthropic.com", Model: "fixture", Protocol: Messages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _, _ := client.nativePayload("fixture", provider.Request{
+		Messages: []provider.Message{{Role: "system", Content: "Stable instructions"}, {Role: "user", Content: "Question"}},
+		Tools:    []provider.ToolSpec{{Name: "read_file", Parameters: map[string]string{"type": "object"}}},
+	})
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"cache_control":{"type":"ephemeral"}`, `"text":"Stable instructions"`} {
+		if !strings.Contains(string(encoded), want) {
+			t.Fatalf("Anthropic reusable prefix missing %s: %s", want, encoded)
+		}
 	}
 }

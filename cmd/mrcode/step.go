@@ -44,6 +44,9 @@ func stepTitle(name string, raw json.RawMessage) string {
 	if !known {
 		icon = "▸"
 	}
+	if name == "read_file" && strings.HasPrefix(a.Path, ".mrcode/artifacts/output-") {
+		return icon + " Saved command output"
+	}
 	// The first non-empty subject wins, so every tool reads as one line.
 	for _, subject := range []string{a.Command, a.Path, a.Pattern, a.Query, a.URL, a.Kind} {
 		if s := firstLineOf(subject); s != "" {

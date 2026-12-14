@@ -24,7 +24,7 @@ func (m *model) activityEnd(start int) int {
 	end := start
 	for ; end < len(m.blocks); end++ {
 		b := m.blocks[end]
-		if b.kind != "tool" || !discoveryTool(b.toolName) || (b.toolState != "Done" && b.toolState != "Saved result") {
+		if b.kind != "tool" || (b.toolState != "Done" && b.toolState != "Saved result") {
 			break
 		}
 	}
@@ -35,7 +35,7 @@ func (m *model) activityEnd(start int) int {
 }
 
 func (m *model) activitySummary(start, end int) string {
-	var reads, searches, skills, other int
+	var reads, searches, skills, scans, commands, changes, other int
 	for _, b := range m.blocks[start:end] {
 		switch b.toolName {
 		case "read_file", "batch_read":
@@ -44,6 +44,12 @@ func (m *model) activitySummary(start, end int) string {
 			searches++
 		case "load_skill", "read_skill":
 			skills++
+		case "list_files", "project_map", "go_navigation":
+			scans++
+		case "run_command":
+			commands++
+		case "write_file", "edit_file", "apply_patch":
+			changes++
 		default:
 			other++
 		}
@@ -52,7 +58,7 @@ func (m *model) activitySummary(start, end int) string {
 	for _, part := range []struct {
 		n     int
 		label string
-	}{{reads, "read"}, {searches, "search"}, {skills, "skill load"}, {other, "project scan"}} {
+	}{{reads, "read"}, {searches, "search"}, {skills, "skill load"}, {scans, "project scan"}, {commands, "command"}, {changes, "change"}, {other, "other step"}} {
 		if part.n == 0 {
 			continue
 		}
@@ -65,7 +71,11 @@ func (m *model) activitySummary(start, end int) string {
 		}
 		parts = append(parts, fmt.Sprintf("%d %s", part.n, label))
 	}
-	return "Explored project · " + strings.Join(parts, " · ")
+	label := "Activity"
+	if commands+changes+other == 0 {
+		label = "Explored project"
+	}
+	return label + " · " + strings.Join(parts, " · ") + " · click or Ctrl+O to open"
 }
 
 func toolDetail(name string, arguments []byte) string {
@@ -73,6 +83,31 @@ func toolDetail(name string, arguments []byte) string {
 	case name == "run_command":
 		if command, ok := commandFromArgs(arguments); ok {
 			return "$ " + ansi.Strip(command)
+		}
+	case name == "read_file":
+		var args struct {
+			Path          string
+			Offset, Limit int
+			ByteOffset    *int64 `json:"byte_offset"`
+		}
+		if json.Unmarshal(arguments, &args) == nil && args.Path != "" {
+			label := "Read " + args.Path
+			if strings.HasPrefix(args.Path, ".mrcode/artifacts/output-") {
+				label = "Saved command output"
+			}
+			if args.ByteOffset != nil {
+				return fmt.Sprintf("%s · byte %d", label, *args.ByteOffset)
+			}
+			if args.Offset > 0 && args.Limit > 0 {
+				return fmt.Sprintf("%s · lines %d–%d", label, args.Offset, args.Offset+args.Limit-1)
+			}
+			if args.Offset > 0 {
+				return fmt.Sprintf("%s · from line %d", label, args.Offset)
+			}
+			if args.Limit > 0 {
+				return fmt.Sprintf("%s · first %d lines", label, args.Limit)
+			}
+			return label
 		}
 	case discoveryTool(name) && len(arguments) > 0:
 		return name + " " + ansi.Strip(string(arguments))

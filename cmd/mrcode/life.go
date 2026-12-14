@@ -66,6 +66,19 @@ func (m *model) doctorReport() string {
 		checks = append(checks, "Missing language servers: "+strings.Join(missing, ", "))
 	}
 	checks = append(checks, fmt.Sprintf("Mr. Code %s on %s/%s", version, runtime.GOOS, runtime.GOARCH))
+	checks = append(checks, "\nInstructions\n"+m.instructionReport())
+	if entries, err := os.ReadDir(m.stateDir); err == nil {
+		count, bytes := 0, int64(0)
+		for _, entry := range entries {
+			if entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), "session-") && filepath.Ext(entry.Name()) == ".json" {
+				if info, err := entry.Info(); err == nil {
+					count++
+					bytes += info.Size()
+				}
+			}
+		}
+		checks = append(checks, fmt.Sprintf("Saved chats: %d · %.1f MiB · review with /sessions", count, float64(bytes)/(1<<20)))
+	}
 	return strings.Join(checks, "\n")
 }
 

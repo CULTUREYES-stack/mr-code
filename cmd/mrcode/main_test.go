@@ -27,6 +27,14 @@ func testModel() model {
 	v := viewport.New(80, 20)
 	return model{clipboardWrite: func(string) error { return nil }, modelName: "test-model", root: "/tmp/project", input: input, viewport: v, width: 80, height: 24, status: "Ready", apiStatus: "Setup required", streamQueue: make(chan tea.Msg, 8), approvalQueue: make(chan approvalMsg)}
 }
+
+func TestMissingProjectPathIsExplainedWithoutSystemErrorText(t *testing.T) {
+	message := friendlyError(fmt.Errorf("lstat /Users/bstar/falah: no such file or directory"))
+	if strings.Contains(message, "lstat") || strings.Contains(message, "ERROR:") || !strings.Contains(message, "list the project folder") {
+		t.Fatalf("missing path was not explained plainly: %q", message)
+	}
+}
+
 func TestTUILayoutShowsProjectComposerAndStatus(t *testing.T) {
 	m := testModel()
 	m.transcript = m.welcome()
@@ -350,16 +358,19 @@ func TestMouseSelectsClickedToolAndShowsFullOutput(t *testing.T) {
 		transcriptBlock{kind: "tool", title: "first", toolState: "Done", body: output},
 		transcriptBlock{kind: "tool", title: "second", toolState: "Done", body: "other"})
 	m.refreshTranscript()
-	for row, index := range m.toolRows {
-		if index != 1 {
-			continue
+	click := func(want string) {
+		for y, row := range strings.Split(m.View(), "\n") {
+			if !strings.Contains(ansi.Strip(row), want) {
+				continue
+			}
+			m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, X: 4, Y: y})
+			m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, X: 4, Y: y})
+			return
 		}
-		// A click is a press and a release in the same place: that opens the
-		// step, because a drag in one place selects nothing.
-		m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, Y: row + 3})
-		m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, Y: row + 3})
-		break
+		t.Fatalf("could not find %q in chat", want)
 	}
+	click("Activity ·")
+	click("first")
 	if !m.blocks[1].open || m.blocks[2].open || !strings.Contains(m.transcript, "four") {
 		t.Fatal("the clicked tool must expand its full output")
 	}

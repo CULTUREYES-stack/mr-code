@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -20,15 +19,13 @@ import (
 // Enough to see what it is doing; not enough to push the board away.
 const runningLines = 6
 
-// openLines is how much of a finished step is shown. A build log or a diff can
-// be thousands of lines; it gets a window, not the whole screen.
-const openLines = 14
-
 func (m *model) View() (frame string) {
-	if m.sel.active && (m.sel.anchor != m.sel.focus || m.sel.anchorCol != m.sel.focusCol) {
-		return m.sel.highlight()
-	}
-	defer func() { m.screen = frame }()
+	defer func() {
+		if m.sel.active || m.sel.completed {
+			frame = m.sel.highlightFrame(frame)
+		}
+		m.screen = frame
+	}()
 	m.fitInput()
 	if m.width == 0 {
 		return "Starting Mr. Code…"
@@ -192,10 +189,14 @@ func (m *model) View() (frame string) {
 	footer := footerBox
 	panel := m.panel()
 	room := max(0, m.height-m.headerRows()-1)
-	if lines := strings.Split(panel, "\n"); len(lines) > room {
-		panel = strings.Join(lines[:room], "\n")
+	panelRoom := room
+	if m.planReviewOpen() {
+		panelRoom = max(0, room-5)
 	}
-	if m.inline && !m.busy && len(m.blocks) > 0 && m.activityFocus == nil {
+	if lines := strings.Split(panel, "\n"); len(lines) > panelRoom {
+		panel = strings.Join(lines[:panelRoom], "\n")
+	}
+	if m.inline && !m.busy && len(m.blocks) > 0 && m.activityFocus == nil && !m.planReviewOpen() {
 		return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer), width)
 	}
 	if m.modelPickerStage > 2 && m.pending == nil {
@@ -211,7 +212,7 @@ func (m *model) View() (frame string) {
 		}
 		return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer), width)
 	}
-	if lipgloss.Height(panel) >= room {
+	if lipgloss.Height(panel) >= room && !m.planReviewOpen() {
 		return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer), width)
 	}
 	view := m.transcriptViewport(panel)
@@ -229,7 +230,7 @@ func screenBox(content string, width int, color lipgloss.Color) string {
 func (m *model) transcriptViewport(panel string) viewport.Model {
 	view := m.viewport
 	view.Width = max(1, m.width-2)
-	view.Height = m.transcriptHeight()
+	view.Height = max(1, m.height-lipgloss.Height(panel)-m.headerRows()-1)
 	if !m.transcriptScrolled {
 		view.GotoBottom()
 	} else {
@@ -256,7 +257,7 @@ func (m *model) panel() string {
 		return strings.Join(m.specCardView(*m.specCard, width), "\n")
 	}
 	if m.planReviewReady() && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 {
-		above = append(above, accentBold.Render("  Plan ready")+dimStyle.Render(" · /plan review"))
+		above = append(above, accentBold.Render("  Plan ready")+dimStyle.Render(" · click to review"))
 	}
 	if m.blueprintLocked && m.board.Total > 0 && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 {
 		proof := fmt.Sprintf("  tasks · %d/%d proven", m.board.Proven, m.board.Total)
@@ -361,26 +362,6 @@ func renderMarkdown(body string, width int) string {
 		}
 	}
 	return strings.Join(lines, "\n")
-}
-
-// flushTranscript keeps memory flat in very long sessions. Normal sessions never
-// flush, so scrollback is not lost in practice; beyond the limit the oldest
-// blocks are archived to disk to bound memory.
-func (m *model) flushTranscript() {
-	const keep, drop = 3000, 1500
-	if len(m.blocks) <= keep {
-		return
-	}
-	dir := filepath.Join(m.stateDir, "transcript")
-	os.MkdirAll(dir, 0700)
-	name := fmt.Sprintf("block-%d.txt", m.blocks[0].at.UnixNano())
-	var out strings.Builder
-	for _, b := range m.blocks[:drop] {
-		fmt.Fprintf(&out, "[%s] %s: %s\n", b.kind, ansi.Strip(b.title), ansi.Strip(b.body))
-	}
-	os.WriteFile(filepath.Join(dir, name), []byte(out.String()), 0600)
-	m.blocks = m.blocks[drop:]
-	m.refreshTranscript()
 }
 
 var (
@@ -510,7 +491,13 @@ func (m *model) refreshTranscript() {
 				if b.toolState == "Running" {
 					preview = preview[strings.LastIndex(preview, "\n")+1:]
 				} else {
-					preview, _, _ = strings.Cut(preview, "\n")
+					if first, rest, found := strings.Cut(preview, "\n"); found {
+						if last := rest[strings.LastIndex(rest, "\n")+1:]; last != "" {
+							preview = first + " … " + last
+						} else {
+							preview = first
+						}
+					}
 				}
 				if preview != "" {
 					line += "   " + dimStyle.Render(ansi.Truncate(preview, 60, "…"))

@@ -42,11 +42,28 @@ func TestDragSelectsAndCopies(t *testing.T) {
 	}
 
 	m.copySelection()
-	if m.sel.active {
-		t.Fatal("the selection stayed lit after copying")
+	if m.sel.active || !m.sel.completed {
+		t.Fatal("the selection was not retained after copying")
 	}
 	if !strings.Contains(m.status, "Copied") {
 		t.Fatalf("copy did not report what it did: %q", m.status)
+	}
+}
+
+func TestSelectionRemainsWhileTheConversationUpdates(t *testing.T) {
+	m := testModel()
+	m.width, m.height = 80, 30
+	m.blocks = []transcriptBlock{{kind: "assistant", title: "Mr. Code", body: "copy this line"}}
+	m.refreshTranscript()
+	m.clipboardWrite = func(string) error { return nil }
+	m.View()
+	m.beginSelection(m.headerRows()+1, 0)
+	m.extendSelection(m.headerRows()+1, 8)
+	m.copySelection()
+	m.addBlock("assistant", "Mr. Code", "new streamed reply")
+	frame := m.View()
+	if !m.sel.completed || !strings.Contains(frame, "new streamed reply") {
+		t.Fatalf("the retained selection froze the chat: %s", frame)
 	}
 }
 

@@ -39,6 +39,8 @@ The default location is `$HOME\.local\bin\mrcode.exe`. Add its directory to your
 
 Run `mrcode --version` to verify the installed binary. On startup, Mr. Code offers newer stable releases. Use `/update install` on macOS or Linux, or `/update later` to dismiss the offer for the current session. On Windows, `/update` shows the installation instructions. You can also use `/update` to check immediately. Updates preserve saved sessions, provider settings, credentials, and project files. Set `MRCODE_INSTALL_DIR` for a custom directory or `MRCODE_VERSION` to install a particular release. You can inspect the installers in [scripts](scripts) before running them.
 
+Use `/doctor` to review setup, saved-chat storage, and instruction files. `/doctor organize` asks Mr. Code for a cleanup proposal; it does not change files. `/instructions` shows shared and project rules. To remove one rule, use `/instructions remove shared` or `/instructions remove AGENTS.md`, review the confirmation, then repeat with `confirm`. `/sessions` lists this project's saved conversations; select one and press `d` to prepare removal, then send the displayed confirmation. The chat, its draft, and its link to a project plan are removed together; project files and the project blueprint remain. Removal cannot be undone.
+
 ## Connect a model
 
 1. Run `mrcode` from your project directory and enter `/model`.

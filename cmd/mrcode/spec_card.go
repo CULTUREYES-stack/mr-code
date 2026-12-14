@@ -124,7 +124,7 @@ func (m *model) planReviewOpen() bool {
 }
 
 func (m *model) specPageSize() int {
-	return max(1, (m.height-m.headerRows()-1)/2-4)
+	return max(1, m.height-m.headerRows()-12)
 }
 
 // specCardView draws the card, so the owner sees exactly what they approve.
@@ -184,7 +184,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 		lines = append(lines, dimStyle.Render(fmt.Sprintf("  %d–%d of %d · PgUp/PgDn", m.approvalOffset+1, end, len(body))))
 	}
 	lines = append(lines, "  "+accentStyle.Render("[Y]")+" Approve and start   "+
-		accentStyle.Render("[Esc]")+" Back to chat")
+		accentStyle.Render("[Esc]")+" Read response")
 	box := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(colAccent).
@@ -215,10 +215,10 @@ func (m *model) approveSpec(blueprint []byte) error {
 			return err
 		}
 	}
-	if err := writeState(path, blueprint, false); err != nil {
+	if err := writeState(m.sessionPath+".plan", []byte(plan.ID), false); err != nil {
 		return err
 	}
-	if err := writeState(m.sessionPath+".plan", []byte(plan.ID), false); err != nil {
+	if err := writeState(path, blueprint, false); err != nil {
 		return err
 	}
 	m.sessionPlan = plan.ID

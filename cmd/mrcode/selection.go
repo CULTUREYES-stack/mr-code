@@ -7,7 +7,7 @@ import (
 )
 
 type selection struct {
-	active              bool
+	active, completed   bool
 	anchor, focus       int
 	anchorCol, focusCol int
 	rows                []string
@@ -33,7 +33,7 @@ func (s selection) span(line, width int) (int, int, bool) {
 	if first > last || (first == last && start > end) {
 		first, last, start, end = last, first, end, start
 	}
-	if !s.active || line < first || line > last {
+	if (!s.active && !s.completed) || line < first || line > last {
 		return 0, 0, false
 	}
 	left, right := 0, width
@@ -66,14 +66,22 @@ func (m *model) selectedText() string {
 
 func (m *model) copySelection() {
 	text := m.selectedText()
-	m.sel = selection{}
+	m.sel.active, m.sel.completed = false, true
 	if text != "" {
 		m.copyText(text)
 	}
 }
 
 func (s selection) highlight() string {
-	rows := append([]string(nil), s.rows...)
+	return s.highlightRows(s.rows)
+}
+
+func (s selection) highlightFrame(frame string) string {
+	return s.highlightRows(strings.Split(frame, "\n"))
+}
+
+func (s selection) highlightRows(source []string) string {
+	rows := append([]string(nil), source...)
 	for i, text := range rows {
 		width := ansi.StringWidth(text)
 		left, right, ok := s.span(i, width)

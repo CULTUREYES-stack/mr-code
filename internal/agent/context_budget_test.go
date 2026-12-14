@@ -67,6 +67,27 @@ func TestContextKeepsNewestTurn(t *testing.T) {
 	}
 }
 
+func TestContextCarriesEarlierRequestsWhenHistoryIsTrimmed(t *testing.T) {
+	p := &eventProvider{responses: [][]provider.Event{{{TextDelta: "ok"}}}}
+	a := &Agent{Provider: p, Tools: &ToolRegistry{tools: map[string]Tool{}}, ContextBytes: 4 << 10}
+	history := []provider.Message{
+		{Role: "user", Content: "Keep the original account mapping. " + strings.Repeat("old detail ", 700)},
+		{Role: "assistant", Content: "I will preserve that mapping."},
+	}
+	turn, err := a.RunTurn(context.Background(), history, "Continue with the new request")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var carried, current bool
+	for _, message := range p.requests[0].Messages {
+		carried = carried || strings.Contains(message.Content, "Keep the original account mapping")
+		current = current || strings.Contains(message.Content, "Continue with the new request")
+	}
+	if !carried || !current || len(turn.Messages) < len(history) {
+		t.Fatalf("request lost prior context or current ask (carried=%t current=%t); saved messages=%d", carried, current, len(turn.Messages))
+	}
+}
+
 type overflowProvider struct {
 	eventProvider
 }

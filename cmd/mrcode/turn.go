@@ -47,6 +47,9 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	var toolset []agent.Tool
 	if changeable {
 		toolset = m.mcpFilteredTools()
+		if m.project != nil {
+			toolset = append(toolset, conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }))
+		}
 	}
 	m.resetReading()
 	return func() tea.Msg {
@@ -56,6 +59,8 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		text = m.expandFileRefs(text)
 		text = m.expandImageRefs(text)
 		work := *m.agent
+		sessionID := strings.TrimSuffix(filepath.Base(m.sessionPath), ".json")
+		work.SessionID = func() string { return sessionID }
 		if act == "helper" && len(action) > 1 {
 			work.Model = action[1]
 		}
@@ -66,6 +71,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			if err := m.saveSession(msgs); err != nil {
 				return err
 			}
+			sessionID = strings.TrimSuffix(filepath.Base(m.sessionPath), ".json")
 			if attach && work.PlanID != "" {
 				attach = false
 				return writeState(m.sessionPath+".plan", []byte(work.PlanID), false)
@@ -216,7 +222,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		if side {
 			turn.Messages = nil
 		}
-		m.streamQueue <- turnDoneMsg{turn: turn, err: err, taskStatus: taskStatus, jobStep: step, board: board, openPlan: canPropose && taskStatus != ""}
+		m.streamQueue <- turnDoneMsg{turn: turn, err: err, taskStatus: taskStatus, jobStep: step, board: board}
 		return nil
 	}
 }

@@ -40,7 +40,7 @@ func (m *model) startSession() string {
 
 	// 2. Is there a spec to work from?
 	card, draftErr := m.buildSpecCard()
-	locked := m.sessionPlan != "" && m.sessionPlan == m.readSpec().ID
+	locked := m.blueprintLocked && m.readSpec().ID != ""
 	switch {
 	case locked:
 		m.blueprintLocked = true

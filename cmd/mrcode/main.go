@@ -29,6 +29,7 @@ var version = "dev"
 type uiEvent struct {
 	kind, text string
 	call       provider.ToolCall
+	failed     bool
 }
 type transcriptBlock struct {
 	kind, title, body       string
@@ -67,7 +68,6 @@ type turnDoneMsg struct {
 	jobStep    string
 	board      taskBoard
 	shell      bool
-	openPlan   bool
 }
 
 type judgeEventMsg struct{ event agent.JudgeEvent }
@@ -114,6 +114,22 @@ func exitNote(output string) string {
 	return ""
 }
 
+func displayToolResult(text string) string {
+	text = strings.TrimSpace(text)
+	for _, prefix := range []string{"ERROR:", "Tool error:"} {
+		if strings.HasPrefix(text, prefix) {
+			text = strings.TrimSpace(strings.TrimPrefix(text, prefix))
+			message, rest, found := strings.Cut(text, "\n")
+			message = friendlyError(fmt.Errorf("%s", message))
+			if found && rest != "" {
+				return message + "\n" + rest
+			}
+			return message
+		}
+	}
+	return text
+}
+
 type editorDoneMsg struct {
 	text string
 	err  error
@@ -158,6 +174,7 @@ var slashCommands = []slashCommand{
 	{"redo", "Preview or redo the latest recorded file edit"},
 	{"rewind", "Rewind chat to the last prompt or preview a file undo"},
 	{"doctor", "Diagnose your environment"},
+	{"instructions", "Review or clear shared and project instructions"},
 	{"proof", "Show recorded command outcomes for this workspace"},
 	{"plan", "Draft a plan with acceptance checks before building"},
 	{"work", "Start or resume a job against the locked blueprint"},
@@ -193,115 +210,117 @@ var slashCommands = []slashCommand{
 }
 
 type model struct {
-	nextProject                string
-	activeSkills               []string
-	mcpContext                 context.Context
-	mcpClients                 map[string]mcpConnection
-	mcpDisabled                map[string]bool
-	mcpLabels                  map[string]string
-	mcpPending                 bool
-	modelName, reviewModel     string
-	baseURL, root, protocol    string
-	apiKey                     string
-	providerKeys               map[string]string
-	stateDir, sessionPath      string
-	sessionDigest              [32]byte
-	blueprintLocked            bool
-	sessionPlan                string
-	client                     *openai.Client
-	apiStatus, updateVersion   string
-	updateInstalled            bool
-	updateInstalling           bool
-	checking                   bool
-	connectionStep             int
-	connectionInput            textinput.Model
-	questionInput              textinput.Model
-	connectionDraft            openai.Config
-	models                     []string
-	modelCatalog               []openai.Model
-	catalogUpdated             time.Time
-	modelPickerStage           int
-	modelPickerIndex           int
-	pickerAssignment           string
-	extensionChoices           []extensionChoice
-	extensionInput             textinput.Model
-	extensionEditing           bool
-	extensionDetail            string
-	extensionOffset            int
-	modelSearch                textinput.Model
-	catalogAfterConnect        bool
-	transcriptScrolled         bool
-	contextLimits              map[string]int
-	lastPromptTokens           int
-	agent                      *agent.Agent
-	project                    *tools.Project
-	reviewTools                *agent.ToolRegistry
-	reviewing                  bool
-	guided                     bool
-	inline                     bool
-	jobStep                    string
-	board                      taskBoard
-	frame                      int
-	sel                        selection
-	workerRunning              bool
-	workerTask                 string
-	workerStarted              time.Time
-	reading                    string
-	readingBuffer              string
-	readingCaptured            bool
-	pasteSeq                   int
-	foldedPastes               []string
-	lastEsc                    time.Time
-	projectTrusted             bool
-	draftReady                 bool
-	specCard                   *specCard
-	mouseOn                    bool
-	themeName                  string
-	clipboardWrite             func(string) error
-	screen                     string
-	autoMode                   bool
-	judgeModels                []string
-	coderModel                 string
-	specialists                map[string]string
-	tabs                       []tabContext
-	tabIndex                   int
-	queued                     []string
-	history                    []string
-	historyPos                 int
-	inlinePrinted              int
-	promptTokens, outputTokens int
-	reportedCost               float64
-	hasCost                    bool
-	streamQueue                chan tea.Msg
-	messages                   []provider.Message
-	viewport                   viewport.Model
-	transcript                 string
-	toolRows                   map[int]int
-	activityFocus              *int
-	activityMode               string
-	specReview                 bool
-	phaseStarted               time.Time
-	modelRetry                 string
-	orchestraRole              string
-	orchestraModel             string
-	turnStopped                bool
-	blocks                     []transcriptBlock
-	commandMatches             []slashCommand
-	fileMatches                []string
-	commandIndex               int
-	showCommands               bool
-	streamBlock                int
-	input                      textarea.Model
-	width, height              int
-	ready, busy                bool
-	steer                      chan string
-	cancelTurn                 context.CancelFunc
-	cancelRequested            bool
-	turnStarted                time.Time
-	status                     string
-	pending                    *approvalMsg
-	approvalOffset             int
-	approvalQueue              chan approvalMsg
+	nextProject                                                  string
+	activeSkills                                                 []string
+	mcpContext                                                   context.Context
+	mcpClients                                                   map[string]mcpConnection
+	mcpDisabled                                                  map[string]bool
+	mcpLabels                                                    map[string]string
+	mcpPending                                                   bool
+	modelName, reviewModel                                       string
+	baseURL, root, protocol                                      string
+	apiKey                                                       string
+	providerKeys                                                 map[string]string
+	stateDir, sessionPath                                        string
+	sessionDeletePending, instructionDeletePending               string
+	sessionDigest                                                [32]byte
+	blueprintLocked                                              bool
+	sessionPlan                                                  string
+	client                                                       *openai.Client
+	apiStatus, updateVersion                                     string
+	updateInstalled                                              bool
+	updateInstalling                                             bool
+	checking                                                     bool
+	connectionStep                                               int
+	connectionInput                                              textinput.Model
+	questionInput                                                textinput.Model
+	connectionDraft                                              openai.Config
+	models                                                       []string
+	modelCatalog                                                 []openai.Model
+	catalogUpdated                                               time.Time
+	modelPickerStage                                             int
+	modelPickerIndex                                             int
+	pickerAssignment                                             string
+	extensionChoices                                             []extensionChoice
+	extensionInput                                               textinput.Model
+	extensionEditing                                             bool
+	extensionDetail                                              string
+	extensionOffset                                              int
+	modelSearch                                                  textinput.Model
+	catalogAfterConnect                                          bool
+	transcriptScrolled                                           bool
+	contextLimits                                                map[string]int
+	lastPromptTokens                                             int
+	agent                                                        *agent.Agent
+	project                                                      *tools.Project
+	reviewTools                                                  *agent.ToolRegistry
+	reviewing                                                    bool
+	guided                                                       bool
+	inline                                                       bool
+	jobStep                                                      string
+	board                                                        taskBoard
+	frame                                                        int
+	sel                                                          selection
+	workerRunning                                                bool
+	workerTask                                                   string
+	workerStarted                                                time.Time
+	reading                                                      string
+	readingBuffer                                                string
+	readingCaptured                                              bool
+	pasteSeq                                                     int
+	foldedPastes                                                 []string
+	lastEsc                                                      time.Time
+	projectTrusted                                               bool
+	draftReady                                                   bool
+	specCard                                                     *specCard
+	mouseOn                                                      bool
+	themeName                                                    string
+	clipboardWrite                                               func(string) error
+	screen                                                       string
+	autoMode                                                     bool
+	judgeModels                                                  []string
+	coderModel                                                   string
+	specialists                                                  map[string]string
+	tabs                                                         []tabContext
+	tabIndex                                                     int
+	queued                                                       []string
+	history                                                      []string
+	historyPos                                                   int
+	inlinePrinted                                                int
+	promptTokens, outputTokens                                   int
+	cachedPromptTokens, cacheWriteTokens, lastCachedPromptTokens int
+	reportedCost                                                 float64
+	hasCost                                                      bool
+	streamQueue                                                  chan tea.Msg
+	messages                                                     []provider.Message
+	viewport                                                     viewport.Model
+	transcript                                                   string
+	toolRows                                                     map[int]int
+	activityFocus                                                *int
+	activityMode                                                 string
+	specReview                                                   bool
+	phaseStarted                                                 time.Time
+	modelRetry                                                   string
+	orchestraRole                                                string
+	orchestraModel                                               string
+	turnStopped                                                  bool
+	blocks                                                       []transcriptBlock
+	commandMatches                                               []slashCommand
+	fileMatches                                                  []string
+	commandIndex                                                 int
+	showCommands                                                 bool
+	streamBlock                                                  int
+	input                                                        textarea.Model
+	width, height                                                int
+	ready, busy                                                  bool
+	steer                                                        chan string
+	cancelTurn                                                   context.CancelFunc
+	cancelRequested                                              bool
+	turnStarted                                                  time.Time
+	status                                                       string
+	pending                                                      *approvalMsg
+	approvalOffset                                               int
+	approvalQueue                                                chan approvalMsg
 }
 
 type projectSwitch struct{ path string }
@@ -462,7 +481,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case provider.Usage:
 		m.promptTokens += msg.PromptTokens
 		m.outputTokens += msg.CompletionTokens
+		m.cachedPromptTokens += msg.CachedTokens
+		m.cacheWriteTokens += msg.CacheWriteTokens
 		m.lastPromptTokens = msg.PromptTokens
+		m.lastCachedPromptTokens = msg.CachedTokens
 		if msg.Cost != nil {
 			m.reportedCost += *msg.Cost
 			m.hasCost = true
@@ -668,6 +690,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.beginSelection(msg.Y, msg.X)
 			return m, nil
 		case msg.Action == tea.MouseActionMotion && m.sel.active:
+			if msg.Y != m.sel.anchor || msg.X != m.sel.anchorCol {
+				m.transcriptScrolled = true
+			}
 			m.extendSelection(msg.Y, msg.X)
 			return m, nil
 		case msg.Action == tea.MouseActionRelease && m.sel.active:
@@ -796,7 +821,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.draftReady = true
 				if card, err := m.buildSpecCard(); err == nil {
 					m.specCard = &card
-					m.specReview = msg.openPlan && len(m.queued) == 0
+					m.specReview = false
 					m.approvalOffset = 0
 				}
 			}
@@ -813,7 +838,6 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.input.CursorEnd()
 			m.status = "Direction returned to draft · Enter sends"
 		}
-		m.flushTranscript()
 		m.steer = nil
 		// Continue from the proof board unless the owner must make a decision.
 		if msg.board.SpecID != "" {
@@ -902,7 +926,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		// Copy without the mouse: Option+C takes the dragged lines, or the last
 		// reply when nothing is selected.
 		if msg.Alt && msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == 'c' {
-			if m.sel.active {
+			if m.sel.active || m.sel.completed {
 				m.copySelection()
 			} else {
 				m.copyLastResponse()
@@ -1267,7 +1291,10 @@ func (m *model) handleEvent(e uiEvent) {
 		m.status = "Reworking next step · Esc cancels"
 	case "reset":
 		if m.streamBlock > 0 && m.streamBlock <= len(m.blocks) {
-			m.blocks = append(m.blocks[:m.streamBlock-1], m.blocks[m.streamBlock:]...)
+			block := &m.blocks[m.streamBlock-1]
+			if block.body != "" && !strings.Contains(block.body, "[Reply interrupted; retrying]") {
+				block.body += "\n\n[Reply interrupted; retrying]"
+			}
 		}
 		m.streamBlock = 0
 		m.status = "Stream stalled · retrying"
@@ -1343,7 +1370,7 @@ func (m *model) handleEvent(e uiEvent) {
 			m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: m.mcpDisplay(e.call.Name), toolID: e.call.ID, toolName: e.call.Name, detail: toolDetail(e.call.Name, e.call.Arguments)})
 		}
 		block := &m.blocks[i]
-		block.body = ansi.Strip(e.text)
+		block.body = ansi.Strip(displayToolResult(e.text))
 		if e.kind == "result" {
 			block.toolState = "Done"
 			block.ended = time.Now()
@@ -1351,10 +1378,14 @@ func (m *model) handleEvent(e uiEvent) {
 			// opened later and checked rather than trusted.
 			if e.call.Name == "run_command" {
 				if cmd, ok := commandFromArgs(e.call.Arguments); ok {
-					block.detail = "$ " + cmd + "  " + exitNote(e.text)
+					note := exitNote(e.text)
+					if e.failed {
+						note = "failed"
+					}
+					block.detail = "$ " + cmd + "  " + note
 				}
 			}
-			if strings.HasPrefix(e.text, "ERROR:") {
+			if e.failed || strings.HasPrefix(e.text, "ERROR:") {
 				block.toolState = "Failed"
 				block.open = true
 			}
@@ -1487,6 +1518,12 @@ func friendlyError(err error) string {
 	}
 	if strings.Contains(s, "HTTP 402") {
 		return "The provider requires credits for this request. Check your balance or choose another model with /model."
+	}
+	if strings.Contains(l, "no such file or directory") || strings.Contains(l, "lstat ") {
+		return "That file or folder was not found. Check its name or list the project folder to see the available paths."
+	}
+	if strings.Contains(l, "outside the open project") || strings.Contains(l, "symlink escapes project root") {
+		return "That path is outside the open project. Mr. Code can only read or change files inside this project."
 	}
 	return s
 }

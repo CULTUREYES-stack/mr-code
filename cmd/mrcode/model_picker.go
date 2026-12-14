@@ -143,6 +143,14 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 			m.catalogAfterConnect = true
 			return m.startConnection("openrouter", key.String() == "ctrl+b")
 		}
+	case "d":
+		if m.modelPickerStage == 5 && count > 0 {
+			id := choices[m.modelPickerIndex].name
+			m.modelPickerStage = 0
+			m.input.SetValue("/sessions delete " + id)
+			m.input.CursorEnd()
+			return m.input.Focus()
+		}
 	case "esc", "ctrl+c":
 		if m.modelPickerStage > 2 && m.extensionDetail != "" && key.String() == "esc" {
 			m.extensionDetail = ""
@@ -335,7 +343,7 @@ func (m *model) modelPickerView(width int) string {
 			lines = append(lines, message)
 		}
 		if m.modelPickerStage == 5 {
-			return strings.Join(append(lines, "↑↓ choose · Enter resumes · Esc back"), "\n")
+			return strings.Join(append(lines, "↑↓ choose · Enter resumes · d prepares removal · Esc back"), "\n")
 		}
 		if m.modelPickerStage == 6 {
 			return strings.Join(append(lines, "↑↓ choose · Enter opens · Esc closes"), "\n")

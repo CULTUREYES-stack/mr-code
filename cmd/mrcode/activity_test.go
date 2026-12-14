@@ -25,7 +25,7 @@ func TestDiscoveryGroupsKeepCommandsAndFailuresVisible(t *testing.T) {
 			m.handleEvent(uiEvent{kind: "result", call: call, text: step.result})
 		}
 	}
-	for _, want := range []string{"1 read · 1 search", "missing file", "go test ./...", "Running"} {
+	for _, want := range []string{"1 read · 1 search", "click or Ctrl+O to open", "missing file", "go test ./...", "Running"} {
 		if !strings.Contains(m.transcript, want) {
 			t.Fatalf("missing %q in %s", want, m.transcript)
 		}
@@ -41,12 +41,31 @@ func TestDiscoveryGroupsKeepCommandsAndFailuresVisible(t *testing.T) {
 		t.Fatal("expanding the group must recover both calls in order")
 	}
 	m.toggleTool(0)
-	if !strings.Contains(m.transcript, `"offset":4`) || !strings.Contains(m.transcript, "first output") {
-		t.Fatal("expanding the call must reveal its exact arguments and output")
+	if !strings.Contains(m.transcript, "from line 4") || !strings.Contains(m.transcript, "first output") {
+		t.Fatal("expanding the call must explain the requested line range and show its output")
 	}
 	m.runCommand("/activity full")
 	if strings.Contains(m.transcript, "Explored project") || !strings.Contains(m.transcript, "second output") {
 		t.Fatal("full mode should show calls and output")
+	}
+}
+
+func TestCompletedCommandsFoldIntoOneReadableActivity(t *testing.T) {
+	m := testModel()
+	for _, step := range []struct{ id, command, output string }{
+		{"1", "go test ./internal/agent", "ok"},
+		{"2", "go vet ./...", "clean"},
+	} {
+		call := provider.ToolCall{ID: step.id, Name: "run_command", Arguments: []byte(`{"command":"` + step.command + `"}`)}
+		m.handleEvent(uiEvent{kind: "tool", call: call})
+		m.handleEvent(uiEvent{kind: "result", call: call, text: step.output})
+	}
+	if !strings.Contains(m.transcript, "Activity · 2 commands") || strings.Contains(m.transcript, "go test ./internal/agent") {
+		t.Fatalf("routine command output should stay folded into one activity row: %s", m.transcript)
+	}
+	m.toggleTool(^0)
+	if !strings.Contains(m.transcript, "go test ./internal/agent") || !strings.Contains(m.transcript, "go vet ./...") {
+		t.Fatalf("opening the activity should reveal every command: %s", m.transcript)
 	}
 }
 
@@ -61,17 +80,39 @@ func TestPlanReviewLeavesResponseInChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.specCard, m.draftReady = &card, true
-	if view := m.View(); !strings.Contains(view, "receipt calculation") || !strings.Contains(view, "/plan review") {
+	if view := m.View(); !strings.Contains(view, "receipt calculation") || !strings.Contains(view, "click to review") {
 		t.Fatalf("plan readiness hid the conversation: %s", view)
 	}
 	m.runCommand("/plan review")
 	if view := m.View(); !strings.Contains(view, "receipt calculation") || !strings.Contains(view, "Spec ready") ||
+		m.transcriptViewport(m.panel()).Height < 5 ||
 		len(strings.Split(view, "\n")) > m.height {
 		t.Fatalf("plan review replaced chat or overflowed: %s", view)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.planReviewOpen() || !m.planReviewReady() {
 		t.Fatal("closing review should keep the draft available")
+	}
+}
+
+func TestNewPlanDoesNotCoverTheReplyBeforeReview(t *testing.T) {
+	m := testModel()
+	m.stateDir = t.TempDir()
+	draftFor(t, &m, sampleDraft)
+	m.addBlock("assistant", "Mr. Code", "Here is the plan and why these checks cover the requested change.")
+	card, err := m.buildSpecCard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.specCard = &card
+	m.draftReady = true
+	m.Update(turnDoneMsg{taskStatus: "Plan drafted"})
+	if m.planReviewOpen() || !m.planReviewReady() {
+		t.Fatal("a new plan should remain ready without covering the reply; the owner can open its review")
+	}
+	view := m.View()
+	if !strings.Contains(view, "Here is the plan") || !strings.Contains(view, "Plan ready") {
+		t.Fatalf("the reply and review action must both stay visible: %s", view)
 	}
 }
 

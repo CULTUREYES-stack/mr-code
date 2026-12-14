@@ -141,6 +141,7 @@ type Agent struct {
 	RecordExecution func(provider.Execution) error
 	Drive           bool
 	ContextBytes    int
+	SessionID       func() string
 	WaitForModel    bool
 	Checkpoint      func([]provider.Message) error
 	Steer           <-chan string
@@ -210,6 +211,43 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 			start = i
 		}
 		request = append([]provider.Message(nil), messages[start:]...)
+		if start > 0 {
+			var earlier strings.Builder
+			for i := start - 1; i >= 0; i-- {
+				message := messages[i]
+				if message.Role != "user" || strings.TrimSpace(message.Content) == "" {
+					continue
+				}
+				text := strings.Join(strings.Fields(message.Content), " ")
+				if earlier.Len() > 0 {
+					earlier.WriteString("\n- ")
+				} else {
+					earlier.WriteString("Earlier requests in this conversation, for continuity; follow the newest request if they differ:\n- ")
+				}
+				room := 1024 - earlier.Len()
+				if room <= 0 {
+					break
+				}
+				if len(text) > room {
+					text = strings.ToValidUTF8(text[:room], "")
+				}
+				earlier.WriteString(text)
+				if earlier.Len() >= 1024 {
+					break
+				}
+			}
+			if earlier.Len() > 0 {
+				available := max(0, budgetBytes-len(instructions)-requestBytes(request)-64)
+				if earlier.Len() > available {
+					text := strings.ToValidUTF8(earlier.String()[:available], "")
+					earlier.Reset()
+					earlier.WriteString(text)
+				}
+				if earlier.Len() > 0 {
+					request = append([]provider.Message{{Role: "user", Content: earlier.String()}}, request...)
+				}
+			}
+		}
 	} else {
 		request = messages
 	}
@@ -241,7 +279,11 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 			}
 		}
 	}
-	stream, serr := a.Provider.Stream(ctx, provider.Request{Model: a.Model, Messages: request, Tools: a.Tools.Specs(), WaitForModel: a.WaitForModel})
+	var sessionID string
+	if a.SessionID != nil {
+		sessionID = a.SessionID()
+	}
+	stream, serr := a.Provider.Stream(ctx, provider.Request{Model: a.Model, SessionID: sessionID, Messages: request, Tools: a.Tools.Specs(), WaitForModel: a.WaitForModel})
 	if serr != nil {
 		res.readErr = serr
 		return res, nil
@@ -464,17 +506,17 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	}
 	var previousProgress string
 	var attempted map[[sha256.Size]byte]string
-		managed := a.Drive || a.CheckResponse != nil
-		var lastProblem string
-		recoveryAttempt := 0
-		budgetBytes := a.ContextBytes
-		deepSeek := strings.Contains(strings.ToLower(a.Model), "deepseek")
-		correctionNote := ""
-		maxRounds := a.MaxToolRounds
-		if a.Drive {
-			maxRounds = 0
-		}
-		var networkRetries int
+	managed := a.Drive || a.CheckResponse != nil
+	var lastProblem string
+	recoveryAttempt := 0
+	budgetBytes := a.ContextBytes
+	deepSeek := strings.Contains(strings.ToLower(a.Model), "deepseek")
+	correctionNote := ""
+	maxRounds := a.MaxToolRounds
+	if a.Drive {
+		maxRounds = 0
+	}
+	var networkRetries int
 	for round := 0; a.Drive || maxRounds <= 0 || round < maxRounds; round++ {
 		if err := ctx.Err(); err != nil {
 			result.Messages = messages
@@ -526,20 +568,20 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		}
 		if readErr == nil && finish != "context_limit" {
 			// normal path: no context overflow
-	} else {
-		newBudget, retry := a.handleContextLimit(budgetBytes, finish, readErr)
-		if retry {
-			budgetBytes = newBudget
-			if a.OnReset != nil {
-				a.OnReset()
+		} else {
+			newBudget, retry := a.handleContextLimit(budgetBytes, finish, readErr)
+			if retry {
+				budgetBytes = newBudget
+				if a.OnReset != nil {
+					a.OnReset()
+				}
+				continue
 			}
-			continue
-		}
-		if finish == "context_limit" || modelContextError(readErr) {
-			result.Messages = messages
-			return result, ErrModelContext
-		}
-		if readErr != nil {
+			if finish == "context_limit" || modelContextError(readErr) {
+				result.Messages = messages
+				return result, ErrModelContext
+			}
+			if readErr != nil {
 				emptyReply := errors.Is(readErr, ErrEmptyModelReply)
 				if !retryableStreamErr(readErr) || a.WaitForModel && emptyReply || ((!managed || emptyReply) && networkRetries >= maxStreamRetries) || ctx.Err() != nil {
 					result.Messages = messages

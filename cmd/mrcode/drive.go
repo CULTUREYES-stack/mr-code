@@ -48,7 +48,7 @@ func (m *model) prepareProjectFlow(work *agent.Agent, j *job, history []provider
 
 func projectChange(call provider.ToolCall) bool {
 	switch call.Name {
-	case "read_file", "batch_read", "list_files", "search_files", "find_files", "project_map", "go_navigation", "ask_owner", "todo_list", "fresh_start", "web_fetch", "consult_specialist", "find_team_models":
+	case "read_file", "batch_read", "list_files", "search_files", "find_files", "project_map", "go_navigation", "search_conversation", "ask_owner", "todo_list", "fresh_start", "web_fetch", "consult_specialist", "find_team_models":
 		return false
 	default:
 		return true

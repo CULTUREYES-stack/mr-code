@@ -50,9 +50,10 @@ type ToolSpec struct {
 }
 
 type Request struct {
-	Model    string
-	Messages []Message
-	Tools    []ToolSpec
+	Model     string
+	SessionID string
+	Messages  []Message
+	Tools     []ToolSpec
 	// WaitForModel leaves provider waits under the caller's cancellation.
 	WaitForModel bool
 }
@@ -71,6 +72,8 @@ type Event struct {
 type Usage struct {
 	PromptTokens     int      `json:"prompt_tokens"`
 	CompletionTokens int      `json:"completion_tokens"`
+	CachedTokens     int      `json:"-"`
+	CacheWriteTokens int      `json:"-"`
 	Cost             *float64 `json:"cost,omitempty"`
 }
 

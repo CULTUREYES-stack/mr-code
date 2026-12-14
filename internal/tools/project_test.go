@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,6 +36,13 @@ func TestProjectReadWriteApprovalAndTraversal(t *testing.T) {
 	if err != nil || read.Content != "alpha" {
 		t.Fatalf("read=%+v err=%v", read, err)
 	}
+	read, err = p.read(context.Background(), json.RawMessage(fmt.Sprintf(`{"path":%q}`, filepath.Join(root, "a.txt"))))
+	if err != nil || read.Content != "alpha" {
+		t.Fatalf("an absolute path inside the project was rejected: %+v err=%v", read, err)
+	}
+	if _, err := p.read(context.Background(), json.RawMessage(fmt.Sprintf(`{"path":%q}`, outsideFile))); err == nil {
+		t.Fatal("an absolute path outside the project was accepted")
+	}
 	if _, err := p.read(context.Background(), json.RawMessage(`{"path":"../outside"}`)); err == nil {
 		t.Fatal("traversal accepted")
 	}
@@ -59,6 +67,80 @@ func TestProjectReadWriteApprovalAndTraversal(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(root, "new.txt"))
 	if err != nil || string(got) != "created" {
 		t.Fatalf("written=%q err=%v", got, err)
+	}
+}
+
+func TestProjectReadPagesLargeFilesWithoutLoadingWholeFile(t *testing.T) {
+	root := t.TempDir()
+	var lines strings.Builder
+	for i := 1; i <= 100; i++ {
+		fmt.Fprintf(&lines, "line-%d\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(root, "large.txt"), []byte(lines.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewProject(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := p.readText(context.Background(), pathArgs{Path: "large.txt", Offset: 40, Limit: 2}, 16)
+	if err != nil || !strings.Contains(page.Content, "line-40\nline-41") || !strings.Contains(page.Content, "Continue with offset=42") {
+		t.Fatalf("large-file page=%q err=%v", page.Content, err)
+	}
+	first, err := p.readText(context.Background(), pathArgs{Path: "large.txt"}, 24)
+	if err != nil || !strings.Contains(first.Content, "line-1") || !strings.Contains(first.Content, "Continue with offset=") {
+		t.Fatalf("bounded first page=%q err=%v", first.Content, err)
+	}
+}
+
+func TestListFilesSuggestsTheProjectFolderName(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "falah-app"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewProject(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := p.list(context.Background(), json.RawMessage(`{"path":"falah"}`))
+	if err != nil || !strings.Contains(result.Content, `Did you mean "falah-app"?`) {
+		t.Fatalf("missing folder did not offer the existing name: %+v (%v)", result, err)
+	}
+	result, err = p.list(context.Background(), json.RawMessage(fmt.Sprintf(`{"path":%q}`, filepath.Join(root, "falah"))))
+	if err != nil || !strings.Contains(result.Content, `Did you mean "falah-app"?`) {
+		t.Fatalf("a guessed absolute folder did not recover to the actual name: %+v (%v)", result, err)
+	}
+}
+
+func TestProjectReadContinuesThroughAnOversizedLine(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "long.txt"), []byte("abcdefghijklmnopqrstuvwxyz"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "crlf.txt"), []byte("head\r\nabcdefghijklmnopqrstuvwxyz"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewProject(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := p.readText(context.Background(), pathArgs{Path: "long.txt"}, 10)
+	if err != nil || !strings.Contains(first.Content, "byte_offset=0") {
+		t.Fatalf("long line did not give a continuation: %+v (%v)", first, err)
+	}
+	crlf, err := p.readText(context.Background(), pathArgs{Path: "crlf.txt", Offset: 2}, 10)
+	if err != nil || !strings.Contains(crlf.Content, "byte_offset=6") {
+		t.Fatalf("CRLF continuation position was wrong: %+v (%v)", crlf, err)
+	}
+	zero := int64(0)
+	page, err := p.readText(context.Background(), pathArgs{Path: "long.txt", ByteOffset: &zero}, 10)
+	if err != nil || !strings.Contains(page.Content, "abcdefghij") || !strings.Contains(page.Content, "byte_offset=10") {
+		t.Fatalf("first byte page=%q err=%v", page.Content, err)
+	}
+	last := int64(20)
+	page, err = p.readText(context.Background(), pathArgs{Path: "long.txt", ByteOffset: &last}, 10)
+	if err != nil || !strings.Contains(page.Content, "uvwxyz") || strings.Contains(page.Content, "Continue with byte_offset") {
+		t.Fatalf("last byte page=%q err=%v", page.Content, err)
 	}
 }
 
