@@ -164,7 +164,7 @@ func (m *model) activityMenu() {
 
 func (m *model) modeMenu() {
 	m.openMenu("Working mode", []menuItem{
-		{label: "Developer", detail: "your messages go straight to work", current: !m.guided, pick: func(m *model) tea.Cmd { m.handleMode([]string{"/mode", "developer"}); return nil }},
+		{label: "Developer", detail: "small orders are done right away; something to build gets a plan first", current: !m.guided, pick: func(m *model) tea.Cmd { m.handleMode([]string{"/mode", "developer"}); return nil }},
 		{label: "Guided", detail: "talk an idea through with read-only tools first", current: m.guided, pick: func(m *model) tea.Cmd { m.handleMode([]string{"/mode", "guided"}); return nil }},
 	})
 }

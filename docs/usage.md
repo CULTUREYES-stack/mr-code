@@ -19,7 +19,7 @@ You can do everything in plain words. These are the places to look when you want
 
 ### Mode and permissions are two different choices
 
-`/mode` is how you talk to Mr. Code: **Guided** talks an idea through first; **Developer** (the default) sends your messages straight to work.
+`/mode` is how you talk to Mr. Code: **Guided** talks an idea through first; **Developer** (the default) does small orders right away and makes a plan first for something to build.
 
 `/permissions` is what Mr. Code may do without asking you, for this session:
 
@@ -69,9 +69,42 @@ Mr. Code searches the web through your model provider when it is OpenRouter, Ope
 - Use `/context` for the model, workspace, and context summary, `/permissions` to choose what may go ahead without asking, and `/model` to choose a provider and model.
 - The project map lists declarations from Git-tracked sources. When a language server is installed (gopls, pyright, typescript-language-server or rust-analyzer), the model can also find definitions and references with code navigation; the server keeps running for the session.
 
+## Install options
+
+Run `mrcode --version` to verify the installed binary. On startup, Mr. Code offers newer stable releases. Use `/update install` on macOS or Linux, or `/update later` to dismiss the offer for the current session. On Windows, `/update` shows the installation instructions. You can also use `/update` to check immediately. Updates preserve saved sessions, provider settings, credentials, and project files. Set `MRCODE_INSTALL_DIR` for a custom directory or `MRCODE_VERSION` to install a particular release. You can inspect the installers in [scripts](scripts) before running them.
+
+## Connecting a model
+
+`/connect` sets up OpenRouter, OpenAI (Chat Completions or Responses), Anthropic, Ollama, or a custom OpenAI-compatible endpoint. The key you paste is kept for every project in your system's credential store. `/model` lists the provider's models with their prices when the provider reports them; choose one that supports streaming tool calls. Each project remembers its provider and model.
+
+Credentials can come from the environment or the OS credential store. Linux credential storage requires `secret-tool` and an active Secret Service. Windows uses user-scoped DPAPI and macOS uses Keychain. `/status` shows the active connection, model choices, usage reported by the provider, and version.
+
+| Setting | Purpose |
+| --- | --- |
+| `MR_CODE_BASE_URL` | Chat Completions API base URL. Defaults to OpenAI for a new project. |
+| `MR_CODE_MODEL` | Model ID to use at startup. |
+| `MR_CODE_API_KEY` | API key for the configured endpoint. `OPENROUTER_API_KEY` also works with OpenRouter. |
+| `OPENAI_BASE_URL`, `OPENAI_MODEL`, `OPENAI_API_KEY` | OpenAI-compatible environment fallbacks. |
+| `MRCODE_NO_UPDATE=1` | Do not ask GitHub for a newer release at startup. |
+| `MRCODE_SANDBOX=off` | Run commands without the sandbox; each command's note then says so. |
+
+## Working with a team
+
+Use `/model <id>` to choose the worker and `/advisor <id>` to add a read-only model from the same provider. Advisors suggest what to try after a failed action. The worker follows the blueprint, and its locked checks determine completion. `/team` shows the roles, and `/advisor off` removes the advisors. The project remembers its choices.
+
+Open `/team` to pick models for Main, Coder, and advisors. Use `/specialist <role>` to open the picker for a new specialty. `/orchestra <coder-model-id>`, `/advisor <model-id>`, and `/specialist <role> <model-id>` also accept model IDs directly. Main is the only model needed by default. It can ask an advisor or delegate a locked task on demand. Mr. Code asks before sending work to a different model that has not been assigned to that role.
+
+For delegated work, the Coder edits through the existing project tools and reports when it is ready. Mr. Code runs the exact locked check. A failed check returns to Main for another attempt. The same task list and proof record carry across sessions. `/team status` prints the assignments, and `/orchestra off` returns editing to Main by default.
+
+During a team run, the terminal shows the current role, tool activity, handoffs, and verification results. Model waits and locked checks continue until they finish, return an error, or you stop the run with `Esc`. A provider disconnection is reported with the retry reason. Recovery uses the actual error and current proof.
+
+## Where commands run
+
+The model's commands run in the system sandbox on macOS (sandbox-exec) and Linux (bubblewrap): writes stay in the project, the temp folders and the build caches (`~/Library/Caches`, `~/.cache`, `~/go`, `~/.cargo`, `~/.npm`; never `~/go/bin` or `~/.cargo/bin`); a command cannot add a git hook, and in a repository that already exists it cannot change git's settings or move the `.git` folder (an approved step of the git tool may change settings, such as adding a remote); keys and logins (`~/.ssh`, the keychain, cloud logins) are unreadable; and the network is closed unless the approval says it is open for that command. Reading elsewhere on the machine is allowed, as a build needs it; changing another folder takes your yes to a card that names it. Linux keeps the home folder read-only and protects git's hooks and settings that already exist; a hook a command adds to a new repository is set aside, so git never runs it. Your own `!` commands run as you. On Windows, and on Linux without bubblewrap, there is no built-in sandbox: the approval says so and the network is open. `--sandbox-image` below gives one through Docker. `--sandbox-image=IMAGE` runs commands and a plan's checks in an existing local Docker image with the project mounted and no network; a command that asks for the network is refused.
+
 ## Discuss, build, and verify a locked job
 
-`/mode` opens a list: Guided talks an idea through with read-only tools; Developer (the default) sends your messages straight to work. Use `/discuss <question>` for read-only investigation in either mode.
+`/mode` opens a list: Guided talks an idea through with read-only tools; Developer (the default) does small orders right away and makes a plan first for something to build. Use `/discuss <question>` for read-only investigation in either mode.
 
 Use `/plan <idea>` to draft a blueprint in the terminal. Read the draft and use `/lock draft` when you agree. You can also add the exact acceptance commands to your own blueprint file and use `/lock`.
 
@@ -79,6 +112,10 @@ Use `/plan <idea>` to draft a blueprint in the terminal. Read the draft and use 
 - [ ] Users can complete checkout in the running app :: npm run test:e2e
 - [ ] The app builds through its public entry point :: npm run build
 ```
+
+`/lock` snapshots `REQUIREMENTS.md`, `DESIGN.md`, and `TASKS.md`. For a single file, use `/lock path/to/blueprint.md`. `/review` uses the configured review model on the active provider. Use `/model review default` to use your coding model for both. Switching provider endpoints or protocols clears the review selection.
+
+`/work` uses the locked tasks, scopes, and checks to drive the whole project. If an attempt fails, Mr. Code changes its instructions using the recorded result. It finishes when every check passes on the current files. Each task gets two tries; a task that still fails is set aside and the work moves on, and the final proof runs every check together, so the whole project, not one task, decides when the plan is proven. Use `/stop` or Esc to pause and `/work` to continue. Chat requests that make changes use the same rules.
 
 Run `/work <objective>` to start the job, or `/work` to resume it with the same objective. Mr. Code carries the verified progress and the next unmet check into each model turn. Shell and edit approvals still apply. If the model stops advancing a job, Mr. Code tries a different step and leaves the job open if it cannot make progress.
 
