@@ -8,7 +8,7 @@ import "github.com/CULTUREYES-stack/mr-code/internal/provider"
 
 // readTools read the project or talk to the owner and change no file. Turns
 // that only talk (chat, plan review, advisors) get these.
-var readTools = toolSet("read_file", "batch_read", "list_files", "search_files", "find_files", "project_map", "code_navigation", "search_conversation", "ask_owner", "web_fetch", "use_skill")
+var readTools = toolSet("read_file", "batch_read", "list_files", "search_files", "find_files", "project_map", "code_navigation", "search_conversation", "ask_owner", "web_search", "web_fetch", "use_skill")
 
 // workTools steer the work itself (plan, tasks, project, team) and change no file.
 var workTools = toolSet("todo_list", "fresh_start", "propose_plan", "start_work", "open_project", "consult_specialist", "find_team_models")

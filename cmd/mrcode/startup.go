@@ -178,10 +178,11 @@ func run(args []string) error {
 	if openedSession != "" {
 		name := openedSession
 		openedSession = ""
+		m.permissionMode = openedLevel
 		if err := m.resume(name); err != nil {
 			return err
 		}
-		m.continueOpened = true
+		m.continueOpened, m.openWaits = !openedWaits, openedWaits
 	} else if resume {
 		if sessionPicker {
 			sessions, err := m.savedSessions()
@@ -259,10 +260,16 @@ func run(args []string) error {
 	// An open plan's tasks show at once, on a fresh start as on a resume.
 	m.refreshBoard(context.Background())
 	allTools := append(project.Tools(), conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }), m.skillTool())
-	if m.launch {
-		// Only the main conversation can open a project; advisors and the
-		// Coder never get this tool.
-		m.openTool = openProjectTool(root, func(ctx context.Context, action, detail string) (bool, error) {
+	project.Search = func(ctx context.Context, query string) (string, error) {
+		if m.client == nil {
+			return "", openai.ErrNoSearch
+		}
+		return m.client.Search(ctx, m.modelName, query)
+	}
+	// Only the main conversation can open a project; advisors and the Coder
+	// never get this tool.
+	if home, err := os.UserHomeDir(); err == nil {
+		m.openTool = openProjectTool(home, m.root, func(ctx context.Context, action, detail string) (bool, error) {
 			return project.ApproveCommand(ctx, action, detail)
 		}, func(path string, cont bool) { m.openAfterTurn, m.openContinue = path, cont })
 	}
@@ -568,7 +575,7 @@ func run(args []string) error {
 		if m.launch {
 			_ = writeState(lastProjectFile(), []byte(m.nextProject), false)
 		}
-		return projectSwitch{path: m.nextProject, session: m.openSession, provider: providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol,
+		return projectSwitch{path: m.nextProject, session: m.openSession, level: m.permissionMode, waits: m.openWaits, provider: providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol,
 			ReviewModel: m.reviewModel, Judges: strings.Join(m.judgeModels, "\n"), CoderModel: m.coderModel, Specialists: m.specialists}}
 	}
 	return err

@@ -209,10 +209,12 @@ func (m *model) leftovers() []leftover {
 		}
 	}
 	if m.root != "" && !homeRoot(m.root) {
-		outputs, _ := os.ReadDir(filepath.Join(m.root, ".mrcode", "artifacts"))
-		for _, file := range outputs {
-			if info, err := file.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > 7*24*time.Hour {
-				add("Saved command output older than a week", filepath.Join(m.root, ".mrcode", "artifacts", file.Name()), always)
+		for _, folder := range []string{filepath.Join(m.stateDir, "artifacts"), filepath.Join(m.root, ".mrcode", "artifacts")} {
+			outputs, _ := os.ReadDir(folder)
+			for _, file := range outputs {
+				if info, err := file.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > 7*24*time.Hour {
+					add("Saved command output older than a week", filepath.Join(folder, file.Name()), always)
+				}
 			}
 		}
 	}

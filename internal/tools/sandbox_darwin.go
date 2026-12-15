@@ -104,6 +104,21 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 			}
 		}
 	}
+	// Another folder the owner let this command change keeps the same guards;
+	// what is there may be deleted, never planted or rewritten.
+	for _, dir := range writable {
+		dir = resolvedPath(dir)
+		if !writableFolder(dir) || strings.Contains(dir, `"`) {
+			continue
+		}
+		at := `"^` + regexp.QuoteMeta(dir) + `/(.+/)?`
+		profile += `(deny file-write-create file-write-data (regex #` + at + `\.git(/modules/.+)?/(hooks/[^/]+|config)$"))` + "\n"
+		profile += `(allow file-write-create file-write-data (regex #` + at + `\.git(/modules/.+)?/hooks/[^/]+\.sample$"))` + "\n"
+		profile += `(deny file-write-create file-write-data (regex #` + at + `(` + anyCase("AGENTS") + `|` + anyCase("CLAUDE") + `|` + anyCase("GEMINI") + `)\.` + anyCase("md") + `$"))` + "\n"
+		for _, rel := range IgnoredPaths(dir) {
+			profile += `(deny file-read* (subpath ` + sbplString(filepath.Join(dir, filepath.FromSlash(rel))) + `))` + "\n"
+		}
+	}
 	// The network stays closed unless this command was approved with it open.
 	if network {
 		profile += "(allow network*)\n"

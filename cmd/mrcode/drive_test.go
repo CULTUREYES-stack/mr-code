@@ -60,7 +60,7 @@ func TestDrivenPlanChecksEveryTaskAtTheEnd(t *testing.T) {
 }
 
 // A model may name a file by its full path: the task's own file is allowed
-// and another task's, the plan's own folder and a file outside are not.
+// and another task's and the plan's own folder are not.
 func TestTaskScopeTakesFullPaths(t *testing.T) {
 	m, root := workerModel(t, workerBlueprint)
 	var work agent.Agent
@@ -73,7 +73,8 @@ func TestTaskScopeTakesFullPaths(t *testing.T) {
 		filepath.Join(root, "sub", "..", "a.txt"):   true,
 		filepath.Join(root, "b.txt"):                false,
 		filepath.Join(root, ".mrcode", "spec.json"): false,
-		filepath.Join(filepath.Dir(root), "a.txt"):  false,
+		// Another folder is not the plan's: the tool itself asks the owner.
+		filepath.Join(filepath.Dir(root), "a.txt"): true,
 	} {
 		args, _ := json.Marshal(map[string]string{"path": path, "content": "x"})
 		err := work.BeforeTool(context.Background(), provider.ToolCall{Name: "write_file", Arguments: args})
@@ -140,10 +141,20 @@ func TestCommandScopeViolationPersistsUntilFilesAreRestored(t *testing.T) {
 	}
 }
 
+func TestAPlanRequestMayAskTheOwnerFirst(t *testing.T) {
+	m, _ := workerModel(t, "")
+	p := &scriptProvider{responses: [][]provider.Event{{{TextDelta: "Which folder should it be built in?"}}}}
+	registry, _ := agent.NewToolRegistry()
+	m.agent, m.reviewTools = &agent.Agent{Provider: p, Tools: registry}, registry
+	m.runTurn("Plan the entire change", "plan")()
+	if result := (<-m.streamQueue).(turnDoneMsg); result.err != nil || p.i != 1 || result.taskStatus != "" {
+		t.Fatalf("a question was not left for the owner: calls=%d, status=%q, err=%v", p.i, result.taskStatus, result.err)
+	}
+}
+
 func TestDraftRecoveryAndPersistence(t *testing.T) {
 	m, _ := workerModel(t, workerBlueprint)
 	p := &scriptProvider{responses: [][]provider.Event{
-		{{TextDelta: "We should make a plan."}},
 		{{TextDelta: "Objective: fix it\n- [ ] **1** fix it\n  check: go test ./..."}},
 		{{TextDelta: sampleDraft}},
 	}}
@@ -155,7 +166,7 @@ func TestDraftRecoveryAndPersistence(t *testing.T) {
 	m.reviewTools = registry
 	m.runTurn("Plan the entire change", "plan")()
 	result := (<-m.streamQueue).(turnDoneMsg)
-	if result.err != nil || p.i != 3 || !strings.Contains(result.taskStatus, "Plan drafted") {
+	if result.err != nil || p.i != 2 || !strings.Contains(result.taskStatus, "Plan drafted") {
 		t.Fatalf("the planner did not correct and save the draft: calls=%d, status=%q, err=%v", p.i, result.taskStatus, result.err)
 	}
 	card, err := m.buildSpecCard()
@@ -194,13 +205,6 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 		{{ToolCalls: []provider.ToolCall{{ID: "proof", Name: "run_command", Arguments: []byte(`{"command":"git hash-object note.txt"}`)}}}},
 	}}
 	m.agent = &agent.Agent{Model: m.modelName, Tools: tools, Provider: orchestraScript(func(req provider.Request) (provider.Stream, error) {
-		if script.i < 3 {
-			for _, tool := range req.Tools {
-				if projectChange(provider.ToolCall{Name: tool.Name}) {
-					t.Fatalf("unapproved chat offered a work tool: %s", tool.Name)
-				}
-			}
-		}
 		return script.Stream(context.Background(), req)
 	})}
 	m.runTurn("Could you help with a note?")()
@@ -210,9 +214,10 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 	}
 	m.runTurn("Yes, make a note that says hello.")()
 	m.Update(<-m.streamQueue)
-	if m.planReviewOpen() || !m.planReviewReady() || m.blueprintLocked || m.working {
-		t.Fatal("a proposed blueprint should remain ready without covering the reply")
+	if !m.planReviewOpen() || m.blueprintLocked || m.working {
+		t.Fatal("a proposed blueprint should open its card and wait for the owner")
 	}
+	m.specReview = false
 	// The plan action stays in the chat until the owner opens the review card.
 	planY := -1
 	for y, line := range strings.Split(m.View(), "\n") {
@@ -297,12 +302,24 @@ func runBatch(t *testing.T, cmd tea.Cmd) tea.Msg {
 	return <-out
 }
 
-// With an open plan, conversation never changes files. When the owner asks
+// With an open plan, conversation changes an unfinished task's file only with
+// the owner's yes. When the owner asks
 // for the work, the model starts it, and it is the same work the plan card
 // and /work start: the task's scope and the whole plan's proof.
 func TestChatWithAnOpenPlanChangesNothingAndStartsTheSameWork(t *testing.T) {
 	m, root := workerModel(t, workerBlueprint)
-	m.project.ApproveCommand = approveAll
+	m.permissionMode = "auto"
+	asked := 0
+	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) {
+		if action == plannedFileAction {
+			asked++
+			return false, nil
+		}
+		return true, nil
+	}
+	if m.decide(plannedFileAction, "Path: b.txt") != "ask" {
+		t.Fatal("a planned file changed in conversation without asking")
+	}
 	registry, err := agent.NewToolRegistry(m.project.Tools()...)
 	if err != nil {
 		t.Fatal(err)
@@ -328,6 +345,9 @@ func TestChatWithAnOpenPlanChangesNothingAndStartsTheSameWork(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "b.txt")); !os.IsNotExist(err) {
 		t.Fatalf("conversation changed a file: %v", err)
 	}
+	if asked != 1 {
+		t.Fatalf("the owner was asked %d times", asked)
+	}
 	if !m.working {
 		t.Fatal("start_work did not start the work")
 	}
@@ -347,7 +367,7 @@ func TestChatWithAnOpenPlanChangesNothingAndStartsTheSameWork(t *testing.T) {
 	}
 }
 
-func TestLockedBlueprintWithoutTasksDoesNotAllowChatWrites(t *testing.T) {
+func TestLockedBlueprintWithoutTasksStaysOpenAndAllowsDirectOrders(t *testing.T) {
 	m, root := workerModel(t, "Design notes without tasks")
 	m.project.ApproveCommand = approveAll
 	registry, err := agent.NewToolRegistry(m.project.Tools()...)
@@ -358,12 +378,12 @@ func TestLockedBlueprintWithoutTasksDoesNotAllowChatWrites(t *testing.T) {
 	m.modelName = "test-model"
 	m.agent = &agent.Agent{Tools: registry, Provider: &scriptProvider{responses: [][]provider.Event{
 		{{ToolCalls: []provider.ToolCall{{ID: "write", Name: "write_file", Arguments: []byte(`{"path":"b.txt","content":"unexpected"}`)}}}},
-		{{TextDelta: "I can only read here."}},
+		{{TextDelta: "b.txt is written."}},
 	}}}
 	m.runTurn("write b.txt")()
 	<-m.streamQueue
-	if _, err := os.Stat(filepath.Join(root, "b.txt")); !os.IsNotExist(err) {
-		t.Fatalf("chat wrote through a locked blueprint without a task: %v", err)
+	if _, err := os.Stat(filepath.Join(root, "b.txt")); err != nil {
+		t.Fatalf("a direct order was not carried out: %v", err)
 	}
 	m.startWork("")()
 	done := (<-m.streamQueue).(turnDoneMsg)

@@ -160,7 +160,12 @@ func (m *model) planReviewOpen() bool {
 
 func (m *model) specPageSize() int {
 	// Room left after the chat's last lines, the card's title and its answers.
-	return max(1, m.height-m.headerRows()-15-len(m.planChoices()))
+	room := m.height - m.headerRows() - 15 - len(m.planChoices())
+	if !m.specSelfOpened.IsZero() {
+		// It opened over a reply the owner has not read yet: leave them both.
+		room -= room / 3
+	}
+	return max(1, room)
 }
 
 // planChoices are the plan card's answers. As in other agents, the owner can
@@ -221,6 +226,9 @@ func (m *model) specCardView(card specCard, width int) []string {
 	head := assistantStyle.Render("☰ " + title)
 	gap := max(1, width-6-lipgloss.Width(head)-lipgloss.Width(count))
 	lines := []string{head + strings.Repeat(" ", gap) + dimStyle.Render(count), ""}
+	if m.root != "" {
+		lines = append(lines, "  "+accentBold.Render("Built in")+"  "+m.shortPaths(m.root), "")
+	}
 	if card.Replaces != "" {
 		lines = append(lines, "  "+warningStyle.Bold(true).Render("Replaces the open plan"))
 		for _, line := range wrapText(card.Replaces, inner) {

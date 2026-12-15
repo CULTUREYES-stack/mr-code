@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -18,6 +19,7 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 		} else {
 			m.specCard = &card
 			m.draftReady, m.specReview = true, true
+			m.specSelfOpened = time.Time{}
 			m.approvalOffset = 0
 		}
 		return m, nil

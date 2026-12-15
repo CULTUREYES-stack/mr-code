@@ -42,11 +42,10 @@ func TestProjectReadWriteApprovalAndTraversal(t *testing.T) {
 	if err != nil || read.Content != "alpha" {
 		t.Fatalf("an absolute path inside the project was rejected: %+v err=%v", read, err)
 	}
-	if _, err := p.read(context.Background(), json.RawMessage(fmt.Sprintf(`{"path":%q}`, outsideFile))); err == nil {
-		t.Fatal("an absolute path outside the project was accepted")
-	}
-	if _, err := p.read(context.Background(), json.RawMessage(`{"path":"../outside"}`)); err == nil {
-		t.Fatal("traversal accepted")
+	for _, path := range []string{outsideFile, "../outside"} {
+		if read, _ := p.read(context.Background(), json.RawMessage(fmt.Sprintf(`{"path":%q}`, path))); !read.IsError || strings.Contains(read.Content, "matches-query") {
+			t.Fatalf("%s outside the project was read without the owner's yes: %+v", path, read)
+		}
 	}
 	if _, err := p.read(context.Background(), json.RawMessage(`{"path":"escape/secret"}`)); err == nil {
 		t.Fatal("symlink escape accepted")
@@ -243,9 +242,11 @@ func TestOneReadPathAndAbsoluteEdits(t *testing.T) {
 	if _, err := p.ReadMention(context.Background(), ".env", 0, 0); err == nil {
 		t.Fatal("a mention read a secret file")
 	}
+	p.ApproveCommand = func(context.Context, string, string) (bool, error) { return false, nil }
 	if _, err := p.ReadMention(context.Background(), "a/../../outside", 0, 0); err == nil {
-		t.Fatal("a mention escaped the project")
+		t.Fatal("a mention left the project without the owner's yes")
 	}
+	p.ApproveCommand = approveAll
 	if body, err := p.ReadMention(context.Background(), "notes.txt", 2, 1); err != nil || !strings.Contains(body, "two") || strings.Contains(body, "three") {
 		t.Fatalf("a mention range: %q %v", body, err)
 	}

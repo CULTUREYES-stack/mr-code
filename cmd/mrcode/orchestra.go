@@ -87,7 +87,8 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		}
 		if work.Tools != nil {
 			for _, spec := range work.Tools.Specs() {
-				if (readTools[spec.Name] || workTools[spec.Name]) && !(work.PlanID != "" && spec.Name == "todo_list") {
+				// In conversation Main carries out the owner's direct orders.
+				if (readTools[spec.Name] || workTools[spec.Name] || work.PlanID == "") && !(work.PlanID != "" && spec.Name == "todo_list") {
 					mainTools = append(mainTools, work.Tools.Lookup(spec.Name))
 				}
 			}
@@ -218,20 +219,21 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}}
 			for _, id := range ids {
 				advisor := &agent.Agent{Provider: work.Provider, Model: id, Tools: m.reviewTools, ContextBytes: m.orchestraBudget(id), SessionID: work.SessionID,
-					Instructions: role.Instructions + "\nYou are a read-only advisor to Main (" + label + "). Send Main evidence and a recommendation. Main decides what to tell the Coder. Only the locked project checks establish proof."}
+					Instructions: role.Instructions + "\n\nYou are a read-only advisor to Main (" + label + "), not Main. Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts. Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed. When you would change nothing, say so in one sentence and name the biggest risk left."}
 				consultations++
 				observeOrchestraAgent(advisor, work, fmt.Sprintf("specialist-%d-", consultations))
 				team.Judges = append(team.Judges, advisor)
 			}
-			question := "Project request:\n" + text + "\n\nQuestion from Main:\n" + args.Question
+			question := "Project request:\n" + text
 			if work.Drive {
 				// Reading the board only: asking a specialist never runs checks.
 				board, err := m.evaluateSpec(ctx, m.readSpec())
 				if err != nil {
 					return agent.ToolResult{}, err
 				}
-				question += "\n\nRecorded proof:\n" + board.Summary() + "\n" + board.Details
+				question += "\n\nBackground, the plan's board now:\n" + board.Summary() + "\n" + board.Details
 			}
+			question += "\n\nThe question to answer:\n" + args.Question
 			findings := team.Consult(ctx, nil, question)
 			if label == "Advisor" && len(m.judgeModels) > 0 && work.Drive {
 				if id, err := currentTask(ctx); err == nil {
@@ -323,7 +325,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					changes = append(changes, firstLineOf(line))
 				}
 			}
-			emitRole("Coder", coder.Model, "start", "Task "+task.ID+": "+args.Instructions)
+			emitRole("Coder", coder.Model, "start", "Task "+task.ID+": "+task.Name)
 			taskCtx := context.WithValue(ctx, orchestraTaskKey{}, task.ID)
 			turn, err := coder.RunTurn(context.WithValue(taskCtx, coderRunKey{}, true), m.coderHistory[memory], args.Instructions+"\n\n"+progress)
 			if len(turn.Messages) > 0 {

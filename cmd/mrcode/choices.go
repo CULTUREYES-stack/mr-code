@@ -97,7 +97,7 @@ func (m *model) permissionsMenu() {
 	m.openMenu("Permissions for this session", []menuItem{
 		{label: "Ask each time", detail: "every change and command waits for your answer", current: m.permissionMode == "", pick: mode("ask")},
 		{label: "Allow file changes", detail: "edits go ahead; commands still ask", current: m.permissionMode == "edits", pick: mode("edits")},
-		{label: "Allow everything that can be undone", detail: "a push, a deletion, a publish and connected tools (MCP) still ask", current: m.permissionMode == "auto", pick: mode("auto")},
+		{label: "Allow everything that can be undone", detail: "a push, a deletion, a publish, other folders and connected tools (MCP) still ask", current: m.permissionMode == "auto", pick: mode("auto")},
 		{label: "Trusted: every step goes ahead", detail: "your never-allow rules still refuse; rules-file changes and weaker tests still ask", current: m.permissionMode == "trusted", pick: mode("trusted")},
 		{label: "Commands…", detail: "for each command: ask each time, always allow, or never allow", pick: func(m *model) tea.Cmd { m.commandsMenu(); return nil }},
 		{label: "Saved approval rules…", detail: "see or remove what you allowed before", pick: func(m *model) tea.Cmd { m.rulesMenu(); return nil }},
@@ -460,7 +460,7 @@ func (m *model) modeAllows(action, detail string) bool {
 	if m.permissionMode == "trusted" {
 		return true
 	}
-	if isIrreversible(action, detail) || normalizeTool(action) == "mcp" {
+	if isIrreversible(action, detail) || normalizeTool(action) == "mcp" || action == plannedFileAction {
 		return false
 	}
 	return m.permissionMode == "auto" || m.permissionMode == "edits" && normalizeTool(action) == "edit file"

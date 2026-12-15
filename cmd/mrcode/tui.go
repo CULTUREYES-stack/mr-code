@@ -113,9 +113,13 @@ func (m *model) approvalView(width int) string {
 
 	labels := map[string]string{
 		"allow":   "Yes, once",
-		"session": "Yes, and allow " + ansi.Truncate(m.pending.rule, max(10, width-50), "…") + " for this session",
+		"session": "Yes, and allow " + ansi.Truncate(m.pending.sessionLabel(), max(10, width-50), "…") + " for this session",
 		"always":  "Yes, and always allow " + ansi.Truncate(m.pending.rule, max(10, width-50), "…") + " in this project",
 		"decline": "No, and tell Mr. Code what to do instead",
+	}
+	if m.pending.tool == "read folder" {
+		labels["session"] = "Yes, look in it for this session"
+		labels["always"] = "Yes, and always from this project"
 	}
 	question := "Go ahead?"
 	if m.pending.tool == normalizeTool(testWatchAction) {
@@ -135,6 +139,9 @@ func (m *model) approvalView(width int) string {
 	}
 
 	border, tag := colAccent, ""
+	if m.pending.tool == "read folder" {
+		tag = successStyle.Render("only reads")
+	}
 	if m.pending.tool == "edit file" {
 		tag = successStyle.Render("can be undone")
 	}
@@ -157,6 +164,8 @@ func (a *approvalMsg) title() string {
 	switch a.tool {
 	case normalizeTool(testWatchAction):
 		return "Weaker tests"
+	case normalizeTool(plannedFileAction):
+		return "Change a file the plan builds"
 	case "edit file":
 		return "Change a file"
 	case "run command":
@@ -164,7 +173,13 @@ func (a *approvalMsg) title() string {
 	case "assign model":
 		return "Assign a model"
 	case "web":
-		return "Reach the network"
+		return "Use the web"
+	case "read folder":
+		return "Look in another folder"
+	case "open project":
+		return "Open a project"
+	case "create folder":
+		return "Create a folder"
 	case "mcp":
 		return "Use a connected tool"
 	}

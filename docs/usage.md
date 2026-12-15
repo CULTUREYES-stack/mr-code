@@ -1,5 +1,59 @@
 # Mr. Code user guide
 
+## Find your way
+
+You can do everything in plain words. These are the places to look when you want to choose something yourself. Type `/` to see every command.
+
+| You want to | Use |
+| --- | --- |
+| Talk an idea through before anything is built | `/mode` → Guided |
+| Choose what may go ahead without asking | `/permissions` |
+| Work in another folder | say so, or `/project <folder>` |
+| Read the plan and approve it | the plan card; **Plan ready** or `/plan review` reopens it |
+| See what is built and what is proven | `/proof` |
+| Stop, then continue | Esc, then `/work` |
+| Take back the last change to files | `/undo` |
+| Open an earlier chat | `/resume` |
+| Choose the models | `/model`, or `/team` for the whole team |
+| Change a limit, a wait or a size | `/settings` |
+
+### Mode and permissions are two different choices
+
+`/mode` is how you talk to Mr. Code: **Guided** talks an idea through first; **Developer** (the default) sends your messages straight to work.
+
+`/permissions` is what Mr. Code may do without asking you, for this session:
+
+| Level | Goes ahead by itself | Still asks you |
+| --- | --- | --- |
+| Ask each time (the default) | reading the project | file changes, commands, the web, other folders |
+| Allow file changes | file changes in the project | commands, the web, other folders |
+| Allow everything that can be undone | file changes in the project, the web, reading another folder, most commands | a push, a deletion, a publish, a change in another folder, a file the open plan has not finished, connected tools (MCP) |
+| Trusted | every step | a change to a rules file, weaker tests |
+
+A change to a rules file and weaker tests ask you at every level, and your "never allow" rules always refuse. Shift+Tab steps through the first three levels; Trusted is chosen only from the list. Any level other than the first shows beside the name at the top: **EDITS**, **AUTO** (everything that can be undone) or **TRUSTED**.
+
+### Answering a plan
+
+When a plan is drafted, its card opens under the reply and says which folder it is built in. Start typing to leave it and answer in your own words; **Plan ready** above the prompt or `/plan review` opens it again. PgUp and PgDn move through it. Then pick an answer:
+
+1. **Yes, start, and ask me before each change.**
+2. **Yes, start, and let file changes go ahead without asking.**
+3. **Not yet, keep talking about it.** Nothing starts. Say what you want changed in the chat, and review the plan again.
+
+When you have already allowed file changes or more, the first two become one answer: **Yes, start the work.**
+
+### Answering an approval
+
+A command or a file change offers four answers: once, for this session, always in this project, or no and say what to do instead. For the web, "this session" covers every page and search, and "always" covers that one site. Looking in another folder is allowed for this session or always. A change outside the project, which `/undo` does not cover, offers once, this session for that folder, always, or no; a command that changes another folder is asked for each time. To decide a command before it is asked for, open `/permissions` → Commands. `/rules` shows what you always allowed and removes it.
+
+### Small orders, and other folders
+
+Ask for something small (move these files, delete that folder, fix this line, run the tests) and it is done in the chat, asking by your permission level. A plan is for building something.
+
+Name another folder and Mr. Code reads it from where you are, after your yes; the open project does not change. Ask to work in it, or to make a new one, and it becomes the open project, with this chat and a plan still waiting. `/project <folder>` does the same and asks whether the chat comes along. Places that hold keys and logins are never read.
+
+Mr. Code searches the web through your model provider when it is OpenRouter, OpenAI or Anthropic; the search is billed by the provider and counted in `/usage`. With another provider it can open pages you give it.
+
 ## Project continuity
 
 - Use `/clear` (or `/new`) to start a conversation, `/resume` to see this project's conversations by name (the model names each one from what it is about) and search them. Use `/resume latest` to go straight to the most recent one. A continued conversation is saved separately so the earlier copy stays available.

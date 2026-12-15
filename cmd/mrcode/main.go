@@ -109,10 +109,30 @@ type approvalMsg struct {
 
 // approvalChoices are the answers in the order the card lists them.
 func (a *approvalMsg) approvalChoices() []string {
+	if a.tool == "read folder" {
+		// Looking in a folder takes many reads: one yes covers them.
+		return []string{"session", "always", "decline"}
+	}
 	if len(a.rules) > 0 {
 		return []string{"allow", "session", "always", "decline"}
 	}
 	return []string{"allow", "decline"}
+}
+
+// sessionScope is what "for this session" covers. Research goes from site to
+// site, so for the web it is every page and search; "always" names the site.
+func (a *approvalMsg) sessionScope() []string {
+	if a.tool == "web" {
+		return []string{"*"}
+	}
+	return a.rules
+}
+
+func (a *approvalMsg) sessionLabel() string {
+	if a.tool == "web" {
+		return "web pages and searches"
+	}
+	return a.rule
 }
 
 func (a *approvalMsg) highlighted() string {
@@ -269,6 +289,8 @@ type model struct {
 	// openAfterTurn is the project open_project named; the conversation moves
 	// there when the turn ends. openSession is its name in that project.
 	openAfterTurn, openSession string
+	// openWaits: the owner chose the folder, so the next word is theirs.
+	openWaits bool
 	// openContinue: the owner means earlier work there; its latest
 	// conversation goes on.
 	openContinue bool
@@ -375,15 +397,18 @@ type model struct {
 	// textOnly holds the models that read no images.
 	textOnly *sync.Map
 	// focused is whether the terminal window is in front.
-	focused         bool
-	streamQueue     chan tea.Msg
-	messages        []provider.Message
-	viewport        viewport.Model
-	transcript      string
-	toolRows        map[int]int
-	activityFocus   *int
-	activityMode    string
-	specReview      bool
+	focused       bool
+	streamQueue   chan tea.Msg
+	messages      []provider.Message
+	viewport      viewport.Model
+	transcript    string
+	toolRows      map[int]int
+	activityFocus *int
+	activityMode  string
+	specReview    bool
+	// specSelfOpened is when the plan card opened without the owner asking.
+	// Then a letter is the start of a message, never an answer.
+	specSelfOpened  time.Time
 	phaseStarted    time.Time
 	modelRetry      string
 	orchestraRole   string
@@ -409,8 +434,10 @@ type model struct {
 }
 
 type projectSwitch struct {
+	level         string
 	path, session string
 	provider      providerProfile
+	waits         bool
 	resume        bool
 }
 
@@ -427,7 +454,7 @@ func main() {
 			if next.resume {
 				args = append(args, "-c")
 			}
-			openedSession = next.session
+			openedSession, openedLevel, openedWaits = next.session, next.level, next.waits
 			carriedProvider = &next.provider
 			continue
 		}
@@ -445,6 +472,13 @@ var settingsNote string
 // openedSession is the conversation carried from the home folder into the
 // project the next run opens, or "".
 var openedSession string
+
+// openedLevel is the permission level the owner set in that conversation; it
+// is the same session, so it goes along.
+var openedLevel string
+
+// openedWaits: the owner moved there by choice, so no turn starts by itself.
+var openedWaits bool
 
 // carriedProvider is the connection in use when the home folder handed over
 // to a project: the conversation goes on with the same model and key.
@@ -517,6 +551,10 @@ func (m *model) Init() tea.Cmd {
 		update = func() tea.Msg { return checkUpdate(false) }
 	}
 	var resume tea.Cmd
+	if m.openWaits {
+		m.openWaits = false
+		m.addBlock("notice", "Project opened", m.root+"\nThis chat works here now. Say what to do next.")
+	}
 	if m.continueOpened && m.client == nil {
 		m.continueOpened = false
 		m.addBlock("notice", "Project opened", m.root+"\nNo model is connected here yet. /connect, then say continue.")
@@ -907,7 +945,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			planOpen := m.planReviewOpen()
 			if !planOpen && m.planReviewReady() && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 &&
 				msg.Y == m.headerRows()+m.transcriptHeight() && (!m.inline || m.busy) {
-				m.specReview = true
+				m.specReview, m.specSelfOpened = true, time.Time{}
 				m.approvalOffset = 0
 				return m, nil
 			}
@@ -1046,14 +1084,19 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				title = "Plan"
 				m.draftReady = true
 				if card, err := m.buildSpecCard(); err == nil {
-					// The reply stays readable (the owner asked that the card
-					// never cover it); the line under it opens the review.
+					// The card opens under the reply, which stays in sight.
+					// While the owner is typing it waits, so no key they meant
+					// for their message answers it.
 					m.specCard = &card
-					m.specReview = false
+					m.specReview = m.input.Value() == ""
+					m.specSelfOpened = time.Now()
+					m.specChoice = 0
 					m.approvalOffset = 0
 				}
 			}
-			m.addBlock("notice", title, msg.taskStatus)
+			if !m.planReviewOpen() {
+				m.addBlock("notice", title, msg.taskStatus)
+			}
 		}
 		if len(m.steer) > 0 {
 			var drafts []string
@@ -1109,6 +1152,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if msg.err == nil || errors.Is(msg.err, errRevisedPlan) {
 			if card, waiting := m.waitingDraft(); waiting && m.blueprintLocked && !m.specReview {
 				m.specCard, m.draftReady, m.specReview, m.approvalOffset = &card, true, true, 0
+				m.specSelfOpened = time.Time{}
 			}
 		}
 		// A turn that ended is never still working, whatever ended it.
@@ -1118,6 +1162,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.reviewAfterTurn = false
 			if card, waiting := m.waitingDraft(); waiting && msg.err == nil {
 				m.specCard, m.draftReady, m.specReview, m.approvalOffset = &card, true, true, 0
+				m.specSelfOpened = time.Time{}
 			}
 		}
 		switch {
@@ -1157,7 +1202,15 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.initTabs()
 		// A ready spec card answers before anything else, so a stray key cannot
 		// slip past the one decision the owner has to make.
+		if m.planReviewOpen() && !m.specSelfOpened.IsZero() && msg.Type == tea.KeyRunes {
+			if answer := len(msg.Runes) == 1 && msg.Runes[0] >= '1' && int(msg.Runes[0]-'1') < len(m.planChoices()); !answer {
+				m.specReview = false
+			}
+		}
 		if m.planReviewOpen() {
+			if !m.specSelfOpened.IsZero() && time.Since(m.specSelfOpened) < cardGrace {
+				return m, nil
+			}
 			switch msg.String() {
 			case "pgup", "pgdown":
 				delta := m.specPageSize()
@@ -1411,6 +1464,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				// step that cannot be undone starts on Decline.
 				key = map[string]string{"allow": "y", "session": "s", "always": "a", "decline": "n"}[m.pending.highlighted()]
 			}
+			if m.pending.tool == "read folder" && (key == "y" || key == "Y") {
+				key = "s"
+			}
 			switch key {
 			case "y", "Y":
 				m.pending.answer <- true
@@ -1420,10 +1476,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				if len(m.pending.rules) == 0 {
 					return m, nil
 				}
-				for _, pattern := range m.pending.rules {
+				for _, pattern := range m.pending.sessionScope() {
 					m.sessionRules = append(m.sessionRules, approvalRule{Tool: m.pending.tool, Pattern: pattern, Action: "allow"})
 				}
-				m.addBlock("notice", "Allowed for this session", m.pending.rule+" — until Mr. Code closes.")
+				m.addBlock("notice", "Allowed for this session", m.pending.sessionLabel()+" — until Mr. Code closes.")
 				m.pending.answer <- true
 				m.pending = nil
 				return m, func() tea.Msg { return approvalDoneMsg{approved: true} }
@@ -1744,7 +1800,7 @@ func (m *model) handleEvent(e uiEvent) {
 		toolTitle := m.mcpDisplay(e.call.Name)
 		if _, isMCP := m.mcpLabels[e.call.Name]; !isMCP {
 			// Readable: the command or the file, never the raw arguments.
-			toolTitle = stepTitle(e.call.Name, e.call.Arguments)
+			toolTitle = m.shortPaths(stepTitle(e.call.Name, e.call.Arguments))
 		}
 		block := transcriptBlock{kind: "tool", title: toolTitle, toolID: e.call.ID, toolName: e.call.Name, detail: toolDetail(e.call.Name, e.call.Arguments), toolState: "Running", at: time.Now(), started: time.Now()}
 		if m.coderModel != "" || m.orchestraRole != "" {
@@ -1889,7 +1945,7 @@ func friendlyError(err error) string {
 		return "That file or folder was not found. Check its name or list the project folder to see the available paths."
 	}
 	if strings.Contains(l, "outside the open project") || strings.Contains(l, "symlink escapes project root") {
-		return "That path is outside the open project. Mr. Code can only read or change files inside this project."
+		return "That path leads outside the open project. Name the other folder by its full path, and Mr. Code asks you before it goes there."
 	}
 	return s
 }

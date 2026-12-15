@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -28,17 +29,19 @@ func homeRoot(root string) bool { return tools.LaunchFolder(root) }
 
 const launchNote = "No project is open yet. Mr. Code was started in the owner's home folder, which is only a launch place: nothing is planned, changed or proven here. " +
 	"Find the folder the owner means from the conversation. list_files lists one level at a time and marks folders that are projects; search_files needs a folder in path here. " +
+	"A folder the owner only wants you to read, look at or learn from is read from here, by its path; it is not opened. Open the one folder where the work itself will be made. " +
 	"When the project is clear, call open_project with its folder. The conversation then continues inside that project, with its own plan and tools; when the owner means to pick up earlier work there, set continue to true and the project's latest conversation goes on. " +
 	"If two folders could be meant, ask the owner which one. If the owner wants a new project, ask for its name, then call open_project with create set to true."
 
 // openProjectTool opens the project folder and hands the conversation to it.
 // It ends the turn: the next step runs inside the project. opened receives the
-// folder; approve asks the owner before a new folder is made.
-func openProjectTool(home string, approve func(context.Context, string, string) (bool, error), opened func(string, bool)) agent.Tool {
+// folder; approve asks the owner before a new folder is made, and before a
+// conversation leaves the project it is in. from is the folder open now.
+func openProjectTool(home, from string, approve func(context.Context, string, string) (bool, error), opened func(string, bool)) agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "open_project",
-			Description: "Open the project folder the owner means and continue this conversation inside it. Use it once the folder is clear from the conversation; ask the owner if two folders could be meant. Set continue to true when the owner means to pick up earlier work in that project: its latest conversation goes on, with this one added. Set create to true only when the owner asked for a new project folder.",
+			Description: "Make a folder the open project and move this whole conversation, with a plan still waiting, into it. Use it when the work will be made in that folder, or when the owner asks to open, switch to or create a project. Never use it for a folder the owner only wants you to read or look at: read that by its full path, without opening it. Ask the owner if two folders could be meant. Set continue to true when the owner means to pick up earlier work in that project: its latest conversation goes on, with this one added. Set create to true only when the owner asked for a new project folder.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -60,11 +63,25 @@ func openProjectTool(home string, approve func(context.Context, string, string) 
 				return agent.ToolResult{}, errors.New("path is required")
 			}
 			path, err := projectFolder(home, home, input.Path)
+			created := false
 			if errors.Is(err, errNoFolder) && input.Create {
 				path, err = createProjectFolder(ctx, home, input.Path, approve)
+				created = err == nil
 			}
 			if err != nil {
 				return agent.ToolResult{Content: err.Error(), IsError: true}, nil
+			}
+			if path == from {
+				return agent.ToolResult{Content: path + " is the project already open."}, nil
+			}
+			if !homeRoot(from) && !created && approve != nil {
+				ok, err := approve(ctx, "Open project", "Folder: "+path+"\nThis conversation, and a plan still waiting, move there from "+from+".")
+				if err != nil {
+					return agent.ToolResult{}, err
+				}
+				if !ok {
+					return agent.ToolResult{Content: "The owner keeps working in " + from + ".", IsError: true}, nil
+				}
 			}
 			if opened != nil {
 				opened(path, input.Continue)
@@ -145,8 +162,10 @@ func hasOwnerWords(messages []provider.Message) bool {
 	return false
 }
 
+var savedOutput = regexp.MustCompile(`output-[0-9a-f]{64}\.txt`)
+
 // carryToProject moves the conversation into the project's own storage. The
-// home folder keeps no copy. With continueLast, the project's latest
+// folder it came from keeps no copy. With continueLast, the project's latest
 // conversation goes on with this one added after it. It returns the session
 // name to open there.
 func (m *model) carryToProject(project string, continueLast bool) (string, error) {
@@ -186,6 +205,12 @@ func (m *model) carryToProject(project string, continueLast bool) (string, error
 	for _, suffix := range []string{".name", ".spend"} {
 		if data, err := os.ReadFile(strings.TrimSuffix(m.sessionPath, ".json") + suffix); err == nil && m.sessionPath != "" {
 			_ = writeState(filepath.Join(dir, name+suffix), data, false)
+		}
+	}
+	// Saved outputs the conversation points at go with it.
+	for _, saved := range savedOutput.FindAllString(string(data), -1) {
+		if output, err := os.ReadFile(filepath.Join(m.stateDir, "artifacts", saved)); err == nil {
+			_ = writeState(filepath.Join(dir, "artifacts", saved), output, false)
 		}
 	}
 	if m.sessionPath != "" && filepath.Dir(m.sessionPath) == m.stateDir {

@@ -96,7 +96,7 @@ func TestPlanReviewLeavesResponseInChat(t *testing.T) {
 	}
 }
 
-func TestNewPlanDoesNotCoverTheReplyBeforeReview(t *testing.T) {
+func TestNewPlanOpensItsCardUnderTheReply(t *testing.T) {
 	m := testModel()
 	m.stateDir = t.TempDir()
 	draftFor(t, &m, sampleDraft)
@@ -108,12 +108,22 @@ func TestNewPlanDoesNotCoverTheReplyBeforeReview(t *testing.T) {
 	m.specCard = &card
 	m.draftReady = true
 	m.Update(turnDoneMsg{taskStatus: "Plan drafted"})
-	if m.planReviewOpen() || !m.planReviewReady() {
-		t.Fatal("a new plan should remain ready without covering the reply; the owner can open its review")
+	if !m.planReviewOpen() {
+		t.Fatal("a new plan should open its card by itself")
 	}
 	view := m.View()
-	if !strings.Contains(view, "Here is the plan") || !strings.Contains(view, "Plan ready") {
-		t.Fatalf("the reply and review action must both stay visible: %s", view)
+	if !strings.Contains(view, "Here is the plan") || !strings.Contains(view, "Approve this plan?") {
+		t.Fatalf("the reply and the card must both be visible: %s", view)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.planReviewOpen() || m.working {
+		t.Fatal("a key already on its way answered a card that had just opened")
+	}
+	m.specSelfOpened = time.Now().Add(-time.Minute)
+	m.input.Focus()
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	if m.planReviewOpen() || m.working || m.blueprintLocked || m.input.Value() != "y" {
+		t.Fatalf("the first letter of a message answered the plan card: input=%q", m.input.Value())
 	}
 }
 

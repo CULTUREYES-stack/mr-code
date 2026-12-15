@@ -252,6 +252,9 @@ func (p *Project) list(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if dir == "" {
 		dir = "."
 	}
+	if result, there, err := p.readThere(ctx, dir, b, func(other *Project, raw json.RawMessage) (agent.ToolResult, error) { return other.list(ctx, raw) }); there {
+		return result, err
+	}
 	target, err := p.resolve(dir, false)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -384,6 +387,9 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	}
 	under := ""
 	if a.Path != "" && a.Path != "." {
+		if result, there, err := p.readThere(ctx, a.Path, b, func(other *Project, raw json.RawMessage) (agent.ToolResult, error) { return other.search(ctx, raw) }); there {
+			return result, err
+		}
 		target, err := p.resolve(a.Path, false)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {

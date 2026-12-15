@@ -36,7 +36,9 @@ type Project struct {
 	SandboxEnabled  bool
 	AskOwner        func(context.Context, string) (string, error)
 	OnCommandOutput func(string)
-	CommandTimeout  time.Duration
+	// Search asks the connected model provider to search the web.
+	Search         func(ctx context.Context, query string) (string, error)
+	CommandTimeout time.Duration
 	// Launch is set when Mr. Code was started in the home folder and no project
 	// is open yet. Nothing is written, fingerprinted or searched across it.
 	Launch bool
@@ -72,13 +74,13 @@ func tool(name, description string, props map[string]any, run func(context.Conte
 }
 func (p *Project) Tools() []agent.Tool {
 	result := []agent.Tool{
-		tool("list_files", "List the project's own files under a folder (ignored and generated folders are left out). A big folder is summarized by sub-folder with file counts; list a sub-folder to see its files.", map[string]any{"path": strSchema()}, p.list),
-		tool("read_file", "Read a UTF-8 text file inside the open project. One result holds at most 64 KB; a longer file is read in parts with offset and limit, as the result says. If a single line is too long, continue with byte_offset shown in the result.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
-		tool("search_files", "Search literal text (case-insensitive) in the project's own files. Give path to search one folder.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": map[string]any{"type": "string", "description": "Optional folder to search in"}}, "required": []string{"query"}, "additionalProperties": false}, p.search),
-		tool("write_file", "Create or replace a project text file after displaying the exact path and obtaining owner approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
-		tool("edit_file", "Replace one uniquely matching passage and show the change for approval.", map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema()}, p.edit),
+		tool("list_files", "List the project's own files under a folder (ignored and generated folders are left out). A big folder is summarized by sub-folder with file counts; list a sub-folder to see its files. Give a full path to look in a folder outside the project: the owner is asked first.", map[string]any{"path": strSchema()}, p.list),
+		tool("read_file", "Read a UTF-8 text file. A full path reads a file outside the open project: the owner is asked first. One result holds at most 64 KB; a longer file is read in parts with offset and limit, as the result says. If a single line is too long, continue with byte_offset shown in the result.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
+		tool("search_files", "Search literal text (case-insensitive) in the project's own files. Give path to search one folder; a full path searches a folder outside the project, once the owner allows it.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": map[string]any{"type": "string", "description": "Optional folder to search in"}}, "required": []string{"query"}, "additionalProperties": false}, p.search),
+		tool("write_file", "Create or replace a text file after displaying the exact path and obtaining owner approval. A full path writes outside the open project, with its own approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
+		tool("edit_file", "Replace one uniquely matching passage and show the change for approval. A full path edits outside the open project, with its own approval.", map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema()}, p.edit),
 		tool("project_map", "List declarations in a Git project with paths and line numbers. Use an empty filter for a general map, or a name to focus the results.", map[string]any{"filter": strSchema()}, p.projectMap),
-		tool("run_command", "Run a shell command in the project after displaying it and obtaining owner approval. It runs in a sandbox where this system has one: writes stay in the project, temp folders and build caches, keys and logins are unreadable, and the network is closed. Set network to true only when the command must reach the internet, such as installing packages; the owner sees that on the approval. It runs until it finishes, however long a build or install takes; the owner can stop it. Set timeout_seconds only for something that never ends by itself, such as a server or a watcher.", map[string]any{"command": strSchema(), "network": map[string]any{"type": "boolean", "description": "Open the network for this command only"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "How long the command may run before it is stopped"}}, p.runCommand),
+		tool("run_command", "Run a shell command in the project after displaying it and obtaining owner approval. It runs in a sandbox where this system has one: writes stay in the project, temp folders and build caches, keys and logins are unreadable, and the network is closed. Set network to true when the command reaches the internet (installing packages) or opens a port on this computer (a dev server, tests that start a local server); the owner sees that on the approval. It runs until it finishes, however long a build or install takes; the owner can stop it. Set timeout_seconds only for something that never ends by itself, such as a server or a watcher. A command that moves, deletes or changes anything in a folder outside the project names that folder in folders, as a full path; the owner sees it on the approval and undo does not cover it.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema(), "description": "Folders outside the project that this command changes, as full paths"}, "network": map[string]any{"type": "boolean", "description": "Open the network for this command only"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "How long the command may run before it is stopped"}}}, p.runCommand),
 	}
 	// Offered only when a language server is installed on this computer.
 	if languages := installedLanguageServers(); len(languages) > 0 {
@@ -87,6 +89,7 @@ func (p *Project) Tools() []agent.Tool {
 	}
 	result = append(result,
 		p.findFilesTool(),
+		p.webSearchTool(),
 		p.webFetchTool(),
 		p.askOwnerTool(),
 		p.todoListTool(),
@@ -186,17 +189,15 @@ func (p *Project) resolve(name string, allowMissing bool) (string, error) {
 		if !within(p.Root, resolved) {
 			return "", errors.New("symlink escapes project root")
 		}
+		if secretPlace(resolved) {
+			return "", errors.New("blocked: that place holds keys and logins")
+		}
 		return resolved, nil
 	}
 	if !allowMissing || !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	parent := filepath.Dir(candidate)
-	realParent, err := filepath.EvalSymlinks(parent)
-	if err != nil {
-		return "", err
-	}
-	if !within(p.Root, realParent) {
+	if !within(p.Root, realPath(filepath.Dir(candidate))) {
 		return "", errors.New("parent escapes project root")
 	}
 	return candidate, nil
@@ -315,6 +316,15 @@ func (p *Project) read(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	var a pathArgs
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
+	}
+	if name, ok := strings.CutPrefix(filepath.ToSlash(a.Path), SavedOutputs); ok && p.StateDir != "" {
+		// Saved outputs live in the project's own storage, not in its folder.
+		if saved, err := NewProject(filepath.Join(p.StateDir, "artifacts"), nil); err == nil && isFile(filepath.Join(saved.Root, filepath.Base(name))) {
+			return saved.read(ctx, withPath(b, filepath.Base(name)))
+		}
+	}
+	if result, there, err := p.readThere(ctx, a.Path, b, func(other *Project, raw json.RawMessage) (agent.ToolResult, error) { return other.read(ctx, raw) }); there {
+		return result, err
 	}
 	// One result holds at most Limits.ReadKB: a long file is read in parts
 	// with offset, so a single read can never flood the conversation.
@@ -555,12 +565,20 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 		Command        string `json:"command"`
 		Network        bool   `json:"network"`
 		TimeoutSeconds int    `json:"timeout_seconds"`
+		Folders        []string
 	}
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
 	}
 	if a.Network {
 		ctx = context.WithValue(ctx, networkKey{}, true)
+	}
+	folders, err := p.commandFolders(a.Folders)
+	if err != nil {
+		return agent.ToolResult{Content: "Not run: " + err.Error(), IsError: true}, nil
+	}
+	if len(folders) > 0 {
+		ctx = context.WithValue(ctx, foldersKey{}, folders)
 	}
 	return p.RunCommand(ctx, p.PlainCommand(a.Command), time.Duration(a.TimeoutSeconds)*time.Second)
 }
@@ -587,6 +605,9 @@ func (p *Project) PlainCommand(command string) string {
 }
 
 type networkKey struct{}
+
+// foldersKey carries the folders outside the project a command may change.
+type foldersKey struct{}
 
 type proofCommandKey struct{}
 
@@ -631,6 +652,7 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	// A plan's check was approved with the plan, network included, since a
 	// check may need to fetch what it tests.
 	network, _ := ctx.Value(networkKey{}).(bool)
+	folders, _ := ctx.Value(foldersKey{}).([]string)
 	if p.SandboxImage != "" {
 		// A container the owner named has no network, a plan's check included.
 		if network {
@@ -651,6 +673,9 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 			if len(ignoreRules(p.Root)) > 0 {
 				reach += "\nNo sandbox: this command could read the files " + IgnoreFile + " keeps private"
 			}
+		}
+		if len(folders) > 0 {
+			reach = OutsideLine + strings.Join(folders, ", ") + "\n" + reach
 		}
 		detail := fmt.Sprintf("Working directory: %s\n%s\nCommand: %s", p.Root, reach, command)
 		if p.SandboxImage != "" {
@@ -736,7 +761,7 @@ fi`
 	// The owner's own command runs as the owner, like in their terminal.
 	mode, container := SandboxNone, ""
 	if !IsOwnerCommand(ctx) {
-		mode, container = sandbox(cmd, p.Root, p.SandboxImage, network)
+		mode, container = sandbox(cmd, p.Root, p.SandboxImage, network, folders...)
 	}
 	if p.SandboxImage != "" && mode != SandboxContainer && !IsOwnerCommand(ctx) {
 		return agent.ToolResult{}, errors.New("requested container is unavailable; check Docker and the sandbox configuration")
@@ -750,10 +775,14 @@ fi`
 			}
 		}()
 	}
-	hooks := guardHooks(p.Root, mode)
+	guards := []hookGuard{guardHooks(p.Root, mode)}
+	for _, folder := range folders {
+		guards = append(guards, guardHooks(folder, mode))
+	}
 	var output limitedBuffer
 	output.max = Limits.CommandKB << 10
 	output.onWrite = p.OnCommandOutput
+	stopWhole(cmd)
 	cmd.WaitDelay = 250 * time.Millisecond
 	cmd.Stdout = &output
 	cmd.Stderr = &output
@@ -763,7 +792,10 @@ fi`
 	} else {
 		runErr, lost = p.recordStep(ctx, "command: "+oneLineLabel(command), cmd.Run)
 	}
-	blockedHooks := hooks.check()
+	var blockedHooks []string
+	for _, guard := range guards {
+		blockedHooks = append(blockedHooks, guard.check()...)
+	}
 	evidence := &provider.Execution{Command: command, Status: "passed"}
 	result := agent.ToolResult{Content: output.String(), Execution: evidence}
 	// A command that succeeds quietly must say so. An empty result leaves the
@@ -780,6 +812,12 @@ fi`
 	result.Content = sandboxNote(mode, network) + "\n" + result.Content
 	if IsOwnerCommand(ctx) {
 		result.Content = strings.TrimPrefix(result.Content, sandboxNote(mode, network)+"\n")
+	}
+	if runErr != nil && !network && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
+		result.Content += "\nThe network was closed for this command, local ports included. If that is why it failed, run it again with network true; never change the code or its tests to get around it."
+	}
+	if len(folders) > 0 {
+		result.Content += "\nThis command could also change " + strings.Join(folders, ", ") + ", outside the open project. /undo does not cover what it did there."
 	}
 	if lost != nil {
 		result.Content += "\n" + undoLost(lost)

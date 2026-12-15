@@ -1,0 +1,150 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+)
+
+// stepsTaken remembers what a turn changed, whoever on the team did it, so a
+// turn that is stopped can say what was really done.
+type stepsTaken struct {
+	mu         sync.Mutex
+	wrote, ran []string
+}
+
+func (s *stepsTaken) follow(next func(provider.ToolCall, agent.ToolResult, error)) func(provider.ToolCall, agent.ToolResult, error) {
+	return func(call provider.ToolCall, result agent.ToolResult, err error) {
+		s.add(call, result, err)
+		if next != nil {
+			next(call, result, err)
+		}
+	}
+}
+
+func (s *stepsTaken) add(call provider.ToolCall, result agent.ToolResult, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var a struct {
+		Path, Action string
+		Args         []string
+	}
+	_ = json.Unmarshal(call.Arguments, &a)
+	switch call.Name {
+	case "write_file", "edit_file":
+		if err == nil && !result.IsError && !slices.Contains(s.wrote, a.Path) {
+			s.wrote = append(s.wrote, a.Path)
+		}
+	case "run_command":
+		// A command that failed or was stopped may still have changed files.
+		if run := result.Execution; run != nil && run.Status != "not run" && run.Status != "hook blocked" {
+			s.ran = append(s.ran, firstLineOf(run.Command)+" ("+run.Status+")")
+		}
+	case "git":
+		if err == nil && !result.IsError {
+			s.ran = append(s.ran, strings.TrimSpace("git "+a.Action+" "+strings.Join(a.Args, " ")))
+		}
+	}
+}
+
+// note states the changes of a stopped turn for the model's next reply.
+func (s *stepsTaken) note() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.wrote)+len(s.ran) == 0 {
+		return "That turn stopped before it changed any file."
+	}
+	var out strings.Builder
+	out.WriteString("That turn was stopped part-way. What it did before stopping is still there:")
+	if len(s.wrote) > 0 {
+		fmt.Fprintf(&out, "\nFiles written (%d): %s", len(s.wrote), strings.Join(s.wrote, ", "))
+	}
+	if len(s.ran) > 0 {
+		last := s.ran[max(0, len(s.ran)-12):]
+		fmt.Fprintf(&out, "\nCommands run (%d): %s", len(s.ran), strings.Join(last, "; "))
+	}
+	out.WriteString("\nNever tell the owner that nothing was written. If they ask, name these.")
+	return out.String()
+}
+
+const plannedFileAction = "Change a planned file"
+
+// askForPlanned keeps building inside the work: a file an unfinished task of
+// the open plan builds changes in conversation only with the owner's yes,
+// once a turn.
+func (m *model) askForPlanned(work *agent.Agent, plan spec.Spec) {
+	accepted := false
+	before := work.BeforeTool
+	work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
+		if before != nil {
+			if err := before(ctx, call); err != nil {
+				return err
+			}
+		}
+		if accepted || call.Name != "write_file" && call.Name != "edit_file" {
+			return nil
+		}
+		var a struct{ Path string }
+		if json.Unmarshal(call.Arguments, &a) != nil || m.project.Outside(a.Path) {
+			return nil
+		}
+		path := filepath.ToSlash(filepath.Clean(a.Path))
+		if rel, err := filepath.Rel(m.root, a.Path); err == nil && filepath.IsAbs(a.Path) {
+			path = filepath.ToSlash(rel)
+		}
+		board, err := m.evaluateSpec(ctx, plan)
+		if err != nil || !board.Pending {
+			return err
+		}
+		for i, task := range plan.Tasks {
+			if len(task.Touches) == 0 || !task.AllowsPath(path) || i < len(board.Rows) && board.Rows[i].Passed {
+				continue
+			}
+			ok, err := m.project.ApproveCommand(ctx, plannedFileAction, "Path: "+path+"\nTask "+task.ID+" of the open plan builds this file, and is not finished. This changes it now, outside the plan's work.")
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("the owner keeps %s for task %s of the open plan; call start_work to build it there", path, task.ID)
+			}
+			accepted = true
+			return nil
+		}
+		return nil
+	}
+}
+
+// holdWhileChanging keeps two windows from changing one project at once: the
+// first change of a conversation takes the same lock the work takes, until
+// the turn ends.
+func (m *model) holdWhileChanging(work *agent.Agent) func() {
+	var held io.Closer
+	before := work.BeforeTool
+	work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
+		if held == nil && slices.Contains([]string{"write_file", "edit_file", "run_command"}, call.Name) {
+			lock, err := m.lockWork()
+			if err != nil {
+				return err
+			}
+			held = lock
+		}
+		if before != nil {
+			return before(ctx, call)
+		}
+		return nil
+	}
+	return func() {
+		if held != nil {
+			_ = held.Close()
+		}
+	}
+}

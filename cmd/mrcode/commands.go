@@ -232,7 +232,7 @@ func (m *model) handleContext() (*model, tea.Cmd) {
 
 // permissionFacts says where reads reach and how commands run.
 func (m *model) permissionFacts() (*model, tea.Cmd) {
-	body := "Project reads are scoped to " + m.root + ".\nMCP tool calls ask for approval."
+	body := "The open project is " + m.root + ". Another folder is read or changed only by your permission level or your yes, and undo covers the open project only.\nMCP tool calls ask for approval."
 	body += "\nPermission level: " + permissionLabel(m.permissionMode) + "."
 	if m.project != nil && m.project.SandboxImage != "" {
 		body += "\nShell commands and a plan's checks run in the Docker image " + m.project.SandboxImage + ", without network access."
@@ -983,7 +983,7 @@ func (m *model) handleMode(parts []string) (*model, tea.Cmd) {
 			return m, nil
 		}
 		m.guided = parts[1] == "guided"
-		help := "Send a prompt to work directly. Use /discuss for read-only investigation."
+		help := "Small orders are done right away; something to build gets a plan first. Use /discuss for read-only investigation."
 		if m.guided {
 			help = "Talk through your idea here. Use /plan to draft, /lock draft to approve, and /work to build."
 		}
@@ -1147,18 +1147,35 @@ func (m *model) handleProject(text string) (*model, tea.Cmd) {
 		m.addBlock("notice", "Project", "That is the project already open. /tab new starts another chat here.")
 		return m, nil
 	}
-	// From the home folder the conversation moves with you, the same as when
-	// Mr. Code opens the project itself. Between projects each keeps its own.
-	if m.launch && hasOwnerWords(m.messages) {
+	if !hasOwnerWords(m.messages) {
+		m.nextProject = path
+		return m, tea.Quit
+	}
+	carry := func(m *model) tea.Cmd {
+		// The model is told whose choice this was, so it never moves back.
+		m.messages = append(m.messages, provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "The owner opened " + path + " and brought this conversation there from " + m.root + ". The work goes on in " + path + ", whatever folder was agreed before. Open another project only when the owner asks from now on."})
+		m.openWaits = !m.launch
 		name, err := m.carryToProject(path, false)
 		if err != nil {
 			m.addBlock("notice", "Project", "Could not open "+path+": "+err.Error())
-			return m, nil
+			return nil
 		}
-		m.openSession = name
+		m.openSession, m.nextProject = name, path
+		return tea.Quit
 	}
-	m.nextProject = path
-	return m, tea.Quit
+	// From the home folder the conversation moves with you, the same as when
+	// Mr. Code opens the project itself. Between projects the owner says.
+	if m.launch {
+		return m, carry(m)
+	}
+	m.openMenu("Open "+path, []menuItem{
+		{label: "Bring this chat along", detail: "with a plan still waiting for you", pick: carry},
+		{label: "Leave this chat here", detail: "it stays saved in " + filepath.Base(m.root), pick: func(m *model) tea.Cmd {
+			m.nextProject = path
+			return tea.Quit
+		}},
+	})
+	return m, nil
 }
 
 // handleConnect handles /connect.
@@ -1353,8 +1370,8 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 // first time.
 const howItWorks = `How it works
   1. Talk in your own words. Mr. Code reads the project and answers.
-  2. Ask for a change: Mr. Code drafts a plan with tasks and a check for each.
-  3. Approve the plan: /plan review (or say "approve it") opens it, Y approves. The work starts; tasks tick off as their checks pass.
+  2. Ask for something small (move, delete, fix a line, look something up) and it is done. Ask for something to build and Mr. Code drafts a plan with tasks and a check for each.
+  3. The plan opens in its card: approve it, or say what to change. The work starts; tasks tick off as their checks pass.
   4. When every check passes together, the plan is proven and closed.
   Type while it works: your message reaches it at the next step.
   Esc stops at any time. /work continues; -c (or /resume) picks up where you left off.

@@ -21,7 +21,7 @@ func TestOpenProjectNamesARealFolderAndEndsTheTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer, opened := false, ""
-	tool := openProjectTool(home, func(_ context.Context, action, detail string) (bool, error) {
+	tool := openProjectTool(home, home, func(_ context.Context, action, detail string) (bool, error) {
 		return answer, nil
 	}, func(path string, _ bool) { opened = path })
 	call := func(args string) agent.ToolResult {
@@ -70,7 +70,7 @@ func TestOpeningAProjectMovesTheConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(m.sessionPath+".draft.md", []byte("draft"), 0o600)
-	tool := openProjectTool(filepath.Dir(project), nil, func(path string, _ bool) { m.openAfterTurn = path })
+	tool := openProjectTool(filepath.Dir(project), filepath.Dir(project), nil, func(path string, _ bool) { m.openAfterTurn = path })
 	raw, _ := json.Marshal(map[string]string{"path": project})
 	if r, _ := tool.Call(context.Background(), raw); r.IsError {
 		t.Fatal(r.Content)

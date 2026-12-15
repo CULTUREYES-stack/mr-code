@@ -28,7 +28,16 @@ func approvalScope(action, detail string) string {
 		}
 		return "one command"
 	case "web":
+		if strings.HasPrefix(detail, "Search: ") {
+			return "nothing, it only searches"
+		}
 		return "one address"
+	case "create folder":
+		return "that new folder only"
+	case "open project":
+		return "no files; only where this chat works"
+	case "read folder":
+		return "nothing, it only reads"
 	case "mcp":
 		return "one connected tool"
 	}
@@ -38,6 +47,14 @@ func approvalScope(action, detail string) string {
 // isIrreversible reports whether a step cannot be taken back. Deleting is the
 // clear case; a plain edit can be undone, so it is not.
 func isIrreversible(action, detail string) bool {
+	if outsideFolder(detail) != "" {
+		// Undo covers the open project only.
+		return true
+	}
+	if normalizeTool(action) == "edit file" {
+		// The words below are commands; in a file they are only text.
+		return false
+	}
 	lower := strings.ToLower(detail)
 	for _, word := range []string{"rm -rf", "rm -r", "git reset --hard", "git clean", "drop table", "truncate", "push --force", "> /dev/", "git push", "git branch -d", "git branch -D", "git tag -d", "git stash drop", "git stash clear"} {
 		if strings.Contains(lower, strings.ToLower(word)) {

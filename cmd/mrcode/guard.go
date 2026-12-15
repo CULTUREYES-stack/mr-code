@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
@@ -169,7 +171,9 @@ func normalizeTool(action string) string {
 		return "run command"
 	case a == "edit file", a == "edit", a == "write", a == "file":
 		return "edit file"
-	case a == "fetch web page", a == "web", a == "fetch":
+	case a == strings.ToLower(tools.ReadFolderAction), a == "read", a == "folder":
+		return "read folder"
+	case a == "fetch web page", a == "search the web", a == "web", a == "fetch":
 		return "web"
 	case a == "mcp", strings.HasPrefix(a, "mcp · "):
 		return "mcp"
@@ -231,7 +235,36 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 		}
 		return "", false
 	}
+	if want == "read folder" || want == "web" {
+		// A folder covers what is in it; a site covers its own sub-sites.
+		target := rulePattern(action, detail)
+		covers := func(pattern string) bool {
+			if want == "web" {
+				return pattern == "*" || target != "" && (pattern == detail || target == pattern || strings.HasSuffix(target, "."+pattern))
+			}
+			if tools.LaunchFolder(pattern) {
+				// The home folder's own files, never everything under it.
+				return target == filepath.Clean(pattern)
+			}
+			return pathWithinDir(target, filepath.Clean(pattern))
+		}
+		verdict := ""
+		for _, r := range rules {
+			if normalizeTool(r.Tool) != want || !covers(strings.TrimSpace(r.Pattern)) {
+				continue
+			}
+			if r.Action == "deny" {
+				return "deny", true
+			}
+			verdict = "allow"
+		}
+		return verdict, verdict != ""
+	}
 	if want == "run command" {
+		if outsideFolder(detail) != "" {
+			// A rule for a program speaks for this project only.
+			rules = slices.DeleteFunc(rules, func(r approvalRule) bool { return r.Action != "deny" })
+		}
 		cmd := rulePattern("run command", detail)
 		if cmd == "" {
 			cmd = strings.TrimSpace(detail)
@@ -549,12 +582,37 @@ func rulePattern(action, detail string) string {
 		// [A] on an edit allows the whole directory, not just one file.
 		// A file at the top of the project is allowed by itself: its folder
 		// would be the whole project.
+		if folder := outsideFolder(detail); folder != "" {
+			return folder
+		}
 		if p := editPathOf(detail); p != "" {
 			// Shown and saved with "/", the way the model and the owner write paths.
 			if dir := path.Dir(filepath.ToSlash(p)); dir != "." && dir != "/" {
 				return dir
 			}
 			return p
+		}
+	case "read folder":
+		return strings.TrimPrefix(detail, "Folder: ")
+	case "web":
+		if strings.HasPrefix(detail, "Search: ") {
+			return "web searches"
+		}
+		// The site, so one answer covers its pages.
+		if target, err := url.Parse(detail); err == nil && target.Hostname() != "" {
+			return strings.TrimPrefix(strings.ToLower(target.Hostname()), "www.")
+		}
+	}
+	return ""
+}
+
+// outsideFolder is the folder outside the open project that a step changes,
+// or "". A command is the last part of the detail, so nothing in it counts.
+func outsideFolder(detail string) string {
+	facts, _, _ := strings.Cut(detail, "Command: ")
+	for _, line := range strings.Split(facts, "\n") {
+		if folder, ok := strings.CutPrefix(line, tools.OutsideLine); ok {
+			return folder
 		}
 	}
 	return ""
@@ -572,6 +630,9 @@ var commandWrappers = toolSet("sudo", "env", "xargs", "nohup", "time", "timeout"
 // offer it; a command too complex to split is covered only as written.
 func ruleScope(action, detail string) ([]string, string) {
 	pattern := rulePattern(action, detail)
+	if normalizeTool(action) == "run command" && outsideFolder(detail) != "" {
+		return nil, ""
+	}
 	if pattern == "" || normalizeTool(action) != "run command" {
 		if pattern == "" {
 			return nil, ""

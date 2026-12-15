@@ -109,6 +109,30 @@ func matchParts(p, n []string) bool {
 	return matchParts(p[1:], n[1:])
 }
 
+func (p *Project) webSearchTool() agent.Tool {
+	return tool("web_search", "Search the web and get the pages that answer the question, with their addresses. Use it whenever you need a company, a product, a price, news or documentation you have no address for; never guess an address. Open a page it finds with web_fetch to read it whole.", map[string]any{"query": strSchema()}, func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
+		var a struct{ Query string }
+		if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Query) == "" {
+			return agent.ToolResult{}, errors.New("query is required")
+		}
+		if p.Search == nil || p.ApproveCommand == nil {
+			return agent.ToolResult{Content: "Web search needs a connected model provider.", IsError: true}, nil
+		}
+		ok, err := p.ApproveCommand(ctx, "search the web", "Search: "+strings.TrimSpace(a.Query))
+		if err != nil {
+			return agent.ToolResult{}, err
+		}
+		if !ok {
+			return agent.ToolResult{Content: "Owner declined the web search", IsError: true}, nil
+		}
+		found, err := p.Search(ctx, strings.TrimSpace(a.Query))
+		if err != nil {
+			return agent.ToolResult{Content: err.Error(), IsError: true}, nil
+		}
+		return agent.ToolResult{Content: found}, nil
+	})
+}
+
 func (p *Project) webFetchTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{

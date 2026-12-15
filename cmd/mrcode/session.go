@@ -554,7 +554,7 @@ func (m *model) restoreTranscript() {
 			}
 			for _, call := range msg.ToolCalls {
 				calls[call.ID] = len(m.blocks)
-				m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: stepTitle(call.Name, call.Arguments), toolID: call.ID, toolName: call.Name, detail: toolDetail(call.Name, call.Arguments), toolState: "Interrupted"})
+				m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: m.shortPaths(stepTitle(call.Name, call.Arguments)), toolID: call.ID, toolName: call.Name, detail: toolDetail(call.Name, call.Arguments), toolState: "Interrupted"})
 			}
 		case "tool":
 			if i, ok := calls[msg.ToolCallID]; ok {
@@ -679,9 +679,11 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 	}
 	note += " Messages that begin with " + strings.TrimSpace(agent.NotePrefix) + " come from Mr. Code itself: the proof board, the current task and corrections. They are not the owner's words."
 	note += " Reply in the language the owner writes in."
+	note += " Before a group of steps, say in one short plain line what you are about to do and why, so the owner can follow."
+	note += m.aboutMrCode() + m.setNow()
 	// The day, not the time, so the instructions stay the same all day and
 	// providers can reuse their cache.
-	note += " Today is " + time.Now().Format("2006-01-02") + "; this computer runs " + runtime.GOOS + "."
+	note += "\n\nToday is " + time.Now().Format("2006-01-02") + "; this computer runs " + runtime.GOOS + "."
 	configDir, _ := os.UserConfigDir()
 	note += "\n\nInstruction file locations: Mr. Code's planning, approval and proof workflow is built in and applies to every project. Put guidance meant for every project in " + filepath.Join(configDir, "mrcode", "INSTRUCTIONS.md") + " (it is outside the project, so tools cannot open it; what it holds is already in these instructions). Put project-specific rules in that project's root AGENTS.md (or CLAUDE.md/GEMINI.md); changing one always asks the owner. Never put one project's rules in a shared file. If asked where a rule belongs, classify it by scope and recommend that location. Earlier discussion is saved. When the owner refers to previous decisions, plans, or requests, search this conversation and the project's saved conversations before saying they are unavailable; identify the source session and keep conversations separate."
 	if m.project != nil && m.project.SandboxImage != "" {

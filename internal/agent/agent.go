@@ -558,6 +558,14 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 		if stopErr != nil {
 			return executed, ended, stopErr
 		}
+		if ended {
+			// Steps sent along with it were meant for after the move: run
+			// here, they would land in the wrong place.
+			for j := resultsStart + i + 1; j < len(messages); j++ {
+				messages[j].Content = "Not run: the step before it ended this turn. Send it again if it is still needed."
+			}
+			return executed, ended, save(messages)
+		}
 	}
 	if attempted != nil && ran {
 		summary := outcomes.String()

@@ -253,7 +253,7 @@ func (m *model) panel() string {
 	inner := max(1, width-4)
 	var above []string
 	if m.coderModel != "" || m.orchestraRole != "" {
-		above = append(above, dimStyle.Render(ansi.Truncate("  Folder "+ansi.Strip(m.root), width, "…")))
+		above = append(above, dimStyle.Render(ansi.Truncate("  Folder "+m.shortPaths(ansi.Strip(m.root)), width, "…")))
 	}
 	if m.modelRetry != "" {
 		above = append(above, warningStyle.Render(ansi.Truncate("  "+m.modelRetry, width, "…")))

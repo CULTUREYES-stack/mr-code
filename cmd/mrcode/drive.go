@@ -140,6 +140,10 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if err := json.Unmarshal(call.Arguments, &a); err != nil {
 				return err
 			}
+			if own, _ := ctx.Value(coderRunKey{}).(bool); !own && m.project != nil && m.project.Outside(a.Path) {
+				// Another folder is not the plan's: the owner is asked for it.
+				return nil
+			}
 			// A full path to a file in the project is that same file.
 			if m.project != nil {
 				a.Path = m.project.ProjectPath(a.Path)

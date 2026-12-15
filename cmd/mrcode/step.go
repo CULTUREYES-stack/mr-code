@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -17,6 +19,7 @@ var stepIcons = map[string]string{
 	"find_files":      "⌕",
 	"project_map":     "⌗",
 	"web_fetch":       "↗",
+	"web_search":      "↗",
 	"code_navigation": "⇢",
 	"ask_owner":       "?",
 	"todo_list":       "☑",
@@ -80,6 +83,18 @@ func stepTitle(name string, raw json.RawMessage) string {
 		return icon + " " + strings.ReplaceAll(name, "_", " ")
 	}
 	return icon
+}
+
+// shortPaths writes a step's paths the way the owner says them: inside the
+// project by their name there, elsewhere from the home folder.
+func (m *model) shortPaths(s string) string {
+	if m.root != "" && !m.launch {
+		s = strings.ReplaceAll(s, m.root+string(filepath.Separator), "")
+	}
+	if home, err := os.UserHomeDir(); err == nil && len(home) > 1 {
+		s = strings.ReplaceAll(s, home+string(filepath.Separator), "~"+string(filepath.Separator))
+	}
+	return s
 }
 
 // firstLineOf keeps a multi-line command on one row for the folded view.

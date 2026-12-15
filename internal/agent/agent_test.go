@@ -253,9 +253,9 @@ func TestDeepSeekTrailerDoesNotLeakAcrossStreamChunks(t *testing.T) {
 // A tool that hands the conversation elsewhere ends the turn: the model is not
 // asked again in the same place.
 func TestToolCanEndTheTurn(t *testing.T) {
-	idx := 0
+	idx, next := 0, 1
 	p := &eventProvider{responses: [][]provider.Event{
-		{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "call-1", Name: "open_project", Arguments: json.RawMessage(`{"path":"shop"}`)}}}},
+		{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "call-1", Name: "open_project", Arguments: json.RawMessage(`{"path":"shop"}`)}, {Index: &next, ID: "call-2", Name: "open_project", Arguments: json.RawMessage(`{"path":"late"}`)}}}},
 		{{TextDelta: "this must never be asked for"}},
 	}}
 	tool := ToolFunc{ToolSpec: provider.ToolSpec{Name: "open_project", Parameters: map[string]any{"type": "object"}}, Run: func(context.Context, json.RawMessage) (ToolResult, error) {
@@ -272,8 +272,11 @@ func TestToolCanEndTheTurn(t *testing.T) {
 	if len(p.requests) != 1 || turn.ToolCalls != 1 {
 		t.Fatalf("the turn went on after the tool ended it: %d requests", len(p.requests))
 	}
-	if last := turn.Messages[len(turn.Messages)-1]; last.Role != "tool" || last.Content != "Opening shop." {
-		t.Fatalf("the result was not recorded: %+v", last)
+	if done := turn.Messages[len(turn.Messages)-2]; done.Role != "tool" || done.Content != "Opening shop." {
+		t.Fatalf("the result was not recorded: %+v", done)
+	}
+	if late := turn.Messages[len(turn.Messages)-1]; !strings.HasPrefix(late.Content, "Not run") {
+		t.Fatalf("a step sent with it ran in the old place: %+v", late)
 	}
 }
 

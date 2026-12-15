@@ -118,6 +118,9 @@ func (p *Project) applyChange(path string, expected, replacement fileVersion) er
 	if !replacement.Exists {
 		return root.Remove(path)
 	}
+	if err := root.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
 	return placeFile(root, path, replacement, expected.Exists, func() error {
 		current, err := readVersion(root, path)
 		if err != nil {
@@ -173,6 +176,11 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	}
 	if err := json.Unmarshal(b, &args); err != nil {
 		return agent.ToolResult{}, err
+	}
+	if other, rel, err := p.otherFolder(args.Path); err != nil {
+		return agent.ToolResult{Content: err.Error(), IsError: true}, nil
+	} else if other != nil {
+		return p.editThere(ctx, other, rel, b)
 	}
 	args.Path = p.ProjectPath(args.Path)
 	first, _, _ := strings.Cut(filepath.ToSlash(filepath.Clean(args.Path)), "/")

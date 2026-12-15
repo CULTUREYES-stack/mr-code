@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -17,6 +18,11 @@ func (m *model) activityEnd(start int) int {
 	for ; end < len(m.blocks); end++ {
 		b := m.blocks[end]
 		if b.kind != "tool" || (b.toolState != "Done" && b.toolState != "Saved result") {
+			// The step under way stays on the line of the steps before it, so
+			// the screen holds still while one follows another.
+			if b.kind == "tool" && b.toolState == "Running" && end > start && end == len(m.blocks)-1 && m.pending == nil {
+				end++
+			}
 			break
 		}
 	}
@@ -27,9 +33,16 @@ func (m *model) activityEnd(start int) int {
 }
 
 func (m *model) activitySummary(start, end int) string {
-	var reads, searches, skills, scans, commands, changes, other int
+	var reads, searches, skills, scans, commands, changes, web, other int
+	now := ""
+	if b := m.blocks[end-1]; b.toolState == "Running" {
+		now = " · now " + b.title + " " + time.Since(b.started).Truncate(time.Second).String()
+	}
 	for _, b := range m.blocks[start:end] {
 		switch b.toolName {
+		case "thinking":
+		case "web_search", "web_fetch":
+			web++
 		case "read_file", "batch_read":
 			reads++
 		case "search_files", "find_files":
@@ -50,7 +63,7 @@ func (m *model) activitySummary(start, end int) string {
 	for _, part := range []struct {
 		n     int
 		label string
-	}{{reads, "read"}, {searches, "search"}, {skills, "skill load"}, {scans, "project scan"}, {commands, "command"}, {changes, "change"}, {other, "other step"}} {
+	}{{reads, "read"}, {searches, "search"}, {web, "web step"}, {skills, "skill load"}, {scans, "project scan"}, {commands, "command"}, {changes, "change"}, {other, "other step"}} {
 		if part.n == 0 {
 			continue
 		}
@@ -64,10 +77,12 @@ func (m *model) activitySummary(start, end int) string {
 		parts = append(parts, fmt.Sprintf("%d %s", part.n, label))
 	}
 	label := "Activity"
-	if commands+changes+other == 0 {
+	if len(parts) == 0 {
+		parts = append(parts, "thinking")
+	} else if commands+changes+web+other == 0 {
 		label = "Explored project"
 	}
-	return label + " · " + strings.Join(parts, " · ") + " · click or Ctrl+O to open"
+	return label + " · " + strings.Join(parts, " · ") + now + " · click or Ctrl+O to open"
 }
 
 func toolDetail(name string, arguments []byte) string {
