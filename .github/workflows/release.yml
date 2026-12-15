@@ -19,8 +19,7 @@ jobs:
     permissions:
       contents: write
     env:
-      # Empty until the owner adds an npm token; then the release publishes.
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,5 +46,7 @@ jobs:
           registry-url: https://registry.npmjs.org
       # Publishes only when the owner has added an npm token to the repository.
       - name: Publish to npm
-        if: env.NODE_AUTH_TOKEN != ''
+        if: env.HAS_NPM_TOKEN == 'true'
         run: npm publish ./dist/npm --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
