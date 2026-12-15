@@ -1,7 +1,7 @@
 {
   "name": "mrcode",
   "version": "0.0.0",
-  "description": "Mr. Code — terminal coding agent",
+  "description": "Terminal coding agent with locked blueprints, multi-model teams, and mandatory verification gates",
   "bin": { "mrcode": "bin/mrcode.js" },
   "files": ["bin/install.js", "bin/mrcode.js"],
   "scripts": {

@@ -1,8 +1,14 @@
 # Mr. Code
 
+### Terminal coding agent with locked blueprints, multi-model teams, and mandatory verification gates.
+
 [![Stars](https://img.shields.io/github/stars/CULTUREYES-stack/mr-code?style=social)](https://github.com/CULTUREYES-stack/mr-code/stargazers)
 [![Release](https://img.shields.io/github/v/release/CULTUREYES-stack/mr-code)](https://github.com/CULTUREYES-stack/mr-code/releases)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue)](LICENSE)
+
+**Plan → Lock Blueprint → Team Execution → Hard Proof.** A terminal coding agent built with engineering sign-off discipline.
+
+> Stop letting coding agents guess in parallel and call broken code "done." Mr. Code locks one source-of-truth blueprint and enforces hard step-by-step proof before sign-off.
 
 **Keep the project decisions when you change models.** Mr. Code is a source-available terminal coding agent for macOS, Linux, and Windows (free for noncommercial use). Bring a hosted or local model, lock the requirements for your project, and pick up the work from a saved session.
 

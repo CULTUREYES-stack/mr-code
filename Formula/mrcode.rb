@@ -1,5 +1,5 @@
 class Mrcode < Formula
-  desc "Terminal coding agent that keeps project decisions across models"
+  desc "Terminal coding agent with locked blueprints, multi-model teams, and mandatory verification gates"
   homepage "https://github.com/CULTUREYES-stack/mr-code"
   version "VERSION"
   license "PolyForm-Noncommercial-1.0.0"
