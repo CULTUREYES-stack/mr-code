@@ -24,7 +24,7 @@ type stateOf struct {
 	Behind    int
 	Pushed    string // "pushed", "not pushed", or "unknown"
 	Blueprint string // the locked spec id, or "" when nothing is locked
-	Proven    int
+	Proven    string
 	Tasks     int
 	Next      string
 }
@@ -81,7 +81,7 @@ func (m *model) readState() stateOf {
 	if m.project != nil {
 		if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err == nil && board.Total > 0 {
 			s.Blueprint = board.SpecID
-			s.Proven = board.Proven
+			s.Proven = board.Count()
 			s.Tasks = board.Total
 			s.Next = board.Next
 		}
@@ -130,7 +130,7 @@ func (m *model) stateReport() string {
 		b.WriteString("  blueprint  not locked\n")
 	} else {
 		fmt.Fprintf(&b, "  blueprint  %s\n", s.Blueprint[:12])
-		fmt.Fprintf(&b, "  proven     %d of %d\n", s.Proven, s.Tasks)
+		fmt.Fprintf(&b, "  tasks      %s\n", s.Proven)
 		if s.Next != "" {
 			fmt.Fprintf(&b, "  next       %s\n", s.Next)
 		}

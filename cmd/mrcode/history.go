@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"io"
 	"os"
 	"path/filepath"
@@ -45,7 +46,7 @@ func searchConversation(ctx context.Context, messages []provider.Message, query 
 			break
 		}
 		message := messages[i]
-		if message.Role != "user" && message.Role != "assistant" {
+		if message.Role != "user" && message.Role != "assistant" || message.Note || message.Rejected {
 			continue
 		}
 		body := strings.ToLower(message.Content)
@@ -119,7 +120,7 @@ func searchSavedSessions(ctx context.Context, dir, currentPath, query string) st
 				break
 			}
 			index++
-			if message.Role != "user" && message.Role != "assistant" {
+			if message.Role != "user" && message.Role != "assistant" || message.Note || message.Rejected {
 				continue
 			}
 			body := strings.ToLower(message.Content)
@@ -143,7 +144,7 @@ func searchSavedSessions(ctx context.Context, dir, currentPath, query string) st
 			count++
 		}
 		file.Close()
-		if count == 8 {
+		if count >= tools.Limits.SearchMatches {
 			break
 		}
 		if err != nil && !errors.Is(err, io.EOF) {

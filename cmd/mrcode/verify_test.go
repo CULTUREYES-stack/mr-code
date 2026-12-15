@@ -1,20 +1,18 @@
 package main
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
 
-// TestVerifyCatchesAFailure is the point of the self-check: if it passed when
-// something was broken, it would be worse than nothing. A human cannot test
-// everything, so the machine must fail loudly instead.
+// The self-check fails when the sandbox is off.
 func TestVerifyCatchesAFailure(t *testing.T) {
 	t.Setenv("MRCODE_SANDBOX", "off")
 	r := checkSandboxBlocksNetwork()
-	if r.Passed {
+	if r.State == checkPassed {
 		t.Fatal("the network check passed with the sandbox turned off")
 	}
 	if !strings.Contains(r.Detail, "turned the sandbox off") {
@@ -34,18 +32,32 @@ func TestVerifyReportsInWords(t *testing.T) {
 	}
 }
 
-func TestVerifyJourneyThroughBinary(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the fixture uses the POSIX shell")
+// The whole journey runs through the real program and leaves the owner's home
+// as it was; a program that does not do the work fails it.
+func TestVerifyJourney(t *testing.T) {
+	home, config := os.Getenv("HOME"), os.Getenv("XDG_CONFIG_HOME")
+	exe, err := builtProgram()
+	if err != nil {
+		t.Fatal(err)
 	}
-	binary := binFor(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
-	for _, result := range checkWholeJourney(binary, t.TempDir()) {
-		if !result.Passed {
-			t.Errorf("%s: %s", result.Name, result.Detail)
+	results := checkJourney(exe, t.TempDir())
+	if len(results) != 4 {
+		t.Errorf("%d steps ran: %+v", len(results), results)
+	}
+	for _, r := range results {
+		if r.State != checkPassed {
+			t.Errorf("%s: %s", r.Name, r.Detail)
 		}
+	}
+	if os.Getenv("HOME") != home || os.Getenv("XDG_CONFIG_HOME") != config {
+		t.Error("the home folder was not put back")
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if results := checkJourney(git, t.TempDir()); len(results) != 1 || results[0].State != checkFailed {
+		t.Errorf("another program passed: %+v", results)
 	}
 }
 

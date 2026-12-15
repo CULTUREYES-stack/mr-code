@@ -12,12 +12,12 @@ func TestRequestStatesReading(t *testing.T) {
 	m.width, m.height = 90, 30
 	m.apiStatus = "Connected"
 
-	m.handleEvent(uiEvent{kind: "text", text: "The request is to add a greeting function. I will start by"})
+	m.handleEvent(uiEvent{kind: "text", text: "Understanding: add a greeting function. I will start by"})
 	view := m.View()
 	if !strings.Contains(view, "read:") {
 		t.Fatalf("the reading is not shown in the header:\n%s", view)
 	}
-	if !strings.Contains(view, "The request is to add a greeting function") {
+	if !strings.Contains(view, "add a greeting function") {
 		t.Fatalf("the reading is not the model's own words:\n%s", view)
 	}
 }

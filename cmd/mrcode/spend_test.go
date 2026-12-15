@@ -1,0 +1,268 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
+)
+
+// Every call is counted at its own model's price, or at the cost the
+// provider reports; chat and plan spend are kept per chat and per plan.
+func TestSpendCountsEveryCall(t *testing.T) {
+	dir := t.TempDir()
+	s := newSpendMeter()
+	defer func() { openai.OnUsage = nil }()
+	var catalog []openai.Model
+	for _, p := range []struct{ id, in, out string }{{"main", "0.000001", "0.000002"}, {"coder", "0.000003", "0.000004"}} {
+		var entry openai.Model
+		entry.ID = p.id
+		entry.Pricing.Prompt, entry.Pricing.Completion = json.Number(p.in), json.Number(p.out)
+		catalog = append(catalog, entry)
+	}
+	s.setPrices(catalog)
+	chat, plan := filepath.Join(dir, "chat.json"), filepath.Join(dir, "spend")
+	s.follow(chat, plan)
+	openai.OnUsage("main", provider.Usage{PromptTokens: 1_000_000, CompletionTokens: 1_000_000})
+	openai.OnUsage("coder", provider.Usage{PromptTokens: 1_000_000})
+	reported := 0.5
+	openai.OnUsage("naming", provider.Usage{PromptTokens: 10, Cost: &reported})
+	if s.chatSpent != 6.5 || s.planSpent != 6.5 || !s.estimated {
+		t.Fatalf("chat %.2f plan %.2f est %t", s.chatSpent, s.planSpent, s.estimated)
+	}
+	s2 := newSpendMeter()
+	s2.follow(chat, plan)
+	if s2.chatSpent != 6.5 || s2.planSpent != 6.5 {
+		t.Fatalf("not kept across runs: %.2f %.2f", s2.chatSpent, s2.planSpent)
+	}
+	if _, err := os.Stat(chatSpendPath(chat)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A new chat has no file until its first save: what it spent before that
+// stays with it, and /clear starts again at zero.
+func TestSpendOfAChatsFirstTurn(t *testing.T) {
+	s := newSpendMeter()
+	defer func() { openai.OnUsage = nil }()
+	chat, cost := filepath.Join(t.TempDir(), "chat.json"), 0.75
+	s.follow("", "")
+	openai.OnUsage("x", provider.Usage{Cost: &cost})
+	s.saved(chat)
+	openai.OnUsage("x", provider.Usage{Cost: &cost})
+	s.follow(chat, "")
+	if s.chatSpent != 1.5 || readSpend(chatSpendPath(chat)) != 1.5 {
+		t.Fatalf("chat %.2f, kept %.2f", s.chatSpent, readSpend(chatSpendPath(chat)))
+	}
+	again := newSpendMeter()
+	again.saved(chat)
+	again.follow(chat, "")
+	openai.OnUsage("x", provider.Usage{Cost: &cost})
+	if again.chatSpent != 2.25 || readSpend(chatSpendPath(chat)) != 2.25 {
+		t.Fatalf("a chat opened again went on from %.2f", again.chatSpent)
+	}
+	if s.follow("", ""); s.chatSpent != 0 {
+		t.Fatalf("a new chat starts at %.2f", s.chatSpent)
+	}
+}
+
+// Over a limit the work pauses before the next model call, says why, and
+// the limit list offers higher limits, no limit, or stop.
+func TestSpendLimitPausesTheWork(t *testing.T) {
+	defer func(a, b int) { spendLimitChat, spendLimitPlan = a, b }(spendLimitChat, spendLimitPlan)
+	m := testModel()
+	m.spend = newSpendMeter()
+	defer func() { openai.OnUsage = nil }()
+	m.spend.follow(filepath.Join(t.TempDir(), "c.json"), "")
+	spendLimitChat = 1
+	cost := 1.25
+	openai.OnUsage("x", provider.Usage{Cost: &cost})
+	p := &scriptProvider{responses: [][]provider.Event{{{TextDelta: "never sent"}}}}
+	registry, _ := agent.NewToolRegistry()
+	work := agent.Agent{Provider: p, Tools: registry, SpendOK: m.spendOK}
+	turn, err := work.RunTurn(context.Background(), nil, "go on")
+	if err != nil || !turn.NeedsOwner || !strings.Contains(turn.AssistantText, "spend_limit_chat") || p.i != 0 {
+		t.Fatalf("turn %+v err %v calls %d", turn, err, p.i)
+	}
+	if line, _ := m.spendLine(); line != "$1.25 / $1.00" {
+		t.Fatalf("footer %q", line)
+	}
+	m.spendMenu()
+	if m.menu == nil {
+		t.Fatal("no limit list")
+	}
+	var labels []string
+	for _, item := range m.menu.items {
+		labels = append(labels, item.label)
+	}
+	got := strings.Join(labels, "|")
+	if strings.Contains(got, "$1 limit") || !strings.Contains(got, "$2 limit") || !strings.Contains(got, "no limit") || !strings.Contains(got, "Stop here") {
+		t.Fatalf("limit list %s", got)
+	}
+}
+
+// Summaries and chat names are model calls too: at a limit none is sent, and
+// a summary that uses up the rest stops the call after it.
+func TestSpendGuardsAuxiliaryCalls(t *testing.T) {
+	defer func(a, b int) { spendLimitChat, spendLimitPlan = a, b }(spendLimitChat, spendLimitPlan)
+	defer func() { openai.OnUsage = nil }()
+	var calls atomic.Int32
+	url := localModel(t, func(int, string) []frame {
+		calls.Add(1)
+		reply := delta(frame{"content": "Garden planner"}, "stop")
+		reply["usage"] = frame{"prompt_tokens": 1, "completion_tokens": 1, "cost": 0.5}
+		return []frame{reply}
+	})
+	client, err := openai.New(openai.Config{BaseURL: url, Model: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("a long talk about the garden. ", 400)
+	// start is a chat that has spent this much, with its plan's spend.
+	start := func(chat, plan string) *model {
+		t.Helper()
+		m := testModel()
+		m.client, m.stateDir, m.spend, m.sessionPlan = client, t.TempDir(), newSpendMeter(), "p1"
+		m.sessionPath = filepath.Join(m.stateDir, "session-1.json")
+		for path, spent := range map[string]string{chatSpendPath(m.sessionPath): chat, m.planSpendPath("p1"): plan} {
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(spent), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m.messages = []provider.Message{{Role: "user", Content: long}, {Role: "assistant", Content: long}}
+		m.agent = &agent.Agent{Provider: client, Model: "local"}
+		calls.Store(0)
+		return &m
+	}
+	turn := func(m *model) agent.Turn {
+		t.Helper()
+		m.spend.follow(m.sessionPath, m.planSpendPath("p1"))
+		registry, _ := agent.NewToolRegistry()
+		work := agent.Agent{Provider: client, Model: "local", Tools: registry, SpendOK: m.spendOK, ContextBytes: 24 << 10}
+		talk := append(append([]provider.Message{}, m.messages...), m.messages...)
+		result, err := work.RunTurn(context.Background(), talk, "go on")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	compact := func(m *model) compactMsg {
+		t.Helper()
+		return m.compact("")().(compactMsg)
+	}
+	named := func(m *model) string {
+		for range 100 {
+			if name, _ := readName(strings.TrimSuffix(m.sessionPath, ".json") + ".name"); name != "" {
+				return name
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		return ""
+	}
+
+	for which, spent := range map[string][2]string{"chat": {"1", "0"}, "plan": {"0", "1"}} {
+		spendLimitChat, spendLimitPlan = 0, 0
+		if which == "chat" {
+			spendLimitChat = 1
+		} else {
+			spendLimitPlan = 1
+		}
+		if got := turn(start(spent[0], spent[1])); !got.NeedsOwner || !strings.Contains(got.AssistantText, "spend_limit_"+which) || calls.Load() != 0 {
+			t.Errorf("%s limit: a long conversation sent %d calls: %s", which, calls.Load(), got.AssistantText)
+		}
+		m := start(spent[0], spent[1])
+		msg := compact(m)
+		if msg.err == nil || !strings.Contains(msg.err.Error(), "spend_limit_"+which) || calls.Load() != 0 {
+			t.Errorf("%s limit: /compact sent %d calls: %v", which, calls.Load(), msg.err)
+		}
+		if m.Update(msg); m.spend.hit != "" || m.busy {
+			t.Errorf("%s limit: /compact left a pause behind", which)
+		}
+		m = start(spent[0], spent[1])
+		m.spend.follow(m.sessionPath, m.planSpendPath("p1"))
+		m.maybeName()
+		if name := named(m); name != "" || calls.Load() != 0 {
+			t.Errorf("%s limit: naming sent %d calls: %q", which, calls.Load(), name)
+		}
+		m.nameFromPlan([]byte("# Water the beds\n"))
+		if name := named(m); name != "Water the beds" || calls.Load() != 0 {
+			t.Errorf("%s limit: a plan's name sent %d calls: %q", which, calls.Load(), name)
+		}
+	}
+
+	// The summary spends what was left, once; the main call waits.
+	spendLimitChat, spendLimitPlan = 1, 0
+	m := start("0.75", "0")
+	if got := turn(m); !got.NeedsOwner || calls.Load() != 1 || m.spend.chatSpent != 1.25 {
+		t.Errorf("after the summary: %d calls, $%.2f, %+v", calls.Load(), m.spend.chatSpent, got.AssistantText)
+	}
+
+	spendLimitChat, spendLimitPlan = 100, 100
+	if got := turn(start("1", "1")); got.NeedsOwner || calls.Load() != 2 {
+		t.Errorf("with room: %d calls, %+v", calls.Load(), got.AssistantText)
+	}
+	if msg := compact(start("1", "1")); msg.err != nil || calls.Load() != 1 {
+		t.Errorf("with room: /compact: %d calls, %v", calls.Load(), msg.err)
+	}
+	m = start("1", "1")
+	m.maybeName()
+	if name := named(m); name != "Garden planner" || calls.Load() != 1 {
+		t.Errorf("with room: named %q in %d calls", name, calls.Load())
+	}
+}
+
+// A name asked for in one chat is paid by that chat and its plan, also when
+// the owner is in another chat by the time the answer comes.
+func TestNamingIsPaidByItsOwnChat(t *testing.T) {
+	defer func() { openai.OnUsage = nil }()
+	asked, answer := make(chan struct{}), make(chan struct{})
+	url := localModel(t, func(int, string) []frame {
+		close(asked)
+		<-answer
+		reply := delta(frame{"content": "Garden planner"}, "stop")
+		reply["usage"] = frame{"prompt_tokens": 1, "completion_tokens": 1, "cost": 0.5}
+		return []frame{reply}
+	})
+	client, err := openai.New(openai.Config{BaseURL: url, Model: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := testModel()
+	m.client, m.stateDir, m.spend = client, t.TempDir(), newSpendMeter()
+	first, second := filepath.Join(m.stateDir, "session-1.json"), filepath.Join(m.stateDir, "session-2.json")
+	firstPlan, secondPlan := filepath.Join(m.stateDir, "plan-1"), filepath.Join(m.stateDir, "plan-2")
+	m.sessionPath = first
+	m.messages = []provider.Message{{Role: "user", Content: "a garden"}}
+	m.spend.follow(first, firstPlan)
+	m.maybeName()
+	<-asked
+	m.sessionPath = second
+	m.spend.follow(second, secondPlan)
+	close(answer)
+	for range 400 {
+		if name, _ := readName(filepath.Join(m.stateDir, "session-1.name")); name != "" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	m.spend.mu.Lock()
+	chat, plan := m.spend.chatSpent, m.spend.planSpent
+	m.spend.mu.Unlock()
+	if chat != 0 || plan != 0 || readSpend(chatSpendPath(second)) != 0 || readSpend(secondPlan) != 0 {
+		t.Errorf("the other chat paid %.2f, its plan %.2f", chat, plan)
+	}
+	if readSpend(chatSpendPath(first)) != 0.5 || readSpend(firstPlan) != 0.5 {
+		t.Errorf("its own chat paid %.2f, its plan %.2f", readSpend(chatSpendPath(first)), readSpend(firstPlan))
+	}
+}

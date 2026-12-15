@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
+)
 
 // A key already in the environment is used at startup. Making the owner paste a
 // key they already exported is the kind of small failure that stops work.
@@ -27,5 +32,40 @@ func TestStartupPrefersSavedWhenNoEnv(t *testing.T) {
 	m.stateDir = t.TempDir()
 	if got := m.startupProvider(); got.Key != "" {
 		t.Fatalf("invented a key from nothing: %q", got.Key)
+	}
+}
+
+// A key goes only to its own provider: the OpenAI key never reaches a custom
+// endpoint, and MR_CODE_API_KEY belongs to MR_CODE_BASE_URL alone.
+func TestKeysGoOnlyToTheirOwnProvider(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "openai-key")
+	t.Setenv("OPENROUTER_API_KEY", "router-key")
+	t.Setenv("MR_CODE_API_KEY", "mine")
+	t.Setenv("MR_CODE_BASE_URL", "https://llm.example.com/v1")
+	for endpoint, want := range map[string]string{
+		"https://llm.example.com/v1": "mine", openRouterURL: "router-key", openAIURL: "openai-key", "https://other.example.com/v1": "",
+	} {
+		if got := providerEnvKey(endpoint); got != want {
+			t.Errorf("%s got %q, want %q", endpoint, got, want)
+		}
+	}
+	t.Setenv("MR_CODE_BASE_URL", "")
+	if got := providerEnvKey("https://other.example.com/v1"); got != "mine" {
+		t.Errorf("a custom endpoint without MR_CODE_BASE_URL got %q", got)
+	}
+}
+
+// A key typed on /connect is kept for every project without a separate step.
+func TestTypedKeyIsKeptForEveryProject(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	m := testModel()
+	m.stateDir = t.TempDir()
+	m.agent = &agent.Agent{}
+	_, cmd := m.Update(connectionMsg{config: openai.Config{BaseURL: "https://llm.example.com/v1", Model: "m", APIKey: "typed"}, switchProvider: true})
+	if cmd == nil {
+		t.Fatal("the typed key was not kept")
+	}
+	if saved, ok := cmd().(keySavedMsg); !ok || saved.err == nil {
+		t.Fatalf("keeping the key did not report back: %#v", saved)
 	}
 }

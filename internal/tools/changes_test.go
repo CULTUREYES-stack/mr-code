@@ -15,9 +15,14 @@ func TestUndoAndRedoPreserveUserChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project.StateDir, project.TrustedEdits = t.TempDir(), true
+	project.StateDir, project.ApproveCommand = t.TempDir(), approveAll
 	target := filepath.Join(project.Root, "file")
 	if err := os.WriteFile(target, []byte("user work\nold\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// The mode the system gave the file (Windows keeps only read-only).
+	created, err := os.Stat(target)
+	if err != nil {
 		t.Fatal(err)
 	}
 	original := json.RawMessage(`{"path":"file","old":"old","new":"new"}`)
@@ -28,11 +33,10 @@ func TestUndoAndRedoPreserveUserChanges(t *testing.T) {
 	if err != nil || !strings.Contains(preview, "file") {
 		t.Fatalf("missing undo preview: %q (%v)", preview, err)
 	}
-	entries, err := os.ReadDir(filepath.Join(project.StateDir, "edits"))
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("edit journal: %v %v", entries, err)
+	_, id, err := project.RewindPreview(false)
+	if err != nil || id == "" {
+		t.Fatalf("no step to undo: %v", err)
 	}
-	id := entries[0].Name()
 	if err := os.WriteFile(target, []byte("later user edit\nnew\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +57,7 @@ func TestUndoAndRedoPreserveUserChanges(t *testing.T) {
 	if err != nil || string(got) != "user work\nold\n" {
 		t.Fatalf("undo lost preexisting work: %q %v", got, err)
 	}
+	_, id, _ = project.RewindPreview(true)
 	if _, err := project.Rewind(true, id); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +65,7 @@ func TestUndoAndRedoPreserveUserChanges(t *testing.T) {
 	if err != nil || string(got) != "user work\nnew\n" {
 		t.Fatalf("redo did not restore the change: %q %v", got, err)
 	}
-	if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0755 {
+	if info, err := os.Stat(target); err != nil || info.Mode().Perm() != created.Mode().Perm() {
 		t.Fatalf("file mode changed: %v %v", info, err)
 	}
 }
@@ -91,5 +96,85 @@ func TestCommandProofChangesWithWorkspace(t *testing.T) {
 	}
 	if next := project.Workspace(context.Background()); next == "" || next == result.Execution.Workspace {
 		t.Fatal("proof remained current after a change")
+	}
+}
+
+// Without git, undo and redo walk the edits in order, across a restart, and
+// a new edit ends what could be redone.
+func TestFallbackUndoSequence(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	root, state := t.TempDir(), t.TempDir()
+	var p *Project
+	start := func() {
+		t.Helper()
+		var err error
+		if p, err = NewProject(root, approveAll); err != nil {
+			t.Fatal(err)
+		}
+		p.StateDir = state
+	}
+	start()
+	write := func(text string) {
+		t.Helper()
+		args, _ := json.Marshal(map[string]string{"path": "a.txt", "content": text})
+		if result, err := p.edit(context.Background(), args); err != nil || result.IsError {
+			t.Fatalf("write %q: %+v %v", text, result, err)
+		}
+	}
+	move := func(redo bool, want string) {
+		t.Helper()
+		_, id, err := p.RewindPreview(redo)
+		if err != nil {
+			t.Fatalf("redo=%t, want %s: %v", redo, want, err)
+		}
+		if _, err := p.Rewind(redo, id); err != nil || readText(t, p, "a.txt") != want {
+			t.Fatalf("redo=%t: %q, want %q: %v", redo, readText(t, p, "a.txt"), want, err)
+		}
+	}
+	none := func(redo bool) {
+		t.Helper()
+		if _, id, err := p.RewindPreview(redo); err == nil {
+			t.Fatalf("redo=%t still offers %s", redo, id)
+		}
+	}
+
+	write("A")
+	write("B")
+	_, stale, err := p.RewindPreview(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	move(false, "A")
+	if _, err := p.Rewind(false, stale); err == nil || readText(t, p, "a.txt") != "A" {
+		t.Fatalf("a stale confirmation was accepted: %v", err)
+	}
+	move(false, "<missing>")
+	none(false)
+	start()
+	move(true, "A")
+	move(true, "B")
+	none(true)
+	move(false, "A")
+	write("C")
+	none(true)
+	move(false, "A")
+	move(true, "C")
+	none(true)
+
+	// A file changed by hand is left alone and nothing moves in the history.
+	putText(t, p, "a.txt", "mine")
+	_, id, _ := p.RewindPreview(false)
+	if _, err := p.Rewind(false, id); err == nil || readText(t, p, "a.txt") != "mine" {
+		t.Fatalf("undo wrote over a change by hand: %v", err)
+	}
+	none(true)
+	putText(t, p, "a.txt", "C")
+
+	// When the history cannot be saved, the result says so.
+	if err := os.Mkdir(filepath.Join(state, "edits", id+".tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Rewind(false, id); err == nil || !strings.Contains(err.Error(), "history") {
+		t.Fatalf("a history that was not saved is hidden: %v", err)
 	}
 }

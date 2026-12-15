@@ -1,21 +1,37 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
 func (m *model) queueEnter(text string) tea.Cmd {
 	if m.busy {
-		m.queued = append(m.queued, text)
 		m.input.Reset()
+		// A message typed during a turn reaches the model at its next step,
+		// as in other coding agents. Commands wait for the turn to end.
+		// A message with an image waits its turn: a step takes only words.
+		if !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") && len(m.imagesIn(text)) == 0 {
+			select {
+			case m.steer <- m.expandPastes(text):
+				// The status line keeps showing what the turn is doing.
+				m.addBlock("user", "You", text)
+				return nil
+			default:
+			}
+		}
+		m.queued = append(m.queued, text)
 		return nil
 	}
 	return m.sendMessage(text)
@@ -34,19 +50,29 @@ func (m *model) sendMessage(text string) tea.Cmd {
 	if strings.HasPrefix(text, "!") {
 		return m.runShell(text)
 	}
+	text = m.attachRefs(text)
+	if len(m.imagesIn(text)) > 0 && !m.modelReadsImages() {
+		m.input.SetValue(text)
+		m.addBlock("notice", "Images", m.modelName+" cannot read images. Choose a model that can, or remove the image from the message; your text is back in the prompt.")
+		return m.enterPicker(1)
+	}
 	m.busy = true
 	m.status = "Waiting for model · Esc cancels"
 	m.addBlock("user", "You", text)
 	// A plain request carries no label. The model reads everything the owner
 	// said and decides whether to discuss, investigate, or build. Labelling it
 	// here would make one word decide the work.
-	return m.runTurn(text)
+	return m.runTurn(m.expandPastes(text))
 }
 
 func (m *model) runShell(cmdText string) tea.Cmd {
 	command := strings.TrimSpace(strings.TrimPrefix(cmdText, "!"))
 	if command == "" {
 		m.addBlock("notice", "Shell", "Type ! followed by a shell command.")
+		return nil
+	}
+	if m.launch {
+		m.addBlock("notice", "Shell", "No project is open: this is the home folder, where Mr. Code starts. Open the project first (/project <folder>, or ask Mr. Code to open it), then run commands there.")
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -75,23 +101,26 @@ func (m *model) runShell(cmdText string) tea.Cmd {
 			return nil
 		}
 		work := agent.Agent{Tools: registry, Checkpoint: func(messages []provider.Message) error { return m.saveSession(messages) }}
-		saved, guard, err := m.prepareProjectFlow(&work, job, history, false)
+		saved, guard, err := m.prepareProjectFlow(&work, job, history)
 		if err != nil {
 			finish.err = err
 			return nil
 		}
 		defer guard.Close()
 		if work.Drive {
-			if _, pending, err := work.Progress(ctx, saved); err != nil {
+			// Reading the board only: the owner's command never runs checks.
+			if board, err := m.evaluateSpec(ctx, job.Spec); err != nil {
 				finish.err = err
 				return nil
-			} else if !pending {
+			} else if !board.Pending {
 				// An owner can still use the shell after the plan is proven.
 				// Keep those later commands separate from its proof.
 				work.Drive = false
 			}
 		}
-		result, err := work.RunTool(ctx, call)
+		// The owner's own command: not put to the owner for approval, and
+		// outside the task gate. A task's exact check still earns proof.
+		result, err := work.RunTool(tools.OwnerCommand(ctx), call)
 		body := result.Content
 		if err != nil {
 			body = "ERROR: " + err.Error() + "\n" + body
@@ -101,7 +130,7 @@ func (m *model) runShell(cmdText string) tea.Cmd {
 		}
 		m.streamQueue <- streamMsg{kind: "result", text: body, call: call}
 		finish.err = err
-		saved = append(saved, provider.Message{Role: "user", Content: "Command run by the owner: " + command, Execution: result.Execution})
+		saved = append(saved, provider.Message{Role: "user", Content: "Command run by the owner: " + command + "\n" + capText(body, 8<<10), Execution: result.Execution})
 		finish.err = errors.Join(finish.err, work.Checkpoint(saved))
 		finish.turn = agent.Turn{Messages: saved}
 		if work.Drive {
@@ -115,7 +144,34 @@ func (m *model) runShell(cmdText string) tea.Cmd {
 	}
 }
 
+// Prompt history belongs to the project, as in a shell or other agents: Up
+// recalls what was typed here before, across conversations and restarts.
+func (m *model) historyPath() string {
+	if m.stateDir == "" {
+		return ""
+	}
+	return filepath.Join(m.stateDir, "prompts.jsonl")
+}
+
+func (m *model) loadHistory() {
+	if m.historyFrom == m.stateDir {
+		return
+	}
+	m.historyFrom, m.history, m.historyPos = m.stateDir, nil, 0
+	data, err := os.ReadFile(m.historyPath())
+	if err != nil {
+		return
+	}
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		var text string
+		if json.Unmarshal(line, &text) == nil && text != "" {
+			m.history = append(m.history, text)
+		}
+	}
+}
+
 func (m *model) promptHistory(up bool) {
+	m.loadHistory()
 	if up && m.historyPos < len(m.history) {
 		m.historyPos++
 	} else if !up && m.historyPos > 0 {
@@ -130,13 +186,19 @@ func (m *model) promptHistory(up bool) {
 }
 
 func (m *model) saveHistory(text string) {
-	if len(m.history) == 0 || m.history[len(m.history)-1] != text {
-		m.history = append(m.history, text)
-		if len(m.history) > 100 {
-			m.history = m.history[len(m.history)-100:]
+	m.loadHistory()
+	m.historyPos = 0
+	if len(m.history) > 0 && m.history[len(m.history)-1] == text {
+		return
+	}
+	m.history = append(m.history, text)
+	if path := m.historyPath(); path != "" {
+		line, _ := json.Marshal(text)
+		if file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
+			file.Write(append(line, '\n'))
+			file.Close()
 		}
 	}
-	m.historyPos = 0
 }
 
 func (m *model) copyLastResponse() {
@@ -170,4 +232,12 @@ func (m *model) cycleModel(next bool) tea.Cmd {
 	}
 	m.selectModel(m.modelCatalog[idx].ID)
 	return nil
+}
+
+// capText keeps the start of a long text, and says it was cut.
+func capText(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	return text[:limit] + "\n[output cut]"
 }

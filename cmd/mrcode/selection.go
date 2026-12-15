@@ -72,10 +72,6 @@ func (m *model) copySelection() {
 	}
 }
 
-func (s selection) highlight() string {
-	return s.highlightRows(s.rows)
-}
-
 func (s selection) highlightFrame(frame string) string {
 	return s.highlightRows(strings.Split(frame, "\n"))
 }

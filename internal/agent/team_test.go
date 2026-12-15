@@ -2,42 +2,27 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
-func TestAdvisorFindingReachesTheWorker(t *testing.T) {
-	registry, err := NewToolRegistry(ToolFunc{
-		ToolSpec: provider.ToolSpec{Name: "verify", Parameters: map[string]string{"type": "object"}},
-		Run:      func(context.Context, json.RawMessage) (ToolResult, error) { return ToolResult{Content: "ok"}, nil },
-	})
-	if err != nil {
-		t.Fatal(err)
+// Every advisor's outcome reaches Main, a failure included.
+func TestEveryAdvisorOutcomeReachesMain(t *testing.T) {
+	registry, _ := NewToolRegistry()
+	says := &Agent{Model: "a", Tools: registry, Provider: &eventProvider{responses: [][]provider.Event{{{TextDelta: "this deletes the receipts table"}}}}}
+	silent := &Agent{Model: "b", Tools: registry, Provider: failingProvider{}}
+	team := &Team{Judges: []*Agent{says, silent}}
+	findings := team.Consult(context.Background(), nil, "review")
+	if !strings.Contains(findings, "a: this deletes the receipts table") || !strings.Contains(findings, "b could not answer") {
+		t.Fatalf("an outcome was lost: %q", findings)
 	}
-	idx := 0
-	worker := &Agent{Provider: &eventProvider{responses: [][]provider.Event{
-		{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "a", Name: "verify", Arguments: []byte(`{}`)}}}},
-		{{TextDelta: "done"}},
-	}}, Tools: registry}
+}
 
-	// A judge reads the project with read-only tools; without them it cannot
-	// verify anything, and the code now says so instead of failing silently.
-	judge := &Agent{Tools: registry, Provider: &eventProvider{responses: [][]provider.Event{
-		{{TextDelta: "stop: this deletes the receipts table"}},
-	}}}
-	var events []JudgeEvent
-	team := &Team{Worker: worker, Judges: []*Agent{judge}, OnJudgeEvent: func(e JudgeEvent) { events = append(events, e) }}
+type failingProvider struct{}
 
-	if _, err := RunTeam(context.Background(), team, nil, "go"); err != nil {
-		t.Fatal(err)
-	}
-	if len(events) != 2 || events[0].Kind != "start" || events[1].Kind != "say" {
-		t.Fatalf("the advice never reached the owner: %+v", events)
-	}
-	if !strings.Contains(events[1].Text, "receipts") {
-		t.Fatalf("the advice carried no reason: %q", events[1].Text)
-	}
+func (failingProvider) Stream(context.Context, provider.Request) (provider.Stream, error) {
+	return nil, errors.New("provider returned HTTP 401: bad key")
 }

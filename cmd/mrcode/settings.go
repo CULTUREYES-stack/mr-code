@@ -1,0 +1,175 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
+)
+
+// Every size, wait and count Mr. Code works within is a setting here, in one
+// place: /settings shows them and changes them, and the owner's choices are
+// kept in settings.json next to the rest of Mr. Code's own files. Nothing is
+// fixed in the code; the values below are where a new install starts.
+
+// These are the settings that live in this package.
+var (
+	checkOutputKB     = 4
+	mcpConnectSeconds = 15
+	mcpToolSeconds    = 600
+	mcpResultKB       = 64
+	hookSeconds       = 10
+	notesKB           = 16
+	instructionsKB    = 128
+	diffKB            = 256
+	logMB             = 4
+	skillsKB          = 16
+)
+
+type setting struct {
+	key, about string
+	value      *int
+	start      int
+	// zero says what 0 means, when 0 is allowed.
+	zero string
+}
+
+var settings = func() []setting {
+	list := []setting{
+		{"tries_per_task", "times a task's check may fail before the work moves on to the other tasks; the final proof opens it again", &maxTries, 0, "never set aside"},
+		{"context_tokens", "conversation room for a model whose provider does not report its limit (a reported limit is always used)", &contextTokensUnknown, 0, ""},
+		{"max_output_tokens", "room asked for one reply until the provider names the model's own limit", &openai.DefaultOutputCap, 0, ""},
+		{"same_step_pause", "times the same failing step or the same problem may come back in a row, with nothing changing, before the work pauses and asks you", &agent.Limits.SameStepPause, 0, "never pause"},
+		{"network_retries", "times a dropped connection is picked up again before the turn stops", &agent.Limits.NetworkRetries, 0, "keep trying until Esc"},
+		{"tool_result_kb", "most of one tool result kept in the conversation; the whole result is saved to a file the model can read", &agent.Limits.ToolResultKB, 0, ""},
+		{"read_kb", "most of a file one read returns; a longer file is read in parts", &tools.Limits.ReadKB, 0, ""},
+		{"file_kb", "largest file a read opens", &tools.Limits.FileKB, 0, ""},
+		{"edit_kb", "largest file an edit rewrites", &tools.Limits.EditKB, 0, ""},
+		{"command_output_kb", "how much of a command's output is kept", &tools.Limits.CommandKB, 0, ""},
+		{"check_output_kb", "how much of a failed check's output the model is shown", &checkOutputKB, 0, ""},
+		{"list_shown", "paths a listing shows before it groups the rest by folder", &tools.Limits.ListShown, 0, ""},
+		{"search_matches", "matches one search returns", &tools.Limits.SearchMatches, 0, ""},
+		{"search_kb", "size of one search result", &tools.Limits.SearchKB, 0, ""},
+		{"web_kb", "most of a web page one fetch returns", &tools.Limits.WebKB, 0, ""},
+		{"web_seconds", "wait for a web page", &tools.Limits.WebSeconds, 0, "no limit"},
+		{"lsp_seconds", "wait for a language server's answer", &tools.Limits.LSPSeconds, 0, "no limit"},
+		{"checkpoint_days", "days undo keeps a step that changed files", &tools.Limits.CheckpointDays, 0, "keep every step"},
+		{"checkpoint_file_mb", "largest file undo keeps; a bigger one is named in the undo preview", &tools.Limits.CheckpointFileMB, 0, "no limit"},
+		{"mcp_connect_seconds", "wait for an MCP server to connect", &mcpConnectSeconds, 0, "no limit"},
+		{"mcp_tool_seconds", "wait for one MCP tool call", &mcpToolSeconds, 0, "no limit"},
+		{"mcp_result_kb", "most of one MCP result kept", &mcpResultKB, 0, ""},
+		{"hook_seconds", "wait for one hook", &hookSeconds, 0, "no limit"},
+		{"notes_kb", "most of your /memory notes sent each turn (the newest are kept)", &notesKB, 0, ""},
+		{"instructions_kb", "most of your INSTRUCTIONS.md, a blueprint file or a skill read at once", &instructionsKB, 0, ""},
+		{"diff_kb", "most of the project diff shown at once", &diffKB, 0, ""},
+		{"log_mb", "size of mrcode.log before it rolls over", &logMB, 0, ""},
+		{"paste_fold_lines", "a paste with this many lines shows as one row (/open shows it); the model always gets it whole", &pasteFoldLines, 0, "never fold"},
+		{"image_kb", "largest image sent; a bigger one is made smaller first", &imageKB, 0, "send every image as it is"},
+		{"spend_limit_chat", "dollars one chat may spend on models (every call: main model, Coder, advisor, naming, summaries) before the work pauses and asks", &spendLimitChat, 0, "no limit"},
+		{"spend_limit_plan", "dollars one plan's work may spend on models before it pauses and asks", &spendLimitPlan, 0, "no limit"},
+		{"skills_kb", "most of the skills list sent each turn, one line a skill; the rest are named by where they come from and found with search", &skillsKB, 0, "list every skill"},
+	}
+	for i := range list {
+		list[i].start = *list[i].value
+	}
+	return list
+}()
+
+func settingsPath() string {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(config, "mrcode", "settings.json")
+}
+
+// loadSettings applies the owner's saved values. A key it does not know or a
+// value that cannot be used is named in the returned note, never dropped
+// silently.
+func loadSettings() string {
+	data, err := os.ReadFile(settingsPath())
+	if err != nil {
+		return ""
+	}
+	saved := map[string]int{}
+	if err := json.Unmarshal(data, &saved); err != nil {
+		return "settings.json could not be read: " + err.Error()
+	}
+	var problems []string
+	for key, value := range saved {
+		if err := setSetting(key, value); err != nil {
+			problems = append(problems, err.Error())
+		}
+	}
+	sort.Strings(problems)
+	return strings.Join(problems, "\n")
+}
+
+func findSetting(key string) *setting {
+	for i := range settings {
+		if settings[i].key == key {
+			return &settings[i]
+		}
+	}
+	return nil
+}
+
+func setSetting(key string, value int) error {
+	s := findSetting(key)
+	switch {
+	case s == nil:
+		return fmt.Errorf("%s is not a setting; /settings lists them", key)
+	case value < 0 || value == 0 && s.zero == "":
+		return fmt.Errorf("%s must be 1 or more", key)
+	}
+	*s.value = value
+	return nil
+}
+
+// saveSettings keeps only the values the owner changed.
+func saveSettings() error {
+	changed := map[string]int{}
+	for _, s := range settings {
+		if *s.value != s.start {
+			changed[s.key] = *s.value
+		}
+	}
+	data, _ := json.MarshalIndent(changed, "", "  ")
+	return writeState(settingsPath(), append(data, '\n'), false)
+}
+
+func settingsList() string {
+	var b strings.Builder
+	for _, s := range settings {
+		value := strconv.Itoa(*s.value)
+		if *s.value == 0 {
+			value = "0 (" + s.zero + ")"
+		}
+		if *s.value != s.start {
+			value += fmt.Sprintf(" · starts at %d", s.start)
+		}
+		fmt.Fprintf(&b, "%s = %s — %s", s.key, value, s.about)
+		if s.zero != "" && *s.value != 0 {
+			fmt.Fprintf(&b, "; 0 = %s", s.zero)
+		}
+		b.WriteString("\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// within bounds ctx by seconds; 0 sets no bound.
+func within(ctx context.Context, seconds int) (context.Context, context.CancelFunc) {
+	if seconds <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
+}

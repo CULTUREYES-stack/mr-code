@@ -33,7 +33,7 @@ func demoModel() model {
 	// that scrolls hides the very thing it is there to show.
 	m.blocks = []transcriptBlock{
 		{kind: "user", title: "You", body: "the discount is applied twice on the receipt", at: now.Add(-3 * time.Minute)},
-		{kind: "assistant", title: "Mr. Code", body: "The request is to fix a discount applied twice.\n\nI will read the total and the receipt first.", at: now.Add(-3 * time.Minute)},
+		{kind: "assistant", title: "Mr. Code", body: "Understanding: fix a discount applied twice.\n\nI will read the total and the receipt first.", at: now.Add(-3 * time.Minute)},
 		{kind: "tool", title: stepTitle("read_file", []byte(`{"path":"cart.go"}`)), toolState: "Done", body: "func Total(lines []Line) int", started: now.Add(-2 * time.Minute), ended: now.Add(-2 * time.Minute)},
 		{kind: "tool", title: stepTitle("run_command", []byte(`{"command":"go test ./..."}`)), toolState: "Failed",
 			detail: "$ go test ./...  failed", open: true,
@@ -42,11 +42,11 @@ func demoModel() model {
 		{kind: "assistant", title: "Mr. Code", body: "The test caught it: the discount is subtracted inside the loop. I will move it outside.", at: now.Add(-50 * time.Second)},
 	}
 	m.board = taskBoard{
-		Total: 4, Proven: 2, Pending: true, Next: "3 Apply the discount once",
+		Total: 4, Built: 2, Pending: true, Next: "3 Apply the discount once",
 		Rows: []taskRow{
-			{ID: "1", Name: "Read the cart", State: "proven", Passed: true, Check: "test -f cart.go"},
-			{ID: "2", Name: "Total the lines", State: "proven", Passed: true, Check: "go test -run TestTotal"},
-			{ID: "3", Name: "Apply the discount once", State: "pending", Note: "one subtraction, outside the loop", Check: "go test -run TestTotalAppliesDiscountOnce"},
+			{ID: "1", Name: "Read the cart", State: "built", Passed: true, Check: "test -f cart.go"},
+			{ID: "2", Name: "Total the lines", State: "built", Passed: true, Check: "go test -run TestTotal"},
+			{ID: "3", Name: "Apply the discount once", State: "open", Note: "one subtraction, outside the loop", Check: "go test -run TestTotalAppliesDiscountOnce"},
 			{ID: "4", Name: "Show the receipt", State: "waiting", Check: "go run . | grep -q Total"},
 		},
 	}

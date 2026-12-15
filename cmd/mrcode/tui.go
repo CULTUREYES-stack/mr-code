@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -12,7 +13,7 @@ var (
 	diffAddStyle  lipgloss.Style
 	diffDelStyle  lipgloss.Style
 	reversedStyle lipgloss.Style
-	tabActive     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("111"))
+	tabActive     lipgloss.Style
 	tabInactive   = mutedStyle
 )
 
@@ -38,52 +39,124 @@ func (m *model) approvalView(width int) string {
 		m.approvalOffset = min(m.approvalOffset, max(0, len(lines)-page))
 		start := m.approvalOffset
 		body := strings.Join(lines[start:min(len(lines), start+page)], "\n")
-		keys := m.questionInput.View() + "\n" + dimStyle.Render("Enter answers · Esc skips")
-		return screenBox(accentBold.Render("? Question")+"\n"+body+"\n"+keys, width, colAccent)
+		keys := m.questionInput.View() + "\n\n" + dimStyle.Render("  Enter answers · Esc skips")
+		return screenBox(assistantStyle.Render("? Mr. Code asks")+"\n\n"+body+"\n\n"+keys, width, colAccent)
 	}
 	prompt := ansi.Strip(m.pending.prompt)
 	if _, details, ok := strings.Cut(prompt, "\n"); ok {
 		prompt = details
 	}
-	lines := strings.Split(wrapANSI(prompt, max(1, width-6)), "\n")
-	page := max(1, m.height/2-3)
+	// A diff reads as its changed lines; git's own header lines are noise.
+	var kept []string
+	for _, line := range strings.Split(prompt, "\n") {
+		if strings.HasPrefix(line, "diff --git ") || strings.HasPrefix(line, "index ") || strings.HasPrefix(line, "--- a/") || strings.HasPrefix(line, "+++ b/") || line == "--- /dev/null" || line == "+++ /dev/null" {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	prompt = strings.Join(kept, "\n")
+
+	// The body reads as what will happen: the command or the file stands
+	// out, a diff is colored, and where it runs goes on one quiet line.
+	var body, where []string
+	for _, line := range strings.Split(prompt, "\n") {
+		switch {
+		case strings.HasPrefix(line, "Command: "):
+			body = append(body, accentBold.Render("$ "+strings.TrimPrefix(line, "Command: ")))
+		case strings.HasPrefix(line, "Path: "):
+			body = append(body, accentBold.Render("✎ "+strings.TrimPrefix(line, "Path: ")))
+		case strings.HasPrefix(line, "Working directory: "):
+			dir := strings.TrimPrefix(line, "Working directory: ")
+			if dir == m.root {
+				dir = filepath.Base(m.root)
+			}
+			where = append(where, "in "+dir)
+		case strings.HasPrefix(line, "Network: "):
+			where = append(where, "network "+strings.TrimPrefix(line, "Network: "))
+		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+			body = append(body, successStyle.Render(line))
+		case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
+			body = append(body, errorStyle.Render(line))
+		case strings.HasPrefix(line, "@@"):
+			body = append(body, dimStyle.Render(line))
+		default:
+			body = append(body, line)
+		}
+	}
+	lines := strings.Split(wrapANSI(strings.Join(body, "\n"), max(1, width-8)), "\n")
+	page := max(1, m.height/2-6)
 	m.approvalOffset = min(m.approvalOffset, max(0, len(lines)-page))
 	start := m.approvalOffset
 	end := min(len(lines), start+page)
+	for i := start; i < end; i++ {
+		lines[i] = "  " + lines[i]
+	}
 
-	// Build the approval card in clear sections: what, where, risk, and how to answer.
-	var facts []string
 	if (m.coderModel != "" || m.orchestraRole != "") && m.busy {
 		role, model := m.activeOrchestraRole()
-		facts = append(facts, accentStyle.Render("Actor")+dimStyle.Render("  "+role+" · "+ansi.Strip(model)))
+		where = append([]string{"asked by " + role + " · " + ansi.Strip(model)}, where...)
 	}
-	facts = append(facts, accentStyle.Render("Workspace")+dimStyle.Render("  "+ansi.Strip(m.root)))
-	if m.pending.scope != "" {
-		facts = append(facts, accentStyle.Render("Touches")+dimStyle.Render("  "+m.pending.scope))
+	if len(where) == 0 {
+		where = append(where, "in "+filepath.Base(m.root))
 	}
-	if m.pending.irreversible {
-		facts = append(facts, errorStyle.Render("⚠ Cannot be undone"))
-	} else if m.pending.tool == "edit file" {
-		facts = append(facts, dimStyle.Render("Undo: /undo"))
+	repeats := strings.Contains(prompt, "Command: "+m.pending.scope) || strings.Contains(prompt+"\n", "Path: "+m.pending.scope+"\n")
+	// A command is shown whole above; only a file's folder needs naming here.
+	if m.pending.scope != "" && m.pending.tool != "run command" && !repeats {
+		where = append(where, "touches "+m.pending.scope)
+	}
+	if m.pending.tool == "edit file" && !m.pending.irreversible {
+		where = append(where, "/undo takes it back")
 	}
 	if len(lines) > page {
-		facts = append(facts, dimStyle.Render(fmt.Sprintf("Lines %d–%d of %d   PgUp/PgDn", start+1, end, len(lines))))
+		where = append(where, fmt.Sprintf("lines %d–%d of %d · PgUp/PgDn", start+1, end, len(lines)))
 	}
 
-	// Primary action: [Y] Allow once. Secondary: [N] Decline. Optional: [A] Always allow (all projects).
-	keys := accentStyle.Render("[Y]") + " Allow once    " + dimStyle.Render("[Enter/N] Decline")
-	if m.pending.rule != "" {
-		keys += "\n" + accentStyle.Render("[A]") + " Always allow (" + m.pending.rule + ")   " + dimStyle.Render("saved to all projects")
+	labels := map[string]string{
+		"allow":   "Yes, once",
+		"session": "Yes, and allow " + ansi.Truncate(m.pending.rule, max(10, width-50), "…") + " for this session",
+		"always":  "Yes, and always allow " + ansi.Truncate(m.pending.rule, max(10, width-50), "…") + " in this project",
+		"decline": "No, and tell Mr. Code what to do instead",
 	}
-	title := assistantStyle.Render(m.pending.title())
-	card := strings.Join(append(append([]string{title}, lines[start:end]...), append(facts, keys)...), "\n")
-	return screenBox(card, width, colFaint)
+	question := "Go ahead?"
+	if m.pending.tool == normalizeTool(testWatchAction) {
+		question = "Accept these test changes?"
+		labels["allow"] = "Accept: the tests may stay as they are now"
+		labels["decline"] = "Send back: the model puts the tests back or fixes the code"
+	}
+	current := m.pending.highlighted()
+	var options []string
+	for i, choice := range m.pending.approvalChoices() {
+		number := fmt.Sprintf("%d. ", i+1)
+		line := "    " + dimStyle.Render(number) + labels[choice]
+		if choice == current {
+			line = "  " + accentStyle.Render("❯ "+number) + accentBold.Render(labels[choice])
+		}
+		options = append(options, line)
+	}
+
+	border, tag := colAccent, ""
+	if m.pending.tool == "edit file" {
+		tag = successStyle.Render("can be undone")
+	}
+	if m.pending.irreversible {
+		border, tag = colWarning, warningStyle.Bold(true).Render("⚠ cannot be undone")
+	}
+	title := assistantStyle.Render("● " + m.pending.title())
+	gap := max(1, width-6-lipgloss.Width(title)-lipgloss.Width(tag))
+	card := []string{title + strings.Repeat(" ", gap) + tag, ""}
+	card = append(card, lines[start:end]...)
+	card = append(card, "", "  "+dimStyle.Render(strings.Join(where, " · ")), "", "  "+question)
+	card = append(card, options...)
+	card = append(card, "", dimStyle.Render("  ↑↓ or 1–"+fmt.Sprint(len(options))+" · Enter confirms · Esc stops"))
+	return screenBox(strings.Join(card, "\n"), width, border)
 }
 
 // title names the step in plain words, so the owner knows what they are
 // approving without reading the whole body.
 func (a *approvalMsg) title() string {
 	switch a.tool {
+	case normalizeTool(testWatchAction):
+		return "Weaker tests"
 	case "edit file":
 		return "Change a file"
 	case "run command":

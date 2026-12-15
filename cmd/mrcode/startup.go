@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -22,7 +24,7 @@ import (
 )
 
 func run(args []string) error {
-	var resume, inline, trusted, gopls, jsonOut, sessionPicker, doctor bool
+	var resume, inline, trusted, jsonOut, sessionPicker, doctor bool
 	if len(args) > 1 && args[1] == "uninstall" {
 		var dryRun, purge bool
 		for _, arg := range args[2:] {
@@ -38,24 +40,24 @@ func run(args []string) error {
 		return uninstall(dryRun, purge)
 	}
 	var sandboxImage, execTask, directory string
-	// nextTask returns the first following argument that is not a flag, used as
-	// the task for run/-p/exec regardless of where other flags sit.
-	nextTask := func(from int) (string, int) {
-		for j := from; j < len(args); j++ {
-			if !strings.HasPrefix(args[j], "-") {
-				return args[j], j + 1
-			}
-		}
-		return "", from
-	}
+	// headless is run, -p or exec: the task is the first argument after it
+	// that is not a flag, wherever the flags are and whatever it says.
+	headless := ""
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
+		if headless != "" && !strings.HasPrefix(arg, "-") {
+			if execTask != "" {
+				return fmt.Errorf("mrcode %s takes one task; put all of it in quotes: mrcode %s \"task\"", headless, headless)
+			}
+			execTask = arg
+			continue
+		}
 		switch {
 		case arg == "version" || arg == "--version" || arg == "-v":
 			fmt.Printf("mrcode %s\n", version)
 			return nil
 		case arg == "help" || arg == "--help" || arg == "-h":
-			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n       mrcode --demo   shows the interface with a realistic job, no model needed\n-C opens a workspace folder. -c resumes its last conversation.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands in a local Docker image without network access.\n--trusted allows project edits and removes prompts for this launch.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
+			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c | -r] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n-C opens a workspace folder. -c resumes its last conversation; -r picks one.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands and a plan's checks in a local Docker image without network access.\n--trusted allows project edits and removes prompts for this launch.\nA headless run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, and 4 when a plan waits for your approval.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
 			return nil
 		case arg == "update":
 			output, err := installUpdate()
@@ -75,12 +77,7 @@ func run(args []string) error {
 			resume = true
 			sessionPicker = true
 		case arg == "exec", arg == "run", arg == "-p":
-			task, next := nextTask(i + 1)
-			if task == "" {
-				return fmt.Errorf("usage: mrcode %s \"task\"", arg)
-			}
-			execTask = task
-			i = next - 1
+			headless = arg
 		case strings.HasPrefix(arg, "--exec="):
 			execTask = arg[7:]
 		case arg == "--json":
@@ -97,10 +94,6 @@ func run(args []string) error {
 			inline = true
 		case arg == "--trusted":
 			trusted = true
-		case arg == "--sandbox":
-			os.Setenv("MRCODE_SANDBOX", "1")
-		case arg == "--gopls":
-			gopls = true
 		default:
 			if image, ok := strings.CutPrefix(arg, "--sandbox-image="); ok && image != "" {
 				sandboxImage = image
@@ -108,6 +101,9 @@ func run(args []string) error {
 			}
 			return fmt.Errorf("unknown command %q (try mrcode --help)", arg)
 		}
+	}
+	if headless != "" && execTask == "" {
+		return fmt.Errorf("usage: mrcode %s \"task\"", headless)
 	}
 	if !doctor && execTask == "" && (!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd()))) {
 		return errors.New("mrcode needs an interactive terminal; run it directly in your terminal, or use --exec=\"task\" for headless mode")
@@ -125,7 +121,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	m := model{streamQueue: make(chan tea.Msg, 128), root: root, status: "Ready", apiStatus: "Setup required", approvalQueue: make(chan approvalMsg), inline: inline}
+	m := model{streamQueue: make(chan tea.Msg, 128), spend: newSpendMeter(), textOnly: &sync.Map{}, root: root, status: "Ready", apiStatus: "Setup required", approvalQueue: make(chan approvalMsg), inline: inline}
 	var cancelMCP context.CancelFunc
 	m.mcpContext, cancelMCP = context.WithCancel(context.Background())
 	m.mcpClients = make(map[string]mcpConnection)
@@ -148,40 +144,45 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	markFolder(m.stateDir, root)
 	openLog(m.stateDir)
 	logEvent("session", "start "+root+" v"+version, nil)
 	if mode, err := os.ReadFile(filepath.Join(m.stateDir, "mode")); err == nil {
 		m.guided = string(mode) == "guided"
 	}
-	if tuiMode, err := os.ReadFile(filepath.Join(m.stateDir, "tui-mode")); err == nil {
-		m.inline = string(tuiMode) == "Scrollback"
-	}
-	if v, err := os.ReadFile(filepath.Join(m.stateDir, "auto-mode")); err == nil {
-		m.autoMode = strings.TrimSpace(string(v)) == "on"
-	}
+	m.inline = startsInline(inline, m.stateDir)
+	// Auto mode lasts one session; a file left by an older version is removed.
+	_ = os.Remove(filepath.Join(m.stateDir, "auto-mode"))
 	profile := m.startupProvider()
+	carried := carriedProvider != nil && (carriedProvider.Model != "" || carriedProvider.Key != "")
+	if carried {
+		profile = *carriedProvider
+	}
+	carriedProvider = nil
 	m.modelName, m.baseURL, m.apiKey, m.protocol = profile.Model, profile.BaseURL, profile.Key, profile.Protocol
 	m.reviewModel = profile.ReviewModel
 	m.judgeModels = strings.Fields(profile.Judges)
 	m.coderModel, m.specialists = profile.CoderModel, profile.Specialists
+	if carried {
+		_ = m.saveProvider()
+	}
 	if doctor {
 		fmt.Println(m.doctorReport())
 		return nil
 	}
-	_, err = os.Stat(filepath.Join(m.stateDir, "blueprint.md"))
-	m.blueprintLocked = err == nil
+	m.launch = homeRoot(root)
+	_, _, _, m.blueprintLocked = m.openPlan()
 	var trustedNow, decided bool
 	trustedNow, decided = m.trustProject()
 	m.projectTrusted = trustedNow
-	if !decided {
-		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Trust this project?", body: "Load this project's instruction files and hooks?\n  /trust yes    /trust no", open: true, at: time.Now()})
-	} else if !trustedNow {
-		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Project not trusted", body: "Not loading project instructions or hooks.  /trust yes to enable.", open: true, at: time.Now()})
-	}
-	if notice := m.hydrateHarness(); notice != "" {
-		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Harness", body: notice, open: true, at: time.Now()})
-	}
-	if resume {
+	if openedSession != "" {
+		name := openedSession
+		openedSession = ""
+		if err := m.resume(name); err != nil {
+			return err
+		}
+		m.continueOpened = true
+	} else if resume {
 		if sessionPicker {
 			sessions, err := m.savedSessions()
 			if err != nil || len(sessions) == 0 {
@@ -190,13 +191,28 @@ func run(args []string) error {
 				}
 				return errors.New("no saved sessions for this project")
 			}
-			m.enterPicker(5)
+			m.resumeMenu(sessions)
 		} else {
 			if err := m.resume(); err != nil {
+				// From home, -c continues where the last hand-over went.
+				if last, readErr := os.ReadFile(lastProjectFile()); m.launch && readErr == nil {
+					if info, statErr := os.Stat(string(last)); statErr == nil && info.IsDir() {
+						return projectSwitch{path: string(last), resume: true}
+					}
+				}
 				return err
 			}
 		}
 	}
+	// After any resume, which replaces the transcript, so the question stays.
+	if m.launch {
+		// Nothing is loaded from the home folder, so there is nothing to trust:
+		// no instruction files, hooks or project servers from it, ever.
+		m.projectTrusted = false
+	} else if !trustedNow && decided {
+		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Project not trusted", body: "Its hooks, skills and rules files are not used. /trust to change.", open: true, at: time.Now()})
+	}
+	askTrust := !m.launch && !decided
 	if m.modelName != "" || m.apiKey != "" || m.baseURL != openAIURL {
 		m.client, err = openai.New(openai.Config{BaseURL: m.baseURL, APIKey: m.apiKey, Model: m.modelName, Protocol: m.protocol})
 		if err != nil {
@@ -208,12 +224,19 @@ func run(args []string) error {
 	if data, err := os.ReadFile(filepath.Join(m.stateDir, "activity")); err == nil {
 		m.activityMode = strings.TrimSpace(string(data))
 	}
-	if data, err := os.ReadFile(filepath.Join(m.stateDir, "theme")); err == nil {
+	if data, err := os.ReadFile(themePath()); err == nil {
 		m.applyTheme(strings.TrimSpace(string(data)))
 	} else if !lipgloss.HasDarkBackground() {
 		m.applyTheme("light")
 	} else {
 		m.applyTheme("dark")
+	}
+	if settingsNote != "" {
+		m.addBlock("notice", "Settings", settingsNote)
+	}
+	if askTrust {
+		// The first question in a new project, as other agents ask it.
+		m.trustMenu()
 	}
 	m.refreshTranscript()
 	project, err := tools.NewProject(root, nil)
@@ -228,29 +251,42 @@ func run(args []string) error {
 		}
 	}
 	project.StateDir = m.stateDir
-	project.TrustedEdits = trusted
+	project.Launch = m.launch
+	if trusted {
+		m.permissionMode = "trusted"
+	}
 	project.SandboxImage = sandboxImage
-	project.GoNavigation = gopls
-	allTools := append(project.Tools(), conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }))
+	// An open plan's tasks show at once, on a fresh start as on a resume.
+	m.refreshBoard(context.Background())
+	allTools := append(project.Tools(), conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }), m.skillTool())
+	if m.launch {
+		// Only the main conversation can open a project; advisors and the
+		// Coder never get this tool.
+		m.openTool = openProjectTool(root, func(ctx context.Context, action, detail string) (bool, error) {
+			return project.ApproveCommand(ctx, action, detail)
+		}, func(path string, cont bool) { m.openAfterTurn, m.openContinue = path, cont })
+	}
 	registry, err := agent.NewToolRegistry(allTools...)
 	if err != nil {
 		return err
 	}
-	var readTools []agent.Tool
+	var talkTools []agent.Tool
 	for _, tool := range allTools {
-		switch tool.Spec().Name {
-		case "read_file", "search_files", "list_files", "project_map", "go_navigation", "search_conversation":
-			readTools = append(readTools, tool)
+		if readTools[tool.Spec().Name] {
+			talkTools = append(talkTools, tool)
 		}
 	}
-	m.reviewTools, err = agent.NewToolRegistry(readTools...)
+	m.workTool = m.startWorkTool(func() { m.workAfterTurn = true }, func() { m.reviewAfterTurn = true })
+	m.notify = func(text string) { m.streamQueue <- streamMsg{kind: "mrcode", text: text} }
+	m.showBoard = func(board taskBoard) { m.streamQueue <- boardMsg{board} }
+	m.reviewTools, err = agent.NewToolRegistry(talkTools...)
 	if err != nil {
 		return err
 	}
-	m.agent = &agent.Agent{Model: m.modelName, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnResponse: func() {
+	m.agent = &agent.Agent{Model: m.modelName, TextOnly: m.textOnly, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnThinking: func(s string) { m.streamQueue <- streamMsg{kind: "thinking", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnSummary: func(covered int) { m.streamQueue <- streamMsg{kind: "summary", text: strconv.Itoa(covered)} }, OnResponse: func() {
 		m.streamQueue <- streamMsg{kind: "response"}
-	}, OnRecovery: func() {
-		m.streamQueue <- streamMsg{kind: "recovery"}
+	}, OnRecovery: func(reason string) {
+		m.streamQueue <- streamMsg{kind: "recovery", text: reason}
 	}, OnRetry: func(reason string, attempt int) {
 		m.streamQueue <- streamMsg{kind: "retry", text: modelRetryMessage(reason, attempt)}
 	}, OnToolCall: func(c provider.ToolCall) {
@@ -272,50 +308,17 @@ func run(args []string) error {
 	if m.client != nil {
 		m.agent.Provider = m.client
 	}
-	project.ApproveCommand = func(ctx context.Context, action, detail string) (bool, error) {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		if allowed, found := m.checkRule(action, detail); found {
-			if allowed == "deny" {
-				return false, nil
-			}
-			return true, nil
-		}
-		if m.autoMode {
-			// Auto mode takes over approvals: the agent may start anything without
-			// asking. The owner sees the action in the transcript and can turn auto
-			// mode off with /auto off at any time.
-			logEvent("approval", "auto-approved "+action, nil)
-			return true, nil
-		}
-		req := approvalMsg{
-			prompt:       action + "\n" + detail,
-			answer:       make(chan bool, 1),
-			rule:         rulePattern(action, detail),
-			tool:         normalizeTool(action),
-			scope:        approvalScope(action, detail),
-			irreversible: isIrreversible(action, detail),
-		}
-		select {
-		case m.approvalQueue <- req:
-		case <-ctx.Done():
-			return false, ctx.Err()
-		}
-		select {
-		case ok := <-req.answer:
-			return ok, nil
-		case <-ctx.Done():
-			return false, ctx.Err()
-		}
-	}
+	project.ApproveCommand = m.approver(m.askOnScreen, func(string, string) {})
 	project.BeforeHook = func(ctx context.Context, command string) (bool, string) {
-		return m.runHook("before")
+		return m.runHook("before", "run command", command, "")
 	}
 	project.AfterHook = func(ctx context.Context, command, output string) {
-		m.runHook("after")
+		m.runHook("after", "run command", command, output)
 	}
 	if execTask != "" {
+		if m.launch {
+			return fmt.Errorf("%s is a launch folder, not a project. Run Mr. Code in the project's folder: mrcode -C <project folder> run \"task\"", root)
+		}
 		if m.modelName == "" {
 			return fmt.Errorf("headless mode requires a configured provider: set MR_CODE_BASE_URL, MR_CODE_MODEL, and MR_CODE_API_KEY")
 		}
@@ -326,91 +329,157 @@ func run(args []string) error {
 				}
 			}
 		}
-		project.TrustedEdits = trusted
+		if trusted {
+			m.permissionMode = "trusted"
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		var refused bool
-		if !trusted {
-			project.ApproveCommand = func(ctx context.Context, action, detail string) (bool, error) {
-				refused = true
-				emit(map[string]interface{}{"type": "refused", "action": action})
-				stop()
-				return false, nil
+		// The same decision as on screen; a step that would ask ends the
+		// run, since no one is there to answer.
+		project.ApproveCommand = m.approver(func(_ context.Context, action, detail string) (bool, error) {
+			refused = true
+			if action == testWatchAction {
+				m.notify(detail + "\nOnly you can accept this: open Mr. Code here with mrcode -c.")
 			}
-		} else {
-			project.ApproveCommand = func(ctx context.Context, action, detail string) (bool, error) {
-				return true, nil
-			}
-		}
+			emit(map[string]interface{}{"type": "refused", "action": action})
+			stop()
+			return false, nil
+		}, func(action, rule string) {
+			emit(map[string]interface{}{"type": "refused", "action": action, "rule": rule})
+		})
 		// Headless has no TUI consuming streamQueue, so bypass it: emit JSON
 		// events directly (or drop them) instead of blocking on the channel.
+		m.showBoard = nil
 		project.OnCommandOutput = func(output string) { emit(map[string]interface{}{"type": "output", "text": output}) }
+		m.notify = func(text string) {
+			if jsonOut {
+				emit(map[string]interface{}{"type": "mrcode", "text": text})
+			} else {
+				fmt.Fprintln(os.Stderr, "Mr. Code · "+text)
+			}
+		}
 		instructions, j, err := m.turnInstructions(ctx, nil, true)
 		if err != nil {
 			return err
 		}
-		work := *m.agent
-		if j == nil || len(j.Tasks) == 0 {
-			work.Checkpoint = func(messages []provider.Message) error { return m.saveSession(messages) }
+		// The same journey as the screen: the request is read first. Files
+		// change only in work on an approved plan, and that work starts only
+		// when the request asks for it, in any words.
+		drafting := j == nil || len(j.Tasks) == 0
+		var board taskBoard
+		if !drafting {
+			board, err = m.evaluateSpec(ctx, j.Spec)
+			if err != nil {
+				return err
+			}
+			drafting = !board.Pending
 		}
-		work.ContextBytes = contextBudgetBytes
-		work.Instructions = instructions + "\n\nExecute this task directly: " + execTask
-		work.OnReset, work.OnResponse = nil, nil
-		work.OnRecovery = func() { emit(map[string]interface{}{"type": "recovery"}) }
-		work.OnRetry = func(reason string, attempt int) {
-			if jsonOut {
-				emit(map[string]interface{}{"type": "retry", "reason": reason, "attempt": attempt})
-			} else {
-				fmt.Fprintln(os.Stderr, modelRetryMessage(reason, attempt))
+		activeRole, activeModel := "Main", "Main"
+		wire := func(a *agent.Agent) {
+			a.Checkpoint = func(messages []provider.Message) error { return m.saveSession(messages) }
+			a.ContextBytes = m.contextBytes(a.Model)
+			a.SessionID = m.conversationID
+			a.SpendOK = m.spendOK
+			m.spend.follow(m.sessionPath, "")
+			offScreen(a)
+			a.OnRecovery = func(reason string) {
+				if jsonOut {
+					emit(map[string]interface{}{"type": "recovery", "reason": reason})
+				} else {
+					fmt.Fprintln(os.Stderr, "Mr. Code · "+reason)
+				}
+			}
+			a.OnRetry = func(reason string, attempt int) {
+				if jsonOut {
+					emit(map[string]interface{}{"type": "retry", "reason": reason, "attempt": attempt})
+				} else {
+					fmt.Fprintln(os.Stderr, modelRetryMessage(reason, attempt))
+				}
+			}
+			a.OnText = func(s string) { emit(map[string]interface{}{"type": "text", "text": s}) }
+			a.OnToolCall = func(c provider.ToolCall) {
+				// A headless run must leave the same record as an interactive one,
+				// or nobody can say afterwards what actually ran.
+				logEvent("tool", "start "+c.Name, nil)
+				emit(map[string]interface{}{"type": "tool_call", "name": c.Name, "role": activeRole, "model": activeModel, "folder": m.root})
+			}
+			a.OnToolResult = func(c provider.ToolCall, r agent.ToolResult, e error) {
+				ev := map[string]interface{}{"type": "tool_result", "name": c.Name, "role": activeRole, "model": activeModel, "folder": m.root}
+				switch {
+				case e != nil:
+					ev["error"] = e.Error()
+					logEvent("tool", "fail "+c.Name, e)
+				case r.IsError:
+					ev["error"] = r.Content
+					logEvent("tool", "fail "+c.Name, nil)
+				default:
+					ev["result"] = r.Content
+					logEvent("tool", "done "+c.Name, nil)
+				}
+				emit(ev)
 			}
 		}
-		history, guard, err := m.prepareProjectFlow(&work, j, m.messages, false)
-		if err != nil {
+		events := func(a *agent.Agent) func(agent.JudgeEvent) {
+			return func(event agent.JudgeEvent) {
+				activeRole, activeModel = "Main", a.Model
+				if event.Role != "" && (event.Kind == "start" || event.Kind == "verify") {
+					activeRole, activeModel = event.Role, event.Model
+				}
+				if jsonOut {
+					kind := "advisor"
+					if event.Role != "" {
+						kind = "role"
+					}
+					emit(map[string]interface{}{"type": kind, "role": event.Role, "model": event.Model, "folder": m.root, "state": event.Kind, "text": event.Text})
+				} else {
+					role := event.Role
+					if role == "" {
+						role = "Advisor"
+					}
+					fmt.Fprintf(os.Stderr, "%s %s · %s\n", role, event.Model, event.Text)
+				}
+			}
+		}
+		work := *m.agent
+		wire(&work)
+		execTask = m.attachRefs(execTask)
+		if work.Images = m.imagesIn(execTask); len(work.Images) > 0 && !m.modelReadsImages() {
+			return fmt.Errorf("%s cannot read images; set MR_CODE_MODEL to a model that can", m.modelName)
+		}
+		activeModel = work.Model
+		work.Instructions = instructions + readingRule
+		proposed, startWork, state := 0, false, "Plan drafted"
+		tools := []agent.Tool{m.proposePlanTool(func(tasks int) { proposed = tasks }), m.startWorkTool(func() { startWork = true }, func() {
+			if card, waiting := m.waitingDraft(); waiting {
+				proposed, state = len(card.Tasks), "Plan not started"
+			}
+		})}
+		for _, spec := range m.reviewTools.Specs() {
+			tools = append(tools, m.reviewTools.Lookup(spec.Name))
+		}
+		if drafting {
+			work.Instructions += "\n\nNo approved plan has open work. Files change only in work on an approved plan. Read the project with the read-only tools and answer. When the owner's request needs changes, send the plan with propose_plan, written in the format below." + planFormat
+		} else {
+			work.Instructions += "\n\nThe open plan's proof now: " + board.Summary() + "\n" + board.Details + "\nFiles change only in work on that plan. When the owner asks, in any words, for its work to start or continue, call start_work. Otherwise read the project with the read-only tools and answer. When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below." + planFormat
+		}
+		if work.Tools, err = agent.NewToolRegistry(tools...); err != nil {
 			return err
 		}
-		defer guard.Close()
-		activeRole, activeModel := "Main", work.Model
-		work.OnText = func(s string) { emit(map[string]interface{}{"type": "text", "text": s}) }
-		work.OnToolCall = func(c provider.ToolCall) {
-			// A headless run must leave the same record as an interactive one,
-			// or nobody can say afterwards what actually ran.
-			logEvent("tool", "start "+c.Name, nil)
-			emit(map[string]interface{}{"type": "tool_call", "name": c.Name, "role": activeRole, "model": activeModel, "folder": m.root})
+		turn, err := m.runOrchestra(ctx, &work, m.messages, execTask, events(&work))
+		if err == nil && startWork {
+			flow := *m.agent
+			wire(&flow)
+			activeModel = flow.Model
+			flow.Instructions = instructions
+			history, guard, flowErr := m.prepareProjectFlow(&flow, j, turn.Messages)
+			if flowErr != nil {
+				return flowErr
+			}
+			defer guard.Close()
+			turn, err = m.runOrchestra(ctx, &flow, history, agent.NotePrefix+"The owner asked for the work on the approved plan. Continue from the proof board.", events(&flow))
+			work = flow
 		}
-		work.OnToolResult = func(c provider.ToolCall, r agent.ToolResult, e error) {
-			ev := map[string]interface{}{"type": "tool_result", "name": c.Name, "role": activeRole, "model": activeModel, "folder": m.root}
-			switch {
-			case e != nil:
-				ev["error"] = e.Error()
-				logEvent("tool", "fail "+c.Name, e)
-			case r.IsError:
-				ev["error"] = r.Content
-				logEvent("tool", "fail "+c.Name, nil)
-			default:
-				ev["result"] = r.Content
-				logEvent("tool", "done "+c.Name, nil)
-			}
-			emit(ev)
-		}
-		turn, err := m.runWithTeam(ctx, &work, history, execTask, func(event agent.JudgeEvent) {
-			activeRole, activeModel = "Main", work.Model
-			if event.Role != "" && (event.Kind == "start" || event.Kind == "verify") {
-				activeRole, activeModel = event.Role, event.Model
-			}
-			if jsonOut {
-				kind := "advisor"
-				if event.Role != "" {
-					kind = "role"
-				}
-				emit(map[string]interface{}{"type": kind, "role": event.Role, "model": event.Model, "folder": m.root, "state": event.Kind, "text": event.Text})
-			} else {
-				role := event.Role
-				if role == "" {
-					role = "Advisor"
-				}
-				fmt.Fprintf(os.Stderr, "%s %s · %s\n", role, event.Model, event.Text)
-			}
-		})
 		if work.Drive {
 			proof, _ := m.finishPlan(ctx, j, &turn, &err)
 			if jsonOut {
@@ -421,7 +490,11 @@ func run(args []string) error {
 		}
 		logEvent("turn", fmt.Sprintf("done tools=%d err=%v", turn.ToolCalls, err), err)
 		if refused {
-			fmt.Fprintln(os.Stderr, "mrcode: a step required approval and was refused (not trusted)")
+			how := "Run it with --trusted to allow project edits and commands for this run, or open Mr. Code here to approve each step."
+			if trusted {
+				how = "It is one that always asks you. Open Mr. Code here with mrcode -c to decide."
+			}
+			fmt.Fprintln(os.Stderr, "mrcode: a step needed your approval, and a headless run cannot ask. "+how)
 			os.Exit(2)
 		}
 		if err != nil {
@@ -435,6 +508,20 @@ func run(args []string) error {
 		if turn.NeedsOwner {
 			fmt.Fprintln(os.Stderr, turn.Messages[len(turn.Messages)-1].Content)
 			os.Exit(1)
+		}
+		if proposed > 0 {
+			body, _ := os.ReadFile(m.sessionPath + ".draft.md")
+			note := fmt.Sprintf("%s · %s. Nothing was changed. The plan waits for your approval: open Mr. Code here with mrcode -c and approve it in the plan card, and the work starts. After that, mrcode -p \"continue\" runs the work headless.", state, tasksWord(proposed))
+			if jsonOut {
+				emit(map[string]interface{}{"type": "plan", "plan": string(body), "tasks": proposed, "status": note})
+			} else {
+				if turn.AssistantText != "" {
+					fmt.Println(turn.AssistantText)
+				}
+				fmt.Println(string(body))
+			}
+			fmt.Fprintln(os.Stderr, note)
+			os.Exit(4)
 		}
 		if jsonOut {
 			data, _ := json.Marshal(map[string]interface{}{
@@ -462,8 +549,10 @@ func run(args []string) error {
 			return "", ctx.Err()
 		}
 	}
-	opts := []tea.ProgramOption{withTerminalInput()}
-	if !inline {
+	loadAlerts()
+	applyNoColor()
+	opts := []tea.ProgramOption{withTerminalInput(), tea.WithReportFocus()}
+	if !m.inline {
 		opts = append(opts, tea.WithAltScreen())
 	}
 	m.mouseOn = initialMouseOn(m.stateDir)
@@ -476,9 +565,83 @@ func run(args []string) error {
 		m.cancelTurn()
 	}
 	if err == nil && m.nextProject != "" {
-		return projectSwitch{m.nextProject}
+		if m.launch {
+			_ = writeState(lastProjectFile(), []byte(m.nextProject), false)
+		}
+		return projectSwitch{path: m.nextProject, session: m.openSession, provider: providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol,
+			ReviewModel: m.reviewModel, Judges: strings.Join(m.judgeModels, "\n"), CoderModel: m.coderModel, Specialists: m.specialists}}
 	}
 	return err
+}
+
+type askFunc func(ctx context.Context, action, detail string) (bool, error)
+
+// approver is the one decision every gated step passes, on screen and in a
+// run without one: the owner's before hook, then their rules and permission
+// level, then ask. refused hears a step stopped without asking, and by what.
+func (m *model) approver(ask askFunc, refused func(action, rule string)) askFunc {
+	return func(ctx context.Context, action, detail string) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		// Every gated step but a command (edits, web pages, MCP) passes the
+		// owner's before hook here; commands pass it where they run.
+		if normalizeTool(action) != normalizeTool("run command") {
+			if ok, said := m.runHook("before", action, detail, ""); !ok {
+				if m.notify != nil {
+					m.notify("Your before hook stopped " + action + ": " + strings.TrimSpace(said))
+				}
+				refused(action, "hook")
+				return false, nil
+			}
+		}
+		switch m.decide(action, detail) {
+		case "deny":
+			refused(action, "deny")
+			return false, nil
+		case "allow":
+			return true, nil
+		}
+		return ask(ctx, action, detail)
+	}
+}
+
+// askOnScreen puts a step to the owner in the window and waits for the answer.
+func (m *model) askOnScreen(ctx context.Context, action, detail string) (bool, error) {
+	rules, ruleName := ruleScope(action, detail)
+	req := approvalMsg{
+		rules:        rules,
+		rule:         ruleName,
+		prompt:       action + "\n" + detail,
+		answer:       make(chan bool, 1),
+		tool:         normalizeTool(action),
+		scope:        approvalScope(action, detail),
+		irreversible: isIrreversible(action, detail),
+	}
+	select {
+	case m.approvalQueue <- req:
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	select {
+	case ok := <-req.answer:
+		return ok, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+// offScreen stops an agent reporting to the screen's queue, which nothing
+// reads in a run without one.
+func offScreen(a *agent.Agent) {
+	a.OnThinking, a.OnSummary, a.OnReset, a.OnResponse = nil, nil, nil, nil
+}
+
+// startsInline reports whether a launch keeps the terminal's own scrollback:
+// --inline, else what /tui saved for this project.
+func startsInline(flag bool, stateDir string) bool {
+	saved, _ := os.ReadFile(filepath.Join(stateDir, "tui-mode"))
+	return flag || string(saved) == "Scrollback"
 }
 
 // initialMouseOn reports whether a launch will capture the mouse: on unless the

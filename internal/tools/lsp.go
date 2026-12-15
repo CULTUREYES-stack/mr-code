@@ -26,6 +26,16 @@ type lspClient struct {
 	reader *bufio.Reader
 	mu     sync.Mutex
 	nextID int
+	// asking holds one request at a time; opened is each file's version.
+	asking sync.Mutex
+	opened map[string]int
+}
+
+// languageServers keeps each started server running for the session, so a
+// call does not wait for a cold start every time.
+var languageServers struct {
+	sync.Mutex
+	running map[string]*lspClient
 }
 
 type lspLocation struct {
@@ -38,8 +48,9 @@ type lspLocation struct {
 	} `json:"range"`
 }
 
-func newLSPClient(ctx context.Context, args []string, rootPath string, languageID string, filePath string, content []byte) (*lspClient, error) {
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+func newLSPClient(ctx context.Context, args []string, rootPath string) (*lspClient, error) {
+	// The server lives past this call; it ends with the session.
+	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env = CommandEnv(os.Environ())
 	cmd.Dir = rootPath
 	stdin, err := cmd.StdinPipe()
@@ -54,8 +65,8 @@ func newLSPClient(ctx context.Context, args []string, rootPath string, languageI
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	c := &lspClient{cmd: cmd, stdin: stdin, reader: bufio.NewReaderSize(stdout, 1<<20)}
-	rootURI := "file://" + rootPath
+	c := &lspClient{cmd: cmd, stdin: stdin, reader: bufio.NewReaderSize(stdout, 1<<20), opened: map[string]int{}}
+	rootURI := fileURI(rootPath)
 	initParams := map[string]any{
 		"processId": os.Getpid(),
 		"rootUri":   rootURI,
@@ -66,21 +77,45 @@ func newLSPClient(ctx context.Context, args []string, rootPath string, languageI
 			},
 		},
 	}
-	if _, err := c.request("initialize", initParams); err != nil {
+	if _, err := c.ask(ctx, "initialize", initParams); err != nil {
 		c.close()
 		return nil, err
 	}
 	_ = c.notify("initialized", map[string]any{})
-	fileURI := "file://" + filePath
-	_ = c.notify("textDocument/didOpen", map[string]any{
-		"textDocument": map[string]any{
-			"uri":        fileURI,
-			"languageId": languageID,
-			"version":    1,
-			"text":       string(content),
-		},
-	})
 	return c, nil
+}
+
+// show gives the server the file's current text.
+func (c *lspClient) show(path, languageID string, content []byte) {
+	version := c.opened[path] + 1
+	c.opened[path] = version
+	if version == 1 {
+		_ = c.notify("textDocument/didOpen", map[string]any{"textDocument": map[string]any{
+			"uri": fileURI(path), "languageId": languageID, "version": version, "text": string(content)}})
+		return
+	}
+	_ = c.notify("textDocument/didChange", map[string]any{
+		"textDocument":   map[string]any{"uri": fileURI(path), "version": version},
+		"contentChanges": []any{map[string]any{"text": string(content)}}})
+}
+
+// ask sends one request and waits for its answer until ctx ends.
+func (c *lspClient) ask(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	type answer struct {
+		raw json.RawMessage
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		raw, err := c.request(method, params)
+		done <- answer{raw, err}
+	}()
+	select {
+	case a := <-done:
+		return a.raw, a.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (c *lspClient) writeMsg(v any) error {
@@ -205,26 +240,49 @@ func (p *Project) lspNavigate(ctx context.Context, path, kind string, line, colu
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(Limits.LSPSeconds)*time.Second)
 	defer cancel()
-	client, err := newLSPClient(ctx, args, p.Root, languageID, resolved, content)
-	if err != nil {
-		return "", err
+	key := args[0] + "\x00" + p.Root
+	languageServers.Lock()
+	client := languageServers.running[key]
+	if client == nil {
+		client, err = newLSPClient(ctx, args, p.Root)
+		if err != nil {
+			languageServers.Unlock()
+			return "", err
+		}
+		if languageServers.running == nil {
+			languageServers.running = map[string]*lspClient{}
+		}
+		languageServers.running[key] = client
 	}
-	defer client.close()
+	languageServers.Unlock()
+	client.asking.Lock()
+	defer client.asking.Unlock()
+	// A server that stops answering is closed and started fresh next time.
+	drop := func() {
+		languageServers.Lock()
+		if languageServers.running[key] == client {
+			delete(languageServers.running, key)
+		}
+		languageServers.Unlock()
+		go client.close()
+	}
+	client.show(resolved, languageID, content)
 	method := "textDocument/definition"
 	if kind == "references" {
 		method = "textDocument/references"
 	}
 	params := map[string]any{
-		"textDocument": map[string]any{"uri": "file://" + resolved},
+		"textDocument": map[string]any{"uri": fileURI(resolved)},
 		"position":     map[string]any{"line": line - 1, "character": column - 1},
 	}
 	if kind == "references" {
 		params["context"] = map[string]any{"includeDeclaration": true}
 	}
-	raw, err := client.request(method, params)
+	raw, err := client.ask(ctx, method, params)
 	if err != nil {
+		drop()
 		return "", err
 	}
 	locs := parseLocations(raw)
@@ -237,11 +295,14 @@ func (p *Project) lspNavigate(ctx context.Context, path, kind string, line, colu
 			break
 		}
 		file := strings.TrimPrefix(loc.URI, "file://")
-		if rel, err := filepath.Rel(p.Root, file); err == nil {
-			file = rel
-		}
 		if u, err := url.PathUnescape(file); err == nil {
 			file = u
+		}
+		if resolved, err := filepath.EvalSymlinks(file); err == nil {
+			file = resolved
+		}
+		if rel, err := filepath.Rel(p.Root, file); err == nil && filepath.IsLocal(rel) {
+			file = rel
 		}
 		out = append(out, fmt.Sprintf("%s:%d:%d", file, loc.Range.Start.Line+1, loc.Range.Start.Character+1))
 	}
@@ -288,4 +349,23 @@ func parseLocations(raw json.RawMessage) []lspLocation {
 		}
 	}
 	return out
+}
+
+// fileURI is the file URL of a path, escaped, so a path with spaces or other
+// marks reaches the language server intact.
+func fileURI(path string) string {
+	return (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
+}
+
+// installedLanguageServers names the languages whose server is installed.
+func installedLanguageServers() []string {
+	var found []string
+	for _, server := range []struct{ name, language string }{
+		{"gopls", "Go"}, {"pyright-langserver", "Python"}, {"typescript-language-server", "TypeScript and JavaScript"}, {"rust-analyzer", "Rust"},
+	} {
+		if _, err := exec.LookPath(server.name); err == nil {
+			found = append(found, server.language)
+		}
+	}
+	return found
 }

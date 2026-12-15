@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"testing"
 	"time"
@@ -80,11 +81,11 @@ func TestPlanReviewLeavesResponseInChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.specCard, m.draftReady = &card, true
-	if view := m.View(); !strings.Contains(view, "receipt calculation") || !strings.Contains(view, "click to review") {
+	if view := m.View(); !strings.Contains(view, "receipt calculation") || !strings.Contains(view, "/plan review") {
 		t.Fatalf("plan readiness hid the conversation: %s", view)
 	}
 	m.runCommand("/plan review")
-	if view := m.View(); !strings.Contains(view, "receipt calculation") || !strings.Contains(view, "Spec ready") ||
+	if view := m.View(); !strings.Contains(view, "receipt calculation") || !strings.Contains(view, "Approve this plan?") ||
 		m.transcriptViewport(m.panel()).Height < 5 ||
 		len(strings.Split(view, "\n")) > m.height {
 		t.Fatalf("plan review replaced chat or overflowed: %s", view)
@@ -185,5 +186,19 @@ func TestOrchestraShowsWhichModelActedInWhichFolder(t *testing.T) {
 	m.Update(streamMsg{kind: "tool", call: provider.ToolCall{ID: "proof", Name: "run_command", Arguments: []byte(`{"command":"test -f answer.txt"}`)}})
 	if actor := m.blocks[len(m.blocks)-1].actor; !strings.Contains(actor, "Main · provider/main") {
 		t.Fatalf("verification attributed to the wrong model: %q", actor)
+	}
+}
+
+// The check being run shows exactly as written, alone and in a team.
+func TestTheCheckBeingRunShowsExactly(t *testing.T) {
+	for _, check := range []string{"test ! -e __pycache__", "set -e\ntest ! -e tests/__pycache__"} {
+		m := testModel()
+		m.width, m.height = 100, 40
+		m.Update(streamMsg{kind: "mrcode", text: checkingLine("1", check)})
+		m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Mr. Code", Kind: "verify", Text: checkingLine("2", check)}})
+		m.refreshTranscript()
+		if got := strings.Count(ansi.Strip(m.transcript), "__pycache__"); got != 2 {
+			t.Fatalf("%q showed __pycache__ %d times of 2:\n%s", check, got, ansi.Strip(m.transcript))
+		}
 	}
 }

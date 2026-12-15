@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -30,26 +32,82 @@ var mcpAlias = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)
 var mcpToolChar = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// mcpPreset is a curated MCP server the owner can connect to without knowing its URL.
+// mcpPreset is a known MCP server the owner can connect by name alone.
 type mcpPreset struct {
-	Name, URL, Description string
+	Name, Description string
+	mcpProfile
 }
 
 var mcpPresets = []mcpPreset{
-	{"fetch", "https://mcp.fetch.ai/sse", "Fetch web pages and search the internet"},
-	{"filesystem", "", "Local file system access (stdio)"},
-	{"github", "https://api.github.com/mcp", "GitHub issues, PRs, and repository data"},
-	{"postgres", "", "PostgreSQL database access (stdio)"},
-	{"sqlite", "", "SQLite database access (stdio)"},
-	{"memory", "", "Persistent knowledge graph (stdio)"},
-	{"puppeteer", "", "Browser automation (stdio)"},
-	{"sequential-thinking", "", "Structured problem-solving (stdio)"},
+	{"github", "GitHub issues, pull requests and repositories; set GITHUB_TOKEN first", mcpProfile{URL: "https://api.githubcopilot.com/mcp/", TokenEnv: "GITHUB_TOKEN"}},
+	{"context7", "Current documentation for libraries and frameworks", mcpProfile{URL: "https://mcp.context7.com/mcp"}},
+	{"playwright", "Drive a real browser to open and test web pages", mcpProfile{Command: []string{"npx", "-y", "@playwright/mcp@latest"}}},
+	{"memory", "A knowledge graph the model keeps notes in", mcpProfile{Command: []string{"npx", "-y", "@modelcontextprotocol/server-memory"}}},
+	{"sequential-thinking", "Step-by-step problem solving", mcpProfile{Command: []string{"npx", "-y", "@modelcontextprotocol/server-sequential-thinking"}}},
+}
+
+func presetMCP(name string) (mcpPreset, bool) {
+	for _, preset := range mcpPresets {
+		if preset.Name == name {
+			return preset, true
+		}
+	}
+	return mcpPreset{}, false
 }
 
 type mcpProfile struct {
 	URL      string   `json:"url,omitempty"`
 	TokenEnv string   `json:"token_env,omitempty"`
 	Command  []string `json:"command,omitempty"`
+	// Env is the server's own settings from the config it came from. Values
+	// may name a variable as ${NAME}. It is read from that config at each
+	// connect and never copied into Mr. Code's files.
+	Env map[string]string `json:"-"`
+	// Source is the config file a discovered server came from.
+	Source string `json:"source,omitempty"`
+	// Off marks a saved server the owner disconnected, so it does not start
+	// with the project.
+	Off bool `json:"off,omitempty"`
+	// Transport is "sse" for a server on the older SSE protocol.
+	Transport string `json:"transport,omitempty"`
+	// Needs names settings the server reads from the owner's environment;
+	// a name ending in "?" is optional.
+	Needs []string `json:"needs,omitempty"`
+	// browser lets a sign-in open the browser: true when the owner connects,
+	// false when servers start with the project.
+	browser bool
+}
+
+// where says plainly what a server is: the program it runs or the site it
+// reaches.
+func (p mcpProfile) where() string {
+	if len(p.Command) != 0 {
+		return "runs " + strings.Join(p.Command, " ")
+	}
+	if endpoint, err := url.Parse(p.URL); err == nil && endpoint.Hostname() != "" {
+		return endpoint.Scheme + "://" + endpoint.Host
+	}
+	return p.URL
+}
+
+var mcpVariable = regexp.MustCompile(`\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// expandMCP fills ${NAME} from the environment. A name that is not set is
+// reported, so a server never starts with a blank setting.
+func expandMCP(value string) (string, error) {
+	var missing string
+	out := mcpVariable.ReplaceAllStringFunc(value, func(ref string) string {
+		name := mcpVariable.FindStringSubmatch(ref)[1]
+		v, ok := os.LookupEnv(name)
+		if !ok && missing == "" {
+			missing = name
+		}
+		return v
+	})
+	if missing != "" {
+		return "", errors.New("set " + missing + " in your environment; this server's config uses it")
+	}
+	return out, nil
 }
 
 type mcpConnection struct {
@@ -65,10 +123,10 @@ type mcpConnection struct {
 
 // mcpResource is a read-only data source an MCP server exposes.
 type mcpResource struct {
-	URI        string `json:"uri"`
-	Name       string `json:"name"`
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
-	MimeType   string `json:"mimeType,omitempty"`
+	MimeType    string `json:"mimeType,omitempty"`
 }
 
 // mcpPrompt is a prompt template an MCP server exposes.
@@ -100,20 +158,23 @@ func (d *mcpDiagnostics) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (d *mcpDiagnostics) awsError() error {
+// said is the last thing a local server wrote before it failed, which
+// usually names the cause (a missing login, a bad setting).
+func (d *mcpDiagnostics) said() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	log := strings.ToLower(d.tail)
-	switch {
-	case strings.Contains(log, "loginrefreshrequired"):
-		return errors.New("AWS sign-in expired. Run aws login for the server's AWS profile, then reconnect.")
-	case strings.Contains(log, "unauthorizedssotokenerror"):
-		return errors.New("AWS SSO sign-in expired. Run aws sso login for the server's AWS profile, then reconnect.")
-	case strings.Contains(log, "noregionerror"):
-		return errors.New("The server's AWS profile has no region. Set its AWS region, then reconnect.")
-	default:
-		return nil
+	var lines []string
+	for _, line := range strings.Split(ansi.Strip(d.tail), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
 	}
+	lines = lines[max(0, len(lines)-3):]
+	text := strings.Join(lines, "\n")
+	if len(text) > 600 {
+		text = text[len(text)-600:]
+	}
+	return text
 }
 
 func (token mcpBearer) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -129,11 +190,6 @@ func (token mcpBearer) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (m *model) mcpNotice(title, body string) {
-	if m.modelPickerStage == 4 {
-		m.extensionDetail = title + "\n" + body
-		m.extensionOffset = 0
-		return
-	}
 	m.addBlock("notice", title, body)
 }
 
@@ -185,8 +241,8 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 	}
 	if len(parts) > 1 {
 		switch parts[1] {
-		case "connect", "auth", "stdio", "disconnect", "resources", "prompts", "read", "prompt":
-			if m.mcpPending {
+		case "connect", "trust", "add", "auth", "stdio", "disconnect", "resources", "prompts", "read", "prompt":
+			if m.mcpPending > 0 {
 				m.mcpNotice("MCP servers", "A connection is still being set up. Browse or inspect servers while it finishes.")
 				return nil
 			}
@@ -196,81 +252,45 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 			}
 		}
 	}
+	// The public MCP Registry: search it, and add a server from it.
+	if len(parts) > 2 && parts[1] == "search" {
+		query := strings.Join(parts[2:], " ")
+		m.mcpNotice("MCP Registry", "Searching for "+query+"…")
+		return func() tea.Msg {
+			servers, err := searchRegistry(m.mcpContext, query)
+			return registryMsg{query: query, servers: servers, err: err}
+		}
+	}
+	if len(parts) == 3 && parts[1] == "add" {
+		name := parts[2]
+		return func() tea.Msg {
+			servers, err := searchRegistry(m.mcpContext, name)
+			return registryMsg{servers: servers, add: name, err: err}
+		}
+	}
 	dir := filepath.Join(m.stateDir, "mcps")
 	home, _ := os.UserHomeDir()
 	configDir, _ := os.UserConfigDir()
 	discovered := discoverMCP(m.root, home, configDir)
 	if len(parts) == 1 || (len(parts) >= 2 && (parts[1] == "list" || parts[1] == "browse")) {
-		var lines []string
-		var choices []extensionChoice
-		seen := make(map[string]bool)
-		filter := ""
-		if len(parts) > 2 {
-			filter = strings.ToLower(strings.Join(parts[2:], " "))
+		if len(parts) == 1 || parts[1] == "browse" {
+			m.mcpMenu()
+			return nil
 		}
-		files, err := os.ReadDir(dir)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		// /mcp list [words] prints the same servers the list shows.
+		entries, err := m.mcpEntries()
+		if err != nil {
 			m.mcpNotice("MCP servers", err.Error())
 			return nil
 		}
-		for _, file := range files {
-			name := strings.TrimSuffix(file.Name(), ".json")
-			if !mcpAlias.MatchString(name) || !file.Type().IsRegular() || !strings.HasSuffix(file.Name(), ".json") {
-				continue
+		filter := strings.ToLower(strings.Join(parts[2:], " "))
+		var lines []string
+		for _, entry := range entries {
+			if line := entry.name + " · " + entry.detail; strings.Contains(strings.ToLower(line), filter) {
+				lines = append(lines, line)
 			}
-			seen[name] = true
-			if !strings.Contains(name, filter) {
-				continue
-			}
-			status, action := "disconnected", "/mcps connect "+name
-			if server, ok := m.mcpClients[name]; ok {
-				status = fmt.Sprintf("connected · %d tools", len(server.tools))
-				action = "/mcps disconnect " + name
-			}
-			lines = append(lines, name+" · "+status)
-			choices = append(choices, extensionChoice{name, status, action})
 		}
-		for name, server := range discovered {
-			if seen[name] || !strings.Contains(strings.ToLower(name+" "+server.source), filter) {
-				continue
-			}
-			status, action := "discovered", "/mcps connect "+name
-			if server.unsupported {
-				status, action = "enter the server URL", "/mcps connect "+name+" "
-				if len(server.Command) != 0 {
-					status, action = "enter a local command", "/mcps stdio "+name+" "
-				}
-			} else if server.authRequired {
-				status, action = "enter a token environment variable", "/mcps auth "+name+" "
-			}
-			detail := status + " · " + server.source
-			lines = append(lines, name+" · "+detail)
-			choices = append(choices, extensionChoice{name, detail, action})
-		}
-		for _, preset := range mcpPresets {
-			if seen[preset.Name] || !strings.Contains(strings.ToLower(preset.Name+" "+preset.Description), filter) {
-				continue
-			}
-			status, action := "preset", "/mcps connect "+preset.Name+" "
-			if preset.URL != "" {
-				status = "preset · " + preset.URL
-			} else {
-				status = "preset · stdio"
-			}
-			lines = append(lines, preset.Name+" · "+status+" · "+preset.Description)
-			choices = append(choices, extensionChoice{preset.Name, status, action})
-		}
-		if len(parts) == 1 || parts[1] == "browse" {
-			sort.Slice(choices, func(i, j int) bool { return choices[i].name < choices[j].name })
-			m.extensionChoices = choices
-			if m.modelPickerStage == 4 {
-				m.modelPickerIndex = min(m.modelPickerIndex, max(0, len(m.extensionRows())-1))
-				return nil
-			}
-			return m.enterPicker(4)
-		}
-		sort.Strings(lines)
-		lines = append(lines, "", "/mcps show <name>", "/mcps connect <name> [URL [TOKEN_ENV]]", "/mcps auth <name> <TOKEN_ENV>", "/mcps stdio <name> [\"command\",\"arg\"]", "/mcps resources <name>", "/mcps prompts <name>", "/mcps read <name> <uri>", "/mcps prompt <name> <prompt> [key=value...]", "/mcps presets", "/mcps disconnect <name>")
+		lines = append(lines, "", "/mcp opens these as a list: pick one to connect it, see its tools, or disconnect it.")
 		m.mcpNotice("MCP servers", strings.Join(lines, "\n"))
 		return nil
 	}
@@ -314,37 +334,55 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		for qualified := range server.labels {
 			delete(m.mcpLabels, qualified)
 		}
-		m.mcpNotice("MCP servers", name+" disconnected.")
-		if m.modelPickerStage == 4 {
-			m.mcpCommand("/mcps browse")
+		// A disconnected server stays off when the project opens again.
+		if saved, err := os.ReadFile(path); err == nil {
+			var off mcpProfile
+			if json.Unmarshal(saved, &off) == nil {
+				off.Off = true
+				if data, err := json.MarshalIndent(off, "", "  "); err == nil {
+					_ = writeState(path, data, false)
+				}
+			}
 		}
+		m.mcpNotice("MCP servers", name+" disconnected. It stays off until you connect it again.")
 		return func() tea.Msg { _ = server.session.Close(); return nil }
-	case parts[1] == "connect" && len(parts) == 3, parts[1] == "auth" && len(parts) == 4:
+	case parts[1] == "connect" && len(parts) == 3, parts[1] == "trust" && len(parts) == 3, parts[1] == "auth" && len(parts) == 4:
 		data, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			server, ok := discovered[name]
+			if preset, known := presetMCP(name); !ok && known {
+				profile = preset.mcpProfile
+				break
+			}
 			if !ok {
-				m.mcpNotice("MCP servers", "No saved or installed server named "+name+".")
-				return nil
-			}
-			if server.unsupported {
-				setup := "/mcps connect " + name + " <Streamable HTTP URL> [TOKEN_ENV]"
-				if len(server.Command) != 0 {
-					setup = "/mcps stdio " + name + " [\"command\",\"arg\"]"
-				}
-				m.mcpNotice("MCP servers", name+" needs explicit configuration. Use "+setup+". Source: "+server.source)
-				return nil
-			}
-			if server.authRequired && parts[1] != "auth" {
-				m.mcpNotice("MCP servers", name+" has separate authentication. Use /mcps auth "+name+" <TOKEN_ENV> to supply a token for Mr. Code.")
+				m.mcpNotice("MCP servers", "No saved, installed or preset server named "+name+". /mcps lists them.")
 				return nil
 			}
 			profile = server.mcpProfile
+			// A project's own config can start any program, so the owner
+			// sees what it runs and says yes once, as in other agents.
+			if inside(m.root, server.source) && len(profile.Command) != 0 && parts[1] != "trust" {
+				settings := ""
+				if len(profile.Env) != 0 {
+					var names []string
+					for key := range profile.Env {
+						names = append(names, key)
+					}
+					sort.Strings(names)
+					settings = "\nWith settings: " + strings.Join(names, ", ")
+				}
+				m.mcpNotice("Trust this project's server?", name+" comes from this project's "+server.source+" and "+profile.where()+"."+settings+"\nStart only servers you trust. /mcps trust "+name+" starts it and remembers it for this project.")
+				return nil
+			}
 			m.mcpNotice("MCP servers", "Using "+name+" from "+server.source+".")
 		} else if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &profile) != nil {
 			m.mcpNotice("MCP servers", "Saved server configuration is unavailable. Specify its URL or stdio command.")
 			return nil
+		} else if profile, err = savedMCP(profile, name, discovered); err != nil {
+			m.mcpNotice("MCP servers", name+" · "+err.Error())
+			return nil
 		}
+		profile.Off = false
 		if parts[1] == "auth" {
 			if profile.URL == "" {
 				m.mcpNotice("MCP servers", "Set local server credentials in that server's environment.")
@@ -434,23 +472,14 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 			m.mcpNotice("MCP servers", err.Error())
 			return nil
 		}
-		m.mcpNotice("MCP prompt · "+parts[2]+" · "+parts[3], text)
-		return nil
+		// A prompt is a message the owner sends, so it goes to the model.
+		return m.queueEnter(strings.TrimSpace(text))
 	case parts[1] == "presets" && len(parts) == 2:
 		var lines []string
 		for _, p := range mcpPresets {
-			line := "- " + p.Name
-			if p.Description != "" {
-				line += " — " + p.Description
-			}
-			if p.URL != "" {
-				line += " · " + p.URL
-			} else {
-				line += " · stdio"
-			}
-			lines = append(lines, line)
+			lines = append(lines, "- "+p.Name+": "+p.Description+" ("+p.where()+")")
 		}
-		m.mcpNotice("MCP presets", "Curated servers you can connect to:\n"+strings.Join(lines, "\n"))
+		m.mcpNotice("MCP presets", "Known servers; connect one with /mcps connect <name>:\n"+strings.Join(lines, "\n"))
 		return nil
 	default:
 		m.mcpNotice("MCP servers", "Use /mcps to list commands.")
@@ -460,8 +489,9 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		m.mcpNotice("MCP servers", "Disconnect "+name+" before reconnecting it.")
 		return nil
 	}
-	m.mcpPending = true
-	message := "Connecting " + name + "…"
+	m.mcpPending++
+	profile.browser = true
+	message := "Connecting " + name + " (" + profile.where() + ")…"
 	if m.busy {
 		message += " Its tools will be available on the next turn."
 	}
@@ -472,8 +502,14 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 	result := mcpResult{name: name}
 	token := ""
+	// ${NAME} is filled here only; the saved profile keeps the reference.
+	address, err := expandMCP(profile.URL)
+	if err != nil {
+		result.err = err
+		return result
+	}
 	if profile.URL != "" && len(profile.Command) == 0 {
-		endpoint, err := url.Parse(profile.URL)
+		endpoint, err := url.Parse(address)
 		if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" ||
 			(endpoint.Scheme != "https" && !(endpoint.Scheme == "http" && (endpoint.Hostname() == "localhost" || endpoint.Hostname() == "127.0.0.1" || endpoint.Hostname() == "::1"))) {
 			result.err = errors.New("use an HTTPS MCP URL, or HTTP on localhost, without credentials or query parameters")
@@ -494,32 +530,72 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 		result.err = errors.New("configure either a Streamable HTTP URL or a stdio command")
 		return result
 	}
-	ctx, cancel := context.WithTimeout(m.mcpContext, 15*time.Second)
+	command := make([]string, len(profile.Command))
+	for i, arg := range profile.Command {
+		if command[i], err = expandMCP(arg); err != nil {
+			result.err = err
+			return result
+		}
+	}
+	var env []string
+	for _, need := range profile.Needs {
+		key, optional := strings.CutSuffix(need, "?")
+		value, ok := os.LookupEnv(key)
+		if !ok && !optional {
+			result.err = errors.New("set " + key + " in your environment first; this server needs it")
+			return result
+		}
+		if ok && envName.MatchString(key) {
+			env = append(env, key+"="+value)
+		}
+	}
+	for key, value := range profile.Env {
+		if value, err = expandMCP(value); err != nil {
+			result.err = err
+			return result
+		}
+		if envName.MatchString(key) {
+			env = append(env, key+"="+value)
+		}
+	}
+	// A remote server without a token may ask the person to sign in.
+	var signIn auth.OAuthHandler
+	wait := time.Duration(mcpConnectSeconds) * time.Second
+	if profile.URL != "" && profile.TokenEnv == "" {
+		if signIn, err = m.mcpSignIn(name, address, profile.browser); err != nil {
+			result.err = err
+			return result
+		}
+		if profile.browser {
+			wait = 6 * time.Minute
+		}
+	}
+	ctx, cancel := within(m.mcpContext, int(wait/time.Second))
 	defer cancel()
 	client := mcp.NewClient(&mcp.Implementation{Name: "Mr. Code", Version: version}, &mcp.ClientOptions{Capabilities: &mcp.ClientCapabilities{}})
 	var session *mcp.ClientSession
-	var err error
+	said := ""
 	for _, protocol := range []string{"", "2025-06-18"} {
 		var transport mcp.Transport
 		var diagnostic mcpDiagnostics
-		if profile.URL != "" {
+		httpClient := &http.Client{Timeout: 45 * time.Second, Transport: mcpBearer(token), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		if profile.URL != "" && profile.Transport == "sse" {
+			transport = &mcp.SSEClientTransport{Endpoint: address, HTTPClient: &http.Client{Transport: mcpBearer(token)}}
+		} else if profile.URL != "" {
 			transport = &mcp.StreamableClientTransport{
-				Endpoint: profile.URL, DisableStandaloneSSE: true, MaxEventSize: 1 << 20,
-				HTTPClient: &http.Client{Timeout: 45 * time.Second, Transport: mcpBearer(token), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+				Endpoint: address, DisableStandaloneSSE: true, MaxEventSize: 1 << 20,
+				HTTPClient: httpClient, OAuthHandler: signIn,
 			}
 		} else {
-			cmd := exec.CommandContext(m.mcpContext, profile.Command[0], profile.Command[1:]...)
+			cmd := exec.CommandContext(m.mcpContext, command[0], command[1:]...)
 			cmd.Dir = m.root
-			cmd.Env = tools.CommandEnv(os.Environ())
+			cmd.Env = append(tools.CommandEnv(os.Environ()), env...)
 			cmd.Stderr = &diagnostic
 			transport = &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second, MaxLineLength: 1 << 20}
 		}
 		session, err = client.Connect(ctx, transport, &mcp.ClientSessionOptions{ProtocolVersion: protocol})
 		if err != nil {
-			if cause := diagnostic.awsError(); cause != nil {
-				err = cause
-				break
-			}
+			said = diagnostic.said()
 		}
 		var rpcErr *jsonrpc.Error
 		if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInvalidParams {
@@ -528,6 +604,9 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 	}
 	if err != nil {
 		result.err = mcpError(err, token)
+		if said != "" {
+			result.err = errors.New(result.err.Error() + "\nThe server said: " + said)
+		}
 		return result
 	}
 	connection := mcpConnection{profile: profile, session: session, labels: make(map[string]string)}
@@ -567,7 +646,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 				if err := ctx.Err(); err != nil {
 					return agent.ToolResult{}, err
 				}
-				ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+				ctx, cancel := within(ctx, mcpToolSeconds)
 				defer cancel()
 				call, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool.Name, Arguments: args})
 				if err != nil {
@@ -589,8 +668,8 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 				if token != "" {
 					text = strings.ReplaceAll(text, token, "[redacted]")
 				}
-				if len(text) > 64<<10 {
-					text = text[:64<<10] + "\n[MCP result truncated]"
+				if len(text) > mcpResultKB<<10 {
+					text = text[:mcpResultKB<<10] + "\n[MCP result truncated; mcp_result_kb in /settings]"
 				}
 				if text == "" {
 					text = "MCP tool returned no text or structured result."
@@ -604,6 +683,10 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 		return result
 	}
 	connection.resources, connection.prompts, _ = loadMCPExtras(session, ctx)
+	if len(connection.resources) > 0 {
+		connection.tools = append(connection.tools, m.mcpResourceTool(name, session, connection.resources))
+		connection.labels["mcp_"+mcpToolChar.ReplaceAllString(name, "_")+"_read_resource"] = name + " · read resource"
+	}
 	result.connection = connection
 	return result
 }
@@ -619,10 +702,10 @@ func loadMCPExtras(session *mcp.ClientSession, ctx context.Context) ([]mcpResour
 			break
 		}
 		resources = append(resources, mcpResource{
-			URI:          res.URI,
-			Name:         res.Name,
-			Description:  res.Description,
-			MimeType:     res.MIMEType,
+			URI:         res.URI,
+			Name:        res.Name,
+			Description: res.Description,
+			MimeType:    res.MIMEType,
 		})
 	}
 	var prompts []mcpPrompt
@@ -643,21 +726,65 @@ func (m *model) listMCPResources(name string) ([]mcpResource, error) {
 	if !ok || server.session == nil {
 		return nil, errors.New(name + " is not connected")
 	}
-	ctx, cancel := context.WithTimeout(m.mcpContext, 15*time.Second)
+	ctx, cancel := within(m.mcpContext, mcpConnectSeconds)
 	defer cancel()
 	var out []mcpResource
 	for res, err := range server.session.Resources(ctx, nil) {
 		if err != nil {
 			return out, mcpError(err, "")
 		}
-	out = append(out, mcpResource{
-		URI:        res.URI,
-		Name:       res.Name,
-		Description: res.Description,
-		MimeType:   res.MIMEType,
-	})
+		out = append(out, mcpResource{
+			URI:         res.URI,
+			Name:        res.Name,
+			Description: res.Description,
+			MimeType:    res.MIMEType,
+		})
 	}
 	return out, nil
+}
+
+// mcpResourceTool lets the model read the resources a server offers, such as
+// documents or database tables, with the same approval as its tools.
+func (m *model) mcpResourceTool(name string, session *mcp.ClientSession, resources []mcpResource) agent.Tool {
+	var listed []string
+	for _, r := range resources[:min(len(resources), 30)] {
+		line := r.URI
+		if r.Name != "" {
+			line += " (" + r.Name + ")"
+		}
+		listed = append(listed, line)
+	}
+	description := "Read a resource from the " + name + " MCP server by its URI. Resources: " + strings.Join(listed, "; ")
+	if len(resources) > 30 {
+		description += fmt.Sprintf("; and %d more", len(resources)-30)
+	}
+	return agent.ToolFunc{
+		ToolSpec: provider.ToolSpec{Name: "mcp_" + mcpToolChar.ReplaceAllString(name, "_") + "_read_resource", Description: description, Parameters: map[string]any{"type": "object", "properties": map[string]any{"uri": map[string]any{"type": "string"}}, "required": []string{"uri"}}},
+		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
+			var a struct{ URI string }
+			if json.Unmarshal(args, &a) != nil || a.URI == "" {
+				return agent.ToolResult{}, errors.New("uri is required")
+			}
+			if m.project.ApproveCommand == nil {
+				return agent.ToolResult{}, errors.New("MCP reads require owner approval")
+			}
+			ok, err := m.project.ApproveCommand(ctx, "MCP · "+name+" · read resource", a.URI)
+			if err != nil {
+				return agent.ToolResult{}, err
+			}
+			if !ok {
+				return agent.ToolResult{Content: "Owner denied the MCP read.", IsError: true}, nil
+			}
+			text, err := readResource(ctx, session, a.URI)
+			if err != nil {
+				return agent.ToolResult{Content: err.Error(), IsError: true}, nil
+			}
+			if len(text) > mcpResultKB<<10 {
+				text = text[:mcpResultKB<<10] + "\n[MCP resource truncated; mcp_result_kb in /settings]"
+			}
+			return agent.ToolResult{Content: text}, nil
+		},
+	}
 }
 
 // readMCPResource reads a single MCP resource by URI.
@@ -666,9 +793,15 @@ func (m *model) readMCPResource(name, uri string) (string, error) {
 	if !ok || server.session == nil {
 		return "", errors.New(name + " is not connected")
 	}
-	ctx, cancel := context.WithTimeout(m.mcpContext, 30*time.Second)
+	ctx, cancel := within(m.mcpContext, mcpConnectSeconds)
 	defer cancel()
-	result, err := server.session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+	return readResource(ctx, server.session, uri)
+}
+
+func readResource(ctx context.Context, session *mcp.ClientSession, uri string) (string, error) {
+	ctx, cancel := within(ctx, mcpConnectSeconds)
+	defer cancel()
+	result, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
 	if err != nil {
 		return "", mcpError(err, "")
 	}
@@ -691,7 +824,7 @@ func (m *model) listMCPPrompts(name string) ([]mcpPrompt, error) {
 	if !ok || server.session == nil {
 		return nil, errors.New(name + " is not connected")
 	}
-	ctx, cancel := context.WithTimeout(m.mcpContext, 15*time.Second)
+	ctx, cancel := within(m.mcpContext, mcpConnectSeconds)
 	defer cancel()
 	var out []mcpPrompt
 	for prompt, err := range server.session.Prompts(ctx, nil) {
@@ -709,7 +842,7 @@ func (m *model) getMCPPrompt(name, promptName string, args map[string]string) (s
 	if !ok || server.session == nil {
 		return "", errors.New(name + " is not connected")
 	}
-	ctx, cancel := context.WithTimeout(m.mcpContext, 30*time.Second)
+	ctx, cancel := within(m.mcpContext, mcpConnectSeconds)
 	defer cancel()
 	params := &mcp.GetPromptParams{Name: promptName, Arguments: args}
 	result, err := server.session.GetPrompt(ctx, params)
@@ -743,4 +876,74 @@ func (m *model) mcpDisplay(name string) string {
 		return label
 	}
 	return name
+}
+
+// savedMCP brings a saved server up to date: one found in another config is
+// read from that config again, so its settings never live in Mr. Code's files.
+// A changed command or address is not started.
+func savedMCP(profile mcpProfile, name string, discovered map[string]discoveredMCP) (mcpProfile, error) {
+	if profile.Source == "" {
+		return profile, nil
+	}
+	server, ok := discovered[name]
+	if !ok || server.source != profile.Source {
+		return profile, errors.New("is no longer in " + profile.Source)
+	}
+	fresh := server.mcpProfile
+	// The owner approved the command or address they connected; a config
+	// edited since then starts nothing until they connect it again.
+	if !slices.Equal(fresh.Command, profile.Command) || fresh.URL != profile.URL {
+		return profile, errors.New("changed in " + profile.Source + " since you connected it, so it did not start; connect it again from /mcp to use it as it is now")
+	}
+	fresh.Source, fresh.Off = profile.Source, profile.Off
+	if profile.TokenEnv != "" {
+		fresh.TokenEnv = profile.TokenEnv
+	}
+	return fresh, nil
+}
+
+// inside reports whether path is in folder.
+func inside(folder, path string) bool {
+	rel, err := filepath.Rel(folder, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// reconnectMCP starts the project's saved servers when it opens, as other
+// agents do; one the owner disconnected stays off.
+func (m *model) reconnectMCP() tea.Cmd {
+	if m.stateDir == "" || m.launch || m.mcpContext == nil {
+		return nil
+	}
+	files, err := os.ReadDir(filepath.Join(m.stateDir, "mcps"))
+	if err != nil {
+		return nil
+	}
+	home, _ := os.UserHomeDir()
+	configDir, _ := os.UserConfigDir()
+	discovered := discoverMCP(m.root, home, configDir)
+	var starts []tea.Cmd
+	var names []string
+	for _, file := range files {
+		name := strings.TrimSuffix(file.Name(), ".json")
+		if !mcpAlias.MatchString(name) || !strings.HasSuffix(file.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(m.stateDir, "mcps", file.Name()))
+		var profile mcpProfile
+		if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &profile) != nil || profile.Off {
+			continue
+		}
+		if profile, err = savedMCP(profile, name, discovered); err != nil {
+			m.mcpNotice("MCP servers", name+" · "+err.Error())
+			continue
+		}
+		m.mcpPending++
+		names = append(names, name)
+		starts = append(starts, func() tea.Msg { return m.connectMCP(name, profile) })
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	m.mcpNotice("MCP servers", "Starting "+strings.Join(names, ", ")+"…")
+	return tea.Batch(starts...)
 }

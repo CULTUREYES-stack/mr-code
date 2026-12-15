@@ -1,0 +1,498 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// The lists the commands open. Each pick runs the same code the typed form
+// runs, so a list and a typed command can never differ.
+
+func (m *model) settingsMenu() {
+	permission := permissionLabel(m.permissionMode)
+	activity := m.activityMode
+	if activity == "" {
+		activity = "normal"
+	}
+	mouse := "off"
+	if m.mouseOn {
+		mouse = "on"
+	}
+	modelName := m.modelName
+	if modelName == "" {
+		modelName = "none yet"
+	}
+	items := []menuItem{
+		{label: "Model", detail: modelName, pick: func(m *model) tea.Cmd { return m.enterPicker(1) }},
+		{label: "Permissions", detail: permission, pick: func(m *model) tea.Cmd { m.permissionsMenu(); return nil }},
+		{label: "Saved approval rules", detail: fmt.Sprintf("%d", len(m.loadRules())), pick: func(m *model) tea.Cmd { m.rulesMenu(); return nil }},
+		{label: "Theme", detail: m.themeName, pick: func(m *model) tea.Cmd { m.themeMenu(); return nil }},
+		{label: "Mouse", detail: mouse, pick: func(m *model) tea.Cmd { m.mouseMenu(); return nil }},
+		{label: "Tool detail", detail: activity, pick: func(m *model) tea.Cmd { m.activityMenu(); return nil }},
+		{label: "Alerts", detail: alertMode, pick: func(m *model) tea.Cmd { m.alertsMenu(); return nil }},
+	}
+	for i := range settings {
+		s := &settings[i]
+		value := strconv.Itoa(*s.value)
+		if *s.value == 0 {
+			value = s.zero
+		}
+		items = append(items, menuItem{label: s.key + " = " + value, detail: s.about, pick: func(m *model) tea.Cmd { m.settingMenu(s); return nil }})
+	}
+	m.openMenu("Settings", items)
+}
+
+// settingMenu offers values around the current one; a typed number is used
+// as it is.
+func (m *model) settingMenu(s *setting) {
+	choices := map[int]bool{*s.value: true, s.start: true}
+	if s.start <= 10 {
+		for _, v := range []int{1, 2, 3, 5, 10, 20} {
+			choices[v] = true
+		}
+	} else {
+		for _, v := range []int{s.start / 4, s.start / 2, s.start * 2, s.start * 4, s.start * 8} {
+			choices[max(1, v)] = true
+		}
+	}
+	if s.zero != "" {
+		choices[0] = true
+	}
+	var values []int
+	for v := range choices {
+		values = append(values, v)
+	}
+	sort.Ints(values)
+	set := func(m *model, v int) tea.Cmd {
+		m.handleSettings([]string{"/settings", s.key, strconv.Itoa(v)})
+		return nil
+	}
+	var items []menuItem
+	for _, v := range values {
+		label := strconv.Itoa(v)
+		detail := ""
+		switch {
+		case v == 0:
+			label = "0 — " + s.zero
+		case v == s.start:
+			detail = "where Mr. Code starts"
+		}
+		value := v
+		items = append(items, menuItem{label: label, detail: detail, current: v == *s.value, pick: func(m *model) tea.Cmd { return set(m, value) }})
+	}
+	m.openMenu(s.key+" — "+s.about, items).number = set
+}
+
+func (m *model) permissionsMenu() {
+	mode := func(name string) func(m *model) tea.Cmd {
+		return func(m *model) tea.Cmd { m.handleAuto([]string{"/permissions", name}); return nil }
+	}
+	m.openMenu("Permissions for this session", []menuItem{
+		{label: "Ask each time", detail: "every change and command waits for your answer", current: m.permissionMode == "", pick: mode("ask")},
+		{label: "Allow file changes", detail: "edits go ahead; commands still ask", current: m.permissionMode == "edits", pick: mode("edits")},
+		{label: "Allow everything that can be undone", detail: "a push, a deletion, a publish and connected tools (MCP) still ask", current: m.permissionMode == "auto", pick: mode("auto")},
+		{label: "Trusted: every step goes ahead", detail: "your never-allow rules still refuse; rules-file changes and weaker tests still ask", current: m.permissionMode == "trusted", pick: mode("trusted")},
+		{label: "Commands…", detail: "for each command: ask each time, always allow, or never allow", pick: func(m *model) tea.Cmd { m.commandsMenu(); return nil }},
+		{label: "Saved approval rules…", detail: "see or remove what you allowed before", pick: func(m *model) tea.Cmd { m.rulesMenu(); return nil }},
+		{label: "Where Mr. Code can reach", detail: "files, commands and sandbox", pick: func(m *model) tea.Cmd { m.permissionFacts(); return nil }},
+	})
+}
+
+func (m *model) rulesMenu() {
+	var items []menuItem
+	for _, r := range m.loadRules() {
+		rule := r
+		where := "this project"
+		if rule.Global {
+			where = "every project"
+		}
+		shown := oneLine(rule.Pattern)
+		items = append(items, menuItem{label: rule.Action + " · " + rule.Tool + " · " + shown, detail: where, pick: func(m *model) tea.Cmd {
+			m.confirmMenu("Remove this rule? "+rule.Tool+" · "+shown+" — Mr. Code asks again next time", "Remove it", "Keep it", func(m *model) {
+				if m.removeRule(rule.Tool, rule.Pattern) {
+					m.addBlock("notice", "Rule removed", rule.Tool+" · "+shown+" — Mr. Code asks again next time.")
+				}
+			})
+			return nil
+		}})
+	}
+	if len(items) == 0 {
+		items = append(items, menuItem{label: "No saved rules", detail: "answer \"always allow\" in an approval to save one"})
+	}
+	m.openMenu("Saved approval rules", items)
+}
+
+func (m *model) themeMenu() {
+	var items []menuItem
+	for _, t := range themes {
+		name := t.name
+		items = append(items, menuItem{label: name, current: name == m.themeName, pick: func(m *model) tea.Cmd { m.handleTheme("/theme " + name); return nil }})
+	}
+	m.openMenu("Theme", items)
+}
+
+func (m *model) mouseMenu() {
+	m.openMenu("Mouse", []menuItem{
+		{label: "On", detail: "scroll, click rows, select text with Shift held", current: m.mouseOn, pick: func(m *model) tea.Cmd { m.handleMouse("/mouse on"); return nil }},
+		{label: "Off", detail: "the terminal's own scrolling and selection", current: !m.mouseOn, pick: func(m *model) tea.Cmd { m.handleMouse("/mouse off"); return nil }},
+	})
+}
+
+func (m *model) activityMenu() {
+	current := m.activityMode
+	if current == "" {
+		current = "normal"
+	}
+	var items []menuItem
+	for _, choice := range []struct{ name, about string }{
+		{"compact", "one line per group of steps"},
+		{"normal", "each step on its own line"},
+		{"full", "each step with its output"},
+	} {
+		name := choice.name
+		items = append(items, menuItem{label: name, detail: choice.about, current: name == current, pick: func(m *model) tea.Cmd { m.handleActivity("/activity " + name); return nil }})
+	}
+	m.openMenu("Tool detail", items)
+}
+
+func (m *model) modeMenu() {
+	m.openMenu("Working mode", []menuItem{
+		{label: "Developer", detail: "your messages go straight to work", current: !m.guided, pick: func(m *model) tea.Cmd { m.handleMode([]string{"/mode", "developer"}); return nil }},
+		{label: "Guided", detail: "talk an idea through with read-only tools first", current: m.guided, pick: func(m *model) tea.Cmd { m.handleMode([]string{"/mode", "guided"}); return nil }},
+	})
+}
+
+// confirmMenu asks yes or no from a list; the yes item names what happens.
+func (m *model) confirmMenu(title, yes, no string, run func(m *model)) {
+	// No is highlighted first; nothing is marked as already chosen.
+	m.openMenu(title, []menuItem{
+		{label: yes, pick: func(m *model) tea.Cmd { run(m); return nil }},
+		{label: no, pick: func(m *model) tea.Cmd { return nil }},
+	}).index = 1
+}
+
+// rewindMenu shows the latest file edit and offers to restore it.
+func (m *model) rewindMenu(redo bool) {
+	word, command := "Undo", "/undo"
+	if redo {
+		word, command = "Redo", "/redo"
+	}
+	if m.project == nil {
+		m.addBlock("notice", "File history", "No project is open yet, so there is no step to take back or redo.")
+		return
+	}
+	preview, id, err := m.project.RewindPreview(redo)
+	if err != nil || id == "" {
+		if err == nil {
+			err = fmt.Errorf("no step has changed files yet")
+		}
+		m.addBlock("notice", "File history", err.Error())
+		return
+	}
+	m.addBlock("notice", "File history", preview)
+	m.confirmMenu(word+" this step?", word+" it", "Keep the files as they are", func(m *model) { m.runCommand(command + " " + id) })
+}
+
+func (m *model) rewindChoices() {
+	m.openMenu("Rewind", []menuItem{
+		{label: "Rewind the chat", detail: "your last message comes back as a draft; files stay", pick: func(m *model) tea.Cmd { m.handleRewind([]string{"/rewind", "chat"}); return nil }},
+		{label: "Undo the last step that changed files", detail: "an edit, a command or a git step; shows it first", pick: func(m *model) tea.Cmd { m.rewindMenu(false); return nil }},
+		{label: "Redo what was undone", detail: "shows it first", pick: func(m *model) tea.Cmd { m.rewindMenu(true); return nil }},
+		{label: "Clear the undo history", detail: m.undoHistorySize(), pick: func(m *model) tea.Cmd {
+			m.confirmMenu("Clear the undo history?", "Clear it", "Keep it", func(m *model) {
+				guard, err := m.lockWork()
+				if err == nil {
+					defer guard.Close()
+					err = m.project.ClearCheckpoints()
+				}
+				if err != nil {
+					m.addBlock("notice", "Undo history", err.Error())
+					return
+				}
+				m.addBlock("notice", "Undo history", "Cleared. Undo starts again from the next step.")
+			})
+			return nil
+		}},
+	})
+}
+
+func (m *model) undoHistorySize() string {
+	if m.project == nil {
+		return "no project is open"
+	}
+	steps, size := m.project.CheckpointUsage()
+	return fmt.Sprintf("%d steps · %s; files stay as they are", steps, humanSize(size))
+}
+
+func (m *model) trustMenu() {
+	m.openMenu("Trust this project?", []menuItem{
+		{label: "Trust it", detail: "its hooks and skills run; its rules files are read, and each plan quotes the ones you agree to", current: m.projectTrusted, pick: func(m *model) tea.Cmd { m.handleTrust("/trust yes"); return nil }},
+		{label: "Do not trust it", detail: "hooks, skills and rules files stay unread", current: !m.projectTrusted, pick: func(m *model) tea.Cmd { m.handleTrust("/trust no"); return nil }},
+	})
+}
+
+func (m *model) memoryMenu() {
+	m.openMenu("Notes for this project", []menuItem{
+		{label: "Show my notes", pick: func(m *model) tea.Cmd { m.handleMemory("/memory show"); return nil }},
+		{label: "Add a note", detail: "write it, then Enter", pick: func(m *model) tea.Cmd {
+			m.input.SetValue("/memory add ")
+			m.input.CursorEnd()
+			return nil
+		}},
+	})
+}
+
+func (m *model) instructionsMenu() {
+	items := []menuItem{{label: "Propose a cleanup", detail: "reads them and suggests; changes nothing", pick: func(m *model) tea.Cmd { return m.doctorOrganize() }}}
+	for _, key := range []string{"shared", "AGENTS.md", "CLAUDE.md", "GEMINI.md"} {
+		if info, err := os.Stat(instructionPath(m, key)); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		name := key
+		items = append(items, menuItem{label: "Remove " + instructionPath(m, name) + "…", pick: func(m *model) tea.Cmd {
+			m.confirmMenu("Remove "+instructionPath(m, name)+"? Project files and the plan stay.", "Remove it", "Keep it", func(m *model) {
+				m.handleInstructions([]string{"/instructions", "remove", name})
+				m.handleInstructions([]string{"/instructions", "remove", name, "confirm"})
+			})
+			return nil
+		}})
+	}
+	m.openMenu("Instructions", items)
+}
+
+func (m *model) installMenu() {
+	m.openMenu("Mr. Code "+m.updateVersion+" is available", []menuItem{
+		{label: "Install it now", detail: "start Mr. Code again after", pick: func(m *model) tea.Cmd { _, cmd := m.runCommand("/update install"); return cmd }},
+		{label: "Later", pick: func(m *model) tea.Cmd { m.runCommand("/update later"); return nil }},
+	})
+}
+
+// projectMenu lists the projects the owner has worked on; a pick opens it the
+// same way /project <folder> does. Another folder is typed after /project.
+func (m *model) projectMenu() {
+	var items []menuItem
+	for _, p := range knownProjectList(50) {
+		folder := p.folder
+		detail := folder + " · last used " + p.used.Format("2 Jan")
+		if p.chat != "" {
+			detail += " · " + p.chat
+		}
+		items = append(items, menuItem{label: filepath.Base(folder), detail: detail, current: folder == m.root, pick: func(m *model) tea.Cmd {
+			_, cmd := m.runCommand("/project " + folder)
+			return cmd
+		}})
+	}
+	items = append(items, menuItem{label: "Another folder…", detail: "type its path after /project", pick: func(m *model) tea.Cmd {
+		m.input.SetValue("/project ")
+		m.input.CursorEnd()
+		return nil
+	}})
+	m.openMenu("Open a project", items)
+}
+
+// tabMenu lists the open tabs with a new tab and closing this one.
+func (m *model) tabMenu() {
+	m.saveTabState()
+	var items []menuItem
+	for i, tab := range m.tabs {
+		n := i
+		label := fmt.Sprintf("Tab %d", i+1)
+		detail := "new conversation"
+		if name, ok := readName(strings.TrimSuffix(tab.sessionPath, ".json") + ".name"); tab.sessionPath != "" && ok && name != "" {
+			detail = name
+		} else if len(tab.messages) > 0 {
+			detail = firstLineOf(tab.messages[0].Content)
+		}
+		items = append(items, menuItem{label: label, detail: detail, current: i == m.tabIndex, pick: func(m *model) tea.Cmd {
+			if m.busy || m.working {
+				m.waitsForWork("tab")
+				return nil
+			}
+			m.switchTab(n)
+			return nil
+		}})
+	}
+	items = append(items, menuItem{label: "New tab", detail: "another conversation in this project", pick: func(m *model) tea.Cmd {
+		if m.busy || m.working {
+			m.waitsForWork("tab")
+			return nil
+		}
+		m.newTab()
+		return nil
+	}})
+	if len(m.tabs) > 1 {
+		items = append(items, menuItem{label: "Close this tab", detail: "its conversation stays saved", pick: func(m *model) tea.Cmd {
+			if m.busy || m.working {
+				m.waitsForWork("tab")
+				return nil
+			}
+			m.closeTab(m.tabIndex)
+			return nil
+		}})
+	}
+	m.openMenu("Tabs", items)
+}
+
+// pasteMenu lists the pastes that were folded; a pick shows one whole.
+func (m *model) pasteMenu() {
+	if len(m.foldedPastes) == 0 {
+		m.addBlock("notice", "Pasted text", "Nothing has been folded yet. A long paste folds into one line; /open shows it again.")
+		return
+	}
+	var items []menuItem
+	for i, path := range m.foldedPastes {
+		n := i
+		first := ""
+		if data, err := os.ReadFile(path); err == nil {
+			first = firstLineOf(string(data))
+		}
+		items = append(items, menuItem{label: fmt.Sprintf("Paste %d", i+1), detail: first, pick: func(m *model) tea.Cmd {
+			m.addBlock("notice", "Pasted text", m.openPaste(n))
+			return nil
+		}})
+	}
+	m.openMenu("Folded pastes", items)
+}
+
+// commonCommands are the commands most projects run, offered in /permissions
+// so the owner can decide them before the work asks. A rule for "git status"
+// covers "git status --short"; "git push" stays its own row.
+var commonCommands = []string{
+	"ls", "cat", "grep", "find", "mkdir", "cp", "mv", "touch", "rm",
+	"git status", "git diff", "git log", "git show", "git branch", "git add", "git commit", "git checkout", "git switch", "git stash", "git fetch", "git pull", "git merge", "git rebase", "git push",
+	"npm install", "npm test", "npm run", "npx", "pnpm install", "pnpm test", "pnpm run", "yarn install", "yarn test",
+	"pip install", "pytest", "python3 -m pytest", "python3 -m unittest",
+	"go test", "go build", "go run", "go vet", "go mod tidy", "cargo build", "cargo test", "cargo run", "make",
+	"docker", "gh", "curl", "wget",
+}
+
+// commandsMenu lists commands with what Mr. Code does for each: asks each
+// time, always allows, or never allows. Typing narrows the list; a command
+// not in it can be added by typing it.
+func (m *model) commandsMenu() {
+	state := map[string]approvalRule{}
+	for _, rule := range append(slices.Clone(m.sessionRules), m.loadRules()...) {
+		if normalizeTool(rule.Tool) == "run command" {
+			state[rule.Pattern] = rule
+		}
+	}
+	names := slices.Clone(commonCommands)
+	for pattern := range state {
+		if !slices.Contains(names, pattern) {
+			names = append(names, pattern)
+		}
+	}
+	var items []menuItem
+	for _, name := range names {
+		command := name
+		detail := "asks each time"
+		if rule, ok := state[command]; ok {
+			detail = map[string]string{"allow": "always allowed", "deny": "never allowed"}[rule.Action]
+			if slices.Contains(m.sessionRules, rule) {
+				detail = "allowed for this session"
+			}
+			if rule.Global {
+				detail += " · every project"
+			}
+		}
+		items = append(items, menuItem{label: command, detail: detail, pick: func(m *model) tea.Cmd { m.commandChoice(command); return nil }})
+	}
+	menu := m.openMenu("Commands · type to find one, or to add your own", items)
+	menu.back = func(m *model) { m.permissionsMenu() }
+	menu.other = func(m *model, text string) tea.Cmd { m.commandChoice(text); return nil }
+}
+
+// commandChoice sets one command: ask each time, always allow, or never allow.
+// The rule is the same one an approval's "always allow" saves.
+func (m *model) commandChoice(command string) {
+	set := func(action string) func(m *model) tea.Cmd {
+		return func(m *model) tea.Cmd {
+			var err error
+			if action == "" {
+				m.removeRule("run command", command)
+			} else {
+				err = m.addRule("run command", command, action)
+			}
+			if err != nil {
+				m.addBlock("notice", "Commands", "Could not save: "+err.Error())
+				return nil
+			}
+			m.commandsMenu()
+			return nil
+		}
+	}
+	current := ""
+	for _, rule := range m.loadRules() {
+		if normalizeTool(rule.Tool) == "run command" && rule.Pattern == command && !rule.Global {
+			current = rule.Action
+		}
+	}
+	always := "runs without asking in this project"
+	if isIrreversible("run command", "Command: "+command) {
+		always += " · ⚠ it cannot be undone"
+	}
+	menu := m.openMenu(command, []menuItem{
+		{label: "Ask each time", detail: "you answer allow once, allow for the session, or no", current: current == "", pick: set("")},
+		{label: "Always allow", detail: always, current: current == "allow", pick: set("allow")},
+		{label: "Never allow", detail: "refused without asking", current: current == "deny", pick: set("deny")},
+	})
+	menu.back = func(m *model) { m.commandsMenu() }
+}
+
+// modeAllows reports whether the session's permission level lets a step go
+// ahead without asking. A step that cannot be undone, and a connected tool
+// (MCP), which acts where Mr. Code cannot see or undo, always ask.
+func (m *model) modeAllows(action, detail string) bool {
+	if rulesEdit(action, detail) {
+		return false
+	}
+	// Weakened tests are the owner's to judge at every level.
+	if action == testWatchAction {
+		return false
+	}
+	if m.permissionMode == "trusted" {
+		return true
+	}
+	if isIrreversible(action, detail) || normalizeTool(action) == "mcp" {
+		return false
+	}
+	return m.permissionMode == "auto" || m.permissionMode == "edits" && normalizeTool(action) == "edit file"
+}
+
+// permissionLabel names a permission level in plain words.
+func permissionLabel(mode string) string {
+	return map[string]string{"": "ask each time", "edits": "file changes allowed", "auto": "allowed, except what cannot be undone", "trusted": "trusted: every step goes ahead"}[mode]
+}
+
+// decide is the one answer to "may this step go ahead?", on screen and in a
+// headless run: the owner's "never allow" refuses; their "always allow" or
+// the permission level lets it go; anything else asks. A rules file edit
+// always asks.
+func (m *model) decide(action, detail string) string {
+	allowed, found := m.checkRule(action, detail)
+	switch {
+	case found && allowed == "deny":
+		return "deny"
+	case found && allowed == "allow" && !rulesEdit(action, detail):
+		return "allow"
+	case !found && m.modeAllows(action, detail):
+		logEvent("approval", "allowed by the permission level: "+action, nil)
+		return "allow"
+	}
+	return "ask"
+}
+
+// oneLine keeps a list row on one line: a script shows its first line.
+func oneLine(text string) string {
+	if first, _, more := strings.Cut(text, "\n"); more {
+		return first + " …"
+	}
+	return text
+}

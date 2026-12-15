@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,7 +40,8 @@ func (m *model) handleInstructions(parts []string) (*model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	m.addBlock("notice", "Instructions", m.instructionReport()+"\n\nUse /instructions organize to get a read-only cleanup proposal. Remove one source with /instructions remove shared or /instructions remove AGENTS.md, then repeat with confirm.")
+	m.addBlock("notice", "Instructions", m.instructionReport())
+	m.instructionsMenu()
 	return m, nil
 }
 
@@ -54,34 +56,56 @@ func instructionPath(m *model, key string) string {
 func (m *model) instructionReport() string {
 	config, _ := os.UserConfigDir()
 	shared := filepath.Join(config, "mrcode", "INSTRUCTIONS.md")
-	var lines []string
+	lines := []string{"Built in · Mr. Code's plan, approval and proof workflow · every project"}
 	if info, err := os.Stat(shared); err == nil && info.Mode().IsRegular() {
-		lines = append(lines, fmt.Sprintf("Shared · loaded when a project is trusted · %s · %d KiB", shared, (info.Size()+1023)/1024))
+		lines = append(lines, fmt.Sprintf("Yours for every project · loaded · %s · %d KiB", shared, (info.Size()+1023)/1024))
 	} else {
-		lines = append(lines, "Shared · none")
+		lines = append(lines, "Yours for every project · none yet · "+shared)
 	}
-	active := false
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"} {
-		path := filepath.Join(m.root, name)
+	found := false
+	for _, name := range tools.RulesFiles(m.root) {
+		path := filepath.Join(m.root, filepath.FromSlash(name))
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		status := "present; not loaded"
-		if m.projectTrusted && !active {
-			status, active = "loaded", true
+		found = true
+		status := "read as information; a plan quotes the rules you agree to"
+		switch {
+		case m.launch:
+			status = "home folder; never loaded as a project's rules"
+		case !m.projectTrusted:
+			status = "not loaded until the project is trusted (/trust)"
 		}
-		lines = append(lines, fmt.Sprintf("Project · %s · %s · %d KiB", status, path, (info.Size()+1023)/1024))
+		lines = append(lines, fmt.Sprintf("This project · %s · %s · %d KiB", status, path, (info.Size()+1023)/1024))
 	}
-	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == filepath.Clean(m.root) {
-		if _, err := os.Stat(filepath.Join(home, "AGENTS.md")); err == nil {
-			lines = append(lines, "Home folder · its AGENTS.md is not loaded as project rules")
-		}
+	if !found {
+		lines = append(lines, "This project · no AGENTS.md, CLAUDE.md or GEMINI.md")
 	}
-	if len(lines) == 1 && lines[0] == "Shared · none" {
-		return "No shared or root project instruction files found."
+	if notes := m.projectNotes(); notes != "" {
+		lines = append(lines, fmt.Sprintf("Your notes for this project · loaded · /memory · %d lines", strings.Count(notes, "\n")+1))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// projectNotes are what the owner saved with /memory for this project. They
+// stay on this computer, outside the project's files, and the model reads
+// them every turn. The newest 16 KB are kept when there are more.
+func (m *model) projectNotes() string {
+	if m.launch || m.stateDir == "" {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(m.stateDir, "memory.md"))
+	if err != nil {
+		return ""
+	}
+	if len(data) > notesKB<<10 {
+		data = data[len(data)-notesKB<<10:]
+		if i := strings.IndexByte(string(data), '\n'); i >= 0 {
+			data = data[i+1:]
+		}
+	}
+	return strings.TrimSpace(string(data))
 }
 
 func (m *model) removeInstruction(key string) error {
@@ -101,7 +125,7 @@ func (m *model) removeInstruction(key string) error {
 	if !m.projectTrusted {
 		return errors.New("trust this project before managing its instructions")
 	}
-	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == filepath.Clean(m.root) {
+	if m.launch {
 		return errors.New("the home folder is a launch location; move project rules into the project's own folder")
 	}
 	root, err := os.OpenRoot(m.root)

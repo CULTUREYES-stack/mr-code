@@ -8,44 +8,81 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"github.com/charmbracelet/x/ansi"
 )
 
-// evidenceItem is the state of one task's latest result.
-type evidenceItem struct {
-	status string
-	passed bool
+// maxTries is how many times a task's check may fail, each time on changed
+// files, before the task is set aside for this round and the work moves on.
+// The whole plan is still proven only at 100%.
+var maxTries = 2
+
+// withTries keeps the tries setting as it is now for a board read that may
+// still run when the owner changes it.
+func withTries(ctx context.Context) context.Context {
+	return context.WithValue(ctx, triesKey{}, maxTries)
+}
+
+type triesKey struct{}
+
+func triesAllowed(ctx context.Context) int {
+	if tries, ok := ctx.Value(triesKey{}).(int); ok {
+		return tries
+	}
+	return maxTries
 }
 
 // taskBoard is what the owner sees: every task, its state, and what still blocks
-// the job. It is the single answer every screen reads, so the header, the cards
-// and /proof can never disagree.
+// the plan. It is the single answer every screen reads, so the header, the
+// cards and /proof can never disagree.
+//
+// A task is built when its latest check passed. Built tasks stay built while
+// the rest of the work goes on; the plan is proven only by the final proof,
+// which runs every check on one set of files.
 type taskBoard struct {
-	SpecID       string
-	WorkspaceID  string
-	ScopePending bool
-	Rows         []taskRow
-	Proven       int
-	Total        int
-	Next         string
-	NextID       string
-	NextName     string
-	Pending      bool
-	Blocked      bool
-	Stale        []string
-	Details      string
+	SpecID      string
+	WorkspaceID string
+	Rows        []taskRow
+	Built       int
+	Proven      int
+	Total       int
+	Next        string
+	NextID      string
+	NextName    string
+	// Reopened marks a current task that was built before and broke: its
+	// neighbours' files may be changed to mend it.
+	Reopened bool
+	Pending  bool
+	// FinalDue: every task is built or set aside; the final proof runs next.
+	FinalDue bool
+	// Closed: the plan was proven and filed in this turn.
+	Closed  bool
+	Aside   []string
+	Judged  []string
+	Details string
 }
 
 type taskRow struct {
 	ID     string
 	Name   string
-	State  string // proven, stale, pending, failed, waiting
+	State  string // proven, built, open, reopened, aside, waiting, judged
 	Check  string
 	Note   string // scope note, shown on the active card
 	Passed bool
+	Tries  int
+}
+
+// Count is the short count every screen shows: built while the work runs,
+// proven only after the final proof.
+func (b taskBoard) Count() string {
+	checked := b.Total - len(b.Judged)
+	if b.Proven > 0 && b.Proven == checked {
+		return fmt.Sprintf("%d/%d proven", b.Proven, checked)
+	}
+	return fmt.Sprintf("%d/%d built", b.Built, checked)
 }
 
 // Summary is the one line every screen can show.
@@ -53,28 +90,205 @@ func (b taskBoard) Summary() string {
 	if b.Total == 0 {
 		return "Locked · no checks in the blueprint"
 	}
-	line := fmt.Sprintf("%d/%d proven", b.Proven, b.Total)
-	if b.ScopePending {
-		return line + " · Scope check pending"
-	}
-	if b.Pending {
-		line += " · Open"
+	checked := b.Total - len(b.Judged)
+	var line string
+	switch {
+	case b.Closed:
+		line = fmt.Sprintf("%d/%d proven · closed", b.Proven, checked)
+	case b.Proven > 0 && b.Proven == checked:
+		line = fmt.Sprintf("%d/%d proven", b.Proven, checked)
+	case b.FinalDue:
+		line = fmt.Sprintf("%d/%d built · final proof next", b.Built, checked)
+	default:
+		line = fmt.Sprintf("%d/%d built", b.Built, checked)
 		if b.Next != "" {
 			line += " · next: " + b.Next
 		}
-	} else {
-		line += " · Verified"
+	}
+	if len(b.Aside) > 0 && !b.FinalDue {
+		line += " · set aside: " + strings.Join(b.Aside, ", ")
+	}
+	if len(b.Judged) > 0 && !b.Pending {
+		line += " · you judge: " + strings.Join(b.Judged, ", ") + " (/close when satisfied)"
 	}
 	return line
 }
 
+// passState is the plan's record of its final proofs. Rounds start again after
+// a final proof finds a break, so set-aside tasks get their tries again.
+type passState struct {
+	Round        int         `json:"round"`
+	RoundStarted string      `json:"round_started,omitempty"`
+	Final        *finalProof `json:"final,omitempty"`
+	LastFailed   *finalProof `json:"last_failed,omitempty"`
+}
+
+type finalProof struct {
+	Workspace string   `json:"workspace"`
+	At        string   `json:"at"`
+	Failed    []string `json:"failed,omitempty"`
+	// ProofVersion is the rule this proof was earned under.
+	ProofVersion int `json:"proof_version,omitempty"`
+}
+
+func (m *model) passPath(planID string) string {
+	return filepath.Join(m.stateDir, "jobs", planID, "pass.json")
+}
+
+func (m *model) readPass(planID string) (passState, error) {
+	var state passState
+	data, err := os.ReadFile(m.passPath(planID))
+	if os.IsNotExist(err) {
+		return state, nil
+	}
+	if err != nil {
+		return state, err
+	}
+	return state, json.Unmarshal(data, &state)
+}
+
+func (m *model) savePass(planID string, state passState) error {
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeState(m.passPath(planID), data, false)
+}
+
+// evaluateSpec is the one evaluator. From the recorded checks it answers what
+// is built, what was set aside, what is next, and whether the plan is proven.
+func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error) {
+	board := taskBoard{SpecID: s.ID, Total: len(s.Tasks)}
+	if len(s.Tasks) == 0 {
+		board.Pending = s.ID != ""
+		return board, nil
+	}
+	if err := s.Validate(); err != nil {
+		board.Pending = true
+		return board, err
+	}
+	state, err := m.readPass(s.ID)
+	if err != nil {
+		return board, err
+	}
+	roundStart, _ := time.Parse(time.RFC3339Nano, state.RoundStarted)
+	receipts := map[string][]provider.Execution{}
+	paths, err := m.evidenceFiles(s.ID)
+	if err != nil {
+		return board, err
+	}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return board, err
+		}
+		var run provider.Execution
+		if json.Unmarshal(data, &run) != nil || run.Plan != s.ID {
+			continue
+		}
+		for _, task := range s.Tasks {
+			if (run.Task == "" || run.Task == task.ID) && strings.TrimSpace(run.Command) != "" && strings.TrimSpace(task.Check) == strings.TrimSpace(run.Command) {
+				receipts[task.ID] = append(receipts[task.ID], run)
+			}
+		}
+	}
+	passed := func(run provider.Execution) bool {
+		return run.Status == "passed" && run.ExitCode != nil && *run.ExitCode == 0 && run.ProofVersion == currentProofVersion && run.Task != ""
+	}
+	built, aside, judged, reopened := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	tries := map[string]int{}
+	for _, task := range s.Tasks {
+		if task.Unproved {
+			judged[task.ID] = true
+			board.Judged = append(board.Judged, task.ID)
+			continue
+		}
+		runs := receipts[task.ID] // newest first
+		if len(runs) > 0 && passed(runs[0]) {
+			built[task.ID] = true
+			board.Built++
+			continue
+		}
+		// A try is the task's own check failing (failed, timed out, or
+		// changing files it must not) on files that changed since the last
+		// try, in this round, since the task last passed. Re-checks and the
+		// final proof only find breaks; they never spend a task's tries.
+		seen := map[string]bool{}
+		for _, run := range runs {
+			if passed(run) {
+				reopened[task.ID] = true
+				break
+			}
+			at, _ := time.Parse(time.RFC3339Nano, run.At)
+			if run.Task != task.ID || run.By == "neighbour" || run.By == "final" || run.By == "owner" || !roundStart.IsZero() && at.Before(roundStart) || seen[run.Workspace] {
+				continue
+			}
+			if run.Status != "failed" && run.Status != "interrupted" && run.Status != "unverified" {
+				continue
+			}
+			seen[run.Workspace] = true
+			tries[task.ID]++
+		}
+		if allowed := triesAllowed(ctx); allowed > 0 && tries[task.ID] >= allowed {
+			aside[task.ID] = true
+			board.Aside = append(board.Aside, task.ID)
+		}
+	}
+	checked := board.Total - len(board.Judged)
+	finalHolds := false
+	if state.Final != nil && state.Final.ProofVersion == currentProofVersion && board.Built == checked && m.project != nil {
+		board.WorkspaceID = m.project.Workspace(ctx)
+		finalHolds = board.WorkspaceID != "" && board.WorkspaceID == state.Final.Workspace
+	}
+	ready := func(task spec.Task) bool {
+		for _, need := range task.Needs {
+			if !built[need] && !aside[need] && !judged[need] {
+				return false
+			}
+		}
+		return true
+	}
+	for _, task := range s.Tasks {
+		if board.NextID != "" || judged[task.ID] || built[task.ID] || aside[task.ID] || !ready(task) {
+			continue
+		}
+		board.NextID, board.NextName = task.ID, task.Name
+		board.Next = strings.TrimSpace(task.ID + " " + task.Name)
+		board.Reopened = reopened[task.ID]
+	}
+	if finalHolds {
+		board.Proven = checked
+	}
+	board.Pending = checked > 0 && !finalHolds
+	board.FinalDue = board.Pending && board.NextID == "" && board.Built+len(board.Aside) == checked
+	for _, task := range s.Tasks {
+		row := taskRow{ID: task.ID, Name: task.Name, Check: task.Check, Note: task.Scope, Tries: tries[task.ID]}
+		switch {
+		case judged[task.ID]:
+			row.State = "judged"
+		case finalHolds:
+			row.State, row.Passed = "proven", true
+		case built[task.ID]:
+			row.State, row.Passed = "built", true
+		case aside[task.ID]:
+			row.State = "aside"
+		case task.ID == board.NextID && reopened[task.ID]:
+			row.State = "reopened"
+		case task.ID == board.NextID:
+			row.State = "open"
+		default:
+			row.State = "waiting"
+		}
+		board.Rows = append(board.Rows, row)
+		board.Details += rowLine(row) + "\n"
+	}
+	return board, nil
+}
+
 // readSpec loads the locked blueprint and reads its tasks, wires and scopes.
 func (m *model) readSpec() spec.Spec {
-	data, err := os.ReadFile(filepath.Join(m.stateDir, "blueprint.md"))
-	if err != nil {
-		return spec.Spec{}
-	}
-	return spec.Parse(string(data))
+	_, plan, _, _ := m.openPlan()
+	return plan
 }
 
 // refreshBoard re-evaluates the locked blueprint and stores the result. It is
@@ -93,126 +307,7 @@ func (m *model) refreshBoard(ctx context.Context) {
 }
 
 // Receipts written before these checks were unified cannot establish proof.
-const currentProofVersion = 1
-
-// evaluateSpec is the one evaluator. It answers, from recorded results and the
-// current workspace: what is proven, what is stale, what may start now, and what
-// still blocks the job. Cumulative proof and blast radius both live here, so
-// there is one rule rather than two mechanisms.
-func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error) {
-	board := taskBoard{SpecID: s.ID, Total: len(s.Tasks)}
-	if len(s.Tasks) == 0 {
-		board.Pending = s.ID != ""
-		return board, nil
-	}
-	if err := s.Validate(); err != nil {
-		board.Pending = true
-		return board, err
-	}
-	workspace := ""
-	if m.project != nil {
-		workspace = m.project.Workspace(ctx)
-	}
-
-	board.WorkspaceID = workspace
-	_, pendingErr := os.Stat(filepath.Join(m.stateDir, "jobs", s.ID, "scope-pending"))
-	board.ScopePending = !os.IsNotExist(pendingErr)
-
-	// Use receipts from the app's state directory to decide what is proven.
-	// The project copy is a readable history alongside the editable workspace.
-	latest := map[string]evidenceItem{}
-	paths, err := m.evidenceFiles(s.ID)
-	if err != nil {
-		return board, err
-	}
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return board, err
-		}
-		var run provider.Execution
-		if err := json.Unmarshal(data, &run); err != nil {
-			continue
-		}
-		if run.Plan != s.ID {
-			continue
-		}
-		command := strings.TrimSpace(run.Command)
-		if command == "" {
-			continue
-		}
-		state := evidenceItem{status: run.Status}
-		switch {
-		case run.Status != "passed":
-			state.status = "failed"
-		case run.ProofVersion != currentProofVersion || run.Task == "":
-			state.status = "stale"
-		case workspace == "" || run.Workspace == "":
-			state.status = "unknown"
-		case run.Workspace != workspace:
-			state.status = "stale"
-		case run.ExitCode != nil && *run.ExitCode == 0:
-			state.status = "proven"
-			state.passed = true
-		default:
-			state.status = "failed"
-		}
-		for _, task := range s.Tasks {
-			if (run.Task != "" && run.Task != task.ID) || strings.TrimSpace(task.Check) != command {
-				continue
-			}
-			if _, seen := latest[task.ID]; !seen {
-				latest[task.ID] = state
-			}
-		}
-	}
-
-	// A successful check only counts when the full dependency chain passed.
-	proven := make(map[string]bool, len(latest))
-	for id, item := range latest {
-		if !item.passed {
-			continue
-		}
-		proven[id] = true
-		for _, need := range s.Standing(id) {
-			if !latest[need].passed {
-				delete(proven, id)
-				break
-			}
-		}
-	}
-	for _, t := range s.Tasks {
-		state := latest[t.ID]
-		row := taskRow{ID: t.ID, Name: t.Name, Check: t.Check, Note: t.Scope, Passed: proven[t.ID], State: state.status}
-		switch {
-		case t.Unproved:
-			row.State = "unproved"
-		case row.Passed:
-			board.Proven++
-		case state.passed:
-			row.State = "blocked"
-			board.Blocked = true
-			board.Stale = append(board.Stale, t.ID)
-		case state.status == "stale":
-			board.Stale = append(board.Stale, t.ID)
-		case state.status == "":
-			row.State = "pending"
-			if s.Refuse(t.ID, proven) != "" {
-				row.State = "waiting"
-			}
-		}
-		board.Rows = append(board.Rows, row)
-		board.Details += rowLine(row) + "\n"
-	}
-
-	board.Pending = board.ScopePending || board.Proven < board.Total
-	if id, ok := s.Next(proven); ok {
-		task, _ := s.Task(id)
-		board.NextID, board.NextName = id, task.Name
-		board.Next = strings.TrimSpace(id + " " + task.Name)
-	}
-	return board, nil
-}
+const currentProofVersion = 2
 
 // rowLine is how one task reads on the board and in /proof.
 func rowLine(row taskRow) string {
@@ -220,16 +315,25 @@ func rowLine(row taskRow) string {
 	switch row.State {
 	case "proven":
 		symbol = "✓"
-	case "failed":
-		symbol = "✗"
-	case "stale", "blocked":
+	case "built":
+		symbol = "✓"
+	case "reopened", "aside":
 		symbol = "!"
-	case "pending", "waiting":
+	case "open", "waiting":
 		symbol = "▸"
-	case "unproved":
+	case "judged":
 		symbol = "?"
 	}
-	line := fmt.Sprintf("%s %s %s · %s", symbol, row.ID, row.Name, row.State)
+	state := row.State
+	switch {
+	case row.State == "aside":
+		state = fmt.Sprintf("set aside after %d tries", row.Tries)
+	case row.State == "judged":
+		state = "you judge"
+	case row.Tries > 0:
+		state += fmt.Sprintf(" · %d of %d tries", row.Tries, maxTries)
+	}
+	line := fmt.Sprintf("%s %s %s · %s", symbol, row.ID, row.Name, state)
 	if row.Check != "" {
 		line += "  " + ansi.Strip(row.Check)
 	}
@@ -248,7 +352,8 @@ func (m *model) evidenceFiles(plan string) ([]string, error) {
 	}
 	var paths []string
 	for _, f := range files {
-		if f.Type().IsRegular() && strings.HasSuffix(f.Name(), ".json") {
+		// Receipts are named by time; the plan's other files are not receipts.
+		if name := f.Name(); f.Type().IsRegular() && strings.HasSuffix(name, ".json") && name[0] >= '0' && name[0] <= '9' {
 			paths = append(paths, filepath.Join(dir, f.Name()))
 		}
 	}

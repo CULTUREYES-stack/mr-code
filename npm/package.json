@@ -1,13 +1,15 @@
 {
   "name": "mrcode",
-  "version": "0.1.8",
+  "version": "0.0.0",
   "description": "Mr. Code — terminal coding agent",
-  "bin": { "mrcode": "bin/mrcode" },
+  "bin": { "mrcode": "bin/mrcode.js" },
+  "files": ["bin/install.js", "bin/mrcode.js"],
   "scripts": {
     "postinstall": "node bin/install.js"
   },
   "os": ["darwin", "linux", "win32"],
   "cpu": ["x64", "arm64"],
+  "engines": { "node": ">=18" },
   "license": "PolyForm-Noncommercial-1.0.0",
   "repository": { "type": "git", "url": "https://github.com/CULTUREYES-stack/mr-code" }
 }

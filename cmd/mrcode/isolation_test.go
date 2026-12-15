@@ -1,0 +1,59 @@
+package main
+
+import (
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// fileURL is a local folder or file as a file:// address.
+func fileURL(path string) string {
+	return (&url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(path), "/")}).String()
+}
+
+// byShell is one step written for the shell that runs it here.
+func byShell(posix, powershell string) string {
+	if runtime.GOOS == "windows" {
+		return powershell
+	}
+	return posix
+}
+
+// holdsCorrected passes when a.txt holds the line "corrected".
+var holdsCorrected = byShell("grep -qx corrected a.txt", "if (-not (Select-String -Quiet '^corrected$' a.txt)) { exit 1 }")
+
+// Tests never read or write the owner's real Mr. Code folders: every test in
+// this package runs with a throwaway home and config folder.
+func TestMain(m *testing.M) {
+	// A test MCP server started by a test is this program again; it runs in
+	// the home its parent made and is stopped from outside, so it makes none.
+	if os.Getenv("MR_CODE_TEST_STDIO") != "" {
+		os.Exit(m.Run())
+	}
+	// Go keeps its module and build caches under HOME, and makes modules
+	// read-only. A test that runs go would fill the temporary home with
+	// them and the cleanup below would fail, leaving every run on disk.
+	// The real caches are kept instead.
+	for _, name := range []string{"GOMODCACHE", "GOCACHE"} {
+		if out, err := exec.Command("go", "env", name).Output(); err == nil && os.Getenv(name) == "" {
+			os.Setenv(name, strings.TrimSpace(string(out)))
+		}
+	}
+	home, err := os.MkdirTemp("", "mrcode-test-home-")
+	if err != nil {
+		panic(err)
+	}
+	useHome(func(name, value string) { os.Setenv(name, value) }, home)
+	keychainOn = false
+	code := m.Run()
+	if err := os.RemoveAll(home); err != nil {
+		fmt.Fprintln(os.Stderr, "the test home was not removed:", err)
+		code = 1
+	}
+	os.Exit(code)
+}

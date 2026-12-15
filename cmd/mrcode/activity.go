@@ -9,14 +9,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-func discoveryTool(name string) bool {
-	switch name {
-	case "read_file", "batch_read", "list_files", "search_files", "find_files", "project_map", "go_navigation", "load_skill", "read_skill":
-		return true
-	}
-	return false
-}
-
 func (m *model) activityEnd(start int) int {
 	if m.activityMode == "full" {
 		return start
@@ -42,13 +34,13 @@ func (m *model) activitySummary(start, end int) string {
 			reads++
 		case "search_files", "find_files":
 			searches++
-		case "load_skill", "read_skill":
+		case "use_skill":
 			skills++
-		case "list_files", "project_map", "go_navigation":
+		case "list_files", "project_map", "code_navigation":
 			scans++
 		case "run_command":
 			commands++
-		case "write_file", "edit_file", "apply_patch":
+		case "write_file", "edit_file":
 			changes++
 		default:
 			other++
@@ -193,6 +185,9 @@ func modelRetryMessage(reason string, attempt int) string {
 		message = "Model sent an empty reply"
 	case "context":
 		message = "Model ran out of room; retrying with less history"
+	}
+	if wait, ok := strings.CutPrefix(reason, "busy:"); ok {
+		message = "The provider is busy; trying again in " + wait + " · Esc stops"
 	}
 	return fmt.Sprintf("Retry %d · %s", attempt, message)
 }

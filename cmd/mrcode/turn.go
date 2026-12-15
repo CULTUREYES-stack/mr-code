@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,10 +19,26 @@ import (
 // fileRefRe matches @path or @path#start or @path#start-end references.
 var fileRefRe = regexp.MustCompile(`@([^\s#]+)(?:#(\d+)(?:-(\d+))?)?`)
 
-// imageRefRe matches @image path references for attaching images.
-var imageRefRe = regexp.MustCompile(`@image\s+([^\s]+)`)
+// imageRefRe matches "@image path" and "@shot.png", whatever punctuation
+// follows.
+var imageRefRe = regexp.MustCompile(`@(?:image\s+)?([^\s@]+\.(?i:png|jpe?g|gif|webp))\b`)
 
-const contextBudgetBytes = 96 << 10
+// contextTokensUnknown is the conversation room for a model whose limit the
+// provider does not report (the context_tokens setting). A request the model
+// finds too long is sent again with half the room.
+var contextTokensUnknown = 128000
+
+// contextBytes is how much of the conversation one request to a model can
+// carry: its real limit, less room for its answer, at about three bytes a
+// token. Every role and path asks here.
+func (m *model) contextBytes(model string) int {
+	limit := m.contextLimits[model]
+	if limit <= 0 {
+		limit = contextTokensUnknown
+	}
+	answer := min(limit/4, 32000)
+	return max(8<<10, (limit-answer)*3)
+}
 
 func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -40,16 +54,17 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	activeSkills := m.activeSkills
 	// A plain request is the normal path. The model reads the whole message and
 	// says what it is: a discussion, research, or permission to build. Nothing
-	// here greps for a keyword, and no mode decides for the owner.
-	draft, side, build := act == "plan", act == "btw", act == "work" || act == "worker"
+	// here greps for a keyword, and no mode decides for the owner. Only a work
+	// turn changes files; every way into work (the plan card, /work, the model
+	// starting it when the owner asks) comes through startWork.
+	draft, side, build := act == "plan", act == "btw", act == "work"
 	discuss := draft || act == "discuss" || side
-	changeable := !review && !discuss
+	changeable := build && !review
 	var toolset []agent.Tool
 	if changeable {
-		toolset = m.mcpFilteredTools()
-		if m.project != nil {
-			toolset = append(toolset, conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }))
-		}
+		// During work the plan can be revised the one way it is made: the
+		// model proposes, the owner approves in the plan card.
+		toolset = m.workToolset()
 	}
 	m.resetReading()
 	return func() tea.Msg {
@@ -57,21 +72,23 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		// Expand @file#lines references so the model can see the referenced
 		// content. Only files inside the project are readable.
 		text = m.expandFileRefs(text)
-		text = m.expandImageRefs(text)
 		work := *m.agent
-		sessionID := strings.TrimSuffix(filepath.Base(m.sessionPath), ".json")
-		work.SessionID = func() string { return sessionID }
+		work.Images = m.imagesIn(text)
+		work.SessionID = m.conversationID
 		if act == "helper" && len(action) > 1 {
 			work.Model = action[1]
 		}
 		work.Steer = steer
 		work.OnUsage = func(usage provider.Usage) { m.streamQueue <- usage }
-		attach := build && m.sessionPlan == ""
+		work.SpendOK = m.spendOK
+		m.spend.follow(m.sessionPath, "")
+		// The project's open plan is the truth; a work turn links this
+		// conversation to it, also when another conversation approved it.
+		attach := build && m.sessionPlan != m.readSpec().ID
 		work.Checkpoint = func(msgs []provider.Message) error {
 			if err := m.saveSession(msgs); err != nil {
 				return err
 			}
-			sessionID = strings.TrimSuffix(filepath.Base(m.sessionPath), ".json")
 			if attach && work.PlanID != "" {
 				attach = false
 				return writeState(m.sessionPath+".plan", []byte(work.PlanID), false)
@@ -105,76 +122,85 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		}
 		var turn agent.Turn
 		instructions, j, err := m.turnInstructions(ctx, activeSkills, build || review)
-		canPropose := !build && !discuss && !review && j == nil
+		// Every turn that is not work reads and talks: it can propose a plan
+		// (or a revised one), and with an open plan it can start the work.
+		canPropose := !build && !discuss && !review
+		openPlan := j != nil && len(j.Tasks) > 0
+		_, draftWaiting := m.waitingDraft()
+		proposed := 0
 		if canPropose {
-			work.Tools = m.reviewTools
-			if work.Tools == nil {
-				work.Tools, _ = agent.NewToolRegistry()
+			tools := []agent.Tool{m.proposePlanTool(func(tasks int) { proposed = tasks })}
+			if m.reviewTools != nil {
+				for _, spec := range m.reviewTools.Specs() {
+					tools = append(tools, m.reviewTools.Lookup(spec.Name))
+				}
+			}
+			if m.workTool != nil {
+				tools = append(tools, m.workTool)
+			}
+			work.Tools, _ = agent.NewToolRegistry(tools...)
+		}
+		// From the home folder the main conversation can open the project.
+		if m.launch && m.openTool != nil && !review && work.Tools != nil && work.Tools.Lookup("open_project") == nil {
+			tools := []agent.Tool{m.openTool}
+			for _, spec := range work.Tools.Specs() {
+				tools = append(tools, work.Tools.Lookup(spec.Name))
+			}
+			if registry, regErr := agent.NewToolRegistry(tools...); regErr == nil {
+				work.Tools = registry
 			}
 		}
 		var taskStatus, step string
 		var board taskBoard
 		work.Instructions = instructions
-		if err == nil && changeable && !canPropose {
+		if err == nil && build && j == nil {
+			err = errors.New("no plan is approved yet; describe what you want built, then approve the plan Mr. Code drafts")
+		}
+		if err == nil && build {
 			var guard io.Closer
-			history, guard, err = m.prepareProjectFlow(&work, j, history, !build)
+			history, guard, err = m.prepareProjectFlow(&work, j, history)
 			if guard != nil {
 				defer guard.Close()
 			}
 		}
-		if err == nil && build && j == nil {
-			err = errors.New("use /plan and /lock draft before building a job")
-		}
-		if err == nil && build && m.sessionPlan != "" && j.ID != m.sessionPlan {
-			err = errors.New("the approved plan changed in another session; review the project before continuing")
-		}
-		if err == nil && build && j != nil {
-			path := filepath.Join(m.stateDir, "jobs", j.ID, "objective")
-			objective, readErr := os.ReadFile(path)
-			if errors.Is(readErr, os.ErrNotExist) && act == "work" && text != "" {
-				readErr = writeState(path, []byte(text), true)
-				if readErr == nil || errors.Is(readErr, os.ErrExist) {
-					objective, readErr = os.ReadFile(path)
-				}
-			}
-			if errors.Is(readErr, os.ErrNotExist) {
-				readErr = nil
-				summary, _, _ := readSpecSections(j.blueprint)
-				objective = []byte(summary)
-			}
-			if readErr == nil && act == "work" && len(objective) > 0 && text != "" && text != string(objective) {
-				readErr = errors.New("a job already has a locked objective; use /work to resume it or /unlock and /lock to agree a revised blueprint")
-			}
-			err = readErr
-			if err == nil {
-				j.objective = string(objective)
-				if act == "work" {
-					text = "Continue the locked objective from the next open acceptance check. Inspect current files before editing, especially after interruption."
-				}
-				text += "\n\nLocked objective: " + j.objective
-			}
-		}
 		if err == nil {
+			if !build && !review {
+				// Every conversation path states its reading first, so the
+				// owner can correct it before anything is planned.
+				work.Instructions += readingRule
+			}
 			if discuss {
 				work.Instructions += "\n\nDiscuss the owner's intent and investigate using read-only tools. Explain tradeoffs or ask a focused question if the answer would change what gets built."
 			}
-			if act == "" && !canPropose {
-				// No command was typed, so the message itself carries the intent.
-				// Read all of it before acting: what the owner wants, what they
-				// already decided, and whether this is a discussion or permission
-				// to change files. Open with one short line saying which you read
-				// it as, so the owner can correct it before any work is done.
-				work.Instructions += "\n\nRead the whole message before choosing a step. Answer greetings and straightforward questions directly; avoid recapping project state unless relevant. If the owner asks for review only or says no changes, use read-only file and search tools. Before starting work on a change, begin with one short line prefixed Understanding: that states the intended outcome. If two readings would produce different work, ask one short question."
-			}
-			if draft || canPropose {
+			if draft {
 				work.CheckResponse = func(text string) error {
-					_, _, err := proposedBlueprint(text, draft)
+					_, _, err := m.proposedBlueprint(text, true)
 					return err
 				}
+			}
+			if build && !review {
+				work.Instructions += "\n\nWhen the locked plan itself is wrong (a check can never pass, or the owner asks for something it does not cover), send the whole revised plan with propose_plan, written in the plan format below, then end your reply with NEEDS_OWNER: and one sentence on what changed. The owner approves it in the plan card and the work continues under it; never ask the owner to edit or unlock the plan by hand." + planFormat
+			}
+			if draft || canPropose {
 				if canPropose {
-					work.Instructions += "\n\nAnswer greetings directly. Never treat a greeting as a request to work or use tools. In ordinary chat, answer questions and keep discussing while the owner is exploring. If the intent is ambiguous, ask a focused question or ask whether they want a blueprint. When the owner asks for a change and the goal is clear, propose the blueprint in the format below. The owner can revise or approve it before work starts."
+					// No command was typed, so the message itself carries the
+					// intent. The model reads all of it and decides.
+					work.Instructions += "\n\nRead the whole message before choosing a step. Answer greetings and questions directly; never treat a greeting as a request to work or use tools, and avoid recapping project state unless it is relevant. In conversation you read and discuss; files change only in work on an approved plan."
+					if draftWaiting {
+						work.Instructions += " A drafted plan is waiting for the owner's approval. When the owner asks, in any words, to approve it or start, call start_work: the plan card opens and the owner approves it there. When the owner wants changes, send the revised plan with propose_plan."
+					}
+					if openPlan {
+						// The conversation answers from the current proof, not
+						// from what the plan text or old notes say.
+						if board, err := m.evaluateSpec(ctx, j.Spec); err == nil {
+							work.Instructions += "\n\nThe open plan's proof now: " + board.Summary() + "\n" + board.Details + "\n"
+						}
+						work.Instructions += " An approved plan is open (above). When the owner asks, in any words, for its work to start or continue, call start_work. When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below; approving it files the current plan with its proof."
+					} else {
+						work.Instructions += " When the goal is clear, send the plan with propose_plan, written in the format below. The owner can revise or approve it before work starts."
+					}
 				}
-				work.Instructions += "\n\nFor a blueprint, read the project with the read-only tools and use project-relative paths. Write it in plain text with three parts:\n1. The objective\n2. The decisions taken\n3. The tasks\n- [ ] **1** short name\n      needs: — (or comma-separated task numbers)\n      touches: comma-separated project paths\n      scope: what to get right here\n      check: the exact command that proves it\nUse one task when implementation and testing belong together. For larger work, include an integrated acceptance check. Each check must cover its task, use only the files already available at that step, and leave project files unchanged. Put build artifacts outside the project folder. Drafting uses read-only tools. The owner approves the blueprint in the card."
+				work.Instructions += planFormat
 			}
 			if review && j != nil && len(j.Tasks) > 0 {
 				work.Progress = func(ctx context.Context, _ []provider.Message) (string, bool, error) {
@@ -182,27 +208,26 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 					return "\n\nRecorded proof:\n" + board.Summary() + "\n" + board.Details, board.Pending, err
 				}
 			}
-			// Context budget: apply to every turn so overflow can't wedge the session.
-			work.ContextBytes = contextBudgetBytes
-			if limit := m.contextLimits[work.Model]; limit > 0 {
-				work.ContextBytes = min(work.ContextBytes, limit*2)
-			}
+			work.ContextBytes = m.contextBytes(work.Model)
 
 			if review {
 				turn, err = work.RunTurn(ctx, history, text)
 			} else {
-				turn, err = m.runWithTeam(ctx, &work, history, text, func(event agent.JudgeEvent) {
+				turn, err = m.runOrchestra(ctx, &work, history, text, func(event agent.JudgeEvent) {
 					m.streamQueue <- judgeEventMsg{event}
 				})
 			}
-			if err == nil && (draft || canPropose) {
-				body, tasks, validationErr := proposedBlueprint(turn.AssistantText, draft)
+			if err == nil && canPropose && proposed > 0 {
+				taskStatus = fmt.Sprintf("Plan drafted · %s. Review and approve to start.", tasksWord(proposed))
+			}
+			if err == nil && draft {
+				body, tasks, validationErr := m.proposedBlueprint(turn.AssistantText, true)
 				if validationErr != nil {
 					err = validationErr
 				} else if tasks > 0 {
 					err = writeState(m.sessionPath+".draft.md", []byte(body), false)
 					if err == nil {
-						taskStatus = fmt.Sprintf("Plan drafted · %d task(s). Review and approve to start.", tasks)
+						taskStatus = fmt.Sprintf("Plan drafted · %s. Review and approve to start.", tasksWord(tasks))
 					}
 				}
 			}
@@ -227,21 +252,36 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	}
 }
 
-func proposedBlueprint(reply string, required bool) (string, int, error) {
+func (m *model) proposedBlueprint(reply string, required bool) (string, int, error) {
 	body, plan := spec.Draft(reply)
-	objective, _, _ := readSpecSections(body)
-	if !required && (len(plan.Tasks) == 0 || objective == "") {
+	if !required && len(plan.Tasks) == 0 {
 		return "", 0, nil
 	}
-	if len(plan.Tasks) == 0 || objective == "" {
-		return "", 0, errors.New("return a complete blueprint with an objective and a task list")
+	if err := spec.Complete(body); err != nil {
+		return "", 0, err
+	}
+	if !m.launch && m.root != "" && m.projectTrusted {
+		if err := checkRuleQuotes(m.root, body); err != nil {
+			return "", 0, err
+		}
 	}
 	if err := plan.Validate(); err != nil {
 		return "", 0, err
 	}
 	for _, task := range plan.Tasks {
-		if task.Scope == "" || len(task.Touches) == 0 || task.Check == "" {
-			return "", 0, fmt.Errorf("task %s needs a scope, allowed files, and an exact check", task.ID)
+		// Say exactly what is missing, so the next draft fixes that.
+		var missing []string
+		if task.Scope == "" {
+			missing = append(missing, "a 'scope:' line")
+		}
+		if len(task.Touches) == 0 {
+			missing = append(missing, "a 'touches:' line naming the files it may change")
+		}
+		if task.Check == "" {
+			missing = append(missing, "a 'check:' (one command on the line, or a script in a ``` block right under it)")
+		}
+		if len(missing) > 0 {
+			return "", 0, fmt.Errorf("task %s is missing %s", task.ID, strings.Join(missing, ", "))
 		}
 	}
 	return body, len(plan.Tasks), nil
@@ -264,63 +304,63 @@ func (m *model) expandFileRefs(text string) string {
 			return match
 		}
 		path := groups[1]
-		if filepath.IsAbs(path) || strings.HasPrefix(path, "..") {
-			return match // refuse to read outside the project
-		}
-		full := filepath.Join(m.root, path)
-		data, err := os.ReadFile(full)
-		if err != nil {
+		if m.project == nil || m.launch {
 			return match
 		}
-		body := string(data)
+		// The same reader as read_file: inside the project only, secrets
+		// refused, links and size checked.
+		offset, limit := 0, 0
 		if groups[2] != "" {
-			start, _ := strconv.Atoi(groups[2])
-			end := len(lines(body))
+			offset, _ = strconv.Atoi(groups[2])
+			limit = 1
 			if groups[3] != "" {
-				end, _ = strconv.Atoi(groups[3])
+				end, _ := strconv.Atoi(groups[3])
+				limit = max(1, end-offset+1)
 			}
-			ls := lines(body)
-			if start < 1 {
-				start = 1
-			}
-			if end > len(ls) {
-				end = len(ls)
-			}
-			if start > end || start > len(ls) {
-				return match
-			}
-			var sel []string
-			for i := start - 1; i < end; i++ {
-				sel = append(sel, ls[i])
-			}
-			body = strings.Join(sel, "\n")
+		}
+		body, err := m.project.ReadMention(context.Background(), path, offset, limit)
+		if err != nil {
+			return match + " (" + err.Error() + ")"
 		}
 		return fmt.Sprintf("\n[File: %s]\n%s\n[/File]\n", path, body)
 	})
 }
 
-func lines(s string) []string {
-	return strings.Split(s, "\n")
-}
+// planFormat is how every plan is written, wherever it is drafted.
+// readingRule asks for the model's reading of a request in one line, which
+// the screen pins in the header.
+const readingRule = "\n\nWhen the owner asks for a change, begin with one short line prefixed Understanding: that states the intended outcome, so the owner can correct it. If two readings would produce different work, ask one short question."
 
-// expandImageRefs replaces @image path references with a visible placeholder so
-// the owner knows an image is attached and vision-capable models can see it.
-// Only files inside the project are readable.
-func (m *model) expandImageRefs(text string) string {
-	return imageRefRe.ReplaceAllStringFunc(text, func(match string) string {
-		groups := imageRefRe.FindStringSubmatch(match)
-		if len(groups) < 2 {
-			return match
-		}
-		path := groups[1]
-		if filepath.IsAbs(path) || strings.HasPrefix(path, "..") {
-			return match
-		}
-		full := filepath.Join(m.root, path)
-		info, err := os.Stat(full)
-		if err != nil {
-			return match
-		}
-		return fmt.Sprintf("\n[Image: %s · %d bytes]\n[/Image]\n", path, info.Size())
-	})
+const planFormat = "\n\nFor a blueprint, read the project with the read-only tools and use project-relative paths. The blueprint is the owner's main document: write it in full detail, never as a summary. Write it in plain text in this shape:\n" +
+	"# Short name of the plan\n" +
+	"## Requirements\n" +
+	"- **R1** What must be true, in one line.\n" +
+	"  - WHEN <situation> THEN <what Mr. Code or the program does>\n" +
+	"  (every requirement has its WHEN … THEN criteria; cover every part of the owner's request)\n" +
+	"## Design\n" +
+	"- Each decision taken: what, why, and where it lives in the code (files, functions).\n" +
+	"- What stays unchanged.\n" +
+	"### Project rules for this plan\n" +
+	"- \"exact words of the rule\" — FILE:LINE · why it applies, or a mark if it contradicts another rule, only makes sense for another agent, or does not read like the owner\n" +
+	"- N lines of these files are not used in this plan.\n" +
+	"### Not in this plan\n" +
+	"- What was asked or considered and left out, so nothing drops unseen.\n" +
+	"## Tasks\n" +
+	"- [ ] **1** short name\n" +
+	"      serves: R1 (the requirements this task is for)\n" +
+	"      needs: — (or comma-separated task numbers)\n" +
+	"      touches: comma-separated project paths\n" +
+	"      scope: what to get right here\n" +
+	"      check: the exact command that proves it (or a script in a ``` block right under the check: line)\n" +
+	"Every requirement is served by at least one task, and every task serves a requirement. A check runs the way CI runs it (sh -e -o pipefail): every step must succeed and its exit code is the proof. To expect a failure, write it as `! command`. Use one task when implementation and testing belong together. For larger work, end with an integrated acceptance check. Each check proves its own task on the files that exist once that task and the tasks it needs are done; at the end every check runs again, together, on the same files. A check must leave the project's files as it found them: build output and caches go only in ignored folders. Drafting uses read-only tools. The owner approves the blueprint in the card."
+
+// workToolset is every tool a work turn gets: the project's tools, connected
+// MCP tools, skills, the conversation search and, to revise the plan the one
+// way it is made, propose_plan.
+func (m *model) workToolset() []agent.Tool {
+	tools := append(m.mcpFilteredTools(), m.skillTool(), m.proposePlanTool(func(int) {}))
+	if m.project != nil {
+		tools = append(tools, conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }))
+	}
+	return tools
 }

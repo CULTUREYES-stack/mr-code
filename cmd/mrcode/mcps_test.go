@@ -58,7 +58,7 @@ func TestMCPRemoteDiscoveryAndApproval(t *testing.T) {
 		t.Fatal(m.transcript)
 	}
 	m.mcpCommand("/mcp")
-	if screen := m.View(); !strings.Contains(screen, "Browse MCP servers") || !m.mcpPending {
+	if screen := m.View(); !strings.Contains(screen, "MCP servers") || !strings.Contains(screen, "Search the MCP Registry") || m.mcpPending == 0 {
 		t.Fatalf("connection in progress prevented browsing: %s", screen)
 	}
 	message := cmd()
@@ -72,17 +72,19 @@ func TestMCPRemoteDiscoveryAndApproval(t *testing.T) {
 	if err != nil || strings.Contains(string(data), token) || !strings.Contains(string(data), "TEST_MCP_TOKEN") {
 		t.Fatalf("unexpected saved profile: %s %v", data, err)
 	}
+	m.menu = nil
 	m.mcpCommand("/mcps")
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("fixture")})
-	if screen := m.View(); !strings.Contains(screen, "Browse MCP servers") || !strings.Contains(screen, "/mcps disconnect fixture") {
-		t.Fatalf("MCP picker lacks the connected server or action: %s", screen)
-	}
-	m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
-	if m.extensionInput.Value() != "/mcps disconnect fixture" || m.input.Value() != "" || len(m.mcpClients) != 1 {
-		t.Fatal("picker did not draft disconnect without running it")
+	if screen := m.View(); !strings.Contains(screen, "fixture") || !strings.Contains(screen, "connected · 1 tool") {
+		t.Fatalf("MCP list lacks the connected server: %s", screen)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if len(m.mcpClients) != 1 || !strings.Contains(m.extensionDetail, "current turn") {
+	if screen := m.View(); !strings.Contains(screen, "Its tools") || !strings.Contains(screen, "Disconnect") || len(m.mcpClients) != 1 {
+		t.Fatalf("picking the server should open its choices without running any: %s", screen)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Disconnect")})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(m.mcpClients) != 1 || !strings.Contains(m.View(), "current turn") {
 		t.Fatal("disconnect should wait if a running turn may use the server")
 	}
 	result, err := active.tools[0].Call(context.Background(), json.RawMessage(`{}`))
@@ -187,4 +189,72 @@ func TestMCPStdioServer(t *testing.T) {
 		os.Exit(1)
 	}
 	os.Exit(0)
+}
+
+// A project's own server shows what it runs and starts only after the owner
+// trusts it; its settings come from the project's config (with ${NAME} filled
+// from the environment) and are never copied into Mr. Code's files; a
+// disconnected server stays off at the next start; a preset connects by name.
+func TestMCPProjectServerTrustSettingsAndRestart(t *testing.T) {
+	t.Setenv("MRCODE_TEST_FLAG", "1")
+	t.Setenv("MR_CODE_TEST_STDIO", "")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := testModel()
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.mcpContext = ctx
+	m.mcpClients = make(map[string]mcpConnection)
+	m.project, err = tools.NewProject(m.root, func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"local": map[string]any{
+		"command": executable, "args": []string{"-test.run=^TestMCPStdioServer$"}, "env": map[string]string{"MR_CODE_TEST_STDIO": "${MRCODE_TEST_FLAG}"},
+	}}})
+	if err := os.WriteFile(filepath.Join(m.root, ".mcp.json"), config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if cmd := m.mcpCommand("/mcps connect local"); cmd != nil || !strings.Contains(blockText(m), "Trust this project's server?") || !strings.Contains(blockText(m), "MR_CODE_TEST_STDIO") {
+		t.Fatalf("a project server started without the owner's trust: %s", blockText(m))
+	}
+	cmd := m.mcpCommand("/mcps trust local")
+	if cmd == nil {
+		t.Fatal(blockText(m))
+	}
+	m.Update(cmd())
+	server, ok := m.mcpClients["local"]
+	if !ok {
+		t.Fatalf("trusted server did not connect: %s", blockText(m))
+	}
+	saved, _ := os.ReadFile(filepath.Join(m.stateDir, "mcps", "local.json"))
+	if !strings.Contains(string(saved), ".mcp.json") || strings.Contains(string(saved), "MR_CODE_TEST_STDIO") {
+		t.Fatalf("saved profile: %s", saved)
+	}
+	m.mcpCommand("/mcps disconnect local")
+	_ = server.session.Close()
+	if m.reconnectMCP() != nil {
+		t.Fatal("a disconnected server started again")
+	}
+	cmd = m.mcpCommand("/mcps connect local")
+	if cmd == nil {
+		t.Fatal(blockText(m))
+	}
+	m.Update(cmd())
+	if server, ok := m.mcpClients["local"]; !ok {
+		t.Fatalf("saved server did not reconnect: %s", blockText(m))
+	} else {
+		_ = server.session.Close()
+	}
+	t.Setenv("GITHUB_TOKEN", "")
+	cmd = m.mcpCommand("/mcps connect github")
+	if cmd == nil {
+		t.Fatal(blockText(m))
+	}
+	if result := cmd().(mcpResult); result.err == nil || !strings.Contains(result.err.Error(), "token") {
+		t.Fatalf("the github preset did not resolve: %v", result.err)
+	}
 }

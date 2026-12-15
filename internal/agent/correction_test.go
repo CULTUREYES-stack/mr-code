@@ -42,49 +42,23 @@ func TestFaultIsCorrectedAndWorkGetsDone(t *testing.T) {
 		t.Fatalf("the model was asked %d times; want the fault corrected and the work done", len(p.requests))
 	}
 	// The correction said what arrived and how to fix it.
-	second := p.requests[1].Messages[0].Content
+	second := lastNote(p.requests[1])
 	if !strings.Contains(second, "as text") || !strings.Contains(second, "real tool call") {
 		t.Fatalf("the correction did not say how to send it: %q", second)
 	}
+	// The rejected reply stays, as plain text, so the model sees what it said.
+	kept := false
 	for _, message := range p.requests[1].Messages {
-		if message.Role == "assistant" && strings.Contains(message.Content, "!function_call") {
-			t.Fatal("the rejected reply was replayed back as conversation history")
-		}
+		kept = kept || message.Role == "assistant" && strings.Contains(message.Content, "!function_call") && len(message.ToolCalls) == 0
+	}
+	if !kept {
+		t.Fatal("the rejected reply was dropped")
 	}
 }
 
-// TestAClaimIsCorrectedAndWorkGetsDone covers the same rule for a claim of work
-// with no tool behind it.
-func TestAClaimIsCorrectedAndWorkGetsDone(t *testing.T) {
-	idx := 0
-	p := &eventProvider{responses: [][]provider.Event{
-		{{TextDelta: "The file `b.go` has been created."}},
-		{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "w", Name: "write_file", Arguments: []byte(`{"path":"b.go","content":"x"}`)}}}},
-		{{TextDelta: "Wrote it with the tool."}},
-	}}
-	registry, err := NewToolRegistry(ToolFunc{
-		ToolSpec: provider.ToolSpec{Name: "write_file", Parameters: map[string]string{"type": "object"}},
-		Run: func(context.Context, json.RawMessage) (ToolResult, error) {
-			return ToolResult{Content: "Wrote b.go"}, nil
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := &Agent{Provider: p, Tools: registry, Drive: true}
-	turn, err := a.RunTurn(context.Background(), nil, "create b.go")
-	if err != nil {
-		t.Fatalf("a claim was refused instead of corrected: %v", err)
-	}
-	if turn.ToolCalls != 1 {
-		t.Fatalf("the tool never ran: %+v", turn)
-	}
-	if !strings.Contains(p.requests[1].Messages[0].Content, "no tool ran") {
-		t.Fatalf("the correction did not name the fault:\n%s", p.requests[1].Messages[0].Content)
-	}
-}
-
-func TestRecoveryChangesInstructionsPastTwoCorrections(t *testing.T) {
+func TestRecoveryChangesPastTwoCorrections(t *testing.T) {
+	defer func(before int) { Limits.SameStepPause = before }(Limits.SameStepPause)
+	Limits.SameStepPause = 20 // this test is about the corrections, not the pause
 	var wrote bool
 	registry, err := NewToolRegistry(ToolFunc{
 		ToolSpec: provider.ToolSpec{Name: "write_file"},
@@ -101,7 +75,7 @@ func TestRecoveryChangesInstructionsPastTwoCorrections(t *testing.T) {
 		{fault}, {fault}, {fault}, {fault},
 		{{ToolCalls: []provider.ToolCall{{ID: "edit", Name: "write_file", Arguments: []byte("{}")}}}},
 	}}
-	work := Agent{Provider: p, Tools: registry, Drive: true, MaxToolRounds: 1,
+	work := Agent{Provider: p, Tools: registry, Drive: true,
 		Progress: func(context.Context, []provider.Message) (string, bool, error) {
 			return "Task 1: create a file", !wrote, nil
 		}}
@@ -109,8 +83,8 @@ func TestRecoveryChangesInstructionsPastTwoCorrections(t *testing.T) {
 		t.Fatalf("work did not reach proof: %v", err)
 	}
 	for i := 2; i < len(p.requests); i++ {
-		if p.requests[i].Messages[0].Content == p.requests[i-1].Messages[0].Content {
-			t.Fatal("recovery repeated the same instructions")
+		if lastNote(p.requests[i]) == lastNote(p.requests[i-1]) {
+			t.Fatal("recovery repeated the same correction")
 		}
 	}
 }
@@ -135,7 +109,7 @@ func TestRepeatedActionFindsAnotherWayWithoutExecutingTwice(t *testing.T) {
 			return "Open check", calls < 2, nil
 		}}
 	if _, err := work.RunTurn(context.Background(), nil, "finish"); err != nil || calls != 2 ||
-		!strings.Contains(p.requests[2].Messages[0].Content, "Choose a different action") {
+		!strings.Contains(lastNote(p.requests[2]), "Choose a different action") {
 		t.Fatalf("did not recover from duplicate action: calls=%d err=%v", calls, err)
 	}
 }
@@ -151,4 +125,14 @@ func TestAPlainAnswerIsNotAFault(t *testing.T) {
 	if len(p.requests) != 1 {
 		t.Fatalf("an ordinary answer was sent back: %d requests", len(p.requests))
 	}
+}
+
+// lastNote is Mr. Code's latest message to the model in a request.
+func lastNote(req provider.Request) string {
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		if req.Messages[i].Note {
+			return req.Messages[i].Content
+		}
+	}
+	return ""
 }

@@ -17,7 +17,7 @@ func TestDemoFitsOneScreen(t *testing.T) {
 		t.Fatalf("the demo transcript is %d lines; it must fit one screen", len(lines))
 	}
 	view := m.View()
-	for _, want := range []string{"Demo · sample transcript", "You", "Mr. Code", "tasks", "proven"} {
+	for _, want := range []string{"Demo · sample transcript", "You", "Mr. Code", "tasks", "built"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("the demo does not show %q:\n%s", want, view)
 		}

@@ -1,0 +1,662 @@
+package tools
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Checkpoints: before and after every step that can change files (an edit, a
+// command, a git step), the project's files are written to a store of
+// Mr. Code's own, a separate git directory in the project's state folder.
+// The project's own .git, index and stash are never touched, and a folder
+// without git works the same. Undo restores the files one step changed.
+
+type checkpointStep struct {
+	ID       string    `json:"id"`
+	Label    string    `json:"label"`
+	Before   string    `json:"before"`
+	After    string    `json:"after"`
+	Time     time.Time `json:"time"`
+	Skipped  []string  `json:"skipped,omitempty"`
+	Undone   bool      `json:"undone,omitempty"`
+	UndoneAt time.Time `json:"undoneAt,omitempty"`
+	// Modes are each changed file's permissions before and after the step; 0
+	// where there was no file. Steps from older versions have none.
+	Modes map[string][2]os.FileMode `json:"modes,omitempty"`
+	// Unheld are the changed files that were there before the step in a form
+	// the store did not hold; undo leaves them as they are.
+	Unheld []string `json:"unheld,omitempty"`
+}
+
+var checkpointLock sync.Mutex
+
+func (p *Project) checkpointDir() string { return filepath.Join(p.StateDir, "checkpoints") }
+
+// checkpointsOn reports whether steps are recorded in the store.
+func (p *Project) checkpointsOn() bool {
+	if p.StateDir == "" || p.Launch {
+		return false
+	}
+	_, err := exec.LookPath("git")
+	return err == nil
+}
+
+// shadowGit runs git on the store with the project as its work tree, apart
+// from the owner's git settings, hooks and environment.
+func (p *Project) shadowGit(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	store := p.checkpointDir()
+	base := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.autocrlf=false", "-c", "core.excludesFile=", "-c", "gc.auto=0",
+		"-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "core.safecrlf=false", "-c", "core.symlinks=true"}
+	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
+	cmd.Dir = p.Root
+	env := []string{"GIT_DIR=" + store, "GIT_WORK_TREE=" + p.Root, "GIT_INDEX_FILE=" + filepath.Join(store, "index"),
+		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			env = append(env, kv)
+		}
+	}
+	cmd.Env = env
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return out, fmt.Errorf("checkpoint git %s: %v %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+// snapshot writes the project's files to the store and returns their tree.
+// Only files whose size or time changed since the last snapshot are read.
+// Private files, generated folders and files over the size setting are not
+// stored; the ones that changed are named.
+func (p *Project) snapshot(ctx context.Context) (string, []string, error) {
+	store := p.checkpointDir()
+	if _, err := os.Stat(filepath.Join(store, "HEAD")); err != nil {
+		if err := os.MkdirAll(store, 0o700); err != nil {
+			return "", nil, err
+		}
+		if _, err := p.shadowGit(ctx, nil, "init", "-q"); err != nil {
+			return "", nil, err
+		}
+	}
+	exclude := ".git\n"
+	for _, name := range skippedDirs {
+		exclude += name + "/\n"
+	}
+	// Mr. Code's own state, the store included, when it sits in the project.
+	state := p.StateDir
+	if resolved, err := filepath.EvalSymlinks(state); err == nil {
+		state = resolved
+	}
+	root := p.Root
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	if rel, err := filepath.Rel(root, state); err == nil && filepath.IsLocal(rel) {
+		exclude += "/" + filepath.ToSlash(rel) + "/\n"
+	}
+	if err := os.MkdirAll(filepath.Join(store, "info"), 0o700); err != nil {
+		return "", nil, err
+	}
+	if err := os.WriteFile(filepath.Join(store, "info", "exclude"), []byte(exclude), 0o600); err != nil {
+		return "", nil, err
+	}
+	out, err := p.shadowGit(ctx, nil, "ls-files", "-z", "-m", "-o", "-d", "--exclude-standard")
+	if err != nil {
+		return "", nil, err
+	}
+	rules := ignoreRules(p.Root)
+	limit := int64(Limits.CheckpointFileMB) << 20
+	var add bytes.Buffer
+	var skipped []string
+	seen := map[string]bool{}
+	var consider func(rel string)
+	consider = func(rel string) {
+		if rel == "" || seen[rel] {
+			return
+		}
+		seen[rel] = true
+		if strings.HasSuffix(rel, "/") {
+			// A nested repository: its files are stored as files.
+			p.nestedFiles(rel, consider)
+			return
+		}
+		if isSecret(rel) || ignoredBy(rules, rel) || generatedPath(rel) {
+			return
+		}
+		if info, err := os.Lstat(filepath.Join(p.Root, filepath.FromSlash(rel))); err == nil && limit > 0 && info.Mode().IsRegular() && info.Size() > limit {
+			skipped = append(skipped, rel)
+			return
+		}
+		add.WriteString(rel)
+		add.WriteByte(0)
+	}
+	for _, rel := range strings.Split(string(out), "\x00") {
+		consider(rel)
+	}
+	if add.Len() > 0 {
+		if _, err := p.shadowGit(ctx, add.Bytes(), "update-index", "-z", "--add", "--remove", "--stdin"); err != nil {
+			return "", nil, err
+		}
+	}
+	tree, err := p.shadowGit(ctx, nil, "write-tree")
+	if err != nil {
+		return "", nil, err
+	}
+	return strings.TrimSpace(string(tree)), skipped, nil
+}
+
+// nestedFiles visits the files of a folder git lists as one entry.
+func (p *Project) nestedFiles(dir string, visit func(rel string)) {
+	_ = filepath.WalkDir(filepath.Join(p.Root, filepath.FromSlash(dir)), func(full string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() && skippedDir(d.Name()) {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() {
+			if r, err := filepath.Rel(p.Root, full); err == nil {
+				visit(filepath.ToSlash(r))
+			}
+		}
+		return nil
+	})
+}
+
+// unheldFiles are the files on disk the last snapshot left out, or holds only
+// in an older form: private, ignored and too large ones.
+func (p *Project) unheldFiles(ctx context.Context) (map[string]bool, error) {
+	out, err := p.shadowGit(ctx, nil, "ls-files", "-z", "-o", "-m", "--exclude-from="+filepath.Join(p.checkpointDir(), "info", "exclude"))
+	if err != nil {
+		return nil, err
+	}
+	unheld := map[string]bool{}
+	for _, rel := range strings.Split(string(out), "\x00") {
+		if strings.HasSuffix(rel, "/") {
+			p.nestedFiles(rel, func(file string) { unheld[file] = true })
+		} else if rel != "" {
+			unheld[rel] = true
+		}
+	}
+	return unheld, nil
+}
+
+// recordStep runs a step between two snapshots and records it for undo when
+// it changed files. Without git or a state folder the step just runs. When
+// the files cannot be recorded first, the step does not run. lost says why a
+// step that did run is not covered by undo; it is apart from the step's own
+// error.
+func (p *Project) recordStep(ctx context.Context, label string, run func() error) (runErr, lost error) {
+	if !p.checkpointsOn() {
+		return run(), nil
+	}
+	checkpointLock.Lock()
+	before, _, beforeErr := p.snapshot(ctx)
+	var modes map[string]os.FileMode
+	if beforeErr == nil {
+		modes, beforeErr = p.storedModes(ctx)
+	}
+	var unheld map[string]bool
+	if beforeErr == nil {
+		unheld, beforeErr = p.unheldFiles(ctx)
+	}
+	checkpointLock.Unlock()
+	if beforeErr != nil {
+		return fmt.Errorf("the files could not be recorded for undo first, so nothing was run: %w", beforeErr), nil
+	}
+	runErr = run()
+	return runErr, p.keepStep(context.WithoutCancel(ctx), label, before, modes, unheld)
+}
+
+// keepStep adds a step that has run to the history undo reads.
+func (p *Project) keepStep(ctx context.Context, label, before string, modes map[string]os.FileMode, unheld map[string]bool) error {
+	checkpointLock.Lock()
+	defer checkpointLock.Unlock()
+	after, skipped, err := p.snapshot(ctx)
+	if err != nil || after == before {
+		return err
+	}
+	step := checkpointStep{ID: strconv.FormatInt(time.Now().UnixNano(), 10), Label: label, Before: before, After: after, Time: time.Now(), Skipped: skipped}
+	if step.Modes, err = p.changedModes(ctx, before, after, modes); err != nil {
+		return err
+	}
+	for rel := range step.Modes {
+		if unheld[rel] {
+			step.Unheld = append(step.Unheld, rel)
+		}
+	}
+	for _, side := range [][2]string{{"before", before}, {"after", after}} {
+		if _, err := p.shadowGit(ctx, nil, "update-ref", "refs/mrcode/"+step.ID+"/"+side[0], side[1]); err != nil {
+			return err
+		}
+	}
+	steps, err := p.readSteps()
+	if err != nil {
+		return err
+	}
+	steps, old := currentSteps(append(steps, step))
+	if err := p.saveSteps(steps); err != nil {
+		return err
+	}
+	p.dropSteps(old)
+	return nil
+}
+
+// undoLost is what a result says when its step ran and undo has no record.
+func undoLost(err error) string {
+	return "This step may have changed files, and undo could not record it: /undo does not cover it. Do not run it again for that reason. " + err.Error()
+}
+
+// storedModes are the permissions now of every file the store holds.
+func (p *Project) storedModes(ctx context.Context) (map[string]os.FileMode, error) {
+	out, err := p.shadowGit(ctx, nil, "ls-files", "-z")
+	if err != nil {
+		return nil, err
+	}
+	modes := map[string]os.FileMode{}
+	for _, rel := range strings.Split(string(out), "\x00") {
+		if mode := p.modeOf(rel); mode != 0 {
+			modes[rel] = mode
+		}
+	}
+	return modes, nil
+}
+
+// changedModes are the permissions, before and after, of the files that differ
+// between two snapshots.
+func (p *Project) changedModes(ctx context.Context, before, after string, had map[string]os.FileMode) (map[string][2]os.FileMode, error) {
+	out, err := p.shadowGit(ctx, nil, "diff-tree", "-r", "-z", "--no-renames", "--name-only", before, after)
+	if err != nil {
+		return nil, err
+	}
+	modes := map[string][2]os.FileMode{}
+	for _, rel := range strings.Split(string(out), "\x00") {
+		if rel != "" {
+			modes[rel] = [2]os.FileMode{had[rel], p.modeOf(rel)}
+		}
+	}
+	return modes, nil
+}
+
+// modeOf is a regular file's permissions, or 0.
+func (p *Project) modeOf(rel string) os.FileMode {
+	if rel == "" {
+		return 0
+	}
+	info, err := os.Lstat(filepath.Join(p.Root, filepath.FromSlash(rel)))
+	if err != nil || !info.Mode().IsRegular() {
+		return 0
+	}
+	return info.Mode().Perm()
+}
+
+func (p *Project) checkpointSteps() []checkpointStep {
+	steps, _ := p.readSteps()
+	return steps
+}
+
+func (p *Project) readSteps() ([]checkpointStep, error) {
+	file, err := os.Open(filepath.Join(p.checkpointDir(), "steps.jsonl"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	var steps []checkpointStep
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64<<10), 16<<20)
+	for scanner.Scan() {
+		var step checkpointStep
+		if json.Unmarshal(scanner.Bytes(), &step) == nil {
+			steps = append(steps, step)
+		}
+	}
+	return steps, scanner.Err()
+}
+
+func (p *Project) saveSteps(steps []checkpointStep) error {
+	var buf bytes.Buffer
+	for _, step := range steps {
+		data, err := json.Marshal(step)
+		if err != nil {
+			return err
+		}
+		buf.Write(append(data, '\n'))
+	}
+	return writeFileAtomic(filepath.Join(p.checkpointDir(), "steps.jsonl"), buf.Bytes())
+}
+
+// currentSteps parts the steps from those older than the retention setting.
+func currentSteps(steps []checkpointStep) (kept, old []checkpointStep) {
+	if Limits.CheckpointDays <= 0 {
+		return steps, nil
+	}
+	cutoff := time.Now().AddDate(0, 0, -Limits.CheckpointDays)
+	for _, step := range steps {
+		if step.Time.Before(cutoff) {
+			old = append(old, step)
+		} else {
+			kept = append(kept, step)
+		}
+	}
+	return kept, old
+}
+
+// dropSteps lets git remove what only these steps kept.
+func (p *Project) dropSteps(old []checkpointStep) {
+	for _, step := range old {
+		for _, side := range []string{"before", "after"} {
+			_, _ = p.shadowGit(context.Background(), nil, "update-ref", "-d", "refs/mrcode/"+step.ID+"/"+side)
+		}
+	}
+	if len(old) > 0 {
+		_, _ = p.shadowGit(context.Background(), nil, "gc", "-q", "--prune=now")
+	}
+}
+
+// CheckpointUsage is how many steps undo keeps and the store's size.
+func (p *Project) CheckpointUsage() (int, int64) {
+	var size int64
+	_ = filepath.WalkDir(p.checkpointDir(), func(_ string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				size += info.Size()
+			}
+		}
+		return nil
+	})
+	return len(p.checkpointSteps()), size
+}
+
+// ClearCheckpoints removes the store; undo starts over from the next step.
+func (p *Project) ClearCheckpoints() error {
+	checkpointLock.Lock()
+	defer checkpointLock.Unlock()
+	if p.StateDir == "" {
+		return nil
+	}
+	return os.RemoveAll(p.checkpointDir())
+}
+
+type stepFile struct {
+	path               string
+	expected, restored fileVersion
+	// exact is set when the step recorded the file's permissions; without it
+	// only the executable bit is known.
+	exact bool
+	note  string
+}
+
+// stepFiles are the files a step changed, as undo (or redo) would put them.
+func (p *Project) stepFiles(ctx context.Context, step checkpointStep, redo bool) ([]stepFile, error) {
+	from, to := step.After, step.Before
+	if redo {
+		from, to = step.Before, step.After
+	}
+	out, err := p.shadowGit(ctx, nil, "diff-tree", "-r", "-z", "--no-renames", from, to)
+	if err != nil {
+		return nil, err
+	}
+	fields := strings.Split(string(out), "\x00")
+	var files []stepFile
+	for i := 0; i+1 < len(fields); i += 2 {
+		meta := strings.Fields(strings.TrimPrefix(fields[i], ":"))
+		if len(meta) < 5 {
+			continue
+		}
+		rel := fields[i+1]
+		f := stepFile{path: rel}
+		if slices.ContainsFunc(meta[:2], func(mode string) bool { return mode == "120000" || mode == "160000" }) {
+			f.note = "a link or nested repository; not restored"
+			files = append(files, f)
+			continue
+		}
+		if slices.Contains(step.Unheld, rel) {
+			f.note = "it was there before this step and undo had no copy of it; left as it is"
+			files = append(files, f)
+			continue
+		}
+		// Every version is read before any file is touched, so a damaged
+		// store stops the step instead of reading as a missing file.
+		if f.expected, err = p.blobVersion(ctx, meta[0], meta[2]); err == nil {
+			f.restored, err = p.blobVersion(ctx, meta[1], meta[3])
+		}
+		if err != nil {
+			return nil, fmt.Errorf("nothing was changed: the undo history for %s cannot be read: %w", rel, err)
+		}
+		if modes, ok := step.Modes[rel]; ok && (modes[0] != 0 || modes[1] != 0) {
+			if redo {
+				modes[0], modes[1] = modes[1], modes[0]
+			}
+			f.exact, f.restored.Mode, f.expected.Mode = true, modes[0], modes[1]
+		} else if f.restored.Exists {
+			f.restored.Mode = p.cautiousMode(rel, f.restored.Mode)
+		}
+		files = append(files, f)
+	}
+	return files, nil
+}
+
+// blobVersion reads one side of a change; a side the change says is absent is
+// a file that did not exist.
+func (p *Project) blobVersion(ctx context.Context, mode, id string) (fileVersion, error) {
+	if strings.Trim(id, "0") == "" || mode == "000000" {
+		return fileVersion{}, nil
+	}
+	data, err := p.shadowGit(ctx, nil, "cat-file", "blob", id)
+	if err != nil {
+		return fileVersion{}, err
+	}
+	perm := os.FileMode(0o644)
+	if mode == "100755" {
+		perm = 0o755
+	}
+	return fileVersion{Exists: true, Mode: perm, Contents: data}, nil
+}
+
+// cautiousMode is what to give a file whose permissions were not recorded:
+// what it has now, or the owner's alone when it is gone, with the executable
+// bit the history does hold.
+func (p *Project) cautiousMode(rel string, stored os.FileMode) os.FileMode {
+	mode := p.modeOf(rel)
+	if mode == 0 {
+		mode = 0o600
+	}
+	if stored&0o100 == 0 {
+		return mode &^ 0o111
+	}
+	return mode | mode&0o444>>2
+}
+
+// sameFile reports whether the file on disk is what the step left.
+func (p *Project) sameFile(f stepFile) bool {
+	rel, want := filepath.FromSlash(f.path), f.expected
+	root, err := os.OpenRoot(p.Root)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	info, err := root.Lstat(rel)
+	if errors.Is(err, os.ErrNotExist) {
+		return !want.Exists
+	}
+	if err != nil || !info.Mode().IsRegular() || !want.Exists {
+		return false
+	}
+	if f.exact && info.Mode().Perm() != want.Mode || !f.exact && info.Mode().Perm()&0o100 != want.Mode&0o100 {
+		return false
+	}
+	data, err := root.ReadFile(rel)
+	return err == nil && bytes.Equal(data, want.Contents)
+}
+
+// latestStep is the step /undo (or /redo) acts on.
+func latestStep(steps []checkpointStep, redo bool) int {
+	at := -1
+	for i, step := range steps {
+		if !redo && !step.Undone {
+			at = i
+		}
+		if redo && step.Undone && (at < 0 || step.UndoneAt.After(steps[at].UndoneAt)) {
+			at = i
+		}
+	}
+	return at
+}
+
+// rewindStep previews, or with confirm applies, undo or redo of the latest
+// step. Files changed by hand since are left as they are and named.
+func (p *Project) rewindStep(redo bool, confirm string) (string, error) {
+	checkpointLock.Lock()
+	defer checkpointLock.Unlock()
+	steps, err := p.readSteps()
+	if err != nil {
+		return "", fmt.Errorf("the undo history cannot be read: %w", err)
+	}
+	at := latestStep(steps, redo)
+	if at < 0 {
+		if redo {
+			return "", errors.New("nothing undone to redo")
+		}
+		return "", errors.New("no recorded step changed files in this project")
+	}
+	step := steps[at]
+	ctx := context.Background()
+	files, err := p.stepFiles(ctx, step, redo)
+	if err != nil {
+		return "", err
+	}
+	var restore, byHand, notes []string
+	var preview strings.Builder
+	for _, f := range files {
+		switch {
+		case f.note != "":
+			notes = append(notes, f.path+" ("+f.note+")")
+		case !p.sameFile(f):
+			byHand = append(byHand, f.path)
+		default:
+			restore = append(restore, f.path)
+			if preview.Len() < 16<<10 {
+				preview.WriteString("\n✎ " + f.path + "\n" + previewChange(ctx, f.expected, f.restored))
+			}
+		}
+	}
+	command := "/undo"
+	if redo {
+		command = "/redo"
+	}
+	if confirm == "" {
+		head := fmt.Sprintf("%s · %s. Apply with %s %s", step.Label, step.Time.Format("Jan 2 15:04"), command, step.ID)
+		body := head + "\nFiles it puts back: " + strings.Join(restore, ", ")
+		if len(restore) == 0 {
+			body = head + "\nNo file can be put back."
+		}
+		if len(byHand) > 0 {
+			body += "\nChanged by hand since, left as they are: " + strings.Join(byHand, ", ")
+		}
+		if len(notes) > 0 {
+			body += "\nNot covered: " + strings.Join(notes, ", ")
+		}
+		if len(step.Skipped) > 0 {
+			body += "\nToo large to keep (/settings checkpoint_file_mb): " + strings.Join(step.Skipped, ", ")
+		}
+		return body + "\n" + preview.String(), nil
+	}
+	if confirm != step.ID {
+		return "", errors.New("the latest step changed; open a fresh preview")
+	}
+	var done []string
+	for _, f := range files {
+		if f.note != "" || !p.sameFile(f) {
+			continue
+		}
+		if err := p.putBack(f); err != nil {
+			return "", fmt.Errorf("%s: %w (restored so far: %s)", f.path, err, strings.Join(done, ", "))
+		}
+		done = append(done, f.path)
+	}
+	if len(done) == 0 && len(byHand) > 0 {
+		return "", errors.New("nothing put back: every file it changed was changed by hand since (" + strings.Join(byHand, ", ") + ")")
+	}
+	steps[at].Undone = !redo
+	steps[at].UndoneAt = time.Now()
+	if err := p.saveSteps(steps); err != nil {
+		return "", err
+	}
+	verb := "Undid"
+	if redo {
+		verb = "Redid"
+	}
+	result := verb + " " + step.Label + ": " + strings.Join(done, ", ")
+	if len(byHand) > 0 {
+		result += ". Left as you changed them: " + strings.Join(byHand, ", ")
+	}
+	if len(notes) > 0 {
+		result += ". Not covered: " + strings.Join(notes, ", ")
+	}
+	return result, nil
+}
+
+// putBack writes one file as the step found it, or removes one it created,
+// never through a link out of the project.
+func (p *Project) putBack(f stepFile) error {
+	root, err := os.OpenRoot(p.Root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	rel := filepath.FromSlash(f.path)
+	if !f.restored.Exists {
+		return root.Remove(rel)
+	}
+	if dir := filepath.Dir(rel); dir != "." {
+		if err := root.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	return placeFile(root, rel, f.restored, f.expected.Exists, func() error {
+		if !p.sameFile(f) {
+			return errors.New("it changed while it was being put back; left as it is")
+		}
+		return nil
+	})
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// oneLineLabel names a command in the undo list.
+func oneLineLabel(command string) string {
+	line, _, more := strings.Cut(strings.TrimSpace(command), "\n")
+	if len(line) > 80 {
+		line, more = line[:80], true
+	}
+	if more {
+		line += " …"
+	}
+	return line
+}

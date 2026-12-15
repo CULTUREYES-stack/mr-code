@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -26,5 +27,22 @@ func TestLockedCheckWaitsForTheCommandInsteadOfTheDefaultTimeout(t *testing.T) {
 	result, err := p.RunCommand(ProofCommand(ctx), "sleep 0.15", 0)
 	if err != nil || result.Execution == nil || result.Execution.Status != "passed" {
 		t.Fatalf("default timeout interrupted the locked check: %+v, %v", result, err)
+	}
+}
+
+// A check runs the way CI runs it: every step must succeed, a pipeline fails
+// when any step fails, and an expected failure is written with "!".
+func TestCheckRunsLikeCI(t *testing.T) {
+	p := &Project{Root: t.TempDir()}
+	ctx := OwnerCommand(context.Background())
+	expected := "! git hash-object missing && echo ok"
+	if runtime.GOOS == "windows" {
+		expected = "try { git hash-object missing } catch {}; $global:LASTEXITCODE = 0; echo ok"
+	}
+	for command, pass := range map[string]bool{"git hash-object missing; echo finished": false, "git hash-object missing | git hash-object --stdin": false, expected: true} {
+		r, err := p.RunCommand(ProofCommand(ctx), command, 0)
+		if passed := err == nil && !r.IsError; passed != pass {
+			t.Fatalf("%q: passed=%v, want %v (%+v %v)", command, passed, pass, r, err)
+		}
 	}
 }

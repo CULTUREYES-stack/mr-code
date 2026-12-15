@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -29,7 +28,7 @@ func testModel() model {
 }
 
 func TestMissingProjectPathIsExplainedWithoutSystemErrorText(t *testing.T) {
-	message := friendlyError(fmt.Errorf("lstat /Users/bstar/falah: no such file or directory"))
+	message := friendlyError(fmt.Errorf("lstat /Users/owner/garden: no such file or directory"))
 	if strings.Contains(message, "lstat") || strings.Contains(message, "ERROR:") || !strings.Contains(message, "list the project folder") {
 		t.Fatalf("missing path was not explained plainly: %q", message)
 	}
@@ -63,7 +62,7 @@ func TestApprovalRenderedInUIAndApprovalDecisionDelivered(t *testing.T) {
 	m.pending = &approvalMsg{prompt: "run command\nCommand: go test ./...", answer: answer, tool: "run command", scope: "one command"}
 	view := m.View()
 	// The card shows the command, its scope, and the decision.
-	for _, want := range []string{"Run a command", "go test ./...", "Allow once", "Decline"} {
+	for _, want := range []string{"Run a command", "go test ./...", "Yes, once", "No, and tell Mr. Code"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("approval card missing %q: %s", want, view)
 		}
@@ -232,25 +231,31 @@ func TestUnknownSlashCommandStaysLocal(t *testing.T) {
 }
 
 func TestStartupUpdateOfferCanBeDeferred(t *testing.T) {
+	defer func(saved string) { updateOS = saved }(updateOS)
+	updateOS = "darwin"
 	m := testModel()
 	_, cmd := m.Update(updateMsg{tag: "v9.0.0"})
-	if cmd != nil || m.updateVersion != "v9.0.0" || !strings.Contains(m.transcript, "/update later") {
+	if cmd != nil || m.updateVersion != "v9.0.0" || !strings.Contains(m.transcript, "/update to install it") {
 		t.Fatal("startup should show a dismissible update offer without running commands")
 	}
-	_, cmd = m.runCommand("/update later")
-	if cmd != nil || m.updateVersion != "" || m.updateInstalled {
+	m.runCommand("/update")
+	if m.menu == nil || m.menu.items[1].label != "Later" {
+		t.Fatal("/update did not offer install or later")
+	}
+	m.updateMenu(tea.KeyMsg{Type: tea.KeyDown})
+	m.updateMenu(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.updateVersion != "" || m.updateInstalled {
 		t.Fatal("deferring the offer should leave the installed version in place")
 	}
 }
 
 func TestUpdateNoticeShowsAnInAppAction(t *testing.T) {
+	defer func(saved string) { updateOS = saved }(updateOS)
+	updateOS = "darwin"
 	m := testModel()
 	m.Update(updateMsg{tag: "v9.0.0", requested: true})
 	next := "/update install"
-	if runtime.GOOS == "windows" {
-		next = installGuide
-	}
-	if !strings.Contains(m.View(), "type /update") || !strings.Contains(m.transcript, next) {
+	if !strings.Contains(m.View(), "Update v9.0.0 · /update") || !strings.Contains(m.transcript, next) {
 		t.Fatal("the updater must show the next action")
 	}
 	m.Update(updateInstalledMsg{})
@@ -260,6 +265,8 @@ func TestUpdateNoticeShowsAnInAppAction(t *testing.T) {
 }
 
 func TestUpdateInstallKeepsTheUIResponsive(t *testing.T) {
+	defer func(saved string) { updateOS = saved }(updateOS)
+	updateOS = "darwin"
 	m := testModel()
 	_, cmd := m.runCommand("/update install")
 	if cmd == nil || !m.updateInstalling || !strings.Contains(m.View(), "Installing update") {
@@ -343,7 +350,8 @@ func TestOwnerShellUsesProjectRunnerWithoutModel(t *testing.T) {
 	result := (<-m.streamQueue).(streamMsg)
 	m.Update(result)
 	m.Update(<-m.streamQueue)
-	if !approved || m.busy || m.apiStatus != "Setup required" || !strings.Contains(result.text, "ready") ||
+	// The owner typed the command: it runs without asking the owner again.
+	if approved || m.busy || m.apiStatus != "Setup required" || !strings.Contains(result.text, "ready") ||
 		len(m.messages) != 1 || m.messages[0].Execution == nil {
 		t.Fatalf("shell did not finish through the normal execution path: %+v, %s", result, m.status)
 	}
@@ -430,5 +438,27 @@ func TestEditRuleFolderScope(t *testing.T) {
 	}
 	if _, found := m2.checkRule("Edit file", "Path: index.html\nx"); found {
 		t.Fatal("a src/ rule must not cover the root")
+	}
+}
+
+// On Windows the running program cannot replace itself, so every update offer
+// points to the PowerShell instructions instead of installing.
+func TestWindowsUpdateShowsTheInstructions(t *testing.T) {
+	defer func(saved string) { updateOS = saved }(updateOS)
+	updateOS = "windows"
+	m := testModel()
+	m.Update(updateMsg{tag: "v9.0.0"})
+	if !strings.Contains(m.transcript, "/update for installation instructions") {
+		t.Fatalf("the Windows offer does not say where the instructions are: %s", m.transcript)
+	}
+	m.Update(updateMsg{tag: "v9.0.0", requested: true})
+	if !strings.Contains(strings.Join(strings.Fields(ansi.Strip(m.transcript)), ""), installGuide) {
+		t.Fatalf("the Windows notice does not name the guide: %s", m.transcript)
+	}
+	if _, cmd := m.runCommand("/update install"); cmd != nil || m.updateInstalling {
+		t.Fatal("Windows tried to replace the running program")
+	}
+	if _, err := installUpdate(); err == nil || !strings.Contains(err.Error(), installGuide) {
+		t.Fatalf("installUpdate on Windows: %v", err)
 	}
 }

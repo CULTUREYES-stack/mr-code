@@ -12,7 +12,7 @@ import (
 // an error that never happened.
 func TestSilentSuccessSaysSo(t *testing.T) {
 	p := &Project{Root: t.TempDir(), ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
-	r, err := p.RunCommand(context.Background(), "true", 10*time.Second)
+	r, err := p.RunCommand(context.Background(), "cd .", 10*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestSilentSuccessSaysSo(t *testing.T) {
 // fails must not look like a success.
 func TestQuietFailureSaysSo(t *testing.T) {
 	p := &Project{Root: t.TempDir(), ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
-	_, err := p.RunCommand(context.Background(), "false", 10*time.Second)
+	_, err := p.RunCommand(context.Background(), "exit 1", 10*time.Second)
 	if err == nil {
 		t.Fatal("a failing command reported no error")
 	}

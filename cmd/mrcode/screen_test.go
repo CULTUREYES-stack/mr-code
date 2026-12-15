@@ -1,12 +1,23 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 )
 
 // TestStreamingReadsWell covers 7.1: a running command shows its newest lines,
@@ -67,7 +78,7 @@ func TestCardsMove(t *testing.T) {
 	}
 
 	// Nothing running, nothing to animate.
-	m.busy, m.workerRunning, m.blocks = false, false, nil
+	m.busy, m.working, m.blocks = false, false, nil
 	if m.animating() {
 		t.Fatal("an idle screen keeps animating: that costs CPU for nothing")
 	}
@@ -142,9 +153,9 @@ func TestStatusBarDropsWhatMattersLeast(t *testing.T) {
 	m.apiStatus = "Connected"
 	m.modelName = "a-model-with-a-fairly-long-name"
 	m.blueprintLocked = true
-	m.workerRunning = true
-	m.workerTask = "1"
-	m.workerStarted = time.Now()
+	m.working = true
+	m.workTask = "1"
+	m.workStarted = time.Now()
 	m.board = taskBoard{Total: 2, Proven: 1, Pending: true}
 
 	view := m.View()
@@ -233,8 +244,10 @@ func TestStepTitleIsReadable(t *testing.T) {
 			t.Fatalf("%s leaked raw arguments: %q", c.name, got)
 		}
 	}
-	if got := stepTitle("unknown_tool", []byte(`{}`)); got != "▸ unknown_tool" {
-		t.Fatalf("an unknown tool vanished: %q", got)
+	for name, want := range map[string]string{"unknown_tool": "• unknown tool", "propose_plan": "☰ Plan drafted", "mcp_github_create_issue": "⇄ github · create issue"} {
+		if got := stepTitle(name, []byte(`{}`)); got != want {
+			t.Fatalf("%s rendered %q, want %q", name, got, want)
+		}
 	}
 }
 
@@ -251,3 +264,175 @@ func TestCopyAndSelectionAvailable(t *testing.T) {
 		t.Fatal("/copy did not report what it did")
 	}
 }
+
+// The plan card keeps every line inside its border, however long the text,
+// and a wrapped line keeps its indent.
+func TestPlanCardStaysInsideItsBorder(t *testing.T) {
+	m := testModel()
+	m.width, m.height = 90, 200
+	long := strings.Repeat("a decision written in many words ", 9)
+	card := specCard{Objective: long, Decisions: []string{long}, OutOfScope: []string{long},
+		Tasks: []spec.Task{{ID: "1", Name: "build", Check: "tmp=$(mktemp -d) && " + strings.Repeat("./note add word && ", 12) + "true"}}}
+	for _, line := range strings.Split(m.specCardView(card, 90)[0], "\n") {
+		plain := ansi.Strip(line)
+		if ansi.StringWidth(plain) > 90 {
+			t.Fatalf("a line left the box: %q", plain)
+		}
+		if strings.HasPrefix(plain, "│") && !strings.HasSuffix(plain, "│") {
+			t.Fatalf("a line broke the border: %q", plain)
+		}
+		if body := strings.TrimPrefix(plain, "│"); strings.HasPrefix(plain, "│") && strings.TrimSpace(body) != "" && !strings.HasPrefix(body, "  ") && !strings.Contains(body, "☰") {
+			t.Fatalf("a wrapped line lost its indent: %q", plain)
+		}
+	}
+}
+
+// Inline code with spaces moves to the next line whole; it is never split
+// with its first word left alone on a line.
+func TestInlineCodeWrapsWhole(t *testing.T) {
+	body := "Two calls worth flagging: matching is case-insensitive substring on the text, so `search milk` finds both and `search buy milk` works."
+	out := ansi.Strip(renderMarkdown(body, 86))
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == "search" {
+			t.Fatalf("inline code was split:\n%s", out)
+		}
+	}
+	if strings.Contains(out, codeSpace) || !strings.Contains(out, "search milk") {
+		t.Fatalf("the code's spaces were not restored:\n%s", out)
+	}
+}
+
+// A hyphenated word never pushes the next word onto a line of its own, with
+// colors on as in a real terminal.
+func TestHyphenDoesNotBreakWrapping(t *testing.T) {
+	defer lipgloss.SetColorProfile(lipgloss.ColorProfile())
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	mdRend = nil
+	defer func() { mdRend = nil }()
+	body := "The `list` example now shows three notes, so the file-format sample further down needs to match. Run `python3 -m unittest -q test_note` after."
+	for _, w := range []int{60, 80, 86, 100} {
+		out := ansi.Strip(renderMarkdown(body, w))
+		lines := strings.Split(out, "\n")
+		for i, line := range lines[:len(lines)-1] {
+			if len(strings.Fields(line)) == 1 && i > 0 {
+				t.Fatalf("width %d: a word was left alone on a line:\n%s", w, out)
+			}
+		}
+		if strings.Contains(out, wordDash) || !strings.Contains(out, "file-format") {
+			t.Fatalf("hyphens were not restored:\n%s", out)
+		}
+	}
+}
+
+// How Mr. Code starts in a terminal is one decision: --inline, then what
+// /tui saved, then full screen; and the mouse follows what /mouse saved.
+func TestTerminalStartupPreferences(t *testing.T) {
+	_, noTerminal := exec.LookPath("script")
+	exe, err := builtProgram()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const altOn, altOff, mouseOn = "\x1b[?1049h", "\x1b[?1049l", "\x1b[?1002h"
+	for _, c := range []struct {
+		name, tui, mouse string
+		flags            []string
+		full, captures   bool
+	}{
+		{"a first start", "", "", nil, true, true},
+		{"saved scrollback", "Scrollback", "", nil, false, true},
+		{"saved full screen", "Fullscreen", "on", nil, true, true},
+		{"--inline over saved full screen", "Fullscreen", "off", []string{"--inline"}, false, false},
+		{"--inline alone", "", "", []string{"--inline"}, false, true},
+		{"the mouse off", "", "off", nil, true, false},
+	} {
+		m, root := projectWithPlan(t, "")
+		if err := m.setTrust(false); err != nil {
+			t.Fatal(err)
+		}
+		for file, value := range map[string]string{"tui-mode": c.tui, "mouse": c.mouse} {
+			if value != "" {
+				if err := os.WriteFile(filepath.Join(m.stateDir, file), []byte(value), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if got := startsInline(len(c.flags) > 0, m.stateDir); got == c.full {
+			t.Errorf("%s: drawn for scrollback=%t, want %t", c.name, got, !c.full)
+		}
+		if got := initialMouseOn(m.stateDir); got != c.captures {
+			t.Errorf("%s: mouse on=%t, want %t", c.name, got, c.captures)
+		}
+		if noTerminal != nil || runtime.GOOS == "windows" {
+			continue
+		}
+		screen := inTerminal(t, root, exe, c.flags...)
+		if strings.Contains(screen, altOn) != c.full || strings.Contains(screen, altOff) != c.full {
+			t.Errorf("%s: full screen entered=%t left=%t, want %t", c.name, strings.Contains(screen, altOn), strings.Contains(screen, altOff), c.full)
+		}
+		if strings.Contains(screen, mouseOn) != c.captures {
+			t.Errorf("%s: mouse taken=%t, want %t", c.name, !c.captures, c.captures)
+		}
+	}
+
+	// /tui is for the next start: this screen stays, each use turns the saved
+	// choice, also when this start was --inline.
+	m, _ := projectWithPlan(t, "")
+	m.inline = true
+	for _, want := range []string{"Scrollback", "Fullscreen", "Scrollback"} {
+		m.handleTUI()
+		saved, _ := os.ReadFile(filepath.Join(m.stateDir, "tui-mode"))
+		if said := m.blocks[len(m.blocks)-1].body; !m.inline || string(saved) != want || !strings.HasPrefix(said, want) {
+			t.Fatalf("/tui: inline=%t saved=%q want %q, said %q", m.inline, saved, want, said)
+		}
+	}
+}
+
+// inTerminal starts the program in a real terminal, quits it once it has drawn
+// its screen, and returns everything it sent to the terminal.
+func inTerminal(t *testing.T, root, exe string, flags ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start := "stty rows 40 cols 100; exec '" + exe + "' " + strings.Join(flags, " ")
+	args := []string{"-q", "/dev/null", "/bin/sh", "-c", start}
+	if runtime.GOOS == "linux" {
+		args = []string{"-qec", start, "/dev/null"}
+	}
+	cmd := exec.CommandContext(ctx, "script", args...)
+	cmd.Dir = root
+	cmd.Env = append(cmd.Environ(), "TERM=xterm-256color", "MR_CODE_BASE_URL=http://127.0.0.1:1/v1", "MR_CODE_MODEL=local", "MR_CODE_API_KEY=test")
+	keys, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var screen bytes.Buffer
+	cmd.Stdout = writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return screen.Write(p)
+	})
+	seen := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return screen.String()
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for !strings.Contains(seen(), "╰") && ctx.Err() == nil {
+		time.Sleep(20 * time.Millisecond)
+	}
+	for _, key := range []string{"/quit", "\r"} {
+		time.Sleep(200 * time.Millisecond)
+		_, _ = io.WriteString(keys, key)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("it did not start and quit: %v\n%q", err, seen())
+	}
+	return seen()
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

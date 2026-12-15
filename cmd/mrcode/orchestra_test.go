@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,13 +22,13 @@ func (s orchestraScript) Stream(_ context.Context, request provider.Request) (pr
 }
 
 func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
-	const check = "grep -qx corrected a.txt"
-	const blueprint = `- [ ] **1** Fix content
+	check := holdsCorrected
+	blueprint := `- [ ] **1** Fix content
   touches: a.txt
   scope: Set the content of a.txt to corrected and a newline.
   check: ` + check
 	m, root := workerModel(t, blueprint)
-	m.project.TrustedEdits = true
+	m.project.ApproveCommand = approveAll
 	projectTools, err := agent.NewToolRegistry(m.project.Tools()...)
 	if err != nil {
 		t.Fatal(err)
@@ -58,9 +60,9 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 		{"main", "Current task 1", call("a", "consult_specialist", `{"role":"debugging","question":"What should the content be?"}`)},
 		{"specialist", "What should the content be?", provider.Event{TextDelta: "Use the exact word corrected."}},
 		{"main", "Use the exact word corrected.", call("b", "delegate_task", `{"task_id":"1","model_id":"coder","instructions":"Set the line to corrected."}`)},
+		// An empty reply is asked for again, in the Coder as in every role.
 		{"coder", "Set the line to corrected.", provider.Event{FinishReason: "stop"}},
-		{"main", "without sending any text or tool calls", call("retry", "delegate_task", `{"task_id":"1","model_id":"coder","instructions":"Inspect the current file before proceeding."}`)},
-		{"coder", "Inspect the current file before proceeding.", call("c", "write_file", `{"path":"unapproved.txt","content":"incorrect"}`)},
+		{"coder", "Your last reply was empty", call("c", "write_file", `{"path":"unapproved.txt","content":"incorrect"}`)},
 		{"coder", "cannot edit unapproved.txt", provider.Event{TextDelta: "READY: Please check the current file."}},
 		{"main", "exit status 1", call("d", "delegate_task", `{"task_id":"1","model_id":"coder","instructions":"The content check failed. Update a.txt to the required line."}`)},
 		{"coder", "The content check failed.", call("e", "write_file", `{"path":"a.txt","content":"corrected\n"}`)},
@@ -77,11 +79,17 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 		for _, message := range request.Messages {
 			context.WriteString(message.Content)
 		}
-		if request.Model != step.model || request.WaitForModel != (requests > 1) || !strings.Contains(context.String(), step.expected) {
+		if request.Model != step.model || !strings.Contains(context.String(), step.expected) {
 			t.Fatalf("request %d should reach %s with %q, got %s: %s", requests, step.model, step.expected, request.Model, context.String())
 		}
+		// The second handoff reaches a Coder that remembers the first.
+		if step.model == "coder" && strings.Contains(context.String(), "The content check failed.") && !strings.Contains(context.String(), "Set the line to corrected.") {
+			t.Fatalf("the Coder forgot its earlier handoff: %s", context.String())
+		}
 		for _, tool := range request.Tools {
-			if tool.Name == "run_command" && request.Model != "main" || (tool.Name == "write_file" || tool.Name == "edit_file") && request.Model == "specialist" {
+			// Advisors only read; the Coder edits and runs commands through
+			// the same gate as Main.
+			if (tool.Name == "run_command" || tool.Name == "write_file" || tool.Name == "edit_file") && request.Model == "specialist" {
 				t.Fatalf("model %s received tool %s", request.Model, tool.Name)
 			}
 		}
@@ -93,7 +101,7 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 		}
 		checks++
 		command, ok := commandFromArgs(call.Arguments)
-		if !ok || command != check || requests != 7 && requests != 10 {
+		if !ok || command != check || requests != 6 && requests != 9 {
 			t.Fatalf("check ran outside Main's verification after Coder's report: request %d, %q", requests, command)
 		}
 	}
@@ -101,33 +109,34 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	history, lock, err := m.prepareProjectFlow(&work, job, nil, false)
+	history, lock, err := m.prepareProjectFlow(&work, job, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
 	var roles []string
-	turn, err := m.runWithTeam(context.Background(), &work, history, "Finish the task.", func(event agent.JudgeEvent) {
+	turn, err := m.runOrchestra(context.Background(), &work, history, "Finish the task.", func(event agent.JudgeEvent) {
 		roles = append(roles, event.Role+"/"+event.Kind)
 	})
-	if got := strings.Join(roles, ", "); got != "Specialist · debugging/start, Specialist · debugging/say, Coder/start, Coder/error, Coder/start, Coder/say, Main/verify, Coder/start, Coder/say, Main/verify" {
+	if got := strings.Join(roles, ", "); got != "Specialist · debugging/start, Specialist · debugging/say, Coder/start, Coder/end, Mr. Code/verify, Coder/start, Coder/end, Mr. Code/verify" {
 		t.Fatalf("the user did not see the handoffs and verification in order: %s", got)
 	}
 	status, step := m.finishPlan(context.Background(), job, &turn, &err)
 	if assignments != 1 || m.coderModel != "" {
 		t.Fatalf("on-demand Coder should be approved once without changing the project defaults; approvals=%d, saved Coder=%q", assignments, m.coderModel)
 	}
-	if err != nil || checks != 2 || requests != len(steps) || step != "close" || status != "1/1 proven · Verified" {
+	if err != nil || checks != 2 || requests != len(steps) || step != "close" || status != "1/1 proven · closed" {
 		t.Fatalf("unexpected outcome: %s, %s, %d requests, %d checks, %v", status, step, requests, checks, err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "unapproved.txt")); !os.IsNotExist(err) {
 		t.Fatalf("Coder bypassed the locked task scope: %v", err)
 	}
 	paths, err := m.evidenceFiles(job.ID)
-	if err != nil || len(paths) != 2 {
-		t.Fatalf("expected two receipts in the shared job: %v, %v", paths, err)
+	// Newest first: the final proof, Main's passing check, the failing one.
+	if err != nil || len(paths) != 3 {
+		t.Fatalf("expected three receipts in the shared job: %v, %v", paths, err)
 	}
-	for i, want := range []string{"passed", "failed"} {
+	for i, want := range []string{"passed", "passed", "failed"} {
 		data, err := os.ReadFile(paths[i])
 		var run provider.Execution
 		if err != nil || json.Unmarshal(data, &run) != nil || run.Task != "1" || run.Command != check || run.Status != want {
@@ -137,20 +146,203 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)
 	}
-	resumed := agent.Agent{Model: "main", Tools: projectTools, Provider: work.Provider}
-	job, err = m.loadJob()
+	// Proven at 100%, the plan closed itself: nothing is left to resume, and
+	// the next request starts a new plan.
+	if open := m.readSpec(); open.ID != "" {
+		t.Fatalf("a proven plan stayed open: %s", open.ID)
+	}
+}
+
+// A Coder that fails goes back to Main, which decides the next step; the
+// turn does not end on it.
+func TestCoderFailureGoesBackToMain(t *testing.T) {
+	m, root := workerModel(t, "- [ ] **1** Fix content\n  touches: a.txt\n  scope: a.txt holds corrected.\n  check: "+holdsCorrected+"\n")
+	m.project.ApproveCommand = approveAll
+	projectTools, err := agent.NewToolRegistry(m.project.Tools()...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	history, resumedLock, err := m.prepareProjectFlow(&resumed, job, nil, false)
+	m.reviewTools, _ = agent.NewToolRegistry(projectTools.Lookup("read_file"))
+	m.coderModel = "coder"
+	call := func(id, name, args string) []provider.Event {
+		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: id, Name: name, Arguments: []byte(args)}}}}
+	}
+	coderRequests, mainSawFailure := 0, false
+	main := [][]provider.Event{
+		call("a", "delegate_task", `{"task_id":"1","model_id":"","instructions":"Write corrected to a.txt."}`),
+		call("b", "delegate_task", `{"task_id":"1","model_id":"","instructions":"Try again: write corrected to a.txt."}`),
+		{{TextDelta: "Task 1 is done."}},
+	}
+	coder := [][]provider.Event{
+		call("c", "write_file", `{"path":"a.txt","content":"corrected\n"}`),
+		{{TextDelta: "READY: written."}},
+	}
+	var shown strings.Builder
+	work := agent.Agent{Model: "main", Tools: projectTools, OnText: func(s string) { shown.WriteString(s) }, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+		if request.Model == "coder" {
+			coderRequests++
+			if coderRequests == 1 {
+				return nil, errors.New("provider returned HTTP 401: bad key")
+			}
+			events := coder[0]
+			coder = coder[1:]
+			return &scriptStream{events: events}, nil
+		}
+		last := request.Messages[len(request.Messages)-1].Content
+		mainSawFailure = mainSawFailure || strings.Contains(last, "did not finish the handoff")
+		if len(main) == 0 {
+			t.Fatalf("Main was asked again: %s", last)
+		}
+		events := main[0]
+		main = main[1:]
+		return &scriptStream{events: events}, nil
+	})}
+	job, err := m.loadJob()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resumedLock.Close()
-	if _, err := m.runWithTeam(context.Background(), &resumed, history, "Resume the project.", nil); err != nil {
+	history, lock, err := m.prepareProjectFlow(&work, job, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if requests != len(steps) {
-		t.Fatal("resuming already proven work ran a model again")
+	defer lock.Close()
+	if _, err := m.runOrchestra(context.Background(), &work, history, "Finish the task.", nil); err != nil {
+		t.Fatalf("the Coder's failure ended the turn: %v", err)
+	}
+	data, _ := os.ReadFile(filepath.Join(root, "a.txt"))
+	if !mainSawFailure || string(data) != "corrected\n" || !strings.Contains(shown.String(), "READY: written.") {
+		t.Fatalf("failure seen=%v, file=%q, shown=%q", mainSawFailure, data, shown.String())
+	}
+}
+
+// With a Coder set, Main keeps its read tools, asking the owner, the plan
+// card and starting work, each once; the Coder makes the changes.
+// The app's read tools already carry ask_owner; adding it again stopped every
+// team turn with "duplicate tool".
+func TestTeamWithACoderKeepsMainsPlanAndWorkTools(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	all := m.project.Tools()
+	registry, err := agent.NewToolRegistry(all...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var talk []agent.Tool
+	for _, tool := range all {
+		if readTools[tool.Spec().Name] {
+			talk = append(talk, tool)
+		}
+	}
+	if m.reviewTools, err = agent.NewToolRegistry(talk...); err != nil {
+		t.Fatal(err)
+	}
+	m.coderModel, m.judgeModels = "coder", []string{"advisor"}
+	// A conversation turn's tools, as runTurn gives them: the plan card,
+	// starting work, and the read tools.
+	chat := []agent.Tool{m.proposePlanTool(func(int) {}), m.startWorkTool(func() {}, func() {})}
+	chat = append(chat, talk...)
+	if registry, err = agent.NewToolRegistry(chat...); err != nil {
+		t.Fatal(err)
+	}
+	var sent []string
+	work := agent.Agent{Model: "main", Tools: registry, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+		for _, tool := range request.Tools {
+			sent = append(sent, tool.Name)
+		}
+		return &scriptStream{events: []provider.Event{{TextDelta: "Here is the plan."}}}, nil
+	})}
+	if _, err := m.runOrchestra(context.Background(), &work, nil, "Plan it first please.", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ask_owner", "propose_plan", "start_work", "read_file", "consult_specialist"} {
+		if at := slices.Index(sent, name); at < 0 || slices.Index(sent[at+1:], name) >= 0 {
+			t.Errorf("Main in a team should get %s exactly once: %v", name, sent)
+		}
+	}
+	for _, name := range []string{"write_file", "edit_file", "run_command"} {
+		if slices.Contains(sent, name) {
+			t.Errorf("Main in a team got %s; changes go to the Coder: %v", name, sent)
+		}
+	}
+}
+
+// Work the Coder finished is proven however the Coder ends: READY after other
+// words, or a pause on its own wording. Its run of the plan's check with a cd
+// into the project first is that check, and asks nothing.
+func TestFinishedWorkIsProvenHoweverTheCoderEnds(t *testing.T) {
+	for name, ending := range map[string][][]provider.Event{
+		"READY at the end": {{{TextDelta: "All tests pass.\n\n**READY:**"}}},
+		"paused":           {{{TextDelta: "All tests pass."}}, {{TextDelta: "All tests pass."}}, {{TextDelta: "All tests pass."}}},
+	} {
+		m, root := workerModel(t, "- [ ] **1** Make b\n  touches b.txt\n  scope: create b\n  check: git hash-object b.txt")
+		m.project.ApproveCommand = approveAll
+		registry, err := agent.NewToolRegistry(m.project.Tools()...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
+		m.coderModel = "coder"
+		m.project.ApproveCommand = func(_ context.Context, action, detail string) (bool, error) {
+			if action == "run command" {
+				t.Errorf("%s: the plan's check asked: %s", name, detail)
+			}
+			return true, nil
+		}
+		call := func(id, name string, args map[string]string) []provider.Event {
+			data, _ := json.Marshal(args)
+			return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: id, Name: name, Arguments: data}}}}
+		}
+		responses := [][]provider.Event{
+			call("d", "delegate_task", map[string]string{"task_id": "1", "model_id": "", "instructions": "Create b.txt."}),
+			call("w", "write_file", map[string]string{"path": filepath.Join(root, "b.txt"), "content": "b"}),
+			call("c", "run_command", map[string]string{"command": "cd " + strings.ReplaceAll(root, " ", `\ `) + " && git hash-object b.txt"}),
+		}
+		work := agent.Agent{Provider: &scriptProvider{responses: append(append(responses, ending...), []provider.Event{{TextDelta: "Done."}})}, Model: "main", Tools: registry}
+		m.drivePlan(&work, m.readSpec())
+		if _, err := m.runOrchestra(context.Background(), &work, nil, "finish", nil); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if board, _ := m.evaluateSpec(context.Background(), m.readSpec()); board.Proven != 1 {
+			t.Fatalf("%s: %s", name, board.Summary())
+		}
+	}
+}
+
+// In chat, a hand-off of the open plan's task starts the plan's work.
+func TestHandingOffFromChatStartsTheWork(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	m.coderModel = "coder"
+	started := false
+	registry, err := agent.NewToolRegistry(m.startWorkTool(func() { started = true }, func() {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reviewTools, _ = agent.NewToolRegistry(m.project.Tools()[0])
+	work := agent.Agent{Model: "main", Tools: registry, Provider: &scriptProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{ID: "d", Name: "delegate_task", Arguments: []byte(`{"task_id":"1","model_id":"","instructions":"Go on."}`)}}}},
+	}}}
+	if _, err := m.runOrchestra(context.Background(), &work, nil, "continue", nil); err != nil || !started {
+		t.Fatalf("started=%t err=%v", started, err)
+	}
+}
+
+// Handing off a plan that was only just drafted opens its card for the owner.
+func TestHandingOffADraftOpensThePlanCard(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	m.coderModel = "coder"
+	started, reviewed := false, false
+	registry, err := agent.NewToolRegistry(m.proposePlanTool(func(int) {}), m.startWorkTool(func() { started = true }, func() { reviewed = true }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reviewTools, _ = agent.NewToolRegistry(m.project.Tools()[0])
+	plan, _ := json.Marshal(map[string]string{"plan": sampleDraft})
+	work := agent.Agent{Model: "main", Tools: registry, Provider: &scriptProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{ID: "p", Name: "propose_plan", Arguments: plan}}}},
+		{{ToolCalls: []provider.ToolCall{{ID: "d", Name: "delegate_task", Arguments: []byte(`{"task_id":"1","model_id":"","instructions":"Go on."}`)}}}},
+	}}}
+	turn, err := m.runOrchestra(context.Background(), &work, nil, "add it", nil)
+	if err != nil || started || !reviewed {
+		t.Fatalf("started=%t reviewed=%t err=%v %+v", started, reviewed, err, turn.Messages)
 	}
 }

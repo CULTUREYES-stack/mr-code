@@ -1,0 +1,169 @@
+package tools
+
+import (
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+// IgnoreFile names the project's private files, in gitignore syntax. They
+// cannot be read, listed, searched or reached by commands.
+const IgnoreFile = ".mrcodeignore"
+
+type ignoreRule struct {
+	pattern  string
+	negate   bool
+	dirOnly  bool
+	anchored bool
+}
+
+// ignoreRules reads the project's .mrcodeignore.
+func ignoreRules(root string) []ignoreRule {
+	data, err := os.ReadFile(filepath.Join(root, IgnoreFile))
+	if err != nil {
+		return nil
+	}
+	var rules []ignoreRule
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimRight(line, " \r")
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		var r ignoreRule
+		if strings.HasPrefix(line, "!") {
+			r.negate, line = true, line[1:]
+		}
+		line = strings.TrimPrefix(line, `\`)
+		if strings.HasSuffix(line, "/") {
+			r.dirOnly, line = true, strings.TrimRight(line, "/")
+		}
+		// A slash anywhere but the end ties the pattern to the project root.
+		if strings.Contains(line, "/") {
+			r.anchored, line = true, strings.TrimPrefix(line, "/")
+		}
+		if line != "" {
+			// Letter case does not count, as on macOS and Windows.
+			r.pattern = strings.ToLower(line)
+			rules = append(rules, r)
+		}
+	}
+	return rules
+}
+
+// ignoredBy reports a project-relative path the rules hide: the path itself
+// or any folder above it matches, and the last matching rule decides.
+func ignoredBy(rules []ignoreRule, rel string) bool {
+	rel = strings.ToLower(strings.Trim(filepath.ToSlash(rel), "/"))
+	if len(rules) == 0 || rel == "" || rel == "." {
+		return false
+	}
+	parts := strings.Split(rel, "/")
+	for i := range parts {
+		sub := strings.Join(parts[:i+1], "/")
+		isDir := i < len(parts)-1
+		hidden := false
+		for _, r := range rules {
+			// dir/ hides what is inside the folder; callers ask about files.
+			if r.dirOnly && !isDir {
+				continue
+			}
+			if r.matches(sub, parts[i]) {
+				hidden = !r.negate
+			}
+		}
+		if hidden {
+			return true
+		}
+	}
+	return false
+}
+
+func (r ignoreRule) matches(sub, base string) bool {
+	if !r.anchored {
+		ok, _ := path.Match(r.pattern, base)
+		return ok
+	}
+	return globPath(r.pattern, sub)
+}
+
+// globPath matches a slash path against a pattern where ** spans folders.
+func globPath(pattern, name string) bool {
+	if !strings.Contains(pattern, "**") {
+		ok, _ := path.Match(pattern, name)
+		return ok
+	}
+	pp, np := strings.Split(pattern, "/"), strings.Split(name, "/")
+	var match func(i, j int) bool
+	match = func(i, j int) bool {
+		for i < len(pp) {
+			if pp[i] == "**" {
+				for k := j; k <= len(np); k++ {
+					if match(i+1, k) {
+						return true
+					}
+				}
+				return false
+			}
+			if j >= len(np) {
+				return false
+			}
+			if ok, _ := path.Match(pp[i], np[j]); !ok {
+				return false
+			}
+			i, j = i+1, j+1
+		}
+		return j == len(np)
+	}
+	return match(0, 0)
+}
+
+// Private reports a file the model never sees: a secret by its name, or one
+// the owner hid in .mrcodeignore. rel is relative to the project root.
+func (p *Project) Private(rel string) bool {
+	return isSecret(rel) || ignoredBy(ignoreRules(p.Root), rel)
+}
+
+// IgnorePathspecs are git exclusions for every path .mrcodeignore hides.
+func IgnorePathspecs(root string) []string {
+	var specs []string
+	for _, rel := range IgnoredPaths(root) {
+		specs = append(specs, ":(exclude,literal)"+rel)
+	}
+	return specs
+}
+
+// IgnoredPaths are the existing files and folders .mrcodeignore hides, as
+// the sandbox and /permissions name them. Build and dependency folders are
+// searched too: a private file may be in one, and a command could read it.
+func IgnoredPaths(root string) []string {
+	rules := ignoreRules(root)
+	if len(rules) == 0 {
+		return nil
+	}
+	var out []string
+	_ = filepath.WalkDir(root, func(full string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, full)
+		if rel == "." {
+			return nil
+		}
+		if d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		probe := rel
+		if d.IsDir() {
+			probe = filepath.Join(rel, "x")
+		}
+		if ignoredBy(rules, probe) {
+			out = append(out, filepath.ToSlash(rel))
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+		}
+		return nil
+	})
+	return out
+}

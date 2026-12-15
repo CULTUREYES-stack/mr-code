@@ -18,7 +18,7 @@ func newComposer() textarea.Model {
 	input.ShowLineNumbers = false
 	input.SetHeight(1)
 	input.MaxHeight = 14
-	input.CharLimit = 10000
+	input.CharLimit = 0
 	input.FocusedStyle.CursorLine = lipgloss.NewStyle()
 	input.BlurredStyle.CursorLine = lipgloss.NewStyle()
 	input.FocusedStyle.Placeholder = lipgloss.NewStyle()

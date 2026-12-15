@@ -1,15 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
@@ -38,11 +41,56 @@ func (m *model) setTrust(trusted bool) error {
 	if trusted {
 		value = "yes"
 	}
+	// Trusting the project trusts its hooks as they are now; a hook that
+	// changes later (a command or an edit can write it) runs only after the
+	// project is trusted again.
+	sums, _ := json.Marshal(hookSums(m.root))
+	if !trusted {
+		sums = []byte("{}")
+	}
+	if err := writeState(filepath.Join(m.stateDir, "hooks.trusted"), sums, false); err != nil {
+		return err
+	}
 	return writeState(filepath.Join(m.stateDir, "trusted"), []byte(value), false)
 }
 
-func (m *model) loadRules() []approvalRule {
-	data, err := os.ReadFile(filepath.Join(m.stateDir, "rules.json"))
+// hookSums fingerprints the project's hook files.
+func hookSums(root string) map[string]string {
+	sums := map[string]string{}
+	for _, phase := range []string{"before", "after"} {
+		if data, err := os.ReadFile(filepath.Join(root, ".mrcode", "hooks", phase)); err == nil {
+			sum := sha256.Sum256(data)
+			sums[phase] = hex.EncodeToString(sum[:])
+		}
+	}
+	return sums
+}
+
+// hookTrusted reports whether a hook is the one the owner trusted.
+func (m *model) hookTrusted(phase string) bool {
+	var trusted map[string]string
+	data, err := os.ReadFile(filepath.Join(m.stateDir, "hooks.trusted"))
+	if err != nil || json.Unmarshal(data, &trusted) != nil {
+		return false
+	}
+	return trusted[phase] != "" && trusted[phase] == hookSums(m.root)[phase]
+}
+
+// Rules live in two places: the owner's rules for every project in the
+// mrcode config folder, and this project's own rules in its box.
+func globalRulesPath() string {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(config, "mrcode", "rules.json")
+}
+
+func readRules(path string, global bool) []approvalRule {
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
@@ -50,43 +98,83 @@ func (m *model) loadRules() []approvalRule {
 	if json.Unmarshal(data, &list) != nil {
 		return nil
 	}
+	for i := range list {
+		list[i].Global = list[i].Global || global
+	}
 	return list
 }
 
-func (m *model) saveRules(rules []approvalRule) {
-	data, _ := json.Marshal(rules)
-	os.WriteFile(filepath.Join(m.stateDir, "rules.json"), data, 0600)
+func (m *model) loadRules() []approvalRule {
+	var project []approvalRule
+	if m.stateDir != "" {
+		project = readRules(filepath.Join(m.stateDir, "rules.json"), false)
+	}
+	return append(readRules(globalRulesPath(), true), project...)
 }
 
-func (m *model) addRule(tool, pattern, action string, global ...bool) {
-	rules := m.loadRules()
-	isGlobal := len(global) > 0 && global[0]
+func (m *model) saveRules(rules []approvalRule) error {
+	var global, project []approvalRule
 	for _, r := range rules {
-		if r.Tool == tool && r.Pattern == pattern && r.Global == isGlobal {
-			r.Action = action
-			r.Global = isGlobal
-			m.saveRules(rules)
-			return
+		if r.Global {
+			global = append(global, r)
+		} else {
+			project = append(project, r)
 		}
 	}
-	rules = append(rules, approvalRule{Tool: tool, Pattern: pattern, Action: action, Global: isGlobal})
-	m.saveRules(rules)
+	write := func(path string, list []approvalRule) error {
+		if list == nil {
+			list = []approvalRule{}
+		}
+		data, err := json.MarshalIndent(list, "", "  ")
+		if err != nil {
+			return err
+		}
+		// Write only a file whose rules changed, so saving a project rule
+		// never rewrites the rules for every project.
+		old, readErr := os.ReadFile(path)
+		if readErr == nil && string(old) == string(data) || readErr != nil && len(list) == 0 {
+			return nil
+		}
+		return writeState(path, data, false)
+	}
+	var errs []error
+	if path := globalRulesPath(); path != "" {
+		errs = append(errs, write(path, global))
+	}
+	if m.stateDir != "" {
+		errs = append(errs, write(filepath.Join(m.stateDir, "rules.json"), project))
+	}
+	return errors.Join(errs...)
 }
 
+func (m *model) addRule(tool, pattern, action string, global ...bool) error {
+	rules := m.loadRules()
+	isGlobal := len(global) > 0 && global[0]
+	for i := range rules {
+		if rules[i].Tool == tool && rules[i].Pattern == pattern && rules[i].Global == isGlobal {
+			rules[i].Action = action
+			return m.saveRules(rules)
+		}
+	}
+	return m.saveRules(append(rules, approvalRule{Tool: tool, Pattern: pattern, Action: action, Global: isGlobal}))
+}
+
+// normalizeTool names the kind of a step from the exact label its tool asks
+// with, or from the owner's word in /rules add. Nothing is guessed from parts
+// of a name: an MCP tool called run_query is an MCP step, never a command.
 func normalizeTool(action string) string {
 	a := strings.ToLower(strings.TrimSpace(action))
 	switch {
-	case strings.Contains(a, "command") || strings.Contains(a, "shell") || strings.Contains(a, "run"):
+	case a == "run command", a == "run", a == "command", a == "shell", a == "bash":
 		return "run command"
-	case strings.Contains(a, "edit") || strings.Contains(a, "write") || strings.Contains(a, "file"):
+	case a == "edit file", a == "edit", a == "write", a == "file":
 		return "edit file"
-	case strings.Contains(a, "web") || strings.Contains(a, "fetch") || strings.Contains(a, "search"):
+	case a == "fetch web page", a == "web", a == "fetch":
 		return "web"
-	case strings.Contains(a, "mcp"):
+	case a == "mcp", strings.HasPrefix(a, "mcp · "):
 		return "mcp"
-	default:
-		return a
 	}
+	return a
 }
 
 func patternMatches(pattern, target string) bool {
@@ -107,7 +195,8 @@ func patternMatches(pattern, target string) bool {
 // the target (command part or file path). Deny wins over allow. Global rules
 // match every project; project-relative rules match only this project.
 func (m *model) checkRule(action, detail string) (string, bool) {
-	rules := m.loadRules()
+	// Rules allowed "for this session" hold until Mr. Code closes.
+	rules := append(m.loadRules(), m.sessionRules...)
 	want := normalizeTool(action)
 	if want == "edit file" {
 		target := editPathOf(detail)
@@ -123,19 +212,13 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 			if normalizeTool(r.Tool) != want {
 				continue
 			}
-			// Global rules match every project; project-relative rules match
-			// only this project.
-			var matched bool
-			if r.Global {
-				matched = pathWithinDir(target, filepath.Clean(r.Pattern))
-			} else {
-				dir := r.Pattern
-				if !filepath.IsAbs(dir) {
-					dir = filepath.Join(m.root, dir)
-				}
-				matched = pathWithinDir(target, filepath.Clean(dir))
+			// A relative folder is read inside the open project, so a rule for
+			// all projects allows that folder in each of them.
+			dir := r.Pattern
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(m.root, dir)
 			}
-			if !matched {
+			if !pathWithinDir(target, filepath.Clean(dir)) {
 				continue
 			}
 			if r.Action == "deny" {
@@ -148,43 +231,289 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 		}
 		return "", false
 	}
-	var targets []string
 	if want == "run command" {
 		cmd := rulePattern("run command", detail)
 		if cmd == "" {
 			cmd = strings.TrimSpace(detail)
 		}
-		targets = append(splitCommand(cmd), cmd)
-	} else {
-		targets = []string{detail}
+		return commandRule(rules, cmd)
 	}
-	foundAllow := false
-	for _, target := range targets {
-		for _, r := range rules {
-			if normalizeTool(r.Tool) != want {
-				continue
+	verdict := ""
+	for _, r := range rules {
+		if normalizeTool(r.Tool) != want || !patternMatches(r.Pattern, detail) {
+			continue
+		}
+		if r.Action == "deny" {
+			return "deny", true
+		}
+		verdict = "allow"
+	}
+	return verdict, verdict != ""
+}
+
+// mentionsDenied reports a command that names a denied program anywhere, as
+// a word, a path (/bin/rm) or quoted ("rm"): sudo -u x rm, xargs rm and
+// sh -c 'rm x' all run it. Such a command is never allowed by a rule; the
+// owner is asked.
+func mentionsDenied(rules []approvalRule, cmd string) bool {
+	words := strings.FieldsFunc(cmd, func(r rune) bool {
+		return strings.ContainsRune(" \t\n;&|()<>{}'\"`$=", r)
+	})
+	for _, r := range rules {
+		if normalizeTool(r.Tool) != "run command" || r.Action != "deny" {
+			continue
+		}
+		// Every word of the deny, in order: a deny for "git push" asks about
+		// "sudo git push", never about every git command.
+		want := strings.Fields(r.Pattern)
+		at := 0
+		for _, word := range words {
+			if at < len(want) && (word == want[at] || at == 0 && filepath.Base(strings.ReplaceAll(word, "\\", "")) == want[at]) {
+				at++
 			}
-			var matched bool
-			if r.Global {
-				matched = patternMatches(r.Pattern, target)
-			} else if !patternMatches(r.Pattern, target) {
-				continue
-			} else {
-				matched = true
-			}
-			if !matched {
-				continue
-			}
-			if r.Action == "deny" {
-				return "deny", true
-			}
-			foundAllow = true
+		}
+		if len(want) > 0 && at == len(want) {
+			return true
 		}
 	}
-	if foundAllow {
+	return false
+}
+
+// bareCommand strips what stands in front of the command that actually runs:
+// grouping, shell words, variable settings, wrappers and escapes.
+func bareCommand(part string) string {
+	for {
+		part = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(part), "({!"))
+		part = strings.TrimSpace(strings.TrimRight(part, ")}"))
+		first, rest, _ := strings.Cut(part, " ")
+		switch {
+		case first == "":
+			return part
+		case shellWord[first]:
+			part = rest
+		case strings.Contains(first, "=") && !strings.HasPrefix(first, "="):
+			part = rest
+		case strings.Contains(first, "\\"):
+			part = strings.ReplaceAll(first, "\\", "") + " " + rest
+			part = strings.TrimSpace(part)
+			if !strings.Contains(part, " ") {
+				return part
+			}
+			first, rest, _ = strings.Cut(part, " ")
+			if !shellWord[first] {
+				return part
+			}
+			part = rest
+		default:
+			return part
+		}
+	}
+}
+
+// shellWord are words that start another command rather than being one.
+var shellWord = map[string]bool{
+	"if": true, "then": true, "else": true, "elif": true, "do": true, "while": true, "until": true,
+	"time": true, "exec": true, "command": true, "builtin": true, "env": true, "nohup": true,
+	"sudo": true, "doas": true, "nice": true, "xargs": true, "eval": true,
+}
+
+// commandRule decides a shell command against the saved rules.
+//   - A deny matches the start of the whole command or of any part of it,
+//     including commands hidden inside $(...), backticks and <(...).
+//   - A rule naming the whole command exactly allows it.
+//   - Otherwise every part must be allowed, and a command whose meaning a
+//     prefix cannot capture (a hidden command, an escape, a comment, a
+//     redirect to a file, an open quote) is never allowed by a prefix.
+func commandRule(rules []approvalRule, cmd string) (string, bool) {
+	cmd = strings.TrimSpace(cmd)
+	parts, complex := scanCommand(cmd)
+	allowAll := len(parts) > 0
+	exact := false
+	for _, r := range rules {
+		if normalizeTool(r.Tool) != "run command" || r.Action != "deny" {
+			continue
+		}
+		if patternMatches(r.Pattern, cmd) {
+			return "deny", true
+		}
+		for _, part := range parts {
+			for _, run := range runsOf(part, 0) {
+				if patternMatches(r.Pattern, run) {
+					return "deny", true
+				}
+			}
+		}
+	}
+	for _, r := range rules {
+		if normalizeTool(r.Tool) == "run command" && r.Action == "allow" && strings.TrimSpace(r.Pattern) == cmd {
+			exact = true
+		}
+	}
+	if exact {
+		return "allow", true
+	}
+	// A name no rule can read ($'\x72m', r${x}m) or one that is only
+	// mentioned (echo rm) is the owner's to decide.
+	if mentionsDenied(rules, unquoted(cmd)) || mentionsDenied(rules, cmd) || hasDenyRule(rules) && hiddenName(parts) {
+		return "ask", true
+	}
+	if complex {
+		return "", false
+	}
+	for _, part := range parts {
+		allowed := false
+		for _, r := range rules {
+			if normalizeTool(r.Tool) == "run command" && r.Action == "allow" && patternMatches(r.Pattern, part) {
+				allowed = true
+				break
+			}
+		}
+		allowAll = allowAll && allowed
+	}
+	if allowAll {
 		return "allow", true
 	}
 	return "", false
+}
+
+// scanCommand splits a shell line into the commands it runs, the way a shell
+// reads it: quotes, escapes, ; && || | & and new lines. Commands hidden in
+// $(...), backticks, <(...) and >(...) are returned as parts too. complex
+// reports anything a prefix rule cannot judge safely.
+func scanCommand(cmd string) (parts []string, complex bool) {
+	var current strings.Builder
+	flush := func() {
+		if part := strings.TrimSpace(current.String()); part != "" {
+			// "(rm x)", "{ rm x", "then rm x", "X=1 rm x", "\\rm x": the command
+			// that runs is what a rule is about. A part that needed this is
+			// never allowed by a prefix.
+			if bare := bareCommand(part); bare != part {
+				complex = true
+				part = bare
+			}
+			if part != "" {
+				parts = append(parts, part)
+			}
+		}
+		current.Reset()
+	}
+	inner := func(body string) {
+		sub, _ := scanCommand(body)
+		parts = append(parts, sub...)
+		complex = true
+	}
+	// closing finds the ) that closes an opening ( at i, minding quotes.
+	closing := func(i int) int {
+		depth, quote := 0, byte(0)
+		for ; i < len(cmd); i++ {
+			c := cmd[i]
+			switch {
+			case quote != 0:
+				if c == '\\' && quote == '"' {
+					i++
+				} else if c == quote {
+					quote = 0
+				}
+			case c == '\\':
+				i++
+			case c == '\'' || c == '"':
+				quote = c
+			case c == '(':
+				depth++
+			case c == ')':
+				depth--
+				if depth == 0 {
+					return i
+				}
+			}
+		}
+		return -1
+	}
+	quote := byte(0)
+	wordStart := true
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if quote == '\'' {
+			current.WriteByte(c)
+			if c == '\'' {
+				quote = 0
+			}
+			continue
+		}
+		switch {
+		case c == '\\':
+			complex = true
+			current.WriteByte(c)
+			if i+1 < len(cmd) {
+				i++
+				current.WriteByte(cmd[i])
+			}
+		case c == '$' && i+1 < len(cmd) && (cmd[i+1] == '\'' || cmd[i+1] == '"'):
+			// $'...' and $"..." read escapes the plain quotes do not.
+			complex = true
+			current.WriteByte(c)
+		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '(':
+			end := closing(i + 1)
+			if end < 0 {
+				return append(parts, strings.TrimSpace(cmd[i:])), true
+			}
+			inner(cmd[i+2 : end])
+			current.WriteString(cmd[i : end+1])
+			i = end
+		case c == '`':
+			end := strings.IndexByte(cmd[i+1:], '`')
+			if end < 0 {
+				return append(parts, strings.TrimSpace(cmd[i:])), true
+			}
+			inner(cmd[i+1 : i+1+end])
+			current.WriteString(cmd[i : i+2+end])
+			i += 1 + end
+		case quote == '"':
+			current.WriteByte(c)
+			if c == '"' {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+			current.WriteByte(c)
+		case (c == '<' || c == '>') && i+1 < len(cmd) && cmd[i+1] == '(':
+			end := closing(i + 1)
+			if end < 0 {
+				return append(parts, strings.TrimSpace(cmd[i:])), true
+			}
+			inner(cmd[i+2 : end])
+			current.WriteString(cmd[i : end+1])
+			i = end
+		case c == '>' || c == '<':
+			// 2>&1 and >&2 only join output streams; anything else names a file.
+			if c == '>' && i+2 < len(cmd) && cmd[i+1] == '&' && (cmd[i+2] >= '0' && cmd[i+2] <= '9' || cmd[i+2] == '-') {
+				current.WriteString(cmd[i : i+3])
+				i += 2
+			} else {
+				complex = true
+				current.WriteByte(c)
+			}
+		case c == '#' && wordStart:
+			complex = true
+			current.WriteString(cmd[i:])
+			i = len(cmd)
+		case c == '\n' || c == '\r' || c == ';':
+			flush()
+		case c == '&' || c == '|':
+			flush()
+			if i+1 < len(cmd) && cmd[i+1] == c {
+				i++
+			}
+		default:
+			current.WriteByte(c)
+		}
+		wordStart = c == ' ' || c == '\t' || c == ';' || c == '&' || c == '|' || c == '(' || c == '\n'
+	}
+	if quote != 0 {
+		complex = true
+	}
+	flush()
+	return parts, complex
 }
 
 // editPathOf pulls the "Path: X" value out of an edit approval detail.
@@ -211,92 +540,84 @@ func pathWithinDir(path, dir string) bool {
 func rulePattern(action, detail string) string {
 	switch normalizeTool(action) {
 	case "run command":
-		for _, line := range strings.Split(detail, "\n") {
-			if cmd, ok := strings.CutPrefix(line, "Command: "); ok {
-				return strings.TrimSpace(cmd)
-			}
+		// The command is the last field and may span lines: all of it is the
+		// command the rule names.
+		if _, cmd, ok := strings.Cut(detail, "Command: "); ok {
+			return strings.TrimSpace(cmd)
 		}
 	case "edit file":
 		// [A] on an edit allows the whole directory, not just one file.
+		// A file at the top of the project is allowed by itself: its folder
+		// would be the whole project.
 		if p := editPathOf(detail); p != "" {
-			return filepath.Dir(p)
+			// Shown and saved with "/", the way the model and the owner write paths.
+			if dir := path.Dir(filepath.ToSlash(p)); dir != "." && dir != "/" {
+				return dir
+			}
+			return p
 		}
 	}
 	return ""
 }
 
-func splitCommand(cmd string) []string {
-	var parts []string
-	current := strings.Builder{}
-	inQuote := false
-	quoteChar := byte(0)
-	flush := func() {
-		if s := strings.TrimSpace(current.String()); s != "" {
-			parts = append(parts, s)
+// interpreters run the script or module named after them, so a rule names it.
+var interpreters = toolSet("python", "python3", "node", "bash", "sh", "zsh", "ruby", "perl", "php", "deno", "bun", "lua", "Rscript", "osascript", "pwsh")
+
+// commandWrappers run another command; a rule for them is the exact command.
+var commandWrappers = toolSet("sudo", "env", "xargs", "nohup", "time", "timeout", "nice", "exec", "eval", "command", "builtin", "watch", "doas")
+
+// ruleScope is what "allow for this session" or "always allow" covers, and
+// its name on the card. For a command it is each program the command runs,
+// with its subcommand ("git status", "go test", "tail"), as other agents
+// offer it; a command too complex to split is covered only as written.
+func ruleScope(action, detail string) ([]string, string) {
+	pattern := rulePattern(action, detail)
+	if pattern == "" || normalizeTool(action) != "run command" {
+		if pattern == "" {
+			return nil, ""
 		}
-		current.Reset()
+		return []string{pattern}, pattern
 	}
-	for i := 0; i < len(cmd); i++ {
-		c := cmd[i]
-		if inQuote {
-			if c == quoteChar {
-				inQuote = false
+	// A command covered only as written is named that way on the card; the
+	// card shows the command itself above.
+	const exact = "this exact command"
+	parts, complex := scanCommand(pattern)
+	if complex || len(parts) == 0 {
+		return []string{pattern}, exact
+	}
+	var programs []string
+	seen := map[string]bool{}
+	for _, part := range parts {
+		words := strings.Fields(part)
+		program := words[0]
+		switch {
+		case commandWrappers[program]:
+			// sudo, env, xargs and the like run whatever follows: only the
+			// command as written is ever allowed.
+			return []string{pattern}, exact
+		case interpreters[program]:
+			// The script or module is the program; inline code is not.
+			switch {
+			case len(words) > 2 && words[1] == "-m":
+				program += " -m " + words[2]
+			case len(words) > 1 && !strings.HasPrefix(words[1], "-"):
+				program += " " + words[1]
+			default:
+				return []string{pattern}, exact
 			}
-			current.WriteByte(c)
-			continue
+		case len(words) > 1 && !strings.ContainsAny(words[1][:1], "-./~$\"'") && !strings.ContainsAny(words[1], "./="):
+			program += " " + words[1]
 		}
-		switch c {
-		case '"', '\'', '`':
-			inQuote = true
-			quoteChar = c
-			current.WriteByte(c)
-		case '\n', '\r':
-			flush()
-		case ';':
-			flush()
-		case '&':
-			if i+1 < len(cmd) && cmd[i+1] == '&' {
-				flush()
-				i++
-			} else {
-				flush()
-			}
-		case '|':
-			if i+1 < len(cmd) && cmd[i+1] == '|' {
-				current.WriteByte(c)
-				current.WriteByte('|')
-				i++
-			} else {
-				flush()
-			}
-		case '$':
-			// command substitution $(...) or ${...}: treat the whole thing as one token boundary
-			if i+1 < len(cmd) && cmd[i+1] == '(' {
-				depth := 0
-				for i < len(cmd) {
-					if cmd[i] == '(' {
-						depth++
-					} else if cmd[i] == ')' {
-						depth--
-					}
-					current.WriteByte(cmd[i])
-					i++
-					if depth == 0 {
-						break
-					}
-				}
-				continue
-			}
-			current.WriteByte(c)
-		default:
-			current.WriteByte(c)
+		if !seen[program] {
+			seen[program] = true
+			programs = append(programs, program)
 		}
 	}
-	flush()
-	if len(parts) <= 1 {
-		return []string{strings.TrimSpace(cmd)}
+	label := strings.Join(programs, ", ")
+	if len(programs) > 1 {
+		label = strings.Join(programs[:len(programs)-1], ", ") + " and " + programs[len(programs)-1]
 	}
-	return parts
+	return programs, label + " commands"
 }
 
 func (m *model) removeRule(tool, pattern string) bool {
@@ -311,14 +632,19 @@ func (m *model) removeRule(tool, pattern string) bool {
 		filtered = append(filtered, r)
 	}
 	if found {
-		m.saveRules(filtered)
+		if err := m.saveRules(filtered); err != nil {
+			return false
+		}
 	}
 	return found
 }
 
-// runHook executes .mrcode/hooks/<phase> with a timeout. It returns whether the
-// hook allowed the action (exit 0) and any captured output. A missing hook allows.
-func (m *model) runHook(phase string) (bool, string) {
+// runHook executes .mrcode/hooks/<phase> with a timeout, as other agents run
+// hooks: the action, its detail and (after a command) its output arrive as
+// JSON on stdin, and the action's name in MRCODE_ACTION. It returns whether
+// the hook allowed the action (exit 0) and what it printed. A missing hook
+// allows.
+func (m *model) runHook(phase, action, detail, output string) (bool, string) {
 	if !m.projectTrusted {
 		return true, ""
 	}
@@ -327,42 +653,186 @@ func (m *model) runHook(phase string) (bool, string) {
 	if err != nil || !info.Mode().IsRegular() {
 		return true, ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if !m.hookTrusted(phase) {
+		if m.notify != nil && !m.hookWarned[phase] {
+			if m.hookWarned == nil {
+				m.hookWarned = map[string]bool{}
+			}
+			m.hookWarned[phase] = true
+			m.notify("The project's " + phase + " hook is new or changed since you trusted this project, so it did not run. Open /trust and trust the project again to use it as it is now.")
+		}
+		return true, ""
+	}
+	ctx, cancel := within(context.Background(), hookSeconds)
 	defer cancel()
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-File", hookPath)
+		// PowerShell runs only a file named .ps1, so it gets a copy with that
+		// name. The owner trusted this hook, so the script policy lets it run.
+		script, err := os.ReadFile(hookPath)
+		if err != nil {
+			return false, err.Error()
+		}
+		dir, err := os.MkdirTemp("", "mrcode-hook-")
+		if err != nil {
+			return false, err.Error()
+		}
+		defer os.RemoveAll(dir)
+		named := filepath.Join(dir, phase+".ps1")
+		if err := os.WriteFile(named, script, 0o600); err != nil {
+			return false, err.Error()
+		}
+		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", named)
 	} else {
 		cmd = exec.CommandContext(ctx, "/bin/sh", hookPath)
 	}
 	cmd.Dir = m.root
-	cmd.Env = tools.CommandEnv(os.Environ())
+	cmd.Env = append(tools.CommandEnv(os.Environ()), "MRCODE_HOOK="+phase, "MRCODE_ACTION="+action)
+	if len(detail) > 64<<10 {
+		detail = detail[:64<<10]
+	}
+	if len(output) > 64<<10 {
+		output = output[len(output)-64<<10:]
+	}
+	input, _ := json.Marshal(map[string]string{"hook": phase, "action": action, "detail": detail, "output": output, "project": m.root})
+	cmd.Stdin = bytes.NewReader(input)
 	out, runErr := cmd.CombinedOutput()
 	blocked := runErr != nil
 	return !blocked, string(out)
 }
 
-func (m *model) rulesDisplay() string {
-	rules := m.loadRules()
-	if len(rules) == 0 {
-		return "No saved rules. Use [A] in approval dialogs to save a rule."
-	}
-	var lines []string
-	for _, r := range rules {
-		lines = append(lines, fmt.Sprintf("%s · %s → %s", r.Tool, r.Pattern, r.Action))
-	}
-	return strings.Join(lines, "\n")
+// unquoted is a command as the shell reads it: r"m" and 'rm' and \rm are rm.
+func unquoted(cmd string) string {
+	return strings.NewReplacer("'", "", "\"", "", "\\", "").Replace(cmd)
 }
 
-// setAutoMode turns autonomous approvals on/off and persists the choice.
-func (m *model) setAutoMode(on bool) {
-	m.autoMode = on
-	if m.stateDir == "" {
-		return
+// runsOf is what a command part runs, as a rule reads it: the program by
+// its name, not its path; git without its global options; the command
+// behind a wrapper that takes arguments (nice -n 5, timeout 5); and the
+// commands inside sh -c '...'.
+func runsOf(part string, depth int) []string {
+	words := shellFields(part)
+	for len(words) > 0 {
+		words[0] = filepath.Base(words[0])
+		switch first := words[0]; {
+		case shellWord[first] || strings.Contains(first, "=") && !strings.HasPrefix(first, "=") || strings.HasPrefix(first, "-") || isNumberish(first):
+			// A wrapper's own options and numbers stand before the command.
+			words = words[1:]
+		case first == "find" && depth < 3:
+			runs := []string{strings.Join(words, " ")}
+			for i, w := range words {
+				if (w == "-exec" || w == "-execdir" || w == "-ok" || w == "-okdir") && i+1 < len(words) {
+					runs = append(runs, runsOf(strings.Join(words[i+1:], " "), depth+1)...)
+				}
+			}
+			return runs
+		case first == "nice" || first == "timeout" || first == "stdbuf" || first == "ionice" || first == "chrt" || first == "taskset":
+			words = words[1:]
+			for len(words) > 0 && (strings.HasPrefix(words[0], "-") || isNumberish(words[0])) {
+				if (words[0] == "-n" || words[0] == "-s" || words[0] == "-k" || words[0] == "-c") && len(words) > 1 {
+					words = words[1:]
+				}
+				words = words[1:]
+			}
+		case (first == "sh" || first == "bash" || first == "zsh" || first == "dash" || first == "ksh") && depth < 3:
+			for i := 1; i < len(words); i++ {
+				if strings.HasPrefix(words[i], "-") && strings.Contains(words[i], "c") && !strings.HasPrefix(words[i], "--") && i+1 < len(words) {
+					inner, _ := scanCommand(words[i+1])
+					var runs []string
+					for _, p := range inner {
+						runs = append(runs, runsOf(p, depth+1)...)
+					}
+					return runs
+				}
+			}
+			for _, w := range words[1:] {
+				if strings.HasPrefix(w, "<") || strings.HasPrefix(w, ">") || strings.HasPrefix(w, "2>") {
+					break
+				}
+				if !strings.HasPrefix(w, "-") {
+					return []string{strings.Join(words, " ")}
+				}
+			}
+			// No -c and no script: the commands come from stdin, which no
+			// rule can read.
+			return []string{"$stdin"}
+		case first == "git":
+			out := []string{"git"}
+			rest := words[1:]
+			for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
+				if (rest[0] == "-C" || rest[0] == "-c") && len(rest) > 1 {
+					rest = rest[1:]
+				}
+				rest = rest[1:]
+			}
+			return []string{strings.Join(append(out, rest...), " ")}
+		default:
+			return []string{strings.Join(words, " ")}
+		}
 	}
-	value := "off"
-	if on {
-		value = "on"
+	return nil
+}
+
+// shellFields splits a command part into words as the shell would, quotes
+// joined and removed.
+func shellFields(part string) []string {
+	var words []string
+	var word strings.Builder
+	quote, inWord := rune(0), false
+	for _, r := range part {
+		switch {
+		case quote != 0 && r == quote:
+			quote = 0
+		case quote != 0:
+			word.WriteRune(r)
+		case r == '\'':
+			quote, inWord = r, true
+		case r == '"':
+			quote, inWord = r, true
+		case r == '\\':
+			inWord = true
+		case r == ' ' || r == '\t' || r == '\n':
+			if inWord {
+				words = append(words, word.String())
+				word.Reset()
+				inWord = false
+			}
+		default:
+			word.WriteRune(r)
+			inWord = true
+		}
 	}
-	_ = writeState(filepath.Join(m.stateDir, "auto-mode"), []byte(value), false)
+	if inWord {
+		words = append(words, word.String())
+	}
+	return words
+}
+
+func isNumberish(word string) bool {
+	return word != "" && strings.Trim(word, "0123456789.smhd") == ""
+}
+
+func hasDenyRule(rules []approvalRule) bool {
+	for _, r := range rules {
+		if normalizeTool(r.Tool) == "run command" && r.Action == "deny" {
+			return true
+		}
+	}
+	return false
+}
+
+// hiddenName reports a part whose program name is built when it runs.
+func hiddenName(parts []string) bool {
+	for _, part := range parts {
+		if runs := runsOf(part, 0); len(runs) > 0 {
+			name, _, _ := strings.Cut(runs[0], " ")
+			if strings.Contains(name, "$") {
+				return true
+			}
+		}
+		if strings.Contains(part, "$'") {
+			return true
+		}
+	}
+	return false
 }

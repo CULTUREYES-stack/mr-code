@@ -3,21 +3,40 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
+	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 )
 
-// pasteThreshold is how many lines a paste may have before it folds to one row.
-// A long paste pushed into the box pushes the work off the screen, and the owner
-// loses sight of both.
-const pasteThreshold = 8
+// pasteFoldLines is how many lines a paste may have before it folds to one row
+// (0 never folds). A long paste pushed into the box pushes the work off the
+// screen, and the owner loses sight of both. The model always gets it whole.
+var pasteFoldLines = 8
+
+var foldedPasteRow = regexp.MustCompile(`\[pasted \d+ lines · /open (\d+) to see it\]`)
+
+// expandPastes puts each folded paste back in full, for the model.
+func (m *model) expandPastes(text string) string {
+	return foldedPasteRow.ReplaceAllStringFunc(text, func(row string) string {
+		index, _ := strconv.Atoi(foldedPasteRow.FindStringSubmatch(row)[1])
+		if index < 1 || index > len(m.foldedPastes) {
+			return row
+		}
+		data, err := os.ReadFile(m.foldedPastes[index-1])
+		if err != nil {
+			return row
+		}
+		return string(data)
+	})
+}
 
 // foldPaste turns a long paste into one row that names its size, keeping the
 // text in a file the owner can reopen. Short pastes pass through untouched.
 func (m *model) foldPaste(text string) string {
 	// Count real lines, so the folded row tells the truth about the paste.
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
-	if len(lines) < pasteThreshold {
+	if pasteFoldLines == 0 || len(lines) < pasteFoldLines {
 		return text
 	}
 	dir := m.stateDir
@@ -32,13 +51,13 @@ func (m *model) foldPaste(text string) string {
 	}
 	m.pasteSeq++
 	m.foldedPastes = append(m.foldedPastes, path)
-	return fmt.Sprintf("[pasted %d lines · /open %d to see it]", len(lines), len(m.foldedPastes)-1)
+	return fmt.Sprintf("[pasted %d lines · /open %d to see it]", len(lines), len(m.foldedPastes))
 }
 
 // openPaste shows a folded paste again, so nothing the owner pasted is lost.
 func (m *model) openPaste(index int) string {
 	if index < 0 || index >= len(m.foldedPastes) {
-		return fmt.Sprintf("There are %d folded pastes. Use /open 0 for the first.", len(m.foldedPastes))
+		return fmt.Sprintf("There are %d folded pastes. /open lists them.", len(m.foldedPastes))
 	}
 	data, err := os.ReadFile(m.foldedPastes[index])
 	if err != nil {
@@ -54,6 +73,9 @@ func (m *model) openInEditor() (string, error) {
 	editor := firstEnv("VISUAL", "EDITOR")
 	if editor == "" {
 		editor = "vi"
+		if runtime.GOOS == "windows" {
+			editor = "notepad"
+		}
 	}
 	file, err := os.CreateTemp("", "mrcode-draft-*.md")
 	if err != nil {
@@ -67,7 +89,7 @@ func (m *model) openInEditor() (string, error) {
 	}
 	file.Close()
 
-	cmd := exec.Command("/bin/sh", "-c", editor+" "+path)
+	cmd := editorCommand(editor, path)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("%s: %w", editor, err)

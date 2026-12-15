@@ -140,7 +140,8 @@ func TestNativeProviderCatalogAndToolContinuation(t *testing.T) {
 }
 
 func TestAnthropicPayloadMarksReusablePrefixForPromptCaching(t *testing.T) {
-	client, err := New(Config{BaseURL: "https://api.anthropic.com", Model: "fixture", Protocol: Messages})
+	// The address Mr. Code really uses for Anthropic.
+	client, err := New(Config{BaseURL: "https://api.anthropic.com/v1", Model: "fixture", Protocol: Messages})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,5 +157,10 @@ func TestAnthropicPayloadMarksReusablePrefixForPromptCaching(t *testing.T) {
 		if !strings.Contains(string(encoded), want) {
 			t.Fatalf("Anthropic reusable prefix missing %s: %s", want, encoded)
 		}
+	}
+	// Anthropic refuses more than four marks: one on the instructions, one on
+	// the newest block, none per tool.
+	if marks := strings.Count(string(encoded), "cache_control"); marks != 2 {
+		t.Fatalf("%d cache marks: %s", marks, encoded)
 	}
 }

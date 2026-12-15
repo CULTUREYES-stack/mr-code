@@ -11,13 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 )
-
-const maxEditBytes = 2 << 20
 
 type fileVersion struct {
 	Exists   bool
@@ -28,6 +27,8 @@ type fileVersion struct {
 type fileChange struct {
 	Path          string
 	Before, After fileVersion
+	Undone        bool      `json:",omitempty"`
+	UndoneAt      time.Time `json:",omitzero"`
 }
 
 func previewChange(ctx context.Context, before, after fileVersion) string {
@@ -53,6 +54,10 @@ func previewChange(ctx context.Context, before, after fileVersion) string {
 	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
 		return ""
 	}
+	// git's header names the two temporary copies, which tell nothing.
+	if _, lines, ok := strings.Cut(output.String(), "\n@@ "); ok {
+		return "@@ " + lines
+	}
 	return output.String()
 }
 
@@ -64,7 +69,7 @@ func readVersion(root *os.Root, path string) (fileVersion, error) {
 	if err != nil {
 		return fileVersion{}, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxEditBytes {
+	if !info.Mode().IsRegular() || info.Size() > int64(Limits.EditKB<<10) {
 		return fileVersion{}, errors.New("file must be regular and at most 2 MiB")
 	}
 	file, err := root.Open(path)
@@ -72,14 +77,24 @@ func readVersion(root *os.Root, path string) (fileVersion, error) {
 		return fileVersion{}, err
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxEditBytes+1))
-	if err == nil && len(data) > maxEditBytes {
+	data, err := io.ReadAll(io.LimitReader(file, int64(Limits.EditKB<<10)+1))
+	if err == nil && len(data) > Limits.EditKB<<10 {
 		err = errors.New("file exceeds 2 MiB")
 	}
 	return fileVersion{Exists: true, Mode: info.Mode().Perm(), Contents: data}, err
 }
 
+// sameMode compares permissions as this system keeps them: Windows has only
+// read-only or not.
+func sameMode(a, b os.FileMode) bool {
+	if runtime.GOOS == "windows" {
+		return a&0o200 == b&0o200
+	}
+	return a == b
+}
+
 func (p *Project) applyChange(path string, expected, replacement fileVersion) error {
+	path = p.ProjectPath(path)
 	target, err := p.resolve(path, true)
 	if err != nil {
 		return err
@@ -97,20 +112,36 @@ func (p *Project) applyChange(path string, expected, replacement fileVersion) er
 	if err != nil {
 		return err
 	}
-	if current.Exists != expected.Exists || current.Mode != expected.Mode || !bytes.Equal(current.Contents, expected.Contents) {
+	if current.Exists != expected.Exists || !sameMode(current.Mode, expected.Mode) || !bytes.Equal(current.Contents, expected.Contents) {
 		return fmt.Errorf("%s changed since the preview; no change applied", path)
 	}
 	if !replacement.Exists {
 		return root.Remove(path)
 	}
+	return placeFile(root, path, replacement, expected.Exists, func() error {
+		current, err := readVersion(root, path)
+		if err != nil {
+			return err
+		}
+		if !current.Exists || !sameMode(current.Mode, expected.Mode) || !bytes.Equal(current.Contents, expected.Contents) {
+			return fmt.Errorf("%s changed while preparing the edit; no change applied", path)
+		}
+		return nil
+	})
+}
+
+// placeFile writes a file whole: to a new file of its own beside it, then in
+// its place. One that exists is replaced only while unchanged says it is still
+// the one expected; one that should not exist is never written over.
+func placeFile(root *os.Root, path string, want fileVersion, exists bool, unchanged func() error) error {
 	tempPath := filepath.Join(filepath.Dir(path), ".mrcode-"+rand.Text())
 	tmp, err := root.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
 	defer root.Remove(tempPath)
-	if _, err = tmp.Write(replacement.Contents); err == nil {
-		err = tmp.Chmod(replacement.Mode)
+	if _, err = tmp.Write(want.Contents); err == nil {
+		err = tmp.Chmod(want.Mode)
 	}
 	if err == nil {
 		err = tmp.Sync()
@@ -121,15 +152,11 @@ func (p *Project) applyChange(path string, expected, replacement fileVersion) er
 	if err != nil {
 		return err
 	}
-	if !expected.Exists {
+	if !exists {
 		return root.Link(tempPath, path)
 	}
-	current, err = readVersion(root, path)
-	if err != nil {
+	if err := unchanged(); err != nil {
 		return err
-	}
-	if !current.Exists || current.Mode != expected.Mode || !bytes.Equal(current.Contents, expected.Contents) {
-		return fmt.Errorf("%s changed while preparing the edit; no change applied", path)
 	}
 	return root.Rename(tempPath, path)
 }
@@ -141,9 +168,13 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		Old     *string
 		New     string
 	}
+	if p.Launch {
+		return agent.ToolResult{Content: "No project is open: this is the home folder, which is never changed as a project. Call open_project with the project's folder first.", IsError: true}, nil
+	}
 	if err := json.Unmarshal(b, &args); err != nil {
 		return agent.ToolResult{}, err
 	}
+	args.Path = p.ProjectPath(args.Path)
 	first, _, _ := strings.Cut(filepath.ToSlash(filepath.Clean(args.Path)), "/")
 	if strings.EqualFold(first, ".git") {
 		return agent.ToolResult{}, errors.New("Git metadata cannot be edited with project file tools")
@@ -178,33 +209,35 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	} else {
 		return agent.ToolResult{}, errors.New("provide replacement content or a nonempty old text and new text")
 	}
-	if len(after.Contents) > maxEditBytes {
+	if len(after.Contents) > Limits.EditKB<<10 {
 		return agent.ToolResult{}, errors.New("file exceeds 2 MiB write limit")
 	}
 	if before.Exists && bytes.Equal(before.Contents, after.Contents) {
 		return agent.ToolResult{Content: "File already has the requested contents."}, nil
 	}
-	if !p.TrustedEdits && p.ApproveCommand == nil {
+	if p.ApproveCommand == nil {
 		return agent.ToolResult{}, errors.New("writes disabled: no owner approval handler configured")
 	}
+	if rel := filepath.Clean(args.Path); !filepath.IsAbs(rel) && p.Private(rel) {
+		return agent.ToolResult{Content: "blocked: the owner keeps this file private", IsError: true}, nil
+	}
 	detail := fmt.Sprintf("Path: %s\nBefore: %d bytes · After: %d bytes", args.Path, len(before.Contents), len(after.Contents))
-	if !p.TrustedEdits {
-		if diff := previewChange(ctx, before, after); diff != "" {
-			detail += "\n" + diff
-		}
-		ok, err := p.ApproveCommand(ctx, "Edit file", detail)
-		if err != nil {
-			return agent.ToolResult{}, err
-		}
-		if !ok {
-			return agent.ToolResult{Content: "Owner denied file write", IsError: true}, nil
-		}
+	if diff := previewChange(ctx, before, after); diff != "" {
+		detail += "\n" + diff
+	}
+	ok, err := p.ApproveCommand(ctx, "Edit file", detail)
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	if !ok {
+		return agent.ToolResult{Content: "Owner denied file write", IsError: true}, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return agent.ToolResult{}, err
 	}
 	var record string
-	if p.StateDir != "" {
+	// Without the checkpoint store (no git), the edit keeps its own record.
+	if p.StateDir != "" && !p.checkpointsOn() {
 		dir := filepath.Join(p.StateDir, "edits")
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return agent.ToolResult{}, err
@@ -229,7 +262,11 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 			return agent.ToolResult{}, err
 		}
 	}
-	if err := p.applyChange(args.Path, before, after); err != nil {
+	err, lost := p.recordStep(ctx, "edit: "+filepath.ToSlash(filepath.Clean(args.Path)), func() error { return p.applyChange(args.Path, before, after) })
+	if err != nil {
+		if lost != nil {
+			err = fmt.Errorf("%w\n%s", err, undoLost(lost))
+		}
 		if record != "" {
 			_ = os.Remove(record)
 		}
@@ -239,6 +276,9 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	detail = fmt.Sprintf("Wrote %s (%d bytes)", args.Path, len(after.Contents))
 	if add > 0 || rem > 0 {
 		detail += fmt.Sprintf(" [+%d -%d]", add, rem)
+	}
+	if lost != nil {
+		return agent.ToolResult{Content: detail + "\n" + undoLost(lost), IsError: true}, nil
 	}
 	return agent.ToolResult{Content: detail}, nil
 }
@@ -257,18 +297,43 @@ func diffStats(old, new string) (int, int) {
 	return add, rem
 }
 
-// Rewind only acts on the named file and compares its recorded state before restoring.
+// RewindPreview shows the latest recorded edit and the id that restores it.
+func (p *Project) RewindPreview(redo bool) (string, string, error) {
+	preview, err := p.Rewind(redo, "")
+	if err != nil || preview == "" {
+		return preview, "", err
+	}
+	head, rest, _ := strings.Cut(preview, "\n")
+	_, after, ok := strings.Cut(head, " Apply with ")
+	if !ok {
+		return preview, "", nil
+	}
+	fields := strings.Fields(after)
+	head = strings.TrimSuffix(head, " Apply with "+after)
+	return head + "\n" + rest, fields[len(fields)-1], nil
+}
+
+// Rewind undoes (or redoes) the latest step that changed files, after a
+// preview; files changed by hand since are left as they are.
 func (p *Project) Rewind(redo bool, confirm string) (string, error) {
-	entries, err := os.ReadDir(filepath.Join(p.StateDir, "edits"))
+	if p.checkpointsOn() {
+		return p.rewindStep(redo, confirm)
+	}
+	dir := filepath.Join(p.StateDir, "edits")
+	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
+	// From the newest back to the last edit still in place: what is before it
+	// cannot be the next to undo, nor be redone over it.
+	var steps []checkpointStep
+	changes := map[string]fileChange{}
 	for i := len(entries) - 1; i >= 0; i-- {
-		entry := entries[i]
-		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".json") {
+		name := entries[i].Name()
+		if !entries[i].Type().IsRegular() || !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(p.StateDir, "edits", entry.Name()))
+		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			return "", err
 		}
@@ -276,24 +341,45 @@ func (p *Project) Rewind(redo bool, confirm string) (string, error) {
 		if err := json.Unmarshal(data, &change); err != nil {
 			return "", err
 		}
-		expected, replacement, command := change.After, change.Before, "/undo"
-		if redo {
-			expected, replacement, command = replacement, expected, "/redo"
+		changes[name] = change
+		steps = append([]checkpointStep{{ID: name, Undone: change.Undone, UndoneAt: change.UndoneAt}}, steps...)
+		if !change.Undone {
+			break
 		}
-		if confirm == "" {
-			action := fmt.Sprintf("Restore %d bytes", len(replacement.Contents))
-			if !replacement.Exists {
-				action = "Remove the file created by Mr. Code"
-			}
-			return fmt.Sprintf("%s: %s. Apply with %s %s\nThis restores the latest recorded file edit only.\n%s", change.Path, action, command, entry.Name(), previewChange(context.Background(), expected, replacement)), nil
-		}
-		if entry.Name() != confirm {
-			return "", errors.New("the latest edit changed; open a fresh preview")
-		}
-		if err := p.applyChange(change.Path, expected, replacement); err != nil {
-			return "", err
-		}
-		return "Restored " + change.Path, nil
 	}
-	return "", errors.New("no recorded file edits in this project")
+	at := latestStep(steps, redo)
+	if at < 0 {
+		if redo {
+			return "", errors.New("nothing undone to redo")
+		}
+		return "", errors.New("no recorded file edits in this project")
+	}
+	name := steps[at].ID
+	change := changes[name]
+	expected, replacement, command := change.After, change.Before, "/undo"
+	if redo {
+		expected, replacement, command = replacement, expected, "/redo"
+	}
+	if confirm == "" {
+		action := fmt.Sprintf("Restore %d bytes", len(replacement.Contents))
+		if !replacement.Exists {
+			action = "Remove the file created by Mr. Code"
+		}
+		return fmt.Sprintf("%s: %s. Apply with %s %s\nThis restores the latest recorded file edit only.\n%s", change.Path, action, command, name, previewChange(context.Background(), expected, replacement)), nil
+	}
+	if name != confirm {
+		return "", errors.New("the latest edit changed; open a fresh preview")
+	}
+	if err := p.applyChange(change.Path, expected, replacement); err != nil {
+		return "", err
+	}
+	change.Undone, change.UndoneAt = !redo, time.Now()
+	data, err := json.Marshal(change)
+	if err == nil {
+		err = writeFileAtomic(filepath.Join(dir, name), data)
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s was restored, but the undo history could not be saved: %w", change.Path, err)
+	}
+	return "Restored " + change.Path, nil
 }

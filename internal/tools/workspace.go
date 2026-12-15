@@ -5,219 +5,125 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"sort"
-	"strings"
 )
 
-// Workspace identifies tracked and visible untracked files for command evidence.
-// An empty result means the state could not be verified.
+// One fingerprint answers one question for every caller: has anything in the
+// project changed since a check ran? It reads the project's own files (the
+// list every tool shares), hashing every file's contents and permissions each
+// time, so a change that keeps a file's size and time is still seen. The
+// result is the same with or without Git.
+
+// Workspace is the project fingerprint recorded with every check. An empty
+// result means the state could not be read, so no proof is recorded against it.
 func (p *Project) Workspace(ctx context.Context) string {
-	hash := sha256.New()
-	var untracked string
-	for _, args := range [][]string{
-		{"rev-parse", "HEAD"},
-		{"diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--", ".", ":(exclude).mrcode", ":(exclude).mrcode/**"},
-		{"ls-files", "--others", "--exclude-standard", "-z"},
-	} {
-		cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false"}, args...)...)
-		cmd.Dir = p.Root
-		var buf limitedBuffer
-		buf.max = 4 << 20
-		cmd.Stdout = &buf
-		if err := cmd.Run(); err != nil {
-			// No Git history here: fingerprint the files themselves, so a new
-			// project can still record and verify its evidence.
-			return p.filesDigest(ctx)
-		}
-		if buf.truncated {
-			return p.fullWorkspaceDigest(ctx)
-		}
-		output := buf.String()
-		if args[0] == "ls-files" {
-			output = withoutHarness(output)
-		}
-		fmt.Fprintf(hash, "%d:", len(output))
-		io.WriteString(hash, output)
-		if args[0] == "ls-files" {
-			untracked = output
-		}
-	}
-	root, err := os.OpenRoot(p.Root)
-	if err != nil {
-		return ""
-	}
-	defer root.Close()
-	var total int64
-	for _, name := range strings.Split(strings.TrimSuffix(untracked, "\x00"), "\x00") {
-		if name == "" || name == ".mrcode" || strings.HasPrefix(name, ".mrcode/") {
-			continue
-		}
-		info, err := root.Lstat(name)
-		if ctx.Err() != nil {
-			return ""
-		}
-		if err != nil || !info.Mode().IsRegular() || total+info.Size() > 8<<20 {
-			return p.fullWorkspaceDigest(ctx)
-		}
-		file, err := root.Open(name)
-		if err != nil {
-			return ""
-		}
-		fmt.Fprintf(hash, "%d:%d:", info.Mode().Perm(), info.Size())
-		n, err := io.Copy(hash, io.LimitReader(workspaceReader{ctx, file}, info.Size()+1))
-		file.Close()
-		if err != nil || n != info.Size() {
-			return ""
-		}
-		total += n
-	}
-	return fmt.Sprintf("%x", hash.Sum(nil))
-}
-
-// filesDigest fingerprints the project files when Git has nothing to compare.
-// It answers the same question: has anything changed since the evidence ran?
-func (p *Project) filesDigest(ctx context.Context) string {
-	hash := sha256.New()
-	err := filepath.WalkDir(p.Root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && path != p.Root && (isSkippedDir(d.Name()) || d.Name() == ".git") {
-			return filepath.SkipDir
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if !d.Type().IsRegular() || isSecret(path) {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(p.Root, path)
-		fmt.Fprintf(hash, "%s:%d:%d:", rel, info.Mode().Perm(), info.Size())
-		n, err := io.Copy(hash, io.LimitReader(workspaceReader{ctx, file}, info.Size()+1))
-		file.Close()
-		if err != nil || n != info.Size() {
-			return fmt.Errorf("workspace changed while fingerprinting %s", rel)
-		}
-		return nil
-	})
-	if err != nil {
-		return ""
-	}
-	return fmt.Sprintf("%x", hash.Sum(nil))
-}
-
-func (p *Project) fullWorkspaceDigest(ctx context.Context) string {
-	digest, err := p.ScopeSnapshot(ctx, func(string) bool { return false })
+	digest, _, err := p.fingerprint(ctx)
 	if err != nil {
 		return ""
 	}
 	return digest
 }
 
-// withoutHarness drops .mrcode (the project SOT/harness) from an untracked-file
-// list, so writing evidence never invalidates the fingerprint it is recorded against.
-func withoutHarness(list string) string {
-	var kept []string
-	for _, name := range strings.Split(strings.TrimSuffix(list, "\x00"), "\x00") {
-		if name == ".mrcode" || strings.HasPrefix(name, ".mrcode/") {
-			continue
-		}
-		kept = append(kept, name)
-	}
-	if len(kept) == 0 {
-		return ""
-	}
-	return strings.Join(kept, "\x00") + "\x00"
+// FileSums returns each project file with its content hash, so two moments can
+// be compared file by file.
+func (p *Project) FileSums(ctx context.Context) (map[string]string, error) {
+	_, sums, err := p.fingerprint(ctx)
+	return sums, err
 }
 
-// ScopeSnapshot fingerprints tracked and visible untracked files outside the
-// active task. Commands may generate ignored build output; they cannot earn
-// proof after changing another task's files.
-func (p *Project) ScopeSnapshot(ctx context.Context, allowed func(string) bool) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z")
-	cmd.Dir = p.Root
-	list, gitErr := cmd.Output()
+// ChangedFiles lists the files that differ between two FileSums results:
+// edited, added or removed. Sorted.
+func ChangedFiles(before, after map[string]string) []string {
+	var changed []string
+	for name, sum := range after {
+		if before[name] != sum {
+			changed = append(changed, name)
+		}
+	}
+	for name := range before {
+		if _, ok := after[name]; !ok {
+			changed = append(changed, name)
+		}
+	}
+	sort.Strings(changed)
+	return changed
+}
+
+func (p *Project) fingerprint(ctx context.Context) (string, map[string]string, error) {
+	if p.Launch {
+		return "", nil, ErrNoProject
+	}
+	names, err := p.projectFiles(ctx, "")
+	if err != nil {
+		return "", nil, err
+	}
 	root, err := os.OpenRoot(p.Root)
+	if err != nil {
+		return "", nil, err
+	}
+	defer root.Close()
+	hash := sha256.New()
+	sums := make(map[string]string, len(names))
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
+		if isSecret(name) {
+			continue
+		}
+		sum, err := fileSum(ctx, root, name)
+		if err != nil {
+			return "", nil, err
+		}
+		if sum == "" {
+			continue
+		}
+		sums[name] = sum
+		fmt.Fprintf(hash, "%q:%s\n", name, sum)
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil)), sums, nil
+}
+
+// fileSum returns a file's fingerprint, or nothing for one that no longer
+// exists or is not a file. A file that cannot be read is fingerprinted by
+// size, time and mode, so it never stops the work.
+func fileSum(ctx context.Context, root *os.Root, name string) (string, error) {
+	info, err := root.Lstat(name)
+	if os.IsNotExist(err) {
+		return "", nil
+	}
 	if err != nil {
 		return "", err
 	}
-	defer root.Close()
-	files := map[string]bool{}
-	if gitErr == nil {
-		for _, name := range strings.Split(withoutHarness(string(list)), "\x00") {
-			if name != "" {
-				files[name] = true
-			}
-		}
-	} else {
-		err := fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() && name != "." && isSkippedDir(d.Name()) {
-				return fs.SkipDir
-			}
-			if !d.IsDir() {
-				files[name] = true
-			}
-			return ctx.Err()
-		})
+	unreadable := fmt.Sprintf("unreadable:%d:%d:%o", info.Size(), info.ModTime().UnixNano(), info.Mode())
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := root.Readlink(name)
 		if err != nil {
-			return "", err
+			return unreadable, nil
 		}
+		return "link:" + target, nil
 	}
-	names := make([]string, 0, len(files))
-	for name := range files {
-		if !allowed(name) && !isSecret(name) {
-			names = append(names, name)
-		}
+	if !info.Mode().IsRegular() {
+		return "", nil
 	}
-	sort.Strings(names)
-	hash := sha256.New()
-	for _, name := range names {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		info, err := root.Lstat(name)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		fmt.Fprintf(hash, "%q:%s:%d:", name, info.Mode(), info.Size())
-		switch {
-		case info.Mode().IsRegular():
-			file, err := root.Open(name)
-			if err != nil {
-				return "", err
-			}
-			n, err := io.Copy(hash, io.LimitReader(workspaceReader{ctx, file}, info.Size()+1))
-			file.Close()
-			if err != nil || n != info.Size() {
-				return "", fmt.Errorf("could not verify file %s", name)
-			}
-		case info.Mode()&os.ModeSymlink != 0:
-			target, err := root.Readlink(name)
-			if err != nil {
-				return "", err
-			}
-			fmt.Fprintf(hash, "%q", target)
-		}
+	file, err := root.Open(name)
+	if err != nil {
+		return unreadable, nil
 	}
-	return fmt.Sprintf("%x", hash.Sum(nil)), nil
+	defer file.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(workspaceReader{ctx, file}, info.Size()+1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return unreadable, nil
+	}
+	if n != info.Size() {
+		return "", fmt.Errorf("%s changed while it was being read", name)
+	}
+	return fmt.Sprintf("%o:%x", info.Mode().Perm(), h.Sum(nil)), nil
 }
 
 type workspaceReader struct {

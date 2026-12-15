@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -13,9 +14,15 @@ import (
 type eventProvider struct {
 	responses [][]provider.Event
 	requests  []provider.Request
+	summaries int
 }
 
 func (f *eventProvider) Stream(_ context.Context, r provider.Request) (provider.Stream, error) {
+	if len(r.Messages) > 0 && r.Messages[0].Content == summaryPrompt {
+		// Mr. Code's own summary request is answered aside from the script.
+		f.summaries++
+		return &eventStream{events: []provider.Event{{TextDelta: "The owner asked for 40 things; all answered."}}}, nil
+	}
 	f.requests = append(f.requests, r)
 	return &eventStream{events: f.responses[len(f.requests)-1]}, nil
 }
@@ -136,7 +143,7 @@ func TestStreamingToolCallFragmentsAreAssembled(t *testing.T) {
 
 func TestMalformedArgumentsNeverExecute(t *testing.T) {
 	idx := 0
-	p := &eventProvider{responses: [][]provider.Event{{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "bad", Name: "x", Arguments: json.RawMessage(`{`)}}}}}}
+	p := &eventProvider{responses: [][]provider.Event{{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "bad", Name: "x", Arguments: json.RawMessage(`{`)}}}}, {{TextDelta: "done"}}}}
 	registry, err := NewToolRegistry(ToolFunc{ToolSpec: provider.ToolSpec{Name: "x"}, Run: func(context.Context, json.RawMessage) (ToolResult, error) {
 		t.Fatal("invalid tool executed")
 		return ToolResult{}, nil
@@ -144,13 +151,57 @@ func TestMalformedArgumentsNeverExecute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = (&Agent{Provider: p, Tools: registry}).RunTurn(context.Background(), nil, "go")
-	if err == nil {
-		t.Fatal("expected malformed arguments error")
+	// A broken step never runs; the model is asked again and goes on.
+	turn, err := (&Agent{Provider: p, Tools: registry}).RunTurn(context.Background(), nil, "go")
+	if err != nil || turn.AssistantText != "done" || len(p.requests) != 2 {
+		t.Fatalf("a broken step was not asked again: %v %q", err, turn.AssistantText)
+	}
+}
+
+// A reply cut at the output limit is kept and goes on from where it stopped.
+func TestCutReplyContinues(t *testing.T) {
+	p := &eventProvider{responses: [][]provider.Event{{{TextDelta: "First half,", FinishReason: "length"}}, {{TextDelta: " second half."}}}}
+	turn, err := (&Agent{Provider: p, Tools: &ToolRegistry{}}).RunTurn(context.Background(), nil, "write")
+	if err != nil || len(p.requests) != 2 {
+		t.Fatalf("the cut reply did not continue: %v", err)
+	}
+	last := p.requests[1].Messages
+	kept := false
+	for _, m := range last {
+		kept = kept || m.Role == "assistant" && m.Content == "First half,"
+	}
+	if !kept || turn.AssistantText != "First half, second half." {
+		t.Fatalf("kept=%v text=%q", kept, turn.AssistantText)
+	}
+
+	// Only the parts of this answer are joined: not a reply that was refused,
+	// what was said before a step, or an earlier answer.
+	registry, err := NewToolRegistry(ToolFunc{ToolSpec: provider.ToolSpec{Name: "look", Parameters: map[string]string{"type": "object"}},
+		Run: func(context.Context, json.RawMessage) (ToolResult, error) { return ToolResult{Content: "seen"}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	look := provider.ToolCall{ID: "1", Name: "look", Arguments: json.RawMessage("{}")}
+	p = &eventProvider{responses: [][]provider.Event{
+		{{TextDelta: "I will look ", FinishReason: "length"}}, {{TextDelta: "first."}, {ToolCalls: []provider.ToolCall{look}}},
+		{{TextDelta: "One  ", FinishReason: "length"}},
+		{{TextDelta: "refused"}, {ToolCalls: []provider.ToolCall{{ID: "2", Name: "look", Arguments: json.RawMessage(`{"a":`)}}, FinishReason: "length"}},
+		{{TextDelta: "two\n", FinishReason: "length"}}, {{TextDelta: "\n three"}},
+		{{TextDelta: "Another answer."}},
+	}}
+	a := &Agent{Provider: p, Tools: registry}
+	turn, err = a.RunTurn(context.Background(), nil, "look and write")
+	if err != nil || turn.AssistantText != "One  two\n\n three" {
+		t.Fatalf("text=%q err=%v", turn.AssistantText, err)
+	}
+	if turn, err = a.RunTurn(context.Background(), turn.Messages, "and now?"); err != nil || turn.AssistantText != "Another answer." {
+		t.Fatalf("a later answer: %q %v", turn.AssistantText, err)
 	}
 }
 
 func TestDriverCorrectsUnprovenCompletion(t *testing.T) {
+	defer func(before int) { Limits.SameStepPause = before }(Limits.SameStepPause)
+	Limits.SameStepPause = 20 // this test is about the corrections, not the pause
 	verified := false
 	p := &eventProvider{responses: [][]provider.Event{
 		{{TextDelta: "Everything is finished."}},
@@ -179,7 +230,7 @@ func TestDriverCorrectsUnprovenCompletion(t *testing.T) {
 	if err != nil || !verified || len(p.requests) != 5 {
 		t.Fatalf("driver did not keep going until proof: calls=%d verified=%t err=%v", len(p.requests), verified, err)
 	}
-	if !strings.Contains(p.requests[4].Messages[0].Content, "standalone run_command") {
+	if !strings.Contains(lastNote(p.requests[4]), "standalone run_command") {
 		t.Fatal("missing exact-check instruction")
 	}
 }
@@ -196,5 +247,216 @@ func TestDeepSeekTrailerDoesNotLeakAcrossStreamChunks(t *testing.T) {
 	turn, err := a.RunTurn(context.Background(), nil, "check")
 	if err != nil || turn.AssistantText != "测试已通过。" || visible.String() != turn.AssistantText {
 		t.Fatalf("visible=%q response=%q err=%v", visible.String(), turn.AssistantText, err)
+	}
+}
+
+// A tool that hands the conversation elsewhere ends the turn: the model is not
+// asked again in the same place.
+func TestToolCanEndTheTurn(t *testing.T) {
+	idx := 0
+	p := &eventProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "call-1", Name: "open_project", Arguments: json.RawMessage(`{"path":"shop"}`)}}}},
+		{{TextDelta: "this must never be asked for"}},
+	}}
+	tool := ToolFunc{ToolSpec: provider.ToolSpec{Name: "open_project", Parameters: map[string]any{"type": "object"}}, Run: func(context.Context, json.RawMessage) (ToolResult, error) {
+		return ToolResult{Content: "Opening shop.", EndTurn: true}, nil
+	}}
+	registry, err := NewToolRegistry(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := (&Agent{Provider: p, Model: "mock", Tools: registry}).RunTurn(context.Background(), nil, "open the shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.requests) != 1 || turn.ToolCalls != 1 {
+		t.Fatalf("the turn went on after the tool ended it: %d requests", len(p.requests))
+	}
+	if last := turn.Messages[len(turn.Messages)-1]; last.Role != "tool" || last.Content != "Opening shop." {
+		t.Fatalf("the result was not recorded: %+v", last)
+	}
+}
+
+// The instructions are the fixed start of every request: they never change
+// between rounds, however the board moves, so the provider can reuse them.
+// The board reaches the model as a message instead, sent when it changed.
+func TestInstructionsNeverChangeBetweenRounds(t *testing.T) {
+	step := 0
+	p := &eventProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{ID: "a", Name: "work", Arguments: json.RawMessage(`{"n":1}`)}}}},
+		{{ToolCalls: []provider.ToolCall{{ID: "b", Name: "work", Arguments: json.RawMessage(`{"n":2}`)}}}},
+		{{ToolCalls: []provider.ToolCall{{ID: "c", Name: "work", Arguments: json.RawMessage(`{"n":3}`)}}}},
+	}}
+	registry, _ := NewToolRegistry(ToolFunc{ToolSpec: provider.ToolSpec{Name: "work"}, Run: func(context.Context, json.RawMessage) (ToolResult, error) {
+		step++
+		return ToolResult{Content: "done"}, nil
+	}})
+	a := Agent{Provider: p, Tools: registry, Drive: true, Instructions: "fixed rules",
+		Progress: func(context.Context, []provider.Message) (string, bool, error) {
+			return fmt.Sprintf("Board: %d of 3", step), step < 3, nil
+		}}
+	if _, err := a.RunTurn(context.Background(), nil, "build"); err != nil {
+		t.Fatal(err)
+	}
+	for i, req := range p.requests {
+		if req.Messages[0].Role != "system" || req.Messages[0].Content != "fixed rules" {
+			t.Fatalf("request %d changed the instructions: %q", i, req.Messages[0].Content)
+		}
+		if note := lastNote(req); note != fmt.Sprintf(NotePrefix+"Board: %d of 3", i) {
+			t.Fatalf("request %d carried the board %q", i, note)
+		}
+	}
+	notes := 0
+	for _, m := range p.requests[len(p.requests)-1].Messages {
+		if m.Note {
+			notes++
+		}
+	}
+	if notes != 3 {
+		t.Fatalf("the model does not keep what it was told: %d notes in history", notes)
+	}
+}
+
+// The board is in every request: when its note falls out of a small window,
+// and when a reply with no text is turned back and a correction is sent.
+func TestEveryRequestCarriesTheBoard(t *testing.T) {
+	big := strings.Repeat("x", 4000)
+	var responses [][]provider.Event
+	responses = append(responses, []provider.Event{{FinishReason: "length"}})
+	for i := 0; i < 8; i++ {
+		responses = append(responses, []provider.Event{{ToolCalls: []provider.ToolCall{{ID: fmt.Sprint("c", i), Name: "work", Arguments: json.RawMessage(fmt.Sprintf(`{"n":%d}`, i))}}}})
+	}
+	p := &eventProvider{responses: responses}
+	rounds := 0
+	registry, _ := NewToolRegistry(ToolFunc{ToolSpec: provider.ToolSpec{Name: "work"}, Run: func(context.Context, json.RawMessage) (ToolResult, error) {
+		rounds++
+		return ToolResult{Content: big}, nil
+	}})
+	a := Agent{Provider: p, Tools: registry, Drive: true, ContextBytes: 9000,
+		Progress: func(context.Context, []provider.Message) (string, bool, error) {
+			return "Board: task 1 open", rounds < 8, nil
+		}}
+	if _, err := a.RunTurn(context.Background(), nil, "build"); err != nil {
+		t.Fatal(err)
+	}
+	for i, req := range p.requests {
+		found := false
+		for _, m := range req.Messages {
+			found = found || m.Note && strings.Contains(m.Content, "Board: task 1 open")
+		}
+		if !found {
+			t.Fatalf("request %d had no board", i)
+		}
+	}
+}
+
+// What the model says mid-work stays where the owner saw it; Mr. Code says
+// plainly why it continues, and nothing is marked as interrupted.
+func TestMidWorkReplyStaysAndTheReasonIsPlain(t *testing.T) {
+	p := &eventProvider{responses: [][]provider.Event{
+		{{TextDelta: "I updated the file; running the check next."}},
+		{{TextDelta: "Done."}},
+	}}
+	calls := 0
+	resets, reasons := 0, []string{}
+	registry, _ := NewToolRegistry()
+	a := Agent{Provider: p, Drive: true, Tools: registry,
+		OnReset:    func() { resets++ },
+		OnRecovery: func(reason string) { reasons = append(reasons, reason) },
+		Progress: func(context.Context, []provider.Message) (string, bool, error) {
+			calls++
+			return "Board: task 1 open", calls <= 2, nil
+		}}
+	turn, err := a.RunTurn(context.Background(), nil, "build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := false
+	for _, m := range turn.Messages {
+		kept = kept || m.Role == "assistant" && !m.Rejected && strings.Contains(m.Content, "running the check next")
+	}
+	if !kept || resets != 0 || len(reasons) != 1 || strings.Contains(reasons[0], "Recovery") {
+		t.Fatalf("kept=%t resets=%d reasons=%q", kept, resets, reasons)
+	}
+}
+
+// The same failing step with the same result, round after round, pauses the
+// turn for the owner at same_step_pause; 0 never pauses.
+func TestTheSameFailingStepPausesForTheOwner(t *testing.T) {
+	before := Limits.SameStepPause
+	defer func() { Limits.SameStepPause = before }()
+	idx := 0
+	step := []provider.Event{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "c", Name: "run", Arguments: json.RawMessage(`{"command":"make"}`)}}}}
+	tool := ToolFunc{ToolSpec: provider.ToolSpec{Name: "run", Description: "run", Parameters: map[string]any{"type": "object"}}, Run: func(context.Context, json.RawMessage) (ToolResult, error) {
+		return ToolResult{Content: "make: *** no rule", IsError: true}, nil
+	}}
+	registry, err := NewToolRegistry(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responses := func(n int) [][]provider.Event {
+		var out [][]provider.Event
+		for i := 0; i < n; i++ {
+			out = append(out, step)
+		}
+		return append(out, []provider.Event{{TextDelta: "Stopping here."}})
+	}
+	Limits.SameStepPause = 3
+	p := &eventProvider{responses: responses(10)}
+	turn, err := (&Agent{Provider: p, Tools: registry}).RunTurn(context.Background(), nil, "build it")
+	last := turn.Messages[len(turn.Messages)-1]
+	if last.Role != "assistant" || !strings.Contains(last.Content, "Paused") {
+		t.Fatalf("the pause is not in the conversation: %+v", last)
+	}
+	if err != nil || !turn.NeedsOwner || !strings.Contains(turn.AssistantText, "same_step_pause") || len(p.requests) != 3 {
+		t.Fatalf("did not pause after 3 same rounds: requests=%d needsOwner=%v text=%q err=%v", len(p.requests), turn.NeedsOwner, turn.AssistantText, err)
+	}
+	Limits.SameStepPause = 0
+	p = &eventProvider{responses: responses(10)}
+	turn, err = (&Agent{Provider: p, Tools: registry}).RunTurn(context.Background(), nil, "build it")
+	if err != nil || turn.NeedsOwner || len(p.requests) != 11 {
+		t.Fatalf("0 should never pause: requests=%d needsOwner=%v err=%v", len(p.requests), turn.NeedsOwner, err)
+	}
+}
+
+// In work, an earlier step may be taken again once something new happened,
+// such as a read after a change; steps that only bring known results back
+// pause for the owner, in turns too.
+func TestAStepMayRepeatAfterSomethingNew(t *testing.T) {
+	step := func(name string) []provider.Event {
+		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: name, Name: name, Arguments: json.RawMessage("{}")}}}}
+	}
+	run := func(responses ...[]provider.Event) (Turn, []string) {
+		content, ran := 0, []string(nil)
+		tool := func(name string, do func() string) ToolFunc {
+			return ToolFunc{ToolSpec: provider.ToolSpec{Name: name}, Run: func(context.Context, json.RawMessage) (ToolResult, error) {
+				ran = append(ran, name)
+				return ToolResult{Content: do()}, nil
+			}}
+		}
+		registry, err := NewToolRegistry(
+			tool("read", func() string { return fmt.Sprint("file ", content) }),
+			tool("list", func() string { return "one file" }),
+			tool("edit", func() string { content++; return fmt.Sprint("saved ", content) }),
+			tool("finish", func() string { content = -1; return "done" }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		work := Agent{Provider: &eventProvider{responses: responses}, Tools: registry, Drive: true,
+			Progress: func(context.Context, []provider.Message) (string, bool, error) { return "Task 1", content >= 0, nil }}
+		turn, err := work.RunTurn(context.Background(), nil, "go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return turn, ran
+	}
+	fault := []provider.Event{{TextDelta: `!function_call:{"call":"read","arguments":{}}`}}
+	turn, ran := run(step("read"), fault, step("edit"), fault, step("read"), step("edit"), fault, step("read"), step("finish"))
+	if turn.NeedsOwner || strings.Join(ran, " ") != "read edit read edit read finish" {
+		t.Fatalf("a read after a change was refused, or faults far apart paused: %q %s", ran, turn.AssistantText)
+	}
+	turn, ran = run(step("read"), step("list"), step("read"), step("list"), step("read"), step("list"), step("read"), step("list"), step("finish"))
+	if !turn.NeedsOwner || len(ran) > 4 {
+		t.Fatalf("two steps in turns with nothing new did not pause: %q", ran)
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,15 +44,15 @@ var chainBlueprint = `- [ ] **1** first
       needs —
       touches a.txt
       scope: keep it simple
-      check: test -f a.txt
+      check: git hash-object a.txt
 - [ ] **2** second
       needs 1
       touches b.txt
-      check: test -f a.txt
+      check: git hash-object a.txt
 - [ ] **3** third
       needs 2
       touches c.txt
-      check: test -f a.txt
+      check: git hash-object a.txt
 `
 
 // passTask records a passing result for a task against the current workspace.
@@ -60,7 +61,7 @@ func passTask(t *testing.T, m *model, specID, taskID string) {
 	ws := m.project.Workspace(context.Background())
 	code := 0
 	if err := m.recordTaskEvidence(taskID, provider.Execution{
-		Plan: specID, Command: "test -f a.txt", Status: "passed", ExitCode: &code, Workspace: ws,
+		Plan: specID, Command: "git hash-object a.txt", Status: "passed", ExitCode: &code, Workspace: ws,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -83,49 +84,74 @@ func TestTaskOrder(t *testing.T) {
 	}
 }
 
-// TestCumulativeProof covers 1.3: a task cannot close while an earlier task in
-// its chain is failing, even if its own check passed.
-func TestCumulativeProof(t *testing.T) {
+// The whole plan is proven only by the final proof: every check passing on
+// the same files. Built tasks stay built while work goes on; a later change
+// undoes the proof, and a failing check opens its task again.
+func TestWholePlanIsProvenOnlyByTheFinalProof(t *testing.T) {
 	m, root := specModel(t, chainBlueprint)
 	s := m.readSpec()
 	passTask(t, m, s.ID, "1")
 	passTask(t, m, s.ID, "2")
 	passTask(t, m, s.ID, "3")
-
-	board, err := m.evaluateSpec(context.Background(), s)
-	if err != nil {
+	ctx := context.Background()
+	board, err := m.evaluateSpec(ctx, s)
+	if err != nil || !board.Pending || !board.FinalDue || board.Built != 3 || board.Proven != 0 {
+		t.Fatalf("three built tasks are not yet a proven plan: %s %v", board.Summary(), err)
+	}
+	if _, err := m.finalProof(ctx, s); err != nil {
 		t.Fatal(err)
 	}
-	if board.Pending {
-		t.Fatalf("chain should be verified: %s", board.Summary())
+	if board, err = m.evaluateSpec(ctx, s); err != nil || board.Pending || board.Proven != 3 {
+		t.Fatalf("the final proof did not prove the plan: %s %v", board.Summary(), err)
 	}
-
-	// Task 1 breaks later. Task 3 cannot stay proven.
 	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("changed\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if board, err = m.evaluateSpec(ctx, s); err != nil || !board.Pending || board.Proven != 0 || board.Built != 3 {
+		t.Fatalf("a change after the final proof must undo it, not the built tasks: %s %v", board.Summary(), err)
+	}
 	code := 1
 	if err := m.recordTaskEvidence("1", provider.Execution{
-		Plan: s.ID, Command: "test -f a.txt", Status: "failed", ExitCode: &code,
-		Workspace: m.project.Workspace(context.Background()),
+		Plan: s.ID, Command: "git hash-object a.txt", Status: "failed", ExitCode: &code,
+		Workspace: m.project.Workspace(ctx),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	board, err = m.evaluateSpec(context.Background(), s)
-	if err != nil {
-		t.Fatal(err)
+	if board, err = m.evaluateSpec(ctx, s); err != nil || board.NextID != "1" || !board.Reopened || board.Rows[0].State != "reopened" {
+		t.Fatalf("a task that broke must open again: %+v %v", board.Rows, err)
 	}
-	if !board.Pending {
-		t.Fatal("the chain verified while task 1 was failing")
-	}
-	for _, row := range board.Rows {
-		if row.ID == "3" && row.State == "proven" {
-			t.Fatal("task 3 stayed proven with task 1 failing: cumulative proof is not enforced")
+}
+
+// Two failed tries on changed files set a task aside; the work moves on to
+// tasks that can go ahead, and the final proof still needs every task.
+func TestATaskIsSetAsideAfterTwoTries(t *testing.T) {
+	m, root := specModel(t, chainBlueprint)
+	s := m.readSpec()
+	ctx := context.Background()
+	code := 1
+	for i, content := range []string{"one", "two", "three"} {
+		if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.recordTaskEvidence("1", provider.Execution{Plan: s.ID, Command: "git hash-object a.txt", Status: "failed", ExitCode: &code, Workspace: m.project.Workspace(ctx)}); err != nil {
+			t.Fatal(err)
+		}
+		// The same files again are not another try.
+		if err := m.recordTaskEvidence("1", provider.Execution{Plan: s.ID, Command: "git hash-object a.txt", Status: "failed", ExitCode: &code, Workspace: m.project.Workspace(ctx)}); err != nil {
+			t.Fatal(err)
+		}
+		board, err := m.evaluateSpec(ctx, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		aside := len(board.Aside) == 1 && board.Aside[0] == "1"
+		if aside != (i+1 >= maxTries) || aside && board.NextID != "2" {
+			t.Fatalf("after %d tries: %s", i+1, board.Summary())
 		}
 	}
 }
 
-func TestNextTaskRequiresCumulativeProof(t *testing.T) {
+func TestNextTaskFollowsThePlanOrder(t *testing.T) {
 	m, _ := specModel(t, chainBlueprint)
 	s := m.readSpec()
 	passTask(t, m, s.ID, "2")
@@ -134,8 +160,8 @@ func TestNextTaskRequiresCumulativeProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if board.NextID != "1" || board.Rows[1].State != "blocked" || board.Rows[2].State != "waiting" {
-		t.Fatalf("a dependent task moved ahead of the check it requires: %+v", board.Rows)
+	if board.NextID != "1" || board.Rows[1].State != "built" || board.Rows[2].State != "waiting" {
+		t.Fatalf("the plan order was not followed: %+v", board.Rows)
 	}
 }
 
@@ -149,55 +175,51 @@ func TestUnboundLegacyCheckRequiresRecheckingEachTask(t *testing.T) {
 	s := m.readSpec()
 	code := 0
 	if err := m.recordExecution(provider.Execution{
-		Plan: s.ID, Command: "test -f a.txt", Status: "passed", ExitCode: &code,
+		Plan: s.ID, Command: "git hash-object a.txt", Status: "passed", ExitCode: &code,
 		Workspace: m.project.Workspace(context.Background()),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	board, err := m.evaluateSpec(context.Background(), s)
-	if err != nil || board.Proven != 0 || !board.Pending {
+	if err != nil || board.Built != 0 || !board.Pending {
 		t.Fatalf("legacy result counted as current proof: %+v, %v", board, err)
 	}
 	passTask(t, m, s.ID, "1")
 	board, err = m.evaluateSpec(context.Background(), s)
-	if err != nil || board.Proven != 1 || board.NextID != "2" {
+	if err != nil || board.Built != 1 || board.NextID != "2" {
 		t.Fatalf("one execution should prove only its own task: %+v, %v", board, err)
 	}
 }
 
-// TestBlastRadius covers 1.4: changing a file marks only the affected tasks
-// stale, never the whole project.
+// TestBlastRadius covers 1.4: a passing task re-checks the tasks right next
+// to it and those sharing its files, never the unrelated ones; a task that
+// broke and was mended re-checks its whole chain.
 func TestBlastRadius(t *testing.T) {
 	blueprint := chainBlueprint + `- [ ] **9** unrelated
       needs —
       touches other.txt
-      check: test -f a.txt
+      check: git hash-object a.txt
+- [ ] **10** shares a.txt
+      needs —
+      touches a.txt
+      check: git hash-object a.txt
 `
 	m, _ := specModel(t, blueprint)
 	s := m.readSpec()
-	passTask(t, m, s.ID, "1")
-	passTask(t, m, s.ID, "9")
-
-	// A change to a file only task 1 touches must not disturb task 9.
-	affected := s.Affected("1", []string{"a.txt"})
-	for _, id := range affected {
-		if id == "9" {
-			t.Fatal("an unrelated task was marked affected: that is strict, not scoped")
-		}
+	task := func(id string) spec.Task { t, _ := s.Task(id); return t }
+	if got := strings.Join(recheckSet(s, task("2"), false), ","); got != "1,3" {
+		t.Fatalf("task 2 re-checks %s, want its neighbours 1,3", got)
 	}
-
-	// Task 1's own result becomes stale after the workspace changes.
-	if err := os.WriteFile(filepath.Join(m.root, "a.txt"), []byte("new\n"), 0600); err != nil {
-		t.Fatal(err)
+	if got := strings.Join(recheckSet(s, task("1"), false), ","); got != "2,10" {
+		t.Fatalf("task 1 re-checks %s, want 2 (next) and 10 (shares a.txt)", got)
 	}
-	board, err := m.evaluateSpec(context.Background(), s)
-	if err != nil {
-		t.Fatal(err)
+	// Only a task that broke may change its chain's files to mend it.
+	if allowedNow(s, task("3"), false)("a.txt") || !allowedNow(s, task("3"), true)("a.txt") || allowedNow(s, task("3"), true)("other.txt") {
+		t.Fatal("a task may change its chain's files only once it broke, and never unrelated ones")
 	}
-	for _, row := range board.Rows {
-		if row.ID == "1" && row.State == "proven" {
-			t.Fatal("task 1 stayed proven after its file changed")
-		}
+	// Mended, task 3 may change a.txt, so task 10 sharing it is checked too.
+	if got := strings.Join(recheckSet(s, task("3"), true), ","); got != "1,2,10" {
+		t.Fatalf("mended task 3 re-checks %s, want its chain 1,2 and 10", got)
 	}
 }
 
@@ -217,29 +239,14 @@ func TestOneEvaluator(t *testing.T) {
 			proven++
 		}
 	}
-	if board.Proven != proven {
-		t.Fatalf("count says %d, rows say %d: two answers from one evaluator", board.Proven, proven)
+	if board.Built != proven {
+		t.Fatalf("count says %d, rows say %d: two answers from one evaluator", board.Built, proven)
 	}
 	if !strings.Contains(board.Summary(), "1/3") {
 		t.Fatalf("summary = %q, want the proven count", board.Summary())
 	}
 	if !strings.Contains(board.Details, "✓ 1") {
 		t.Fatalf("details do not show the proven task:\n%s", board.Details)
-	}
-}
-
-// TestContradictionStops covers 1.5: something new that contradicts an approved
-// decision stops the work and is shown, never worked around.
-func TestContradictionStops(t *testing.T) {
-	stop, reason := contradiction("needs a dependency", "one binary, no runtime dependency")
-	if !stop {
-		t.Fatal("a decision against the approved spec was not stopped")
-	}
-	if !strings.Contains(reason, "dependency") {
-		t.Fatalf("reason does not name the decision: %q", reason)
-	}
-	if stop, _ := contradiction("one binary", "one binary, no runtime dependency"); stop {
-		t.Fatal("a step that agrees with the spec was stopped")
 	}
 }
 
@@ -255,7 +262,7 @@ func TestUnprovedDecisionIsNamed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(board.Rows) != 1 || board.Rows[0].State != "unproved" {
+	if len(board.Rows) != 1 || board.Rows[0].State != "judged" || len(board.Judged) != 1 {
 		t.Fatalf("an unproved decision must be named: %+v", board.Rows)
 	}
 }

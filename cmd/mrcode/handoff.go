@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
@@ -29,11 +30,8 @@ func (m *model) exportHandoff() (string, error) {
 	}
 	var data []byte
 	var err error
-	if m.sessionPlan != "" && m.sessionPlan == m.readSpec().ID {
-		data, err = os.ReadFile(filepath.Join(m.stateDir, "blueprint.md"))
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
+	if text, plan, _, ok := m.openPlan(); ok && m.sessionPlan != "" && m.sessionPlan == plan.ID {
+		data = []byte(text)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -90,16 +88,12 @@ func (m *model) importHandoff(path string) (string, error) {
 			record.Messages[i].Execution.Plan = ""
 		}
 	}
-	blueprintPath := filepath.Join(m.stateDir, "blueprint.md")
-	locked, err := os.ReadFile(blueprintPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
+	locked, _, _, open := m.openPlan()
+	if record.Blueprint != "" && open && record.Blueprint != locked {
+		return "", errors.New("the imported plan differs from this project's open plan; finish or /unlock the open plan first")
 	}
-	if record.Blueprint != "" && err == nil && record.Blueprint != string(locked) {
-		return "", errors.New("the imported blueprint differs from this project's locked blueprint")
-	}
-	if record.Blueprint != "" && errors.Is(err, os.ErrNotExist) {
-		if err := writeState(blueprintPath, []byte(record.Blueprint), true); err != nil {
+	if record.Blueprint != "" && !open {
+		if _, err := m.lockPlan([]byte(record.Blueprint)); err != nil {
 			return "", err
 		}
 	}
@@ -107,7 +101,7 @@ func (m *model) importHandoff(path string) (string, error) {
 	if record.Workspace != "" && record.Workspace == m.project.Workspace(context.Background()) {
 		match = "Tracked and unignored files match the export. No code changes were applied."
 	}
-	history := append(record.Messages, provider.Message{Role: "user", Content: "Session imported from a Mr. Code handoff. " + match})
+	history := append(record.Messages, provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "Session imported from a Mr. Code handoff. " + match})
 	previous, previousPlan := m.sessionPath, m.sessionPlan
 	m.sessionPath, m.sessionPlan = "", ""
 	if record.Blueprint != "" {
@@ -118,7 +112,7 @@ func (m *model) importHandoff(path string) (string, error) {
 		return "", err
 	}
 	m.messages = history
-	m.blueprintLocked = record.Blueprint != "" || len(locked) != 0
+	m.blueprintLocked = record.Blueprint != "" || open
 	m.restoreTranscript()
 	return match, nil
 }

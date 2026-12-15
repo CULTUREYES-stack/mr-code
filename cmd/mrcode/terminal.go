@@ -3,11 +3,16 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"io"
 	"os"
 	"regexp"
+	"strconv"
+	"strings"
 
 	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 	"golang.org/x/term"
 )
 
@@ -60,10 +65,59 @@ func (m *model) copyText(text string) {
 		m.status = "Copied to clipboard"
 		return
 	}
-	encoded := base64.StdEncoding.EncodeToString([]byte(text))
-	if _, err := os.Stdout.WriteString("\x1b]52;c;" + encoded + "\x1b\\"); err != nil {
+	if _, err := io.WriteString(alertOut, osc52(text)); err != nil {
 		m.status = "Clipboard unavailable"
 	} else {
-		m.status = "Sent to terminal clipboard"
+		m.status = "Copied through the terminal"
 	}
+}
+
+// osc52 asks the terminal to put text on the clipboard, which works over
+// SSH; inside tmux it is passed through to the outer terminal.
+func osc52(text string) string {
+	seq := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x1b\\"
+	if os.Getenv("TMUX") != "" {
+		seq = "\x1bPtmux;" + strings.ReplaceAll(seq, "\x1b", "\x1b\x1b") + "\x1b\\"
+	}
+	return seq
+}
+
+// noColor is set by NO_COLOR: the screen keeps the cursor, the marked row and
+// bold, which are not colors, and every color is dropped.
+var noColor = false
+
+func applyNoColor() {
+	noColor = os.Getenv("NO_COLOR") != ""
+	if noColor && os.Getenv("TERM") != "dumb" {
+		lipgloss.SetColorProfile(termenv.ANSI)
+	}
+}
+
+var sgr = regexp.MustCompile("\x1b\\[([0-9;:]*)m")
+
+// dropColors takes the color codes out of a drawn screen.
+func dropColors(s string) string {
+	return sgr.ReplaceAllStringFunc(s, func(code string) string {
+		params := strings.Split(strings.ReplaceAll(code[2:len(code)-1], ":", ";"), ";")
+		var kept []string
+		for i := 0; i < len(params); i++ {
+			n, _ := strconv.Atoi(params[i])
+			switch {
+			case n == 38 || n == 48 || n == 58:
+				// The color that follows: 5;N or 2;R;G;B.
+				if i+1 < len(params) && params[i+1] == "5" {
+					i += 2
+				} else {
+					i += 4
+				}
+			case n >= 30 && n <= 49, n >= 90:
+			default:
+				kept = append(kept, params[i])
+			}
+		}
+		if len(kept) == 0 {
+			return ""
+		}
+		return "\x1b[" + strings.Join(kept, ";") + "m"
+	})
 }

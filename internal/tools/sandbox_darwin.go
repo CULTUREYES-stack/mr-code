@@ -6,17 +6,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strings"
 )
 
 // wrapNative applies macOS's own sandbox. Reads stay broad because a build needs
 // the toolchain. Writes are limited to the project and the real temp folders —
 // and macOS puts temp files under /var/folders, not /tmp, which is why a build
 // failed inside an earlier version of this profile.
-func wrapNative(cmd *exec.Cmd, projectRoot string) SandboxMode {
+func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, writable []string) SandboxMode {
 	exe, err := exec.LookPath("sandbox-exec")
 	if err != nil {
 		return SandboxNone
 	}
+	allowWrite := func(dir string) string { return `(allow file-write* (subpath ` + sbplString(dir) + `))` + "\n" }
 	profile := `(version 1)
 (deny default)
 (allow file-read*)
@@ -30,30 +33,103 @@ func wrapNative(cmd *exec.Cmd, projectRoot string) SandboxMode {
 `
 	// The per-user temp folder, which is where compilers actually write.
 	if tmp := os.TempDir(); tmp != "" {
-		profile += `(allow file-write* (subpath "` + tmp + `"))
-`
+		profile += allowWrite(tmp)
 		if parent := filepath.Dir(tmp); parent != "" && parent != "/" {
-			profile += `(allow file-write* (subpath "` + parent + `"))
-`
+			profile += allowWrite(parent)
 		}
 	}
-	if projectRoot != "" {
-		profile += `(allow file-write* (subpath "` + projectRoot + `"))
-`
+	home, _ := os.UserHomeDir()
+	// The home folder, or a folder holding it, is where Mr. Code is started,
+	// never a project: a command is never given write access to it.
+	for _, dir := range append([]string{projectRoot}, writable...) {
+		if writableFolder(dir) {
+			profile += allowWrite(dir)
+		}
 	}
 	// A build writes its cache under the user's home; that is the last place it
 	// needs, and it is the user's own area.
-	if home, herr := os.UserHomeDir(); herr == nil && home != "" {
+	if home != "" {
 		for _, dir := range []string{"/Library/Caches", "/.cache", "/.cache/go-build", "/go", "/.cargo", "/.npm"} {
-			profile += `(allow file-write* (subpath "` + home + dir + `"))
-`
+			profile += allowWrite(home + dir)
+		}
+		// Keys and logins are never read, from files or from the keychain.
+		// The sandbox sees real paths, so links in the home path are resolved.
+		for _, place := range secretPlaces {
+			profile += `(deny file-read* (subpath ` + sbplString(filepath.Join(resolvedPath(home), place)) + `))` + "\n"
+		}
+		profile += `(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd"))` + "\n"
+		// The tool folders on PATH: a program planted there would run later
+		// as the user.
+		for _, dir := range []string{"/go/bin", "/.cargo/bin"} {
+			profile += `(deny file-write* (subpath ` + sbplString(resolvedPath(home)+dir) + `))` + "\n"
 		}
 	}
-	// The rule that makes this worth having: no outbound network.
-	profile += `(deny network*)
-`
+	// Git's hooks run later, outside the sandbox: no command adds one, in a
+	// new repository or an old one. Only git init's *.sample hooks are
+	// written, and git never runs those.
+	if projectRoot != "" && !strings.Contains(projectRoot, `"`) {
+		for _, root := range []string{projectRoot, resolvedPath(projectRoot)} {
+			git := regexp.QuoteMeta(filepath.Join(root, ".git"))
+			profile += `(deny file-write* (regex #"^` + git + `(/modules/.+)?/hooks/[^/]+$"))` + "\n"
+			profile += `(allow file-write* (regex #"^` + git + `(/modules/.+)?/hooks/[^/]+\.sample$"))` + "\n"
+		}
+	}
+	// What the owner keeps private (.mrcodeignore) is never read.
+	if projectRoot != "" {
+		for _, rel := range IgnoredPaths(projectRoot) {
+			for _, root := range []string{projectRoot, resolvedPath(projectRoot)} {
+				profile += `(deny file-read* (subpath ` + sbplString(filepath.Join(root, filepath.FromSlash(rel))) + `))` + "\n"
+			}
+		}
+	}
+	// Rules files other agents read are changed only through the edit tool,
+	// which asks the owner; a command writes none, in any folder.
+	if projectRoot != "" && !strings.Contains(projectRoot, `"`) {
+		for _, root := range []string{projectRoot, resolvedPath(projectRoot)} {
+			profile += `(deny file-write* (regex #"^` + regexp.QuoteMeta(root) + `/(.+/)?(` + anyCase("AGENTS") + `|` + anyCase("CLAUDE") + `|` + anyCase("GEMINI") + `)\.` + anyCase("md") + `$"))` + "\n"
+			profile += `(deny file-write* (regex #"^` + regexp.QuoteMeta(root) + `/` + anyCase(IgnoreFile) + `$"))` + "\n"
+		}
+	}
+	// An existing repository cannot be moved aside, changed and put back.
+	if files := gitSettingsFiles(projectRoot); len(files) > 0 {
+		for _, path := range []string{filepath.Join(projectRoot, ".git"), filepath.Join(resolvedPath(projectRoot), ".git")} {
+			profile += `(deny file-write* (literal ` + sbplString(path) + `))` + "\n"
+		}
+	}
+	if keepSettings {
+		for _, place := range gitSettingsFiles(projectRoot) {
+			rel, _ := filepath.Rel(projectRoot, place)
+			for _, path := range []string{place, filepath.Join(resolvedPath(projectRoot), rel)} {
+				profile += `(deny file-write* (literal ` + sbplString(path) + `) (literal ` + sbplString(path+".lock") + `))` + "\n"
+			}
+		}
+	}
+	// The network stays closed unless this command was approved with it open.
+	if network {
+		profile += "(allow network*)\n"
+	} else {
+		profile += "(deny network*)\n"
+	}
 	args := append([]string{"-p", profile, cmd.Path}, cmd.Args[1:]...)
 	cmd.Path = exe
 	cmd.Args = append([]string{"sandbox-exec"}, args...)
 	return SandboxSeatbelt
+}
+
+// sbplString quotes a path for the sandbox profile.
+func sbplString(path string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(path) + `"`
+}
+
+// anyCase is a regex for a name in any letter case, as the file system reads it.
+func anyCase(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if lower, upper := strings.ToLower(string(r)), strings.ToUpper(string(r)); lower != upper {
+			b.WriteString("[" + lower + upper + "]")
+		} else {
+			b.WriteString(regexp.QuoteMeta(string(r)))
+		}
+	}
+	return b.String()
 }

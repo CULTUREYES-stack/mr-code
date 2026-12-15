@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -50,7 +52,7 @@ func TestProjectReadWriteApprovalAndTraversal(t *testing.T) {
 		t.Fatal("symlink escape accepted")
 	}
 	search, err := p.search(context.Background(), json.RawMessage(`{"query":"matches-query"}`))
-	if err != nil || search.Content != "" {
+	if err != nil || !strings.HasPrefix(search.Content, "No matches") {
 		t.Fatalf("search reached a file outside the project: %+v %v", search, err)
 	}
 	arg := json.RawMessage(`{"path":"new.txt","content":"created"}`)
@@ -95,19 +97,19 @@ func TestProjectReadPagesLargeFilesWithoutLoadingWholeFile(t *testing.T) {
 
 func TestListFilesSuggestsTheProjectFolderName(t *testing.T) {
 	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "falah-app"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(root, "garden-app"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	p, err := NewProject(root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := p.list(context.Background(), json.RawMessage(`{"path":"falah"}`))
-	if err != nil || !strings.Contains(result.Content, `Did you mean "falah-app"?`) {
+	result, err := p.list(context.Background(), json.RawMessage(`{"path":"garden"}`))
+	if err != nil || !strings.Contains(result.Content, "Close matches: garden-app/") {
 		t.Fatalf("missing folder did not offer the existing name: %+v (%v)", result, err)
 	}
-	result, err = p.list(context.Background(), json.RawMessage(fmt.Sprintf(`{"path":%q}`, filepath.Join(root, "falah"))))
-	if err != nil || !strings.Contains(result.Content, `Did you mean "falah-app"?`) {
+	result, err = p.list(context.Background(), json.RawMessage(fmt.Sprintf(`{"path":%q}`, filepath.Join(root, "garden"))))
+	if err != nil || !strings.Contains(result.Content, "Close matches: garden-app/") {
 		t.Fatalf("a guessed absolute folder did not recover to the actual name: %+v (%v)", result, err)
 	}
 }
@@ -202,39 +204,90 @@ func TestModelCommandDoesNotInheritProviderCredentials(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses the POSIX command runner")
 	}
-	result, err := p.RunCommand(context.Background(), `test -z "$OPENROUTER_API_KEY$MR_CODE_API_KEY" && test "$MRCODE_TEST_BUILD_VALUE" = keep`, 0)
+	command := `test -z "$OPENROUTER_API_KEY$MR_CODE_API_KEY" && test "$MRCODE_TEST_BUILD_VALUE" = keep`
+	if runtime.GOOS == "windows" {
+		command = `if ("$env:OPENROUTER_API_KEY$env:MR_CODE_API_KEY" -or $env:MRCODE_TEST_BUILD_VALUE -ne 'keep') { exit 1 }`
+	}
+	result, err := p.RunCommand(context.Background(), command, 0)
 	if err != nil || result.Execution == nil || result.Execution.ExitCode == nil || *result.Execution.ExitCode != 0 {
 		t.Fatalf("command did not preserve the build variable while stripping credentials: %s (%v)", result.Content, err)
 	}
 }
 
-func TestComputerToolsAreRegistered(t *testing.T) {
-	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+// Computer control comes through MCP servers the owner connects; there are no
+// built-in computer tools.
+func TestNoBuiltInComputerTools(t *testing.T) {
+	p, err := NewProject(t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := map[string]bool{}
 	for _, tool := range p.Tools() {
-		names[tool.Spec().Name] = true
-	}
-	for _, wanted := range []string{"computer_screenshot", "computer_click", "computer_type", "computer_hotkey", "computer_launch"} {
-		if !names[wanted] {
-			t.Fatal("computer tool not registered: " + wanted)
+		if strings.HasPrefix(tool.Spec().Name, "computer_") {
+			t.Fatalf("built-in computer tool %s is offered", tool.Spec().Name)
 		}
 	}
 }
 
-func TestComputerActionDeniedByOwner(t *testing.T) {
-	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return false, nil })
+// Every read path follows read_file's rules: @file mentions and batch_read
+// refuse secrets and escapes and help with a missing path; an edit by an
+// absolute path inside the project works.
+func TestOneReadPathAndAbsoluteEdits(t *testing.T) {
+	root := t.TempDir()
+	p, err := NewProject(root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := p.computerClick(context.Background(), json.RawMessage(`{"x":100,"y":200}`))
-	if err != nil || !result.IsError {
-		t.Fatalf("denied click should error: %+v %v", result, err)
+	p.ApproveCommand = approveAll
+	_ = os.WriteFile(filepath.Join(root, ".env"), []byte("KEY=secret"), 0600)
+	_ = os.WriteFile(filepath.Join(root, "notes.txt"), []byte("one\ntwo\nthree\n"), 0600)
+	if _, err := p.ReadMention(context.Background(), ".env", 0, 0); err == nil {
+		t.Fatal("a mention read a secret file")
 	}
-	result, err = p.computerLaunch(context.Background(), json.RawMessage(`{"app":"TextEdit"}`))
-	if err != nil || !result.IsError {
-		t.Fatalf("denied launch should error: %+v %v", result, err)
+	if _, err := p.ReadMention(context.Background(), "a/../../outside", 0, 0); err == nil {
+		t.Fatal("a mention escaped the project")
+	}
+	if body, err := p.ReadMention(context.Background(), "notes.txt", 2, 1); err != nil || !strings.Contains(body, "two") || strings.Contains(body, "three") {
+		t.Fatalf("a mention range: %q %v", body, err)
+	}
+	batch := p.batchReadTool()
+	result, err := batch.Call(context.Background(), []byte(`{"paths":["note.txt",".env"]}`))
+	if err != nil || !strings.Contains(result.Content, "Close matches: notes.txt") || !strings.Contains(result.Content, "blocked: protected file") {
+		t.Fatalf("batch_read: %q %v", result.Content, err)
+	}
+	abs, _ := json.Marshal(map[string]string{"path": filepath.Join(root, "new.txt"), "content": "hi\n"})
+	if _, err := p.edit(context.Background(), abs); err != nil {
+		t.Fatalf("an absolute path inside the project was refused: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(root, "new.txt")); string(data) != "hi\n" {
+		t.Fatalf("absolute write: %q", data)
+	}
+}
+
+// web_fetch follows a redirect on the same site, reports a move to another
+// site, and returns a page as readable text.
+func TestWebFetchFollowsTheSiteAndReadsText(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("elsewhere")) }))
+	defer other.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/old":
+			http.Redirect(w, r, "/new", http.StatusMovedPermanently)
+		case "/away":
+			http.Redirect(w, r, strings.Replace(other.URL, "127.0.0.1", "localhost", 1)+"/x", http.StatusFound)
+		default:
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><head><style>.a{}</style><script>var x=1</script></head><body><h1>Title</h1><p>Hello <a href="https://example.com/docs">docs</a></p></body></html>`))
+		}
+	}))
+	defer server.Close()
+	p := &Project{Root: t.TempDir(), ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
+	fetch := p.webFetchTool()
+	got, err := fetch.Call(context.Background(), []byte(`{"url":"`+server.URL+`/old"}`))
+	if err != nil || !strings.Contains(got.Content, "Title\n") || !strings.Contains(got.Content, "Hello docs (https://example.com/docs)") || strings.Contains(got.Content, "var x") || strings.Contains(got.Content, "<p>") {
+		t.Fatalf("same-site redirect and text: %q %v", got.Content, err)
+	}
+	got, err = fetch.Call(context.Background(), []byte(`{"url":"`+server.URL+`/away"}`))
+	if err != nil || !strings.Contains(got.Content, "moved to another site") {
+		t.Fatalf("another site: %q %v", got.Content, err)
 	}
 }

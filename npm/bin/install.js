@@ -29,8 +29,10 @@ function get(url, redirects = 5) {
 }
 
 async function main() {
-  const releases = JSON.parse(await get(`https://api.github.com/repos/${repo}/releases/latest`));
-  const tag = releases.tag_name;
+  // The package installs the release it was published with, so npm's version
+  // and the program's version are the same.
+  const tag = "v" + require("../package.json").version;
+  const releases = JSON.parse(await get(`https://api.github.com/repos/${repo}/releases/tags/${tag}`));
   const asset = releases.assets.find((a) => a.name === `mrcode_${platform}_${arch}${ext}`);
   const checksums = releases.assets.find((a) => a.name === "checksums.txt");
   if (!asset || !checksums) throw new Error(`Missing release asset or checksums for ${platform}/${arch}`);

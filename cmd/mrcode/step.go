@@ -8,20 +8,33 @@ import (
 // stepIcons is what a step looks like at a glance. The icon is data, not a
 // decision: the tool name picks the row, and one function draws it.
 var stepIcons = map[string]string{
-	"run_command":   "$",
-	"edit_file":     "✎",
-	"write_file":    "✎",
-	"read_file":     "▤",
-	"list_files":    "▤",
-	"search_files":  "⌕",
-	"find_files":    "⌕",
-	"project_map":   "⌗",
-	"web_fetch":     "↗",
-	"go_navigation": "⇢",
-	"ask_owner":     "?",
-	"todo_list":     "☑",
-	"batch_read":    "▤",
-	"fresh_start":   "↺",
+	"run_command":     "$",
+	"edit_file":       "✎",
+	"write_file":      "✎",
+	"read_file":       "▤",
+	"list_files":      "▤",
+	"search_files":    "⌕",
+	"find_files":      "⌕",
+	"project_map":     "⌗",
+	"web_fetch":       "↗",
+	"code_navigation": "⇢",
+	"ask_owner":       "?",
+	"todo_list":       "☑",
+	"batch_read":      "▤",
+	"fresh_start":     "↺",
+	"git":             "⎇",
+}
+
+// stepNames are the steps that carry no file or command, in plain words.
+var stepNames = map[string]string{
+	"propose_plan":        "☰ Plan drafted",
+	"start_work":          "▶ Start the work",
+	"open_project":        "↪ Open the project",
+	"search_conversation": "⌕ Search the conversation",
+	"todo_list":           "☑ Task list",
+	"fresh_start":         "↺ Fresh start",
+	"ask_owner":           "? A question for you",
+	"find_team_models":    "⌕ Look for team models",
 }
 
 // stepTitle names a step the way a person reads it: the command they would type,
@@ -39,10 +52,20 @@ func stepTitle(name string, raw json.RawMessage) string {
 		return "Consult " + firstLineOf(a.Role)
 	case "delegate_task":
 		return "Coder · task " + firstLineOf(a.TaskID)
+	case "use_skill":
+		var s struct{ Name string }
+		_ = json.Unmarshal(raw, &s)
+		return "✦ Skill " + firstLineOf(s.Name)
+	}
+	if plain, ok := stepNames[name]; ok && a.Command == "" && a.Path == "" && a.Query == "" {
+		return plain
+	}
+	if server, tool, ok := strings.Cut(strings.TrimPrefix(name, "mcp_"), "_"); ok && strings.HasPrefix(name, "mcp_") {
+		return "⇄ " + server + " · " + strings.ReplaceAll(tool, "_", " ")
 	}
 	icon, known := stepIcons[name]
 	if !known {
-		icon = "▸"
+		icon = "•"
 	}
 	if name == "read_file" && strings.HasPrefix(a.Path, ".mrcode/artifacts/output-") {
 		return icon + " Saved command output"
@@ -54,7 +77,7 @@ func stepTitle(name string, raw json.RawMessage) string {
 		}
 	}
 	if !known {
-		return icon + " " + name
+		return icon + " " + strings.ReplaceAll(name, "_", " ")
 	}
 	return icon
 }

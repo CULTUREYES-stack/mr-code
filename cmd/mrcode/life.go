@@ -1,12 +1,16 @@
 package main
 
 import (
+	"crypto/sha256"
+	"errors"
 	"fmt"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 func (m *model) doctorReport() string {
@@ -33,7 +37,7 @@ func (m *model) doctorReport() string {
 	switch runtime.GOOS {
 	case "darwin":
 		if _, err := exec.LookPath("sandbox-exec"); err == nil {
-			checks = append(checks, "Sandbox: on by default — writes limited to the project and temp folders, network closed")
+			checks = append(checks, "Sandbox: on by default — writes limited to the project, temp folders and build caches, network closed")
 		} else {
 			checks = append(checks, "Sandbox: none — sandbox-exec not found; commands run with your full account")
 		}
@@ -44,7 +48,7 @@ func (m *model) doctorReport() string {
 			checks = append(checks, "Sandbox: none — install bubblewrap (bwrap) to isolate commands")
 		}
 	case "windows":
-		checks = append(checks, "Sandbox: none on Windows yet — use --sandbox-image=IMAGE for a container")
+		checks = append(checks, "Sandbox: none built into Windows — start with --sandbox-image=IMAGE to run commands in a Docker container")
 	}
 	if git, err := exec.LookPath("git"); err == nil {
 		checks = append(checks, "Git: "+git)
@@ -77,8 +81,13 @@ func (m *model) doctorReport() string {
 				}
 			}
 		}
-		checks = append(checks, fmt.Sprintf("Saved chats: %d · %.1f MiB · review with /sessions", count, float64(bytes)/(1<<20)))
+		checks = append(checks, fmt.Sprintf("Saved chats: %d · %s · review with /sessions", count, humanSize(bytes)))
 	}
+	if m.project != nil && !m.launch {
+		steps, size := m.project.CheckpointUsage()
+		checks = append(checks, fmt.Sprintf("Undo history: %d steps · %s · kept %d days (/settings checkpoint_days) · clear it from /rewind", steps, humanSize(size), tools.Limits.CheckpointDays))
+	}
+	checks = append(checks, "\n"+leftoverReport(m.leftovers()))
 	return strings.Join(checks, "\n")
 }
 
@@ -125,4 +134,211 @@ func uninstall(dryRun, purge bool) error {
 	}
 	fmt.Printf("Uninstalled %s\n", target)
 	return nil
+}
+
+// leftover is something Mr. Code left behind that nothing uses any more.
+type leftover struct {
+	what, path string
+	size       int64
+	// kept holds the owner's work, so it is only named, never removed.
+	kept bool
+	// unused says again, just before removal, that nothing uses it.
+	unused func() bool
+}
+
+// leftovers finds what /doctor offers to clean: boxes that hold nothing,
+// outputs older than a week, pieces of deleted chats and verify runs that did
+// not finish. The saved work of a project whose folder is not there now (moved,
+// renamed, on a drive that is not connected) is named as kept.
+func (m *model) leftovers() []leftover {
+	var found []leftover
+	list := func(item leftover) {
+		if item.size = folderSize(item.path); item.size >= 0 {
+			found = append(found, item)
+		}
+	}
+	add := func(what, path string, unused func() bool) {
+		list(leftover{what: what, path: path, unused: unused})
+	}
+	always := func() bool { return true }
+	addBox := func(what, box string) {
+		list(leftover{what: what, path: box, kept: boxHoldsWork(box), unused: func() bool { return !boxHoldsWork(box) }})
+	}
+	config, _ := os.UserConfigDir()
+	home, _ := os.UserHomeDir()
+	boxes := filepath.Join(config, "mrcode", "projects")
+	if home != "" {
+		old := filepath.Join(boxes, fmt.Sprintf("%x", sha256.Sum256([]byte(home))))
+		addBox("Saved state for the home folder, which is a launch place, not a project", old)
+		add("Mr. Code files inside the home folder", filepath.Join(home, ".mrcode", "artifacts"), always)
+		list(leftover{what: "Plans inside the home folder", path: filepath.Join(home, ".mrcode", "sot"), kept: true})
+	}
+	entries, _ := os.ReadDir(boxes)
+	for _, entry := range entries {
+		box := filepath.Join(boxes, entry.Name())
+		if !entry.IsDir() || box == m.stateDir || (home != "" && entry.Name() == fmt.Sprintf("%x", sha256.Sum256([]byte(home)))) {
+			continue
+		}
+		if folder, err := os.ReadFile(filepath.Join(box, "folder")); err == nil {
+			if _, err := os.Stat(string(folder)); errors.Is(err, os.ErrNotExist) {
+				addBox("Saved state for "+string(folder)+", which no longer exists there", box)
+			}
+			continue
+		}
+		// A box touched today may belong to a window open right now.
+		if info, err := os.Stat(box); err == nil && time.Since(info.ModTime()) > 24*time.Hour && !boxHoldsWork(box) {
+			addBox("Saved state with no chat, plan or settings in it", box)
+		}
+	}
+	if m.stateDir != "" {
+		files, _ := os.ReadDir(m.stateDir)
+		for _, file := range files {
+			name := file.Name()
+			for _, suffix := range []string{".json.lock", ".json.plan", ".json.draft.md", ".spend"} {
+				if strings.HasPrefix(name, "session-") && strings.HasSuffix(name, suffix) {
+					chat := filepath.Join(m.stateDir, strings.TrimSuffix(name, suffix)+".json")
+					deleted := func() bool {
+						_, err := os.Stat(chat)
+						return errors.Is(err, os.ErrNotExist)
+					}
+					if deleted() {
+						add("Piece of a deleted chat", filepath.Join(m.stateDir, name), deleted)
+					}
+				}
+			}
+		}
+	}
+	if m.root != "" && !homeRoot(m.root) {
+		outputs, _ := os.ReadDir(filepath.Join(m.root, ".mrcode", "artifacts"))
+		for _, file := range outputs {
+			if info, err := file.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > 7*24*time.Hour {
+				add("Saved command output older than a week", filepath.Join(m.root, ".mrcode", "artifacts", file.Name()), always)
+			}
+		}
+	}
+	runs, _ := os.ReadDir(filepath.Join(config, "mrcode", "verify"))
+	for _, run := range runs {
+		add("Files of a verify run from an earlier version", filepath.Join(config, "mrcode", "verify", run.Name()), always)
+	}
+	return found
+}
+
+// boxHoldsWork reports whether a project box keeps anything the owner made:
+// a chat, a plan, rules, servers or settings. Logs and locks do not count.
+func boxHoldsWork(box string) bool {
+	files, err := os.ReadDir(box)
+	if err != nil {
+		return true
+	}
+	for _, file := range files {
+		switch name := file.Name(); {
+		case name == "folder", name == "mrcode.log", name == "mrcode.log.1", name == "job.lock", name == "verified", strings.HasSuffix(name, ".lock"), strings.HasPrefix(name, ".save-"):
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// folderSize is the size of a file or folder, or -1 when it is not there.
+func folderSize(path string) int64 {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return -1
+	}
+	if !info.IsDir() {
+		return info.Size()
+	}
+	var size int64
+	_ = filepath.WalkDir(path, func(_ string, entry os.DirEntry, err error) error {
+		if err == nil && entry.Type().IsRegular() {
+			if info, err := entry.Info(); err == nil {
+				size += info.Size()
+			}
+		}
+		return nil
+	})
+	return size
+}
+
+func leftoverReport(found []leftover) string {
+	remove, size := removable(found)
+	text := "Leftovers: none"
+	line := func(item leftover) string {
+		return fmt.Sprintf("\n- %s · %s · %s", item.what, item.path, humanSize(item.size))
+	}
+	if len(remove) > 0 {
+		text = fmt.Sprintf("Leftovers: %d · %s", len(remove), humanSize(size))
+		for _, item := range remove {
+			text += line(item)
+		}
+		text += "\n/doctor clean removes exactly these."
+	}
+	if len(remove) < len(found) {
+		text += "\nKept, never removed by /doctor clean:"
+		for _, item := range found {
+			if item.kept {
+				text += line(item)
+			}
+		}
+	}
+	return text
+}
+
+func humanSize(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.0f KB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%d bytes", n)
+}
+
+// removable are the leftovers that hold none of the owner's work.
+func removable(found []leftover) ([]leftover, int64) {
+	var remove []leftover
+	var size int64
+	for _, item := range found {
+		if !item.kept {
+			remove = append(remove, item)
+			size += item.size
+		}
+	}
+	return remove, size
+}
+
+// cleanLeftovers removes what leftovers finds now, so nothing that appeared
+// or changed since the report is removed by surprise.
+func (m *model) cleanLeftovers() string {
+	return removeLeftovers(m.leftovers())
+}
+
+// removeLeftovers removes the ones still unused now, and counts those.
+func removeLeftovers(found []leftover) string {
+	remove, _ := removable(found)
+	if len(remove) == 0 {
+		return "Nothing to clean."
+	}
+	var freed int64
+	var failed []string
+	removed := 0
+	for _, item := range remove {
+		if !item.unused() || folderSize(item.path) < 0 {
+			continue
+		}
+		if err := os.RemoveAll(item.path); err != nil {
+			failed = append(failed, item.path+": "+err.Error())
+			continue
+		}
+		removed++
+		freed += item.size
+	}
+	text := fmt.Sprintf("Removed %d leftovers · %s freed.", removed, humanSize(freed))
+	if len(failed) > 0 {
+		text += "\nCould not remove:\n" + strings.Join(failed, "\n")
+	}
+	return text
 }

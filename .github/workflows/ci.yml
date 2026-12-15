@@ -2,9 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "test/**"]
   pull_request:
     branches: [main]
+  # The release runs these same jobs on the commit it is about to publish.
+  workflow_call:
 
 permissions:
   contents: read
@@ -24,11 +26,16 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # The container tests run in a real one; only this runner has Linux Docker.
+      - name: Fetch the container test image
+        if: matrix.os == 'ubuntu-latest'
+        run: docker pull ubuntu:24.04
+
       - name: go vet
         run: go vet ./...
 
       - name: go test
-        run: go test -race ./...
+        run: go test -race -count=1 ./...
 
       - name: go build
         run: go build ./...
@@ -43,14 +50,15 @@ jobs:
       # On Windows, actually run the binary so a Windows runtime test exists.
       - name: Run Windows binary self-check
         if: matrix.os == 'windows-latest'
+        shell: bash
         run: |
-          go build -o mrcode.exe ./cmd/mrcode
-          .\mrcode.exe verify || {
+          go build -o "$RUNNER_TEMP/mrcode.exe" ./cmd/mrcode
+          "$RUNNER_TEMP/mrcode.exe" verify || {
             echo "::error::Mr. Code failed its own verification on Windows."
             exit 1
           }
 
-      # On macOS and Linux, run the real binary through start → turn → write → check.
+      # On macOS and Linux, run the real binary through its self-check.
       - name: Run binary self-check (non-Windows)
         if: matrix.os != 'windows-latest'
         run: |

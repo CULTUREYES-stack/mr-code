@@ -46,7 +46,15 @@ func (c *Client) nativePayload(model string, req provider.Request) (map[string]a
 				input = append(input, map[string]any{"type": "function_call_output", "call_id": message.ToolCallID, "output": message.Content})
 				continue
 			}
-			if message.Content != "" {
+			if len(message.Images) > 0 {
+				parts := []any{map[string]any{"type": "input_text", "text": message.Content}}
+				for _, path := range message.Images {
+					if media, data, err := provider.ImageData(path); err == nil {
+						parts = append(parts, map[string]any{"type": "input_image", "image_url": "data:" + media + ";base64," + data})
+					}
+				}
+				input = append(input, map[string]any{"role": message.Role, "content": parts})
+			} else if message.Content != "" {
 				input = append(input, map[string]any{"role": message.Role, "content": message.Content})
 			}
 			for _, call := range message.ToolCalls {
@@ -81,6 +89,11 @@ func (c *Client) nativePayload(model string, req provider.Request) (map[string]a
 		} else if message.Content != "" {
 			blocks = append(blocks, map[string]any{"type": "text", "text": message.Content})
 		}
+		for _, path := range message.Images {
+			if media, data, err := provider.ImageData(path); err == nil {
+				blocks = append(blocks, map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": media, "data": data}})
+			}
+		}
 		for _, call := range message.ToolCalls {
 			blocks = append(blocks, map[string]any{"type": "tool_use", "id": call.ID, "name": call.Name, "input": effectiveArguments(call.Arguments)})
 		}
@@ -94,15 +107,21 @@ func (c *Client) nativePayload(model string, req provider.Request) (map[string]a
 		}
 	}
 	for _, tool := range req.Tools {
-		entry := map[string]any{"name": tool.Name, "description": tool.Description, "input_schema": tool.Parameters}
-		if c.cfg.BaseURL == "https://api.anthropic.com" {
-			entry["cache_control"] = map[string]string{"type": "ephemeral"}
-		}
-		tools = append(tools, entry)
+		tools = append(tools, map[string]any{"name": tool.Name, "description": tool.Description, "input_schema": tool.Parameters})
 	}
-	body["messages"], body["max_tokens"] = turns, 8192
+	// Anthropic caches a prefix up to a marked block, with at most four marks:
+	// one after the instructions (stable for the conversation) and one on the
+	// newest block, so each request reuses everything sent before it.
+	anthropic := strings.HasPrefix(c.cfg.BaseURL, "https://api.anthropic.com")
+	if anthropic && len(turns) > 0 {
+		last := turns[len(turns)-1].Content
+		if block, ok := last[len(last)-1].(map[string]any); ok {
+			block["cache_control"] = map[string]string{"type": "ephemeral"}
+		}
+	}
+	body["messages"], body["max_tokens"] = turns, c.outputCap(model)
 	if len(system) > 0 {
-		if c.cfg.BaseURL == "https://api.anthropic.com" {
+		if anthropic {
 			body["system"] = []any{map[string]any{"type": "text", "text": strings.Join(system, "\n\n"), "cache_control": map[string]string{"type": "ephemeral"}}}
 		} else {
 			body["system"] = strings.Join(system, "\n\n")
@@ -116,10 +135,10 @@ func (c *Client) nativePayload(model string, req provider.Request) (map[string]a
 
 func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 	type usage struct {
-		Input      int `json:"input_tokens"`
-		Output     int `json:"output_tokens"`
-		CacheRead  int `json:"cache_read_input_tokens"`
-		CacheWrite int `json:"cache_creation_input_tokens"`
+		Input        int `json:"input_tokens"`
+		Output       int `json:"output_tokens"`
+		CacheRead    int `json:"cache_read_input_tokens"`
+		CacheWrite   int `json:"cache_creation_input_tokens"`
 		InputDetails struct {
 			Cached int `json:"cached_tokens"`
 		} `json:"input_tokens_details"`
@@ -156,6 +175,10 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 	switch frame.Type {
 	case "response.output_text.delta", "response.refusal.delta":
 		if err := json.Unmarshal(frame.Delta, &event.TextDelta); err != nil {
+			return event, err
+		}
+	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+		if err := json.Unmarshal(frame.Delta, &event.ThinkingDelta); err != nil {
 			return event, err
 		}
 	case "response.output_item.added":
@@ -214,9 +237,9 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 		}
 	case "content_block_delta", "message_delta":
 		var delta struct {
-			Type, Text  string
-			PartialJSON string `json:"partial_json"`
-			StopReason  string `json:"stop_reason"`
+			Type, Text, Thinking string
+			PartialJSON          string `json:"partial_json"`
+			StopReason           string `json:"stop_reason"`
 		}
 		if err := json.Unmarshal(frame.Delta, &delta); err != nil {
 			return event, err
@@ -224,6 +247,8 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 		switch delta.Type {
 		case "text_delta":
 			event.TextDelta = delta.Text
+		case "thinking_delta":
+			event.ThinkingDelta = delta.Thinking
 		case "input_json_delta":
 			if delta.PartialJSON != "" {
 				delete(s.toolInput, frame.Index)
@@ -263,7 +288,13 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 			detail = strings.ReplaceAll(detail, s.apiKey, "[redacted]")
 		}
 		if detail != "" {
-			return event, fmt.Errorf("provider reported a stream error: %s", detail)
+			err := fmt.Errorf("provider reported a stream error: %s", detail)
+			switch failure.Type {
+			case "overloaded_error", "rate_limit_error", "api_error", "server_error":
+				// The provider is busy or failed for a moment: ask again.
+				return event, &provider.Busy{Err: err}
+			}
+			return event, err
 		}
 		return event, errors.New("provider reported a stream error; retry or choose another model with /model")
 	}

@@ -54,18 +54,25 @@ case "$INSTALLED_VERSION" in
 esac
 if [ "${MRCODE_UPDATE:-0}" = 1 ] || [ -x "$INSTALL_DIR/mrcode" ]; then ACTION=Updated; else ACTION=Installed; fi
 [ ! -d "$INSTALL_DIR/mrcode" ] || { echo "mrcode installer: executable path is a directory" >&2; exit 1; }
+BACKUP=
 if [ -f "$INSTALL_DIR/mrcode" ]; then
-  cp "$INSTALL_DIR/mrcode" "$INSTALL_DIR/mrcode.old"
+  BACKUP=$(mktemp "$INSTALL_DIR/.mrcode-previous.XXXXXXXX")
+  cp -p "$INSTALL_DIR/mrcode" "$BACKUP" || { rm -f "$BACKUP"; echo "mrcode installer: could not back up the current version" >&2; exit 1; }
 fi
-mv -f "$STAGED" "$INSTALL_DIR/mrcode"
-if ! "$INSTALL_DIR/mrcode" --version >/dev/null 2>&1; then
-  if [ -f "$INSTALL_DIR/mrcode.old" ]; then
-    mv -f "$INSTALL_DIR/mrcode.old" "$INSTALL_DIR/mrcode"
-    echo "Update failed, rolled back to previous version." >&2
-    exit 1
-  fi
-fi
+mv -f "$STAGED" "$INSTALL_DIR/mrcode" || { [ -z "$BACKUP" ] || rm -f "$BACKUP"; echo "mrcode installer: could not write $INSTALL_DIR/mrcode" >&2; exit 1; }
 STAGED=
+if ! "$INSTALL_DIR/mrcode" --version >/dev/null 2>&1; then
+  if [ -z "$BACKUP" ]; then
+    rm -f "$INSTALL_DIR/mrcode"
+    echo "mrcode installer: the program did not start from $INSTALL_DIR; nothing was installed" >&2
+  elif mv -f "$BACKUP" "$INSTALL_DIR/mrcode"; then
+    echo "Update failed, rolled back to previous version." >&2
+  else
+    echo "Update failed and the previous version could not be put back; it is kept at $BACKUP" >&2
+  fi
+  exit 1
+fi
+[ -z "$BACKUP" ] || rm -f "$BACKUP"
 printf '%s\n' "$INSTALLED_VERSION"
 printf '%s Mr. Code at %s/mrcode\n' "$ACTION" "$INSTALL_DIR"
 case ":${PATH}:" in *":${INSTALL_DIR}:"*) ;; *) printf 'Add this to your shell profile: export PATH="%s:$PATH"\n' "$INSTALL_DIR" ;; esac

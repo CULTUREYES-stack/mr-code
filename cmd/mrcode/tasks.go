@@ -13,7 +13,7 @@ import (
 // recordExecution stores one command result. The evaluator matches its command to the locked checks.
 func (m *model) recordExecution(run provider.Execution) error {
 	if run.At == "" {
-		run.At = time.Now().UTC().Format(time.RFC3339)
+		run.At = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	data, err := json.Marshal(run)
 	if err != nil {
@@ -22,9 +22,6 @@ func (m *model) recordExecution(run provider.Execution) error {
 	name := fmt.Sprintf("%s-%d.json", time.Now().UTC().Format("20060102T150405.000000000"), os.Getpid())
 	if err := writeState(filepath.Join(m.stateDir, "jobs", run.Plan, name), data, true); err != nil {
 		return err
-	}
-	if err := writeState(filepath.Join(m.root, ".mrcode", "sot", run.Plan, name), data, true); err != nil {
-		logEvent("proof", "could not save the project copy", err)
 	}
 	return nil
 }

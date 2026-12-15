@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	tea "github.com/charmbracelet/bubbletea"
 	"os"
-	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -17,31 +20,58 @@ import (
 // of scope, and every task next to the command that proves it. One card, one
 // decision.
 type specCard struct {
-	blueprint  []byte
-	Objective  string
-	Decisions  []string
-	OutOfScope []string
-	Tasks      []spec.Task
+	blueprint []byte
+	Parts     spec.Blueprint
+	// UnusedRules counts the rules files' lines the plan does not quote.
+	UnusedRules int
+	RulesFiles  []string
+	Objective   string
+	Decisions   []string
+	OutOfScope  []string
+	Tasks       []spec.Task
+	// Replaces names the open plan this one files away when approved.
+	Replaces string
 }
 
 // buildSpecCard reads the draft the planner wrote and turns it into the card.
 func (m *model) buildSpecCard() (specCard, error) {
-	if m.sessionPath == "" {
-		return specCard{}, fmt.Errorf("no draft in this conversation")
-	}
 	data, err := os.ReadFile(m.sessionPath + ".draft.md")
+	if m.sessionPath == "" || errors.Is(err, os.ErrNotExist) {
+		return specCard{}, fmt.Errorf("no plan is waiting in this conversation; ask for the change and Mr. Code drafts one")
+	}
 	if err != nil {
-		return specCard{}, fmt.Errorf("use /plan first: %w", err)
+		return specCard{}, fmt.Errorf("the plan could not be read: %w", err)
 	}
 	text := string(data)
 	parsed := spec.Parse(text)
 	card := specCard{blueprint: data, Tasks: parsed.Tasks}
+	card.Parts = spec.ReadBlueprint(text)
+	if !m.launch && m.projectTrusted {
+		card.RulesFiles = tools.RulesFiles(m.root)
+		card.UnusedRules = unusedRuleLines(m.root, text)
+	}
 	card.Objective, card.Decisions, card.OutOfScope = readSpecSections(text)
+	if current, _, record, ok := m.openPlan(); ok && current != text {
+		card.Replaces = fmt.Sprintf("%q (%s). Approving this files it with its proof.", record.Name, m.board.Count())
+	}
 	return card, nil
+}
+
+// waitingDraft is a drafted plan in this conversation that the owner has not
+// approved yet.
+func (m *model) waitingDraft() (specCard, bool) {
+	card, err := m.buildSpecCard()
+	if err != nil || len(card.Tasks) == 0 {
+		return specCard{}, false
+	}
+	approved, _ := os.ReadFile(m.sessionPath + ".plan")
+	return card, spec.Parse(string(card.blueprint)).ID != string(approved)
 }
 
 // readSpecSections pulls the parts that are not tasks out of the draft, so the
 // card shows them rather than making the owner scroll a transcript.
+var taskBox = regexp.MustCompile(`^- \[[ xX~-]\] `)
+
 func readSpecSections(text string) (objective string, decisions, outOfScope []string) {
 	var section string
 	for _, raw := range strings.Split(text, "\n") {
@@ -92,7 +122,12 @@ func readSpecSections(text string) (objective string, decisions, outOfScope []st
 			section = "tasks"
 			continue
 		}
-		if strings.HasPrefix(line, "- [ ]") || strings.HasPrefix(lower, "needs") ||
+		// The first task ends the sections above it, heading or not.
+		if taskBox.MatchString(line) {
+			section = "tasks"
+			continue
+		}
+		if strings.HasPrefix(lower, "needs") ||
 			strings.HasPrefix(lower, "touches") || strings.HasPrefix(lower, "scope:") ||
 			strings.HasPrefix(lower, "check:") || strings.HasPrefix(line, "#") {
 			continue
@@ -124,56 +159,188 @@ func (m *model) planReviewOpen() bool {
 }
 
 func (m *model) specPageSize() int {
-	return max(1, m.height-m.headerRows()-12)
+	// Room left after the chat's last lines, the card's title and its answers.
+	return max(1, m.height-m.headerRows()-15-len(m.planChoices()))
+}
+
+// planChoices are the plan card's answers. As in other agents, the owner can
+// start and be asked before each change, or start with file changes allowed;
+// the second is offered only while changes still ask.
+func (m *model) planChoices() []string {
+	if m.permissionMode == "" {
+		return []string{"start", "edits", "talk"}
+	}
+	return []string{"start", "talk"}
+}
+
+// approvePlanCard locks the plan on the card and starts the work; edits
+// first allows file changes for this session.
+func (m *model) approvePlanCard(edits bool) tea.Cmd {
+	if m.busy {
+		return nil
+	}
+	if err := m.approveSpec(m.specCard.blueprint); err != nil {
+		m.specReview = false
+		m.addBlock("notice", "Plan", err.Error())
+		return nil
+	}
+	m.specCard, m.specChoice = nil, 0
+	if edits {
+		m.permissionMode = "edits"
+	}
+	start := "Saved and locked. Starting the work."
+	if m.board.Total > 0 {
+		start = fmt.Sprintf("Saved and locked: %s. Starting with task %s. Each task is ticked when its check passes; the plan is proven when all pass together.", tasksWord(m.board.Total), strings.Replace(m.board.Next, " ", ": ", 1))
+	}
+	if edits {
+		start += " File changes go ahead without asking for this session; commands still ask."
+	}
+	m.addBlock("notice", "Plan approved", start)
+	return m.startWork("")
 }
 
 // specCardView draws the card, so the owner sees exactly what they approve.
 func (m *model) specCardView(card specCard, width int) []string {
-	inner := max(20, width-6)
-	var lines []string
-	head := " " + accentBold.Render("Spec ready") + dimStyle.Render(fmt.Sprintf("  %d tasks · %d with a command", len(card.Tasks), countChecks(card.Tasks)))
-	lines = append(lines, head, "")
-	if card.Objective != "" {
-		lines = append(lines, dimStyle.Render("  Objective"))
-		for _, line := range wrapText(card.Objective, inner) {
-			lines = append(lines, "  "+line)
+	// Text is wrapped once, with its indent counted, so no line spills past
+	// the border: the box's content is width-6 wide, and the indent is 3.
+	inner := max(20, width-10)
+	section := func(name string) string { return "  " + accentBold.Render(name) }
+	title := "Plan"
+	for _, line := range strings.Split(string(card.blueprint), "\n") {
+		if t, ok := strings.CutPrefix(strings.TrimSpace(line), "# "); ok {
+			title = plainMarks(t)
+			break
+		}
+	}
+	count := tasksWord(len(card.Tasks))
+	if checks := countChecks(card.Tasks); checks == len(card.Tasks) {
+		count += " · each with a check"
+	} else {
+		count += fmt.Sprintf(" · %d with a check", checks)
+	}
+	head := assistantStyle.Render("☰ " + title)
+	gap := max(1, width-6-lipgloss.Width(head)-lipgloss.Width(count))
+	lines := []string{head + strings.Repeat(" ", gap) + dimStyle.Render(count), ""}
+	if card.Replaces != "" {
+		lines = append(lines, "  "+warningStyle.Bold(true).Render("Replaces the open plan"))
+		for _, line := range wrapText(card.Replaces, inner) {
+			lines = append(lines, "   "+line)
 		}
 		lines = append(lines, "")
 	}
-	if len(card.Decisions) > 0 {
-		lines = append(lines, dimStyle.Render("  Decisions"))
-		for _, d := range card.Decisions {
-			for i, line := range wrapText(d, inner-2) {
-				if i == 0 {
-					lines = append(lines, "  "+accentStyle.Render("· ")+line)
-				} else {
-					lines = append(lines, "    "+line)
+	bullets := func(name, mark string, items []string, style func(...string) string) {
+		if len(items) == 0 {
+			return
+		}
+		lines = append(lines, section(name))
+		for _, item := range items {
+			for i, line := range wrapText(plainMarks(item), inner-2) {
+				lead := mark + " "
+				if i > 0 {
+					lead = "  "
 				}
+				lines = append(lines, "   "+style(lead+line))
 			}
 		}
 		lines = append(lines, "")
 	}
-	if len(card.OutOfScope) > 0 {
-		lines = append(lines, dimStyle.Render("  Out of scope"))
-		for _, o := range card.OutOfScope {
-			lines = append(lines, "  "+dimStyle.Render("– "+o))
+	plain := func(s ...string) string { return strings.Join(s, "") }
+	if parts := card.Parts; len(parts.Requirements) > 0 {
+		lines = append(lines, section("Requirements"))
+		for _, r := range parts.Requirements {
+			for i, line := range wrapText(plainMarks(r.Text), inner-5) {
+				lead := accentBold.Render(fmt.Sprintf("%-4s", r.ID)) + " "
+				if i > 0 {
+					lead = "     "
+				}
+				lines = append(lines, "   "+lead+line)
+			}
+			for _, c := range r.Criteria {
+				for i, line := range wrapText(plainMarks(c), inner-9) {
+					lead := "     · "
+					if i > 0 {
+						lead = "       "
+					}
+					lines = append(lines, "   "+dimStyle.Render(lead+line))
+				}
+			}
 		}
 		lines = append(lines, "")
+		bullets("Design", "•", parts.Design, plain)
+		var rules []string
+		for _, r := range parts.Rules {
+			rule := fmt.Sprintf("\"%s\" — %s:%d", r.Quote, r.File, r.Line)
+			if r.Note != "" {
+				rule += " · " + r.Note
+			}
+			rules = append(rules, rule)
+		}
+		if len(card.RulesFiles) > 0 {
+			rules = append(rules, parts.RulesNote...)
+			lines := fmt.Sprintf("%d lines of %s are", card.UnusedRules, strings.Join(card.RulesFiles, ", "))
+			if card.UnusedRules == 1 {
+				lines = "1 line of " + strings.Join(card.RulesFiles, ", ") + " is"
+			}
+			rules = append(rules, lines+" not in this plan.")
+		}
+		bullets("Project rules for this plan", "§", rules, plain)
+		bullets("Not in this plan", "–", parts.NotInPlan, dimStyle.Render)
+	} else {
+		// A plan approved before the full blueprint keeps its old shape.
+		if card.Objective != "" {
+			lines = append(lines, section("Goal"))
+			for _, line := range wrapText(plainMarks(card.Objective), inner) {
+				lines = append(lines, "   "+line)
+			}
+			lines = append(lines, "")
+		}
+		bullets("Decisions", "•", card.Decisions, plain)
+		bullets("Not in this plan", "–", card.OutOfScope, dimStyle.Render)
 	}
-	lines = append(lines, dimStyle.Render("  Tasks"))
+	lines = append(lines, section("Tasks"))
 	for _, t := range card.Tasks {
 		mark := dimStyle.Render("○")
 		if t.Unproved {
 			mark = warningStyle.Render("?")
 		}
-		lines = append(lines, "  "+mark+" "+accentStyle.Render(t.ID)+" "+t.Name)
+		lines = append(lines, "   "+mark+" "+accentBold.Render(t.ID)+"  "+plainMarks(t.Name))
+		var wires []string
+		if len(t.Serves) > 0 {
+			wires = append(wires, "serves "+strings.Join(t.Serves, ", "))
+		}
+		if len(t.Needs) > 0 {
+			wires = append(wires, "needs "+strings.Join(t.Needs, ", "))
+		}
+		if len(wires) > 0 {
+			lines = append(lines, dimStyle.Render("      "+strings.Join(wires, " · ")))
+		}
+		if len(t.Touches) > 0 {
+			for _, line := range wrapText("files  "+strings.Join(t.Touches, ", "), inner-5) {
+				lines = append(lines, dimStyle.Render("      "+line))
+			}
+		}
+		if t.Scope != "" {
+			for _, line := range wrapText("scope  "+plainMarks(t.Scope), inner-5) {
+				lines = append(lines, dimStyle.Render("      "+line))
+			}
+		}
+		under := "check  none: you judge this one"
 		if t.Check != "" {
-			lines = append(lines, dimStyle.Render("      $ "+t.Check))
-		} else {
-			lines = append(lines, dimStyle.Render("      no command: you judge this one"))
+			under = "check  " + t.Check
+		} else if t.Judge != "" {
+			under = "check  you judge: " + t.Judge
+		}
+		// A script keeps its own lines, as it runs.
+		for i, part := range strings.Split(under, "\n") {
+			if i > 0 {
+				part = "       " + part
+			}
+			for _, line := range wrapText(part, inner-5) {
+				lines = append(lines, dimStyle.Render("      "+line))
+			}
 		}
 	}
-	body := strings.Split(wrapANSI(strings.Join(lines[2:], "\n"), inner), "\n")
+	body := strings.Split(wrapANSI(strings.Join(lines[2:], "\n"), width-6), "\n")
 	lines = append(lines[:2:2], body...)
 	page := m.specPageSize()
 	if m.height > 0 && len(lines)-2 > page {
@@ -181,22 +348,39 @@ func (m *model) specCardView(card specCard, width int) []string {
 		m.approvalOffset = min(m.approvalOffset, len(body)-page)
 		end := m.approvalOffset + page
 		lines = append(lines[:2:2], body[m.approvalOffset:end]...)
-		lines = append(lines, dimStyle.Render(fmt.Sprintf("  %d–%d of %d · PgUp/PgDn", m.approvalOffset+1, end, len(body))))
+		more := fmt.Sprintf("   ↓ %d more lines below · PgDn", len(body)-end)
+		if end == len(body) {
+			more = "   ↑ the start is above · PgUp"
+		}
+		lines = append(lines, accentStyle.Render(more))
 	}
-	lines = append(lines, "  "+accentStyle.Render("[Y]")+" Approve and start   "+
-		accentStyle.Render("[Esc]")+" Read response")
-	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(colAccent).
-		Width(max(24, width-2)).
-		Render(strings.Join(lines, "\n"))
-	return []string{box}
+	labels := map[string]string{
+		"start": "Yes, start the work",
+		"edits": "Yes, start, and let file changes go ahead without asking",
+		"talk":  "Not yet, keep talking about it",
+	}
+	if m.permissionMode == "" {
+		labels["start"] = "Yes, start, and ask me before each change"
+	}
+	lines = append(lines, "", "  Approve this plan?")
+	for i, choice := range m.planChoices() {
+		number := fmt.Sprintf("%d. ", i+1)
+		if i == min(m.specChoice, len(m.planChoices())-1) {
+			lines = append(lines, "  "+accentStyle.Render("❯ "+number)+accentBold.Render(labels[choice]))
+		} else {
+			lines = append(lines, "    "+dimStyle.Render(number)+labels[choice])
+		}
+	}
+	lines = append(lines, "", dimStyle.Render(fmt.Sprintf("  ↑↓ or 1–%d · Enter confirms · Esc reads the reply", len(m.planChoices()))))
+	return []string{screenBox(strings.Join(lines, "\n"), width, colAccent)}
 }
 
 // approveSpec locks the reviewed bytes through the same path for the card and /lock.
 func (m *model) approveSpec(blueprint []byte) error {
-	plan := spec.Parse(string(blueprint))
-	if err := plan.Validate(); err != nil {
+	if m.launch {
+		return errors.New("No project is open yet. Say which project folder this plan is for, and Mr. Code opens it first; the plan is then made and kept inside that project.")
+	}
+	if err := spec.Parse(string(blueprint)).Validate(); err != nil {
 		return err
 	}
 	guard, err := m.lockWork()
@@ -204,34 +388,31 @@ func (m *model) approveSpec(blueprint []byte) error {
 		return err
 	}
 	defer guard.Close()
-	path := filepath.Join(m.stateDir, "blueprint.md")
-	if current, err := os.ReadFile(path); err != nil && !os.IsNotExist(err) {
-		return err
-	} else if err == nil && blueprintHash(string(current)) != plan.ID {
-		return fmt.Errorf("This project already has an approved plan. Your draft is saved separately. Resume the approved plan or use /unlock before replacing it.")
-	}
 	if m.sessionPath == "" {
 		if err := m.saveSession(m.messages); err != nil {
 			return err
 		}
 	}
-	if err := writeState(m.sessionPath+".plan", []byte(plan.ID), false); err != nil {
+	openPlan, openTask := m.sessionPlan, ""
+	if openPlan != "" {
+		if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err == nil && board.Pending {
+			openTask = board.NextID
+		}
+	}
+	record, err := m.lockPlan(blueprint)
+	if err != nil {
 		return err
 	}
-	if err := writeState(path, blueprint, false); err != nil {
+	if err := writeState(m.sessionPath+".plan", []byte(record.ID), false); err != nil {
 		return err
 	}
-	m.sessionPlan = plan.ID
+	m.sessionPlan = record.ID
+	m.rememberAgreedRules()
 	m.blueprintLocked = true
 	m.specCard, m.draftReady = nil, false
 	m.specReview = false
 	m.reviewing = false
 	m.board = taskBoard{}
-	if m.root != "" {
-		if err := saveHarness(m.root, string(blueprint)); err != nil {
-			m.addBlock("notice", "Plan locked locally", "Project copy could not be saved: "+err.Error())
-		}
-	}
 	if j, _ := m.loadJob(); j != nil {
 		m.jobStep = j.roadLabel()
 	}
@@ -240,6 +421,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
 	m.refreshBoard(ctx)
 	cancel()
+	m.carryTestsAtStart(openPlan, openTask, record.ID, m.board.NextID)
 	return nil
 }
 
@@ -277,3 +459,12 @@ func wrapText(text string, width int) []string {
 	}
 	return out
 }
+
+// plainMarks drops markdown's emphasis and code marks, so the card reads as
+// text: "**Files:** `note.py`" shows as "Files: note.py".
+func plainMarks(s string) string {
+	return strings.NewReplacer("`", "").Replace(underBold.ReplaceAllString(strings.ReplaceAll(s, "**", ""), "$1$2$3"))
+}
+
+// underBold is __bold__ standing as words; __init__.py in a path stays as it is.
+var underBold = regexp.MustCompile(`(^|[\s(])__([^\s_](?:[^_]*[^\s_])?)__([\s.,;:!?)]|$)`)

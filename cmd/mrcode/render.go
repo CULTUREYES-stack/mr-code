@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/glamour"
@@ -23,6 +24,9 @@ func (m *model) View() (frame string) {
 	defer func() {
 		if m.sel.active || m.sel.completed {
 			frame = m.sel.highlightFrame(frame)
+		}
+		if noColor {
+			frame = dropColors(frame)
 		}
 		m.screen = frame
 	}()
@@ -42,8 +46,8 @@ func (m *model) View() (frame string) {
 	// the owner needs to know what is running more than where it is.
 	brand := brandBlue.Render("C") + brandViolet.Render("✓") + " " + assistantStyle.Render("Mr. Code")
 	autoTag := ""
-	if m.autoMode {
-		autoTag = warningStyle.Render(" · AUTO")
+	if tag := map[string]string{"auto": " · AUTO", "edits": " · EDITS", "trusted": " · TRUSTED"}[m.permissionMode]; tag != "" {
+		autoTag = warningStyle.Render(tag)
 	}
 	headLeft := brand + autoTag + dimStyle.Render("  "+filepath.Base(m.root))
 	if width < 56 {
@@ -78,7 +82,16 @@ func (m *model) View() (frame string) {
 		if !started.IsZero() {
 			timing = " " + time.Since(started).Truncate(time.Second).String()
 		}
-		if width >= 62 && !m.turnStarted.IsZero() {
+		if silent := time.Since(started); label == "Thinking" && !started.IsZero() && silent >= time.Minute {
+			// Mr. Code keeps waiting; the owner sees the silence and decides.
+			model := m.modelName
+			if _, active := m.activeOrchestraRole(); active != "" {
+				model = active
+			}
+			label, timing, style = "No response from "+model+" for "+silent.Truncate(time.Second).String(), "", warningStyle.Bold(true)
+		}
+		if width >= 62 && !m.turnStarted.IsZero() && !m.working {
+			// While work runs, its own clock is on this line already.
 			timing += " · Turn " + time.Since(m.turnStarted).Truncate(time.Second).String()
 		}
 		mark := "●"
@@ -89,27 +102,29 @@ func (m *model) View() (frame string) {
 			role, _ := m.activeOrchestraRole()
 			label = role + " · " + label
 		}
-		headRight = append(headRight, style.Render(mark+" "+label)+dimStyle.Render(timing+" · Esc stops"))
+		headRight = append(headRight, style.Render(mark+" "+label)+dimStyle.Render(timing))
 	case m.turnStopped:
 		headRight = append(headRight, warningStyle.Render("Stopped · see chat"))
 	case strings.Contains(lowerAPI, "fail") || strings.Contains(lowerAPI, "setup") || strings.Contains(lowerAPI, "error"):
 		headRight = append(headRight, errorStyle.Render("● "+apiStatus))
+	case strings.Contains(lowerAPI, "connected") && m.modelName == "":
+		headRight = append(headRight, warningStyle.Render("No model · /model"))
 	case strings.Contains(lowerAPI, "connected"):
 		headRight = append(headRight, dimStyle.Render(apiStatus))
 	default:
 		headRight = append(headRight, dimStyle.Render(apiStatus))
 	}
-	if m.workerRunning {
-		// The worker is the most important thing on the screen while it runs.
+	if m.working {
+		// The work is the most important thing on the screen while it runs.
 		// On a narrow screen its long form would be cut, so it shortens itself
 		// rather than disappearing: a bare pulse and the count.
-		line := "▶ " + m.workerSummary()
+		line := "▶ " + m.workSummary()
 		if width < 60 {
-			line = fmt.Sprintf("▶ %d/%d", m.board.Proven, m.board.Total)
+			line = "▶ " + m.board.Count()
 		}
 		headRight = append(headRight, dimStyle.Render(line))
 	}
-	if m.sessionPlan != "" && !m.workerRunning && m.board.Total == 0 {
+	if m.sessionPlan != "" && !m.working && m.board.Total == 0 {
 		headRight = append(headRight, dimStyle.Render("Plan locked"))
 	}
 	title := spread(headLeft, strings.Join(headRight, dimStyle.Render(" · ")), width)
@@ -122,7 +137,9 @@ func (m *model) View() (frame string) {
 		title += "\n" + m.tabBar(width)
 	}
 	sep := borderStyle.Render(strings.Repeat("─", width))
-	clipboardStatus := strings.HasPrefix(m.status, "Copied") || m.status == "Sent to terminal clipboard" || m.status == "Clipboard unavailable"
+	// A notice for the owner shows in the footer. What a running turn is
+	// doing shows on its activity line instead, and "Ready" says nothing.
+	notice := m.status != "" && m.status != "Ready" && !strings.HasPrefix(m.status, "Waiting for your") && (!m.busy || m.turnPhase() == "Working")
 
 	// ---- Footer: status pill + keybinding hints ----
 	var tags []string
@@ -137,8 +154,8 @@ func (m *model) View() (frame string) {
 		}
 		tags = append(tags, ansi.Truncate(name, min(28, max(8, width/3)), "…"))
 	}
-	if m.autoMode {
-		tags = append(tags, warningStyle.Render("Auto"))
+	if tag := map[string]string{"auto": "Auto", "edits": "Edits allowed", "trusted": "Trusted"}[m.permissionMode]; tag != "" {
+		tags = append(tags, warningStyle.Render(tag))
 	}
 	if limit := m.contextLimits[activeModel]; limit > 0 && m.lastPromptTokens > 0 {
 		pct := int(float64(m.lastPromptTokens) / float64(limit) * 100)
@@ -148,25 +165,26 @@ func (m *model) View() (frame string) {
 		}
 		tags = append(tags, dimStyle.Render(usage))
 	}
-	if cost, est := m.costInfo(); cost != "" {
+	if cost, est := m.spendLine(); cost != "" {
 		if est {
 			cost += " est"
 		}
 		tags = append(tags, dimStyle.Render(cost))
 	}
-	left := strings.Join(tags, dimStyle.Render(" · "))
+	// The model stays in view; a passing notice joins it, never replaces it.
 	switch {
-	case clipboardStatus:
-		left = successStyle.Render(m.status)
+	case notice:
+		tags = append(tags, accentStyle.Render(m.status))
 	case m.transcriptScrolled:
-		left = accentStyle.Render("Ctrl+L") + dimStyle.Render(" follow output")
+		tags = append(tags, accentStyle.Render("Ctrl+L")+dimStyle.Render(" follow output"))
 	case m.updateInstalled:
-		left = successStyle.Render("Restart to use the update")
+		tags = append(tags, successStyle.Render("Restart to use the update"))
 	case m.updateInstalling:
-		left = accentStyle.Render("Installing update…")
+		tags = append(tags, accentStyle.Render("Installing update…"))
 	case m.updateVersion != "":
-		left = warningStyle.Render("Update " + m.updateVersion + " · type /update")
+		tags = append(tags, warningStyle.Render("Update "+m.updateVersion+" · /update"))
 	}
+	left := strings.Join(tags, dimStyle.Render(" · "))
 
 	// Build keybinding hints as a compact row.
 	var keys []string
@@ -197,19 +215,6 @@ func (m *model) View() (frame string) {
 		panel = strings.Join(lines[:panelRoom], "\n")
 	}
 	if m.inline && !m.busy && len(m.blocks) > 0 && m.activityFocus == nil && !m.planReviewOpen() {
-		return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer), width)
-	}
-	if m.modelPickerStage > 2 && m.pending == nil {
-		var details string
-		if m.extensionDetail != "" {
-			count := max(0, room-lipgloss.Height(panel))
-			lines := strings.Split(wrapANSI(ansi.Strip(m.extensionDetail), max(1, width-2)), "\n")
-			start := min(m.extensionOffset, max(0, len(lines)-count))
-			details = strings.Join(lines[start:min(len(lines), start+count)], "\n")
-		}
-		if details != "" {
-			panel = lipgloss.JoinVertical(lipgloss.Left, panel, details)
-		}
 		return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer), width)
 	}
 	if lipgloss.Height(panel) >= room && !m.planReviewOpen() {
@@ -257,16 +262,14 @@ func (m *model) panel() string {
 		return strings.Join(m.specCardView(*m.specCard, width), "\n")
 	}
 	if m.planReviewReady() && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 {
-		above = append(above, accentBold.Render("  Plan ready")+dimStyle.Render(" · click to review"))
+		above = append(above, accentBold.Render("  Plan ready")+dimStyle.Render(" · /plan review or click to open it"))
 	}
 	if m.blueprintLocked && m.board.Total > 0 && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 {
-		proof := fmt.Sprintf("  tasks · %d/%d proven", m.board.Proven, m.board.Total)
-		if m.board.Next != "" {
-			proof += " · next " + m.board.Next
-		} else if m.board.Pending {
-			proof += " · check /proof"
-		}
-		above = append(above, dimStyle.Render(ansi.Truncate(proof, width, "…")))
+		// The plan's tasks stay in sight, ticked as they are built.
+		above = append(above, m.taskLines(m.board, width, 6)...)
+	}
+	if m.infoCard != nil && m.pending == nil && m.menu == nil && m.modelPickerStage == 0 {
+		above = append(above, m.cardView(width)...)
 	}
 	if len(m.queued) > 0 {
 		queue := fmt.Sprintf("  %d queued", len(m.queued))
@@ -277,6 +280,9 @@ func (m *model) panel() string {
 	}
 	if m.pending != nil {
 		return m.approvalView(width)
+	}
+	if m.menu != nil {
+		return m.menuView(inner)
 	}
 	if m.modelPickerStage != 0 {
 		return m.modelPickerView(inner)
@@ -348,10 +354,11 @@ func renderMarkdown(body string, width int) string {
 	if r == nil {
 		return wrapANSI(body, width)
 	}
-	out, err := r.Render(body)
+	out, err := r.Render(keepCodeWhole(body))
 	if err != nil {
 		return wrapANSI(body, width)
 	}
+	out = restoreHeld(out)
 	lines := strings.Split(strings.Trim(out, "\n"), "\n")
 	for i, ln := range lines {
 		ln = ansi.Truncate(ln, width, "…")
@@ -362,6 +369,59 @@ func renderMarkdown(body string, width int) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// The markdown library's line wrapping splits text wrongly in two cases: a
+// space inside `inline code`, and a hyphen inside a word or flag (it counts
+// the hyphen wrong, so a line runs one character long and a word lands alone
+// on the next line). Both stand in as private characters while the text is
+// laid out, and are restored after.
+const (
+	codeSpace = "\uE000"
+	wordDash  = "\uE001"
+)
+
+func keepCodeWhole(body string) string {
+	lines := strings.Split(body, "\n")
+	fence := false
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			fence = !fence
+			continue
+		}
+		if fence {
+			continue
+		}
+		if strings.Contains(line, "`") {
+			parts := strings.Split(line, "`")
+			for j := 1; j < len(parts)-1; j += 2 {
+				parts[j] = strings.ReplaceAll(parts[j], " ", codeSpace)
+			}
+			line = strings.Join(parts, "`")
+		}
+		lines[i] = holdDashes(line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// holdDashes holds a hyphen that joins a word or starts a flag ("file-format",
+// "-q"); a list dash, a rule or a table line keeps its own.
+func holdDashes(line string) string {
+	runes := []rune(line)
+	lead := len(runes) - len([]rune(strings.TrimLeft(line, " \t")))
+	var b strings.Builder
+	for i, r := range runes {
+		if r == '-' && i > lead && i+1 < len(runes) && (unicode.IsLetter(runes[i+1]) || unicode.IsDigit(runes[i+1])) {
+			b.WriteString(wordDash)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func restoreHeld(out string) string {
+	return strings.NewReplacer(codeSpace, " ", wordDash, "-").Replace(out)
 }
 
 var (
@@ -468,7 +528,12 @@ func (m *model) refreshTranscript() {
 			case "Failed":
 				symbol, stateStyle = "✗", errorStyle
 			case "Running":
-				symbol, stateStyle = "▸", warningStyle
+				// Not "▸": that is the fold arrow next to it.
+				symbol, stateStyle = "●", warningStyle
+			}
+			if b.toolName == "thinking" {
+				// Thinking is not an action that passes or fails.
+				symbol, stateStyle = "·", dimStyle
 			}
 			arrow := "▸"
 			open := m.toolOutputOpen(b)
@@ -477,12 +542,14 @@ func (m *model) refreshTranscript() {
 			}
 			meta := ""
 			switch {
+			case b.toolState == "Running" && m.pending != nil:
+				meta = "waiting for you"
 			case b.toolState == "Running":
 				meta = "Running · " + time.Since(b.started).Truncate(time.Second).String()
 			default:
 				meta = b.elapsed()
 			}
-			line := "  " + stateStyle.Render(symbol+" ") + accentStyle.Render(arrow+" ") + b.title
+			line := "  " + stateStyle.Render(symbol+" ") + accentStyle.Render(arrow+" ") + toolStyle.Render(b.title)
 			if meta != "" {
 				line += "  " + stateStyle.Render(meta)
 			}
@@ -572,13 +639,19 @@ func (m *model) refreshTranscript() {
 			continue
 		}
 		body := b.body
-		if b.title == "Project diff" {
+		if b.kind == "assistant" {
+			// The marker is for Mr. Code; the owner reads the question.
+			body = strings.Replace(body, "NEEDS_OWNER:", "", 1)
+		}
+		// A change shown as lines stays lines, never a list or a paragraph.
+		diff := b.kind == "notice" && strings.Contains(body, "\n@@ ")
+		if diff {
 			body = colorizeDiff(body)
 		}
 		bw := max(1, min(86, w-4))
 		rendered := b.cacheRender
 		if !b.cacheOK || b.cacheBody != body || b.cacheWidth != bw {
-			if b.title == "Project diff" {
+			if diff {
 				rendered = wrapANSI(body, w-4)
 			} else {
 				rendered = renderMarkdown(body, bw)

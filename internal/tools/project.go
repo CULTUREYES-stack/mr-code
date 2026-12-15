@@ -17,7 +17,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,9 +29,7 @@ import (
 type Project struct {
 	Root            string
 	StateDir        string
-	TrustedEdits    bool
 	SandboxImage    string
-	GoNavigation    bool
 	ApproveCommand  func(context.Context, string, string) (bool, error)
 	BeforeHook      func(context.Context, string) (bool, string)
 	AfterHook       func(context.Context, string, string)
@@ -40,7 +37,9 @@ type Project struct {
 	AskOwner        func(context.Context, string) (string, error)
 	OnCommandOutput func(string)
 	CommandTimeout  time.Duration
-	worktree        *worktreeManager
+	// Launch is set when Mr. Code was started in the home folder and no project
+	// is open yet. Nothing is written, fingerprinted or searched across it.
+	Launch bool
 }
 
 func NewProject(root string, approve func(context.Context, string, string) (bool, error)) (*Project, error) {
@@ -59,24 +58,32 @@ func NewProject(root string, approve func(context.Context, string, string) (bool
 	if !info.IsDir() {
 		return nil, errors.New("project root is not a directory")
 	}
-	return &Project{Root: real, ApproveCommand: approve, CommandTimeout: 2 * time.Minute, worktree: newWorktreeManager(real)}, nil
+	return &Project{Root: real, ApproveCommand: approve}, nil
 }
+
+// tool builds a project tool. props is either the properties, all required,
+// or a complete object schema when some are optional.
 func tool(name, description string, props map[string]any, run func(context.Context, json.RawMessage) (agent.ToolResult, error)) agent.Tool {
-	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: name, Description: description, Parameters: obj(props)}, Run: run}
+	schema := props
+	if props["type"] != "object" {
+		schema = obj(props)
+	}
+	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: name, Description: description, Parameters: schema}, Run: run}
 }
 func (p *Project) Tools() []agent.Tool {
 	result := []agent.Tool{
-		tool("list_files", "List files under a project path; absolute paths are accepted only inside the open project. If unsure of a folder name, list the project root first.", map[string]any{"path": strSchema()}, p.list),
-		tool("read_file", "Read a UTF-8 text file inside the open project. Large files can be read in sections with offset and limit. If a single line is too long, continue with byte_offset shown in the result.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
-		tool("search_files", "Search literal text in project files.", map[string]any{"query": strSchema()}, p.search),
+		tool("list_files", "List the project's own files under a folder (ignored and generated folders are left out). A big folder is summarized by sub-folder with file counts; list a sub-folder to see its files.", map[string]any{"path": strSchema()}, p.list),
+		tool("read_file", "Read a UTF-8 text file inside the open project. One result holds at most 64 KB; a longer file is read in parts with offset and limit, as the result says. If a single line is too long, continue with byte_offset shown in the result.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
+		tool("search_files", "Search literal text (case-insensitive) in the project's own files. Give path to search one folder.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": map[string]any{"type": "string", "description": "Optional folder to search in"}}, "required": []string{"query"}, "additionalProperties": false}, p.search),
 		tool("write_file", "Create or replace a project text file after displaying the exact path and obtaining owner approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one uniquely matching passage and show the change for approval.", map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema()}, p.edit),
 		tool("project_map", "List declarations in a Git project with paths and line numbers. Use an empty filter for a general map, or a name to focus the results.", map[string]any{"filter": strSchema()}, p.projectMap),
-		tool("run_command", "Run a shell command in the project after displaying it and obtaining owner approval. Set timeout_seconds for builds or test suites that need longer than 2 minutes.", map[string]any{"command": strSchema(), "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "How long the command may run before it is stopped"}}, p.runCommand),
+		tool("run_command", "Run a shell command in the project after displaying it and obtaining owner approval. It runs in a sandbox where this system has one: writes stay in the project, temp folders and build caches, keys and logins are unreadable, and the network is closed. Set network to true only when the command must reach the internet, such as installing packages; the owner sees that on the approval. It runs until it finishes, however long a build or install takes; the owner can stop it. Set timeout_seconds only for something that never ends by itself, such as a server or a watcher.", map[string]any{"command": strSchema(), "network": map[string]any{"type": "boolean", "description": "Open the network for this command only"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "How long the command may run before it is stopped"}}, p.runCommand),
 	}
-	if p.GoNavigation || true {
+	// Offered only when a language server is installed on this computer.
+	if languages := installedLanguageServers(); len(languages) > 0 {
 		integer := map[string]any{"type": "integer", "minimum": 1}
-		result = append(result, tool("go_navigation", "Find a definition or references (kind: definition or references) at a one-based line and column, using the language server for Go, Python, TypeScript/JavaScript, or Rust.", map[string]any{"path": strSchema(), "kind": strSchema(), "line": integer, "column": integer}, p.lspNav))
+		result = append(result, tool("code_navigation", "Find a definition or references (kind: definition or references) at a one-based line and column, using the installed language server for "+strings.Join(languages, ", ")+".", map[string]any{"path": strSchema(), "kind": strSchema(), "line": integer, "column": integer}, p.lspNav))
 	}
 	result = append(result,
 		p.findFilesTool(),
@@ -87,8 +94,6 @@ func (p *Project) Tools() []agent.Tool {
 		p.gitTool(),
 		agent.Tool(p.freshStartTool()),
 	)
-	result = append(result, p.computerTools()...)
-	result = append(result, p.worktree.worktreeTools()...)
 	return result
 }
 
@@ -124,76 +129,12 @@ func (p *Project) projectMap(ctx context.Context, b json.RawMessage) (agent.Tool
 	if filter := strings.TrimSpace(args.Filter); filter != "" {
 		pattern += ".*" + regexp.QuoteMeta(filter)
 	}
-	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "grep", "-n", "-I", "-i", "-E", "-e", pattern, "--", "*.go", "*.py", "*.ts", "*.tsx", "*.js", "*.jsx", "*.rs", "*.java")
-	cmd.Dir = p.Root
-	var buf limitedBuffer
-	buf.max = 128 << 10
-	cmd.Stdout = &buf
-	err := cmd.Run()
-	var exit *exec.ExitError
-	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
-		// Not a Git tree: map the files directly, so a new project can be read
-		// and its evidence can still be verified.
-		return p.mapFiles(ctx, pattern)
+	// The same file list every other tool reads.
+	result, err := p.mapFiles(ctx, pattern)
+	if errors.Is(err, ErrNoProject) {
+		return agent.ToolResult{Content: err.Error(), IsError: true}, nil
 	}
-	var out []string
-	for _, line := range strings.Split(buf.String(), "\n") {
-		if line != "" {
-			out = append(out, line)
-		}
-		if len(out) == 150 {
-			out = append(out, "[Size budget reached. Narrow the filter for more results.]")
-			break
-		}
-	}
-	return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
-}
-
-// mapFiles is the project map for a folder that is not a Git tree: it walks the
-// project and reports declarations, so a new project can be read from the start.
-func (p *Project) mapFiles(ctx context.Context, pattern string) (agent.ToolResult, error) {
-	re, err := regexp.Compile("(?i)" + pattern)
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	var out []string
-	err = filepath.WalkDir(p.Root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() && path != p.Root && (isSkippedDir(d.Name()) || d.Name() == ".git") {
-			return filepath.SkipDir
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if !d.Type().IsRegular() || isSecret(path) {
-			return nil
-		}
-		switch filepath.Ext(path) {
-		case ".go", ".py", ".ts", ".tsx", ".js", ".jsx", ".rs", ".java":
-		default:
-			return nil
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil
-		}
-		rel, _ := filepath.Rel(p.Root, path)
-		for n, line := range strings.Split(string(data), "\n") {
-			if re.MatchString(line) {
-				out = append(out, fmt.Sprintf("%s:%d:%s", rel, n+1, strings.TrimSpace(line)))
-				if len(out) >= 150 {
-					return filepath.SkipAll
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
+	return result, err
 }
 
 func obj(props map[string]any) map[string]any {
@@ -260,58 +201,30 @@ func (p *Project) resolve(name string, allowMissing bool) (string, error) {
 	}
 	return candidate, nil
 }
+
+// ProjectPath turns an absolute path inside the project into the project
+// path, without following a link at the file itself, so edits by absolute
+// path work and links are still caught. Other paths are returned unchanged.
+func (p *Project) ProjectPath(name string) string {
+	if !filepath.IsAbs(name) {
+		return name
+	}
+	clean := filepath.Clean(name)
+	if relative, err := filepath.Rel(p.Root, clean); err == nil && within(p.Root, clean) {
+		return relative
+	}
+	if parent, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
+		if full := filepath.Join(parent, filepath.Base(clean)); within(p.Root, full) {
+			relative, _ := filepath.Rel(p.Root, full)
+			return relative
+		}
+	}
+	return name
+}
+
 func within(root, path string) bool {
 	rel, err := filepath.Rel(root, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-func (p *Project) list(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
-	var a pathArgs
-	if err := json.Unmarshal(b, &a); err != nil {
-		return agent.ToolResult{}, err
-	}
-	dir := a.Path
-	if dir == "" {
-		dir = "."
-	}
-	target, err := p.resolve(dir, false)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return agent.ToolResult{Content: p.missingPath(dir)}, nil
-		}
-		return agent.ToolResult{}, err
-	}
-	var out []string
-	err = filepath.WalkDir(target, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(p.Root, path)
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "vendor" || d.Name() == ".idea") {
-			if path != target {
-				return filepath.SkipDir
-			}
-		}
-		if !d.IsDir() {
-			if junkFile(d.Name()) {
-				return nil
-			}
-			out = append(out, rel)
-			if len(out) >= maxScanFiles() {
-				return errStop
-			}
-		}
-		return nil
-	})
-	if errors.Is(err, errStop) {
-		err = nil
-	}
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
 }
 
 var secretExact = map[string]bool{
@@ -347,12 +260,22 @@ func isSecret(name string) bool {
 			return true
 		}
 	}
-	stem := base
+	// A credential name counts on a data file (credentials.json, secrets.yaml,
+	// token.txt), never on source code (token.go, password.tsx).
+	stem, ext := base, ""
 	if i := strings.LastIndexByte(stem, '.'); i > 0 {
-		stem = stem[:i]
+		stem, ext = stem[:i], stem[i:]
 	}
-	return secretStem[stem]
+	return secretStem[stem] && secretDataExt[ext]
 }
+
+var secretDataExt = map[string]bool{
+	"": true, ".json": true, ".yaml": true, ".yml": true, ".txt": true, ".toml": true,
+	".ini": true, ".conf": true, ".cfg": true, ".xml": true, ".csv": true, ".properties": true,
+}
+
+// secretSamples are protected names a shell pattern (.e*, *.pem) can reach.
+var secretSamples = []string{".env", ".env.local", ".netrc", ".npmrc", ".git-credentials", "id_rsa", "id_ed25519", "master.key", "credentials.json", "secrets.yaml", "server.pem", "server.key"}
 
 // commandSecretRef reports whether a shell command references a protected file.
 // It tokenizes on whitespace/shell operators and checks each token as a path.
@@ -365,8 +288,24 @@ func commandSecretRef(command string) (string, bool) {
 		if tok == "" {
 			continue
 		}
+		base := filepath.Base(tok)
+		if strings.ContainsAny(base, "*?[") {
+			for _, name := range secretSamples {
+				if ok, _ := filepath.Match(base, name); ok {
+					return strings.ToLower(base), true
+				}
+			}
+			continue
+		}
+		// A plain word (grep password src) names no file; a path or a name
+		// with an extension does.
+		// A plain word (grep password src) or a folder (./internal/token)
+		// names no protected file; a known name or a data file does.
+		if filepath.Ext(base) == "" && !secretExact[strings.ToLower(base)] && !strings.HasPrefix(strings.ToLower(base), ".env") {
+			continue
+		}
 		if isSecret(tok) {
-			return strings.ToLower(filepath.Base(tok)), true
+			return strings.ToLower(base), true
 		}
 	}
 	return "", false
@@ -377,26 +316,95 @@ func (p *Project) read(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
 	}
-	result, err := p.readText(ctx, a, maxFileBytes())
+	// One result holds at most Limits.ReadKB: a long file is read in parts
+	// with offset, so a single read can never flood the conversation.
+	result, err := p.readText(ctx, a, min(maxFileBytes(), int64(Limits.ReadKB)<<10))
 	if errors.Is(err, fs.ErrNotExist) {
 		return agent.ToolResult{Content: p.missingPath(a.Path)}, nil
 	}
 	return result, err
 }
 
+// ReadMention reads a file the owner mentions with @path, by the same rules
+// as read_file. A range of lines is given by offset and limit.
+func (p *Project) ReadMention(ctx context.Context, path string, offset, limit int) (string, error) {
+	raw, _ := json.Marshal(pathArgs{Path: path, Offset: offset, Limit: limit})
+	result, err := p.read(ctx, raw)
+	if err != nil {
+		return "", err
+	}
+	if result.IsError {
+		return "", errors.New(result.Content)
+	}
+	return result.Content, nil
+}
+
 func (p *Project) missingPath(name string) string {
-	parent, base := filepath.Dir(name), strings.ToLower(filepath.Base(name))
+	parent, base := filepath.Dir(name), filepath.Base(name)
 	if dir, err := p.resolve(parent, false); err == nil {
 		if entries, err := os.ReadDir(dir); err == nil {
+			relativeParent, _ := filepath.Rel(p.Root, dir)
+			var close []string
 			for _, entry := range entries {
-				if entry.IsDir() && strings.HasPrefix(strings.ToLower(entry.Name()), base) {
-					relativeParent, _ := filepath.Rel(p.Root, dir)
-					return fmt.Sprintf("Folder %q was not found. Did you mean %q? Use that project path or list the project root.", name, filepath.ToSlash(filepath.Join(relativeParent, entry.Name())))
+				if closeName(base, entry.Name()) {
+					suggestion := filepath.ToSlash(filepath.Join(relativeParent, entry.Name()))
+					if entry.IsDir() {
+						suggestion += "/"
+					}
+					close = append(close, suggestion)
 				}
+			}
+			if len(close) > 0 {
+				if len(close) > 5 {
+					close = close[:5]
+				}
+				return fmt.Sprintf("Path %q was not found. Close matches: %s", name, strings.Join(close, ", "))
 			}
 		}
 	}
-	return fmt.Sprintf("Path %q was not found in this project. Check its name or list the project root to see available paths.", name)
+	return fmt.Sprintf("Path %q was not found in this project. List its parent folder to see what is there.", name)
+}
+
+// closeName reports a name the owner or model probably meant: the same name in
+// another case, one that starts with or contains it, one sharing a word with
+// it, or one a typo or two away.
+func closeName(want, have string) bool {
+	w, h := strings.ToLower(want), strings.ToLower(have)
+	if w == "" || h == "" || w == "." {
+		return false
+	}
+	if strings.Contains(h, w) || (len(h) >= 3 && strings.Contains(w, h)) {
+		return true
+	}
+	split := func(r rune) bool { return r == '-' || r == '_' || r == '.' || r == ' ' }
+	for _, a := range strings.FieldsFunc(w, split) {
+		for _, b := range strings.FieldsFunc(h, split) {
+			if len(a) >= 3 && a == b {
+				return true
+			}
+		}
+	}
+	return len(w) >= 4 && editDistance(w, h) <= 2
+}
+
+func editDistance(a, b string) int {
+	prev := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur := make([]int, len(b)+1)
+		cur[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(b)]
 }
 
 func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (agent.ToolResult, error) {
@@ -416,6 +424,9 @@ func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (ag
 	relative, err := filepath.Rel(p.Root, resolved)
 	if err != nil {
 		return agent.ToolResult{}, err
+	}
+	if p.Private(relative) {
+		return agent.ToolResult{Content: "blocked: the owner keeps this file private (" + IgnoreFile + ")", IsError: true}, nil
 	}
 	root, err := os.OpenRoot(p.Root)
 	if err != nil {
@@ -526,112 +537,9 @@ func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (ag
 	}
 	return agent.ToolResult{Content: content.String()}, nil
 }
-func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
-	var a struct {
-		Query string `json:"query"`
-	}
-	if err := json.Unmarshal(b, &a); err != nil {
-		return agent.ToolResult{}, err
-	}
-	if a.Query == "" {
-		return agent.ToolResult{}, errors.New("query is required")
-	}
-	root, err := os.OpenRoot(p.Root)
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	defer root.Close()
-	var out []string
-	filesSeen := 0
-	truncated := false
-	cap := maxScanFiles()
-	size := maxFileBytes()
-	err = filepath.WalkDir(p.Root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if filesSeen >= cap {
-			truncated = true
-			return filepath.SkipAll
-		}
-		if d.IsDir() && isSkippedDir(d.Name()) {
-			return filepath.SkipDir
-		}
-		if d.IsDir() {
-			return nil
-		}
-		info, e := d.Info()
-		if e != nil || !info.Mode().IsRegular() || info.Size() > size || junkFile(d.Name()) {
-			return nil
-		}
-		filesSeen++
-		rel, _ := filepath.Rel(p.Root, path)
-		if isSecret(rel) {
-			return nil
-		}
-		file, e := root.Open(rel)
-		if e != nil {
-			return nil
-		}
-		data, e := io.ReadAll(io.LimitReader(file, size+1))
-		file.Close()
-		if e != nil || int64(len(data)) > size || strings.ContainsRune(string(data), '\x00') {
-			return nil
-		}
-		for i, line := range strings.Split(string(data), "\n") {
-			if strings.Contains(strings.ToLower(line), strings.ToLower(a.Query)) {
-				out = append(out, fmt.Sprintf("%s:%d:%s", rel, i+1, line))
-				if len(out) >= 200 {
-					truncated = true
-					return errStop
-				}
-			}
-		}
-		return nil
-	})
-	if errors.Is(err, errStop) {
-		err = nil
-	}
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	content := strings.Join(out, "\n")
-	if truncated {
-		content += "\n[search truncated — narrow the query or folder]"
-	}
-	return agent.ToolResult{Content: content}, nil
-}
 
-// maxFileBytes is the per-file read size limit (default 4 MiB, MRCODE_FILE_KB overrides).
-func maxFileBytes() int64 {
-	if v := os.Getenv("MRCODE_FILE_KB"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return int64(n) << 10
-		}
-	}
-	return 4 << 20
-}
-
-// maxScanFiles bounds how many files a search will scan (default 50000).
-func maxScanFiles() int {
-	if v := os.Getenv("MRCODE_MAX_SCAN_FILES"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return n
-		}
-	}
-	return 50000
-}
-
-func isSkippedDir(name string) bool {
-	switch name {
-	case ".git", ".mrcode", "node_modules", "vendor", ".Trash", "Library", "Pictures", "Movies", "Music", "Desktop", "Downloads", "Documents", ".cache", ".npm", ".cargo", ".rustup":
-		return true
-	}
-	return false
-}
+// maxFileBytes is the largest file read_file opens (the file_kb setting).
+func maxFileBytes() int64 { return int64(Limits.FileKB) << 10 }
 
 // junkFile filters OS cruft that shouldn't appear in listings or search.
 func junkFile(name string) bool {
@@ -642,18 +550,43 @@ func junkFile(name string) bool {
 	return false
 }
 
-var errStop = errors.New("result limit reached")
-
 func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var a struct {
 		Command        string `json:"command"`
+		Network        bool   `json:"network"`
 		TimeoutSeconds int    `json:"timeout_seconds"`
 	}
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
 	}
-	return p.RunCommand(ctx, a.Command, time.Duration(a.TimeoutSeconds)*time.Second)
+	if a.Network {
+		ctx = context.WithValue(ctx, networkKey{}, true)
+	}
+	return p.RunCommand(ctx, p.PlainCommand(a.Command), time.Duration(a.TimeoutSeconds)*time.Second)
 }
+
+var leadingCD = regexp.MustCompile(`^\s*cd\s+("[^"]+"|'[^']+'|(?:\\.|[^\s\\;&|])+)\s*&&\s*(\S[\s\S]*)$`)
+
+// PlainCommand drops a leading cd into the project folder, where commands
+// already run, so the same command is approved, remembered and proven as one.
+func (p *Project) PlainCommand(command string) string {
+	parts := leadingCD.FindStringSubmatch(command)
+	if parts == nil {
+		return command
+	}
+	dir := parts[1]
+	if dir[0] == '"' || dir[0] == '\'' {
+		dir = dir[1 : len(dir)-1]
+	} else if runtime.GOOS != "windows" {
+		dir = strings.ReplaceAll(dir, `\ `, " ")
+	}
+	if dir != "." && (!filepath.IsAbs(dir) || p.ProjectPath(dir) != ".") {
+		return command
+	}
+	return parts[2]
+}
+
+type networkKey struct{}
 
 type proofCommandKey struct{}
 
@@ -662,18 +595,64 @@ func ProofCommand(ctx context.Context) context.Context {
 	return context.WithValue(ctx, proofCommandKey{}, true)
 }
 
+type ownerCommandKey struct{}
+
+// OwnerCommand marks a command the owner typed (with !). It is the owner's
+// own action, so it is not put to the owner for approval.
+func OwnerCommand(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ownerCommandKey{}, true)
+}
+
+type planCheckKey struct{}
+
+// PlanCheck marks a task's exact check that Mr. Code runs itself. The owner
+// approved it with the plan; their deny rules are applied before it runs.
+func PlanCheck(ctx context.Context) context.Context {
+	return context.WithValue(ctx, planCheckKey{}, true)
+}
+
+// IsOwnerCommand reports a command the owner typed.
+func IsOwnerCommand(ctx context.Context) bool {
+	owner, _ := ctx.Value(ownerCommandKey{}).(bool)
+	return owner
+}
+
 func (p *Project) RunCommand(ctx context.Context, command string, timeout time.Duration) (agent.ToolResult, error) {
 	if strings.TrimSpace(command) == "" {
 		return agent.ToolResult{}, errors.New("command is required")
 	}
+	if p.Launch {
+		return agent.ToolResult{Content: ErrNoProject.Error(), IsError: true}, nil
+	}
 	if ref, blocked := commandSecretRef(command); blocked {
 		return agent.ToolResult{Content: "blocked: command references protected file (" + ref + ")", IsError: true}, nil
 	}
-	if p.SandboxImage == "" || !p.TrustedEdits {
+	planCheck, _ := ctx.Value(planCheckKey{}).(bool)
+	// A plan's check was approved with the plan, network included, since a
+	// check may need to fetch what it tests.
+	network, _ := ctx.Value(networkKey{}).(bool)
+	if p.SandboxImage != "" {
+		// A container the owner named has no network, a plan's check included.
+		if network {
+			return agent.ToolResult{Content: "Not run: commands run in the Docker image " + p.SandboxImage + " (--sandbox-image), which has no network. Find a way without the network, or ask the owner to start Mr. Code without --sandbox-image.", IsError: true, Execution: &provider.Execution{Command: command, Status: "not run"}}, nil
+		}
+	} else {
+		network = network || planCheck
+	}
+	if !IsOwnerCommand(ctx) && !planCheck {
 		if p.ApproveCommand == nil {
 			return agent.ToolResult{}, errors.New("commands disabled: no owner approval handler configured")
 		}
-		detail := fmt.Sprintf("Working directory: %s\nCommand: %s", p.Root, command)
+		reach := "Network: closed"
+		if network {
+			reach = "Network: open for this command"
+		} else if sandboxHere(p.SandboxImage) == SandboxNone {
+			reach = "Network: open (no sandbox on this system)"
+			if len(ignoreRules(p.Root)) > 0 {
+				reach += "\nNo sandbox: this command could read the files " + IgnoreFile + " keeps private"
+			}
+		}
+		detail := fmt.Sprintf("Working directory: %s\n%s\nCommand: %s", p.Root, reach, command)
 		if p.SandboxImage != "" {
 			detail = "Container image: " + p.SandboxImage + "\n" + detail
 		}
@@ -693,19 +672,20 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	}
 	strict, _ := ctx.Value(proofCommandKey{}).(bool)
 	runCtx := ctx
-	if !strict || timeout > 0 {
-		if timeout <= 0 {
-			timeout = p.CommandTimeout
-		}
-		if timeout <= 0 {
-			timeout = 2 * time.Minute
-		}
+	if timeout <= 0 && !strict {
+		// A plan's check always runs to its end; others use the project's
+		// limit when one is set.
+		timeout = p.CommandTimeout
+	}
+	if timeout > 0 {
 		var cancel context.CancelFunc
 		runCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", command)
-	if strict && runtime.GOOS != "windows" {
+	// A container runs Linux, so its commands are for /bin/sh on every system.
+	posix := runtime.GOOS != "windows" || p.SandboxImage != "" && !IsOwnerCommand(ctx)
+	if strict && posix {
 		// Dash lacks pipefail. Use Bash if present; otherwise allow simple
 		// commands with errexit and fail closed when a pipeline is possible.
 		script := `if (set -o pipefail) 2>/dev/null; then
@@ -720,9 +700,14 @@ else
 fi`
 		cmd = exec.CommandContext(runCtx, "/bin/sh", "-c", script, "mrcode-check", command)
 	}
-	if runtime.GOOS == "windows" {
+	if !posix {
+		shell := WindowsShell()
 		script := command + "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
-		if strict {
+		if strict && shell == "pwsh" {
+			// PowerShell 7 stops on a failing native command anywhere in the
+			// check, so chains (a && b) and pipelines are judged whole.
+			script = "$ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true\n" + command + "\nif (-not $?) { exit 1 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }"
+		} else if strict {
 			// Windows PowerShell 5 cannot reliably propagate native failures
 			// from intermediate pipeline stages. Require a single command.
 			encodedCheck := strings.ReplaceAll(command, "'", "''")
@@ -736,7 +721,7 @@ fi`
 		for i, unit := range units {
 			binary.LittleEndian.PutUint16(encoded[2*i:], unit)
 		}
-		cmd = exec.CommandContext(runCtx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
+		cmd = exec.CommandContext(runCtx, shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
 	}
 	cmd.Dir = p.Root
 	cmd.Env = CommandEnv(os.Environ())
@@ -748,8 +733,12 @@ fi`
 	}
 	// One call decides what protection this command gets, and reports which one
 	// ran, so the owner is told the truth rather than a promise.
-	mode, container := sandbox(cmd, p.Root, p.SandboxImage)
-	if p.SandboxImage != "" && mode != SandboxContainer {
+	// The owner's own command runs as the owner, like in their terminal.
+	mode, container := SandboxNone, ""
+	if !IsOwnerCommand(ctx) {
+		mode, container = sandbox(cmd, p.Root, p.SandboxImage, network)
+	}
+	if p.SandboxImage != "" && mode != SandboxContainer && !IsOwnerCommand(ctx) {
 		return agent.ToolResult{}, errors.New("requested container is unavailable; check Docker and the sandbox configuration")
 	}
 	if container != "" {
@@ -761,14 +750,20 @@ fi`
 			}
 		}()
 	}
-	_ = mode
+	hooks := guardHooks(p.Root, mode)
 	var output limitedBuffer
-	output.max = 64 << 10
+	output.max = Limits.CommandKB << 10
 	output.onWrite = p.OnCommandOutput
 	cmd.WaitDelay = 250 * time.Millisecond
 	cmd.Stdout = &output
 	cmd.Stderr = &output
-	runErr := cmd.Run()
+	var runErr, lost error
+	if IsOwnerCommand(ctx) {
+		runErr = cmd.Run()
+	} else {
+		runErr, lost = p.recordStep(ctx, "command: "+oneLineLabel(command), cmd.Run)
+	}
+	blockedHooks := hooks.check()
 	evidence := &provider.Execution{Command: command, Status: "passed"}
 	result := agent.ToolResult{Content: output.String(), Execution: evidence}
 	// A command that succeeds quietly must say so. An empty result leaves the
@@ -776,7 +771,19 @@ fi`
 	if runErr == nil && strings.TrimSpace(result.Content) == "" {
 		result.Content = "(no output; the command succeeded)"
 	}
-	result.Content = sandboxNote(mode) + "\n" + result.Content
+	if mode != SandboxNone && runErr != nil && strings.Contains(result.Content, ".git/config") {
+		result.Content += "\nThe sandbox keeps git's settings: change a remote, a branch's upstream or a setting with the git tool, which the owner approves."
+	}
+	if len(blockedHooks) > 0 {
+		result.Content += "\nGit runs hooks outside the sandbox, so a command adds none. Set aside with the ending " + blockedHook + ": " + strings.Join(blockedHooks, ", ") + ". Tell the owner, who can rename one to use it."
+	}
+	result.Content = sandboxNote(mode, network) + "\n" + result.Content
+	if IsOwnerCommand(ctx) {
+		result.Content = strings.TrimPrefix(result.Content, sandboxNote(mode, network)+"\n")
+	}
+	if lost != nil {
+		result.Content += "\n" + undoLost(lost)
+	}
 	if runCtx.Err() != nil {
 		evidence.Status = "interrupted"
 		return result, fmt.Errorf("command stopped: %w", runCtx.Err())
@@ -794,8 +801,14 @@ fi`
 		evidence.Status = "failed"
 		if cmd.ProcessState == nil {
 			evidence.Status = "not run"
+			result.Content += "\n" + runErr.Error()
 		}
 		return result, fmt.Errorf("command failed: %w", runErr)
+	}
+	if lost != nil {
+		evidence.Status = "unverified"
+		result.IsError = true
+		return result, nil
 	}
 	evidence.Workspace = p.Workspace(runCtx)
 	if p.AfterHook != nil {
@@ -808,6 +821,10 @@ fi`
 func CommandEnv(env []string) []string {
 	secret := func(name string) bool {
 		u := strings.ToUpper(name)
+		// SSH_AUTH_SOCK and GIT_AUTHOR_* carry no secret; git and ssh need them.
+		if u == "SSH_AUTH_SOCK" || strings.HasPrefix(u, "GIT_AUTHOR_") {
+			return false
+		}
 		for _, s := range []string{"API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "PRIVATE_KEY", "ACCESS_KEY", "AUTH"} {
 			if strings.Contains(u, s) {
 				return true
@@ -863,201 +880,12 @@ func (w *limitedBuffer) String() string {
 	return w.b.String()
 }
 
-// computerTools returns the computer use tools: screenshot, click, type,
-// hotkey, and launch. Every computer action requires owner approval through
-// ApproveCommand, so nothing happens on the owner's computer without their
-// explicit yes.
-func (p *Project) computerTools() []agent.Tool {
-	return []agent.Tool{
-		tool("computer_screenshot", "Take a screenshot of the owner's desktop and return it as a base64-encoded PNG. Requires owner approval.", map[string]any{}, p.computerScreenshot),
-		tool("computer_click", "Click at screen coordinates x,y. Requires owner approval.", map[string]any{"x": map[string]any{"type": "integer", "minimum": 0, "description": "Horizontal screen coordinate"}, "y": map[string]any{"type": "integer", "minimum": 0, "description": "Vertical screen coordinate"}}, p.computerClick),
-		tool("computer_type", "Type text at the current cursor position. Requires owner approval.", map[string]any{"text": strSchema()}, p.computerType),
-		tool("computer_hotkey", "Press a key combination (e.g. cmd+space, ctrl+c). Requires owner approval.", map[string]any{"keys": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Keys to press together, e.g. [\"cmd\", \"space\"]"}}, p.computerHotkey),
-		tool("computer_launch", "Launch an application by name. Requires owner approval.", map[string]any{"app": strSchema()}, p.computerLaunch),
+// WindowsShell is the PowerShell that runs commands on Windows: PowerShell 7
+// (pwsh) when it is installed, since it understands && and || as models write
+// them, otherwise the Windows PowerShell every Windows has.
+func WindowsShell() string {
+	if _, err := exec.LookPath("pwsh"); err == nil {
+		return "pwsh"
 	}
-}
-
-func (p *Project) computerScreenshot(ctx context.Context, _ json.RawMessage) (agent.ToolResult, error) {
-	ok, err := p.approveComputer(ctx, "screenshot", "Take a screenshot of the desktop")
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	if !ok {
-		return agent.ToolResult{Content: "Owner denied computer action", IsError: true}, nil
-	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin", "linux":
-		cmd = exec.CommandContext(ctx, "screencapture", "-x", "-t", "png", "-")
-	default:
-		return agent.ToolResult{}, errors.New("computer screenshot is not supported on " + runtime.GOOS)
-	}
-	data, err := cmd.Output()
-	if err != nil {
-		return agent.ToolResult{}, fmt.Errorf("screenshot failed: %w", err)
-	}
-	return agent.ToolResult{Content: base64.StdEncoding.EncodeToString(data)}, nil
-}
-
-func (p *Project) computerClick(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
-	var a struct {
-		X int `json:"x"`
-		Y int `json:"y"`
-	}
-	if err := json.Unmarshal(raw, &a); err != nil {
-		return agent.ToolResult{}, err
-	}
-	ok, err := p.approveComputer(ctx, "click", fmt.Sprintf("Click at %d,%d", a.X, a.Y))
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	if !ok {
-		return agent.ToolResult{Content: "Owner denied computer action", IsError: true}, nil
-	}
-	switch runtime.GOOS {
-	case "darwin":
-		script := fmt.Sprintf(`tell application "System Events" to click at {%d, %d}`, a.X, a.Y)
-		if out, err := exec.CommandContext(ctx, "osascript", "-e", script).CombinedOutput(); err != nil {
-			return agent.ToolResult{}, fmt.Errorf("click failed: %w: %s", err, string(out))
-		}
-	case "linux":
-		return agent.ToolResult{}, errors.New("computer click is not implemented on Linux yet")
-	default:
-		return agent.ToolResult{}, errors.New("computer click is not supported on " + runtime.GOOS)
-	}
-	return agent.ToolResult{Content: fmt.Sprintf("Clicked at %d,%d", a.X, a.Y)}, nil
-}
-
-func (p *Project) computerType(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
-	var a struct {
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(raw, &a); err != nil {
-		return agent.ToolResult{}, err
-	}
-	ok, err := p.approveComputer(ctx, "type", fmt.Sprintf("Type: %q", a.Text))
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	if !ok {
-		return agent.ToolResult{Content: "Owner denied computer action", IsError: true}, nil
-	}
-	switch runtime.GOOS {
-	case "darwin":
-		// Escape double quotes and backslashes for AppleScript.
-		escaped := strings.ReplaceAll(a.Text, "\\", "\\\\")
-		escaped = strings.ReplaceAll(escaped, "\"", "\\\"")
-		script := fmt.Sprintf(`tell application "System Events" to keystroke "%s"`, escaped)
-		if out, err := exec.CommandContext(ctx, "osascript", "-e", script).CombinedOutput(); err != nil {
-			return agent.ToolResult{}, fmt.Errorf("type failed: %w: %s", err, string(out))
-		}
-	default:
-		return agent.ToolResult{}, errors.New("computer type is not supported on " + runtime.GOOS)
-	}
-	return agent.ToolResult{Content: "Typed text"}, nil
-}
-
-func (p *Project) computerHotkey(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
-	var a struct {
-		Keys []string `json:"keys"`
-	}
-	if err := json.Unmarshal(raw, &a); err != nil {
-		return agent.ToolResult{}, err
-	}
-	if len(a.Keys) == 0 {
-		return agent.ToolResult{}, errors.New("at least one key is required")
-	}
-	ok, err := p.approveComputer(ctx, "hotkey", fmt.Sprintf("Press %s", strings.Join(a.Keys, "+")))
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	if !ok {
-		return agent.ToolResult{Content: "Owner denied computer action", IsError: true}, nil
-	}
-	switch runtime.GOOS {
-	case "darwin":
-		// Build AppleScript: key down each key, then key up in reverse order.
-		var down, up strings.Builder
-		for i, k := range a.Keys {
-			if i > 0 {
-				down.WriteString(", ")
-				up.WriteString(", ")
-			}
-			down.WriteString(`key down `)
-			down.WriteString(appleScriptKey(k))
-			up.WriteString(`key up `)
-			up.WriteString(appleScriptKey(k))
-		}
-		script := fmt.Sprintf(`tell application "System Events" to %s\n%s`, down.String(), up.String())
-		if out, err := exec.CommandContext(ctx, "osascript", "-e", script).CombinedOutput(); err != nil {
-			return agent.ToolResult{}, fmt.Errorf("hotkey failed: %w: %s", err, string(out))
-		}
-	default:
-		return agent.ToolResult{}, errors.New("computer hotkey is not supported on " + runtime.GOOS)
-	}
-	return agent.ToolResult{Content: "Pressed " + strings.Join(a.Keys, "+")}, nil
-}
-
-// appleScriptKey converts a key name to an AppleScript key code reference.
-func appleScriptKey(key string) string {
-	switch strings.ToLower(key) {
-	case "cmd", "command":
-		return "command"
-	case "ctrl", "control":
-		return "control"
-	case "opt", "option", "alt":
-		return "option"
-	case "shift":
-		return "shift"
-	case "space":
-		return "space"
-	case "return", "enter":
-		return "return"
-	case "tab":
-		return "tab"
-	case "esc", "escape":
-		return "escape"
-	case "delete", "backspace":
-		return "delete"
-	default:
-		// Single character keys are passed as a quoted string.
-		return `"` + key + `"`
-	}
-}
-
-func (p *Project) computerLaunch(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
-	var a struct {
-		App string `json:"app"`
-	}
-	if err := json.Unmarshal(raw, &a); err != nil {
-		return agent.ToolResult{}, err
-	}
-	if a.App == "" {
-		return agent.ToolResult{}, errors.New("app name is required")
-	}
-	ok, err := p.approveComputer(ctx, "launch", fmt.Sprintf("Launch application: %s", a.App))
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	if !ok {
-		return agent.ToolResult{Content: "Owner denied computer action", IsError: true}, nil
-	}
-	switch runtime.GOOS {
-	case "darwin", "linux":
-		cmd := exec.CommandContext(ctx, "open", "-a", a.App)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return agent.ToolResult{}, fmt.Errorf("launch failed: %w: %s", err, string(out))
-		}
-	default:
-		return agent.ToolResult{}, errors.New("computer launch is not supported on " + runtime.GOOS)
-	}
-	return agent.ToolResult{Content: "Launched " + a.App}, nil
-}
-
-func (p *Project) approveComputer(ctx context.Context, action, detail string) (bool, error) {
-	if p.ApproveCommand == nil {
-		return false, errors.New("computer use disabled: no owner approval handler configured")
-	}
-	fullDetail := fmt.Sprintf("Computer: %s\n%s\nThis controls the owner's local computer.", action, detail)
-	return p.ApproveCommand(ctx, "computer "+action, fullDetail)
+	return "powershell.exe"
 }

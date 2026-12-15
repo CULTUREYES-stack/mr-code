@@ -88,8 +88,26 @@ func (m *model) providerCredentialDir(endpoint string) string {
 	return filepath.Join(m.stateDir, "providers", fmt.Sprintf("%x", sum[:]))
 }
 
+// sharedProviderDir is where /remember keeps a key for every project, the way
+// a sign-in holds for the whole machine. name is an endpoint's hash, or
+// "default" for the last one saved.
+func sharedProviderDir(name string) string {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(config, "mrcode", "providers", name)
+}
+
+func endpointName(endpoint string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimRight(endpoint, "/"))))
+}
+
 func (m *model) rememberedProvider(endpoint string) providerProfile {
-	for _, dir := range []string{m.providerCredentialDir(endpoint), m.stateDir} {
+	for _, dir := range []string{m.providerCredentialDir(endpoint), m.stateDir, sharedProviderDir(endpointName(endpoint)), sharedProviderDir("default")} {
+		if dir == "" {
+			continue
+		}
 		if profile, err := providerKeychain(dir, nil); err == nil &&
 			(endpoint == "" || strings.TrimRight(profile.BaseURL, "/") == strings.TrimRight(endpoint, "/")) {
 			return profile
@@ -106,12 +124,30 @@ func (m *model) saveProvider() error {
 	if err != nil {
 		return err
 	}
+	// The last choice is also every project's starting point, as in other
+	// agents; a project that chooses its own keeps it. No key is in it.
+	if path := lastProviderPath(); path != "" && !m.launch {
+		_ = writeState(path, data, false)
+	}
 	return writeState(filepath.Join(m.stateDir, "provider.json"), data, false)
+}
+
+// lastProviderPath holds the provider and models chosen last, in any project.
+func lastProviderPath() string {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(config, "mrcode", "provider.json")
 }
 
 func (m *model) startupProvider() providerProfile {
 	var profile providerProfile
-	if data, err := os.ReadFile(filepath.Join(m.stateDir, "provider.json")); err == nil {
+	data, err := os.ReadFile(filepath.Join(m.stateDir, "provider.json"))
+	if err != nil {
+		data, err = os.ReadFile(lastProviderPath())
+	}
+	if err == nil {
 		_ = json.Unmarshal(data, &profile)
 	}
 	profile.Key = ""
@@ -140,9 +176,9 @@ func (m *model) startupProvider() providerProfile {
 	}
 	if profile.BaseURL == "" {
 		profile.BaseURL = openAIURL
-		if firstEnv("OPENAI_API_KEY", "MR_CODE_API_KEY") == "" && firstEnv("OPENROUTER_API_KEY") != "" {
+		if firstEnv("OPENAI_API_KEY") == "" && firstEnv("OPENROUTER_API_KEY") != "" {
 			profile.BaseURL = openRouterURL
-		} else if firstEnv("OPENAI_API_KEY", "MR_CODE_API_KEY", "OPENROUTER_API_KEY") == "" && firstEnv("ANTHROPIC_API_KEY") != "" {
+		} else if firstEnv("OPENAI_API_KEY", "OPENROUTER_API_KEY") == "" && firstEnv("ANTHROPIC_API_KEY") != "" {
 			profile.BaseURL = anthropicURL
 		}
 	}
@@ -161,11 +197,14 @@ func providerEnvKey(endpoint string) string {
 	if endpoint == "" {
 		return ""
 	}
-	if key := firstEnv("MR_CODE_API_KEY"); key != "" {
-		return key
+	// A key goes only to its own provider. MR_CODE_API_KEY belongs to the
+	// endpoint in MR_CODE_BASE_URL; without one, to a custom endpoint.
+	configured := strings.TrimRight(strings.TrimSpace(firstEnv("MR_CODE_BASE_URL")), "/")
+	if configured == endpoint {
+		if key := firstEnv("MR_CODE_API_KEY"); key != "" {
+			return key
+		}
 	}
-	// The endpoint decides which variable carries its key. Checking the
-	// configured base URL first would answer for a provider we are not using.
 	switch endpoint {
 	case anthropicURL:
 		return firstEnv("ANTHROPIC_API_KEY")
@@ -174,5 +213,8 @@ func providerEnvKey(endpoint string) string {
 	case openAIURL:
 		return firstEnv("OPENAI_API_KEY")
 	}
-	return firstEnv("OPENAI_API_KEY")
+	if configured == "" {
+		return firstEnv("MR_CODE_API_KEY")
+	}
+	return ""
 }

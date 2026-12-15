@@ -2,85 +2,64 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
 // runCommand handles a line that starts with a slash and returns the next
 // command, or nil when the line was not a command. It is separate from Update so
 // the event loop and the commands are not one function doing two jobs.
-func (m *model) runCommand(text string) (*model, tea.Cmd) {
-	if !strings.HasPrefix(text, "/") {
-		// Not a command: the caller carries on with it as a request.
-		return nil, nil
-	}
+func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 	parts := strings.Fields(text)
 	command := strings.TrimPrefix(parts[0], "/")
 	switch command {
-	case "cancel":
-		return m.handleCancel()
+	case "quit", "exit":
+		if m.cancelTurn != nil {
+			m.cancelTurn()
+		}
+		return m, tea.Quit
+	case "clear", "new", "reset":
+		if m.busy || m.working {
+			m.waitsForWork(command)
+			return m, nil
+		}
+		m.newConversation()
+		m.status = "New conversation; the last one is saved (/resume)"
+		return m, nil
+	case "compact":
+		if m.busy || m.working {
+			m.waitsForWork(command)
+			return m, nil
+		}
+		return m, m.compact(strings.TrimSpace(strings.TrimPrefix(text, parts[0])))
 	case "resume", "sessions":
 		return m.handleResume(command, parts)
 	case "instructions":
 		return m.handleInstructions(parts)
 	case "context":
 		return m.handleContext()
-	case "permissions":
-		return m.handlePermissions()
 	case "update":
-		if m.updateInstalled {
-			m.addBlock("notice", "Update installed", "Type /quit and start mrcode again.")
-			return m, nil
-		}
-		if m.updateInstalling {
-			m.addBlock("notice", "Update", "An update is already installing.")
-			return m, nil
-		}
-		if len(parts) == 2 && parts[1] == "later" {
-			m.updateVersion = ""
-			m.addBlock("notice", "Update deferred", "Use /update whenever you want to check again.")
-			return m, nil
-		}
-		if len(parts) == 1 {
-			m.addBlock("notice", "Update", "Checking for the latest release…")
-			return m, func() tea.Msg { return checkUpdate(true) }
-		}
-		if len(parts) != 2 || parts[1] != "install" {
-			m.addBlock("notice", "Update", "Use /update to check, /update install to install, or /update later to dismiss.")
-			return m, nil
-		}
-		if m.busy {
-			m.addBlock("notice", "Update", "Finish or cancel the current turn before installing an update.")
-			return m, nil
-		}
-		if runtime.GOOS == "windows" {
-			m.addBlock("notice", "Update", "Close Mr. Code and follow the Windows update instructions at "+installGuide)
-			return m, nil
-		}
-		m.updateInstalling = true
-		return m, func() tea.Msg {
-			output, err := installUpdate()
-			return updateInstalledMsg{err: err, output: output}
-		}
+		return m.handleUpdate(parts)
 	case "rewind":
 		return m.handleRewind(parts)
 	case "handoff", "import":
 		return m.handleHandoffImport(command, text)
 	case "trust":
 		return m.handleTrust(text)
-	case "auto":
+	case "permissions", "auto":
 		return m.handleAuto(parts)
 	case "rules":
 		return m.handleRules(parts)
@@ -92,12 +71,21 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 		return m.handleTodo()
 	case "memory":
 		return m.handleMemory(text)
-	case "settings":
-		return m.handleSettings()
+	case "settings", "config":
+		return m.handleSettings(parts)
 	case "activity":
 		return m.handleActivity(text)
 	case "theme":
 		return m.handleTheme(text)
+	case "alerts":
+		for _, mode := range alertModes {
+			if len(parts) == 2 && parts[1] == mode.name {
+				m.setAlerts(mode.name)
+				return m, nil
+			}
+		}
+		m.alertsMenu()
+		return m, nil
 	case "mouse":
 		return m.handleMouse(text)
 	case "tui":
@@ -106,23 +94,37 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 		if len(parts) == 2 && parts[1] == "organize" {
 			return m, m.doctorOrganize()
 		}
+		if len(parts) == 2 && parts[1] == "clean" {
+			m.addBlock("notice", "Clean up", m.cleanLeftovers())
+			return m, nil
+		}
 		return m.handleDoctor()
 	case "copy":
 		return m.handleCopy()
 	case "undo", "redo":
-		if m.busy {
-			m.status = "Stop or finish the current turn first"
+		if m.busy || m.working {
+			m.waitsForWork(command)
+			return m, nil
+		}
+		if len(parts) == 1 {
+			m.rewindMenu(command == "redo")
 			return m, nil
 		}
 		confirm := ""
 		if len(parts) > 1 {
 			confirm = parts[1]
+			guard, err := m.lockWork()
+			if err != nil {
+				m.addBlock("notice", "File history", err.Error())
+				return m, nil
+			}
+			defer guard.Close()
 		}
 		body, err := m.project.Rewind(command == "redo", confirm)
 		if err != nil {
 			body = err.Error()
 		} else if confirm != "" {
-			m.messages = append(m.messages, provider.Message{Role: "user", Content: "Workspace change made by the owner: " + body + ". Inspect the current file before further edits."})
+			m.messages = append(m.messages, provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "Workspace change made by the owner: " + body + ". Inspect the current file before further edits."})
 			if err := m.saveSession(m.messages); err != nil {
 				body += "\nSession note could not be saved: " + err.Error()
 			}
@@ -132,26 +134,11 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 	case "tab", "tabs":
 		m.initTabs()
 		if command == "tabs" || len(parts) == 1 {
-			var items []string
-			for i, t := range m.tabs {
-				marker := " "
-				if i == m.tabIndex {
-					marker = "*"
-				}
-				preview := "empty"
-				if len(t.messages) > 0 {
-					preview = t.messages[0].Content
-					if len(preview) > 40 {
-						preview = preview[:40] + "..."
-					}
-				}
-				items = append(items, fmt.Sprintf("%s %d. %s", marker, i+1, preview))
-			}
-			m.addBlock("notice", "Tabs", fmt.Sprintf("%d tab(s)\n%s", len(m.tabs), strings.Join(items, "\n")))
+			m.tabMenu()
 			return m, nil
 		}
-		if m.busy {
-			m.status = "Stop or finish the current turn first"
+		if m.busy || m.working {
+			m.waitsForWork("tab")
 			return m, nil
 		}
 		switch parts[1] {
@@ -194,9 +181,11 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 		return m, nil
 	case "lock", "unlock":
 		return m.handleLock(command, text)
+	case "close":
+		return m.handleClose()
 	case "open":
 		return m.handleOpen(parts)
-	case "stop":
+	case "stop", "cancel":
 		return m.handleStop()
 	case "state":
 		return m.handleState()
@@ -216,23 +205,13 @@ func (m *model) runCommand(text string) (*model, tea.Cmd) {
 		return m.handleModel(command, parts)
 	case "skill", "skills":
 		return m.handleSkill(parts)
+	case "plugins", "plugin":
+		return m, m.pluginsCommand(parts)
 	case "mcp", "mcps":
 		return m, m.mcpCommand(text)
 	default:
 		return m.handleUnknown(command)
 	}
-}
-
-// handleCancel handles /cancel.
-func (m *model) handleCancel() (*model, tea.Cmd) {
-	if m.cancelTurn != nil {
-		m.cancelTurn()
-		m.cancelRequested = true
-		m.status = "Cancelling · Ctrl+C exits"
-	} else {
-		m.addBlock("notice", "Cancel", "There is no active turn.")
-	}
-	return m, nil
 }
 
 // handleContext handles /context.
@@ -251,24 +230,25 @@ func (m *model) handleContext() (*model, tea.Cmd) {
 	return m, nil
 }
 
-// handlePermissions handles /permissions.
-func (m *model) handlePermissions() (*model, tea.Cmd) {
+// permissionFacts says where reads reach and how commands run.
+func (m *model) permissionFacts() (*model, tea.Cmd) {
 	body := "Project reads are scoped to " + m.root + ".\nMCP tool calls ask for approval."
-	trusted := m.project != nil && m.project.TrustedEdits
-	if trusted {
-		body += "\nTrusted mode permits direct file edits."
-	} else {
-		body += "\nDirect file edits ask for approval."
-	}
+	body += "\nPermission level: " + permissionLabel(m.permissionMode) + "."
 	if m.project != nil && m.project.SandboxImage != "" {
-		body += "\nShell commands use Docker without network access."
-		if trusted {
-			body += " Trusted mode permits those commands without a prompt."
-		} else {
-			body += " Commands ask for approval."
-		}
+		body += "\nShell commands and a plan's checks run in the Docker image " + m.project.SandboxImage + ", without network access."
 	} else {
-		body += "\nShell commands ask for approval and run with your OS account's permissions."
+		body += "\nShell commands run with your OS account's permissions, inside the sandbox where this system has one."
+	}
+	if hidden := tools.IgnoredPaths(m.root); len(hidden) > 0 && !m.launch {
+		body += "\nKept private by " + tools.IgnoreFile + " (never read, listed or searched"
+		if tools.SandboxAvailable() == tools.SandboxNone {
+			body += "; with no sandbox on this system, a command could still read them"
+		} else {
+			body += ", and commands cannot read them"
+		}
+		body += "): " + strings.Join(hidden, ", ")
+	} else if !m.launch {
+		body += "\nAdd a " + tools.IgnoreFile + " (gitignore syntax) to keep files private from the model and its commands."
 	}
 	m.addBlock("notice", "Permissions", body)
 	return m, nil
@@ -288,20 +268,18 @@ func (m *model) handleDoctor() (*model, tea.Cmd) {
 
 // handleOpen handles /open.
 func (m *model) handleOpen(parts []string) (*model, tea.Cmd) {
-	index := 0
-	if len(parts) > 1 {
-		fmt.Sscanf(parts[1], "%d", &index)
+	if len(parts) == 1 {
+		m.pasteMenu()
+		return m, nil
 	}
-	m.addBlock("notice", "Pasted text", m.openPaste(index))
+	index := 0
+	fmt.Sscanf(parts[1], "%d", &index)
+	m.addBlock("notice", "Pasted text", m.openPaste(index-1))
 	return m, nil
 }
 
 // handleStop handles /stop.
 func (m *model) handleStop() (*model, tea.Cmd) {
-	if m.workerRunning {
-		m.stopWorker("/stop")
-		return m, nil
-	}
 	if m.cancelTurn != nil {
 		m.cancelTurn()
 		m.cancelRequested = true
@@ -353,7 +331,12 @@ func (m *model) handleUpdate(parts []string) (*model, tea.Cmd) {
 		return m, nil
 	}
 	if len(parts) == 2 && parts[1] == "later" {
+		m.updateVersion = ""
 		m.addBlock("notice", "Update deferred", "Use /update whenever you want to check again.")
+		return m, nil
+	}
+	if len(parts) == 1 && m.updateVersion != "" {
+		m.installMenu()
 		return m, nil
 	}
 	if len(parts) == 1 {
@@ -368,9 +351,18 @@ func (m *model) handleUpdate(parts []string) (*model, tea.Cmd) {
 		m.addBlock("notice", "Update", "Finish or cancel the current turn before installing an update.")
 		return m, nil
 	}
-	if runtime.GOOS == "windows" {
+	if updateOS == "windows" {
 		m.addBlock("notice", "Update", "Close Mr. Code and follow the Windows update instructions at "+installGuide)
 		return m, nil
+	}
+	if executable, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+			executable = resolved
+		}
+		if manager := packageManager(executable); manager != "" {
+			m.addBlock("notice", "Update", "Mr. Code was installed with "+manager+". Quit Mr. Code and run that, so it keeps track of the new version.")
+			return m, nil
+		}
 	}
 	m.updateInstalling = true
 	return m, func() tea.Msg {
@@ -435,30 +427,20 @@ func (m *model) handleResume(command string, parts []string) (*model, tea.Cmd) {
 		m.addBlock("notice", "Sessions", body)
 		return m, nil
 	}
-	m.extensionChoices = nil
-	for _, session := range sessions {
-		detail := session.updated.Local().Format("Jan 2, 2006 at 15:04")
-		if session.preview != "" {
-			detail = session.preview + " · " + detail
-		}
-		if filepath.Base(m.sessionPath) == session.id+".json" {
-			detail += " · current"
-		}
-		m.extensionChoices = append(m.extensionChoices, extensionChoice{name: session.id, detail: detail})
-	}
-	return m, m.enterPicker(5)
+	m.resumeMenu(sessions)
+	return m, nil
 }
 
 // handleRewind handles /rewind.
 func (m *model) handleRewind(parts []string) (*model, tea.Cmd) {
-	if m.busy {
-		m.status = "Stop or finish the current turn first"
+	if m.busy || m.working {
+		m.waitsForWork("rewind")
 		return m, nil
 	}
 	switch {
 	case len(parts) == 2 && parts[1] == "chat":
 		for i := len(m.messages) - 1; i >= 0; i-- {
-			if m.messages[i].Role != "user" {
+			if m.messages[i].Role != "user" || m.messages[i].Note {
 				continue
 			}
 			if i == 0 {
@@ -488,15 +470,15 @@ func (m *model) handleRewind(parts []string) (*model, tea.Cmd) {
 		}
 		m.addBlock("notice", "File history", body)
 	default:
-		m.addBlock("notice", "Rewind", "Use /rewind chat to open the last prompt as a draft, or /rewind code to preview a file undo.")
+		m.rewindChoices()
 	}
 	return m, nil
 }
 
 // handleHandoffImport handles /handoff and /import.
 func (m *model) handleHandoffImport(command, text string) (*model, tea.Cmd) {
-	if m.busy {
-		m.status = "Stop or finish the current turn first"
+	if command != "handoff" && (m.busy || m.working) {
+		m.waitsForWork(command)
 		return m, nil
 	}
 	if command == "handoff" {
@@ -509,34 +491,28 @@ func (m *model) handleHandoffImport(command, text string) (*model, tea.Cmd) {
 	}
 	arg := strings.TrimSpace(strings.TrimPrefix(text, "/import"))
 	if arg == "" {
+		// What other agents set up is used where it is, not copied.
 		home, _ := os.UserHomeDir()
 		configDir, _ := os.UserConfigDir()
-		if configDir == "" {
-			configDir = filepath.Join(home, ".config")
-		}
 		var found []string
-		if data, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json")); err == nil {
-			var s struct{ Model string }
-			if json.Unmarshal(data, &s) == nil && s.Model != "" {
-				found = append(found, "Claude Code: model="+s.Model)
+		if !m.launch {
+			for _, rel := range tools.RulesFiles(m.root) {
+				found = append(found, rel+": read as information; each plan quotes the rules you agree to")
 			}
 		}
-		if data, err := os.ReadFile(filepath.Join(configDir, "opencode", "opencode.json")); err == nil {
-			var s struct{ Model string }
-			if json.Unmarshal(data, &s) == nil && s.Model != "" {
-				found = append(found, "OpenCode: model="+s.Model)
+		if servers := discoverMCP(m.root, home, configDir); len(servers) > 0 {
+			found = append(found, fmt.Sprintf("%d MCP servers from other agents' settings: /mcps connects them", len(servers)))
+		}
+		if paths, done, err := m.findSkills(); err == nil {
+			if len(paths) > 0 {
+				found = append(found, fmt.Sprintf("%d skills from other agents' folders: the model loads them when a task calls for it", len(paths)))
 			}
-		}
-		if _, err := os.Stat(filepath.Join(m.root, "CLAUDE.md")); err == nil {
-			found = append(found, "CLAUDE.md found")
-		}
-		if _, err := os.Stat(filepath.Join(m.root, "AGENTS.md")); err == nil {
-			found = append(found, "AGENTS.md found")
+			done()
 		}
 		if len(found) == 0 {
-			found = append(found, "No settings found from other agents.")
+			found = append(found, "Nothing from other agents found here.")
 		}
-		m.addBlock("notice", "Import", strings.Join(found, "\n")+"\n\nUse /connect, /model, /mcps to set these up. Use /import <path> to import a handoff file.")
+		m.addBlock("notice", "From other agents", strings.Join(found, "\n")+"\n\nNothing needs copying. /import <file> opens a Mr. Code handoff file.")
 		return m, nil
 	}
 	body, err := m.importHandoff(arg)
@@ -557,16 +533,16 @@ func (m *model) handleTrust(text string) (*model, tea.Cmd) {
 			return m, nil
 		}
 		m.projectTrusted = true
-		m.addBlock("notice", "Trust", "Project trusted. Its instruction files and hooks will load on the next turn.")
+		m.addBlock("notice", "Trust", "Project trusted. Its hooks and skills are used, and its rules files are read from the next turn; each plan quotes the rules you agree to.")
 	case "no":
 		if err := m.setTrust(false); err != nil {
 			m.addBlock("notice", "Trust", err.Error())
 			return m, nil
 		}
 		m.projectTrusted = false
-		m.addBlock("notice", "Trust", "Project not trusted. Instruction files and hooks stay unloaded. Use /trust yes to change.")
+		m.addBlock("notice", "Trust", "Project not trusted. Instruction files and hooks stay unloaded. /trust to change.")
 	default:
-		m.addBlock("notice", "Trust", "Use /trust yes or /trust no.")
+		m.trustMenu()
 	}
 	return m, nil
 }
@@ -578,18 +554,20 @@ func (m *model) handleAuto(parts []string) (*model, tea.Cmd) {
 		arg = strings.ToLower(parts[1])
 	}
 	switch arg {
-	case "on", "yes", "true":
-		m.setAutoMode(true)
-		m.addBlock("notice", "Auto mode", "On — Mr. Code proceeds without asking. /auto off to stop.")
-	case "off", "no", "false":
-		m.setAutoMode(false)
-		m.addBlock("notice", "Auto mode", "Off — approvals are back.")
+	case "auto", "on", "yes", "true":
+		m.permissionMode = "auto"
+		m.addBlock("notice", "Permissions", "For this session Mr. Code goes ahead without asking, except for steps that cannot be taken back (a push, a deletion): those still ask. Your deny rules still hold.")
+	case "edits":
+		m.permissionMode = "edits"
+		m.addBlock("notice", "Permissions", "For this session file changes go ahead without asking; commands and everything else still ask. Your deny rules still hold.")
+	case "trusted":
+		m.permissionMode = "trusted"
+		m.addBlock("notice", "Permissions", "Trusted for this session: every step goes ahead without asking, pushes, deletions and connected tools included. Your \"never allow\" rules still refuse, a change to a rules file still asks, and commands stay in the sandbox where this system has one.")
+	case "ask", "off", "no", "false":
+		m.permissionMode = ""
+		m.addBlock("notice", "Permissions", "Every change and command asks you again.")
 	default:
-		state := "off"
-		if m.autoMode {
-			state = "on"
-		}
-		m.addBlock("notice", "Auto mode", "Currently "+state+". Use /auto on or /auto off.")
+		m.permissionsMenu()
 	}
 	return m, nil
 }
@@ -597,7 +575,7 @@ func (m *model) handleAuto(parts []string) (*model, tea.Cmd) {
 // handleRules handles /rules.
 func (m *model) handleRules(parts []string) (*model, tea.Cmd) {
 	if len(parts) == 1 {
-		m.addBlock("notice", "Approval rules", m.rulesDisplay())
+		m.rulesMenu()
 		return m, nil
 	}
 	if parts[1] == "remove" && len(parts) >= 4 {
@@ -609,12 +587,15 @@ func (m *model) handleRules(parts []string) (*model, tea.Cmd) {
 		return m, nil
 	}
 	if parts[1] == "add" && len(parts) >= 4 {
-		action := "allow"
-		if len(parts) >= 5 {
-			action = parts[4]
+		action, pattern := "allow", parts[3:]
+		if last := pattern[len(pattern)-1]; len(pattern) > 1 && (last == "allow" || last == "deny") {
+			action, pattern = last, pattern[:len(pattern)-1]
 		}
-		m.addRule(parts[2], strings.Join(parts[3:], " "), action)
-		m.addBlock("notice", "Rule added", parts[2]+" → "+action)
+		if err := m.addRule(normalizeTool(parts[2]), strings.Join(pattern, " "), action); err != nil {
+			m.addBlock("notice", "Rule not saved", err.Error())
+		} else {
+			m.addBlock("notice", "Rule added", normalizeTool(parts[2])+" · "+strings.Join(pattern, " ")+" → "+action)
+		}
 		return m, nil
 	}
 	m.addBlock("notice", "Approval rules", "Use /rules to view, /rules add <tool> <pattern> <allow|deny>, /rules remove <tool> <pattern>.")
@@ -623,8 +604,8 @@ func (m *model) handleRules(parts []string) (*model, tea.Cmd) {
 
 // handleFork handles /fork.
 func (m *model) handleFork() (*model, tea.Cmd) {
-	if m.busy {
-		m.status = "Stop or finish the current turn first"
+	if m.busy || m.working {
+		m.waitsForWork("fork")
 		return m, nil
 	}
 	if err := m.saveSession(m.messages); err != nil {
@@ -649,7 +630,7 @@ func (m *model) handleRename(text string) (*model, tea.Cmd) {
 	}
 	if m.sessionPath != "" {
 		metaPath := strings.TrimSuffix(m.sessionPath, ".json") + ".name"
-		writeState(metaPath, []byte(name), false)
+		writeState(metaPath, []byte(name+"\nowner"), false)
 	}
 	m.addBlock("notice", "Session renamed", name)
 	return m, nil
@@ -657,10 +638,18 @@ func (m *model) handleRename(text string) (*model, tea.Cmd) {
 
 // handleTodo handles /todo.
 func (m *model) handleTodo() (*model, tea.Cmd) {
+	// With a plan open, its tasks are the task list.
+	if m.blueprintLocked {
+		m.refreshBoard(context.Background())
+		if m.board.Total > 0 {
+			m.addBlock("notice", "Task list", strings.Join(m.boardView(m.board, max(40, m.width-4)), "\n"))
+			return m, nil
+		}
+	}
 	if data, err := os.ReadFile(filepath.Join(m.stateDir, "todo.md")); err == nil && len(data) > 0 {
 		m.addBlock("notice", "Task list", string(data))
 	} else {
-		m.addBlock("notice", "Task list", "No task list yet. Ask Mr. Code to create one with the todo_list tool.")
+		m.addBlock("notice", "Task list", "No task list yet. Describe what you want built: Mr. Code drafts a plan, and once you approve it, its tasks are the list.")
 	}
 	return m, nil
 }
@@ -669,10 +658,14 @@ func (m *model) handleTodo() (*model, tea.Cmd) {
 func (m *model) handleMemory(text string) (*model, tea.Cmd) {
 	action := strings.TrimSpace(strings.TrimPrefix(text, "/memory"))
 	memFile := filepath.Join(m.stateDir, "memory.md")
-	if action == "" || action == "show" {
+	if action == "" {
+		m.memoryMenu()
+		return m, nil
+	}
+	if action == "show" {
 		data, err := os.ReadFile(memFile)
 		if err != nil || len(data) == 0 {
-			m.addBlock("notice", "Memory", "No project memory yet. Use /memory add <entry> to record a decision.")
+			m.addBlock("notice", "Memory", "No notes for this project yet. /memory add <note> saves one; the model reads your notes every turn.")
 			return m, nil
 		}
 		m.addBlock("notice", "Memory", string(data))
@@ -680,6 +673,10 @@ func (m *model) handleMemory(text string) (*model, tea.Cmd) {
 	}
 	if strings.HasPrefix(action, "add ") {
 		entry := strings.TrimPrefix(action, "add ")
+		if m.launch {
+			m.addBlock("notice", "Memory", "No project is open; notes belong to a project. Open it first, or put guidance for every project in your instructions (/instructions).")
+			return m, nil
+		}
 		f, err := os.OpenFile(memFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 		if err != nil {
 			m.addBlock("notice", "Memory", err.Error())
@@ -687,15 +684,47 @@ func (m *model) handleMemory(text string) (*model, tea.Cmd) {
 		}
 		defer f.Close()
 		fmt.Fprintf(f, "- %s (%s)\n", entry, time.Now().Local().Format("2006-01-02 15:04"))
-		m.addBlock("notice", "Memory saved", entry)
+		m.addBlock("notice", "Memory saved", entry+"\nThe model reads it from the next message on.")
 		return m, nil
 	}
-	m.addBlock("notice", "Memory", "Use /memory show to view, or /memory add <entry> to save.")
+	m.addBlock("notice", "Memory", "/memory shows your notes for this project; /memory add <note> saves one. The model reads them every turn.")
 	return m, nil
 }
 
 // handleSettings handles /settings.
-func (m *model) handleSettings() (*model, tea.Cmd) {
+func (m *model) handleSettings(parts []string) (*model, tea.Cmd) {
+	if len(parts) == 1 {
+		m.settingsMenu()
+		return m, nil
+	}
+	if len(parts) == 3 {
+		if m.busy || m.working {
+			m.waitsForWork("settings")
+			return m, nil
+		}
+		value, err := strconv.Atoi(parts[2])
+		if parts[2] == "default" {
+			if s := findSetting(parts[1]); s != nil {
+				value, err = s.start, nil
+			}
+		}
+		if err == nil {
+			err = setSetting(parts[1], value)
+		}
+		if err == nil {
+			err = saveSettings()
+		}
+		if err != nil {
+			m.addBlock("notice", "Settings", err.Error())
+		} else {
+			m.addBlock("notice", "Settings", fmt.Sprintf("%s = %d, kept for every project.", parts[1], value))
+		}
+		return m, nil
+	}
+	if len(parts) != 1 {
+		m.addBlock("notice", "Settings", "Use /settings to see them all, /settings <name> <value> to change one, /settings <name> default to go back.")
+		return m, nil
+	}
 	info := fmt.Sprintf("Version: %s\nModel: %s\nProvider: %s\nWorkspace: %s\nInline: %t\nGuided: %t", version, m.modelName, m.baseURL, m.root, m.inline, m.guided)
 	if m.sessionPlan != "" {
 		info += "\nBlueprint: locked"
@@ -705,6 +734,7 @@ func (m *model) handleSettings() (*model, tea.Cmd) {
 	if len(rules) > 0 {
 		info += fmt.Sprintf("\nRules: %d saved", len(rules))
 	}
+	info += "\n\nLimits, waits and sizes · /settings <name> <value> · kept in " + settingsPath() + "\n\n" + settingsList()
 	m.addBlock("notice", "Settings", info)
 	return m, nil
 }
@@ -712,6 +742,10 @@ func (m *model) handleSettings() (*model, tea.Cmd) {
 // handleActivity handles /activity.
 func (m *model) handleActivity(text string) (*model, tea.Cmd) {
 	mode := strings.TrimSpace(strings.TrimPrefix(text, "/activity"))
+	if mode == "" {
+		m.activityMenu()
+		return m, nil
+	}
 	switch mode {
 	case "compact", "normal", "full":
 		if m.stateDir != "" {
@@ -727,7 +761,7 @@ func (m *model) handleActivity(text string) (*model, tea.Cmd) {
 	if current == "" {
 		current = "normal"
 	}
-	m.addBlock("notice", "Tool activity", "Mode: "+current+" · /activity compact, normal, or full\nClick a row to expand it. Ctrl+Up/Down selects a row; Ctrl+O expands it.")
+	m.addBlock("notice", "Tool activity", "Mode: "+current+" · /activity to change\nClick a row to expand it. Ctrl+Up/Down selects a row; Ctrl+O expands it.")
 	return m, nil
 }
 
@@ -735,11 +769,12 @@ func (m *model) handleActivity(text string) (*model, tea.Cmd) {
 func (m *model) handleTheme(text string) (*model, tea.Cmd) {
 	name := strings.TrimSpace(strings.TrimPrefix(text, "/theme"))
 	if name == "" {
-		name = "dark"
+		m.themeMenu()
+		return m, nil
 	}
 	message := m.applyTheme(name)
-	if name == m.themeName && m.stateDir != "" {
-		if err := writeState(filepath.Join(m.stateDir, "theme"), []byte(name), false); err != nil {
+	if path := themePath(); name == m.themeName && path != "" {
+		if err := writeState(path, []byte(name), false); err != nil {
 			message += "\nCould not save the preference: " + err.Error()
 		}
 	}
@@ -751,13 +786,14 @@ func (m *model) handleTheme(text string) (*model, tea.Cmd) {
 func (m *model) handleMouse(text string) (*model, tea.Cmd) {
 	switch strings.TrimSpace(strings.TrimPrefix(text, "/mouse")) {
 	case "":
-		m.mouseOn = !m.mouseOn
+		m.mouseMenu()
+		return m, nil
 	case "on":
 		m.mouseOn = true
 	case "off":
 		m.mouseOn = false
 	default:
-		m.addBlock("notice", "Mouse", "Use /mouse on or /mouse off.")
+		m.mouseMenu()
 		return m, nil
 	}
 	if m.stateDir != "" {
@@ -777,13 +813,13 @@ func (m *model) handleMouse(text string) (*model, tea.Cmd) {
 
 // handleTUI handles /tui.
 func (m *model) handleTUI() (*model, tea.Cmd) {
-	m.inline = !m.inline
-	mode := "Fullscreen"
-	if m.inline {
-		mode = "Scrollback"
+	mode := "Scrollback"
+	if startsInline(false, m.stateDir) {
+		mode = "Fullscreen"
 	}
-	if m.stateDir != "" {
-		writeState(filepath.Join(m.stateDir, "tui-mode"), []byte(mode), false)
+	if err := writeState(filepath.Join(m.stateDir, "tui-mode"), []byte(mode), false); err != nil {
+		m.addBlock("notice", "Display mode", "Not changed: "+err.Error())
+		return m, nil
 	}
 	m.addBlock("notice", "Display mode", mode+"\nApplied on next launch.")
 	return m, nil
@@ -791,12 +827,8 @@ func (m *model) handleTUI() (*model, tea.Cmd) {
 
 // handleHelper handles /helper.
 func (m *model) handleHelper(parts []string) (*model, tea.Cmd) {
-	if m.coderModel != "" {
-		m.addBlock("notice", "Orchestra", "Send the task to Main or use /work. Main delegates through the locked blueprint.")
-		return m, nil
-	}
 	if len(parts) < 3 {
-		m.addBlock("notice", "Helper", "Use /helper <model-id> <task> to start a sub-agent for a specific piece of work.")
+		m.addBlock("notice", "Helper", "Use /helper <model-id> <task> to run one request with another model as Main. It works with the same team, plan and proof.")
 		return m, nil
 	}
 	modelID := parts[1]
@@ -811,8 +843,8 @@ func (m *model) handleHelper(parts []string) (*model, tea.Cmd) {
 
 // handleOrchestra handles /orchestra and /specialist.
 func (m *model) handleOrchestra(command, text string, parts []string) (*model, tea.Cmd) {
-	if m.busy || m.workerRunning || m.client == nil {
-		m.addBlock("notice", "Orchestra", "Finish the current turn and connect a provider before changing roles.")
+	if m.busy || m.working || m.client == nil {
+		m.addBlock("notice", "Team", "Finish the current turn and connect a provider before changing roles.")
 		return m, nil
 	}
 	if command == "orchestra" && len(parts) == 1 || command == "specialist" && len(parts) == 2 {
@@ -822,14 +854,14 @@ func (m *model) handleOrchestra(command, text string, parts []string) (*model, t
 	var status string
 	if command == "orchestra" {
 		if len(parts) != 2 {
-			m.addBlock("notice", "Orchestra", "Use /orchestra <coder-model-id> to enable Orchestra, /orchestra off to disable, and /team to see the roles.")
+			m.addBlock("notice", "Team", "Use /orchestra <model-id> to set the Coder, /orchestra off to let Main make the edits, and /team to see the roles.")
 			return m, nil
 		}
 		m.coderModel = parts[1]
-		status = "Main: " + m.modelName + "\nCoder: " + m.coderModel + "\nUse /work after the blueprint is locked."
+		status = "Main: " + m.modelName + "\nCoder: " + m.coderModel + "\nMain plans with you; once you approve a plan, the Coder makes the edits and Mr. Code checks them."
 		if parts[1] == "off" {
 			m.coderModel = ""
-			status = "Orchestra off."
+			status = "Main makes the edits again; no Coder."
 		}
 	} else {
 		if len(parts) != 3 {
@@ -852,35 +884,29 @@ func (m *model) handleOrchestra(command, text string, parts []string) (*model, t
 		m.coderModel, m.specialists = previousCoder, previousSpecialists
 		status = err.Error()
 	}
-	m.addBlock("notice", "Orchestra", status)
+	m.addBlock("notice", "Team", status)
 	return m, nil
 }
 
 // handleAdvisor handles /advisor, /judge, /team.
 func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea.Cmd) {
-	if command == "team" {
-		if len(parts) == 1 && m.client != nil && !m.busy && !m.workerRunning {
-			coder := m.coderModel
-			if coder == "" {
-				coder = "Main handles edits"
-			}
-			m.extensionChoices = []extensionChoice{
-				{name: "Main", detail: m.modelName, action: "/model"},
-				{name: "Coder", detail: coder, action: "/orchestra"},
-				{name: "Add advisor", detail: strings.Join(m.judgeModels, ", "), action: "/advisor"},
-			}
-			for _, name := range slices.Sorted(maps.Keys(m.specialists)) {
-				m.extensionChoices = append(m.extensionChoices, extensionChoice{name: "Specialist " + name, detail: m.specialists[name], action: "/specialist " + name})
-			}
-			if m.coderModel != "" {
-				m.extensionChoices = append(m.extensionChoices, extensionChoice{name: "Use Main for edits", detail: "Remove the dedicated Coder", action: "/orchestra off"})
-			}
-			if len(m.judgeModels) > 0 {
-				m.extensionChoices = append(m.extensionChoices, extensionChoice{name: "Clear advisors", detail: "Remove advisor assignments", action: "/advisor off"})
-			}
-			return m, m.enterPicker(6)
+	if command == "team" && len(parts) == 2 && parts[1] == "solo" {
+		previousCoder, previousJudges, previousSpecialists := m.coderModel, m.judgeModels, m.specialists
+		m.coderModel, m.judgeModels, m.specialists = "", nil, nil
+		if err := m.saveProvider(); err != nil {
+			m.coderModel, m.judgeModels, m.specialists = previousCoder, previousJudges, previousSpecialists
+			m.addBlock("notice", "Team", err.Error())
+		} else {
+			m.addBlock("notice", "Team", m.modelName+" works alone: it plans, edits and runs the checks. /team builds a team again.")
 		}
-		msg := "Worker: " + m.modelName
+		return m, nil
+	}
+	if command == "team" {
+		if len(parts) == 1 && m.client != nil && !m.busy && !m.working {
+			m.teamMenu()
+			return m, nil
+		}
+		msg := "Main: " + m.modelName
 		if m.coderModel != "" {
 			msg = "Folder: " + m.root + "\nMain: " + m.modelName + "\nCoder: " + m.coderModel
 		}
@@ -888,7 +914,7 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 			msg += "\nSpecialist " + name + ": " + m.specialists[name]
 		}
 		if len(m.judgeModels) == 0 {
-			msg += "\nNo advisors active. Use /advisor <model-id> to add one."
+			msg += "\nNo advisors. Add one with /advisor <model-id>: Main then asks it about each task before the edit or the Coder's brief, and after the Coder's work."
 		} else {
 			for _, j := range m.judgeModels {
 				msg += "\nAdvisor: " + j
@@ -897,8 +923,9 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 		m.addBlock("notice", "Team", msg)
 		return m, nil
 	}
-	if m.busy || m.client == nil {
-		m.status = "Stop the current turn or connect a provider first"
+	// Advisors can change while the team works; Main asks whoever is set.
+	if m.client == nil {
+		m.addBlock("notice", "Connect a model first", "The team needs a model: /connect, then /model.")
 		return m, nil
 	}
 	if len(parts) == 1 {
@@ -917,11 +944,11 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 	}
 	modelID := strings.Join(parts[1:], " ")
 	if m.modelName == "" {
-		m.addBlock("notice", "Advisor", "Set a worker model first with /model <id>.")
+		m.addBlock("notice", "Advisor", "Choose the main model first with /model <id>.")
 		return m, nil
 	}
 	if modelID == m.modelName {
-		m.addBlock("notice", "Advisor", "The advisor model must be different from the worker.")
+		m.addBlock("notice", "Advisor", "The advisor model must be different from the main model.")
 		return m, nil
 	}
 	for _, existing := range m.judgeModels {
@@ -945,14 +972,10 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 func (m *model) handleMode(parts []string) (*model, tea.Cmd) {
 	switch {
 	case len(parts) == 1:
-		mode := "Developer"
-		if m.guided {
-			mode = "Guided"
-		}
-		m.addBlock("notice", "Working mode", mode+" · /mode guided or /mode developer")
+		m.modeMenu()
 	case len(parts) == 2 && (parts[1] == "guided" || parts[1] == "developer"):
-		if m.busy {
-			m.status = "Stop or finish the current turn first"
+		if m.busy || m.working {
+			m.waitsForWork("mode")
 			return m, nil
 		}
 		if err := writeState(filepath.Join(m.stateDir, "mode"), []byte(parts[1]), false); err != nil {
@@ -966,31 +989,31 @@ func (m *model) handleMode(parts []string) (*model, tea.Cmd) {
 		}
 		m.addBlock("notice", "Working mode", help)
 	default:
-		m.addBlock("notice", "Working mode", "Use /mode guided or /mode developer.")
+		m.modeMenu()
 	}
 	return m, nil
 }
 
 // handleProof handles /proof, /tasks, /fresh.
 func (m *model) handleProof(command, text string) (*model, tea.Cmd) {
-	if m.busy {
-		m.status = "Stop or finish the current turn first"
+	if command == "fresh" && (m.busy || m.working) {
+		m.waitsForWork("fresh")
 		return m, nil
 	}
 	// The one evaluator: the same answer the header and the cards read.
 	if !m.blueprintLocked {
-		m.addBlock("notice", "Job", "Open · no blueprint is locked; use /plan and approve the card, or /lock to take a snapshot")
+		m.addBlock("notice", "Proof", "No plan is approved yet. Describe what you want and approve the plan, or /lock to take a snapshot.")
 		return m, nil
 	}
 	board, err := m.evaluateSpec(context.Background(), m.readSpec())
 	if err != nil {
-		m.addBlock("notice", "Job", err.Error())
+		m.addBlock("notice", "Proof", err.Error())
 		return m, nil
 	}
 	m.board = board
 	body := strings.TrimSpace(board.Summary() + "\n\n" + board.Details)
 	if command != "fresh" {
-		m.addBlock("notice", "Job", body)
+		m.addBlock("notice", "Proof", body)
 		return m, nil
 	}
 	note := strings.TrimSpace(strings.TrimPrefix(text, "/fresh"))
@@ -1014,8 +1037,12 @@ func (m *model) handleProof(command, text string) (*model, tea.Cmd) {
 
 // handleReview handles /review.
 func (m *model) handleReview() (*model, tea.Cmd) {
-	if m.busy || m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
-		m.status = "Connect a provider and finish the current turn before review"
+	if m.busy || m.working {
+		m.waitsForWork("review")
+		return m, nil
+	}
+	if m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
+		m.addBlock("notice", "Review", "Connect a model first: /connect, then /model.")
 		return m, nil
 	}
 	m.busy = true
@@ -1031,8 +1058,8 @@ func (m *model) handleReview() (*model, tea.Cmd) {
 
 // handleLock handles /lock and /unlock.
 func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
-	if m.busy {
-		m.status = "Stop or finish the current turn first"
+	if m.busy || m.working {
+		m.waitsForWork(command)
 		return m, nil
 	}
 	var err error
@@ -1043,15 +1070,10 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 			return m, nil
 		}
 		defer guard.Close()
-		err = os.Remove(harnessFile(m.root))
-		if err == nil || errors.Is(err, os.ErrNotExist) {
-			err = os.Remove(filepath.Join(m.stateDir, "blueprint.md"))
-			if err == nil || errors.Is(err, os.ErrNotExist) {
-				m.blueprintLocked, m.sessionPlan = false, ""
-				m.board = taskBoard{}
-				m.addBlock("notice", "Blueprint unlocked", "Use /lock to take a new snapshot.")
-				return m, nil
-			}
+		if err = m.closePlan("unlocked by the owner"); err == nil {
+			m.sessionPlan = ""
+			m.addBlock("notice", "Plan unlocked", "It is filed with its proof. Describe the next work, or use /lock to lock a new plan.")
+			return m, nil
 		}
 	} else {
 		names := []string{"REQUIREMENTS.md", "DESIGN.md", "TASKS.md"}
@@ -1077,12 +1099,27 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 				body = []byte(source)
 			}
 		}
-		if err == nil {
+		if err == nil && file == "draft" {
 			err = m.approveSpec(body)
-		}
-		if err == nil {
-			m.addBlock("notice", "Blueprint locked", strings.Join(names, "\n"))
-			return m, nil
+			if err == nil {
+				m.addBlock("notice", "Blueprint locked", fmt.Sprintf("%s\n%s. /work (or just ask) starts the work; each task is ticked when its check passes, and the plan is proven when all pass together.", strings.Join(names, ", "), tasksWord(len(m.readSpec().Tasks))))
+				return m, nil
+			}
+		} else if err == nil {
+			// Files written by hand take the same road as a drafted plan:
+			// the same checks, then the plan card.
+			var draft string
+			if draft, _, err = m.proposedBlueprint(string(body), true); err == nil {
+				if m.sessionPath == "" {
+					err = m.saveSession(m.messages)
+				}
+				if err == nil {
+					err = writeState(m.sessionPath+".draft.md", []byte(draft), false)
+				}
+				if err == nil {
+					return m.runTaskCommand("plan", "/plan review")
+				}
+			}
 		}
 	}
 	m.addBlock("notice", "Blueprint", err.Error())
@@ -1093,29 +1130,32 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 func (m *model) handleProject(text string) (*model, tea.Cmd) {
 	path := strings.TrimSpace(strings.TrimPrefix(text, "/project"))
 	if path == "" {
-		m.addBlock("notice", "Project", m.root+"\n/project <folder> opens a different workspace. /tab new starts another chat here.")
+		m.projectMenu()
 		return m, nil
 	}
-	if m.busy || m.workerRunning {
-		m.status = "Stop or finish the current turn first"
+	if m.busy || m.working {
+		m.waitsForWork("project")
 		return m, nil
 	}
-	if strings.HasPrefix(path, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			path = filepath.Join(home, path[2:])
+	home, _ := os.UserHomeDir()
+	path, err := projectFolder(home, m.root, path)
+	if err != nil {
+		m.addBlock("notice", "Project", err.Error())
+		return m, nil
+	}
+	if path == m.root {
+		m.addBlock("notice", "Project", "That is the project already open. /tab new starts another chat here.")
+		return m, nil
+	}
+	// From the home folder the conversation moves with you, the same as when
+	// Mr. Code opens the project itself. Between projects each keeps its own.
+	if m.launch && hasOwnerWords(m.messages) {
+		name, err := m.carryToProject(path, false)
+		if err != nil {
+			m.addBlock("notice", "Project", "Could not open "+path+": "+err.Error())
+			return m, nil
 		}
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(m.root, path)
-	}
-	path, err := filepath.EvalSymlinks(path)
-	if err != nil || path == m.root {
-		m.addBlock("notice", "Project", "Choose an existing folder outside the current workspace, or use /tab new to keep this workspace.")
-		return m, nil
-	}
-	if info, err := os.Stat(path); err != nil || !info.IsDir() {
-		m.addBlock("notice", "Project", "Choose an existing folder.")
-		return m, nil
+		m.openSession = name
 	}
 	m.nextProject = path
 	return m, tea.Quit
@@ -1123,8 +1163,8 @@ func (m *model) handleProject(text string) (*model, tea.Cmd) {
 
 // handleConnect handles /connect.
 func (m *model) handleConnect(parts []string) (*model, tea.Cmd) {
-	if m.busy || m.checking {
-		m.status = "Wait for the active request before changing the API connection"
+	if m.busy || m.working || m.checking {
+		m.waitsForWork("connect")
 		return m, nil
 	}
 	kind, browser := "custom", false
@@ -1150,13 +1190,22 @@ func (m *model) handleRemember() (*model, tea.Cmd) {
 		m.addBlock("notice", "Provider", "The endpoint and model are saved separately. There is no credential to remember.")
 		return m, nil
 	}
-	_, err := providerKeychain(m.providerCredentialDir(m.baseURL), &providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol})
-	if err != nil {
-		m.addBlock("notice", "Provider", err.Error())
-	} else {
-		m.addBlock("notice", "Provider saved", "This project will reload the credential from the system credential store. Environment credentials take precedence.")
+	return m, m.keepKey()
+}
+
+type keySavedMsg struct{ err error }
+
+// keepKey saves the connected key in the system credential store for every
+// project: under its endpoint, and as the default for a new project.
+func (m *model) keepKey() tea.Cmd {
+	saved := providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol}
+	return func() tea.Msg {
+		_, err := providerKeychain(sharedProviderDir(endpointName(saved.BaseURL)), &saved)
+		if err == nil {
+			_, err = providerKeychain(sharedProviderDir("default"), &saved)
+		}
+		return keySavedMsg{err}
 	}
-	return m, nil
 }
 
 // handleStatus handles /status and /usage.
@@ -1167,8 +1216,11 @@ func (m *model) handleStatus() (*model, tea.Cmd) {
 		host = endpoint.Host
 	}
 	usage := fmt.Sprintf("%d input tokens · %d output tokens reported this run", m.promptTokens, m.outputTokens)
-	if m.hasCost {
-		usage += fmt.Sprintf(" · $%.4f reported cost", m.reportedCost)
+	if cost, est := m.spendLine(); cost != "" {
+		if est {
+			cost += " (estimated from the price list)"
+		}
+		usage += " · spent " + cost
 	}
 	if m.cachedPromptTokens > 0 || m.cacheWriteTokens > 0 {
 		usage += fmt.Sprintf("\nPrompt cache: %d tokens read · %d written this run", m.cachedPromptTokens, m.cacheWriteTokens)
@@ -1201,15 +1253,15 @@ func (m *model) handleHelp() (*model, tea.Cmd) {
 	for _, c := range slashCommands {
 		lines = append(lines, fmt.Sprintf("/%-10s %s", c.Name, c.Description))
 	}
-	m.addBlock("notice", "Commands", strings.Join(lines, "\n")+"\n\nEnter sends · Ctrl+J adds a line · Ctrl+C cancels/quits · PgUp/PgDn scroll · Ctrl+L latest")
+	m.addBlock("notice", "Commands", howItWorks+"\n\n"+strings.Join(lines, "\n")+"\n\nEnter sends · Ctrl+J adds a line · Ctrl+C cancels/quits · PgUp/PgDn scroll · Ctrl+L latest")
 	return m, nil
 }
 
 // handleModel handles /model, /models, /providers.
 func (m *model) handleModel(command string, parts []string) (*model, tea.Cmd) {
 	if command == "providers" || len(parts) == 1 {
-		if m.busy || m.checking {
-			m.status = "Wait for the active request before choosing a model"
+		if m.busy || m.working || m.checking {
+			m.waitsForWork(command)
 			return m, nil
 		}
 		return m, m.enterPicker(1)
@@ -1233,8 +1285,8 @@ func (m *model) handleModel(command string, parts []string) (*model, tea.Cmd) {
 		return m, nil
 	}
 	if len(parts) == 2 && parts[1] != "list" {
-		if m.busy || m.checking {
-			m.status = "Wait for the active request before switching models"
+		if m.busy || m.working || m.checking {
+			m.waitsForWork(command)
 			return m, nil
 		}
 		m.selectModel(parts[1])
@@ -1256,16 +1308,59 @@ func (m *model) handleModel(command string, parts []string) (*model, tea.Cmd) {
 
 // handleSkill handles /skill and /skills.
 func (m *model) handleSkill(parts []string) (*model, tea.Cmd) {
-	browse := len(parts) == 1 || parts[1] == "browse"
-	if len(parts) == 1 {
-		parts = append(parts, "browse")
+	if len(parts) == 1 || parts[1] == "browse" {
+		m.skillsMenu()
+		return m, nil
 	}
 	body, err := m.skills(parts)
 	if err != nil {
 		body = err.Error()
-	} else if browse {
-		return m, m.enterPicker(3)
 	}
 	m.addBlock("notice", "Skills", body)
 	return m, nil
 }
+
+// handleClose files the plan when the owner has judged the tasks no command
+// can check. Checked tasks must have passed the final proof first.
+func (m *model) handleClose() (*model, tea.Cmd) {
+	if m.busy || m.working {
+		m.waitsForWork("close")
+		return m, nil
+	}
+	plan := m.readSpec()
+	if plan.ID == "" {
+		m.addBlock("notice", "Plan", "No plan is open.")
+		return m, nil
+	}
+	board, err := m.evaluateSpec(context.Background(), plan)
+	if err != nil {
+		m.addBlock("notice", "Plan", err.Error())
+		return m, nil
+	}
+	if board.Pending {
+		m.addBlock("notice", "Plan", "Not every check has passed yet: "+board.Summary()+"\nUse /work to continue, or /unlock to file the plan unfinished.")
+		return m, nil
+	}
+	if err := m.closePlan("closed by the owner after judging"); err != nil {
+		m.addBlock("notice", "Plan", err.Error())
+		return m, nil
+	}
+	m.addBlock("notice", "Plan closed", "Filed with its proof and your judgment. Describe the next work whenever you like.")
+	return m, nil
+}
+
+// howItWorks is the journey in five lines, for someone using Mr. Code for the
+// first time.
+const howItWorks = `How it works
+  1. Talk in your own words. Mr. Code reads the project and answers.
+  2. Ask for a change: Mr. Code drafts a plan with tasks and a check for each.
+  3. Approve the plan: /plan review (or say "approve it") opens it, Y approves. The work starts; tasks tick off as their checks pass.
+  4. When every check passes together, the plan is proven and closed.
+  Type while it works: your message reaches it at the next step.
+  Esc stops at any time. /work continues; -c (or /resume) picks up where you left off.
+
+Subagents
+  Mr. Code works as one team on the same plan: Main talks with you and leads;
+  advisors (/advisor) are asked before Main hands work over or accepts it;
+  a Coder (/orchestra) writes the code Main briefs; specialists (/specialist)
+  answer what Main asks them. /team shows who is set. With none set, Main does it all.`

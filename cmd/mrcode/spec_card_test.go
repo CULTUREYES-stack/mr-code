@@ -1,8 +1,10 @@
 package main
 
 import (
+	"github.com/charmbracelet/x/ansi"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -24,34 +26,49 @@ func draftFor(t *testing.T, m *model, body string) {
 	}
 }
 
-const sampleDraft = `Objective: a program that prints the days of the week.
+const sampleDraft = `# Days of the week
 
-Decisions:
+## Requirements
+- **R1** A program prints the days of the week, in order.
+  - WHEN it runs with no argument THEN it prints Monday to Sunday, one per line.
+- **R2** It can start from a given day.
+  - WHEN it runs with "monday" THEN its first line is Tuesday.
+
+## Design
 - One file, no dependency.
 - A slice of strings, printed in order.
 
-Out of scope:
+### Not in this plan
 - Time zones and localisation.
 
-Tasks:
+## Tasks
 - [ ] **1** print the days
+      serves: R1
       needs —
       touches days.go
       scope: keep the list in order
       check: go run . | grep -c Monday
 - [ ] **2** accept a start day
+      serves: R2
       needs 1
       touches days.go main.go
       scope: one printed line
       check: go run . monday | head -1 | grep Tuesday
 `
 
-// TestSpecCard covers 3.1: the owner sees the objective, the decisions, what is
-// out of scope, and every task next to its command.
+// fullPlan wraps tasks in the parts every drafted blueprint has.
+func fullPlan(tasks string) string {
+	tasks = regexp.MustCompile(`(?m)^(- \[ \] \*\*[0-9.]+\*\*.*)$`).ReplaceAllString(tasks, "$1\n      serves: R1")
+	return "# Test plan\n\n## Requirements\n- **R1** The work is done as asked.\n  - WHEN the work ends THEN every task's check passes.\n\n## Design\n- Plain files, nothing else changes.\n\n## Tasks\n" + tasks
+}
+
+// TestSpecCard: the owner sees the whole blueprint: requirements with their
+// criteria, the design, what is not in the plan, and every task with its wires,
+// scope and check.
 func TestSpecCard(t *testing.T) {
 	m := testModel()
 	m.stateDir = t.TempDir()
-	m.width, m.height = 96, 40
+	m.width, m.height = 96, 200
 	draftFor(t, &m, sampleDraft)
 
 	card, err := m.buildSpecCard()
@@ -61,18 +78,11 @@ func TestSpecCard(t *testing.T) {
 	if len(card.Tasks) != 2 {
 		t.Fatalf("card has %d tasks, want 2", len(card.Tasks))
 	}
-	if !strings.Contains(card.Objective, "days of the week") {
-		t.Fatalf("objective = %q", card.Objective)
+	if len(card.Parts.Requirements) != 2 || len(card.Parts.Design) != 2 || len(card.Parts.NotInPlan) != 1 {
+		t.Fatalf("parts = %+v", card.Parts)
 	}
-	if len(card.Decisions) != 2 {
-		t.Fatalf("decisions = %v", card.Decisions)
-	}
-	if len(card.OutOfScope) != 1 {
-		t.Fatalf("out of scope = %v", card.OutOfScope)
-	}
-
 	view := strings.Join(m.specCardView(card, 96), "\n")
-	for _, want := range []string{"Spec ready", "Objective", "Decisions", "Out of scope", "go run . | grep -c Monday", "2 tasks"} {
+	for _, want := range []string{"Approve this plan?", "Requirements", "R1", "WHEN it runs with no argument", "Design", "A slice of strings", "Not in this plan", "serves R2 · needs 1", "scope keep the list in order", "go run . | grep -c Monday", "2 tasks"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("card missing %q:\n%s", want, view)
 		}
@@ -96,14 +106,13 @@ func TestApproveThenStart(t *testing.T) {
 
 	draftFor(t, &m, "newer draft")
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
-	record, found, err := loadHarness(m.root)
-	if err != nil || !found || record.Blueprint != sampleDraft {
-		t.Fatalf("project harness did not keep the reviewed draft: found=%v err=%v", found, err)
-	}
 	reopened := testModel()
-	reopened.root, reopened.stateDir, reopened.projectTrusted = m.root, t.TempDir(), true
-	if notice := reopened.hydrateHarness(); notice != "" || !reopened.blueprintLocked {
-		t.Fatal("a fresh session could not restore the approved blueprint")
+	reopened.root, reopened.stateDir = m.root, m.stateDir
+	if text, _, record, ok := reopened.openPlan(); !ok || text != sampleDraft || record.Project != m.root || record.Name == "" {
+		t.Fatalf("a fresh session could not find the approved plan: ok=%v record=%+v", ok, record)
+	}
+	if _, err := os.Stat(filepath.Join(m.root, ".mrcode")); !os.IsNotExist(err) {
+		t.Fatal("approving wrote into the project folder")
 	}
 	if !m.blueprintLocked {
 		t.Fatal("approving did not lock the spec")
@@ -139,5 +148,131 @@ func TestOwnerSpecCardIsReadable(t *testing.T) {
 	parsed := spec.Parse(string(data)).Tasks
 	if len(parsed) < 20 {
 		t.Fatalf("read %d tasks from the owner's blueprint", len(parsed))
+	}
+}
+
+// The plan card's second answer starts the work with file changes allowed,
+// as in other agents; Esc keeps talking and changes nothing.
+func TestPlanCardCanStartWithEditsAllowed(t *testing.T) {
+	m := testModel()
+	m.stateDir = t.TempDir()
+	m.height = 40
+	draftFor(t, &m, sampleDraft)
+	card, err := m.buildSpecCard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.specCard, m.draftReady, m.specReview = &card, true, true
+	if got := m.planChoices(); strings.Join(got, ",") != "start,edits,talk" {
+		t.Fatalf("answers: %v", got)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.specCard == nil || m.permissionMode != "" {
+		t.Fatal("Esc changed something")
+	}
+	m.specReview = true
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	if m.permissionMode != "edits" || !m.blueprintLocked {
+		t.Fatalf("2 did not approve with edits allowed: mode=%q locked=%v", m.permissionMode, m.blueprintLocked)
+	}
+}
+
+// When work sends a revised plan, the work stops and the plan card opens on
+// it: the owner approves it there, the same card as any plan. The marker the
+// model ends its reply with never reaches the screen.
+func TestRevisedPlanDuringWorkOpensTheCard(t *testing.T) {
+	m := testModel()
+	m.stateDir = t.TempDir()
+	m.width, m.height = 96, 40
+	draftFor(t, &m, sampleDraft)
+	m.blueprintLocked, m.working, m.busy = true, true, true
+	m.addBlock("assistant", "Mr. Code", "The check can never pass on macOS.\nNEEDS_OWNER: approve the revised check.")
+	m.Update(turnDoneMsg{err: errRevisedPlan})
+	if !m.specReview || m.specCard == nil {
+		t.Fatal("the revised plan did not open in the plan card")
+	}
+	if !strings.Contains(m.transcript, "Mr. Code revised the plan") || strings.Contains(m.transcript, "The step failed") {
+		t.Fatalf("the pause did not say why:\n%s", m.transcript)
+	}
+	m.specReview = false
+	if screen := m.View(); strings.Contains(screen, "NEEDS_OWNER") {
+		t.Fatalf("the marker reached the screen:\n%s", screen)
+	}
+}
+
+// A plan taller than the screen says what is below, so tasks under the fold
+// are never taken for missing.
+func TestTallPlanSaysMoreIsBelow(t *testing.T) {
+	m := testModel()
+	m.stateDir = t.TempDir()
+	m.width, m.height = 96, 24
+	draftFor(t, &m, sampleDraft)
+	card, err := m.buildSpecCard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.specCard, m.specReview = &card, true
+	if screen := strings.Join(m.specCardView(card, m.width), "\n"); !strings.Contains(screen, "more lines below · PgDn") {
+		t.Fatalf("no hint of the lines below:\n%s", screen)
+	}
+}
+
+func TestPlanCardKeepsPythonFileNames(t *testing.T) {
+	for in, want := range map[string]string{
+		"tempconv/__init__.py must not import the CLI": "tempconv/__init__.py must not import the CLI",
+		"`tempconv/__init__.py` stays small":           "tempconv/__init__.py stays small",
+		"**Files:** `note.py`":                         "Files: note.py",
+		"this is __very__ important":                   "this is very important",
+	} {
+		if got := plainMarks(in); got != want {
+			t.Errorf("plainMarks(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A check written as a script shows each of its lines on the card.
+func TestPlanCardShowsAScriptCheckLineByLine(t *testing.T) {
+	m := testModel()
+	m.stateDir = t.TempDir()
+	m.width, m.height = 120, 60
+	draftFor(t, &m, "# Count\n\nObjective: count words.\n\n- [ ] **1** Count\n      touches: wc.py\n      scope: count\n      check: sh -e -c '\n[ \"$(python3 wc.py a)\" = 2 ]\ntest -x wc.py\n'\n")
+	card, err := m.buildSpecCard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := ansi.Strip(strings.Join(m.specCardView(card, 120), "\n"))
+	for _, want := range []string{"check sh -e -c '", "  [ \"$(python3 wc.py a)\" = 2 ]", "  test -x wc.py"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("the card lost %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "count words. [") {
+		t.Fatalf("the goal took the script's lines:\n%s", view)
+	}
+}
+
+// A decision that starts with a link stays a decision.
+func TestADecisionWithALinkStaysADecision(t *testing.T) {
+	_, decisions, _ := readSpecSections("# P\n\nObjective: x.\n\nDecisions:\n- [Go docs](https://go.dev) say so.\n\n- [ ] **1** a\n      check: true\n")
+	if len(decisions) != 1 {
+		t.Fatalf("decisions = %q", decisions)
+	}
+}
+
+// A plan approved before the full blueprint still shows on its old card.
+func TestAnOldPlanKeepsItsCard(t *testing.T) {
+	m := testModel()
+	m.stateDir = t.TempDir()
+	m.width, m.height = 96, 200
+	draftFor(t, &m, "Objective: print hello.\n\nDecisions:\n- One file.\n\n- [ ] **1** hello\n      touches: a.go\n      check: go run .\n")
+	card, err := m.buildSpecCard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := strings.Join(m.specCardView(card, 96), "\n")
+	for _, want := range []string{"Goal", "print hello", "Decisions", "One file"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("old card missing %q:\n%s", want, view)
+		}
 	}
 }

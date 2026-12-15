@@ -1,0 +1,113 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// Every library built into a release (for any of its systems) has its license
+// in THIRD_PARTY_NOTICES.txt, taken from the library's own license files.
+// MRCODE_WRITE_NOTICES=1 rewrites the file from the libraries.
+func TestThirdPartyNoticesCoverEveryDependency(t *testing.T) {
+	modules := map[string]bool{}
+	for _, goos := range []string{"darwin", "linux", "windows"} {
+		cmd := exec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{with .Module}}{{.Path}}{{end}}{{end}}", "../...")
+		cmd.Env = append(os.Environ(), "GOOS="+goos)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("go list for %s: %v", goos, err)
+		}
+		for _, path := range strings.Fields(string(out)) {
+			if !strings.HasPrefix(path, "github.com/CULTUREYES-stack/") {
+				modules[path] = true
+			}
+		}
+	}
+	names := make([]string, 0, len(modules))
+	for path := range modules {
+		names = append(names, path)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	b.WriteString("License notices for dependencies included in Mr. Code binaries.\n")
+	for _, path := range names {
+		out, err := exec.Command("go", "list", "-m", "-json", path).Output()
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		var module struct{ Dir string }
+		if err := json.Unmarshal(out, &module); err != nil || module.Dir == "" {
+			t.Fatalf("%s has no local copy; run go mod download", path)
+		}
+		entries, _ := os.ReadDir(module.Dir)
+		found := false
+		for _, entry := range entries {
+			upper := strings.ToUpper(entry.Name())
+			if entry.IsDir() || !(strings.HasPrefix(upper, "LICENSE") || strings.HasPrefix(upper, "LICENCE") || strings.HasPrefix(upper, "COPYING") || strings.HasPrefix(upper, "NOTICE")) {
+				continue
+			}
+			text, err := os.ReadFile(filepath.Join(module.Dir, entry.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.WriteString("\n" + strings.Repeat("=", 72) + "\n\n" + path + " — " + entry.Name() + "\n\n" + strings.TrimSpace(string(text)) + "\n")
+			found = true
+		}
+		if holder, ok := mitWithoutFile[path]; ok && !found {
+			b.WriteString("\n" + strings.Repeat("=", 72) + "\n\n" + path + " — MIT (stated in its README; it ships no license file)\n\n" + strings.ReplaceAll(mitText, "HOLDER", holder) + "\n")
+			found = true
+		}
+		if !found {
+			t.Errorf("%s has no license file", path)
+		}
+	}
+	file := filepath.Join("..", "..", "THIRD_PARTY_NOTICES.txt")
+	if os.Getenv("MRCODE_WRITE_NOTICES") == "1" {
+		if err := os.WriteFile(file, []byte(b.String()), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	current, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range names {
+		if !strings.Contains(string(current), "\n"+path+" — ") {
+			t.Errorf("%s is built in but has no notice; run MRCODE_WRITE_NOTICES=1 go test ./cmd/mrcode -run ThirdPartyNotices", path)
+		}
+	}
+}
+
+// Libraries that state MIT in their README but ship no license file, with the
+// holder the README names.
+var mitWithoutFile = map[string]string{
+	"github.com/mattn/go-localereader": "Yasuhiro Matsumoto",
+}
+
+const mitText = `MIT License
+
+Copyright (c) HOLDER
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.`

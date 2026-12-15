@@ -14,10 +14,12 @@ import (
 type Task struct {
 	ID       string   // "1.1"
 	Name     string   // "Read tasks with wires and scopes"
+	Serves   []string // requirements this task is for
 	Needs    []string // tasks that must be proven before this one starts
 	Touches  []string // areas this task may change
 	Scope    string   // a note on what to get right here
 	Check    string   // the command that proves it
+	Judge    string   // a check written in words: the owner judges it
 	Unproved bool     // a decision that cannot become a command
 }
 
@@ -33,7 +35,7 @@ var (
 	draftFence = regexp.MustCompile("(?m)^[ \\t]*`{3}([^`\\r\\n]*)\\r?$")
 	// A field is written as "check: ..." or "needs 1.2", because the owner
 	// writes the blueprint by hand and should not have to remember punctuation.
-	fieldLine = regexp.MustCompile(`^(needs|touches|scope|check)\s*:?\s*(.*)$`)
+	fieldLine = regexp.MustCompile(`^(serves|needs|touches|scope|check|judge)\s*:?\s*(.*)$`)
 )
 
 // Draft accepts a plain spec or one wrapped in a Markdown text block by the
@@ -79,6 +81,7 @@ func Parse(text string) Spec {
 
 	var current *Task
 	inScope := false
+	lastField := ""
 	flush := func() {
 		if current == nil {
 			return
@@ -91,13 +94,46 @@ func Parse(text string) Spec {
 	}
 
 	fence := false
+	// A check may be a script in a fenced block right under "check:".
+	var script []string
+	scriptFor, indent := (*Task)(nil), ""
+	// A check may also be one shell command whose quote spans lines
+	// (check: sh -c ' … '); it runs to the line that closes the quote.
+	var quoted *Task
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
-		if strings.HasPrefix(line, "```") {
-			fence = !fence
+		if quoted != nil && taskLine.MatchString(line) {
+			quoted = nil // never closed: the plan check below says so
+		}
+		if quoted != nil {
+			quoted.Check += "\n" + strings.TrimRight(raw, " \t")
+			if !openQuote(quoted.Check) {
+				quoted = nil
+			}
 			continue
 		}
-		if fence || line == "" {
+		if strings.HasPrefix(line, "```") {
+			fence = !fence
+			if fence && current != nil && current.Check == "" && lastField == "check" {
+				scriptFor, script = current, nil
+				indent = raw[:len(raw)-len(strings.TrimLeft(raw, " \t"))]
+			} else if !fence && scriptFor != nil {
+				scriptFor.Check = strings.TrimSpace(strings.Join(script, "\n"))
+				scriptFor = nil
+			}
+			continue
+		}
+		if fence {
+			if scriptFor != nil {
+				if indent == "\x00" {
+					// Opened inline: the first line sets the block's indent.
+					indent = raw[:len(raw)-len(strings.TrimLeft(raw, " \t"))]
+				}
+				script = append(script, strings.TrimRight(strings.TrimPrefix(raw, indent), " \t"))
+			}
+			continue
+		}
+		if line == "" {
 			continue
 		}
 		if m := taskLine.FindStringSubmatch(line); m != nil {
@@ -105,6 +141,7 @@ func Parse(text string) Spec {
 			// "**1** name" has no name inside the bold; a name may follow it.
 			rest := strings.TrimSpace(strings.TrimPrefix(line, m[0]))
 			current = &Task{ID: m[1], Name: strings.TrimSpace(m[2])}
+			lastField = ""
 			if current.Name == "" {
 				current.Name = rest
 			}
@@ -117,7 +154,10 @@ func Parse(text string) Spec {
 		if m := fieldLine.FindStringSubmatch(line); m != nil {
 			value := strings.TrimSpace(m[2])
 			inScope = m[1] == "scope"
+			lastField = m[1]
 			switch m[1] {
+			case "serves":
+				current.Serves = append(current.Serves, requirementID.FindAllString(value, -1)...)
 			case "needs":
 				// "needs —" means the task has no wire.
 				if value == "" || value == "—" || value == "-" {
@@ -142,7 +182,18 @@ func Parse(text string) Spec {
 			case "scope":
 				current.Scope = value
 			case "check":
+				// "check: ```" opens the script block on the same line, the way
+				// models often write it; the block runs to the closing fence.
+				if strings.HasPrefix(value, "```") && !strings.Contains(strings.TrimPrefix(value, "```"), "```") {
+					fence, scriptFor, script, indent = true, current, nil, "\x00"
+					break
+				}
 				current.Check = cleanCheck(value)
+				if openQuote(current.Check) {
+					current.Check, quoted = value, current
+				}
+			case "judge":
+				current.Judge = value
 			}
 			continue
 		}
@@ -261,14 +312,14 @@ func isTaskID(word string) bool {
 	if word == "" {
 		return false
 	}
-	dot := false
-	for _, r := range word {
-		switch {
-		case r >= '0' && r <= '9':
-		case r == '.' && !dot:
-			dot = true
-		default:
+	for _, part := range strings.Split(word, ".") {
+		if part == "" {
 			return false
+		}
+		for _, r := range part {
+			if r < '0' || r > '9' {
+				return false
+			}
 		}
 	}
 	return true
@@ -288,99 +339,46 @@ func pathMatches(touched, changed string) bool {
 	return strings.HasPrefix(changed, touched+"/")
 }
 
-// Next returns the first task that may begin: not proven, and everything it
-// stands on already proven. Tasks come in spec order, so the owner's own
-// sequence is the order of work.
-func (s Spec) Next(proven map[string]bool) (string, bool) {
-	for _, t := range s.Tasks {
-		if proven[t.ID] {
-			continue
-		}
-		ready := true
-		for _, need := range t.Needs {
-			if !proven[need] {
-				ready = false
-				break
-			}
-		}
-		if ready {
-			return t.ID, true
-		}
-	}
-	return "", false
-}
-
-// Refuse reports why a task may not start, or "" when it may. The reason names
-// the tasks it is still waiting for, so a refusal always explains itself.
-func (s Spec) Refuse(id string, proven map[string]bool) string {
-	t, ok := s.Task(id)
-	if !ok {
-		return "task " + id + " is not in the spec"
-	}
-	var waiting []string
-	for _, need := range t.Needs {
-		if !proven[need] {
-			waiting = append(waiting, need)
-		}
-	}
-	if len(waiting) == 0 {
-		return ""
-	}
-	reason := "task " + id + " waits for "
-	for i, w := range waiting {
-		if i > 0 {
-			reason += ", "
-		}
-		reason += w
-	}
-	return reason + " to be proven"
-}
-
-// OpenAt reports what still blocks a task from closing: everything it stands on
-// that has not passed, and the task itself. Empty means the task may close.
-// Cumulative proof lives here: task n cannot close while an earlier task in its
-// chain is failing, whatever its own result says.
-func (s Spec) OpenAt(id string, passed map[string]bool) []string {
-	var open []string
-	for _, need := range s.Standing(id) {
-		if !passed[need] {
-			open = append(open, need)
-		}
-	}
-	if !passed[id] {
-		open = append(open, id)
-	}
-	return open
-}
-
 // cleanCheck turns a written check into a command that can actually run. Models
 // write real prose inside "check:", with backticks and sentences around it. The
 // owner still reads the same line; the engine needs the command in it.
+// openQuote reports a shell command whose quote is not closed yet.
+func openQuote(command string) bool {
+	var quote rune
+	escaped, comment := false, false
+	previous := ' '
+	for _, r := range command {
+		if comment {
+			comment = r != '\n'
+			previous = r
+			continue
+		}
+		switch {
+		case escaped:
+			escaped = false
+		case quote == 0 && r == '#' && (previous == ' ' || previous == '\t' || previous == '\n' || previous == ';'):
+			comment = true // a shell comment: "# don't" opens nothing
+		case r == '\\' && quote != '\'':
+			escaped = true
+		case quote == 0 && (r == '\'' || r == '"'):
+			quote = r
+		case r == quote:
+			quote = 0
+		}
+		previous = r
+	}
+	return quote != 0
+}
+
 func cleanCheck(value string) string {
 	value = strings.TrimSpace(value)
-	if value == "" {
-		return ""
-	}
-	// A command in backticks is the command.
+	// "Run `go test ./...` and see it pass": the first backticked span is the
+	// command. The rule looks only at the text, so a plan reads the same on
+	// every machine; the card shows the exact command before approval.
 	if at := strings.Index(value, "`"); at >= 0 {
-		if end := strings.Index(value[at+1:], "`"); end >= 0 {
-			value = value[at+1 : at+1+end]
+		if end := strings.Index(value[at+1:], "`"); end > 0 {
+			return strings.TrimSpace(value[at+1 : at+1+end])
 		}
-	}
-	value = strings.TrimSpace(value)
-	// Prose that begins with a known runner is kept; anything else is not a
-	// command and is left as written, so the task is marked unproved rather than
-	// silently given something that cannot run.
-	first := strings.Fields(value)
-	if len(first) == 0 {
-		return ""
-	}
-	switch first[0] {
-	case "go", "make", "npm", "pnpm", "yarn", "npx", "cargo", "python", "python3",
-		"pytest", "node", "deno", "bun", "rustc", "javac", "java", "mvn", "gradle",
-		"dotnet", "ruby", "php", "swift", "gcc", "clang", "cc", "sh", "bash", "zsh",
-		"test", "true", "false", "grep", "curl", "git", "docker":
-		return value
 	}
 	return value
 }
@@ -409,6 +407,13 @@ func (s Spec) Validate() error {
 		ids[task.ID] = true
 	}
 	for _, task := range s.Tasks {
+		// A fence left in a check means its block was never closed or read.
+		if strings.Contains(task.Check, "```") {
+			return fmt.Errorf("task %s's check still holds a ``` fence; write the command on the check: line, or as a script in a ``` block that is closed", task.ID)
+		}
+		if openQuote(task.Check) {
+			return fmt.Errorf("task %s's check opens a quote that never closes; close it, or write the script in a ``` block", task.ID)
+		}
 		for _, need := range task.Needs {
 			if !ids[need] {
 				return fmt.Errorf("task %s depends on missing task %s", task.ID, need)

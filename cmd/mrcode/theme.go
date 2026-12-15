@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -9,16 +11,20 @@ import (
 type theme struct {
 	name                            string
 	accent, muted, border, add, del lipgloss.Color
-	warning                         lipgloss.Color
+	warning, tool                   lipgloss.Color
 }
 
+// The accent is CULTUREYES violet. On a dark terminal its text is a lighter
+// tint of it (#A07CFB, 5.4:1), since #7D39FA itself is 3.0:1 there; on a light
+// one it is #7D39FA (5.5:1). Errors and deleted lines are a soft red, never
+// violet. Tool names have their own calm color.
 var themes = []theme{
-	{"dark", "#71AFFF", "#A2ABB5", "#58636F", "#91C0A5", "#7D39FA", "#DDB47E"},
-	{"light", "#155AB7", "#536170", "#83919E", "#27664A", "#7D39FA", "#80520F"},
-	{"monokai", "#BED293", "#AAA89A", "#686855", "#B2CB84", "#7D39FA", "#DDB182"},
-	{"ocean", "#8ABDE0", "#9CAFC1", "#526B80", "#86C6B0", "#7D39FA", "#DFC08A"},
-	{"nord", "#88C0D0", "#4C566A", "#3B4252", "#8FBCBB", "#B48EAD", "#D8DEE9"},
-	{"cyber", "#00FFA3", "#4A4A4A", "#1A1A1A", "#FF00FF", "#00FFFF", "#FFFFFF"},
+	{"dark", "#A07CFB", "#A2ABB5", "#58636F", "#91C0A5", "#E06C75", "#DDB47E", "#7FB3C8"},
+	{"light", "#7D39FA", "#536170", "#83919E", "#27664A", "#C2414B", "#80520F", "#2F6F86"},
+	{"monokai", "#BED293", "#AAA89A", "#686855", "#B2CB84", "#F2777A", "#DDB182", "#8FC6D4"},
+	{"ocean", "#8ABDE0", "#9CAFC1", "#526B80", "#86C6B0", "#E06C75", "#DFC08A", "#9FD3D8"},
+	{"nord", "#88C0D0", "#8F9BB3", "#4C566A", "#A3BE8C", "#BF616A", "#EBCB8B", "#81A1C1"},
+	{"cyber", "#00FFA3", "#8A8A8A", "#3A3A3A", "#7CFF6B", "#FF5F87", "#FFD75F", "#00D7FF"},
 }
 
 var (
@@ -32,7 +38,17 @@ var (
 	errorStyle, successStyle        lipgloss.Style
 	borderStyle, warningStyle       lipgloss.Style
 	accentStyle, accentBold         lipgloss.Style
+	toolStyle                       lipgloss.Style
 )
+
+// themePath keeps the owner's chosen look for every project.
+func themePath() string {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(config, "mrcode", "theme")
+}
 
 func init() {
 	m := model{}
@@ -55,6 +71,7 @@ func (m *model) applyTheme(name string) string {
 		borderStyle = lipgloss.NewStyle().Foreground(t.border)
 		accentStyle = lipgloss.NewStyle().Foreground(t.accent)
 		accentBold = accentStyle.Bold(true)
+		toolStyle = lipgloss.NewStyle().Foreground(t.tool)
 		diffAddStyle, diffDelStyle = successStyle, errorStyle
 		tabActive, tabInactive = accentBold, mutedStyle
 		reversedStyle = lipgloss.NewStyle().Reverse(true)

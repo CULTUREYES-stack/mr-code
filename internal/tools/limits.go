@@ -1,0 +1,26 @@
+package tools
+
+// Limits are the sizes and waits the tools work within. Each one is a setting
+// the owner changes with /settings; these are the starting values.
+var Limits = struct {
+	// ReadKB is the most of a file one read_file result holds; a longer file
+	// is read in parts.
+	ReadKB int
+	// FileKB is the largest file read_file opens.
+	FileKB int
+	// EditKB is the largest file an edit rewrites.
+	EditKB int
+	// CommandKB is how much of a command's output is kept.
+	CommandKB int
+	// ListShown is how many paths a listing shows before it groups by folder.
+	ListShown int
+	// SearchMatches and SearchKB bound one search result.
+	SearchMatches, SearchKB int
+	// WebKB and WebSeconds bound one web fetch.
+	WebKB, WebSeconds int
+	// LSPSeconds is how long a language server may take to answer.
+	LSPSeconds int
+	// CheckpointDays is how long undo keeps a step; CheckpointFileMB is the
+	// largest file a checkpoint stores (a bigger one is named, not stored).
+	CheckpointDays, CheckpointFileMB int
+}{CheckpointDays: 7, CheckpointFileMB: 20, ReadKB: 64, FileKB: 4096, EditKB: 2048, CommandKB: 64, ListShown: 400, SearchMatches: 200, SearchKB: 64, WebKB: 1024, WebSeconds: 30, LSPSeconds: 60}

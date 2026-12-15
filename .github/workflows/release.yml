@@ -5,33 +5,22 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  # Every system must pass on the tagged commit; these jobs hold no
+  # publishing credentials.
   test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - run: go test -race ./...
-      - run: go vet ./...
-      - run: go build ./cmd/mrcode
-      # The product must be able to check itself before it can be released. This
-      # runs the real binary through start, turn, write, command and session, so
-      # a build that only compiles cannot reach the owner.
-      - name: The product checks itself
-        run: |
-          go build -o /tmp/mrcode ./cmd/mrcode
-          /tmp/mrcode verify || {
-            echo "::error::Mr. Code failed its own verification. Not releasing."
-            exit 1
-          }
+    uses: ./.github/workflows/ci.yml
 
   release:
     needs: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      # Empty until the owner adds an npm token; then the release publishes.
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,3 +34,18 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # One formula and one npm package, filled from this release's checksums.
+      - name: Package for Homebrew and npm
+        run: |
+          scripts/package.sh "${GITHUB_REF_NAME}" dist
+          gh release upload "${GITHUB_REF_NAME}" dist/mrcode.rb --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          registry-url: https://registry.npmjs.org
+      # Publishes only when the owner has added an npm token to the repository.
+      - name: Publish to npm
+        if: env.NODE_AUTH_TOKEN != ''
+        run: npm publish ./dist/npm --access public

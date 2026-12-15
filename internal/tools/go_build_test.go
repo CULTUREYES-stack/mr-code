@@ -26,8 +26,8 @@ func TestBuildsRunInsideTheSandbox(t *testing.T) {
 		t.Skip("go is not installed")
 	}
 	p := &Project{Root: dir, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
-	r, err := p.RunCommand(context.Background(), "go build ./... && echo BUILT", 90*time.Second)
-	if err != nil || !strings.Contains(r.Content, "BUILT") {
+	r, err := p.RunCommand(context.Background(), "go build ./...", 90*time.Second)
+	if err != nil || !strings.Contains(r.Content, "(exit 0)") {
 		t.Fatalf("a build failed inside the sandbox:\n%s\n%v", r.Content, err)
 	}
 }

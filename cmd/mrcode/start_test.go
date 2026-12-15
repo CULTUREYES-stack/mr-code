@@ -18,7 +18,7 @@ func TestStartCommand(t *testing.T) {
 	if !strings.Contains(out, "model") || !strings.Contains(out, "/connect") {
 		t.Fatalf("start does not name the missing model and its fix:\n%s", out)
 	}
-	if !strings.Contains(out, "/plan") {
+	if !strings.Contains(out, "describe what you want") {
 		t.Fatalf("start does not point at planning:\n%s", out)
 	}
 
@@ -42,7 +42,7 @@ func TestStartPointsAtTheCard(t *testing.T) {
 	if !strings.Contains(out, "waiting for your approval") {
 		t.Fatalf("start did not name the waiting draft:\n%s", out)
 	}
-	if !strings.Contains(out, "[Y]") {
+	if !strings.Contains(out, "/plan review") || !strings.Contains(out, "Y approves") {
 		t.Fatalf("start did not point at the card:\n%s", out)
 	}
 }

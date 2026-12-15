@@ -16,8 +16,14 @@ type logEntry struct {
 
 var logPath string
 
+// logMB<<20 is the size at which the log starts over; the previous one is
+// kept as mrcode.log.1, so at most two exist.
+
 func openLog(dir string) error {
 	logPath = filepath.Join(dir, "mrcode.log")
+	if info, err := os.Stat(logPath); err == nil && info.Size() > int64(logMB)<<20 {
+		_ = os.Rename(logPath, logPath+".1")
+	}
 	return os.MkdirAll(dir, 0700)
 }
 

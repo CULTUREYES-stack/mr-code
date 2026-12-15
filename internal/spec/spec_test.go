@@ -2,6 +2,7 @@ package spec
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -169,5 +170,59 @@ func TestModelScopeLabelKeepsTheActualFilename(t *testing.T) {
 	task, ok := spec.Task("1")
 	if !ok || len(task.Touches) != 1 || !task.AllowsPath("greeting.txt") || task.AllowsPath("other.txt") {
 		t.Fatalf("the approved file scope was misread: %+v", task)
+	}
+}
+
+// A check may be a script in a fenced block right under "check:"; a fence
+// elsewhere is still not a check.
+func TestCheckCanBeAScriptBlock(t *testing.T) {
+	s := Parse("# x\n\n- [ ] **1** build\n      touches: a.py\n      scope: s\n      check:\n      ```sh\n      python3 a.py\n      test -f out\n      ```\n- [ ] **2** docs\n      touches: README.md\n      ```\n      not a check\n      ```\n")
+	if got := s.Tasks[0].Check; got != "python3 a.py\ntest -f out" {
+		t.Fatalf("script check = %q", got)
+	}
+	if s.Tasks[1].Check != "" {
+		t.Fatalf("a fence that is not under check: became one: %q", s.Tasks[1].Check)
+	}
+}
+
+// A script block opened on the check line itself is read whole, as it is
+// opened under it; a fence that never closes fails validation.
+func TestCheckBlockOpenedOnTheCheckLine(t *testing.T) {
+	plan := "# p\n\n- [ ] **1** count\n      touches: note.py\n      check: ```\n             python3 -m unittest -q\n             test \"$(echo 1 | wc -l | tr -d ' ')\" = 1\n             ```\n- [ ] **2** next\n      check: true\n"
+	s := Parse(plan)
+	if len(s.Tasks) != 2 || s.Tasks[0].Check != "python3 -m unittest -q\ntest \"$(echo 1 | wc -l | tr -d ' ')\" = 1" || s.Tasks[1].Check != "true" {
+		t.Fatalf("%+v", s.Tasks)
+	}
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	stray := Spec{Tasks: []Task{{ID: "1", Check: "```"}}}
+	if err := stray.Validate(); err == nil || !strings.Contains(err.Error(), "fence") {
+		t.Fatalf("a lone fence passed validation: %v", err)
+	}
+}
+
+// A check written as one command whose quote spans lines is read to the
+// closing quote; a quote that never closes fails validation.
+func TestCheckWithAQuoteOverSeveralLines(t *testing.T) {
+	plan := "# p\n\n- [ ] **1** count\n      touches: wc.py\n      check: sh -e -c '\nprintf \"a b\\n\" > /tmp/in\n[ \"$(python3 wc.py /tmp/in)\" = \"2\" ]\n'\n- [ ] **2** next\n      check: true\n"
+	s := Parse(plan)
+	want := "sh -e -c '\nprintf \"a b\\n\" > /tmp/in\n[ \"$(python3 wc.py /tmp/in)\" = \"2\" ]\n'"
+	if len(s.Tasks) != 2 || s.Tasks[0].Check != want || s.Tasks[1].Check != "true" {
+		t.Fatalf("%+v", s.Tasks)
+	}
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	commented := Parse("# p\n\n- [ ] **1** a\n      check: ```\n      # don't cache\n      true\n      ```\n")
+	if err := commented.Validate(); err != nil || commented.Tasks[0].Check != "# don't cache\ntrue" {
+		t.Fatalf("a comment's apostrophe broke the check: %v %q", err, commented.Tasks[0].Check)
+	}
+	broken := Parse("# p\n\n- [ ] **1** a\n      check: sh -c 'echo\n- [ ] **2** b\n      check: true\n")
+	if len(broken.Tasks) != 2 {
+		t.Fatalf("an open quote swallowed the next task: %+v", broken.Tasks)
+	}
+	if err := broken.Validate(); err == nil || !strings.Contains(err.Error(), "quote") {
+		t.Fatalf("an open quote passed validation: %v", err)
 	}
 }

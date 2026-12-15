@@ -23,14 +23,14 @@ func (m *model) boardView(b taskBoard, width int) []string {
 	// Title shows proven count with a clear status.
 	var status string
 	switch {
-	case b.Proven == b.Total:
-		status = successStyle.Render("all verified")
-	case b.Proven > 0:
-		status = warningStyle.Render(fmt.Sprintf("%d/%d verified", b.Proven, b.Total))
+	case b.Proven > 0 && !b.Pending:
+		status = successStyle.Render(b.Count())
+	case b.Built > 0:
+		status = warningStyle.Render(b.Count())
 	default:
-		status = dimStyle.Render(fmt.Sprintf("0/%d verified", b.Total))
+		status = dimStyle.Render(b.Count())
 	}
-	title := "  " + accentBold.Render("tasks") + dimStyle.Render("  " + status)
+	title := "  " + accentBold.Render("tasks") + dimStyle.Render("  "+status)
 	if b.Next != "" && b.Pending {
 		title += dimStyle.Render("  · next: " + b.Next)
 	}
@@ -46,26 +46,7 @@ func (m *model) boardView(b taskBoard, width int) []string {
 // cardRow is one task card. Each state owns its symbol and colour, so the owner
 // reads the job at a glance without typing anything.
 func (m *model) cardRow(row taskRow, width int) []string {
-	var symbol string
-	var style lipgloss.Style
-	switch row.State {
-	case "proven":
-		symbol, style = "✓", successStyle
-	case "failed":
-		symbol, style = "✗", errorStyle
-	case "stale", "blocked":
-		symbol, style = "!", warningStyle
-	case "pending":
-		// The active task moves, so the owner sees the work is alive without
-		// reading a word.
-		symbol, style = m.pulse(), accentStyle
-	case "waiting":
-		symbol, style = "○", dimStyle
-	case "unproved":
-		symbol, style = "?", warningStyle
-	default:
-		symbol, style = "·", dimStyle
-	}
+	symbol, style := m.rowMark(row)
 	name := row.Name
 	if row.State == "proven" {
 		// Done is struck through, so the eye skips it.
@@ -73,24 +54,108 @@ func (m *model) cardRow(row taskRow, width int) []string {
 	}
 	line := " " + style.Render(symbol) + " " + dimStyle.Render("["+row.ID+"]") + " " + style.Render(name)
 	lines := []string{ansi.Truncate(line, width, "…")}
+	return m.cardDetails(row, width, lines)
+}
 
+// rowMark is each state's symbol and colour, shared by the card and the list.
+func (m *model) rowMark(row taskRow) (string, lipgloss.Style) {
+	var symbol string
+	var style lipgloss.Style
 	switch row.State {
-	case "pending":
+	case "proven":
+		symbol, style = "✓", successStyle
+	case "built":
+		symbol, style = "✓", dimStyle
+	case "aside", "reopened":
+		symbol, style = "!", warningStyle
+	case "open":
+		// The active task moves, so the owner sees the work is alive without
+		// reading a word.
+		symbol, style = m.pulse(), accentStyle
+	case "waiting":
+		symbol, style = "○", dimStyle
+	case "judged":
+		symbol, style = "?", warningStyle
+	default:
+		symbol, style = "·", dimStyle
+	}
+	if row.State == "reopened" {
+		symbol = m.pulse()
+	}
+	return symbol, style
+}
+
+// taskLines is the plan's task list above the composer, the way coding agents
+// show their to-do list: one line a task, ticked when it is built, the one in
+// hand moving. Built tasks at the top fold into one line when space is short.
+func (m *model) taskLines(b taskBoard, width, limit int) []string {
+	if b.Total == 0 {
+		return nil
+	}
+	head := "  " + accentBold.Render("tasks") + dimStyle.Render(" · "+b.Count())
+	if b.FinalDue {
+		head += dimStyle.Render(" · final proof next")
+	}
+	rows := b.Rows
+	var lines []string
+	folded := 0
+	for len(rows) > limit && folded < len(rows) && (rows[folded].State == "built" || rows[folded].State == "proven") {
+		folded++
+	}
+	if folded > 0 {
+		lines = append(lines, dimStyle.Render(fmt.Sprintf("   ✓ %d built", folded)))
+	}
+	for i, row := range rows[folded:] {
+		if len(lines) >= limit {
+			lines = append(lines, dimStyle.Render(fmt.Sprintf("   … %d more · /todo shows all", len(rows)-folded-i)))
+			break
+		}
+		symbol, style := m.rowMark(row)
+		name := row.Name
+		if row.State == "built" || row.State == "proven" {
+			name = strike(name)
+		}
+		line := "   " + style.Render(symbol) + " " + style.Render(row.ID+". "+name)
+		switch row.State {
+		case "aside":
+			line += dimStyle.Render(" · set aside")
+		case "reopened":
+			line += dimStyle.Render(" · mending")
+		case "judged":
+			line += dimStyle.Render(" · you judge")
+		}
+		if (row.State == "open" || row.State == "reopened") && row.Tries > 0 {
+			line += dimStyle.Render(fmt.Sprintf(" · try %d of %d", row.Tries+1, maxTries))
+		}
+		lines = append(lines, ansi.Truncate(line, width, "…"))
+	}
+	return append([]string{head}, lines...)
+}
+
+// cardDetails adds the lines under a task card that its state calls for.
+func (m *model) cardDetails(row taskRow, width int, lines []string) []string {
+	switch row.State {
+	case "open", "reopened":
+		if row.State == "reopened" {
+			lines = append(lines, warningStyle.Render("    ⚠ passed before and broke; mending it"))
+		}
 		if row.Note != "" {
 			lines = append(lines, dimStyle.Render("    ▸ "+wrapOne(row.Note, width-6)))
+		}
+		if row.Tries > 0 {
+			lines = append(lines, dimStyle.Render(fmt.Sprintf("    try %d of %d", row.Tries+1, maxTries)))
 		}
 		if m.busy {
 			lines = append(lines, dimStyle.Render("    status: running"))
 		}
-	case "waiting":
-	case "stale", "blocked":
-		lines = append(lines, warningStyle.Render("    ⚠ stale: the code changed after this passed"))
-	case "unproved":
+	case "aside":
+		lines = append(lines, warningStyle.Render(fmt.Sprintf("    ⚠ set aside after %d tries; back in the final proof", row.Tries)))
+	case "judged":
 		lines = append(lines, dimStyle.Render("    ⚪ no command: the owner judges this one"))
 	}
-	// Only the task in hand shows its command. A proven task already proved it,
+	// Only the task in hand shows its command. A built task already proved it,
 	// and repeating twelve commands makes the board taller than the work.
-	if row.Check != "" && (row.State == "pending" || row.State == "failed") {
+	if row.Check != "" && (row.State == "open" || row.State == "reopened") {
 		lines = append(lines, dimStyle.Render("    $ "+wrapOne(row.Check, width-8)))
 	}
 	return lines

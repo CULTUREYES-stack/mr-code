@@ -10,7 +10,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -28,11 +31,73 @@ const (
 )
 
 type Client struct {
-	cfg         Config
-	idleTimeout time.Duration
+	cfg Config
+	// caps are output limits a provider named for a model.
+	capsMu sync.Mutex
+	caps   map[string]int
 }
 
-var errProviderIdle = fmt.Errorf("%w: the provider stopped responding; retry or choose another model with /model", provider.ErrTransient)
+// defaultOutputCap is the output room asked for until the provider names a
+// model's real limit; replies stream, so a large room costs nothing unused.
+// It is the max_output_tokens setting.
+var DefaultOutputCap = 64000
+
+func (c *Client) outputCap(model string) int {
+	c.capsMu.Lock()
+	defer c.capsMu.Unlock()
+	if cap, ok := c.caps[model]; ok {
+		return cap
+	}
+	return DefaultOutputCap
+}
+
+func (c *Client) setOutputCap(model string, cap int) {
+	c.capsMu.Lock()
+	defer c.capsMu.Unlock()
+	if c.caps == nil {
+		c.caps = map[string]int{}
+	}
+	c.caps[model] = cap
+}
+
+// outputCapFrom reads the limit from a refusal like "max_tokens: 64000 >
+// 32000, which is the maximum allowed number of output tokens".
+func outputCapFrom(message string) int {
+	if !strings.Contains(message, "max_tokens") {
+		return 0
+	}
+	match := regexp.MustCompile(`>\s*(\d+)`).FindStringSubmatch(message)
+	if match == nil {
+		match = regexp.MustCompile(`(?i)maximum[^0-9]{0,40}(\d+)`).FindStringSubmatch(message)
+	}
+	if match == nil {
+		return 0
+	}
+	cap, _ := strconv.Atoi(match[1])
+	return cap
+}
+
+// busyStatus is a refusal that passes: too many requests, a timeout, a
+// server error or an overload.
+func busyStatus(code int) bool {
+	switch code {
+	case 408, 425, 429, 500, 502, 503, 504, 529:
+		return true
+	}
+	return false
+}
+
+// retryAfter reads the provider's wait, in seconds or as a date.
+func retryAfter(value string) time.Duration {
+	value = strings.TrimSpace(value)
+	if seconds, err := strconv.Atoi(value); err == nil && seconds >= 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return max(0, time.Until(at))
+	}
+	return 0
+}
 
 type Model struct {
 	ID            string `json:"id"`
@@ -43,6 +108,9 @@ type Model struct {
 		Prompt     json.Number `json:"prompt"`
 		Completion json.Number `json:"completion"`
 	} `json:"pricing"`
+	Architecture struct {
+		InputModalities []string `json:"input_modalities"`
+	} `json:"architecture"`
 }
 
 func New(cfg Config) (*Client, error) {
@@ -65,7 +133,9 @@ func New(cfg Config) (*Client, error) {
 		(endpoint.Scheme != "https" && (endpoint.Scheme != "http" || (cfg.APIKey != "" && endpoint.Hostname() != "localhost" && endpoint.Hostname() != "127.0.0.1" && endpoint.Hostname() != "::1"))) {
 		return nil, errors.New("enter a valid HTTPS API base URL (HTTP with a key is supported only on localhost)")
 	}
-	return &Client{cfg: cfg, idleTimeout: 45 * time.Second}, nil
+	// No silence cut: a model may think for minutes. The screen shows the
+	// silence after a minute and the owner stops it with Esc.
+	return &Client{cfg: cfg}, nil
 }
 
 func (c *Client) Models(ctx context.Context) ([]Model, error) {
@@ -137,6 +207,15 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 			if msg.Content != "" || len(msg.ToolCalls) == 0 {
 				wire["content"] = msg.Content
 			}
+			if len(msg.Images) > 0 {
+				parts := []any{map[string]any{"type": "text", "text": msg.Content}}
+				for _, path := range msg.Images {
+					if media, data, err := provider.ImageData(path); err == nil {
+						parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:" + media + ";base64," + data}})
+					}
+				}
+				wire["content"] = parts
+			}
 			if msg.ToolCallID != "" {
 				wire["tool_call_id"] = msg.ToolCallID
 			}
@@ -179,15 +258,6 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
 	c.authorize(httpReq)
-	idle := c.idleTimeout
-	if req.WaitForModel {
-		idle = 0
-	}
-	var timer *time.Timer
-	if idle > 0 {
-		timer = time.AfterFunc(idle, func() { cancel(errProviderIdle) })
-		defer timer.Stop()
-	}
 	resp, err := c.cfg.Client.Do(httpReq)
 	if err != nil {
 		if cause := context.Cause(requestCtx); cause != nil {
@@ -207,9 +277,18 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 		if c.cfg.APIKey != "" {
 			message = strings.ReplaceAll(message, c.cfg.APIKey, "[redacted]")
 		}
-		return nil, fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, message)
+		err := fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, message)
+		if cap := outputCapFrom(message); resp.StatusCode == http.StatusBadRequest && c.cfg.Protocol == Messages && cap > 0 && cap < c.outputCap(model) {
+			// The model's real output limit is in the refusal: send again with it.
+			c.setOutputCap(model, cap)
+			return c.Stream(ctx, req)
+		}
+		if busyStatus(resp.StatusCode) && !strings.Contains(message, "enforced_spend_limit_reached") {
+			return nil, &provider.Busy{Wait: retryAfter(resp.Header.Get("Retry-After")), Err: err}
+		}
+		return nil, err
 	}
-	return &sseStream{body: resp.Body, reader: bufio.NewReader(resp.Body), ctx: requestCtx, cancel: cancel, idleTimeout: idle, apiKey: c.cfg.APIKey, protocol: c.cfg.Protocol, scope: scope}, nil
+	return &sseStream{body: resp.Body, reader: bufio.NewReader(resp.Body), ctx: requestCtx, cancel: cancel, apiKey: c.cfg.APIKey, protocol: c.cfg.Protocol, scope: scope, model: model}, nil
 }
 
 type sseStream struct {
@@ -217,11 +296,11 @@ type sseStream struct {
 	reader                  *bufio.Reader
 	ctx                     context.Context
 	cancel                  context.CancelCauseFunc
-	idleTimeout             time.Duration
 	apiKey                  string
 	closed                  bool
 	finished                bool
 	protocol, scope, finish string
+	model                   string
 	usage                   provider.Usage
 	toolInput               map[int]json.RawMessage
 }
@@ -232,8 +311,12 @@ type chunk struct {
 	} `json:"error"`
 	Choices []struct {
 		Delta struct {
-			Content   any `json:"content"`
-			ToolCalls []struct {
+			Content any `json:"content"`
+			// Reasoning text: reasoning_content (DeepSeek and others) or
+			// reasoning (OpenRouter).
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
+			ToolCalls        []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Function struct {
@@ -245,8 +328,9 @@ type chunk struct {
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
+		PromptTokens     int      `json:"prompt_tokens"`
+		CompletionTokens int      `json:"completion_tokens"`
+		Cost             *float64 `json:"cost"`
 		Details          struct {
 			CachedTokens     int `json:"cached_tokens"`
 			CacheWriteTokens int `json:"cache_write_tokens"`
@@ -254,7 +338,31 @@ type chunk struct {
 	} `json:"usage"`
 }
 
+// OnUsage hears every call's usage, with the model that was called, so
+// spend is counted wherever a call comes from.
+var OnUsage func(model string, usage provider.Usage)
+
+type usageKey struct{}
+
+// WithUsage sends the usage of the calls read with this context to hear, in
+// place of OnUsage.
+func WithUsage(ctx context.Context, hear func(model string, usage provider.Usage)) context.Context {
+	return context.WithValue(ctx, usageKey{}, hear)
+}
+
 func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
+	event, err := s.next(ctx)
+	hear := OnUsage
+	if own, _ := ctx.Value(usageKey{}).(func(string, provider.Usage)); own != nil {
+		hear = own
+	}
+	if event.Usage != nil && hear != nil {
+		hear(s.model, *event.Usage)
+	}
+	return event, err
+}
+
+func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 	if s.closed || s.protocol != "" && s.finished {
 		return provider.Event{}, io.EOF
 	}
@@ -262,14 +370,7 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 		if err := ctx.Err(); err != nil {
 			return provider.Event{}, err
 		}
-		var timer *time.Timer
-		if s.idleTimeout > 0 {
-			timer = time.AfterFunc(s.idleTimeout, func() { s.cancel(errProviderIdle) })
-		}
 		line, err := s.reader.ReadString('\n')
-		if timer != nil {
-			timer.Stop()
-		}
 		if err != nil && (!errors.Is(err, io.EOF) || line == "") {
 			if cause := context.Cause(s.ctx); cause != nil {
 				return provider.Event{}, cause
@@ -290,7 +391,7 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 		}
 		if s.protocol != "" {
 			event, err := s.nativeEvent([]byte(data))
-			if err != nil || event.TextDelta != "" || len(event.ToolCalls) != 0 || event.FinishReason != "" || event.Usage != nil {
+			if err != nil || event.TextDelta != "" || event.ThinkingDelta != "" || len(event.ToolCalls) != 0 || event.FinishReason != "" || event.Usage != nil {
 				return event, err
 			}
 			continue
@@ -306,7 +407,9 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 			}
 			code := strings.Trim(string(ch.Error.Code), "\"")
 			switch code {
-			case "401", "402", "403", "404", "429":
+			case "429", "500", "502", "503", "504", "529":
+				return provider.Event{}, &provider.Busy{Err: fmt.Errorf("provider returned HTTP %s: %s", code, message)}
+			case "401", "402", "403", "404":
 				return provider.Event{}, fmt.Errorf("provider returned HTTP %s: %s", code, message)
 			default:
 				return provider.Event{}, fmt.Errorf("provider reported a stream error: %s %s", code, message)
@@ -314,7 +417,7 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 		}
 		var usage *provider.Usage
 		if ch.Usage != nil {
-			usage = &provider.Usage{PromptTokens: ch.Usage.PromptTokens, CompletionTokens: ch.Usage.CompletionTokens,
+			usage = &provider.Usage{PromptTokens: ch.Usage.PromptTokens, CompletionTokens: ch.Usage.CompletionTokens, Cost: ch.Usage.Cost,
 				CachedTokens: ch.Usage.Details.CachedTokens, CacheWriteTokens: ch.Usage.Details.CacheWriteTokens}
 		}
 		event := provider.Event{Usage: usage}
@@ -323,6 +426,7 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 			if text, ok := d.Content.(string); ok {
 				event.TextDelta = text
 			}
+			event.ThinkingDelta = d.ReasoningContent + d.Reasoning
 			if fr := ch.Choices[0].FinishReason; fr != nil {
 				event.FinishReason = *fr
 				s.finished = s.finished || *fr != ""
@@ -331,7 +435,7 @@ func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
 				event.ToolCalls = append(event.ToolCalls, provider.ToolCall{Index: &call.Index, ID: call.ID, Name: call.Function.Name, Arguments: json.RawMessage(call.Function.Arguments)})
 			}
 		}
-		if event.TextDelta != "" || len(event.ToolCalls) != 0 || event.FinishReason != "" || event.Usage != nil {
+		if event.TextDelta != "" || event.ThinkingDelta != "" || len(event.ToolCalls) != 0 || event.FinishReason != "" || event.Usage != nil {
 			return event, nil
 		}
 	}

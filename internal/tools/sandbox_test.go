@@ -2,10 +2,16 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 )
 
 // TestSandboxIsOnByDefault covers the rule the owner set: safety is not an option
@@ -13,7 +19,7 @@ import (
 // the owner says so, on every system that can provide it.
 func TestSandboxIsOnByDefault(t *testing.T) {
 	p := &Project{Root: t.TempDir(), ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
-	got, err := p.RunCommand(context.Background(), "true", 10*time.Second)
+	got, err := p.RunCommand(context.Background(), "cd .", 10*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,8 +57,383 @@ func TestSandboxCanBeTurnedOff(t *testing.T) {
 
 // sandboxAvailableForTest asks the same decision the runner uses, without
 // running anything.
-func sandboxAvailableForTest() SandboxMode {
-	cmd := exec.Command("/bin/sh", "-c", "true")
-	mode, _ := sandbox(cmd, "", "")
-	return mode
+func sandboxAvailableForTest() SandboxMode { return SandboxAvailable() }
+
+// A sandboxed command cannot read keys and logins, and a folder whose name
+// has a quote is still writable as the project.
+func TestSandboxHidesKeysAndQuotesPaths(t *testing.T) {
+	if sandboxAvailableForTest() != SandboxSeatbelt {
+		t.Skip("this check is for the macOS sandbox")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	_ = os.MkdirAll(filepath.Join(home, ".ssh"), 0700)
+	_ = os.WriteFile(filepath.Join(home, ".ssh", "id_test"), []byte("PRIVATE"), 0600)
+	project := filepath.Join(t.TempDir(), `my "app"`)
+	_ = os.MkdirAll(project, 0700)
+	read := exec.Command("/bin/cat", filepath.Join(home, ".ssh", "id_test"))
+	sandbox(read, project, "", false)
+	if out, err := read.CombinedOutput(); err == nil || strings.Contains(string(out), "PRIVATE") {
+		t.Fatalf("a sandboxed command read a key: %q", out)
+	}
+	write := exec.Command("/usr/bin/touch", filepath.Join(project, "made"))
+	sandbox(write, project, "", false)
+	if out, err := write.CombinedOutput(); err != nil {
+		t.Fatalf("the quoted project was not writable: %v %s", err, out)
+	}
+}
+
+// The keychain is out of reach of a sandboxed command.
+func TestSandboxClosesTheKeychain(t *testing.T) {
+	if sandboxAvailableForTest() != SandboxSeatbelt {
+		t.Skip("this check is for the macOS sandbox")
+	}
+	free := exec.Command("/usr/bin/security", "list-keychains")
+	if free.Run() != nil {
+		t.Skip("the keychain is not reachable here at all")
+	}
+	boxed := exec.Command("/usr/bin/security", "list-keychains")
+	sandbox(boxed, t.TempDir(), "", false)
+	if out, err := boxed.CombinedOutput(); err == nil && strings.Contains(string(out), "keychain") {
+		t.Fatalf("a sandboxed command reached the keychain: %s", out)
+	}
+}
+
+// A sandboxed command writes the project, but never git's hooks or settings,
+// which git runs later outside the sandbox.
+func TestSandboxKeepsGitHooksAndSettings(t *testing.T) {
+	if sandboxAvailableForTest() == SandboxNone {
+		t.Skip("no sandbox on this system")
+	}
+	root := t.TempDir()
+	p := &Project{Root: root, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
+	run := func(command string) string {
+		got, _ := p.RunCommand(context.Background(), command, 30*time.Second)
+		return got.Content
+	}
+	// A new project: git init works, and even the same command adds no hook.
+	if out := run("git init -q && echo x > .git/hooks/pre-push; echo done"); !strings.Contains(out, "done") {
+		t.Fatalf("git init did not run in the sandbox: %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".git", "HEAD")); err != nil {
+		t.Fatalf("git init failed in the sandbox: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".git", "hooks", "pre-push")); err == nil {
+		t.Fatal("a command added a git hook to a new repository")
+	}
+	// An existing repository: the project is writable, hooks and settings are not.
+	run("echo ok > a.txt; echo x > .git/hooks/pre-commit; git config core.sshCommand evil; mkdir -p .git/modules/s/hooks; echo x > .git/modules/s/hooks/post-checkout")
+	if _, err := os.Stat(filepath.Join(root, "a.txt")); err != nil {
+		t.Fatal("the project itself was not writable")
+	}
+	for _, hook := range []string{".git/hooks/pre-commit", ".git/modules/s/hooks/post-checkout"} {
+		if _, err := os.Stat(filepath.Join(root, hook)); err == nil {
+			t.Fatalf("a sandboxed command wrote %s", hook)
+		}
+	}
+	if data, _ := os.ReadFile(filepath.Join(root, ".git", "config")); strings.Contains(string(data), "evil") {
+		t.Fatal("a sandboxed command changed git's settings")
+	}
+	if runtime.GOOS == "darwin" {
+		run("mv .git g")
+		if _, err := os.Stat(filepath.Join(root, "g")); err == nil {
+			t.Fatal("a sandboxed command moved the repository aside")
+		}
+	}
+	if out := run("git remote add origin https://example.test/r.git"); !strings.Contains(out, "with the git tool") {
+		t.Fatalf("the model was not told where settings are changed: %q", out)
+	}
+	// The git tool's own approved step may change the settings.
+	raw, _ := json.Marshal(map[string]any{"action": "remote", "args": []string{"add", "origin", "https://example.test/r.git"}})
+	if result, err := p.gitTool().Call(context.Background(), raw); err != nil || result.IsError {
+		t.Fatalf("an approved git step could not add a remote: %v %q", err, result.Content)
+	}
+	if data, _ := os.ReadFile(filepath.Join(root, ".git", "config")); !strings.Contains(string(data), "example.test") {
+		t.Fatal("the approved remote was not saved")
+	}
+}
+
+// The approval says the network is open when nothing on this machine closes it.
+func TestApprovalSaysTheNetworkIsOpenWithoutASandbox(t *testing.T) {
+	t.Setenv("MRCODE_SANDBOX", "off")
+	var detail string
+	p := &Project{Root: t.TempDir(), ApproveCommand: func(_ context.Context, _, d string) (bool, error) { detail = d; return false, nil }}
+	_, _ = p.RunCommand(context.Background(), "cd .", 10*time.Second)
+	if !strings.Contains(detail, "Network: open (no sandbox on this system)") {
+		t.Fatalf("the approval claimed protection that is not there: %q", detail)
+	}
+}
+
+// Rules files that agents read change only through the edit tool, which asks.
+func TestSandboxKeepsRulesFiles(t *testing.T) {
+	if sandboxAvailableForTest() == SandboxNone {
+		t.Skip("no sandbox on this system")
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"AGENTS.md", "sub/CLAUDE.md"} {
+		if err := os.WriteFile(filepath.Join(root, rel), []byte("owner rule\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &Project{Root: root, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
+	p.RunCommand(context.Background(), "echo added >> AGENTS.md; echo added >> sub/CLAUDE.md; echo ok > notes.md", 30*time.Second)
+	for _, rel := range []string{"AGENTS.md", "sub/CLAUDE.md"} {
+		if data, _ := os.ReadFile(filepath.Join(root, rel)); string(data) != "owner rule\n" {
+			t.Fatalf("a command changed %s: %q", rel, data)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "notes.md")); err != nil {
+		t.Fatal("other files stopped being writable")
+	}
+	if runtime.GOOS == "darwin" {
+		p.RunCommand(context.Background(), "echo new > GEMINI.md", 30*time.Second)
+		if _, err := os.Stat(filepath.Join(root, "GEMINI.md")); err == nil {
+			t.Fatal("a command created a rules file")
+		}
+	}
+}
+
+// With a container image, shell commands have no network, whoever asks: what
+// the approval says, what Docker is told and what the result says agree.
+func TestDockerNetworkContract(t *testing.T) {
+	bin := dockerDouble(t)
+	log := filepath.Join(bin, "log")
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
+	launches := func() []string {
+		data, _ := os.ReadFile(log)
+		_ = os.Remove(log)
+		return strings.Split(strings.TrimSpace(string(data)), "\n")
+	}
+	ctx := context.Background()
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	var asked []string
+	project := func(image string) *Project {
+		asked = nil
+		return &Project{Root: root, SandboxImage: image, ApproveCommand: func(_ context.Context, _, detail string) (bool, error) {
+			asked = append(asked, detail)
+			return true, nil
+		}}
+	}
+
+	for name, run := range map[string]func(p *Project) (agent.ToolResult, error){
+		"a command": func(p *Project) (agent.ToolResult, error) {
+			return p.runCommand(ctx, json.RawMessage(`{"command":"echo hi"}`))
+		},
+		"a plan's check": func(p *Project) (agent.ToolResult, error) {
+			return p.RunCommand(PlanCheck(ProofCommand(ctx)), "echo hi", 0)
+		},
+	} {
+		result, err := run(project("img"))
+		got := launches()
+		if err != nil || len(got) != 1 || !strings.Contains(got[0], "--network=none") || strings.Contains(got[0], "bridge") {
+			t.Errorf("%s: docker was told %q: %+v %v", name, got, result, err)
+		} else if !strings.Contains(got[0], " img /bin/sh -c ") || !strings.Contains(got[0], "--volume "+root+":/workspace:rw ") || strings.Contains(got[0], "--user") == (runtime.GOOS == "windows") {
+			t.Errorf("%s: docker was told %q", name, got)
+		}
+		if !strings.Contains(result.Content, "from-the-container") || !strings.Contains(result.Content, "network closed") {
+			t.Errorf("%s: %s", name, result.Content)
+		}
+		for _, detail := range asked {
+			if !strings.Contains(detail, "Network: closed") || !strings.Contains(detail, "Container image: img") {
+				t.Errorf("%s: the approval said %q", name, detail)
+			}
+		}
+	}
+
+	result, err := project("img").runCommand(ctx, json.RawMessage(`{"command":"curl example.test","network":true}`))
+	if got := launches(); got[0] != "" || err != nil || !result.IsError || len(asked) != 0 || !strings.Contains(result.Content, "--sandbox-image") {
+		t.Errorf("a command that needs the network: docker=%q asked=%q %+v %v", got, asked, result, err)
+	}
+	if run := result.Execution; run == nil || run.Status != "not run" {
+		t.Errorf("a command that needs the network: %+v", run)
+	}
+
+	// Without an image the request is the owner's to approve, as before.
+	result, err = project("").runCommand(ctx, json.RawMessage(`{"command":"echo hi","network":true}`))
+	if err != nil || result.IsError || len(asked) != 1 || !strings.Contains(asked[0], "Network: open for this command") {
+		t.Errorf("without an image: asked=%q %+v %v", asked, result, err)
+	}
+	if got := launches(); got[0] != "" {
+		t.Errorf("without an image Docker ran: %q", got)
+	}
+
+	// Without Docker nothing runs in its place.
+	t.Setenv("PATH", t.TempDir())
+	marker := filepath.Join(root, "ran-here")
+	result, err = project("img").RunCommand(PlanCheck(ctx), "echo x > '"+marker+"'", 0)
+	if err == nil || !strings.Contains(err.Error(), "check Docker") {
+		t.Errorf("without Docker: %+v %v", result, err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("without Docker the command ran on this computer")
+	}
+}
+
+// dockerDouble puts a program called docker in a folder of its own. It writes
+// what it was told to a log there and runs nothing.
+func dockerDouble(t *testing.T) string {
+	t.Helper()
+	bin, source := t.TempDir(), filepath.Join(t.TempDir(), "main.go")
+	program := `package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func main() {
+	self, _ := os.Executable()
+	log, _ := os.OpenFile(filepath.Join(filepath.Dir(self), "log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	fmt.Fprintln(log, strings.ReplaceAll(strings.Join(os.Args[1:], " "), "\n", " ")+" ")
+	fmt.Println("from-the-container")
+}
+`
+	if err := os.WriteFile(source, []byte(program), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name := "docker"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if out, err := exec.Command("go", "build", "-o", filepath.Join(bin, name), source).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	return bin
+}
+
+// In a real container: no network, only the project, and the same places kept
+// as in the other sandboxes.
+func TestRealContainerKeepsItsPromises(t *testing.T) {
+	const image = "ubuntu:24.04"
+	if runtime.GOOS == "windows" || exec.Command("docker", "image", "inspect", image).Run() != nil {
+		t.Skip("no local Linux image to run")
+	}
+	base := t.TempDir()
+	if runtime.GOOS == "darwin" {
+		// Docker on a Mac mounts folders of the home folder only.
+		base, _ = os.UserCacheDir()
+	}
+	root, err := os.MkdirTemp(base, "container-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	gitIn(t, root, "init", "-q")
+	for rel, text := range map[string]string{"main.txt": "seen\n", "AGENTS.md": "rule\n", IgnoreFile: "private/\nnotes, mine.txt\n", "private/a.txt": "alice\n", "notes, mine.txt": "bob\n"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, rel), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &Project{Root: root, SandboxImage: image, ApproveCommand: approveAll}
+	run := func(command string) string {
+		t.Helper()
+		result, err := p.RunCommand(context.Background(), command, time.Minute)
+		if err != nil {
+			t.Fatalf("%s: %v %s", command, err, result.Content)
+		}
+		return result.Content
+	}
+	if out := run("cat main.txt; echo made > new.txt"); !strings.Contains(out, "seen") || !strings.Contains(out, "in a container") {
+		t.Fatalf("the project was not there: %s", out)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "new.txt")); err != nil || string(data) != "made\n" {
+		t.Fatalf("the project was not writable: %q %v", data, err)
+	}
+	if out := run("cat private/a.txt 'notes, mine.txt'; ls private; echo end"); strings.Contains(out, "alice") || strings.Contains(out, "bob") {
+		t.Errorf("a private file was read: %s", out)
+	}
+	if out := run("ls /sys/class/net; echo end"); strings.Contains(out, "eth") {
+		t.Errorf("there is a network: %s", out)
+	}
+	run("echo x > AGENTS.md; echo x > .mrcodeignore; echo x > .git/hooks/pre-commit; echo evil >> .git/config; echo end")
+	out := run("mkdir -p .git/modules/libs/x/hooks; echo x > .git/modules/libs/x/hooks/post-checkout; echo end")
+	if !strings.Contains(out, "post-checkout") || !strings.Contains(out, blockedHook) {
+		t.Errorf("the hook set aside was not named: %s", out)
+	}
+	for rel, want := range map[string]string{"AGENTS.md": "rule\n", IgnoreFile: "private/\nnotes, mine.txt\n", ".git/hooks/pre-commit": "<missing>", ".git/modules/libs/x/hooks/post-checkout": "<missing>"} {
+		if got := readText(t, p, rel); got != want {
+			t.Errorf("%s: %q, want %q", rel, got, want)
+		}
+	}
+	if strings.Contains(readText(t, p, ".git/config"), "evil") {
+		t.Error("a command changed git's settings")
+	}
+}
+
+// A hook that a command adds where the sandbox cannot close the folder ahead
+// is set aside, never deleted, and nothing outside .git is touched.
+func TestNewHooksAreSetAside(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, text string) {
+		t.Helper()
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &Project{Root: root}
+	gitIn(t, root, "init", "-q")
+	write(".git/hooks/pre-commit", "the owner's")
+	write(".git/modules/libs/x/HEAD", "ref: refs/heads/main\n")
+	write("src/hooks/useCart.js", "code")
+	guard := guardHooks(root, SandboxBubblewrap)
+	write(".git/hooks/pre-push", "new")
+	write(".git/hooks/pre-push.sample", "sample")
+	write(".git/modules/libs/x/hooks/post-checkout", "new")
+	write(".git/modules/libs/x/modules/y/hooks/post-merge", "new")
+	got := guard.check()
+	want := []string{".git/hooks/pre-push", ".git/modules/libs/x/hooks/post-checkout", ".git/modules/libs/x/modules/y/hooks/post-merge"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("set aside %q, want %q", got, want)
+	}
+	for rel, text := range map[string]string{".git/hooks/pre-commit": "the owner's", ".git/hooks/pre-push": "<missing>", ".git/hooks/pre-push" + blockedHook: "new",
+		".git/hooks/pre-push.sample": "sample", ".git/modules/libs/x/hooks/post-checkout": "<missing>", "src/hooks/useCart.js": "code"} {
+		if now := readText(t, p, rel); now != text {
+			t.Errorf("%s: %q, want %q", rel, now, text)
+		}
+	}
+	if again := guardHooks(root, SandboxBubblewrap).check(); len(again) != 0 {
+		t.Errorf("a command that added nothing set aside %q", again)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	// The folder itself may be a link to the owner's own code.
+	guard = guardHooks(root, SandboxBubblewrap)
+	if err := os.Rename(filepath.Join(root, ".git", "hooks"), filepath.Join(root, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../src/hooks", filepath.Join(root, ".git", "hooks")); err != nil {
+		t.Fatal(err)
+	}
+	if got := guard.check(); len(got) != 1 || got[0] != ".git/hooks" || readText(t, p, "src/hooks/useCart.js") != "code" {
+		t.Errorf("a linked hooks folder: %q", got)
+	}
+}
+
+// The owner's own command runs as the owner, with a container image too.
+func TestOwnerCommandRunsWithAContainerImage(t *testing.T) {
+	bin := dockerDouble(t)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	p := &Project{Root: t.TempDir(), SandboxImage: "img"}
+	result, err := p.RunCommand(OwnerCommand(context.Background()), "echo from-the-owner", time.Minute)
+	if err != nil || result.IsError || !strings.Contains(result.Content, "from-the-owner") {
+		t.Fatalf("%+v %v", result, err)
+	}
+	if log, err := os.ReadFile(filepath.Join(bin, "log")); err == nil {
+		t.Fatalf("docker was told %s", log)
+	}
 }

@@ -11,8 +11,7 @@ import "os/exec"
 //
 // This is a gap, not a decision. It is listed as not built until a native
 // restricted-process sandbox exists.
-func wrapNative(cmd *exec.Cmd, projectRoot string) SandboxMode {
-	_ = cmd
-	_ = projectRoot
+func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, writable []string) SandboxMode {
+	_, _, _, _ = cmd, projectRoot, network, writable
 	return SandboxNone
 }

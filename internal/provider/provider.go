@@ -2,13 +2,31 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
 )
 
 // ErrTransient marks a provider failure that is safe to retry (a stalled or
 // dropped stream), as opposed to an auth/usage error that should surface.
 var ErrTransient = errors.New("transient provider stream failure")
+
+// Busy is a provider saying "not now": too many requests, overloaded, or a
+// server error. The same request goes again after Wait (zero when the
+// provider gave no time).
+type Busy struct {
+	Wait time.Duration
+	Err  error
+}
+
+func (e *Busy) Error() string   { return e.Err.Error() }
+func (e *Busy) Unwrap() []error { return []error{ErrTransient, e.Err} }
 
 type Message struct {
 	Role       string     `json:"role"`
@@ -17,6 +35,33 @@ type Message struct {
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	Execution  *Execution `json:"execution,omitempty"`
 	Replay     *Replay    `json:"replay,omitempty"`
+	// Note marks Mr. Code's own message to the model (the proof board, the
+	// current task, a correction), sent as a user turn. It is not the owner's.
+	Note bool `json:"note,omitempty"`
+	// Rejected marks a reply Mr. Code turned back. The model sees it; the
+	// owner's transcript does not show it as an answer.
+	Rejected bool `json:"rejected,omitempty"`
+	// Summary marks Mr. Code's running summary of everything before it. A
+	// request starts from the newest summary; the messages before it stay
+	// saved and searchable.
+	Summary bool `json:"summary,omitempty"`
+	// Images are files the owner attached to this message; saved chats keep
+	// the paths, and each request reads the bytes.
+	Images []string `json:"images,omitempty"`
+}
+
+// ImageData reads an attached image for a request: its media type and its
+// bytes in base64.
+func ImageData(path string) (string, string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", err
+	}
+	media := http.DetectContentType(data)
+	if !strings.HasPrefix(media, "image/") {
+		return "", "", fmt.Errorf("%s is not an image", filepath.Base(path))
+	}
+	return media, base64.StdEncoding.EncodeToString(data), nil
 }
 
 // Replay preserves provider-native output items for the same model connection.
@@ -34,6 +79,10 @@ type Execution struct {
 	Plan         string `json:"plan,omitempty"`
 	Task         string `json:"task,omitempty"`
 	ProofVersion int    `json:"proof_version,omitempty"`
+	// By says who ran a plan's check: the model (empty), Mr. Code when the
+	// model said it was done ("mrcode"), a re-check next to a task that just
+	// passed ("neighbour"), the final proof ("final"), or the owner ("owner").
+	By string `json:"by,omitempty"`
 }
 
 type ToolCall struct {
@@ -54,19 +103,20 @@ type Request struct {
 	SessionID string
 	Messages  []Message
 	Tools     []ToolSpec
-	// WaitForModel leaves provider waits under the caller's cancellation.
-	WaitForModel bool
 }
 
 // DeepSeekTrailer starts an internal classification suffix occasionally sent as text.
 const DeepSeekTrailer = "<ds_safety>"
 
 type Event struct {
-	TextDelta    string
-	ToolCalls    []ToolCall
-	FinishReason string
-	Usage        *Usage
-	Replay       *Replay
+	TextDelta string
+	// ThinkingDelta is the model's reasoning text, where the provider shares
+	// it. It is shown folded, never sent back as the answer.
+	ThinkingDelta string
+	ToolCalls     []ToolCall
+	FinishReason  string
+	Usage         *Usage
+	Replay        *Replay
 }
 
 type Usage struct {

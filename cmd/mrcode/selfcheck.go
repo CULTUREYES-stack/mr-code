@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/CULTUREYES-stack/mr-code/internal/term"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -26,7 +30,7 @@ func selfCheck(what string) error {
 	case "themes":
 		return checkThemes()
 	case "provider-ollama":
-		return checkProvider("ollama")
+		return checkOllama()
 	case "platform":
 		return checkPlatform(runtime.GOOS)
 	default:
@@ -37,8 +41,8 @@ func selfCheck(what string) error {
 	return fmt.Errorf("unknown self-check %q", what)
 }
 
-// checkRender proves the pieces a screen needs: colour is decided, the frame is
-// assembled from one place, and the mouse is not captured.
+// checkRender proves the pieces a screen needs: colour is decided and the frame
+// is assembled from one place.
 func checkRender() error {
 	var problems []string
 	if !term.BackgroundIsAnswered() {
@@ -47,11 +51,8 @@ func checkRender() error {
 	if m := newBareModel(); m.View() == "" {
 		problems = append(problems, "the screen draws nothing")
 	}
-	if forcedMouseCapture() {
-		problems = append(problems, "the mouse is captured at startup, so copy fails")
-	}
 	if len(problems) == 0 {
-		fmt.Println("render: ok — colour decided, one frame, mouse free")
+		fmt.Println("render: ok — colour decided, one frame")
 		return nil
 	}
 	return fmt.Errorf("render: %s", strings.Join(problems, "; "))
@@ -93,33 +94,64 @@ func checkPlatform(want string) error {
 	return nil
 }
 
-// checkProvider proves a provider answers with a real turn.
-func checkProvider(name string) error {
+// ollamaWait is how long the Ollama check waits in all; a model may load first.
+var ollamaWait = 2 * time.Minute
+
+// checkOllama asks the first model in Ollama's own list one small question and
+// passes only on a finished answer.
+func checkOllama() error {
 	base := os.Getenv("OLLAMA_BASE_URL")
 	if base == "" {
 		base = "http://localhost:11434/v1"
 	}
-	m := newBareModel()
-	m.baseURL, m.modelName = base, "llama3.2"
-	if m.baseURL == "" || m.modelName == "" {
-		return fmt.Errorf("%s: no provider configured", name)
+	ctx, cancel := context.WithTimeout(context.Background(), ollamaWait)
+	defer cancel()
+	failed := func(err error) error {
+		if ctx.Err() != nil {
+			return fmt.Errorf("ollama: no answer within %s from %s", ollamaWait, base)
+		}
+		return fmt.Errorf("ollama: %s: %w", base, err)
 	}
-	fmt.Printf("%s: configured at %s — run mrcode and send one message to prove it\n", name, base)
+	client, err := openai.New(openai.Config{BaseURL: base})
+	if err != nil {
+		return failed(err)
+	}
+	models, err := client.Models(ctx)
+	if err != nil {
+		return failed(err)
+	}
+	if len(models) == 0 {
+		return fmt.Errorf("ollama: %s has no models; add one with ollama pull", base)
+	}
+	model := models[0].ID
+	stream, err := client.Stream(ctx, provider.Request{Model: model, Messages: []provider.Message{{Role: "user", Content: "Reply with one word: ready"}}})
+	if err != nil {
+		return failed(err)
+	}
+	defer stream.Close()
+	var answer strings.Builder
+	finish := ""
+	for {
+		event, err := stream.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return failed(err)
+		}
+		answer.WriteString(event.TextDelta)
+		if event.FinishReason != "" {
+			finish = event.FinishReason
+		}
+	}
+	if finish != "stop" {
+		return fmt.Errorf("ollama: %s did not finish its answer (%q)", model, finish)
+	}
+	if strings.TrimSpace(answer.String()) == "" {
+		return fmt.Errorf("ollama: %s gave an empty answer", model)
+	}
+	fmt.Printf("ollama: ok — %s answered at %s\n", model, base)
 	return nil
-}
-
-// ensure these are used when the build tags change
-var _ = context.Background
-var _ = filepath.Join
-
-// forcedMouseCapture reports whether the program takes the mouse at startup
-// without being asked. It is false only when the source shows the choice guard,
-// so this check follows the code rather than asserting a wish.
-func forcedMouseCapture() bool {
-	m := newBareModel()
-	m.mouseOn = false
-	// A model that has not been turned on must never claim the mouse.
-	return m.mouseOn
 }
 
 // newBareModel is a model with the minimum a screen needs, so a check can draw

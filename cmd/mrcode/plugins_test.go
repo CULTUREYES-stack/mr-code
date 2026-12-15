@@ -1,0 +1,241 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func gitRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range files {
+		path := filepath.Join(dir, name)
+		os.MkdirAll(filepath.Dir(path), 0700)
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s", args, out)
+		}
+	}
+	return dir
+}
+
+// A marketplace in Claude Code's format is added from git, a plugin from it is
+// installed, and its skills and MCP servers reach the skills list, use_skill
+// (with a file beside SKILL.md) and the MCP list; removing it takes them away.
+func TestPluginFromAMarketplaceReachesSkillsAndMCP(t *testing.T) {
+	// A second repository the marketplace points to with a git source.
+	external := gitRepo(t, map[string]string{
+		"skills/deploy-check/SKILL.md": "---\nname: deploy-check\ndescription: Check a deploy\n---\nRun ${CLAUDE_PLUGIN_ROOT}/scripts/check.sh",
+		"skills/deploy-check/notes.md": "deploy notes",
+		".mcp.json":                    `{"mcpServers":{"deploy-api":{"command":"${CLAUDE_PLUGIN_ROOT}/bin/server","args":["--port","1"]}}}`,
+		"commands/ship.md":             "ship it",
+	})
+	market := gitRepo(t, map[string]string{
+		".claude-plugin/marketplace.json": `{"name":"team-tools","owner":{"name":"t"},"plugins":[
+			{"name":"writer","description":"Writing help","source":"./plugins/writer"},
+			{"name":"deploy","description":"Deploy tools","source":{"source":"url","url":"` + fileURL(external) + `"}},
+			{"name":"pkg","source":{"source":"npm","package":"x"}}]}`,
+		"plugins/writer/SKILL.md": "---\ndescription: Write clearly\n---\nWrite clearly.",
+	})
+	// The tests' HOME is a temporary folder (TestMain), so this is too.
+	config := pluginConfigDir()
+	t.Cleanup(func() { os.RemoveAll(pluginsDir(config)) })
+	record, listing, err := addMarketplace(context.Background(), config, fileURL(market))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Name != "team-tools" || len(listing.Plugins) != 3 {
+		t.Fatalf("record %+v listing %+v", record, listing)
+	}
+	for _, entry := range listing.Plugins[:2] {
+		if _, err := installPlugin(context.Background(), config, record, entry); err != nil {
+			t.Fatalf("%s: %v", entry.Name, err)
+		}
+	}
+	if _, err := installPlugin(context.Background(), config, record, listing.Plugins[2]); err == nil || !strings.Contains(err.Error(), "npm") {
+		t.Fatalf("an npm source should be named as not fetched yet: %v", err)
+	}
+
+	m := testModel()
+	m.stateDir = t.TempDir()
+	m.root = t.TempDir()
+	catalog := m.skillCatalog()
+	for _, want := range []string{"deploy-check: Check a deploy", "writer: Write clearly"} {
+		if !strings.Contains(catalog, want) {
+			t.Fatalf("skills list lacks %q:\n%s", want, catalog)
+		}
+	}
+	run := func(args string) string {
+		result, err := m.skillTool().Call(context.Background(), json.RawMessage(args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Content
+	}
+	installed := loadPlugins(pluginConfigDir()).Installed
+	if body := run(`{"name":"deploy-check"}`); !strings.Contains(body, installed[1].Path+"/scripts/check.sh") {
+		t.Fatalf("${CLAUDE_PLUGIN_ROOT} not filled: %s", body)
+	}
+	if body := run(`{"name":"deploy-check","file":"notes.md"}`); !strings.Contains(body, "deploy notes") {
+		t.Fatalf("file beside SKILL.md: %s", body)
+	}
+	if body := run(`{"name":"deploy-check","file":"../../../.mcp.json"}`); strings.Contains(body, "mcpServers") {
+		t.Fatal("a skill file reached outside its folder")
+	}
+	found := discoverMCP(m.root, "", pluginConfigDir())
+	server, ok := found["deploy-api"]
+	if !ok || server.Command[0] != installed[1].Path+"/bin/server" {
+		t.Fatalf("plugin MCP server: %+v", found)
+	}
+	if _, unused := pluginParts(installed[1].Path); strings.Join(unused, ",") != "commands" {
+		t.Fatalf("unused parts: %v", unused)
+	}
+
+	if err := removeMarketplace(pluginConfigDir(), "team-tools"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(m.skillCatalog(), "deploy-check") || len(discoverMCP(m.root, "", pluginConfigDir())) != 0 {
+		t.Fatal("removing the marketplace left its plugins behind")
+	}
+}
+
+// A repository that is a plugin, with no marketplace file, is one plugin.
+func TestARepositoryWithoutAMarketplaceIsOnePlugin(t *testing.T) {
+	repo := gitRepo(t, map[string]string{"skills/tidy/SKILL.md": "---\ndescription: Tidy\n---\nTidy."})
+	config := t.TempDir()
+	record, listing, err := addMarketplace(context.Background(), config, fileURL(repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listing.Plugins) != 1 || listing.Plugins[0].Name != record.Name {
+		t.Fatalf("%+v %+v", record, listing)
+	}
+	if _, err := installPlugin(context.Background(), config, record, listing.Plugins[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := addMarketplace(context.Background(), config, fileURL(repo)); err == nil {
+		t.Fatal("the same marketplace was added twice")
+	}
+}
+
+// "Install all" installs every plugin not installed yet, one step at a time,
+// fetches only a plugin's own folder from a shared repository, and names what
+// it could not install.
+func TestInstallAllTakesEveryPluginAndOnlyItsFolder(t *testing.T) {
+	shared := gitRepo(t, map[string]string{
+		"plugins/lint/SKILL.md":  "---\ndescription: Lint\n---\nLint.",
+		"plugins/other/big.bin":  strings.Repeat("x", 4096),
+		"plugins/other/SKILL.md": "---\ndescription: Other\n---\nOther.",
+	})
+	market := gitRepo(t, map[string]string{
+		".claude-plugin/marketplace.json": `{"name":"all-tools","owner":{"name":"t"},"plugins":[
+			{"name":"writer","source":"./plugins/writer"},
+			{"name":"lint","source":{"source":"git-subdir","url":"` + fileURL(shared) + `","path":"plugins/lint"}},
+			{"name":"pkg","source":{"source":"npm","package":"x"}}]}`,
+		"plugins/writer/SKILL.md": "---\ndescription: Write\n---\nWrite.",
+	})
+	config := pluginConfigDir()
+	t.Cleanup(func() { os.RemoveAll(pluginsDir(config)) })
+	record, listing, err := addMarketplace(context.Background(), config, fileURL(market))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := testModel()
+	m.stateDir = t.TempDir()
+	step := installAllMsg{market: record, entries: listing.Plugins}
+	for cmd := m.installAllStep(step); cmd != nil; {
+		next := cmd().(installAllMsg)
+		if next.next < len(next.entries) && !strings.Contains(m.status, "Installing plugins") {
+			t.Fatalf("no progress shown: %q", m.status)
+		}
+		cmd = m.installAllStep(next)
+	}
+	if !strings.Contains(m.transcript, "2 of 3 plugins from all-tools are installed") || !strings.Contains(m.transcript, "pkg:") {
+		t.Fatalf("summary:\n%s", m.transcript)
+	}
+	lint := filepath.Join(pluginsDir(config), "cache", "all-tools", "lint")
+	if _, err := os.Stat(filepath.Join(lint, "plugins", "lint", "SKILL.md")); err != nil {
+		t.Fatal("the plugin's folder was not fetched")
+	}
+	if _, err := os.Stat(filepath.Join(lint, "plugins", "other")); err == nil {
+		t.Fatal("folders of other plugins were fetched too")
+	}
+}
+
+// The skills list stays within skills_kb: past it, skills are named by where
+// they come from, and use_skill search finds them by what they do.
+func TestPluginSkillsAreNamedByPluginAndSearchable(t *testing.T) {
+	market := gitRepo(t, map[string]string{
+		".claude-plugin/marketplace.json":     `{"name":"docs","owner":{"name":"t"},"plugins":[{"name":"office","source":"./plugins/office"}]}`,
+		"plugins/office/skills/xlsx/SKILL.md": "---\nname: xlsx\ndescription: Edit spreadsheets and formulas\n---\nUse openpyxl.",
+		"plugins/office/skills/pptx/SKILL.md": "---\nname: pptx\ndescription: Build slide decks\n---\nUse python-pptx.",
+		"plugins/office/skills/zz1/SKILL.md":  "---\nname: zz1\ndescription: " + strings.Repeat("long ", 80) + "\n---\nx",
+		"plugins/office/skills/zz2/SKILL.md":  "---\nname: zz2\ndescription: " + strings.Repeat("long ", 80) + "\n---\nx",
+		"plugins/office/skills/zz3/SKILL.md":  "---\nname: zz3\ndescription: " + strings.Repeat("long ", 80) + "\n---\nx",
+		"plugins/office/skills/zz4/SKILL.md":  "---\nname: zz4\ndescription: " + strings.Repeat("long ", 80) + "\n---\nx",
+	})
+	config := pluginConfigDir()
+	t.Cleanup(func() { os.RemoveAll(pluginsDir(config)) })
+	record, listing, err := addMarketplace(context.Background(), config, fileURL(market))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installPlugin(context.Background(), config, record, listing.Plugins[0]); err != nil {
+		t.Fatal(err)
+	}
+	m := testModel()
+	m.stateDir, m.root = t.TempDir(), t.TempDir()
+	if catalog := m.skillCatalog(); !strings.Contains(catalog, "xlsx: Edit spreadsheets") {
+		t.Fatalf("within the budget every skill is listed:\n%s", catalog)
+	}
+	saved := skillsKB
+	t.Cleanup(func() { skillsKB = saved })
+	skillsKB = 0
+	if catalog := m.skillCatalog(); !strings.Contains(catalog, "pptx: Build slide decks") {
+		t.Fatalf("0 lists every skill:\n%s", catalog)
+	}
+	skillsKB = 1 // the six lines are larger than 1 KB
+	catalog := m.skillCatalog()
+	if !strings.Contains(catalog, "pptx: Build slide decks") || strings.Contains(catalog, "zz4: long") || !strings.Contains(catalog, "more skills, by where they come from: plugin office (") || !strings.Contains(catalog, `"search"`) {
+		t.Fatalf("past the budget, skills are named by where they come from, with the way to search:\n%s", catalog)
+	}
+	result, err := m.skillTool().Call(context.Background(), json.RawMessage(`{"search":"spreadsheet"}`))
+	if err != nil || !strings.Contains(result.Content, "xlsx") || strings.Contains(result.Content, "pptx") {
+		t.Fatalf("search: %+v %v", result, err)
+	}
+	if result, _ = m.skillTool().Call(context.Background(), json.RawMessage(`{"name":"xlsx"}`)); !strings.Contains(result.Content, "openpyxl") {
+		t.Fatalf("a found skill did not load: %+v", result)
+	}
+}
+
+// A plugin's own name never becomes a path out of the plugin area: a name
+// like ../../x is refused before anything is removed or copied.
+func TestAPluginNameCannotLeaveThePluginArea(t *testing.T) {
+	repo := gitRepo(t, map[string]string{
+		".claude-plugin/plugin.json": `{"name":"../../victim"}`,
+		"skills/tidy/SKILL.md":       "---\ndescription: Tidy\n---\nTidy.",
+	})
+	config := t.TempDir()
+	victim := filepath.Join(config, "mrcode", "victim")
+	if err := os.MkdirAll(victim, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(victim, "keep.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := addMarketplace(context.Background(), config, fileURL(repo)); err == nil {
+		t.Fatal("a marketplace named ../../victim was added")
+	}
+	if _, err := os.Stat(filepath.Join(victim, "keep.txt")); err != nil {
+		t.Fatal("a folder outside the plugin area was removed")
+	}
+}

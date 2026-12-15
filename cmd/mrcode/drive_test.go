@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -27,12 +29,13 @@ func TestDrivenPlanChecksEveryTaskAtTheEnd(t *testing.T) {
 	}
 	p := &scriptProvider{responses: [][]provider.Event{
 		call("outside", "write_file", `{"path":"b.txt","content":"skip ahead"}`),
-		call("wrong-check", "run_command", `{"command":"test -f a.txt && true"}`),
+		call("wrong-check", "run_command", `{"command":"git hash-object a.txt && echo true"}`),
+		// Mr. Code runs task 1's check itself when the model says it is done.
 		{{TextDelta: "Everything is complete."}},
-		call("prove-1", "run_command", `{"command":"test -f a.txt"}`),
 		call("edit-2", "write_file", `{"path":"b.txt","content":"second task"}`),
-		call("reprove-1", "run_command", `{"command":"test -f a.txt"}`),
-		call("prove-2", "run_command", `{"command":"test -f a.txt"}`),
+		// Task 2's check: it passes, task 1 next to it is checked again,
+		// and the final proof runs every check on the same files.
+		call("prove-2", "run_command", `{"command":"git hash-object a.txt"}`),
 	}}
 	var results []string
 	work := agent.Agent{Provider: p, Tools: registry, OnToolResult: func(c provider.ToolCall, r agent.ToolResult, err error) {
@@ -48,7 +51,7 @@ func TestDrivenPlanChecksEveryTaskAtTheEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	summary, step := m.finishPlan(ctx, j, &turn, &err)
-	if err != nil || step != "close" || !strings.Contains(summary, "2/2 proven") || p.i != 7 {
+	if err != nil || step != "close" || !strings.Contains(summary, "2/2 proven · closed") || p.i != 5 {
 		t.Fatalf("whole plan not proven: %s %s calls=%d err=%v; %v", summary, step, p.i, err, results)
 	}
 	if !strings.Contains(results[0], "cannot edit b.txt") {
@@ -56,6 +59,33 @@ func TestDrivenPlanChecksEveryTaskAtTheEnd(t *testing.T) {
 	}
 }
 
+// A model may name a file by its full path: the task's own file is allowed
+// and another task's, the plan's own folder and a file outside are not.
+func TestTaskScopeTakesFullPaths(t *testing.T) {
+	m, root := workerModel(t, workerBlueprint)
+	var work agent.Agent
+	m.drivePlan(&work, m.readSpec())
+	if _, _, err := work.Progress(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	for path, allowed := range map[string]bool{
+		filepath.Join(root, "a.txt"):                true,
+		filepath.Join(root, "sub", "..", "a.txt"):   true,
+		filepath.Join(root, "b.txt"):                false,
+		filepath.Join(root, ".mrcode", "spec.json"): false,
+		filepath.Join(filepath.Dir(root), "a.txt"):  false,
+	} {
+		args, _ := json.Marshal(map[string]string{"path": path, "content": "x"})
+		err := work.BeforeTool(context.Background(), provider.ToolCall{Name: "write_file", Arguments: args})
+		if (err == nil) != allowed {
+			t.Errorf("%s: allowed=%t, got %v", path, allowed, err)
+		}
+	}
+}
+
+// A command that changes files outside its task is told which files, the
+// work goes on (no jam), the files stay named until restored, and no check
+// proves anything meanwhile, across a restart too.
 func TestCommandScopeViolationPersistsUntilFilesAreRestored(t *testing.T) {
 	m, root := workerModel(t, workerBlueprint)
 	ctx := context.Background()
@@ -72,19 +102,41 @@ func TestCommandScopeViolationPersistsUntilFilesAreRestored(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("outside task scope"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := work.AfterTool(ctx, provider.ToolCall{}, &agent.ToolResult{}); err == nil {
-		t.Fatal("out-of-scope change was accepted")
+	result := agent.ToolResult{}
+	if err := work.AfterTool(ctx, provider.ToolCall{}, &result); err != nil || !result.IsError || !strings.Contains(result.Content, "outside task 1: outside.txt") {
+		t.Fatalf("the change outside the task was not named: %v %+v", err, result)
 	}
 	var restarted agent.Agent
 	m.drivePlan(&restarted, s)
-	if _, _, err := restarted.Progress(ctx, nil); err == nil {
-		t.Fatal("resuming bypassed the scope violation")
+	report, open, err := restarted.Progress(ctx, nil)
+	if err != nil || !open || !strings.Contains(report, "not restored: outside.txt") {
+		t.Fatalf("resuming lost the change outside the task: %v %q", err, report)
+	}
+	args, _ := json.Marshal(map[string]string{"command": "git hash-object a.txt"})
+	check := provider.ToolCall{Name: "run_command", Arguments: args}
+	if err := restarted.BeforeTool(ctx, check); err != nil {
+		t.Fatal(err)
+	}
+	code := 0
+	ran := agent.ToolResult{Execution: &provider.Execution{Command: "git hash-object a.txt", Status: "passed", ExitCode: &code, Workspace: m.project.Workspace(ctx)}}
+	restarted.AfterTool(ctx, check, &ran)
+	if ran.Execution.Status != "unverified" {
+		t.Fatal("a check proved the task while a file outside it was changed")
+	}
+	// Putting the file back is done by a command too; that is not a change
+	// outside the task.
+	if err := restarted.BeforeTool(ctx, provider.ToolCall{Name: "run_command"}); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.Remove(outside); err != nil {
 		t.Fatal(err)
 	}
-	if _, open, err := restarted.Progress(ctx, nil); err != nil || !open {
-		t.Fatalf("could not resume after restoring scope: open=%t, err=%v", open, err)
+	restore := agent.ToolResult{}
+	if err := restarted.AfterTool(ctx, provider.ToolCall{}, &restore); err != nil || restore.IsError {
+		t.Fatalf("restoring the file was reported as a change: %v %+v", err, restore)
+	}
+	if report, open, err := restarted.Progress(ctx, nil); err != nil || !open || strings.Contains(report, "outside.txt") {
+		t.Fatalf("restoring the file did not clear it: open=%t, err=%v, %q", open, err, report)
 	}
 }
 
@@ -124,7 +176,7 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.project.TrustedEdits = true
+	m.project.ApproveCommand = approveAll
 	tools, err := agent.NewToolRegistry(m.project.Tools()...)
 	if err != nil {
 		t.Fatal(err)
@@ -133,14 +185,16 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	plan, _ := json.Marshal(map[string]string{"plan": fullPlan("- [ ] **1** Write the note\n  touches: note.txt\n  scope: Create the note.\n  check: git hash-object note.txt\n")})
 	script := &scriptProvider{responses: [][]provider.Event{
 		{{TextDelta: "Would you like me to draft a blueprint?"}},
-		{{TextDelta: "Objective: Add a note.\n\nTasks\n- [ ] **1** Write the note\n  touches: note.txt\n  scope: Create the note.\n  check: test -f note.txt"}},
+		{{ToolCalls: []provider.ToolCall{{ID: "plan", Name: "propose_plan", Arguments: plan}}}},
+		{{TextDelta: "The plan adds one note file."}},
 		{{ToolCalls: []provider.ToolCall{{ID: "write", Name: "write_file", Arguments: []byte(`{"path":"note.txt","content":"hello"}`)}}}},
-		{{ToolCalls: []provider.ToolCall{{ID: "proof", Name: "run_command", Arguments: []byte(`{"command":"test -f note.txt"}`)}}}},
+		{{ToolCalls: []provider.ToolCall{{ID: "proof", Name: "run_command", Arguments: []byte(`{"command":"git hash-object note.txt"}`)}}}},
 	}}
 	m.agent = &agent.Agent{Model: m.modelName, Tools: tools, Provider: orchestraScript(func(req provider.Request) (provider.Stream, error) {
-		if script.i < 2 {
+		if script.i < 3 {
 			for _, tool := range req.Tools {
 				if projectChange(provider.ToolCall{Name: tool.Name}) {
 					t.Fatalf("unapproved chat offered a work tool: %s", tool.Name)
@@ -151,12 +205,12 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 	})}
 	m.runTurn("Could you help with a note?")()
 	m.Update(<-m.streamQueue)
-	if m.planReviewOpen() || m.workerRunning {
+	if m.planReviewOpen() || m.working {
 		t.Fatal("a clarification started the workflow")
 	}
 	m.runTurn("Yes, make a note that says hello.")()
 	m.Update(<-m.streamQueue)
-	if m.planReviewOpen() || !m.planReviewReady() || m.blueprintLocked || m.workerRunning {
+	if m.planReviewOpen() || !m.planReviewReady() || m.blueprintLocked || m.working {
 		t.Fatal("a proposed blueprint should remain ready without covering the reply")
 	}
 	// The plan action stays in the chat until the owner opens the review card.
@@ -179,7 +233,7 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 		t.Fatalf("work happened before approval: %v", err)
 	}
 	_, start := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-	if start == nil || !m.blueprintLocked || !m.workerRunning {
+	if start == nil || !m.blueprintLocked || !m.working {
 		t.Fatal("approval did not start the existing driver")
 	}
 	if batch, ok := start().(tea.BatchMsg); ok {
@@ -188,20 +242,20 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 		}
 	}
 	m.Update(<-m.streamQueue)
-	if m.board.Proven != 1 || m.board.Pending || m.workerRunning || script.i != 4 {
+	if m.board.Proven != 1 || m.board.Pending || m.working || script.i != 5 {
 		t.Fatalf("automatic work did not finish with recorded proof: %+v", m.board)
 	}
 }
 
 func TestCheckThatEditsItsInputsDoesNotEarnProof(t *testing.T) {
-	blueprint := "- [ ] **1** Edit and test\n  touches a.txt\n  scope: check the greeting\n  check: printf changed > a.txt"
+	blueprint := "- [ ] **1** Edit and test\n  touches a.txt\n  scope: check the greeting\n  check: echo changed > a.txt"
 	m, _ := workerModel(t, blueprint)
 	registry, err := agent.NewToolRegistry(m.project.Tools()...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := &scriptProvider{responses: [][]provider.Event{
-		{{ToolCalls: []provider.ToolCall{{ID: "check", Name: "run_command", Arguments: []byte(`{"command":"printf changed > a.txt"}`)}}}},
+		{{ToolCalls: []provider.ToolCall{{ID: "check", Name: "run_command", Arguments: []byte(`{"command":"echo changed > a.txt"}`)}}}},
 		{{TextDelta: "NEEDS_OWNER: The check rewrites the file."}},
 	}}
 	work := agent.Agent{Provider: p, Tools: registry}
@@ -217,30 +271,72 @@ func TestCheckThatEditsItsInputsDoesNotEarnProof(t *testing.T) {
 	}
 }
 
-func TestChatWorkUsesLockedTaskScopeAndProof(t *testing.T) {
+// runBatch runs what Update returned, the way the screen would, and gives
+// back the first message any of it produced.
+func runBatch(t *testing.T, cmd tea.Cmd) tea.Msg {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("nothing was started")
+	}
+	out := make(chan tea.Msg, 8)
+	cmds := []tea.Cmd{cmd}
+	if batch, ok := cmd().(tea.BatchMsg); ok {
+		cmds = batch
+	} else {
+		return nil
+	}
+	for _, c := range cmds {
+		go func(c tea.Cmd) {
+			if c != nil {
+				if msg := c(); msg != nil {
+					out <- msg
+				}
+			}
+		}(c)
+	}
+	return <-out
+}
+
+// With an open plan, conversation never changes files. When the owner asks
+// for the work, the model starts it, and it is the same work the plan card
+// and /work start: the task's scope and the whole plan's proof.
+func TestChatWithAnOpenPlanChangesNothingAndStartsTheSameWork(t *testing.T) {
 	m, root := workerModel(t, workerBlueprint)
-	m.project.TrustedEdits = true
+	m.project.ApproveCommand = approveAll
 	registry, err := agent.NewToolRegistry(m.project.Tools()...)
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
+	m.workTool = m.startWorkTool(func() { m.workAfterTurn = true }, func() { m.reviewAfterTurn = true })
+	m.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "test-model"})
+	m.modelName = "test-model"
 	call := func(id, name, args string) []provider.Event {
 		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: id, Name: name, Arguments: []byte(args)}}}}
 	}
 	p := &scriptProvider{responses: [][]provider.Event{
-		call("start", "write_file", `{"path":"b.txt","content":"premature"}`),
+		call("chat-write", "write_file", `{"path":"b.txt","content":"premature"}`),
+		call("go", "start_work", `{}`),
 		call("blocked", "write_file", `{"path":"b.txt","content":"premature"}`),
-		call("first", "run_command", `{"command":"test -f a.txt"}`),
-		call("second", "run_command", `{"command":"test -f a.txt"}`),
+		call("first", "run_command", `{"command":"git hash-object a.txt"}`),
+		call("second", "run_command", `{"command":"git hash-object a.txt"}`),
 	}}
 	m.agent = &agent.Agent{Provider: p, Tools: registry}
+	m.busy = true
 	m.runTurn("finish the locked plan")()
-	done := (<-m.streamQueue).(turnDoneMsg)
-	if done.err != nil || done.jobStep != "close" || !strings.Contains(done.taskStatus, "2/2 proven") {
-		t.Fatalf("chat did not use the shared proof flow: %+v, err=%v", done, done.err)
+	_, next := m.Update(<-m.streamQueue)
+	if _, err := os.Stat(filepath.Join(root, "b.txt")); !os.IsNotExist(err) {
+		t.Fatalf("conversation changed a file: %v", err)
+	}
+	if !m.working {
+		t.Fatal("start_work did not start the work")
+	}
+	done, ok := runBatch(t, next).(turnDoneMsg)
+	if !ok || done.err != nil || done.jobStep != "close" || !strings.Contains(done.taskStatus, "2/2 proven") {
+		t.Fatalf("the work did not use the shared proof flow: %+v, err=%v", done, done.err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "b.txt")); !os.IsNotExist(err) {
-		t.Fatalf("chat wrote a file outside the current task: %v", err)
+		t.Fatalf("work wrote a file outside the current task: %v", err)
 	}
 	seenDenial := false
 	for _, msg := range done.turn.Messages {
@@ -253,44 +349,52 @@ func TestChatWorkUsesLockedTaskScopeAndProof(t *testing.T) {
 
 func TestLockedBlueprintWithoutTasksDoesNotAllowChatWrites(t *testing.T) {
 	m, root := workerModel(t, "Design notes without tasks")
-	m.project.TrustedEdits = true
+	m.project.ApproveCommand = approveAll
 	registry, err := agent.NewToolRegistry(m.project.Tools()...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.agent = &agent.Agent{Tools: registry, Provider: &scriptProvider{responses: [][]provider.Event{{{
-		ToolCalls: []provider.ToolCall{{ID: "write", Name: "write_file", Arguments: []byte(`{"path":"b.txt","content":"unexpected"}`)}},
-	}}}}}
+	m.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "test-model"})
+	m.modelName = "test-model"
+	m.agent = &agent.Agent{Tools: registry, Provider: &scriptProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{ID: "write", Name: "write_file", Arguments: []byte(`{"path":"b.txt","content":"unexpected"}`)}}}},
+		{{TextDelta: "I can only read here."}},
+	}}}
 	m.runTurn("write b.txt")()
+	<-m.streamQueue
+	if _, err := os.Stat(filepath.Join(root, "b.txt")); !os.IsNotExist(err) {
+		t.Fatalf("chat wrote through a locked blueprint without a task: %v", err)
+	}
+	m.startWork("")()
 	done := (<-m.streamQueue).(turnDoneMsg)
 	if done.err == nil || !strings.Contains(done.err.Error(), "the locked plan has no tasks") || done.jobStep == "close" {
 		t.Fatalf("taskless locked blueprint should stay open with a reason: %+v", done)
 	}
-	if _, err := os.Stat(filepath.Join(root, "b.txt")); !os.IsNotExist(err) {
-		t.Fatalf("chat wrote through a locked blueprint without a task: %v", err)
-	}
 }
 
-func TestAdvisorHelpsWithFailureAndOnlyTheCheckEarnsProof(t *testing.T) {
-	m, root := workerModel(t, strings.ReplaceAll(strings.SplitN(workerBlueprint, "- [ ] **2**", 2)[0], "test -f a.txt", "grep -qx corrected a.txt"))
-	m.project.TrustedEdits = true
+// With advisors set, Main's edit for a task waits until they were asked;
+// their answer reaches Main, and only the check earns proof.
+func TestAdvisorsAreAskedBeforeTheEditAndOnlyTheCheckEarnsProof(t *testing.T) {
+	m, root := workerModel(t, strings.ReplaceAll(strings.SplitN(workerBlueprint, "- [ ] **2**", 2)[0], "git hash-object a.txt", holdsCorrected))
+	m.project.ApproveCommand = approveAll
 	registry, err := agent.NewToolRegistry(m.project.Tools()...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := provider.Event{ToolCalls: []provider.ToolCall{{ID: "first", Name: "run_command", Arguments: []byte(`{"command":"grep -qx corrected a.txt"}`)}}}
+	fix := provider.Event{ToolCalls: []provider.ToolCall{{ID: "fix", Name: "write_file", Arguments: []byte(`{"path":"a.txt","content":"corrected\n"}`)}}}
 	p := &scriptProvider{responses: [][]provider.Event{
-		{check},
+		{fix},
+		{{ToolCalls: []provider.ToolCall{{ID: "ask", Name: "consult_specialist", Arguments: []byte(`{"role":"advisors","question":"what does task 1 need?"}`)}}}},
 		{{TextDelta: "the file has the wrong content"}},
-		{{ToolCalls: []provider.ToolCall{{ID: "fix", Name: "write_file", Arguments: []byte(`{"path":"a.txt","content":"corrected\n"}`)}}}},
-		{check},
+		{fix},
+		{{TextDelta: "Task 1 is done."}},
 	}}
 	m.judgeModels, m.reviewTools = []string{"advisor"}, registry
 	work := agent.Agent{Provider: p, Model: "worker", Tools: registry}
 	plan := m.readSpec()
 	m.drivePlan(&work, plan)
 	var advised bool
-	_, err = m.runWithTeam(context.Background(), &work, nil, "finish the job", func(event agent.JudgeEvent) {
+	_, err = m.runOrchestra(context.Background(), &work, nil, "finish the job", func(event agent.JudgeEvent) {
 		if event.Kind == "say" {
 			advised = true
 			board, err := m.evaluateSpec(context.Background(), plan)
@@ -310,8 +414,8 @@ func TestAdvisorHelpsWithFailureAndOnlyTheCheckEarnsProof(t *testing.T) {
 }
 
 func TestManualAndModelUseSameProofRules(t *testing.T) {
-	for _, check := range []string{"printf changed > a.txt", "false; printf finished", "false | cat", "test -f a.txt"} {
-		wantPass := check == "test -f a.txt"
+	for _, check := range []string{"echo changed > a.txt", "git hash-object missing; echo finished", "git hash-object missing | git hash-object --stdin", "git hash-object a.txt"} {
+		wantPass := check == "git hash-object a.txt"
 		for _, manual := range []bool{true, false} {
 			t.Run(fmt.Sprintf("manual=%t/%s", manual, check), func(t *testing.T) {
 				m, _ := workerModel(t, "- [ ] **1** Verify the greeting\n  touches a.txt\n  scope: check the greeting\n  check: "+check)
@@ -339,8 +443,10 @@ func TestManualAndModelUseSameProofRules(t *testing.T) {
 						t.Fatalf("unexpected model result: needs owner=%t err=%v", turn.NeedsOwner, err)
 					}
 				}
+				// The same receipt rules for both: a passing check builds the
+				// task. The model's work goes on to the final proof.
 				board, err := m.evaluateSpec(context.Background(), m.readSpec())
-				if err != nil || board.Pending == wantPass || (board.Proven == 1) != wantPass {
+				if err != nil || (board.Built == 1) != wantPass || !manual && (board.Proven == 1) != wantPass {
 					t.Fatalf("unexpected proof: %s, %v", board.Summary(), err)
 				}
 			})
@@ -348,24 +454,35 @@ func TestManualAndModelUseSameProofRules(t *testing.T) {
 	}
 }
 
-func TestHelperRespectsProjectWorkLock(t *testing.T) {
+func TestHelperOnlyReadsAndNeverChangesFiles(t *testing.T) {
 	m, root := workerModel(t, workerBlueprint)
 	var err error
 	m.client, err = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "helper"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &scriptProvider{}
-	m.agent = &agent.Agent{Provider: p}
+	m.project.ApproveCommand = approveAll
+	registry, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &scriptProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{ID: "write", Name: "write_file", Arguments: []byte(`{"path":"b.txt","content":"helper"}`)}}}},
+		{{TextDelta: "I can only read here."}},
+	}}
+	m.agent = &agent.Agent{Provider: p, Tools: registry}
 	guard, err := m.lockWork()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer guard.Close()
+	// A helper talks and reads; it never changes files, so it never needs
+	// the work lock another session holds.
 	m.startHelper("helper", "make changes")()
-	done := (<-m.streamQueue).(turnDoneMsg)
-	if done.err == nil || !strings.Contains(done.err.Error(), "ownership") || p.i != 0 {
-		t.Fatalf("helper began while the project was locked: %v", done.err)
+	for {
+		if _, ok := (<-m.streamQueue).(turnDoneMsg); ok {
+			break
+		}
 	}
 	if _, err = os.Stat(filepath.Join(root, "b.txt")); !os.IsNotExist(err) {
 		t.Fatalf("helper modified a locked project: %v", err)
@@ -373,10 +490,246 @@ func TestHelperRespectsProjectWorkLock(t *testing.T) {
 }
 
 func TestWorkerShowsInvalidPlanReason(t *testing.T) {
-	m, _ := workerModel(t, "- [ ] **1** Cannot start\n  needs 9\n  check: test -f a.txt")
-	m.workerRunning = true
-	m.Update(m.workerStepCmd()())
-	if m.workerRunning || !m.turnStopped || !strings.Contains(m.transcript, "depends on missing task 9") {
-		t.Fatalf("worker hid the reason: %s", m.transcript)
+	m, _ := workerModel(t, "- [ ] **1** Cannot start\n  needs 9\n  check: git hash-object a.txt")
+	m.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "test-model"})
+	m.modelName = "test-model"
+	m.agent = &agent.Agent{Provider: &scriptProvider{}}
+	m.Update(m.startWork("")())
+	m.Update(<-m.streamQueue)
+	if m.working || !m.turnStopped || !strings.Contains(m.transcript, "depends on missing task 9") {
+		t.Fatalf("the work hid the reason: %s", m.transcript)
+	}
+}
+
+// A status answer that lists the plan's tasks is an answer: it is neither
+// turned back nor saved as a new plan.
+func TestChatStatusListingTasksIsJustAnAnswer(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
+	m.workTool = m.startWorkTool(func() { m.workAfterTurn = true }, func() { m.reviewAfterTurn = true })
+	m.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "test-model"})
+	m.modelName = "test-model"
+	m.agent = &agent.Agent{Tools: registry, Provider: &scriptProvider{responses: [][]provider.Event{
+		{{TextDelta: "Where it stands:\n- [x] **1** first\n- [ ] **2** second (needs b.txt)"}},
+	}}}
+	m.runTurn("where are we?")()
+	done := (<-m.streamQueue).(turnDoneMsg)
+	if done.err != nil || done.taskStatus != "" || !strings.Contains(done.turn.AssistantText, "Where it stands") {
+		t.Fatalf("a status answer was treated as a plan: %v %+v", done.err, done)
+	}
+	if drafts, _ := filepath.Glob(filepath.Join(m.stateDir, "*.draft.md")); len(drafts) > 0 {
+		t.Fatal("a status answer was saved as a plan")
+	}
+}
+
+// When the model says it is done, Mr. Code runs the task's check itself; on
+// the same files a failed check is not run again.
+func TestMrCodeRunsTheCheckWhenTheModelSaysDone(t *testing.T) {
+	m, root := workerModel(t, "- [ ] **1** Make b\n  touches b.txt\n  scope: create b\n  check: git hash-object b.txt")
+	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
+	var said []string
+	m.notify = func(text string) { said = append(said, text) }
+	p := &scriptProvider{responses: [][]provider.Event{
+		{{TextDelta: "Done."}},
+		{{TextDelta: "Done, really."}},
+		{{ToolCalls: []provider.ToolCall{{ID: "w", Name: "write_file", Arguments: []byte(`{"path":"b.txt","content":"b"}`)}}}},
+		{{TextDelta: "Now it is done."}},
+	}}
+	m.project.ApproveCommand = approveAll
+	work := agent.Agent{Provider: p, Tools: registry}
+	m.drivePlan(&work, m.readSpec())
+	if _, err := work.RunTurn(context.Background(), nil, "make b"); err != nil {
+		t.Fatal(err)
+	}
+	board, _ := m.evaluateSpec(context.Background(), m.readSpec())
+	// Two runs on different files (before and after b.txt), none on the same
+	// files twice, then the final proof.
+	checks := 0
+	for _, line := range said {
+		if strings.HasPrefix(line, "Checking task 1") {
+			checks++
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "b.txt")); err != nil || board.Pending || board.Proven != 1 || checks != 3 {
+		t.Fatalf("checks=%d board=%s said=%q", checks, board.Summary(), said)
+	}
+}
+
+// A check that can pass only once a later task exists does not hold the work
+// hostage: after two tries the task is set aside, the work goes on, and the
+// final proof proves every task on the same files.
+func TestALaterTaskCanMendAnEarlierCheck(t *testing.T) {
+	m, root := workerModel(t, `- [ ] **1** First
+  touches a.txt
+  scope: the first part
+  check: git hash-object c.txt
+- [ ] **2** Second
+  needs 1
+  touches b.txt
+  scope: the second part
+  check: git hash-object b.txt
+- [ ] **3** Third
+  needs 2
+  touches c.txt
+  scope: the third part
+  check: git hash-object c.txt && git hash-object b.txt`)
+	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
+	write := func(path, content string) []provider.Event {
+		args, _ := json.Marshal(map[string]string{"path": path, "content": content})
+		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: path + content, Name: "write_file", Arguments: args}}}}
+	}
+	done := []provider.Event{{TextDelta: "Done."}}
+	p := &scriptProvider{responses: [][]provider.Event{
+		write("a.txt", "x"), done, // try 1 of task 1
+		write("a.txt", "y"), done, // try 2: set aside
+		write("b.txt", "b"), done, // task 2 built
+		write("c.txt", "c"), done, // task 3 built, then the final proof
+	}}
+	m.project.ApproveCommand = approveAll
+	work := agent.Agent{Provider: p, Tools: registry}
+	m.drivePlan(&work, m.readSpec())
+	if _, err := work.RunTurn(context.Background(), nil, "build it"); err != nil {
+		t.Fatal(err)
+	}
+	board, err := m.evaluateSpec(context.Background(), m.readSpec())
+	if err != nil || board.Pending || board.Proven != 3 || p.i != 8 {
+		t.Fatalf("calls=%d board=%s\n%s %v", p.i, board.Summary(), board.Details, err)
+	}
+	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A check that times out or changes files it must not is a try like a failed
+// one, so such a task is set aside and the work moves on; a re-check that
+// finds a break does not spend the task's tries.
+func TestStuckChecksAreTriesButRechecksAreNot(t *testing.T) {
+	m, root := workerModel(t, "- [ ] **1** One\n  touches a.txt\n  check: git hash-object a.txt\n- [ ] **2** Two\n  touches b.txt\n  check: git hash-object b.txt")
+	s := m.readSpec()
+	ctx := context.Background()
+	record := func(task, status, by string) {
+		code := 1
+		if err := m.recordExecution(provider.Execution{Plan: s.ID, Task: task, Command: "git hash-object a.txt", Status: status, ExitCode: &code, Workspace: m.project.Workspace(ctx), By: by, ProofVersion: currentProofVersion}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("1", "interrupted", "")
+	os.WriteFile(filepath.Join(root, "a.txt"), []byte("changed"), 0600)
+	record("1", "unverified", "mrcode")
+	board, err := m.evaluateSpec(ctx, s)
+	if err != nil || len(board.Aside) != 1 || board.NextID != "2" {
+		t.Fatalf("a timed-out and a file-changing check are two tries: %s", board.Summary())
+	}
+	m2, root2 := workerModel(t, "- [ ] **1** One\n  touches a.txt\n  check: git hash-object a.txt")
+	s2 := m2.readSpec()
+	code := 0
+	m2.recordExecution(provider.Execution{Plan: s2.ID, Task: "1", Command: "git hash-object a.txt", Status: "passed", ExitCode: &code, Workspace: m2.project.Workspace(ctx), ProofVersion: currentProofVersion})
+	os.Remove(filepath.Join(root2, "a.txt"))
+	failed := 1
+	m2.recordExecution(provider.Execution{Plan: s2.ID, Task: "1", Command: "git hash-object a.txt", Status: "failed", ExitCode: &failed, Workspace: m2.project.Workspace(ctx), By: "neighbour"})
+	board, err = m2.evaluateSpec(ctx, s2)
+	if err != nil || !board.Reopened || board.Rows[0].Tries != 0 {
+		t.Fatalf("a re-check spent a try: %+v %v", board.Rows, err)
+	}
+}
+
+// The work pauses only when nothing changed at all: the same final failures
+// on the same files. Any change gives the final proof another round.
+func TestFinalProofPausesOnlyWhenNothingMoved(t *testing.T) {
+	m, root := workerModel(t, "- [ ] **1** One\n  touches z.txt\n  check: git hash-object z.txt")
+	s := m.readSpec()
+	ctx := context.Background()
+	if _, err := m.finalProof(ctx, s); err != nil {
+		t.Fatalf("a first failing final proof opens a new round: %v", err)
+	}
+	if _, err := m.finalProof(ctx, s); !errors.Is(err, errNoProgress) {
+		t.Fatalf("the same failure on the same files must pause: %v", err)
+	}
+	os.WriteFile(filepath.Join(root, "a.txt"), []byte("moved"), 0600)
+	if _, err := m.finalProof(ctx, s); err != nil {
+		t.Fatalf("after a change the final proof gets another round: %v", err)
+	}
+	state, _ := m.readPass(s.ID)
+	if state.Round != 3 {
+		t.Fatalf("round = %d", state.Round)
+	}
+}
+
+// The task's own check, approved with the plan, runs without asking whoever
+// runs it: Main alone, or the Coder in a team. One path.
+func TestTheCoderRunsThePlansCheckWithoutAskingAgain(t *testing.T) {
+	m, root := workerModel(t, "- [ ] **1** Make b\n  touches b.txt\n  scope: create b\n  check: git hash-object b.txt")
+	m.project.ApproveCommand = approveAll
+	registry, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.reviewTools, err = agent.NewToolRegistry(registry.Lookup("read_file")); err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	m.project.ApproveCommand = func(_ context.Context, action, detail string) (bool, error) {
+		asked = append(asked, action+": "+detail)
+		return true, nil
+	}
+	m.coderModel = "coder"
+	call := func(id, name, args string) provider.Event {
+		return provider.Event{ToolCalls: []provider.ToolCall{{ID: id, Name: name, Arguments: []byte(args)}}}
+	}
+	p := &scriptProvider{responses: [][]provider.Event{
+		{call("d", "delegate_task", `{"task_id":"1","model_id":"","instructions":"Create b.txt and run the check."}`)},
+		{call("w", "write_file", `{"path":"b.txt","content":"b"}`)},
+		{call("c", "run_command", `{"command":"git hash-object b.txt"}`)},
+		{{TextDelta: "READY: b.txt exists and the check passed."}},
+		{{TextDelta: "Task 1 is done."}},
+	}}
+	work := agent.Agent{Provider: p, Model: "main", Tools: registry}
+	m.drivePlan(&work, m.readSpec())
+	if _, err := m.runOrchestra(context.Background(), &work, nil, "finish the job", nil); err != nil {
+		t.Fatal(err)
+	}
+	board, _ := m.evaluateSpec(context.Background(), m.readSpec())
+	if _, err := os.Stat(filepath.Join(root, "b.txt")); err != nil || board.Pending || board.Proven != 1 {
+		t.Fatalf("the Coder did not finish task 1: %s, %v", board.Summary(), err)
+	}
+	for _, question := range asked {
+		if strings.Contains(question, "git hash-object b.txt") {
+			t.Fatalf("the plan's own check asked again when the Coder ran it: %q", asked)
+		}
+	}
+}
+
+// A final proof ends when a file it covered changes, even to the same size
+// and time.
+func TestFinalProofEndsWhenAFileChangesInPlace(t *testing.T) {
+	ctx := context.Background()
+	m, root := workerModel(t, "- [ ] **1** first\n  touches a.txt\n  scope: x\n  check: git hash-object a.txt")
+	path, old := filepath.Join(root, "a.txt"), time.Now().Add(-time.Hour)
+	put := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("one")
+	plan := m.readSpec()
+	if passed, _, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode"); !passed || err != nil {
+		t.Fatal(passed, err)
+	}
+	if _, err := m.finalProof(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if board, _ := m.evaluateSpec(ctx, plan); board.Proven != 1 {
+		t.Fatalf("not proven: %s", board.Summary())
+	}
+	put("two")
+	if board, _ := m.evaluateSpec(ctx, plan); board.Proven != 0 || !board.Pending {
+		t.Fatalf("the proof outlived the file it covered: %s", board.Summary())
 	}
 }

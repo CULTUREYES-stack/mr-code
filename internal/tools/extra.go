@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/net/html"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -48,44 +50,30 @@ func (p *Project) findFilesTool() agent.Tool {
 					return agent.ToolResult{Content: "blocked: pattern cannot traverse outside the project", IsError: true}, nil
 				}
 			}
-			var result []string
-			truncated := false
-			err := filepath.WalkDir(p.Root, func(path string, d fs.DirEntry, err error) error {
-				if err != nil {
-					return nil
-				}
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				if d.IsDir() {
-					if d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "vendor" {
-						return filepath.SkipDir
-					}
-					return nil
-				}
-				if len(result) >= 500 {
-					truncated = true
-					return filepath.SkipAll
-				}
-				rel, relErr := filepath.Rel(p.Root, path)
-				if relErr != nil {
-					return nil
-				}
-				if junkFile(d.Name()) || !globMatch(pattern, rel) || isSecret(rel) {
-					return nil
-				}
-				result = append(result, rel)
-				return nil
-			})
+			files, err := p.projectFiles(ctx, "")
+			if errors.Is(err, ErrNoProject) {
+				return agent.ToolResult{Content: err.Error(), IsError: true}, nil
+			}
 			if err != nil {
 				return agent.ToolResult{}, err
+			}
+			var result []string
+			matched := 0
+			for _, rel := range files {
+				if !globMatch(pattern, rel) {
+					continue
+				}
+				matched++
+				if len(result) < 500 {
+					result = append(result, rel)
+				}
 			}
 			if len(result) == 0 {
 				return agent.ToolResult{Content: "No files matched: " + pattern}, nil
 			}
 			out := strings.Join(result, "\n")
-			if truncated {
-				out += "\n[result capped at 500 — narrow the pattern]"
+			if matched > len(result) {
+				out += fmt.Sprintf("\n[%d files match; the first %d are shown. Narrow the pattern.]", matched, len(result))
 			}
 			return agent.ToolResult{Content: out}, nil
 		},
@@ -125,7 +113,7 @@ func (p *Project) webFetchTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "web_fetch",
-			Description: "Fetch a web page and return its text content",
+			Description: "Fetch a web page after the owner approves the address, and return its readable text (or the raw body for text, JSON and code). Redirects within the same site are followed; a move to another site is reported so it can be fetched with its own approval.",
 			Parameters:  obj(map[string]any{"url": strSchema()}),
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
@@ -140,10 +128,15 @@ func (p *Project) webFetchTool() agent.Tool {
 			if err != nil || (target.Scheme != "https" && target.Scheme != "http") || target.Hostname() == "" || target.User != nil {
 				return agent.ToolResult{}, errors.New("provide an HTTP or HTTPS URL without credentials")
 			}
+			// Redirects within the approved site are followed; a move to
+			// another site needs its own approval.
 			client := &http.Client{
-				Timeout: 10 * time.Second,
-				CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-					return http.ErrUseLastResponse
+				Timeout: time.Duration(Limits.WebSeconds) * time.Second,
+				CheckRedirect: func(next *http.Request, via []*http.Request) error {
+					if len(via) >= 5 || !sameSite(target, next.URL) || next.URL.Scheme != "https" && next.URL.Scheme != "http" {
+						return http.ErrUseLastResponse
+					}
+					return nil
 				},
 			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
@@ -162,17 +155,29 @@ func (p *Project) webFetchTool() agent.Tool {
 				return agent.ToolResult{}, fmt.Errorf("fetch failed: %w", err)
 			}
 			defer resp.Body.Close()
-			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-				return agent.ToolResult{}, fmt.Errorf("web request returned %s", resp.Status)
+			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				if moved, err := resp.Location(); err == nil {
+					return agent.ToolResult{Content: "The page moved to another site: " + moved.Redacted() + "\nFetch that address to continue; the owner approves it first."}, nil
+				}
 			}
-			body, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				return agent.ToolResult{Content: "The web request returned " + resp.Status, IsError: true}, nil
+			}
+			body, err := io.ReadAll(io.LimitReader(resp.Body, int64(Limits.WebKB<<10)+1))
 			if err != nil {
 				return agent.ToolResult{}, err
 			}
-			if len(body) > 1<<20 {
-				return agent.ToolResult{}, errors.New("web response exceeds 1 MiB")
+			text := string(body)
+			if len(body) > Limits.WebKB<<10 {
+				text = string(body[:Limits.WebKB<<10])
 			}
-			return agent.ToolResult{Content: string(body)}, nil
+			if strings.Contains(resp.Header.Get("Content-Type"), "html") {
+				text = htmlText(text)
+			}
+			if len(body) > Limits.WebKB<<10 {
+				text += "\n[The page is longer than 1 MiB; the rest was not read.]"
+			}
+			return agent.ToolResult{Content: "Fetched " + resp.Request.URL.Redacted() + "\n\n" + text}, nil
 		},
 	}
 }
@@ -232,7 +237,7 @@ func (p *Project) batchReadTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "batch_read",
-			Description: "Read multiple files at once",
+			Description: "Read up to 10 files at once, each as read_file reads it.",
 			Parameters:  obj(map[string]any{"paths": map[string]any{"type": "array", "maxItems": float64(10), "items": strSchema()}}),
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
@@ -248,9 +253,12 @@ func (p *Project) batchReadTool() agent.Tool {
 				if err := ctx.Err(); err != nil {
 					return agent.ToolResult{}, err
 				}
-				file, err := p.readText(ctx, pathArgs{Path: path}, 100<<10)
+				// The same reader as read_file: secrets, links, size and the
+				// help for a missing path are handled the same way.
+				raw, _ := json.Marshal(pathArgs{Path: path})
+				file, err := p.read(ctx, raw)
 				if err != nil {
-					fmt.Fprintf(&result, "--- %s ---\nERROR: %v\n", path, err)
+					fmt.Fprintf(&result, "--- %s ---\nTool error: %v\n", path, err)
 					continue
 				}
 				fmt.Fprintf(&result, "--- %s ---\n%s\n", path, file.Content)
@@ -302,38 +310,299 @@ func (p *Project) gitTool() agent.Tool {
 			if !validGitAction(action) {
 				return agent.ToolResult{}, fmt.Errorf("unknown or unsafe git action: %s", action)
 			}
-			display := "git " + action
-			if len(args) > 0 {
-				display += " " + strings.Join(args, " ")
+			if p.Launch {
+				return agent.ToolResult{Content: ErrNoProject.Error(), IsError: true}, nil
 			}
-			if !gitReadOnly[action] {
-				if p.ApproveCommand == nil {
-					return agent.ToolResult{Content: "git " + action + " requires approval but no approval handler is configured", IsError: true}, nil
+			if refusal := gitRefusal(p.Root, action, args); refusal != "" {
+				return agent.ToolResult{Content: refusal, IsError: true}, nil
+			}
+			if action == "show" || action == "cat-file" || action == "diff" {
+				if refusal := p.blobRefusal(ctx, args); refusal != "" {
+					return agent.ToolResult{Content: refusal, IsError: true}, nil
 				}
-				ok, err := p.ApproveCommand(ctx, "git "+action, display)
+			}
+			display := "git " + action
+			for _, arg := range args {
+				display += " " + shellQuote(arg)
+			}
+			readOnly := gitReadOnly[action]
+			if !readOnly {
+				// The same approval and rules as every other command, so a saved
+				// rule (allow or deny) means the same here.
+				if p.ApproveCommand == nil {
+					return agent.ToolResult{Content: display + " requires approval but no approval handler is configured", IsError: true}, nil
+				}
+				ok, err := p.ApproveCommand(ctx, "run command", "Working directory: "+p.Root+"\nCommand: "+display)
 				if err != nil {
 					return agent.ToolResult{}, err
 				}
 				if !ok {
-					return agent.ToolResult{Content: "Owner denied git " + action, IsError: true}, nil
+					return agent.ToolResult{Content: "Owner denied " + display, IsError: true}, nil
 				}
 			}
-			cmd := exec.CommandContext(ctx, "git", append([]string{action}, args...)...)
+			// Settings in the repository can make even "git status" start a
+			// program (an fsmonitor hook, an external diff); a read never uses
+			// them.
+			full := []string{"-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "core.pager=cat", "-c", "stash.showPatch=false", action}
+			if readOnly && gitDiffs[action] {
+				full = append(full, "--no-ext-diff", "--no-textconv")
+			}
+			cmd := exec.CommandContext(ctx, "git", append(full, p.withIgnoredExcluded(withSecretsExcluded(action, args))...)...)
 			cmd.Dir = p.Root
-			cmd.Env = CommandEnv(os.Environ())
+			cmd.Env = append(CommandEnv(os.Environ()), "GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0")
+			// The same protection as every other command. The repository's own
+			// folder may sit outside the project (a sub-folder of a repository,
+			// a worktree), so it is writable too. Git that talks to a remote
+			// needs the network the sandbox closes; the owner approved it and
+			// the result says it ran unprotected.
+			mode := SandboxNone
+			if !gitNetwork[action] {
+				mode = sandboxGit(cmd, p.Root, !readOnly, p.gitDirs(ctx)...)
+			}
 			const limit = 64 << 10
 			var buf limitedBuffer
 			buf.max = limit
 			cmd.Stdout = &buf
 			cmd.Stderr = &buf
-			err := cmd.Run()
+			var err, lost error
+			if readOnly {
+				err = cmd.Run()
+			} else {
+				err, lost = p.recordStep(ctx, display, cmd.Run)
+			}
 			out := ansi.Truncate(buf.String(), limit, "\n[output truncated]")
+			if !readOnly {
+				out += "\n[" + sandboxNote(mode, gitNetwork[action]) + "]"
+			}
+			if lost != nil {
+				out += "\n" + undoLost(lost)
+			}
 			if err != nil {
 				return agent.ToolResult{Content: out, IsError: true}, fmt.Errorf("git %s failed: %w", action, err)
 			}
-			return agent.ToolResult{Content: out}, nil
+			return agent.ToolResult{Content: out, IsError: lost != nil}, nil
 		},
 	}
+}
+
+// gitNetwork lists the subcommands that reach a remote. They always need the
+// owner's approval first.
+var gitNetwork = map[string]bool{"push": true, "pull": true, "fetch": true, "clone": true, "submodule": true, "remote": true}
+
+// gitDiffs are the read-only subcommands that print file changes.
+var gitDiffs = map[string]bool{"diff": true, "log": true, "show": true, "whatchanged": true, "diff-tree": true}
+
+// gitRunsOrWrites are the flags that make a read-only subcommand write a file,
+// start a program or read outside the project. Git accepts any unambiguous
+// start of a long flag, so a shortened form is refused too.
+var gitRunsOrWrites = []string{"--output", "--open-files-in-pager", "--ext-diff", "--textconv", "--exec", "--no-index", "--upload-pack", "--receive-pack"}
+
+// outsidePath reports an argument naming an existing file outside the
+// project. A search pattern such as "/api/users" names no file, so it passes.
+func outsidePath(root, path string) bool {
+	if path == "" || strings.HasPrefix(path, "-") {
+		return false
+	}
+	if strings.HasPrefix(path, "~") {
+		home, _ := os.UserHomeDir()
+		path = home + path[1:]
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	if _, err := os.Stat(path); err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(resolvedPath(root), resolvedPath(path))
+	return err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+var patternOptions = map[string]bool{"-e": true, "--grep": true, "--author": true, "--committer": true, "-S": true, "-G": true, "--format": true, "--pretty": true}
+
+// gitRefusal says why a git call is refused, or "" when it may run.
+func gitRefusal(root, action string, args []string) string {
+	for _, arg := range args {
+		target := arg
+		if at := strings.LastIndex(arg, ":"); at >= 0 {
+			target = arg[at+1:]
+		}
+		if _, after, ok := strings.Cut(target, "="); ok && strings.HasPrefix(arg, "-") {
+			target = after
+		}
+		if isSecret(target) || isSecret(arg) {
+			return "blocked: git " + action + " names a protected file (" + strings.ToLower(filepath.Base(target)) + ")"
+		}
+		if rules := ignoreRules(root); len(rules) > 0 && target != "" && !strings.HasPrefix(target, "-") && (ignoredBy(rules, target) || ignoredBy(rules, filepath.Join(target, "x"))) {
+			return "blocked: git " + action + " names a file the owner keeps private (" + IgnoreFile + ")"
+		}
+	}
+	if action == "stash" && len(args) > 0 && args[0] == "show" && slices.ContainsFunc(args[1:], printsContents) {
+		return "git stash show cannot leave protected files out of its patch; use git diff stash@{0}^1 stash@{0} instead"
+	}
+	if action == "submodule" && len(args) > 0 && args[0] == "foreach" {
+		return "git submodule foreach runs a command in every submodule; use run_command for it, which asks the owner and runs in the sandbox"
+	}
+	if !gitReadOnly[action] {
+		return ""
+	}
+	patternNext := action == "grep"
+	for i, arg := range args {
+		name, value, hasValue := strings.Cut(arg, "=")
+		// A search pattern names no file: git grep's first word, -e's
+		// value, --grep= and the like.
+		if patternOptions[name] && hasValue || i > 0 && patternOptions[args[i-1]] {
+			continue
+		}
+		if patternNext && !strings.HasPrefix(arg, "-") {
+			patternNext = false
+			continue
+		}
+		for _, path := range []string{arg, value} {
+			if (path == arg || hasValue) && outsidePath(root, path) {
+				return "git " + action + " " + arg + " names a file outside the project. Use run_command for it, which asks the owner."
+			}
+		}
+	}
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if name, _, _ := strings.Cut(arg, "="); strings.HasPrefix(name, "--") && len(name) > 3 {
+			for _, flag := range gitRunsOrWrites {
+				if strings.HasPrefix(flag, name) {
+					return "git " + action + " " + arg + " writes a file, runs a program or reads outside the project, so it is not a read-only git command. Use run_command for it, which asks the owner."
+				}
+			}
+		} else if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsRune(arg, 'O') {
+			return "git " + action + " " + arg + " can start another program, so it is not a read-only git command. Use run_command for it, which asks the owner."
+		}
+	}
+	return ""
+}
+
+// blobRefusal stops "git show" and "git cat-file" from printing a file's
+// contents by object id, from any commit, or a protected file by path: a
+// file's contents are shown only when named by an unprotected path.
+func (p *Project) blobRefusal(ctx context.Context, args []string) string {
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if strings.HasPrefix(arg, "--batch") {
+			return "git cat-file " + arg + " reads every object at once, protected files included; name one object instead"
+		}
+		if strings.HasPrefix(arg, "-") || strings.Contains(arg, ":") {
+			continue
+		}
+		cmd := exec.CommandContext(ctx, "git", "cat-file", "-t", arg)
+		cmd.Dir = p.Root
+		if out, err := cmd.Output(); err == nil && strings.TrimSpace(string(out)) == "blob" {
+			return "blocked: " + arg + " is a file's contents by id; name it by path instead, as <commit>:<path>"
+		}
+	}
+	return ""
+}
+
+// withIgnoredExcluded adds the owner's private paths to git's exclusions,
+// once withSecretsExcluded has opened the pathspec list.
+func (p *Project) withIgnoredExcluded(args []string) []string {
+	if !slices.Contains(args, "--") {
+		return args
+	}
+	return append(args, IgnorePathspecs(p.Root)...)
+}
+
+// withSecretsExcluded tells git to leave protected files out wherever it
+// prints file contents: grep, and diffs from diff, show, log -p and the like.
+func withSecretsExcluded(action string, args []string) []string {
+	switch action {
+	case "grep", "diff", "show", "diff-tree":
+	case "log", "whatchanged", "reflog":
+		// Their own listing stays as it is; when they print file contents
+		// (patches, word diffs, content searches) the protected files go.
+		if !slices.ContainsFunc(args, printsContents) {
+			return args
+		}
+	default:
+		return args
+	}
+	out := append([]string(nil), args...)
+	if !slices.Contains(out, "--") {
+		out = append(out, "--")
+		// Only exclusions after "--" would select nothing in old Git; "." keeps
+		// everything else.
+		out = append(out, ".")
+	}
+	return append(out, secretPathspecs()...)
+}
+
+// SecretPathspecs are git exclusions for every kind of protected file.
+func SecretPathspecs() []string { return secretPathspecs() }
+
+// IsSecret reports a protected file: env files, keys and credentials.
+func IsSecret(name string) bool { return isSecret(name) }
+
+// printsContents reports a log option that prints or searches file contents,
+// in any spelling git accepts: -p, -U3, -G, -S, --cc, and long options
+// shortened to any prefix (--pat for --patch).
+func printsContents(arg string) bool {
+	if name, ok := strings.CutPrefix(arg, "--"); ok {
+		name, _, _ = strings.Cut(name, "=")
+		if name == "" {
+			return false
+		}
+		for _, option := range []string{"patch", "patch-with-stat", "patch-with-raw", "unified", "cc", "dd", "remerge-diff", "word-diff", "word-diff-regex", "color-words", "function-context", "diff-merges", "pickaxe-all", "pickaxe-regex", "full-diff"} {
+			if strings.HasPrefix(option, name) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(arg) < 2 || arg[0] != '-' {
+		return false
+	}
+	return strings.ContainsAny(arg[1:2], "puUcmGSW")
+}
+
+// secretPathspecs are git exclusions for every kind of protected file.
+func secretPathspecs() []string {
+	specs := []string{":(exclude,glob,icase)**/.env", ":(exclude,glob,icase)**/.env.*"}
+	for name := range secretExact {
+		specs = append(specs, ":(exclude,glob,icase)**/"+name)
+	}
+	for ext := range secretExt {
+		specs = append(specs, ":(exclude,glob,icase)**/*"+ext)
+	}
+	for stem := range secretStem {
+		specs = append(specs, ":(exclude,glob,icase)**/"+stem, ":(exclude,glob,icase)**/"+stem+".*")
+	}
+	sort.Strings(specs)
+	return specs
+}
+
+// shellQuote writes an argument the way a shell would read it back as one.
+func shellQuote(arg string) string {
+	if arg != "" && strings.Trim(arg, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./=:@,+%^") == "" {
+		return arg
+	}
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+}
+
+// gitDirs is the repository's own folders, when they are outside the project.
+func (p *Project) gitDirs(ctx context.Context) []string {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+	cmd.Dir = p.Root
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	var dirs []string
+	for _, dir := range strings.Fields(string(out)) {
+		if rel, err := filepath.Rel(p.Root, dir); err != nil || !filepath.IsLocal(rel) {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
 }
 
 func validGitAction(action string) bool {
@@ -365,5 +634,74 @@ func (p *Project) freshStartTool() agent.ToolFunc {
 			}
 			return agent.ToolResult{Content: "FRESH_START:" + a.Note}, nil
 		},
+	}
+}
+
+// sameSite reports whether a redirect stays on the approved site: the same
+// host, or the same host with or without "www.".
+func sameSite(approved, next *url.URL) bool {
+	trim := func(h string) string { return strings.TrimPrefix(strings.ToLower(h), "www.") }
+	return trim(approved.Hostname()) == trim(next.Hostname())
+}
+
+// htmlText turns a web page into readable text: scripts, styles and markup
+// are dropped, blocks become lines, and links keep their address.
+func htmlText(page string) string {
+	var out strings.Builder
+	skip := 0
+	tokens := html.NewTokenizer(strings.NewReader(page))
+	var href string
+	for {
+		switch tokens.Next() {
+		case html.ErrorToken:
+			lines := strings.Split(out.String(), "\n")
+			var kept []string
+			for _, line := range lines {
+				line = strings.Join(strings.Fields(line), " ")
+				if line != "" || len(kept) > 0 && kept[len(kept)-1] != "" {
+					kept = append(kept, line)
+				}
+			}
+			return strings.TrimSpace(strings.Join(kept, "\n"))
+		case html.StartTagToken, html.SelfClosingTagToken:
+			name, hasAttr := tokens.TagName()
+			switch string(name) {
+			case "script", "style", "noscript", "svg", "template":
+				skip++
+			case "br", "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "section", "article", "header", "footer", "table", "ul", "ol":
+				out.WriteString("\n")
+				if string(name) == "li" {
+					out.WriteString("- ")
+				}
+			case "a":
+				href = ""
+				for hasAttr {
+					var key, value []byte
+					key, value, hasAttr = tokens.TagAttr()
+					if string(key) == "href" && strings.HasPrefix(string(value), "http") {
+						href = string(value)
+					}
+				}
+			}
+		case html.EndTagToken:
+			name, _ := tokens.TagName()
+			switch string(name) {
+			case "script", "style", "noscript", "svg", "template":
+				if skip > 0 {
+					skip--
+				}
+			case "a":
+				if href != "" && skip == 0 {
+					out.WriteString(" (" + href + ")")
+				}
+				href = ""
+			case "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "section", "article", "table":
+				out.WriteString("\n")
+			}
+		case html.TextToken:
+			if skip == 0 {
+				out.Write(tokens.Text())
+			}
+		}
 	}
 }

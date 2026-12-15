@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -15,32 +16,82 @@ import (
 
 type orchestraTaskKey struct{}
 
+// coderReport is how the Coder ends a handoff, wherever in its reply.
+var coderReport = regexp.MustCompile(`(?m)^[\s*_#>-]*(READY|NEEDS_MAIN)\b`)
+
+// coderRunKey marks a step the Coder takes, apart from Main's own check.
+type coderRunKey struct{}
+
 var errOrchestraTaskChanged = errors.New("the next open task changed")
 
 func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []provider.Message, text string, events func(agent.JudgeEvent)) (agent.Turn, error) {
-	work.WaitForModel = m.coderModel != ""
 	emitRole := func(role, model, kind, text string) {
 		if events != nil {
 			events(agent.JudgeEvent{Role: role, Model: model, Kind: kind, Text: text})
 		}
 	}
-	var readTools []agent.Tool
+	var talkTools []agent.Tool
 	if m.reviewTools != nil {
 		for _, spec := range m.reviewTools.Specs() {
-			readTools = append(readTools, m.reviewTools.Lookup(spec.Name))
+			talkTools = append(talkTools, m.reviewTools.Lookup(spec.Name))
 		}
 	}
-	mainTools := slices.Clone(readTools)
+	// consultedFor is the task the advisors were last asked about; a brief to
+	// the Coder, or Main's own edit, waits until they have been asked about
+	// the current one.
+	consultedFor := ""
+	currentTask := func(ctx context.Context) (string, error) {
+		board, err := m.evaluateSpec(ctx, m.readSpec())
+		if err != nil || !board.Pending {
+			return "", err
+		}
+		return board.NextID, nil
+	}
+	askAdvisorsFirst := func(ctx context.Context) error {
+		if len(m.judgeModels) == 0 || !work.Drive {
+			return nil
+		}
+		id, err := currentTask(ctx)
+		if err != nil || id == "" || consultedFor == id {
+			return err
+		}
+		return fmt.Errorf("your advisors (%s) have not been asked about task %s yet: ask them with consult_specialist role=advisors, then act with their view", strings.Join(m.judgeModels, ", "), id)
+	}
+	mainTools := slices.Clone(talkTools)
 	if m.coderModel == "" && work.Tools != nil {
 		mainTools = mainTools[:0]
 		for _, spec := range work.Tools.Specs() {
 			if work.PlanID != "" && spec.Name == "todo_list" {
 				continue
 			}
-			mainTools = append(mainTools, work.Tools.Lookup(spec.Name))
+			tool := work.Tools.Lookup(spec.Name)
+			if spec.Name == "write_file" || spec.Name == "edit_file" {
+				edit := tool
+				tool = agent.ToolFunc{ToolSpec: spec, Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+					if err := askAdvisorsFirst(ctx); err != nil {
+						return agent.ToolResult{Content: err.Error(), IsError: true, NotRun: true}, nil
+					}
+					return edit.Call(ctx, raw)
+				}}
+			}
+			mainTools = append(mainTools, tool)
 		}
-	} else if ask := work.Tools.Lookup("ask_owner"); ask != nil {
-		mainTools = append(mainTools, ask)
+	} else {
+		// With a Coder, Main keeps every tool that reads, talks or steers the
+		// work (the plan card, starting work, opening a project, asking the
+		// owner); only the tools that change the project go to the Coder.
+		for _, tool := range talkTools {
+			if work.Tools != nil && work.Tools.Lookup(tool.Spec().Name) != nil {
+				mainTools = slices.DeleteFunc(mainTools, func(t agent.Tool) bool { return t.Spec().Name == tool.Spec().Name })
+			}
+		}
+		if work.Tools != nil {
+			for _, spec := range work.Tools.Specs() {
+				if (readTools[spec.Name] || workTools[spec.Name]) && !(work.PlanID != "" && spec.Name == "todo_list") {
+					mainTools = append(mainTools, work.Tools.Lookup(spec.Name))
+				}
+			}
+		}
 	}
 	role := *work
 	// The verifier holds the original tools and callbacks from the shared driver.
@@ -48,10 +99,13 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	var fatal error
 	handoffs := 0
 	consultations := 0
-	delegated := false
-	work.Instructions += "\n\nYou are the Main model working inside Mr. Code. Mr. Code controls the locked blueprint, permissions, checks, and completion. A saved plan is context, not a request to start work. Answer greetings and questions directly. Work only when the owner asks or approves the plan. Consult a read-only advisor or hand off the current locked task to a Coder when useful or when the owner asks. For a handoff, provide the current task ID and focused instructions. Mr. Code runs the exact locked check when the Coder reports ready. Use actual results before deciding what to do next."
+	delegating := false
+	work.Instructions += "\n\nYou are the Main model working inside Mr. Code. Mr. Code controls the locked blueprint, permissions, checks, and completion. Consult a read-only advisor or hand off the current locked task to a Coder when useful or when the owner asks. For a handoff, provide the current task ID and focused instructions. Mr. Code runs the exact locked check when the Coder reports ready. Use actual results before deciding what to do next."
 	if m.coderModel != "" {
-		work.Instructions += " Use the configured Coder for edits."
+		work.Instructions += " Use the configured Coder for edits; it keeps what it did in earlier handoffs."
+	}
+	if len(m.judgeModels) > 0 {
+		work.Instructions += " The owner set advisors. During planned work, ask them (consult_specialist role=advisors) about each task before you brief the Coder or edit, and again after the Coder's work before you go on."
 	}
 	available := slices.Clone(m.modelCatalog)
 	loadModels := func(ctx context.Context) ([]openai.Model, error) {
@@ -128,59 +182,70 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		if len(names) > 0 {
 			work.Instructions += "\nConfigured advisors and specialists: " + strings.Join(names, ", ")
 		}
-		mainTools = append(mainTools, orchestraTool("consult_specialist", "Ask a configured specialist, a model ID from the provider catalog, or an independent read-only instance of Main (role=main).", []string{"role", "question"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("consult_specialist", "Ask the owner's advisors all at once (role=advisors), a configured specialist, a model ID from the provider catalog, or an independent read-only instance of Main (role=main). Every answer comes back, a failed one included.", []string{"role", "question"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct{ Role, Question string }
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return agent.ToolResult{}, err
 			}
-			id := m.specialists[args.Role]
-			label := "Advisor"
-			if id != "" {
-				label = "Specialist · " + args.Role
-			}
-			if id == "" && slices.Contains(m.judgeModels, args.Role) {
-				id = args.Role
-			}
 			if strings.TrimSpace(args.Question) == "" {
 				return agent.ToolResult{}, errors.New("provide a focused question for the advisor")
 			}
-			if id == "" {
-				id = strings.TrimSpace(args.Role)
+			ids := []string{m.specialists[args.Role]}
+			label := "Specialist · " + args.Role
+			switch {
+			case ids[0] != "":
+			case args.Role == "advisors" || slices.Contains(m.judgeModels, args.Role):
+				label, ids = "Advisor", slices.Clone(m.judgeModels)
+				if args.Role != "advisors" {
+					ids = []string{args.Role}
+				}
+				if len(ids) == 0 {
+					return agent.ToolResult{Content: "No advisors are set. Continue, or ask a model by its ID.", IsError: true}, nil
+				}
+			default:
+				label = "Advisor"
+				id := strings.TrimSpace(args.Role)
 				if id == "" || id == "main" {
 					id = work.Model
 				}
 				if err := allowModel(ctx, "Advisor", id); err != nil {
-					return agent.ToolResult{}, err
+					return agent.ToolResult{Content: err.Error(), IsError: true}, nil
 				}
+				ids = []string{id}
 			}
-			advisor := &agent.Agent{Provider: work.Provider, Model: id, Tools: m.reviewTools, ContextBytes: m.orchestraBudget(id),
-				Instructions: role.Instructions + "\nYou are the read-only specialist " + args.Role + ". Send Main evidence and a recommendation. Main decides what to tell the Coder. Only the locked project checks establish proof."}
-			consultations++
-			work.WaitForModel = true
-			observeOrchestraAgent(advisor, work, fmt.Sprintf("specialist-%d-", consultations))
-			team := agent.Team{Judges: []*agent.Agent{advisor}, OnJudgeEvent: func(event agent.JudgeEvent) {
+			team := agent.Team{OnJudgeEvent: func(event agent.JudgeEvent) {
 				emitRole(label, event.Model, event.Kind, event.Text)
 			}}
+			for _, id := range ids {
+				advisor := &agent.Agent{Provider: work.Provider, Model: id, Tools: m.reviewTools, ContextBytes: m.orchestraBudget(id), SessionID: work.SessionID,
+					Instructions: role.Instructions + "\nYou are a read-only advisor to Main (" + label + "). Send Main evidence and a recommendation. Main decides what to tell the Coder. Only the locked project checks establish proof."}
+				consultations++
+				observeOrchestraAgent(advisor, work, fmt.Sprintf("specialist-%d-", consultations))
+				team.Judges = append(team.Judges, advisor)
+			}
 			question := "Project request:\n" + text + "\n\nQuestion from Main:\n" + args.Question
-			if work.Progress != nil {
-				progress, _, err := work.Progress(ctx, nil)
+			if work.Drive {
+				// Reading the board only: asking a specialist never runs checks.
+				board, err := m.evaluateSpec(ctx, m.readSpec())
 				if err != nil {
 					return agent.ToolResult{}, err
 				}
-				question += progress
+				question += "\n\nRecorded proof:\n" + board.Summary() + "\n" + board.Details
 			}
 			findings := team.Consult(ctx, nil, question)
-			if findings == "" {
-				findings = "The specialist had no finding to add. Continue from the available project evidence."
+			if label == "Advisor" && len(m.judgeModels) > 0 && work.Drive {
+				if id, err := currentTask(ctx); err == nil {
+					consultedFor = id
+				}
 			}
 			return agent.ToolResult{Content: findings}, nil
 		}))
 	}
 	plan := m.readSpec()
 	if work.PlanID != "" && len(plan.Tasks) != 0 {
-		coderTools := slices.Clone(readTools)
-		for _, name := range []string{"write_file", "edit_file"} {
-			if tool := role.Tools.Lookup(name); tool != nil {
+		coderTools := slices.Clone(talkTools)
+		for _, name := range []string{"write_file", "edit_file", "run_command"} {
+			if tool := role.Tools.Lookup(name); tool != nil && !slices.ContainsFunc(coderTools, func(t agent.Tool) bool { return t.Spec().Name == name }) {
 				coderTools = append(coderTools, tool)
 			}
 		}
@@ -197,22 +262,21 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return agent.ToolResult{}, err
 			}
-			if delegated || strings.TrimSpace(args.Instructions) == "" {
-				return agent.ToolResult{}, errors.New("delegate one task at a time with your approved instructions")
+			if delegating || strings.TrimSpace(args.Instructions) == "" {
+				return agent.ToolResult{Content: "Hand off one task at a time, with your instructions.", IsError: true}, nil
 			}
-			progress, pending, err := work.Progress(ctx, nil)
-			if err != nil {
-				fatal = err
-				return agent.ToolResult{}, err
+			if err := askAdvisorsFirst(ctx); err != nil {
+				return agent.ToolResult{Content: err.Error(), IsError: true, NotRun: true}, nil
 			}
 			board, err := m.evaluateSpec(ctx, plan)
 			if err != nil {
 				fatal = err
 				return agent.ToolResult{}, err
 			}
+			progress := "Recorded proof:\n" + board.Summary() + "\n" + board.Details
 			task, found := plan.Task(board.NextID)
-			if !work.Drive || !pending || !found || task.ID != args.ID {
-				return agent.ToolResult{}, errors.New("delegate only the current open task from the locked blueprint")
+			if !work.Drive || !board.Pending || !found || task.ID != args.ID {
+				return agent.ToolResult{Content: "Hand off only the current open task from the locked blueprint: task " + board.NextID + ".", IsError: true}, nil
 			}
 			coderID := strings.TrimSpace(args.ModelID)
 			if coderID == "" {
@@ -223,24 +287,28 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			if coderID != m.coderModel {
 				if err := allowModel(ctx, "Coder", coderID); err != nil {
-					return agent.ToolResult{}, err
+					return agent.ToolResult{Content: err.Error(), IsError: true}, nil
 				}
 			}
-			delegated = true
-			work.WaitForModel = true
+			delegating = true
+			defer func() { delegating = false }()
 			handoffs++
 			prefix := fmt.Sprintf("orchestra-%d-", handoffs)
-			coder := agent.Agent{Provider: work.Provider, Model: coderID, Tools: coderRegistry, ContextBytes: m.orchestraBudget(coderID),
-				BeforeTool: role.BeforeTool, AfterTool: role.AfterTool,
+			coder := agent.Agent{Provider: work.Provider, Model: coderID, Tools: coderRegistry, ContextBytes: m.orchestraBudget(coderID), SessionID: work.SessionID,
+				// The same steps as Main's tools: the plan's own check runs as
+				// approved with the plan, and a large result is saved, not sent.
+				BeforeTool: role.BeforeTool, AfterTool: role.AfterTool, ToolContext: role.ToolContext, Spill: role.Spill,
 				Instructions: role.Instructions + "\nYou are the Coder. Apply Main's instructions only within the current task. Use file tools for changes. Begin your final reply with READY: when Main can run the acceptance check, or NEEDS_MAIN: followed by a specific obstacle. Main runs the locked check."}
 			coder.CheckResponse = func(reply string) error {
-				reply = strings.TrimSpace(reply)
-				if strings.HasPrefix(reply, "READY:") || strings.HasPrefix(reply, "NEEDS_MAIN:") {
+				if coderReport.MatchString(reply) {
 					return nil
 				}
 				return errors.New("report READY: with the changes made, or NEEDS_MAIN: with the obstacle")
 			}
 			observeOrchestraAgent(&coder, work, prefix)
+			// The Coder's words show live under its own name.
+			coder.OnText, coder.OnThinking = role.OnText, role.OnThinking
+			memory := coderID + "\x00" + plan.ID + "\x00" + m.sessionPath
 			var changes []string
 			showResult := coder.OnToolResult
 			coder.OnToolResult = func(call provider.ToolCall, result agent.ToolResult, err error) {
@@ -257,26 +325,41 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			emitRole("Coder", coder.Model, "start", "Task "+task.ID+": "+args.Instructions)
 			taskCtx := context.WithValue(ctx, orchestraTaskKey{}, task.ID)
-			turn, err := coder.RunTurn(taskCtx, nil, args.Instructions+progress)
+			turn, err := coder.RunTurn(context.WithValue(taskCtx, coderRunKey{}, true), m.coderHistory[memory], args.Instructions+"\n\n"+progress)
+			if len(turn.Messages) > 0 {
+				if m.coderHistory == nil {
+					m.coderHistory = map[string][]provider.Message{}
+				}
+				m.coderHistory[memory] = turn.Messages
+			}
+			// After the Coder's work, the advisors are asked again before
+			// Main goes on.
+			consultedFor = ""
 			var editReport string
 			if len(changes) > 0 {
 				editReport = "\nRecorded edits:\n" + strings.Join(changes[max(0, len(changes)-8):], "\n")
 			}
 			if err != nil {
-				emitRole("Coder", coder.Model, "error", friendlyError(err))
-				if errors.Is(err, agent.ErrEmptyModelReply) || errors.Is(err, agent.ErrModelContext) {
-					return agent.ToolResult{Content: fmt.Sprintf("Coder %s did not finish the handoff: %s%s\nInspect the saved files. If another handoff is needed, write a focused next instruction for this same task based on what remains.", coderID, err, editReport), IsError: true}, nil
+				if ctx.Err() == nil {
+					emitRole("Coder", coder.Model, "error", friendlyError(err))
 				}
-				fatal = fmt.Errorf("Coder %s: %w", coderID, err)
-				return agent.ToolResult{}, fatal
+				// Stopping and the owner's own no end the turn; every other
+				// Coder failure goes back to Main to decide.
+				if ctx.Err() != nil || errors.Is(err, errDeclined) {
+					fatal = fmt.Errorf("Coder %s: %w", coderID, err)
+					return agent.ToolResult{}, fatal
+				}
+				return agent.ToolResult{Content: fmt.Sprintf("Coder %s did not finish the handoff: %s%s\nInspect the saved files. If another handoff is needed, write a focused next instruction for this same task based on what remains.", coderID, friendlyError(err), editReport), IsError: true}, nil
 			}
-			emitRole("Coder", coder.Model, "say", turn.AssistantText)
+			emitRole("Coder", coder.Model, "end", "")
 			report := fmt.Sprintf("Coder %s: %s%s", coderID, turn.AssistantText, editReport)
-			if strings.HasPrefix(strings.TrimSpace(turn.AssistantText), "NEEDS_MAIN:") {
+			// A Coder that asks for Main goes back to Main to decide. One that
+			// paused may have finished the work: the check says.
+			if found := coderReport.FindStringSubmatch(turn.AssistantText); len(found) > 0 && found[1] == "NEEDS_MAIN" || turn.NeedsOwner && len(changes) == 0 {
 				return agent.ToolResult{Content: report, IsError: true}, nil
 			}
 			command, _ := json.Marshal(map[string]string{"command": task.Check})
-			emitRole("Main", work.Model, "verify", "Checking task "+task.ID+": "+task.Check)
+			emitRole("Mr. Code", "", "verify", checkingLine(task.ID, task.Check))
 			verifier := role
 			verifier.AfterTool = func(ctx context.Context, call provider.ToolCall, result *agent.ToolResult) error {
 				fatal = role.AfterTool(ctx, call, result)
@@ -310,12 +393,14 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			return role.AfterTool(ctx, call, result)
 		}
-		work.OnRoundComplete = func(messages []provider.Message) {
-			delegated = false
-			if role.OnRoundComplete != nil {
-				role.OnRoundComplete(messages)
-			}
-		}
+	}
+	// In chat, handing off a task is asking for the plan's work: the same step
+	// as start_work, which opens the plan card when the plan still waits.
+	if start := slices.IndexFunc(mainTools, func(t agent.Tool) bool { return t.Spec().Name == "start_work" }); start >= 0 && work.PlanID == "" {
+		begin := mainTools[start]
+		mainTools = append(mainTools, orchestraTool("delegate_task", "Only while the plan's work runs. From chat it starts (or continues) that work, the same as start_work.", []string{"task_id", "instructions", "model_id"}, func(ctx context.Context, _ json.RawMessage) (agent.ToolResult, error) {
+			return begin.Call(ctx, json.RawMessage("{}"))
+		}))
 	}
 	registry, err := agent.NewToolRegistry(mainTools...)
 	if err != nil {
@@ -326,8 +411,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 }
 
 func observeOrchestraAgent(child, main *agent.Agent, prefix string) {
-	child.WaitForModel = true
-	child.OnResponse, child.OnRecovery, child.OnRetry, child.OnUsage = main.OnResponse, main.OnRecovery, main.OnRetry, main.OnUsage
+	child.OnResponse, child.OnRecovery, child.OnRetry, child.OnUsage, child.SpendOK, child.TextOnly = main.OnResponse, main.OnRecovery, main.OnRetry, main.OnUsage, main.SpendOK, main.TextOnly
 	if main.OnToolCall != nil {
 		child.OnToolCall = func(c provider.ToolCall) { c.ID = prefix + c.ID; main.OnToolCall(c) }
 	}
@@ -349,9 +433,4 @@ func orchestraTool(name, description string, fields []string, run func(context.C
 	}}, Run: run}
 }
 
-func (m *model) orchestraBudget(id string) int {
-	if limit := m.contextLimits[id]; limit > 0 {
-		return min(contextBudgetBytes, limit*2)
-	}
-	return contextBudgetBytes
-}
+func (m *model) orchestraBudget(id string) int { return m.contextBytes(id) }

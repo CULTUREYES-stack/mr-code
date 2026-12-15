@@ -13,7 +13,8 @@ type discoveredMCP struct {
 	mcpProfile
 	source       string
 	authRequired bool
-	unsupported  bool
+	// plugin names the installed plugin the server comes with.
+	plugin string
 }
 
 func discoverMCP(root, home, configDir string) map[string]discoveredMCP {
@@ -47,6 +48,16 @@ func discoverMCP(root, home, configDir string) map[string]discoveredMCP {
 	if configDir != "" {
 		sources = append(sources, filepath.Join(configDir, "opencode", "opencode.json"))
 	}
+	// Installed plugins' MCP servers; ${CLAUDE_PLUGIN_ROOT} is their folder.
+	pluginOf, pluginName := map[string]string{}, map[string]string{}
+	if configDir != "" {
+		for _, p := range loadPlugins(configDir).Installed {
+			for _, file := range pluginMCPFiles(p.Path) {
+				sources = append(sources, file)
+				pluginOf[file], pluginName[file] = p.Path, p.Name
+			}
+		}
+	}
 	found := make(map[string]discoveredMCP)
 	for _, source := range sources {
 		info, err := os.Stat(source)
@@ -58,10 +69,21 @@ func discoverMCP(root, home, configDir string) map[string]discoveredMCP {
 			continue
 		}
 		var cfg config
+		if dir := pluginOf[source]; dir != "" {
+			quoted, _ := json.Marshal(dir)
+			data = []byte(strings.ReplaceAll(string(data), "${CLAUDE_PLUGIN_ROOT}", string(quoted[1:len(quoted)-1])))
+		}
 		if strings.HasSuffix(source, ".toml") {
 			err = toml.Unmarshal(data, &cfg)
 		} else {
 			err = json.Unmarshal(data, &cfg)
+			// A plugin's own MCP file may be the map of servers itself.
+			if pluginOf[source] != "" && len(cfg.MCPServers) == 0 && !strings.HasSuffix(source, "plugin.json") {
+				var plain map[string]entry
+				if json.Unmarshal(data, &plain) == nil {
+					cfg.MCPServers, err = plain, nil
+				}
+			}
 		}
 		if err != nil {
 			continue
@@ -106,13 +128,21 @@ func discoverMCP(root, home, configDir string) map[string]discoveredMCP {
 				if len(command) == 0 && value.URL == "" {
 					continue
 				}
-				oauth, _ := value.OAuth.(bool)
+				// A local server's settings come with it; ${NAME} values are
+				// filled from the environment when it starts.
+				env := make(map[string]string)
+				for _, settings := range []map[string]any{value.Env, value.Environment} {
+					for key, v := range settings {
+						if s, ok := v.(string); ok {
+							env[key] = s
+						}
+					}
+				}
 				found[name] = discoveredMCP{
-					mcpProfile:   mcpProfile{URL: value.URL, Command: command},
+					mcpProfile:   mcpProfile{URL: value.URL, Command: command, Env: env, Source: source, Transport: map[bool]string{true: "sse"}[value.Type == "sse"]},
 					source:       source,
+					plugin:       pluginName[source],
 					authRequired: len(value.Headers)+len(value.HTTPHeaders)+len(value.EnvHTTPHeaders) > 0 || value.TokenName != "",
-					unsupported: value.Type == "sse" || oauth || (value.OAuth != nil && value.OAuth != false) ||
-						len(value.Env)+len(value.Environment) > 0 || strings.Contains(value.URL, "${") || strings.Contains(strings.Join(command, "\n"), "${"),
 				}
 			}
 		}

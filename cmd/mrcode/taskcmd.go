@@ -22,8 +22,12 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if m.busy || m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
-		m.status = "Connect a model and finish the current turn first"
+	if m.busy || m.working {
+		m.waitsForWork(command)
+		return m, nil
+	}
+	if m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
+		m.addBlock("notice", "Connect a model first", "/"+command+" needs a model: /connect, then /model.")
 		return m, nil
 	}
 	prompt := strings.TrimSpace(strings.TrimPrefix(text, "/"+command))
@@ -48,18 +52,17 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 		case "discuss":
 			m.addBlock("notice", "Discuss", "Use /discuss followed by what you want to talk about.\nMr. Code will investigate using read-only tools and explain tradeoffs.")
 		case "work":
-			if m.blueprintLocked {
-				// A bare /work starts the worker: it drives every open task in
-				// order without asking between them, and the owner can keep talking.
-				return m, m.startWorker()
-			}
-			m.addBlock("notice", "Work", "No blueprint is locked. Use /plan to draft one, review it, then approve it.\nThen use /work to build it.")
+			return m, m.startWork("")
 		default:
 			m.addBlock("notice", "Command", "Use /"+command+" followed by your request.")
 		}
 		return m, nil
 	}
 
+	if command == "work" {
+		m.addBlock("user", "You", prompt)
+		return m, m.startWork(prompt)
+	}
 	if command == "plan" {
 		m.addBlock("notice", "Planning", "Reading the project, then drafting the spec with requirements and checks…")
 	}

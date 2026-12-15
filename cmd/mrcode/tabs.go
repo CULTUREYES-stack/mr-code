@@ -9,7 +9,7 @@ import (
 type tabContext struct {
 	messages      []provider.Message
 	sessionPath   string
-	sessionDigest [32]byte
+	sessionDigest sessionMark
 	inlinePrinted int
 	blocks        []transcriptBlock
 }
@@ -53,15 +53,8 @@ func (m *model) switchTab(index int) {
 func (m *model) newTab() {
 	m.saveTabState()
 	m.tabs = append(m.tabs, tabContext{})
-	m.messages = nil
-	m.sessionPath = ""
-	m.sessionDigest = [32]byte{}
-	m.blocks = nil
-	m.inlinePrinted = 0
-	m.transcriptScrolled = false
-	m.restoreSessionPlan()
 	m.tabIndex = len(m.tabs) - 1
-	m.refreshTranscript()
+	m.newConversation()
 	m.status = fmt.Sprintf("New tab %d/%d", m.tabIndex+1, len(m.tabs))
 }
 
@@ -96,4 +89,14 @@ func (m *model) initTabs() {
 		m.tabs = append(m.tabs, tabContext{})
 		m.tabIndex = 0
 	}
+}
+
+// newConversation starts an empty conversation in the same project, the one
+// way /clear and a new tab both do it: the last conversation stays saved, and
+// the project's open plan is shown again, never carried silently.
+func (m *model) newConversation() {
+	m.messages, m.sessionPath, m.sessionDigest = nil, "", sessionMark{}
+	m.blocks, m.inlinePrinted, m.transcriptScrolled = nil, 0, false
+	m.restoreSessionPlan()
+	m.refreshTranscript()
 }

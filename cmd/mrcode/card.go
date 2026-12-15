@@ -1,7 +1,11 @@
 package main
 
 import (
+	"os"
+	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -12,7 +16,7 @@ func approvalScope(action, detail string) string {
 	switch normalizeTool(action) {
 	case "edit file":
 		if p := editPathOf(detail); p != "" {
-			if dir := filepath.Dir(p); dir != "." && dir != "/" {
+			if dir := path.Dir(filepath.ToSlash(p)); dir != "." && dir != "/" {
 				return dir
 			}
 			return p
@@ -35,13 +39,156 @@ func approvalScope(action, detail string) string {
 // clear case; a plain edit can be undone, so it is not.
 func isIrreversible(action, detail string) bool {
 	lower := strings.ToLower(detail)
-	for _, word := range []string{"rm -rf", "rm -r", "git reset --hard", "git clean", "drop table", "truncate", "push --force", "> /dev/"} {
-		if strings.Contains(lower, word) {
+	for _, word := range []string{"rm -rf", "rm -r", "git reset --hard", "git clean", "drop table", "truncate", "push --force", "> /dev/", "git push", "git branch -d", "git branch -D", "git tag -d", "git stash drop", "git stash clear"} {
+		if strings.Contains(lower, strings.ToLower(word)) {
 			return true
+		}
+	}
+	// A command that deletes files: rm, rmdir, unlink, or find -delete.
+	if normalizeTool(action) == "run command" {
+		typed := detail
+		for _, label := range []string{"Command: ", "command: "} {
+			if _, after, ok := strings.Cut(detail, label); ok {
+				typed = after
+				break
+			}
+		}
+		cmd := strings.ToLower(typed)
+		// Code fetched and run at once (curl … | sh) cannot be taken back.
+		if pipesIntoShell(cmd) {
+			return true
+		}
+		parts, _ := scanCommand(cmd)
+		typedParts, _ := scanCommand(typed)
+		for i, part := range parts {
+			words := strings.Fields(bareCommand(part))
+			if len(words) == 0 {
+				continue
+			}
+			args := " " + strings.Join(words[1:], " ") + " "
+			switch filepath.Base(words[0]) {
+			case "rm", "rmdir", "unlink", "shred", "dd":
+				return true
+			case "xargs":
+				for _, word := range words[1:] {
+					switch filepath.Base(word) {
+					case "rm", "rmdir", "unlink", "shred":
+						return true
+					}
+				}
+			case "mv":
+				// A move can replace a file without a copy.
+				if !strings.Contains(args, " -n ") && !strings.Contains(args, " --no-clobber ") {
+					return true
+				}
+			case "find":
+				if strings.Contains(args, " -delete ") || strings.Contains(args, " -exec rm ") || strings.Contains(args, " -execdir rm ") {
+					return true
+				}
+			case "git":
+				if gitIrreversible(words[1:]) || i < len(typedParts) && checkoutOverFile(strings.Fields(bareCommand(typedParts[i]))) {
+					return true
+				}
+			case "npm", "pnpm", "yarn", "cargo", "gem", "twine", "poetry", "flit":
+				if strings.Contains(args, " publish ") || strings.Contains(args, " upload ") || strings.Contains(args, " unpublish ") {
+					return true
+				}
+			case "gh", "terraform", "kubectl", "helm":
+				if strings.Contains(args, " delete ") || strings.Contains(args, " destroy ") || strings.Contains(args, " apply ") || strings.Contains(args, " uninstall ") {
+					return true
+				}
+			case "docker", "podman":
+				if strings.Contains(args, " rm ") || strings.Contains(args, " rmi ") || strings.Contains(args, " prune ") || strings.Contains(args, " push ") {
+					return true
+				}
+			}
 		}
 	}
 	// Deleting a file through an edit is irreversible too.
 	return normalizeTool(action) == "edit file" && strings.Contains(lower, "remove the file")
+}
+
+var pipedToShell = regexp.MustCompile(`(^|[^|])\|\s*(sudo\s+)?(sh|bash|zsh|dash|fish|pwsh|python3?|node|ruby|perl)\b([^;&|)]*)`)
+
+// pipesIntoShell reports a pipe into a shell or interpreter that reads its
+// program from the pipe (curl … | sh); "| python3 -m json.tool" runs a named
+// program, which is not that.
+func pipesIntoShell(cmd string) bool {
+	for _, match := range pipedToShell.FindAllStringSubmatch(cmd, -1) {
+		reads := true
+		for _, word := range strings.Fields(match[4]) {
+			if word == "--" {
+				break // what follows goes to the program read from the pipe
+			}
+			if word != "-" && !strings.HasPrefix(word, "-s") && word != "-e" && word != "-x" && word != "-u" && word != "-eu" && word != "-ex" {
+				reads = false
+				break
+			}
+		}
+		if reads {
+			return true
+		}
+	}
+	return false
+}
+
+// gitIrreversible reports a git command that discards work or reaches a
+// remote, wherever its global options (-C, -c, --git-dir) put the subcommand.
+func gitIrreversible(args []string) bool {
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		switch args[0] {
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env":
+			args = args[1:]
+		}
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return false
+	}
+	rest := " " + strings.Join(args[1:], " ") + " "
+	switch args[0] {
+	case "push", "clean", "filter-branch", "filter-repo", "update-ref":
+		return true
+	case "restore":
+		// --staged alone only unstages; the files keep their changes.
+		return !strings.Contains(rest, " --staged ") && !strings.Contains(rest, " -S ") || strings.Contains(rest, " --worktree ") || strings.Contains(rest, " -W ")
+	case "reset":
+		return strings.Contains(rest, " --hard ") || strings.Contains(rest, " --merge ") || strings.Contains(rest, " --keep ")
+	case "checkout", "switch":
+		return strings.Contains(rest, " -- ") || strings.Contains(rest, " . ") || strings.Contains(rest, " -f ") || strings.Contains(rest, " --force ") || strings.Contains(rest, " --discard-changes ")
+	case "branch", "tag":
+		return strings.Contains(rest, " -d ") || strings.Contains(rest, " -D ") || strings.Contains(rest, " --delete ")
+	case "stash":
+		return strings.Contains(rest, " drop ") || strings.Contains(rest, " clear ")
+	}
+	return false
+}
+
+// checkoutOverFile reports a git checkout that names a file, so git's copy
+// replaces the one on disk; moving to a branch or starting one does not.
+func checkoutOverFile(words []string) bool {
+	at := slices.Index(words, "checkout")
+	if at < 0 {
+		return false
+	}
+	var named []string
+	for _, word := range words[at+1:] {
+		switch word {
+		case "-b", "-B", "--orphan":
+			return false
+		}
+		if !strings.HasPrefix(word, "-") {
+			named = append(named, strings.Trim(word, `"'`))
+		}
+	}
+	if len(named) > 1 {
+		return true
+	}
+	if len(named) == 0 {
+		return false
+	}
+	_, err := os.Stat(named[0])
+	return err == nil
 }
 
 // firstLine returns the value of a detail line that starts with prefix.

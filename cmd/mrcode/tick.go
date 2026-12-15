@@ -21,7 +21,7 @@ func (m *model) started() tea.Cmd {
 
 // animating reports whether the screen has anything to animate.
 func (m *model) animating() bool {
-	if m.workerRunning || m.busy {
+	if m.working || m.busy {
 		return true
 	}
 	for _, b := range m.blocks {

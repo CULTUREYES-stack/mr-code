@@ -9,61 +9,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
-func TestSilentProviderTimesOutAndCanBeRetried(t *testing.T) {
-	for _, headers := range []bool{false, true} {
-		var attempts atomic.Int32
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = io.Copy(io.Discard, r.Body)
-			if attempts.Add(1) > 1 {
-				fmt.Fprintln(w, "data: [DONE]")
-				return
-			}
-			if headers {
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.(http.Flusher).Flush()
-			}
-			select {
-			case <-r.Context().Done():
-			case <-time.After(time.Second):
-			}
-		}))
-		client, err := New(Config{BaseURL: server.URL, Model: "fixture"})
-		if err != nil {
-			server.Close()
-			t.Fatal(err)
-		}
-		client.idleTimeout = 100 * time.Millisecond
-		stream, err := client.Stream(context.Background(), provider.Request{})
-		if err == nil {
-			_, err = stream.Next(context.Background())
-			_ = stream.Close()
-		}
-		if !errors.Is(err, errProviderIdle) {
-			server.Close()
-			t.Fatalf("headers=%t: expected an idle timeout, got %v", headers, err)
-		}
-		stream, err = client.Stream(context.Background(), provider.Request{})
-		if err != nil {
-			server.Close()
-			t.Fatal(err)
-		}
-		_, err = stream.Next(context.Background())
-		_ = stream.Close()
-		server.Close()
-		if !errors.Is(err, io.EOF) {
-			t.Fatalf("retry after idle timeout failed: %v", err)
-		}
-	}
-}
-
-func TestWaitingTurnCanOutlastTransportIdleSettingAndStillCancel(t *testing.T) {
+// A slow model is waited for, however long it is silent, and Esc still stops it.
+func TestSlowModelIsWaitedForAndStillStops(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		time.Sleep(120 * time.Millisecond)
@@ -79,10 +32,9 @@ func TestWaitingTurnCanOutlastTransportIdleSettingAndStillCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client.idleTimeout = 40 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stream, err := client.Stream(ctx, provider.Request{WaitForModel: true})
+	stream, err := client.Stream(ctx, provider.Request{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,5 +309,39 @@ func TestToolRoundTripWireFormat(t *testing.T) {
 	event, err := stream.Next(context.Background())
 	if err != nil || len(event.ToolCalls) != 2 || event.ToolCalls[0].ID != "a" || event.ToolCalls[1].ID != "b" {
 		t.Fatalf("lost simultaneous tool calls: %+v, %v", event, err)
+	}
+}
+
+// Reasoning text arrives as thinking, apart from the answer.
+func TestReasoningArrivesAsThinking(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"weighing \"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning\":\"options\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+	client, err := New(Config{BaseURL: server.URL, Model: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.Stream(context.Background(), provider.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	var thinking, text string
+	for {
+		event, err := stream.Next(context.Background())
+		if err != nil {
+			break
+		}
+		thinking += event.ThinkingDelta
+		text += event.TextDelta
+	}
+	if thinking != "weighing options" || text != "answer" {
+		t.Fatalf("thinking %q text %q", thinking, text)
 	}
 }

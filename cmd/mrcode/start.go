@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"strings"
 )
@@ -39,37 +38,38 @@ func (m *model) startSession() string {
 	}
 
 	// 2. Is there a spec to work from?
-	card, draftErr := m.buildSpecCard()
+	// The same question resume and the card ask: one check, one answer.
+	card, waiting := m.waitingDraft()
 	locked := m.blueprintLocked && m.readSpec().ID != ""
 	switch {
 	case locked:
 		m.blueprintLocked = true
 		if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err == nil {
 			m.board = board
-			lines = append(lines, fmt.Sprintf("  ✓ spec      locked · %d of %d proven", board.Proven, board.Total))
+			lines = append(lines, "  ✓ plan      approved · "+board.Count())
 			if board.Next != "" {
 				lines = append(lines, "              next: "+board.Next)
 			}
 		} else {
-			lines = append(lines, "  ✓ spec      locked")
+			lines = append(lines, "  ✓ plan      approved")
 		}
-	case draftErr == nil:
+	case waiting:
 		m.specCard, m.draftReady = &card, true
-		lines = append(lines, "  ! spec      a draft is waiting for your approval")
-		lines = append(lines, "              press [Y] on the card, or type /lock draft")
+		lines = append(lines, "  ! plan      a drafted plan is waiting for your approval")
+		lines = append(lines, "              /plan review opens it; Y approves and starts the work")
 	default:
-		lines = append(lines, "  ✗ spec      none yet")
-		lines = append(lines, "              run /plan followed by what you want to build")
+		lines = append(lines, "  ✗ plan      none yet")
+		lines = append(lines, "              describe what you want in your own words; Mr. Code drafts the plan")
 	}
 
 	// 3. What happens next, in one line.
 	switch {
 	case connected && locked:
-		lines = append(lines, "", "  Ready. Type what you want changed, or /work to continue the spec.")
-	case connected && draftErr == nil:
-		lines = append(lines, "", "  One step left: approve the spec card.")
+		lines = append(lines, "", "  Ready. /work (or just ask) continues the plan; describe anything new and Mr. Code plans it.")
+	case connected && waiting:
+		lines = append(lines, "", "  One step left: approve the plan (/plan review, then Y).")
 	case connected:
-		lines = append(lines, "", "  Ready to plan. Type /plan and describe what you want.")
+		lines = append(lines, "", "  Ready. Describe what you want in your own words.")
 	default:
 		lines = append(lines, "", "  One step left: connect a model with /connect.")
 	}

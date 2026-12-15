@@ -17,7 +17,7 @@ var roadOrder = [...]string{"understand", "investigate", "agree", "build", "veri
 type job struct {
 	spec.Spec
 	blueprint string
-	objective string
+	name      string
 	step      string
 	board     taskBoard
 	decisions string
@@ -26,23 +26,12 @@ type job struct {
 // loadJob reads the locked blueprint and the owner's decisions for it. It returns
 // nil when no blueprint is locked, which is not an error.
 func (m *model) loadJob() (*job, error) {
-	data, err := os.ReadFile(filepath.Join(m.stateDir, "blueprint.md"))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	snapshot := string(data)
-	parsed := spec.Parse(snapshot)
-	if parsed.ID == "" {
+	snapshot, parsed, record, ok := m.openPlan()
+	if !ok {
 		return nil, nil
 	}
-	j := &job{Spec: parsed, blueprint: snapshot, step: "agree"}
+	j := &job{Spec: parsed, blueprint: snapshot, name: record.Name, step: "agree"}
 	dir := filepath.Join(m.stateDir, "jobs", j.ID)
-	if body, err := os.ReadFile(filepath.Join(dir, "objective")); err == nil {
-		j.objective = string(body)
-	}
 	if body, err := os.ReadFile(filepath.Join(dir, "decisions")); err == nil {
 		j.decisions = string(body)
 	}

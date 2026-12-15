@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,9 +82,9 @@ func TestDeleteSavedSessionRequiresASeparateConfirmationAndKeepsProjectBlueprint
 	path := filepath.Join(m.stateDir, "session-old.json")
 	for name, data := range map[string]string{
 		path: `[{"role":"user","content":"old chat"}]`,
-		filepath.Join(m.stateDir, "session-old.draft.md"): "draft plan",
-		filepath.Join(m.stateDir, "session-old.plan"):     "locked-project-plan",
-		filepath.Join(m.root, "REQUIREMENTS.md"):          "project blueprint",
+		filepath.Join(m.stateDir, "session-old.json.draft.md"): "draft plan",
+		filepath.Join(m.stateDir, "session-old.json.plan"):     "locked-project-plan",
+		filepath.Join(m.root, "REQUIREMENTS.md"):               "project blueprint",
 	} {
 		if err := os.WriteFile(name, []byte(data), 0600); err != nil {
 			t.Fatal(err)
@@ -96,7 +97,7 @@ func TestDeleteSavedSessionRequiresASeparateConfirmationAndKeepsProjectBlueprint
 	}
 	m.input.SetValue("/sessions delete session-old confirm")
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	for _, name := range []string{path, filepath.Join(m.stateDir, "session-old.draft.md"), filepath.Join(m.stateDir, "session-old.plan")} {
+	for _, name := range []string{path, filepath.Join(m.stateDir, "session-old.json.draft.md"), filepath.Join(m.stateDir, "session-old.json.plan")} {
 		if _, err := os.Stat(name); !os.IsNotExist(err) {
 			t.Errorf("conversation file remains %s: %v", name, err)
 		}
@@ -112,11 +113,15 @@ func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
 	m.projectTrusted = true
 	blueprint := filepath.Join(m.root, "DESIGN.md")
 	rules := filepath.Join(m.root, "AGENTS.md")
-	if err := os.WriteFile(blueprint, []byte("locked decision"), 0600); err != nil {
+	if err := os.WriteFile(blueprint, []byte(strings.Replace(fullPlan(workerBlueprint), "Plain files", "locked decision", 1)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m.input.SetValue("/lock DESIGN.md")
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.planReviewOpen() {
+		t.Fatalf("a plan from files should open the plan card: %s", m.transcript)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	if !m.blueprintLocked {
 		t.Fatalf("lock failed: %s", m.transcript)
 	}
@@ -142,7 +147,7 @@ func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
 			return
 		}
 		system := request.Messages[0].Content
-		if !strings.Contains(system, "locked decision") || !strings.Contains(system, "current working rules") || strings.Contains(system, "unapproved edit") {
+		if !strings.Contains(system, "locked decision") || !strings.Contains(system, "- AGENTS.md (1 line, new since the last plan)") || strings.Contains(system, "current working rules") || strings.Contains(system, "unapproved edit") {
 			t.Errorf("incorrect instructions: %s", system)
 		}
 		if request.Model == "second" {
@@ -163,6 +168,7 @@ func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.agent = &agent.Agent{Provider: first, Tools: registry}
+	m.reviewTools = registry
 	m.runTurn("run checks")()
 	if result := (<-m.streamQueue).(turnDoneMsg); result.err != nil {
 		t.Fatal(result.err)
@@ -182,6 +188,7 @@ func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopened.agent = &agent.Agent{Provider: second, Tools: registry}
+	reopened.reviewTools = registry
 	reopened.runTurn("continue")()
 	result := (<-reopened.streamQueue).(turnDoneMsg)
 	if result.err != nil || result.turn.AssistantText != "Resumed with prior result." {
@@ -212,7 +219,7 @@ func TestNewConversationFindsProjectPlanWithoutAttachingOldSession(t *testing.T)
 		t.Fatal(err)
 	}
 	m.client, m.modelName, m.baseURL = client, "test-model", "https://example.test/v1"
-	if _, cmd := m.runTaskCommand("work", "/work"); cmd == nil || !m.workerRunning {
+	if _, cmd := m.runTaskCommand("work", "/work"); cmd == nil || !m.working {
 		t.Fatal("a new conversation did not start from the project's approved plan")
 	}
 }
@@ -339,11 +346,14 @@ func TestHandoffTransfersContextWithoutApplyingFiles(t *testing.T) {
 
 func TestNewChatIsolatedFromProjectAndOtherDrafts(t *testing.T) {
 	m, root := workerModel(t, workerBlueprint)
-	m.projectTrusted, m.autoMode = true, true
+	m.projectTrusted, m.permissionMode = true, "auto"
 	plan := m.readSpec().ID
-	jobPath := filepath.Join(m.stateDir, "session-job-"+plan+".json")
+	jobPath := filepath.Join(m.stateDir, "session-old.json")
 	old := []byte(`[{"role":"user","content":"old session"}]`)
 	if err := os.WriteFile(jobPath, old, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jobPath+".plan", []byte(plan), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.resume(); err != nil || m.sessionPlan != plan {
@@ -371,9 +381,12 @@ func TestNewChatIsolatedFromProjectAndOtherDrafts(t *testing.T) {
 	m.handleTick()
 	m.queueEnter("next")
 	if m.turnPhase() != "Thinking" {
-		t.Fatal("queue changed turn phase")
+		t.Fatal("a message sent during the turn changed its phase")
 	}
 	m.queued = nil
+	for len(m.steer) > 0 {
+		<-m.steer
+	}
 	cmd()
 	done := (<-m.streamQueue).(turnDoneMsg)
 	m.Update(done)
@@ -383,8 +396,8 @@ func TestNewChatIsolatedFromProjectAndOtherDrafts(t *testing.T) {
 		t.Fatal("chat triggered work", done.err, string(calls))
 	}
 	a := strings.TrimSuffix(filepath.Base(m.sessionPath), ".json")
-	first := "**1. Objective**\nCreate the orange file.\n**2. Decisions taken**\n- Plain text\n**3. Tasks**\n" + workerBlueprint
-	if _, n, err := proposedBlueprint(first, false); err != nil || n != 2 {
+	first := "**1. Requirements**\n- **R1** The orange file exists.\n  - WHEN the work ends THEN orange.txt exists.\n**2. Design**\n- Plain text\n**3. Tasks**\n" + strings.ReplaceAll(workerBlueprint, "      needs", "      serves: R1\n      needs")
+	if _, n, err := m.proposedBlueprint(first, false); err != nil || n != 2 {
 		t.Fatal("missed live model's bold headings", err)
 	}
 	draftFor(t, m, first)
@@ -406,12 +419,43 @@ func TestNewChatIsolatedFromProjectAndOtherDrafts(t *testing.T) {
 		t.Fatal("resume loaded another draft", err)
 	}
 	fresh.runCommand("/lock draft")
-	if fresh.readSpec().ID != plan {
-		t.Fatal("another session replaced an approved plan")
-	}
-	fresh.runCommand("/unlock")
-	fresh.runCommand("/lock draft")
-	if fresh.readSpec().ID != blueprintHash(first) {
+	if fresh.readSpec().ID != spec.Parse(first).ID {
 		t.Fatal("locked the wrong draft")
+	}
+	filed, _ := filepath.Glob(filepath.Join(m.stateDir, "closed", "*", "plan.json"))
+	if len(filed) != 1 || plan == fresh.readSpec().ID {
+		t.Fatalf("the plan it replaced was not filed: %v", filed)
+	}
+}
+
+// /resume ends with "Remove a chat…": picking a chat there asks first, and
+// removing it leaves the other chats.
+func TestResumeListRemovesAChatAfterAsking(t *testing.T) {
+	m := testModel()
+	m.stateDir = t.TempDir()
+	for _, id := range []string{"session-keep", "session-drop"} {
+		if err := os.WriteFile(filepath.Join(m.stateDir, id+".json"), []byte(`[{"role":"user","content":"`+id+`"}]`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	m.runCommand("/resume")
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Remove a chat")})
+	m.Update(enter)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("drop")})
+	m.Update(enter)
+	if screen := m.View(); !strings.Contains(screen, "Remove the chat") {
+		t.Fatalf("removing did not ask first: %s", screen)
+	}
+	if _, err := os.Stat(filepath.Join(m.stateDir, "session-drop.json")); err != nil {
+		t.Fatal("the chat was removed before the answer")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m.Update(enter)
+	if _, err := os.Stat(filepath.Join(m.stateDir, "session-drop.json")); err == nil {
+		t.Fatal("the chat was not removed")
+	}
+	if _, err := os.Stat(filepath.Join(m.stateDir, "session-keep.json")); err != nil {
+		t.Fatal("the other chat was removed too")
 	}
 }

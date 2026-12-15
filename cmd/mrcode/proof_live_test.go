@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -34,12 +37,17 @@ func TestProofRecordsTheModelRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project.TrustedEdits = true
+	project.ApproveCommand = approveAll
 	project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
 	m := testModel()
 	m.root, m.stateDir, m.project = root, t.TempDir(), project
 
-	snapshot := "- [ ] **1** Greeting exists\n      needs —\n      touches hello.txt\n      scope: keep the greeting\n      check: test -f hello.txt && grep -q hi hello.txt"
+	// Commands run in sh, or in PowerShell on Windows, so the check is written for each.
+	check := "test -f hello.txt && grep -q hi hello.txt"
+	if runtime.GOOS == "windows" {
+		check = "if (-not (Select-String -Quiet -Path hello.txt -Pattern hi)) { exit 1 }"
+	}
+	snapshot := "- [ ] **1** Greeting exists\n      needs —\n      touches hello.txt\n      scope: keep the greeting\n      check: " + check
 	parsed := spec.Parse(snapshot)
 	if len(parsed.Tasks) != 1 || parsed.Tasks[0].Check == "" {
 		t.Fatalf("blueprint has no readable check: %+v", parsed.Tasks)
@@ -63,7 +71,7 @@ func TestProofRecordsTheModelRun(t *testing.T) {
 	}
 	idx := 0
 	p := &scriptProvider{responses: [][]provider.Event{
-		{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "c1", Name: "run_command", Arguments: []byte(`{"command":"test -f hello.txt && grep -q hi hello.txt"}`)}}}},
+		{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "c1", Name: "run_command", Arguments: mustJSON(map[string]string{"command": check})}}}},
 		{{TextDelta: "The greeting file exists."}},
 	}}
 	a := &agent.Agent{Provider: p, Tools: registry}
@@ -117,6 +125,9 @@ type scriptProvider struct {
 }
 
 func (s *scriptProvider) Stream(context.Context, provider.Request) (provider.Stream, error) {
+	if s.i >= len(s.responses) {
+		return nil, fmt.Errorf("the script has no reply %d: an earlier step failed", s.i+1)
+	}
 	events := s.responses[s.i]
 	s.i++
 	return &scriptStream{events: events}, nil
@@ -136,3 +147,11 @@ func (s *scriptStream) Next(context.Context) (provider.Event, error) {
 	return e, nil
 }
 func (s *scriptStream) Close() error { return nil }
+
+func mustJSON(v any) json.RawMessage {
+	data, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return data
+}

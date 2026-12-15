@@ -8,7 +8,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -16,9 +19,9 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
-// prepareProjectFlow gives every write-capable route the same lock, job
-// history, and tool guard. Chat enters driven work on its first write request.
-func (m *model) prepareProjectFlow(work *agent.Agent, j *job, history []provider.Message, auto bool) ([]provider.Message, io.Closer, error) {
+// prepareProjectFlow gives every work route the same lock and the same proof
+// gate: work turns, the owner's own commands and headless runs.
+func (m *model) prepareProjectFlow(work *agent.Agent, j *job, history []provider.Message) ([]provider.Message, io.Closer, error) {
 	guard, err := m.lockWork()
 	if err != nil {
 		return nil, nil, err
@@ -26,43 +29,41 @@ func (m *model) prepareProjectFlow(work *agent.Agent, j *job, history []provider
 	snapshot := m.readSpec()
 	if (j == nil && snapshot.ID != "") || (j != nil && j.ID != snapshot.ID) {
 		guard.Close()
-		return nil, nil, errors.New("the locked plan changed while starting; try again")
+		return nil, nil, errors.New("the approved plan changed while starting; try again")
 	}
-	if j == nil {
-		return history, guard, nil
-	}
-	if !auto && len(j.Tasks) > 0 && work.Checkpoint == nil {
-		history, err = m.resumePlan(work, j.ID, history)
-		if err != nil {
-			guard.Close()
-			return nil, nil, err
-		}
-	}
-	m.drivePlan(work, j.Spec)
-	if auto {
-		work.Drive = false
-		work.StartWork = projectChange
+	if j != nil {
+		m.drivePlan(work, j.Spec)
 	}
 	return history, guard, nil
 }
 
-func projectChange(call provider.ToolCall) bool {
-	switch call.Name {
-	case "read_file", "batch_read", "list_files", "search_files", "find_files", "project_map", "go_navigation", "search_conversation", "ask_owner", "todo_list", "fresh_start", "web_fetch", "consult_specialist", "find_team_models":
-		return false
-	default:
-		return true
-	}
-}
-
-// drivePlan gives interactive work, background work, and headless work the
-// same proof gate and the same task scope.
+// drivePlan gives every kind of work (the screen, headless runs, the owner's
+// own commands) the same proof gate and the same task scope.
 func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	work.PlanID, work.Drive = plan.ID, true
-	work.Instructions += "\nOnly when the owner requests work, work through the locked blueprint in order. Inspect what each task depends on and what depends on it. Follow the current scope. Only an actual passing check for every task on the current project state completes the work. Run each exact check by itself. Ask the owner only for decisions or permissions you cannot supply."
+	m.spend.follow(m.sessionPath, m.planSpendPath(plan.ID))
+	work.Instructions += "\nThe owner asked for this work. Work through the locked blueprint in order. Inspect what each task depends on and what depends on it. Follow the current scope. When a task is done, say so: Mr. Code runs its check, and the work is complete only when every check passes together on the current files. Ask the owner only for decisions or permissions you cannot supply."
 	var task spec.Task
-	var scopeBefore, checkBefore string
-	scopePath := filepath.Join(m.stateDir, "jobs", plan.ID, "scope-pending")
+	var checkBefore string
+	var sumsBefore map[string]string
+	outsidePath := m.outsidePath(plan.ID)
+	stillOutside := func(ctx context.Context, sums map[string]string) ([]string, error) {
+		return m.stillOutside(ctx, plan.ID, sums)
+	}
+	var reopened bool
+	// refresh reads the board and sets the current task. It never runs a
+	// check, so tool gates can call it freely.
+	refresh := func(ctx context.Context) (taskBoard, error) {
+		board, err := m.evaluateSpec(ctx, plan)
+		task, _ = plan.Task(board.NextID)
+		reopened = board.Reopened
+		m.rememberTestsAtStart(ctx, plan.ID, task.ID)
+		if err == nil && m.showBoard != nil {
+			// The task list on screen ticks the moment the proof changes.
+			m.showBoard(board)
+		}
+		return board, err
+	}
 	work.Progress = func(ctx context.Context, _ []provider.Message) (string, bool, error) {
 		if !work.Drive {
 			return "", false, nil
@@ -70,52 +71,65 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if len(plan.Tasks) == 0 {
 			return "", true, errors.New("the locked plan has no tasks; add tasks with acceptance checks and lock the revised plan")
 		}
-		if data, err := os.ReadFile(scopePath); err == nil {
-			id, fingerprint, found := strings.Cut(string(data), "\n")
-			previous, valid := plan.Task(id)
-			if !found || !valid || fingerprint == "" || m.project == nil {
-				return "", true, errors.New("the last command's scope could not be verified")
-			}
-			actual, err := m.project.ScopeSnapshot(ctx, previous.AllowsPath)
-			if err != nil {
-				return "", true, err
-			}
-			if actual != fingerprint {
-				return "", true, fmt.Errorf("files outside task %s changed; restore those files or agree on a revised plan before continuing", id)
-			}
-			if err := os.Remove(scopePath); err != nil {
-				return "", true, err
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", true, err
+		// A revised plan waiting for the owner pauses the work: nothing is
+		// built on a plan the owner is about to replace.
+		if _, waiting := m.waitingDraft(); waiting {
+			return "", true, errRevisedPlan
 		}
-		board, err := m.evaluateSpec(ctx, plan)
+		board, err := refresh(ctx)
 		if err != nil {
 			return "", true, err
 		}
-		report := "\n\nRecorded proof:\n" + board.Summary() + "\n" + board.Details + "\nProject state for these results: " + board.WorkspaceID
-		task, _ = plan.Task(board.NextID)
-		if board.Pending && board.WorkspaceID == "" {
-			return report, true, errors.New("could not verify the current project files; check workspace access before continuing")
+		final := ""
+		if board.FinalDue {
+			// Every task is built or set aside: Mr. Code proves the whole
+			// plan on one set of files.
+			if final, err = m.finalProof(ctx, plan); err != nil {
+				return "Recorded proof:\n" + board.Summary() + "\n" + board.Details + final, true, err
+			}
+			if board, err = refresh(ctx); err != nil {
+				return "", true, err
+			}
 		}
-		if board.Pending && (task.ID == "" || task.Unproved) {
-			return report, true, fmt.Errorf("the locked plan needs your decision before work can continue. %s", board.Summary())
+		report := "Recorded proof:\n" + board.Summary() + "\n" + board.Details + final
+		if board.Pending && task.ID == "" {
+			return report, true, fmt.Errorf("the plan needs your decision before work can continue. %s", board.Summary())
 		}
 		if board.Pending {
 			report += fmt.Sprintf("\nCurrent task %s: %s\nScope: %s\nAllowed files: %s\nUpstream tasks: %s\nDownstream tasks: %s\nExact check: %s\n",
-				task.ID, task.Name, task.Scope, strings.Join(task.Touches, ", "), strings.Join(plan.Standing(task.ID), ", "), strings.Join(plan.Depending(task.ID), ", "), task.Check)
+				task.ID, task.Name, task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "), strings.Join(plan.Standing(task.ID), ", "), strings.Join(plan.Depending(task.ID), ", "), task.Check)
+			if reopened {
+				report += "This task passed before and broke. Its upstream and downstream tasks' files may be changed to mend it.\n"
+			}
+			if still, err := stillOutside(ctx, nil); err != nil {
+				return report, true, err
+			} else if len(still) > 0 {
+				report += "Files changed outside the task by a command and not restored: " + strings.Join(still, ", ") + ". Restore them, or ask the owner to approve a revised plan that includes them; no check proves anything until then.\n"
+			}
 		}
 		return report, board.Pending, nil
 	}
 	work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
-		scopeBefore, checkBefore = "", ""
+		checkBefore, sumsBefore = "", nil
 		if !work.Drive || !projectChange(call) {
 			return nil
 		}
-		if _, pending, err := work.Progress(ctx, nil); err != nil {
+		// Every gate reads the board itself; none relies on an earlier call.
+		board, err := refresh(ctx)
+		if err != nil {
 			return err
-		} else if !pending {
-			return errors.New("all tasks are already proven; agree on a revised plan before changing more files")
+		}
+		if command, ok := commandFromArgs(call.Arguments); call.Name == "run_command" && ok && m.project != nil && strings.TrimSpace(m.project.PlainCommand(command)) == task.Check {
+			checkBefore = m.project.Workspace(ctx)
+		}
+		if tools.IsOwnerCommand(ctx) {
+			// The owner's own command is theirs: no gate, no scope.
+			return nil
+		}
+		if !board.Pending {
+			return errors.New("the plan is already proven; agree on a revised plan before changing more files")
+		} else if task.ID == "" {
+			return errors.New("every task is built or set aside; the final proof runs next, before anything else changes")
 		}
 		if assigned, _ := ctx.Value(orchestraTaskKey{}).(string); assigned != "" && assigned != task.ID {
 			return fmt.Errorf("%w: task %s must be checked before continuing task %s", errOrchestraTaskChanged, task.ID, assigned)
@@ -126,31 +140,33 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if err := json.Unmarshal(call.Arguments, &a); err != nil {
 				return err
 			}
+			// A full path to a file in the project is that same file.
+			if m.project != nil {
+				a.Path = m.project.ProjectPath(a.Path)
+			}
 			path := filepath.ToSlash(filepath.Clean(a.Path))
-			if !task.AllowsPath(path) || path == ".mrcode" || strings.HasPrefix(path, ".mrcode/") {
+			if !allowedNow(plan, task, reopened)(path) || path == ".mrcode" || strings.HasPrefix(path, ".mrcode/") {
 				return fmt.Errorf("task %s cannot edit %s; use its approved files or ask for a scope change", task.ID, path)
 			}
 		default:
-			if command, ok := commandFromArgs(call.Arguments); call.Name == "run_command" && ok && strings.TrimSpace(command) == task.Check && m.project != nil {
-				checkBefore = m.project.Workspace(ctx)
-			}
-			if m.project != nil && len(task.Touches) > 0 {
-				var err error
-				scopeBefore, err = m.project.ScopeSnapshot(ctx, task.AllowsPath)
+			if m.project != nil && len(allowedFiles(plan, task, reopened)) > 0 {
+				sums, err := m.project.FileSums(ctx)
 				if err != nil {
-					scopeBefore = ""
-					return fmt.Errorf("could not verify task %s file scope before the command: %w", task.ID, err)
+					return fmt.Errorf("could not read the project files before the command: %w", err)
 				}
-				if err := writeState(scopePath, []byte(task.ID+"\n"+scopeBefore), true); err != nil {
-					scopeBefore = ""
-					return fmt.Errorf("save command scope: %w", err)
-				}
+				sumsBefore = sums
 			}
 		}
 		return nil
 	}
 	work.ToolContext = func(ctx context.Context, call provider.ToolCall) context.Context {
-		if command, ok := commandFromArgs(call.Arguments); work.Drive && call.Name == "run_command" && ok && strings.TrimSpace(command) == task.Check {
+		if command, ok := commandFromArgs(call.Arguments); work.Drive && call.Name == "run_command" && ok && m.project != nil && strings.TrimSpace(m.project.PlainCommand(command)) == task.Check {
+			// The task's own check: one path, whoever runs it. Approved
+			// with the plan, unless the owner's rules say otherwise.
+			detail := fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, task.Check)
+			if rule, found := m.checkRule("run command", detail); !found || rule == "allow" {
+				return tools.PlanCheck(tools.ProofCommand(ctx))
+			}
 			return tools.ProofCommand(ctx)
 		}
 		return ctx
@@ -159,35 +175,112 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if !work.Drive {
 			return nil
 		}
+		before := sumsBefore
+		sumsBefore = nil
+		var after map[string]string
+		if before != nil {
+			sums, err := m.project.FileSums(ctx)
+			if err != nil {
+				return fmt.Errorf("could not read the project files after the command: %w", err)
+			}
+			after = sums
+			// A file counts against the task only while it differs from how
+			// it was before the first command that changed it; putting it
+			// back is never reported as a change.
+			recorded := map[string]string{}
+			if data, err := os.ReadFile(outsidePath); err == nil {
+				_ = json.Unmarshal(data, &recorded)
+			}
+			var outside []string
+			for _, name := range tools.ChangedFiles(before, after) {
+				original, known := recorded[name]
+				if !known {
+					original = before[name]
+				}
+				if !allowedNow(plan, task, reopened)(name) && after[name] != original {
+					outside = append(outside, name)
+				}
+			}
+			if len(outside) > 0 {
+				if err := m.noteOutside(outsidePath, before, outside); err != nil {
+					return err
+				}
+				result.IsError = true
+				result.Content += fmt.Sprintf("\nThis command changed files outside task %s: %s. Restore them, or ask the owner to approve a revised plan that includes them.", task.ID, strings.Join(outside, ", "))
+			}
+		}
 		if run := result.Execution; run != nil && strings.TrimSpace(run.Command) == task.Check {
 			run.Task = task.ID
+			if tools.IsOwnerCommand(ctx) {
+				// The owner checking for themselves never spends a try.
+				run.By = "owner"
+			}
+			if run.Workspace == "" {
+				// A failed check is recorded with the files it ran on, so it
+				// is not run again on the same files.
+				run.Workspace = checkBefore
+			}
 			if run.Status == "passed" {
-				if checkBefore == "" || run.Workspace == "" || checkBefore != run.Workspace {
+				still, err := stillOutside(ctx, after)
+				switch {
+				case err != nil || len(still) > 0:
+					run.Status = "unverified"
+					result.IsError = true
+					result.Content += "\nThis check does not prove the task while files outside it are changed: " + strings.Join(still, ", ") + "."
+				case checkBefore == "" || run.Workspace == "" || checkBefore != run.Workspace:
 					run.Status = "unverified"
 					result.IsError = true
 					result.Content += "\nThis check did not prove the task because the project changed while it ran, or its state could not be verified. Inspect the changes and rerun the check on stable files."
-				} else {
+				default:
+					// The Coder's own run is not the sign-off, so it asks the
+					// owner nothing; Main's check after it does.
+					finding := ""
+					if own, _ := ctx.Value(coderRunKey{}).(bool); !own {
+						var err error
+						if finding, err = m.watchTests(ctx, plan, task, true); err != nil {
+							return err
+						}
+					}
+					if finding != "" {
+						run.Status = "unverified"
+						result.IsError = true
+						result.Content += "\n" + finding
+						break
+					}
 					run.ProofVersion = currentProofVersion
+					if report, err := m.checkNeighbours(ctx, plan, task); err != nil {
+						return err
+					} else {
+						result.Content += report
+					}
 				}
 			}
 		}
-		var denied error
-		if result.IsError && strings.HasPrefix(result.Content, "Owner denied ") {
-			denied = fmt.Errorf("permission declined on task %s; use /work when you want to continue", task.ID)
+		if result.IsError && strings.HasPrefix(result.Content, "Owner denied ") && !tools.IsOwnerCommand(ctx) {
+			return fmt.Errorf("%w in task %s", errDeclined, task.ID)
 		}
-		if scopeBefore == "" {
-			return denied
+		return nil
+	}
+	work.Ready = func(ctx context.Context) (string, bool, error) {
+		if task.ID == "" || task.Unproved || m.project == nil {
+			return "", false, nil
 		}
-		after, err := m.project.ScopeSnapshot(ctx, task.AllowsPath)
-		before := scopeBefore
-		scopeBefore = ""
+		last, ran, err := m.lastCheck(plan.ID, task.ID)
 		if err != nil {
-			return fmt.Errorf("could not verify file scope after the command for task %s: %w", task.ID, err)
+			return "", false, err
 		}
-		if after != "" && after != before {
-			return fmt.Errorf("files outside task %s changed during the command; inspect and restore them before resuming", task.ID)
+		if ran && last.Status != "passed" && last.Workspace != "" && last.Workspace == m.project.Workspace(ctx) {
+			return fmt.Sprintf("Task %s's check already failed on these same files; it runs again once something changes.", task.ID), false, nil
 		}
-		return errors.Join(os.Remove(scopePath), denied)
+		passed, output, err := m.checkTask(ctx, plan, task, "mrcode")
+		if err != nil {
+			return "", false, err
+		}
+		if passed {
+			report, err := m.checkNeighbours(ctx, plan, task)
+			return fmt.Sprintf("Mr. Code ran task %s's check: it passed.", task.ID) + report, true, err
+		}
+		return fmt.Sprintf("Mr. Code ran task %s's check: it failed.\n%s", task.ID, tail(output, checkOutputKB<<10)), false, nil
 	}
 	work.RecordExecution = func(run provider.Execution) error {
 		if !work.Drive || task.ID == "" || run.Task != task.ID || strings.TrimSpace(run.Command) != task.Check {
@@ -197,7 +290,343 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	}
 }
 
-// finishPlan publishes the evaluator's final answer even on interruption.
+// allowedFiles are the files the current task may change: its own, and when
+// it passed before and broke, its upstream and downstream tasks' files too,
+// so the break can be mended wherever it is.
+func allowedFiles(plan spec.Spec, task spec.Task, reopened bool) []string {
+	files := append([]string(nil), task.Touches...)
+	if !reopened {
+		return files
+	}
+	for _, id := range append(plan.Standing(task.ID), plan.Depending(task.ID)...) {
+		if t, ok := plan.Task(id); ok {
+			files = append(files, t.Touches...)
+		}
+	}
+	return files
+}
+
+// allowedNow is the one rule for which files the current task may change,
+// used by the write gate and by the check of what a command changed.
+func allowedNow(plan spec.Spec, task spec.Task, reopened bool) func(string) bool {
+	area := task
+	area.Touches = allowedFiles(plan, task, reopened)
+	if task.ID == "" {
+		return func(string) bool { return false }
+	}
+	return area.AllowsPath
+}
+
+// recheckSet is which tasks a passing task may have disturbed: the tasks right
+// before and after it, and every task that shares the files it was allowed to
+// change. A reopened task could change its whole chain's files, so the whole
+// chain is in its set.
+func recheckSet(plan spec.Spec, task spec.Task, reopened bool) []string {
+	set := map[string]bool{}
+	for _, need := range task.Needs {
+		set[need] = true
+	}
+	files := allowedFiles(plan, task, reopened)
+	for _, t := range plan.Tasks {
+		if slices.Contains(t.Needs, task.ID) {
+			set[t.ID] = true
+		}
+		for _, mine := range files {
+			for _, theirs := range t.Touches {
+				if t.AllowsPath(mine) || task.AllowsPath(theirs) {
+					set[t.ID] = true
+				}
+			}
+		}
+	}
+	if reopened {
+		for _, id := range plan.Affected(task.ID, files) {
+			set[id] = true
+		}
+	}
+	delete(set, task.ID)
+	var out []string
+	for _, t := range plan.Tasks {
+		if set[t.ID] {
+			out = append(out, t.ID)
+		}
+	}
+	return out
+}
+
+// checkNeighbours checks again the built tasks a task that just passed may
+// have disturbed, so a break up or down the line shows at once.
+func (m *model) checkNeighbours(ctx context.Context, plan spec.Spec, task spec.Task) (string, error) {
+	board, err := m.evaluateSpec(ctx, plan)
+	if err != nil {
+		return "", err
+	}
+	built := map[string]bool{}
+	for _, row := range board.Rows {
+		built[row.ID] = row.State == "built" || row.State == "proven"
+	}
+	// The task passed now; whether it had broken before decides how far its
+	// work could reach.
+	runs, err := m.taskReceipts(plan.ID, task.ID)
+	if err != nil {
+		return "", err
+	}
+	reopened, broke := false, false
+	for i := 1; i < len(runs) && !reopened; i++ {
+		broke = broke || runs[i].Status != "passed"
+		reopened = broke && runs[i].Status == "passed"
+	}
+	var report strings.Builder
+	for _, id := range recheckSet(plan, task, reopened) {
+		t, ok := plan.Task(id)
+		if !ok || !built[id] || t.Unproved || id == task.ID {
+			continue
+		}
+		passed, output, err := m.checkTask(ctx, plan, t, "neighbour")
+		if err != nil {
+			return report.String(), err
+		}
+		if !passed {
+			fmt.Fprintf(&report, "\nTask %s (next to %s) broke and is open again:\n%s", id, task.ID, tail(output, checkOutputKB<<10))
+		}
+	}
+	return report.String(), nil
+}
+
+// finalProof runs every task's check, in order, on one set of files. All
+// pass: the plan is proven. Some fail: they open again and a new round
+// starts. The same failures on the same files as the last final proof mean
+// nothing moved: the work pauses and shows the gap; it is never called done.
+func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) {
+	m.say("Final proof: every task's check on the current files.")
+	before := m.project.Workspace(ctx)
+	var failed []string
+	var report strings.Builder
+	for _, t := range plan.Tasks {
+		if t.Unproved {
+			continue
+		}
+		passed, output, err := m.checkTask(ctx, plan, t, "final")
+		if err != nil {
+			return report.String(), err
+		}
+		if !passed {
+			failed = append(failed, t.ID)
+			fmt.Fprintf(&report, "\nFinal proof: task %s failed:\n%s", t.ID, tail(output, checkOutputKB<<10))
+		}
+	}
+	if after := m.project.Workspace(ctx); before == "" || after != before {
+		failed = append(failed, "files changed during the final proof")
+	}
+	state, err := m.readPass(plan.ID)
+	if err != nil {
+		return report.String(), err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	result := finalProof{Workspace: before, At: now, Failed: failed, ProofVersion: currentProofVersion}
+	if len(failed) == 0 {
+		state.Final = &result
+		m.say("Final proof passed: " + strings.TrimSuffix(strings.ToLower(provenLine(len(plan.Tasks))[:1])+provenLine(len(plan.Tasks))[1:], "."))
+		return "\nFinal proof passed.", m.savePass(plan.ID, state)
+	}
+	same := state.LastFailed != nil && state.LastFailed.Workspace == result.Workspace && slices.Equal(state.LastFailed.Failed, result.Failed)
+	state.Final, state.LastFailed = nil, &result
+	state.Round++
+	state.RoundStarted = now
+	if err := m.savePass(plan.ID, state); err != nil {
+		return report.String(), err
+	}
+	m.say("Final proof found breaks in: " + strings.Join(failed, ", ") + ". They are open again.")
+	if same {
+		return report.String(), fmt.Errorf("%w: the final proof failed the same way on the same files as the last time (%s)%s", errNoProgress, strings.Join(failed, ", "), report.String())
+	}
+	return report.String(), nil
+}
+
+// errNoProgress pauses the work with the gap shown, when nothing has moved.
+var errNoProgress = errors.New("work paused: nothing changed since the last final proof")
+
+// errDeclined pauses the work when the owner declines a step: the owner's no
+// is a decision, so Mr. Code waits for what to do instead.
+var errDeclined = errors.New("you declined a step")
+
+// outsidePath is where a plan keeps files changed outside their task.
+func (m *model) outsidePath(planID string) string {
+	return filepath.Join(m.stateDir, "jobs", planID, "outside.json")
+}
+
+// stillOutside lists files a command changed outside its task that are not
+// back as they were. They are named to the model, and no check proves
+// anything until they are restored or a revised plan covers them.
+func (m *model) stillOutside(ctx context.Context, planID string, sums map[string]string) ([]string, error) {
+	path := m.outsidePath(planID)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var before map[string]string
+	if err := json.Unmarshal(data, &before); err != nil {
+		return nil, err
+	}
+	if sums == nil && m.project != nil {
+		if sums, err = m.project.FileSums(ctx); err != nil {
+			return nil, err
+		}
+	}
+	var still []string
+	for name, sum := range before {
+		if sums[name] != sum {
+			still = append(still, name)
+		}
+	}
+	sort.Strings(still)
+	if len(still) == 0 {
+		return nil, os.Remove(path)
+	}
+	return still, nil
+}
+
+// checkTask runs a task's exact check the way a proof is earned: on stable
+// files, with nothing outside a task left changed, and leaves its receipt.
+// The owner approved the check with the plan; their deny rules still apply.
+func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by string) (bool, string, error) {
+	detail := fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, t.Check)
+	if rule, found := m.checkRule("run command", detail); found && rule != "allow" {
+		return false, "The owner's rules stop this check from running (" + rule + "). Ask the owner.", nil
+	}
+	m.say(checkingLine(t.ID, t.Check))
+	before := m.project.Workspace(ctx)
+	result, runErr := m.project.RunCommand(tools.PlanCheck(tools.ProofCommand(ctx)), t.Check, 0)
+	if ctx.Err() != nil {
+		return false, "", ctx.Err()
+	}
+	run := result.Execution
+	if run == nil {
+		if runErr != nil {
+			return false, runErr.Error(), nil
+		}
+		return false, result.Content, nil
+	}
+	run.Plan, run.Task, run.By = plan.ID, t.ID, by
+	if run.Workspace == "" {
+		run.Workspace = before
+	}
+	if run.Status == "passed" {
+		still, err := m.stillOutside(ctx, plan.ID, nil)
+		switch {
+		case err != nil || len(still) > 0:
+			run.Status = "unverified"
+			result.Content += "\nFiles outside the tasks are still changed: " + strings.Join(still, ", ") + "."
+		case before == "" || run.Workspace != before:
+			run.Status = "unverified"
+			result.Content += "\nThe files changed while the check ran."
+		default:
+			finding, err := m.watchTests(ctx, plan, t, by == "mrcode")
+			if err != nil {
+				return false, "", err
+			}
+			if finding != "" {
+				run.Status = "unverified"
+				result.Content += "\n" + finding
+			} else {
+				run.ProofVersion = currentProofVersion
+			}
+		}
+	}
+	if err := m.recordExecution(*run); err != nil {
+		return false, "", err
+	}
+	passed := run.Status == "passed"
+	verdict := "passed"
+	if !passed {
+		verdict = "did not pass"
+	}
+	m.say(fmt.Sprintf("Task %s's check %s.", t.ID, verdict))
+	return passed, result.Content, nil
+}
+
+// taskReceipts are a task's check receipts in this plan, newest first.
+func (m *model) taskReceipts(planID, taskID string) ([]provider.Execution, error) {
+	paths, err := m.evidenceFiles(planID)
+	if err != nil {
+		return nil, err
+	}
+	var runs []provider.Execution
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		var run provider.Execution
+		if json.Unmarshal(data, &run) == nil && run.Task == taskID {
+			runs = append(runs, run)
+		}
+	}
+	return runs, nil
+}
+
+// lastCheck is the newest receipt of a task's check in this plan.
+func (m *model) lastCheck(planID, taskID string) (provider.Execution, bool, error) {
+	runs, err := m.taskReceipts(planID, taskID)
+	if err != nil || len(runs) == 0 {
+		return provider.Execution{}, false, err
+	}
+	return runs[0], true, nil
+}
+
+// say shows the owner one plain line about what Mr. Code itself is doing.
+// checkingLine says which check runs, as code, so the screen shows it
+// exactly (__pycache__ stays __pycache__); a script keeps its lines.
+func checkingLine(id, check string) string {
+	if !strings.Contains(check, "\n") && !strings.Contains(check, "`") {
+		return "Checking task " + id + ": `" + check + "`"
+	}
+	return "Checking task " + id + ":\n```sh\n" + check + "\n```"
+}
+
+func (m *model) say(text string) {
+	if m.notify != nil {
+		m.notify(text)
+	}
+}
+
+// tail keeps the end of a long output, where a failure usually explains itself.
+func tail(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	return "[…]\n" + text[len(text)-limit:]
+}
+
+// noteOutside keeps, for each file a command changed outside its task, how it
+// was before the first such change, so restoring it is recognised.
+func (m *model) noteOutside(path string, before map[string]string, changed []string) error {
+	kept := map[string]string{}
+	if data, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(data, &kept); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, name := range changed {
+		if _, seen := kept[name]; !seen {
+			kept[name] = before[name]
+		}
+	}
+	data, err := json.Marshal(kept)
+	if err != nil {
+		return err
+	}
+	return writeState(path, data, false)
+}
+
+// finishPlan publishes the evaluator's final answer even on interruption. A
+// plan proven at 100% is closed here: it no longer owns the project, and the
+// next request starts a new plan.
 func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr *error) (string, string) {
 	if ctx.Err() != nil {
 		return "", j.roadLabel()
@@ -207,34 +636,29 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 		*runErr = errors.Join(*runErr, fmt.Errorf("could not check project proof: %w", err))
 		return "", j.roadLabel()
 	}
-	j.board = board
-	if !board.Pending {
+	switch {
+	case !board.Pending && len(board.Judged) == 0:
 		j.step = "close"
-	} else {
+		if err := m.closePlanFiles("proven"); err != nil {
+			*runErr = errors.Join(*runErr, err)
+		} else {
+			board.Closed = true
+		}
+	case !board.Pending:
+		j.step = "close"
+	default:
 		j.step = "build"
 		if *runErr == nil && !turn.NeedsOwner {
-			*runErr = errors.New("work paused with an open check; use /work to continue")
+			*runErr = errors.New("work paused with an open check; /work (or saying continue) carries on")
 		}
 	}
-	*runErr = errors.Join(*runErr, m.saveJobStep(j))
+	j.board = board
+	if !board.Closed {
+		*runErr = errors.Join(*runErr, m.saveJobStep(j))
+	}
 	return board.Summary(), j.roadLabel()
 }
 
-// Headless jobs have no interactive session. Keep their existing history by plan ID.
-func (m *model) resumePlan(work *agent.Agent, planID string, history []provider.Message) ([]provider.Message, error) {
-	session := filepath.Join(m.stateDir, "session-job-"+planID+".json")
-	data, err := os.ReadFile(session)
-	if err == nil {
-		var saved []provider.Message
-		if err = json.Unmarshal(data, &saved); err != nil {
-			return nil, fmt.Errorf("read saved job: %w", err)
-		}
-		history = saved
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	work.Checkpoint = func(messages []provider.Message) error {
-		return m.saveSession(messages, session)
-	}
-	return history, nil
-}
+// errRevisedPlan ends work while a revised plan waits for the owner: nothing
+// is built on a plan the owner is about to replace.
+var errRevisedPlan = errors.New("a revised plan is waiting for your approval")
