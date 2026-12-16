@@ -466,7 +466,7 @@ func chatStyles() gansi.StyleConfig {
 	}
 	s.Strong = gansi.StylePrimitive{Bold: mdBool(true)}
 	s.Emph = gansi.StylePrimitive{Italic: mdBool(true)}
-	s.Code = gansi.StyleBlock{StylePrimitive: gansi.StylePrimitive{Color: mdStr(string(colAccent)), Bold: mdBool(true)}}
+	s.Code = gansi.StyleBlock{StylePrimitive: gansi.StylePrimitive{Color: mdStr(string(colAccent)), Bold: mdBool(false)}}
 	s.CodeBlock.Color = nil
 	s.CodeBlock.Chroma = nil
 	s.Link.Color, s.Link.Underline = mdStr(string(colAccent)), mdBool(true)

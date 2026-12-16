@@ -82,7 +82,7 @@ func (m *model) approvalView(width int) string {
 		case strings.HasPrefix(line, "Command: "):
 			body = append(body, accentBold.Render("$ "+strings.TrimPrefix(line, "Command: ")))
 		case strings.HasPrefix(line, "Path: "):
-			body = append(body, accentBold.Render("✎ "+strings.TrimPrefix(line, "Path: ")))
+			body = append(body, accentStyle.Render("✎ "+strings.TrimPrefix(line, "Path: ")))
 		case strings.HasPrefix(line, "Working directory: "):
 			dir := strings.TrimPrefix(line, "Working directory: ")
 			if dir == m.root {
