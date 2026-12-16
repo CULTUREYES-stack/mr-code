@@ -345,3 +345,29 @@ func TestReasoningArrivesAsThinking(t *testing.T) {
 		t.Fatalf("thinking %q text %q", thinking, text)
 	}
 }
+
+// Claude reuses what it already read only when asked to, and only Claude is
+// asked that way.
+func TestOpenRouterAsksClaudeToReuseWhatItRead(t *testing.T) {
+	for model, want := range map[string]bool{"anthropic/claude-opus-5.5": true, "~anthropic/claude-opus-latest": true, "deepseek/deepseek-v4.1-flash": false} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Cache map[string]string `json:"cache_control"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || (body.Cache["type"] == "ephemeral") != want {
+				t.Errorf("%s: %v %v", model, body.Cache, err)
+			}
+			fmt.Fprintln(w, "data: [DONE]")
+		}))
+		client, err := New(Config{BaseURL: "https://openrouter.ai/api/v1", Model: model, Client: &http.Client{Transport: providerFixtureTransport{server.URL, server.Client().Transport}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, err := client.Stream(context.Background(), provider.Request{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream.Close()
+		server.Close()
+	}
+}

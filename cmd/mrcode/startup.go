@@ -579,10 +579,10 @@ func run(args []string) error {
 			return "", ctx.Err()
 		}
 	}
-	project.AskOwner = func(ctx context.Context, question string) (string, error) {
+	project.AskOwner = func(ctx context.Context, question string, options []string) (string, error) {
 		reply := make(chan string, 1)
 		select {
-		case m.approvalQueue <- approvalMsg{prompt: question, reply: reply}:
+		case m.approvalQueue <- approvalMsg{prompt: question, reply: reply, options: answerOptions(options)}:
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}

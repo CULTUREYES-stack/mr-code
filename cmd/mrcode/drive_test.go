@@ -334,7 +334,7 @@ func TestChatWithAnOpenPlanChangesNothingAndStartsTheSameWork(t *testing.T) {
 			asked++
 			return false, nil
 		}
-		return true, nil
+		return action != scopeAction, nil
 	}
 	if m.decide(plannedFileAction, "Path: b.txt") != "ask" {
 		t.Fatal("a planned file changed in conversation without asking")

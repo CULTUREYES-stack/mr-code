@@ -41,6 +41,19 @@ func (m *model) approvalView(width int) string {
 		start := m.approvalOffset
 		body := strings.Join(lines[start:min(len(lines), start+page)], "\n")
 		keys := m.questionInput.View() + "\n\n" + dimStyle.Render("  Enter answers · Esc skips")
+		if len(m.pending.options) > 0 {
+			var rows []string
+			for i, option := range m.pending.options {
+				number := fmt.Sprintf("%d. ", i+1)
+				option = ansi.Truncate(option, max(10, width-14), "…")
+				if i == m.pending.choice && m.questionInput.Value() == "" {
+					rows = append(rows, "  "+accentStyle.Render("❯ "+number)+accentBold.Render(option))
+				} else {
+					rows = append(rows, "    "+dimStyle.Render(number)+option)
+				}
+			}
+			keys = strings.Join(rows, "\n") + "\n\n" + m.questionInput.View() + "\n\n" + dimStyle.Render("  ↑↓ choose, or type your own answer · Enter answers · Esc skips")
+		}
 		if m.pending.secret != "" {
 			keys = m.questionInput.View() + "\n\n" + dimStyle.Render(wrapANSI("  Only dots show. It is used in this session, by the commands that run here. It is never saved, shown or sent to the model.", max(1, width-8))) + "\n\n" + dimStyle.Render("  Enter gives it · Esc skips")
 			return screenBox(assistantStyle.Render("⚿ A key is needed · "+m.pending.secret)+"\n\n"+body+"\n\n"+keys, width, colAccent)
@@ -137,6 +150,13 @@ func (m *model) approvalView(width int) string {
 		labels["allow"] = "Change it now, outside the plan"
 		labels["decline"] = "Go on with the plan's work; it builds this file there"
 	}
+	if m.pending.tool == normalizeTool(scopeAction) {
+		question = "Let this task change it?"
+		labels["allow"] = "Yes, this file"
+		labels["session"] = "Yes, and any other project file it needs, for this session"
+		labels["always"] = "Yes, and always any project file a task needs here"
+		labels["decline"] = "No, keep to the plan"
+	}
 	if m.pending.tool == normalizeTool(straightAction) {
 		question = "Go straight to the plan?"
 		labels["allow"] = "Yes, straight to the plan"
@@ -190,6 +210,8 @@ func (a *approvalMsg) title() string {
 		return "Open the app and look at it"
 	case normalizeTool(straightAction):
 		return "No study, no design"
+	case normalizeTool(scopeAction):
+		return "Change a file this task does not list"
 	case normalizeTool(plannedFileAction):
 		return "Change a file the plan builds"
 	case "edit file":

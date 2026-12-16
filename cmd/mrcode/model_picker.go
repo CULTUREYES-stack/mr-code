@@ -3,8 +3,10 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -75,6 +77,59 @@ func (m *model) pickerRows() []openai.Model {
 		}
 	}
 	return matches
+}
+
+// familyName is the name a model shares with its relatives: the letters its
+// own name starts with, whoever serves it (qwen/qwen3.8-flash and
+// Qwen/Qwen4-35B are both qwen).
+func familyName(id string) string {
+	name := strings.ToLower(id[strings.LastIndex(id, "/")+1:])
+	if end := strings.IndexFunc(name, func(r rune) bool { return !unicode.IsLetter(r) }); end > 0 {
+		return name[:end]
+	}
+	return name
+}
+
+// byFamily puts relatives next to each other, families by name, and models
+// with no relatives last. Inside a family the provider's order stays.
+func byFamily(models []openai.Model) []openai.Model {
+	count := map[string]int{}
+	for _, entry := range models {
+		count[familyName(entry.ID)]++
+	}
+	sorted := slices.Clone(models)
+	slices.SortStableFunc(sorted, func(a, b openai.Model) int {
+		x, y := familyName(a.ID), familyName(b.ID)
+		if alone, other := count[x] == 1, count[y] == 1; alone != other {
+			if alone {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(x, y)
+	})
+	return sorted
+}
+
+// familyHeads names the family above its first row; models with no relatives
+// share one heading, when there are families to tell them from.
+func familyHeads(rows []openai.Model) []string {
+	count := map[string]int{}
+	for _, entry := range rows {
+		count[familyName(entry.ID)]++
+	}
+	heads, last := make([]string, len(rows)), ""
+	for i, entry := range rows {
+		head := familyName(entry.ID)
+		if count[head] == 1 {
+			head = "others"
+		}
+		if head != last && (head != "others" || i > 0) {
+			heads[i] = head
+		}
+		last = head
+	}
+	return heads
 }
 
 func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
@@ -181,9 +236,33 @@ func (m *model) modelPickerView(width int) string {
 		heading, back = "Choose a model for the "+roleName(m.pickerAssignment), "Esc team"
 	}
 	lines = append(lines, style.Render(fmt.Sprintf("%s · %d of %d", heading, len(rows), len(m.modelCatalog))), m.modelSearch.View())
-	start := min(max(0, m.modelPickerIndex-page+1), max(0, len(rows)-page))
-	for i := start; i < min(len(rows), start+page); i++ {
+	heads := familyHeads(rows)
+	// A model takes two lines and a family's heading one: as many rows show
+	// as fit above and including the chosen one, then below it.
+	cost := func(i int) int {
+		if heads[i] != "" {
+			return 3
+		}
+		return 2
+	}
+	start, end, room := min(m.modelPickerIndex, len(rows)), min(m.modelPickerIndex, len(rows)), page*2
+	if end < len(rows) {
+		room -= cost(end)
+		end++
+	}
+	for start > 0 && room >= cost(start-1) {
+		start--
+		room -= cost(start)
+	}
+	for end < len(rows) && room >= cost(end) {
+		room -= cost(end)
+		end++
+	}
+	for i := start; i < end; i++ {
 		item := rows[i]
+		if heads[i] != "" {
+			lines = append(lines, dimStyle.Render(ansi.Truncate(heads[i], width, "…")))
+		}
 		cursor := "  "
 		if i == m.modelPickerIndex {
 			cursor = "› "
@@ -198,9 +277,12 @@ func (m *model) modelPickerView(width int) string {
 		lines = append(lines, ansi.Truncate(cursor+ansi.Strip(label), width, "…"))
 		in, inErr := item.Pricing.Prompt.Float64()
 		out, outErr := item.Pricing.Completion.Float64()
-		detail := "Price unavailable"
+		detail := "Price unknown"
 		if inErr == nil && outErr == nil && in >= 0 && out >= 0 && !math.IsInf(in*1e6, 0) && !math.IsInf(out*1e6, 0) {
 			detail = fmt.Sprintf("$%.4g in / $%.4g out per 1M", in*1e6, out*1e6)
+			if in == 0 && out == 0 {
+				detail = "Free"
+			}
 		}
 		if item.ContextLength > 0 {
 			detail += fmt.Sprintf(" · %d context", item.ContextLength)

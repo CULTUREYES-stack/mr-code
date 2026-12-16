@@ -42,6 +42,32 @@ func TestPasteFoldsAndReopens(t *testing.T) {
 }
 
 // TestShortPasteIsUntouched covers the other side: a short paste is not folded.
+// A paste folds whatever line end the terminal sends, and so does a paragraph
+// that would fill the box; the model gets the text whole.
+func TestAPasteFoldsHoweverTheTerminalSendsIt(t *testing.T) {
+	lines := strings.TrimSuffix(strings.Repeat("a line of the log\n", 13), "\n")
+	paragraph := strings.TrimSpace(strings.Repeat("word ", 400))
+	for _, c := range []struct{ pasted, row, whole string }{
+		{lines, "[pasted 13 lines · /open 1 to see it]", lines},
+		{strings.ReplaceAll(lines, "\n", "\r"), "[pasted 13 lines · /open 1 to see it]", lines},
+		{strings.ReplaceAll(lines, "\n", "\r\n"), "[pasted 13 lines · /open 1 to see it]", lines},
+		{paragraph, "[pasted 1999 characters · /open 1 to see it]", paragraph},
+		{"two\rlines", "two\nlines", "two\nlines"},
+	} {
+		m := testModel()
+		m.stateDir = t.TempDir()
+		m.input.SetWidth(76)
+		m.input.Focus()
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(c.pasted), Paste: true})
+		if got := m.input.Value(); got != c.row {
+			t.Errorf("the box shows %q, want %q", got, c.row)
+		}
+		if got := m.expandPastes(m.input.Value()); got != c.whole {
+			t.Errorf("the model gets %q", got)
+		}
+	}
+}
+
 func TestShortPasteIsUntouched(t *testing.T) {
 	m := testModel()
 	m.stateDir = t.TempDir()

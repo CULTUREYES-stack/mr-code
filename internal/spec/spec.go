@@ -397,6 +397,22 @@ func (t Task) AllowsPath(path string) bool {
 	return false
 }
 
+// AddTouches adds files to the list a task may change, in the plan's own text.
+func AddTouches(text, id string, files []string) string {
+	lines := strings.Split(text, "\n")
+	inTask := false
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if m := taskLine.FindStringSubmatch(line); m != nil {
+			inTask = m[1] == id
+		} else if m := fieldLine.FindStringSubmatch(line); inTask && m != nil && m[1] == "touches" {
+			lines[i] = strings.TrimRight(raw, " \t\r,") + ", " + strings.Join(files, ", ")
+			break
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // Validate rejects blueprints whose task order cannot be evaluated reliably.
 func (s Spec) Validate() error {
 	ids := make(map[string]bool, len(s.Tasks))

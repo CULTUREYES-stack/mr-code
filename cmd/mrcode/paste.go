@@ -7,6 +7,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // pasteFoldLines is how many lines a paste may have before it folds to one row
@@ -14,7 +17,7 @@ import (
 // screen, and the owner loses sight of both. The model always gets it whole.
 var pasteFoldLines = 8
 
-var foldedPasteRow = regexp.MustCompile(`\[pasted \d+ lines · /open (\d+) to see it\]`)
+var foldedPasteRow = regexp.MustCompile(`\[pasted \d+ (?:lines|characters) · /open (\d+) to see it\]`)
 
 // expandPastes puts each folded paste back in full, for the model.
 func (m *model) expandPastes(text string) string {
@@ -34,10 +37,20 @@ func (m *model) expandPastes(text string) string {
 // foldPaste turns a long paste into one row that names its size, keeping the
 // text in a file the owner can reopen. Short pastes pass through untouched.
 func (m *model) foldPaste(text string) string {
-	// Count real lines, so the folded row tells the truth about the paste.
-	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
-	if pasteFoldLines == 0 || len(lines) < pasteFoldLines {
+	// Terminals send a pasted line end as \r, \n or both.
+	whole := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text)
+	// Count real lines, so the folded row tells the truth about the paste. A
+	// long paragraph is few lines and still fills the box: count its rows too.
+	lines := strings.Split(strings.TrimRight(whole, "\n"), "\n")
+	rows, size := 0, fmt.Sprintf("%d lines", len(lines))
+	for _, line := range lines {
+		rows += 1 + max(0, ansi.StringWidth(line)-1)/max(1, m.input.Width())
+	}
+	if pasteFoldLines == 0 || rows < pasteFoldLines {
 		return text
+	}
+	if len(lines) < pasteFoldLines {
+		size = fmt.Sprintf("%d characters", utf8.RuneCountInString(whole))
 	}
 	dir := m.stateDir
 	if dir == "" {
@@ -46,12 +59,12 @@ func (m *model) foldPaste(text string) string {
 	folder := dir + "/pastes"
 	os.MkdirAll(folder, 0700)
 	path := fmt.Sprintf("%s/paste-%d.txt", folder, m.pasteSeq)
-	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(whole), 0600); err != nil {
 		return text
 	}
 	m.pasteSeq++
 	m.foldedPastes = append(m.foldedPastes, path)
-	return fmt.Sprintf("[pasted %d lines · /open %d to see it]", len(lines), len(m.foldedPastes))
+	return fmt.Sprintf("[pasted %s · /open %d to see it]", size, len(m.foldedPastes))
 }
 
 // openPaste shows a folded paste again, so nothing the owner pasted is lost.

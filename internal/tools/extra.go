@@ -210,18 +210,21 @@ func (p *Project) askOwnerTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "ask_owner",
-			Description: "Ask the owner a question and wait for their answer. Say in plain words what it is for. Everything waits until they answer. Never ask for a key or a password here: use ask_secret.",
-			Parameters:  obj(map[string]any{"question": strSchema()}),
+			Description: "Ask the owner a question and wait for their answer. Say in plain words what it is for. Everything waits until they answer. When they choose between answers, send each as an option (2 to 4, short, the one you advise first): they pick one or type their own. Never ask here for permission to edit a file or run a command: do it, and the owner gets a card when their yes is needed. Never ask for a key or a password here: use ask_secret.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}},"required":["question"]}`),
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
-			var a struct{ Question string }
+			var a struct {
+				Question string
+				Options  []string
+			}
 			if err := json.Unmarshal(args, &a); err != nil || a.Question == "" {
 				return agent.ToolResult{}, errors.New("question is required")
 			}
 			if p.AskOwner == nil {
 				return agent.ToolResult{Content: "Owner unavailable in this mode."}, nil
 			}
-			answer, err := p.AskOwner(ctx, a.Question)
+			answer, err := p.AskOwner(ctx, a.Question, a.Options)
 			if err != nil {
 				return agent.ToolResult{}, err
 			}

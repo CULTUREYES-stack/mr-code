@@ -34,7 +34,7 @@ type Project struct {
 	BeforeHook     func(context.Context, string) (bool, string)
 	AfterHook      func(context.Context, string, string)
 	SandboxEnabled bool
-	AskOwner       func(context.Context, string) (string, error)
+	AskOwner       func(ctx context.Context, question string, options []string) (string, error)
 	// AskSecret asks for a key with hidden typing: its name, and what it is for.
 	AskSecret       func(ctx context.Context, name, why string) (string, error)
 	secrets         heldSecrets

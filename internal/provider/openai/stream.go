@@ -168,17 +168,23 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 		return nil, errors.New("could not reach the provider")
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		return nil, ErrNoList
+	default:
 		return nil, fmt.Errorf("provider returned HTTP %d while listing models", resp.StatusCode)
 	}
-	var list struct {
-		Data []Model `json:"data"`
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return nil, errors.New("could not read the provider's model list")
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&list) != nil || list.Data == nil {
-		return nil, errors.New("provider did not return a model list")
+	listed, err := decodeModels(data)
+	if err != nil {
+		return nil, err
 	}
 	var models []Model
-	for _, model := range list.Data {
+	for _, model := range listed {
 		if model.ID != "" {
 			if model.Name == "" {
 				model.Name = model.DisplayName
@@ -244,6 +250,10 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 		case "https://api.openai.com/v1":
 			body["prompt_cache_key"] = req.SessionID
 		}
+	}
+	if c.cfg.BaseURL == "https://openrouter.ai/api/v1" && c.cfg.Protocol == "" && strings.HasPrefix(strings.TrimPrefix(model, "~"), "anthropic/") {
+		// Claude reuses what it already read only when asked to.
+		body["cache_control"] = map[string]string{"type": "ephemeral"}
 	}
 	encoded, err := json.Marshal(body)
 	if err != nil {

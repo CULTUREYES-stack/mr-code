@@ -51,6 +51,8 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		return m.stillOutside(ctx, plan.ID, sums)
 	}
 	var reopened bool
+	// keptOut holds what the owner answered no to, so it is asked once.
+	keptOut := map[string]bool{}
 	// refresh reads the board and sets the current task. It never runs a
 	// check, so tool gates can call it freely.
 	refresh := func(ctx context.Context) (taskBoard, error) {
@@ -108,7 +110,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if still, err := stillOutside(ctx, nil); err != nil {
 				return report, true, err
 			} else if len(still) > 0 {
-				report += "Files changed outside the task by a command and not restored: " + strings.Join(still, ", ") + ". Restore them, or ask the owner to approve a revised plan that includes them; no check proves anything until then.\n"
+				report += "Files changed outside the task by a command and not restored: " + strings.Join(still, ", ") + ". Restore them; no check proves anything until then.\n"
 			}
 		}
 		return report, board.Pending, nil
@@ -156,8 +158,24 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				a.Path = m.project.ProjectPath(a.Path)
 			}
 			path := filepath.ToSlash(filepath.Clean(a.Path))
-			if !allowedNow(plan, task, reopened)(path) || path == ".mrcode" || strings.HasPrefix(path, ".mrcode/") {
-				return fmt.Errorf("task %s cannot edit %s; use its approved files or ask for a scope change", task.ID, path)
+			if path == ".mrcode" || strings.HasPrefix(path, ".mrcode/") {
+				return fmt.Errorf("task %s cannot edit %s: Mr. Code keeps that folder", task.ID, path)
+			}
+			if !allowedNow(plan, task, reopened)(path) {
+				no := task.ID + "\x00" + path
+				opened := false
+				if !keptOut[no] {
+					if opened, err = m.openForTask(ctx, plan, task, []string{path}); err != nil {
+						return err
+					}
+				}
+				if !opened {
+					keptOut[no] = true
+					return fmt.Errorf("task %s cannot edit %s: it is not in the task's files. Asking again does not open it; finish the task with its own files, or report what stops you", task.ID, path)
+				}
+				if _, err := refresh(ctx); err != nil {
+					return err
+				}
 			}
 		default:
 			if m.project != nil && len(allowedFiles(plan, task, reopened)) > 0 {
@@ -213,11 +231,25 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				}
 			}
 			if len(outside) > 0 {
+				// Recorded before the card, so a stop there loses nothing; a
+				// yes drops it again.
 				if err := m.noteOutside(outsidePath, before, outside); err != nil {
 					return err
 				}
+				opened, err := m.openForTask(ctx, plan, task, outside)
+				if err != nil {
+					return err
+				}
+				if opened {
+					if _, err := refresh(ctx); err != nil {
+						return err
+					}
+					outside = nil
+				}
+			}
+			if len(outside) > 0 {
 				result.IsError = true
-				result.Content += fmt.Sprintf("\nThis command changed files outside task %s: %s. Restore them, or ask the owner to approve a revised plan that includes them.", task.ID, strings.Join(outside, ", "))
+				result.Content += fmt.Sprintf("\nThis command changed files outside task %s: %s. Restore them.", task.ID, strings.Join(outside, ", "))
 			}
 		}
 		if run := result.Execution; run != nil && strings.TrimSpace(run.Command) == task.Check {
@@ -631,6 +663,28 @@ func (m *model) noteOutside(path string, before map[string]string, changed []str
 	}
 	data, err := json.Marshal(kept)
 	if err != nil {
+		return err
+	}
+	return writeState(path, data, false)
+}
+
+// forgetOutside drops files the owner has since opened to the task.
+func forgetOutside(path string, opened []string) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	var kept map[string]string
+	if err == nil {
+		err = json.Unmarshal(data, &kept)
+	}
+	if err != nil {
+		return err
+	}
+	for _, name := range opened {
+		delete(kept, name)
+	}
+	if data, err = json.Marshal(kept); err != nil {
 		return err
 	}
 	return writeState(path, data, false)

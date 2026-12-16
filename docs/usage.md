@@ -28,9 +28,9 @@ You can do everything in plain words. These are the places to look when you want
 | Ask each time (the default) | reading the project | file changes, commands, the web, other folders |
 | Allow file changes | file changes in the project | commands, the web, other folders |
 | Allow everything that can be undone | file changes in the project, the web, reading another folder, most commands | a push, a deletion, a publish, a change in another folder, a file the open plan has not finished, connected tools (MCP) |
-| Trusted | every step | a change to a rules file, weaker tests, going without a study, another agent's private chats |
+| Trusted | every step | a change to a rules file, weaker tests, a file the current task does not list, going without a study, another agent's private chats |
 
-A change to a rules file, weaker tests, skipping the study of something new and reading another agent's private chats ask you at every level, and your "never allow" rules always refuse. Shift+Tab steps through the first three levels; Trusted is chosen only from the list. Any level other than the first shows beside the name at the top: **EDITS**, **AUTO** (everything that can be undone) or **TRUSTED**.
+A change to a rules file, weaker tests, a file the current task does not list, skipping the study of something new and reading another agent's private chats ask you at every level, and your "never allow" rules always refuse. Shift+Tab steps through the first three levels; Trusted is chosen only from the list. Any level other than the first shows beside the name at the top: **EDITS**, **AUTO** (everything that can be undone) or **TRUSTED**.
 
 ### How something new begins
 
@@ -85,6 +85,10 @@ When something needs a key, Mr. Code opens a card that says what it connects and
 
 A command or a file change offers four answers: once, for this session, always in this project, or no and say what to do instead. For the web, "this session" covers every page and search, and "always" covers that one site. Looking in another folder is allowed for this session or always. A change outside the project, which `/undo` does not cover, offers once, this session for that folder, always, or no; a command that changes another folder is asked for each time. To decide a command before it is asked for, open `/permissions` → Commands. `/rules` shows what you always allowed and removes it.
 
+When work on a plan needs a file its current task does not list, a card asks you. Your yes adds that file to the task and the work goes on; "this session" and "always" do the same for any other project file a task needs, and no keeps the task to the plan. The plan stays approved either way.
+
+A question is not an approval. When it has ready answers they are listed: arrows or a number choose one, or type your own.
+
 ### Small orders, and other folders
 
 Ask for something small (move these files, delete that folder, fix this line, run the tests) and it is done in the chat, asking by your permission level. A plan is for building something.
@@ -114,7 +118,7 @@ Run `mrcode --version` to verify the installed binary. On startup, Mr. Code offe
 
 ## Connecting a model
 
-`/connect` sets up OpenRouter, OpenAI (Chat Completions or Responses), Anthropic, Ollama, or a custom OpenAI-compatible endpoint. The key you paste is kept for every project in your system's credential store. `/connect` with the same provider asks again: Enter keeps the key, a new one replaces it. For OpenRouter, Ctrl+B there opens the page where you create a key. `/model` lists the provider's models with their prices when the provider reports them; choose one that supports streaming tool calls. Each project remembers its provider and model.
+`/connect` sets up OpenRouter, OpenAI (Chat Completions or Responses), Anthropic, Ollama, or a custom OpenAI-compatible endpoint. The key you paste is kept for every project in your system's credential store. `/connect` with the same provider asks again: Enter keeps the key, a new one replaces it. For OpenRouter, Ctrl+B there opens the page where you create a key. A custom endpoint needs only its address and your key: leave the model empty and its list opens by itself, and when it shares no list, Mr. Code asks you for the model's ID. `/model` lists the provider's models by family (all Qwen together, all DeepSeek together) with the prices and context the provider itself reports, unchanged ("Price unknown" when it gives none or does not say for how many tokens); choose one that supports streaming tool calls. Each project remembers its provider and model.
 
 Credentials can come from the environment or the OS credential store. Linux credential storage requires `secret-tool` and an active Secret Service. Windows uses user-scoped DPAPI and macOS uses Keychain. `/status` shows the active connection, model choices, usage reported by the provider, and version.
 
@@ -364,7 +368,7 @@ Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`,
 | `instructions_kb` | 128 | most of your INSTRUCTIONS.md, a blueprint file or a skill read at once |
 | `diff_kb` | 256 | most of the project diff shown at once |
 | `log_mb` | 4 | size of mrcode.log before it rolls over |
-| `paste_fold_lines` | 8; 0 = never fold | a paste with this many lines shows as one row (/open shows it); the model always gets it whole |
+| `paste_fold_lines` | 8; 0 = never fold | a paste that takes this many lines in the box shows as one row (/open shows it); the model always gets it whole |
 | `image_kb` | 2048; 0 = send every image as it is | largest image sent; a bigger one is made smaller first |
 | `spend_notice` | 10; 0 = never tell me | dollars: each time a chat passes another such amount Mr. Code tells you, and the work goes on |
 | `spend_limit_chat` | 0 (no limit) | dollars one chat may spend on models (every call: main model, Coder, advisor, naming, summaries) before the work pauses and asks |

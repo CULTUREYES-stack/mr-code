@@ -3,9 +3,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -175,5 +178,77 @@ func TestConnectLetsTheOwnerReplaceAKeptKey(t *testing.T) {
 	m.handleConnect([]string{"/connect", "openrouter"})
 	if m.connectionStep != 3 || m.connectionDraft.Model != "some/model" || strings.Contains(m.View(), "fixture-old") {
 		t.Fatalf("the key field did not open: step=%d %+v", m.connectionStep, m.connectionDraft.Model)
+	}
+}
+
+// A custom address needs nothing else known: its list opens by itself, with
+// relatives together, and an address without a list takes the model's name.
+func TestACustomProviderOpensItsListOrAsksForTheModel(t *testing.T) {
+	list := `{"data":[{"id":"zed/solo-1"},{"id":"Qwen/Qwen4-35B","context_window":262144},{"id":"x/deepseek-v4"},{"id":"qwen/qwen3.8-flash"},{"id":"y/DeepSeek-V4.1"}]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/bare") {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, list)
+	}))
+	defer server.Close()
+	connect := func(path string) *model {
+		m := testModel()
+		m.stateDir, m.modelName, m.agent = t.TempDir(), "", &agent.Agent{}
+		m.Update(tea.WindowSizeMsg{Width: 90, Height: 44})
+		m.handleConnect([]string{"/connect", "custom"})
+		m.connectionInput.SetValue(server.URL + path)
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		m.connectionInput.SetValue("fixture")
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		m.Update(m.checkConnection(openai.Config{BaseURL: server.URL + path, APIKey: "fixture"}, true)())
+		return &m
+	}
+	m := connect("/v1")
+	var screen string
+	for _, line := range strings.Split(ansi.Strip(m.View()), "\n") {
+		screen += strings.TrimRight(line, " ") + "\n"
+	}
+	at := -1
+	for _, want := range []string{"deepseek\n", "x/deepseek-v4", "y/DeepSeek-V4.1", "qwen\n", "Qwen/Qwen4-35B", "262144 context", "qwen/qwen3.8-flash", "others", "zed/solo-1"} {
+		next := strings.Index(screen, want)
+		if next <= at {
+			t.Fatalf("%q is missing or out of order:\n%s", want, screen)
+		}
+		at = next
+	}
+	m = connect("/bare")
+	if m.connectionStep != 2 || m.modelPickerStage != 0 || !strings.Contains(m.View(), "shares no model list") {
+		t.Fatalf("no way to name the model: step %d\n%s", m.connectionStep, m.View())
+	}
+	m.connectionInput.SetValue("own-model")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.connectionStep != 0 || !m.checking {
+		t.Fatalf("the key was asked for twice: step %d", m.connectionStep)
+	}
+	m.Update(m.checkConnection(openai.Config{BaseURL: server.URL + "/bare", APIKey: "fixture", Model: "own-model"}, true)())
+	if m.modelName != "own-model" || m.apiStatus != "Connected" {
+		t.Fatalf("not connected: %q %q", m.modelName, m.apiStatus)
+	}
+}
+
+// However long the list, the chosen model is on screen with its family's
+// headings counted, so the list never grows past its place.
+func TestTheChosenModelIsAlwaysOnScreen(t *testing.T) {
+	m := testModel()
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	for i := range 40 {
+		m.modelCatalog = append(m.modelCatalog, openai.Model{ID: fmt.Sprintf("p/%c-%d", 'a'+i/2, i)})
+	}
+	m.modelCatalog = byFamily(m.modelCatalog)
+	m.modelPickerStage = 2
+	for i, entry := range m.modelCatalog {
+		m.modelPickerIndex = i
+		view := ansi.Strip(m.modelPickerView(76))
+		if !strings.Contains(view, "› "+entry.ID) || strings.Count(view, "\n") > 3+2*max(1, (m.height-12)/2) {
+			t.Fatalf("row %d:\n%s", i, view)
+		}
 	}
 }

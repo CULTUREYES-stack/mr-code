@@ -15,7 +15,8 @@ func newTestProject(dir string) (*tools.Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	project.ApproveCommand = func(_ context.Context, _, _ string) (bool, error) { return true, nil }
+	// This owner says yes to every step and keeps tasks to the plan.
+	project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) { return action != scopeAction, nil }
 	project.StateDir = filepath.Join(dir, ".state")
 	return project, nil
 }

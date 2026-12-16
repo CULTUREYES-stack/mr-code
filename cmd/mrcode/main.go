@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -89,6 +90,9 @@ type approvalMsg struct {
 	reply  chan string
 	// secret is the name of a key the owner types unseen; it goes only to reply.
 	secret string
+	// options are the answers a question offers; the owner picks one or types
+	// their own.
+	options []string
 	// rules are what "for this session" and "always" allow, and rule names
 	// them on the card. None means approve once or decline.
 	rules []string
@@ -108,6 +112,33 @@ type approvalMsg struct {
 	// be undone starts on Decline.
 	choice    int
 	choiceSet bool
+}
+
+// answerOptions are the offered answers worth a row: short, one line, few.
+func answerOptions(offered []string) []string {
+	var options []string
+	for _, option := range offered {
+		if option = strings.Join(strings.Fields(ansi.Strip(option)), " "); option != "" && len(options) < 4 {
+			options = append(options, option)
+		}
+	}
+	return options
+}
+
+// ownerAnswer is what Enter sends on a question: the words typed, or the
+// highlighted option. An option's number alone picks it.
+func (a *approvalMsg) ownerAnswer(typed string) string {
+	typed = strings.TrimSpace(typed)
+	if len(a.options) == 0 {
+		return typed
+	}
+	if typed == "" {
+		return a.options[min(a.choice, len(a.options)-1)]
+	}
+	if n, err := strconv.Atoi(typed); err == nil && n >= 1 && n <= len(a.options) {
+		return a.options[n-1]
+	}
+	return typed
 }
 
 // approvalChoices are the answers in the order the card lists them.
@@ -588,7 +619,10 @@ func (m *model) Init() tea.Cmd {
 
 func (m *model) checkConnection(config openai.Config, switchProvider bool) tea.Cmd {
 	m.checking = true
-	client := m.client
+	client, named := m.client, config.Model
+	if !switchProvider {
+		named = m.modelName
+	}
 	return func() tea.Msg {
 		result := connectionMsg{config: config, client: client, switchProvider: switchProvider}
 		if switchProvider {
@@ -598,6 +632,10 @@ func (m *model) checkConnection(config openai.Config, switchProvider bool) tea.C
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
 			result.models, result.err = result.client.Models(ctx)
+			if errors.Is(result.err, openai.ErrNoList) && named != "" {
+				// The owner named the model, so it works without a list.
+				result.models, result.err = []openai.Model{{ID: named}}, nil
+			}
 		}
 		return result
 	}
@@ -766,9 +804,13 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			if !msg.switchProvider || m.client == nil {
 				m.apiStatus = "Check failed · /connect"
 			}
+			opened := m.catalogAfterConnect
+			m.catalogAfterConnect = false
+			if msg.switchProvider && errors.Is(msg.err, openai.ErrNoList) {
+				return m, m.askModelID(msg.config)
+			}
 			m.addBlock("notice", "API connection", friendlyError(msg.err))
-			if m.catalogAfterConnect {
-				m.catalogAfterConnect = false
+			if opened {
 				return m, m.enterPicker(1)
 			}
 			return m, nil
@@ -798,12 +840,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			if msg.config.APIKey != "" && providerEnvKey(m.baseURL) != msg.config.APIKey && m.rememberedProvider(m.baseURL).Key != msg.config.APIKey {
 				cmd = m.keepKey()
 			}
-			if m.modelName == "" {
+			if m.modelName == "" && !m.catalogAfterConnect {
 				m.addBlock("notice", "Model catalog ready", "Use /model to choose a model.")
 			}
 		}
 		m.models = nil
-		m.modelCatalog = msg.models
+		m.modelCatalog = byFamily(msg.models)
 		m.spend.setPrices(msg.models)
 		m.learnImageModels(msg.models)
 		m.catalogUpdated = time.Now()
@@ -1438,6 +1480,15 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					m.connectionInput.CursorEnd()
 				case 2:
 					m.connectionDraft.Model = value
+					// Without a model named, the list opens once connected.
+					m.catalogAfterConnect = value == ""
+					if m.connectionDraft.APIKey != "" && value != "" {
+						// The key was given before the model was asked for.
+						check := m.checkConnection(m.connectionDraft, true)
+						m.connectionDraft, m.connectionStep = openai.Config{}, 0
+						m.connectionInput.Reset()
+						return m, tea.Batch(m.input.Focus(), check)
+					}
 					m.connectionInput.Reset()
 					m.connectionInput.EchoMode = textinput.EchoPassword
 				case 3:
@@ -1483,10 +1534,16 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			if m.pending.reply != nil && msg.Type != tea.KeyPgUp && msg.Type != tea.KeyPgDown {
 				switch msg.Type {
+				case tea.KeyUp, tea.KeyShiftTab:
+					m.pending.choice = max(0, m.pending.choice-1)
+					return m, nil
+				case tea.KeyDown, tea.KeyTab:
+					m.pending.choice = max(0, min(len(m.pending.options)-1, m.pending.choice+1))
+					return m, nil
 				case tea.KeyEnter, tea.KeyEsc:
 					answer := ""
 					if msg.Type == tea.KeyEnter {
-						answer = strings.TrimSpace(m.questionInput.Value())
+						answer = m.pending.ownerAnswer(m.questionInput.Value())
 					}
 					m.pending.reply <- answer
 					m.pending = nil

@@ -99,7 +99,7 @@ func (m *model) permissionsMenu() {
 		{label: "Ask each time", detail: "every change and command waits for your answer", current: m.permissionMode == "", pick: mode("ask")},
 		{label: "Allow file changes", detail: "edits go ahead; commands still ask", current: m.permissionMode == "edits", pick: mode("edits")},
 		{label: "Allow everything that can be undone", detail: "a push, a deletion, a publish, other folders and connected tools (MCP) still ask", current: m.permissionMode == "auto", pick: mode("auto")},
-		{label: "Trusted: every step goes ahead", detail: "your never-allow rules still refuse; rules-file changes and weaker tests still ask", current: m.permissionMode == "trusted", pick: mode("trusted")},
+		{label: "Trusted: every step goes ahead", detail: "your never-allow rules still refuse; rules-file changes, weaker tests and files outside a task still ask", current: m.permissionMode == "trusted", pick: mode("trusted")},
 		{label: "Commands…", detail: "for each command: ask each time, always allow, or never allow", pick: func(m *model) tea.Cmd { m.commandsMenu(); return nil }},
 		{label: "Saved approval rules…", detail: "see or remove what you allowed before", pick: func(m *model) tea.Cmd { m.rulesMenu(); return nil }},
 		{label: "Where Mr. Code can reach", detail: "files, commands and sandbox", pick: func(m *model) tea.Cmd { m.permissionFacts(); return nil }},
@@ -454,8 +454,9 @@ func (m *model) modeAllows(action, detail string) bool {
 	if rulesEdit(action, detail) {
 		return false
 	}
-	// Weakened tests are the owner's to judge at every level.
-	if action == testWatchAction || action == straightAction || action == tools.ReadChatsAction {
+	// Weakened tests, and what a task may change beyond the approved plan,
+	// are the owner's to judge at every level.
+	if action == testWatchAction || action == straightAction || action == tools.ReadChatsAction || action == scopeAction {
 		return false
 	}
 	if m.permissionMode == "trusted" {

@@ -87,6 +87,17 @@ func (m *model) startConnection(kind string, askKey bool) tea.Cmd {
 	}
 }
 
+// askModelID asks for the model's name when the provider shares no list. The
+// address and key already given are kept for the next try.
+func (m *model) askModelID(cfg openai.Config) tea.Cmd {
+	m.addBlock("notice", "This provider shares no model list", "Type the model's ID as the provider writes it, and Mr. Code uses it. If it should have a list, check the address: "+cfg.BaseURL)
+	m.connectionDraft, m.connectionStep = cfg, 2
+	m.connectionInput = textinput.New()
+	m.connectionInput.Width = max(1, m.width-8)
+	m.input.Blur()
+	return m.connectionInput.Focus()
+}
+
 func (m *model) selectModel(id string) {
 	m.modelName, m.lastPromptTokens = id, 0
 	if m.agent != nil {

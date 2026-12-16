@@ -159,9 +159,57 @@ func ownCorrection(old, revised string) (changes, tasks []string, ok bool) {
 	return changes, tasks, len(changes) > 0
 }
 
+// scopeAction is a change to a project file the current task does not list.
+// Only the owner opens it, at every permission level: their yes adds the file
+// to the task, so the lock holds the model and never the owner's own answer.
+const scopeAction = "Change a file outside the task"
+
+// anyProjectFile is what "this session" and "always" allow on that card.
+const anyProjectFile = "any project file a task does not list"
+
+// openForTask asks the owner to let the task change these files, and adds
+// them to the task in the open plan. It reports whether they are open now.
+func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task, files []string) (bool, error) {
+	for _, file := range files {
+		if pathFault(file) != "" || strings.Contains(file, ",") {
+			return false, nil
+		}
+	}
+	if m.project == nil || m.project.ApproveCommand == nil {
+		return false, nil
+	}
+	names := strings.Join(files, ", ")
+	detail := "Path: " + names + "\nTask " + task.ID + " (" + task.Name + ") does not list this in the approved plan. A yes adds it to the task."
+	if m.headless && m.decide(scopeAction, detail) != "allow" {
+		return false, nil
+	}
+	ok, err := m.project.ApproveCommand(ctx, scopeAction, detail)
+	if err != nil || !ok {
+		return false, err
+	}
+	text, open, _, found := m.openPlan()
+	revised := spec.AddTouches(text, task.ID, files)
+	now, _ := spec.Parse(revised).Task(task.ID)
+	if !found || open.ID != plan.ID || slices.ContainsFunc(files, func(file string) bool { return !now.AllowsPath(file) }) {
+		return false, fmt.Errorf("the owner allowed %s, but it could not be added to task %s in the plan", names, task.ID)
+	}
+	if err := forgetOutside(m.outsidePath(plan.ID), files); err != nil {
+		return false, err
+	}
+	said := fmt.Sprintf("Task %s may also change %s.", task.ID, names)
+	return true, m.rewritePlan(revised, said, "The owner allowed it: "+said)
+}
+
 // correctPlan mends the open plan in place. The plan stays the one the owner
 // approved, with its proof; a task whose check changed is proven again.
 func (m *model) correctPlan(revised string, changes []string) error {
+	said := strings.Join(changes, "\n")
+	return m.rewritePlan(revised, "Mr. Code mended its own plan. What you get is the same.\n"+said, "Mr. Code mended the plan itself: "+said)
+}
+
+// rewritePlan saves the open plan's new text, tells the owner, and keeps a
+// note of it with the plan.
+func (m *model) rewritePlan(revised, said, note string) error {
 	// The plan's record goes first: it holds the id its proof is kept under.
 	_, _, record, _ := m.openPlan()
 	data, err := json.MarshalIndent(record, "", "  ")
@@ -174,11 +222,10 @@ func (m *model) correctPlan(revised string, changes []string) error {
 	if err := writeState(m.blueprintPath(), []byte(revised), false); err != nil {
 		return err
 	}
-	said := strings.Join(changes, "\n")
-	m.say("Mr. Code mended its own plan. What you get is the same.\n" + said)
+	m.say(said)
 	path := filepath.Join(m.stateDir, "jobs", m.readSpec().ID, "notes")
 	kept, _ := os.ReadFile(path)
-	return writeState(path, append(kept, []byte("- Mr. Code mended the plan itself: "+strings.Join(strings.Fields(said), " ")+"\n")...), false)
+	return writeState(path, append(kept, []byte("- "+strings.Join(strings.Fields(note), " ")+"\n")...), false)
 }
 
 // carryProof keeps finished tasks finished under a newly approved plan: a

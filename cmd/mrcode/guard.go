@@ -271,6 +271,9 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 		}
 		return commandRule(rules, cmd)
 	}
+	if want == normalizeTool(scopeAction) {
+		detail = anyProjectFile
+	}
 	verdict := ""
 	for _, r := range rules {
 		if normalizeTool(r.Tool) != want || !patternMatches(r.Pattern, detail) {
@@ -592,6 +595,8 @@ func rulePattern(action, detail string) string {
 			}
 			return p
 		}
+	case normalizeTool(scopeAction):
+		return anyProjectFile
 	case normalizeTool(tools.LookAction):
 		// One app: its address, or the project's own pages.
 		where, _, _ := strings.Cut(detail, " · ")
