@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	tea "github.com/charmbracelet/bubbletea"
@@ -274,5 +275,39 @@ func TestAnOldPlanKeepsItsCard(t *testing.T) {
 		if !strings.Contains(view, want) {
 			t.Fatalf("old card missing %q:\n%s", want, view)
 		}
+	}
+}
+
+// A card the owner closed does not jump back after every reply. A changed
+// plan opens again by itself.
+func TestAClosedPlanCardStaysClosed(t *testing.T) {
+	for name, key := range map[string]tea.KeyMsg{"not yet": {Type: tea.KeyRunes, Runes: []rune("3")}, "esc": {Type: tea.KeyEsc}} {
+		t.Run(name, func(t *testing.T) {
+			m := testModel()
+			m.stateDir = t.TempDir()
+			m.width, m.height = 96, 40
+			draftFor(t, &m, sampleDraft)
+			m.blueprintLocked = true
+			m.Update(turnDoneMsg{err: errRevisedPlan})
+			m.specSelfOpened = time.Time{}
+			if got := m.planChoices(); got[2] != "talk" || !m.specReview {
+				t.Fatalf("the card is not open with Not yet third: %v", got)
+			}
+			m.Update(key)
+			m.Update(turnDoneMsg{})
+			if m.specReview {
+				t.Fatal("the closed card jumped back after a reply")
+			}
+			m.runTaskCommand("plan", "/plan review")
+			if !m.specReview {
+				t.Fatal("/plan review no longer opens it")
+			}
+			m.leaveCard()
+			draftFor(t, &m, strings.Replace(sampleDraft, "\n", "\nOne more line.\n", 1))
+			m.Update(turnDoneMsg{})
+			if !m.specReview {
+				t.Fatal("a changed plan did not open")
+			}
+		})
 	}
 }

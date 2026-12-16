@@ -32,6 +32,7 @@ var (
 type spendMeter struct {
 	mu        sync.Mutex
 	prices    map[string][2]float64
+	backups   map[string][2]float64
 	estimated bool
 	chat      string
 	chatSpent float64
@@ -66,6 +67,25 @@ func (s *spendMeter) setPrices(models []openai.Model) {
 	}
 	s.mu.Lock()
 	s.prices = prices
+	s.mu.Unlock()
+}
+
+// backupPrices keeps the prices of the backup models, which another provider
+// lists.
+func (s *spendMeter) backupPrices(list []backupModel) {
+	if s == nil {
+		return
+	}
+	prices := map[string][2]float64{}
+	for _, entry := range list {
+		in, err1 := entry.In.Float64()
+		out, err2 := entry.Out.Float64()
+		if err1 == nil && err2 == nil {
+			prices[entry.Model] = [2]float64{in * 1e6, out * 1e6}
+		}
+	}
+	s.mu.Lock()
+	s.backups = prices
 	s.mu.Unlock()
 }
 
@@ -245,12 +265,20 @@ func (s *spendMeter) payer() func(string, provider.Usage) {
 	}
 }
 
+func (s *spendMeter) priceOf(model string) ([2]float64, bool) {
+	price, ok := s.prices[model]
+	if !ok {
+		price, ok = s.backups[model]
+	}
+	return price, ok
+}
+
 // charge adds a call's cost to a chat and its plan; s.mu is held.
 func (s *spendMeter) charge(chat, plan, model string, u provider.Usage) {
 	var cost float64
 	if u.Cost != nil {
 		cost = *u.Cost
-	} else if price, ok := s.prices[model]; ok {
+	} else if price, ok := s.priceOf(model); ok {
 		cost = (float64(u.PromptTokens)*price[0] + float64(u.CompletionTokens)*price[1]) / 1e6
 		s.estimated = s.estimated || cost > 0
 	}

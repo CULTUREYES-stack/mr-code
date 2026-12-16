@@ -134,3 +134,54 @@ func TestDroppedConnectionIsPickedUpInChat(t *testing.T) {
 		t.Fatalf("network_retries 3 was not kept: %v after %d calls", err, p.calls)
 	}
 }
+
+type cutProvider struct {
+	requests []provider.Request
+	why      error
+}
+
+func (c *cutProvider) Stream(_ context.Context, req provider.Request) (provider.Stream, error) {
+	c.requests = append(c.requests, req)
+	if len(c.requests) == 1 {
+		return &cutStream{why: c.why}, nil
+	}
+	return &eventStream{events: []provider.Event{{TextDelta: "whole answer"}}}, nil
+}
+
+type cutStream struct {
+	sent bool
+	why  error
+}
+
+func (c *cutStream) Next(context.Context) (provider.Event, error) {
+	if !c.sent {
+		c.sent = true
+		return provider.Event{TextDelta: "half of an ans"}, nil
+	}
+	return provider.Event{}, c.why
+}
+func (c *cutStream) Close() error { return nil }
+
+// A model that runs out inside a reply hands the same step to the next one:
+// the half reply leaves the screen and is in nothing that is sent or kept.
+func TestAReplyCutByALimitIsGivenWholeByTheNextModel(t *testing.T) {
+	for _, why := range []string{"provider returned HTTP 429: day used up", "provider returned HTTP 402: no credit"} {
+		p := &cutProvider{why: errors.New(why)}
+		backups := &provider.Backups{}
+		backups.Set([]provider.Backup{{Place: "b", Model: "next", Open: func() (provider.Provider, error) { return p, nil }}})
+		if strings.Contains(why, "429") {
+			p.why = &provider.Busy{Wait: time.Hour, Err: p.why}
+		}
+		resets, retries := 0, 0
+		a := &Agent{Provider: backups.Through(p, "a"), Model: "first", Tools: &ToolRegistry{}, OnReset: func() { resets++ }, OnRetry: func(string, int) { retries++ }}
+		turn, err := a.RunTurn(context.Background(), nil, "hello")
+		if err != nil || turn.AssistantText != "whole answer" || resets != 1 || retries != 0 || len(p.requests) != 2 || p.requests[1].Model != "next" {
+			t.Fatalf("%s: err=%v text=%q resets=%d retries=%d requests=%d", why, err, turn.AssistantText, resets, retries, len(p.requests))
+		}
+		for _, m := range append(turn.Messages, p.requests[1].Messages...) {
+			if strings.Contains(m.Content, "half of an ans") {
+				t.Fatalf("the half reply was kept: %+v", m)
+			}
+		}
+	}
+}

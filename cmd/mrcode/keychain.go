@@ -24,6 +24,9 @@ type providerProfile struct {
 // credential store.
 var keychainOn = true
 
+// secretStore is replaced in tests, for the same reason.
+var secretStore = keepSecret
+
 func providerKeychain(stateDir string, profile *providerProfile) (providerProfile, error) {
 	var value []byte
 	if profile != nil {
@@ -33,7 +36,7 @@ func providerKeychain(stateDir string, profile *providerProfile) (providerProfil
 		}
 		value = data
 	}
-	raw, err := keepSecret(stateDir, "Mr. Code provider", value)
+	raw, err := secretStore(stateDir, "Mr. Code provider", value)
 	if err != nil {
 		return providerProfile{}, err
 	}

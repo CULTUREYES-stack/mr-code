@@ -13,6 +13,7 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 )
 
 const twoTasks = "- [ ] **1** Note a\n  touches: a.txt\n  scope: the first note\n  check: git hash-object a.txt\n" +
@@ -137,6 +138,46 @@ func TestFinishedTasksStayFinishedUnderANewPlan(t *testing.T) {
 	}
 }
 
+// A finished task left ticked stays finished when only its words changed; one
+// written open under a new scope, or ticked with another check, is work again.
+func TestAFinishedTaskInOtherWordsStaysFinished(t *testing.T) {
+	first := func(box, scope, check string) string {
+		plan := strings.Replace(fullPlan(twoTasks), "- [ ] **1**", "- ["+box+"] **1**", 1)
+		plan = strings.Replace(plan, "the first note", scope, 1)
+		plan = strings.Replace(plan, "check: git hash-object a.txt", "check: "+check, 1)
+		return strings.Replace(plan, "the second note", "the second note, longer", 1)
+	}
+	for name, c := range map[string]struct {
+		plan, says string
+		built      int
+	}{
+		"ticked, other words":   {first("x", "note one", "git hash-object a.txt"), "changed: 2 · stay finished: 1 · finished, only reworded: 1", 1},
+		"open, new scope":       {first(" ", "note one, signed", "git hash-object a.txt"), "changed: 1, 2", 0},
+		"ticked, one more file": {strings.Replace(first("x", "note one", "git hash-object a.txt"), "touches: a.txt", "touches: a.txt, c.txt", 1), "changed: 1, 2", 0},
+		"ticked, other check":   {first("x", "the first note", "git hash-object ./a.txt"), "changed: 1, 2", 0},
+	} {
+		m, root := workerModel(t, fullPlan(twoTasks))
+		m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+		old := m.readSpec()
+		if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("a"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if passed, out, err := m.checkTask(context.Background(), old, old.Tasks[0], "mrcode"); err != nil || !passed {
+			t.Fatalf("%s %v", out, err)
+		}
+		got := proposeFor(t, m, c.plan, "The second note is longer.")
+		if got.IsError || !strings.Contains(got.Content, "("+c.says+")") {
+			t.Fatalf("%s: %+v", name, got)
+		}
+		if err := m.approveSpec([]byte(c.plan)); err != nil {
+			t.Fatal(err)
+		}
+		if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err != nil || board.Built != c.built {
+			t.Fatalf("%s: %s %v", name, board.Summary(), err)
+		}
+	}
+}
+
 // Work goes on under the mended check in the same turn.
 func TestTheWorkFollowsAMendedCheck(t *testing.T) {
 	one := fullPlan("- [ ] **1** Note a\n  touches: a.txt\n  scope: the first note\n  check: git hash-object missing.txt\n")
@@ -242,5 +283,60 @@ func TestClosingAsItIsDropsTheWaitingChange(t *testing.T) {
 	m.handleClose()
 	if _, waiting := m.waitingDraft(); waiting || m.planReviewOpen() || m.readSpec().ID != "" {
 		t.Fatalf("the change still waits after /close:\n%s", m.transcript)
+	}
+}
+
+// In a project of several apps a check runs inside one app's folder, so its
+// files are looked for there; a file no folder has is still named.
+func TestPlanHintsLookInsideTheAppTheCheckRunsIn(t *testing.T) {
+	m := testModel()
+	m.root = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(m.root, "apps/shop/test"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.root, "apps/shop/test/cart.test.ts"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	task := spec.Task{ID: "1", Touches: []string{"apps/shop/src/cart.ts", "apps/shop/test/new.test.ts"}, Scope: "change `src/cart.ts`"}
+	for check, want := range map[string]string{
+		"pnpm --filter @demo/shop exec tsx test/cart.test.ts": "",
+		"cd apps/shop && npx tsx test/new.test.ts":            "",
+		"npx tsx test/cart.test.ts":                           "test/cart.test.ts, which is not in the project root",
+		"pnpm --filter @demo/shop exec tsx test/gone.test.ts": "test/gone.test.ts, which is not in the project root",
+	} {
+		task.Check = check
+		got := m.planHints(spec.Spec{Tasks: []spec.Task{task}})
+		if want == "" && got != "" || !strings.Contains(got, want) {
+			t.Errorf("%s\ngot %q, want %q", check, got, want)
+		}
+	}
+	task.Check, task.Scope = "", "change `src/price.ts`"
+	if got := m.planHints(spec.Spec{Tasks: []spec.Task{task}}); !strings.Contains(got, "src/price.ts, which its touches leave out") {
+		t.Errorf("a file the task may not touch was not named: %q", got)
+	}
+}
+
+// A file a command changed outside the task counts again once the plan's own
+// correction gives it to the task; any other such file stays named.
+func TestAMendedPlanSettlesTheFileItAdds(t *testing.T) {
+	m, root := workerModel(t, fullPlan(twoTasks))
+	ctx := context.Background()
+	m.sessionPath = filepath.Join(m.stateDir, "session-x.json")
+	for _, name := range []string{"shared.txt", "other.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("changed"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := m.outsidePath(m.readSpec().ID)
+	if err := m.noteOutside(outside, map[string]string{}, []string{"shared.txt", "other.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	mended := strings.Replace(fullPlan(twoTasks), "touches: a.txt", "touches: a.txt, shared.txt", 1)
+	if result := proposeFor(t, m, mended, ""); result.IsError || !strings.Contains(result.Content, "is mended") {
+		t.Fatalf("the plan was not mended: %+v", result)
+	}
+	still, err := m.stillOutside(ctx, m.readSpec().ID, nil)
+	if err != nil || len(still) != 1 || still[0] != "other.txt" {
+		t.Fatalf("still outside: %v %v, want only other.txt", still, err)
 	}
 }

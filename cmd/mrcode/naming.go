@@ -106,7 +106,7 @@ func (m *model) nameChat(plan, mark string) {
 		conversation = conversation[:6000] + "\n…\n" + conversation[len(conversation)-6000:]
 	}
 	b.WriteString(conversation)
-	client, model, request, payer := m.client, m.modelName, b.String(), m.spend.payer()
+	client, model, request, payer := m.provider(), m.modelName, b.String(), m.spend.payer()
 	go func() {
 		ctx, cancel := context.WithTimeout(openai.WithUsage(context.Background(), payer), time.Minute)
 		defer cancel()

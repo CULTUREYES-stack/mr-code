@@ -40,6 +40,7 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 	_ = json.Unmarshal(raw["name"], &m.Name)
 	_ = json.Unmarshal(raw["display_name"], &m.DisplayName)
 	_ = json.Unmarshal(raw["architecture"], &m.Architecture)
+	_ = json.Unmarshal(raw["supported_parameters"], &m.Supports)
 	var metadata map[string]json.RawMessage
 	_ = json.Unmarshal(raw["metadata"], &metadata)
 	for _, fields := range []map[string]json.RawMessage{raw, metadata} {
@@ -56,6 +57,9 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 		out, outOK := tokenPrice(pricing, "completion", "output_tokens")
 		if inOK && outOK {
 			m.Pricing.Prompt, m.Pricing.Completion = in, out
+			if each, ok := number(pricing["request"]); ok && each > 0 {
+				m.Pricing.Request = json.Number(strconv.FormatFloat(each, 'g', -1, 64))
+			}
 		}
 	}
 	return nil

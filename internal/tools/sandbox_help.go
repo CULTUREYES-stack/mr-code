@@ -47,12 +47,19 @@ func sandboxEnv(env []string, network bool) []string {
 	return env
 }
 
+// closedPort is how Node and curl report a port the sandbox refused. curl
+// only says it could not connect, as if nothing were running there.
+const closedPort = `code: 'EPERM',\s+errno: -?\d+,\s+syscall: '(?:listen|connect)'|curl: \(7\) `
+
 var (
-	needsNetwork = regexp.MustCompile(`ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|(?i:getaddrinfo|could not resolve host|name resolution|no such host|nodename nor servname|network is unreachable|unable to resolve host)|listen EPERM|connect EPERM|(?i:bind|connect)[^\n]{0,80}(?i:operation not permitted)`)
+	needsNetwork = regexp.MustCompile(`ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|(?i:getaddrinfo|could not resolve host|name resolution|no such host|nodename nor servname|network is unreachable|unable to resolve host)|listen EPERM|connect EPERM|(?i:bind|connect)[^\n]{0,80}(?i:operation not permitted)|` + closedPort)
 	needsBrowser = regexp.MustCompile(`browserType\.launch|ProcessSingleton|(?i:failed to launch the browser)|MachPortRendezvous|crashpad[^\n]{0,80}(?i:not permitted)`)
 	// hidBrowser is the same refusal in a command that still ended well, as one
 	// piped into head does: the error itself, not a file that mentions it.
 	hidBrowser = regexp.MustCompile(`browserType\.launch: [A-Z]|bootstrap_check_in [^\n]*MachPortRendezvousServer[^\n]*Permission denied`)
+	// hidNetwork is the same for a closed port, a local one included: a test run
+	// piped into tail ends well and shows only the error's last lines.
+	hidNetwork = regexp.MustCompile(`Error: (?:listen|connect) EPERM|` + closedPort)
 	needsWrite = regexp.MustCompile(`EPERM|EROFS|(?i:operation not permitted|read-only file system)`)
 )
 
@@ -66,7 +73,7 @@ func sandboxBlocked(output string, network bool) string {
 		return "Mr. Code's own sandbox lets no command start a browser. Nothing is missing or broken on this computer: do not search for another browser. look_at_app opens the app, uses it and shows you the screen; a plan's checks test what runs without a browser. " + WebsiteBrowser
 	}
 	if !network && needsNetwork.MatchString(output) {
-		return "Mr. Code kept the network closed for this command, and the command needed it. Nothing is missing or broken on this computer. Run it again with network true; the owner sees that on the approval. Never change the code or its tests to get around it."
+		return "Mr. Code kept the network closed for this command, and the command needed it. Nothing is missing or broken on this computer, and a program running on it cannot be reached from here either: this does not mean it is down. Run it again with network true; the owner sees that on the approval. Never change the code or its tests to get around it."
 	}
 	if needsWrite.MatchString(output) {
 		return "Mr. Code's own sandbox refused a step of this command, not this computer. The file permissions are fine: never change them, and never ask the owner to. A command writes in the project, the temp folders and the package stores. When a tool keeps its cache in the home folder, point its own setting at a folder under $MRCODE_TOOL_CACHE. The project's rules files, its .env files and git's hooks and settings are not changed by a command, and other agents' chats are read only with the owner's yes."

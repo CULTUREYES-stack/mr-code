@@ -10,6 +10,7 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -126,6 +127,115 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	}
 	if m.beginStage() != "study" || !strings.Contains(m.beginNote(), "work before this") {
 		t.Fatalf("the next work should begin anew on the old study: %q", m.beginStage())
+	}
+}
+
+// When the idea changes under an open plan, the study and the design are done
+// again with the owner, and the revised plan is held to the new design.
+func TestAChangedIdeaGoesBackToTheStudy(t *testing.T) {
+	m, _ := workerModel(t, fullPlan(twoTasks))
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeState(m.beginPath("design.md"), []byte(strings.Replace(sampleDesign, "S2", "S9", -1)), false); err != nil {
+		t.Fatal(err)
+	}
+	begin := m.proposeBeginTools(func() int { return 2 }, func(string) {})
+	plan := m.proposePlanTool(func(int) {})
+	revised := map[string]string{"plan": strings.Replace(fullPlan(twoTasks), "the second note", "a spoken note", 1), "why": "She speaks and does not type."}
+	if _, _, _, open := m.openPlan(); !open || m.beginStage() != "" {
+		t.Fatal("this test needs an open plan")
+	}
+	if got := callTool(t, begin[0], map[string]string{"text": "# Days"}); !got.IsError || !strings.Contains(got.Content, "The people who will use it\nEach kind") {
+		t.Fatalf("the shape was not given: %+v", got)
+	}
+	if got := callTool(t, begin[0], map[string]string{"text": sampleStudy}); got.IsError {
+		t.Fatal(got.Content)
+	}
+	if got := callTool(t, plan, revised); !got.IsError || !strings.Contains(got.Content, "has not answered") {
+		t.Fatalf("a plan passed the waiting study: %+v", got)
+	}
+	card, waiting := m.waitingDraft()
+	if !waiting || card.Kind != "study" {
+		t.Fatalf("%+v", card)
+	}
+	m.specCard, m.draftReady = &card, true
+	m.approvePlanCard(false)
+	if m.beginText("design.md") != "" || !strings.Contains(m.beginText("design.before.md"), "S9") {
+		t.Fatal("the old design still holds under a new study")
+	}
+	if got := callTool(t, begin[1], map[string]string{"text": sampleDesign}); got.IsError {
+		t.Fatal(got.Content)
+	}
+	card, _ = m.waitingDraft()
+	m.specCard, m.draftReady, m.busy = &card, true, false
+	m.approvePlanCard(false)
+	if got := callTool(t, plan, revised); !got.IsError || !strings.Contains(got.Content, "S1, S2") {
+		t.Fatalf("the revised plan is not held to the new design: %+v", got)
+	}
+}
+
+// A study, a design or a revised plan the owner does not want never stands
+// between them and the plan that is open.
+func TestTheOwnerCanSetAsideWhatWaitsBesideAnOpenPlan(t *testing.T) {
+	for _, way := range []string{"card", "command", "plan"} {
+		m, _ := workerModel(t, fullPlan(twoTasks))
+		if err := m.saveSession(nil); err != nil {
+			t.Fatal(err)
+		}
+		m.width, m.height, m.blueprintLocked = 100, 60, true
+		open := m.readSpec().ID
+		if way == "plan" {
+			revised := map[string]string{"plan": strings.Replace(fullPlan(twoTasks), "the second note", "a spoken note", 1), "why": "She speaks."}
+			if got := callTool(t, m.proposePlanTool(func(int) {}), revised); got.IsError {
+				t.Fatal(got.Content)
+			}
+		} else if got := callTool(t, m.proposeBeginTools(func() int { return 2 }, func(string) {})[0], map[string]string{"text": sampleStudy}); got.IsError {
+			t.Fatal(got.Content)
+		}
+		card, waiting := m.waitingDraft()
+		if !waiting {
+			t.Fatal("nothing waits")
+		}
+		if way == "command" {
+			m.runCommand("/plan skip")
+		} else {
+			m.specCard, m.draftReady, m.specReview = &card, true, true
+			if view := m.View(); !strings.Contains(view, "set this aside and go on with the open plan") {
+				t.Fatal(view)
+			}
+			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{rune('0' + len(m.planChoices()))}})
+		}
+		if _, waiting := m.waitingDraft(); waiting || m.specCard != nil || m.readSpec().ID != open || m.beginText("skipped") != "" {
+			t.Fatalf("%s: the open plan is not free to go on", way)
+		}
+	}
+}
+
+// The owner's yes to a study never starts the work of the plan made before it.
+func TestApprovingAStudyLeavesTheOpenPlanAlone(t *testing.T) {
+	m, _ := workerModel(t, fullPlan(twoTasks))
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
+	m.workTool = m.startWorkTool(func() { m.workAfterTurn = true }, func() { m.reviewAfterTurn = true })
+	m.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "test-model"})
+	m.modelName, m.blueprintLocked = "test-model", true
+	m.agent = &agent.Agent{Tools: registry, Provider: &scriptProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{ID: "go", Name: "start_work", Arguments: []byte(`{}`)}}}},
+		{{TextDelta: "Which tablet does she have?"}},
+	}}}
+	if got := callTool(t, m.proposeBeginTools(func() int { return 2 }, func(string) {})[0], map[string]string{"text": sampleStudy}); got.IsError {
+		t.Fatal(got.Content)
+	}
+	card, _ := m.waitingDraft()
+	m.specCard, m.draftReady = &card, true
+	m.approvePlanCard(false)()
+	done := (<-m.streamQueue).(turnDoneMsg)
+	if done.err != nil || m.workAfterTurn || !strings.Contains(done.turn.AssistantText, "Which tablet") {
+		t.Fatalf("the old plan's work started: %v %+v", done.err, done.turn)
 	}
 }
 

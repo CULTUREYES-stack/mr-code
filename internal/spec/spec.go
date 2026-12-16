@@ -21,6 +21,7 @@ type Task struct {
 	Check    string   // the command that proves it
 	Judge    string   // a check written in words: the owner judges it
 	Unproved bool     // a decision that cannot become a command
+	Done     bool     // its box is ticked: written as finished already
 }
 
 // Spec is the whole locked blueprint.
@@ -140,7 +141,7 @@ func Parse(text string) Spec {
 			flush()
 			// "**1** name" has no name inside the bold; a name may follow it.
 			rest := strings.TrimSpace(strings.TrimPrefix(line, m[0]))
-			current = &Task{ID: m[1], Name: strings.TrimSpace(m[2])}
+			current = &Task{ID: m[1], Name: strings.TrimSpace(m[2]), Done: strings.ContainsAny(line[:strings.Index(line, "]")], "xX")}
 			lastField = ""
 			if current.Name == "" {
 				current.Name = rest

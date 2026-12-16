@@ -275,6 +275,7 @@ var slashCommands = []slashCommand{
 	{"advisor", "Add, swap or remove an advisor: they read the whole at the start and at the end"},
 	{"orchestra", "Choose the Coder model that makes the edits, or let Main make them"},
 	{"specialist", "Assign a read-only model to a named specialty"},
+	{"backup", "Models that go on when one runs out, at any provider, in your order"},
 	{"team", "Show or choose the team: Main alone, with a Coder, advisors, specialists"},
 	{"helper", "Run one request with another model as Main: /helper <model-id> <task>"},
 	{"tab", "Tabs: switch, open a new one, or close this one"},
@@ -370,17 +371,25 @@ type model struct {
 	updateInstalling         bool
 	checking                 bool
 	connectionStep           int
-	connectionInput          textinput.Model
-	questionInput            textinput.Model
-	connectionDraft          openai.Config
-	models                   []string
-	modelCatalog             []openai.Model
-	catalogUpdated           time.Time
-	modelPickerStage         int
-	modelPickerIndex         int
-	pickerAssignment         string
-	modelSearch              textinput.Model
-	catalogAfterConnect      bool
+	// backups is shared by every role's connection; backupList is the
+	// owner's order. While one is added from another provider, backupFrom
+	// and backupModels are that provider and its list.
+	backups             *provider.Backups
+	backupList          []backupModel
+	backupAdding        bool
+	backupFrom          *openai.Config
+	backupModels        []openai.Model
+	connectionInput     textinput.Model
+	questionInput       textinput.Model
+	connectionDraft     openai.Config
+	models              []string
+	modelCatalog        []openai.Model
+	catalogUpdated      time.Time
+	modelPickerStage    int
+	modelPickerIndex    int
+	pickerAssignment    string
+	modelSearch         textinput.Model
+	catalogAfterConnect bool
 	// unsent is the message that waits in the box until a model is connected.
 	unsent             string
 	transcriptScrolled bool
@@ -455,7 +464,15 @@ type model struct {
 	// specSelfOpened is when the plan card opened without the owner asking.
 	// Then a letter is the start of a message, never an answer.
 	specSelfOpened time.Time
-	phaseStarted   time.Time
+	// cardLeft is the plan the owner closed without approving: the same text
+	// never opens by itself again.
+	cardLeft     string
+	phaseStarted time.Time
+	// lastPhase is the phase the clock on screen counts. Mr. Code's own checks
+	// begin and end between two messages to the screen.
+	lastPhase string
+	// ownChecks counts Mr. Code's own checks running now.
+	ownChecks int32
 	// heardAt is when the model last sent anything (Unix nanoseconds).
 	heardAt         int64
 	modelRetry      string
@@ -649,11 +666,16 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		msg = key
 	}
 	wasWorking := m.busy || m.working
-	previousPhase, previousTurn := m.turnPhase(), m.turnStarted
+	previousTurn := m.turnStarted
+	if m.lastPhase == "" {
+		m.lastPhase = m.turnPhase()
+	}
 	defer func() {
-		if m.busy && (m.turnPhase() != previousPhase || m.turnStarted != previousTurn) {
+		phase := m.turnPhase()
+		if m.busy && (phase != m.lastPhase || m.turnStarted != previousTurn) {
 			m.phaseStarted = time.Now()
 		}
+		m.lastPhase = phase
 		if m.busy && m.turnStarted != previousTurn {
 			m.turnStopped = false
 			m.modelRetry = ""
@@ -810,10 +832,18 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				return m, m.askModelID(msg.config)
 			}
 			m.addBlock("notice", "API connection", friendlyError(msg.err))
+			if m.backupAdding {
+				m.backupAdding = false
+				m.backupMenu()
+				return m, nil
+			}
 			if opened {
 				return m, m.enterPicker(1)
 			}
 			return m, nil
+		}
+		if msg.switchProvider && m.backupAdding {
+			return m, m.backupCatalog(msg)
 		}
 		if msg.switchProvider {
 			if strings.TrimRight(msg.config.BaseURL, "/") != m.baseURL || msg.config.Protocol != m.protocol {
@@ -830,7 +860,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.providerKeys[m.baseURL] = m.apiKey
 			}
 			m.lastPromptTokens = 0
-			m.agent.Provider, m.agent.Model = m.client, m.modelName
+			m.useBackups()
+			m.agent.Provider, m.agent.Model = m.provider(), m.modelName
 			m.status = "Ready"
 			if err := m.saveProvider(); err != nil {
 				m.addBlock("notice", "Provider settings", err.Error())
@@ -846,6 +877,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		m.models = nil
 		m.modelCatalog = byFamily(msg.models)
+		m.refreshFree(m.baseURL, m.modelCatalog)
 		m.spend.setPrices(msg.models)
 		m.learnImageModels(msg.models)
 		m.catalogUpdated = time.Now()
@@ -1229,7 +1261,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		// A revised plan the model sent opens the plan card, in work as in talk.
 		if msg.err == nil || errors.Is(msg.err, errRevisedPlan) {
-			if card, waiting := m.waitingDraft(); waiting && m.blueprintLocked && !m.specReview {
+			if card, waiting := m.waitingDraft(); waiting && m.blueprintLocked && !m.specReview && string(card.blueprint) != m.cardLeft {
 				m.specCard, m.draftReady, m.specReview, m.approvalOffset = &card, true, true, 0
 				// The reply that explains it stays in sight above the card.
 				m.specSelfOpened = time.Now()
@@ -1252,7 +1284,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		switch {
 		case errors.Is(msg.err, context.Canceled):
-		case m.specCard != nil && m.draftReady:
+		case m.specCard != nil && m.draftReady && string(m.specCard.blueprint) != m.cardLeft:
 			m.alert(strings.ToLower(m.specCard.waits()) + " waits for your approval")
 		case msg.err == nil && msg.turn.NeedsOwner:
 			m.alert("your decision is needed")
@@ -1294,7 +1326,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		// slip past the one decision the owner has to make.
 		if m.planReviewOpen() && !m.specSelfOpened.IsZero() && msg.Type == tea.KeyRunes {
 			if answer := len(msg.Runes) == 1 && msg.Runes[0] >= '1' && int(msg.Runes[0]-'1') < len(m.planChoices()); !answer {
-				m.specReview = false
+				m.leaveCard()
 			}
 		}
 		if m.planReviewOpen() {
@@ -1334,11 +1366,18 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					return m, m.approveBegin(true)
 				case "study":
 					return m, m.studyFirst()
+				case "back":
+					if err := m.setAside(); err != nil {
+						m.addBlock("notice", "Plan", err.Error())
+						return m, nil
+					}
+					m.addBlock("notice", "Set aside", "The open plan goes on as it was.")
+					return m, m.startWork("")
 				}
-				m.specReview = false
+				m.leaveCard()
 				return m, nil
 			case "n", "N", "esc":
-				m.specReview = false
+				m.leaveCard()
 				return m, nil
 			}
 			return m, nil
@@ -1459,6 +1498,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.connectionStep = 0
 				m.connectionDraft = openai.Config{}
 				m.connectionInput.Reset()
+				if m.backupAdding {
+					m.backupAdding, m.catalogAfterConnect = false, false
+					m.backupMenu()
+					return m, m.input.Focus()
+				}
 				if m.catalogAfterConnect {
 					m.catalogAfterConnect = false
 					return m, m.enterPicker(1)
@@ -1691,6 +1735,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		switch msg.String() {
 		case "esc", "ctrl+c":
+			if msg.String() == "esc" && m.foldOpened() {
+				return m, nil
+			}
 			if m.busy {
 				if m.cancelTurn != nil {
 					m.cancelTurn()

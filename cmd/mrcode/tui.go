@@ -257,6 +257,7 @@ func (m *model) clickTool(y int) {
 		return
 	}
 	if i, ok := m.toolRows[view.YOffset+line]; ok {
+		m.activityFocus = &i
 		m.toggleTool(i)
 	}
 }

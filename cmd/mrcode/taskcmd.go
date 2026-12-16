@@ -36,6 +36,12 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 		case "skip":
 			if m.busy || m.working {
 				m.waitsForWork(command)
+			} else if card, waiting := m.waitingBegin(); waiting && card.Replaces != "" {
+				said := "The open plan stays as it was. Say continue, or type /work."
+				if err := m.setAside(); err != nil {
+					said = err.Error()
+				}
+				m.addBlock("notice", card.waits()+" is set aside", said)
 			} else if stage := m.beginStage(); stage == "" {
 				m.addBlock("notice", "Plan", "There is nothing to skip: the way to the plan is open.")
 			} else if err := m.skipBegin("The owner chose to go straight to the plan."); err != nil {

@@ -388,6 +388,11 @@ func (m *model) teamMenu() {
 	for _, name := range slices.Sorted(maps.Keys(m.specialists)) {
 		items = append(items, menuItem{label: "Specialist " + name, detail: m.specialists[name], pick: choose("/specialist " + name)})
 	}
+	backups := "none: a model that runs out is waited for"
+	if n := len(m.backupList); n > 0 {
+		backups = fmt.Sprintf("%d, first %s", n, shortModel(m.backupList[0].name()))
+	}
+	items = append(items, menuItem{label: "Backup models", detail: backups, pick: func(m *model) tea.Cmd { _, cmd := m.runCommand("/backup"); return cmd }})
 	if m.coderModel != "" {
 		items = append(items, menuItem{label: "Use Main for edits", detail: "remove the dedicated Coder", pick: then("/orchestra off")})
 	}

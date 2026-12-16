@@ -53,7 +53,9 @@ When a plan is drafted, its card opens under the reply and says which folder it 
 2. **Yes, start, and let file changes go ahead without asking.**
 3. **Not yet, keep talking about it.** Nothing starts. Say what you want changed in the chat, and review the plan again.
 
-A plan that changes an earlier one opens with why, in two plain lines, and with which tasks are new, changed, removed or stay finished. A finished task keeps its tick when its scope, files and check are the same.
+A plan that changes an earlier one opens with why, in two plain lines, and with which tasks are new, changed, removed or stay finished. A finished task keeps its tick when nothing in it changed, or when the new plan leaves it ticked with the same check and only says it in other words; the card names those. Every check still runs again at the end.
+
+When you change the idea itself, who it is for or how people use it, say so in the chat: Mr. Code corrects the study and the design with you first, and the new plan follows from them. While a plan is open, the card also has **No, set this aside and go on with the open plan**.
 
 Before you see a plan, Mr. Code tries it against the rules the work runs under: a check it would refuse to run, or a file list that names no real path or a protected file, goes back to the model. While the work runs, Mr. Code may mend its own check or add a file to a task's list without asking, and tells you what it changed. Anything that changes what you get waits for your yes.
 
@@ -107,7 +109,7 @@ Mr. Code searches the web through your model provider when it is OpenRouter, Ope
 - `/undo` and `/redo` preview the latest step that changed files (an edit, a command or a git step), with the files it puts back, then ask ("Undo it" or "Keep the files as they are"). A file you changed by hand since is left as it is and named. Checkpoints are kept in Mr. Code's own store, never in the project's git, and work in folders without git; private files are not kept, and files over `checkpoint_file_mb` are named. `/rewind` also clears the undo history; `/doctor` shows its size. `/rewind chat` forks the conversation at its last prompt.
 - `/proof` shows actual command exit status. When a Git workspace can be fingerprinted, it marks whether a successful command ran on the current tracked and unignored files. Check the command and what it covers before relying on the result. `/review` uses the same project diff as `/diff` and reads the recorded command results.
 - `/fresh <note>` starts a new context with your note and recent command evidence. `/handoff` exports the conversation, tool results, blueprint, and project diff to a local file. `/import <file>` restores the conversation without applying source changes. Review a handoff before sharing it because it can contain source and command output.
-- Use the mouse wheel or Page Up and Page Down to read earlier output while a response streams. Scroll back to the bottom or press Ctrl+L to follow new output. Ctrl+O unfolds tool output. Launch with `--inline` for native terminal scrollback.
+- Use the mouse wheel or Page Up and Page Down to read earlier output while a response streams. Scroll back to the bottom or press Ctrl+L to follow new output. Ctrl+O unfolds tool output, and Esc folds it again without stopping the work. Launch with `--inline` for native terminal scrollback.
 - When a conversation outgrows the model's room, Mr. Code writes a running summary of your requests, decisions and findings; `/compact` writes it now, and words after it say what to keep (`/compact keep the API decisions`). Every message stays saved and searchable, and the blueprint is always sent whole.
 - Use `/context` for the model, workspace, and context summary, `/permissions` to choose what may go ahead without asking, and `/model` to choose a provider and model.
 - The project map lists declarations from Git-tracked sources. When a language server is installed (gopls, pyright, typescript-language-server or rust-analyzer), the model can also find definitions and references with code navigation; the server keeps running for the session.
@@ -118,7 +120,7 @@ Run `mrcode --version` to verify the installed binary. On startup, Mr. Code offe
 
 ## Connecting a model
 
-`/connect` sets up OpenRouter, OpenAI (Chat Completions or Responses), Anthropic, Ollama, or a custom OpenAI-compatible endpoint. The key you paste is kept for every project in your system's credential store. `/connect` with the same provider asks again: Enter keeps the key, a new one replaces it. For OpenRouter, Ctrl+B there opens the page where you create a key. A custom endpoint needs only its address and your key: leave the model empty and its list opens by itself, and when it shares no list, Mr. Code asks you for the model's ID. `/model` lists the provider's models by family (all Qwen together, all DeepSeek together) with the prices and context the provider itself reports, unchanged ("Price unknown" when it gives none or does not say for how many tokens); choose one that supports streaming tool calls. Each project remembers its provider and model.
+`/connect` sets up OpenRouter, OpenAI (Chat Completions or Responses), Anthropic, Ollama, or a custom OpenAI-compatible endpoint. The key you paste is kept for every project in your system's credential store. `/connect` with the same provider asks again: Enter keeps the key, a new one replaces it. For OpenRouter, Ctrl+B there opens the page where you create a key. A custom endpoint needs only its address and your key: leave the model empty and its list opens by itself, and when it shares no list, Mr. Code asks you for the model's ID. `/model` lists the provider's models by family (all Qwen together, all DeepSeek together) with the prices and context the provider itself reports, unchanged, a price for each request included ("Price unknown" when it gives none or does not say for how many tokens); choose one that supports streaming tool calls. Each project remembers its provider and model.
 
 Credentials can come from the environment or the OS credential store. Linux credential storage requires `secret-tool` and an active Secret Service. Windows uses user-scoped DPAPI and macOS uses Keychain. `/status` shows the active connection, model choices, usage reported by the provider, and version.
 
@@ -138,6 +140,17 @@ Use `/model <id>` to choose the worker and `/advisor <id>` to add a read-only mo
 `/team` shows the roles, with what each advisor has cost in this chat. Pick an advisor there to swap or remove it, at any time, also while the work runs; the change holds from the next question. `/advisor remove <id>` and `/advisor swap <id> <new id>` do the same, and `/advisor off` removes them all. The project remembers its choices.
 
 Open `/team` to pick models for Main, Coder, and advisors. Use `/specialist <role>` to open the picker for a new specialty. `/orchestra <coder-model-id>`, `/advisor <model-id>`, and `/specialist <role> <model-id>` also accept model IDs directly. Main is the only model needed by default. It can ask an advisor or delegate a locked task on demand. Mr. Code asks before sending work to a different model that has not been assigned to that role.
+
+### Backup models
+
+Free models stop at a limit, often in the middle of the work. `/backup` keeps a list of models that go on when one runs out, in your order and from any provider you have a key for: the same step continues with the same conversation, plan and files. A model with less room first gets the conversation summarized, as `/compact` does. One line says when another model takes over, the footer shows which one answers, and your own model continues when its limit starts again.
+
+- **All free models** is one line in `/model`, `/backup` and the role pickers when a provider lists free models: one goes on when another stops, the ones that hold the longest conversation first. Chosen for a role, the first of them answers and the group joins the backup list. Open the line in `/backup` to leave a model out. Only models the provider prices at zero and that can call tools are in it, and it follows the provider's list as models come and go.
+- The list serves every role and every project. Only models you put on it are used, so a paid one is never used unless you add it.
+- A model moves over when its provider says it must wait, refuses it three times in a row, or has no credit left. A wait of 20 seconds or less is waited for on the same model.
+- Some providers count all their free models together (OpenRouter does). Then the work goes past all of them, to the next provider on the list.
+- A backup its provider refuses, for a wrong key for example, is passed over and one line says why.
+- When the whole list has run out, Mr. Code waits and tries again, as it does without a list.
 
 For delegated work, the Coder edits through the existing project tools and reports when it is ready. Mr. Code runs the exact locked check. A failed check returns to Main for another attempt. The same task list and proof record carry across sessions. `/team status` prints the assignments, and `/orchestra off` returns editing to Main by default.
 
@@ -188,7 +201,7 @@ Nothing Mr. Code works within is fixed. `/settings` lists every limit, wait and 
 
 ## Images
 
-Paste an image with Ctrl+V, or paste or drop an image file's path (PNG, JPEG, GIF or WebP), or write `@shot.png` in your message: it is attached to your message and shown as `[image: name.png]`. The clipboard is read with what the system already has: osascript on macOS, wl-paste or xclip on Linux, PowerShell on Windows. An image over `image_kb` is made smaller first. When the chosen model cannot read images, Mr. Code says so before sending and opens the model list; your message stays in the prompt. Saved chats keep the image's file, not its bytes.
+Paste an image with Ctrl+V, or paste or drop an image file's path (PNG, JPEG, GIF or WebP), or write `@shot.png` in your message: it is attached to your message and shown as `[image: name.png]`. The clipboard is read with what the system already has: osascript on macOS, wl-paste or xclip on Linux, PowerShell on Windows. An image over `image_kb` is made smaller first. When the chosen model cannot read images, Mr. Code says so before sending and opens the model list; your message stays in the prompt. Saved chats keep the image's file, not its bytes. Mr. Code can also open a picture file himself, such as a screenshot a command saved.
 
 ## Alerts
 
@@ -306,6 +319,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/advisor` | Add, swap or remove an advisor: they read the whole at the start and at the end |
 | `/orchestra` | Choose the Coder model that makes the edits, or let Main make them |
 | `/specialist` | Assign a read-only model to a named specialty |
+| `/backup` | Models that go on when one runs out, at any provider, in your order |
 | `/team` | Show or choose the team: Main alone, with a Coder, advisors, specialists |
 | `/helper` | Run one request with another model as Main: /helper <model-id> <task> |
 | `/tab` | Tabs: switch, open a new one, or close this one |

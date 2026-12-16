@@ -160,6 +160,8 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 		return m.handleHelper(parts)
 	case "orchestra", "specialist":
 		return m.handleOrchestra(command, text, parts)
+	case "backup":
+		return m.handleBackup(parts)
 	case "advisor", "judge", "team":
 		return m.handleAdvisor(command, text, parts)
 	case "mode":
@@ -1276,10 +1278,15 @@ type keySavedMsg struct{ err error }
 // keepKey saves the connected key in the system credential store for every
 // project: under its endpoint, and as the default for a new project.
 func (m *model) keepKey() tea.Cmd {
-	saved := providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol}
+	return keepProviderKey(providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol}, true)
+}
+
+// keepProviderKey saves a key under its endpoint, and with first as the one a
+// new project starts with.
+func keepProviderKey(saved providerProfile, first bool) tea.Cmd {
 	return func() tea.Msg {
 		_, err := providerKeychain(sharedProviderDir(endpointName(saved.BaseURL)), &saved)
-		if err == nil {
+		if err == nil && first {
 			_, err = providerKeychain(sharedProviderDir("default"), &saved)
 		}
 		return keySavedMsg{err}
@@ -1321,6 +1328,12 @@ func (m *model) handleStatus() (*model, tea.Cmd) {
 		reviewModel = m.modelName
 	}
 	statusBlock := fmt.Sprintf("API %s\nProvider %s\nModel %s\nReview model %s\nMr. Code %s\n%s", m.apiStatus, host, m.modelName, reviewModel, release, usage)
+	for i, entry := range m.backupList {
+		statusBlock += fmt.Sprintf("\nBackup %d %s · %s", i+1, entry.name(), hostOf(entry.BaseURL))
+	}
+	if serving := m.servingModel(m.modelName); serving != m.modelName {
+		statusBlock += "\nAnswering now " + serving
+	}
 	if len(m.modelCatalog) > 0 && !m.catalogUpdated.IsZero() {
 		statusBlock += fmt.Sprintf("\n%d models · updated %s", len(m.modelCatalog), m.catalogUpdated.Local().Format("15:04"))
 	}

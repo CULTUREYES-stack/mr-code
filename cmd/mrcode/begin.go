@@ -63,7 +63,7 @@ const designFormat = "# Short name of what is being made\n" +
 	"## Languages and reading\nWhich languages, which direction they read, text size and what is spoken aloud.\n" +
 	"## Look\nColours, type, spacing and the feeling, in exact values.\n" +
 	"## Behind the screens\nWhat is stored and where, the services it calls, and what happens when one fails.\n" +
-	"## How you will see it running\nThe exact way the owner opens it and tries it, and when during the work they first can. You see each screen yourself with look_at_app while it is built; plan for that, not for a browser started by a command."
+	"## How you will see it running\nThe exact way the owner opens it and tries it, and when during the work they first can. You see each screen yourself with look_at_app while it is built; plan for that, not for a browser started by a command. For a phone app, plan a web version of the same screens from the first one on when its framework can make it, since that is the only way you see them; when it cannot, say here that nobody will have seen a screen before the owner holds it on a real phone."
 
 func (m *model) beginPath(name string) string {
 	return filepath.Join(m.stateDir, "start", name)
@@ -99,7 +99,11 @@ func (m *model) beginStage() string {
 func (m *model) waitingBegin() (specCard, bool) {
 	for _, kind := range []string{"study", "design"} {
 		if text := m.beginText(kind + ".draft.md"); text != "" {
-			return specCard{Kind: kind, blueprint: []byte(text)}, true
+			card := specCard{Kind: kind, blueprint: []byte(text)}
+			if _, _, record, open := m.openPlan(); open {
+				card.Replaces = record.Name
+			}
+			return card, true
 		}
 	}
 	return specCard{}, false
@@ -235,7 +239,11 @@ func (p beginPart) complete(text string) error {
 		}
 	}
 	if len(missing) > 0 {
-		return errors.New("it lacks " + strings.Join(missing, ", ") + ", each a heading with its text under it")
+		shape := studyFormat
+		if p.kind == "design" {
+			shape = designFormat
+		}
+		return errors.New("it lacks " + strings.Join(missing, ", ") + ", each a heading with its text under it. The whole shape:\n" + shape)
 	}
 	if p.kind == "study" {
 		for _, name := range []string{"Similar products", "Versions today"} {
@@ -303,18 +311,16 @@ const straightTasks = 3
 // wayToPlan reports why a plan cannot be sent yet, or "" when it can. straight
 // is the model's one-line reason for going without a study and a design.
 func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, body string) (string, error) {
+	if _, waiting := m.waitingBegin(); waiting {
+		return "the owner has not answered what you already sent them. End your reply and let them read it in its card", nil
+	}
 	if m.beginStage() == "" {
 		if m.beginText("skipped") == "" && !m.launch {
-			if _, _, _, open := m.openPlan(); !open {
-				if missing := m.missingScreens(body); len(missing) > 0 {
-					return "it never names " + strings.Join(missing, ", ") + " from the approved design. Name each one in the requirement or task that makes it, or under \"Not in this plan\" with the reason", nil
-				}
+			if missing := m.missingScreens(body); len(missing) > 0 {
+				return "it never names " + strings.Join(missing, ", ") + " from the approved design. Name each one in the requirement or task that makes it, or under \"Not in this plan\" with the reason", nil
 			}
 		}
 		return "", nil
-	}
-	if _, waiting := m.waitingBegin(); waiting {
-		return "the owner has not answered what you already sent them. End your reply and let them read it in its card", nil
 	}
 	if straight == "" {
 		return "the owner has not approved a " + m.beginStage() + " yet. Say back what you understood, study it and talk it through first (propose_study, then propose_design). Only a small change to something that exists, or the owner's own word to go straight to the plan, goes without: then say which in \"straight\"", nil
@@ -365,6 +371,16 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 		return fail(err)
 	}
 	m.forgetAdvised(card.Kind)
+	was := ""
+	if card.Kind == "study" {
+		// A design drawn for an earlier study no longer holds.
+		if was = m.beginText("design.md"); was != "" {
+			if err := os.Rename(m.beginPath("design.md"), m.beginPath("design.before.md")); err != nil {
+				return fail(err)
+			}
+			was = "\n\nThe design approved before this study. Correct what the new study changes:\n" + was
+		}
+	}
 	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
 	said, next := "Saved. It stays with every step from here. Next: the map and design, with you.", "The owner approved the study. Now the map and design: begin with what the study left open for them."
 	switch {
@@ -377,7 +393,21 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 		said, next = "Saved. It stays with every step from here. Next: the plan.", "The owner approved the map and design. Now write the plan that builds all of it and send it with propose_plan. Name each screen (S1, S2 …) where it is made."
 	}
 	m.addBlock("notice", beginParts[card.Kind].title+" approved", said)
-	return m.goOn(next)
+	return m.goOn(next + was)
+}
+
+// changedIdea is what to do when the owner's idea outgrows the open plan.
+const changedIdea = " But when what they say changes who this is for, how people use it or what it does for them, more tasks on the old plan will not reach it: say back what you understood and ask what you need to know, then send the whole corrected study with propose_study and, after their yes, the map and design with propose_design. The revised plan comes after both."
+
+// setAside is the owner's order to leave what waits and keep the open plan.
+func (m *model) setAside() error {
+	for _, path := range []string{m.beginPath("study.draft.md"), m.beginPath("design.draft.md"), m.sessionPath + ".draft.md", m.whyPath(), m.beginPath("straight")} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
+	return nil
 }
 
 // skipBegin is the owner's own order to go without a study or a design.
@@ -395,6 +425,9 @@ func (m *model) goOn(note string) tea.Cmd {
 	if m.client == nil || m.modelName == "" {
 		m.addBlock("notice", "Connect a model first", "Then just write, and Mr. Code goes on from here.")
 		return nil
+	}
+	if _, _, _, open := m.openPlan(); open {
+		note += "\n\nThe open plan was made for the earlier idea. Leave its work until the owner approves the revised plan."
 	}
 	m.busy = true
 	m.status = "Waiting for model · Esc cancels"

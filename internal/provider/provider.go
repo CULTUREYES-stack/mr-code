@@ -22,6 +22,11 @@ var ErrTransient = errors.New("transient provider stream failure")
 // provider gave no time).
 type Busy struct {
 	Wait time.Duration
+	// Shared says the provider's one allowance for all its free models is
+	// used up, not only this model's.
+	Shared bool
+	// Next says another model is ready: the same step goes on at once.
+	Next bool
 	Err  error
 }
 

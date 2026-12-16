@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -159,12 +160,45 @@ func (m *model) navigateActivity(direction int) {
 	m.revealActivity(id)
 }
 
+// foldOpened closes the output the owner opened last, then the group around
+// it, and reports whether there was anything to close.
+func (m *model) foldOpened() bool {
+	if m.activityFocus == nil {
+		return false
+	}
+	id := *m.activityFocus
+	at := id
+	if id < 0 {
+		at = ^id
+	}
+	m.activityFocus = nil
+	if at >= len(m.blocks) {
+		return false
+	}
+	if id < 0 && m.blocks[at].groupOpen || id >= 0 && m.toolOutputOpen(m.blocks[at]) {
+		if id >= 0 {
+			for i := at; i >= 0 && m.blocks[i].kind == "tool"; i-- {
+				if m.blocks[i].groupOpen {
+					group := ^i
+					m.activityFocus = &group
+					break
+				}
+			}
+		}
+		m.toggleTool(id)
+		return true
+	}
+	return false
+}
+
 func (m *model) turnPhase() string {
 	switch {
 	case m.cancelRequested:
 		return "Cancelling"
 	case m.pending != nil:
 		return "Waiting for you"
+	case atomic.LoadInt32(&m.ownChecks) > 0:
+		return "Verifying"
 	case strings.HasPrefix(m.status, "Waiting for review"):
 		return "Advisor reviewing"
 	case strings.HasPrefix(m.status, "Waiting for model"):

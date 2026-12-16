@@ -73,7 +73,7 @@ func withoutImages(messages []provider.Message) []provider.Message {
 	for i := range out {
 		if len(out[i].Images) > 0 {
 			out[i].Images = nil
-			out[i].Content += "\n[An image is attached here that you cannot see: this model reads no images. Say so if it matters.]"
+			out[i].Content += "\n[An image is attached here that you cannot see: this model reads no images. Never say or guess what it shows: say that you cannot see it, and where the file is, so the owner can look.]"
 		}
 	}
 	return out
@@ -924,7 +924,8 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	managed := a.Drive || a.CheckResponse != nil
 	var lastProblem string
 	recoveryAttempt := 0
-	budgetBytes := a.ContextBytes
+	budgetBytes, ownRoom := a.ContextBytes, a.ContextBytes
+	defer func() { a.ContextBytes = ownRoom }()
 	correctionNote := ""
 	var networkRetries int
 	var lastRound string
@@ -1001,6 +1002,12 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			if err := save(messages); err != nil {
 				result.Messages = messages
 				return result, err
+			}
+		}
+		// A backup model that goes on may have less room, or more.
+		if backed, ok := a.Provider.(interface{ Room(string, int) int }); ok && ownRoom > 0 {
+			if room := backed.Room(a.Model, ownRoom); room != a.ContextBytes {
+				a.ContextBytes, budgetBytes = room, room
 			}
 		}
 		if summarized := a.summarize(ctx, messages); summarized != nil {
@@ -1083,6 +1090,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				}
 				if a.OnReset != nil && strings.TrimSpace(text) != "" {
 					a.OnReset()
+				}
+				if isBusy && busy.Next {
+					// Another model is ready: the same step, with no wait.
+					networkRetries = 0
+					continue
 				}
 				reason := "connection"
 				delay := backoff(networkRetries)

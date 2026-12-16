@@ -202,7 +202,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	}
 	plan := m.readSpec()
 	if work.PlanID != "" && len(plan.Tasks) != 0 {
-		coderTools := slices.Clone(talkTools)
+		// The Coder reports to Main, and only Main asks the owner.
+		coderTools := slices.DeleteFunc(slices.Clone(talkTools), func(t agent.Tool) bool {
+			return t.Spec().Name == "ask_owner" || t.Spec().Name == "ask_secret"
+		})
 		for _, name := range []string{"write_file", "edit_file", "run_command", "look_at_app"} {
 			if tool := role.Tools.Lookup(name); tool != nil && !slices.ContainsFunc(coderTools, func(t agent.Tool) bool { return t.Spec().Name == name }) {
 				coderTools = append(coderTools, tool)
@@ -255,11 +258,14 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				// The same steps as Main's tools: the plan's own check runs as
 				// approved with the plan, and a large result is saved, not sent.
 				BeforeTool: role.BeforeTool, AfterTool: role.AfterTool, ToolContext: role.ToolContext, Spill: role.Spill,
-				Instructions: role.Instructions + "\nYou are the Coder. Apply Main's instructions only within the current task. Use file tools for changes. Begin your final reply with READY: when Main can run the acceptance check, or NEEDS_MAIN: followed by a specific obstacle. Main runs the locked check."}
+				Instructions: role.Instructions + "\nYou are the Coder. Apply Main's instructions only within the current task. Use file tools for changes. Begin your final reply with READY: when Main can run the acceptance check, or NEEDS_MAIN: followed by a specific obstacle, a file you need opened or a question for the owner: Main decides, and asks the owner when it must. Main runs the locked check."}
+			reminded := false
 			coder.CheckResponse = func(reply string) error {
-				if coderReport.MatchString(reply) {
+				if coderReport.MatchString(reply) || reminded {
 					return nil
 				}
+				// One reminder; then its words go to Main as they are.
+				reminded = true
 				return errors.New("report READY: with the changes made, or NEEDS_MAIN: with the obstacle")
 			}
 			observeOrchestraAgent(&coder, work, prefix)
@@ -316,6 +322,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if found := coderReport.FindStringSubmatch(turn.AssistantText); len(found) > 0 && found[1] == "NEEDS_MAIN" || turn.NeedsOwner && len(changes) == 0 {
 				return agent.ToolResult{Content: report, IsError: true}, nil
 			}
+			if !coderReport.MatchString(turn.AssistantText) && len(changes) == 0 {
+				return agent.ToolResult{Content: report + "\nThe task's check was not run: the Coder changed no file and did not say READY."}, nil
+			}
 			command, _ := json.Marshal(map[string]string{"command": task.Check})
 			emitRole("Mr. Code", "", "verify", checkingLine(task.ID, task.Check))
 			verifier := role
@@ -357,7 +366,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	if start := slices.IndexFunc(mainTools, func(t agent.Tool) bool { return t.Spec().Name == "start_work" }); start >= 0 && work.PlanID == "" {
 		begin := mainTools[start]
 		mainTools = append(mainTools, orchestraTool("delegate_task", "Only while the plan's work runs. From chat it starts (or continues) that work, the same as start_work.", []string{"task_id", "instructions", "model_id"}, func(ctx context.Context, _ json.RawMessage) (agent.ToolResult, error) {
-			return begin.Call(ctx, json.RawMessage("{}"))
+			result, err := begin.Call(ctx, json.RawMessage("{}"))
+			if err == nil && !result.IsError {
+				result.Content += " These instructions were not passed on and nothing in them ran: hand the task over again once the work runs."
+			}
+			return result, err
 		}))
 	}
 	registry, err := agent.NewToolRegistry(mainTools...)

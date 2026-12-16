@@ -87,6 +87,27 @@ func busyStatus(code int) bool {
 	return false
 }
 
+// refusal is a busy answer with the provider's own wait: Retry-After, or the
+// moment its allowance starts again.
+func (c *Client) refusal(wait string, limits func(string) string, err error) *provider.Busy {
+	busy := &provider.Busy{Wait: retryAfter(wait), Err: err}
+	if reset, bad := strconv.ParseFloat(strings.TrimSpace(limits("X-RateLimit-Reset")), 64); bad == nil && reset > 0 && strings.TrimSpace(limits("X-RateLimit-Remaining")) == "0" {
+		if busy.Wait == 0 {
+			switch {
+			case reset > 1e12:
+				busy.Wait = time.Until(time.UnixMilli(int64(reset)))
+			case reset > 1e9:
+				busy.Wait = time.Until(time.Unix(int64(reset), 0))
+			default:
+				busy.Wait = time.Duration(reset * float64(time.Second))
+			}
+			busy.Wait = min(max(0, busy.Wait), 24*time.Hour)
+		}
+		busy.Shared = c.cfg.BaseURL == openRouter
+	}
+	return busy
+}
+
 // retryAfter reads the provider's wait, in seconds or as a date.
 func retryAfter(value string) time.Duration {
 	value = strings.TrimSpace(value)
@@ -107,10 +128,15 @@ type Model struct {
 	Pricing       struct {
 		Prompt     json.Number `json:"prompt"`
 		Completion json.Number `json:"completion"`
+		// Request is a price for each request, whatever its length.
+		Request json.Number `json:"request"`
 	} `json:"pricing"`
 	Architecture struct {
 		InputModalities []string `json:"input_modalities"`
 	} `json:"architecture"`
+	// Supports is what the provider says the model takes: nil when it says
+	// nothing, empty when it takes nothing.
+	Supports []string `json:"supported_parameters"`
 }
 
 func New(cfg Config) (*Client, error) {
@@ -294,11 +320,11 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 			return c.Stream(ctx, req)
 		}
 		if busyStatus(resp.StatusCode) && !strings.Contains(message, "enforced_spend_limit_reached") {
-			return nil, &provider.Busy{Wait: retryAfter(resp.Header.Get("Retry-After")), Err: err}
+			return nil, c.refusal(resp.Header.Get("Retry-After"), resp.Header.Get, err)
 		}
 		return nil, err
 	}
-	return &sseStream{body: resp.Body, reader: bufio.NewReader(resp.Body), ctx: requestCtx, cancel: cancel, apiKey: c.cfg.APIKey, protocol: c.cfg.Protocol, scope: scope, model: model}, nil
+	return &sseStream{body: resp.Body, reader: bufio.NewReader(resp.Body), ctx: requestCtx, cancel: cancel, apiKey: c.cfg.APIKey, protocol: c.cfg.Protocol, scope: scope, model: model, client: c}, nil
 }
 
 type sseStream struct {
@@ -311,6 +337,7 @@ type sseStream struct {
 	finished                bool
 	protocol, scope, finish string
 	model                   string
+	client                  *Client
 	usage                   provider.Usage
 	toolInput               map[int]json.RawMessage
 }
@@ -319,6 +346,7 @@ type chunk struct {
 	Error    *struct {
 		Code    json.RawMessage `json:"code"`
 		Message string          `json:"message"`
+		Meta    json.RawMessage `json:"metadata"`
 	} `json:"error"`
 	Choices []struct {
 		Delta struct {
@@ -419,7 +447,11 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 			code := strings.Trim(string(ch.Error.Code), "\"")
 			switch code {
 			case "429", "500", "502", "503", "504", "529":
-				return provider.Event{}, &provider.Busy{Err: fmt.Errorf("provider returned HTTP %s: %s", code, message)}
+				var meta struct {
+					Headers map[string]string `json:"headers"`
+				}
+				_ = json.Unmarshal(ch.Error.Meta, &meta)
+				return provider.Event{}, s.client.refusal("", func(name string) string { return meta.Headers[name] }, fmt.Errorf("provider returned HTTP %s: %s", code, message))
 			case "401", "402", "403", "404":
 				return provider.Event{}, fmt.Errorf("provider returned HTTP %s: %s", code, message)
 			default:

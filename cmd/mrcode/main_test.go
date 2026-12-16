@@ -153,6 +153,42 @@ func TestToolOutputIsCollapsedWithPreviewAndToggle(t *testing.T) {
 	}
 }
 
+// Esc closes what the owner opened before it ever stops the work.
+func TestEscFoldsOpenedOutputBeforeStoppingTheWork(t *testing.T) {
+	m := testModel()
+	stopped := false
+	m.busy, m.cancelTurn = true, func() { stopped = true }
+	m.blocks = append(m.blocks,
+		transcriptBlock{kind: "tool", title: "first", toolState: "Done", body: "one\ntwo"},
+		transcriptBlock{kind: "tool", title: "second", toolState: "Done", body: "three\nfour"})
+	m.refreshTranscript()
+	press := func(key tea.KeyType) { m.Update(tea.KeyMsg{Type: key}) }
+	press(tea.KeyCtrlO) // the group
+	press(tea.KeyCtrlDown)
+	press(tea.KeyCtrlO) // one result inside it
+	if !m.blocks[0].groupOpen || !m.blocks[0].open && !m.blocks[1].open {
+		t.Fatalf("nothing was opened: %+v", m.blocks)
+	}
+	press(tea.KeyEsc)
+	if m.blocks[0].open || m.blocks[1].open || !m.blocks[0].groupOpen || stopped {
+		t.Fatal("the first Esc must fold only the result")
+	}
+	press(tea.KeyEsc)
+	if m.blocks[0].groupOpen || stopped {
+		t.Fatal("the second Esc must fold the group and leave the work running")
+	}
+	press(tea.KeyEsc)
+	if !stopped {
+		t.Fatal("with nothing open, Esc must stop the work")
+	}
+	stopped, m.cancelRequested = false, false
+	press(tea.KeyCtrlO)
+	press(tea.KeyCtrlC)
+	if !stopped {
+		t.Fatal("Ctrl+C must always stop the work")
+	}
+}
+
 func TestSlashModelCommandChangesModelForNextTurn(t *testing.T) {
 	m := testModel()
 	m.input.SetValue("/model openrouter/new-model")
@@ -210,7 +246,7 @@ func TestConnectChecksProviderAndKeepsLastWorkingConnection(t *testing.T) {
 				received = true
 			}
 		}
-		if !received || m.client == nil || m.agent.Provider != m.client ||
+		if !received || m.client == nil || m.agent.Provider != m.provider() ||
 			m.modelName != "working-model" || len(m.models) != 1 || !strings.Contains(m.View(), "Connected") {
 			t.Fatalf("working provider missing: %s", m.View())
 		}

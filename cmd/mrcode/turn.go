@@ -33,7 +33,10 @@ var contextTokensUnknown = 128000
 // carry: its real limit, less room for its answer, at about three bytes a
 // token. Every role and path asks here.
 func (m *model) contextBytes(model string) int {
-	limit := m.contextLimits[model]
+	return roomFor(m.contextLimits[model])
+}
+
+func roomFor(limit int) int {
 	if limit <= 0 {
 		limit = contextTokensUnknown
 	}
@@ -50,6 +53,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		act = action[0]
 	}
 	logEvent("turn", fmt.Sprintf("start model=%s action=%s", m.modelName, act), nil)
+	m.loadBackups()
 	m.steer, m.waiting = make(chan string, 16), nil
 	atomic.StoreInt32(&m.hurry, 0)
 	history, steer, review := m.messages, m.steer, m.reviewing
@@ -138,7 +142,9 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 					tools = append(tools, m.reviewTools.Lookup(spec.Name))
 				}
 			}
-			if m.workTool != nil {
+			// Work starts on the owner's ask, never in a step Mr. Code goes on
+			// with by himself after their yes to a study or a design.
+			if m.workTool != nil && !strings.HasPrefix(text, agent.NotePrefix) {
 				tools = append(tools, m.workTool)
 			}
 			if !draft && !guided && !m.launch && m.agent.Tools != nil {
@@ -213,7 +219,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 						if board, err := m.evaluateSpec(ctx, j.Spec); err == nil {
 							work.Instructions += "\n\nThe open plan's proof now: " + board.Summary() + "\n" + board.Details + "\n"
 						}
-						work.Instructions += " An approved plan is open (above). When the owner asks, in any words, for its work to start or continue, call start_work. When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below; approving it files the current plan with its proof."
+						work.Instructions += " An approved plan is open (above). When the owner asks, in any words, for its work to start or continue, call start_work. When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below; approving it files the current plan with its proof." + changedIdea
 					} else {
 						work.Instructions += m.beginRule()
 					}
@@ -387,7 +393,7 @@ const planFormat = "\n\nFor a blueprint, read the project with the read-only too
 	"      touches: comma-separated project paths, every file the scope and the check need changed, and nothing else on the line\n" +
 	"      scope: what to get right here\n" +
 	"      check: the exact command that proves it (or a script in a ``` block right under the check: line)\n" +
-	"Every requirement is served by at least one task, and every task serves a requirement. A check runs the way CI runs it (sh -e -o pipefail): every step must succeed and its exit code is the proof. To expect a failure, write it as `! command`. Use one task when implementation and testing belong together. For larger work, end with an integrated acceptance check. Each check proves its own task on the files that exist once that task and the tasks it needs are done; at the end every check runs again, together, on the same files. A check starts in the project's root folder, also when it runs a package's own script, so write its paths for the folder each command really runs in. It may not name a protected file (.env, keys) or a pattern that could match one. A check must leave the project's files as it found them: build output and caches go only in ignored folders. Drafting uses read-only tools. The owner approves the blueprint in the card."
+	"Every requirement is served by at least one task, and every task serves a requirement. A check runs the way CI runs it (sh -e -o pipefail): every step must succeed and its exit code is the proof. To expect a failure, write it as `! command`. Use one task when implementation and testing belong together. For larger work, end with an integrated acceptance check. Each check proves its own task on the files that exist once that task and the tasks it needs are done; at the end every check runs again, together, on the same files. A check starts in the project's root folder, also when it runs a package's own script, so write its paths for the folder each command really runs in. It may not name a protected file (.env, keys) or a pattern that could match one. A check must leave the project's files as it found them: build output and caches go only in ignored folders. Drafting uses read-only tools. The owner approves the blueprint in the card. In a revised plan, write a finished task that needs no more work as `- [x]` with its check exactly as it was, and it stays finished; with `- [ ]` and a new scope it is done again."
 
 // workToolset is every tool a work turn gets of its own: the project's tools, skills, the conversation search and, to revise the plan the one
 // way it is made, propose_plan.

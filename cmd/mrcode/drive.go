@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -541,6 +543,8 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 	if rule, found := m.checkRule("run command", detail); found && rule != "allow" {
 		return false, "The owner's rules stop this check from running (" + rule + "). Ask the owner.", nil
 	}
+	atomic.AddInt32(&m.ownChecks, 1)
+	defer atomic.AddInt32(&m.ownChecks, -1)
 	m.say(checkingLine(t.ID, t.Check))
 	before := m.project.Workspace(ctx)
 	result, runErr := m.project.RunCommand(tools.PlanCheck(tools.ProofCommand(ctx)), t.Check, 0)
@@ -668,8 +672,8 @@ func (m *model) noteOutside(path string, before map[string]string, changed []str
 	return writeState(path, data, false)
 }
 
-// forgetOutside drops files the owner has since opened to the task.
-func forgetOutside(path string, opened []string) error {
+// forgetOutside drops files that have since been opened to a task.
+func forgetOutside(path string, opened func(string) bool) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -681,9 +685,7 @@ func forgetOutside(path string, opened []string) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range opened {
-		delete(kept, name)
-	}
+	maps.DeleteFunc(kept, func(name, _ string) bool { return opened(name) })
 	if data, err = json.Marshal(kept); err != nil {
 		return err
 	}

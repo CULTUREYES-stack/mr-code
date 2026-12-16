@@ -159,9 +159,13 @@ func (m *model) View() (frame string) {
 		_, activeModel = m.activeOrchestraRole()
 	}
 	if activeModel != "" {
-		_, name, namespaced := strings.Cut(activeModel, "/")
+		shown := m.servingModel(activeModel)
+		_, name, namespaced := strings.Cut(shown, "/")
 		if !namespaced {
-			name = activeModel
+			name = shown
+		}
+		if shown != activeModel {
+			name = "backup: " + shortModel(shown)
 		}
 		tags = append(tags, ansi.Truncate(name, min(28, max(8, width/3)), "…"))
 	}

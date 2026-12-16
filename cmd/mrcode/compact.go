@@ -20,7 +20,7 @@ func (m *model) compact(words string) tea.Cmd {
 	m.busy, m.cancelTurn, m.turnStarted = true, cancel, time.Now()
 	m.status = "Summarizing · Esc cancels"
 	work := *m.agent
-	work.Provider, work.Model = m.client, m.modelName
+	work.Provider, work.Model = m.provider(), m.modelName
 	work.ContextBytes = m.contextBytes(m.modelName)
 	work.OnSummary = nil
 	if m.sessionPath != "" {

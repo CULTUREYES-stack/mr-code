@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -73,14 +74,34 @@ func (m *model) planHints(plan spec.Spec) string {
 	made := func(path string) bool {
 		return slices.ContainsFunc(plan.Tasks, func(t spec.Task) bool { return t.AllowsPath(path) })
 	}
+	there := func(path string) bool {
+		_, err := os.Stat(filepath.Join(m.root, filepath.FromSlash(path)))
+		return err == nil || made(path)
+	}
+	// The folders the plan works in: a project of several apps runs an app's
+	// check inside that app's folder, and names its files from there.
+	var folders []string
+	for _, task := range plan.Tasks {
+		for _, touched := range task.Touches {
+			for dir := pathpkg.Dir(filepath.ToSlash(touched)); dir != "." && dir != "/"; dir = pathpkg.Dir(dir) {
+				if !slices.Contains(folders, dir) {
+					folders = append(folders, dir)
+				}
+			}
+		}
+	}
 	for _, task := range plan.Tasks {
 		for _, path := range namedFiles(task.Check) {
-			if _, err := os.Stat(filepath.Join(m.root, filepath.FromSlash(path))); err != nil && !made(path) {
+			inside := func(dir string) bool {
+				return strings.Contains(task.Check, pathpkg.Base(dir)) && there(dir+"/"+path)
+			}
+			if !there(path) && !slices.ContainsFunc(folders, inside) {
 				hints = append(hints, fmt.Sprintf("task %s's check uses %s, which is not in the project root and no task creates", task.ID, path))
 			}
 		}
 		for _, path := range namedFiles(task.Scope) {
-			if !task.AllowsPath(path) {
+			inside := func(touched string) bool { return strings.HasSuffix(filepath.ToSlash(touched), "/"+path) }
+			if !task.AllowsPath(path) && !slices.ContainsFunc(task.Touches, inside) {
 				hints = append(hints, fmt.Sprintf("task %s's scope names %s, which its touches leave out: right only when the task does not change it", task.ID, path))
 			}
 		}
@@ -126,6 +147,7 @@ func ownCorrection(old, revised string) (changes, tasks []string, ok bool) {
 		b := after.Tasks[i]
 		checkOld, checkNew, filesOld, filesNew := a.Check, b.Check, a.Touches, b.Touches
 		a.Check, b.Check, a.Touches, b.Touches = "", "", nil, nil
+		a.Done, b.Done = false, false
 		if !reflect.DeepEqual(a, b) || checkNew == "" || len(filesOld) == 0 {
 			return nil, nil, false
 		}
@@ -193,7 +215,7 @@ func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task,
 	if !found || open.ID != plan.ID || slices.ContainsFunc(files, func(file string) bool { return !now.AllowsPath(file) }) {
 		return false, fmt.Errorf("the owner allowed %s, but it could not be added to task %s in the plan", names, task.ID)
 	}
-	if err := forgetOutside(m.outsidePath(plan.ID), files); err != nil {
+	if err := forgetOutside(m.outsidePath(plan.ID), func(file string) bool { return slices.Contains(files, file) }); err != nil {
 		return false, err
 	}
 	said := fmt.Sprintf("Task %s may also change %s.", task.ID, names)
@@ -203,8 +225,19 @@ func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task,
 // correctPlan mends the open plan in place. The plan stays the one the owner
 // approved, with its proof; a task whose check changed is proven again.
 func (m *model) correctPlan(revised string, changes []string) error {
+	before := m.readSpec()
 	said := strings.Join(changes, "\n")
-	return m.rewritePlan(revised, "Mr. Code mended its own plan. What you get is the same.\n"+said, "Mr. Code mended the plan itself: "+said)
+	if err := m.rewritePlan(revised, "Mr. Code mended its own plan. What you get is the same.\n"+said, "Mr. Code mended the plan itself: "+said); err != nil {
+		return err
+	}
+	// A file the plan now gives to a task is no longer a change outside it.
+	after := m.readSpec()
+	return forgetOutside(m.outsidePath(before.ID), func(file string) bool {
+		return slices.ContainsFunc(after.Tasks, func(task spec.Task) bool {
+			was, _ := before.Task(task.ID)
+			return task.AllowsPath(file) && !was.AllowsPath(file)
+		})
+	})
 }
 
 // rewritePlan saves the open plan's new text, tells the owner, and keeps a
@@ -229,15 +262,15 @@ func (m *model) rewritePlan(revised, said, note string) error {
 }
 
 // carryProof keeps finished tasks finished under a newly approved plan: a
-// task with the same scope, files and check as one that had passed brings its
-// receipt. The final proof still runs every check again.
+// task as it was, or one left ticked with the same check in other words,
+// brings its receipt. The final proof still runs every check again.
 func (m *model) carryProof(old, plan spec.Spec) {
 	if old.ID == "" || old.ID == plan.ID {
 		return
 	}
 	for _, task := range plan.Tasks {
 		for _, was := range old.Tasks {
-			if task.Check == "" || task.Check != was.Check || task.Scope != was.Scope || !sameFiles(task.Touches, was.Touches) {
+			if !staysFinished(task, was) {
 				continue
 			}
 			run, ran, err := m.lastCheck(old.ID, was.ID)
@@ -256,6 +289,21 @@ func (m *model) carryProof(old, plan spec.Spec) {
 	}
 }
 
+// staysFinished reports a finished task the new plan asks no more work of. A
+// box left open under a new scope is work to do again, and so is a task that
+// gained a file.
+func staysFinished(task, was spec.Task) bool {
+	if task.Check == "" || task.Check != was.Check {
+		return false
+	}
+	gained := slices.ContainsFunc(task.Touches, func(path string) bool { return !slices.Contains(was.Touches, path) })
+	return sameTask(task, was) || task.Done && task.ID == was.ID && !gained
+}
+
+func sameTask(a, b spec.Task) bool {
+	return a.Check == b.Check && a.Scope == b.Scope && sameFiles(a.Touches, b.Touches)
+}
+
 func sameFiles(a, b []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
@@ -268,7 +316,7 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 	for _, row := range board.Rows {
 		built[row.ID] = row.Passed
 	}
-	var added, changed, kept []string
+	var added, changed, kept, reworded []string
 	seen := map[string]bool{}
 	for _, task := range plan.Tasks {
 		was, found := old.Task(task.ID)
@@ -276,10 +324,13 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 		switch {
 		case !found:
 			added = append(added, task.ID)
-		case task.Check != was.Check || task.Scope != was.Scope || !sameFiles(task.Touches, was.Touches):
-			changed = append(changed, task.ID)
-		case built[task.ID]:
+		case built[task.ID] && staysFinished(task, was):
 			kept = append(kept, task.ID)
+			if !sameTask(task, was) {
+				reworded = append(reworded, task.ID)
+			}
+		case !sameTask(task, was):
+			changed = append(changed, task.ID)
 		}
 	}
 	var gone []string
@@ -292,7 +343,7 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 	for _, part := range []struct {
 		word string
 		ids  []string
-	}{{"new", added}, {"changed", changed}, {"removed", gone}, {"stay finished", kept}} {
+	}{{"new", added}, {"changed", changed}, {"removed", gone}, {"stay finished", kept}, {"finished, only reworded", reworded}} {
 		if len(part.ids) > 0 {
 			parts = append(parts, part.word+": "+strings.Join(part.ids, ", "))
 		}

@@ -266,13 +266,62 @@ func TestTeamWithACoderKeepsMainsPlanAndWorkTools(t *testing.T) {
 	}
 }
 
+// The Coder reports to Main: only Main can put a question to the owner.
+func TestOnlyMainAsksTheOwner(t *testing.T) {
+	m, _ := workerModel(t, "- [ ] **1** Make b\n  touches b.txt\n  scope: create b\n  check: git hash-object b.txt")
+	m.project.ApproveCommand = approveAll
+	registry, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"), registry.Lookup("ask_owner"), registry.Lookup("ask_secret"))
+	m.coderModel = "coder"
+	tools, replies := map[string][]string{}, map[string]int{}
+	var told string
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	work := agent.Agent{Model: "main", Tools: registry, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+		if replies[request.Model]++; replies[request.Model] == 1 {
+			for _, tool := range request.Tools {
+				tools[request.Model] = append(tools[request.Model], tool.Name)
+			}
+		}
+		event := provider.Event{TextDelta: "Stopped."}
+		switch {
+		case request.Model == "coder":
+			event = provider.Event{TextDelta: "NEEDS_MAIN: may I change c.txt?"}
+		case replies["main"] == 1:
+			event = provider.Event{ToolCalls: []provider.ToolCall{{ID: "d", Name: "delegate_task", Arguments: json.RawMessage(`{"task_id":"1","model_id":"","instructions":"Create b.txt."}`)}}}
+		default:
+			for _, message := range request.Messages {
+				told += message.Content
+			}
+			stop()
+		}
+		return &scriptStream{events: []provider.Event{event}}, nil
+	})}
+	m.drivePlan(&work, m.readSpec())
+	_, _ = m.runOrchestra(ctx, &work, nil, "Build it.", nil)
+	if !slices.Contains(tools["main"], "ask_owner") || !slices.Contains(tools["coder"], "read_file") {
+		t.Fatalf("Main or the Coder lost a tool: %v", tools)
+	}
+	for _, name := range []string{"ask_owner", "ask_secret"} {
+		if slices.Contains(tools["coder"], name) {
+			t.Errorf("the Coder can ask the owner itself with %s", name)
+		}
+	}
+	if !strings.Contains(told, "may I change c.txt?") {
+		t.Errorf("Main did not get the Coder's question: %q", told)
+	}
+}
+
 // Work the Coder finished is proven however the Coder ends: READY after other
-// words, or a pause on its own wording. Its run of the plan's check with a cd
+// words, or its own wording twice. Its run of the plan's check with a cd
 // into the project first is that check, and asks nothing.
 func TestFinishedWorkIsProvenHoweverTheCoderEnds(t *testing.T) {
 	for name, ending := range map[string][][]provider.Event{
 		"READY at the end": {{{TextDelta: "All tests pass.\n\n**READY:**"}}},
-		"paused":           {{{TextDelta: "All tests pass."}}, {{TextDelta: "All tests pass."}}, {{TextDelta: "All tests pass."}}},
+		"never says READY": {{{TextDelta: "All tests pass."}}, {{TextDelta: "All tests pass."}}},
 	} {
 		m, root := workerModel(t, "- [ ] **1** Make b\n  touches b.txt\n  scope: create b\n  check: git hash-object b.txt")
 		m.project.ApproveCommand = approveAll
@@ -321,8 +370,49 @@ func TestHandingOffFromChatStartsTheWork(t *testing.T) {
 	work := agent.Agent{Model: "main", Tools: registry, Provider: &scriptProvider{responses: [][]provider.Event{
 		{{ToolCalls: []provider.ToolCall{{ID: "d", Name: "delegate_task", Arguments: []byte(`{"task_id":"1","model_id":"","instructions":"Go on."}`)}}}},
 	}}}
-	if _, err := m.runOrchestra(context.Background(), &work, nil, "continue", nil); err != nil || !started {
+	turn, err := m.runOrchestra(context.Background(), &work, nil, "continue", nil)
+	if err != nil || !started {
 		t.Fatalf("started=%t err=%v", started, err)
+	}
+	// Main must not believe its instructions ran.
+	if last := turn.Messages[len(turn.Messages)-1].Content; !strings.Contains(last, "not passed on and nothing in them ran") {
+		t.Fatalf("Main was told only: %s", last)
+	}
+}
+
+// What the Coder found reaches Main also when it never says READY, and an
+// answer with no change does not run the task's check.
+func TestTheCodersAnswerReachesMainInItsOwnWords(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	m.project.ApproveCommand = approveAll
+	registry, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
+	m.coderModel = "coder"
+	coder, heard := 0, ""
+	work := agent.Agent{Model: "main", Tools: registry, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+		if request.Model == "coder" {
+			coder++
+			return &scriptStream{events: []provider.Event{{TextDelta: "The port is closed: connection refused."}}}, nil
+		}
+		if heard == "" && coder == 0 {
+			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "d", Name: "delegate_task", Arguments: []byte(`{"task_id":"1","model_id":"","instructions":"Is the port open? Change nothing."}`)}}}}}, nil
+		}
+		for _, message := range request.Messages {
+			if message.Role == "tool" {
+				heard = message.Content
+			}
+		}
+		return &scriptStream{events: []provider.Event{{TextDelta: "NEEDS_OWNER: open the port?"}}}, nil
+	})}
+	m.drivePlan(&work, m.readSpec())
+	if _, err := m.runOrchestra(context.Background(), &work, nil, "finish", nil); err != nil {
+		t.Fatal(err)
+	}
+	if coder != 2 || !strings.Contains(heard, "connection refused") || !strings.Contains(heard, "check was not run") || strings.Contains(heard, "Paused") {
+		t.Fatalf("coder asked %d times; Main heard %q", coder, heard)
 	}
 }
 

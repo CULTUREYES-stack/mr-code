@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,7 +81,7 @@ func tool(name, description string, props map[string]any, run func(context.Conte
 func (p *Project) Tools() []agent.Tool {
 	result := []agent.Tool{
 		tool("list_files", "List the project's own files under a folder (ignored and generated folders are left out). A big folder is summarized by sub-folder with file counts; list a sub-folder to see its files. Give a full path to look in a folder outside the project: the owner is asked first.", map[string]any{"path": strSchema()}, p.list),
-		tool("read_file", "Read a UTF-8 text file. A full path reads a file outside the open project: the owner is asked first. One result holds at most 64 KB; a longer file is read in parts with offset and limit, as the result says. If a single line is too long, continue with byte_offset shown in the result.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
+		tool("read_file", "Read a UTF-8 text file, or see a picture (PNG, JPEG, GIF or WebP), such as a screenshot a command saved. A full path reads a file outside the open project: the owner is asked first. One result holds at most 64 KB; a longer file is read in parts with offset and limit, as the result says. If a single line is too long, continue with byte_offset shown in the result.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
 		tool("search_files", "Search literal text (case-insensitive) in the project's own files. Give path to search one folder; a full path searches a folder outside the project, once the owner allows it.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": map[string]any{"type": "string", "description": "Optional folder to search in"}}, "required": []string{"query"}, "additionalProperties": false}, p.search),
 		tool("write_file", "Create or replace a text file after displaying the exact path and obtaining owner approval. A full path writes outside the open project, with its own approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one uniquely matching passage and show the change for approval. A full path edits outside the open project, with its own approval.", map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema()}, p.edit),
@@ -370,6 +371,9 @@ func (p *Project) ReadMention(ctx context.Context, path string, offset, limit in
 	if result.IsError {
 		return "", errors.New(result.Content)
 	}
+	if len(result.Images) > 0 {
+		return "", errors.New("binary file is not supported")
+	}
 	return result.Content, nil
 }
 
@@ -441,6 +445,23 @@ func editDistance(a, b string) int {
 	return prev[len(b)]
 }
 
+// readPicture brings a picture file back as a picture, so the model judges
+// what it shows instead of guessing from its bytes.
+func (p *Project) readPicture(root *os.Root, name string, size int64) (agent.ToolResult, error) {
+	if size > maxFileBytes() {
+		return agent.ToolResult{}, fmt.Errorf("the picture is larger than file_kb (%d KB)", Limits.FileKB)
+	}
+	data, err := root.ReadFile(name)
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	file, err := p.KeepPicture(data, filepath.Base(name))
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	return agent.ToolResult{Content: "Picture: " + file, Images: []string{file}}, nil
+}
+
 func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (agent.ToolResult, error) {
 	if a.Path == "" {
 		return agent.ToolResult{}, errors.New("provide a project-relative path")
@@ -484,6 +505,9 @@ func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (ag
 	defer file.Close()
 	probe := make([]byte, 512)
 	n, _ := file.Read(probe)
+	if media := http.DetectContentType(probe[:n]); p.KeepPicture != nil && slices.Contains([]string{"image/png", "image/jpeg", "image/gif", "image/webp"}, media) {
+		return p.readPicture(root, relative, info.Size())
+	}
 	if strings.ContainsRune(string(probe[:n]), '\x00') {
 		return agent.ToolResult{}, errors.New("binary file is not supported")
 	}
@@ -850,7 +874,7 @@ fi`
 		result.Content += "\nGit runs hooks outside the sandbox, so a command adds none. Set aside with the ending " + blockedHook + ": " + strings.Join(blockedHooks, ", ") + ". Tell the owner, who can rename one to use it."
 	}
 	blocked := ""
-	if (runErr != nil || hidBrowser.MatchString(result.Content)) && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
+	if (runErr != nil || hidBrowser.MatchString(result.Content) || !network && hidNetwork.MatchString(result.Content)) && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
 		if blocked = sandboxBlocked(result.Content, network); blocked != "" {
 			result.Content = blocked + "\n" + result.Content
 		}

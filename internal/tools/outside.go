@@ -153,6 +153,7 @@ func (p *Project) readThere(ctx context.Context, name string, raw json.RawMessag
 	if other == nil {
 		return agent.ToolResult{}, false, nil
 	}
+	other.KeepPicture = p.KeepPicture
 	result, err := run(other, withPath(raw, rel))
 	if err == nil && !result.IsError {
 		result.Content = "In " + other.Root + " (outside the open project; give full paths to read more there):\n" + result.Content

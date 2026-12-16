@@ -39,6 +39,13 @@ func (m *model) setNow() string {
 	if len(m.judgeModels) > 0 {
 		now += "; advisors: " + strings.Join(m.judgeModels, ", ")
 	}
+	if len(m.backupList) > 0 {
+		var names []string
+		for _, entry := range m.backupList {
+			names = append(names, entry.name()+" ("+hostOf(entry.BaseURL)+")")
+		}
+		now += "; backup models, which go on in this order when one runs out: " + strings.Join(names, ", ")
+	}
 	if card, waiting := m.waitingDraft(); waiting {
 		now += ". " + card.waits() + " waits for the owner's answer in its card"
 	} else if m.blueprintLocked {

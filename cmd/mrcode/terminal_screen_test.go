@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -292,5 +294,32 @@ func TestSilenceCountsFromTheLastThingReceived(t *testing.T) {
 	m.heardAt = time.Now().Add(-2 * time.Second).UnixNano()
 	if view := ansi.Strip(m.View()); strings.Contains(view, "No response from") || !strings.Contains(view, "Thinking 5m") {
 		t.Fatal(view)
+	}
+}
+
+// While Mr. Code runs a check itself no model owes an answer: the screen says
+// it verifies, and the clock starts again when the model is asked.
+func TestMrCodesOwnCheckIsNotTheModelsSilence(t *testing.T) {
+	m, _ := workerModel(t, "- [ ] **1** Make b\n  touches b.txt\n  scope: create b\n  check: git hash-object b.txt")
+	m.width, m.height, m.modelName = 110, 30, "main"
+	m.busy, m.status = true, "Waiting for model · Esc cancels"
+	m.turnStarted = time.Now().Add(-5 * time.Minute)
+	m.Update(nil)
+	m.phaseStarted = m.turnStarted
+	during := ""
+	m.notify = func(string) {
+		m.Update(nil)
+		during = ansi.Strip(m.View())
+	}
+	plan := m.readSpec()
+	if _, _, err := m.checkTask(context.Background(), plan, plan.Tasks[0], "final"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(during, "No response from") || !regexp.MustCompile(`Verifying \d+s`).MatchString(during) {
+		t.Fatalf("while the check ran: %s", during)
+	}
+	m.Update(nil)
+	if view := ansi.Strip(m.View()); strings.Contains(view, "No response from") || !regexp.MustCompile(`Thinking \d+s`).MatchString(view) {
+		t.Fatalf("after the check: %s", view)
 	}
 }

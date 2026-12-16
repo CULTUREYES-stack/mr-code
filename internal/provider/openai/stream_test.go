@@ -371,3 +371,54 @@ func TestOpenRouterAsksClaudeToReuseWhatItRead(t *testing.T) {
 		server.Close()
 	}
 }
+
+// OpenRouter's own words for a used-up day, before a reply and inside one.
+func TestAUsedUpDayIsReadWithItsReset(t *testing.T) {
+	reset := time.Now().Add(5 * time.Hour).UnixMilli()
+	body := fmt.Sprintf(`{"error":{"message":"Rate limit exceeded: free-models-per-day.","code":429,"metadata":{"headers":{"X-RateLimit-Limit":"50","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"%d"},"provider_name":null}}}`, reset)
+	for _, inside := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if inside {
+				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"half\"}}]}\n\ndata: "+body+"\n\n")
+				return
+			}
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", fmt.Sprint(reset))
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, body)
+		}))
+		client, err := New(Config{BaseURL: server.URL, Model: "fixture"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, err := client.Stream(context.Background(), provider.Request{})
+		for err == nil {
+			_, err = stream.Next(context.Background())
+		}
+		server.Close()
+		var busy *provider.Busy
+		if !errors.As(err, &busy) || busy.Wait < 4*time.Hour || busy.Wait > 5*time.Hour {
+			t.Fatalf("inside=%t err=%v busy=%+v", inside, err, busy)
+		}
+	}
+	client, err := New(Config{BaseURL: openRouter, Model: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": fmt.Sprint(reset)}
+	if !client.refusal("", func(name string) string { return limits[name] }, errors.New("429")).Shared {
+		t.Fatal("OpenRouter's free models do not share their day")
+	}
+}
+
+// A model with no price for tokens may still take one for each request, and
+// says what it can do: both decide whether it is a free coding model.
+func TestTheListKeepsARequestPriceAndWhatAModelTakes(t *testing.T) {
+	models, err := decodeModels([]byte(`{"data":[{"id":"music","pricing":{"prompt":"0","completion":"0","request":"0.1"},"supported_parameters":["seed"]},{"id":"code","pricing":{"prompt":"0","completion":"0","request":"0"},"supported_parameters":["tools"]},{"id":"plain"}]}`))
+	if err != nil || len(models) != 3 {
+		t.Fatalf("%v %+v", err, models)
+	}
+	if models[0].Pricing.Request != "0.1" || models[0].Supports[0] != "seed" || models[1].Pricing.Request != "" || models[1].Supports[0] != "tools" || models[2].Supports != nil {
+		t.Fatalf("%+v", models)
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -37,6 +38,7 @@ func (m *model) activePickerProvider() int {
 
 func (m *model) enterPicker(stage int) tea.Cmd {
 	m.pickerAssignment = ""
+	m.backupAdding, m.backupFrom, m.backupModels = false, nil, nil
 	m.modelPickerStage, m.modelPickerIndex = stage, 0
 	m.modelSearch = textinput.New()
 	m.modelSearch.Placeholder = "Search names or model IDs"
@@ -65,13 +67,22 @@ func (m *model) pickModelFor(command string) tea.Cmd {
 	return cmd
 }
 
+// pickerCatalog is the list on screen: the connected provider's, or the one a
+// backup is chosen from.
+func (m *model) pickerCatalog() []openai.Model {
+	if m.backupFrom != nil {
+		return withFreeGroup(m.backupModels)
+	}
+	return withFreeGroup(m.modelCatalog)
+}
+
 func (m *model) pickerRows() []openai.Model {
 	query := strings.ToLower(strings.TrimSpace(m.modelSearch.Value()))
 	if query == "" {
-		return m.modelCatalog
+		return m.pickerCatalog()
 	}
 	var matches []openai.Model
-	for _, entry := range m.modelCatalog {
+	for _, entry := range m.pickerCatalog() {
 		if strings.Contains(strings.ToLower(entry.ID+" "+entry.Name), query) {
 			matches = append(matches, entry)
 		}
@@ -153,13 +164,23 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 	case "esc", "ctrl+c":
 		if m.modelPickerStage == 2 && key.String() == "esc" {
 			if m.pickerAssignment != "" {
+				menu := "/team"
+				if m.pickerAssignment == "/backup add" {
+					menu = "/backup"
+				}
 				m.modelPickerStage, m.pickerAssignment = 0, ""
-				_, cmd := m.runCommand("/team")
+				m.backupFrom, m.backupModels = nil, nil
+				_, cmd := m.runCommand(menu)
 				return tea.Batch(cmd, m.input.Focus())
 			}
 			return m.enterPicker(1)
 		}
 		m.modelPickerStage = 0
+		m.backupFrom, m.backupModels = nil, nil
+		if m.backupAdding {
+			m.backupAdding = false
+			m.backupMenu()
+		}
 		return m.input.Focus()
 	case "up":
 		m.modelPickerIndex = max(0, m.modelPickerIndex-1)
@@ -172,6 +193,10 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 	case "enter":
 		if m.modelPickerStage == 1 {
 			choice := pickerProviders[m.modelPickerIndex]
+			if m.backupAdding {
+				m.modelPickerStage = 0
+				return m.startConnection(choice.id, false)
+			}
 			if m.modelPickerIndex == m.activePickerProvider() && len(m.modelCatalog) != 0 && m.client != nil {
 				return m.enterPicker(2)
 			}
@@ -181,15 +206,27 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 		}
 		if count != 0 {
 			m.modelPickerStage = 0
+			chosen := rows[m.modelPickerIndex].ID
 			if m.pickerAssignment != "" {
 				assignment := m.pickerAssignment
 				m.pickerAssignment = ""
+				if from := m.backupFrom; from != nil {
+					m.addBackup(from.BaseURL, from.Protocol, rows[m.modelPickerIndex])
+					m.backupFrom, m.backupModels = nil, nil
+					return m.input.Focus()
+				}
+				if chosen == freeModels && assignment != "/backup add" {
+					chosen = m.chooseFree()
+				}
 				if assignment != "/model" {
-					_, cmd := m.runCommand(assignment + " " + rows[m.modelPickerIndex].ID)
+					_, cmd := m.runCommand(assignment + " " + chosen)
 					return tea.Batch(cmd, m.input.Focus())
 				}
 			}
-			m.selectModel(rows[m.modelPickerIndex].ID)
+			if chosen == freeModels {
+				chosen = m.chooseFree()
+			}
+			m.selectModel(chosen)
 			if m.baseURL == openRouterURL && m.apiKey == "" {
 				return m.startConnection("openrouter", true)
 			}
@@ -234,8 +271,11 @@ func (m *model) modelPickerView(width int) string {
 	heading, back := "Choose a model", "Esc providers"
 	if m.pickerAssignment != "" {
 		heading, back = "Choose a model for the "+roleName(m.pickerAssignment), "Esc team"
+		if m.pickerAssignment == "/backup add" {
+			heading, back = "Choose a backup model", "Esc backups"
+		}
 	}
-	lines = append(lines, style.Render(fmt.Sprintf("%s · %d of %d", heading, len(rows), len(m.modelCatalog))), m.modelSearch.View())
+	lines = append(lines, style.Render(fmt.Sprintf("%s · %d of %d", heading, len(rows), len(m.pickerCatalog()))), m.modelSearch.View())
 	heads := familyHeads(rows)
 	// A model takes two lines and a family's heading one: as many rows show
 	// as fit above and including the chosen one, then below it.
@@ -275,15 +315,7 @@ func (m *model) modelPickerView(width int) string {
 			label = item.ID
 		}
 		lines = append(lines, ansi.Truncate(cursor+ansi.Strip(label), width, "…"))
-		in, inErr := item.Pricing.Prompt.Float64()
-		out, outErr := item.Pricing.Completion.Float64()
-		detail := "Price unknown"
-		if inErr == nil && outErr == nil && in >= 0 && out >= 0 && !math.IsInf(in*1e6, 0) && !math.IsInf(out*1e6, 0) {
-			detail = fmt.Sprintf("$%.4g in / $%.4g out per 1M", in*1e6, out*1e6)
-			if in == 0 && out == 0 {
-				detail = "Free"
-			}
-		}
+		detail := priceOf(item.Pricing.Prompt, item.Pricing.Completion, item.Pricing.Request)
 		if item.ContextLength > 0 {
 			detail += fmt.Sprintf(" · %d context", item.ContextLength)
 		}
@@ -296,6 +328,28 @@ func (m *model) modelPickerView(width int) string {
 		lines = append(lines, "Ctrl+B get an API key · Ctrl+K enter a key")
 	}
 	return strings.Join(append(lines, "↑↓ / PgUp PgDn · Enter selects · "+back), "\n")
+}
+
+// priceOf says a price as the provider reports it: for a million tokens, and
+// for each request where it takes one.
+func priceOf(prompt, completion, request json.Number) string {
+	in, inErr := prompt.Float64()
+	out, outErr := completion.Float64()
+	if inErr != nil || outErr != nil || in < 0 || out < 0 || math.IsInf(in*1e6, 0) || math.IsInf(out*1e6, 0) {
+		return "Price unknown"
+	}
+	each, _ := request.Float64()
+	if in == 0 && out == 0 {
+		if each > 0 {
+			return fmt.Sprintf("$%.4g per request", each)
+		}
+		return "Free"
+	}
+	price := fmt.Sprintf("$%.4g in / $%.4g out per 1M", in*1e6, out*1e6)
+	if each > 0 {
+		price += fmt.Sprintf(" + $%.4g per request", each)
+	}
+	return price
 }
 
 // roleName says a team role the way the owner reads it.

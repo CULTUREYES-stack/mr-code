@@ -184,6 +184,11 @@ func (m *model) planReviewReady() bool {
 	return m.specCard != nil && m.draftReady
 }
 
+// leaveCard closes the card without an answer; /plan review opens it again.
+func (m *model) leaveCard() {
+	m.specReview, m.cardLeft = false, string(m.specCard.blueprint)
+}
+
 func (m *model) planReviewOpen() bool {
 	return m.specReview && m.planReviewReady() && m.pending == nil
 }
@@ -201,7 +206,16 @@ func (m *model) specPageSize() int {
 // planChoices are the plan card's answers. As in other agents, the owner can
 // start and be asked before each change, or start with file changes allowed;
 // the second is offered only while changes still ask.
+//
+// Beside an open plan they can also leave the card and go on with that plan.
 func (m *model) planChoices() []string {
+	if m.specCard != nil && m.specCard.Replaces != "" {
+		return append(m.cardAnswers(), "back")
+	}
+	return m.cardAnswers()
+}
+
+func (m *model) cardAnswers() []string {
 	if m.specCard != nil {
 		switch {
 		case m.specCard.Kind == "study":
@@ -454,6 +468,7 @@ func (m *model) cardWithChoices(lines []string, width int, card specCard) []stri
 		"edits": "Yes, start, and let file changes go ahead without asking",
 		"study": "No, study and design it with me first",
 		"talk":  "Not yet, keep talking about it",
+		"back":  "No, set this aside and go on with the open plan",
 	}
 	question := "  Approve this plan?"
 	switch {

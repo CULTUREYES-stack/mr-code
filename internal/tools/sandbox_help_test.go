@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -60,6 +62,34 @@ func TestAClosedNetworkIsSaidFirst(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(sandboxEnv(nil, true), " "), "retries") {
 		t.Error("retries are off though the network is open")
+	}
+}
+
+// A test that opens a port and is piped into tail ends with exit 0: the model
+// still reads that the network was closed, not that the tests cannot run.
+func TestAClosedNetworkIsSaidWhenThePipeHidesIt(t *testing.T) {
+	if sandboxAvailableForTest() == SandboxNone {
+		t.Skip("no sandbox on this system")
+	}
+	root := t.TempDir()
+	report := "Error: listen EPERM: operation not permitted /tmp/a.pipe\n    at Server.listen\n  code: 'EPERM',\n  errno: -1,\n  syscall: 'listen',\n  port: -1\n}\n"
+	_ = os.WriteFile(filepath.Join(root, "report"), []byte(report), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "fine"), []byte("handles EPERM on listen: ok\n"), 0o644)
+	// An app that runs on this computer is not down because a closed command
+	// could not reach it.
+	app := httptest.NewServer(http.NotFoundHandler())
+	defer app.Close()
+	p := &Project{Root: root, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
+	const said = "kept the network closed"
+	for command, want := range map[string]bool{"curl -sS -m 3 " + app.URL + " || echo down": true, "cat report | tail -5": true, "cat report; echo exit 1": true, "cat fine": false} {
+		result, err := p.RunCommand(context.Background(), command, 30*time.Second)
+		if err != nil || strings.Contains(result.Content, said) != want {
+			t.Errorf("%s: said %v, want %v (%v)\n%s", command, !want, want, err, result.Content)
+		}
+	}
+	open := context.WithValue(context.Background(), networkKey{}, true)
+	if result, _ := p.RunCommand(open, "cat report", 30*time.Second); strings.Contains(result.Content, said) {
+		t.Errorf("the network was open: %s", result.Content)
 	}
 }
 

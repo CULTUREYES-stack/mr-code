@@ -222,6 +222,7 @@ func run(args []string) error {
 			m.apiStatus = "Invalid configuration · /connect"
 		}
 	}
+	m.loadBackups()
 	m.input = newComposer()
 	m.viewport = viewport.New(80, 20)
 	if data, err := os.ReadFile(filepath.Join(m.stateDir, "activity")); err == nil {
@@ -298,7 +299,11 @@ func run(args []string) error {
 	}, OnRecovery: func(reason string) {
 		m.streamQueue <- streamMsg{kind: "recovery", text: reason}
 	}, OnRetry: func(reason string, attempt int) {
-		m.streamQueue <- streamMsg{kind: "retry", text: modelRetryMessage(reason, attempt)}
+		text := modelRetryMessage(reason, attempt)
+		if strings.HasPrefix(reason, "busy:") && len(m.backupList) == 0 {
+			text += " · /backup lets another model go on"
+		}
+		m.streamQueue <- streamMsg{kind: "retry", text: text}
 	}, OnToolCall: func(c provider.ToolCall) {
 		logEvent("tool", "start "+c.Name, nil)
 		m.streamQueue <- streamMsg{kind: "tool", call: c}
@@ -316,7 +321,7 @@ func run(args []string) error {
 		m.streamQueue <- streamMsg{kind: "result", text: text, call: c, failed: e != nil || r.IsError}
 	}}
 	if m.client != nil {
-		m.agent.Provider = m.client
+		m.agent.Provider = m.provider()
 	}
 	project.ApproveCommand = m.approver(m.askOnScreen, func(string, string) {})
 	project.BeforeHook = func(ctx context.Context, command string) (bool, string) {
@@ -473,7 +478,7 @@ func run(args []string) error {
 		if drafting {
 			work.Instructions += "\n\nNo approved plan has open work. Files change only in work on an approved plan. Read the project with the read-only tools and answer. When the owner's request needs changes, they are planned first." + m.beginRule() + planFormat
 		} else {
-			work.Instructions += "\n\nThe open plan's proof now: " + board.Summary() + "\n" + board.Details + "\nFiles change only in work on that plan. When the owner asks, in any words, for its work to start or continue, call start_work. Otherwise read the project with the read-only tools and answer. When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below." + planFormat
+			work.Instructions += "\n\nThe open plan's proof now: " + board.Summary() + "\n" + board.Details + "\nFiles change only in work on that plan. When the owner asks, in any words, for its work to start or continue, call start_work. Otherwise read the project with the read-only tools and answer. When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below." + changedIdea + planFormat
 		}
 		if work.Tools, err = agent.NewToolRegistry(tools...); err != nil {
 			return err
