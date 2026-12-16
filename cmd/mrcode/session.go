@@ -437,7 +437,7 @@ func (m *model) deleteSavedSession(id string) error {
 		return err
 	}
 	var moved []string
-	for _, suffix := range []string{".json", ".json.plan", ".json.draft.md", ".name", ".spend"} {
+	for _, suffix := range []string{".json", ".json.plan", ".json.draft.md", ".name", ".spend", ".costs"} {
 		from := filepath.Join(m.stateDir, id+suffix)
 		info, err := os.Lstat(from)
 		if errors.Is(err, os.ErrNotExist) {
@@ -510,6 +510,10 @@ func (m *model) nextStep() {
 		if m.width != 0 {
 			m.refreshTranscript()
 		}
+	}
+	if m.draftReady && m.specCard != nil && m.specCard.Kind != "" {
+		note(m.specCard.waits()+" waits for you", "/plan review opens it. Approve it there, or write what is different.")
+		return
 	}
 	if m.draftReady && m.specCard != nil {
 		note("Plan waiting for you", fmt.Sprintf("A drafted plan with %s is waiting. /plan review opens it; Y approves and starts the work.", tasksWord(len(m.specCard.Tasks))))
@@ -608,8 +612,7 @@ func projectText(root *os.Root, names []string, fallback bool) (string, error) {
 		if contents.Len()+len(data)+len(name)+5 > maxBytes {
 			return "", errors.New("project instructions exceed 128 KiB")
 		}
-		// AGENTS.md, CLAUDE.md and GEMINI.md are all read; one that repeats
-		// another (often a link to it) is read once.
+		// A file that repeats another (often a link to it) is read once.
 		if sum := sha256.Sum256(data); seen[sum] {
 			continue
 		} else {
@@ -680,12 +683,13 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 	note += " Messages that begin with " + strings.TrimSpace(agent.NotePrefix) + " come from Mr. Code itself: the proof board, the current task and corrections. They are not the owner's words."
 	note += " Reply in the language the owner writes in."
 	note += " Before a group of steps, say in one short plain line what you are about to do and why, so the owner can follow."
+	note += " A key, a token or a password is asked for with ask_secret and nowhere else: never in the chat, and never as a line for the owner to paste with the key in it. Say in plain words what it connects."
 	note += m.aboutMrCode() + m.setNow()
 	// The day, not the time, so the instructions stay the same all day and
 	// providers can reuse their cache.
 	note += "\n\nToday is " + time.Now().Format("2006-01-02") + "; this computer runs " + runtime.GOOS + "."
 	configDir, _ := os.UserConfigDir()
-	note += "\n\nInstruction file locations: Mr. Code's planning, approval and proof workflow is built in and applies to every project. Put guidance meant for every project in " + filepath.Join(configDir, "mrcode", "INSTRUCTIONS.md") + " (it is outside the project, so tools cannot open it; what it holds is already in these instructions). Put project-specific rules in that project's root AGENTS.md (or CLAUDE.md/GEMINI.md); changing one always asks the owner. Never put one project's rules in a shared file. If asked where a rule belongs, classify it by scope and recommend that location. Earlier discussion is saved. When the owner refers to previous decisions, plans, or requests, search this conversation and the project's saved conversations before saying they are unavailable; identify the source session and keep conversations separate."
+	note += "\n\nInstruction file locations: Mr. Code's planning, approval and proof workflow is built in and applies to every project. Put guidance meant for every project in " + filepath.Join(configDir, "mrcode", "INSTRUCTIONS.md") + " (it is outside the project, so tools cannot open it; what it holds is already in these instructions). Put project-specific rules in that project's root MRCODE.md; changing it always asks the owner. AGENTS.md, CLAUDE.md and GEMINI.md belong to other agents: read them as notes, and never write the project's rules there. Never put one project's rules in a shared file. If asked where a rule belongs, classify it by scope and recommend that location. Earlier discussion is saved. When the owner refers to previous decisions, plans, or requests, search this conversation and the project's saved conversations before saying they are unavailable; identify the source session and keep conversations separate."
 	if m.project != nil && m.project.SandboxImage != "" {
 		note += " Commands run in a Linux container with /bin/sh; the project is its working folder, /workspace, so use relative paths."
 	} else if runtime.GOOS == "windows" {
@@ -702,6 +706,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 		}
 		note += "\n\nCurrent road step: " + j.roadLabel()
 	}
+	note += m.beginNote()
 	if strings.TrimSpace(shared) != "" {
 		note += "\n\nThe owner's instructions for every project\n" + shared
 	}

@@ -49,8 +49,11 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 	// A build writes its cache under the user's home; that is the last place it
 	// needs, and it is the user's own area.
 	if home != "" {
-		for _, dir := range []string{"/Library/Caches", "/.cache", "/.cache/go-build", "/go", "/.cargo", "/.npm"} {
-			profile += allowWrite(home + dir)
+		for _, dir := range append([]string{"Library/Caches", ".cache", ".cache/go-build", "go", ".cargo"}, storeFolders...) {
+			profile += allowWrite(filepath.Join(home, dir))
+		}
+		for _, path := range closedChats(projectRoot) {
+			profile += `(deny file-read* (subpath ` + sbplString(path) + `))` + "\n"
 		}
 		// Keys and logins are never read, from files or from the keychain.
 		// The sandbox sees real paths, so links in the home path are resolved.
@@ -86,9 +89,16 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 	// which asks the owner; a command writes none, in any folder.
 	if projectRoot != "" && !strings.Contains(projectRoot, `"`) {
 		for _, root := range []string{projectRoot, resolvedPath(projectRoot)} {
-			profile += `(deny file-write* (regex #"^` + regexp.QuoteMeta(root) + `/(.+/)?(` + anyCase("AGENTS") + `|` + anyCase("CLAUDE") + `|` + anyCase("GEMINI") + `)\.` + anyCase("md") + `$"))` + "\n"
+			profile += `(deny file-write* ` + rulesUnder(root, "") + `)` + "\n"
+			// Packages ship documents by these names; in the folders no project
+			// owns they are not the owner's rules.
+			profile += `(allow file-write* ` + rulesUnder(root, skippedFolders()) + `)` + "\n"
 			profile += `(deny file-write* (regex #"^` + regexp.QuoteMeta(root) + `/` + anyCase(IgnoreFile) + `$"))` + "\n"
 		}
+	}
+	// The owner's environment files are read to run the app, never changed.
+	for _, path := range envFiles(resolvedPath(projectRoot)) {
+		profile += `(deny file-write* (literal ` + sbplString(path) + `))` + "\n"
 	}
 	// An existing repository cannot be moved aside, changed and put back.
 	if files := gitSettingsFiles(projectRoot); len(files) > 0 {
@@ -114,7 +124,8 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 		at := `"^` + regexp.QuoteMeta(dir) + `/(.+/)?`
 		profile += `(deny file-write-create file-write-data (regex #` + at + `\.git(/modules/.+)?/(hooks/[^/]+|config)$"))` + "\n"
 		profile += `(allow file-write-create file-write-data (regex #` + at + `\.git(/modules/.+)?/hooks/[^/]+\.sample$"))` + "\n"
-		profile += `(deny file-write-create file-write-data (regex #` + at + `(` + anyCase("AGENTS") + `|` + anyCase("CLAUDE") + `|` + anyCase("GEMINI") + `)\.` + anyCase("md") + `$"))` + "\n"
+		profile += `(deny file-write-create file-write-data ` + rulesUnder(dir, "") + `)` + "\n"
+		profile += `(allow file-write-create file-write-data ` + rulesUnder(dir, skippedFolders()) + `)` + "\n"
 		for _, rel := range IgnoredPaths(dir) {
 			profile += `(deny file-read* (subpath ` + sbplString(filepath.Join(dir, filepath.FromSlash(rel))) + `))` + "\n"
 		}
@@ -147,4 +158,25 @@ func anyCase(name string) string {
 		}
 	}
 	return b.String()
+}
+
+// rulesUnder matches every rules file under a root, in any letter case. within
+// limits it to files somewhere below one of those folders.
+func rulesUnder(root, within string) string {
+	names := make([]string, len(RulesNames))
+	for i, name := range RulesNames {
+		names[i] = anyCase(name)
+	}
+	if within != "" {
+		within = `(` + within + `)/(.+/)?`
+	}
+	return `(regex #"^` + regexp.QuoteMeta(root) + `/(.+/)?` + within + `(` + strings.Join(names, `|`) + `)$")`
+}
+
+func skippedFolders() string {
+	names := make([]string, len(skippedDirs))
+	for i, name := range skippedDirs {
+		names[i] = regexp.QuoteMeta(name)
+	}
+	return strings.Join(names, `|`)
 }

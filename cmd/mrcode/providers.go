@@ -17,7 +17,16 @@ const openRouterURL = "https://openrouter.ai/api/v1"
 const openAIURL = "https://api.openai.com/v1"
 const anthropicURL = "https://api.anthropic.com/v1"
 
-func (m *model) startConnection(kind string, browser bool) tea.Cmd {
+// openRouterKeys is where the owner creates an OpenRouter key.
+const openRouterKeys = "https://openrouter.ai/keys"
+
+// openPage is how a web page is opened; tests replace it.
+var openPage = openBrowser
+
+// startConnection connects with the key already kept. With askKey the owner
+// asked to connect, so the key field opens even when a key is kept: Enter
+// keeps that one, a pasted key replaces it.
+func (m *model) startConnection(kind string, askKey bool) tea.Cmd {
 	m.connectionDraft = openai.Config{}
 	m.connectionInput = textinput.New()
 	m.connectionInput.Width = max(1, m.width-8)
@@ -43,17 +52,25 @@ func (m *model) startConnection(kind string, browser bool) tea.Cmd {
 				cfg.Model = remembered.Model
 			}
 		}
-		if cfg.APIKey != "" || cfg.BaseURL == "" {
+		if cfg.APIKey != "" && !askKey || cfg.BaseURL == "" {
 			m.connectionDraft = openai.Config{}
 			return m.checkConnection(cfg, true)
+		}
+		m.connectionDraft.Model = cfg.Model
+		if cfg.BaseURL == m.baseURL && m.modelName != "" {
+			m.connectionDraft.Model = m.modelName
 		}
 		m.connectionStep = 3
 		m.input.Blur()
 		m.catalogAfterConnect = true
-		if browser || kind == "openrouter" {
-			m.transcriptScrolled = false
-			m.addBlock("notice", "Connect "+kind, "Paste an API key below, or type /connect "+kind+" for options.")
+		note := "Paste your API key below."
+		if cfg.APIKey != "" {
+			note = "A key is already kept. Press Enter to keep it, or paste a new one to replace it."
+		} else if kind == "openrouter" {
+			note += " Ctrl+B opens the page where you create one."
 		}
+		m.transcriptScrolled = false
+		m.addBlock("notice", "Connect "+kind, note)
 		m.connectionInput.EchoMode = textinput.EchoPassword
 		m.connectionInput.Placeholder = "Paste API key"
 		m.connectionInput.CursorEnd()

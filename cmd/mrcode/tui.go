@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -40,6 +41,10 @@ func (m *model) approvalView(width int) string {
 		start := m.approvalOffset
 		body := strings.Join(lines[start:min(len(lines), start+page)], "\n")
 		keys := m.questionInput.View() + "\n\n" + dimStyle.Render("  Enter answers · Esc skips")
+		if m.pending.secret != "" {
+			keys = m.questionInput.View() + "\n\n" + dimStyle.Render(wrapANSI("  Only dots show. It is used in this session, by the commands that run here. It is never saved, shown or sent to the model.", max(1, width-8))) + "\n\n" + dimStyle.Render("  Enter gives it · Esc skips")
+			return screenBox(assistantStyle.Render("⚿ A key is needed · "+m.pending.secret)+"\n\n"+body+"\n\n"+keys, width, colAccent)
+		}
 		return screenBox(assistantStyle.Render("? Mr. Code asks")+"\n\n"+body+"\n\n"+keys, width, colAccent)
 	}
 	prompt := ansi.Strip(m.pending.prompt)
@@ -127,6 +132,21 @@ func (m *model) approvalView(width int) string {
 		labels["allow"] = "Accept: the tests may stay as they are now"
 		labels["decline"] = "Send back: the model puts the tests back or fixes the code"
 	}
+	if m.pending.tool == normalizeTool(plannedFileAction) {
+		question = "Build it in the plan's work, or change it now?"
+		labels["allow"] = "Change it now, outside the plan"
+		labels["decline"] = "Go on with the plan's work; it builds this file there"
+	}
+	if m.pending.tool == normalizeTool(straightAction) {
+		question = "Go straight to the plan?"
+		labels["allow"] = "Yes, straight to the plan"
+		labels["decline"] = "No, study and design it with me first"
+	}
+	if m.pending.tool == normalizeTool(tools.ReadChatsAction) {
+		question = "May Mr. Code read them?"
+		labels["allow"] = "Yes, for this session"
+		labels["decline"] = "No, keep them private"
+	}
 	current := m.pending.highlighted()
 	var options []string
 	for i, choice := range m.pending.approvalChoices() {
@@ -164,6 +184,12 @@ func (a *approvalMsg) title() string {
 	switch a.tool {
 	case normalizeTool(testWatchAction):
 		return "Weaker tests"
+	case normalizeTool(tools.ReadChatsAction):
+		return "Read another agent's private chats"
+	case normalizeTool(tools.LookAction):
+		return "Open the app and look at it"
+	case normalizeTool(straightAction):
+		return "No study, no design"
 	case normalizeTool(plannedFileAction):
 		return "Change a file the plan builds"
 	case "edit file":

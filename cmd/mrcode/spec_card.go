@@ -31,10 +31,24 @@ type specCard struct {
 	Tasks       []spec.Task
 	// Replaces names the open plan this one files away when approved.
 	Replaces string
+	// Why is why this plan was sent, in the model's two plain lines, and
+	// Changes what differs from the open plan, counted by Mr. Code.
+	Why, Changes string
+	// Kind is "study" or "design" for what comes before a plan, "" for a plan.
+	Kind string
+	// Straight says why this plan came without a study and a design.
+	Straight string
 }
 
 // buildSpecCard reads the draft the planner wrote and turns it into the card.
 func (m *model) buildSpecCard() (specCard, error) {
+	if card, waiting := m.waitingBegin(); waiting {
+		return card, nil
+	}
+	return m.buildPlanCard()
+}
+
+func (m *model) buildPlanCard() (specCard, error) {
 	data, err := os.ReadFile(m.sessionPath + ".draft.md")
 	if m.sessionPath == "" || errors.Is(err, os.ErrNotExist) {
 		return specCard{}, fmt.Errorf("no plan is waiting in this conversation; ask for the change and Mr. Code drafts one")
@@ -47,20 +61,36 @@ func (m *model) buildSpecCard() (specCard, error) {
 	card := specCard{blueprint: data, Tasks: parsed.Tasks}
 	card.Parts = spec.ReadBlueprint(text)
 	if !m.launch && m.projectTrusted {
-		card.RulesFiles = tools.RulesFiles(m.root)
+		card.RulesFiles = tools.OtherRules(m.root)
 		card.UnusedRules = unusedRuleLines(m.root, text)
 	}
 	card.Objective, card.Decisions, card.OutOfScope = readSpecSections(text)
-	if current, _, record, ok := m.openPlan(); ok && current != text {
+	if why, err := os.ReadFile(m.whyPath()); err == nil {
+		card.Why = strings.TrimSpace(string(why))
+	}
+	if straight, err := os.ReadFile(m.beginPath("straight")); err == nil {
+		card.Straight = strings.TrimSpace(string(straight))
+	}
+	if current, old, record, ok := m.openPlan(); ok && current != text {
+		card.Changes = m.planChanges(old, parsed)
 		card.Replaces = fmt.Sprintf("%q (%s). Approving this files it with its proof.", record.Name, m.board.Count())
 	}
 	return card, nil
 }
 
-// waitingDraft is a drafted plan in this conversation that the owner has not
-// approved yet.
+// waitingDraft is what waits for the owner's answer: a study, a design or a
+// drafted plan.
 func (m *model) waitingDraft() (specCard, bool) {
-	card, err := m.buildSpecCard()
+	if card, waiting := m.waitingBegin(); waiting {
+		return card, true
+	}
+	return m.waitingPlan()
+}
+
+// waitingPlan is a drafted plan in this conversation that the owner has not
+// approved yet.
+func (m *model) waitingPlan() (specCard, bool) {
+	card, err := m.buildPlanCard()
 	if err != nil || len(card.Tasks) == 0 {
 		return specCard{}, false
 	}
@@ -172,6 +202,18 @@ func (m *model) specPageSize() int {
 // start and be asked before each change, or start with file changes allowed;
 // the second is offered only while changes still ask.
 func (m *model) planChoices() []string {
+	if m.specCard != nil {
+		switch {
+		case m.specCard.Kind == "study":
+			return []string{"start", "straight", "talk"}
+		case m.specCard.Kind == "design":
+			return []string{"start", "talk"}
+		case m.specCard.Straight != "" && m.permissionMode == "":
+			return []string{"start", "edits", "study", "talk"}
+		case m.specCard.Straight != "":
+			return []string{"start", "study", "talk"}
+		}
+	}
 	if m.permissionMode == "" {
 		return []string{"start", "edits", "talk"}
 	}
@@ -183,6 +225,9 @@ func (m *model) planChoices() []string {
 func (m *model) approvePlanCard(edits bool) tea.Cmd {
 	if m.busy {
 		return nil
+	}
+	if m.specCard.Kind != "" {
+		return m.approveBegin(false)
 	}
 	if err := m.approveSpec(m.specCard.blueprint); err != nil {
 		m.specReview = false
@@ -204,6 +249,20 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 	return m.startWork("")
 }
 
+// studyFirst sets a plan aside that came without a study: the owner wants the
+// work understood and designed before it is planned.
+func (m *model) studyFirst() tea.Cmd {
+	for _, path := range []string{m.sessionPath + ".draft.md", m.beginPath("straight"), m.beginPath("skipped")} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			m.addBlock("notice", "Plan", err.Error())
+			return nil
+		}
+	}
+	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
+	m.addBlock("notice", "Study first", "The plan is set aside. Mr. Code starts with you.")
+	return m.goOn("The owner set the plan aside: they want this studied and designed with them first. Begin with the study: say back what you understood and ask what you need to know.")
+}
+
 // specCardView draws the card, so the owner sees exactly what they approve.
 func (m *model) specCardView(card specCard, width int) []string {
 	// Text is wrapped once, with its indent counted, so no line spills past
@@ -217,6 +276,13 @@ func (m *model) specCardView(card specCard, width int) []string {
 			break
 		}
 	}
+	if card.Kind != "" {
+		head := assistantStyle.Render("☰ " + title)
+		name := beginParts[card.Kind].title
+		gap := max(1, width-6-lipgloss.Width(head)-lipgloss.Width(name))
+		lines := []string{head + strings.Repeat(" ", gap) + dimStyle.Render(name), ""}
+		return m.cardWithChoices(append(lines, beginCardLines(string(card.blueprint), inner)...), width, card)
+	}
 	count := tasksWord(len(card.Tasks))
 	if checks := countChecks(card.Tasks); checks == len(card.Tasks) {
 		count += " · each with a check"
@@ -226,6 +292,22 @@ func (m *model) specCardView(card specCard, width int) []string {
 	head := assistantStyle.Render("☰ " + title)
 	gap := max(1, width-6-lipgloss.Width(head)-lipgloss.Width(count))
 	lines := []string{head + strings.Repeat(" ", gap) + dimStyle.Render(count), ""}
+	if card.Why != "" || card.Changes != "" {
+		lines = append(lines, "  "+accentBold.Render("What changed, and why"))
+		for _, part := range strings.Split(strings.TrimSpace(card.Why+"\n"+card.Changes), "\n") {
+			for _, line := range wrapText(plainMarks(part), inner) {
+				lines = append(lines, "   "+line)
+			}
+		}
+		lines = append(lines, "")
+	}
+	if card.Straight != "" {
+		lines = append(lines, "  "+warningStyle.Bold(true).Render("No study, no design"))
+		for _, line := range wrapText("Mr. Code goes straight to the plan: "+plainMarks(card.Straight), inner) {
+			lines = append(lines, "   "+line)
+		}
+		lines = append(lines, "")
+	}
 	if m.root != "" {
 		lines = append(lines, "  "+accentBold.Render("Built in")+"  "+m.shortPaths(m.root), "")
 	}
@@ -348,6 +430,11 @@ func (m *model) specCardView(card specCard, width int) []string {
 			}
 		}
 	}
+	return m.cardWithChoices(lines, width, card)
+}
+
+// cardWithChoices shows one page of the card's lines, its answers under them.
+func (m *model) cardWithChoices(lines []string, width int, card specCard) []string {
 	body := strings.Split(wrapANSI(strings.Join(lines[2:], "\n"), width-6), "\n")
 	lines = append(lines[:2:2], body...)
 	page := m.specPageSize()
@@ -365,12 +452,21 @@ func (m *model) specCardView(card specCard, width int) []string {
 	labels := map[string]string{
 		"start": "Yes, start the work",
 		"edits": "Yes, start, and let file changes go ahead without asking",
+		"study": "No, study and design it with me first",
 		"talk":  "Not yet, keep talking about it",
 	}
-	if m.permissionMode == "" {
+	question := "  Approve this plan?"
+	switch {
+	case card.Kind == "study":
+		question = "  Is this what you mean, and who it is for?"
+		labels["start"], labels["straight"] = "Yes, go on to the map and design", "Yes, and go straight to the plan"
+	case card.Kind == "design":
+		question = "  Is this how it should be?"
+		labels["start"] = "Yes, go on to the plan"
+	case m.permissionMode == "":
 		labels["start"] = "Yes, start, and ask me before each change"
 	}
-	lines = append(lines, "", "  Approve this plan?")
+	lines = append(lines, "", question)
 	for i, choice := range m.planChoices() {
 		number := fmt.Sprintf("%d. ", i+1)
 		if i == min(m.specChoice, len(m.planChoices())-1) {
@@ -401,6 +497,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 			return err
 		}
 	}
+	_, old, _, _ := m.openPlan()
 	openPlan, openTask := m.sessionPlan, ""
 	if openPlan != "" {
 		if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err == nil && board.Pending {
@@ -415,6 +512,12 @@ func (m *model) approveSpec(blueprint []byte) error {
 		return err
 	}
 	m.sessionPlan = record.ID
+	// The next plan, or a change to this one, is read by the advisors anew.
+	_ = os.Remove(m.advisedPath())
+	_ = os.Remove(m.whyPath())
+	_ = os.Remove(m.beginPath("straight"))
+	_ = os.Remove(m.beginPath("skipped"))
+	m.carryProof(old, m.readSpec())
 	m.rememberAgreedRules()
 	m.blueprintLocked = true
 	m.specCard, m.draftReady = nil, false

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"os"
 	"path"
 	"path/filepath"
@@ -36,6 +37,8 @@ func approvalScope(action, detail string) string {
 		return "that new folder only"
 	case "open project":
 		return "no files; only where this chat works"
+	case normalizeTool(tools.LookAction):
+		return "the app only, in a private browser, never your screen"
 	case "read folder":
 		return "nothing, it only reads"
 	case "mcp":

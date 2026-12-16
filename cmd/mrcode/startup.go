@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -252,6 +253,7 @@ func run(args []string) error {
 		}
 	}
 	project.StateDir = m.stateDir
+	project.KeepPicture = m.keepPicture
 	project.Launch = m.launch
 	if trusted {
 		m.permissionMode = "trusted"
@@ -290,7 +292,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	m.agent = &agent.Agent{Model: m.modelName, TextOnly: m.textOnly, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnThinking: func(s string) { m.streamQueue <- streamMsg{kind: "thinking", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnSummary: func(covered int) { m.streamQueue <- streamMsg{kind: "summary", text: strconv.Itoa(covered)} }, OnResponse: func() {
+	m.agent = &agent.Agent{OnHeard: func() { atomic.StoreInt64(&m.heardAt, time.Now().UnixNano()) }, OnReply: logReply, Model: m.modelName, TextOnly: m.textOnly, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnThinking: func(s string) { m.streamQueue <- streamMsg{kind: "thinking", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnSummary: func(covered int) { m.streamQueue <- streamMsg{kind: "summary", text: strconv.Itoa(covered)} }, OnResponse: func() {
 		m.streamQueue <- streamMsg{kind: "response"}
 	}, OnRecovery: func(reason string) {
 		m.streamQueue <- streamMsg{kind: "recovery", text: reason}
@@ -342,6 +344,7 @@ func run(args []string) error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		var refused bool
+		m.headless = true
 		// The same decision as on screen; a step that would ask ends the
 		// run, since no one is there to answer.
 		project.ApproveCommand = m.approver(func(_ context.Context, action, detail string) (bool, error) {
@@ -456,17 +459,18 @@ func run(args []string) error {
 		}
 		activeModel = work.Model
 		work.Instructions = instructions + readingRule
-		proposed, startWork, state := 0, false, "Plan drafted"
+		proposed, began, startWork, state := 0, "", false, "Plan drafted"
 		tools := []agent.Tool{m.proposePlanTool(func(tasks int) { proposed = tasks }), m.startWorkTool(func() { startWork = true }, func() {
 			if card, waiting := m.waitingDraft(); waiting {
-				proposed, state = len(card.Tasks), "Plan not started"
+				proposed, began, state = len(card.Tasks), card.Kind, "Plan not started"
 			}
 		})}
+		tools = append(tools, m.proposeBeginTools(func() int { return ownerSpoke(m.messages, execTask) }, func(kind string) { began = kind })...)
 		for _, spec := range m.reviewTools.Specs() {
 			tools = append(tools, m.reviewTools.Lookup(spec.Name))
 		}
 		if drafting {
-			work.Instructions += "\n\nNo approved plan has open work. Files change only in work on an approved plan. Read the project with the read-only tools and answer. When the owner's request needs changes, send the plan with propose_plan, written in the format below." + planFormat
+			work.Instructions += "\n\nNo approved plan has open work. Files change only in work on an approved plan. Read the project with the read-only tools and answer. When the owner's request needs changes, they are planned first." + m.beginRule() + planFormat
 		} else {
 			work.Instructions += "\n\nThe open plan's proof now: " + board.Summary() + "\n" + board.Details + "\nFiles change only in work on that plan. When the owner asks, in any words, for its work to start or continue, call start_work. Otherwise read the project with the read-only tools and answer. When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below." + planFormat
 		}
@@ -509,12 +513,30 @@ func run(args []string) error {
 				fmt.Fprintln(os.Stderr, "mrcode: stopped")
 				os.Exit(3)
 			}
+			if errors.Is(err, errRevisedPlan) {
+				fmt.Fprintln(os.Stderr, "mrcode: a revised plan waits for your approval. Open Mr. Code here with mrcode -c and say continue: its card opens. What is built stays.")
+				os.Exit(4)
+			}
 			fmt.Fprintf(os.Stderr, "mrcode: %s\n", friendlyError(err))
 			os.Exit(1)
 		}
 		if turn.NeedsOwner {
 			fmt.Fprintln(os.Stderr, turn.Messages[len(turn.Messages)-1].Content)
 			os.Exit(1)
+		}
+		if began != "" {
+			text := m.beginText(began + ".draft.md")
+			note := fmt.Sprintf("%s ready. Nothing was changed. It waits for your approval: open Mr. Code here with mrcode -c and answer it in its card.", beginParts[began].title)
+			if jsonOut {
+				emit(map[string]interface{}{"type": began, "text": text, "status": note})
+			} else {
+				if turn.AssistantText != "" {
+					fmt.Println(turn.AssistantText)
+				}
+				fmt.Println(text)
+			}
+			fmt.Fprintln(os.Stderr, note)
+			os.Exit(4)
 		}
 		if proposed > 0 {
 			body, _ := os.ReadFile(m.sessionPath + ".draft.md")
@@ -542,6 +564,20 @@ func run(args []string) error {
 		}
 		return nil
 	}
+	project.AskSecret = func(ctx context.Context, name, why string) (string, error) {
+		reply := make(chan string, 1)
+		select {
+		case m.approvalQueue <- approvalMsg{prompt: why, reply: reply, secret: name}:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		select {
+		case value := <-reply:
+			return value, nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
 	project.AskOwner = func(ctx context.Context, question string) (string, error) {
 		reply := make(chan string, 1)
 		select {
@@ -551,6 +587,9 @@ func run(args []string) error {
 		}
 		select {
 		case answer := <-reply:
+			if answer != "" {
+				atomic.AddInt32(&m.answers, 1)
+			}
 			return answer, nil
 		case <-ctx.Done():
 			return "", ctx.Err()

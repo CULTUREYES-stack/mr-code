@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -202,7 +203,7 @@ func (m *model) carryToProject(project string, continueLast bool) (string, error
 			return "", err
 		}
 	}
-	for _, suffix := range []string{".name", ".spend"} {
+	for _, suffix := range []string{".name", ".spend", ".costs"} {
 		if data, err := os.ReadFile(strings.TrimSuffix(m.sessionPath, ".json") + suffix); err == nil && m.sessionPath != "" {
 			_ = writeState(filepath.Join(dir, name+suffix), data, false)
 		}
@@ -230,11 +231,22 @@ func (m *model) carryToProject(project string, continueLast bool) (string, error
 type knownProject struct {
 	folder, chat string
 	used         time.Time
+	// box is where its chats are kept; gone means the folder was moved or
+	// removed, and only Mr. Code's records are left.
+	box   string
+	chats int
+	gone  bool
 }
 
 // knownProjectList reads every project box that still has its folder and at
 // least one conversation, newest first.
 func knownProjectList(limit int) []knownProject {
+	found := slices.DeleteFunc(everyProject(), func(p knownProject) bool { return p.gone })
+	return found[:min(len(found), limit)]
+}
+
+// everyProject is that list with the ones whose folder is gone.
+func everyProject() []knownProject {
 	config, err := os.UserConfigDir()
 	if err != nil {
 		return nil
@@ -247,11 +259,10 @@ func knownProjectList(limit int) []knownProject {
 		if err != nil || folder == "" {
 			continue
 		}
-		if info, err := os.Stat(folder); err != nil || !info.IsDir() {
-			continue
-		}
-		p := knownProject{folder: folder}
+		info, err := os.Stat(folder)
+		p := knownProject{folder: folder, box: filepath.Dir(mark), gone: err != nil || !info.IsDir()}
 		sessions, _ := filepath.Glob(filepath.Join(filepath.Dir(mark), "session-*.json"))
+		p.chats = len(sessions)
 		for _, s := range sessions {
 			if info, err := os.Stat(s); err == nil && info.ModTime().After(p.used) {
 				p.used = info.ModTime()
@@ -264,7 +275,7 @@ func knownProjectList(limit int) []knownProject {
 		found = append(found, p)
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].used.After(found[j].used) })
-	return found[:min(len(found), limit)]
+	return found
 }
 
 // knownProjects is the same list as lines for the model to read.

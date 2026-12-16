@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -36,27 +39,6 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			talkTools = append(talkTools, m.reviewTools.Lookup(spec.Name))
 		}
 	}
-	// consultedFor is the task the advisors were last asked about; a brief to
-	// the Coder, or Main's own edit, waits until they have been asked about
-	// the current one.
-	consultedFor := ""
-	currentTask := func(ctx context.Context) (string, error) {
-		board, err := m.evaluateSpec(ctx, m.readSpec())
-		if err != nil || !board.Pending {
-			return "", err
-		}
-		return board.NextID, nil
-	}
-	askAdvisorsFirst := func(ctx context.Context) error {
-		if len(m.judgeModels) == 0 || !work.Drive {
-			return nil
-		}
-		id, err := currentTask(ctx)
-		if err != nil || id == "" || consultedFor == id {
-			return err
-		}
-		return fmt.Errorf("your advisors (%s) have not been asked about task %s yet: ask them with consult_specialist role=advisors, then act with their view", strings.Join(m.judgeModels, ", "), id)
-	}
 	mainTools := slices.Clone(talkTools)
 	if m.coderModel == "" && work.Tools != nil {
 		mainTools = mainTools[:0]
@@ -64,17 +46,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if work.PlanID != "" && spec.Name == "todo_list" {
 				continue
 			}
-			tool := work.Tools.Lookup(spec.Name)
-			if spec.Name == "write_file" || spec.Name == "edit_file" {
-				edit := tool
-				tool = agent.ToolFunc{ToolSpec: spec, Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
-					if err := askAdvisorsFirst(ctx); err != nil {
-						return agent.ToolResult{Content: err.Error(), IsError: true, NotRun: true}, nil
-					}
-					return edit.Call(ctx, raw)
-				}}
-			}
-			mainTools = append(mainTools, tool)
+			mainTools = append(mainTools, work.Tools.Lookup(spec.Name))
 		}
 	} else {
 		// With a Coder, Main keeps every tool that reads, talks or steers the
@@ -106,7 +78,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		work.Instructions += " Use the configured Coder for edits; it keeps what it did in earlier handoffs."
 	}
 	if len(m.judgeModels) > 0 {
-		work.Instructions += " The owner set advisors. During planned work, ask them (consult_specialist role=advisors) about each task before you brief the Coder or edit, and again after the Coder's work before you go on."
+		work.Instructions += advisorsRule
 	}
 	available := slices.Clone(m.modelCatalog)
 	loadModels := func(ctx context.Context) ([]openai.Model, error) {
@@ -214,16 +186,6 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				ids = []string{id}
 			}
-			team := agent.Team{OnJudgeEvent: func(event agent.JudgeEvent) {
-				emitRole(label, event.Model, event.Kind, event.Text)
-			}}
-			for _, id := range ids {
-				advisor := &agent.Agent{Provider: work.Provider, Model: id, Tools: m.reviewTools, ContextBytes: m.orchestraBudget(id), SessionID: work.SessionID,
-					Instructions: role.Instructions + "\n\nYou are a read-only advisor to Main (" + label + "), not Main. Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts. Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed. When you would change nothing, say so in one sentence and name the biggest risk left."}
-				consultations++
-				observeOrchestraAgent(advisor, work, fmt.Sprintf("specialist-%d-", consultations))
-				team.Judges = append(team.Judges, advisor)
-			}
 			question := "Project request:\n" + text
 			if work.Drive {
 				// Reading the board only: asking a specialist never runs checks.
@@ -234,19 +196,14 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				question += "\n\nBackground, the plan's board now:\n" + board.Summary() + "\n" + board.Details
 			}
 			question += "\n\nThe question to answer:\n" + args.Question
-			findings := team.Consult(ctx, nil, question)
-			if label == "Advisor" && len(m.judgeModels) > 0 && work.Drive {
-				if id, err := currentTask(ctx); err == nil {
-					consultedFor = id
-				}
-			}
-			return agent.ToolResult{Content: findings}, nil
+			consultations++
+			return agent.ToolResult{Content: m.consult(ctx, &role, label, ids, question, fmt.Sprintf("specialist-%d-", consultations), emitRole)}, nil
 		}))
 	}
 	plan := m.readSpec()
 	if work.PlanID != "" && len(plan.Tasks) != 0 {
 		coderTools := slices.Clone(talkTools)
-		for _, name := range []string{"write_file", "edit_file", "run_command"} {
+		for _, name := range []string{"write_file", "edit_file", "run_command", "look_at_app"} {
 			if tool := role.Tools.Lookup(name); tool != nil && !slices.ContainsFunc(coderTools, func(t agent.Tool) bool { return t.Spec().Name == name }) {
 				coderTools = append(coderTools, tool)
 			}
@@ -267,14 +224,12 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if delegating || strings.TrimSpace(args.Instructions) == "" {
 				return agent.ToolResult{Content: "Hand off one task at a time, with your instructions.", IsError: true}, nil
 			}
-			if err := askAdvisorsFirst(ctx); err != nil {
-				return agent.ToolResult{Content: err.Error(), IsError: true, NotRun: true}, nil
-			}
-			board, err := m.evaluateSpec(ctx, plan)
+			board, err := m.evaluateSpec(ctx, m.readSpec())
 			if err != nil {
 				fatal = err
 				return agent.ToolResult{}, err
 			}
+			plan := m.readSpec()
 			progress := "Recorded proof:\n" + board.Summary() + "\n" + board.Details
 			task, found := plan.Task(board.NextID)
 			if !work.Drive || !board.Pending || !found || task.ID != args.ID {
@@ -309,6 +264,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			observeOrchestraAgent(&coder, work, prefix)
 			// The Coder's words show live under its own name.
+			coder.Yield = func() bool { return atomic.LoadInt32(&m.hurry) == 1 }
 			coder.OnText, coder.OnThinking = role.OnText, role.OnThinking
 			memory := coderID + "\x00" + plan.ID + "\x00" + m.sessionPath
 			var changes []string
@@ -334,9 +290,6 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				m.coderHistory[memory] = turn.Messages
 			}
-			// After the Coder's work, the advisors are asked again before
-			// Main goes on.
-			consultedFor = ""
 			var editReport string
 			if len(changes) > 0 {
 				editReport = "\nRecorded edits:\n" + strings.Join(changes[max(0, len(changes)-8):], "\n")
@@ -354,6 +307,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				return agent.ToolResult{Content: fmt.Sprintf("Coder %s did not finish the handoff: %s%s\nInspect the saved files. If another handoff is needed, write a focused next instruction for this same task based on what remains.", coderID, friendlyError(err), editReport), IsError: true}, nil
 			}
 			emitRole("Coder", coder.Model, "end", "")
+			if turn.Yielded {
+				return agent.ToolResult{Content: fmt.Sprintf("The Coder %s stopped between two steps because the owner sent a message, which you read next. Everything it did is saved and it remembers it.%s\nFollow the owner's message. When the task goes on as before, hand over what remains of it.", coderID, editReport)}, nil
+			}
 			report := fmt.Sprintf("Coder %s: %s%s", coderID, turn.AssistantText, editReport)
 			// A Coder that asks for Main goes back to Main to decide. One that
 			// paused may have finished the work: the check says.
@@ -409,11 +365,113 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		return agent.Turn{}, err
 	}
 	work.Tools = registry
+	if len(m.judgeModels) > 0 && m.reviewTools != nil {
+		ctx = context.WithValue(ctx, wholeReviewKey{}, func(ctx context.Context, what, body string) string {
+			consultations++
+			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), wholeReview(what, body, ownerWords(history, text)), fmt.Sprintf("whole-%d-", consultations), emitRole)
+		})
+	}
 	return work.RunTurn(ctx, history, text)
+}
+
+// advisorsRule is when the owner's advisors are asked: about the whole, at the
+// start and at the end, and in between only when the work needs them.
+const advisorsRule = " The owner set advisors. Mr. Code itself asks them about the whole study, the whole design and the whole plan before the owner sees each one, and about the finished work before it is called finished. In between, ask them (consult_specialist role=advisors) only when you are stuck, such as a check that failed again after a fix, or when the work has to leave what the owner approved. Never ask them about a task that already passed, and never only to confirm."
+
+// wholeReviewKey carries the advisors' whole review to the tools that put a
+// study, a design or a plan before the owner.
+type wholeReviewKey struct{}
+
+// adviseOnce gives a whole piece to the advisors once before the owner sees
+// it. It returns what they said, or "" when there are none or they already
+// read this kind of piece since the last approved plan.
+func (m *model) adviseOnce(ctx context.Context, what, body string) string {
+	ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) string)
+	if !ok || m.advised(what) {
+		return ""
+	}
+	said := ask(ctx, what, body)
+	if ctx.Err() != nil {
+		return ""
+	}
+	m.markAdvised(what)
+	return said
+}
+
+func (m *model) advisedPath() string { return filepath.Join(m.stateDir, "start", "advised") }
+
+func (m *model) advised(what string) bool {
+	data, _ := os.ReadFile(m.advisedPath())
+	return slices.Contains(strings.Fields(string(data)), what)
+}
+
+func (m *model) markAdvised(what string) {
+	data, _ := os.ReadFile(m.advisedPath())
+	_ = writeState(m.advisedPath(), append(data, []byte(what+"\n")...), false)
+}
+
+// forgetAdvised lets the advisors be asked about this again.
+func (m *model) forgetAdvised(what string) {
+	data, _ := os.ReadFile(m.advisedPath())
+	kept := slices.DeleteFunc(strings.Fields(string(data)), func(s string) bool { return s == what })
+	_ = writeState(m.advisedPath(), []byte(strings.Join(append(kept, ""), "\n")), false)
+}
+
+// wholeReview asks for a reading of the whole piece, not of one step.
+func wholeReview(what, body, words string) string {
+	question := "What the owner asked for, in their own words:\n" + words + "\n\nThe whole " + what + ":\n" + body + "\n\nThe question to answer:\n"
+	if strings.HasPrefix(what, "correction-") {
+		return "Main wants to mend its own plan, without changing what the owner gets:\n" + body + "\n\nThe question to answer:\nDoes each new check still prove its task's scope at least as strictly as before, and can it pass when run from the project's root folder? Is each added file really needed for that task?"
+	}
+	switch what {
+	case "study":
+		return question + "Is this the right understanding of the owner and of the people who will use it? Say which pains or needs are missing, which facts look wrong or old, what a connected service already gives that this would build again, and what must be asked of the owner before anything is designed."
+	case "design":
+		return question + "Would a real person get through this? Say which screen, state, language or person is missing, what will confuse them, and how the owner will be able to see it running."
+	case "plan":
+		return question + "Will following this plan give the owner all they asked for? Say what is missing against the request, the study and the design. Then read every task: does its file list cover its scope and its check, and can its check pass when run from the project's root folder with only the earlier tasks done?"
+	}
+	return question + "The checks all passed. Compare the finished work with what the owner asked for, and with the approved study, design and plan. Read the files and say what is missing, what is wrong, and what nobody has tried. Name only real gaps, each with the file or screen, in two groups: first what would stop or mislead someone using it, or is missing from what the owner asked for; then, shortly, what is small and can wait. When the first group is empty, say so in one sentence."
+}
+
+// ownerWords are the owner's own messages so far, the newest kept whole first.
+func ownerWords(history []provider.Message, text string) string {
+	words := []string{}
+	if !strings.HasPrefix(text, agent.NotePrefix) && strings.TrimSpace(text) != "" {
+		words = append(words, text)
+	}
+	room := 16<<10 - len(text)
+	for i := len(history) - 1; i >= 0 && room > 0; i-- {
+		message := history[i]
+		if message.Role != "user" || message.Note || strings.TrimSpace(message.Content) == "" {
+			continue
+		}
+		said := capText(message.Content, 4<<10)
+		room -= len(said)
+		words = append(words, said)
+	}
+	slices.Reverse(words)
+	return "- " + strings.Join(words, "\n- ")
+}
+
+// consult asks the named models at once, each read-only and on its own, and
+// returns every answer, a failed one included.
+func (m *model) consult(ctx context.Context, main *agent.Agent, label string, ids []string, question, prefix string, emitRole func(role, model, kind, text string)) string {
+	team := agent.Team{OnJudgeEvent: func(event agent.JudgeEvent) {
+		emitRole(label, event.Model, event.Kind, event.Text)
+	}}
+	for i, id := range ids {
+		advisor := &agent.Agent{Provider: main.Provider, Model: id, Tools: m.reviewTools, ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID,
+			Instructions: main.Instructions + "\n\nYou are a read-only advisor to Main (" + label + "), not Main. Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts. Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed. When you would change nothing, say so in one sentence and name the biggest risk left."}
+		observeOrchestraAgent(advisor, main, fmt.Sprintf("%s%d-", prefix, i+1))
+		team.Judges = append(team.Judges, advisor)
+	}
+	return team.Consult(ctx, nil, question)
 }
 
 func observeOrchestraAgent(child, main *agent.Agent, prefix string) {
 	child.OnResponse, child.OnRecovery, child.OnRetry, child.OnUsage, child.SpendOK, child.TextOnly = main.OnResponse, main.OnRecovery, main.OnRetry, main.OnUsage, main.SpendOK, main.TextOnly
+	child.OnHeard, child.OnReply = main.OnHeard, main.OnReply
 	if main.OnToolCall != nil {
 		child.OnToolCall = func(c provider.ToolCall) { c.ID = prefix + c.ID; main.OnToolCall(c) }
 	}

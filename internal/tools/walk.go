@@ -43,7 +43,7 @@ func (p *Project) projectFiles(ctx context.Context, under string) ([]string, err
 			return nil, err
 		}
 	}
-	return p.withoutIgnored(p.withoutOwnState(files)), nil
+	return p.withoutChats(p.withoutIgnored(p.withoutOwnState(files))), nil
 }
 
 // Files are the project's files, as every tool sees them.
@@ -220,6 +220,9 @@ func generatedPath(name string) bool {
 	}
 	return false
 }
+
+// GeneratedPath reports a file inside a folder that toolchains generate.
+func GeneratedPath(name string) bool { return generatedPath(filepath.ToSlash(name)) }
 
 // skippedDir names the folders no project owns as source: version control,
 // Mr. Code's own folder, dependencies, virtual environments, caches and build

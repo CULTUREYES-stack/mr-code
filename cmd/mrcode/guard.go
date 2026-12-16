@@ -592,6 +592,10 @@ func rulePattern(action, detail string) string {
 			}
 			return p
 		}
+	case normalizeTool(tools.LookAction):
+		// One app: its address, or the project's own pages.
+		where, _, _ := strings.Cut(detail, " · ")
+		return where
 	case "read folder":
 		return strings.TrimPrefix(detail, "Folder: ")
 	case "web":

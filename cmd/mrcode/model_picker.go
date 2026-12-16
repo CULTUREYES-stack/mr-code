@@ -90,13 +90,17 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 		if m.modelPickerStage == 2 && m.pickerAssignment == "" && m.baseURL == openRouterURL {
 			m.modelPickerStage = 0
 			m.catalogAfterConnect = true
-			return m.startConnection("openrouter", key.String() == "ctrl+b")
+			if key.String() == "ctrl+b" {
+				openPage(openRouterKeys)
+			}
+			return m.startConnection("openrouter", true)
 		}
 	case "esc", "ctrl+c":
 		if m.modelPickerStage == 2 && key.String() == "esc" {
 			if m.pickerAssignment != "" {
+				m.modelPickerStage, m.pickerAssignment = 0, ""
 				_, cmd := m.runCommand("/team")
-				return cmd
+				return tea.Batch(cmd, m.input.Focus())
 			}
 			return m.enterPicker(1)
 		}
@@ -219,6 +223,11 @@ func roleName(assignment string) string {
 		return "Coder"
 	case "/advisor":
 		return "advisor"
+	case "/model":
+		return "main role"
+	}
+	if old, ok := strings.CutPrefix(assignment, "/advisor swap "); ok {
+		return "advisor in place of " + old
 	}
 	return strings.TrimPrefix(strings.TrimPrefix(assignment, "/specialist "), "/") + " specialist"
 }

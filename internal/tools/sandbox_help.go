@@ -1,0 +1,88 @@
+package tools
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// toolCache is Mr. Code's own folder for tools that would keep their cache in
+// the home folder, where a command cannot write.
+func toolCache() string {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	dir = filepath.Join(dir, "mrcode", "tools")
+	if os.MkdirAll(filepath.Join(dir, "expo"), 0o700) != nil {
+		return ""
+	}
+	return dir
+}
+
+// storeFolders are where package managers keep what they download, under the
+// home folder. Only the stores: never a folder on PATH.
+var storeFolders = []string{".npm", "Library/pnpm/store", ".local/share/pnpm/store", ".pnpm-store", ".yarn/berry/cache", ".bun/install/cache"}
+
+// sandboxEnv fits a command's environment to its sandbox: tools keep their
+// cache where they can write it, and with the network closed a package manager
+// says so at once instead of trying again for minutes.
+func sandboxEnv(env []string, network bool) []string {
+	add := func(name, value string) {
+		if !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, name+"=") }) {
+			env = append(env, name+"="+value)
+		}
+	}
+	if dir := toolCache(); dir != "" {
+		add("MRCODE_TOOL_CACHE", dir)
+		add("__UNSAFE_EXPO_HOME_DIRECTORY", filepath.Join(dir, "expo"))
+	}
+	if !network {
+		for _, name := range []string{"npm_config_fetch_retries", "pnpm_config_fetch_retries", "YARN_HTTP_RETRY", "CARGO_NET_RETRY", "PIP_RETRIES"} {
+			add(name, "0")
+		}
+	}
+	return env
+}
+
+var (
+	needsNetwork = regexp.MustCompile(`ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|(?i:getaddrinfo|could not resolve host|name resolution|no such host|nodename nor servname|network is unreachable|unable to resolve host)|listen EPERM|connect EPERM|(?i:bind|connect)[^\n]{0,80}(?i:operation not permitted)`)
+	needsBrowser = regexp.MustCompile(`browserType\.launch|ProcessSingleton|(?i:failed to launch the browser)|MachPortRendezvous|crashpad[^\n]{0,80}(?i:not permitted)`)
+	needsWrite   = regexp.MustCompile(`EPERM|EROFS|(?i:operation not permitted|read-only file system)`)
+)
+
+// sandboxBlocked says in plain words when Mr. Code's own sandbox is why a
+// command failed, so nobody looks for the fault in this computer.
+func sandboxBlocked(output string, network bool) string {
+	if needsBrowser.MatchString(output) {
+		return "Mr. Code's own sandbox lets no command start a browser. Nothing is missing or broken on this computer: do not search for another browser. look_at_app opens the app, uses it and shows you the screen; a plan's checks test what runs without a browser."
+	}
+	if !network && needsNetwork.MatchString(output) {
+		return "Mr. Code kept the network closed for this command, and the command needed it. Nothing is missing or broken on this computer. Run it again with network true; the owner sees that on the approval. Never change the code or its tests to get around it."
+	}
+	if needsWrite.MatchString(output) {
+		return "Mr. Code's own sandbox refused a step of this command, not this computer. The file permissions are fine: never change them, and never ask the owner to. A command writes in the project, the temp folders and the package stores. When a tool keeps its cache in the home folder, point its own setting at a folder under $MRCODE_TOOL_CACHE. The project's rules files, its .env files and git's hooks and settings are not changed by a command, and other agents' chats are read only with the owner's yes."
+	}
+	return ""
+}
+
+// envFiles are the project's existing environment files. They hold the
+// owner's keys: a command may read them to run the app, never change them.
+func envFiles(root string) []string {
+	var found []string
+	if root == "" || LaunchFolder(root) {
+		return nil
+	}
+	for _, pattern := range []string{".env*", "*/.env*", "*/*/.env*"} {
+		matches, _ := filepath.Glob(filepath.Join(root, filepath.FromSlash(pattern)))
+		for _, path := range matches {
+			rel, err := filepath.Rel(root, path)
+			if info, statErr := os.Lstat(path); err == nil && statErr == nil && info.Mode().IsRegular() && isSecret(rel) && !inSkippedDir(rel) {
+				found = append(found, path)
+			}
+		}
+	}
+	return found
+}

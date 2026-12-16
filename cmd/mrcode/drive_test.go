@@ -36,6 +36,7 @@ func TestDrivenPlanChecksEveryTaskAtTheEnd(t *testing.T) {
 		// Task 2's check: it passes, task 1 next to it is checked again,
 		// and the final proof runs every check on the same files.
 		call("prove-2", "run_command", `{"command":"git hash-object a.txt"}`),
+		{{TextDelta: "Both files are written. Nobody has opened them yet."}},
 	}}
 	var results []string
 	work := agent.Agent{Provider: p, Tools: registry, OnToolResult: func(c provider.ToolCall, r agent.ToolResult, err error) {
@@ -51,7 +52,7 @@ func TestDrivenPlanChecksEveryTaskAtTheEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	summary, step := m.finishPlan(ctx, j, &turn, &err)
-	if err != nil || step != "close" || !strings.Contains(summary, "2/2 proven · closed") || p.i != 5 {
+	if err != nil || step != "close" || !strings.Contains(summary, "2/2 proven · closed") || p.i != 6 || !turn.Reported || !strings.Contains(turn.AssistantText, "Nobody has opened") {
 		t.Fatalf("whole plan not proven: %s %s calls=%d err=%v; %v", summary, step, p.i, err, results)
 	}
 	if !strings.Contains(results[0], "cannot edit b.txt") {
@@ -152,11 +153,29 @@ func TestAPlanRequestMayAskTheOwnerFirst(t *testing.T) {
 	}
 }
 
+// A question that lists steps is still a question: nothing pushes the model
+// into a plan before the owner answers.
+func TestAQuestionWithAListIsNotForcedIntoAPlan(t *testing.T) {
+	m, _ := workerModel(t, "")
+	p := &scriptProvider{responses: [][]provider.Event{{{TextDelta: "I see two steps:\n- [ ] **1** the server\n- [ ] **2** the screens\nWhich country is this for first?"}}}}
+	registry, _ := agent.NewToolRegistry()
+	m.agent, m.reviewTools = &agent.Agent{Provider: p, Tools: registry}, registry
+	m.runTurn("Plan an app for my mother", "plan")()
+	if result := (<-m.streamQueue).(turnDoneMsg); result.err != nil || p.i != 1 || result.taskStatus != "" {
+		t.Fatalf("the question was talked over: calls=%d, status=%q, err=%v", p.i, result.taskStatus, result.err)
+	}
+}
+
 func TestDraftRecoveryAndPersistence(t *testing.T) {
 	m, _ := workerModel(t, workerBlueprint)
+	propose := func(id, plan string) provider.Event {
+		args, _ := json.Marshal(map[string]string{"plan": plan, "why": "The first plan was too small."})
+		return provider.Event{ToolCalls: []provider.ToolCall{{ID: id, Name: "propose_plan", Arguments: args}}}
+	}
 	p := &scriptProvider{responses: [][]provider.Event{
-		{{TextDelta: "Objective: fix it\n- [ ] **1** fix it\n  check: go test ./..."}},
-		{{TextDelta: sampleDraft}},
+		{propose("a", "Objective: fix it\n- [ ] **1** fix it\n  check: go test ./...")},
+		{propose("b", sampleDraft)},
+		{{TextDelta: "The plan is in the card."}},
 	}}
 	registry, err := agent.NewToolRegistry()
 	if err != nil {
@@ -166,7 +185,7 @@ func TestDraftRecoveryAndPersistence(t *testing.T) {
 	m.reviewTools = registry
 	m.runTurn("Plan the entire change", "plan")()
 	result := (<-m.streamQueue).(turnDoneMsg)
-	if result.err != nil || p.i != 2 || !strings.Contains(result.taskStatus, "Plan drafted") {
+	if result.err != nil || p.i != 3 || !strings.Contains(result.taskStatus, "Plan drafted") {
 		t.Fatalf("the planner did not correct and save the draft: calls=%d, status=%q, err=%v", p.i, result.taskStatus, result.err)
 	}
 	card, err := m.buildSpecCard()
@@ -196,7 +215,7 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, _ := json.Marshal(map[string]string{"plan": fullPlan("- [ ] **1** Write the note\n  touches: note.txt\n  scope: Create the note.\n  check: git hash-object note.txt\n")})
+	plan, _ := json.Marshal(map[string]string{"plan": fullPlan("- [ ] **1** Write the note\n  touches: note.txt\n  scope: Create the note.\n  check: git hash-object note.txt\n"), "straight": "a one-line note"})
 	script := &scriptProvider{responses: [][]provider.Event{
 		{{TextDelta: "Would you like me to draft a blueprint?"}},
 		{{ToolCalls: []provider.ToolCall{{ID: "plan", Name: "propose_plan", Arguments: plan}}}},
@@ -392,44 +411,86 @@ func TestLockedBlueprintWithoutTasksStaysOpenAndAllowsDirectOrders(t *testing.T)
 	}
 }
 
-// With advisors set, Main's edit for a task waits until they were asked;
-// their answer reaches Main, and only the check earns proof.
-func TestAdvisorsAreAskedBeforeTheEditAndOnlyTheCheckEarnsProof(t *testing.T) {
+// Advisors read the whole: Main edits without asking them about a task, they
+// are asked once when every check has passed, and what they find reaches the
+// closing report.
+func TestAdvisorsReadTheWholeAtTheEndAndNeverEachTask(t *testing.T) {
 	m, root := workerModel(t, strings.ReplaceAll(strings.SplitN(workerBlueprint, "- [ ] **2**", 2)[0], "git hash-object a.txt", holdsCorrected))
 	m.project.ApproveCommand = approveAll
-	registry, err := agent.NewToolRegistry(m.project.Tools()...)
+	registry, err := agent.NewToolRegistry(append(m.project.Tools(), m.keepNoteTool())...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fix := provider.Event{ToolCalls: []provider.ToolCall{{ID: "fix", Name: "write_file", Arguments: []byte(`{"path":"a.txt","content":"corrected\n"}`)}}}
 	p := &scriptProvider{responses: [][]provider.Event{
-		{fix},
-		{{ToolCalls: []provider.ToolCall{{ID: "ask", Name: "consult_specialist", Arguments: []byte(`{"role":"advisors","question":"what does task 1 need?"}`)}}}},
-		{{TextDelta: "the file has the wrong content"}},
-		{fix},
+		{{ToolCalls: []provider.ToolCall{{ID: "note", Name: "keep_note", Arguments: []byte(`{"note":"The name is English only."}`)}}}},
+		{{ToolCalls: []provider.ToolCall{{ID: "fix", Name: "write_file", Arguments: []byte(`{"path":"a.txt","content":"corrected\n"}`)}}}},
 		{{TextDelta: "Task 1 is done."}},
+		{{TextDelta: "nothing opens the file"}},
+		{{TextDelta: "a.txt is corrected. Nobody has opened it yet."}},
 	}}
 	m.judgeModels, m.reviewTools = []string{"advisor"}, registry
 	work := agent.Agent{Provider: p, Model: "worker", Tools: registry}
-	plan := m.readSpec()
-	m.drivePlan(&work, plan)
-	var advised bool
-	_, err = m.runOrchestra(context.Background(), &work, nil, "finish the job", func(event agent.JudgeEvent) {
-		if event.Kind == "say" {
-			advised = true
-			board, err := m.evaluateSpec(context.Background(), plan)
-			if err != nil || !board.Pending || board.Proven != 0 {
-				t.Fatalf("the task earned proof before review: %+v, %v", board, err)
+	j, err := m.loadJob()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.drivePlan(&work, j.Spec)
+	asked := 0
+	turn, err := m.runOrchestra(context.Background(), &work, nil, "finish the job", func(event agent.JudgeEvent) {
+		if event.Kind == "start" {
+			asked++
+			board, err := m.evaluateSpec(context.Background(), j.Spec)
+			if err != nil || board.Pending || !strings.Contains(event.Text, "finish the job") {
+				t.Fatalf("the advisors were asked before the whole was proven: %+v, %v\n%s", board, err, event.Text)
 			}
 		}
 	})
-	if err != nil || !advised {
-		t.Fatalf("the advisor was not heard: advised=%v, err=%v", advised, err)
+	if err != nil || asked != 1 || !turn.Reported {
+		t.Fatalf("asked=%d reported=%v err=%v", asked, turn.Reported, err)
 	}
-	board, err := m.evaluateSpec(context.Background(), plan)
+	var sent strings.Builder
+	for _, message := range turn.Messages {
+		sent.WriteString(message.Content)
+	}
+	for _, want := range []string{"nothing opens the file", "The name is English only."} {
+		if !strings.Contains(sent.String(), want) {
+			t.Fatalf("the closing report was asked for without %q", want)
+		}
+	}
+	summary, _ := m.finishPlan(context.Background(), j, &turn, &err)
 	data, readErr := os.ReadFile(filepath.Join(root, "a.txt"))
-	if err != nil || readErr != nil || board.Pending || board.Proven != 1 || string(data) != "corrected\n" {
-		t.Fatalf("the worker did not fix and recheck the task: %+v, %v, %q, %v", board, err, data, readErr)
+	if err != nil || readErr != nil || !strings.Contains(summary, "1/1 proven · closed") || string(data) != "corrected\n" {
+		t.Fatalf("the task was not proven and closed: %s, %q, %v %v", summary, data, err, readErr)
+	}
+}
+
+// The advisors read the whole plan once, before the owner sees it.
+func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	if err := m.closePlan("test"); err != nil {
+		t.Fatal(err)
+	}
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	asked := 0
+	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(_ context.Context, what, body string) string {
+		asked++
+		return "task 1 cannot be seen by the owner"
+	})
+	tool := m.proposePlanTool(func(int) {})
+	args, _ := json.Marshal(map[string]string{"plan": sampleDraft, "straight": "a small change"})
+	first, err := tool.Call(ctx, args)
+	if err != nil || !strings.Contains(first.Content, "cannot be seen by the owner") {
+		t.Fatalf("%+v %v", first, err)
+	}
+	if _, waiting := m.waitingDraft(); waiting {
+		t.Fatal("the owner was shown a plan the advisors had not read")
+	}
+	second, err := tool.Call(ctx, args)
+	if err != nil || second.IsError || asked != 1 {
+		t.Fatalf("asked=%d %+v %v", asked, second, err)
+	}
+	if _, waiting := m.waitingDraft(); !waiting {
+		t.Fatal("the plan does not wait for the owner")
 	}
 }
 
@@ -456,6 +517,9 @@ func TestManualAndModelUseSameProofRules(t *testing.T) {
 						{{ToolCalls: []provider.ToolCall{{ID: "proof", Name: "run_command", Arguments: args}}}},
 						{{TextDelta: "NEEDS_OWNER: This check needs a decision."}},
 					}}
+					if wantPass {
+						p.responses[1] = []provider.Event{{TextDelta: "The greeting is in a.txt."}}
+					}
 					work := &agent.Agent{Provider: p, Tools: registry}
 					m.drivePlan(work, m.readSpec())
 					turn, err := work.RunTurn(context.Background(), nil, "prove the check")
@@ -555,6 +619,7 @@ func TestMrCodeRunsTheCheckWhenTheModelSaysDone(t *testing.T) {
 		{{TextDelta: "Done, really."}},
 		{{ToolCalls: []provider.ToolCall{{ID: "w", Name: "write_file", Arguments: []byte(`{"path":"b.txt","content":"b"}`)}}}},
 		{{TextDelta: "Now it is done."}},
+		{{TextDelta: "b.txt holds b."}},
 	}}
 	m.project.ApproveCommand = approveAll
 	work := agent.Agent{Provider: p, Tools: registry}
@@ -605,6 +670,7 @@ func TestALaterTaskCanMendAnEarlierCheck(t *testing.T) {
 		write("a.txt", "y"), done, // try 2: set aside
 		write("b.txt", "b"), done, // task 2 built
 		write("c.txt", "c"), done, // task 3 built, then the final proof
+		{{TextDelta: "All three files are there."}},
 	}}
 	m.project.ApproveCommand = approveAll
 	work := agent.Agent{Provider: p, Tools: registry}
@@ -613,7 +679,7 @@ func TestALaterTaskCanMendAnEarlierCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	board, err := m.evaluateSpec(context.Background(), m.readSpec())
-	if err != nil || board.Pending || board.Proven != 3 || p.i != 8 {
+	if err != nil || board.Pending || board.Proven != 3 || p.i != 9 {
 		t.Fatalf("calls=%d board=%s\n%s %v", p.i, board.Summary(), board.Details, err)
 	}
 	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {

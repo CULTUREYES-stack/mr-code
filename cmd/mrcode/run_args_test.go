@@ -157,8 +157,8 @@ func TestRunFlagsComeInAnyOrder(t *testing.T) {
 func TestHeadlessStreamsFinish(t *testing.T) {
 	thinking := func(n int) []frame {
 		var frames []frame
-		for range n {
-			frames = append(frames, delta(frame{"reasoning_content": "PONDER "}, ""))
+		for i := range n {
+			frames = append(frames, delta(frame{"reasoning_content": fmt.Sprintf("PONDER %d ", i)}, ""))
 		}
 		return frames
 	}
@@ -282,7 +282,7 @@ func TestHeadlessPendingDraft(t *testing.T) {
 			case strings.Contains(body, "Plan saved with"):
 				return saysText("I drafted it.")
 			}
-			return callsTool("p", "propose_plan", frame{"plan": plan})
+			return callsTool("p", "propose_plan", frame{"plan": plan, "straight": "a one-file change"})
 		})
 		root := t.TempDir()
 		if out := runProgram(t, root, model, nil, "run", "make a file"); out.code != 4 {

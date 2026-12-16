@@ -12,6 +12,7 @@ import (
 	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 	"golang.org/x/term"
 )
@@ -120,4 +121,23 @@ func dropColors(s string) string {
 		}
 		return "\x1b[" + strings.Join(kept, ";") + "m"
 	})
+}
+
+// controls are the characters that move the cursor or scroll the terminal.
+// None of them may reach the screen: they shift rows and leave old ones behind.
+var controls = strings.NewReplacer("\r", "", "\b", "", "\v", "", "\f", "", "\a", "", "\x00", "", "\x7f", "", "\u0085", "")
+
+// plainText makes live text safe to show: no colors or cursor moves, and a
+// line that a program redraws in place (a progress bar) shows its last state.
+func plainText(s string) string {
+	s = strings.ReplaceAll(ansi.Strip(s), "\r\n", "\n")
+	if strings.Contains(s, "\r") {
+		lines := strings.Split(s, "\n")
+		for i, line := range lines {
+			line = strings.TrimRight(line, "\r")
+			lines[i] = line[strings.LastIndex(line, "\r")+1:]
+		}
+		s = strings.Join(lines, "\n")
+	}
+	return controls.Replace(s)
 }

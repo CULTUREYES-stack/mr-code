@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -163,8 +164,14 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 		return m.handleAdvisor(command, text, parts)
 	case "mode":
 		return m.handleMode(parts)
-	case "work", "goal", "discuss", "plan", "btw":
+	case "work", "goal", "discuss", "plan":
 		return m.runTaskCommand(command, text)
+	case "btw":
+		if m.client == nil || m.modelName == "" {
+			m.addBlock("notice", "Connect a model first", "/btw needs a model: /connect, then /model.")
+			return m, nil
+		}
+		return m, m.askSide(strings.TrimSpace(strings.TrimPrefix(text, "/btw")))
 	case "proof", "tasks", "fresh":
 		return m.handleProof(command, text)
 	case "review":
@@ -419,7 +426,7 @@ func (m *model) handleResume(command string, parts []string) (*model, tea.Cmd) {
 		return m, nil
 	}
 	sessions, err := m.savedSessions()
-	if err != nil || len(sessions) == 0 {
+	if err != nil || len(sessions) == 0 && len(everyProject()) == 0 {
 		body := "Your conversations will appear here after you send a message."
 		if err != nil {
 			body = err.Error()
@@ -496,23 +503,42 @@ func (m *model) handleHandoffImport(command, text string) (*model, tea.Cmd) {
 		configDir, _ := os.UserConfigDir()
 		var found []string
 		if !m.launch {
-			for _, rel := range tools.RulesFiles(m.root) {
-				found = append(found, rel+": read as information; each plan quotes the rules you agree to")
+			for _, rel := range tools.OtherRules(m.root) {
+				found = append(found, rel+": another agent's file, read as notes; each plan quotes the rules you agree to")
 			}
 		}
 		if servers := discoverMCP(m.root, home, configDir); len(servers) > 0 {
-			found = append(found, fmt.Sprintf("%d MCP servers from other agents' settings: /mcps connects them", len(servers)))
+			from := map[string]int{}
+			for _, server := range servers {
+				switch {
+				case server.plugin != "":
+					from["from the plugins you installed"]++
+				case inside(m.root, server.source) && !m.launch:
+					from["from this project's own settings"]++
+				default:
+					from["from other agents' settings on this computer"]++
+				}
+			}
+			found = append(found, "MCP servers · "+countsLine(from)+". None is connected by itself: /mcp connects the ones you pick")
 		}
 		if paths, done, err := m.findSkills(); err == nil {
 			if len(paths) > 0 {
-				found = append(found, fmt.Sprintf("%d skills from other agents' folders: the model loads them when a task calls for it", len(paths)))
+				from := map[string]int{}
+				for _, location := range paths {
+					if location.plugin != "" {
+						from["from the plugins you installed"]++
+					} else {
+						from["· "+strings.ToLower(skillGroup(location, nil)[:1])+skillGroup(location, nil)[1:]]++
+					}
+				}
+				found = append(found, "Skills · "+countsLine(from)+". The model loads one when a task calls for it")
 			}
 			done()
 		}
 		if len(found) == 0 {
-			found = append(found, "Nothing from other agents found here.")
+			found = append(found, "Nothing found here yet.")
 		}
-		m.addBlock("notice", "From other agents", strings.Join(found, "\n")+"\n\nNothing needs copying. /import <file> opens a Mr. Code handoff file.")
+		m.addBlock("notice", "What Mr. Code can already use here", strings.Join(found, "\n")+"\n\nNothing is copied: each is used where it is. /import <file> opens a Mr. Code handoff file.")
 		return m, nil
 	}
 	body, err := m.importHandoff(arg)
@@ -902,7 +928,7 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 		return m, nil
 	}
 	if command == "team" {
-		if len(parts) == 1 && m.client != nil && !m.busy && !m.working {
+		if len(parts) == 1 && m.client != nil {
 			m.teamMenu()
 			return m, nil
 		}
@@ -914,7 +940,7 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 			msg += "\nSpecialist " + name + ": " + m.specialists[name]
 		}
 		if len(m.judgeModels) == 0 {
-			msg += "\nNo advisors. Add one with /advisor <model-id>: Main then asks it about each task before the edit or the Coder's brief, and after the Coder's work."
+			msg += "\nNo advisors. Add one with /advisor <model-id>: it reads the whole study, design and plan before you do, and the finished work before it is called finished."
 		} else {
 			for _, j := range m.judgeModels {
 				msg += "\nAdvisor: " + j
@@ -942,6 +968,35 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 		}
 		return m, nil
 	}
+	if (parts[1] == "remove" || parts[1] == "swap") && len(parts) > 2 {
+		at := slices.Index(m.judgeModels, parts[2])
+		if at < 0 {
+			m.addBlock("notice", "Advisor", parts[2]+" is not an advisor.")
+			return m, nil
+		}
+		if parts[1] == "swap" && len(parts) == 3 {
+			return m, m.pickModelFor("/advisor swap " + parts[2])
+		}
+		// A new list each time: the team may be reading the old one.
+		previous, next := m.judgeModels, slices.Delete(slices.Clone(m.judgeModels), at, at+1)
+		said := "Removed " + parts[2] + "."
+		if parts[1] == "swap" {
+			if parts[3] == m.modelName || slices.Contains(next, parts[3]) {
+				m.addBlock("notice", "Advisor", parts[3]+" is already on the team.")
+				return m, nil
+			}
+			next = slices.Insert(next, at, parts[3])
+			said = parts[3] + " takes the place of " + parts[2] + "."
+		}
+		m.judgeModels = next
+		if err := m.saveProvider(); err != nil {
+			m.judgeModels = previous
+			m.addBlock("notice", "Advisor", err.Error())
+			return m, nil
+		}
+		m.addBlock("notice", "Advisor", said+" It holds from the next question to the advisors.")
+		return m, nil
+	}
 	modelID := strings.Join(parts[1:], " ")
 	if m.modelName == "" {
 		m.addBlock("notice", "Advisor", "Choose the main model first with /model <id>.")
@@ -958,7 +1013,7 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 		}
 	}
 	previous := m.judgeModels
-	m.judgeModels = append(m.judgeModels, modelID)
+	m.judgeModels = append(slices.Clone(m.judgeModels), modelID)
 	if err := m.saveProvider(); err != nil {
 		m.judgeModels = previous
 		m.addBlock("notice", "Advisor", err.Error())
@@ -1012,6 +1067,9 @@ func (m *model) handleProof(command, text string) (*model, tea.Cmd) {
 	}
 	m.board = board
 	body := strings.TrimSpace(board.Summary() + "\n\n" + board.Details)
+	if notes, _ := os.ReadFile(filepath.Join(m.stateDir, "jobs", m.sessionPlan, "notes")); len(notes) > 0 {
+		body += "\n\nKept for the end:\n" + strings.TrimSpace(string(notes))
+	}
 	if command != "fresh" {
 		m.addBlock("notice", "Proof", body)
 		return m, nil
@@ -1081,6 +1139,9 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 		var body []byte
 		if file == "draft" {
 			names = []string{"Reviewed draft"}
+			if m.planReviewReady() && m.specCard.Kind != "" {
+				return m, m.approvePlanCard(false)
+			}
 			if !m.planReviewReady() {
 				err = errors.New("review this conversation's draft with /plan review first")
 			} else {
@@ -1184,17 +1245,17 @@ func (m *model) handleConnect(parts []string) (*model, tea.Cmd) {
 		m.waitsForWork("connect")
 		return m, nil
 	}
-	kind, browser := "custom", false
+	kind := "custom"
 	if len(parts) > 1 {
 		kind = strings.ToLower(parts[1])
 	}
 	if len(parts) == 3 && kind == "openrouter" && parts[2] == "browser" {
-		browser = true
+		openPage(openRouterKeys)
 	} else if len(parts) > 2 {
 		m.addBlock("notice", "Providers", "Use /providers to see supported shortcuts.")
 		return m, nil
 	}
-	return m, m.startConnection(kind, browser)
+	return m, m.startConnection(kind, true)
 }
 
 // handleRemember handles /remember.
@@ -1238,6 +1299,9 @@ func (m *model) handleStatus() (*model, tea.Cmd) {
 			cost += " (estimated from the price list)"
 		}
 		usage += " · spent " + cost
+	}
+	if models := m.spend.perModel(); models != "" {
+		usage += "\nCost of each model in this chat:\n" + models
 	}
 	if m.cachedPromptTokens > 0 || m.cacheWriteTokens > 0 {
 		usage += fmt.Sprintf("\nPrompt cache: %d tokens read · %d written this run", m.cachedPromptTokens, m.cacheWriteTokens)
@@ -1362,6 +1426,11 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 		m.addBlock("notice", "Plan", err.Error())
 		return m, nil
 	}
+	// Closing it as it is also answers a change that was waiting for a yes.
+	if err := os.Remove(m.sessionPath + ".draft.md"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		m.addBlock("notice", "Plan", err.Error())
+	}
+	m.draftReady, m.specReview, m.specCard = false, false, nil
 	m.addBlock("notice", "Plan closed", "Filed with its proof and your judgment. Describe the next work whenever you like.")
 	return m, nil
 }
@@ -1370,14 +1439,24 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 // first time.
 const howItWorks = `How it works
   1. Talk in your own words. Mr. Code reads the project and answers.
-  2. Ask for something small (move, delete, fix a line, look something up) and it is done. Ask for something to build and Mr. Code drafts a plan with tasks and a check for each.
-  3. The plan opens in its card: approve it, or say what to change. The work starts; tasks tick off as their checks pass.
+  2. Ask for something small (move, delete, fix a line, look something up) and it is done. Ask for something to build and Mr. Code says back what it understood, studies it and talks it through with you, draws the map and design, and only then writes a plan with tasks and a check for each.
+  3. The study, the design and the plan each open in a card: approve it, or say what to change. /plan skip goes straight to the plan. After the plan, the work starts; tasks tick off as their checks pass.
   4. When every check passes together, the plan is proven and closed.
   Type while it works: your message reaches it at the next step.
   Esc stops at any time. /work continues; -c (or /resume) picks up where you left off.
 
 Subagents
   Mr. Code works as one team on the same plan: Main talks with you and leads;
-  advisors (/advisor) are asked before Main hands work over or accepts it;
+  advisors (/advisor) read the whole study, design and plan before you do, and
+  the finished work before it is called finished;
   a Coder (/orchestra) writes the code Main briefs; specialists (/specialist)
   answer what Main asks them. /team shows who is set. With none set, Main does it all.`
+
+// countsLine writes counts by where things come from, the largest first.
+func countsLine(from map[string]int) string {
+	names := slices.SortedFunc(maps.Keys(from), func(a, b string) int { return cmp.Or(from[b]-from[a], strings.Compare(a, b)) })
+	for i, name := range names {
+		names[i] = fmt.Sprintf("%d %s", from[name], strings.TrimPrefix(name, "· "))
+	}
+	return strings.Join(names, ", ")
+}

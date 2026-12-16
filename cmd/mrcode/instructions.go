@@ -29,7 +29,7 @@ func (m *model) handleInstructions(parts []string) (*model, tea.Cmd) {
 		}
 		if m.instructionDeletePending != key {
 			m.instructionDeletePending = ""
-			m.addBlock("notice", "Instructions kept", "Nothing was removed. Start again with /instructions remove <shared|AGENTS.md|CLAUDE.md|GEMINI.md>.")
+			m.addBlock("notice", "Instructions kept", "Nothing was removed. Start again with /instructions remove <shared|MRCODE.md>.")
 			return m, nil
 		}
 		m.instructionDeletePending = ""
@@ -62,6 +62,9 @@ func (m *model) instructionReport() string {
 	} else {
 		lines = append(lines, "Yours for every project · none yet · "+shared)
 	}
+	if m.launch {
+		return strings.Join(append(lines, "No project is open. Open one to see its rules."), "\n")
+	}
 	found := false
 	for _, name := range tools.RulesFiles(m.root) {
 		path := filepath.Join(m.root, filepath.FromSlash(name))
@@ -69,18 +72,18 @@ func (m *model) instructionReport() string {
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		found = true
-		status := "read as information; a plan quotes the rules you agree to"
+		status := "another agent's file · read as notes; a plan quotes the rules you agree to"
+		if tools.IsOwnRules(name) {
+			found, status = true, "this project's rules · followed in every step"
+		}
 		switch {
-		case m.launch:
-			status = "home folder; never loaded as a project's rules"
 		case !m.projectTrusted:
 			status = "not loaded until the project is trusted (/trust)"
 		}
 		lines = append(lines, fmt.Sprintf("This project · %s · %s · %d KiB", status, path, (info.Size()+1023)/1024))
 	}
 	if !found {
-		lines = append(lines, "This project · no AGENTS.md, CLAUDE.md or GEMINI.md")
+		lines = append(lines, "This project · no rules of its own yet · tell Mr. Code a rule and it writes MRCODE.md, after your yes")
 	}
 	if notes := m.projectNotes(); notes != "" {
 		lines = append(lines, fmt.Sprintf("Your notes for this project · loaded · /memory · %d lines", strings.Count(notes, "\n")+1))
@@ -119,8 +122,8 @@ func (m *model) removeInstruction(key string) error {
 		}
 		return nil
 	}
-	if key != "AGENTS.md" && key != "CLAUDE.md" && key != "GEMINI.md" {
-		return errors.New("choose shared, AGENTS.md, CLAUDE.md, or GEMINI.md")
+	if key != tools.OwnRules {
+		return errors.New("choose shared or MRCODE.md; the files of other agents are theirs, and yours to remove")
 	}
 	if !m.projectTrusted {
 		return errors.New("trust this project before managing its instructions")

@@ -39,7 +39,21 @@ type mcpEntry struct {
 	name, detail    string
 	connected, auth bool
 	tools           int
+	// group is where it comes from; saved means Mr. Code already knows how to
+	// start it; everywhere means it starts in every project.
+	group             string
+	saved, everywhere bool
 }
+
+// The headings of the server list, in order; plugin servers follow "found".
+const (
+	groupConnected = "Connected"
+	groupSaved     = "Saved · one pick connects it"
+	groupProject   = "In this project's own settings"
+	groupComputer  = "Other agents on this computer"
+	groupPlugins   = "From your plugins · "
+	groupPreset    = "Known servers, ready to connect"
+)
 
 func (m *model) mcpEntries() ([]mcpEntry, error) {
 	home, _ := os.UserHomeDir()
@@ -51,44 +65,77 @@ func (m *model) mcpEntries() ([]mcpEntry, error) {
 	}
 	var entries []mcpEntry
 	seen := map[string]bool{}
+	add := func(entry mcpEntry) {
+		seen[entry.name] = true
+		if server, ok := m.mcpClients[entry.name]; ok {
+			entry.connected, entry.tools, entry.group = true, len(server.tools), groupConnected
+			entry.detail = "connected · " + tasksWordAs(entry.tools, "tool")
+		}
+		if entry.everywhere {
+			entry.detail += " · starts in every project"
+		}
+		entries = append(entries, entry)
+	}
+	shared := sharedMCP()
 	for _, file := range files {
 		name := strings.TrimSuffix(file.Name(), ".json")
 		if !mcpAlias.MatchString(name) || !file.Type().IsRegular() || !strings.HasSuffix(file.Name(), ".json") {
 			continue
 		}
-		seen[name] = true
-		entry := mcpEntry{name: name, detail: "saved · not connected"}
-		if server, ok := m.mcpClients[name]; ok {
-			entry.connected, entry.tools = true, len(server.tools)
-		}
-		entries = append(entries, entry)
+		add(mcpEntry{name: name, detail: "saved here · not connected", group: groupSaved, saved: true, everywhere: shared[name].Everywhere})
 	}
+	for name, profile := range shared {
+		if !seen[name] {
+			add(mcpEntry{name: name, detail: "connected before in another project · not connected here", group: groupSaved, saved: true, everywhere: profile.Everywhere})
+		}
+	}
+	var categories map[string]string
 	for name, server := range discovered {
 		if seen[name] {
 			continue
 		}
-		seen[name] = true
-		entry := mcpEntry{name: name, detail: "found in " + server.source, auth: server.authRequired}
+		entry := mcpEntry{name: name, detail: "found in " + server.source, group: groupComputer, auth: server.authRequired}
+		if inside(m.root, server.source) && !m.launch {
+			entry.group = groupProject
+		}
 		if server.plugin != "" {
-			entry.detail = "comes with the plugin " + server.plugin
+			if categories == nil {
+				categories = map[string]string{}
+				state := loadPlugins(configDir)
+				groups := pluginGroups(state)
+				for _, p := range state.Installed {
+					categories[p.Name] = groups[p.Name+"@"+p.Marketplace]
+				}
+			}
+			group := categories[server.plugin]
+			if group == "" {
+				group = otherGroup
+			}
+			entry.detail, entry.group = "comes with the plugin "+server.plugin, groupPlugins+group
 		}
-		if client, ok := m.mcpClients[name]; ok {
-			entry.connected, entry.tools = true, len(client.tools)
-		}
-		entries = append(entries, entry)
+		add(entry)
 	}
 	for _, preset := range mcpPresets {
-		if seen[preset.Name] {
-			continue
-		}
-		entries = append(entries, mcpEntry{name: preset.Name, detail: "ready to connect · " + preset.Description})
-	}
-	for i := range entries {
-		if entries[i].connected {
-			entries[i].detail = "connected · " + tasksWordAs(entries[i].tools, "tool")
+		if !seen[preset.Name] {
+			add(mcpEntry{name: preset.Name, detail: preset.Description, group: groupPreset})
 		}
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
+	rank := func(group string) int {
+		if strings.HasPrefix(group, groupPlugins) {
+			return 5
+		}
+		return slices.Index([]string{groupConnected, groupSaved, groupProject, groupComputer, groupPreset}, group)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if rank(a.group) != rank(b.group) {
+			return rank(a.group) < rank(b.group)
+		}
+		if a.group != b.group {
+			return !strings.HasSuffix(a.group, otherGroup) && (strings.HasSuffix(b.group, otherGroup) || a.group < b.group)
+		}
+		return a.name < b.name
+	})
 	return entries, nil
 }
 
@@ -112,7 +159,13 @@ func (m *model) mcpMenu() {
 	}
 	for _, e := range entries {
 		entry := e
-		items = append(items, menuItem{label: entry.name, detail: entry.detail, pick: func(m *model) tea.Cmd { m.mcpServerMenu(entry); return nil }})
+		state := "available"
+		if entry.connected {
+			state = "connected"
+		} else if entry.saved {
+			state = "installed"
+		}
+		items = append(items, menuItem{label: entry.name, detail: entry.detail, group: entry.group, state: state, pick: func(m *model) tea.Cmd { m.mcpServerMenu(entry); return nil }})
 	}
 	m.openMenu("MCP servers", items)
 }
@@ -135,6 +188,13 @@ func (m *model) mcpServerMenu(entry mcpEntry) {
 		if entry.auth {
 			items = append(items, menuItem{label: "Use a token instead…", detail: "the name of an environment variable that holds it", pick: typeCommand("/mcp auth " + name + " ")})
 		}
+	}
+	if entry.saved || entry.connected {
+		choice := menuItem{label: "Start it in every project", detail: "it is ready wherever you work; now only where you connect it", pick: runChoice("/mcp everywhere " + name)}
+		if entry.everywhere {
+			choice = menuItem{label: "Start it only where I connect it", detail: "now it starts in every project", pick: runChoice("/mcp here " + name)}
+		}
+		items = append(items, choice)
 	}
 	m.openMenu(name, items)
 }
@@ -174,14 +234,19 @@ func (m *model) skillsMenu() {
 	if n := len(m.activeSkills); n > 0 {
 		items = append(items, menuItem{label: "Turn off the skills you turned on", detail: tasksWordAs(n, "skill") + " on for this session", pick: runChoice("/skills off")})
 	}
-	names := make([]string, 0, len(paths))
-	for name := range paths {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, n := range names {
-		name, source := n, paths[n].source
-		items = append(items, menuItem{label: name, detail: source, pick: func(m *model) tea.Cmd {
+	state := loadPlugins(pluginConfigDir())
+	groups := pluginGroups(state)
+	var all []menuItem
+	for n, location := range paths {
+		name, source, label := n, location.source, location.source
+		if location.plugin != "" {
+			label = "plugin " + pluginLabel(source)
+		}
+		mark := "installed"
+		if slices.Contains(m.activeSkills, name) {
+			mark, label = "connected", "on for this session · "+label
+		}
+		all = append(all, menuItem{label: name, detail: label, group: skillGroup(location, groups), state: mark, pick: func(m *model) tea.Cmd {
 			m.openMenu(name, []menuItem{
 				{label: "Turn it on for this session", detail: "otherwise the model loads it itself when a task calls for it", pick: runChoice("/skills use " + name)},
 				{label: "Read it", detail: source, pick: runChoice("/skills show " + name)},
@@ -189,8 +254,29 @@ func (m *model) skillsMenu() {
 			return nil
 		}})
 	}
+	sortGroups(all)
 	items = append(items, menuItem{label: "Get more skills…", detail: "install plugins from a marketplace", pick: func(m *model) tea.Cmd { m.pluginsMenu(); return nil }})
-	m.openMenu("Skills", items)
+	m.byGroup("Skills", items, all, "skill")
+}
+
+// skillGroup is the heading a skill stands under: where it lives, or what its
+// plugin is for.
+func skillGroup(location skillLocation, plugins map[string]string) string {
+	if location.plugin != "" {
+		if group := plugins[strings.TrimPrefix(location.source, "plugin ")]; group != "" {
+			return group
+		}
+		return otherGroup
+	}
+	agentName := strings.TrimPrefix(strings.TrimPrefix(location.source, "project"), "device")
+	where := "On this computer"
+	if strings.HasPrefix(location.source, "project") {
+		where = "In this project"
+	}
+	if agentName = strings.TrimSpace(agentName); agentName != "" {
+		where += " · " + agentName
+	}
+	return where
 }
 
 // resumeMenu lists the project's chats, newest first: Enter opens one.
@@ -206,7 +292,7 @@ func (m *model) resumeMenu(sessions []savedSession) {
 		if filepath.Base(m.sessionPath) == session.id+".json" {
 			detail += " · this chat"
 		}
-		items = append(items, menuItem{label: label, detail: detail, pick: func(m *model) tea.Cmd {
+		items = append(items, menuItem{label: label, detail: detail, group: "This project", pick: func(m *model) tea.Cmd {
 			if m.busy || m.working {
 				m.waitsForWork("resume")
 				return nil
@@ -217,7 +303,32 @@ func (m *model) resumeMenu(sessions []savedSession) {
 			return nil
 		}})
 	}
-	items = append(items, menuItem{label: "Remove a chat…", detail: "the project's files and plan stay", pick: func(m *model) tea.Cmd {
+	var all []menuItem
+	for _, p := range everyProject() {
+		if p.box == m.stateDir {
+			continue
+		}
+		project := p
+		detail := tasksWordAs(project.chats, "chat") + " · last used " + project.used.Format("2 Jan") + " · " + project.folder
+		if project.gone {
+			detail = tasksWordAs(project.chats, "chat") + " · its folder was moved or removed: " + project.folder
+		}
+		items = append(items, menuItem{label: filepath.Base(project.folder), detail: detail, group: "Other projects", pick: func(m *model) tea.Cmd {
+			m.otherChatsMenu(project)
+			return nil
+		}})
+		there := &model{stateDir: project.box}
+		if chats, err := there.savedSessions(); err == nil {
+			for _, chat := range chats {
+				all = append(all, m.otherChat(project, chat, filepath.Base(project.folder)))
+			}
+		}
+	}
+	if len(sessions) == 0 {
+		m.openMenu("Resume a chat", items).all = all
+		return
+	}
+	items = append(items, menuItem{label: "Remove a chat…", group: "Manage", detail: "the project's files and plan stay", pick: func(m *model) tea.Cmd {
 		var remove []menuItem
 		for _, s := range sessions {
 			session := s
@@ -236,7 +347,7 @@ func (m *model) resumeMenu(sessions []savedSession) {
 		m.openMenu("Remove a chat", remove)
 		return nil
 	}})
-	m.openMenu("Resume a chat", items)
+	m.openMenu("Resume a chat", items).all = all
 }
 
 // teamMenu lists the team's roles; picking one chooses its model.
@@ -258,8 +369,22 @@ func (m *model) teamMenu() {
 	items := []menuItem{
 		{label: "Main", detail: m.modelName, pick: choose("/model")},
 		{label: "Coder", detail: coder, pick: choose("/orchestra")},
-		{label: "Add advisor", detail: strings.Join(m.judgeModels, ", "), pick: choose("/advisor")},
 	}
+	for _, id := range m.judgeModels {
+		advisor := id
+		detail := advisor
+		if spent := m.spend.byModel(advisor); spent > 0 {
+			detail += " · " + money(spent) + " in this chat"
+		}
+		items = append(items, menuItem{label: "Advisor", detail: detail, pick: func(m *model) tea.Cmd {
+			m.openMenu("Advisor "+advisor, []menuItem{
+				{label: "Swap it for another model", pick: choose("/advisor swap " + advisor)},
+				{label: "Remove it", detail: "the others stay", pick: then("/advisor remove " + advisor)},
+			}).back = func(m *model) { m.teamMenu() }
+			return nil
+		}})
+	}
+	items = append(items, menuItem{label: "Add an advisor", detail: "reads the whole at the start and at the end, changes nothing", pick: choose("/advisor")})
 	for _, name := range slices.Sorted(maps.Keys(m.specialists)) {
 		items = append(items, menuItem{label: "Specialist " + name, detail: m.specialists[name], pick: choose("/specialist " + name)})
 	}
@@ -270,7 +395,7 @@ func (m *model) teamMenu() {
 		items = append(items, menuItem{label: "Clear advisors", detail: "remove advisor assignments", pick: then("/advisor off")})
 	}
 	if m.coderModel != "" || len(m.judgeModels) > 0 || len(m.specialists) > 0 {
-		items = append(items, menuItem{label: "Work alone", detail: m.modelName + " does everything, no team", pick: choose("/team solo")})
+		items = append(items, menuItem{label: "Work alone", detail: m.modelName + " does everything, no team", pick: then("/team solo")})
 	}
 	m.openMenu("Team", items)
 }

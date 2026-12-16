@@ -117,6 +117,8 @@ type Event struct {
 	FinishReason  string
 	Usage         *Usage
 	Replay        *Replay
+	// ServedBy is the company that ran the model, when a router says so.
+	ServedBy string
 }
 
 type Usage struct {

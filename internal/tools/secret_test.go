@@ -9,7 +9,7 @@ import (
 // is ordinary code, and a plain word in a command names no file.
 func TestSecretsAreFilesNotWords(t *testing.T) {
 	for name, want := range map[string]bool{
-		".env": true, ".env.local": true, "id_rsa": true, "server.pem": true,
+		".env": true, ".env.local": true, ".env.example": false, ".env.example.local": true, "id_rsa": true, "server.pem": true,
 		"credentials.json": true, "secrets.yaml": true, "token.txt": true,
 		"token.go": false, "tokens.css": false, "password.tsx": false, "credentials.py": false, "main.go": false,
 	} {

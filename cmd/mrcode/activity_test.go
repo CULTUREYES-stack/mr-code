@@ -107,7 +107,7 @@ func TestNewPlanOpensItsCardUnderTheReply(t *testing.T) {
 	}
 	m.specCard = &card
 	m.draftReady = true
-	m.Update(turnDoneMsg{taskStatus: "Plan drafted"})
+	m.Update(turnDoneMsg{taskStatus: "Plan drafted · 2 tasks. " + waitsForYes})
 	if !m.planReviewOpen() {
 		t.Fatal("a new plan should open its card by itself")
 	}

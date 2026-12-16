@@ -210,7 +210,7 @@ func (p *Project) askOwnerTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "ask_owner",
-			Description: "Ask the owner a question and wait for their answer",
+			Description: "Ask the owner a question and wait for their answer. Say in plain words what it is for. Everything waits until they answer. Never ask for a key or a password here: use ask_secret.",
 			Parameters:  obj(map[string]any{"question": strSchema()}),
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
@@ -226,7 +226,7 @@ func (p *Project) askOwnerTool() agent.Tool {
 				return agent.ToolResult{}, err
 			}
 			if answer == "" {
-				return agent.ToolResult{Content: "Owner declined to answer"}, nil
+				return agent.ToolResult{Content: "The owner closed the question without answering. Everything waits for them: end your reply now and say in one or two plain sentences what you need, what it is for, and what they can choose.", AwaitOwner: true}, nil
 			}
 			return agent.ToolResult{Content: "Owner answer: " + answer}, nil
 		},

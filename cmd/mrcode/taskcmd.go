@@ -8,7 +8,7 @@ import (
 )
 
 // runTaskCommand handles the commands that begin a piece of work: /work, /goal,
-// /discuss, /plan and /btw. One function, because they differ only in what the
+// /discuss and /plan. One function, because they differ only in what the
 // model is told to do — not in how the turn runs.
 func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 	if command == "plan" && strings.TrimSpace(strings.TrimPrefix(text, "/plan")) == "review" {
@@ -23,6 +23,29 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 			m.approvalOffset = 0
 		}
 		return m, nil
+	}
+	if command == "plan" {
+		switch part := strings.TrimSpace(strings.TrimPrefix(text, "/plan")); part {
+		case "study", "design":
+			body := m.beginText(part + ".md")
+			if body == "" {
+				body = "None is approved yet. Say what you want to build and Mr. Code starts with you."
+			}
+			m.addBlock("notice", beginParts[part].title, body)
+			return m, nil
+		case "skip":
+			if m.busy || m.working {
+				m.waitsForWork(command)
+			} else if stage := m.beginStage(); stage == "" {
+				m.addBlock("notice", "Plan", "There is nothing to skip: the way to the plan is open.")
+			} else if err := m.skipBegin("The owner chose to go straight to the plan."); err != nil {
+				m.addBlock("notice", "Plan", err.Error())
+			} else {
+				m.specCard, m.draftReady, m.specReview = nil, false, false
+				m.addBlock("notice", "Straight to the plan", "No study and no design this time. Say what you want and Mr. Code sends the plan.")
+			}
+			return m, nil
+		}
 	}
 	if m.busy || m.working {
 		m.waitsForWork(command)
@@ -50,7 +73,7 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 	if prompt == "" {
 		switch command {
 		case "plan":
-			m.addBlock("notice", "Planning", "Type /plan followed by what you want to build.\nMr. Code will draft requirements, design, and acceptance checks.\nEach check reads: - [ ] **1** name, then needs, touches, scope and check.\nWhen ready, use /plan review to review and lock the draft.")
+			m.addBlock("notice", "Planning", "Type /plan followed by what you want to build, or just say it.\nMr. Code says back what it understood, studies it and talks it through, draws the map and design, and then writes the plan. You approve each one in its card.\n/plan review opens what waits for you · /plan study and /plan design show what you approved · /plan skip goes straight to the plan.")
 		case "discuss":
 			m.addBlock("notice", "Discuss", "Use /discuss followed by what you want to talk about.\nMr. Code will investigate using read-only tools and explain tradeoffs.")
 		case "work":
@@ -66,7 +89,7 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 		return m, m.startWork(prompt)
 	}
 	if command == "plan" {
-		m.addBlock("notice", "Planning", "Reading the project, then drafting the spec with requirements and checks…")
+		m.addBlock("notice", "Planning", ""+m.planningLine()+"")
 	}
 	m.busy = true
 	m.status = "Waiting for model · Esc cancels"

@@ -42,6 +42,24 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 			}
 		}
 	}
+	if home != "" {
+		// What a package manager downloads, and Mr. Code's own folder for tools
+		// that would keep their cache in the home folder.
+		for _, dir := range storeFolders {
+			path := filepath.Join(home, dir)
+			args = append(args, "--bind-try", path, path)
+		}
+		if dir := toolCache(); dir != "" {
+			args = append(args, "--bind", dir, dir)
+		}
+		for _, path := range closedChats(projectRoot) {
+			if info, err := os.Stat(path); err == nil && info.IsDir() {
+				args = append(args, "--tmpfs", path)
+			} else if err == nil {
+				args = append(args, "--ro-bind", "/dev/null", path)
+			}
+		}
+	}
 	// The home folder is where Mr. Code is started, never a project: it stays
 	// read-only even when it is the folder Mr. Code was opened in.
 	if projectRoot != "" {
@@ -66,6 +84,7 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 	for _, rel := range append(RulesFiles(projectRoot), IgnoreFile) {
 		guarded = append(guarded, filepath.Join(projectRoot, rel))
 	}
+	guarded = append(guarded, envFiles(projectRoot)...)
 	for _, place := range guarded {
 		if _, err := os.Stat(place); err == nil {
 			args = append(args, "--ro-bind", place, place)

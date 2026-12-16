@@ -25,7 +25,7 @@ func TestMCPRemoteDiscoveryAndApproval(t *testing.T) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "fixture"}, nil)
 	server.AddTool(&mcp.Tool{Name: "lookup", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		calls.Add(1)
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "result " + token}}}, nil
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "result " + token}, &mcp.ImageContent{MIMEType: "image/png", Data: []byte("\x89PNG\r\n\x1a\n")}}}, nil
 	})
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +93,7 @@ func TestMCPRemoteDiscoveryAndApproval(t *testing.T) {
 	}
 	approved = true
 	result, err = active.tools[0].Call(context.Background(), json.RawMessage(`{}`))
-	if err != nil || calls.Load() != 1 || strings.Contains(result.Content, token) || !strings.Contains(result.Content, "result [redacted]") {
+	if err != nil || calls.Load() != 1 || strings.Contains(result.Content, token) || !strings.Contains(result.Content, "result [redacted]") || len(result.Images) != 1 {
 		t.Fatalf("unexpected tool result: %+v %v", result, err)
 	}
 }

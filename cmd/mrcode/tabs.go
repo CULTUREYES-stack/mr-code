@@ -37,6 +37,7 @@ func (m *model) switchTab(index int) {
 		return
 	}
 	m.saveTabState()
+	m.closeSide()
 	ctx := m.tabs[index]
 	m.messages = ctx.messages
 	m.sessionPath, m.sessionDigest = ctx.sessionPath, ctx.sessionDigest
@@ -95,6 +96,7 @@ func (m *model) initTabs() {
 // way /clear and a new tab both do it: the last conversation stays saved, and
 // the project's open plan is shown again, never carried silently.
 func (m *model) newConversation() {
+	m.closeSide()
 	m.messages, m.sessionPath, m.sessionDigest = nil, "", sessionMark{}
 	m.blocks, m.inlinePrinted, m.transcriptScrolled = nil, 0, false
 	m.restoreSessionPlan()

@@ -74,6 +74,7 @@ var settings = func() []setting {
 		{"log_mb", "size of mrcode.log before it rolls over", &logMB, 0, ""},
 		{"paste_fold_lines", "a paste with this many lines shows as one row (/open shows it); the model always gets it whole", &pasteFoldLines, 0, "never fold"},
 		{"image_kb", "largest image sent; a bigger one is made smaller first", &imageKB, 0, "send every image as it is"},
+		{"spend_notice", "dollars: each time a chat passes another such amount Mr. Code tells you, and the work goes on", &spendNotice, 0, "never tell me"},
 		{"spend_limit_chat", "dollars one chat may spend on models (every call: main model, Coder, advisor, naming, summaries) before the work pauses and asks", &spendLimitChat, 0, "no limit"},
 		{"spend_limit_plan", "dollars one plan's work may spend on models before it pauses and asks", &spendLimitPlan, 0, "no limit"},
 		{"skills_kb", "most of the skills list sent each turn, one line a skill; the rest are named by where they come from and found with search", &skillsKB, 0, "list every skill"},

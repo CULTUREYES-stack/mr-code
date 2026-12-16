@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
@@ -122,6 +123,9 @@ type ToolResult struct {
 	Content   string
 	IsError   bool
 	Execution *provider.Execution
+	// Images are pictures the step brought back, as files. The model sees
+	// them right after the results of its round.
+	Images []string
 	// EndTurn ends the turn once this round's results are recorded, for a step
 	// after which the model must not keep going in the same place (opening a
 	// project hands the conversation to that project).
@@ -129,6 +133,9 @@ type ToolResult struct {
 	// NotRun says Mr. Code refused the step before it ran (it waits for
 	// something first), so trying it again later is not a repeat.
 	NotRun bool
+	// AwaitOwner says the owner was asked and has not answered. The model
+	// says what it needs, and nothing runs until the owner writes.
+	AwaitOwner bool
 }
 type Tool interface {
 	Spec() provider.ToolSpec
@@ -188,18 +195,26 @@ func (r *ToolRegistry) Specs() []provider.ToolSpec {
 }
 
 type Turn struct {
+	// Yielded: the turn ended early, between two steps, for the owner's message.
+	Yielded       bool
 	Messages      []provider.Message
 	AssistantText string
 	ToolCalls     int
 	NeedsOwner    bool
+	// Reported: the closing report on the whole was given.
+	Reported bool
 }
 type Agent struct {
-	Provider        provider.Provider
-	Model           string
-	Tools           *ToolRegistry
-	Instructions    string
-	PlanID          string
-	Progress        func(context.Context, []provider.Message) (string, bool, error)
+	Provider     provider.Provider
+	Model        string
+	Tools        *ToolRegistry
+	Instructions string
+	PlanID       string
+	Progress     func(context.Context, []provider.Message) (string, bool, error)
+	// Closing runs once, when nothing is open any more: what it returns asks
+	// the model to look at the whole and report to the owner, and the model's
+	// next words end the turn. An empty note ends it at once.
+	Closing         func(context.Context) string
 	RecordExecution func(provider.Execution) error
 	Drive           bool
 	ContextBytes    int
@@ -230,6 +245,16 @@ type Agent struct {
 	OnToolCall    func(provider.ToolCall)
 	OnToolResult  func(provider.ToolCall, ToolResult, error)
 	OnUsage       func(provider.Usage)
+	// OnSteer is told when a message the owner sent during the turn is read.
+	OnSteer func()
+	// Yield, when it reports true, ends the turn between two steps: the
+	// owner's message is read first, and nothing that runs is cut off.
+	Yield func() bool
+	// OnHeard is told whenever anything at all arrives from the model, also
+	// the parts that are not shown, so a wait is never called silence.
+	OnHeard func()
+	// OnReply is told how each reply ended, for the log.
+	OnReply func(ReplyEnd)
 	// Images are attached to the owner's message this turn.
 	Images []string
 	// TextOnly holds the models that read no images, by ID; a conversation
@@ -243,6 +268,36 @@ type Agent struct {
 	Spill func(string) (string, error)
 }
 
+// ReplyEnd is how one reply of a model ended.
+type ReplyEnd struct {
+	Model, ServedBy, Finish string
+	Thinking, Text, Calls   int
+	Usage                   provider.Usage
+	Took                    time.Duration
+	Err                     error
+}
+
+// repeatWindow is how much of the newest thinking is looked at for a loop.
+const repeatWindow = 12 << 10
+
+// repeating reports that the newest thinking goes round in a circle: the same
+// line, or the same stretch of text, twenty times in the last stretch of it.
+func repeating(recent string) bool {
+	if len(recent) < repeatWindow/2 {
+		return false
+	}
+	seen := map[string]int{}
+	for _, line := range strings.Split(recent, "\n") {
+		if line = strings.TrimSpace(line); len(line) >= 8 && strings.ContainsFunc(line, unicode.IsLetter) {
+			if seen[line]++; seen[line] >= 20 {
+				return true
+			}
+		}
+	}
+	end := recent[len(recent)-64:]
+	return strings.TrimSpace(end) != "" && strings.Count(recent, end) >= 20
+}
+
 // streamResult collects one streamed model reply: its text, tool calls, finish
 // reason, and any replay payload.
 type streamResult struct {
@@ -254,6 +309,9 @@ type streamResult struct {
 	readErr error
 	// images reports that the request carried an image.
 	images bool
+	// thinkingFault says what is wrong when the model got lost in its own
+	// thinking: it went in circles, or wrote its step there.
+	thinkingFault string
 }
 
 // streamRound builds the request, trims to budget, streams one reply, and
@@ -381,6 +439,8 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		res.readErr = serr
 		return res, nil
 	}
+	end, began := ReplyEnd{Model: a.Model}, time.Now()
+	recent, checked := "", 0
 	var tail string
 	hideTrailer := false
 	emitText := func(delta string) {
@@ -404,8 +464,27 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 			res.readErr = nextErr
 			break
 		}
-		if event.ThinkingDelta != "" && a.OnThinking != nil {
-			a.OnThinking(event.ThinkingDelta)
+		if a.OnHeard != nil {
+			a.OnHeard()
+		}
+		if event.ServedBy != "" {
+			end.ServedBy = event.ServedBy
+		}
+		if event.ThinkingDelta != "" {
+			if a.OnThinking != nil {
+				a.OnThinking(event.ThinkingDelta)
+			}
+			end.Thinking += len(event.ThinkingDelta)
+			recent += event.ThinkingDelta
+			if end.Thinking-checked >= 2048 {
+				checked = end.Thinking
+				recent = recent[max(0, len(recent)-repeatWindow):]
+				if repeating(recent) {
+					res.thinkingFault = "your thinking repeated the same words over and over, so Mr. Code stopped it. Do not think it through again: send the next step as one real tool call, or answer in a few words."
+					end.Finish = "stopped: repeating"
+					break
+				}
+			}
 		}
 		if event.TextDelta != "" && !hideTrailer {
 			delta := tail + event.TextDelta
@@ -426,8 +505,11 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 			}
 			emitText(delta)
 		}
-		if event.Usage != nil && a.OnUsage != nil {
-			a.OnUsage(*event.Usage)
+		if event.Usage != nil {
+			end.Usage = *event.Usage
+			if a.OnUsage != nil {
+				a.OnUsage(*event.Usage)
+			}
 		}
 		if event.FinishReason != "" {
 			res.finish = event.FinishReason
@@ -462,6 +544,18 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 	_ = stream.Close()
 	res.calls = calls
 	res.order = order
+	if res.thinkingFault == "" && len(order) == 0 && strings.TrimSpace(res.text) == "" {
+		if name, ok := writtenToolCall(recent); ok {
+			res.thinkingFault = fmt.Sprintf("you wrote the %q tool call inside your thinking, where Mr. Code cannot run it. Send it as a real tool call.", name)
+		}
+	}
+	if a.OnReply != nil {
+		end.Text, end.Calls, end.Took, end.Err = len(res.text), len(order), time.Since(began), res.readErr
+		if end.Finish == "" {
+			end.Finish = res.finish
+		}
+		a.OnReply(end)
+	}
 	return res, nil
 }
 
@@ -520,24 +614,24 @@ func (a *Agent) recoverWork(owner, problem string, lastProblem *string, recovery
 
 // executeCalls runs every tool call, recording results into messages. It returns
 // the number of calls actually executed and a stop error if a judge stop arrived.
-func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, resultsStart int, assistantCalls []provider.ToolCall, attempted map[[sha256.Size]byte]string, signature [sha256.Size]byte, steer <-chan string, save func([]provider.Message) error) (int, bool, error) {
+func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, resultsStart int, assistantCalls []provider.ToolCall, attempted map[[sha256.Size]byte]string, signature [sha256.Size]byte, steer <-chan string, save func([]provider.Message) error, pictures *[]string) (int, bool, bool, error) {
 	var executed int
-	ended := false
+	ended, waits := false, false
 	ran := false
 	var outcomes strings.Builder
 	for i, call := range assistantCalls {
-		if len(steer) > 0 {
+		if len(steer) > 0 || a.Yield != nil && a.Yield() {
 			for j := resultsStart + i; j < len(messages); j++ {
 				messages[j].Content = "Skipped before execution after the owner sent new direction."
 			}
 			if err := save(messages); err != nil {
-				return executed, ended, err
+				return executed, ended, waits, err
 			}
 			attempted = nil
 			break
 		}
 		if err := ctx.Err(); err != nil {
-			return executed, ended, ctx.Err()
+			return executed, ended, waits, ctx.Err()
 		}
 		tr, toolErr, stopErr := a.executeTool(ctx, call)
 		content := tr.Content
@@ -549,29 +643,31 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 		messages[resultsStart+i].Content = a.capResult(content)
 		fmt.Fprintf(&outcomes, "%s: %s\n", call.Name, strings.TrimSpace(content[:min(len(content), 360)]))
 		messages[resultsStart+i].Execution = tr.Execution
+		*pictures = append(*pictures, tr.Images...)
 		ended = ended || tr.EndTurn
+		waits = waits || tr.AwaitOwner
 		ran = ran || !tr.NotRun
 		if err := save(messages); err != nil {
-			return executed, ended, err
+			return executed, ended, waits, err
 		}
 		executed++
 		if stopErr != nil {
-			return executed, ended, stopErr
+			return executed, ended, waits, stopErr
 		}
-		if ended {
-			// Steps sent along with it were meant for after the move: run
-			// here, they would land in the wrong place.
+		if ended || waits {
+			// Steps sent along with it were meant for after the move, or for
+			// after the owner's answer: run here, they would be wrong.
 			for j := resultsStart + i + 1; j < len(messages); j++ {
 				messages[j].Content = "Not run: the step before it ended this turn. Send it again if it is still needed."
 			}
-			return executed, ended, save(messages)
+			return executed, ended, waits, save(messages)
 		}
 	}
 	if attempted != nil && ran {
 		summary := outcomes.String()
 		attempted[signature] = summary[:min(len(summary), 1600)]
 	}
-	return executed, ended, nil
+	return executed, ended, waits, nil
 }
 
 // lastSummary is the index of the newest running summary, or 0.
@@ -732,13 +828,16 @@ func (a *Agent) capResult(content string) string {
 	return strings.ToValidUTF8(head, "") + fmt.Sprintf("\n[… %d bytes left out here; %s …]\n", len(content)-len(head)-len(tail), where) + strings.ToValidUTF8(tail, "")
 }
 
+// awaitNote asks for the words the owner needs when a question is still open.
+const awaitNote = "The owner has not answered your question yet. Say in one or two plain sentences what you need from them and what it is for. Nothing else runs until they answer."
+
 // NotePrefix opens every message Mr. Code itself sends the model.
 const NotePrefix = "[Mr. Code] "
 
 // withNote adds Mr. Code's message for this round. A note that is still the
 // last message (nothing answered it) is replaced, so notes never pile up.
 func withNote(messages []provider.Message, note, board string) []provider.Message {
-	if last := len(messages) - 1; last >= 0 && messages[last].Note {
+	if last := len(messages) - 1; last >= 0 && messages[last].Note && len(messages[last].Images) == 0 {
 		// Replacing the last note must never drop the board it carried.
 		if board = strings.TrimSpace(board); board != "" && !strings.Contains(note, board) {
 			note = board + "\n\n" + note
@@ -814,9 +913,15 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	var lastRound string
 	sameRounds := 0
 	known := make(map[[sha256.Size]byte]bool)
+	// awaiting: a question to the owner is open, so the next words end the turn.
+	awaiting := false
+	// stopped counts replies in a row that took no step.
+	stopped := 0
 	// begun is the answer so far, when its last reply was cut at the model's
 	// output limit and the next one goes on from there.
 	begun := ""
+	// closing: the work is proven and the model is reporting on the whole.
+	closing := false
 	for {
 		if err := ctx.Err(); err != nil {
 			result.Messages = messages
@@ -825,10 +930,17 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		if Limits.SameStepPause > 0 && recoveryAttempt >= Limits.SameStepPause {
 			return a.pausedTurn(result, messages, save, recoveryAttempt, lastProblem)
 		}
+		if a.Yield != nil && a.Yield() {
+			result.Messages, result.Yielded = messages, true
+			return result, nil
+		}
 		if len(a.Steer) > 0 {
-			attempted, begun = nil, ""
+			attempted, begun, awaiting, stopped = nil, "", false, 0
 			for len(a.Steer) > 0 {
 				messages = append(messages, provider.Message{Role: "user", Content: <-a.Steer})
+				if a.OnSteer != nil {
+					a.OnSteer()
+				}
 			}
 			if err := save(messages); err != nil {
 				result.Messages = messages
@@ -836,7 +948,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 		}
 		progress := ""
-		if a.Progress != nil {
+		if a.Progress != nil && !closing {
 			var pending bool
 			progress, pending, err = a.Progress(ctx, messages)
 			if err != nil {
@@ -844,8 +956,15 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				return result, err
 			}
 			if a.Drive && !pending {
-				result.Messages = messages
-				return result, nil
+				if a.Closing != nil {
+					correctionNote = a.Closing(ctx)
+				}
+				if a.Closing == nil || correctionNote == "" {
+					result.Messages = messages
+					return result, ctx.Err()
+				}
+				closing, awaiting, stopped = true, false, 0
+				lastProblem, recoveryAttempt = "", 0
 			}
 		}
 		// The instructions never change between rounds. What Mr. Code has to
@@ -901,6 +1020,12 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		if readErr == nil {
 			// Retries count one stretch of trouble, not the whole turn.
 			networkRetries = 0
+		}
+
+		if readErr == nil && res.thinkingFault != "" {
+			messages = withRejected(messages, text)
+			correctionNote = a.recoverWork("The model got lost in its own thinking; asking again.", res.thinkingFault, &lastProblem, &recoveryAttempt)
+			continue
 		}
 
 		if readErr == nil && !a.AllowEmptyReply && strings.TrimSpace(text) == "" && len(order) == 0 &&
@@ -1001,8 +1126,16 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			continue
 		}
 		needsOwner := a.Drive && strings.HasPrefix(strings.TrimSpace(text), "NEEDS_OWNER:")
+		if awaiting {
+			if strings.TrimSpace(text) == "" {
+				messages = withRejected(messages, text)
+				correctionNote = a.recoverWork("Your answer is needed first.", awaitNote, &lastProblem, &recoveryAttempt)
+				continue
+			}
+			needsOwner = true
+		}
 		if len(order) == 0 || needsOwner {
-			if a.Drive && !needsOwner && a.Progress != nil {
+			if a.Drive && !needsOwner && !closing && a.Progress != nil {
 				gap, pending, err := a.Progress(ctx, messages)
 				if err != nil {
 					result.Messages = messages
@@ -1033,6 +1166,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 							return result, err
 						}
 						if !pending {
+							if a.Closing != nil {
+								continue
+							}
 							result.AssistantText = answer
 							return result, nil
 						}
@@ -1046,7 +1182,21 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 					if a.Ready == nil {
 						report = "Use a standalone run_command with its exact check once the work is ready."
 					}
-					correctionNote = a.recoverWork("The plan is not proven yet; continuing.", "The response ended before the current task was proven. "+report+"\nFix the cause of a failing check; never change what counts as proof.\n"+strings.TrimSpace(gap), &lastProblem, &recoveryAttempt)
+					// It was asked twice for a step or a plain question and
+					// still only talks: that is for the owner, so the work waits.
+					if stopped++; stopped > 2 {
+						result.Messages, result.NeedsOwner, result.AssistantText = messages, true, answer
+						return result, nil
+					}
+					correctionNote = a.recoverWork("The plan is not proven yet; continuing.", "The response ended before the current task was proven. If it was a question or a choice for the owner, send only that now, beginning with NEEDS_OWNER:, and the work waits for their answer. "+report+"\nFix the cause of a failing check; never change what counts as proof.\n"+strings.TrimSpace(gap), &lastProblem, &recoveryAttempt)
+					continue
+				}
+				if a.Closing != nil {
+					messages = append(messages, provider.Message{Role: "assistant", Content: text, Replay: replay})
+					if err := save(messages); err != nil {
+						return result, err
+					}
+					begun = ""
 					continue
 				}
 			}
@@ -1055,6 +1205,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				result.Messages = messages
 				return result, err
 			}
+			result.Reported = closing
 			result.NeedsOwner, result.AssistantText = needsOwner, begun+text
 			return result, nil
 		}
@@ -1099,7 +1250,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				continue
 			}
 		}
-		begun = ""
+		begun, stopped = "", 0
 		messages = append(messages, provider.Message{Role: "assistant", Content: text, ToolCalls: assistantCalls, Replay: replay})
 		resultsStart := len(messages)
 		for _, call := range assistantCalls {
@@ -1109,7 +1260,15 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			result.Messages = messages
 			return result, err
 		}
-		executed, ended, err := a.executeCalls(ctx, messages, resultsStart, assistantCalls, attempted, signature, a.Steer, save)
+		var pictures []string
+		executed, ended, waits, err := a.executeCalls(ctx, messages, resultsStart, assistantCalls, attempted, signature, a.Steer, save, &pictures)
+		awaiting = waits
+		if err == nil && len(pictures) > 0 {
+			// Every result of the round comes first; providers take no
+			// picture inside one.
+			messages = append(messages, provider.Message{Role: "user", Note: true, Images: pictures, Content: NotePrefix + "The pictures the step above brought back. Judge them with your own eyes, as the person who will use it."})
+			err = save(messages)
+		}
 		if err != nil {
 			result.Messages = messages
 			return result, err

@@ -1,10 +1,14 @@
 package main
 
 import (
+	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +22,8 @@ import (
 var (
 	spendLimitChat = 0
 	spendLimitPlan = 0
+	// spendNotice tells the owner each time a chat passes another such amount.
+	spendNotice = 10
 )
 
 // spendMeter counts what every model call costs: the main model, the Coder,
@@ -33,6 +39,10 @@ type spendMeter struct {
 	planSpent float64
 	// hit names the limit that paused the work: "chat" or "plan".
 	hit string
+	// models is what each model cost in this chat.
+	models map[string]float64
+	// told is the last whole step of spend_notice the owner was told about.
+	told int
 }
 
 func newSpendMeter() *spendMeter {
@@ -84,6 +94,7 @@ func (s *spendMeter) follow(chat, plan string) {
 	defer s.mu.Unlock()
 	if chat != s.chat || chat == "" {
 		s.chat, s.chatSpent = chat, readSpend(chatSpendPath(chat))
+		s.models, s.told = readModelSpend(chat), s.steps(s.chatSpent)
 	}
 	if plan != s.plan {
 		s.plan, s.planSpent = plan, readSpend(plan)
@@ -115,6 +126,9 @@ func (s *spendMeter) saved(chat string) {
 	if s.chat == "" {
 		s.chat = chat
 		s.chatSpent += readSpend(chatSpendPath(chat))
+		for model, spent := range readModelSpend(chat) {
+			s.charged(model, spent)
+		}
 		s.keep()
 	}
 }
@@ -126,6 +140,87 @@ func (s *spendMeter) keep() {
 			_ = writeState(path, []byte(strconv.FormatFloat(spent, 'f', -1, 64)), false)
 		}
 	}
+	if path := modelSpendPath(s.chat); path != "" && len(s.models) > 0 {
+		if data, err := json.Marshal(s.models); err == nil {
+			_ = writeState(path, data, false)
+		}
+	}
+}
+
+// charged adds a cost to one model's share of this chat; s.mu is held.
+func (s *spendMeter) charged(model string, cost float64) {
+	if s.models == nil {
+		s.models = map[string]float64{}
+	}
+	s.models[model] += cost
+}
+
+func modelSpendPath(session string) string {
+	if session == "" {
+		return ""
+	}
+	return strings.TrimSuffix(session, ".json") + ".costs"
+}
+
+func readModelSpend(session string) map[string]float64 {
+	models := map[string]float64{}
+	if data, err := os.ReadFile(modelSpendPath(session)); err == nil {
+		_ = json.Unmarshal(data, &models)
+	}
+	return models
+}
+
+// byModel is what one model cost in this chat.
+func (s *spendMeter) byModel(model string) float64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.models[model]
+}
+
+// perModel lists what each model cost in this chat, the dearest first.
+func (s *spendMeter) perModel() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	names := slices.SortedFunc(maps.Keys(s.models), func(a, b string) int { return cmp.Compare(s.models[b], s.models[a]) })
+	var lines []string
+	for _, name := range names {
+		lines = append(lines, fmt.Sprintf("  %s  %s", money(s.models[name]), name))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// steps is how many whole notice amounts a spend holds.
+func (s *spendMeter) steps(spent float64) int {
+	if spendNotice <= 0 {
+		return 0
+	}
+	return int(spent / float64(spendNotice))
+}
+
+// notice says once, at each amount the owner chose, what the chat has cost.
+// It never stops anything.
+func (s *spendMeter) notice() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	steps := s.steps(s.chatSpent)
+	if steps == s.told {
+		return ""
+	}
+	higher := steps > s.told
+	s.told = steps
+	if !higher {
+		return ""
+	}
+	return fmt.Sprintf("This chat has cost %s so far. The work goes on; this is only to let you know. /usage shows the cost of each model, and spend_notice in /settings changes the amount.", money(s.chatSpent))
 }
 
 func (s *spendMeter) add(model string, u provider.Usage) {
@@ -164,6 +259,7 @@ func (s *spendMeter) charge(chat, plan, model string, u provider.Usage) {
 	}
 	if chat == s.chat {
 		s.chatSpent += cost
+		s.charged(model, cost)
 	} else {
 		addSpend(chatSpendPath(chat), cost)
 	}

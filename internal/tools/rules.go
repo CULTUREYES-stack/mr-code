@@ -5,12 +5,28 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
 
-// RulesNames are the files other agents keep their project rules in.
-var RulesNames = []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"}
+// OwnRules is the file Mr. Code follows: the project's rules, in the owner's
+// words. It changes only with the owner's yes.
+const OwnRules = "MRCODE.md"
+
+// RulesNames are that file and the ones other agents keep their rules in.
+var RulesNames = []string{OwnRules, "AGENTS.md", "CLAUDE.md", "GEMINI.md"}
+
+// IsOwnRules reports Mr. Code's own rules file, in any folder.
+func IsOwnRules(path string) bool {
+	return strings.EqualFold(filepath.Base(filepath.FromSlash(path)), OwnRules)
+}
+
+// OtherRules are the rules files other agents left in a project: notes, never
+// orders.
+func OtherRules(root string) []string {
+	return slices.DeleteFunc(RulesFiles(root), IsOwnRules)
+}
 
 // IsRulesFile reports whether a path names one of those files, in any folder.
 func IsRulesFile(path string) bool {
@@ -32,9 +48,22 @@ func RulesFiles(root string) []string {
 	if root == "" {
 		return nil
 	}
+	if LaunchFolder(root) {
+		// The home folder is no project: only its own files, never a walk
+		// through everything the owner has.
+		for _, name := range RulesNames {
+			if info, err := os.Lstat(filepath.Join(root, name)); err == nil && info.Mode().IsRegular() {
+				found = append(found, name)
+			}
+		}
+		return found
+	}
 	// In a repository git already knows the files: no walk of the tree.
 	if info, err := os.Stat(filepath.Join(root, ".git")); err == nil && info.IsDir() {
-		cmd := exec.Command("git", "--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ":(glob)**/AGENTS.md", ":(glob)**/CLAUDE.md", ":(glob)**/GEMINI.md")
+		cmd := exec.Command("git", "--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--")
+		for _, name := range RulesNames {
+			cmd.Args = append(cmd.Args, ":(glob,icase)**/"+name)
+		}
 		cmd.Dir = root
 		if out, err := cmd.Output(); err == nil {
 			for _, rel := range strings.Split(string(out), "\x00") {

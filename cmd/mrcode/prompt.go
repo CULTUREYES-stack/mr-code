@@ -23,12 +23,9 @@ func (m *model) queueEnter(text string) tea.Cmd {
 		// as in other coding agents. Commands wait for the turn to end.
 		// A message with an image waits its turn: a step takes only words.
 		if !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") && len(m.imagesIn(text)) == 0 {
-			select {
-			case m.steer <- m.expandPastes(text):
-				// The status line keeps showing what the turn is doing.
-				m.addBlock("user", "You", text)
+			// The status line keeps showing what the turn is doing.
+			if m.passOn(text) {
 				return nil
-			default:
 			}
 		}
 		m.queued = append(m.queued, text)

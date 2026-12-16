@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -55,5 +56,28 @@ func TestImageRefusalKeepsTheChat(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("a model that reads images did not get it")
+	}
+}
+
+// A picture a tool brings back reaches the model after every result of its
+// round, and the next note does not replace it.
+func TestAPictureFromAToolReachesTheModel(t *testing.T) {
+	look := ToolFunc{ToolSpec: provider.ToolSpec{Name: "look"}, Run: func(context.Context, json.RawMessage) (ToolResult, error) {
+		return ToolResult{Content: "seen", Images: []string{"/tmp/app.png"}}, nil
+	}}
+	registry, err := NewToolRegistry(look)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{Tools: registry}
+	calls := []provider.ToolCall{{ID: "1", Name: "look", Arguments: json.RawMessage(`{}`)}, {ID: "2", Name: "look", Arguments: json.RawMessage(`{}`)}}
+	messages := []provider.Message{{Role: "assistant", ToolCalls: calls}, {Role: "tool", ToolCallID: "1"}, {Role: "tool", ToolCallID: "2"}}
+	var pictures []string
+	if _, _, _, err := a.executeCalls(t.Context(), messages, 1, calls, nil, [32]byte{}, nil, func([]provider.Message) error { return nil }, &pictures); err != nil || len(pictures) != 2 {
+		t.Fatal(err, pictures)
+	}
+	kept := withNote([]provider.Message{{Role: "user", Note: true, Images: pictures, Content: "the pictures"}}, "go on", "")
+	if len(kept) != 2 || len(kept[0].Images) != 2 {
+		t.Fatalf("%+v", kept)
 	}
 }

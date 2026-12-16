@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"sync/atomic"
 )
 
 // runningLines is how many of a running command's newest lines stay on screen.
@@ -28,7 +29,11 @@ func (m *model) View() (frame string) {
 		if noColor {
 			frame = dropColors(frame)
 		}
+		frame = controls.Replace(frame)
 		m.screen = frame
+		if !noColor && !m.inline {
+			frame = m.paint(frame)
+		}
 	}()
 	m.fitInput()
 	if m.width == 0 {
@@ -82,7 +87,11 @@ func (m *model) View() (frame string) {
 		if !started.IsZero() {
 			timing = " " + time.Since(started).Truncate(time.Second).String()
 		}
-		if silent := time.Since(started); label == "Thinking" && !started.IsZero() && silent >= time.Minute {
+		heard := started
+		if at := time.Unix(0, atomic.LoadInt64(&m.heardAt)); at.After(heard) {
+			heard = at
+		}
+		if silent := time.Since(heard); label == "Thinking" && !started.IsZero() && silent >= time.Minute {
 			// Mr. Code keeps waiting; the owner sees the silence and decides.
 			model := m.modelName
 			if _, active := m.activeOrchestraRole(); active != "" {
@@ -103,6 +112,8 @@ func (m *model) View() (frame string) {
 			label = role + " · " + label
 		}
 		headRight = append(headRight, style.Render(mark+" "+label)+dimStyle.Render(timing))
+	case m.planReviewOpen():
+		headRight = append(headRight, warningStyle.Render("● Waiting for you"))
 	case m.turnStopped:
 		headRight = append(headRight, warningStyle.Render("Stopped · see chat"))
 	case strings.Contains(lowerAPI, "fail") || strings.Contains(lowerAPI, "setup") || strings.Contains(lowerAPI, "error"):
@@ -262,7 +273,7 @@ func (m *model) panel() string {
 		return strings.Join(m.specCardView(*m.specCard, width), "\n")
 	}
 	if m.planReviewReady() && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 {
-		above = append(above, accentBold.Render("  Plan ready")+dimStyle.Render(" · /plan review or click to open it"))
+		above = append(above, accentBold.Render("  "+m.specCard.ready())+dimStyle.Render(" · /plan review or click to open it"))
 	}
 	if m.blueprintLocked && m.board.Total > 0 && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 {
 		// The plan's tasks stay in sight, ticked as they are built.
@@ -270,6 +281,12 @@ func (m *model) panel() string {
 	}
 	if m.infoCard != nil && m.pending == nil && m.menu == nil && m.modelPickerStage == 0 {
 		above = append(above, m.cardView(width)...)
+	}
+	if m.side != nil && m.pending == nil && m.menu == nil && m.modelPickerStage == 0 {
+		above = append(above, m.sideView(width)...)
+	}
+	if line := m.waitingLine(); line != "" {
+		above = append(above, warningStyle.Render(ansi.Truncate(line, width, "…")))
 	}
 	if len(m.queued) > 0 {
 		queue := fmt.Sprintf("  %d queued", len(m.queued))
@@ -618,6 +635,9 @@ func (m *model) refreshTranscript() {
 		switch b.kind {
 		case "user":
 			marker, label, head = userStyle.Render("│ "), userStyle, "You"
+			if b.title == waitingTitle {
+				marker, label, head = warningStyle.Render("│ "), warningStyle, waitingTitle
+			}
 		case "notice":
 			marker, label, head = accentStyle.Render("· "), accentStyle, ansi.Strip(b.title)
 		}

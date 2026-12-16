@@ -305,7 +305,8 @@ type sseStream struct {
 	toolInput               map[int]json.RawMessage
 }
 type chunk struct {
-	Error *struct {
+	Provider json.RawMessage `json:"provider"`
+	Error    *struct {
 		Code    json.RawMessage `json:"code"`
 		Message string          `json:"message"`
 	} `json:"error"`
@@ -420,7 +421,7 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 			usage = &provider.Usage{PromptTokens: ch.Usage.PromptTokens, CompletionTokens: ch.Usage.CompletionTokens, Cost: ch.Usage.Cost,
 				CachedTokens: ch.Usage.Details.CachedTokens, CacheWriteTokens: ch.Usage.Details.CacheWriteTokens}
 		}
-		event := provider.Event{Usage: usage}
+		event := provider.Event{Usage: usage, ServedBy: strings.Trim(string(ch.Provider), `"`)}
 		if len(ch.Choices) > 0 {
 			d := ch.Choices[0].Delta
 			if text, ok := d.Content.(string); ok {

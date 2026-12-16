@@ -33,7 +33,7 @@ func (m *model) startSession() string {
 		if firstEnv("OPENROUTER_API_KEY", "OPENAI_API_KEY", "MR_CODE_API_KEY", "ANTHROPIC_API_KEY") != "" {
 			lines = append(lines, "              a key is already set here; run /connect to use it")
 		} else {
-			lines = append(lines, "              run /connect openrouter (a key, or sign in through the browser)")
+			lines = append(lines, "              run /connect openrouter (Ctrl+B there opens the page to create a key)")
 		}
 	}
 
@@ -55,11 +55,11 @@ func (m *model) startSession() string {
 		}
 	case waiting:
 		m.specCard, m.draftReady = &card, true
-		lines = append(lines, "  ! plan      a drafted plan is waiting for your approval")
-		lines = append(lines, "              /plan review opens it; Y approves and starts the work")
+		lines = append(lines, "  ! plan      "+strings.ToLower(card.waits())+" is waiting for your approval")
+		lines = append(lines, "              /plan review opens it; Y approves it")
 	default:
 		lines = append(lines, "  ✗ plan      none yet")
-		lines = append(lines, "              describe what you want in your own words; Mr. Code drafts the plan")
+		lines = append(lines, "              describe what you want in your own words; Mr. Code studies it with you, then plans it")
 	}
 
 	// 3. What happens next, in one line.
@@ -67,7 +67,7 @@ func (m *model) startSession() string {
 	case connected && locked:
 		lines = append(lines, "", "  Ready. /work (or just ask) continues the plan; describe anything new and Mr. Code plans it.")
 	case connected && waiting:
-		lines = append(lines, "", "  One step left: approve the plan (/plan review, then Y).")
+		lines = append(lines, "", "  One step left: your answer (/plan review, then Y).")
 	case connected:
 		lines = append(lines, "", "  Ready. Describe what you want in your own words.")
 	default:

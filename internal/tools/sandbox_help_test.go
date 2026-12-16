@@ -1,0 +1,176 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The owner's rules stay locked; a package that ships documents by the same
+// names installs, and the owner's existing environment file is never rewritten.
+func TestPackagesInstallWhileTheOwnersFilesStayLocked(t *testing.T) {
+	if sandboxAvailableForTest() == SandboxNone {
+		t.Skip("no sandbox on this system")
+	}
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root, "node_modules", "pkg"), 0o755)
+	_ = os.MkdirAll(filepath.Join(root, "app"), 0o755)
+	for rel, text := range map[string]string{"MRCODE.md": "owner rule\n", "app/.env": "KEY=1\n"} {
+		_ = os.WriteFile(filepath.Join(root, rel), []byte(text), 0o644)
+	}
+	p := &Project{Root: root, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
+	result, _ := p.RunCommand(context.Background(), "echo a > node_modules/pkg/AGENTS.md; echo b > node_modules/pkg/CLAUDE.md; echo c > .env.example; echo x >> MRCODE.md; cd app; n=.e; echo x >> ${n}nv; exit 1", 30*time.Second)
+	for _, rel := range []string{"node_modules/pkg/AGENTS.md", "node_modules/pkg/CLAUDE.md", ".env.example"} {
+		if _, err := os.Stat(filepath.Join(root, rel)); err != nil {
+			t.Errorf("%s was refused: %s", rel, result.Content)
+		}
+	}
+	for rel, want := range map[string]string{"MRCODE.md": "owner rule\n", "app/.env": "KEY=1\n"} {
+		if data, _ := os.ReadFile(filepath.Join(root, rel)); string(data) != want {
+			t.Errorf("a command changed %s: %q", rel, data)
+		}
+	}
+	if !strings.Contains(result.Content, "Mr. Code's own sandbox refused") || !strings.Contains(result.Content, "permissions are fine") {
+		t.Errorf("the block is not said plainly: %s", result.Content)
+	}
+}
+
+func TestAClosedNetworkIsSaidFirst(t *testing.T) {
+	for output, want := range map[string]string{
+		"npm error code ENOTFOUND\nnpm error network":         "kept the network closed",
+		"Error: listen EPERM: operation not permitted ::3000": "kept the network closed",
+		"EPERM: operation not permitted, mkdir '/Users/a/.x'": "own sandbox refused",
+		"expected 3, got 4": "",
+	} {
+		if got := sandboxBlocked(output, false); want == "" && got != "" || !strings.Contains(got, want) {
+			t.Errorf("%q: %q", output, got)
+		}
+	}
+	if got := sandboxBlocked("ENOTFOUND", true); got != "" {
+		t.Errorf("the network was open: %q", got)
+	}
+	env := strings.Join(sandboxEnv([]string{"PIP_RETRIES=3"}, false), " ")
+	if !strings.Contains(env, "npm_config_fetch_retries=0") || !strings.Contains(env, "PIP_RETRIES=3") || strings.Contains(env, "PIP_RETRIES=0") || !strings.Contains(env, "MRCODE_TOOL_CACHE=") {
+		t.Error(env)
+	}
+	if strings.Contains(strings.Join(sandboxEnv(nil, true), " "), "retries") {
+		t.Error("retries are off though the network is open")
+	}
+}
+
+// A key the owner types reaches the program, and nothing anyone reads.
+func TestATypedKeyReachesCommandsAndNothingElse(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	const key = "sk-live-0123456789"
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var live, asked string
+	p.OnCommandOutput = func(s string) { live += s }
+	p.AskSecret = func(_ context.Context, name, why string) (string, error) { asked = name + ": " + why; return key, nil }
+	call := func(tool string, args map[string]any) string {
+		for _, candidate := range p.Tools() {
+			if candidate.Spec().Name == tool {
+				raw, _ := json.Marshal(args)
+				result, err := candidate.Call(context.Background(), raw)
+				if err != nil {
+					return result.Content + err.Error()
+				}
+				return result.Content
+			}
+		}
+		t.Fatalf("no tool %s", tool)
+		return ""
+	}
+	if got := call("ask_secret", map[string]any{"name": "PATH", "why": "x"}); !strings.Contains(got, "already used") {
+		t.Fatal(got)
+	}
+	said := call("ask_secret", map[string]any{"name": "SHOP_API_KEY", "why": "Connects your shop."})
+	ran := call("run_command", map[string]any{"command": `test ${#SHOP_API_KEY} = 18 && echo "got $SHOP_API_KEY" | tee kept.txt`})
+	read := call("read_file", map[string]any{"path": "kept.txt"})
+	if asked != "SHOP_API_KEY: Connects your shop." || !strings.Contains(ran, "got [SHOP_API_KEY]") || !strings.Contains(read, "[SHOP_API_KEY]") {
+		t.Fatalf("asked %q ran %q read %q", asked, ran, read)
+	}
+	if strings.Contains(said+ran+read+live, key) {
+		t.Fatal("the key was shown")
+	}
+}
+
+// Another agent's chats open only with the owner's yes, whichever way they
+// are reached, and one yes covers that agent for the session.
+func TestAnotherAgentsChatsAlwaysAsk(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Cleanup(func() { allowedChats.Delete("Claude Code") })
+	chat := filepath.Join(home, ".claude", "projects", "shop", "a.jsonl")
+	_ = os.MkdirAll(filepath.Dir(chat), 0o755)
+	_ = os.WriteFile(chat, []byte("private words\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(home, ".claude", "notes.md"), []byte("private notes\n"), 0o644)
+	root := filepath.Join(home, "shop")
+	_ = os.MkdirAll(root, 0o755)
+	answer := false
+	var asked []string
+	p, err := NewProject(root, func(_ context.Context, action, _ string) (bool, error) {
+		asked = append(asked, action)
+		return action != ReadChatsAction || answer, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(tool string, args map[string]any) string {
+		for _, candidate := range p.Tools() {
+			if candidate.Spec().Name == tool {
+				raw, _ := json.Marshal(args)
+				result, err := candidate.Call(context.Background(), raw)
+				if err != nil {
+					return result.Content + err.Error()
+				}
+				return result.Content
+			}
+		}
+		return ""
+	}
+	for name, got := range map[string]string{
+		"read":   call("read_file", map[string]any{"path": chat}),
+		"batch":  call("batch_read", map[string]any{"paths": []string{"~/.claude/projects/shop/a.jsonl"}}),
+		"shell":  call("run_command", map[string]any{"command": "cat ~/.claude/projects/shop/a.jsonl"}),
+		"above":  call("search_files", map[string]any{"query": "private", "path": filepath.Join(home, ".claude")}),
+		"hidden": call("run_command", map[string]any{"command": "cd ~/.claude && cat proj*/shop/a.jsonl"}),
+	} {
+		if strings.Contains(got, "private words") && (name != "hidden" || sandboxAvailableForTest() != SandboxNone) {
+			t.Errorf("%s read the chats without a yes: %s", name, got)
+		}
+	}
+	answer, asked = true, nil
+	if got := call("read_file", map[string]any{"path": chat}); !strings.Contains(got, "private words") {
+		t.Fatalf("a yes did not open them: %s", got)
+	}
+	call("run_command", map[string]any{"command": "cat ~/.claude/projects/shop/a.jsonl"})
+	n := 0
+	for _, action := range asked {
+		if action == ReadChatsAction {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("asked %d times: %v", n, asked)
+	}
+}
+
+// A browser started by a command fails in the sandbox; the answer names the
+// tool that does it, so nobody hunts for another browser.
+func TestABrowserInACommandPointsToTheLook(t *testing.T) {
+	said := sandboxBlocked("browserType.launch: Failed to create a ProcessSingleton for your profile directory", true)
+	if !strings.Contains(said, "look_at_app") {
+		t.Fatal(said)
+	}
+}

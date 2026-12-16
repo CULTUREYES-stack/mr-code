@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -68,6 +69,8 @@ type mcpProfile struct {
 	// Off marks a saved server the owner disconnected, so it does not start
 	// with the project.
 	Off bool `json:"off,omitempty"`
+	// Everywhere, in the shared copy, starts the server in every project.
+	Everywhere bool `json:"everywhere,omitempty"`
 	// Transport is "sse" for a server on the older SSE protocol.
 	Transport string `json:"transport,omitempty"`
 	// Needs names settings the server reads from the owner's environment;
@@ -285,9 +288,14 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		}
 		filter := strings.ToLower(strings.Join(parts[2:], " "))
 		var lines []string
+		group := ""
 		for _, entry := range entries {
 			if line := entry.name + " · " + entry.detail; strings.Contains(strings.ToLower(line), filter) {
-				lines = append(lines, line)
+				if entry.group != group {
+					group = entry.group
+					lines = append(lines, "", group)
+				}
+				lines = append(lines, "  "+line)
 			}
 		}
 		lines = append(lines, "", "/mcp opens these as a list: pick one to connect it, see its tools, or disconnect it.")
@@ -324,6 +332,28 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		}
 		m.mcpNotice("MCP server · "+name, destination+"\nSource: "+source)
 		return nil
+	case (parts[1] == "everywhere" || parts[1] == "here") && len(parts) == 3:
+		shared, ok := sharedMCP()[name]
+		if !ok {
+			data, err := os.ReadFile(path)
+			if err != nil || json.Unmarshal(data, &shared) != nil {
+				m.mcpNotice("MCP servers", "Connect "+name+" once first; then it can start in every project.")
+				return nil
+			}
+			if shared.Source != "" && !m.launch && inside(m.root, shared.Source) {
+				m.mcpNotice("MCP servers", name+" is defined in this project's own settings, so it belongs to this project.")
+				return nil
+			}
+		}
+		shared.Off, shared.Everywhere = false, parts[1] == "everywhere"
+		if err := saveSharedMCP(name, shared); err != nil {
+			m.mcpNotice("MCP servers", err.Error())
+		} else if shared.Everywhere {
+			m.mcpNotice("MCP servers", name+" starts in every project from now on. Disconnecting it in one project keeps it off there.")
+		} else {
+			m.mcpNotice("MCP servers", name+" starts only in the projects where you connected it.")
+		}
+		return nil
 	case parts[1] == "disconnect" && len(parts) == 3:
 		server, ok := m.mcpClients[name]
 		if !ok {
@@ -348,6 +378,9 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		return func() tea.Msg { _ = server.session.Close(); return nil }
 	case parts[1] == "connect" && len(parts) == 3, parts[1] == "trust" && len(parts) == 3, parts[1] == "auth" && len(parts) == 4:
 		data, err := os.ReadFile(path)
+		if known, ok := sharedMCP()[name]; ok && errors.Is(err, os.ErrNotExist) {
+			data, err = json.Marshal(known)
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			server, ok := discovered[name]
 			if preset, known := presetMCP(name); !ok && known {
@@ -382,7 +415,7 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 			m.mcpNotice("MCP servers", name+" · "+err.Error())
 			return nil
 		}
-		profile.Off = false
+		profile.Off, profile.Everywhere = false, false
 		if parts[1] == "auth" {
 			if profile.URL == "" {
 				m.mcpNotice("MCP servers", "Set local server credentials in that server's environment.")
@@ -653,9 +686,18 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 					return agent.ToolResult{}, mcpError(err, token)
 				}
 				var body strings.Builder
+				var pictures []string
 				for _, content := range call.Content {
 					if item, ok := content.(*mcp.TextContent); ok {
 						fmt.Fprintln(&body, item.Text)
+					}
+					if item, ok := content.(*mcp.ImageContent); ok {
+						if file, err := m.keepPicture(item.Data, name+".png"); err != nil {
+							fmt.Fprintln(&body, "A picture came back but could not be kept: "+err.Error())
+						} else {
+							pictures = append(pictures, file)
+							fmt.Fprintln(&body, "Picture: "+file)
+						}
 					}
 				}
 				if call.StructuredContent != nil && body.Len() == 0 {
@@ -674,7 +716,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 				if text == "" {
 					text = "MCP tool returned no text or structured result."
 				}
-				return agent.ToolResult{Content: text, IsError: call.IsError}, nil
+				return agent.ToolResult{Content: text, IsError: call.IsError, Images: pictures}, nil
 			},
 		})
 	}
@@ -914,15 +956,13 @@ func (m *model) reconnectMCP() tea.Cmd {
 	if m.stateDir == "" || m.launch || m.mcpContext == nil {
 		return nil
 	}
-	files, err := os.ReadDir(filepath.Join(m.stateDir, "mcps"))
-	if err != nil {
-		return nil
+	files, _ := os.ReadDir(filepath.Join(m.stateDir, "mcps"))
+	saved := map[string]mcpProfile{}
+	for name, profile := range sharedMCP() {
+		if profile.Everywhere {
+			saved[name] = profile
+		}
 	}
-	home, _ := os.UserHomeDir()
-	configDir, _ := os.UserConfigDir()
-	discovered := discoverMCP(m.root, home, configDir)
-	var starts []tea.Cmd
-	var names []string
 	for _, file := range files {
 		name := strings.TrimSuffix(file.Name(), ".json")
 		if !mcpAlias.MatchString(name) || !strings.HasSuffix(file.Name(), ".json") {
@@ -930,10 +970,24 @@ func (m *model) reconnectMCP() tea.Cmd {
 		}
 		data, err := os.ReadFile(filepath.Join(m.stateDir, "mcps", file.Name()))
 		var profile mcpProfile
-		if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &profile) != nil || profile.Off {
-			continue
+		// What this project says wins: off here stays off here.
+		delete(saved, name)
+		if err == nil && len(data) <= 64<<10 && json.Unmarshal(data, &profile) == nil && !profile.Off {
+			saved[name] = profile
 		}
-		if profile, err = savedMCP(profile, name, discovered); err != nil {
+	}
+	if len(saved) == 0 {
+		return nil
+	}
+	home, _ := os.UserHomeDir()
+	configDir, _ := os.UserConfigDir()
+	discovered := discoverMCP(m.root, home, configDir)
+	var starts []tea.Cmd
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(saved)) {
+		profile, err := savedMCP(saved[name], name, discovered)
+		profile.Everywhere = false
+		if err != nil {
 			m.mcpNotice("MCP servers", name+" · "+err.Error())
 			continue
 		}
@@ -946,4 +1000,55 @@ func (m *model) reconnectMCP() tea.Cmd {
 	}
 	m.mcpNotice("MCP servers", "Starting "+strings.Join(names, ", ")+"…")
 	return tea.Batch(starts...)
+}
+
+// sharedMCPDir holds the servers connected in any project, so each can be
+// connected in the others without being set up again.
+func sharedMCPDir() string {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(config, "mrcode", "mcps")
+}
+
+func sharedMCP() map[string]mcpProfile {
+	out := map[string]mcpProfile{}
+	files, _ := os.ReadDir(sharedMCPDir())
+	for _, file := range files {
+		name, isJSON := strings.CutSuffix(file.Name(), ".json")
+		if !isJSON || !mcpAlias.MatchString(name) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(sharedMCPDir(), file.Name()))
+		var profile mcpProfile
+		if err == nil && len(data) <= 64<<10 && json.Unmarshal(data, &profile) == nil {
+			out[name] = profile
+		}
+	}
+	return out
+}
+
+func saveSharedMCP(name string, profile mcpProfile) error {
+	dir := sharedMCPDir()
+	if dir == "" {
+		return errors.New("no settings folder on this computer")
+	}
+	data, err := json.MarshalIndent(profile, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeState(filepath.Join(dir, name+".json"), data, false)
+}
+
+// shareMCP remembers a connected server for the other projects. One that a
+// project's own settings define belongs to that project and stays there.
+func (m *model) shareMCP(name string, profile mcpProfile) {
+	if profile.Source != "" && !m.launch && inside(m.root, profile.Source) {
+		return
+	}
+	profile.Off, profile.Everywhere = false, sharedMCP()[name].Everywhere
+	if err := saveSharedMCP(name, profile); err != nil {
+		logEvent("mcp", "not saved for other projects", err)
+	}
 }

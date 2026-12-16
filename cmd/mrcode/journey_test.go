@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -21,13 +22,25 @@ func TestWordsOpenTheWaitingPlanForTheOwnersKey(t *testing.T) {
 	var started, reviewed bool
 	tool := m.startWorkTool(func() { started = true }, func() { reviewed = true })
 	result, err := tool.Call(context.Background(), []byte(`{}`))
-	if err != nil || !reviewed || started || !result.EndTurn || !strings.Contains(result.Content, "plan card") {
+	if err != nil || !reviewed || started || !result.EndTurn || !strings.Contains(result.Content, "its card") {
 		t.Fatalf("a waiting draft should open its card: %+v %v started=%t", result, err, started)
 	}
 	m.reviewAfterTurn = true
 	m.Update(turnDoneMsg{})
 	if !m.planReviewOpen() {
 		t.Fatal("the card did not open when the turn ended")
+	}
+	if last := m.blocks[len(m.blocks)-1]; last.title != "Your plan waits" {
+		t.Fatalf("nothing says why the card opened: %+v", last)
+	}
+}
+
+func TestATurnNeverEndsInSilence(t *testing.T) {
+	m := testModel()
+	m.stateDir = t.TempDir()
+	m.Update(turnDoneMsg{turn: agent.Turn{Messages: []provider.Message{{Role: "user", Content: "go on"}}}})
+	if len(m.blocks) == 0 || !strings.Contains(m.blocks[len(m.blocks)-1].body, "without a reply") {
+		t.Fatalf("the turn ended in silence: %+v", m.blocks)
 	}
 }
 

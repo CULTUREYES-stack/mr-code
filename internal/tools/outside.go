@@ -126,6 +126,10 @@ func (p *Project) readOther(ctx context.Context, name string) (*Project, string,
 	if other == nil || err != nil {
 		return nil, "", err
 	}
+	if chatsOf(filepath.Join(other.Root, rel)) != "" {
+		// The owner just opened these chats with their own card.
+		return other, rel, nil
+	}
 	if p.ApproveCommand == nil {
 		return nil, "", errors.New("reading another folder needs the owner's approval")
 	}

@@ -33,7 +33,8 @@ func everyToolName(t *testing.T) []string {
 		t.Fatal(err)
 	}
 	all := append(project.Tools(), conversationSearchTool(nil, m.stateDir, func() string { return "" }), m.skillTool(),
-		m.proposePlanTool(func(int) {}), m.startWorkTool(func() {}, func() {}),
+		m.proposePlanTool(func(int) {}), m.startWorkTool(func() {}, func() {}), m.keepNoteTool(),
+		m.proposeBeginTools(nil, nil)[0], m.proposeBeginTools(nil, nil)[1],
 		openProjectTool(t.TempDir(), t.TempDir(), nil, func(string, bool) {}))
 	seen := map[string]bool{}
 	var names []string

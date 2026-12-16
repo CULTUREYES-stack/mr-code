@@ -1,6 +1,11 @@
 package main
 
-import "github.com/CULTUREYES-stack/mr-code/internal/provider"
+import (
+	"encoding/json"
+	"strings"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+)
 
 // The tool kinds are the one place that says what each tool does. The proof,
 // the turns that only talk, the activity row and the alignment test all read
@@ -8,10 +13,10 @@ import "github.com/CULTUREYES-stack/mr-code/internal/provider"
 
 // readTools read the project or talk to the owner and change no file. Turns
 // that only talk (chat, plan review, advisors) get these.
-var readTools = toolSet("read_file", "batch_read", "list_files", "search_files", "find_files", "project_map", "code_navigation", "search_conversation", "ask_owner", "web_search", "web_fetch", "use_skill")
+var readTools = toolSet("read_file", "batch_read", "list_files", "search_files", "find_files", "project_map", "code_navigation", "search_conversation", "ask_owner", "ask_secret", "web_search", "web_fetch", "use_skill")
 
 // workTools steer the work itself (plan, tasks, project, team) and change no file.
-var workTools = toolSet("todo_list", "fresh_start", "propose_plan", "start_work", "open_project", "consult_specialist", "find_team_models")
+var workTools = toolSet("todo_list", "fresh_start", "propose_study", "propose_design", "propose_plan", "start_work", "open_project", "consult_specialist", "find_team_models", "keep_note", "look_at_app")
 
 // changeTools can change the project; after each one the proof looks again.
 // A tool in no kind (an MCP tool) is treated as a change.
@@ -29,7 +34,18 @@ func toolSet(names ...string) map[string]bool {
 }
 
 func projectChange(call provider.ToolCall) bool {
+	if startsApp(call) {
+		return true
+	}
 	return !readTools[call.Name] && !workTools[call.Name]
+}
+
+// startsApp reports a look that runs the app's command first. The command
+// keeps to the task's files like any other; once the plan is proven it may
+// still run, for the look at the end.
+func startsApp(call provider.ToolCall) bool {
+	var a struct{ Start string }
+	return call.Name == "look_at_app" && json.Unmarshal(call.Arguments, &a) == nil && strings.TrimSpace(a.Start) != ""
 }
 
 func discoveryTool(name string) bool { return discoveryTools[name] }

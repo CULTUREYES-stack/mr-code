@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,5 +100,28 @@ func TestUntrustedProjectsAndTheIgnoreFile(t *testing.T) {
 	m.permissionMode = "trusted"
 	if got := m.decide("Edit file", "Path: .mrcodeignore\nBefore: 1 bytes · After: 0 bytes"); got != "ask" {
 		t.Errorf("an edit to .mrcodeignore in trusted = %s", got)
+	}
+}
+
+// MRCODE.md is the project's rules and rides whole in every turn; the files of
+// other agents are named as notes only.
+func TestOwnRulesAreFollowedAndOthersAreNotes(t *testing.T) {
+	m := testModel()
+	m.root, m.stateDir, m.projectTrusted = t.TempDir(), t.TempDir(), true
+	for rel, text := range map[string]string{"MRCODE.md": "Say prices in dirhams.", "AGENTS.md": "Use tabs."} {
+		if err := os.WriteFile(filepath.Join(m.root, rel), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	note, _, err := m.turnInstructions(context.Background(), nil, false)
+	if err != nil || !strings.Contains(note, "Say prices in dirhams.") || strings.Contains(note, "Use tabs.") || !strings.Contains(note, "- AGENTS.md (1 line") || strings.Contains(note, "- MRCODE.md (") {
+		t.Fatalf("%v\n%s", err, note)
+	}
+	if m.decide("Edit file", "Path: MRCODE.md\n") != "ask" {
+		t.Fatal("the rules could change without the owner")
+	}
+	report := m.instructionReport()
+	if !strings.Contains(report, "followed in every step") || !strings.Contains(report, "another agent's file") {
+		t.Fatal(report)
 	}
 }

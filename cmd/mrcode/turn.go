@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -49,7 +50,8 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		act = action[0]
 	}
 	logEvent("turn", fmt.Sprintf("start model=%s action=%s", m.modelName, act), nil)
-	m.steer = make(chan string, 16)
+	m.steer, m.waiting = make(chan string, 16), nil
+	atomic.StoreInt32(&m.hurry, 0)
 	history, steer, review := m.messages, m.steer, m.reviewing
 	activeSkills := m.activeSkills
 	// A plain request is the normal path. The model reads the whole message and
@@ -57,8 +59,8 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	// here greps for a keyword, and no mode decides for the owner. Only a work
 	// turn changes files; every way into work (the plan card, /work, the model
 	// starting it when the owner asks) comes through startWork.
-	draft, side, build := act == "plan", act == "btw", act == "work"
-	discuss := act == "discuss" || side
+	draft, build := act == "plan", act == "work"
+	discuss := act == "discuss"
 	changeable := build && !review
 	guided := m.guided
 	var toolset []agent.Tool
@@ -80,6 +82,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			work.Model = action[1]
 		}
 		work.Steer = steer
+		work.OnSteer = func() { atomic.StoreInt32(&m.hurry, 0); m.streamQueue <- streamMsg{kind: "read"} }
 		work.OnUsage = func(usage provider.Usage) { m.streamQueue <- usage }
 		work.SpendOK = m.spendOK
 		m.spend.follow(m.sessionPath, "")
@@ -95,9 +98,6 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				return writeState(m.sessionPath+".plan", []byte(work.PlanID), false)
 			}
 			return nil
-		}
-		if side {
-			work.Checkpoint = nil
 		}
 		if discuss {
 			work.Tools = m.reviewTools
@@ -129,10 +129,10 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		// (or a revised one), and with an open plan it can start the work.
 		canPropose := !build && !discuss && !review
 		openPlan := j != nil && len(j.Tasks) > 0
-		_, draftWaiting := m.waitingDraft()
-		proposed := 0
+		waitingCard, draftWaiting := m.waitingDraft()
+		proposed, began := 0, ""
 		if canPropose {
-			tools := []agent.Tool{m.proposePlanTool(func(tasks int) { proposed = tasks })}
+			tools := append(m.proposeBeginTools(func() int { return ownerSpoke(history, text) + int(atomic.LoadInt32(&m.answers)) }, func(kind string) { began = kind }), m.proposePlanTool(func(tasks int) { proposed = tasks }))
 			if m.reviewTools != nil {
 				for _, spec := range m.reviewTools.Specs() {
 					tools = append(tools, m.reviewTools.Lookup(spec.Name))
@@ -159,7 +159,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		}
 		// The main conversation can open the folder the owner names, from the
 		// home folder as from inside a project.
-		if m.openTool != nil && !review && !side && work.Tools != nil && work.Tools.Lookup("open_project") == nil {
+		if m.openTool != nil && !review && work.Tools != nil && work.Tools.Lookup("open_project") == nil {
 			tools := []agent.Tool{m.openTool}
 			for _, spec := range work.Tools.Specs() {
 				tools = append(tools, work.Tools.Lookup(spec.Name))
@@ -191,27 +191,21 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				work.Instructions += "\n\nDiscuss the owner's intent and investigate using read-only tools. Explain tradeoffs or ask a focused question if the answer would change what gets built."
 			}
 			if draft {
-				// A plan written as the reply is checked; a question to the
-				// owner is not a plan, and waits for their answer.
-				work.CheckResponse = func(text string) error {
-					_, _, err := m.proposedBlueprint(text, false)
-					return err
-				}
-				work.Instructions += "\n\nThe owner asked for a plan. Study first, with the reading tools and the web. When something only the owner can decide would change the plan (which folder it is built in, who provides a service, what is left out), ask it in a few short questions and end your reply there: the owner answers, and you go on. Never answer your own question or write it into the plan as if it were settled."
+				work.Instructions += "\n\nThe owner wants something built. When only they can decide what would change it (which folder it is built in, who provides a service, what is left out), ask it in a few short questions and end your reply there: the owner answers, and you go on. Never answer your own question or write it down as if it were settled."
 			}
 			if build && !review {
-				work.Instructions += "\n\nWhen the locked plan itself is wrong (a check can never pass, or the owner asks for something it does not cover), send the whole revised plan with propose_plan, written in the plan format below, then end your reply with NEEDS_OWNER: and one sentence on what changed. The owner approves it in the plan card and the work continues under it; never ask the owner to edit or unlock the plan by hand." + planFormat
+				work.Instructions += "\n\nWhen the locked plan itself is wrong (a check can never pass, or the owner asks for something it does not cover), send the whole revised plan with propose_plan, written in the plan format below. When only a check or a task's file list needed mending, Mr. Code takes it at once and tells the owner: keep every other word of the plan as it is, and go on with the work. Anything that changes what the owner gets waits for their yes in the plan card: end your reply with NEEDS_OWNER: and one sentence on what changed. Never ask the owner to edit or unlock the plan by hand." + planFormat
 			}
 			if draft || canPropose {
 				if canPropose {
 					// No command was typed, so the message itself carries the
 					// intent. The model reads all of it and decides.
-					work.Instructions += "\n\nRead the whole message before choosing a step. Answer greetings and questions directly; never treat a greeting as a request to work or use tools, and avoid recapping project state unless it is relevant. A direct order you can carry out now (move, copy, rename, delete or clean up files, correct a line, run or check something, look something up) needs no plan: do it with your tools, then say what changed. Never send the owner to do by hand what a tool of yours does. Something to build, or a change that needs design, gets a plan first, and its tasks are built in work on the approved plan, not in conversation."
+					work.Instructions += "\n\nRead the whole message before choosing a step. Answer greetings and questions directly; never treat a greeting as a request to work or use tools, and avoid recapping project state unless it is relevant. A direct order you can carry out now (move, copy, rename, delete or clean up files, correct a line, run or check something, look something up) needs no plan: do it with your tools, then say what changed. Never send the owner to do by hand what a tool of yours does. Something to build, or a change that needs design, gets a plan first (how it starts is below), and its tasks are built in work on the approved plan, not in conversation."
 					if guided {
 						work.Instructions += " The owner chose Guided mode: here you talk the idea through and read, and change no file; /mode developer lets you carry out small orders."
 					}
 					if draftWaiting {
-						work.Instructions += " A drafted plan is waiting for the owner's approval. When the owner asks, in any words, to approve it or start, call start_work: the plan card opens and the owner approves it there. When the owner wants changes, send the revised plan with propose_plan."
+						work.Instructions += " " + waitingCard.waits() + " is waiting for the owner's approval, and nothing of it can be built before that. When the owner asks, in any words, to approve it, start or go on, call start_work as your first and only step, with no advisor or Coder before it: the card opens and the owner approves it there. When the owner wants changes, send the revised text the way it was sent."
 					}
 					if openPlan {
 						// The conversation answers from the current proof, not
@@ -221,7 +215,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 						}
 						work.Instructions += " An approved plan is open (above). When the owner asks, in any words, for its work to start or continue, call start_work. When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below; approving it files the current plan with its proof."
 					} else {
-						work.Instructions += " When the goal is clear, send the plan with propose_plan, written in the format below. The owner can revise or approve it before work starts."
+						work.Instructions += m.beginRule()
 					}
 					work.Instructions += " A new app or product that is not part of the open project gets a folder of its own: open it with open_project (create when it is new) before proposing the plan, since a plan is built in the project that is open. The plan's text goes only into propose_plan; the owner reads it whole in the plan card, so your reply is two or three sentences on what it does and where it is built."
 				}
@@ -243,16 +237,19 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				})
 			}
 			if err == nil && canPropose && proposed > 0 {
-				taskStatus = fmt.Sprintf("Plan drafted · %s. Review and approve to start.", tasksWord(proposed))
+				taskStatus = fmt.Sprintf("Plan drafted · %s. "+waitsForYes, tasksWord(proposed))
 			}
-			if err == nil && draft {
+			if err == nil && canPropose && began != "" {
+				taskStatus = beginParts[began].title + " ready. " + waitsForYes
+			}
+			if err == nil && draft && proposed == 0 && began == "" && m.beginStage() == "" {
 				body, tasks, validationErr := m.proposedBlueprint(turn.AssistantText, false)
-				if validationErr != nil {
-					err = validationErr
-				} else if tasks > 0 {
+				// A reply that is not a whole plan is talk, and waits for the
+				// owner; a plan goes through propose_plan, which checks it.
+				if validationErr == nil && tasks > 0 {
 					err = writeState(m.sessionPath+".draft.md", []byte(body), false)
 					if err == nil {
-						taskStatus = fmt.Sprintf("Plan drafted · %s. Review and approve to start.", tasksWord(tasks))
+						taskStatus = fmt.Sprintf("Plan drafted · %s. "+waitsForYes, tasksWord(tasks))
 					}
 				}
 			}
@@ -261,9 +258,10 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				board = j.board
 			}
 		}
-		if err != nil {
-			// The next reply starts from what was really done.
-			if note := did.note(); note != "" && !side && len(turn.Messages) > 0 {
+		if err != nil && !errors.Is(err, errRevisedPlan) {
+			// The next reply starts from what was really done; waiting for
+			// the owner's yes is not a stop.
+			if note := did.note(); note != "" && len(turn.Messages) > 0 {
 				turn.Messages = append(turn.Messages, provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + note})
 				if saveErr := m.saveSession(turn.Messages); saveErr != nil {
 					logEvent("session", "stop note not saved", saveErr)
@@ -277,9 +275,6 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			logEvent("turn", "error", err)
 		} else {
 			logEvent("turn", fmt.Sprintf("done tools=%d status=%s", turn.ToolCalls, taskStatus), nil)
-		}
-		if side {
-			turn.Messages = nil
 		}
 		m.streamQueue <- turnDoneMsg{turn: turn, err: err, taskStatus: taskStatus, jobStep: step, board: board}
 		return nil
@@ -317,6 +312,9 @@ func (m *model) proposedBlueprint(reply string, required bool) (string, int, err
 		if len(missing) > 0 {
 			return "", 0, fmt.Errorf("task %s is missing %s", task.ID, strings.Join(missing, ", "))
 		}
+	}
+	if err := m.planFault(plan); err != nil {
+		return "", 0, err
 	}
 	return body, len(plan.Tasks), nil
 }
@@ -365,6 +363,9 @@ func (m *model) expandFileRefs(text string) string {
 // the screen pins in the header.
 const readingRule = "\n\nWhen the owner asks for a change, begin with one short line prefixed Understanding: that states the intended outcome, so the owner can correct it. If two readings would produce different work, ask one short question."
 
+// waitsForYes ends the status of a turn that left something for the owner.
+const waitsForYes = "Review and approve to go on."
+
 const planFormat = "\n\nFor a blueprint, read the project with the read-only tools and use project-relative paths. The blueprint is the owner's main document: write it in full detail, never as a summary. Write it in plain text in this shape:\n" +
 	"# Short name of the plan\n" +
 	"## Requirements\n" +
@@ -383,16 +384,16 @@ const planFormat = "\n\nFor a blueprint, read the project with the read-only too
 	"- [ ] **1** short name\n" +
 	"      serves: R1 (the requirements this task is for)\n" +
 	"      needs: — (or comma-separated task numbers)\n" +
-	"      touches: comma-separated project paths\n" +
+	"      touches: comma-separated project paths, every file the scope and the check need changed, and nothing else on the line\n" +
 	"      scope: what to get right here\n" +
 	"      check: the exact command that proves it (or a script in a ``` block right under the check: line)\n" +
-	"Every requirement is served by at least one task, and every task serves a requirement. A check runs the way CI runs it (sh -e -o pipefail): every step must succeed and its exit code is the proof. To expect a failure, write it as `! command`. Use one task when implementation and testing belong together. For larger work, end with an integrated acceptance check. Each check proves its own task on the files that exist once that task and the tasks it needs are done; at the end every check runs again, together, on the same files. A check must leave the project's files as it found them: build output and caches go only in ignored folders. Drafting uses read-only tools. The owner approves the blueprint in the card."
+	"Every requirement is served by at least one task, and every task serves a requirement. A check runs the way CI runs it (sh -e -o pipefail): every step must succeed and its exit code is the proof. To expect a failure, write it as `! command`. Use one task when implementation and testing belong together. For larger work, end with an integrated acceptance check. Each check proves its own task on the files that exist once that task and the tasks it needs are done; at the end every check runs again, together, on the same files. A check starts in the project's root folder, also when it runs a package's own script, so write its paths for the folder each command really runs in. It may not name a protected file (.env, keys) or a pattern that could match one. A check must leave the project's files as it found them: build output and caches go only in ignored folders. Drafting uses read-only tools. The owner approves the blueprint in the card."
 
 // workToolset is every tool a work turn gets: the project's tools, connected
 // MCP tools, skills, the conversation search and, to revise the plan the one
 // way it is made, propose_plan.
 func (m *model) workToolset() []agent.Tool {
-	tools := append(m.mcpFilteredTools(), m.skillTool(), m.proposePlanTool(func(int) {}))
+	tools := append(m.mcpFilteredTools(), m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool())
 	if m.project != nil {
 		tools = append(tools, conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }))
 	}

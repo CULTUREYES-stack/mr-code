@@ -15,6 +15,8 @@ import (
 type menu struct {
 	title string
 	items []menuItem
+	// all holds the rows behind the groups; typing searches them too.
+	all   []menuItem
 	index int
 	// filter is what the owner typed to narrow the list.
 	filter string
@@ -28,8 +30,11 @@ type menu struct {
 
 type menuItem struct {
 	label, detail string
-	current       bool
-	pick          func(m *model) tea.Cmd
+	// group is the heading the row stands under; state is what it is now:
+	// connected, installed or available, each with its own color and mark.
+	group, state string
+	current      bool
+	pick         func(m *model) tea.Cmd
 }
 
 func (m *model) openMenu(title string, items []menuItem) *menu {
@@ -54,7 +59,11 @@ func (u *menu) shown() []menuItem {
 	// only the description does.
 	var out, byDetail []menuItem
 	words := strings.Fields(strings.ToLower(u.filter))
-	for _, item := range u.items {
+	rows := u.items
+	if len(words) > 0 && u.all != nil {
+		rows = append(slices.Clone(u.items), u.all...)
+	}
+	for _, item := range rows {
 		label, text := strings.ToLower(item.label), strings.ToLower(item.label+" "+item.detail)
 		inLabel, match := true, true
 		for _, w := range words {
@@ -172,8 +181,17 @@ func (m *model) menuView(width int) string {
 		head += dimStyle.Render("  · " + u.filter)
 	}
 	lines := []string{head}
-	for i := start; i < min(len(items), start+room); i++ {
+	group := ""
+	for i := start; i < len(items) && len(lines) <= room; i++ {
 		item := items[i]
+		if item.group != group {
+			if group = item.group; group != "" {
+				if len(lines) >= room && i > u.index {
+					break
+				}
+				lines = append(lines, accentStyle.Render(group))
+			}
+		}
 		label := item.label
 		if item.current {
 			label += "  ✓"
@@ -190,7 +208,7 @@ func (m *model) menuView(width int) string {
 				text = accentBold.Render(label)
 			}
 		}
-		lines = append(lines, ansi.Truncate(marker+text, max(1, width-2), "…"))
+		lines = append(lines, ansi.Truncate(marker+stateMark(item.state)+text, max(1, width-2), "…"))
 	}
 	if len(items) == 0 {
 		lines = append(lines, dimStyle.Render("  Nothing matches; Esc clears what you typed."))
@@ -201,4 +219,18 @@ func (m *model) menuView(width int) string {
 	}
 	lines = append(lines, dimStyle.Render(help))
 	return screenBox(strings.Join(lines, "\n"), width+4, colAccent)
+}
+
+// stateMark shows what a row is now, in a shape and a color, so neither is
+// needed to understand the other.
+func stateMark(state string) string {
+	switch state {
+	case "connected":
+		return successStyle.Render("● ")
+	case "installed":
+		return toolStyle.Render("◆ ")
+	case "available":
+		return dimStyle.Render("○ ")
+	}
+	return ""
 }

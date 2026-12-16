@@ -33,11 +33,13 @@ func (p *Project) FileSums(ctx context.Context) (map[string]string, error) {
 }
 
 // ChangedFiles lists the files that differ between two FileSums results:
-// edited, added or removed. Sorted.
+// edited, added or removed. Sorted. A file in a generated folder is listed
+// only once git tracks it, so one that just appeared there became tracked; it
+// was not written now.
 func ChangedFiles(before, after map[string]string) []string {
 	var changed []string
 	for name, sum := range after {
-		if before[name] != sum {
+		if was, listed := before[name]; was != sum && (listed || !generatedPath(name)) {
 			changed = append(changed, name)
 		}
 	}

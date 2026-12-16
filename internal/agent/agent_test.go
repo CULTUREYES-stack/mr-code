@@ -205,9 +205,6 @@ func TestDriverCorrectsUnprovenCompletion(t *testing.T) {
 	verified := false
 	p := &eventProvider{responses: [][]provider.Event{
 		{{TextDelta: "Everything is finished."}},
-		{{TextDelta: "Everything is finished."}},
-		{{TextDelta: "Everything is finished."}},
-		{{TextDelta: "Everything is finished."}},
 		{{ToolCalls: []provider.ToolCall{{ID: "prove", Name: "verify", Arguments: json.RawMessage("{}")}}}},
 	}}
 	registry, err := NewToolRegistry(ToolFunc{
@@ -227,11 +224,58 @@ func TestDriverCorrectsUnprovenCompletion(t *testing.T) {
 		},
 	}
 	_, err = a.RunTurn(context.Background(), nil, "start")
-	if err != nil || !verified || len(p.requests) != 5 {
+	if err != nil || !verified || len(p.requests) != 2 {
 		t.Fatalf("driver did not keep going until proof: calls=%d verified=%t err=%v", len(p.requests), verified, err)
 	}
-	if !strings.Contains(lastNote(p.requests[4]), "standalone run_command") {
+	if !strings.Contains(lastNote(p.requests[1]), "standalone run_command") {
 		t.Fatal("missing exact-check instruction")
+	}
+}
+
+// The owner closed a question: the model says what it needs, and nothing else
+// runs, however much of the plan is open.
+func TestWorkWaitsForTheOwnersAnswer(t *testing.T) {
+	ran := 0
+	tool := func(name string, result ToolResult) Tool {
+		return ToolFunc{ToolSpec: provider.ToolSpec{Name: name, Parameters: map[string]string{"type": "object"}},
+			Run: func(context.Context, json.RawMessage) (ToolResult, error) { ran++; return result, nil }}
+	}
+	call := func(names ...string) []provider.Event {
+		var calls []provider.ToolCall
+		for i, name := range names {
+			at := i
+			calls = append(calls, provider.ToolCall{Index: &at, ID: name, Name: name, Arguments: json.RawMessage("{}")})
+		}
+		return []provider.Event{{ToolCalls: calls}}
+	}
+	registry, err := NewToolRegistry(tool("ask", ToolResult{Content: "closed", AwaitOwner: true}), tool("build", ToolResult{Content: "built"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &eventProvider{responses: [][]provider.Event{
+		call("ask", "build"),
+		call("build"),
+		{{TextDelta: "I need your key to test the voice. Give it now, or I go on with the screens?"}},
+	}}
+	a := Agent{Provider: p, Tools: registry, Drive: true, PlanID: "p", Progress: func(context.Context, []provider.Message) (string, bool, error) { return "board", true, nil }}
+	turn, err := a.RunTurn(context.Background(), nil, "start")
+	if err != nil || !turn.NeedsOwner || ran != 1 || len(p.requests) != 3 || !strings.Contains(turn.AssistantText, "your key") {
+		t.Fatalf("the work went on without the owner: ran=%d calls=%d needs=%t text=%q err=%v", ran, len(p.requests), turn.NeedsOwner, turn.AssistantText, err)
+	}
+}
+
+// Words again and again with nothing done between them are for the owner.
+func TestWordsWithoutAStepPauseForTheOwner(t *testing.T) {
+	p := &eventProvider{responses: [][]provider.Event{
+		{{TextDelta: "Shall I use your account or a new one?"}},
+		{{TextDelta: "Which account?"}},
+		{{TextDelta: "Please choose: your account, or a new one."}},
+	}}
+	registry, _ := NewToolRegistry()
+	a := Agent{Provider: p, Tools: registry, Drive: true, PlanID: "p", Progress: func(context.Context, []provider.Message) (string, bool, error) { return "board", true, nil }}
+	turn, err := a.RunTurn(context.Background(), nil, "start")
+	if err != nil || !turn.NeedsOwner || turn.AssistantText != "Please choose: your account, or a new one." {
+		t.Fatalf("the question was not left for the owner: %+v %v", turn, err)
 	}
 }
 

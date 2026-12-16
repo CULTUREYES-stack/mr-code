@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -49,7 +53,9 @@ func (m *model) workSummary() string {
 	if task == "" {
 		task = m.workTask
 	}
-	if task == "" {
+	if task == "" && m.board.SpecID != "" && !m.board.Pending {
+		task = "looking over the whole"
+	} else if task == "" {
 		task = "starting"
 	} else {
 		task = "task " + task
@@ -70,9 +76,13 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 			Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
 		},
 		Run: func(ctx context.Context, _ json.RawMessage) (agent.ToolResult, error) {
-			if _, waiting := m.waitingDraft(); waiting {
+			if card, waiting := m.waitingDraft(); waiting {
 				review()
-				return agent.ToolResult{Content: "The drafted plan waits for the owner, who approves it in the plan card; the work then starts.", EndTurn: true}, nil
+				then := "the work then starts"
+				if card.Kind != "" {
+					then = "nothing is built before that and a plan"
+				}
+				return agent.ToolResult{Content: card.waits() + " waits for the owner, who approves it in its card, now open; " + then + ".", EndTurn: true}, nil
 			}
 			plan := m.readSpec()
 			if plan.ID == "" || len(plan.Tasks) == 0 {
@@ -99,10 +109,10 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 		ToolSpec: provider.ToolSpec{
 			Name:        "propose_plan",
 			Description: "Send a plan (or a revised plan) for the owner to review and approve in the plan card. Write it in the plan format from the instructions.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"plan":{"type":"string","description":"The whole plan, in the plan format"}},"required":["plan"]}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"plan":{"type":"string","description":"The whole plan, in the plan format"},"why":{"type":"string","description":"For a plan that changes an earlier one: at most two plain lines for the owner, why it changed and what is different for them"},"straight":{"type":"string","description":"Only for a plan sent without an approved study and design: one plain line saying which it is, a small change to something that exists, or the owner told you to go straight to the plan"}},"required":["plan"]}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
-			var args struct{ Plan string }
+			var args struct{ Plan, Why, Straight string }
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return agent.ToolResult{Content: "Send the plan as {\"plan\": \"...\"}.", IsError: true}, nil
 			}
@@ -113,14 +123,55 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if m.sessionPath == "" {
 				return agent.ToolResult{Content: "The plan was not saved: this conversation has no saved session yet.", IsError: true}, nil
 			}
+			open, old, _, revising := m.openPlan()
+			if revising {
+				if changes, ids, ok := ownCorrection(open, body); ok {
+					what := "correction-" + strings.Join(ids, "-")
+					if said := m.adviseOnce(ctx, what, strings.Join(changes, "\n")); said != "" {
+						return agent.ToolResult{Content: "Not changed yet. The owner's advisors read the correction first:\n" + said + "\n\nVerify what they say, then send the whole plan again with propose_plan."}, nil
+					}
+					if err := m.correctPlan(body, changes); err != nil {
+						return agent.ToolResult{Content: "The plan was not changed: " + err.Error(), IsError: true}, nil
+					}
+					m.forgetAdvised(what)
+					return agent.ToolResult{Content: "The open plan is mended and the owner was told; it needs no approval. Go on with the work.\n" + strings.Join(changes, "\n") + m.planHints(spec.Parse(body))}, nil
+				}
+				if strings.TrimSpace(args.Why) == "" {
+					return agent.ToolResult{Content: "The plan was not saved: the owner has an open plan, so say in \"why\", in at most two plain lines, why it changes and what is different for them. Their card opens with it.", IsError: true}, nil
+				}
+			}
+			unstudied := m.beginStage() != ""
+			if fault, err := m.wayToPlan(ctx, strings.TrimSpace(args.Straight), spec.Parse(body), body); err != nil {
+				return agent.ToolResult{}, err
+			} else if fault != "" {
+				return agent.ToolResult{Content: "The plan was not saved: " + fault + ".", IsError: true}, nil
+			}
+			if said := m.adviseOnce(ctx, "plan", body); said != "" {
+				return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read the whole plan first:\n" + said + "\n\nVerify what they say, then send the whole plan again with propose_plan: take in what is right, and list every piece of advice you leave out, with the reason, under \"Not in this plan\", so the owner sees it. The owner reads that version."}, nil
+			}
 			if err := writeState(m.sessionPath+".draft.md", []byte(body), false); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
-			proposed(tasks)
-			if m.blueprintLocked {
-				return agent.ToolResult{Content: fmt.Sprintf("Revised plan saved with %s. The owner reviews and approves it in the plan card, which shows it replaces the open plan. Tell them in a sentence or two what changed; during work, end your reply with NEEDS_OWNER: and that sentence.", tasksWord(tasks))}, nil
+			// The card says it when nobody studied this; an owner who already
+			// chose that is not asked twice.
+			straight := m.beginPath("straight")
+			if unstudied && m.beginText("skipped") == "" {
+				err = writeState(straight, []byte(strings.TrimSpace(args.Straight)), false)
+			} else if err = os.Remove(straight); errors.Is(err, os.ErrNotExist) {
+				err = nil
 			}
-			return agent.ToolResult{Content: fmt.Sprintf("Plan saved with %s. It waits for the owner, who approves it in the plan card; nothing is handed to a Coder before that, and the work then starts by itself. End this reply now with a sentence or two on what the plan does.", tasksWord(tasks))}, nil
+			if err != nil {
+				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
+			}
+			if err := writeState(m.whyPath(), []byte(strings.TrimSpace(args.Why)), false); err != nil {
+				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
+			}
+			proposed(tasks)
+			hints := m.planHints(spec.Parse(body))
+			if revising {
+				return agent.ToolResult{Content: fmt.Sprintf("Revised plan saved with %s (%s). The owner reviews and approves it in the plan card, which opens with your reason. Tell them in a sentence or two what changed; during work, end your reply with NEEDS_OWNER: and that sentence.", tasksWord(tasks), m.planChanges(old, spec.Parse(body))) + hints}, nil
+			}
+			return agent.ToolResult{Content: fmt.Sprintf("Plan saved with %s. It waits for the owner, who approves it in the plan card; nothing is handed to a Coder before that, and the work then starts by itself. End this reply now with a sentence or two on what the plan does.", tasksWord(tasks)) + hints}, nil
 		},
 	}
 }

@@ -38,5 +38,16 @@ const tickEvery = 500 * time.Millisecond
 // is moving any more.
 func (m *model) handleTick() tea.Cmd {
 	m.frame++
-	return m.started()
+	next := m.started()
+	if next == nil || m.inline || m.width == 0 || m.frame%repaintEvery != 0 {
+		return next
+	}
+	// Only changed rows are drawn, so a row the terminal moved by itself would
+	// stay wrong. While work runs the whole screen is drawn again regularly:
+	// the size it already has makes the renderer do that, without a flash.
+	width, height := m.width, m.height
+	return tea.Batch(next, func() tea.Msg { return tea.WindowSizeMsg{Width: width, Height: height} })
 }
+
+// repaintEvery is how many frames pass between two whole drawings: 2 seconds.
+const repaintEvery = 4

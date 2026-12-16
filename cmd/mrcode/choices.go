@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -251,7 +252,7 @@ func (m *model) memoryMenu() {
 
 func (m *model) instructionsMenu() {
 	items := []menuItem{{label: "Propose a cleanup", detail: "reads them and suggests; changes nothing", pick: func(m *model) tea.Cmd { return m.doctorOrganize() }}}
-	for _, key := range []string{"shared", "AGENTS.md", "CLAUDE.md", "GEMINI.md"} {
+	for _, key := range []string{"shared", tools.OwnRules} {
 		if info, err := os.Stat(instructionPath(m, key)); err != nil || !info.Mode().IsRegular() {
 			continue
 		}
@@ -454,7 +455,7 @@ func (m *model) modeAllows(action, detail string) bool {
 		return false
 	}
 	// Weakened tests are the owner's to judge at every level.
-	if action == testWatchAction {
+	if action == testWatchAction || action == straightAction || action == tools.ReadChatsAction {
 		return false
 	}
 	if m.permissionMode == "trusted" {

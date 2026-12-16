@@ -27,15 +27,20 @@ import (
 )
 
 type Project struct {
-	Root            string
-	StateDir        string
-	SandboxImage    string
-	ApproveCommand  func(context.Context, string, string) (bool, error)
-	BeforeHook      func(context.Context, string) (bool, string)
-	AfterHook       func(context.Context, string, string)
-	SandboxEnabled  bool
-	AskOwner        func(context.Context, string) (string, error)
+	Root           string
+	StateDir       string
+	SandboxImage   string
+	ApproveCommand func(context.Context, string, string) (bool, error)
+	BeforeHook     func(context.Context, string) (bool, string)
+	AfterHook      func(context.Context, string, string)
+	SandboxEnabled bool
+	AskOwner       func(context.Context, string) (string, error)
+	// AskSecret asks for a key with hidden typing: its name, and what it is for.
+	AskSecret       func(ctx context.Context, name, why string) (string, error)
+	secrets         heldSecrets
 	OnCommandOutput func(string)
+	// KeepPicture saves a picture a step brought back and returns its file.
+	KeepPicture func(data []byte, name string) (string, error)
 	// Search asks the connected model provider to search the web.
 	Search         func(ctx context.Context, query string) (string, error)
 	CommandTimeout time.Duration
@@ -80,7 +85,7 @@ func (p *Project) Tools() []agent.Tool {
 		tool("write_file", "Create or replace a text file after displaying the exact path and obtaining owner approval. A full path writes outside the open project, with its own approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one uniquely matching passage and show the change for approval. A full path edits outside the open project, with its own approval.", map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema()}, p.edit),
 		tool("project_map", "List declarations in a Git project with paths and line numbers. Use an empty filter for a general map, or a name to focus the results.", map[string]any{"filter": strSchema()}, p.projectMap),
-		tool("run_command", "Run a shell command in the project after displaying it and obtaining owner approval. It runs in a sandbox where this system has one: writes stay in the project, temp folders and build caches, keys and logins are unreadable, and the network is closed. Set network to true when the command reaches the internet (installing packages) or opens a port on this computer (a dev server, tests that start a local server); the owner sees that on the approval. It runs until it finishes, however long a build or install takes; the owner can stop it. Set timeout_seconds only for something that never ends by itself, such as a server or a watcher. A command that moves, deletes or changes anything in a folder outside the project names that folder in folders, as a full path; the owner sees it on the approval and undo does not cover it.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema(), "description": "Folders outside the project that this command changes, as full paths"}, "network": map[string]any{"type": "boolean", "description": "Open the network for this command only"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "How long the command may run before it is stopped"}}}, p.runCommand),
+		tool("run_command", "Run a shell command in the project after displaying it and obtaining owner approval. It runs in a sandbox where this system has one: writes stay in the project, temp folders and build caches, keys and logins are unreadable, and the network is closed. Set network to true when the command reaches the internet (installing packages) or opens a port on this computer (a dev server, tests that start a local server); the owner sees that on the approval. No command can start a browser here; look_at_app opens the app and shows it to you. It runs until it finishes, however long a build or install takes; the owner can stop it. Set timeout_seconds only for something that never ends by itself, such as a server or a watcher. A command that moves, deletes or changes anything in a folder outside the project names that folder in folders, as a full path; the owner sees it on the approval and undo does not cover it.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema(), "description": "Folders outside the project that this command changes, as full paths"}, "network": map[string]any{"type": "boolean", "description": "Open the network for this command only"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "How long the command may run before it is stopped"}}}, p.runCommand),
 	}
 	// Offered only when a language server is installed on this computer.
 	if languages := installedLanguageServers(); len(languages) > 0 {
@@ -96,7 +101,12 @@ func (p *Project) Tools() []agent.Tool {
 		p.batchReadTool(),
 		p.gitTool(),
 		agent.Tool(p.freshStartTool()),
+		p.askSecretTool(),
+		p.lookTool(),
 	)
+	for i := range result {
+		result[i] = p.guardTool(result[i])
+	}
 	return result
 }
 
@@ -250,6 +260,9 @@ var secretExt = map[string]bool{
 // not ordinary code that happens to mention "secret".
 func isSecret(name string) bool {
 	base := strings.ToLower(filepath.Base(name))
+	if envTemplate[base] {
+		return false
+	}
 	if base == ".env" || strings.HasPrefix(base, ".env.") {
 		return true
 	}
@@ -270,6 +283,10 @@ func isSecret(name string) bool {
 	return secretStem[stem] && secretDataExt[ext]
 }
 
+// envTemplate names the files that show which settings a project needs, with
+// no real value in them.
+var envTemplate = map[string]bool{".env.example": true, ".env.sample": true, ".env.template": true, ".env.dist": true}
+
 var secretDataExt = map[string]bool{
 	"": true, ".json": true, ".yaml": true, ".yml": true, ".txt": true, ".toml": true,
 	".ini": true, ".conf": true, ".cfg": true, ".xml": true, ".csv": true, ".properties": true,
@@ -277,6 +294,13 @@ var secretDataExt = map[string]bool{
 
 // secretSamples are protected names a shell pattern (.e*, *.pem) can reach.
 var secretSamples = []string{".env", ".env.local", ".netrc", ".npmrc", ".git-credentials", "id_rsa", "id_ed25519", "master.key", "credentials.json", "secrets.yaml", "server.pem", "server.key"}
+
+// BlockedCommand reports a command that Mr. Code refuses to run because it
+// names a protected file, and the word that does.
+func BlockedCommand(command string) (string, bool) { return commandSecretRef(command) }
+
+// ProtectedName reports a file no tool opens, by its name.
+func ProtectedName(path string) bool { return isSecret(path) }
 
 // commandSecretRef reports whether a shell command references a protected file.
 // It tokenizes on whitespace/shell operators and checks each token as a path.
@@ -695,6 +719,9 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 			return agent.ToolResult{Content: "blocked by before hook: " + output, IsError: true, Execution: &provider.Execution{Command: command, Status: "hook blocked"}}, nil
 		}
 	}
+	if begun, ok := ctx.Value(begunKey{}).(func()); ok {
+		begun()
+	}
 	strict, _ := ctx.Value(proofCommandKey{}).(bool)
 	runCtx := ctx
 	if timeout <= 0 && !strict {
@@ -756,6 +783,12 @@ fi`
 			return name == "BASH_ENV" || name == "ENV"
 		})
 	}
+	// Keys the owner typed for this session reach only what runs here.
+	held := p.secrets.env()
+	cmd.Env = append(cmd.Env, held...)
+	if !IsOwnerCommand(ctx) && sandboxHere(p.SandboxImage) != SandboxNone {
+		cmd.Env = sandboxEnv(cmd.Env, network)
+	}
 	// One call decides what protection this command gets, and reports which one
 	// ran, so the owner is told the truth rather than a promise.
 	// The owner's own command runs as the owner, like in their terminal.
@@ -767,6 +800,11 @@ fi`
 		return agent.ToolResult{}, errors.New("requested container is unavailable; check Docker and the sandbox configuration")
 	}
 	if container != "" {
+		// docker run takes a variable by name from its own environment.
+		for _, entry := range held {
+			name, _, _ := strings.Cut(entry, "=")
+			cmd.Args = slices.Insert(cmd.Args, 2, "--env", name)
+		}
 		defer func() {
 			if runCtx.Err() != nil {
 				cleanupCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
@@ -781,7 +819,9 @@ fi`
 	}
 	var output limitedBuffer
 	output.max = Limits.CommandKB << 10
-	output.onWrite = p.OnCommandOutput
+	if p.OnCommandOutput != nil {
+		output.onWrite = func(text string) { p.OnCommandOutput(p.secrets.hide(text)) }
+	}
 	stopWhole(cmd)
 	cmd.WaitDelay = 250 * time.Millisecond
 	cmd.Stdout = &output
@@ -797,7 +837,7 @@ fi`
 		blockedHooks = append(blockedHooks, guard.check()...)
 	}
 	evidence := &provider.Execution{Command: command, Status: "passed"}
-	result := agent.ToolResult{Content: output.String(), Execution: evidence}
+	result := agent.ToolResult{Content: p.secrets.hide(output.String()), Execution: evidence}
 	// A command that succeeds quietly must say so. An empty result leaves the
 	// model to fill the silence, and it invents an error that never happened.
 	if runErr == nil && strings.TrimSpace(result.Content) == "" {
@@ -809,11 +849,17 @@ fi`
 	if len(blockedHooks) > 0 {
 		result.Content += "\nGit runs hooks outside the sandbox, so a command adds none. Set aside with the ending " + blockedHook + ": " + strings.Join(blockedHooks, ", ") + ". Tell the owner, who can rename one to use it."
 	}
+	blocked := ""
+	if runErr != nil && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
+		if blocked = sandboxBlocked(result.Content, network); blocked != "" {
+			result.Content = blocked + "\n" + result.Content
+		}
+	}
 	result.Content = sandboxNote(mode, network) + "\n" + result.Content
 	if IsOwnerCommand(ctx) {
 		result.Content = strings.TrimPrefix(result.Content, sandboxNote(mode, network)+"\n")
 	}
-	if runErr != nil && !network && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
+	if blocked == "" && runErr != nil && !network && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
 		result.Content += "\nThe network was closed for this command, local ports included. If that is why it failed, run it again with network true; never change the code or its tests to get around it."
 	}
 	if len(folders) > 0 {
@@ -850,7 +896,7 @@ fi`
 	}
 	evidence.Workspace = p.Workspace(runCtx)
 	if p.AfterHook != nil {
-		p.AfterHook(ctx, command, output.String())
+		p.AfterHook(ctx, command, p.secrets.hide(output.String()))
 	}
 	return result, nil
 }

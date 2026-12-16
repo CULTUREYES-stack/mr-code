@@ -383,7 +383,7 @@ func TestNewChatIsolatedFromProjectAndOtherDrafts(t *testing.T) {
 	if m.turnPhase() != "Thinking" {
 		t.Fatal("a message sent during the turn changed its phase")
 	}
-	m.queued = nil
+	m.queued, m.waiting = nil, nil
 	for len(m.steer) > 0 {
 		<-m.steer
 	}

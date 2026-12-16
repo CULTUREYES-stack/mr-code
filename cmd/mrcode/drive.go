@@ -54,6 +54,10 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	// refresh reads the board and sets the current task. It never runs a
 	// check, so tool gates can call it freely.
 	refresh := func(ctx context.Context) (taskBoard, error) {
+		// The open plan can be mended while the work runs.
+		if now := m.readSpec(); now.ID == plan.ID {
+			plan = now
+		}
 		board, err := m.evaluateSpec(ctx, plan)
 		task, _ = plan.Task(board.NextID)
 		reopened = board.Reopened
@@ -73,7 +77,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		// A revised plan waiting for the owner pauses the work: nothing is
 		// built on a plan the owner is about to replace.
-		if _, waiting := m.waitingDraft(); waiting {
+		if _, waiting := m.waitingPlan(); waiting {
 			return "", true, errRevisedPlan
 		}
 		board, err := refresh(ctx)
@@ -124,6 +128,9 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		if tools.IsOwnerCommand(ctx) {
 			// The owner's own command is theirs: no gate, no scope.
+			return nil
+		}
+		if (!board.Pending || task.ID == "") && startsApp(call) {
 			return nil
 		}
 		if !board.Pending {
@@ -273,7 +280,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if err != nil {
 			return "", false, err
 		}
-		if ran && last.Status != "passed" && last.Workspace != "" && last.Workspace == m.project.Workspace(ctx) {
+		if ran && strings.TrimSpace(last.Command) == task.Check && last.Status != "passed" && last.Workspace != "" && last.Workspace == m.project.Workspace(ctx) {
 			return fmt.Sprintf("Task %s's check already failed on these same files; it runs again once something changes.", task.ID), false, nil
 		}
 		passed, output, err := m.checkTask(ctx, plan, task, "mrcode")
@@ -286,6 +293,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		return fmt.Sprintf("Mr. Code ran task %s's check: it failed.\n%s", task.ID, tail(output, checkOutputKB<<10)), false, nil
 	}
+	work.Closing = func(ctx context.Context) string { return m.closing(ctx, plan) }
 	work.RecordExecution = func(run provider.Execution) error {
 		if !work.Drive || task.ID == "" || run.Task != task.ID || strings.TrimSpace(run.Command) != task.Check {
 			return nil
@@ -635,12 +643,36 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 	if ctx.Err() != nil {
 		return "", j.roadLabel()
 	}
+	if now := m.readSpec(); now.ID == j.ID {
+		j.Spec = now
+	}
 	board, err := m.evaluateSpec(ctx, j.Spec)
 	if err != nil {
 		*runErr = errors.Join(*runErr, fmt.Errorf("could not check project proof: %w", err))
 		return "", j.roadLabel()
 	}
+	if !board.Pending && !turn.Reported && !turn.NeedsOwner {
+		// A proven plan stays proven when its closing report could not be
+		// written; the owner is told so, never left with silence.
+		why := ""
+		if *runErr != nil {
+			why = " (" + friendlyError(*runErr) + ")"
+		}
+		logEvent("plan", "no closing report", *runErr)
+		*runErr = nil
+		turn.AssistantText = strings.TrimSpace(turn.AssistantText + "\n\nEvery check passed, but the closing report could not be written" + why + ". Nobody has looked at the finished work yet: ask me to review it before you rely on it.")
+		m.say("The closing report could not be written" + why + ". Nobody has looked at the finished work yet.")
+	}
 	switch {
+	case !board.Pending && turn.NeedsOwner && !turn.Reported:
+		// Paused before the report, such as by a spending limit: the plan
+		// stays open, and /work goes on with the report.
+		j.step = "close"
+	case !board.Pending && m.revisedPlanWaits():
+		// The look at the end found something to mend: the plan stays open,
+		// so what is proven stays proven under the plan that mends it.
+		j.step = "close"
+		*runErr = errors.Join(*runErr, errRevisedPlan)
 	case !board.Pending && len(board.Judged) == 0:
 		j.step = "close"
 		if err := m.closePlanFiles("proven"); err != nil {
@@ -661,6 +693,59 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 		*runErr = errors.Join(*runErr, m.saveJobStep(j))
 	}
 	return board.Summary(), j.roadLabel()
+}
+
+func (m *model) revisedPlanWaits() bool {
+	_, waiting := m.waitingPlan()
+	return waiting
+}
+
+// closing is what the model gets once every check passed together: the
+// advisors' reading of the whole, the notes kept along the way, and the
+// request to look at the result and report before it is called finished.
+func (m *model) closing(ctx context.Context, plan spec.Spec) string {
+	dir := filepath.Join(m.stateDir, "jobs", plan.ID)
+	note := "Every check passed, together, on the same files. Before this is called finished, go over the whole as the owner would, against everything they asked for."
+	if kept, _ := os.ReadFile(filepath.Join(dir, "notes")); len(kept) > 0 {
+		note += "\n\nNotes kept for the end:\n" + string(kept)
+	}
+	reviewed := filepath.Join(dir, "review")
+	review, _ := os.ReadFile(reviewed)
+	if ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) string); ok && len(review) == 0 {
+		text, _, _, _ := m.openPlan()
+		m.say("Every check passed. The advisors now read the finished work as a whole.")
+		review = []byte(ask(ctx, "finished work", "The approved plan:\n"+text))
+		if ctx.Err() != nil {
+			return ""
+		}
+		_ = writeState(reviewed, review, false)
+	}
+	if len(review) > 0 {
+		note += "\n\nThe advisors read the whole finished work. Verify what they say before you repeat it:\n" + string(review)
+	}
+	return note + "\n\nWhen it has a screen, open it with look_at_app and use it the way they will, before you report: the first screen, then the main thing they came to do, at the size they will use. A look is not a file change." +
+		"\n\nThen write the closing report to the owner, in their language, in plain words and short: what they have now and exactly how to open it; what nobody has tried yet; known gaps, each one the advisors or the notes named included, the most serious first; and the one next step you suggest. Passing checks is not proof that a person can use it, so say what you saw yourself and what you did not. No file changes now. Weigh each gap by what it does to the person who uses it. When something they asked for is missing, or someone using it would be stopped, misled or lose something, say so first and send one plan that mends all of that together. Anything smaller is named in the report as a known gap and needs no plan: the work is then finished, and the owner decides what comes next."
+}
+
+// keepNoteTool keeps a warning that belongs to no task now, so it is not lost
+// before the end.
+func (m *model) keepNoteTool() agent.Tool {
+	return orchestraTool("keep_note", "Keep a warning, a gap or an advisor's point that is outside the current task, so it is not lost. It stays on the board and in the closing report to the owner.", []string{"note"}, func(_ context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		var args struct{ Note string }
+		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Note) == "" {
+			return agent.ToolResult{Content: "Send the note in one or two sentences.", IsError: true}, nil
+		}
+		plan := m.readSpec()
+		if plan.ID == "" {
+			return agent.ToolResult{Content: "No plan is open. Tell the owner in your reply instead.", IsError: true}, nil
+		}
+		path := filepath.Join(m.stateDir, "jobs", plan.ID, "notes")
+		kept, _ := os.ReadFile(path)
+		if err := writeState(path, append(kept, []byte("- "+strings.Join(strings.Fields(args.Note), " ")+"\n")...), false); err != nil {
+			return agent.ToolResult{}, err
+		}
+		return agent.ToolResult{Content: "Kept for the closing report."}, nil
+	})
 }
 
 // errRevisedPlan ends work while a revised plan waits for the owner: nothing

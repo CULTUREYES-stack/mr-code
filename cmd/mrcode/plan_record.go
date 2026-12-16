@@ -127,6 +127,10 @@ func (m *model) closePlanFiles(reason string) error {
 	if err := writeState(filepath.Join(dir, "plan.json"), data, true); err != nil {
 		return err
 	}
+	// The study and design belong to the work, and outlive a revised plan.
+	if !strings.HasPrefix(reason, "replaced") {
+		m.clearBegin()
+	}
 	for _, path := range []string{m.blueprintPath(), m.planPath(), filepath.Join(m.stateDir, "jobs", plan.ID, "scope-pending")} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err

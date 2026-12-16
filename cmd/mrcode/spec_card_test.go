@@ -51,7 +51,7 @@ const sampleDraft = `# Days of the week
 - [ ] **2** accept a start day
       serves: R2
       needs 1
-      touches days.go main.go
+      touches days.go, main.go
       scope: one printed line
       check: go run . monday | head -1 | grep Tuesday
 `

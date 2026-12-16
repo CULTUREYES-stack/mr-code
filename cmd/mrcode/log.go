@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"os"
 	"path/filepath"
 	"time"
@@ -47,4 +49,11 @@ func logEvent(kind, details string, err error) {
 	}
 	defer f.Close()
 	f.Write(data)
+}
+
+// logReply records how a model's reply ended, so a long or empty one can be
+// explained afterwards. It holds sizes and counts, never the words.
+func logReply(r agent.ReplyEnd) {
+	logEvent("reply", fmt.Sprintf("model=%s served_by=%s finish=%s took=%s tokens_in=%d tokens_out=%d thinking_bytes=%d text_bytes=%d calls=%d",
+		r.Model, r.ServedBy, r.Finish, r.Took.Round(time.Second/10), r.Usage.PromptTokens, r.Usage.CompletionTokens, r.Thinking, r.Text, r.Calls), r.Err)
 }

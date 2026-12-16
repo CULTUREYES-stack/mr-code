@@ -23,6 +23,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -52,7 +54,59 @@ type pluginState struct {
 type marketEntry struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
+	Category    string          `json:"category"`
 	Source      json.RawMessage `json:"source"`
+}
+
+// group is the category its marketplace gives it, as a heading.
+func (e marketEntry) group() string {
+	name := strings.TrimSpace(e.Category)
+	if name == "" {
+		return otherGroup
+	}
+	first, size := utf8.DecodeRuneInString(name)
+	return string(unicode.ToUpper(first)) + name[size:]
+}
+
+const otherGroup = "Other"
+
+// pluginGroups is the category of every plugin its marketplace lists, by
+// "name@marketplace".
+func pluginGroups(state pluginState) map[string]string {
+	groups := map[string]string{}
+	for _, market := range state.Marketplaces {
+		listing, err := readMarket(market.Path, market.Name)
+		if err != nil {
+			continue
+		}
+		for _, entry := range listing.Plugins {
+			groups[entry.Name+"@"+market.Name] = entry.group()
+		}
+	}
+	return groups
+}
+
+// byGroup folds a long list into one row for each group, in order, with how
+// many it holds; typing still searches every row.
+func (m *model) byGroup(title string, first, all []menuItem, word string) {
+	var order []string
+	groups := map[string][]menuItem{}
+	for _, item := range all {
+		if _, seen := groups[item.group]; !seen {
+			order = append(order, item.group)
+		}
+		groups[item.group] = append(groups[item.group], item)
+	}
+	items := first
+	for _, name := range order {
+		rows := groups[name]
+		items = append(items, menuItem{label: name, detail: tasksWordAs(len(rows), word), pick: func(m *model) tea.Cmd {
+			m.openMenu(title+" · "+name, rows)
+			return nil
+		}})
+	}
+	menu := m.openMenu(title, items)
+	menu.all = all
 }
 
 type marketFile struct {
@@ -590,14 +644,20 @@ func (m *model) pluginsMenu() {
 		market := mk
 		items = append(items, menuItem{label: "Marketplace " + market.Name, detail: market.Source + " · browse, install all, update or remove", pick: func(m *model) tea.Cmd { m.marketMenu(market); return nil }})
 	}
+	groups := pluginGroups(state)
+	var installed []menuItem
 	for _, p := range state.Installed {
 		plugin := p
+		group := groups[plugin.Name+"@"+plugin.Marketplace]
+		if group == "" {
+			group = otherGroup
+		}
 		used, unused := pluginParts(plugin.Path)
 		detail := "installed · " + plugin.Marketplace
 		if len(used) > 0 {
 			detail += " · " + strings.Join(used, ", ")
 		}
-		items = append(items, menuItem{label: plugin.Name, detail: detail, pick: func(m *model) tea.Cmd {
+		installed = append(installed, menuItem{label: plugin.Name, detail: detail, group: group, state: "installed", pick: func(m *model) tea.Cmd {
 			brings := "nothing Mr. Code uses"
 			if len(used) > 0 {
 				brings = strings.Join(used, " and ")
@@ -624,7 +684,19 @@ func (m *model) pluginsMenu() {
 			return nil
 		}})
 	}
-	m.openMenu("Plugins", items)
+	sortGroups(installed)
+	m.byGroup("Plugins", items, installed, "installed plugin")
+}
+
+// sortGroups orders rows by their heading, then by name; Other comes last.
+func sortGroups(items []menuItem) {
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.group != b.group {
+			return b.group == otherGroup || a.group != otherGroup && a.group < b.group
+		}
+		return a.label < b.label
+	})
 }
 
 func (m *model) marketMenu(market marketplaceRecord) {
@@ -648,8 +720,13 @@ func (m *model) marketMenu(market marketplaceRecord) {
 		if installed[entry.Name] {
 			detail = "installed · " + detail
 		}
-		items = append(items, menuItem{label: entry.Name, detail: detail, current: installed[entry.Name], pick: func(m *model) tea.Cmd { return m.installCmd(market, entry) }})
+		state := "available"
+		if installed[entry.Name] {
+			state = "installed"
+		}
+		items = append(items, menuItem{label: entry.Name, detail: detail, group: entry.group(), state: state, current: installed[entry.Name], pick: func(m *model) tea.Cmd { return m.installCmd(market, entry) }})
 	}
+	sortGroups(items)
 	var missing []marketEntry
 	for _, e := range listing.Plugins {
 		if !installed[e.Name] {

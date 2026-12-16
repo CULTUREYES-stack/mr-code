@@ -134,3 +134,46 @@ func TestTerminalKeepsBordersAndScrollPosition(t *testing.T) {
 	m.enterPicker(1)
 	assertBounds()
 }
+
+// A first message waits for a model, and the command typed to connect one is
+// not joined onto it.
+func TestAFirstMessageWaitsWhileTheOwnerConnects(t *testing.T) {
+	useHome(t.Setenv, t.TempDir())
+	for _, name := range []string{"OPENROUTER_API_KEY", "MR_CODE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"} {
+		t.Setenv(name, "")
+	}
+	var opened string
+	openPage = func(page string) { opened = page }
+	t.Cleanup(func() { openPage = openBrowser })
+	m := testModel()
+	m.client, m.modelName, m.apiKey, m.baseURL = nil, "", "", ""
+	m.stateDir = t.TempDir()
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	m.input.Focus()
+	m.input.SetValue("make a tip calculator")
+	m.Update(enter)
+	for _, r := range "/connect openrouter" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	m.Update(enter)
+	if m.connectionStep != 3 || m.input.Value() != "make a tip calculator" {
+		t.Fatalf("step=%d box=%q", m.connectionStep, m.input.Value())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlB})
+	if opened != openRouterKeys || m.connectionStep != 3 {
+		t.Fatalf("Ctrl+B opened %q", opened)
+	}
+}
+
+func TestConnectLetsTheOwnerReplaceAKeptKey(t *testing.T) {
+	useHome(t.Setenv, t.TempDir())
+	t.Setenv("OPENROUTER_API_KEY", "")
+	t.Setenv("MR_CODE_API_KEY", "")
+	m := testModel()
+	m.stateDir = t.TempDir()
+	m.baseURL, m.apiKey, m.modelName = openRouterURL, "fixture-old", "some/model"
+	m.handleConnect([]string{"/connect", "openrouter"})
+	if m.connectionStep != 3 || m.connectionDraft.Model != "some/model" || strings.Contains(m.View(), "fixture-old") {
+		t.Fatalf("the key field did not open: step=%d %+v", m.connectionStep, m.connectionDraft.Model)
+	}
+}

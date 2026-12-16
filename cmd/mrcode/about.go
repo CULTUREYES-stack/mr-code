@@ -39,8 +39,8 @@ func (m *model) setNow() string {
 	if len(m.judgeModels) > 0 {
 		now += "; advisors: " + strings.Join(m.judgeModels, ", ")
 	}
-	if _, waiting := m.waitingDraft(); waiting {
-		now += ". A plan waits for the owner's answer in the plan card"
+	if card, waiting := m.waitingDraft(); waiting {
+		now += ". " + card.waits() + " waits for the owner's answer in its card"
 	} else if m.blueprintLocked {
 		now += ". An approved plan is open"
 	} else {

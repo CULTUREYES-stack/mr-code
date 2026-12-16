@@ -17,9 +17,10 @@ import (
 )
 
 func conversationSearchTool(messages func() []provider.Message, stateDir string, currentPath func() string) agent.Tool {
-	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "search_conversation", Description: "Search earlier messages in this conversation and other saved conversations for this open project. Use when a request refers to earlier discussion or asks what was agreed. Results name their source session; this does not merge or change conversations. Read-only.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"query": map[string]string{"type": "string", "description": "Words or phrase to find in earlier conversation messages"}}, "required": []string{"query"}}}, Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "search_conversation", Description: "Search earlier messages in this conversation and other saved conversations for this open project. Use when a request refers to earlier discussion or asks what was agreed. Results name their source session; this does not merge or change conversations. Set everywhere to true to search the owner's Mr. Code conversations in their other projects too, when the work was moved here from another folder or the owner points to a talk you cannot find here. Read-only.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"query": map[string]string{"type": "string", "description": "Words or phrase to find in earlier conversation messages"}, "everywhere": map[string]string{"type": "boolean", "description": "Also search the conversations of the owner's other projects"}}, "required": []string{"query"}}}, Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		var args struct {
-			Query string `json:"query"`
+			Query      string `json:"query"`
+			Everywhere bool   `json:"everywhere"`
 		}
 		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Query) == "" {
 			return agent.ToolResult{}, fmt.Errorf("enter words to search for in this conversation")
@@ -30,6 +31,22 @@ func conversationSearchTool(messages func() []provider.Message, stateDir string,
 			result = saved
 		} else if !strings.HasPrefix(saved, "No earlier messages matched") {
 			result += "\nOther saved project conversations:\n" + saved
+		}
+		const none = "No earlier messages matched"
+		if args.Everywhere {
+			for _, p := range everyProject() {
+				if p.box == stateDir || ctx.Err() != nil {
+					continue
+				}
+				if there := searchSavedSessions(ctx, p.box, "", args.Query); !strings.HasPrefix(there, none) && strings.TrimSpace(there) != "" {
+					if strings.HasPrefix(result, none) {
+						result = ""
+					}
+					result += "\nIn the project " + p.folder + ":\n" + there
+				}
+			}
+		} else if strings.HasPrefix(result, none) {
+			result += " Set everywhere to true to look in the owner's other projects."
 		}
 		return agent.ToolResult{Content: result}, nil
 	}}

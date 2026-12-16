@@ -54,7 +54,7 @@ Mr. Code is installed in `.local/bin` in your home folder. If `mrcode` is not fo
    make me a simple page with a tip calculator
    ```
 
-5. Mr. Code shows you a plan. Say yes, and it builds, runs each check, and proves the whole plan at the end.
+5. Mr. Code says back what it understood, studies it and talks it through with you, and draws the map and design. Then it shows you a plan. Say yes, and it builds, runs each check, and proves the whole plan at the end.
 
 Small things, like moving files or fixing a line, are done right away without a plan. Mr. Code asks before it changes files, runs commands, uses the web or looks in another folder; `/permissions` sets how often.
 

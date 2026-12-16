@@ -22,6 +22,7 @@ var stepIcons = map[string]string{
 	"web_search":      "↗",
 	"code_navigation": "⇢",
 	"ask_owner":       "?",
+	"look_at_app":     "◉",
 	"todo_list":       "☑",
 	"batch_read":      "▤",
 	"fresh_start":     "↺",
@@ -30,6 +31,8 @@ var stepIcons = map[string]string{
 
 // stepNames are the steps that carry no file or command, in plain words.
 var stepNames = map[string]string{
+	"propose_study":       "☰ Study written",
+	"propose_design":      "☰ Map and design drawn",
 	"propose_plan":        "☰ Plan drafted",
 	"start_work":          "▶ Start the work",
 	"open_project":        "↪ Open the project",
@@ -37,7 +40,9 @@ var stepNames = map[string]string{
 	"todo_list":           "☑ Task list",
 	"fresh_start":         "↺ Fresh start",
 	"ask_owner":           "? A question for you",
+	"ask_secret":          "⚿ A key from you",
 	"find_team_models":    "⌕ Look for team models",
+	"keep_note":           "✎ Kept for the end",
 }
 
 // stepTitle names a step the way a person reads it: the command they would type,
@@ -46,13 +51,15 @@ var stepNames = map[string]string{
 func stepTitle(name string, raw json.RawMessage) string {
 	var a struct {
 		Command, Path, Query, URL, Pattern, Kind string
-		Role                                     string
+		Role, Address                            string
 		TaskID                                   string `json:"task_id"`
 	}
 	_ = json.Unmarshal(raw, &a)
 	switch name {
 	case "consult_specialist":
 		return "Consult " + firstLineOf(a.Role)
+	case "look_at_app":
+		return "◉ Look at the app · " + firstLineOf(a.Address)
 	case "delegate_task":
 		return "Coder · task " + firstLineOf(a.TaskID)
 	case "use_skill":

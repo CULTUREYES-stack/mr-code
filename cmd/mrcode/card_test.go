@@ -244,3 +244,29 @@ func TestCommandRulesNeverWidenToAnyCode(t *testing.T) {
 		t.Error("python3 note.py with other arguments was not covered")
 	}
 }
+
+// A key is typed unseen: the card names it and what it is for, and shows dots.
+func TestAKeyIsTypedUnseen(t *testing.T) {
+	m := testModel()
+	m.width, m.height = 90, 30
+	reply := make(chan string, 1)
+	m.Update(approvalMsg{prompt: "Connects your shop.", reply: reply, secret: "SHOP_API_KEY"})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("sk-live-99"), Paste: true})
+	view := m.View()
+	if strings.Contains(view, "sk-live-99") || !strings.Contains(view, "SHOP_API_KEY") || !strings.Contains(view, "Connects your shop.") || !strings.Contains(view, "never saved") {
+		t.Fatal(view)
+	}
+	m.pending.opened = time.Time{}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := <-reply; got != "sk-live-99" {
+		t.Fatalf("%q", got)
+	}
+	if strings.Contains(m.View(), "sk-live-99") || m.questionInput.Value() != "" {
+		t.Fatal("the key stayed behind")
+	}
+	for _, block := range m.blocks {
+		if strings.Contains(block.title+block.body, "sk-live") {
+			t.Fatal("the key reached the chat")
+		}
+	}
+}

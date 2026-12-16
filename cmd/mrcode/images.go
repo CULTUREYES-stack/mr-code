@@ -92,6 +92,16 @@ func (m *model) attachImage(data []byte, name string) (string, error) {
 	return "[image: " + file + "]", nil
 }
 
+// keepPicture keeps a picture a step brought back and returns its file. The
+// owner can open it, and the model sees it.
+func (m *model) keepPicture(data []byte, name string) (string, error) {
+	token, err := m.attachImage(data, name)
+	if err != nil {
+		return "", err
+	}
+	return m.imagesIn(token)[0], nil
+}
+
 // shrinkImage halves an image until its JPEG fits the limit.
 func shrinkImage(data []byte, limit int) ([]byte, error) {
 	img, _, err := image.Decode(bytes.NewReader(data))
