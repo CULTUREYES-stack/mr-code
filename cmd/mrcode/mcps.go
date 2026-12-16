@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -204,6 +205,7 @@ func (m *model) mcpToggle(parts []string, enable bool) string {
 	if m.mcpDisabled == nil {
 		m.mcpDisabled = make(map[string]bool)
 	}
+	defer m.shareConnected()
 	if enable {
 		delete(m.mcpDisabled, toolName)
 		return "Enabled " + toolName
@@ -212,29 +214,36 @@ func (m *model) mcpToggle(parts []string, enable bool) string {
 	return "Disabled " + toolName
 }
 
-func (m *model) mcpFilteredTools() []agent.Tool {
-	denied := make(map[string]bool)
-	for _, r := range m.loadRules() {
-		if r.Action == "deny" {
-			denied[r.Tool] = true
-		}
-	}
+// withoutDenied leaves out the tools the owner's rules never allow.
+func (m *model) withoutDenied(tools []agent.Tool) []agent.Tool {
+	rules := m.loadRules()
+	return slices.DeleteFunc(slices.Clone(tools), func(tool agent.Tool) bool {
+		return slices.ContainsFunc(rules, func(r approvalRule) bool { return r.Action == "deny" && r.Tool == tool.Spec().Name })
+	})
+}
+
+// shareConnected hands the connected servers' tools to every turn, the one
+// that runs now too. The screen changes the servers, so a turn reads a copy.
+func (m *model) shareConnected() {
 	var tools []agent.Tool
-	if m.project != nil {
-		for _, t := range m.project.Tools() {
-			if !denied[t.Spec().Name] {
-				tools = append(tools, t)
-			}
-		}
-	}
 	for _, server := range m.mcpClients {
 		for _, tool := range server.tools {
-			if !m.mcpDisabled[tool.Spec().Name] && !denied[tool.Spec().Name] {
+			if !m.mcpDisabled[tool.Spec().Name] {
 				tools = append(tools, tool)
 			}
 		}
 	}
-	return tools
+	if m.connected == nil {
+		m.connected = new(atomic.Pointer[[]agent.Tool])
+	}
+	m.connected.Store(&tools)
+}
+
+func (m *model) connectedTools() []agent.Tool {
+	if m.connected == nil || m.connected.Load() == nil {
+		return nil
+	}
+	return m.withoutDenied(*m.connected.Load())
 }
 
 func (m *model) mcpCommand(text string) tea.Cmd {
@@ -361,6 +370,7 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 			return nil
 		}
 		delete(m.mcpClients, name)
+		m.shareConnected()
 		for qualified := range server.labels {
 			delete(m.mcpLabels, qualified)
 		}
@@ -526,7 +536,7 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 	profile.browser = true
 	message := "Connecting " + name + " (" + profile.where() + ")…"
 	if m.busy {
-		message += " Its tools will be available on the next turn."
+		message += " Its tools are there from the next step."
 	}
 	m.mcpNotice("MCP servers", message)
 	return func() tea.Msg { return m.connectMCP(name, profile) }

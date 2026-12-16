@@ -850,7 +850,7 @@ fi`
 		result.Content += "\nGit runs hooks outside the sandbox, so a command adds none. Set aside with the ending " + blockedHook + ": " + strings.Join(blockedHooks, ", ") + ". Tell the owner, who can rename one to use it."
 	}
 	blocked := ""
-	if runErr != nil && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
+	if (runErr != nil || hidBrowser.MatchString(result.Content)) && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
 		if blocked = sandboxBlocked(result.Content, network); blocked != "" {
 			result.Content = blocked + "\n" + result.Content
 		}

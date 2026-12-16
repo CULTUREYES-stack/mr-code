@@ -50,14 +50,20 @@ func sandboxEnv(env []string, network bool) []string {
 var (
 	needsNetwork = regexp.MustCompile(`ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|(?i:getaddrinfo|could not resolve host|name resolution|no such host|nodename nor servname|network is unreachable|unable to resolve host)|listen EPERM|connect EPERM|(?i:bind|connect)[^\n]{0,80}(?i:operation not permitted)`)
 	needsBrowser = regexp.MustCompile(`browserType\.launch|ProcessSingleton|(?i:failed to launch the browser)|MachPortRendezvous|crashpad[^\n]{0,80}(?i:not permitted)`)
-	needsWrite   = regexp.MustCompile(`EPERM|EROFS|(?i:operation not permitted|read-only file system)`)
+	// hidBrowser is the same refusal in a command that still ended well, as one
+	// piped into head does: the error itself, not a file that mentions it.
+	hidBrowser = regexp.MustCompile(`browserType\.launch: [A-Z]|bootstrap_check_in [^\n]*MachPortRendezvousServer[^\n]*Permission denied`)
+	needsWrite = regexp.MustCompile(`EPERM|EROFS|(?i:operation not permitted|read-only file system)`)
 )
+
+// WebsiteBrowser says what opens a website that is not on this computer.
+const WebsiteBrowser = "A public website is opened and clicked with the tools of a connected browser server (mcp_playwright_...). When you have none, tell the owner that /mcp connect playwright connects one, and that you can use it from the next step; never hand them a script to run instead."
 
 // sandboxBlocked says in plain words when Mr. Code's own sandbox is why a
 // command failed, so nobody looks for the fault in this computer.
 func sandboxBlocked(output string, network bool) string {
 	if needsBrowser.MatchString(output) {
-		return "Mr. Code's own sandbox lets no command start a browser. Nothing is missing or broken on this computer: do not search for another browser. look_at_app opens the app, uses it and shows you the screen; a plan's checks test what runs without a browser."
+		return "Mr. Code's own sandbox lets no command start a browser. Nothing is missing or broken on this computer: do not search for another browser. look_at_app opens the app, uses it and shows you the screen; a plan's checks test what runs without a browser. " + WebsiteBrowser
 	}
 	if !network && needsNetwork.MatchString(output) {
 		return "Mr. Code kept the network closed for this command, and the command needed it. Nothing is missing or broken on this computer. Run it again with network true; the owner sees that on the approval. Never change the code or its tests to get around it."

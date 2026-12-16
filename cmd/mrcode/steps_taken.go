@@ -130,7 +130,7 @@ func (m *model) holdWhileChanging(work *agent.Agent) func() {
 	var held io.Closer
 	before := work.BeforeTool
 	work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
-		if held == nil && slices.Contains([]string{"write_file", "edit_file", "run_command"}, call.Name) {
+		if held == nil && (slices.Contains([]string{"write_file", "edit_file", "run_command"}, call.Name) || startsApp(call)) {
 			lock, err := m.lockWork()
 			if err != nil {
 				return err

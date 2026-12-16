@@ -126,7 +126,7 @@ func (m *model) askSide(text string) tea.Cmd {
 	messages, path, skills := m.messages, m.sessionPath, m.activeSkills
 	side := *m.agent
 	side.Tools = withoutTools(m.reviewTools, "ask_owner", "ask_secret")
-	side.Checkpoint, side.Steer, side.Progress, side.Drive = nil, nil, nil, false
+	side.Connected, side.Checkpoint, side.Steer, side.Progress, side.Drive = nil, nil, nil, nil, false
 	offScreen(&side)
 	side.OnToolCall, side.OnToolResult, side.OnRecovery, side.OnRetry, side.OnHeard = nil, nil, nil, nil, nil
 	side.SessionID = nil

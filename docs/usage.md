@@ -230,7 +230,7 @@ Open `/skills` for your skills, grouped by where they are and what their plugin 
 
 Open `/mcp` for a list of saved servers and servers found in supported project and device configs, including Codex, Claude Code, Cursor, VS Code, Copilot CLI, OpenCode and installed plugins. Pick a server to connect it, sign in, see its tools (each on or off), resources and prompts, or disconnect it. The list also starts a search of the MCP Registry and adds a server you run yourself. Discovery only reads configuration.
 
-You can browse and inspect skills and servers while the model is working. A skill you activate or a server you connect during a turn is available from the next turn.
+You can browse and inspect skills and servers while the model is working. A skill you activate during a turn is available from the next turn; a server you connect is there from the next step.
 
 - `/mcp connect docs https://example.com/mcp DOCS_MCP_TOKEN` connects to a Streamable HTTP server. Set the token in that environment variable first, or omit the variable for a server without authentication.
 - `/mcp stdio tools ["my-mcp-server","--flag"]` starts a local server. The command must already be installed. Commands and arguments are saved with the profile, so put credentials in the server's environment instead of the argument array.
@@ -243,7 +243,7 @@ You can browse and inspect skills and servers while the model is working. A skil
 - Connected servers start again when the project opens. `/mcp disconnect docs` closes one and keeps it off until you connect it again.
 - `/mcp prompt <server> <prompt> [key=value...]` sends a server's prompt to the model as your message.
 
-Mr. Code exposes the connected server's tools to the selected model, lets the model read the server's resources, and asks before sending anything to a server. MCP auth values provided through the environment are omitted from the profile. The integration supports MCP tools over stdio or Streamable HTTP. When a local server fails to start, the last thing it printed is shown with the error.
+Mr. Code gives the connected server's tools to the main model and the Coder, in conversation, planning and work (the side chat, `/review` and advisors only read, so they do not get them), lets the model read the server's resources, and asks before sending anything to a server. MCP auth values provided through the environment are omitted from the profile. The integration supports MCP tools over stdio or Streamable HTTP. When a local server fails to start, the last thing it printed is shown with the error.
 
 ## Seeing the app it builds
 

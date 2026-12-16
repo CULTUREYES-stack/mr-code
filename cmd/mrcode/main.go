@@ -318,6 +318,7 @@ type model struct {
 	mcpContext                                     context.Context
 	mcpClients                                     map[string]mcpConnection
 	mcpDisabled                                    map[string]bool
+	connected                                      *atomic.Pointer[[]agent.Tool]
 	mcpLabels                                      map[string]string
 	mcpPending                                     int
 	modelName, reviewModel                         string
@@ -682,6 +683,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, func() tea.Msg { _ = msg.connection.session.Close(); return nil }
 		}
 		m.mcpClients[msg.name] = msg.connection
+		m.shareConnected()
 		if m.mcpLabels == nil {
 			m.mcpLabels = make(map[string]string)
 		}

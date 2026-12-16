@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"slices"
 	"sort"
@@ -194,6 +195,19 @@ func (r *ToolRegistry) Specs() []provider.ToolSpec {
 	return out
 }
 
+// toolsNow is every tool for this step: the turn's own and those connected at
+// this moment.
+func (a *Agent) toolsNow() *ToolRegistry {
+	if a.Connected == nil {
+		return a.Tools
+	}
+	now := &ToolRegistry{tools: maps.Clone(a.Tools.tools)}
+	for _, tool := range a.Connected() {
+		now.tools[tool.Spec().Name] = tool
+	}
+	return now
+}
+
 type Turn struct {
 	// Yielded: the turn ended early, between two steps, for the owner's message.
 	Yielded       bool
@@ -205,9 +219,12 @@ type Turn struct {
 	Reported bool
 }
 type Agent struct {
-	Provider     provider.Provider
-	Model        string
-	Tools        *ToolRegistry
+	Provider provider.Provider
+	Model    string
+	Tools    *ToolRegistry
+	// Connected returns the tools of the servers connected now. Each step reads
+	// it again, so one connected during a turn is there for the next step.
+	Connected    func() []Tool
 	Instructions string
 	PlanID       string
 	Progress     func(context.Context, []provider.Message) (string, bool, error)
@@ -434,7 +451,7 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		request = withoutImages(request)
 	}
 	res.images = slices.ContainsFunc(request, func(m provider.Message) bool { return len(m.Images) > 0 })
-	stream, serr := a.Provider.Stream(ctx, provider.Request{Model: a.Model, SessionID: sessionID, Messages: request, Tools: a.Tools.Specs()})
+	stream, serr := a.Provider.Stream(ctx, provider.Request{Model: a.Model, SessionID: sessionID, Messages: request, Tools: a.toolsNow().Specs()})
 	if serr != nil {
 		res.readErr = serr
 		return res, nil
@@ -1329,10 +1346,11 @@ func (a *Agent) executeTool(ctx context.Context, call provider.ToolCall) (ToolRe
 	}
 	var result ToolResult
 	var toolErr, stopErr error
-	tool, ok := a.Tools.tools[call.Name]
+	tools := a.toolsNow()
+	tool, ok := tools.tools[call.Name]
 	if !ok {
 		var names []string
-		for _, spec := range a.Tools.Specs() {
+		for _, spec := range tools.Specs() {
 			names = append(names, spec.Name)
 		}
 		toolErr = fmt.Errorf("unknown tool %q; the tools here are %s", call.Name, strings.Join(names, ", "))

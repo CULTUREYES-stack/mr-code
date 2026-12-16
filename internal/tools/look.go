@@ -50,7 +50,7 @@ func (s lookStep) String() string {
 // uses it, and brings back what a person would see.
 func (p *Project) lookTool() agent.Tool {
 	words := func(text string) map[string]any { return map[string]any{"type": "string", "description": text} }
-	return tool("look_at_app", "Open the app being built, use it as a person would, and see it: you get a picture of the screen, its words, and the errors the page reported. It runs in a private browser without a window, so the owner's own screen, browser and logins are never touched. Only addresses on this computer and the project's own pages open. Give start when the app needs a command to run; it is stopped after the look. Each look begins fresh, so put everything to do before the picture in steps. For a phone app, look at its web version when it has one, at phone size, and tell the owner that a real phone was not seen.", map[string]any{
+	return tool("look_at_app", "Open the app being built, use it as a person would, and see it: you get a picture of the screen, its words, and the errors the page reported. It runs in a private browser without a window, so the owner's own screen, browser and logins are never touched. Only addresses on this computer and the project's own pages open. "+WebsiteBrowser+" Give start when the app needs a command to run; it is stopped after the look. Each look begins fresh, so put everything to do before the picture in steps. For a phone app, look at its web version when it has one, at phone size, and tell the owner that a real phone was not seen.", map[string]any{
 		"type": "object", "required": []string{"address"}, "additionalProperties": false,
 		"properties": map[string]any{
 			"address": words("The app's address on this computer (http://localhost:5173/settings), or the path of an HTML file in the project"),
@@ -89,7 +89,7 @@ func (p *Project) look(ctx context.Context, raw json.RawMessage) (agent.ToolResu
 	address, where := a.Address, ""
 	if target, err := url.Parse(a.Address); err == nil && (target.Scheme == "http" || target.Scheme == "https") {
 		if !onThisComputer(target.Hostname()) || target.User != nil {
-			return refuse("Not opened: this looks only at an app on this computer, such as http://localhost:3000. Use web_fetch to read a page on the internet.")
+			return refuse("Not opened: this looks only at an app on this computer, such as http://localhost:3000. Use web_fetch to read a page on the internet. " + WebsiteBrowser)
 		}
 		where = target.Scheme + "://" + target.Host + " · " + target.RequestURI()
 	} else {

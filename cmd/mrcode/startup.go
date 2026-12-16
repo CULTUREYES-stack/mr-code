@@ -127,6 +127,7 @@ func run(args []string) error {
 	m.mcpContext, cancelMCP = context.WithCancel(context.Background())
 	m.mcpClients = make(map[string]mcpConnection)
 	m.mcpLabels = make(map[string]string)
+	m.shareConnected()
 	defer func() {
 		cancelMCP()
 		closed := make(chan struct{})
@@ -292,7 +293,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	m.agent = &agent.Agent{OnHeard: func() { atomic.StoreInt64(&m.heardAt, time.Now().UnixNano()) }, OnReply: logReply, Model: m.modelName, TextOnly: m.textOnly, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnThinking: func(s string) { m.streamQueue <- streamMsg{kind: "thinking", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnSummary: func(covered int) { m.streamQueue <- streamMsg{kind: "summary", text: strconv.Itoa(covered)} }, OnResponse: func() {
+	m.agent = &agent.Agent{Connected: m.connectedTools, OnHeard: func() { atomic.StoreInt64(&m.heardAt, time.Now().UnixNano()) }, OnReply: logReply, Model: m.modelName, TextOnly: m.textOnly, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnThinking: func(s string) { m.streamQueue <- streamMsg{kind: "thinking", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnSummary: func(covered int) { m.streamQueue <- streamMsg{kind: "summary", text: strconv.Itoa(covered)} }, OnResponse: func() {
 		m.streamQueue <- streamMsg{kind: "response"}
 	}, OnRecovery: func(reason string) {
 		m.streamQueue <- streamMsg{kind: "recovery", text: reason}

@@ -251,7 +251,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			defer func() { delegating = false }()
 			handoffs++
 			prefix := fmt.Sprintf("orchestra-%d-", handoffs)
-			coder := agent.Agent{Provider: work.Provider, Model: coderID, Tools: coderRegistry, ContextBytes: m.orchestraBudget(coderID), SessionID: work.SessionID,
+			coder := agent.Agent{Provider: work.Provider, Model: coderID, Tools: coderRegistry, Connected: role.Connected, ContextBytes: m.orchestraBudget(coderID), SessionID: work.SessionID,
 				// The same steps as Main's tools: the plan's own check runs as
 				// approved with the plan, and a large result is saved, not sent.
 				BeforeTool: role.BeforeTool, AfterTool: role.AfterTool, ToolContext: role.ToolContext, Spill: role.Spill,

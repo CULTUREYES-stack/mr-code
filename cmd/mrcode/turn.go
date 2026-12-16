@@ -99,14 +99,14 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			}
 			return nil
 		}
-		if discuss {
-			work.Tools = m.reviewTools
+		if discuss || review {
+			// These only read: a connected tool may change something.
+			work.Tools, work.Connected = m.reviewTools, nil
 		}
 		if review {
 			if m.reviewModel != "" {
 				work.Model = m.reviewModel
 			}
-			work.Tools = m.reviewTools
 			diff, err := m.projectDiff(ctx)
 			if err != nil {
 				m.streamQueue <- turnDoneMsg{err: err}
@@ -144,7 +144,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			if !draft && !guided && !m.launch && m.agent.Tools != nil {
 				// A direct order (move this, delete that, fix this line) is
 				// done here; every step still asks by the owner's permissions.
-				for _, name := range []string{"write_file", "edit_file", "run_command", "git"} {
+				for _, name := range []string{"write_file", "edit_file", "run_command", "git", "look_at_app"} {
 					if tool := m.agent.Tools.Lookup(name); tool != nil {
 						tools = append(tools, tool)
 					}
@@ -389,12 +389,12 @@ const planFormat = "\n\nFor a blueprint, read the project with the read-only too
 	"      check: the exact command that proves it (or a script in a ``` block right under the check: line)\n" +
 	"Every requirement is served by at least one task, and every task serves a requirement. A check runs the way CI runs it (sh -e -o pipefail): every step must succeed and its exit code is the proof. To expect a failure, write it as `! command`. Use one task when implementation and testing belong together. For larger work, end with an integrated acceptance check. Each check proves its own task on the files that exist once that task and the tasks it needs are done; at the end every check runs again, together, on the same files. A check starts in the project's root folder, also when it runs a package's own script, so write its paths for the folder each command really runs in. It may not name a protected file (.env, keys) or a pattern that could match one. A check must leave the project's files as it found them: build output and caches go only in ignored folders. Drafting uses read-only tools. The owner approves the blueprint in the card."
 
-// workToolset is every tool a work turn gets: the project's tools, connected
-// MCP tools, skills, the conversation search and, to revise the plan the one
+// workToolset is every tool a work turn gets of its own: the project's tools, skills, the conversation search and, to revise the plan the one
 // way it is made, propose_plan.
 func (m *model) workToolset() []agent.Tool {
-	tools := append(m.mcpFilteredTools(), m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool())
+	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool()}
 	if m.project != nil {
+		tools = append(tools, m.withoutDenied(m.project.Tools())...)
 		tools = append(tools, conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }))
 	}
 	return tools

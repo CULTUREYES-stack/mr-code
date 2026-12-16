@@ -170,7 +170,36 @@ func TestAnotherAgentsChatsAlwaysAsk(t *testing.T) {
 // tool that does it, so nobody hunts for another browser.
 func TestABrowserInACommandPointsToTheLook(t *testing.T) {
 	said := sandboxBlocked("browserType.launch: Failed to create a ProcessSingleton for your profile directory", true)
-	if !strings.Contains(said, "look_at_app") {
+	if !strings.Contains(said, "look_at_app") || !strings.Contains(said, "/mcp connect playwright") {
 		t.Fatal(said)
+	}
+	// A pipe hides the failure, not its words; a file that names them is no failure.
+	for output, hidden := range map[string]bool{
+		"browserType.launch: Target page, context or browser has been closed":                           true,
+		"bootstrap_check_in com.google.Chrome.MachPortRendezvousServer.16088: Permission denied (1100)": true,
+		"const browser = await browserType.launch({ headless: true })":                                  false,
+	} {
+		if hidBrowser.MatchString(output) != hidden {
+			t.Errorf("%q: hidden %v", output, !hidden)
+		}
+	}
+}
+
+// A command that hides the refused browser behind a pipe still says why.
+func TestAHiddenBrowserFailureIsStillSaid(t *testing.T) {
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SandboxEnabled = true
+	result, err := p.RunCommand(t.Context(), "echo 'browserType.launch: Target page, context or browser has been closed' | head -5", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(result.Content, "sandboxed") {
+		t.Skip("no sandbox on this computer")
+	}
+	if !strings.Contains(result.Content, "lets no command start a browser") {
+		t.Fatal(result.Content)
 	}
 }
