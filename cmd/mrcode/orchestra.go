@@ -195,7 +195,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				question += "\n\nBackground, the plan's board now:\n" + board.Summary() + "\n" + board.Details
 			}
-			question += "\n\nThe question to answer:\n" + args.Question
+			question += "\n\n" + askedLine + args.Question
 			consultations++
 			return agent.ToolResult{Content: m.consult(ctx, &role, label, ids, question, fmt.Sprintf("specialist-%d-", consultations), emitRole)}, nil
 		}))
@@ -206,7 +206,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		coderTools := slices.DeleteFunc(slices.Clone(talkTools), func(t agent.Tool) bool {
 			return t.Spec().Name == "ask_owner" || t.Spec().Name == "ask_secret"
 		})
-		for _, name := range []string{"write_file", "edit_file", "run_command", "look_at_app"} {
+		for _, name := range []string{"write_file", "edit_file", "run_command", "look_at_app", "browser", "computer"} {
 			if tool := role.Tools.Lookup(name); tool != nil && !slices.ContainsFunc(coderTools, func(t agent.Tool) bool { return t.Spec().Name == name }) {
 				coderTools = append(coderTools, tool)
 			}
@@ -430,11 +430,14 @@ func (m *model) forgetAdvised(what string) {
 	_ = writeState(m.advisedPath(), []byte(strings.Join(append(kept, ""), "\n")), false)
 }
 
+// askedLine stands before the question itself, after its background.
+const askedLine = "The question to answer:\n"
+
 // wholeReview asks for a reading of the whole piece, not of one step.
 func wholeReview(what, body, words string) string {
-	question := "What the owner asked for, in their own words:\n" + words + "\n\nThe whole " + what + ":\n" + body + "\n\nThe question to answer:\n"
+	question := "What the owner asked for, in their own words:\n" + words + "\n\nThe whole " + what + ":\n" + body + "\n\n" + askedLine
 	if strings.HasPrefix(what, "correction-") {
-		return "Main wants to mend its own plan, without changing what the owner gets:\n" + body + "\n\nThe question to answer:\nDoes each new check still prove its task's scope at least as strictly as before, and can it pass when run from the project's root folder? Is each added file really needed for that task?"
+		return "Main wants to mend its own plan, without changing what the owner gets:\n" + body + "\n\n" + askedLine + "Does each new check still prove its task's scope at least as strictly as before, and can it pass when run from the project's root folder? Is each added file really needed for that task?"
 	}
 	switch what {
 	case "study":

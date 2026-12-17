@@ -248,6 +248,9 @@ func run(args []string) error {
 		return err
 	}
 	m.project = project
+	project.HideBrowser = execTask != ""
+	project.KeepsApp = m.keepsApp
+	defer project.CloseBrowser()
 	project.OnCommandOutput = func(output string) {
 		select {
 		case m.streamQueue <- streamMsg{kind: "output", text: output}:

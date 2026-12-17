@@ -19,6 +19,9 @@
 - **Lock the blueprint.** The requirements, design and tasks you approve are sent to every model, every turn.
 - **Choose the model for the job.** One model is enough. Add a Coder, advisors or a reviewer when you want a team.
 - **See what changed and what ran.** Read the diff and the real results of each check, and undo any step that changed the project's files.
+- **Every step protects the ones before it.** When a task passes, Mr. Code tests the finished tasks connected to it again. If one broke, it opens again right away.
+- **No passing by making the tests easier.** If a check passes with weaker tests than the task started with, Mr. Code shows you what was lost, and it counts only if you accept.
+- **Passing every test is not the end.** If you add advisors, they read the whole finished work against what you asked for, and real gaps come back to you before it is called finished.
 - **Bring your tools.** Use the skills, plugins and MCP servers you already have.
 
 ## Install or update
@@ -56,7 +59,7 @@ Mr. Code is installed in `.local/bin` in your home folder. If `mrcode` is not fo
 
 5. Mr. Code says back what it understood, studies it and talks it through with you, and draws the map and design. Then it shows you a plan. Say yes, and it builds, runs each check, and proves the whole plan at the end.
 
-Small things, like moving files or fixing a line, are done right away without a plan. Mr. Code asks before it changes files, runs commands, uses the web or looks in another folder; `/permissions` sets how often.
+Small things, like moving files or fixing a line, are done right away without a plan. Mr. Code asks before it changes files, runs commands, uses the web, your browser or your screen, or looks in another folder; `/permissions` sets how often.
 
 Mr. Code is free to use for noncommercial work. Model providers bill you separately, and they receive your conversation and the project files the model reads. With a local model, that stays on your computer.
 

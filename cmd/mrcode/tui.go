@@ -119,7 +119,7 @@ func (m *model) approvalView(width int) string {
 	}
 	repeats := strings.Contains(prompt, "Command: "+m.pending.scope) || strings.Contains(prompt+"\n", "Path: "+m.pending.scope+"\n")
 	// A command is shown whole above; only a file's folder needs naming here.
-	if m.pending.scope != "" && m.pending.tool != "run command" && !repeats {
+	if m.pending.scope != "" && m.pending.tool != "run command" && m.pending.tool != outsideSandbox && !repeats {
 		where = append(where, "touches "+m.pending.scope)
 	}
 	if m.pending.tool == "edit file" && !m.pending.irreversible {
@@ -167,6 +167,11 @@ func (m *model) approvalView(width int) string {
 		labels["allow"] = "Yes, for this session"
 		labels["decline"] = "No, keep them private"
 	}
+	if m.pending.tool == outsideSandbox {
+		question = "Let it run with your whole account?"
+		labels["session"] = "Yes, and allow " + ansi.Truncate(m.pending.sessionLabel(), max(10, width-70), "…") + " outside the sandbox for this session"
+		labels["always"] = "Yes, and always allow " + ansi.Truncate(m.pending.rule, max(10, width-70), "…") + " outside the sandbox in this project"
+	}
 	current := m.pending.highlighted()
 	var options []string
 	for i, choice := range m.pending.approvalChoices() {
@@ -208,6 +213,14 @@ func (a *approvalMsg) title() string {
 		return "Read another agent's private chats"
 	case normalizeTool(tools.LookAction):
 		return "Open the app and look at it"
+	case useSite:
+		return "Use a website"
+	case ownerBrowser:
+		return "Use your own browser, with your sign-ins"
+	case wholeComputer:
+		return "Use this computer: screen, mouse and keyboard"
+	case outsideSandbox:
+		return "Run a command outside the sandbox"
 	case normalizeTool(straightAction):
 		return "No study, no design"
 	case normalizeTool(scopeAction):

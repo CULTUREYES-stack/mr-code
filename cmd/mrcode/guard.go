@@ -181,6 +181,14 @@ func normalizeTool(action string) string {
 	return a
 }
 
+// The steps that reach past the project's box, by their rule names.
+var (
+	useSite        = normalizeTool(tools.UseSiteAction)
+	ownerBrowser   = normalizeTool(tools.OwnerBrowserAction)
+	wholeComputer  = normalizeTool(tools.ComputerAction)
+	outsideSandbox = normalizeTool(tools.OutsideSandboxAction)
+)
+
 func patternMatches(pattern, target string) bool {
 	pattern = strings.TrimSpace(pattern)
 	target = strings.TrimSpace(target)
@@ -259,6 +267,40 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 			verdict = "allow"
 		}
 		return verdict, verdict != ""
+	}
+	if want == useSite || want == ownerBrowser {
+		// A site covers its own sub-sites, and one never allowed on the web is
+		// not used either.
+		target, verdict := rulePattern(action, detail), ""
+		for _, r := range rules {
+			tool, pattern := normalizeTool(r.Tool), strings.TrimSpace(r.Pattern)
+			if tool != want && !(tool == "web" && r.Action == "deny") || pattern != "*" && target != pattern && !strings.HasSuffix(target, "."+pattern) {
+				continue
+			}
+			if r.Action == "deny" {
+				return "deny", true
+			}
+			verdict = "allow"
+		}
+		return verdict, verdict != ""
+	}
+	if want == wholeComputer {
+		detail = tools.WholeComputer
+	}
+	if want == outsideSandbox {
+		// "Never allow" a command holds here too; a yes to it inside the
+		// sandbox is not a yes outside.
+		var kept []approvalRule
+		for _, r := range rules {
+			switch tool := normalizeTool(r.Tool); {
+			case tool == outsideSandbox:
+				r.Tool = "run command"
+			case tool != "run command" || r.Action != "deny":
+				continue
+			}
+			kept = append(kept, r)
+		}
+		return commandRule(kept, rulePattern(action, detail))
 	}
 	if want == "run command" {
 		if outsideFolder(detail) != "" {
@@ -575,7 +617,17 @@ func pathWithinDir(path, dir string) bool {
 // shell actions, the file path for edit actions.
 func rulePattern(action, detail string) string {
 	switch normalizeTool(action) {
-	case "run command":
+	case useSite, ownerBrowser:
+		where, _, _ := strings.Cut(detail, " · ")
+		if where == tools.OpenTabs {
+			return where
+		}
+		if site, err := url.Parse(where); err == nil {
+			return strings.TrimPrefix(strings.ToLower(site.Hostname()), "www.")
+		}
+	case wholeComputer:
+		return tools.WholeComputer
+	case "run command", outsideSandbox:
 		// The command is the last field and may span lines: all of it is the
 		// command the rule names.
 		if _, cmd, ok := strings.Cut(detail, "Command: "); ok {
@@ -639,10 +691,11 @@ var commandWrappers = toolSet("sudo", "env", "xargs", "nohup", "time", "timeout"
 // offer it; a command too complex to split is covered only as written.
 func ruleScope(action, detail string) ([]string, string) {
 	pattern := rulePattern(action, detail)
-	if normalizeTool(action) == "run command" && outsideFolder(detail) != "" {
+	command := normalizeTool(action) == "run command" || normalizeTool(action) == outsideSandbox
+	if command && outsideFolder(detail) != "" {
 		return nil, ""
 	}
-	if pattern == "" || normalizeTool(action) != "run command" {
+	if pattern == "" || !command {
 		if pattern == "" {
 			return nil, ""
 		}

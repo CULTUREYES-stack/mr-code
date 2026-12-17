@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -147,14 +148,26 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			if m.workTool != nil && !strings.HasPrefix(text, agent.NotePrefix) {
 				tools = append(tools, m.workTool)
 			}
-			if !draft && !guided && !m.launch && m.agent.Tools != nil {
-				// A direct order (move this, delete that, fix this line) is
-				// done here; every step still asks by the owner's permissions.
-				for _, name := range []string{"write_file", "edit_file", "run_command", "git", "look_at_app"} {
+			offer := func(names ...string) {
+				for _, name := range names {
+					if m.agent.Tools == nil {
+						return
+					}
 					if tool := m.agent.Tools.Lookup(name); tool != nil {
 						tools = append(tools, tool)
 					}
 				}
+			}
+			// Seeing is part of every talk: a website, the app, the screen.
+			offer("browser", "computer")
+			if draft || guided || m.launch {
+				if look := m.onlyLooks(); look != nil {
+					tools = append(tools, look)
+				}
+			} else {
+				// A direct order (move this, delete that, fix this line) is
+				// done here; every step still asks by the owner's permissions.
+				offer("write_file", "edit_file", "run_command", "git", "look_at_app")
 				if openPlan {
 					m.askForPlanned(&work, j.Spec)
 				}
@@ -208,7 +221,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 					// intent. The model reads all of it and decides.
 					work.Instructions += "\n\nRead the whole message before choosing a step. Answer greetings and questions directly; never treat a greeting as a request to work or use tools, and avoid recapping project state unless it is relevant. A direct order you can carry out now (move, copy, rename, delete or clean up files, correct a line, run or check something, look something up) needs no plan: do it with your tools, then say what changed. Never send the owner to do by hand what a tool of yours does. Something to build, or a change that needs design, gets a plan first (how it starts is below), and its tasks are built in work on the approved plan, not in conversation."
 					if guided {
-						work.Instructions += " The owner chose Guided mode: here you talk the idea through and read, and change no file; /mode developer lets you carry out small orders."
+						work.Instructions += " The owner chose Guided mode: here you talk the idea through, read, look at pages and screens, and change no file; /mode developer lets you carry out small orders."
 					}
 					if draftWaiting {
 						work.Instructions += " " + waitingCard.waits() + " is waiting for the owner's approval, and nothing of it can be built before that. When the owner asks, in any words, to approve it, start or go on, call start_work as your first and only step, with no advisor or Coder before it: the card opens and the owner approves it there. When the owner wants changes, send the revised text the way it was sent."
@@ -285,6 +298,23 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		m.streamQueue <- turnDoneMsg{turn: turn, err: err, taskStatus: taskStatus, jobStep: step, board: board}
 		return nil
 	}
+}
+
+// onlyLooks is look_at_app where no command runs: it sees an app that is up.
+func (m *model) onlyLooks() agent.Tool {
+	if m.agent.Tools == nil {
+		return nil
+	}
+	look := m.agent.Tools.Lookup("look_at_app")
+	if look == nil {
+		return nil
+	}
+	return agent.ToolFunc{ToolSpec: look.Spec(), Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		if startsApp(provider.ToolCall{Name: "look_at_app", Arguments: raw}) {
+			return agent.ToolResult{Content: "No command runs while an idea is talked through or planned, so the app was not started. Look at it without start when it is already running, or at a page file of the project.", IsError: true}, nil
+		}
+		return look.Call(ctx, raw)
+	}}
 }
 
 func (m *model) proposedBlueprint(reply string, required bool) (string, int, error) {

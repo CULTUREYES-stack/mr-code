@@ -9,13 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
-	"golang.org/x/net/websocket"
 )
 
 // findBrowser is a browser on this computer that can run without a window.
@@ -47,17 +47,22 @@ func findBrowser() string {
 	return ""
 }
 
-// browserOrigin is who speaks to the browser; it refuses every other page.
-const browserOrigin = "http://mrcode.invalid"
-
-// tab is one page in the private browser.
+// tab is one page in a browser.
 type tab struct {
 	ctx     context.Context
-	conn    *websocket.Conn
+	wire    *wire
 	session string
-	next    int
 	// reported is what went wrong in the page, as its console says it.
 	reported []string
+	// careful answers a website's question with no, as nobody chose yes; agree
+	// answers the next one with yes. boxed is a question answered with no.
+	careful, agree bool
+	boxed          string
+	// file is given to the field that asks for one; given says it was.
+	file  string
+	given int
+	// dragged is what a page's own drag carries, once one began.
+	dragged json.RawMessage
 }
 
 type devtools struct {
@@ -91,13 +96,19 @@ func (t *tab) call(method string, params, into any) error {
 	if err != nil {
 		return err
 	}
+	late := time.After(2 * time.Minute)
 	for {
 		var message devtools
-		if err := websocket.JSON.Receive(t.conn, &message); err != nil {
-			if t.ctx.Err() != nil {
-				return t.ctx.Err()
+		select {
+		case <-late:
+			return errors.New("the page did not answer for two minutes")
+		case <-t.ctx.Done():
+			return t.ctx.Err()
+		case heard, open := <-t.wire.heard:
+			if !open {
+				return errBrowserGone
 			}
-			return fmt.Errorf("the browser stopped answering: %w", err)
+			message = heard
 		}
 		if message.ID == id {
 			if message.ErrorInfo != nil {
@@ -122,14 +133,16 @@ func (t *tab) send(method string, params any) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	t.next++
-	return t.next, websocket.JSON.Send(t.conn, devtools{ID: t.next, Session: t.session, Method: method, Params: raw})
+	id := t.wire.number()
+	return id, t.wire.send(devtools{ID: id, Session: t.session, Method: method, Params: raw})
 }
 
 func (t *tab) hear(message devtools) error {
 	var event struct {
 		Type, Message, ErrorText string
 		Canceled                 bool
+		BackendNodeID            int
+		Data                     json.RawMessage
 		Args                     []struct {
 			Value       any
 			Description string
@@ -164,9 +177,28 @@ func (t *tab) hear(message devtools) error {
 		}
 	case "Page.javascriptDialogOpening":
 		// A dialog holds the page still until it is answered.
-		t.report("the app showed a " + event.Type + " box: " + event.Message + " (answered OK)")
-		_, err := t.send("Page.handleJavaScriptDialog", map[string]any{"accept": true})
+		accept, answer := !t.careful || t.agree || event.Type == "alert", "OK"
+		if !accept {
+			answer = "Cancel"
+			t.boxed = event.Message
+			if t.boxed == "" {
+				t.boxed = "Leave the page?"
+			}
+		}
+		if event.Type != "alert" {
+			t.agree = false
+		}
+		t.report("the page showed a " + event.Type + " box: " + event.Message + " (answered " + answer + ")")
+		_, err := t.send("Page.handleJavaScriptDialog", map[string]any{"accept": accept})
 		return err
+	case "Input.dragIntercepted":
+		t.dragged = event.Data
+	case "Page.fileChooserOpened":
+		if t.file != "" {
+			t.given++
+			_, err := t.send("DOM.setFileInputFiles", map[string]any{"files": []string{t.file}, "backendNodeId": event.BackendNodeID})
+			return err
+		}
 	}
 	return nil
 }
@@ -233,23 +265,43 @@ const place = `((want) => {
   return {x: r.x + r.width / 2, y: r.y + r.height / 2};
 })`
 
+// fill readies the field a click chose: what it holds is replaced by what is
+// typed, and a list takes the choice with those words.
+const fill = `((text) => {
+  let e = document.activeElement;
+  while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;
+  if (!e) return false;
+  if (e.matches('input,textarea')) { try { e.select(); } catch {} return false; }
+  if (!e.matches('select')) return false;
+  const clean = s => s.replace(/\s+/g, ' ').trim().toLowerCase(), all = [...e.options];
+  const choice = all.find(o => clean(o.text) === clean(text) || o.value === text) || all.find(o => clean(o.text).includes(clean(text)));
+  if (!choice) throw new Error('the list has no choice ' + JSON.stringify(text) + '; it has ' + all.map(o => o.text.trim()).join(', '));
+  e.value = choice.value;
+  e.dispatchEvent(new Event('input', {bubbles: true}));
+  e.dispatchEvent(new Event('change', {bubbles: true}));
+  return true;
+})`
+
 var lookKeys = map[string]struct {
 	code int
 	text string
 }{"Enter": {13, "\r"}, "Tab": {9, ""}, "Escape": {27, ""}, "Backspace": {8, ""}, "ArrowUp": {38, ""}, "ArrowDown": {40, ""}, "ArrowLeft": {37, ""}, "ArrowRight": {39, ""}, "Space": {32, " "}}
 
+var pixels = regexp.MustCompile(`^\s*([+-]?\d+)\s*,\s*([+-]?\d+)\s*$`)
+
 func (t *tab) do(step lookStep) error {
-	point := func() (float64, float64, error) {
-		want, _ := json.Marshal(step.On)
+	find := func(name string) (float64, float64, error) {
+		want, _ := json.Marshal(name)
 		var at *struct{ X, Y float64 }
 		if err := t.run(place+"("+string(want)+")", &at); err != nil {
 			return 0, 0, err
 		}
 		if at == nil {
-			return 0, 0, fmt.Errorf("nothing on the screen is called %q", step.On)
+			return 0, 0, fmt.Errorf("nothing on the screen is called %q", name)
 		}
 		return at.X, at.Y, nil
 	}
+	point := func() (float64, float64, error) { return find(step.On) }
 	click := func() error {
 		x, y, err := point()
 		for _, kind := range []string{"mouseMoved", "mousePressed", "mouseReleased"} {
@@ -267,10 +319,42 @@ func (t *tab) do(step lookStep) error {
 		if step.On != "" {
 			err = click()
 		}
-		if err == nil {
+		text, _ := json.Marshal(step.Text)
+		picked := false
+		if err == nil && step.On != "" {
+			err = t.run(fill+"("+string(text)+")", &picked)
+		}
+		if err == nil && !picked {
 			err = t.call("Input.insertText", map[string]any{"text": step.Text}, nil)
 		}
+	case "hover":
+		var x, y float64
+		if x, y, err = point(); err == nil {
+			err = t.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y}, nil)
+		}
+	case "drag":
+		err = t.drag(step, find)
+	case "agree":
+		t.agree = true
+		return nil
+	case "upload":
+		t.file, t.given = step.file, 0
+		if err = t.call("Page.setInterceptFileChooserDialog", map[string]any{"enabled": true}, nil); err == nil {
+			err = click()
+		}
+		for wait := 0; err == nil && t.given == 0 && wait < 20; wait++ {
+			err = t.run("new Promise(done => setTimeout(done, 100))", nil)
+		}
+		if err == nil && t.given == 0 {
+			err = errors.New("the page did not ask for a file there")
+		}
+		t.file = ""
+		_ = t.call("Page.setInterceptFileChooserDialog", map[string]any{"enabled": false}, nil)
 	case "press":
+		if strings.Contains(step.Text, "+") && len(step.Text) > 1 {
+			err = t.combo(step.Text)
+			break
+		}
 		key, known := lookKeys[step.Text]
 		if !known {
 			return fmt.Errorf("the key %q is not one of Enter, Tab, Escape, Backspace, Space and the arrows", step.Text)
@@ -290,6 +374,8 @@ func (t *tab) do(step lookStep) error {
 		} else {
 			_, _, err = point()
 		}
+	case "back":
+		err = t.run("history.back()", nil)
 	case "wait":
 		seconds, parseErr := strconv.ParseFloat(strings.TrimSpace(step.Text), 64)
 		if parseErr != nil || seconds < 0 || seconds > 60 {
@@ -305,6 +391,78 @@ func (t *tab) do(step lookStep) error {
 	return t.settle()
 }
 
+// drag holds one thing and lets go of it elsewhere. A page that moves things
+// itself hears the mouse; one that hands them over hears a drag and a drop.
+func (t *tab) drag(step lookStep, find func(string) (float64, float64, error)) error {
+	x, y, err := find(step.On)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(step.To) == "" {
+		return errors.New("drag needs to: where to let go")
+	}
+	t.dragged = nil
+	if err := t.call("Input.setInterceptDrags", map[string]any{"enabled": true}, nil); err != nil {
+		return err
+	}
+	defer func() { _ = t.call("Input.setInterceptDrags", map[string]any{"enabled": false}, nil) }()
+	mouse := func(kind string, x, y float64, held int) error {
+		return t.call("Input.dispatchMouseEvent", map[string]any{"type": kind, "x": x, "y": y, "button": "left", "buttons": held, "clickCount": 1}, nil)
+	}
+	if err := t.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y}, nil); err != nil {
+		return err
+	}
+	if err := mouse("mousePressed", x, y, 1); err != nil {
+		return err
+	}
+	toX, toY, err := x, y, error(nil)
+	if far := pixels.FindStringSubmatch(step.To); far != nil {
+		right, _ := strconv.Atoi(far[1])
+		down, _ := strconv.Atoi(far[2])
+		toX, toY = x+float64(right), y+float64(down)
+	} else if toX, toY, err = find(step.To); err != nil {
+		_ = mouse("mouseReleased", x, y, 0)
+		return err
+	}
+	for i := 1.0; i <= 10 && t.dragged == nil; i++ {
+		if err := mouse("mouseMoved", x+(toX-x)*i/10, y+(toY-y)*i/10, 1); err != nil {
+			return err
+		}
+	}
+	if t.dragged == nil {
+		return mouse("mouseReleased", toX, toY, 0)
+	}
+	for _, kind := range []string{"dragEnter", "dragOver", "drop"} {
+		if err := t.call("Input.dispatchDragEvent", map[string]any{"type": kind, "x": toX, "y": toY, "data": t.dragged}, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// combo presses keys held together, such as ctrl+a.
+func (t *tab) combo(text string) error {
+	held, key, err := keyCombo(text)
+	if err != nil {
+		return err
+	}
+	modifiers := 0
+	for _, name := range held {
+		modifiers |= map[string]int{"alt": 1, "ctrl": 2, "cmd": 4, "shift": 8}[name]
+	}
+	event := map[string]any{"type": "rawKeyDown", "key": key, "modifiers": modifiers, "windowsVirtualKeyCode": pressable[key].windows}
+	if edit, ok := map[string]string{"a": "selectAll", "c": "copy", "v": "paste", "x": "cut", "z": "undo"}[key]; ok && modifiers&6 != 0 && modifiers&9 == 0 {
+		// On a Mac the menu does these, so the page is told by name.
+		event["commands"] = []string{edit}
+	}
+	if err := t.call("Input.dispatchKeyEvent", event, nil); err != nil {
+		return err
+	}
+	event["type"] = "keyUp"
+	delete(event, "commands")
+	return t.call("Input.dispatchKeyEvent", event, nil)
+}
+
 // see opens an address in a private browser, takes the steps and brings back
 // the picture. The browser has its own empty profile, deleted afterwards.
 func (p *Project) see(ctx context.Context, browser, address string, phone bool, steps []lookStep) (agent.ToolResult, error) {
@@ -314,88 +472,98 @@ func (p *Project) see(ctx context.Context, browser, address string, phone bool, 
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
-	cmd := exec.CommandContext(ctx, browser, "--headless=new", "--remote-debugging-port=0", "--remote-allow-origins="+browserOrigin, "--user-data-dir="+profile,
-		"--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync", "--disable-background-networking", "--disable-component-update", "--use-mock-keychain", "--password-store=basic", "--mute-audio", "--hide-scrollbars", "about:blank")
-	cmd.Env = CommandEnv(os.Environ())
-	stopWhole(cmd)
-	cmd.WaitDelay = time.Second
-	if err := cmd.Start(); err != nil {
-		_ = os.RemoveAll(profile)
-		return agent.ToolResult{}, fmt.Errorf("the browser did not start: %w", err)
-	}
-	exited := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(exited) }()
+	opened, err := startBrowser(ctx, browser, profile, "--headless=new", "--disable-extensions", "--disable-sync", "--disable-background-networking", "--disable-component-update", "--use-mock-keychain", "--password-store=basic", "--mute-audio", "--hide-scrollbars")
 	defer func() {
-		cancel()
-		<-exited
+		if opened != nil {
+			opened.kill()
+		}
 		// Its helpers may still be writing for a moment.
 		for try := 0; try < 20 && os.RemoveAll(profile) != nil; try++ {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}()
-	var port, path string
-	for path == "" {
-		if data, err := os.ReadFile(filepath.Join(profile, "DevToolsActivePort")); err == nil {
-			port, path, _ = strings.Cut(strings.TrimSpace(string(data)), "\n")
-		}
-		select {
-		case <-exited:
-			return agent.ToolResult{}, errors.New("the browser closed before it opened the app")
-		case <-ctx.Done():
-			return agent.ToolResult{}, ctx.Err()
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	conn, err := websocket.Dial("ws://127.0.0.1:"+strings.TrimSpace(port)+strings.TrimSpace(path), "", browserOrigin)
 	if err != nil {
-		return agent.ToolResult{}, fmt.Errorf("the browser did not answer: %w", err)
+		return agent.ToolResult{}, err
 	}
-	conn.MaxPayloadBytes = 64 << 20
-	defer conn.Close()
-	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
-
-	t := &tab{ctx: ctx, conn: conn}
-	var made struct{ TargetID, SessionID string }
+	t := &tab{ctx: ctx, wire: opened.wire}
+	var made struct{ TargetID string }
 	if err := t.call("Target.createTarget", map[string]any{"url": "about:blank"}, &made); err != nil {
 		return agent.ToolResult{}, err
 	}
-	if err := t.call("Target.attachToTarget", map[string]any{"targetId": made.TargetID, "flatten": true}, &made); err != nil {
+	if err := t.attach(made.TargetID); err != nil {
 		return agent.ToolResult{}, err
 	}
-	t.session = made.SessionID
 	size := map[string]any{"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": false}
 	if phone {
-		size = map[string]any{"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": true}
+		size = phoneSize
 	}
-	for _, setup := range []struct {
-		method string
-		params any
-	}{{"Page.enable", nil}, {"Runtime.enable", nil}, {"Log.enable", nil}, {"Emulation.setDeviceMetricsOverride", size}} {
-		if err := t.call(setup.method, setup.params, nil); err != nil {
-			return agent.ToolResult{}, err
+	if err := t.call("Emulation.setDeviceMetricsOverride", size, nil); err != nil {
+		return agent.ToolResult{}, err
+	}
+	if failed, err := t.open(address); err != nil || failed != "" {
+		return agent.ToolResult{Content: "The app did not open: " + failed, IsError: true}, err
+	}
+	did, stuck, err := t.take(steps, nil)
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	return p.report(t, "app.png", did, len(steps), stuck, 6000)
+}
+
+var phoneSize = map[string]any{"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": true}
+
+// attach listens to one page.
+func (t *tab) attach(target string) error {
+	var made struct{ SessionID string }
+	t.session = ""
+	if err := t.call("Target.attachToTarget", map[string]any{"targetId": target, "flatten": true}, &made); err != nil {
+		return err
+	}
+	t.session = made.SessionID
+	for _, part := range []string{"Page.enable", "Runtime.enable", "Log.enable"} {
+		if err := t.call(part, nil, nil); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// open goes to an address and waits for the page, or says why it did not open.
+func (t *tab) open(address string) (string, error) {
 	var opened struct{ ErrorText string }
-	if err := t.call("Page.navigate", map[string]any{"url": address}, &opened); err != nil {
-		return agent.ToolResult{}, err
+	if err := t.call("Page.navigate", map[string]any{"url": address}, &opened); err != nil || opened.ErrorText != "" {
+		return opened.ErrorText, err
 	}
-	if opened.ErrorText != "" {
-		return agent.ToolResult{Content: "The app did not open: " + opened.ErrorText, IsError: true}, nil
-	}
-	if err := t.settle(); err != nil {
-		return agent.ToolResult{}, err
-	}
-	did, stuck := 0, ""
-	for _, step := range steps {
-		if err := t.do(step); err != nil {
-			if ctx.Err() != nil {
-				return agent.ToolResult{}, ctx.Err()
+	return "", t.settle()
+}
+
+// take does the steps in order until one cannot be done. before, when set,
+// is asked ahead of each one and stops them with the reason it gives.
+func (t *tab) take(steps []lookStep, before func(left []lookStep) (string, error)) (did int, stuck string, err error) {
+	for i, step := range steps {
+		if before != nil {
+			if reason, err := before(steps[i:]); err != nil || reason != "" {
+				return did, reason, err
 			}
-			stuck = fmt.Sprintf("Stopped at step %d (%s): %v. The picture shows the screen at that moment.", did+1, step, err)
-			break
+		}
+		if err := t.do(step); err != nil {
+			if t.ctx.Err() != nil || errors.Is(err, errBrowserGone) {
+				return did, "", err
+			}
+			return did, fmt.Sprintf("Stopped at step %d (%s): %v. The picture shows the screen at that moment.", did+1, step, err), nil
+		}
+		if t.boxed != "" {
+			stuck = fmt.Sprintf("Stopped at step %d (%s): the page asked %q, and it was answered Cancel, since nobody chose yes. When the owner wants yes, do the step again with the step agree right before it.", did+1, step, t.boxed)
+			t.boxed = ""
+			return did, stuck, nil
 		}
 		did++
 	}
+	return did, "", nil
+}
+
+// report is what the page shows now: its words, its errors and its picture.
+func (p *Project) report(t *tab, name string, did, steps int, stuck string, room int) (agent.ToolResult, error) {
 	var page struct{ Title, Address, Words string }
 	if err := t.run("({title: document.title, address: location.href, words: document.body ? document.body.innerText : ''})", &page); err != nil {
 		return agent.ToolResult{}, err
@@ -413,8 +581,8 @@ func (p *Project) see(ctx context.Context, browser, address string, phone bool, 
 	if page.Title != "" {
 		out += " · " + page.Title
 	}
-	if len(steps) > 0 {
-		out += fmt.Sprintf("\nSteps done: %d of %d", did, len(steps))
+	if steps > 0 {
+		out += fmt.Sprintf("\nSteps done: %d of %d", did, steps)
 	}
 	if stuck != "" {
 		out += "\n" + stuck
@@ -424,19 +592,24 @@ func (p *Project) see(ctx context.Context, browser, address string, phone bool, 
 	} else {
 		out += "\nThe page reported no errors."
 	}
-	if p.KeepPicture != nil {
-		file, err := p.KeepPicture(picture, "app.png")
-		if err != nil {
-			out += "\nThe picture could not be kept: " + err.Error()
-		} else {
-			result.Images = []string{file}
-			out += "\nPicture: " + file
-		}
-	}
+	out += p.keep(&result, picture, name)
 	words := strings.TrimSpace(page.Words)
-	if len(words) > 6000 {
-		words = strings.ToValidUTF8(words[:6000], "") + "\n[more words on the page]"
+	if len(words) > room {
+		words = strings.ToValidUTF8(words[:room], "") + "\n[more words on the page]"
 	}
 	result.Content = out + "\nWords on the page:\n" + words
 	return result, nil
+}
+
+// keep saves a picture for the owner and the model, and says where it is.
+func (p *Project) keep(result *agent.ToolResult, picture []byte, name string) string {
+	if p.KeepPicture == nil {
+		return ""
+	}
+	file, err := p.KeepPicture(picture, name)
+	if err != nil {
+		return "\nThe picture could not be kept: " + err.Error()
+	}
+	result.Images = []string{file}
+	return "\nPicture: " + file
 }

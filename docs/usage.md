@@ -27,10 +27,10 @@ You can do everything in plain words. These are the places to look when you want
 | --- | --- | --- |
 | Ask each time (the default) | reading the project | file changes, commands, the web, other folders |
 | Allow file changes | file changes in the project | commands, the web, other folders |
-| Allow everything that can be undone | file changes in the project, the web, reading another folder, most commands | a push, a deletion, a publish, a change in another folder, a file the open plan has not finished, connected tools (MCP) |
-| Trusted | every step | a change to a rules file, weaker tests, a file the current task does not list, going without a study, another agent's private chats |
+| Allow everything that can be undone | file changes in the project, the web, reading another folder, most commands | a push, a deletion, a publish, a change in another folder, using a website, a file the open plan has not finished, connected tools (MCP) |
+| Trusted | every step | a change to a rules file, weaker tests, a file the current task does not list, going without a study, another agent's private chats, your own browser, this computer's screen and mouse, a command outside the sandbox |
 
-A change to a rules file, weaker tests, a file the current task does not list, skipping the study of something new and reading another agent's private chats ask you at every level, and your "never allow" rules always refuse. Shift+Tab steps through the first three levels; Trusted is chosen only from the list. Any level other than the first shows beside the name at the top: **EDITS**, **AUTO** (everything that can be undone) or **TRUSTED**.
+A change to a rules file, weaker tests, a file the current task does not list, skipping the study of something new, reading another agent's private chats, your own browser, this computer's screen and mouse, and a command outside the sandbox ask you at every level, and your "never allow" rules always refuse. Shift+Tab steps through the first three levels; Trusted is chosen only from the list. Any level other than the first shows beside the name at the top: **EDITS**, **AUTO** (everything that can be undone) or **TRUSTED**.
 
 ### How something new begins
 
@@ -109,7 +109,7 @@ Mr. Code searches the web through your model provider when it is OpenRouter, Ope
 - `/undo` and `/redo` preview the latest step that changed files (an edit, a command or a git step), with the files it puts back, then ask ("Undo it" or "Keep the files as they are"). A file you changed by hand since is left as it is and named. Checkpoints are kept in Mr. Code's own store, never in the project's git, and work in folders without git; private files are not kept, and files over `checkpoint_file_mb` are named. `/rewind` also clears the undo history; `/doctor` shows its size. `/rewind chat` forks the conversation at its last prompt.
 - `/proof` shows actual command exit status. When a Git workspace can be fingerprinted, it marks whether a successful command ran on the current tracked and unignored files. Check the command and what it covers before relying on the result. `/review` uses the same project diff as `/diff` and reads the recorded command results.
 - `/fresh <note>` starts a new context with your note and recent command evidence. `/handoff` exports the conversation, tool results, blueprint, and project diff to a local file. `/import <file>` restores the conversation without applying source changes. Review a handoff before sharing it because it can contain source and command output.
-- Use the mouse wheel or Page Up and Page Down to read earlier output while a response streams. Scroll back to the bottom or press Ctrl+L to follow new output. Ctrl+O unfolds tool output, and Esc folds it again without stopping the work. Launch with `--inline` for native terminal scrollback.
+- Use the mouse wheel or Page Up and Page Down to read earlier output while a response streams. Scroll back to the bottom or press Ctrl+L to follow new output. Ctrl+O unfolds tool output or a long question sent to an advisor, and Esc folds it again without stopping the work. Launch with `--inline` for native terminal scrollback.
 - When a conversation outgrows the model's room, Mr. Code writes a running summary of your requests, decisions and findings; `/compact` writes it now, and words after it say what to keep (`/compact keep the API decisions`). Every message stays saved and searchable, and the blueprint is always sent whole.
 - Use `/context` for the model, workspace, and context summary, `/permissions` to choose what may go ahead without asking, and `/model` to choose a provider and model.
 - The project map lists declarations from Git-tracked sources. When a language server is installed (gopls, pyright, typescript-language-server or rust-analyzer), the model can also find definitions and references with code navigation; the server keeps running for the session.
@@ -158,7 +158,7 @@ During a team run, the terminal shows the current role, tool activity, handoffs,
 
 ## Where commands run
 
-The model's commands run in the system sandbox on macOS (sandbox-exec) and Linux (bubblewrap): writes stay in the project, the temp folders and the build caches (`~/Library/Caches`, `~/.cache`, `~/go`, `~/.cargo`, and the stores of npm, pnpm, yarn and bun; never `~/go/bin` or `~/.cargo/bin`); a tool that keeps its cache in the home folder, like Expo, gets a private one; the project's rules files and its existing `.env` files are not changed by a command; a command cannot add a git hook, and in a repository that already exists it cannot change git's settings or move the `.git` folder (an approved step of the git tool may change settings, such as adding a remote); keys and logins (`~/.ssh`, the keychain, cloud logins) are unreadable, and so are other agents' private chats until you say yes; and the network is closed unless the approval says it is open for that command. When the sandbox or the closed network is why a command failed, the result says so first. Reading elsewhere on the machine is allowed, as a build needs it; changing another folder takes your yes to a card that names it. Linux keeps the rest of the home folder read-only and protects git's hooks and settings that already exist; a hook a command adds to a new repository is set aside, so git never runs it. Your own `!` commands run as you. On Windows, and on Linux without bubblewrap, there is no built-in sandbox: the approval says so and the network is open. `--sandbox-image` below gives one through Docker. `--sandbox-image=IMAGE` runs commands and a plan's checks in an existing local Docker image with the project mounted and no network; a command that asks for the network is refused.
+The model's commands run in the system sandbox on macOS (sandbox-exec) and Linux (bubblewrap): writes stay in the project, the temp folders and the build caches (`~/Library/Caches`, `~/.cache`, `~/go`, `~/.cargo`, and the stores of npm, pnpm, yarn and bun; never `~/go/bin` or `~/.cargo/bin`); a tool that keeps its cache in the home folder, like Expo, gets a private one; the project's rules files and its existing `.env` files are not changed by a command; a command cannot add a git hook, and in a repository that already exists it cannot change git's settings or move the `.git` folder (an approved step of the git tool may change settings, such as adding a remote); keys and logins (`~/.ssh`, the keychain, cloud logins) are unreadable, and so are other agents' private chats until you say yes; and the network is closed unless the approval says it is open for that command. When the sandbox or the closed network is why a command failed, the result says so first. Reading elsewhere on the machine is allowed, as a build needs it; changing another folder takes your yes to a card that names it. Linux keeps the rest of the home folder read-only and protects git's hooks and settings that already exist; a hook a command adds to a new repository is set aside, so git never runs it. The graphics chip is open to commands, and a command can run a browser for its tests once the network is open. When the sandbox refuses something the work truly needs, Mr. Code asks to run that one command outside it and says why: your yes settles it, and the command then runs with your whole account. "Never allow" holds there too. Your own `!` commands run as you. On Windows, and on Linux without bubblewrap, there is no built-in sandbox: the approval says so and the network is open. `--sandbox-image` below gives one through Docker. `--sandbox-image=IMAGE` runs commands and a plan's checks in an existing local Docker image with the project mounted and no network; a command that asks for the network is refused.
 
 ## Discuss, build, and verify a locked job
 
@@ -267,17 +267,44 @@ Mr. Code gives the connected server's tools to the main model and the Coder, in 
 Mr. Code opens the app, uses it and looks at the picture: while building a screen, and again at the end, before it says the work is finished. It clicks, types and scrolls like a person, at computer or phone size, and reads the errors the page reports.
 
 - It uses Chrome, Chromium, Edge or Brave from this computer, in a private window you do not see, with an empty profile. Your own screen, browser and logins are never touched.
-- It opens only addresses on this computer and the project's own pages. You approve the app's address once, for the session or for the project; the command that starts the app asks like any other command, and is stopped after the look.
+- It opens only addresses on this computer and the project's own pages; a website opens in the browser below. You approve the app's address once, for the session or for the project; the command that starts the app asks like any other command, and is stopped after the look.
 - Each picture is kept with the chat, and its path is shown under the step. The model must be able to read pictures; one that cannot still gets the words and the errors.
 - A phone app is seen through its web version. A real phone or a simulator is not opened, and the report says so.
 
-## Browser and computer control (via MCP)
+## His own browser
 
-More control is added by connecting existing MCP servers — no extra flags. The pictures they return reach the model too.
+Ask for anything on a website, in plain words, and Mr. Code opens it in a browser window of its own that you can see. It clicks, types, chooses from lists, drags, uploads a file of the project, scrolls and reads, follows a link into a new tab, and the window stays open between its steps.
 
-- **Browser (Playwright MCP).** With Node.js installed: `/mcp connect playwright`.
-  The model then gets tools to open pages, click, type, and screenshot.
-- **Desktop computer use.** Connect a computer-use MCP server for your OS the same way (`/mcp stdio <name> ["<command>","<args>"]`, then `/mcp connect <name>`). Only enable it when you intend to hand over the machine; every MCP tool call still goes through your approvals (`/permissions`).
+- It uses Chrome, Edge, Brave or Chromium from this computer, with a profile of its own for each project. When a site needs you to sign in, pay or prove you are human, you do it in that window and Mr. Code goes on after you. The sign-in is kept for the next time; commands cannot read it.
+- Reading a page asks as the web does. Clicking and typing asks for that website, and "this session" or "always" covers it from then on.
+- When a page asks "Are you sure?", Mr. Code answers Cancel and tells you, unless yes was part of the steps on the card.
+- Over a connection with no screen, the browser runs without a window.
+
+## Your own browser
+
+When the work needs a site where you are already signed in, Mr. Code can work in your own Chrome (144 or newer), or in Edge, Brave or Chromium of the same age, in a new tab or in one you name.
+
+- You switch it on once: Mr. Code opens `chrome://inspect/#remote-debugging`, and you tick **Allow remote debugging for this browser instance**. The browser then asks you each time Mr. Code comes in.
+- Each website asks you at every permission level, until you answer "this session" or "always" for it.
+
+## This computer
+
+Mr. Code can see your screen and use any app with the mouse and the keyboard. It asks first, at every permission level; "this session" or "always" covers the next times. It gets a picture of the screen, and the buttons, fields and texts of the app in front as words, so a model that reads no pictures can work too. An app that draws its own pictures, such as a game, needs a model that reads them. The picture goes to your model with everything that is open on the screen, so close what it should not see. What a password field holds is never read. A website is read in full by the browser above, not here.
+
+With more than one screen, it looks at the main one, and at another when the work needs it.
+
+**Keep an app from it:** `/permissions` → Apps lists the open apps. One you pick is never opened, read or used, in any project, whatever else you allowed. It can still appear in a picture while it is open on the screen.
+
+- **macOS** asks you once to allow your terminal app under System Settings → Privacy & Security → Screen Recording and Accessibility.
+- **Windows** needs nothing more.
+- **Linux, X11:** needs `xdotool`, `xwininfo` and `scrot`. Some apps there, Chrome among them, take no emoji from a keyboard.
+- **Linux, GNOME and KDE on Wayland:** the desktop asks you in a window of its own which screen to share and whether to allow the mouse and keyboard; that leave ends when Mr. Code closes. These desktops do not say which window lies under the mouse, so Mr. Code presses buttons by their words, and uses the mouse only when the app fills the screen. GNOME passes on only the letters of a plain English keyboard, so there Mr. Code does not type Arabic, accents or emoji into apps, and says so. KDE has not been tried yet.
+- **Linux, Sway:** needs `grim` and `wtype`. Other small Wayland desktops have no way in yet, and Mr. Code says so.
+- The words come from the same channel screen readers use; on Linux that is `at-spi2-core`, which most desktops have.
+- It never uses a terminal window, where you answer its cards, nor the system's own password and permission questions. Esc in Mr. Code stops it.
+- Your yes here is a wide one: what it does inside an app is outside the sandbox, the "never allow" rules for commands and `/undo`.
+
+Other tools can still be added through `/mcp`, and the pictures they return reach the model too.
 
 ## All commands
 

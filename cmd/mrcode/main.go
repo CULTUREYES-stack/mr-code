@@ -40,6 +40,8 @@ type transcriptBlock struct {
 	actor                   string
 	groupOpen, foldedInFull bool
 	open                    bool
+	// folds marks a message that shows only its first lines until opened.
+	folds bool
 	// detail is what the step actually did, shown when it is opened: the exact
 	// command, its exit code and the files it touched.
 	detail         string
@@ -899,6 +901,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.registryResult(msg)
 	case installAllMsg:
 		return m, m.installAllStep(msg)
+	case appsMsg:
+		m.appsMenu(msg)
 	case pluginsMsg:
 		m.addBlock("notice", msg.title, msg.text)
 		if msg.open != nil && m.menu == nil && m.pending == nil {
@@ -955,6 +959,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			if msg.event.Text != "" {
 				m.addBlock("notice", title, msg.event.Text)
+				m.foldQuestion(msg.event.Kind)
 			}
 			// Back to Main, which has no label of its own when it works alone.
 			m.orchestraRole, m.orchestraModel = "", ""
@@ -976,6 +981,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		title := fmt.Sprintf("%s %s (%s)", prefix, msg.event.Model, msg.event.Kind)
 		m.addBlock("notice", title, msg.event.Text)
+		m.foldQuestion(msg.event.Kind)
 		switch msg.event.Kind {
 		case "start":
 			m.status = "Waiting for review · Esc cancels"

@@ -29,16 +29,25 @@ var lookStart = 3 * time.Minute
 // begunKey holds what RunCommand calls once the command may run.
 type begunKey struct{}
 
+// dragTo says where a drag ends.
+const dragTo = "For drag: where to let go, by the words on it or a CSS selector; or how far in pixels, right and down, such as 120,0"
+
 type lookStep struct {
 	Do   string `json:"do"`
 	On   string `json:"on"`
+	To   string `json:"to"`
 	Text string `json:"text"`
+	// file is the whole path of what an upload gives, checked before.
+	file string
 }
 
 func (s lookStep) String() string {
 	words := []string{s.Do}
 	if s.On != "" {
 		words = append(words, fmt.Sprintf("%q", s.On))
+	}
+	if s.To != "" {
+		words = append(words, "to", fmt.Sprintf("%q", s.To))
 	}
 	if s.Text != "" {
 		words = append(words, fmt.Sprintf("%q", s.Text))
@@ -58,8 +67,9 @@ func (p *Project) lookTool() agent.Tool {
 			"size":    map[string]any{"type": "string", "enum": []string{"computer", "phone"}},
 			"steps": map[string]any{"type": "array", "description": "What to do in the app, in order, before the picture", "items": map[string]any{
 				"type": "object", "required": []string{"do"}, "additionalProperties": false, "properties": map[string]any{
-					"do":   map[string]any{"type": "string", "enum": []string{"click", "type", "press", "scroll", "wait"}},
-					"on":   words("For click and type: the words on the button, link or field, or a CSS selector. For scroll: what to bring into view; empty goes one screen down"),
+					"do":   map[string]any{"type": "string", "enum": []string{"click", "type", "press", "scroll", "hover", "drag", "wait"}},
+					"to":   words(dragTo),
+					"on":   words("For click, type, hover and drag: the words on the button, link or field, or a CSS selector. For scroll: what to bring into view; empty goes one screen down"),
 					"text": words("What to type; the key to press (Enter, Tab, Escape); or the seconds to wait"),
 				}}},
 		}}, p.look)

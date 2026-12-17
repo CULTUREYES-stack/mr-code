@@ -131,7 +131,7 @@ func TestTheModelKnowsItsOwnProgram(t *testing.T) {
 			t.Errorf("the model is not told about /%s", c.Name)
 		}
 	}
-	for _, want := range []string{"terminal", m.root, permissionLabel("auto"), "test-model"} {
+	for _, want := range []string{"terminal", m.root, permissionLabel("auto"), "test-model", "what makes you different", "locked blueprint", "Proof, not promises"} {
 		if !strings.Contains(about, want) {
 			t.Errorf("missing %q", want)
 		}

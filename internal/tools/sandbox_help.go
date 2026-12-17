@@ -64,19 +64,26 @@ var (
 )
 
 // WebsiteBrowser says what opens a website that is not on this computer.
-const WebsiteBrowser = "A public website is opened and clicked with the tools of a connected browser server (mcp_playwright_...). When you have none, tell the owner that /mcp connect playwright connects one, and that you can use it from the next step; never hand them a script to run instead."
+const WebsiteBrowser = "A website is opened and used with your own tool browser; never hand the owner a script or a setup to run instead."
+
+// askOutside is the way past the sandbox: the owner's yes.
+const askOutside = " When the work truly needs what was refused, run the command again with outside_sandbox true and the reason; the owner decides on the card."
 
 // sandboxBlocked says in plain words when Mr. Code's own sandbox is why a
 // command failed, so nobody looks for the fault in this computer.
 func sandboxBlocked(output string, network bool) string {
 	if needsBrowser.MatchString(output) {
-		return "Mr. Code's own sandbox lets no command start a browser. Nothing is missing or broken on this computer: do not search for another browser. look_at_app opens the app, uses it and shows you the screen; a plan's checks test what runs without a browser. " + WebsiteBrowser
+		say := "Mr. Code's own sandbox stopped the browser this command started. Nothing is missing or broken on this computer: do not search for another browser."
+		if !network {
+			return say + " A browser needs the network open to reach its own parts: run the command again with network true. Chrome started by hand also needs --no-sandbox; Playwright sets it by itself. To see the app yourself use look_at_app, which needs none of this."
+		}
+		return say + " Chrome started by hand needs --no-sandbox. To see the app yourself use look_at_app. " + WebsiteBrowser + askOutside
 	}
 	if !network && needsNetwork.MatchString(output) {
 		return "Mr. Code kept the network closed for this command, and the command needed it. Nothing is missing or broken on this computer, and a program running on it cannot be reached from here either: this does not mean it is down. Run it again with network true; the owner sees that on the approval. Never change the code or its tests to get around it."
 	}
 	if needsWrite.MatchString(output) {
-		return "Mr. Code's own sandbox refused a step of this command, not this computer. The file permissions are fine: never change them, and never ask the owner to. A command writes in the project, the temp folders and the package stores. When a tool keeps its cache in the home folder, point its own setting at a folder under $MRCODE_TOOL_CACHE. The project's rules files, its .env files and git's hooks and settings are not changed by a command, and other agents' chats are read only with the owner's yes."
+		return "Mr. Code's own sandbox refused a step of this command, not this computer. The file permissions are fine: never change them, and never ask the owner to. A command writes in the project, the temp folders and the package stores. When a tool keeps its cache in the home folder, point its own setting at a folder under $MRCODE_TOOL_CACHE. The project's rules files, its .env files and git's hooks and settings are not changed by a command, and other agents' chats are read only with the owner's yes." + askOutside
 	}
 	return ""
 }

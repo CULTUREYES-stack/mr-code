@@ -13,7 +13,9 @@ import (
 // wrapNative applies macOS's own sandbox. Reads stay broad because a build needs
 // the toolchain. Writes are limited to the project and the real temp folders —
 // and macOS puts temp files under /var/folders, not /tmp, which is why a build
-// failed inside an earlier version of this profile.
+// failed inside an earlier version of this profile. The graphics chip is open,
+// since a command that computes on it is refused nothing else, and so is the
+// one name a browser needs to reach its own helpers.
 func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, writable []string) SandboxMode {
 	exe, err := exec.LookPath("sandbox-exec")
 	if err != nil {
@@ -30,6 +32,8 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 (allow sysctl-read)
 (allow mach-lookup)
 (allow ipc-posix-shm)
+(allow iokit-open (iokit-connection "IOAccelerator"))
+(allow mach-register (global-name-regex #"MachPortRendezvousServer"))
 `
 	// The per-user temp folder, which is where compilers actually write.
 	if tmp := os.TempDir(); tmp != "" {

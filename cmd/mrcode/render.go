@@ -21,6 +21,9 @@ import (
 // Enough to see what it is doing; not enough to push the board away.
 const runningLines = 6
 
+// foldedLines is how much of a folded message stays on screen.
+const foldedLines = 3
+
 func (m *model) View() (frame string) {
 	defer func() {
 		if m.sel.active || m.sel.completed {
@@ -646,6 +649,13 @@ func (m *model) refreshTranscript() {
 			marker, label, head = accentStyle.Render("· "), accentStyle, ansi.Strip(b.title)
 		}
 		line := "  " + marker + label.Render(head)
+		if b.folds && m.toolOutputOpen(b) {
+			m.toolRows[row] = i
+			line = "  " + accentStyle.Render("▾ ") + label.Render(head)
+			if m.activityFocus != nil && *m.activityFocus == i {
+				line = reversedStyle.Render(line)
+			}
+		}
 		if m.busy && i+1 == m.streamBlock && b.kind == "assistant" {
 			line += dimStyle.Render("  · responding")
 		}
@@ -681,6 +691,22 @@ func (m *model) refreshTranscript() {
 				rendered = renderMarkdown(body, bw)
 			}
 			m.blocks[i].cacheBody, m.blocks[i].cacheWidth, m.blocks[i].cacheRender, m.blocks[i].cacheOK = body, bw, rendered, true
+		}
+		if total := strings.Count(rendered, "\n") + 1; b.folds && !m.toolOutputOpen(b) && total > foldedLines+1 {
+			asked := body[max(0, strings.LastIndex(body, askedLine)):]
+			lines := strings.Split(wrapANSI(strings.TrimSpace(strings.TrimPrefix(asked, askedLine)), bw), "\n")
+			for _, bl := range lines[:min(foldedLines, len(lines))] {
+				rows = append(rows, "    "+bl)
+				row++
+			}
+			m.toolRows[row] = i
+			hint := "    " + accentStyle.Render("▸ ") + dimStyle.Render(fmt.Sprintf("all %d lines · click or Ctrl+O to open", total))
+			if m.activityFocus != nil && *m.activityFocus == i {
+				hint = reversedStyle.Render(hint)
+			}
+			rows = append(rows, ansi.Truncate(hint, w, "…"))
+			row++
+			continue
 		}
 		// An answer's body carries the same bar as the owner's message, so the
 		// two read as one conversation rather than two different documents.

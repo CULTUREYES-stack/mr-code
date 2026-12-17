@@ -16,7 +16,7 @@ import (
 var readTools = toolSet("read_file", "batch_read", "list_files", "search_files", "find_files", "project_map", "code_navigation", "search_conversation", "ask_owner", "ask_secret", "web_search", "web_fetch", "use_skill")
 
 // workTools steer the work itself (plan, tasks, project, team) and change no file.
-var workTools = toolSet("todo_list", "fresh_start", "propose_study", "propose_design", "propose_plan", "start_work", "open_project", "consult_specialist", "find_team_models", "keep_note", "look_at_app")
+var workTools = toolSet("todo_list", "fresh_start", "propose_study", "propose_design", "propose_plan", "start_work", "open_project", "consult_specialist", "find_team_models", "keep_note", "look_at_app", "browser", "computer")
 
 // changeTools can change the project; after each one the proof looks again.
 // A tool in no kind (an MCP tool) is treated as a change.

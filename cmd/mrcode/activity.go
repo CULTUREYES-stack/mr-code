@@ -132,6 +132,15 @@ func (m *model) toolOutputOpen(b transcriptBlock) bool {
 	return b.open || (m.activityMode == "full" && !b.foldedInFull)
 }
 
+// foldQuestion folds the question just sent to an advisor: it carries the whole
+// study, design or plan as background, and would push the chat off the screen.
+func (m *model) foldQuestion(kind string) {
+	if n := len(m.blocks); kind == "start" && n > 0 && strings.Contains(m.blocks[n-1].body, askedLine) {
+		m.blocks[n-1].folds, m.blocks[n-1].open = true, false
+		m.refreshTranscript()
+	}
+}
+
 func (m *model) navigateActivity(direction int) {
 	var rows []int
 	for row := range m.toolRows {

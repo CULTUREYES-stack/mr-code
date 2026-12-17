@@ -39,6 +39,14 @@ func approvalScope(action, detail string) string {
 		return "no files; only where this chat works"
 	case normalizeTool(tools.LookAction):
 		return "the app only, in a private browser, never your screen"
+	case useSite:
+		return "that website, in Mr. Code's own browser window"
+	case ownerBrowser:
+		return "that website, with your own sign-ins"
+	case wholeComputer:
+		return "any app on your screen"
+	case outsideSandbox:
+		return "anything your account can"
 	case "read folder":
 		return "nothing, it only reads"
 	case "mcp":
@@ -50,7 +58,7 @@ func approvalScope(action, detail string) string {
 // isIrreversible reports whether a step cannot be taken back. Deleting is the
 // clear case; a plain edit can be undone, so it is not.
 func isIrreversible(action, detail string) bool {
-	if outsideFolder(detail) != "" {
+	if outsideFolder(detail) != "" || normalizeTool(action) == outsideSandbox {
 		// Undo covers the open project only.
 		return true
 	}
