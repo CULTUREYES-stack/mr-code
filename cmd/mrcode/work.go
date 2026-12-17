@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
@@ -146,6 +147,12 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			} else if fault != "" {
 				return agent.ToolResult{Content: "The plan was not saved: " + fault + ".", IsError: true}, nil
 			}
+			// Advisors read each plan before the owner does, so one whose tasks
+			// changed since the owner saw it is read again.
+			if seen, waiting := m.waitingPlan(); waiting && !reflect.DeepEqual(spec.Parse(string(seen.blueprint)).Tasks, spec.Parse(body).Tasks) && !m.advised("plan-changed") {
+				m.forgetAdvised("plan")
+				m.markAdvised("plan-changed")
+			}
 			if said := m.adviseOnce(ctx, "plan", body); said != "" {
 				return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read the whole plan first:\n" + said + "\n\nVerify what they say, then send the whole plan again with propose_plan: take in what is right, and list every piece of advice you leave out, with the reason, under \"Not in this plan\", so the owner sees it. The owner reads that version."}, nil
 			}
@@ -166,6 +173,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if err := writeState(m.whyPath(), []byte(strings.TrimSpace(args.Why)), false); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
+			m.forgetAdvised("plan-changed")
 			proposed(tasks)
 			hints := m.planHints(spec.Parse(body))
 			if revising {

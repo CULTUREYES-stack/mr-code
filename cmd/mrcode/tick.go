@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sync/atomic"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -38,6 +39,7 @@ const tickEvery = 500 * time.Millisecond
 // is moving any more.
 func (m *model) handleTick() tea.Cmd {
 	m.frame++
+	m.tellSlow()
 	next := m.started()
 	if next == nil || m.inline || m.width == 0 || m.frame%repaintEvery != 0 {
 		return next
@@ -49,5 +51,32 @@ func (m *model) handleTick() tea.Cmd {
 	return tea.Batch(next, func() tea.Msg { return tea.WindowSizeMsg{Width: width, Height: height} })
 }
 
-// repaintEvery is how many frames pass between two whole drawings: 2 seconds.
-const repaintEvery = 4
+// slowAfter is how long a command runs before the owner is told.
+const slowAfter = 5 * time.Minute
+
+// tellSlow tells the owner once about a command or a check that is still
+// running: it may be busy or stuck, and only they can judge.
+func (m *model) tellSlow() {
+	var since time.Time
+	what := "Mr. Code's check"
+	if at := atomic.LoadInt64(&m.ownCheckAt); atomic.LoadInt32(&m.ownChecks) > 0 {
+		since = time.Unix(0, at)
+	} else {
+		for i := len(m.blocks) - 1; i >= 0; i-- {
+			if b := m.blocks[i]; b.toolName == "run_command" && b.toolState == "Running" {
+				since, what = b.started, b.title
+				break
+			}
+		}
+	}
+	if since.IsZero() || m.pending != nil || time.Since(since) < slowAfter || since.Equal(m.slowTold) {
+		return
+	}
+	m.slowTold = since
+	m.addBlock("notice", "Still running after 5 minutes", what+"\nIt may be busy, or stuck. Wait, or press Esc to stop the work: nothing already built is lost, and /work goes on.")
+	m.alert("a command is still running after 5 minutes")
+}
+
+// repaintEvery is how many frames pass between two whole drawings: 30 seconds.
+// Drawing everything more often than that is seen as a flicker.
+const repaintEvery = 60

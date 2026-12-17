@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
@@ -98,9 +100,10 @@ func (m *model) permissionsMenu() {
 	m.openMenu("Permissions for this session", []menuItem{
 		{label: "Ask each time", detail: "every change and command waits for your answer", current: m.permissionMode == "", pick: mode("ask")},
 		{label: "Allow file changes", detail: "edits go ahead; commands still ask", current: m.permissionMode == "edits", pick: mode("edits")},
-		{label: "Allow everything that can be undone", detail: "a push, a deletion, a publish, other folders and connected tools (MCP) still ask", current: m.permissionMode == "auto", pick: mode("auto")},
-		{label: "Trusted: every step goes ahead", detail: "your never-allow rules still refuse; rules-file changes, weaker tests and files outside a task still ask", current: m.permissionMode == "trusted", pick: mode("trusted")},
+		{label: "Allow everything that can be undone", detail: "a push, a deletion, a publish, using a website, other folders and connected tools (MCP) still ask", current: m.permissionMode == "auto", pick: mode("auto")},
+		{label: "Trusted: every step goes ahead", detail: "your never-allow rules still refuse; rules-file changes, weaker tests, files outside a task, your own browser, this computer and commands outside the sandbox still ask", current: m.permissionMode == "trusted", pick: mode("trusted")},
 		{label: "Commands…", detail: "for each command: ask each time, always allow, or never allow", pick: func(m *model) tea.Cmd { m.commandsMenu(); return nil }},
+		{label: "Apps…", detail: "keep an app on this computer from Mr. Code, in every project", pick: func(m *model) tea.Cmd { return openApps }},
 		{label: "Saved approval rules…", detail: "see or remove what you allowed before", pick: func(m *model) tea.Cmd { m.rulesMenu(); return nil }},
 		{label: "Where Mr. Code can reach", detail: "files, commands and sandbox", pick: func(m *model) tea.Cmd { m.permissionFacts(); return nil }},
 	})
@@ -410,6 +413,57 @@ func (m *model) commandsMenu() {
 	menu.other = func(m *model, text string) tea.Cmd { m.commandChoice(text); return nil }
 }
 
+// appsMsg holds the apps that have a window open now.
+type appsMsg []string
+
+func openApps() tea.Msg {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return appsMsg(tools.RunningApps(ctx))
+}
+
+// keepsApp reports an app the owner keeps from Mr. Code's mouse and keyboard.
+func (m *model) keepsApp(program string) bool {
+	return slices.ContainsFunc(m.loadRules(), func(r approvalRule) bool {
+		return r.Action == "deny" && normalizeTool(r.Tool) == wholeComputer && tools.AppName(r.Pattern) == tools.AppName(program)
+	})
+}
+
+// appsMenu lists the open apps and the kept ones; a pick turns one over.
+func (m *model) appsMenu(open appsMsg) {
+	names := slices.Clone([]string(open))
+	for _, r := range m.loadRules() {
+		if r.Action == "deny" && normalizeTool(r.Tool) == wholeComputer && r.Pattern != "*" && !slices.ContainsFunc(names, func(name string) bool { return tools.AppName(name) == tools.AppName(r.Pattern) }) {
+			names = append(names, r.Pattern)
+		}
+	}
+	turn := func(name string) tea.Cmd {
+		if m.keepsApp(name) {
+			for _, r := range m.loadRules() {
+				if normalizeTool(r.Tool) == wholeComputer && tools.AppName(r.Pattern) == tools.AppName(name) {
+					m.removeRule(r.Tool, r.Pattern)
+				}
+			}
+		} else if err := m.addRule(wholeComputer, name, "deny", true); err != nil {
+			m.addBlock("notice", "Apps", "Could not save: "+err.Error())
+			return nil
+		}
+		m.appsMenu(open)
+		return nil
+	}
+	var items []menuItem
+	for _, name := range names {
+		detail := "he asks before he uses the computer"
+		if m.keepsApp(name) {
+			detail = "never used, in every project"
+		}
+		items = append(items, menuItem{label: name, detail: detail, current: m.keepsApp(name), pick: func(*model) tea.Cmd { return turn(name) }})
+	}
+	menu := m.openMenu("Apps Mr. Code never uses · pick one, or type its name", items)
+	menu.back = func(m *model) { m.permissionsMenu() }
+	menu.other = func(_ *model, text string) tea.Cmd { return turn(strings.TrimSpace(text)) }
+}
+
 // commandChoice sets one command: ask each time, always allow, or never allow.
 // The rule is the same one an approval's "always allow" saves.
 func (m *model) commandChoice(command string) {
@@ -456,13 +510,17 @@ func (m *model) modeAllows(action, detail string) bool {
 	}
 	// Weakened tests, and what a task may change beyond the approved plan,
 	// are the owner's to judge at every level.
+	if kind := normalizeTool(action); kind == ownerBrowser || kind == wholeComputer || kind == outsideSandbox {
+		// Past the project's box, the first yes is always the owner's own.
+		return false
+	}
 	if action == testWatchAction || action == straightAction || action == tools.ReadChatsAction || action == scopeAction {
 		return false
 	}
 	if m.permissionMode == "trusted" {
 		return true
 	}
-	if isIrreversible(action, detail) || normalizeTool(action) == "mcp" || action == plannedFileAction {
+	if isIrreversible(action, detail) || normalizeTool(action) == "mcp" || normalizeTool(action) == useSite || action == plannedFileAction {
 		return false
 	}
 	return m.permissionMode == "auto" || m.permissionMode == "edits" && normalizeTool(action) == "edit file"

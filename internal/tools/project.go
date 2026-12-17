@@ -43,11 +43,24 @@ type Project struct {
 	// KeepPicture saves a picture a step brought back and returns its file.
 	KeepPicture func(data []byte, name string) (string, error)
 	// Search asks the connected model provider to search the web.
-	Search         func(ctx context.Context, query string) (string, error)
+	Search func(ctx context.Context, query string) (string, error)
+	// SearchReady says why a search cannot be made, before the owner is asked.
+	SearchReady    func() error
 	CommandTimeout time.Duration
 	// Launch is set when Mr. Code was started in the home folder and no project
 	// is open yet. Nothing is written, fingerprinted or searched across it.
 	Launch bool
+	// HideBrowser keeps Mr. Code's own browser without a window: no one is there.
+	HideBrowser bool
+	// KeepsApp reports an app the owner keeps from Mr. Code on the screen.
+	KeepsApp func(program string) bool
+	// browsing is held while a browser step runs. browserFolder moves the
+	// browser's profiles, for a test.
+	browsing            sync.Mutex
+	myPages, ownerPages *pages
+	browserFolder       string
+	// sawScreen is the screen of the last picture, counted from 1.
+	sawScreen int
 }
 
 func NewProject(root string, approve func(context.Context, string, string) (bool, error)) (*Project, error) {
@@ -86,7 +99,7 @@ func (p *Project) Tools() []agent.Tool {
 		tool("write_file", "Create or replace a text file after displaying the exact path and obtaining owner approval. A full path writes outside the open project, with its own approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one uniquely matching passage and show the change for approval. A full path edits outside the open project, with its own approval.", map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema()}, p.edit),
 		tool("project_map", "List declarations in a Git project with paths and line numbers. Use an empty filter for a general map, or a name to focus the results.", map[string]any{"filter": strSchema()}, p.projectMap),
-		tool("run_command", "Run a shell command in the project after displaying it and obtaining owner approval. It runs in a sandbox where this system has one: writes stay in the project, temp folders and build caches, keys and logins are unreadable, and the network is closed. Set network to true when the command reaches the internet (installing packages) or opens a port on this computer (a dev server, tests that start a local server); the owner sees that on the approval. No command can start a browser here; look_at_app opens the app and shows it to you. It runs until it finishes, however long a build or install takes; the owner can stop it. Set timeout_seconds only for something that never ends by itself, such as a server or a watcher. A command that moves, deletes or changes anything in a folder outside the project names that folder in folders, as a full path; the owner sees it on the approval and undo does not cover it.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema(), "description": "Folders outside the project that this command changes, as full paths"}, "network": map[string]any{"type": "boolean", "description": "Open the network for this command only"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "How long the command may run before it is stopped"}}}, p.runCommand),
+		tool("run_command", "Run a shell command in the project after displaying it and obtaining owner approval. It runs in a sandbox where this system has one: writes stay in the project, temp folders and build caches, keys and logins are unreadable, and the network is closed. Set network to true when the command reaches the internet (installing packages) or opens a port on this computer (a dev server, tests that start a local server); the owner sees that on the approval. The graphics chip is open to it. A command that starts a browser (an end-to-end test) needs network true, and Chrome started by hand needs --no-sandbox; to see the app yourself use look_at_app, to use a website use browser. When the sandbox refuses something the work truly needs, run the command again with outside_sandbox true and the reason: the owner decides on the card, and it then runs with their whole account. It runs until it finishes, however long a build or install takes; the owner can stop it. Set timeout_seconds only for something that never ends by itself, such as a server or a watcher. A command that moves, deletes or changes anything in a folder outside the project names that folder in folders, as a full path; the owner sees it on the approval and undo does not cover it.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema(), "description": "Folders outside the project that this command changes, as full paths"}, "network": map[string]any{"type": "boolean", "description": "Open the network for this command only"}, "outside_sandbox": map[string]any{"type": "boolean", "description": "Run this command outside the sandbox, with the owner's yes. Only when the sandbox refused what it needs"}, "reason": map[string]any{"type": "string", "description": "With outside_sandbox: why, in one plain sentence for the owner"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "How long the command may run before it is stopped"}}}, p.runCommand),
 	}
 	// Offered only when a language server is installed on this computer.
 	if languages := installedLanguageServers(); len(languages) > 0 {
@@ -104,6 +117,8 @@ func (p *Project) Tools() []agent.Tool {
 		agent.Tool(p.freshStartTool()),
 		p.askSecretTool(),
 		p.lookTool(),
+		p.browserTool(),
+		p.computerTool(),
 	)
 	for i := range result {
 		result[i] = p.guardTool(result[i])
@@ -614,9 +629,18 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 		Network        bool   `json:"network"`
 		TimeoutSeconds int    `json:"timeout_seconds"`
 		Folders        []string
+		OutsideSandbox bool `json:"outside_sandbox"`
+		Reason         string
 	}
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
+	}
+	if a.OutsideSandbox && sandboxHere(p.SandboxImage) != SandboxNone {
+		if strings.TrimSpace(a.Reason) == "" {
+			return agent.ToolResult{Content: "Not run: say in reason what the sandbox refused or would refuse, in plain words. The owner reads it on the card.", IsError: true}, nil
+		}
+		// The owner's rules read the card from "Command:" on; a reason never says it.
+		ctx = context.WithValue(ctx, outsideKey{}, commandLabel.ReplaceAllString(strings.Join(strings.Fields(a.Reason), " "), "$1"))
 	}
 	if a.Network {
 		ctx = context.WithValue(ctx, networkKey{}, true)
@@ -656,6 +680,15 @@ type networkKey struct{}
 
 // foldersKey carries the folders outside the project a command may change.
 type foldersKey struct{}
+
+var commandLabel = regexp.MustCompile(`(?i)(command)\s*:`)
+
+// outsideKey carries why a command asks to run outside the sandbox.
+type outsideKey struct{}
+
+// OutsideSandboxAction asks to run one command with the owner's whole account.
+// It is asked at every permission level until the owner's own rule covers it.
+const OutsideSandboxAction = "Run outside the sandbox"
 
 type proofCommandKey struct{}
 
@@ -701,7 +734,13 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	// check may need to fetch what it tests.
 	network, _ := ctx.Value(networkKey{}).(bool)
 	folders, _ := ctx.Value(foldersKey{}).([]string)
-	if p.SandboxImage != "" {
+	reason, outside := ctx.Value(outsideKey{}).(string)
+	// free runs as the owner's own programs do: typed by them, or taken
+	// outside the sandbox with their yes.
+	free := IsOwnerCommand(ctx) || outside
+	if outside {
+		network = true
+	} else if p.SandboxImage != "" {
 		// A container the owner named has no network, a plan's check included.
 		if network {
 			return agent.ToolResult{Content: "Not run: commands run in the Docker image " + p.SandboxImage + " (--sandbox-image), which has no network. Find a way without the network, or ask the owner to start Mr. Code without --sandbox-image.", IsError: true, Execution: &provider.Execution{Command: command, Status: "not run"}}, nil
@@ -713,8 +752,11 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 		if p.ApproveCommand == nil {
 			return agent.ToolResult{}, errors.New("commands disabled: no owner approval handler configured")
 		}
-		reach := "Network: closed"
-		if network {
+		action, reach := "run command", "Network: closed"
+		if outside {
+			action = OutsideSandboxAction
+			reach = "Why: " + reason + "\nOutside the sandbox: it can read, change and send anything your account can"
+		} else if network {
 			reach = "Network: open for this command"
 		} else if sandboxHere(p.SandboxImage) == SandboxNone {
 			reach = "Network: open (no sandbox on this system)"
@@ -726,10 +768,10 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 			reach = OutsideLine + strings.Join(folders, ", ") + "\n" + reach
 		}
 		detail := fmt.Sprintf("Working directory: %s\n%s\nCommand: %s", p.Root, reach, command)
-		if p.SandboxImage != "" {
+		if p.SandboxImage != "" && !outside {
 			detail = "Container image: " + p.SandboxImage + "\n" + detail
 		}
-		ok, err := p.ApproveCommand(ctx, "run command", detail)
+		ok, err := p.ApproveCommand(ctx, action, detail)
 		if err != nil {
 			return agent.ToolResult{}, err
 		}
@@ -760,7 +802,7 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	}
 	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", command)
 	// A container runs Linux, so its commands are for /bin/sh on every system.
-	posix := runtime.GOOS != "windows" || p.SandboxImage != "" && !IsOwnerCommand(ctx)
+	posix := runtime.GOOS != "windows" || p.SandboxImage != "" && !free
 	if strict && posix {
 		// Dash lacks pipefail. Use Bash if present; otherwise allow simple
 		// commands with errexit and fail closed when a pipeline is possible.
@@ -810,17 +852,18 @@ fi`
 	// Keys the owner typed for this session reach only what runs here.
 	held := p.secrets.env()
 	cmd.Env = append(cmd.Env, held...)
-	if !IsOwnerCommand(ctx) && sandboxHere(p.SandboxImage) != SandboxNone {
+	if !free && sandboxHere(p.SandboxImage) != SandboxNone {
 		cmd.Env = sandboxEnv(cmd.Env, network)
 	}
 	// One call decides what protection this command gets, and reports which one
 	// ran, so the owner is told the truth rather than a promise.
-	// The owner's own command runs as the owner, like in their terminal.
+	// The owner's own command, and one they let outside, runs like in their
+	// terminal.
 	mode, container := SandboxNone, ""
-	if !IsOwnerCommand(ctx) {
+	if !free {
 		mode, container = sandbox(cmd, p.Root, p.SandboxImage, network, folders...)
 	}
-	if p.SandboxImage != "" && mode != SandboxContainer && !IsOwnerCommand(ctx) {
+	if p.SandboxImage != "" && mode != SandboxContainer && !free {
 		return agent.ToolResult{}, errors.New("requested container is unavailable; check Docker and the sandbox configuration")
 	}
 	if container != "" {

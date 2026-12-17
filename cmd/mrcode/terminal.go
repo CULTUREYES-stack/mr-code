@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"os"
 	"regexp"
@@ -140,4 +141,44 @@ func plainText(s string) string {
 		s = strings.Join(lines, "\n")
 	}
 	return controls.Replace(s)
+}
+
+// steadyOutput is the terminal, written to so that the header holds still.
+type steadyOutput struct {
+	*os.File
+	header string
+}
+
+func (o *steadyOutput) Write(b []byte) (int, error) {
+	if _, err := o.File.Write(steady(&o.header, b)); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+// steady rewrites one drawing of the screen. The renderer draws a whole row
+// when anything in it changes, so a clock or a new state drew the name and the
+// folder again too: only the part of the header that changed is kept. A whole
+// drawing, which repairs the screen, stays whole. Terminals that can are told
+// to show each drawing at once.
+func steady(header *string, b []byte) []byte {
+	frame, drawn := strings.CutPrefix(string(b), ansi.CursorHomePosition)
+	if !drawn {
+		return b
+	}
+	start := ansi.CursorHomePosition
+	if row, rest, ok := strings.Cut(frame, "\r\n"); ok && !strings.HasPrefix(frame, "\n") {
+		if old := *header; old != "" && strings.HasPrefix(rest, "\n") {
+			n := 0
+			for n < len(old) && n < len(row) && old[n] == row[n] {
+				n++
+			}
+			// A space is never inside a color code or a character.
+			same := row[:strings.LastIndexByte(row[:n], ' ')+1]
+			start = fmt.Sprintf("\x1b[1;%dH", ansi.StringWidth(same)+1) + strings.Join(sgr.FindAllString(same, -1), "")
+			frame = row[len(same):] + "\r\n" + rest
+		}
+		*header = row
+	}
+	return []byte("\x1b[?2026h" + start + frame + "\x1b[?2026l")
 }

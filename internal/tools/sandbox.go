@@ -80,7 +80,29 @@ func sandboxWith(cmd *exec.Cmd, projectRoot, image string, network, keepSettings
 
 // secretPlaces are the folders and files under the home folder that hold
 // keys and logins. A sandboxed command never reads them.
-var secretPlaces = []string{".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".netrc", ".git-credentials", "Library/Keychains"}
+var secretPlaces = append([]string{".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".netrc", ".git-credentials", "Library/Keychains"}, browserPlace()...)
+
+// browserHome holds the profiles of Mr. Code's own browser: the sites the
+// owner signed in to there.
+func browserHome() string {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(config, "mrcode", "browser")
+}
+
+// browserPlace is browserHome as a place under the home folder.
+func browserPlace() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	if place, err := filepath.Rel(home, browserHome()); err == nil && filepath.IsLocal(place) {
+		return []string{place}
+	}
+	return nil
+}
 
 // containerGuards are the mounts that keep, inside a container, what the other
 // sandboxes keep: git's hooks and settings and the rules files are read-only,

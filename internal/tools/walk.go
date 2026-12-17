@@ -168,7 +168,15 @@ func (p *Project) gitFiles(ctx context.Context, under string) ([]string, bool) {
 	if !ok {
 		return nil, false
 	}
+	// Git keeps a deleted file in its list until the deletion is committed.
+	gone, ok := run("--deleted")
+	if !ok {
+		return nil, false
+	}
 	seen := map[string]bool{}
+	for _, name := range gone {
+		seen[name] = true
+	}
 	var files []string
 	add := func(name string, fresh bool) {
 		if name == "" || seen[name] || harnessPath(name) || junkFile(filepath.Base(name)) {

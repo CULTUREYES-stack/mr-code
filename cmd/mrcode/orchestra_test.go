@@ -313,6 +313,10 @@ func TestOnlyMainAsksTheOwner(t *testing.T) {
 	if !strings.Contains(told, "may I change c.txt?") {
 		t.Errorf("Main did not get the Coder's question: %q", told)
 	}
+	m.consult(context.Background(), &work, "Advisor", []string{"advisor"}, "Is it right?", "a-", func(_, _, _, _ string) {})
+	if got := tools["advisor"]; !slices.Contains(got, "read_file") || slices.Contains(got, "ask_owner") || slices.Contains(got, "ask_secret") {
+		t.Errorf("an advisor reads and never asks the owner: %v", got)
+	}
 }
 
 // Work the Coder finished is proven however the Coder ends: READY after other

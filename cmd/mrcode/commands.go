@@ -242,6 +242,7 @@ func (m *model) handleContext() (*model, tea.Cmd) {
 // permissionFacts says where reads reach and how commands run.
 func (m *model) permissionFacts() (*model, tea.Cmd) {
 	body := "The open project is " + m.root + ". Another folder is read or changed only by your permission level or your yes, and undo covers the open project only.\nMCP tool calls ask for approval."
+	body += "\nWebsites open in Mr. Code's own browser window. Your own browser, your screen, mouse and keyboard, and a command outside the sandbox each wait for your yes at every level; \"this session\" or \"always\" in the card covers the next ones."
 	body += "\nPermission level: " + permissionLabel(m.permissionMode) + "."
 	if m.project != nil && m.project.SandboxImage != "" {
 		body += "\nShell commands and a plan's checks run in the Docker image " + m.project.SandboxImage + ", without network access."
@@ -590,7 +591,7 @@ func (m *model) handleAuto(parts []string) (*model, tea.Cmd) {
 		m.addBlock("notice", "Permissions", "For this session file changes go ahead without asking; commands and everything else still ask. Your deny rules still hold.")
 	case "trusted":
 		m.permissionMode = "trusted"
-		m.addBlock("notice", "Permissions", "Trusted for this session: every step goes ahead without asking, pushes, deletions and connected tools included. Your \"never allow\" rules still refuse, a change to a rules file still asks, and commands stay in the sandbox where this system has one.")
+		m.addBlock("notice", "Permissions", "Trusted for this session: every step goes ahead without asking, pushes, deletions and connected tools included. Your \"never allow\" rules still refuse, a change to a rules file still asks, and commands stay in the sandbox where this system has one. Your own browser, this computer's screen and a command outside the sandbox ask the first time.")
 	case "ask", "off", "no", "false":
 		m.permissionMode = ""
 		m.addBlock("notice", "Permissions", "Every change and command asks you again.")

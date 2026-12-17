@@ -200,7 +200,7 @@ func TestAnotherAgentsChatsAlwaysAsk(t *testing.T) {
 // tool that does it, so nobody hunts for another browser.
 func TestABrowserInACommandPointsToTheLook(t *testing.T) {
 	said := sandboxBlocked("browserType.launch: Failed to create a ProcessSingleton for your profile directory", true)
-	if !strings.Contains(said, "look_at_app") || !strings.Contains(said, "/mcp connect playwright") {
+	if !strings.Contains(said, "look_at_app") || !strings.Contains(said, "your own tool browser") || !strings.Contains(said, "outside_sandbox") {
 		t.Fatal(said)
 	}
 	// A pipe hides the failure, not its words; a file that names them is no failure.
@@ -229,7 +229,7 @@ func TestAHiddenBrowserFailureIsStillSaid(t *testing.T) {
 	if !strings.HasPrefix(result.Content, "sandboxed") {
 		t.Skip("no sandbox on this computer")
 	}
-	if !strings.Contains(result.Content, "lets no command start a browser") {
+	if !strings.Contains(result.Content, "stopped the browser this command started") {
 		t.Fatal(result.Content)
 	}
 }

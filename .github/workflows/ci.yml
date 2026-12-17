@@ -37,6 +37,11 @@ jobs:
       - name: go test
         run: go test -race -count=1 ./...
 
+      # The Windows runner has a screen; Linux gets three small desktops.
+      - name: Use a real screen on X11, Sway and GNOME
+        if: matrix.os == 'ubuntu-latest'
+        run: sh scripts/screens.sh
+
       - name: go build
         run: go build ./...
 

@@ -452,7 +452,9 @@ func TestAdvisorsReadTheWholeAtTheEndAndNeverEachTask(t *testing.T) {
 	for _, message := range turn.Messages {
 		sent.WriteString(message.Content)
 	}
-	for _, want := range []string{"nothing opens the file", "The name is English only."} {
+	// What differs from the approved plan is mended, never reported as a gap;
+	// what was never in it is only suggested.
+	for _, want := range []string{"nothing opens the file", "The name is English only.", "however small, is never left in the report as a gap: send one plan with propose_plan", "offer it as a suggested fix"} {
 		if !strings.Contains(sent.String(), want) {
 			t.Fatalf("the closing report was asked for without %q", want)
 		}
@@ -491,6 +493,22 @@ func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
 	}
 	if _, waiting := m.waitingDraft(); !waiting {
 		t.Fatal("the plan does not wait for the owner")
+	}
+	// The same tasks again cost nothing; changed ones are read once more, and
+	// the version that takes the advice in goes to the owner.
+	if _, err := tool.Call(ctx, args); err != nil || asked != 1 {
+		t.Fatalf("an unchanged plan was read again: asked=%d %v", asked, err)
+	}
+	args, _ = json.Marshal(map[string]string{"plan": sampleDraft + "\n- [ ] **9** One more thing\n  serves: R1\n  needs: —\n  touches: nine.txt\n  scope: add it\n  check: `test -f nine.txt`\n", "straight": "a small change"})
+	changed, err := tool.Call(ctx, args)
+	if err != nil || asked != 2 || !strings.Contains(changed.Content, "cannot be seen by the owner") {
+		t.Fatalf("a changed plan reached the owner unread: asked=%d %+v %v", asked, changed, err)
+	}
+	if last, err := tool.Call(ctx, args); err != nil || last.IsError || asked != 2 {
+		t.Fatalf("the plan was read without an end: asked=%d %+v %v", asked, last, err)
+	}
+	if card, _ := m.waitingDraft(); !strings.Contains(string(card.blueprint), "One more thing") {
+		t.Fatal("the changed plan does not wait for the owner")
 	}
 }
 

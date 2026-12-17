@@ -13,10 +13,19 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
-const openRouter = "https://openrouter.ai/api/v1"
+const (
+	openRouter = "https://openrouter.ai/api/v1"
+	openAI     = "https://api.openai.com/v1"
+	anthropic  = "https://api.anthropic.com"
+)
 
 // ErrNoSearch is returned for a provider with no web search of its own.
 var ErrNoSearch = errors.New("the connected model provider has no web search (OpenRouter, OpenAI and Anthropic have one); open a page you know the address of with web_fetch, or ask the owner for one")
+
+// Searches reports whether the connected provider has a web search.
+func (c *Client) Searches() bool {
+	return c.cfg.BaseURL == openRouter || c.cfg.BaseURL == openAI || strings.HasPrefix(c.cfg.BaseURL, anthropic)
+}
 
 // Search asks the provider to search the web and returns what it found, with
 // the address of every page it used.
@@ -26,9 +35,9 @@ func (c *Client) Search(ctx context.Context, model, query string) (string, error
 	switch {
 	case c.cfg.BaseURL == openRouter:
 		body["tools"] = []any{map[string]any{"type": "openrouter:web_search", "parameters": map[string]any{"max_results": 8}}}
-	case c.cfg.BaseURL == "https://api.openai.com/v1":
+	case c.cfg.BaseURL == openAI:
 		body["tools"], body["store"] = []any{map[string]any{"type": "web_search"}}, false
-	case strings.HasPrefix(c.cfg.BaseURL, "https://api.anthropic.com"):
+	case strings.HasPrefix(c.cfg.BaseURL, anthropic):
 		path = "/messages"
 		body = map[string]any{"model": model, "max_tokens": 4096, "messages": []any{map[string]any{"role": "user", "content": ask}},
 			"tools": []any{map[string]any{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}}}

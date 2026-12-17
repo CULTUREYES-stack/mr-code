@@ -492,6 +492,9 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 // errNoProgress pauses the work with the gap shown, when nothing has moved.
 var errNoProgress = errors.New("work paused: nothing changed since the last final proof")
 
+// errOpenCheck ends a turn whose work is not finished: nothing failed.
+var errOpenCheck = errors.New("a task is still open; /work (or saying continue) goes on from there")
+
 // errDeclined pauses the work when the owner declines a step: the owner's no
 // is a decision, so Mr. Code waits for what to do instead.
 var errDeclined = errors.New("you declined a step")
@@ -543,6 +546,7 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 	if rule, found := m.checkRule("run command", detail); found && rule != "allow" {
 		return false, "The owner's rules stop this check from running (" + rule + "). Ask the owner.", nil
 	}
+	atomic.StoreInt64(&m.ownCheckAt, time.Now().UnixNano())
 	atomic.AddInt32(&m.ownChecks, 1)
 	defer atomic.AddInt32(&m.ownChecks, -1)
 	m.say(checkingLine(t.ID, t.Check))
@@ -741,7 +745,7 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 	default:
 		j.step = "build"
 		if *runErr == nil && !turn.NeedsOwner {
-			*runErr = errors.New("work paused with an open check; /work (or saying continue) carries on")
+			*runErr = errOpenCheck
 		}
 	}
 	j.board = board
@@ -780,13 +784,13 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		note += "\n\nThe advisors read the whole finished work. Verify what they say before you repeat it:\n" + string(review)
 	}
 	return note + "\n\nWhen it has a screen, open it with look_at_app and use it the way they will, before you report: the first screen, then the main thing they came to do, at the size they will use. A look is not a file change." +
-		"\n\nThen write the closing report to the owner, in their language, in plain words and short: what they have now and exactly how to open it; what nobody has tried yet; known gaps, each one the advisors or the notes named included, the most serious first; and the one next step you suggest. Passing checks is not proof that a person can use it, so say what you saw yourself and what you did not. No file changes now. Weigh each gap by what it does to the person who uses it. When something they asked for is missing, or someone using it would be stopped, misled or lose something, say so first and send one plan that mends all of that together. Anything smaller is named in the report as a known gap and needs no plan: the work is then finished, and the owner decides what comes next."
+		"\n\nThen write the closing report to the owner, in their language, in plain words and short: what they have now and exactly how to open it; what nobody has tried yet; what waits for them, such as a key or an account; and the one next step you suggest. Passing checks is not proof that a person can use it, so say what you saw yourself and what you did not. No file changes now. Measure the work by what the owner asked for and by the approved plan, its exact words, texts and behavior included. Anything there that is missing or different in the files, however small, is never left in the report as a gap: send one plan with propose_plan that mends all of it together, each added task with a check that holds the files to the plan's own words, and tell the owner in one line what it mends. What the plan itself leaves out is not missing. Anything that is not in the plan is not a gap either: offer it as a suggested fix, what would stop, mislead or cost someone using it first, and the owner decides. With nothing in the plan left to mend, the work is finished."
 }
 
 // keepNoteTool keeps a warning that belongs to no task now, so it is not lost
 // before the end.
 func (m *model) keepNoteTool() agent.Tool {
-	return orchestraTool("keep_note", "Keep a warning, a gap or an advisor's point that is outside the current task, so it is not lost. It stays on the board and in the closing report to the owner.", []string{"note"}, func(_ context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	return orchestraTool("keep_note", "Keep a warning or an advisor's point that is outside the current task, so it is not lost. It stays on the board and in the closing report to the owner.", []string{"note"}, func(_ context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		var args struct{ Note string }
 		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Note) == "" {
 			return agent.ToolResult{Content: "Send the note in one or two sentences.", IsError: true}, nil

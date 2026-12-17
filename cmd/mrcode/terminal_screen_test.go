@@ -166,7 +166,7 @@ func TestTheScreenStaysTrueWhileTextArrives(t *testing.T) {
 			m.turnStarted, m.phaseStarted = time.Now(), time.Now()
 			m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: "run", toolName: "run_command", toolState: "Running", started: time.Now()})
 			screen, last, mu := newSmallTerminal(92, 45), "", sync.Mutex{}
-			p := tea.NewProgram(onScreen{&m, &last, &mu}, tea.WithInput(&bytes.Buffer{}), tea.WithOutput(screen), tea.WithAltScreen(), tea.WithoutSignalHandler(), tea.WithFPS(120))
+			p := tea.NewProgram(onScreen{&m, &last, &mu}, tea.WithInput(&bytes.Buffer{}), tea.WithOutput(&steadyScreen{smallTerminal: screen}), tea.WithAltScreen(), tea.WithoutSignalHandler(), tea.WithFPS(120))
 			same := func() bool {
 				mu.Lock()
 				want := last
@@ -321,5 +321,78 @@ func TestMrCodesOwnCheckIsNotTheModelsSilence(t *testing.T) {
 	m.Update(nil)
 	if view := ansi.Strip(m.View()); strings.Contains(view, "No response from") || !regexp.MustCompile(`Thinking \d+s`).MatchString(view) {
 		t.Fatalf("after the check: %s", view)
+	}
+}
+
+// steadyScreen is the small terminal behind the same output Mr. Code uses.
+type steadyScreen struct {
+	*smallTerminal
+	header string
+	sent   []string
+}
+
+func (s *steadyScreen) Write(b []byte) (int, error) {
+	out := steady(&s.header, b)
+	s.sent = append(s.sent, string(out))
+	_, err := s.smallTerminal.Write(out)
+	return len(b), err
+}
+
+// A new state or a ticking clock changes its own part of the header. The name
+// and the folder are not drawn again, and the row is still right.
+func TestOnlyTheChangedPartOfTheHeaderIsDrawn(t *testing.T) {
+	before := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	defer func() { lipgloss.SetColorProfile(before) }()
+	for _, folder := range []string{"/work/checkout", "/work/مشروع جديد"} {
+		m := demoModel()
+		m.root, m.width, m.height = folder, 100, 30
+		m.busy, m.turnStarted, m.phaseStarted = true, time.Now(), time.Now()
+		screen := &steadyScreen{smallTerminal: newSmallTerminal(100, 30)}
+		var last []string
+		// What the renderer sends: a changed row whole, the others skipped.
+		draw := func(whole bool) string {
+			rows := strings.Split(m.View(), "\n")
+			var out strings.Builder
+			out.WriteString(ansi.CursorHomePosition)
+			for i, row := range rows {
+				if whole || last == nil || last[i] != row {
+					out.WriteString(row)
+					if i < len(rows)-1 {
+						out.WriteString("\r")
+					}
+				}
+				if i < len(rows)-1 {
+					out.WriteString("\n")
+				}
+			}
+			last = rows
+			_, _ = screen.Write([]byte(out.String()))
+			if want, got := strings.TrimRight(ansi.Strip(rows[0]), " "), strings.Split(screen.text(), "\n")[0]; want != got {
+				t.Fatalf("the header is wrong\n drawn: %q\n shown: %q", want, got)
+			}
+			return ansi.Strip(screen.sent[len(screen.sent)-1])
+		}
+		m.status = "Waiting for model"
+		if first := draw(true); !strings.Contains(first, "Mr. Code  ") {
+			t.Fatal("the first drawing has no header")
+		}
+		for _, step := range []func(){
+			func() { m.status = "Running tool" },
+			func() { m.status = "Writing" },
+			func() { m.frame++ },
+			func() { m.turnStarted = m.turnStarted.Add(-70 * time.Second) },
+			func() { m.orchestraRole, m.orchestraModel = "Advisor", "provider/advisor" },
+			func() { m.status = "Waiting for model" },
+		} {
+			step()
+			if sent := strings.SplitN(draw(false), "\r\n", 2)[0]; strings.Contains(sent, "Mr. Code") {
+				t.Fatalf("a change of state drew the whole header again: %q", sent)
+			}
+		}
+		m.status = "Running tool"
+		if whole := draw(true); !strings.Contains(whole, "Mr. Code  ") {
+			t.Fatal("a whole drawing must repair the whole header")
+		}
 	}
 }

@@ -22,6 +22,12 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 		"--setenv", "GOCACHE", "/tmp/gocache",
 		"--setenv", "GOTMPDIR", "/tmp",
 		"--setenv", "TMPDIR", "/tmp"}
+	// The graphics cards this computer has, and where programs look them up.
+	cards, _ := filepath.Glob("/dev/nvidia*")
+	for _, device := range append(cards, "/dev/dri", "/dev/kfd", "/dev/dxg") {
+		args = append(args, "--dev-bind-try", device, device)
+	}
+	args = append(args, "--ro-bind-try", "/sys", "/sys")
 	for _, d := range []string{"/usr", "/bin", "/sbin", "/etc", "/lib", "/lib64", "/opt"} {
 		if info, statErr := os.Stat(d); statErr == nil && info.IsDir() {
 			args = append(args, "--ro-bind", d, d)

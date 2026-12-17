@@ -132,6 +132,16 @@ func (m *model) toolOutputOpen(b transcriptBlock) bool {
 	return b.open || (m.activityMode == "full" && !b.foldedInFull)
 }
 
+// foldAdvice folds what was just said to an advisor or by one: either can be
+// long enough to push the chat off the screen. Only an advisor's answer is a
+// "say"; an error stays open.
+func (m *model) foldAdvice(kind string) {
+	if n := len(m.blocks); n > 0 && (kind == "say" || kind == "start" && strings.Contains(m.blocks[n-1].body, askedLine)) {
+		m.blocks[n-1].folds, m.blocks[n-1].open = true, false
+		m.refreshTranscript()
+	}
+}
+
 func (m *model) navigateActivity(direction int) {
 	var rows []int
 	for row := range m.toolRows {

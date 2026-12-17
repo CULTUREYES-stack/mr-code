@@ -40,6 +40,8 @@ type transcriptBlock struct {
 	actor                   string
 	groupOpen, foldedInFull bool
 	open                    bool
+	// folds marks a message that shows only its first lines until opened.
+	folds bool
 	// detail is what the step actually did, shown when it is opened: the exact
 	// command, its exit code and the files it touched.
 	detail         string
@@ -473,6 +475,10 @@ type model struct {
 	lastPhase string
 	// ownChecks counts Mr. Code's own checks running now.
 	ownChecks int32
+	// ownCheckAt is when the newest of them began.
+	ownCheckAt int64
+	// slowTold is the start of the last long step the owner was told about.
+	slowTold time.Time
 	// heardAt is when the model last sent anything (Unix nanoseconds).
 	heardAt         int64
 	modelRetry      string
@@ -899,6 +905,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.registryResult(msg)
 	case installAllMsg:
 		return m, m.installAllStep(msg)
+	case appsMsg:
+		m.appsMenu(msg)
 	case pluginsMsg:
 		m.addBlock("notice", msg.title, msg.text)
 		if msg.open != nil && m.menu == nil && m.pending == nil {
@@ -955,6 +963,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			if msg.event.Text != "" {
 				m.addBlock("notice", title, msg.event.Text)
+				m.foldAdvice(msg.event.Kind)
 			}
 			// Back to Main, which has no label of its own when it works alone.
 			m.orchestraRole, m.orchestraModel = "", ""
@@ -976,6 +985,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		title := fmt.Sprintf("%s %s (%s)", prefix, msg.event.Model, msg.event.Kind)
 		m.addBlock("notice", title, msg.event.Text)
+		m.foldAdvice(msg.event.Kind)
 		switch msg.event.Kind {
 		case "start":
 			m.status = "Waiting for review · Esc cancels"
@@ -1254,6 +1264,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 		} else if m.working && errors.Is(msg.err, errDeclined) {
 			m.addBlock("notice", "Work paused", "You declined a step ("+msg.err.Error()+"). Nothing is lost. Tell Mr. Code what to do instead, or /work to go on.")
+		} else if m.working && errors.Is(msg.err, errOpenCheck) {
+			m.addBlock("notice", "Work not finished yet", "Nothing failed. "+m.board.Summary()+" /work (or saying continue) goes on from there.")
 		} else if m.working && errors.Is(msg.err, errNoProgress) {
 			m.addBlock("notice", "Work paused", "Nothing moved since the last final proof: the same checks failed on the same files. Here is the gap; tell Mr. Code how to go on, or /work to try again.\n"+msg.err.Error())
 		} else if m.working && !errors.Is(msg.err, context.Canceled) {

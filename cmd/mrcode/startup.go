@@ -248,6 +248,9 @@ func run(args []string) error {
 		return err
 	}
 	m.project = project
+	project.HideBrowser = execTask != ""
+	project.KeepsApp = m.keepsApp
+	defer project.CloseBrowser()
 	project.OnCommandOutput = func(output string) {
 		select {
 		case m.streamQueue <- streamMsg{kind: "output", text: output}:
@@ -264,6 +267,12 @@ func run(args []string) error {
 	// An open plan's tasks show at once, on a fresh start as on a resume.
 	m.refreshBoard(context.Background())
 	allTools := append(project.Tools(), conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }), m.skillTool())
+	project.SearchReady = func() error {
+		if m.client == nil || !m.client.Searches() {
+			return openai.ErrNoSearch
+		}
+		return nil
+	}
 	project.Search = func(ctx context.Context, query string) (string, error) {
 		if m.client == nil {
 			return "", openai.ErrNoSearch
@@ -605,7 +614,7 @@ func run(args []string) error {
 	applyNoColor()
 	opts := []tea.ProgramOption{withTerminalInput(), tea.WithReportFocus()}
 	if !m.inline {
-		opts = append(opts, tea.WithAltScreen())
+		opts = append(opts, tea.WithAltScreen(), tea.WithOutput(&steadyOutput{File: os.Stdout}))
 	}
 	m.mouseOn = initialMouseOn(m.stateDir)
 	if m.mouseOn {

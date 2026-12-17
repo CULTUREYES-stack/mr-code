@@ -75,7 +75,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	delegating := false
 	work.Instructions += "\n\nYou are the Main model working inside Mr. Code. Mr. Code controls the locked blueprint, permissions, checks, and completion. Consult a read-only advisor or hand off the current locked task to a Coder when useful or when the owner asks. For a handoff, provide the current task ID and focused instructions. Mr. Code runs the exact locked check when the Coder reports ready. Use actual results before deciding what to do next."
 	if m.coderModel != "" {
-		work.Instructions += " Use the configured Coder for edits; it keeps what it did in earlier handoffs."
+		work.Instructions += " Use the configured Coder for edits; it keeps what it did in earlier handoffs. In the work you cannot change or delete files or run commands yourself unless you have a tool for it: never say you are doing it, hand it to the Coder."
 	}
 	if len(m.judgeModels) > 0 {
 		work.Instructions += advisorsRule
@@ -195,7 +195,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				question += "\n\nBackground, the plan's board now:\n" + board.Summary() + "\n" + board.Details
 			}
-			question += "\n\nThe question to answer:\n" + args.Question
+			question += "\n\n" + askedLine + args.Question
 			consultations++
 			return agent.ToolResult{Content: m.consult(ctx, &role, label, ids, question, fmt.Sprintf("specialist-%d-", consultations), emitRole)}, nil
 		}))
@@ -206,7 +206,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		coderTools := slices.DeleteFunc(slices.Clone(talkTools), func(t agent.Tool) bool {
 			return t.Spec().Name == "ask_owner" || t.Spec().Name == "ask_secret"
 		})
-		for _, name := range []string{"write_file", "edit_file", "run_command", "look_at_app"} {
+		for _, name := range []string{"write_file", "edit_file", "run_command", "look_at_app", "browser", "computer"} {
 			if tool := role.Tools.Lookup(name); tool != nil && !slices.ContainsFunc(coderTools, func(t agent.Tool) bool { return t.Spec().Name == name }) {
 				coderTools = append(coderTools, tool)
 			}
@@ -430,11 +430,14 @@ func (m *model) forgetAdvised(what string) {
 	_ = writeState(m.advisedPath(), []byte(strings.Join(append(kept, ""), "\n")), false)
 }
 
+// askedLine stands before the question itself, after its background.
+const askedLine = "The question to answer:\n"
+
 // wholeReview asks for a reading of the whole piece, not of one step.
 func wholeReview(what, body, words string) string {
-	question := "What the owner asked for, in their own words:\n" + words + "\n\nThe whole " + what + ":\n" + body + "\n\nThe question to answer:\n"
+	question := "What the owner asked for, in their own words:\n" + words + "\n\nThe whole " + what + ":\n" + body + "\n\n" + askedLine
 	if strings.HasPrefix(what, "correction-") {
-		return "Main wants to mend its own plan, without changing what the owner gets:\n" + body + "\n\nThe question to answer:\nDoes each new check still prove its task's scope at least as strictly as before, and can it pass when run from the project's root folder? Is each added file really needed for that task?"
+		return "Main wants to mend its own plan, without changing what the owner gets:\n" + body + "\n\n" + askedLine + "Does each new check still prove its task's scope at least as strictly as before, and can it pass when run from the project's root folder? Is each added file really needed for that task?"
 	}
 	switch what {
 	case "study":
@@ -444,7 +447,7 @@ func wholeReview(what, body, words string) string {
 	case "plan":
 		return question + "Will following this plan give the owner all they asked for? Say what is missing against the request, the study and the design. Then read every task: does its file list cover its scope and its check, and can its check pass when run from the project's root folder with only the earlier tasks done?"
 	}
-	return question + "The checks all passed. Compare the finished work with what the owner asked for, and with the approved study, design and plan. Read the files and say what is missing, what is wrong, and what nobody has tried. Name only real gaps, each with the file or screen, in two groups: first what would stop or mislead someone using it, or is missing from what the owner asked for; then, shortly, what is small and can wait. When the first group is empty, say so in one sentence."
+	return question + "The checks all passed. Compare the finished work with what the owner asked for, and with the approved study, design and plan. Read the files and say what is missing, what is wrong, and what nobody has tried. Name only what is real, each with the file or screen, in two groups. First, everything the owner asked for or the approved plan holds that is missing or different in the files, however small, its exact words and texts included: quote the plan's words beside what the file has, and do not take a passing test for it, since a test can be written to match the code. Then, shortly, suggested fixes for what is not in the plan, what would stop, mislead or cost someone using it first. When the first group is empty, say so in one sentence."
 }
 
 // ownerWords are the owner's own messages so far, the newest kept whole first.
@@ -474,7 +477,7 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 		emitRole(label, event.Model, event.Kind, event.Text)
 	}}
 	for i, id := range ids {
-		advisor := &agent.Agent{Provider: main.Provider, Model: id, Tools: m.reviewTools, ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID,
+		advisor := &agent.Agent{Provider: main.Provider, Model: id, Tools: withoutTools(m.reviewTools, "ask_owner", "ask_secret"), ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID,
 			Instructions: main.Instructions + "\n\nYou are a read-only advisor to Main (" + label + "), not Main. Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts. Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed. When you would change nothing, say so in one sentence and name the biggest risk left."}
 		observeOrchestraAgent(advisor, main, fmt.Sprintf("%s%d-", prefix, i+1))
 		team.Judges = append(team.Judges, advisor)

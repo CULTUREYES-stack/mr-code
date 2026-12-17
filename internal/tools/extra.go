@@ -118,6 +118,12 @@ func (p *Project) webSearchTool() agent.Tool {
 		if p.Search == nil || p.ApproveCommand == nil {
 			return agent.ToolResult{Content: "Web search needs a connected model provider.", IsError: true}, nil
 		}
+		// Said before the owner is asked: a yes to this would do nothing.
+		if p.SearchReady != nil {
+			if err := p.SearchReady(); err != nil {
+				return agent.ToolResult{Content: err.Error(), IsError: true}, nil
+			}
+		}
 		ok, err := p.ApproveCommand(ctx, "search the web", "Search: "+strings.TrimSpace(a.Query))
 		if err != nil {
 			return agent.ToolResult{}, err

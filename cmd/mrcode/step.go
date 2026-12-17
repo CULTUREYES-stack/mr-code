@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -23,6 +24,8 @@ var stepIcons = map[string]string{
 	"code_navigation": "⇢",
 	"ask_owner":       "?",
 	"look_at_app":     "◉",
+	"browser":         "◉",
+	"computer":        "▣",
 	"todo_list":       "☑",
 	"batch_read":      "▤",
 	"fresh_start":     "↺",
@@ -52,7 +55,9 @@ func stepTitle(name string, raw json.RawMessage) string {
 	var a struct {
 		Command, Path, Query, URL, Pattern, Kind string
 		Role, Address                            string
+		Whose                                    string
 		TaskID                                   string `json:"task_id"`
+		Steps                                    []struct{ Do, On, Text string }
 	}
 	_ = json.Unmarshal(raw, &a)
 	switch name {
@@ -60,6 +65,27 @@ func stepTitle(name string, raw json.RawMessage) string {
 		return "Consult " + firstLineOf(a.Role)
 	case "look_at_app":
 		return "◉ Look at the app · " + firstLineOf(a.Address)
+	case "browser", "computer":
+		title := "◉ Browser"
+		if name == "computer" {
+			title = "▣ Computer"
+		} else if a.Whose == "owner" {
+			title = "◉ Your browser"
+		}
+		if a.Address != "" {
+			title += " · " + firstLineOf(a.Address)
+		}
+		for i, step := range a.Steps {
+			if i == 3 {
+				title += " …"
+				break
+			}
+			title += " · " + strings.TrimSpace(strings.ReplaceAll(step.Do, "_", " ")+" "+firstLineOf(cmp.Or(step.On, step.Text)))
+		}
+		if a.Address == "" && len(a.Steps) == 0 {
+			title += " · look"
+		}
+		return title
 	case "delegate_task":
 		return "Coder · task " + firstLineOf(a.TaskID)
 	case "use_skill":
