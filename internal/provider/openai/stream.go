@@ -419,6 +419,9 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 			}
 			return provider.Event{}, err
 		}
+		if heard := provider.Heard(s.ctx); heard != nil {
+			heard()
+		}
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, ":") || !strings.HasPrefix(line, "data:") {
 			continue

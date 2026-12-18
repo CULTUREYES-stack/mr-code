@@ -80,7 +80,11 @@ func sandboxWith(cmd *exec.Cmd, projectRoot, image string, network, keepSettings
 
 // secretPlaces are the folders and files under the home folder that hold
 // keys and logins. A sandboxed command never reads them.
-var secretPlaces = append([]string{".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".netrc", ".git-credentials", "Library/Keychains"}, browserPlace()...)
+var secretPlaces = append([]string{".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".netrc", ".git-credentials", "Library/Keychains",
+	// Package registry tokens, the cargo home and its tokens, shell history.
+	".npmrc", ".pypirc", ".gem/credentials", ".cargo/credentials", ".cargo/credentials.toml", ".pgpass", ".bash_history", ".zsh_history", ".local/share/fish/fish_history",
+	// Browsers' profiles hold their cookies and sign-ins.
+	".mozilla", "Library/Application Support/Firefox", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", "Library/Cookies"}, browserPlace()...)
 
 // browserHome holds the profiles of Mr. Code's own browser: the sites the
 // owner signed in to there.
@@ -90,6 +94,42 @@ func browserHome() string {
 		return ""
 	}
 	return filepath.Join(config, "mrcode", "browser")
+}
+
+// mrcodeState is where Mr. Code keeps every project's chats, logs and
+// outputs; tests replace it.
+var mrcodeState = func() string {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(config, "mrcode")
+}
+
+// ownKeys are the files in a project's own box that hold its saved key and
+// its servers: the box stays open to its commands, these never are.
+var ownKeys = []string{"provider.json", "mcps"}
+
+// otherProjects are the parts of Mr. Code's own folder that a command in this
+// project never reads: every other project's chats, logs and outputs, and the
+// saved provider keys, connected servers and sign-ins. Plugins stay readable,
+// as their skills run their own scripts. own is this project's box, which
+// stays open to it.
+func otherProjects(root string) (hidden []string, own string) {
+	base := mrcodeState()
+	if base == "" {
+		return nil, ""
+	}
+	for _, name := range []string{"projects", "launch", "provider.json", "providers", "mcps", "mcp-sign-in"} {
+		hidden = append(hidden, filepath.Join(base, name))
+	}
+	switch {
+	case LaunchFolder(root):
+		own = filepath.Join(base, "launch")
+	case root != "":
+		own = filepath.Join(base, "projects", fmt.Sprintf("%x", sha256.Sum256([]byte(root))))
+	}
+	return hidden, own
 }
 
 // browserPlace is browserHome as a place under the home folder.

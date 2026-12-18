@@ -53,8 +53,11 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 	// A build writes its cache under the user's home; that is the last place it
 	// needs, and it is the user's own area.
 	if home != "" {
-		for _, dir := range append([]string{"Library/Caches", ".cache", ".cache/go-build", "go", ".cargo"}, storeFolders...) {
+		for _, dir := range storeFolders {
 			profile += allowWrite(filepath.Join(home, dir))
+		}
+		if dir := toolCache(); dir != "" {
+			profile += allowWrite(dir)
 		}
 		for _, path := range closedChats(projectRoot) {
 			profile += `(deny file-read* (subpath ` + sbplString(path) + `))` + "\n"
@@ -63,6 +66,17 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 		// The sandbox sees real paths, so links in the home path are resolved.
 		for _, place := range secretPlaces {
 			profile += `(deny file-read* (subpath ` + sbplString(filepath.Join(resolvedPath(home), place)) + `))` + "\n"
+		}
+		// One project never reads another's chats: only its own stay open.
+		hidden, own := otherProjects(projectRoot)
+		for _, place := range hidden {
+			profile += `(deny file-read* (subpath ` + sbplString(resolvedPath(place)) + `))` + "\n"
+		}
+		if own != "" {
+			profile += `(allow file-read* (subpath ` + sbplString(resolvedPath(own)) + `))` + "\n"
+			for _, name := range ownKeys {
+				profile += `(deny file-read* (subpath ` + sbplString(filepath.Join(resolvedPath(own), name)) + `))` + "\n"
+			}
 		}
 		profile += `(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd"))` + "\n"
 		// The tool folders on PATH: a program planted there would run later
@@ -137,6 +151,8 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 	// The network stays closed unless this command was approved with it open.
 	if network {
 		profile += "(allow network*)\n"
+		// The way into the owner's browser stays shut: only Mr. Code goes there.
+		profile += `(deny network-outbound (remote unix-socket (subpath ` + sbplString(resolvedPath(hostsFolder())) + `)))` + "\n"
 	} else {
 		profile += "(deny network*)\n"
 	}

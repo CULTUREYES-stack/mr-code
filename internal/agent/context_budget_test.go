@@ -134,3 +134,24 @@ func TestProviderContextLimitRetriesThenExplainsStop(t *testing.T) {
 		t.Fatalf("err=%v retries=%v saved=%+v", err, retries, turn.Messages)
 	}
 }
+
+// With no declared limit nothing is cut until the model says it is full; then
+// less goes, and that room is kept for the model.
+func TestNoDeclaredLimitLetsTheModelSay(t *testing.T) {
+	p := &overflowProvider{eventProvider{responses: [][]provider.Event{nil, {{TextDelta: "ok"}}, {{TextDelta: "ok"}}}}}
+	a := &Agent{Provider: p, Tools: &ToolRegistry{}, Model: "undeclared/model", Instructions: "Locked blueprint"}
+	t.Cleanup(func() { learnedRoom.Delete("undeclared/model") })
+	history := []provider.Message{
+		{Role: "user", Content: strings.Repeat("older ", 20000)},
+		{Role: "assistant", Content: "old reply"},
+	}
+	if _, err := a.RunTurn(context.Background(), history, "current request"); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.requests) != 2 || len(p.requests[0].Messages) != 4 || len(p.requests[1].Messages) >= 4 {
+		t.Fatalf("expected the whole conversation first, then less: %d requests", len(p.requests))
+	}
+	if room, ok := learnedRoom.Load("undeclared/model"); !ok || room.(int) <= 0 || a.ContextBytes != 0 {
+		t.Fatal("the room the model showed was not kept for it")
+	}
+}

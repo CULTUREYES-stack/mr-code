@@ -187,6 +187,7 @@ var (
 	ownerBrowser   = normalizeTool(tools.OwnerBrowserAction)
 	wholeComputer  = normalizeTool(tools.ComputerAction)
 	outsideSandbox = normalizeTool(tools.OutsideSandboxAction)
+	addExtension   = normalizeTool(tools.AddExtensionAction)
 )
 
 func patternMatches(pattern, target string) bool {
@@ -313,12 +314,17 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 		}
 		return commandRule(rules, cmd)
 	}
-	if want == normalizeTool(scopeAction) {
-		detail = anyProjectFile
+	if want == normalizeTool(scopeAction) || want == "mcp" {
+		detail = rulePattern(action, detail)
 	}
 	verdict := ""
 	for _, r := range rules {
-		if normalizeTool(r.Tool) != want || !patternMatches(r.Pattern, detail) {
+		matches := patternMatches(r.Pattern, detail)
+		if want == "mcp" {
+			// A tool's name only: one tool never covers another.
+			matches = strings.TrimSpace(r.Pattern) == detail
+		}
+		if normalizeTool(r.Tool) != want || !matches {
 			continue
 		}
 		if r.Action == "deny" {
@@ -649,6 +655,11 @@ func rulePattern(action, detail string) string {
 		}
 	case normalizeTool(scopeAction):
 		return anyProjectFile
+	case "mcp":
+		// One tool of one server, whatever it is given.
+		if _, tool, ok := strings.Cut(action, " · "); ok {
+			return tool
+		}
 	case normalizeTool(tools.LookAction):
 		// One app: its address, or the project's own pages.
 		where, _, _ := strings.Cut(detail, " · ")

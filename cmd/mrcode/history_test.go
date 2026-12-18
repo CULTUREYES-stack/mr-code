@@ -19,7 +19,7 @@ func TestSearchConversationFindsOlderPlanAndOwnerDecisions(t *testing.T) {
 		{Role: "assistant", Content: "I will have the main orchestrate, advisors advise, and the coder edit."},
 		{Role: "user", Content: "who are you?"},
 	}
-	tool := conversationSearchTool(func() []provider.Message { return messages }, t.TempDir(), func() string { return "" })
+	tool := conversationSearchTool(func() []provider.Message { return messages }, t.TempDir(), func() string { return "" }, nil)
 	result, err := tool.Call(context.Background(), json.RawMessage(`{"query":"garden blueprint"}`))
 	if err != nil || !strings.Contains(result.Content, "locked blueprint") || !strings.Contains(result.Content, "Message 1 (user)") {
 		t.Fatalf("older decision was not retrievable: %+v, %v", result, err)
@@ -69,7 +69,7 @@ func TestRunTurnActuallyUsesSavedConversationSearch(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(m.stateDir, "session-older.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	tool := conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath })
+	tool := conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }, nil)
 	registry, err := agent.NewToolRegistry(tool)
 	if err != nil {
 		t.Fatal(err)

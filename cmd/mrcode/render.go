@@ -157,6 +157,9 @@ func (m *model) View() (frame string) {
 
 	// ---- Footer: status pill + keybinding hints ----
 	var tags []string
+	for _, link := range m.footerLinks() {
+		tags = append(tags, accentBold.Render(link.label))
+	}
 	activeModel := m.modelName
 	if m.coderModel != "" || m.orchestraRole != "" {
 		_, activeModel = m.activeOrchestraRole()
@@ -262,6 +265,63 @@ func (m *model) transcriptViewport(panel string) viewport.Model {
 	return view
 }
 
+// footerLink is a word at the start of the footer that opens something when
+// clicked.
+type footerLink struct {
+	label string
+	open  func(*model)
+}
+
+// footerLinks are the plan waiting for the owner and the commands running in
+// the background, first in the footer.
+func (m *model) footerLinks() []footerLink {
+	var links []footerLink
+	if m.planReviewReady() && !m.planReviewOpen() && m.pending == nil {
+		links = append(links, footerLink{"Plan ready", func(m *model) {
+			m.specReview, m.specSelfOpened = true, time.Time{}
+			m.approvalOffset = 0
+		}})
+	}
+	if m.project != nil {
+		running := 0
+		for _, v := range m.project.Shells() {
+			if v.Running {
+				running++
+			}
+		}
+		if running > 0 {
+			links = append(links, footerLink{fmt.Sprintf("%d %s running", running, plural(running, "shell")), func(m *model) { m.shellsMenu() }})
+		}
+	}
+	return links
+}
+
+// clickFooter opens the footer link under column x.
+func (m *model) clickFooter(x int) bool {
+	at := 0
+	for _, link := range m.footerLinks() {
+		width := ansi.StringWidth(link.label)
+		if x >= at && x < at+width {
+			link.open(m)
+			return true
+		}
+		at += width + 3
+	}
+	return false
+}
+
+// planLineRow is the screen row of the "plan ready" line above the input.
+func (m *model) planLineRow() int {
+	row := m.headerRows() + m.transcriptHeight()
+	if m.coderModel != "" || m.orchestraRole != "" {
+		row++
+	}
+	if m.modelRetry != "" {
+		row++
+	}
+	return row
+}
+
 func (m *model) transcriptHeight() int {
 	return max(1, m.height-lipgloss.Height(m.panel())-m.headerRows()-1)
 }
@@ -315,6 +375,12 @@ func (m *model) panel() string {
 	switch {
 	case m.connectionStep > 0:
 		labels := [3]string{"API base URL (paste a URL or use the suggested one)", "Model ID (optional before browsing)", "API key (Enter uses an available key)"}
+		if help, ok := cloudHelp[m.connectionKind]; ok {
+			labels[0] = help.label
+			if m.connectionKind == "azure" {
+				labels[1] = "Deployment name"
+			}
+		}
 		body = accentStyle.Render(labels[m.connectionStep-1]) + "\n" + m.connectionInput.View() + "\n" + dimStyle.Render("Enter continues · Esc cancels")
 		if m.connectionStep == 3 && m.connectionDraft.BaseURL == openRouterURL {
 			body += "\n" + dimStyle.Render("Ctrl+B: where to create an OpenRouter key")

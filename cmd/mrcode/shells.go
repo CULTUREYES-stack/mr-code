@@ -1,0 +1,93 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// shellEndMsg says a command in the background ended.
+type shellEndMsg struct{ view tools.ShellView }
+
+// shellEnded tells the owner, and the model, which reads its end at its next
+// step, or in a turn of its own when nothing else runs.
+func (m *model) shellEnded(v tools.ShellView) tea.Cmd {
+	m.addBlock("notice", fmt.Sprintf("Shell %d %s", v.ID, v.Ending()), v.Command)
+	output := v.Output
+	if len(output) > 2000 {
+		output = "…" + output[len(output)-2000:]
+	}
+	note := agent.NotePrefix + fmt.Sprintf("Shell %d (%s) %s. Its last output:\n%s\nshell_output reads all of it.", v.ID, v.Command, v.Ending(), strings.ToValidUTF8(output, ""))
+	if v.Origin != "" && v.Origin != m.sessionPath {
+		// Another conversation started it: that one reads it at its next turn.
+		if m.chatNotes == nil {
+			m.chatNotes = map[string][]string{}
+		}
+		m.chatNotes[v.Origin] = append(m.chatNotes[v.Origin], note)
+		m.blocks[len(m.blocks)-1].body += "\nStarted in another chat of this project: that chat reads it at its next turn."
+		return nil
+	}
+	if m.busy && m.steer != nil {
+		select {
+		case m.steer <- note:
+			return nil
+		default:
+		}
+	}
+	if m.busy || m.working || m.planReviewOpen() || m.pending != nil || m.client == nil || m.modelName == "" || m.selfTurns >= maxSelfTurns {
+		m.shellNotes = append(m.shellNotes, note)
+		return nil
+	}
+	// Turns Mr. Code starts by himself are counted until the owner writes,
+	// so a command that keeps ending cannot keep him going alone.
+	m.selfTurns++
+	m.busy = true
+	m.status = "Waiting for model · Esc cancels"
+	return m.runTurn(note)
+}
+
+// maxSelfTurns is how many turns in a row Mr. Code starts for ended shells
+// before the next one waits for the owner.
+const maxSelfTurns = 3
+
+// shellsMenu lists the commands in the background: read one, or stop it.
+func (m *model) shellsMenu() {
+	var views []tools.ShellView
+	if m.project != nil {
+		views = m.project.Shells()
+	}
+	if len(views) == 0 {
+		m.addBlock("notice", "Shells", "No command runs in the background. While a command runs, Ctrl+B moves it there, and the conversation goes on.")
+		return
+	}
+	var items []menuItem
+	for i := len(views) - 1; i >= 0; i-- {
+		v := views[i]
+		state, group := "", "Ended"
+		if v.Running {
+			state, group = "connected", "Running"
+		}
+		items = append(items, menuItem{label: fmt.Sprintf("Shell %d · %s", v.ID, oneLine(v.Command)), detail: v.Ending(), group: group, state: state, pick: func(m *model) tea.Cmd {
+			now, _ := m.project.Shell(v.ID)
+			output := strings.TrimSpace(now.Output)
+			if output == "" {
+				output = "(nothing written yet)"
+			}
+			m.addBlock("notice", fmt.Sprintf("Shell %d · %s", now.ID, now.Ending()), now.Command+"\n\n"+output)
+			if now.Running {
+				m.openMenu(fmt.Sprintf("Shell %d", now.ID), []menuItem{
+					{label: "Stop it", detail: "it and everything it started", pick: func(m *model) tea.Cmd {
+						m.project.StopShell(now.ID)
+						return nil
+					}},
+					{label: "Leave it running", pick: func(*model) tea.Cmd { return nil }},
+				})
+			}
+			return nil
+		}})
+	}
+	m.openMenu("Shells", items)
+}

@@ -46,10 +46,11 @@ type setting struct {
 var settings = func() []setting {
 	list := []setting{
 		{"tries_per_task", "times a task's check may fail before the work moves on to the other tasks; the final proof opens it again", &maxTries, 0, "never set aside"},
-		{"context_tokens", "conversation room for a model whose provider does not report its limit (a reported limit is always used)", &contextTokensUnknown, 0, ""},
+		{"context_tokens", "conversation room for a model whose provider does not report its limit (a reported limit is always used); set it for a server that cuts a long conversation without saying so, such as Ollama", &contextTokensUnknown, 0, "the model says when it is full"},
 		{"max_output_tokens", "room asked for one reply until the provider names the model's own limit", &openai.DefaultOutputCap, 0, ""},
 		{"same_step_pause", "times the same failing step or the same problem may come back in a row, with nothing changing, before the work pauses and asks you", &agent.Limits.SameStepPause, 0, "never pause"},
-		{"network_retries", "times a dropped connection is picked up again before the turn stops", &agent.Limits.NetworkRetries, 0, "keep trying until Esc"},
+		{"network_retries", "times a dropped connection, an empty reply or a busy provider is tried again before the turn stops (in mrcode run, 0 means 10)", &agent.Limits.NetworkRetries, 0, "keep trying until Esc"},
+		{"silence_minutes", "minutes a provider may send nothing at all, not even a keep-alive, before the reply is asked for again (in mrcode run, 0 means 10)", &agent.Limits.SilenceMinutes, 0, "wait as long as it takes"},
 		{"tool_result_kb", "most of one tool result kept in the conversation; the whole result is saved to a file the model can read", &agent.Limits.ToolResultKB, 0, ""},
 		{"read_kb", "most of a file one read returns; a longer file is read in parts", &tools.Limits.ReadKB, 0, ""},
 		{"file_kb", "largest file a read opens", &tools.Limits.FileKB, 0, ""},

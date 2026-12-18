@@ -157,6 +157,8 @@ func (t *tab) hear(message devtools) error {
 		return nil
 	}
 	switch message.Method {
+	case "MrCode.canceled":
+		return errOwnerCanceled
 	case "Runtime.exceptionThrown":
 		t.report("error: " + event.ExceptionDetails.Text + " " + event.ExceptionDetails.Exception.Description)
 	case "Runtime.consoleAPICalled":

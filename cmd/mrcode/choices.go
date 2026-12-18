@@ -510,17 +510,17 @@ func (m *model) modeAllows(action, detail string) bool {
 	}
 	// Weakened tests, and what a task may change beyond the approved plan,
 	// are the owner's to judge at every level.
-	if kind := normalizeTool(action); kind == ownerBrowser || kind == wholeComputer || kind == outsideSandbox {
+	if kind := normalizeTool(action); kind == ownerBrowser || kind == wholeComputer || kind == outsideSandbox || kind == addExtension {
 		// Past the project's box, the first yes is always the owner's own.
 		return false
 	}
-	if action == testWatchAction || action == straightAction || action == tools.ReadChatsAction || action == scopeAction {
+	if action == testWatchAction || action == straightAction || action == tools.ReadChatsAction || action == otherChatsAction || action == scopeAction {
 		return false
 	}
 	if m.permissionMode == "trusted" {
 		return true
 	}
-	if isIrreversible(action, detail) || normalizeTool(action) == "mcp" || normalizeTool(action) == useSite || action == plannedFileAction {
+	if isIrreversible(action, detail) || normalizeTool(action) == "mcp" || normalizeTool(action) == useSite || action == plannedFileAction || strings.Contains(detail, "\n"+tools.BackgroundLine) {
 		return false
 	}
 	return m.permissionMode == "auto" || m.permissionMode == "edits" && normalizeTool(action) == "edit file"

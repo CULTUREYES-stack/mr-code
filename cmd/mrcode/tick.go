@@ -73,7 +73,11 @@ func (m *model) tellSlow() {
 		return
 	}
 	m.slowTold = since
-	m.addBlock("notice", "Still running after 5 minutes", what+"\nIt may be busy, or stuck. Wait, or press Esc to stop the work: nothing already built is lost, and /work goes on.")
+	move := "Ctrl+B moves it to the background and the conversation goes on; "
+	if atomic.LoadInt32(&m.ownChecks) > 0 {
+		move = ""
+	}
+	m.addBlock("notice", "Still running after 5 minutes", what+"\nIt may be busy, or stuck. "+move+"Esc stops the work: nothing already built is lost, and /work goes on.")
 	m.alert("a command is still running after 5 minutes")
 }
 

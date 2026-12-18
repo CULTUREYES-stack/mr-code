@@ -507,3 +507,29 @@ func TestAStepMayRepeatAfterSomethingNew(t *testing.T) {
 		t.Fatalf("two steps in turns with nothing new did not pause: %q", ran)
 	}
 }
+
+// A server that sends every call with index 0 still gets each call run on its
+// own, as its new id says.
+func TestCallsSharingAnIndexStayApart(t *testing.T) {
+	zero := 0
+	p := &eventProvider{responses: [][]provider.Event{
+		{
+			{ToolCalls: []provider.ToolCall{{Index: &zero, ID: "a", Name: "check", Arguments: json.RawMessage(`{"n":`)}}},
+			{ToolCalls: []provider.ToolCall{{Index: &zero, Arguments: json.RawMessage(`1}`)}}},
+			{ToolCalls: []provider.ToolCall{{Index: &zero, ID: "b", Name: "check", Arguments: json.RawMessage(`{"n":2}`)}}},
+		},
+		{{TextDelta: "done"}},
+	}}
+	var got []string
+	registry, err := NewToolRegistry(ToolFunc{ToolSpec: provider.ToolSpec{Name: "check"}, Run: func(_ context.Context, raw json.RawMessage) (ToolResult, error) {
+		got = append(got, string(raw))
+		return ToolResult{Content: "ok"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := Agent{Provider: p, Tools: registry}
+	if _, err := a.RunTurn(context.Background(), nil, "check both"); err != nil || strings.Join(got, " ") != `{"n":1} {"n":2}` {
+		t.Fatalf("%v %q", err, got)
+	}
+}

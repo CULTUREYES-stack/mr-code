@@ -57,6 +57,10 @@ func presetMCP(name string) (mcpPreset, bool) {
 	return mcpPreset{}, false
 }
 
+// mcpMessageBytes is the largest message a connected server may send, a large
+// picture or result included; what reaches the model is kept small after.
+const mcpMessageBytes = 64 << 20
+
 type mcpProfile struct {
 	URL      string   `json:"url,omitempty"`
 	TokenEnv string   `json:"token_env,omitempty"`
@@ -188,7 +192,7 @@ func (token mcpBearer) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	response, err := http.DefaultTransport.RoundTrip(req)
 	if err == nil {
-		response.Body = http.MaxBytesReader(nil, response.Body, 4<<20)
+		response.Body = http.MaxBytesReader(nil, response.Body, mcpMessageBytes)
 	}
 	return response, err
 }
@@ -621,20 +625,24 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 	for _, protocol := range []string{"", "2025-06-18"} {
 		var transport mcp.Transport
 		var diagnostic mcpDiagnostics
-		httpClient := &http.Client{Timeout: 45 * time.Second, Transport: mcpBearer(token), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		// No time cut of its own: mcp_tool_seconds limits a call, and the
+		// connect waits as long as its own limit.
+		httpClient := &http.Client{Transport: mcpBearer(token), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		if profile.URL != "" && profile.Transport == "sse" {
 			transport = &mcp.SSEClientTransport{Endpoint: address, HTTPClient: &http.Client{Transport: mcpBearer(token)}}
 		} else if profile.URL != "" {
 			transport = &mcp.StreamableClientTransport{
-				Endpoint: address, DisableStandaloneSSE: true, MaxEventSize: 1 << 20,
+				Endpoint: address, DisableStandaloneSSE: true, MaxEventSize: mcpMessageBytes,
 				HTTPClient: httpClient, OAuthHandler: signIn,
 			}
 		} else {
 			cmd := exec.CommandContext(m.mcpContext, command[0], command[1:]...)
 			cmd.Dir = m.root
+			// Keys and tokens reach a server only by name, through its needs
+			// or env: a package it runs never reads the owner's other keys.
 			cmd.Env = append(tools.CommandEnv(os.Environ()), env...)
 			cmd.Stderr = &diagnostic
-			transport = &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second, MaxLineLength: 1 << 20}
+			transport = &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second, MaxLineLength: mcpMessageBytes}
 		}
 		session, err = client.Connect(ctx, transport, &mcp.ClientSessionOptions{ProtocolVersion: protocol})
 		if err != nil {

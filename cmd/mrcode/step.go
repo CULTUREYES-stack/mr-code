@@ -46,6 +46,8 @@ var stepNames = map[string]string{
 	"ask_secret":          "⚿ A key from you",
 	"find_team_models":    "⌕ Look for team models",
 	"keep_note":           "✎ Kept for the end",
+	"shell_output":        "$ Read a shell in the background",
+	"stop_shell":          "■ Stop a shell in the background",
 }
 
 // stepTitle names a step the way a person reads it: the command they would type,

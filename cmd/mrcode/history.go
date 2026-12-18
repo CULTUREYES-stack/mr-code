@@ -16,7 +16,11 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
-func conversationSearchTool(messages func() []provider.Message, stateDir string, currentPath func() string) agent.Tool {
+// otherChatsAction asks before the owner's other projects' chats are read:
+// each project keeps its own unless the owner says yes.
+const otherChatsAction = "Search your other projects' chats"
+
+func conversationSearchTool(messages func() []provider.Message, stateDir string, currentPath func() string, ask func(context.Context, string, string) (bool, error)) agent.Tool {
 	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "search_conversation", Description: "Search earlier messages in this conversation and other saved conversations for this open project. Use when a request refers to earlier discussion or asks what was agreed. Results name their source session; this does not merge or change conversations. Set everywhere to true to search the owner's Mr. Code conversations in their other projects too, when the work was moved here from another folder or the owner points to a talk you cannot find here. Read-only.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"query": map[string]string{"type": "string", "description": "Words or phrase to find in earlier conversation messages"}, "everywhere": map[string]string{"type": "boolean", "description": "Also search the conversations of the owner's other projects"}}, "required": []string{"query"}}}, Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		var args struct {
 			Query      string `json:"query"`
@@ -34,6 +38,16 @@ func conversationSearchTool(messages func() []provider.Message, stateDir string,
 		}
 		const none = "No earlier messages matched"
 		if args.Everywhere {
+			if ask == nil {
+				return agent.ToolResult{Content: result + "\nThe other projects' chats were not searched: that needs the owner's yes, and there is no one to ask here."}, nil
+			}
+			ok, err := ask(ctx, otherChatsAction, fmt.Sprintf("Words: %q · what is found there goes to the model you use", args.Query))
+			if err != nil {
+				return agent.ToolResult{}, err
+			}
+			if !ok {
+				return agent.ToolResult{Content: result + "\nThe owner kept the other projects' chats closed."}, nil
+			}
 			for _, p := range everyProject() {
 				if p.box == stateDir || ctx.Err() != nil {
 					continue
@@ -50,6 +64,14 @@ func conversationSearchTool(messages func() []provider.Message, stateDir string,
 		}
 		return agent.ToolResult{Content: result}, nil
 	}}
+}
+
+// askOwner asks the owner through the project's approval card.
+func (m *model) askOwner(ctx context.Context, action, detail string) (bool, error) {
+	if m.project == nil || m.project.ApproveCommand == nil {
+		return false, nil
+	}
+	return m.project.ApproveCommand(ctx, action, detail)
 }
 
 func searchConversation(ctx context.Context, messages []provider.Message, query string) string {

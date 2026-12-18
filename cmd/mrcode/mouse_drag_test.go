@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"io"
 	"os"
 	"strings"
@@ -167,5 +169,47 @@ func TestMouseMovesCursorAndPasteEditsDraft(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlJ})
 	if got := m.input.Value(); got != "alpha and \nomega\nsecond line" {
 		t.Fatalf("Ctrl+J did not add a draft line: %q", got)
+	}
+}
+
+// A plan waiting for the owner and the commands in the background show first
+// in the footer, and a click opens them, also with a team's folder line.
+func TestFooterLinksOpenThePlanAndTheShells(t *testing.T) {
+	m := testModel()
+	m.coderModel = "team/coder"
+	project, err := tools.NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer project.CloseShells()
+	m.project = project
+	m.specCard, m.draftReady = &specCard{Tasks: []spec.Task{{ID: "1", Name: "receipts"}}}, true
+	if _, err := project.RunCommand(tools.Background(context.Background()), "sleep 30", 0); err != nil {
+		t.Fatal(err)
+	}
+	click := func(x, y int) {
+		m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: x, Y: y})
+		m.Update(tea.MouseMsg{Action: tea.MouseActionRelease, X: x, Y: y})
+	}
+	rows := strings.Split(m.View(), "\n")
+	footer := ansi.Strip(rows[len(rows)-1])
+	if len(rows) != m.height || !strings.HasPrefix(footer, "Plan ready · 1 shell running") {
+		t.Fatalf("%d rows of %d, footer %q", len(rows), m.height, footer)
+	}
+	click(len("Plan ready · ")+2, m.height-1)
+	if m.menu == nil {
+		t.Fatal("the shells did not open")
+	}
+	m.menu = nil
+	for y, row := range rows {
+		if strings.Contains(ansi.Strip(row), "/plan review or click") {
+			if y != m.planLineRow() {
+				t.Fatalf("the plan line is on row %d, a click looks on %d", y, m.planLineRow())
+			}
+		}
+	}
+	click(2, m.height-1)
+	if !m.planReviewOpen() {
+		t.Fatal("the plan did not open")
 	}
 }

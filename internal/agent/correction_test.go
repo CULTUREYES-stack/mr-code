@@ -136,3 +136,28 @@ func lastNote(req provider.Request) string {
 	}
 	return ""
 }
+
+// A reply that shows a file with a "name" in it, or talks about a function
+// call, is an answer; a call written as text is still caught.
+func TestAnAnswerShowingJSONIsNotACall(t *testing.T) {
+	for _, answer := range []string{
+		"Here is the package.json:\n```json\n{\"name\": \"shop\", \"version\": \"1.0.0\"}\n```",
+		"{\"name\": \"shop\", \"private\": true}",
+		"The API returns function_call: {\"name\": \"x\"} when it wants a tool.",
+		"In the OpenAI format a call looks like this, which is why the client parses it before running anything; the server sends it in pieces, so the client joins them first, then reads the name and the arguments, and only then calls the tool:\n```json\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Dubai\"}}\n```\nThat is all the client needs. The rest of the reply carries the text, and the client shows it as it arrives, piece by piece, while the call waits until it is whole.",
+	} {
+		if name, ok := writtenToolCall(answer); ok {
+			t.Errorf("taken for the call %q: %s", name, answer)
+		}
+	}
+	for _, call := range []string{
+		`!function_call:{"call": "write_file", "arguments": {"path": "a.go"}}`,
+		"function_call: {\"name\": \"read_file\"}",
+		"```json\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.go\"}}\n```",
+		`{"name": "run_command", "arguments": {"command": "ls"}}`,
+	} {
+		if _, ok := writtenToolCall(call); !ok {
+			t.Errorf("missed: %s", call)
+		}
+	}
+}

@@ -135,6 +135,11 @@ func (m *model) saveSession(messages []provider.Message, target ...string) error
 			return err
 		}
 	}
+	if m.sessionPath == "" {
+		if team, err := m.teamJSON(); err == nil {
+			_ = writeState(path+".team", team, false)
+		}
+	}
 	data := append(append([]byte("["), bytes.Join(encoded, []byte(","))...), ']')
 	if err := writeState(path, data, m.sessionPath == ""); err != nil {
 		return err
@@ -361,6 +366,7 @@ func (m *model) savedSessions() ([]savedSession, error) {
 }
 
 func (m *model) resume(names ...string) error {
+	m.parkShellNotes()
 	sessions, err := m.savedSessions()
 	if err != nil {
 		return err
@@ -379,6 +385,7 @@ func (m *model) resume(names ...string) error {
 			return fmt.Errorf("read saved session: %w", err)
 		}
 		m.messages = messages
+		m.useChatTeam(path)
 		encoded := make([][]byte, len(messages))
 		for i := range messages {
 			encoded[i], _ = json.Marshal(messages[i])
@@ -437,7 +444,7 @@ func (m *model) deleteSavedSession(id string) error {
 		return err
 	}
 	var moved []string
-	for _, suffix := range []string{".json", ".json.plan", ".json.draft.md", ".name", ".spend", ".costs"} {
+	for _, suffix := range []string{".json", ".json.plan", ".json.draft.md", ".json.team", ".name", ".spend", ".costs"} {
 		from := filepath.Join(m.stateDir, id+suffix)
 		info, err := os.Lstat(from)
 		if errors.Is(err, os.ErrNotExist) {

@@ -26,7 +26,7 @@ func TestRepositoryHoldsOnlyTheProduct(t *testing.T) {
 	for _, name := range strings.Fields(string(out)) {
 		switch {
 		case allowed[name], strings.HasSuffix(name, ".go"), name == "go.mod", name == "go.sum",
-			strings.HasPrefix(name, ".github/workflows/"), strings.HasPrefix(name, "scripts/"), strings.HasPrefix(name, "npm/"):
+			strings.HasPrefix(name, ".github/workflows/"), strings.HasPrefix(name, "scripts/"), strings.HasPrefix(name, "npm/"), strings.HasPrefix(name, "extension/"):
 		default:
 			t.Errorf("%s is not part of the product", name)
 		}

@@ -236,6 +236,7 @@ type connectionMsg struct {
 	models         []openai.Model
 	err            error
 	switchProvider bool
+	quiet          bool
 }
 type slashCommand struct{ Name, Description string }
 
@@ -250,6 +251,7 @@ var slashCommands = []slashCommand{
 	{"help", "Show commands and keyboard shortcuts"},
 	{"todo", "Show the current task list"},
 	{"clear", "Start a new conversation"},
+	{"new", "Start a fresh session here, or a new project: /new <folder>"},
 	{"compact", "Summarize the conversation now; add words to say what to keep"},
 	{"resume", "Choose a saved conversation, or use /resume latest"},
 	{"connect", "Set up a model provider or custom endpoint"},
@@ -289,6 +291,7 @@ var slashCommands = []slashCommand{
 	{"import", "Open a Mr. Code handoff file in this project"},
 	{"skills", "See the skills, read one, or turn one on for the session"},
 	{"mcp", "Connect MCP servers, see their tools, search the MCP Registry"},
+	{"shells", "See the commands that run in the background, read one, or stop it"},
 	{"plugins", "Add plugin marketplaces and install plugins: skills and MCP servers"},
 	{"btw", "Talk beside the work, which goes on; send it to the work if you want"},
 	{"goal", "Set a goal the team judges until it is met"},
@@ -376,14 +379,17 @@ type model struct {
 	// backups is shared by every role's connection; backupList is the
 	// owner's order. While one is added from another provider, backupFrom
 	// and backupModels are that provider and its list.
-	backups             *provider.Backups
-	backupList          []backupModel
-	backupAdding        bool
-	backupFrom          *openai.Config
-	backupModels        []openai.Model
-	connectionInput     textinput.Model
-	questionInput       textinput.Model
-	connectionDraft     openai.Config
+	backups         *provider.Backups
+	backupList      []backupModel
+	backupAdding    bool
+	backupFrom      *openai.Config
+	backupModels    []openai.Model
+	connectionInput textinput.Model
+	questionInput   textinput.Model
+	connectionDraft openai.Config
+	// connectionKind is the provider being connected, for one that asks for
+	// the owner's own address first.
+	connectionKind      string
 	models              []string
 	modelCatalog        []openai.Model
 	catalogUpdated      time.Time
@@ -440,6 +446,15 @@ type model struct {
 	tabs         []tabContext
 	tabIndex     int
 	queued       []string
+	// sendNow is set when the owner stopped a step so their message goes now.
+	sendNow bool
+	// shellNotes wait for the model: a command in the background ended.
+	shellNotes []string
+	// selfTurns counts the turns started for ended shells since the owner
+	// last wrote.
+	selfTurns int
+	// chatNotes wait for the chat that started a shell, by its file.
+	chatNotes map[string][]string
 	// waiting holds the messages of this turn the model has not read yet;
 	// hurry is 1 when the owner wants them read before the Coder's task ends.
 	waiting                                                      []string
@@ -515,6 +530,13 @@ type projectSwitch struct {
 func (p projectSwitch) Error() string { return "open project " + p.path }
 
 func main() {
+	// The browser starts Mr. Code as its extension's helper.
+	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "chrome-extension://") {
+		if tools.RunBrowserHost(os.Args[1]) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	args := os.Args
 	settingsNote = loadSettings()
 	for {
@@ -692,6 +714,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if !wasWorking && (m.busy || m.working) {
 			cmd = tea.Batch(cmd, m.started())
 		}
+		if _, ended := msg.(turnDoneMsg); ended && !m.busy && !m.working {
+			cmd = tea.Batch(cmd, m.refreshLimits())
+		}
 	}()
 	defer func() {
 		if !m.inline || m.busy || m.inlinePrinted >= len(m.blocks) {
@@ -814,6 +839,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.addBlock("notice", "Update installed", body)
 		}
 		return m, nil
+	case shellEndMsg:
+		return m, tea.Batch(m.waitStream(), m.shellEnded(msg.view))
 	case compactMsg:
 		m.busy, m.cancelTurn, m.status = false, nil, "Ready"
 		if msg.err != nil {
@@ -828,6 +855,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.sendQueued()
 	case connectionMsg:
 		m.checking = false
+		if msg.err != nil && msg.quiet {
+			return m, nil
+		}
 		if msg.err != nil {
 			if !msg.switchProvider || m.client == nil {
 				m.apiStatus = "Check failed · /connect"
@@ -1057,8 +1087,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			m.sel = selection{}
 			planOpen := m.planReviewOpen()
+			if m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 && m.menu == nil && msg.Y == m.height-1 && (!m.inline || m.busy) && m.clickFooter(msg.X) {
+				return m, nil
+			}
 			if !planOpen && m.planReviewReady() && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 &&
-				msg.Y == m.headerRows()+m.transcriptHeight() && (!m.inline || m.busy) {
+				msg.Y == m.planLineRow() && (!m.inline || m.busy) {
 				m.specReview, m.specSelfOpened = true, time.Time{}
 				m.approvalOffset = 0
 				return m, nil
@@ -1216,7 +1249,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.addBlock("notice", title, msg.taskStatus)
 			}
 		}
-		if drafts := m.takeWaiting(); len(drafts) > 0 && msg.err == nil && !m.planReviewOpen() {
+		sendNow := m.sendNow
+		m.sendNow = false
+		if drafts := m.takeWaiting(); len(drafts) > 0 && (msg.err == nil || sendNow) && !m.planReviewOpen() {
 			// The turn ended before they were read: they are sent next.
 			m.queued = append(drafts, m.queued...)
 		} else if len(drafts) > 0 {
@@ -1324,7 +1359,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				}
 			}
 		}
-		if msg.err == nil && !m.planReviewOpen() {
+		if (msg.err == nil || sendNow) && !m.planReviewOpen() {
 			if cmd := m.sendQueued(); cmd != nil {
 				return m, tea.Batch(m.waitStream(), cmd)
 			}
@@ -1474,6 +1509,27 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			atomic.StoreInt32(&m.hurry, 1)
 			return m, nil
 		}
+		if msg.Type == tea.KeyTab && m.busy && !m.working && len(m.waiting) > 0 && m.orchestraRole != "Coder" && !m.showCommands && m.pending == nil && m.cancelTurn != nil {
+			// The owner wants it read now: the step stops, the message goes.
+			m.sendNow = true
+			m.cancelTurn()
+			m.status = "Stopping this step · your message goes now"
+			return m, nil
+		}
+		if msg.Type == tea.KeyCtrlB && m.busy && m.project != nil && m.project.CommandRunning() && m.pending == nil && m.connectionStep == 0 && m.modelPickerStage == 0 {
+			if m.project.ToBackground() {
+				m.status = "The command goes on in the background · /shells"
+			}
+			return m, nil
+		}
+		if msg.Type == tea.KeyUp && m.busy && m.input.Value() == "" && !m.showCommands && m.pending == nil {
+			if text, ok := m.takeBack(); ok {
+				m.input.SetValue(text)
+				m.input.CursorEnd()
+				m.status = "Your message is back to change · Enter sends it again"
+				return m, nil
+			}
+		}
 		if msg.Type == tea.KeyTab && m.busy && len(m.queued) > 0 {
 			next := m.queued[0]
 			m.queued = m.queued[1:]
@@ -1524,7 +1580,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				value := strings.TrimSpace(m.connectionInput.Value())
 				switch m.connectionStep {
 				case 1:
-					if value == "" {
+					if _, cloud := cloudHelp[m.connectionKind]; cloud {
+						if value == "" {
+							return m, nil
+						}
+						value = cloudAddress(m.connectionKind, value)
+					} else if value == "" {
 						value = m.connectionInput.Placeholder
 					}
 					m.connectionDraft.BaseURL = value

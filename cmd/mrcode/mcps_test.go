@@ -98,8 +98,13 @@ func TestMCPRemoteDiscoveryAndApproval(t *testing.T) {
 	}
 }
 
+// A local server gets the token named for it, never the owner's other keys
+// or Mr. Code's own.
 func TestMCPStdio(t *testing.T) {
 	t.Setenv("MR_CODE_TEST_STDIO", "1")
+	t.Setenv("FIXTURE_SERVICE_TOKEN", "service-fixture")
+	t.Setenv("MR_CODE_API_KEY", "mrcode-fixture")
+	t.Setenv("OPENROUTER_API_KEY", "provider-fixture")
 	m := testModel()
 	m.root = t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -114,7 +119,7 @@ func TestMCPStdio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := m.connectMCP("local", mcpProfile{Command: []string{executable, "-test.run=^TestMCPStdioServer$"}})
+	result := m.connectMCP("local", mcpProfile{Command: []string{executable, "-test.run=^TestMCPStdioServer$"}, Env: map[string]string{"FIXTURE_SERVICE_TOKEN": "${FIXTURE_SERVICE_TOKEN}"}})
 	if result.err != nil {
 		t.Fatal(result.err)
 	}
@@ -123,7 +128,7 @@ func TestMCPStdio(t *testing.T) {
 		t.Fatal("stdio tool missing")
 	}
 	reply, err := result.connection.tools[0].Call(ctx, json.RawMessage(`{}`))
-	if err != nil || strings.TrimSpace(reply.Content) != "stdio connected" {
+	if err != nil || strings.TrimSpace(reply.Content) != "stdio connected with its token" {
 		t.Fatalf("unexpected stdio result: %+v %v", reply, err)
 	}
 }
@@ -183,7 +188,14 @@ func TestMCPStdioServer(t *testing.T) {
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "stdio-fixture"}, nil)
 	server.AddTool(&mcp.Tool{Name: "lookup", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "stdio connected"}}}, nil
+		text := "stdio connected"
+		if os.Getenv("FIXTURE_SERVICE_TOKEN") != "" {
+			text += " with its token"
+		}
+		if os.Getenv("MR_CODE_API_KEY") != "" || os.Getenv("OPENROUTER_API_KEY") != "" {
+			text += " and another key"
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
 	})
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		os.Exit(1)

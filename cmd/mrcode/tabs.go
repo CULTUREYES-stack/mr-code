@@ -25,7 +25,21 @@ func (m *model) headerRows() int {
 	return rows
 }
 
+// parkShellNotes keeps what ended in the background for the chat that is
+// being left, so another chat never receives it.
+func (m *model) parkShellNotes() {
+	if len(m.shellNotes) == 0 || m.sessionPath == "" {
+		return
+	}
+	if m.chatNotes == nil {
+		m.chatNotes = map[string][]string{}
+	}
+	m.chatNotes[m.sessionPath] = append(m.chatNotes[m.sessionPath], m.shellNotes...)
+	m.shellNotes = nil
+}
+
 func (m *model) saveTabState() {
+	m.parkShellNotes()
 	if m.tabIndex < 0 || m.tabIndex >= len(m.tabs) {
 		return
 	}
@@ -96,6 +110,7 @@ func (m *model) initTabs() {
 // way /clear and a new tab both do it: the last conversation stays saved, and
 // the project's open plan is shown again, never carried silently.
 func (m *model) newConversation() {
+	m.parkShellNotes()
 	m.closeSide()
 	m.messages, m.sessionPath, m.sessionDigest = nil, "", sessionMark{}
 	m.blocks, m.inlinePrinted, m.transcriptScrolled = nil, 0, false

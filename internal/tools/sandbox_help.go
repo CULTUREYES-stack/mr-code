@@ -22,9 +22,11 @@ func toolCache() string {
 	return dir
 }
 
-// storeFolders are where package managers keep what they download, under the
-// home folder. Only the stores: never a folder on PATH.
-var storeFolders = []string{".npm", "Library/pnpm/store", ".local/share/pnpm/store", ".pnpm-store", ".yarn/berry/cache", ".bun/install/cache"}
+// storeFolders are the caches under the home folder a command may write: the
+// download folders only, so a project's existing installs keep working. What
+// runs later outside the sandbox stays closed: cargo's env file, settings and
+// bin, ~/go/bin, and npx's packages (npm gets Mr. Code's own cache instead).
+var storeFolders = []string{"Library/Caches", ".cache", "go/pkg", ".cargo/registry", ".cargo/git", "Library/pnpm/store", ".local/share/pnpm/store", ".yarn/berry/cache", ".bun/install/cache"}
 
 // sandboxEnv fits a command's environment to its sandbox: tools keep their
 // cache where they can write it, and with the network closed a package manager
@@ -38,6 +40,15 @@ func sandboxEnv(env []string, network bool) []string {
 	if dir := toolCache(); dir != "" {
 		add("MRCODE_TOOL_CACHE", dir)
 		add("__UNSAFE_EXPO_HOME_DIRECTORY", filepath.Join(dir, "expo"))
+		add("npm_config_cache", filepath.Join(dir, "npm"))
+		// On a computer that never built Go, ~/go/pkg does not exist and the
+		// sandbox cannot make it: modules and their checksums then go to Mr.
+		// Code's own cache.
+		if home, err := os.UserHomeDir(); err == nil && os.Getenv("GOPATH") == "" {
+			if _, err := os.Stat(filepath.Join(home, "go", "pkg")); err != nil {
+				add("GOPATH", filepath.Join(dir, "gopath"))
+			}
+		}
 	}
 	if !network {
 		for _, name := range []string{"npm_config_fetch_retries", "pnpm_config_fetch_retries", "YARN_HTTP_RETRY", "CARGO_NET_RETRY", "PIP_RETRIES"} {

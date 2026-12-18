@@ -134,6 +134,20 @@ type Usage struct {
 	Cost             *float64 `json:"cost,omitempty"`
 }
 
+type heardKey struct{}
+
+// WithHeard tells a stream to call heard for every line the provider sends,
+// a keep-alive included, so a wait is never taken for silence.
+func WithHeard(ctx context.Context, heard func()) context.Context {
+	return context.WithValue(ctx, heardKey{}, heard)
+}
+
+// Heard is the call WithHeard set, or nil.
+func Heard(ctx context.Context) func() {
+	heard, _ := ctx.Value(heardKey{}).(func())
+	return heard
+}
+
 type Stream interface {
 	Next(context.Context) (Event, error)
 	Close() error

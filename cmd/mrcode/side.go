@@ -28,6 +28,45 @@ func (m *model) passOn(text string) bool {
 	}
 }
 
+// takeBack returns the newest message still waiting, so the owner can change
+// it; the model never reads it.
+func (m *model) takeBack() (string, bool) {
+	if len(m.waiting) == 0 {
+		return "", false
+	}
+	var kept []string
+	for taking := true; taking; {
+		select {
+		case text := <-m.steer:
+			kept = append(kept, text)
+		default:
+			taking = false
+		}
+	}
+	dropped := false
+	for i := len(kept) - 1; i >= 0 && !dropped; i-- {
+		if !strings.HasPrefix(kept[i], agent.NotePrefix) {
+			kept, dropped = append(kept[:i], kept[i+1:]...), true
+		}
+	}
+	for _, text := range kept {
+		m.steer <- text
+	}
+	if !dropped {
+		// The model read it a moment ago.
+		return "", false
+	}
+	last := m.waiting[len(m.waiting)-1]
+	m.waiting = m.waiting[:len(m.waiting)-1]
+	for i := len(m.blocks) - 1; i >= 0; i-- {
+		if m.blocks[i].title == waitingTitle {
+			m.blocks = append(m.blocks[:i], m.blocks[i+1:]...)
+			break
+		}
+	}
+	return last, true
+}
+
 // messageRead is the moment the model took a waiting message.
 func (m *model) messageRead() {
 	if len(m.waiting) > 0 {
@@ -45,7 +84,10 @@ func (m *model) messageRead() {
 // them off the screen: they are sent next, or go back to the prompt.
 func (m *model) takeWaiting() []string {
 	for len(m.steer) > 0 {
-		<-m.steer
+		// Mr. Code's own notes wait for the next turn.
+		if text := <-m.steer; strings.HasPrefix(text, agent.NotePrefix) {
+			m.shellNotes = append(m.shellNotes, text)
+		}
 	}
 	waiting := m.waiting
 	m.waiting = nil
@@ -70,12 +112,14 @@ func (m *model) waitingLine() string {
 		line = fmt.Sprintf("  Your %d messages wait", len(m.waiting))
 	}
 	switch {
+	case m.working && m.orchestraRole != "Coder":
+		return line + " · read after this step, nothing is stopped · ↑: change it"
 	case m.orchestraRole != "Coder":
-		return line + " · read after this step, nothing is stopped"
+		return line + " · read after this step · Tab: stop the step and send it now · ↑: change it"
 	case atomic.LoadInt32(&m.hurry) == 1:
-		return line + " · read as soon as the Coder's step ends"
+		return line + " · read as soon as the Coder's step ends · ↑: change it"
 	default:
-		return line + " · read after the Coder's task · Tab: after this step"
+		return line + " · read after the Coder's task · Tab: after this step · ↑: change it"
 	}
 }
 

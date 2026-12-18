@@ -32,7 +32,9 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 			m.cancelTurn()
 		}
 		return m, tea.Quit
-	case "clear", "new", "reset":
+	case "new":
+		return m.handleNew(text)
+	case "clear", "reset":
 		if m.busy || m.working {
 			m.waitsForWork(command)
 			return m, nil
@@ -218,6 +220,9 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 		return m, m.pluginsCommand(parts)
 	case "mcp", "mcps":
 		return m, m.mcpCommand(text)
+	case "shells", "shell":
+		m.shellsMenu()
+		return m, nil
 	default:
 		return m.handleUnknown(command)
 	}
@@ -1188,6 +1193,53 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 	}
 	m.addBlock("notice", "Blueprint", err.Error())
 	return m, nil
+}
+
+// handleNew starts a fresh session here, or with a folder a new project:
+// one command for both, as the owner asked.
+func (m *model) handleNew(text string) (*model, tea.Cmd) {
+	if m.busy || m.working {
+		m.waitsForWork("new")
+		return m, nil
+	}
+	folder := strings.TrimSpace(strings.TrimPrefix(text, "/new"))
+	if folder == "" {
+		m.newConversation()
+		m.status = "New session; the last one is saved (/resume)"
+		m.addBlock("notice", "New session", "A fresh conversation in "+filepath.Base(m.root)+". The last one is saved: /resume opens it. /new <folder> starts a new project instead.")
+		return m, nil
+	}
+	home, _ := os.UserHomeDir()
+	// A name alone is a folder beside the open project, or in the home folder.
+	base := filepath.Dir(m.root)
+	if m.launch {
+		base = m.root
+	}
+	if strings.HasPrefix(folder, "~") {
+		base = home
+	}
+	target := folderPath(base, folder)
+	if strings.HasPrefix(folder, "~") {
+		target = folderPath(home, folder)
+	}
+	if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) && !homeRoot(target) {
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			m.addBlock("notice", "New project", "Could not make "+target+": "+err.Error())
+			return m, nil
+		}
+	}
+	path, err := projectFolder(home, base, target)
+	if err != nil {
+		m.addBlock("notice", "New project", err.Error())
+		return m, nil
+	}
+	if path == m.root {
+		m.newConversation()
+		m.addBlock("notice", "New session", "That is the project already open: a fresh conversation starts here.")
+		return m, nil
+	}
+	m.nextProject, m.openSession = path, ""
+	return m, tea.Quit
 }
 
 // handleProject handles /project.

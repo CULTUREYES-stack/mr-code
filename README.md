@@ -22,6 +22,8 @@
 - **Every step protects the ones before it.** When a task passes, Mr. Code tests the finished tasks connected to it again. If one broke, it opens again right away.
 - **No passing by making the tests easier.** If a check passes with weaker tests than the task started with, Mr. Code shows you what was lost, and it counts only if you accept.
 - **Passing every test is not the end.** If you add advisors, they read the whole finished work against what you asked for, and anything that differs from your plan comes back as a task to mend before it is called finished.
+- **Your browser, under his own name.** Mr. Code uses websites in his own browser, or in your Chrome, Edge or Brave, where you are already signed in. The first time, he offers his extension: his name on the browser's bar and his own tab group. He still asks you before each site.
+- **Long jobs in the background.** A server, a deploy or a long build runs on its own while you keep talking. When it ends, he follows up.
 - **Bring your tools.** Use the skills, plugins and MCP servers you already have.
 
 ## Install or update
@@ -49,7 +51,7 @@ Mr. Code is installed in `.local/bin` in your home folder. If `mrcode` is not fo
 ## Start
 
 1. Open a terminal in your project folder, or in a new empty one, and run `mrcode`.
-2. Connect a model: `/connect openrouter`, `/connect openai`, `/connect anthropic`, or `/connect ollama` for models on your own computer. Paste your key when it asks; for OpenRouter, create one at [openrouter.ai/keys](https://openrouter.ai/keys). The key is kept in your system's credential store.
+2. Connect a model: `/connect openrouter`, `/connect openai`, `/connect anthropic`, `/connect bedrock`, `/connect azure`, or `/connect ollama` for models on your own computer. Paste your key when it asks; for OpenRouter, create one at [openrouter.ai/keys](https://openrouter.ai/keys). The key is kept in your system's credential store.
 3. Choose one with `/model`. It must support tools.
 4. Say what you want in your own words:
 

@@ -47,7 +47,7 @@ A small change to something that already exists goes straight to a plan, and the
 
 ### Answering a plan
 
-When a plan is drafted, its card opens under the reply and says which folder it is built in. Start typing to leave it and answer in your own words; **Plan ready** above the prompt or `/plan review` opens it again. PgUp and PgDn move through it. Then pick an answer:
+When a plan is drafted, its card opens under the reply and says which folder it is built in. Start typing to leave it and answer in your own words; **Plan ready** above the prompt or in the footer, or `/plan review`, opens it again. PgUp and PgDn move through it. Then pick an answer:
 
 1. **Yes, start, and ask me before each change.**
 2. **Yes, start, and let file changes go ahead without asking.**
@@ -67,7 +67,9 @@ Everything waits for your answer. If you close a question with Esc, Mr. Code say
 
 ### Talking while it works
 
-A message you type while Mr. Code works shows as `You · waiting` until it is read, between two steps. Nothing that runs, an install for example, is stopped for it. While the Coder has a task the line above the box says so: `Tab` lets the message in after the Coder's current step instead of after its whole task.
+A message you type while Mr. Code works shows as `You · waiting` until it is read, between two steps. Nothing that runs, an install for example, is stopped for it unless you choose: `Tab` stops the step and sends your message now, and `↑` with an empty box takes the newest waiting message back so you can change it. While the Coder has a task the line above the box says so: there `Tab` lets the message in after the Coder's current step instead of after its whole task.
+
+A command that goes on by itself (a server, a watcher, a deploy, a long build) can run in the background, so the conversation goes on. Mr. Code starts it that way when it should, and `Ctrl+B` moves a command that is running now there. The footer shows how many run, and a click on it opens `/shells`, as `/shells` itself does: read what one has written, or stop it with everything it started. When one ends, you see it, and Mr. Code reads how it ended and follows up. A plan's check always runs to its end in the turn and never moves. Below the trusted level, starting a command in the background asks you, since `/undo` does not cover it. Every shell is stopped when Mr. Code closes or opens another project, `/new <folder>` included.
 
 `/btw` opens a side chat in its own card. It reads the project and what the work did so far, answers you, and changes nothing. What you type goes to that chat while its card is open. `Ctrl+S` sends the chat to the work, `Esc` closes it.
 
@@ -101,7 +103,7 @@ Mr. Code searches the web through your model provider when it is OpenRouter, Ope
 
 ## Project continuity
 
-- Use `/clear` (or `/new`) to start a conversation, `/resume` to see this project's conversations by name (the model names each one from what it is about) and search them. Use `/resume latest` to go straight to the most recent one. `/resume` also lists your other projects, from the home folder too: open a chat in its own project, bring a copy here, or, when a project moved to a new folder, bring its chats and plan along. Typing in the list searches the chats of every project. A continued conversation is saved separately so the earlier copy stays available.
+- Use `/new` to start a fresh session in this project, or `/new <folder>` to start a new project (a name alone is a folder beside the open project, made if it is not there yet). `/clear` also starts a conversation. Use `/resume` to see this project's conversations by name (the model names each one from what it is about) and search them. Use `/resume latest` to go straight to the most recent one. `/resume` also lists your other projects, from the home folder too: open a chat in its own project, bring a copy here, or, when a project moved to a new folder, bring its chats and plan along. Typing in the list searches the chats of every project. Mr. Code himself searches this project's chats; before he looks in your other projects' chats, he asks you. A continued conversation is saved separately so the earlier copy stays available.
 - To remove a saved conversation, open `/resume`, pick **Remove a chat…**, choose the chat, then Remove or Keep. This removes only that chat and its private draft/plan link; project files and the project blueprint stay. `/doctor` reviews setup, storage, and instruction files; `/doctor clean` removes the files `/doctor` lists as leftovers (old outputs, pieces of deleted chats, empty state); the chats, plans, settings and undo history of a project whose folder was moved or is on a disconnected drive are always kept. `/doctor organize` provides a cleanup proposal without editing files. `/instructions` lists the rule files; pick one to read it or remove it (Remove or Keep first).
 - Lock `REQUIREMENTS.md`, `DESIGN.md`, and `TASKS.md` from the project root with `/lock`, or lock a single file with `/lock path/to/blueprint.md`. The files go through the same check and the same plan card as a drafted plan. Use `/unlock` before locking a revised snapshot. Each request gets the locked blueprint; `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` in any folder are named as information, and the plan quotes the rules you agree to.
 - Send a message during a run to steer it before the next tool, or press Esc to stop. Start `mrcode -c` from the same project directory to reopen its latest session, then send a message to continue. Completed tool results are saved locally. If a run stopped before a result was recorded, Mr. Code shows the outcome as unknown. Use `/diff` to inspect changes against Git HEAD, including new files that Git does not ignore.
@@ -120,7 +122,7 @@ Run `mrcode --version` to verify the installed binary. On startup, Mr. Code offe
 
 ## Connecting a model
 
-`/connect` sets up OpenRouter, OpenAI (Chat Completions or Responses), Anthropic, Ollama, or a custom OpenAI-compatible endpoint. The key you paste is kept for every project in your system's credential store. `/connect` with the same provider asks again: Enter keeps the key, a new one replaces it. For OpenRouter, Ctrl+B there opens the page where you create a key. A custom endpoint needs only its address and your key: leave the model empty and its list opens by itself, and when it shares no list, Mr. Code asks you for the model's ID. `/model` lists the provider's models by family (all Qwen together, all DeepSeek together) with the prices and context the provider itself reports, unchanged, a price for each request included ("Price unknown" when it gives none or does not say for how many tokens); choose one that supports streaming tool calls. Each project remembers its provider and model.
+`/connect` sets up OpenRouter, OpenAI (Chat Completions or Responses), Anthropic, Ollama, Amazon Bedrock, Azure OpenAI, or a custom OpenAI-compatible endpoint. For Bedrock (`/connect bedrock`) you give your AWS Region, the model ID and a Bedrock API key (or `AWS_BEARER_TOKEN_BEDROCK`); that route lists no models, and Claude runs through Anthropic Messages instead. For Azure OpenAI (`/connect azure`) you give your resource name or address, your deployment's name as the model, and its key (or `AZURE_OPENAI_API_KEY`). The key you paste is kept for every project in your system's credential store. `/connect` with the same provider asks again: Enter keeps the key, a new one replaces it. For OpenRouter, Ctrl+B there opens the page where you create a key. A custom endpoint needs only its address and your key: leave the model empty and its list opens by itself, and when it shares no list, Mr. Code asks you for the model's ID. `/model` lists the provider's models by family (all Qwen together, all DeepSeek together) with the prices and context the provider itself reports, unchanged, a price for each request included ("Price unknown" when it gives none or does not say for how many tokens); choose one that supports streaming tool calls. Each project remembers its provider and model.
 
 Credentials can come from the environment or the OS credential store. Linux credential storage requires `secret-tool` and an active Secret Service. Windows uses user-scoped DPAPI and macOS uses Keychain. `/status` shows the active connection, model choices, usage reported by the provider, and version.
 
@@ -158,7 +160,7 @@ During a team run, the terminal shows the current role, tool activity, handoffs,
 
 ## Where commands run
 
-The model's commands run in the system sandbox on macOS (sandbox-exec) and Linux (bubblewrap): writes stay in the project, the temp folders and the build caches (`~/Library/Caches`, `~/.cache`, `~/go`, `~/.cargo`, and the stores of npm, pnpm, yarn and bun; never `~/go/bin` or `~/.cargo/bin`); a tool that keeps its cache in the home folder, like Expo, gets a private one; the project's rules files and its existing `.env` files are not changed by a command; a command cannot add a git hook, and in a repository that already exists it cannot change git's settings or move the `.git` folder (an approved step of the git tool may change settings, such as adding a remote); keys and logins (`~/.ssh`, the keychain, cloud logins) are unreadable, and so are other agents' private chats until you say yes; and the network is closed unless the approval says it is open for that command. When the sandbox or the closed network is why a command failed, the result says so first. Reading elsewhere on the machine is allowed, as a build needs it; changing another folder takes your yes to a card that names it. Linux keeps the rest of the home folder read-only and protects git's hooks and settings that already exist; a hook a command adds to a new repository is set aside, so git never runs it. The graphics chip is open to commands, and a command can run a browser for its tests once the network is open. When the sandbox refuses something the work truly needs, Mr. Code asks to run that one command outside it and says why: your yes settles it, and the command then runs with your whole account. "Never allow" holds there too. Your own `!` commands run as you. On Windows, and on Linux without bubblewrap, there is no built-in sandbox: the approval says so and the network is open. `--sandbox-image` below gives one through Docker. `--sandbox-image=IMAGE` runs commands and a plan's checks in an existing local Docker image with the project mounted and no network; a command that asks for the network is refused.
+The model's commands run in the system sandbox on macOS (sandbox-exec) and Linux (bubblewrap): writes stay in the project, the temp folders and the download caches (`~/Library/Caches`, `~/.cache`, `~/go/pkg`, cargo's registry, and the pnpm, yarn and bun stores); npm uses Mr. Code's own cache, so what npm fetches is never run later by your own `npx`, and `~/.npm`, cargo's settings and bin, and `~/go/bin` stay closed (the download caches are shared with your own builds); a tool that keeps its cache in the home folder, like Expo, gets a private one; the project's rules files and its existing `.env` files are not changed by a command; a command cannot add a git hook, and in a repository that already exists it cannot change git's settings or move the `.git` folder (an approved step of the git tool may change settings, such as adding a remote); keys and logins (`~/.ssh`, the keychain, cloud logins, `.npmrc` and `.pypirc` tokens), shell history and the browsers' profiles are unreadable, and so are other agents' private chats until you say yes, and in Mr. Code's own folder the chats, logs and outputs of your other projects (each project reads only its own) and the keys, connected servers and sign-ins Mr. Code keeps for you; and the network is closed unless the approval says it is open for that command. When the sandbox or the closed network is why a command failed, the result says so first. Reading elsewhere on the machine is allowed, as a build needs it; changing another folder takes your yes to a card that names it. On Linux a command sees only its own processes, and the project's `/tmp` stays between its commands. Linux keeps the rest of the home folder read-only and protects git's hooks and settings that already exist; a hook a command adds to a new repository is set aside, so git never runs it. The graphics chip is open to commands, and a command can run a browser for its tests once the network is open. When the sandbox refuses something the work truly needs, Mr. Code asks to run that one command outside it and says why: your yes settles it, and the command then runs with your whole account. "Never allow" holds there too. Your own `!` commands run as you. On Windows, and on Linux without bubblewrap, there is no built-in sandbox: the approval says so and the network is open. `--sandbox-image` below gives one through Docker. `--sandbox-image=IMAGE` runs commands and a plan's checks in an existing local Docker image with the project mounted and no network; a command that asks for the network is refused.
 
 ## Discuss, build, and verify a locked job
 
@@ -183,7 +185,7 @@ Use `/proof` for the checks and recorded command results. The same records apply
 
 ## Shell shortcuts and approvals
 
-Enter `!command` to run a shell command in the current project. It uses the same approval, execution, and evidence path as model-requested shell commands. Esc cancels the active command. A passing check receives workspace credit when the tracked and unignored files match before and after it runs.
+Enter `!command` to run a shell command in the current project. It uses the same approval, execution, and evidence path as model-requested shell commands. Esc cancels the active command. It runs with your own environment, and its output joins the conversation, so the model reads it next: a command that prints a key sends that key to your provider. A passing check receives workspace credit when the tracked and unignored files match before and after it runs.
 
 Each approval is a numbered list: 1 allows once, 2 allows the same kind of step for this session, 3 always allows it in this project, 4 says no and lets you say what to do instead. For a command, 2 and 3 cover its programs ("tail and od commands", "go test commands"), never another subcommand: allowing `git status` never allows `git push`. A step that cannot be undone has an amber border and starts on No. `/rules` lists what you allowed before; pick one to remove it.
 
@@ -250,7 +252,7 @@ Open `/mcp` for a list of saved servers and servers found in supported project a
 You can browse and inspect skills and servers while the model is working. A skill you activate during a turn is available from the next turn; a server you connect is there from the next step.
 
 - `/mcp connect docs https://example.com/mcp DOCS_MCP_TOKEN` connects to a Streamable HTTP server. Set the token in that environment variable first, or omit the variable for a server without authentication.
-- `/mcp stdio tools ["my-mcp-server","--flag"]` starts a local server. The command must already be installed. Commands and arguments are saved with the profile, so put credentials in the server's environment instead of the argument array.
+- `/mcp stdio tools ["my-mcp-server","--flag"]` starts a local server. The command must already be installed. Commands and arguments are saved with the profile, so put credentials in your environment instead of the argument array, and name each one the server needs in its `env` (`"GITHUB_TOKEN": "${GITHUB_TOKEN}"`): a local server gets your environment without keys and tokens, and only the ones you name reach it.
 - `/mcp connect docs` connects a discovered server, a preset, or a saved profile. For a discovered remote server that needs credentials, `/mcp auth docs DOCS_MCP_TOKEN` connects using the token you supply for Mr. Code. Other apps' sign-ins remain separate.
 - A server defined in the project's own config (such as `.mcp.json`) shows the program it runs and its setting names first; `/mcp trust <name>` starts it and remembers it for this project. Settings written as `${NAME}` are filled from your environment when the server starts and are never copied into Mr. Code's files.
 - `/mcp search <words>` searches the public MCP Registry (the official catalog of MCP servers) and lists what it finds in the MCP panel; `/mcp add <registry name>` connects one. A remote server is used when there is one; otherwise its package runs through `npx`, `uvx` or `docker`, with the settings it needs read from your environment.
@@ -260,7 +262,7 @@ You can browse and inspect skills and servers while the model is working. A skil
 - Connected servers start again when the project opens. `/mcp disconnect docs` closes one and keeps it off until you connect it again.
 - `/mcp prompt <server> <prompt> [key=value...]` sends a server's prompt to the model as your message.
 
-Mr. Code gives the connected server's tools to the main model and the Coder, in conversation, planning and work (the side chat, `/review` and advisors only read, so they do not get them), lets the model read the server's resources, and asks before sending anything to a server. MCP auth values provided through the environment are omitted from the profile. The integration supports MCP tools over stdio or Streamable HTTP. When a local server fails to start, the last thing it printed is shown with the error.
+Mr. Code gives the connected server's tools to the main model and the Coder, in conversation, planning and work (the side chat, `/review` and advisors only read, so they do not get them), lets the model read the server's resources, and asks before sending anything to a server. On that card, "this session" or "always" covers that one tool of that server, whatever it is given; each other tool asks the first time. MCP auth values provided through the environment are omitted from the profile. The integration supports MCP tools over stdio or Streamable HTTP. When a local server fails to start, the last thing it printed is shown with the error.
 
 ## Seeing the app it builds
 
@@ -284,7 +286,9 @@ Ask for anything on a website, in plain words, and Mr. Code opens it in a browse
 
 When the work needs a site where you are already signed in, Mr. Code can work in your own Chrome (144 or newer), or in Edge, Brave or Chromium of the same age, in a new tab or in one you name.
 
-- You switch it on once: Mr. Code opens `chrome://inspect/#remote-debugging`, and you tick **Allow remote debugging for this browser instance**. The browser then asks you each time Mr. Code comes in.
+- The first time in a session that Mr. Code goes into your browser without his extension, he offers it. Say yes and he puts it in a folder and opens the browser's extensions page. There, switch on **Developer mode**, press **Load unpacked** and choose that folder.
+- With the **Mr. Code extension** added to the browser, Mr. Code comes in under his own name. The browser's bar names him, the tabs he opens sit in his own cyan **Mr. Code** group, and the browser asks nothing more. Press **Cancel** on that bar and he lets go of your browser at once. He asks you before he uses it again.
+- Without the extension, you switch it on once: Mr. Code opens `chrome://inspect/#remote-debugging`, and you tick **Allow remote debugging for this browser instance**. The browser then asks you each time Mr. Code comes in.
 - Each website asks you at every permission level, until you answer "this session" or "always" for it.
 
 ## This computer
@@ -319,6 +323,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/help` | Show commands and keyboard shortcuts |
 | `/todo` | Show the current task list |
 | `/clear` | Start a new conversation |
+| `/new` | Start a fresh session here, or a new project: /new <folder> |
 | `/compact` | Summarize the conversation now; add words to say what to keep |
 | `/resume` | Choose a saved conversation, or use /resume latest |
 | `/connect` | Set up a model provider or custom endpoint |
@@ -358,6 +363,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/import` | Open a Mr. Code handoff file in this project |
 | `/skills` | See the skills, read one, or turn one on for the session |
 | `/mcp` | Connect MCP servers, see their tools, search the MCP Registry |
+| `/shells` | See the commands that run in the background, read one, or stop it |
 | `/plugins` | Add plugin marketplaces and install plugins: skills and MCP servers |
 | `/btw` | Talk beside the work, which goes on; send it to the work if you want |
 | `/goal` | Set a goal the team judges until it is met |
@@ -374,7 +380,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/copy` | Copy the last reply |
 | `/quit` | Exit Mr. Code |
 
-Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`, `/exit` is `/quit`, `/judge` is `/advisor`, `/mcps` is `/mcp`, `/models` is `/model`, `/new` is `/clear`, `/plugin` is `/plugins`, `/providers` is `/model`, `/reset` is `/clear`, `/sessions` is `/resume`, `/skill` is `/skills`, `/tabs` is `/tab`, `/tasks` is `/proof`.
+Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`, `/exit` is `/quit`, `/judge` is `/advisor`, `/mcps` is `/mcp`, `/models` is `/model`, `/plugin` is `/plugins`, `/providers` is `/model`, `/reset` is `/clear`, `/sessions` is `/resume`, `/skill` is `/skills`, `/tabs` is `/tab`, `/tasks` is `/proof`.
 
 ## All settings
 
@@ -383,10 +389,11 @@ Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`,
 | Setting | Starts at | What it sets |
 |---|---|---|
 | `tries_per_task` | 2; 0 = never set aside | times a task's check may fail before the work moves on to the other tasks; the final proof opens it again |
-| `context_tokens` | 128000 | conversation room for a model whose provider does not report its limit (a reported limit is always used) |
+| `context_tokens` | 0 (the model says when it is full) | conversation room for a model whose provider does not report its limit (a reported limit is always used); set it for a server that cuts a long conversation without saying so, such as Ollama |
 | `max_output_tokens` | 64000 | room asked for one reply until the provider names the model's own limit |
 | `same_step_pause` | 3; 0 = never pause | times the same failing step or the same problem may come back in a row, with nothing changing, before the work pauses and asks you |
-| `network_retries` | 0 (keep trying until Esc) | times a dropped connection is picked up again before the turn stops |
+| `network_retries` | 0 (keep trying until Esc) | times a dropped connection, an empty reply or a busy provider is tried again before the turn stops (in mrcode run, 0 means 10) |
+| `silence_minutes` | 0 (wait as long as it takes) | minutes a provider may send nothing at all, not even a keep-alive, before the reply is asked for again (in mrcode run, 0 means 10) |
 | `tool_result_kb` | 64 | most of one tool result kept in the conversation; the whole result is saved to a file the model can read |
 | `read_kb` | 64 | most of a file one read returns; a longer file is read in parts |
 | `file_kb` | 4096 | largest file a read opens |

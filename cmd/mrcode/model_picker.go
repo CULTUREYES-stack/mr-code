@@ -24,12 +24,14 @@ var pickerProviders = []pickerProvider{
 	{"responses", "OpenAI Responses", openAIURL, openai.Responses},
 	{"anthropic", "Anthropic Messages", anthropicURL, openai.Messages},
 	{"ollama", "Ollama", "http://127.0.0.1:11434/v1", ""},
+	{"bedrock", "Amazon Bedrock", "", ""},
+	{"azure", "Azure OpenAI", "", ""},
 	{"custom", "Custom OpenAI-compatible provider", "", ""},
 }
 
 func (m *model) activePickerProvider() int {
 	for i, item := range pickerProviders {
-		if item.endpoint != "" && item.endpoint == m.baseURL && item.protocol == m.protocol {
+		if item.endpoint != "" && item.endpoint == m.baseURL && item.protocol == m.protocol || item.id == cloudOf(m.baseURL) {
 			return i
 		}
 	}

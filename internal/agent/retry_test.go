@@ -61,6 +61,14 @@ func TestBusyProviderIsWaitedFor(t *testing.T) {
 	if err != nil || turn.AssistantText != "answer" || len(reasons) != p.busy || !strings.HasPrefix(reasons[0], "busy:") {
 		t.Fatalf("busy provider not waited for: %v %q %v", err, turn.AssistantText, reasons)
 	}
+	// The owner's network_retries counts a busy provider too.
+	Limits.NetworkRetries = 3
+	defer func() { Limits.NetworkRetries = 0 }()
+	reasons = nil
+	a.Provider = &busyProvider{busy: 6}
+	if _, err := a.RunTurn(context.Background(), nil, "hello"); err == nil || len(reasons) != 3 {
+		t.Fatalf("network_retries 3 did not stop a busy provider: %v %v", err, reasons)
+	}
 }
 
 // A huge tool result is kept small when it is made, with where the rest is.
@@ -183,5 +191,94 @@ func TestAReplyCutByALimitIsGivenWholeByTheNextModel(t *testing.T) {
 				t.Fatalf("the half reply was kept: %+v", m)
 			}
 		}
+	}
+}
+
+// Each provider's own words for a conversation that is too long are known.
+func TestTooLongIsKnownInEachProvidersWords(t *testing.T) {
+	for _, said := range []string{
+		"The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+		`{"error":{"type":"exceed_context_size_error","message":"the request exceeds the available context size"}}`,
+		"Please reduce the length of the messages or completion.",
+		"This model's maximum context length is 128000 tokens.",
+		"prompt is too long: 210000 tokens > 200000 maximum",
+	} {
+		if !modelContextError(errors.New(said)) {
+			t.Errorf("not known: %s", said)
+		}
+	}
+	if modelContextError(errors.New("rate limit reached, try again in 20s")) {
+		t.Error("a rate limit was taken for a full conversation")
+	}
+}
+
+// A provider that goes silent, before it answers or in the middle of a
+// reply, is asked again after silence_minutes; a keep-alive is not silence.
+type silentProvider struct {
+	calls  int
+	before bool
+}
+
+func (s *silentProvider) Stream(ctx context.Context, _ provider.Request) (provider.Stream, error) {
+	s.calls++
+	if s.calls > 1 {
+		return &eventStream{events: []provider.Event{{TextDelta: "answer"}}}, nil
+	}
+	if s.before {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return &silentStream{}, nil
+}
+
+type silentStream struct{}
+
+func (silentStream) Next(ctx context.Context) (provider.Event, error) {
+	<-ctx.Done()
+	return provider.Event{}, ctx.Err()
+}
+func (silentStream) Close() error { return nil }
+
+type pingingStream struct{ pings int }
+
+func (p *pingingStream) Next(ctx context.Context) (provider.Event, error) {
+	if p.pings == 4 {
+		return provider.Event{}, io.EOF
+	}
+	time.Sleep(30 * time.Millisecond)
+	p.pings++
+	provider.Heard(ctx)()
+	if p.pings == 4 {
+		return provider.Event{TextDelta: "thought long"}, nil
+	}
+	return provider.Event{}, nil
+}
+func (p *pingingStream) Close() error { return nil }
+
+type pingingProvider struct{ calls int }
+
+func (p *pingingProvider) Stream(context.Context, provider.Request) (provider.Stream, error) {
+	p.calls++
+	return &pingingStream{}, nil
+}
+
+func TestASilentReplyIsAskedForAgain(t *testing.T) {
+	defer func(unit time.Duration, minutes int) { silenceUnit, Limits.SilenceMinutes = unit, minutes }(silenceUnit, Limits.SilenceMinutes)
+	silenceUnit, Limits.SilenceMinutes = 50*time.Millisecond, 1
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, before := range []bool{true, false} {
+		p := &silentProvider{before: before}
+		a := &Agent{Provider: p, Model: "m", Tools: &ToolRegistry{}}
+		turn, err := a.RunTurn(ctx, nil, "hello")
+		if err != nil || turn.AssistantText != "answer" || p.calls != 2 {
+			t.Fatalf("before=%t: err=%v text=%q calls=%d", before, err, turn.AssistantText, p.calls)
+		}
+	}
+	// Keep-alives every 30ms over 120ms, with a 50ms limit: never cut.
+	p := &pingingProvider{}
+	turn, err := (&Agent{Provider: p, Model: "m", Tools: &ToolRegistry{}}).RunTurn(ctx, nil, "hello")
+	if err != nil || turn.AssistantText != "thought long" || p.calls != 1 {
+		t.Fatalf("a provider sending keep-alives was cut: err=%v text=%q calls=%d", err, turn.AssistantText, p.calls)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -29,7 +30,10 @@ var ErrEmptyModelReply = errors.New("the model ended its reply without sending a
 // turn stops, 0 keeps trying until Esc; SameStepPause is how often the same
 // failing step or the same problem may come back in a row, with nothing
 // changing, before the turn pauses for the owner, 0 never pauses.
-var Limits = struct{ ToolResultKB, NetworkRetries, SameStepPause int }{ToolResultKB: 64, NetworkRetries: 0, SameStepPause: 3}
+var Limits = struct{ ToolResultKB, NetworkRetries, SameStepPause, SilenceMinutes int }{ToolResultKB: 64, NetworkRetries: 0, SameStepPause: 3}
+
+// silenceUnit is a minute; tests make it short.
+var silenceUnit = time.Minute
 
 // pausedTurn ends a turn that keeps meeting the same thing, for the owner:
 // the reason is said on screen and kept in the conversation.
@@ -107,12 +111,18 @@ func retryableStreamErr(err error) bool {
 	return false
 }
 
+// learnedRoom is the room a model showed by saying the conversation was too
+// long, for a model whose provider declares no limit.
+var learnedRoom sync.Map
+
 func modelContextError(err error) bool {
 	if err == nil {
 		return false
 	}
 	message := strings.ToLower(err.Error())
-	for _, reason := range []string{"context_length_exceeded", "context_window_exceeded", "maximum context length", "context length exceeded", "context window exceeded", "prompt is too long", "input is too long", "input too long"} {
+	for _, reason := range []string{"context_length_exceeded", "context_window_exceeded", "maximum context length", "context length exceeded", "context window exceeded", "prompt is too long", "input is too long", "input too long",
+		// Gemini, llama.cpp, Groq and Bedrock's other models say it so.
+		"exceeds the maximum number of tokens", "exceed_context_size", "exceeds the available context size", "reduce the length of the messages", "too many input tokens"} {
 		if strings.Contains(message, reason) {
 			return true
 		}
@@ -263,7 +273,7 @@ type Agent struct {
 	OnToolResult  func(provider.ToolCall, ToolResult, error)
 	OnUsage       func(provider.Usage)
 	// OnSteer is told when a message the owner sent during the turn is read.
-	OnSteer func()
+	OnSteer func(text string)
 	// Yield, when it reports true, ends the turn between two steps: the
 	// owner's message is read first, and nothing that runs is cut off.
 	Yield func() bool
@@ -451,9 +461,32 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		request = withoutImages(request)
 	}
 	res.images = slices.ContainsFunc(request, func(m provider.Message) bool { return len(m.Images) > 0 })
-	stream, serr := a.Provider.Stream(ctx, provider.Request{Model: a.Model, SessionID: sessionID, Messages: request, Tools: a.toolsNow().Specs()})
+	// The owner's silence_minutes: a provider that sends nothing at all, not
+	// even a keep-alive, for that long is asked again, as a dropped line.
+	streamCtx := ctx
+	var silent atomic.Bool
+	silence := time.Duration(Limits.SilenceMinutes) * silenceUnit
+	if silence > 0 {
+		var cancel context.CancelFunc
+		streamCtx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		watch := time.AfterFunc(silence, func() { silent.Store(true); cancel() })
+		defer watch.Stop()
+		streamCtx = provider.WithHeard(streamCtx, func() {
+			if !silent.Load() {
+				watch.Reset(silence)
+			}
+		})
+	}
+	quiet := func(err error) error {
+		if err != nil && silent.Load() && ctx.Err() == nil {
+			return fmt.Errorf("the provider stopped responding: nothing came for %s", silence)
+		}
+		return err
+	}
+	stream, serr := a.Provider.Stream(streamCtx, provider.Request{Model: a.Model, SessionID: sessionID, Messages: request, Tools: a.toolsNow().Specs()})
 	if serr != nil {
-		res.readErr = serr
+		res.readErr = quiet(serr)
 		return res, nil
 	}
 	end, began := ReplyEnd{Model: a.Model}, time.Now()
@@ -469,9 +502,12 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		}
 	}
 	calls := map[int]*provider.ToolCall{}
+	// latest is where each index the server sends goes now.
+	latest := map[int]int{}
 	var order []int
 	for {
-		event, nextErr := stream.Next(ctx)
+		event, nextErr := stream.Next(streamCtx)
+		nextErr = quiet(nextErr)
 		if errors.Is(nextErr, io.EOF) {
 			emitText(tail)
 			res.readErr = nil
@@ -539,6 +575,20 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 			if f.Index != nil {
 				idx = *f.Index
 			}
+			if key, seen := latest[idx]; seen {
+				idx = key
+			}
+			// Some servers send every call with index 0: a new id there is a
+			// new call, not more of the last one.
+			if call, ok := calls[idx]; ok && f.ID != "" && call.ID != "" && f.ID != call.ID {
+				fresh := 1<<20 + len(order)
+				if f.Index != nil {
+					latest[*f.Index] = fresh
+				} else {
+					latest[0] = fresh
+				}
+				idx = fresh
+			}
 			call, ok := calls[idx]
 			if !ok {
 				call = &provider.ToolCall{}
@@ -578,9 +628,13 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 
 // handleContextLimit recovers when the provider hit a context limit by halving
 // the budget. It returns the new budget and whether to retry.
-func (a *Agent) handleContextLimit(budgetBytes int, finish string, readErr error) (int, bool) {
+func (a *Agent) handleContextLimit(budgetBytes, sent int, finish string, readErr error) (int, bool) {
 	if finish != "context_limit" && !modelContextError(readErr) {
 		return budgetBytes, false
+	}
+	if budgetBytes <= 0 {
+		// The model said what was sent is too much: less than that goes next.
+		budgetBytes = sent
 	}
 	if budgetBytes <= 8192 {
 		return budgetBytes, false
@@ -924,6 +978,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	managed := a.Drive || a.CheckResponse != nil
 	var lastProblem string
 	recoveryAttempt := 0
+	if room, ok := learnedRoom.Load(a.Model); ok && a.ContextBytes <= 0 {
+		a.ContextBytes = room.(int)
+	}
 	budgetBytes, ownRoom := a.ContextBytes, a.ContextBytes
 	defer func() { a.ContextBytes = ownRoom }()
 	correctionNote := ""
@@ -954,10 +1011,16 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		}
 		if len(a.Steer) > 0 {
 			attempted, begun, awaiting, stopped = nil, "", false, 0
-			for len(a.Steer) > 0 {
-				messages = append(messages, provider.Message{Role: "user", Content: <-a.Steer})
-				if a.OnSteer != nil {
-					a.OnSteer()
+			// The owner may take a message back meanwhile: never wait for one.
+			for taking := true; taking; {
+				select {
+				case text := <-a.Steer:
+					messages = append(messages, provider.Message{Role: "user", Content: text, Note: strings.HasPrefix(text, NotePrefix)})
+					if a.OnSteer != nil {
+						a.OnSteer(text)
+					}
+				default:
+					taking = false
 				}
 			}
 			if err := save(messages); err != nil {
@@ -1059,9 +1122,15 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		if readErr == nil && finish != "context_limit" {
 			// normal path: no context overflow
 		} else {
-			newBudget, retry := a.handleContextLimit(budgetBytes, finish, readErr)
+			sent := len(a.Instructions) + requestBytes(messages[lastSummary(messages):])
+			newBudget, retry := a.handleContextLimit(budgetBytes, sent, finish, readErr)
 			if retry {
 				budgetBytes = newBudget
+				if ownRoom <= 0 {
+					// No limit was declared: the model's own answer is the limit.
+					learnedRoom.Store(a.Model, budgetBytes)
+					a.ContextBytes = budgetBytes
+				}
 				if a.OnReset != nil {
 					a.OnReset()
 				}
@@ -1084,7 +1153,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				// A busy provider or a dropped connection is waited for and
 				// picked up again, in chat and in work alike, until the owner
 				// presses Esc or the network_retries setting runs out.
-				if !retryableStreamErr(readErr) || !isBusy && Limits.NetworkRetries > 0 && networkRetries >= Limits.NetworkRetries || ctx.Err() != nil {
+				if !retryableStreamErr(readErr) || Limits.NetworkRetries > 0 && networkRetries >= Limits.NetworkRetries || ctx.Err() != nil {
 					result.Messages = messages
 					return result, fmt.Errorf("read model stream: %w", readErr)
 				}
@@ -1415,7 +1484,13 @@ func writtenToolCall(text string) (string, bool) {
 		return "", false
 	}
 	for _, marker := range []string{"!function_call:", "function_call:", "<|tool_call|>"} {
-		if at := strings.Index(t, marker); at >= 0 {
+		at := strings.Index(t, marker)
+		// The bare word starts a line when it is a call; inside a sentence
+		// it is only talk about one.
+		if marker == "function_call:" && at > 0 && t[at-1] != '\n' && t[at-1] != '!' {
+			at = -1
+		}
+		if at >= 0 {
 			rest := t[at+len(marker):]
 			var probe struct {
 				Call string `json:"call"`
@@ -1429,6 +1504,9 @@ func writtenToolCall(text string) (string, bool) {
 					return probe.Name, true
 				}
 			}
+			if marker == "function_call:" {
+				continue
+			}
 			return "unknown", true
 		}
 	}
@@ -1439,31 +1517,38 @@ func writtenToolCall(text string) (string, bool) {
 		Call      string          `json:"call"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
-	if json.Unmarshal([]byte(t), &probe) == nil {
+	// A file that has a "name" (package.json, a manifest) is not a call: a
+	// call names its arguments too.
+	call := func() (string, bool) {
 		switch {
 		case probe.Call != "":
 			return probe.Call, true
-		case probe.Name != "":
+		case probe.Name != "" && len(probe.Arguments) > 0:
 			return probe.Name, true
 		}
+		return "", false
 	}
-	// The same object inside a fenced block.
+	if json.Unmarshal([]byte(t), &probe) == nil {
+		return call()
+	}
+	// The same object inside a fenced block, with little else around it: a
+	// reply that explains something and shows an example is an answer.
 	for _, fence := range []string{"```json", "```"} {
 		at := strings.Index(t, fence)
 		if at < 0 {
 			continue
 		}
 		body := strings.TrimPrefix(t[at+len(fence):], "\n")
+		after := ""
 		if end := strings.Index(body, "```"); end >= 0 {
-			body = body[:end]
+			body, after = body[:end], body[end+3:]
 		}
+		if len(strings.TrimSpace(t[:at]))+len(strings.TrimSpace(after)) > 300 {
+			return "", false
+		}
+		probe.Name, probe.Call, probe.Arguments = "", "", nil
 		if json.Unmarshal([]byte(strings.TrimSpace(body)), &probe) == nil {
-			switch {
-			case probe.Call != "":
-				return probe.Call, true
-			case probe.Name != "":
-				return probe.Name, true
-			}
+			return call()
 		}
 	}
 	return "", false

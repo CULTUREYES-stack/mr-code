@@ -31,6 +31,15 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: docker pull ubuntu:24.04
 
+      # The Linux sandbox is bubblewrap: install it so its tests run here.
+      - name: Install bubblewrap
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y bubblewrap
+          sudo chmod u+s /usr/bin/bwrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
       - name: go vet
         run: go vet ./...
 

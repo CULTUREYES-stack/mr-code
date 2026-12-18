@@ -43,6 +43,8 @@ func approvalScope(action, detail string) string {
 		return "that website, in Mr. Code's own browser window"
 	case ownerBrowser:
 		return "that website, with your own sign-ins"
+	case addExtension:
+		return "your browser: one extension, added by you"
 	case wholeComputer:
 		return "any app on your screen"
 	case outsideSandbox:
@@ -94,8 +96,24 @@ func isIrreversible(action, detail string) bool {
 				continue
 			}
 			args := " " + strings.Join(words[1:], " ") + " "
-			switch filepath.Base(words[0]) {
-			case "rm", "rmdir", "unlink", "shred", "dd":
+			switch strings.TrimSuffix(filepath.Base(words[0]), ".exe") {
+			case "rm", "rmdir", "unlink", "shred", "dd",
+				// PowerShell and Windows' own shell.
+				"remove-item", "ri", "del", "erase", "rd", "clear-recyclebin", "format-volume", "clear-disk", "remove-partition":
+				return true
+			case "cmd", "powershell", "pwsh":
+				// What Windows' shells are given to run is judged the same way.
+				for j, word := range words[1:] {
+					switch word {
+					case "/c", "/k", "-c", "-command":
+						inner := strings.Trim(strings.Join(words[j+2:], " "), `"'`)
+						if inner != "" && isIrreversible(action, "Command: "+inner) {
+							return true
+						}
+					}
+				}
+			case "move-item", "mi", "move":
+				// As with mv, a move can replace a file without a copy.
 				return true
 			case "xargs":
 				for _, word := range words[1:] {

@@ -217,6 +217,8 @@ func (a *approvalMsg) title() string {
 		return "Use a website"
 	case ownerBrowser:
 		return "Use your own browser, with your sign-ins"
+	case addExtension:
+		return "Add Mr. Code's extension to your browser"
 	case wholeComputer:
 		return "Use this computer: screen, mouse and keyboard"
 	case outsideSandbox:

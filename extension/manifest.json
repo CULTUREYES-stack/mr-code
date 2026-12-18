@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Mr. Code",
+  "version": "1.0.0",
+  "description": "Lets Mr. Code work in your own browser, in a tab group of its own, each time you allow it in Mr. Code.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyO95sJfSDXk2gLzYhx0bypdm7ItM9Qav9yUyorzpR+QXNKyOQuYYmum8B/fq4htcSGGyhdEeS9El50bEdw8OdQQnT/yLzvJDSA5qUaVWrC9bzDOgYFEGOGuJLNDqlN+rjSOErzoGjQ/+hqZ7NB322VNwNpjkcI6+DhWwFPELOrJHQejttVEW9FdVNw9McrxWH6nkWfG80RH/8JYYfGtiFT5YwjLTcZ8sPsZRQMUyOlTdwCQ18pqZGSVMupEODcYRYcEIIJ/37E3xHPrBqZfTa0N2HgL3wIIQD4m5QSF64qlhh3MjgImn12hsdqG2tbJhID7+if615ymFojxr4MFhTwIDAQAB",
+  "minimum_chrome_version": "125",
+  "permissions": ["debugger", "tabGroups", "nativeMessaging", "alarms"],
+  "background": { "service_worker": "worker.js" },
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "action": { "default_title": "Mr. Code", "default_icon": { "16": "icons/16.png", "32": "icons/32.png" } }
+}

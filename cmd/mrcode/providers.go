@@ -27,7 +27,7 @@ var openPage = openBrowser
 // asked to connect, so the key field opens even when a key is kept: Enter
 // keeps that one, a pasted key replaces it.
 func (m *model) startConnection(kind string, askKey bool) tea.Cmd {
-	m.connectionDraft = openai.Config{}
+	m.connectionDraft, m.connectionKind = openai.Config{}, ""
 	m.connectionInput = textinput.New()
 	m.connectionInput.Width = max(1, m.width-8)
 	for _, item := range pickerProviders {
@@ -76,8 +76,14 @@ func (m *model) startConnection(kind string, askKey bool) tea.Cmd {
 		m.connectionInput.CursorEnd()
 		return m.connectionInput.Focus()
 	default:
-		m.connectionStep = 1
+		m.connectionStep, m.connectionKind = 1, kind
 		m.input.Blur()
+		if help, ok := cloudHelp[kind]; ok {
+			m.addBlock("notice", "Connect "+help.name, help.steps)
+			m.connectionInput.Placeholder = help.example
+			m.connectionInput.CursorEnd()
+			return m.connectionInput.Focus()
+		}
 		m.connectionInput.Placeholder = m.baseURL
 		if m.connectionInput.Placeholder == "" {
 			m.connectionInput.Placeholder = openAIURL
@@ -85,6 +91,45 @@ func (m *model) startConnection(kind string, askKey bool) tea.Cmd {
 		m.connectionInput.CursorEnd()
 		return m.connectionInput.Focus()
 	}
+}
+
+// cloudHelp is what the owner gives for a cloud that needs their own address.
+var cloudHelp = map[string]struct{ name, label, example, steps string }{
+	"bedrock": {"Amazon Bedrock", "AWS Region of your Bedrock key", "for example us-east-1",
+		"Type the AWS Region your Bedrock API key belongs to. Then the model ID as Bedrock writes it: this route lists no models, and Claude does not run on it (use Anthropic Messages for Claude). Then a Bedrock API key, made in the Bedrock console under API keys; AWS_BEARER_TOKEN_BEDROCK is used when you leave it empty."},
+	"azure": {"Azure OpenAI", "Azure OpenAI resource name, or its address", "for example my-resource",
+		"Type your Azure OpenAI resource name, or its whole address. Then your deployment's name as the model. Then the resource's key; AZURE_OPENAI_API_KEY is used when you leave it empty."},
+}
+
+// cloudAddress turns what the owner typed for a cloud into its address: a
+// whole address stays as it is.
+func cloudAddress(kind, typed string) string {
+	typed = strings.TrimSpace(typed)
+	if typed == "" || strings.Contains(typed, "://") {
+		return typed
+	}
+	switch kind {
+	case "bedrock":
+		return "https://bedrock-runtime." + typed + ".amazonaws.com/openai/v1"
+	case "azure":
+		host := strings.TrimRight(typed, "/")
+		if !strings.Contains(host, ".") {
+			host += ".openai.azure.com"
+		}
+		return "https://" + host + "/openai/v1"
+	}
+	return typed
+}
+
+// cloudOf names the cloud an address belongs to, or "".
+func cloudOf(address string) string {
+	switch {
+	case strings.Contains(address, "://bedrock-runtime.") && strings.Contains(address, ".amazonaws.com/"), strings.Contains(address, "://bedrock-mantle."):
+		return "bedrock"
+	case strings.Contains(address, ".openai.azure.com/"), strings.Contains(address, ".services.ai.azure.com/"):
+		return "azure"
+	}
+	return ""
 }
 
 // askModelID asks for the model's name when the provider shares no list. The
@@ -148,9 +193,13 @@ func (m *model) saveProvider() error {
 	if m.stateDir == "" {
 		return nil
 	}
-	data, err := json.Marshal(providerProfile{BaseURL: m.baseURL, Model: m.modelName, ReviewModel: m.reviewModel, Protocol: m.protocol, Judges: strings.Join(m.judgeModels, "\n"), CoderModel: m.coderModel, Specialists: m.specialists})
+	data, err := m.teamJSON()
 	if err != nil {
 		return err
+	}
+	// The open chat keeps its own team; the project's is where new chats start.
+	if m.sessionPath != "" {
+		_ = writeState(m.sessionPath+".team", data, false)
 	}
 	// The last choice is also every project's starting point, as in other
 	// agents; a project that chooses its own keeps it. No key is in it.
@@ -158,6 +207,44 @@ func (m *model) saveProvider() error {
 		_ = writeState(path, data, false)
 	}
 	return writeState(filepath.Join(m.stateDir, "provider.json"), data, false)
+}
+
+// startTeam is the team a session starts with: the project's own, or, for a
+// project without one, the team of the window it was opened from. A key
+// still goes along to the same provider, so nothing starts logged out.
+func startTeam(own providerProfile, ownSaved bool, carried *providerProfile) (providerProfile, bool) {
+	if carried == nil || carried.Model == "" && carried.Key == "" {
+		return own, false
+	}
+	if !ownSaved {
+		return *carried, true
+	}
+	if own.Key == "" && strings.TrimRight(own.BaseURL, "/") == strings.TrimRight(carried.BaseURL, "/") {
+		own.Key = carried.Key
+	}
+	return own, false
+}
+
+// teamJSON is the connection and models in use, without the key.
+func (m *model) teamJSON() ([]byte, error) {
+	return json.Marshal(providerProfile{BaseURL: m.baseURL, Model: m.modelName, ReviewModel: m.reviewModel, Protocol: m.protocol, Judges: strings.Join(m.judgeModels, "\n"), CoderModel: m.coderModel, Specialists: m.specialists})
+}
+
+// useChatTeam takes back the team a resumed chat was working with.
+// shortcut: only on the same connection; a chat from another provider keeps
+// this one until connections are switched per chat.
+func (m *model) useChatTeam(chat string) {
+	data, err := os.ReadFile(chat + ".team")
+	var team providerProfile
+	if err != nil || json.Unmarshal(data, &team) != nil || team.Model == "" || strings.TrimRight(team.BaseURL, "/") != strings.TrimRight(m.baseURL, "/") {
+		return
+	}
+	m.modelName, m.reviewModel = team.Model, team.ReviewModel
+	m.judgeModels = strings.Fields(team.Judges)
+	m.coderModel, m.specialists = team.CoderModel, team.Specialists
+	if m.agent != nil {
+		m.agent.Model = m.modelName
+	}
 }
 
 // lastProviderPath holds the provider and models chosen last, in any project.
@@ -240,6 +327,12 @@ func providerEnvKey(endpoint string) string {
 		return firstEnv("OPENROUTER_API_KEY")
 	case openAIURL:
 		return firstEnv("OPENAI_API_KEY")
+	}
+	switch cloudOf(endpoint + "/") {
+	case "bedrock":
+		return firstEnv("AWS_BEARER_TOKEN_BEDROCK")
+	case "azure":
+		return firstEnv("AZURE_OPENAI_API_KEY")
 	}
 	if configured == "" {
 		return firstEnv("MR_CODE_API_KEY")

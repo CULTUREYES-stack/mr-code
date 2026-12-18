@@ -15,6 +15,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -26,9 +27,10 @@ var fileRefRe = regexp.MustCompile(`@([^\s#]+)(?:#(\d+)(?:-(\d+))?)?`)
 var imageRefRe = regexp.MustCompile(`@(?:image\s+)?([^\s@]+\.(?i:png|jpe?g|gif|webp))\b`)
 
 // contextTokensUnknown is the conversation room for a model whose limit the
-// provider does not report (the context_tokens setting). A request the model
-// finds too long is sent again with half the room.
-var contextTokensUnknown = 128000
+// provider does not report (the context_tokens setting). Zero leaves it to the
+// model: a request it finds too long is sent again with half, and that room
+// is kept for the model.
+var contextTokensUnknown = 0
 
 // contextBytes is how much of the conversation one request to a model can
 // carry: its real limit, less room for its answer, at about three bytes a
@@ -41,12 +43,15 @@ func roomFor(limit int) int {
 	if limit <= 0 {
 		limit = contextTokensUnknown
 	}
+	if limit <= 0 {
+		return 0
+	}
 	answer := min(limit/4, 32000)
 	return max(8<<10, (limit-answer)*3)
 }
 
 func (m *model) runTurn(text string, action ...string) tea.Cmd {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tools.FromConversation(context.Background(), m.sessionPath))
 	m.cancelTurn = cancel
 	m.turnStarted = time.Now()
 	act := ""
@@ -56,6 +61,17 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	logEvent("turn", fmt.Sprintf("start model=%s action=%s", m.modelName, act), nil)
 	m.loadBackups()
 	m.steer, m.waiting = make(chan string, 16), nil
+	// What ended in the background meanwhile is read at the first step, also
+	// what this chat started and ended while another chat was open.
+	m.shellNotes = append(m.shellNotes, m.chatNotes[m.sessionPath]...)
+	delete(m.chatNotes, m.sessionPath)
+	for _, note := range m.shellNotes {
+		select {
+		case m.steer <- note:
+		default:
+		}
+	}
+	m.shellNotes = nil
 	atomic.StoreInt32(&m.hurry, 0)
 	history, steer, review := m.messages, m.steer, m.reviewing
 	activeSkills := m.activeSkills
@@ -87,7 +103,13 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			work.Model = action[1]
 		}
 		work.Steer = steer
-		work.OnSteer = func() { atomic.StoreInt32(&m.hurry, 0); m.streamQueue <- streamMsg{kind: "read"} }
+		work.OnSteer = func(text string) {
+			if strings.HasPrefix(text, agent.NotePrefix) {
+				return
+			}
+			atomic.StoreInt32(&m.hurry, 0)
+			m.streamQueue <- streamMsg{kind: "read"}
+		}
 		work.OnUsage = func(usage provider.Usage) { m.streamQueue <- usage }
 		work.SpendOK = m.spendOK
 		m.spend.follow(m.sessionPath, "")
@@ -300,6 +322,23 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	}
 }
 
+// refreshLimits asks the provider again for its models' limits when it has
+// not answered yet, so a provider that comes back declares them for the next
+// request. It is quiet: a provider still away says nothing new.
+func (m *model) refreshLimits() tea.Cmd {
+	if len(m.modelCatalog) > 0 || m.client == nil || m.checking {
+		return nil
+	}
+	// Not a check the owner waits on: sending stays open meanwhile.
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		models, err := client.Models(ctx)
+		return connectionMsg{client: client, models: models, err: err, quiet: true}
+	}
+}
+
 // onlyLooks is look_at_app where no command runs: it sees an app that is up.
 func (m *model) onlyLooks() agent.Tool {
 	if m.agent.Tools == nil {
@@ -431,7 +470,7 @@ func (m *model) workToolset() []agent.Tool {
 	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool()}
 	if m.project != nil {
 		tools = append(tools, m.withoutDenied(m.project.Tools())...)
-		tools = append(tools, conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }))
+		tools = append(tools, conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }, m.askOwner))
 	}
 	return tools
 }

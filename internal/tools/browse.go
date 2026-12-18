@@ -28,6 +28,9 @@ const (
 	OwnerBrowserAction = "Use your own browser"
 	// OpenTabs names, on that card, the tabs the owner has open.
 	OpenTabs = "The titles of your open tabs"
+	// AddExtensionAction offers the owner Mr. Code's own extension, the first
+	// time in a session that he goes into their browser without it.
+	AddExtensionAction = "Add Mr. Code's extension"
 )
 
 // pages is the browser one side works in, and the page that is open there.
@@ -122,12 +125,19 @@ func (p *Project) browse(ctx context.Context, raw json.RawMessage) (agent.ToolRe
 		if yes[key] || action == "fetch web page" && (yes[UseSiteAction+" "+host] || yes[LookAction+" "+host]) {
 			return "", nil
 		}
-		ok, err := p.ApproveCommand(ctx, action, detail)
+		asking := ctx
+		if owner && p.ownerCanceled {
+			asking = AskingAgain(ctx)
+		}
+		ok, err := p.ApproveCommand(asking, action, detail)
 		if err != nil {
 			return "", err
 		}
 		if !ok {
 			return "The owner said no to " + site.Host + ", so nothing more was done or read there.", nil
+		}
+		if owner {
+			p.ownerCanceled = false
 		}
 		yes[key] = true
 		return "", nil
@@ -154,6 +164,11 @@ func (p *Project) browse(ctx context.Context, raw json.RawMessage) (agent.ToolRe
 	}
 	t := &tab{ctx: ctx, wire: b.wire, careful: true}
 	if err := b.choose(t, a.Tab); err != nil {
+		if errors.Is(err, errOwnerCanceled) {
+			p.dropPages(owner)
+			p.ownerCanceled = true
+			return refuse("The owner pressed Cancel on the Mr. Code bar in their browser, so Mr. Code let go of it. That is their no: ask them before you use their browser again.")
+		}
 		if errors.Is(err, errBrowserGone) {
 			p.dropPages(owner)
 			return refuse("The browser was closed. Call browser again with the address to open it anew.")
@@ -220,6 +235,11 @@ func (p *Project) browse(ctx context.Context, raw json.RawMessage) (agent.ToolRe
 		}
 		return result, nil
 	}()
+	if errors.Is(err, errOwnerCanceled) {
+		p.dropPages(owner)
+		p.ownerCanceled = true
+		return refuse("The owner pressed Cancel on the Mr. Code bar in their browser, so Mr. Code let go of it. That is their no: ask them before you use their browser again.")
+	}
 	if errors.Is(err, errBrowserGone) {
 		p.dropPages(owner)
 		return refuse("The browser was closed. Call browser again with the address to open it anew.")
@@ -376,7 +396,7 @@ func (p *Project) reachPages(ctx context.Context, owner bool) (*pages, string, e
 		p.dropPages(owner)
 	}
 	if owner {
-		w, problem, err := reachOwnerBrowser(ctx)
+		w, problem, err := p.reachOwnerBrowser(ctx)
 		if w != nil {
 			p.ownerPages = &pages{wire: w}
 		}
@@ -441,7 +461,9 @@ func (p *Project) CloseBrowser() {
 // ownerBrowser is a browser the owner uses, and where it keeps its profile.
 type ownerBrowser struct{ name, program, folder string }
 
-func ownerBrowsers() []ownerBrowser {
+// ownerBrowsers are the owner's browsers on this computer. A variable for
+// tests, which never touch the owner's own.
+var ownerBrowsers = func() []ownerBrowser {
 	config, _ := os.UserConfigDir()
 	all := []ownerBrowser{
 		{"Google Chrome", "google-chrome", filepath.Join(config, "google-chrome")},
@@ -466,10 +488,52 @@ func ownerBrowsers() []ownerBrowser {
 // inspectPage is the browser's own page where its owner lets a program in.
 const inspectPage = "chrome://inspect/#remote-debugging"
 
-// reachOwnerBrowser connects to the browser the owner has open. The browser
-// itself asks them once more, in its own window.
-func reachOwnerBrowser(ctx context.Context) (*wire, string, error) {
+// extensionsPage is where the owner adds an extension from a folder.
+const extensionsPage = "chrome://extensions"
+
+// openInBrowser opens one of the browser's own pages in the owner's browser.
+func openInBrowser(b ownerBrowser, page string) {
+	open := exec.Command(b.program, page)
+	switch runtime.GOOS {
+	case "darwin":
+		open = exec.Command("open", "-a", b.program, page)
+	case "windows":
+		open = exec.Command("cmd", "/c", "start", "", b.program, page)
+	}
+	if open.Start() == nil {
+		go func() { _ = open.Wait() }()
+	}
+}
+
+// reachOwnerBrowser connects to the browser the owner has open: through Mr.
+// Code's extension, which the owner is offered once a session, or else
+// through the browser's own door, where it asks them once more itself.
+func (p *Project) reachOwnerBrowser(ctx context.Context) (*wire, string, error) {
 	browsers := ownerBrowsers()
+	if extensionInstalled(browsers) {
+		installHosts(browsers)
+		if w := reachExtension(ctx); w != nil {
+			return w, "", nil
+		}
+	} else if len(browsers) > 0 && !p.extensionOffered {
+		p.extensionOffered = true
+		b := browsers[0]
+		ok, err := p.ApproveCommand(ctx, AddExtensionAction, b.name+" · Mr. Code's name on the browser's bar, his own tab group, and no question from the browser each time. You add it yourself, once.")
+		if err != nil {
+			return nil, "", err
+		}
+		if ok {
+			folder, err := unpackExtension()
+			if err != nil {
+				return nil, "", err
+			}
+			installHosts(browsers)
+			openInBrowser(b, extensionsPage)
+			// shortcut: added from a folder until the Chrome Web Store has it;
+			// then this opens the store's page, where one button adds it.
+			return nil, "Mr. Code put his extension in the folder " + folder + " and tried to open " + b.name + "'s page " + extensionsPage + " (the owner types that address when it did not open). Tell the owner, in their language: switch on Developer mode at the top right of that page, press Load unpacked and choose that folder (on a Mac, Cmd+Shift+G lets them paste its path). Then call browser again: Mr. Code comes in under his own name.", nil
+		}
+	}
 	for _, b := range browsers {
 		port, path := openPort(b.folder)
 		if path == "" {
@@ -495,15 +559,6 @@ func reachOwnerBrowser(ctx context.Context) (*wire, string, error) {
 		return nil, "The owner has no Chrome, Edge, Brave or Chromium here, and no other browser lets a program in. Use your own browser (whose mine); the owner can sign in there.", nil
 	}
 	b := browsers[0]
-	open := exec.Command(b.program, inspectPage)
-	switch runtime.GOOS {
-	case "darwin":
-		open = exec.Command("open", "-a", b.program, inspectPage)
-	case "windows":
-		open = exec.Command("cmd", "/c", "start", "", b.program, inspectPage)
-	}
-	if open.Start() == nil {
-		go func() { _ = open.Wait() }()
-	}
+	openInBrowser(b, inspectPage)
 	return nil, b.name + " lets a program in only after its owner switches that on, once. Mr. Code tried to open the page for it: " + inspectPage + ". Ask the owner with ask_owner, in their language, to tick \"Allow remote debugging for this browser instance\" there (when the page did not open, they type that address themselves), then call browser again; " + b.name + " then asks them to press Allow. It needs version 144 or newer. If they would rather not, use your own browser (whose mine), where they can sign in.", nil
 }

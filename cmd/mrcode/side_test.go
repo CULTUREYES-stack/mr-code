@@ -11,6 +11,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -143,5 +144,82 @@ func TestACardNeverAnswersFromAMessageBeingTyped(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	if m.pending != nil || !<-answer {
 		t.Fatal("the answer after the typing was not taken")
+	}
+}
+
+// A waiting message can be taken back to change it, or sent now: the step
+// that holds it stops and the message starts the next turn.
+func TestAWaitingMessageCanBeChangedOrSentNow(t *testing.T) {
+	m := testModel()
+	cancelled := false
+	m.busy, m.steer, m.cancelTurn = true, make(chan string, 4), func() { cancelled = true }
+	m.history = []string{"an older message"}
+	m.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "test-model"})
+	m.input.SetValue("use the blue button")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(m.waiting) != 1 {
+		t.Fatal("Enter did not send it to wait")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if m.input.Value() != "use the blue button" || len(m.waiting) != 0 || len(m.steer) != 0 || len(m.blocks) != 0 {
+		t.Fatalf("not taken back: %q %v %d", m.input.Value(), m.waiting, len(m.steer))
+	}
+	m.input.Reset()
+	m.queueEnter("use the green button")
+	m.working = true
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if cancelled {
+		t.Fatal("Tab stopped the work")
+	}
+	m.working = false
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if !cancelled || !m.sendNow {
+		t.Fatal("Tab did not stop the step")
+	}
+	m.agent = &agent.Agent{Tools: &agent.ToolRegistry{}, Provider: &scriptProvider{responses: [][]provider.Event{{{TextDelta: "green it is"}}}}}
+	_, cmd := m.Update(turnDoneMsg{err: context.Canceled})
+	if cmd == nil || !m.busy || m.sendNow || len(m.queued) != 0 || m.input.Value() != "" {
+		t.Fatalf("the message did not go now: busy=%t queued=%v input=%q", m.busy, m.queued, m.input.Value())
+	}
+}
+
+// When a command in the background ends, the owner sees it and the model reads
+// it: at its next step, or in a turn of its own when nothing else runs.
+func TestTheModelIsToldWhenAShellEnds(t *testing.T) {
+	m := testModel()
+	ended := tools.ShellView{ID: 4, Command: "npm run deploy", Started: time.Now().Add(-time.Minute), Ended: time.Now(), Output: "deployed to production"}
+	m.busy, m.steer = true, make(chan string, 4)
+	m.shellEnded(ended)
+	if len(m.steer) != 1 || len(m.blocks) != 1 || !strings.Contains(m.blocks[0].title, "Shell 4 ended with exit 0") {
+		t.Fatalf("not told during the turn: %d %+v", len(m.steer), m.blocks)
+	}
+	if left := m.takeWaiting(); len(left) != 0 || len(m.shellNotes) != 1 {
+		t.Fatal("a note the turn did not read was lost")
+	}
+	m.busy = false
+	m.agent = &agent.Agent{Tools: &agent.ToolRegistry{}, Provider: &scriptProvider{responses: [][]provider.Event{{{TextDelta: "deploy is live"}}}}}
+	m.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "test-model"})
+	if cmd := m.shellEnded(ended); cmd == nil || !m.busy || len(m.shellNotes) != 0 || len(m.steer) != 1 {
+		t.Fatalf("no turn of its own: busy=%t notes=%d steer=%d", m.busy, len(m.shellNotes), len(m.steer))
+	}
+	// One started in another chat waits for that chat, and this one is only
+	// shown it.
+	m.busy, m.sessionPath = false, "/chats/b.json"
+	ended.Origin = "/chats/a.json"
+	m.shellNotes = nil
+	if cmd := m.shellEnded(ended); cmd != nil || len(m.shellNotes) != 0 || len(m.chatNotes["/chats/a.json"]) != 1 {
+		t.Fatal("another chat's shell was given to this one, or lost")
+	}
+	// Back in that chat, its next turn reads it.
+	m.sessionPath = "/chats/a.json"
+	m.runTurn("what happened?")
+	if len(m.steer) != 1 || len(m.chatNotes["/chats/a.json"]) != 0 {
+		t.Fatalf("the chat that started it did not get it: steer=%d waiting=%d", len(m.steer), len(m.chatNotes["/chats/a.json"]))
+	}
+	// A note waiting in one chat stays with it when another chat opens.
+	m.busy, m.shellNotes = false, []string{"shell 2 ended"}
+	m.newConversation()
+	if len(m.shellNotes) != 0 || len(m.chatNotes["/chats/a.json"]) != 1 {
+		t.Fatal("a waiting note went along to the new chat")
 	}
 }

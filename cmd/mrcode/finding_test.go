@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -91,11 +92,18 @@ func TestChatsAreFoundFromAnyFolder(t *testing.T) {
 
 	// The model finds it too, when the owner points to that talk.
 	other := t.TempDir()
-	tool := conversationSearchTool(func() []provider.Message { return nil }, other, func() string { return "" })
+	// Another project's chats are read only after the owner's yes.
+	answer := false
+	ask := func(_ context.Context, action, _ string) (bool, error) {
+		return answer && action == otherChatsAction, nil
+	}
+	tool := conversationSearchTool(func() []provider.Message { return nil }, other, func() string { return "" }, ask)
 	first, _ := tool.Call(t.Context(), json.RawMessage(`{"query":"lantern"}`))
+	closed, _ := tool.Call(t.Context(), json.RawMessage(`{"query":"lantern","everywhere":true}`))
+	answer = true
 	all, _ := tool.Call(t.Context(), json.RawMessage(`{"query":"lantern","everywhere":true}`))
-	if !strings.Contains(first.Content, "everywhere") || !strings.Contains(all.Content, old) || !strings.Contains(all.Content, "lantern shop") {
-		t.Fatalf("%s\n---\n%s", first.Content, all.Content)
+	if !strings.Contains(first.Content, "everywhere") || strings.Contains(closed.Content, "lantern shop") || !strings.Contains(all.Content, old) || !strings.Contains(all.Content, "lantern shop") {
+		t.Fatalf("%s\n---\n%s\n---\n%s", first.Content, closed.Content, all.Content)
 	}
 }
 

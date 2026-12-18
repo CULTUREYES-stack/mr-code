@@ -1,0 +1,295 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+)
+
+// A shell is a command that goes on by itself while the conversation goes
+// on: started that way, or moved there by the owner while it ran.
+type shell struct {
+	id      int
+	command string
+	started time.Time
+	out     *tailBuffer
+	stop    context.CancelFunc
+	mu      sync.Mutex
+	ended   time.Time
+	exit    int
+	failed  string
+	origin  string
+}
+
+// ShellView is what the owner and the model see of a shell.
+type ShellView struct {
+	ID      int
+	Command string
+	Started time.Time
+	Ended   time.Time
+	Running bool
+	Exit    int
+	// Failed says why it ended without an exit code of its own.
+	Failed string
+	Output string
+	// Origin is the conversation that started it.
+	Origin string
+}
+
+// Ending is the shell's state in a few words.
+func (v ShellView) Ending() string {
+	switch {
+	case v.Running:
+		return "running for " + time.Since(v.Started).Round(time.Second).String()
+	case v.Failed != "":
+		return v.Failed
+	default:
+		return fmt.Sprintf("ended with exit %d after %s", v.Exit, v.Ended.Sub(v.Started).Round(time.Second))
+	}
+}
+
+type shells struct {
+	mu   sync.Mutex
+	next int
+	all  []*shell
+	// detach holds one channel for each command running in a turn now.
+	detach map[chan struct{}]bool
+}
+
+// errDetached ends the wait for a command that goes on in the background.
+var errDetached = errors.New("goes on in the background")
+
+type backgroundKey struct{}
+
+type originKey struct{}
+
+// FromConversation names the conversation a turn's commands belong to.
+func FromConversation(ctx context.Context, conversation string) context.Context {
+	return context.WithValue(ctx, originKey{}, conversation)
+}
+
+// BackgroundLine opens the card's line for a command in the background.
+const BackgroundLine = "In the background: "
+
+// Background asks for a command that goes on while the conversation goes on.
+func Background(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundKey{}, true)
+}
+
+// follow runs the command. One asked for the background returns at once; one
+// in the turn is waited for, until it ends, the turn stops, or the owner moves
+// it to the background.
+func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.CancelFunc, command string, output *limitedBuffer, tail *tailBuffer, done func(error)) (int, error) {
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	finished := make(chan error, 1)
+	go func() { finished <- cmd.Wait() }()
+	strict, _ := ctx.Value(proofCommandKey{}).(bool)
+	check, _ := ctx.Value(planCheckKey{}).(bool)
+	if strict || check {
+		// A check runs to its end in the turn: nobody moves it.
+		return 0, <-finished
+	}
+	if background, _ := ctx.Value(backgroundKey{}).(bool); !background {
+		detach := make(chan struct{})
+		p.shells.mu.Lock()
+		if p.shells.detach == nil {
+			p.shells.detach = map[chan struct{}]bool{}
+		}
+		p.shells.detach[detach] = true
+		p.shells.mu.Unlock()
+		defer func() {
+			p.shells.mu.Lock()
+			delete(p.shells.detach, detach)
+			p.shells.mu.Unlock()
+		}()
+		select {
+		case err := <-finished:
+			return 0, err
+		case <-ctx.Done():
+			stop()
+			return 0, <-finished
+		case <-detach:
+		}
+	}
+	output.mu.Lock()
+	output.onWrite = nil
+	output.mu.Unlock()
+	p.shells.mu.Lock()
+	p.shells.next++
+	origin, _ := ctx.Value(originKey{}).(string)
+	s := &shell{id: p.shells.next, command: command, started: time.Now(), out: tail, stop: stop, origin: origin}
+	p.shells.all = append(p.shells.all, s)
+	p.shells.mu.Unlock()
+	go func() {
+		err := <-finished
+		s.mu.Lock()
+		s.ended = time.Now()
+		switch {
+		case cmd.ProcessState != nil && cmd.ProcessState.ExitCode() >= 0:
+			s.exit = cmd.ProcessState.ExitCode()
+		case err != nil:
+			s.failed = "stopped: " + err.Error()
+		}
+		s.mu.Unlock()
+		done(err)
+		if p.OnShellEnd != nil {
+			view, _ := p.Shell(s.id)
+			p.OnShellEnd(view)
+		}
+	}()
+	return s.id, errDetached
+}
+
+func (p *Project) view(s *shell) ShellView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return ShellView{ID: s.id, Command: s.command, Started: s.started, Ended: s.ended, Running: s.ended.IsZero(), Exit: s.exit, Failed: s.failed, Output: p.secrets.hide(s.out.String()), Origin: s.origin}
+}
+
+// Shells lists this project's shells, the newest last.
+func (p *Project) Shells() []ShellView {
+	p.shells.mu.Lock()
+	all := append([]*shell(nil), p.shells.all...)
+	p.shells.mu.Unlock()
+	views := make([]ShellView, len(all))
+	for i, s := range all {
+		views[i] = p.view(s)
+	}
+	return views
+}
+
+// Shell is one shell by its number.
+func (p *Project) Shell(id int) (ShellView, bool) {
+	for _, v := range p.Shells() {
+		if v.ID == id {
+			return v, true
+		}
+	}
+	return ShellView{}, false
+}
+
+// StopShell stops a shell and everything it started.
+func (p *Project) StopShell(id int) bool {
+	p.shells.mu.Lock()
+	defer p.shells.mu.Unlock()
+	for _, s := range p.shells.all {
+		if s.id == id {
+			s.stop()
+			return true
+		}
+	}
+	return false
+}
+
+// CloseShells stops every shell: Mr. Code leaves nothing running behind him.
+func (p *Project) CloseShells() {
+	p.shells.mu.Lock()
+	all := append([]*shell(nil), p.shells.all...)
+	p.shells.mu.Unlock()
+	for _, s := range all {
+		s.stop()
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for _, s := range all {
+		for time.Now().Before(deadline) {
+			if s.mu.Lock(); !s.ended.IsZero() {
+				s.mu.Unlock()
+				break
+			}
+			s.mu.Unlock()
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// ToBackground moves the commands running in a turn now to the background,
+// and says whether there was one.
+func (p *Project) ToBackground() bool {
+	p.shells.mu.Lock()
+	defer p.shells.mu.Unlock()
+	moved := len(p.shells.detach) > 0
+	for detach := range p.shells.detach {
+		close(detach)
+		delete(p.shells.detach, detach)
+	}
+	return moved
+}
+
+// CommandRunning says whether a command runs in a turn now.
+func (p *Project) CommandRunning() bool {
+	p.shells.mu.Lock()
+	defer p.shells.mu.Unlock()
+	return len(p.shells.detach) > 0
+}
+
+// tailBuffer keeps the newest output: what a server or a deploy says last is
+// what matters.
+type tailBuffer struct {
+	mu  sync.Mutex
+	b   []byte
+	max int
+	cut bool
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.b = append(t.b, p...)
+	if len(t.b) > t.max {
+		t.b = append([]byte(nil), t.b[len(t.b)-t.max:]...)
+		t.cut = true
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	text := strings.ToValidUTF8(string(t.b), "")
+	if t.cut {
+		text = "… (earlier output not kept)\n" + text
+	}
+	return text
+}
+
+func (p *Project) shellOutput(_ context.Context, b json.RawMessage) (agent.ToolResult, error) {
+	var a struct{ ID int }
+	if err := json.Unmarshal(b, &a); err != nil {
+		return agent.ToolResult{}, err
+	}
+	if a.ID == 0 {
+		var lines []string
+		for _, v := range p.Shells() {
+			lines = append(lines, fmt.Sprintf("Shell %d · %s · %s", v.ID, v.Ending(), v.Command))
+		}
+		if len(lines) == 0 {
+			return agent.ToolResult{Content: "No command runs in the background."}, nil
+		}
+		return agent.ToolResult{Content: strings.Join(lines, "\n")}, nil
+	}
+	v, ok := p.Shell(a.ID)
+	if !ok {
+		return agent.ToolResult{Content: fmt.Sprintf("There is no shell %d; shell_output without id lists them.", a.ID), IsError: true}, nil
+	}
+	return agent.ToolResult{Content: fmt.Sprintf("Shell %d · %s · %s\n%s", v.ID, v.Ending(), v.Command, v.Output)}, nil
+}
+
+func (p *Project) stopShell(_ context.Context, b json.RawMessage) (agent.ToolResult, error) {
+	var a struct{ ID int }
+	if err := json.Unmarshal(b, &a); err != nil {
+		return agent.ToolResult{}, err
+	}
+	if !p.StopShell(a.ID) {
+		return agent.ToolResult{Content: fmt.Sprintf("There is no shell %d.", a.ID), IsError: true}, nil
+	}
+	return agent.ToolResult{Content: fmt.Sprintf("Shell %d is stopped.", a.ID)}, nil
+}

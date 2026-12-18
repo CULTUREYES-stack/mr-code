@@ -170,6 +170,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		Content *string
 		Old     *string
 		New     string
+		All     bool
 	}
 	if p.Launch {
 		return agent.ToolResult{Content: "No project is open: this is the home folder, which is never changed as a project. Call open_project with the project's folder first.", IsError: true}, nil
@@ -205,10 +206,18 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	}
 	after := before
 	if args.Old != nil && *args.Old != "" && args.Content == nil {
-		if !before.Exists || strings.Count(string(before.Contents), *args.Old) != 1 {
-			return agent.ToolResult{}, errors.New("old text must match exactly once; read the current file and choose a unique passage")
+		count := 0
+		if before.Exists {
+			count = strings.Count(string(before.Contents), *args.Old)
 		}
-		after.Contents = []byte(strings.Replace(string(before.Contents), *args.Old, args.New, 1))
+		switch {
+		case args.All && count > 0:
+			after.Contents = []byte(strings.ReplaceAll(string(before.Contents), *args.Old, args.New))
+		case count != 1:
+			return agent.ToolResult{}, fmt.Errorf("old text must match exactly once (it matches %d times); read the current file and choose a unique passage, or set all true to replace every one", count)
+		default:
+			after.Contents = []byte(strings.Replace(string(before.Contents), *args.Old, args.New, 1))
+		}
 	} else if args.Content != nil && args.Old == nil {
 		after.Contents = []byte(*args.Content)
 		if !before.Exists {

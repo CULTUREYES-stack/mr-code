@@ -24,6 +24,14 @@ import (
 	"golang.org/x/term"
 )
 
+// headlessRetries is how often a run tries a failing provider again when the
+// network_retries setting is left at 0.
+const headlessRetries = 10
+
+// headlessSilence is how many minutes a run waits on a provider that sends
+// nothing at all, when the silence_minutes setting is left at 0.
+const headlessSilence = 10
+
 func run(args []string) error {
 	var resume, inline, trusted, jsonOut, sessionPicker, doctor bool
 	if len(args) > 1 && args[1] == "uninstall" {
@@ -155,11 +163,8 @@ func run(args []string) error {
 	m.inline = startsInline(inline, m.stateDir)
 	// Auto mode lasts one session; a file left by an older version is removed.
 	_ = os.Remove(filepath.Join(m.stateDir, "auto-mode"))
-	profile := m.startupProvider()
-	carried := carriedProvider != nil && (carriedProvider.Model != "" || carriedProvider.Key != "")
-	if carried {
-		profile = *carriedProvider
-	}
+	_, ownErr := os.Stat(filepath.Join(m.stateDir, "provider.json"))
+	profile, carried := startTeam(m.startupProvider(), ownErr == nil, carriedProvider)
 	carriedProvider = nil
 	m.modelName, m.baseURL, m.apiKey, m.protocol = profile.Model, profile.BaseURL, profile.Key, profile.Protocol
 	m.reviewModel = profile.ReviewModel
@@ -251,6 +256,8 @@ func run(args []string) error {
 	project.HideBrowser = execTask != ""
 	project.KeepsApp = m.keepsApp
 	defer project.CloseBrowser()
+	defer project.CloseShells()
+	project.OnShellEnd = func(v tools.ShellView) { m.streamQueue <- shellEndMsg{v} }
 	project.OnCommandOutput = func(output string) {
 		select {
 		case m.streamQueue <- streamMsg{kind: "output", text: output}:
@@ -266,7 +273,7 @@ func run(args []string) error {
 	project.SandboxImage = sandboxImage
 	// An open plan's tasks show at once, on a fresh start as on a resume.
 	m.refreshBoard(context.Background())
-	allTools := append(project.Tools(), conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }), m.skillTool())
+	allTools := append(project.Tools(), conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }, m.askOwner), m.skillTool())
 	project.SearchReady = func() error {
 		if m.client == nil || !m.client.Searches() {
 			return openai.ErrNoSearch
@@ -377,12 +384,25 @@ func run(args []string) error {
 		// events directly (or drop them) instead of blocking on the channel.
 		m.showBoard = nil
 		project.OnCommandOutput = func(output string) { emit(map[string]interface{}{"type": "output", "text": output}) }
+		project.OnShellEnd = func(v tools.ShellView) {
+			emit(map[string]interface{}{"type": "shell", "id": v.ID, "command": v.Command, "state": v.Ending()})
+		}
 		m.notify = func(text string) {
 			if jsonOut {
 				emit(map[string]interface{}{"type": "mrcode", "text": text})
 			} else {
 				fmt.Fprintln(os.Stderr, "Mr. Code · "+text)
 			}
+		}
+		if agent.Limits.NetworkRetries == 0 {
+			// Nobody presses Esc in a run: a provider that keeps failing
+			// stops it after this many tries, unless the setting says more.
+			agent.Limits.NetworkRetries = headlessRetries
+		}
+		if agent.Limits.SilenceMinutes == 0 {
+			// Nobody sees a reply that hangs in a run either: after this long
+			// with nothing at all from the provider it is tried again.
+			agent.Limits.SilenceMinutes = headlessSilence
 		}
 		instructions, j, err := m.turnInstructions(ctx, nil, true)
 		if err != nil {
@@ -661,7 +681,9 @@ func (m *model) approver(ask askFunc, refused func(action, rule string)) askFunc
 			refused(action, "deny")
 			return false, nil
 		case "allow":
-			return true, nil
+			if !tools.MustAsk(ctx) {
+				return true, nil
+			}
 		}
 		return ask(ctx, action, detail)
 	}

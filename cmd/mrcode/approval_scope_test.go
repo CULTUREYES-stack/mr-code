@@ -181,6 +181,10 @@ func TestIrreversibleStepsAreKnown(t *testing.T) {
 		"Command: git push origin main": true, "Command: rm notes.txt": true, "Command: cd x && /bin/rm -f y": true,
 		"Command: find . -name '*.o' -delete": true, "Command: go test ./...": false, "Command: git status": false,
 		"Command: echo rm": false,
+		// Windows deletes and moves.
+		"Command: Remove-Item -Recurse -Force C:\\Users\\me\\old": true, "Command: Get-ChildItem *.log | Remove-Item": true, "Command: cmd /c del /q build\\*": true, `Command: powershell -Command "Remove-Item -Recurse dist"`: true, "Command: cmd /c dir": false,
+		"Command: del /q build\\*": true, "Command: rd /s /q dist": true, "Command: Move-Item a.txt b.txt": true,
+		"Command: Get-ChildItem": false,
 	} {
 		if got := isIrreversible("run command", "Working directory: /p\n"+detail); got != want {
 			t.Errorf("%q irreversible=%v, want %v", detail, got, want)

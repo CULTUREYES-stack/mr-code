@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -387,14 +388,24 @@ const (
 
 func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var a struct {
-		Query string `json:"query"`
-		Path  string `json:"path"`
+		Query   string `json:"query"`
+		Path    string `json:"path"`
+		Pattern bool   `json:"pattern"`
+		Files   string `json:"files"`
 	}
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
 	}
 	if a.Query == "" {
 		return agent.ToolResult{}, errors.New("query is required")
+	}
+	matches := func(line string) bool { return strings.Contains(strings.ToLower(line), strings.ToLower(a.Query)) }
+	if a.Pattern {
+		re, err := regexp.Compile("(?i)" + a.Query)
+		if err != nil {
+			return agent.ToolResult{Content: "The pattern is not a valid regular expression: " + err.Error(), IsError: true}, nil
+		}
+		matches = re.MatchString
 	}
 	under := ""
 	if a.Path != "" && a.Path != "." {
@@ -423,7 +434,6 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		return agent.ToolResult{}, err
 	}
 	defer root.Close()
-	query := strings.ToLower(a.Query)
 	limit := maxFileBytes()
 	var out []string
 	size, found, filesWith := 0, 0, 0
@@ -438,7 +448,7 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 			more = true
 			break
 		}
-		if isSecret(name) {
+		if isSecret(name) || a.Files != "" && !(globMatch(a.Files, name) || !strings.Contains(a.Files, "/") && globMatch(a.Files, path.Base(name))) {
 			continue
 		}
 		info, err := root.Stat(name)
@@ -451,7 +461,7 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		}
 		hit := false
 		for i, line := range strings.Split(string(data), "\n") {
-			if !strings.Contains(strings.ToLower(line), query) {
+			if !matches(line) {
 				continue
 			}
 			found++
