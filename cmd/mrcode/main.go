@@ -288,7 +288,7 @@ var slashCommands = []slashCommand{
 	{"review", "Ask the model to review the diff with read-only tools"},
 	{"fresh", "Start a fresh context with your note and recent command evidence"},
 	{"handoff", "Export a portable session with its blueprint and command evidence"},
-	{"import", "Open a Mr. Code handoff file in this project"},
+	{"import", "What other agents left here; /import chats brings their chats in"},
 	{"skills", "See the skills, read one, or turn one on for the session"},
 	{"mcp", "Connect MCP servers, see their tools, search the MCP Registry"},
 	{"shells", "See the commands that run in the background, read one, or stop it"},
@@ -455,6 +455,8 @@ type model struct {
 	selfTurns int
 	// chatNotes wait for the chat that started a shell, by its file.
 	chatNotes map[string][]string
+	// recordWarned is the plan text in MRCODE.md the owner was last told about.
+	recordWarned string
 	// waiting holds the messages of this turn the model has not read yet;
 	// hurry is 1 when the owner wants them read before the Coder's task ends.
 	waiting                                                      []string
@@ -752,7 +754,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case mcpResult:
 		m.mcpPending = max(0, m.mcpPending-1)
 		if msg.err != nil {
-			m.mcpNotice("MCP servers", msg.name+" · "+msg.err.Error())
+			body := msg.name + " · " + msg.err.Error()
+			if profile, ok := m.mcpProfileOf(msg.name, discoverMCPHere(m)); ok {
+				body += "\nTo connect: it " + profile.toConnect() + "."
+			}
+			m.mcpNotice("MCP servers", body)
 			return m, nil
 		}
 		var candidates []agent.Tool
@@ -1434,9 +1440,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		// Shift+Tab steps through the permission modes, as in other agents.
 		if msg.Type == tea.KeyShiftTab && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 && !m.showCommands {
-			// Trusted is chosen only from the list: one stray key never
-			// turns all asking off.
-			next := map[string]string{"": "edits", "edits": "auto", "auto": "ask", "trusted": "ask"}[m.permissionMode]
+			next := map[string]string{"": "edits", "edits": "auto", "auto": "trusted", "trusted": "ask"}[m.permissionMode]
 			m.handleAuto([]string{"/permissions", next})
 			return m, nil
 		}

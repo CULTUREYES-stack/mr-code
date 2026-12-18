@@ -93,7 +93,11 @@ func ownRulesText(root string) string {
 		if err != nil || strings.TrimSpace(string(data)) == "" {
 			continue
 		}
-		text := strings.TrimSpace(string(data))
+		rules, _ := tools.SplitRecord(string(data))
+		text := strings.TrimSpace(rules)
+		if text == "" {
+			continue
+		}
 		if limit := instructionsKB << 10; len(text) > limit {
 			text = text[:limit] + "\n[The rest did not fit. Read it with read_file.]"
 		}
@@ -193,8 +197,8 @@ func unusedRuleLines(root, text string) int {
 	return max(0, total)
 }
 
-// rulesEdit reports an edit to a rules file: it always asks the owner, at
-// every permission level and whatever was allowed before.
+// rulesEdit reports an edit to a rules file: it asks the owner at
+// every level below trusted, until the owner allows it.
 func rulesEdit(action, detail string) bool {
 	if normalizeTool(action) != "edit file" {
 		return false

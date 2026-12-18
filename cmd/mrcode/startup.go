@@ -182,10 +182,16 @@ func run(args []string) error {
 	var trustedNow, decided bool
 	trustedNow, decided = m.trustProject()
 	m.projectTrusted = trustedNow
+	level, set := m.savedLevel()
+	m.permissionMode = level
 	if openedSession != "" {
 		name := openedSession
 		openedSession = ""
-		m.permissionMode = openedLevel
+		// A project keeps its own level; a conversation carried into one that
+		// has none keeps the level the owner set in it.
+		if !set {
+			m.permissionMode = openedLevel
+		}
 		if err := m.resume(name); err != nil {
 			return err
 		}
@@ -271,9 +277,10 @@ func run(args []string) error {
 		m.permissionMode = "trusted"
 	}
 	project.SandboxImage = sandboxImage
+	project.Trusted = func() bool { return m.permissionMode == "trusted" }
 	// An open plan's tasks show at once, on a fresh start as on a resume.
 	m.refreshBoard(context.Background())
-	allTools := append(project.Tools(), conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }, m.askOwner), m.skillTool())
+	allTools := append(project.Tools(), conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }, m.askOwner), importedChatTool(m.stateDir), m.skillTool())
 	project.SearchReady = func() error {
 		if m.client == nil || !m.client.Searches() {
 			return openai.ErrNoSearch
@@ -649,7 +656,7 @@ func run(args []string) error {
 		if m.launch {
 			_ = writeState(lastProjectFile(), []byte(m.nextProject), false)
 		}
-		return projectSwitch{path: m.nextProject, session: m.openSession, level: m.permissionMode, waits: m.openWaits, provider: providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol,
+		return projectSwitch{path: m.nextProject, session: m.openSession, level: carriedLevel(m.launch, m.permissionMode), waits: m.openWaits, provider: providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol,
 			ReviewModel: m.reviewModel, Judges: strings.Join(m.judgeModels, "\n"), CoderModel: m.coderModel, Specialists: m.specialists}}
 	}
 	return err
@@ -667,7 +674,7 @@ func (m *model) approver(ask askFunc, refused func(action, rule string)) askFunc
 		}
 		// Every gated step but a command (edits, web pages, MCP) passes the
 		// owner's before hook here; commands pass it where they run.
-		if normalizeTool(action) != normalizeTool("run command") {
+		if kind := normalizeTool(action); kind != normalizeTool("run command") && kind != outsideSandbox {
 			if ok, said := m.runHook("before", action, detail, ""); !ok {
 				if m.notify != nil {
 					m.notify("Your before hook stopped " + action + ": " + strings.TrimSpace(said))
@@ -734,4 +741,14 @@ func initialMouseOn(stateDir string) bool {
 		return strings.TrimSpace(string(data)) == "on"
 	}
 	return true
+}
+
+// carriedLevel is the level that goes along to the project opened next: only
+// a conversation started in the home folder takes its level with it; between
+// projects, each keeps its own.
+func carriedLevel(launch bool, level string) string {
+	if launch {
+		return level
+	}
+	return ""
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -43,6 +44,8 @@ type mcpEntry struct {
 	// start it; everywhere means it starts in every project.
 	group             string
 	saved, everywhere bool
+	// needs says what connecting it takes, for one not connected.
+	needs string
 }
 
 // The headings of the server list, in order; plugin servers follow "found".
@@ -73,6 +76,12 @@ func (m *model) mcpEntries() ([]mcpEntry, error) {
 		}
 		if entry.everywhere {
 			entry.detail += " · starts in every project"
+		}
+		if !entry.connected {
+			if profile, ok := m.mcpProfileOf(entry.name, discovered); ok {
+				entry.needs = profile.toConnect()
+				entry.detail += " · " + entry.needs
+			}
 		}
 		entries = append(entries, entry)
 	}
@@ -182,7 +191,7 @@ func (m *model) mcpServerMenu(entry mcpEntry) {
 		)
 	} else {
 		items = append(items,
-			menuItem{label: "Connect", detail: "a sign-in opens in the browser when the server asks for one", pick: runChoice("/mcp connect " + name)},
+			menuItem{label: "Connect", detail: cmp.Or(entry.needs, "a sign-in opens in the browser when the server asks for one"), pick: runChoice("/mcp connect " + name)},
 			menuItem{label: "Show what it runs", detail: "the program or address, and where it was found", pick: runChoice("/mcp show " + name)},
 		)
 		if entry.auth {

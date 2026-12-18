@@ -102,10 +102,10 @@ func TestTheFileCardOffersEveryAnswer(t *testing.T) {
 	m := testModel()
 	m.stateDir, m.root = t.TempDir(), t.TempDir()
 	m.width, m.height = 100, 40
-	m.permissionMode = "trusted"
+	m.permissionMode = "auto"
 	detail := "Path: src/turn.ts\nTask 4 (Voice) does not list this in the approved plan. A yes adds it to the task."
 	if got := m.decide(scopeAction, detail); got != "ask" {
-		t.Fatalf("trusted level: %s", got)
+		t.Fatalf("auto level: %s", got)
 	}
 	open := func() chan bool {
 		rules, name := ruleScope(scopeAction, detail)

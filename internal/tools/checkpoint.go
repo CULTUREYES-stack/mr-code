@@ -404,6 +404,9 @@ type stepFile struct {
 	// only the executable bit is known.
 	exact bool
 	note  string
+	// record marks MRCODE.md: undo works on its rules and keeps Mr. Code's
+	// record as it is now.
+	record bool
 }
 
 // stepFiles are the files a step changed, as undo (or redo) would put them.
@@ -450,6 +453,13 @@ func (p *Project) stepFiles(ctx context.Context, step checkpointStep, redo bool)
 			f.exact, f.restored.Mode, f.expected.Mode = true, modes[0], modes[1]
 		} else if f.restored.Exists {
 			f.restored.Mode = p.cautiousMode(rel, f.restored.Mode)
+		}
+		if IsRecordFile(rel) {
+			f.record = true
+			f.expected.Contents, f.restored.Contents = rulesOnly(f.expected.Contents), rulesOnly(f.restored.Contents)
+			if f.expected.Exists == f.restored.Exists && bytes.Equal(f.expected.Contents, f.restored.Contents) {
+				continue // only the record changed: nothing of the owner's to undo
+			}
 		}
 		files = append(files, f)
 	}
@@ -506,7 +516,19 @@ func (p *Project) sameFile(f stepFile) bool {
 		return false
 	}
 	data, err := root.ReadFile(rel)
+	if f.record {
+		data = rulesOnly(data)
+	}
 	return err == nil && bytes.Equal(data, want.Contents)
+}
+
+// rulesOnly is the owner's part of MRCODE.md, without Mr. Code's record.
+func rulesOnly(data []byte) []byte {
+	rules, _ := SplitRecord(string(data))
+	if rules = strings.TrimRight(rules, "\r\n"); rules == "" {
+		return nil
+	}
+	return []byte(rules + "\n")
 }
 
 // latestStep is the step /undo (or /redo) acts on.
@@ -625,6 +647,22 @@ func (p *Project) putBack(f stepFile) error {
 	}
 	defer root.Close()
 	rel := filepath.FromSlash(f.path)
+	if f.record {
+		// The rules go back; the record stays as Mr. Code keeps it now.
+		data, _ := root.ReadFile(rel)
+		if _, record := SplitRecord(string(data)); record != "" {
+			contents := record + "\n"
+			if rules := f.restored.Contents; len(rules) > 0 {
+				contents = string(rules) + "\n" + contents
+			}
+			restored := f.restored
+			restored.Contents, restored.Exists = []byte(contents), true
+			if restored.Mode == 0 {
+				restored.Mode = 0o644
+			}
+			f.restored = restored
+		}
+	}
 	if !f.restored.Exists {
 		return root.Remove(rel)
 	}

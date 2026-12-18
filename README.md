@@ -24,7 +24,17 @@
 - **Passing every test is not the end.** If you add advisors, they read the whole finished work against what you asked for, and anything that differs from your plan comes back as a task to mend before it is called finished.
 - **Your browser, under his own name.** Mr. Code uses websites in his own browser, or in your Chrome, Edge or Brave, where you are already signed in. The first time, he offers his extension: his name on the browser's bar and his own tab group. He still asks you before each site.
 - **Long jobs in the background.** A server, a deploy or a long build runs on its own while you keep talking. When it ends, he follows up.
-- **Bring your tools.** Use the skills, plugins and MCP servers you already have.
+- **Bring your tools.** Use the skills, plugins and MCP servers you already have. Each server not yet connected says what it needs: a sign-in, a key, or a program to install.
+- **Bring your chats too.** `/import chats` brings in your whole chats from Claude Code, Codex and OpenCode for the same folder, so you never say it all again. One recap gathers what was decided, what was built, what is still open, and the small things people forget. They stay private on your computer, with keys hidden.
+- **One record for each project.** `MRCODE.md` holds your rules on top and, below them, his record: the approved plan, notes and a dated log of each step. Rules for every project stay in your own `INSTRUCTIONS.md`. The two never mix.
+- **Finished means a person can use it.** For something new, the design includes a live test as a user: how a real person gets it, their whole way through it, and what it needs to be published. The plan ends with that test, and anything found at the end comes to you as a ready fix, not a note.
+- **Your permissions, kept.** Set a project to trusted and every step there goes ahead, and it stays that way when you come back. Below trusted, an "always" you give holds.
+
+## A true story
+
+The test was failing, and the model wanted it gone. While building a real voice app, the model could not make one test pass, so it asked to set the test aside and let the check go through. Mr. Code did not let that happen on the model's word: he asked the advisor first. The advisor said no. The owner approved an honest new plan instead, and the test stayed.
+
+Later in the same app, all 13 tasks passed their final proof, and Mr. Code still did not stop. His advisors read the finished app, he checked what they found in the code himself, and he proposed two more tasks to mend four misleading messages, such as a refused microphone shown to the person as "that was too short". Both passed. Misleading messages are behind many of the bugs nobody sees coming.
 
 ## Install or update
 
@@ -75,6 +85,7 @@ Mr. Code is free to use for noncommercial work. Model providers bill you separat
 | Take back the last change | `/undo` |
 | Come back to your chat later | `mrcode -c` |
 | Use requirements you already wrote | `/lock` with `REQUIREMENTS.md`, `DESIGN.md` and `TASKS.md` |
+| Bring your chats from other agents | `/import chats` |
 | Get a second opinion on the changes | `/review` |
 | Exit | `/quit` |
 

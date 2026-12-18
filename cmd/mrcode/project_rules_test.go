@@ -54,7 +54,7 @@ func TestPlanRulesMustBeQuotedExactly(t *testing.T) {
 	}
 }
 
-// Changing a rules file asks the owner at every level.
+// Changing a rules file asks the owner below trusted.
 func TestRulesFileEditsAlwaysAsk(t *testing.T) {
 	m := testModel()
 	for _, mode := range []string{"", "edits", "auto"} {
@@ -88,7 +88,7 @@ func TestRulesNoteSaysWhatChangedSinceTheLastPlan(t *testing.T) {
 }
 
 // An untrusted project's rules files stay unread, so a plan is not asked to
-// quote them; changing .mrcodeignore asks at every level.
+// quote them; changing .mrcodeignore asks below trusted.
 func TestUntrustedProjectsAndTheIgnoreFile(t *testing.T) {
 	m := testModel()
 	m.root, m.stateDir = rulesProject(t), t.TempDir()
@@ -97,9 +97,9 @@ func TestUntrustedProjectsAndTheIgnoreFile(t *testing.T) {
 	if _, _, err := m.proposedBlueprint(draft, true); err != nil && strings.Contains(err.Error(), "Project rules") {
 		t.Fatalf("an untrusted project asked for rule quotes: %v", err)
 	}
-	m.permissionMode = "trusted"
+	m.permissionMode = "auto"
 	if got := m.decide("Edit file", "Path: .mrcodeignore\nBefore: 1 bytes · After: 0 bytes"); got != "ask" {
-		t.Errorf("an edit to .mrcodeignore in trusted = %s", got)
+		t.Errorf("an edit to .mrcodeignore below trusted = %s", got)
 	}
 }
 

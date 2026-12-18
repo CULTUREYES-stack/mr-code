@@ -332,8 +332,10 @@ func TestHandoffTransfersContextWithoutApplyingFiles(t *testing.T) {
 	if _, err := to.importHandoff(files[0]); err != nil {
 		t.Fatal(err)
 	}
+	// The plan comes with its record in MRCODE.md; no other file is written.
 	root, err := os.ReadDir(to.root)
-	if err != nil || len(root) != 0 || len(to.messages) != 3 || !to.blueprintLocked {
+	record, _ := os.ReadFile(filepath.Join(to.root, tools.OwnRules))
+	if err != nil || len(root) != 1 || !strings.HasPrefix(string(record), tools.RecordStart) || len(to.messages) != 3 || !to.blueprintLocked {
 		t.Fatalf("unexpected import state: %v %v %+v", root, err, to.messages)
 	}
 	if err := writeState(filepath.Join(to.stateDir, "blueprint.md"), []byte("other decisions"), false); err != nil {

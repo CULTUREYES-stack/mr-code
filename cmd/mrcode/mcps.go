@@ -343,7 +343,7 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		} else if endpoint, err := url.Parse(profile.URL); err == nil && endpoint.Hostname() != "" {
 			destination = "Remote origin: " + endpoint.Scheme + "://" + endpoint.Host
 		}
-		m.mcpNotice("MCP server · "+name, destination+"\nSource: "+source)
+		m.mcpNotice("MCP server · "+name, destination+"\nSource: "+source+"\nTo connect: it "+profile.toConnect())
 		return nil
 	case (parts[1] == "everywhere" || parts[1] == "here") && len(parts) == 3:
 		shared, ok := sharedMCP()[name]
@@ -1069,4 +1069,72 @@ func (m *model) shareMCP(name string, profile mcpProfile) {
 	if err := saveSharedMCP(name, profile); err != nil {
 		logEvent("mcp", "not saved for other projects", err)
 	}
+}
+
+// toConnect says in plain words what connecting a server needs and what is
+// still missing on this computer. It reads only whether a setting is there,
+// never its value.
+func (p mcpProfile) toConnect() string {
+	var missing []string
+	need := func(key string) {
+		if _, ok := os.LookupEnv(key); !ok && !slices.Contains(missing, key) {
+			missing = append(missing, key)
+		}
+	}
+	for _, key := range p.Needs {
+		if key, optional := strings.CutSuffix(key, "?"); !optional {
+			need(key)
+		}
+	}
+	for _, value := range p.Env {
+		for _, found := range envReference.FindAllStringSubmatch(value, -1) {
+			need(found[1])
+		}
+	}
+	var says string
+	switch {
+	case p.URL != "" && p.TokenEnv != "":
+		need(p.TokenEnv)
+		says = "needs your key for it in " + p.TokenEnv
+	case p.URL != "":
+		says = "signs in through your browser when you connect; no key"
+	case len(p.Command) > 0:
+		says = "runs " + filepath.Base(p.Command[0]) + " on this computer"
+		if _, err := exec.LookPath(p.Command[0]); err != nil {
+			return says + ", which is not installed here: install it first, then connect"
+		}
+	}
+	if len(missing) > 0 {
+		return says + "; set " + strings.Join(missing, ", ") + " in your environment first (not set yet), then connect"
+	}
+	return says
+}
+
+// envReference finds ${NAME} in a server's settings.
+var envReference = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// mcpProfileOf finds how a server not yet connected would start: saved here,
+// saved for every project, found on this computer, or a known one.
+func (m *model) mcpProfileOf(name string, discovered map[string]discoveredMCP) (mcpProfile, bool) {
+	var profile mcpProfile
+	if data, err := os.ReadFile(filepath.Join(m.stateDir, "mcps", name+".json")); err == nil && len(data) <= 64<<10 && json.Unmarshal(data, &profile) == nil {
+		return profile, true
+	}
+	if shared, ok := sharedMCP()[name]; ok {
+		return shared, true
+	}
+	if server, ok := discovered[name]; ok {
+		return server.mcpProfile, true
+	}
+	if preset, ok := presetMCP(name); ok {
+		return preset.mcpProfile, true
+	}
+	return mcpProfile{}, false
+}
+
+// discoverMCPHere is every server found on this computer for this project.
+func discoverMCPHere(m *model) map[string]discoveredMCP {
+	home, _ := os.UserHomeDir()
+	configDir, _ := os.UserConfigDir()
+	return discoverMCP(m.root, home, configDir)
 }

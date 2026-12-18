@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strings"
 )
 
 // One fingerprint answers one question for every caller: has anything in the
@@ -75,6 +76,9 @@ func (p *Project) fingerprint(ctx context.Context) (string, map[string]string, e
 			continue
 		}
 		sum, err := fileSum(ctx, root, name)
+		if IsRecordFile(name) {
+			sum, err = recordSum(ctx, root, name)
+		}
 		if err != nil {
 			return "", nil, err
 		}
@@ -126,6 +130,26 @@ func fileSum(ctx context.Context, root *os.Root, name string) (string, error) {
 		return "", fmt.Errorf("%s changed while it was being read", name)
 	}
 	return fmt.Sprintf("%o:%x", info.Mode().Perm(), h.Sum(nil)), nil
+}
+
+// recordSum is the root MRCODE.md's sum without Mr. Code's record, so writing
+// the record never changes the project's state: proof and undo stay as they were.
+func recordSum(ctx context.Context, root *os.Root, name string) (string, error) {
+	data, err := root.ReadFile(name)
+	if err != nil {
+		return fileSum(ctx, root, name)
+	}
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return fileSum(ctx, root, name)
+	}
+	rules, _ := SplitRecord(string(data))
+	if strings.TrimSpace(rules) == "" {
+		// Only the record: to the project, as if the file were not there.
+		return "", nil
+	}
+	// The blank lines that set the record apart are the record's, not the rules'.
+	return fmt.Sprintf("%o:%x", info.Mode().Perm(), sha256.Sum256([]byte(strings.TrimRight(rules, "\r\n")))), nil
 }
 
 type workspaceReader struct {

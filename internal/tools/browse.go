@@ -23,8 +23,8 @@ const (
 	// own browser. Opening and reading a page asks as the web does.
 	UseSiteAction = "Use a website"
 	// OwnerBrowserAction asks before a site is opened or used in the owner's
-	// own browser, where they are signed in. It is asked at every permission
-	// level until the owner's own rule covers the site.
+	// own browser, where they are signed in. It is asked below trusted
+	// until the owner's own rule covers the site.
 	OwnerBrowserAction = "Use your own browser"
 	// OpenTabs names, on that card, the tabs the owner has open.
 	OpenTabs = "The titles of your open tabs"

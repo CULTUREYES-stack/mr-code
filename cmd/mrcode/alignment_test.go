@@ -12,6 +12,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -32,7 +33,7 @@ func everyToolName(t *testing.T) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all := append(project.Tools(), conversationSearchTool(nil, m.stateDir, func() string { return "" }, nil), m.skillTool(),
+	all := append(project.Tools(), conversationSearchTool(nil, m.stateDir, func() string { return "" }, nil), importedChatTool(m.stateDir), m.skillTool(),
 		m.proposePlanTool(func(int) {}), m.startWorkTool(func() {}, func() {}), m.keepNoteTool(),
 		m.proposeBeginTools(nil, nil)[0], m.proposeBeginTools(nil, nil)[1],
 		openProjectTool(t.TempDir(), t.TempDir(), nil, func(string, bool) {}))
@@ -49,12 +50,18 @@ func everyToolName(t *testing.T) []string {
 	}
 	// Offered only where a language server is installed.
 	add("code_navigation")
-	source, err := os.ReadFile("orchestra.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, match := range regexp.MustCompile(`orchestraTool\("([a-z_]+)"`).FindAllStringSubmatch(string(source), -1) {
-		add(match[1])
+	files, _ := filepath.Glob("*.go")
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		source, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range regexp.MustCompile(`orchestraTool\("([a-z_]+)"`).FindAllStringSubmatch(string(source), -1) {
+			add(match[1])
+		}
 	}
 	sort.Strings(names)
 	return names

@@ -21,16 +21,16 @@ You can do everything in plain words. These are the places to look when you want
 
 `/mode` is how you talk to Mr. Code: **Guided** talks an idea through first; **Developer** (the default) does small orders right away and makes a plan first for something to build.
 
-`/permissions` is what Mr. Code may do without asking you, for this session:
+`/permissions` is what Mr. Code may do without asking you in this project. It stays set when you come back to the project or resume one of its chats:
 
 | Level | Goes ahead by itself | Still asks you |
 | --- | --- | --- |
 | Ask each time (the default) | reading the project | file changes, commands, the web, other folders |
 | Allow file changes | file changes in the project | commands, the web, other folders |
 | Allow everything that can be undone | file changes in the project, the web, reading another folder, most commands | a push, a deletion, a publish, a change in another folder, using a website, a file the open plan has not finished, connected tools (MCP) |
-| Trusted | every step | a change to a rules file, weaker tests, a file the current task does not list, going without a study, another agent's private chats, your own browser, this computer's screen and mouse, a command outside the sandbox |
+| Trusted | every step, and commands run with your whole account, outside the sandbox | nothing |
 
-A change to a rules file, weaker tests, a file the current task does not list, skipping the study of something new, reading another agent's private chats, your own browser, this computer's screen and mouse, and a command outside the sandbox ask you at every level, and your "never allow" rules always refuse. Shift+Tab steps through the first three levels; Trusted is chosen only from the list. Any level other than the first shows beside the name at the top: **EDITS**, **AUTO** (everything that can be undone) or **TRUSTED**.
+Below Trusted, a change to a rules file, weaker tests, a file the current task does not list, skipping the study of something new, reading another agent's private chats, your own browser, this computer's screen and mouse, and a command outside the sandbox ask you, until you allow them for the session or always. Your "never allow" rules refuse at every level. Shift+Tab steps through the levels. Any level other than the first shows beside the name at the top: **EDITS**, **AUTO** (everything that can be undone) or **TRUSTED**.
 
 ### How something new begins
 
@@ -38,8 +38,8 @@ Before anything is planned, Mr. Code makes sure it understood you:
 
 1. **It says back what it understood**, and asks the few questions that would change it. You talk as long as you like.
 2. **The study.** The people who will use it, what hurts them today and how each pain can be solved, similar products, what the services you use already give (so nothing is built twice), and today's versions, looked up and not remembered. It opens in its card: go on to the design, go straight to the plan, or keep talking.
-3. **The map and design.** Each person's way through, every screen with its states, the languages, the look, and how you will see it running. It opens in its card.
-4. **The plan**, which has to name every screen you approved, or say why it is left out.
+3. **The map and design.** Each person's way through, every screen with its states and the words people read there, the languages, the look, how you will see it running, and the **live test as a user**: how a real person gets the finished product, their whole way through it, what must be ready to publish it, and what only you can do (an account, a key, a store listing). It opens in its card.
+4. **The plan**, which has to name every screen you approved, or say why it is left out. When you approved a design, its last task is the live test as a user: it serves every requirement and its check runs the finished product the way a person gets and uses it. A plan without it is sent back before you see it.
 
 What you approve stays with every step until the work closes. `/plan study` and `/plan design` show it again. The next piece of work begins from it and corrects what changed.
 
@@ -83,7 +83,9 @@ When something needs a key, Mr. Code opens a card that says what it connects and
 
 ### Your project's rules
 
-`MRCODE.md` in the project's folder holds its rules. Mr. Code follows it in every step and changes it only after your yes. Tell it a rule in your own words and it offers to write it there. `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` belong to other agents: they are read as notes, and a plan quotes the ones you agree to. `/instructions` shows them all.
+`MRCODE.md` in the project's folder holds its rules. Mr. Code follows it in every step and changes it only after your yes. Tell it a rule in your own words and it offers to write it there. A rule for every project goes instead in your own `INSTRUCTIONS.md`, in Mr. Code's folder on your computer; Mr. Code offers that too, and never mixes the two.
+
+Below your rules, Mr. Code keeps the project's record in the same file: the approved plan, notes worth keeping, and a dated log (plan approved, each task proven, plan changed or closed). He writes it himself, between two marked lines; the model cannot edit it, and the plan written there changes only when you approve a new one. Writing the record never counts as a change to your project's files, and `/undo` puts back your rules while the record stays. `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` belong to other agents: they are read as notes, and a plan quotes the ones you agree to. `/instructions` shows them all.
 
 ### Answering an approval
 
@@ -111,6 +113,10 @@ Mr. Code searches the web through your model provider when it is OpenRouter, Ope
 - `/undo` and `/redo` preview the latest step that changed files (an edit, a command or a git step), with the files it puts back, then ask ("Undo it" or "Keep the files as they are"). A file you changed by hand since is left as it is and named. Checkpoints are kept in Mr. Code's own store, never in the project's git, and work in folders without git; private files are not kept, and files over `checkpoint_file_mb` are named. `/rewind` also clears the undo history; `/doctor` shows its size. `/rewind chat` forks the conversation at its last prompt.
 - `/proof` shows actual command exit status. When a Git workspace can be fingerprinted, it marks whether a successful command ran on the current tracked and unignored files. Check the command and what it covers before relying on the result. `/review` uses the same project diff as `/diff` and reads the recorded command results.
 - `/fresh <note>` starts a new context with your note and recent command evidence. `/handoff` exports the conversation, tool results, blueprint, and project diff to a local file. `/import <file>` restores the conversation without applying source changes. Review a handoff before sharing it because it can contain source and command output.
+
+### Chats from other agents
+
+`/import chats` lists the chats Claude Code, Codex and OpenCode kept for this same folder. Pick one, or import them all. Each comes in whole: what you said and what the agent answered, with each tool it used named on its own line (tool outputs and hidden thinking stay out), and keys hidden. They are kept in Mr. Code's store on this computer, apart from your own chats, and never in the project's files. The model reads them when the work refers to what was said there, and searching the conversation looks in them too. Importing a chat again replaces it, so nothing is there twice. **Recap the imported chats** asks the model for one recap of them all (it costs a model reply; the list shows how much there is to read), and the recap stays in your chat.
 - Use the mouse wheel or Page Up and Page Down to read earlier output while a response streams. Scroll back to the bottom or press Ctrl+L to follow new output. Ctrl+O unfolds tool output or a long message to or from an advisor, and Esc folds it again without stopping the work. Launch with `--inline` for native terminal scrollback.
 - When a conversation outgrows the model's room, Mr. Code writes a running summary of your requests, decisions and findings; `/compact` writes it now, and words after it say what to keep (`/compact keep the API decisions`). Every message stays saved and searchable, and the blueprint is always sent whole.
 - Use `/context` for the model, workspace, and context summary, `/permissions` to choose what may go ahead without asking, and `/model` to choose a provider and model.
@@ -175,11 +181,11 @@ Use `/plan <idea>` to begin a blueprint in the terminal: the study and the desig
 
 `/lock` snapshots `REQUIREMENTS.md`, `DESIGN.md`, and `TASKS.md`. For a single file, use `/lock path/to/blueprint.md`. `/review` uses the configured review model on the active provider. Use `/model review default` to use your coding model for both. Switching provider endpoints or protocols clears the review selection.
 
-`/work` uses the locked tasks, scopes, and checks to drive the whole project. If an attempt fails, Mr. Code changes its instructions using the recorded result. It finishes when every check passes on the current files; it then goes over the whole result and gives you a closing report: what you have and how to open it, what nobody has tried, what waits for you, and the next step. If that look finds anything in your approved plan that is missing or different, however small, it is not left in the report as a gap: the plan stays open and a card shows the task that mends it. Approve it and everything built stays built, or type `/close` to leave the work as it is. What was never in the plan comes as a suggested fix, and you decide. Warnings that belong to no task are kept until then and shown in `/proof`. Each task gets two tries; a task that still fails is set aside and the work moves on, and the final proof runs every check together, so the whole project, not one task, decides when the plan is proven. Use `/stop` or Esc to pause and `/work` to continue. Chat requests that make changes use the same rules.
+`/work` uses the locked tasks, scopes, and checks to drive the whole project. If an attempt fails, Mr. Code changes its instructions using the recorded result. It finishes when every check passes on the current files; it then goes over the whole result and gives you a closing report: what you have and how to open it, what nobody has tried, what waits for you, and the next step. If that look finds anything in your approved plan that is missing or different, however small, it is not left in the report as a gap: the plan stays open and a card shows the task that mends it. Approve it and everything built stays built, or type `/close` to leave the work as it is. When the design had a live test as a user, that look walks it on the finished product. Anything else found that would stop, mislead or cost someone, or keep it from being published, is not only described: it is prepared in that same card as tasks with their checks, marked as beyond the approved plan, and your yes decides. Warnings that belong to no task are kept until then and shown in `/proof`. Each task gets two tries; a task that still fails is set aside and the work moves on, and the final proof runs every check together, so the whole project, not one task, decides when the plan is proven. Use `/stop` or Esc to pause and `/work` to continue. Chat requests that make changes use the same rules.
 
 Run `/work <objective>` to start the job, or `/work` to resume it with the same objective. Mr. Code carries the verified progress and the next unmet check into each model turn. Shell and edit approvals still apply. If the model stops advancing a job, Mr. Code tries a different step and leaves the job open if it cannot make progress.
 
-When a task's own check passes, Mr. Code compares the project's tests with how they were when the task started (Go, Python, JavaScript/TypeScript, Rust, Java, Ruby): a removed test, a new skip or focus marker, a removed assertion or a new mock opens a card at every permission level, trusted included. Accept keeps the tests as they are; Send back returns the task to the model with the finding, and the task is not built. A test moved to another file or split in two is not a loss.
+When a task's own check passes, Mr. Code compares the project's tests with how they were when the task started (Go, Python, JavaScript/TypeScript, Rust, Java, Ruby): a removed test, a new skip or focus marker, a removed assertion or a new mock opens a card at every level below trusted. Accept keeps the tests as they are; Send back returns the task to the model with the finding, and the task is not built. A test moved to another file or split in two is not a loss.
 
 Use `/proof` for the checks and recorded command results. The same records apply across conversations. A passing result only counts for the workspace it verified. A later failure or tracked or unignored change can reopen the job. Use commands that cover the real user workflow, since the score measures the checks you defined.
 
@@ -191,7 +197,7 @@ Each approval is a numbered list: 1 allows once, 2 allows the same kind of step 
 
 ## One task from the command line
 
-`mrcode run "task"` (also `-p "task"`) runs one task without opening the window and prints the result. `--json` prints JSON lines, `--trusted` lets every step go ahead for that run, `-C FOLDER` chooses the project, and `@shot.png` in the task attaches a picture. Nothing can ask you there, so a step that needs your answer stops the run and says how to decide it. The run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, and 4 when a plan waits for your approval, just drafted or from before.
+`mrcode run "task"` (also `-p "task"`) runs one task without opening the window and prints the result. `--json` prints JSON lines, `--trusted` lets every step go ahead for that run, commands included outside the sandbox, `-C FOLDER` chooses the project, and `@shot.png` in the task attaches a picture. Nothing can ask you there, so a step that needs your answer stops the run and says how to decide it. The run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, and 4 when a plan waits for your approval, just drafted or from before.
 
 ## Private files
 
@@ -223,7 +229,7 @@ Every command that offers a choice opens a list when you type it alone, the same
 
 With `NO_COLOR` set in your terminal, Mr. Code draws no color; the marks, the words, bold text and the cursor stay.
 
-Permissions for a session are a list too (`/permissions`): ask each time; allow file changes; allow everything that can be undone (a push, a deletion, a publish and connected MCP tools still ask); or trusted, where every step goes ahead. Shift+Tab steps through the first three; trusted is chosen only from the list. At every level, trusted included, your "never allow" rules refuse, and a change to a rules file and weaker tests still ask you. In an approval, besides "allow once" and "always allow in this project", "allow for this session" holds until Mr. Code closes and is never saved. To decide a command before the work asks, open `/permissions` → Commands: each listed command (git, npm, pnpm, yarn, pip, pytest, go, cargo, make, docker and the usual file commands) shows what Mr. Code does now, and picking it offers ask each time, always allow, or never allow. Type a command that is not listed to add it. A command that cannot be undone, such as `rm` or `git push`, is marked when you allow it always.
+Permissions for a project are a list too (`/permissions`): ask each time; allow file changes; allow everything that can be undone (a push, a deletion, a publish and connected MCP tools still ask); or trusted, where every step goes ahead and commands run outside the sandbox. Shift+Tab steps through them. At every level your "never allow" rules refuse, and what you allowed always, or for the session, goes ahead. In an approval, besides "allow once" and "always allow in this project", "allow for this session" holds until Mr. Code closes and is never saved. To decide a command before the work asks, open `/permissions` → Commands: each listed command (git, npm, pnpm, yarn, pip, pytest, go, cargo, make, docker and the usual file commands) shows what Mr. Code does now, and picking it offers ask each time, always allow, or never allow. Type a command that is not listed to add it. A command that cannot be undone, such as `rm` or `git push`, is marked when you allow it always.
 
 `mrcode --sandbox-image=IMAGE` runs the model's commands and a plan's checks in a Linux Docker image that is already on this computer; on Windows this is the sandbox, and it needs Docker Desktop. Only the project is mounted, git's hooks and settings and the rules files are read-only there, the files `.mrcodeignore` names are hidden, and there is no network: a command that asks for the network is refused, so a check that downloads something needs the image to hold it already. If Docker is not available, the command does not run.
 
@@ -233,7 +239,7 @@ Put an executable script at `.mrcode/hooks/before` or `.mrcode/hooks/after` in a
 
 ## Notes for a project
 
-`/memory add <note>` saves a note for this project on this computer, outside the project's files. The model reads your notes every turn. `/memory` shows them.
+`/memory add <note>` saves a note in the record of the project's `MRCODE.md`. The model reads your notes every turn. `/memory` shows them.
 
 ## Plugins
 
@@ -247,7 +253,7 @@ From a plugin Mr. Code uses its skills (they join `/skills` and the list the mod
 
 Open `/skills` for your skills, grouped by where they are and what their plugin is for; typing searches all of them. In `/skills`, `/plugins` and `/mcp` a green ● is connected or on, ◆ is installed or saved, ○ is not connected yet. Pick a skill to turn it on for the session or read it. A skill can name files beside its `SKILL.md` (scripts, references); the model reads them through the same skill. The model also finds skills itself: it gets the list each turn (up to the `skills_kb` setting) and can search the rest. To add a skill from [NVIDIA](https://github.com/NVIDIA/skills) or another GitHub repository, place its whole folder, including `SKILL.md` and any supporting files, under your project’s `.agents/skills/` or your home directory’s `.agents/skills/`. Open `/skills` again to see it. Discovery also includes existing `.github/skills` project directories and supported device install paths. Use `project` for the root file and `/skills off` to clear the active skill.
 
-Open `/mcp` for a list of saved servers and servers found in supported project and device configs, including Codex, Claude Code, Cursor, VS Code, Copilot CLI, OpenCode and installed plugins. Pick a server to connect it, sign in, see its tools (each on or off), resources and prompts, or disconnect it. The list also starts a search of the MCP Registry and adds a server you run yourself. Discovery only reads configuration.
+Open `/mcp` for a list of saved servers and servers found in supported project and device configs, including Codex, Claude Code, Cursor, VS Code, Copilot CLI, OpenCode and installed plugins. Each server not connected yet says what connecting it takes on this computer: a sign-in in your browser, a key and the name of the setting it is read from (and whether that setting is there yet), or a program and whether it is installed. A failed connect says the same, so you know the next step. Pick a server to connect it, sign in, see its tools (each on or off), resources and prompts, or disconnect it. The list also starts a search of the MCP Registry and adds a server you run yourself. Discovery only reads configuration.
 
 You can browse and inspect skills and servers while the model is working. A skill you activate during a turn is available from the next turn; a server you connect is there from the next step.
 
@@ -289,11 +295,11 @@ When the work needs a site where you are already signed in, Mr. Code can work in
 - The first time in a session that Mr. Code goes into your browser without his extension, he offers it. Say yes and he puts it in a folder and opens the browser's extensions page. There, switch on **Developer mode**, press **Load unpacked** and choose that folder.
 - With the **Mr. Code extension** added to the browser, Mr. Code comes in under his own name. The browser's bar names him, the tabs he opens sit in his own cyan **Mr. Code** group, and the browser asks nothing more. Press **Cancel** on that bar and he lets go of your browser at once. He asks you before he uses it again.
 - Without the extension, you switch it on once: Mr. Code opens `chrome://inspect/#remote-debugging`, and you tick **Allow remote debugging for this browser instance**. The browser then asks you each time Mr. Code comes in.
-- Each website asks you at every permission level, until you answer "this session" or "always" for it.
+- Each website asks you at every level below trusted, until you answer "this session" or "always" for it.
 
 ## This computer
 
-Mr. Code can see your screen and use any app with the mouse and the keyboard. It asks first, at every permission level; "this session" or "always" covers the next times. It gets a picture of the screen, and the buttons, fields and texts of the app in front as words, so a model that reads no pictures can work too. An app that draws its own pictures, such as a game, needs a model that reads them. The picture goes to your model with everything that is open on the screen, so close what it should not see. What a password field holds is never read. A website is read in full by the browser above, not here.
+Mr. Code can see your screen and use any app with the mouse and the keyboard. It asks first at every level below trusted; "this session" or "always" covers the next times. It gets a picture of the screen, and the buttons, fields and texts of the app in front as words, so a model that reads no pictures can work too. An app that draws its own pictures, such as a game, needs a model that reads them. The picture goes to your model with everything that is open on the screen, so close what it should not see. What a password field holds is never read. A website is read in full by the browser above, not here.
 
 With more than one screen, it looks at the main one, and at another when the work needs it.
 
@@ -360,7 +366,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/review` | Ask the model to review the diff with read-only tools |
 | `/fresh` | Start a fresh context with your note and recent command evidence |
 | `/handoff` | Export a portable session with its blueprint and command evidence |
-| `/import` | Open a Mr. Code handoff file in this project |
+| `/import` | What other agents left here; /import chats brings their chats in |
 | `/skills` | See the skills, read one, or turn one on for the session |
 | `/mcp` | Connect MCP servers, see their tools, search the MCP Registry |
 | `/shells` | See the commands that run in the background, read one, or stop it |

@@ -53,19 +53,11 @@ func (m *model) View() (frame string) {
 	// On a narrow screen the name still leads, but the folder gives way first:
 	// the owner needs to know what is running more than where it is.
 	brand := brandBlue.Render("C") + brandViolet.Render("✓") + " " + assistantStyle.Render("Mr. Code")
-	autoTag := ""
-	if tag := map[string]string{"auto": " · AUTO", "edits": " · EDITS", "trusted": " · TRUSTED"}[m.permissionMode]; tag != "" {
-		autoTag = warningStyle.Render(tag)
-	}
-	headLeft := brand + autoTag + dimStyle.Render("  "+filepath.Base(m.root))
-	if width < 56 {
-		headLeft = brand + autoTag
-	}
 	apiStatus := m.apiStatus
 	if m.checking {
 		apiStatus = "Checking"
 	}
-	var headRight []string
+	var headRight []barItem
 	lowerAPI := strings.ToLower(apiStatus)
 	switch {
 	case m.busy:
@@ -114,19 +106,19 @@ func (m *model) View() (frame string) {
 			role, _ := m.activeOrchestraRole()
 			label = role + " · " + label
 		}
-		headRight = append(headRight, style.Render(mark+" "+label)+dimStyle.Render(timing))
+		headRight = append(headRight, barItem{style.Render(mark+" "+label) + dimStyle.Render(timing), 0})
 	case m.planReviewOpen():
-		headRight = append(headRight, warningStyle.Render("● Waiting for you"))
+		headRight = append(headRight, barItem{warningStyle.Render("● Waiting for you"), 0})
 	case m.turnStopped:
-		headRight = append(headRight, warningStyle.Render("Stopped · see chat"))
+		headRight = append(headRight, barItem{warningStyle.Render("Stopped · see chat"), 0})
 	case strings.Contains(lowerAPI, "fail") || strings.Contains(lowerAPI, "setup") || strings.Contains(lowerAPI, "error"):
-		headRight = append(headRight, errorStyle.Render("● "+apiStatus))
+		headRight = append(headRight, barItem{errorStyle.Render("● " + apiStatus), 0})
 	case strings.Contains(lowerAPI, "connected") && m.modelName == "":
-		headRight = append(headRight, warningStyle.Render("No model · /model"))
+		headRight = append(headRight, barItem{warningStyle.Render("No model · /model"), 0})
 	case strings.Contains(lowerAPI, "connected"):
-		headRight = append(headRight, dimStyle.Render(apiStatus))
+		headRight = append(headRight, barItem{dimStyle.Render(apiStatus), 3})
 	default:
-		headRight = append(headRight, dimStyle.Render(apiStatus))
+		headRight = append(headRight, barItem{dimStyle.Render(apiStatus), 3})
 	}
 	if m.working {
 		// The work is the most important thing on the screen while it runs.
@@ -136,12 +128,24 @@ func (m *model) View() (frame string) {
 		if width < 60 {
 			line = "▶ " + m.board.Count()
 		}
-		headRight = append(headRight, dimStyle.Render(line))
+		headRight = append(headRight, barItem{dimStyle.Render(line), 1})
 	}
 	if m.sessionPlan != "" && !m.working && m.board.Total == 0 {
-		headRight = append(headRight, dimStyle.Render("Plan locked"))
+		headRight = append(headRight, barItem{dimStyle.Render("Plan locked"), 2})
 	}
-	title := spread(headLeft, strings.Join(headRight, dimStyle.Render(" · ")), width)
+	// The level shows once, here.
+	if tag := map[string]string{"auto": "AUTO", "edits": "EDITS", "trusted": "TRUSTED"}[m.permissionMode]; tag != "" {
+		headRight = append(headRight, barItem{warningStyle.Render(tag), 1})
+	}
+	// The name stays; on a narrow screen the right side drops whole parts.
+	_, right := fitBar([]barItem{{brand, 0}}, headRight, width)
+	// The project's name takes the room the status leaves, shortened rather
+	// than pushed off.
+	headLeft := brand
+	if room := width - lipgloss.Width(brand) - lipgloss.Width(right) - 5; room >= 6 {
+		headLeft += dimStyle.Render(" · " + ansi.Truncate(filepath.Base(m.root), room, "…"))
+	}
+	title := spread(headLeft, right, width)
 	// The reading sits on its own line, so a wrong understanding is visible
 	// before any file changes and can be corrected in one sentence.
 	if m.reading != "" {
@@ -155,10 +159,12 @@ func (m *model) View() (frame string) {
 	// doing shows on its activity line instead, and "Ready" says nothing.
 	notice := m.status != "" && m.status != "Ready" && !strings.HasPrefix(m.status, "Waiting for your") && (!m.busy || m.turnPhase() == "Working")
 
-	// ---- Footer: status pill + keybinding hints ----
-	var tags []string
+	// ---- Footer: what is running on the left, keys on the right ----
+	// Each part has a rank; on a narrow screen the highest rank goes first,
+	// whole, so nothing is cut mid-word. Links and the model always stay.
+	var tags []barItem
 	for _, link := range m.footerLinks() {
-		tags = append(tags, accentBold.Render(link.label))
+		tags = append(tags, barItem{accentBold.Render(link.label), 0})
 	}
 	activeModel := m.modelName
 	if m.coderModel != "" || m.orchestraRole != "" {
@@ -173,10 +179,7 @@ func (m *model) View() (frame string) {
 		if shown != activeModel {
 			name = "backup: " + shortModel(shown)
 		}
-		tags = append(tags, ansi.Truncate(name, min(28, max(8, width/3)), "…"))
-	}
-	if tag := map[string]string{"auto": "Auto", "edits": "Edits allowed", "trusted": "Trusted"}[m.permissionMode]; tag != "" {
-		tags = append(tags, warningStyle.Render(tag))
+		tags = append(tags, barItem{ansi.Truncate(name, min(28, max(8, width/3)), "…"), 0})
 	}
 	if limit := m.contextLimits[activeModel]; limit > 0 && m.lastPromptTokens > 0 {
 		pct := int(float64(m.lastPromptTokens) / float64(limit) * 100)
@@ -184,41 +187,39 @@ func (m *model) View() (frame string) {
 		if pct == 0 {
 			usage = "<1% ctx"
 		}
-		tags = append(tags, dimStyle.Render(usage))
+		tags = append(tags, barItem{dimStyle.Render(usage), 4})
 	}
 	if cost, est := m.spendLine(); cost != "" {
 		if est {
 			cost += " est"
 		}
-		tags = append(tags, dimStyle.Render(cost))
+		tags = append(tags, barItem{dimStyle.Render(cost), 6})
 	}
 	// The model stays in view; a passing notice joins it, never replaces it.
 	switch {
 	case notice:
-		tags = append(tags, accentStyle.Render(m.status))
+		tags = append(tags, barItem{accentStyle.Render(m.status), 2})
 	case m.transcriptScrolled:
-		tags = append(tags, accentStyle.Render("Ctrl+L")+dimStyle.Render(" follow output"))
+		tags = append(tags, barItem{accentStyle.Render("Ctrl+L") + dimStyle.Render(" follow output"), 2})
 	case m.updateInstalled:
-		tags = append(tags, successStyle.Render("Restart to use the update"))
+		tags = append(tags, barItem{successStyle.Render("Restart to use the update"), 2})
 	case m.updateInstalling:
-		tags = append(tags, accentStyle.Render("Installing update…"))
+		tags = append(tags, barItem{accentStyle.Render("Installing update…"), 2})
 	case m.updateVersion != "":
-		tags = append(tags, warningStyle.Render("Update "+m.updateVersion+" · /update"))
+		tags = append(tags, barItem{warningStyle.Render("Update " + m.updateVersion + " · /update"), 2})
 	}
-	left := strings.Join(tags, dimStyle.Render(" · "))
 
-	// Build keybinding hints as a compact row.
-	var keys []string
-	keys = append(keys, accentStyle.Render("/")+dimStyle.Render(" commands"))
-	keys = append(keys, accentStyle.Render("F2")+dimStyle.Render(" model"))
-	if width >= 65 {
-		keys = append(keys, accentStyle.Render("Ctrl+O")+dimStyle.Render(" expand"))
-		keys = append(keys, accentStyle.Render("/help"))
-	}
+	// While he works, stopping him is the first key and the last to go.
+	var keys []barItem
 	if m.busy {
-		keys = append(keys, accentStyle.Render("Esc")+dimStyle.Render(" stop"))
+		keys = append(keys, barItem{accentStyle.Render("Esc") + dimStyle.Render(" stop"), 0})
 	}
-	hints := strings.Join(keys, dimStyle.Render("  ·  "))
+	keys = append(keys,
+		barItem{accentStyle.Render("/") + dimStyle.Render(" commands"), 3},
+		barItem{accentStyle.Render("F2") + dimStyle.Render(" model"), 5},
+		barItem{accentStyle.Render("Ctrl+O") + dimStyle.Render(" expand"), 7},
+		barItem{accentStyle.Render("/help"), 8})
+	left, hints := fitBar(tags, keys, width)
 
 	// The footer is its own styled band so it reads as a control strip,
 	// not part of the transcript.
@@ -794,5 +795,42 @@ func (m *model) refreshTranscript() {
 		m.viewport.SetYOffset(m.viewport.YOffset)
 	} else {
 		m.viewport.GotoBottom()
+	}
+}
+
+// barItem is one part of the footer; a higher rank leaves first when the
+// screen is narrow. Rank 0 always stays.
+type barItem struct {
+	text string
+	rank int
+}
+
+// fitBar joins the footer's two sides, dropping whole parts, highest rank
+// first, until both fit the width.
+func fitBar(left, right []barItem, width int) (string, string) {
+	join := func(items []barItem, sep string) string {
+		var parts []string
+		for _, item := range items {
+			parts = append(parts, item.text)
+		}
+		return strings.Join(parts, dimStyle.Render(sep))
+	}
+	for {
+		l, r := join(left, " · "), join(right, " · ")
+		if lipgloss.Width(l)+lipgloss.Width(r)+2 <= width {
+			return l, r
+		}
+		side, at, top := &left, -1, 0
+		for _, list := range []*[]barItem{&left, &right} {
+			for i, item := range *list {
+				if item.rank > top {
+					side, at, top = list, i, item.rank
+				}
+			}
+		}
+		if at < 0 {
+			return l, r
+		}
+		*side = append((*side)[:at:at], (*side)[at+1:]...)
 	}
 }

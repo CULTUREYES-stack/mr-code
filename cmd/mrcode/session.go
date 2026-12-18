@@ -696,7 +696,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 	// providers can reuse their cache.
 	note += "\n\nToday is " + time.Now().Format("2006-01-02") + "; this computer runs " + runtime.GOOS + "."
 	configDir, _ := os.UserConfigDir()
-	note += "\n\nInstruction file locations: Mr. Code's planning, approval and proof workflow is built in and applies to every project. Put guidance meant for every project in " + filepath.Join(configDir, "mrcode", "INSTRUCTIONS.md") + " (it is outside the project, so tools cannot open it; what it holds is already in these instructions). Put project-specific rules in that project's root MRCODE.md; changing it always asks the owner. AGENTS.md, CLAUDE.md and GEMINI.md belong to other agents: read them as notes, and never write the project's rules there. Never put one project's rules in a shared file. If asked where a rule belongs, classify it by scope and recommend that location. Earlier discussion is saved. When the owner refers to previous decisions, plans, or requests, search this conversation and the project's saved conversations before saying they are unavailable; identify the source session and keep conversations separate."
+	note += "\n\nInstruction file locations: Mr. Code's planning, approval and proof workflow is built in and applies to every project. Put guidance meant for every project in " + filepath.Join(configDir, "mrcode", "INSTRUCTIONS.md") + " (it is outside the project, so tools cannot open it; what it holds is already in these instructions). Put project-specific rules in that project's root MRCODE.md, above Mr. Code's record; changing it always asks the owner. When the owner gives a rule for every project, offer it with save_general_rule; a rule for this project only goes in MRCODE.md. Never mix the two. The end of MRCODE.md, between " + tools.RecordStart + " and " + tools.RecordEnd + ", is Mr. Code's record of this project (the owner's notes, the log of approvals, proven tasks and closes, and the open plan): Mr. Code writes it itself, and you never edit it. AGENTS.md, CLAUDE.md and GEMINI.md belong to other agents: read them as notes, and never write the project's rules there. Never put one project's rules in a shared file. If asked where a rule belongs, classify it by scope and recommend that location. Earlier discussion is saved. When the owner refers to previous decisions, plans, or requests, search this conversation and the project's saved conversations before saying they are unavailable; identify the source session and keep conversations separate."
 	if m.project != nil && m.project.SandboxImage != "" {
 		note += " Commands run in a Linux container with /bin/sh; the project is its working folder, /workspace, so use relative paths."
 	} else if runtime.GOOS == "windows" {
@@ -722,6 +722,9 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 	}
 	if notes := m.projectNotes(); notes != "" {
 		note += "\n\nThe owner's notes for this project (saved with /memory)\n" + notes
+	}
+	if n := len(importedChats(m.stateDir)); n > 0 && !m.launch {
+		note += fmt.Sprintf("\n\nThe owner imported %s from other coding agents for this project. When the work or the owner refers to what was said or done there, read them with read_imported_chat rather than asking again.", tasksWordAs(n, "chat"))
 	}
 	if catalog := m.skillCatalog(); catalog != "" {
 		note += "\n\n" + catalog

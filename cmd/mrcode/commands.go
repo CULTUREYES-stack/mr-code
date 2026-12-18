@@ -246,13 +246,13 @@ func (m *model) handleContext() (*model, tea.Cmd) {
 
 // permissionFacts says where reads reach and how commands run.
 func (m *model) permissionFacts() (*model, tea.Cmd) {
-	body := "The open project is " + m.root + ". Another folder is read or changed only by your permission level or your yes, and undo covers the open project only.\nMCP tool calls ask for approval."
-	body += "\nWebsites open in Mr. Code's own browser window. Your own browser, your screen, mouse and keyboard, and a command outside the sandbox each wait for your yes at every level; \"this session\" or \"always\" in the card covers the next ones."
+	body := "The open project is " + m.root + ". Another folder is read or changed only by your permission level or your yes, and undo covers the open project only.\nMCP tool calls ask below trusted."
+	body += "\nWebsites open in Mr. Code's own browser window. Your own browser, your screen, mouse and keyboard, and a command outside the sandbox wait for your yes below trusted; \"this session\" or \"always\" in the card covers the next ones. At trusted every step goes ahead, and commands run outside the sandbox."
 	body += "\nPermission level: " + permissionLabel(m.permissionMode) + "."
 	if m.project != nil && m.project.SandboxImage != "" {
 		body += "\nShell commands and a plan's checks run in the Docker image " + m.project.SandboxImage + ", without network access."
 	} else {
-		body += "\nShell commands run with your OS account's permissions, inside the sandbox where this system has one."
+		body += "\nShell commands run with your OS account's permissions, inside the sandbox where this system has one, and outside it at trusted."
 	}
 	if hidden := tools.IgnoredPaths(m.root); len(hidden) > 0 && !m.launch {
 		body += "\nKept private by " + tools.IgnoreFile + " (never read, listed or searched"
@@ -505,6 +505,14 @@ func (m *model) handleHandoffImport(command, text string) (*model, tea.Cmd) {
 		return m, nil
 	}
 	arg := strings.TrimSpace(strings.TrimPrefix(text, "/import"))
+	if arg == "chats" {
+		m.importChatsMenu()
+		return m, nil
+	}
+	if from, ok := strings.CutPrefix(arg, "chats "); ok {
+		m.addBlock("notice", "Import chats", m.importExported(strings.Trim(strings.TrimSpace(from), `"'`)))
+		return m, nil
+	}
 	if arg == "" {
 		// What other agents set up is used where it is, not copied.
 		home, _ := os.UserHomeDir()
@@ -543,10 +551,19 @@ func (m *model) handleHandoffImport(command, text string) (*model, tea.Cmd) {
 			}
 			done()
 		}
+		if !m.launch {
+			from := map[string]int{}
+			for _, c := range findForeignChats(m.root, home) {
+				from[c.Agent]++
+			}
+			if len(from) > 0 {
+				found = append(found, "Chats from other agents in this folder · "+countsLine(from)+". /import chats brings them in whole, and recaps them in one")
+			}
+		}
 		if len(found) == 0 {
 			found = append(found, "Nothing found here yet.")
 		}
-		m.addBlock("notice", "What Mr. Code can already use here", strings.Join(found, "\n")+"\n\nNothing is copied: each is used where it is. /import <file> opens a Mr. Code handoff file.")
+		m.addBlock("notice", "What Mr. Code can already use here", strings.Join(found, "\n")+"\n\nNothing else is copied: each is used where it is. /import <file> opens a Mr. Code handoff file.")
 		return m, nil
 	}
 	body, err := m.importHandoff(arg)
@@ -590,19 +607,21 @@ func (m *model) handleAuto(parts []string) (*model, tea.Cmd) {
 	switch arg {
 	case "auto", "on", "yes", "true":
 		m.permissionMode = "auto"
-		m.addBlock("notice", "Permissions", "For this session Mr. Code goes ahead without asking, except for steps that cannot be taken back (a push, a deletion): those still ask. Your deny rules still hold.")
+		m.addBlock("notice", "Permissions", "In this project Mr. Code goes ahead without asking, except for steps that cannot be taken back (a push, a deletion): those still ask. Your deny rules still hold.")
 	case "edits":
 		m.permissionMode = "edits"
-		m.addBlock("notice", "Permissions", "For this session file changes go ahead without asking; commands and everything else still ask. Your deny rules still hold.")
+		m.addBlock("notice", "Permissions", "In this project file changes go ahead without asking; commands and everything else still ask. Your deny rules still hold.")
 	case "trusted":
 		m.permissionMode = "trusted"
-		m.addBlock("notice", "Permissions", "Trusted for this session: every step goes ahead without asking, pushes, deletions and connected tools included. Your \"never allow\" rules still refuse, a change to a rules file still asks, and commands stay in the sandbox where this system has one. Your own browser, this computer's screen and a command outside the sandbox ask the first time.")
+		m.addBlock("notice", "Permissions", "Trusted in this project: every step goes ahead without asking, and commands run with your whole account, outside the sandbox. Only your \"never allow\" rules still refuse. It stays set when you come back to this project.")
 	case "ask", "off", "no", "false":
 		m.permissionMode = ""
 		m.addBlock("notice", "Permissions", "Every change and command asks you again.")
 	default:
 		m.permissionsMenu()
+		return m, nil
 	}
+	m.saveLevel()
 	return m, nil
 }
 
@@ -691,18 +710,17 @@ func (m *model) handleTodo() (*model, tea.Cmd) {
 // handleMemory handles /memory.
 func (m *model) handleMemory(text string) (*model, tea.Cmd) {
 	action := strings.TrimSpace(strings.TrimPrefix(text, "/memory"))
-	memFile := filepath.Join(m.stateDir, "memory.md")
 	if action == "" {
 		m.memoryMenu()
 		return m, nil
 	}
 	if action == "show" {
-		data, err := os.ReadFile(memFile)
-		if err != nil || len(data) == 0 {
-			m.addBlock("notice", "Memory", "No notes for this project yet. /memory add <note> saves one; the model reads your notes every turn.")
+		notes := m.projectNotes()
+		if notes == "" {
+			m.addBlock("notice", "Memory", "No notes for this project yet. /memory add <note> saves one in the project's MRCODE.md; the model reads your notes every turn.")
 			return m, nil
 		}
-		m.addBlock("notice", "Memory", string(data))
+		m.addBlock("notice", "Memory", notes)
 		return m, nil
 	}
 	if strings.HasPrefix(action, "add ") {
@@ -711,17 +729,14 @@ func (m *model) handleMemory(text string) (*model, tea.Cmd) {
 			m.addBlock("notice", "Memory", "No project is open; notes belong to a project. Open it first, or put guidance for every project in your instructions (/instructions).")
 			return m, nil
 		}
-		f, err := os.OpenFile(memFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-		if err != nil {
-			m.addBlock("notice", "Memory", err.Error())
+		if err := m.saveRecord("", fmt.Sprintf("%s (%s)", entry, time.Now().Local().Format("2006-01-02 15:04"))); err != nil {
+			m.addBlock("notice", "Memory", "MRCODE.md could not be written: "+err.Error())
 			return m, nil
 		}
-		defer f.Close()
-		fmt.Fprintf(f, "- %s (%s)\n", entry, time.Now().Local().Format("2006-01-02 15:04"))
-		m.addBlock("notice", "Memory saved", entry+"\nThe model reads it from the next message on.")
+		m.addBlock("notice", "Memory saved", entry+"\nKept in the project's MRCODE.md, in Mr. Code's record. The model reads it from the next message on.")
 		return m, nil
 	}
-	m.addBlock("notice", "Memory", "/memory shows your notes for this project; /memory add <note> saves one. The model reads them every turn.")
+	m.addBlock("notice", "Memory", "/memory shows your notes for this project; /memory add <note> saves one in its MRCODE.md. The model reads them every turn.")
 	return m, nil
 }
 

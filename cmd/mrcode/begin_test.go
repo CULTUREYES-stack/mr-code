@@ -45,7 +45,9 @@ Black on white.
 ## Behind the screens
 Nothing is stored online.
 ## How you will see it running
-Open index.html.`
+Open index.html.
+## Live test as a user
+Open index.html in a browser, write a note, close it, open it again and read the note.`
 
 func callTool(t *testing.T, tool agent.Tool, args map[string]string) agent.ToolResult {
 	t.Helper()
@@ -112,6 +114,8 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 
 	refused(plan, map[string]string{"plan": sampleDraft}, "S1, S2")
 	whole := strings.NewReplacer("print the days", "print the days (S1)", "- Time zones", "- S2 waits for the next plan.\n- Time zones").Replace(sampleDraft)
+	refused(plan, map[string]string{"plan": whole}, "as a user")
+	whole += "\n- [ ] **9** live test as a user\n      serves: R1, R2\n      touches: days.go\n      scope: run it the way a person does\n      as a user: open the terminal, run it, read the days\n      check: go run . | grep -c Monday\n"
 	if got := callTool(t, plan, map[string]string{"plan": whole}); got.IsError {
 		t.Fatal(got.Content)
 	}
@@ -280,9 +284,9 @@ func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 	if got := callTool(t, plan, args); got.IsError || m.beginText("skipped") == "" {
 		t.Fatalf("%+v", got)
 	}
-	m.permissionMode = "trusted"
+	m.permissionMode = "auto"
 	if m.modeAllows(straightAction, "") {
-		t.Fatal("a permission level answered for the owner")
+		t.Fatal("a level below trusted answered for the owner")
 	}
 }
 

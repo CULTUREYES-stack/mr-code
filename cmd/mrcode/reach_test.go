@@ -10,7 +10,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
-// What reaches past the project's box asks at every level until the owner's
+// What reaches past the project's box asks below trusted until the owner's
 // own yes covers it, and that yes covers only what its card named.
 func TestReachingPastTheBoxWaitsForTheOwner(t *testing.T) {
 	outside := func(command string) string {
@@ -22,9 +22,9 @@ func TestReachingPastTheBoxWaitsForTheOwner(t *testing.T) {
 		trusted                     string
 	}{
 		{tools.UseSiteAction, site, "https://pay.shop.example · /", "https://notshop.example · /", "allow"},
-		{tools.OwnerBrowserAction, site, "https://shop.example · /", "https://mail.example · /", "ask"},
-		{tools.ComputerAction, "Look at the screen\n- open \"Calendar\"", "Look at the screen\n- type \"x\"", "", "ask"},
-		{tools.OutsideSandboxAction, outside("docker ps"), outside("docker ps -a"), outside("python3 x.py"), "ask"},
+		{tools.OwnerBrowserAction, site, "https://shop.example · /", "https://mail.example · /", "allow"},
+		{tools.ComputerAction, "Look at the screen\n- open \"Calendar\"", "Look at the screen\n- type \"x\"", "", "allow"},
+		{tools.OutsideSandboxAction, outside("docker ps"), outside("docker ps -a"), outside("python3 x.py"), "allow"},
 	} {
 		m := testModel()
 		m.stateDir = t.TempDir()
@@ -53,7 +53,8 @@ func TestReachingPastTheBoxWaitsForTheOwner(t *testing.T) {
 	}
 	m := testModel()
 	m.stateDir = t.TempDir()
-	m.permissionMode = "trusted"
+	// Below trusted, a yes inside the sandbox is not a yes outside it.
+	m.permissionMode = "auto"
 	m.sessionRules = []approvalRule{{Tool: "run command", Pattern: "docker ps", Action: "allow"}, {Tool: "run command", Pattern: "git push", Action: "deny"}, {Tool: "web", Pattern: "bad.example", Action: "deny"}}
 	if got := m.decide(tools.OutsideSandboxAction, outside("docker ps")); got != "ask" {
 		t.Errorf("a yes inside the sandbox went outside it: %s", got)

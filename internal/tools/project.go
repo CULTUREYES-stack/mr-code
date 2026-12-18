@@ -28,9 +28,12 @@ import (
 )
 
 type Project struct {
-	Root           string
-	StateDir       string
-	SandboxImage   string
+	Root         string
+	StateDir     string
+	SandboxImage string
+	// Trusted reports the owner's trusted level: commands then run outside
+	// the sandbox.
+	Trusted        func() bool
 	ApproveCommand func(context.Context, string, string) (bool, error)
 	BeforeHook     func(context.Context, string) (bool, string)
 	AfterHook      func(context.Context, string, string)
@@ -702,7 +705,7 @@ var commandLabel = regexp.MustCompile(`(?i)(command)\s*:`)
 type outsideKey struct{}
 
 // OutsideSandboxAction asks to run one command with the owner's whole account.
-// It is asked at every permission level until the owner's own rule covers it.
+// It is asked below trusted until the owner's own rule covers it.
 const OutsideSandboxAction = "Run outside the sandbox"
 
 type proofCommandKey struct{}
@@ -756,6 +759,11 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	network, _ := ctx.Value(networkKey{}).(bool)
 	folders, _ := ctx.Value(foldersKey{}).([]string)
 	reason, outside := ctx.Value(outsideKey{}).(string)
+	// Trusted: the owner opened everything, so commands run as their own do.
+	// A container the owner named stays theirs.
+	if !outside && p.SandboxImage == "" && p.Trusted != nil && p.Trusted() && sandboxHere("") != SandboxNone {
+		outside, reason = true, "the owner set this project to trusted"
+	}
 	// free runs as the owner's own programs do: typed by them, or taken
 	// outside the sandbox with their yes.
 	free := IsOwnerCommand(ctx) || outside

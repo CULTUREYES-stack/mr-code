@@ -454,7 +454,7 @@ func TestAdvisorsReadTheWholeAtTheEndAndNeverEachTask(t *testing.T) {
 	}
 	// What differs from the approved plan is mended, never reported as a gap;
 	// what was never in it is only suggested.
-	for _, want := range []string{"nothing opens the file", "The name is English only.", "however small, is never left in the report as a gap: send one plan with propose_plan", "offer it as a suggested fix"} {
+	for _, want := range []string{"nothing opens the file", "The name is English only.", "however small, is never left in the report as a gap: send one plan with propose_plan", "is prepared, never only described", "live test as a user"} {
 		if !strings.Contains(sent.String(), want) {
 			t.Fatalf("the closing report was asked for without %q", want)
 		}

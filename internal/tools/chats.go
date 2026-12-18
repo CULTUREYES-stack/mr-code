@@ -10,7 +10,7 @@ import (
 )
 
 // ReadChatsAction asks before another agent's private chats are read. It is
-// asked at every permission level, once for each agent in a session.
+// asked below trusted, once for each agent in a session.
 const ReadChatsAction = "Read another agent's chats"
 
 // chatPlaces are where other agents keep the owner's conversations, under the

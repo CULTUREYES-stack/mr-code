@@ -44,12 +44,13 @@ var beginParts = map[string]beginPart{
 		"Look",
 		"Behind the screens",
 		"How you will see it running",
+		"Live test as a user",
 	}},
 }
 
 const studyFormat = "# Short name of what is being made\n" +
 	"## What you want\nWhat you understood, in the owner's own terms, and what must be true when it is done.\n" +
-	"## The people who will use it\nEach kind of person, and where and how they will use it.\n" +
+	"## The people who will use it\nEach kind of person, where and how they will use it, and what they should see, feel and get at each moment: their whole experience, not only the features.\n" +
 	"## Their pains, and how each is solved\n- What hurts them today, where you found it, and how it can be solved here.\n" +
 	"## Similar products\n- Each one, its address, what it does well and what its users miss.\n" +
 	"## What the services already give\n- Each service, account or connected product this will use, and what it already does, so nothing is built twice. For a copy of a product found on this computer: how old it is, and whether the running one is newer.\n" +
@@ -58,12 +59,13 @@ const studyFormat = "# Short name of what is being made\n" +
 
 const designFormat = "# Short name of what is being made\n" +
 	"## People and their way through\n- Each kind of person and their path, screen by screen: S1 → S2 → S4.\n" +
-	"## Screens\n- **S1** name: what is on it and what each part does.\n  states: first time, loading, empty, working, something went wrong, no connection\n" +
+	"## Screens\n- **S1** name: what is on it, the exact words a person reads there, and what each part does.\n  states: first time, loading, empty, working, something went wrong, no connection\n" +
 	"(one for every screen a person meets, with its states; for something without screens, every command or page they meet)\n" +
 	"## Languages and reading\nWhich languages, which direction they read, text size and what is spoken aloud.\n" +
 	"## Look\nColours, type, spacing and the feeling, in exact values.\n" +
 	"## Behind the screens\nWhat is stored and where, the services it calls, and what happens when one fails.\n" +
-	"## How you will see it running\nThe exact way the owner opens it and tries it, and when during the work they first can. You see each screen yourself with look_at_app while it is built; plan for that, not for a browser started by a command. For a phone app, plan a web version of the same screens from the first one on when its framework can make it, since that is the only way you see them; when it cannot, say here that nobody will have seen a screen before the owner holds it on a real phone."
+	"## How you will see it running\nThe exact way the owner opens it and tries it, and when during the work they first can. You see each screen yourself with look_at_app while it is built; plan for that, not for a browser started by a command. For a phone app, plan a web version of the same screens from the first one on when its framework can make it, since that is the only way you see them; when it cannot, say here that nobody will have seen a screen before the owner holds it on a real phone.\n" +
+	"## Live test as a user\nThe finished product as a real person gets it, ready to publish: how they get it (the install, the link, the store), their whole way through from the first screen to the main thing they came for, what they meet when something fails, and what each step must show them. What must be ready for it to be published, and what only the owner can do (an account, a key, a listing). This becomes the plan's last task."
 
 func (m *model) beginPath(name string) string {
 	return filepath.Join(m.stateDir, "start", name)
@@ -178,7 +180,7 @@ func (m *model) beginRule() string {
 func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []agent.Tool {
 	about := map[string]string{
 		"study":  "Send the study for the owner to read and approve in its card: what they want, the people, their pains and how each is solved, similar products, what the services already give, and today's versions. Say back what you understood and hear the owner's answer first.",
-		"design": "Send the map and design for the owner to read and approve in its card: the people's way through, every screen with its states, languages, the look, what is behind it, and how the owner will see it running. It comes after the approved study.",
+		"design": "Send the map and design for the owner to read and approve in its card: the people's way through, every screen with its states and words, languages, the look, what is behind it, how the owner will see it running, and the live test as a user that proves it is ready to publish. It comes after the approved study.",
 	}
 	var out []agent.Tool
 	for _, kind := range []string{"study", "design"} {
@@ -318,6 +320,9 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 		if m.beginText("skipped") == "" && !m.launch {
 			if missing := m.missingScreens(body); len(missing) > 0 {
 				return "it never names " + strings.Join(missing, ", ") + " from the approved design. Name each one in the requirement or task that makes it, or under \"Not in this plan\" with the reason", nil
+			}
+			if err := m.liveTestFault(body, plan); err != nil {
+				return err.Error(), nil
 			}
 		}
 		return "", nil

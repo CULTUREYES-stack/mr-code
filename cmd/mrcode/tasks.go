@@ -19,9 +19,22 @@ func (m *model) recordExecution(run provider.Execution) error {
 	if err != nil {
 		return err
 	}
+	// A task that passes after not passing is a step in the project's record.
+	proven := false
+	if run.Status == "passed" && run.Task != "" {
+		last, ran, _ := m.lastCheck(run.Plan, run.Task)
+		proven = !ran || last.Status != "passed"
+	}
 	name := fmt.Sprintf("%s-%d.json", time.Now().UTC().Format("20060102T150405.000000000"), os.Getpid())
 	if err := writeState(filepath.Join(m.stateDir, "jobs", run.Plan, name), data, true); err != nil {
 		return err
+	}
+	if proven {
+		line := "Task " + run.Task + " proven"
+		if task, ok := m.readSpec().Task(run.Task); ok && task.Name != "" {
+			line += ": " + task.Name
+		}
+		m.writeRecord(line, "")
 	}
 	return nil
 }

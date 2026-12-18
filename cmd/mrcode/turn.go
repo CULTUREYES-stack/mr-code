@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -64,6 +65,9 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	// What ended in the background meanwhile is read at the first step, also
 	// what this chat started and ended while another chat was open.
 	m.shellNotes = append(m.shellNotes, m.chatNotes[m.sessionPath]...)
+	if drift := m.recordDrift(); drift != "" {
+		m.addBlock("notice", "MRCODE.md", drift)
+	}
 	delete(m.chatNotes, m.sessionPath)
 	for _, note := range m.shellNotes {
 		select {
@@ -445,8 +449,8 @@ const planFormat = "\n\nFor a blueprint, read the project with the read-only too
 	"# Short name of the plan\n" +
 	"## Requirements\n" +
 	"- **R1** What must be true, in one line.\n" +
-	"  - WHEN <situation> THEN <what Mr. Code or the program does>\n" +
-	"  (every requirement has its WHEN … THEN criteria; cover every part of the owner's request)\n" +
+	"  - WHEN <situation> THEN <what the person sees, reads and gets, and what the program does>\n" +
+	"  (every requirement has its WHEN … THEN criteria; cover every part of the owner's request, and what each person meets: the screen, its words and states, and how it feels to use, not only the code)\n" +
 	"## Design\n" +
 	"- Each decision taken: what, why, and where it lives in the code (files, functions).\n" +
 	"- What stays unchanged.\n" +
@@ -462,15 +466,46 @@ const planFormat = "\n\nFor a blueprint, read the project with the read-only too
 	"      touches: comma-separated project paths, every file the scope and the check need changed, and nothing else on the line\n" +
 	"      scope: what to get right here\n" +
 	"      check: the exact command that proves it (or a script in a ``` block right under the check: line)\n" +
-	"Every requirement is served by at least one task, and every task serves a requirement. A check runs the way CI runs it (sh -e -o pipefail): every step must succeed and its exit code is the proof. To expect a failure, write it as `! command`. Use one task when implementation and testing belong together. For larger work, end with an integrated acceptance check. Each check proves its own task on the files that exist once that task and the tasks it needs are done; at the end every check runs again, together, on the same files. A check starts in the project's root folder, also when it runs a package's own script, so write its paths for the folder each command really runs in. It may not name a protected file (.env, keys) or a pattern that could match one. A check must leave the project's files as it found them: build output and caches go only in ignored folders. Drafting uses read-only tools. The owner approves the blueprint in the card. In a revised plan, write a finished task that needs no more work as `- [x]` with its check exactly as it was, and it stays finished; with `- [ ]` and a new scope it is done again."
+	"      as a user: (only on the last task, when a design was approved) the path from the design's live test this check walks\n" +
+	"Every requirement is served by at least one task, and every task serves a requirement. A check runs the way CI runs it (sh -e -o pipefail): every step must succeed and its exit code is the proof. To expect a failure, write it as `! command`. Use one task when implementation and testing belong together. For larger work, end with an integrated acceptance check. A task that builds something a person meets is checked against what they meet: the exact words, the states and the path from the design, not only the logic. When a design was approved, the last task is the live test as a user: it has an 'as a user:' line naming the path it walks, it serves every requirement, and its check runs the finished product the way a person gets and uses it, start to end, where a command can; what only a look can prove, you see with look_at_app at the end. Each check proves its own task on the files that exist once that task and the tasks it needs are done; at the end every check runs again, together, on the same files. A check starts in the project's root folder, also when it runs a package's own script, so write its paths for the folder each command really runs in. It may not name a protected file (.env, keys) or a pattern that could match one. A check must leave the project's files as it found them: build output and caches go only in ignored folders. Drafting uses read-only tools. The owner approves the blueprint in the card. In a revised plan, write a finished task that needs no more work as `- [x]` with its check exactly as it was, and it stays finished; with `- [ ]` and a new scope it is done again."
 
 // workToolset is every tool a work turn gets of its own: the project's tools, skills, the conversation search and, to revise the plan the one
 // way it is made, propose_plan.
 func (m *model) workToolset() []agent.Tool {
-	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool()}
+	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool(), m.generalRuleTool()}
 	if m.project != nil {
 		tools = append(tools, m.withoutDenied(m.project.Tools())...)
-		tools = append(tools, conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }, m.askOwner))
+		tools = append(tools, conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }, m.askOwner), importedChatTool(m.stateDir))
 	}
 	return tools
+}
+
+// liveTestFault holds a plan for something designed with the owner to its
+// live test: the last task walks the finished product as a person does and
+// serves every requirement. A plan without an approved design (a fix, a
+// straight plan) is not held to it.
+func (m *model) liveTestFault(body string, plan spec.Spec) error {
+	// A design approved before it had a live test is not held to one.
+	if !strings.Contains(strings.ToLower(m.beginText("design.md")), "## live test as a user") || len(plan.Tasks) == 0 {
+		return nil
+	}
+	last := plan.Tasks[len(plan.Tasks)-1]
+	for _, task := range plan.Tasks[:len(plan.Tasks)-1] {
+		if task.AsUser != "" {
+			return fmt.Errorf("task %s has an 'as a user:' line, but the live test is the last task only; move it there", task.ID)
+		}
+	}
+	if last.AsUser == "" {
+		return fmt.Errorf("the approved design has a live test as a user, and the plan's last task must be it: add a last task with an 'as a user:' line naming the path from the design it walks, serving every requirement, whose check runs the finished product the way a person gets and uses it")
+	}
+	var missing []string
+	for _, r := range spec.ReadBlueprint(body).Requirements {
+		if !slices.Contains(last.Serves, r.ID) {
+			missing = append(missing, r.ID)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the live test, task %s, must serve every requirement; add %s to its 'serves:' line", last.ID, strings.Join(missing, ", "))
+	}
+	return nil
 }

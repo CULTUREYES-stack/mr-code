@@ -232,6 +232,12 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if before.Exists && bytes.Equal(before.Contents, after.Contents) {
 		return agent.ToolResult{Content: "File already has the requested contents."}, nil
 	}
+	if IsRecordFile(args.Path) {
+		_, was := SplitRecord(string(before.Contents))
+		if _, now := SplitRecord(string(after.Contents)); was != now {
+			return agent.ToolResult{Content: "The part of MRCODE.md between " + RecordStart + " and " + RecordEnd + " is Mr. Code's record: the approved plan and its log. Mr. Code writes it itself; the plan changes only through a new plan the owner approves. Keep that part exactly as it is and change only the rules around it.", IsError: true}, nil
+		}
+	}
 	if p.ApproveCommand == nil {
 		return agent.ToolResult{}, errors.New("writes disabled: no owner approval handler configured")
 	}

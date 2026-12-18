@@ -305,3 +305,29 @@ func TestAStoppedCommandLeavesNothingRunning(t *testing.T) {
 		t.Fatalf("still running after the stop: %s", out)
 	}
 }
+
+// At the owner's trusted level a command runs as their own do, outside the
+// sandbox; below it the sandbox holds.
+func TestTrustedCommandsRunOutsideTheSandbox(t *testing.T) {
+	if runtime.GOOS == "windows" || sandboxHere("") == SandboxNone {
+		t.Skip("no sandbox here")
+	}
+	var asked []string
+	p, err := NewProject(t.TempDir(), func(_ context.Context, action, _ string) (bool, error) {
+		asked = append(asked, action)
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := true
+	p.Trusted = func() bool { return trusted }
+	for _, want := range []string{OutsideSandboxAction, "run command"} {
+		asked = nil
+		result, err := p.runCommand(context.Background(), json.RawMessage(`{"command":"echo hi"}`))
+		if err != nil || result.IsError || len(asked) != 1 || asked[0] != want {
+			t.Fatalf("trusted=%t: %+v %v %v", trusted, result, err, asked)
+		}
+		trusted = false
+	}
+}

@@ -190,7 +190,7 @@ func TestWatchInTheWork(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "calc_test.go"), []byte("package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tt.Fatal(\"BROKEN\")\n}\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			m.permissionMode = "trusted"
+			m.permissionMode = "auto"
 			var asked []string
 			m.project.ApproveCommand = func(_ context.Context, action, detail string) (bool, error) {
 				if m.decide(action, detail) == "allow" {
@@ -264,7 +264,7 @@ func TestRejectedTestsStayUnproven(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "calc_test.go"), []byte(start), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		m.permissionMode = "trusted"
+		m.permissionMode = "auto"
 		asked := 0
 		m.project.ApproveCommand = func(_ context.Context, action, detail string) (bool, error) {
 			if m.decide(action, detail) == "allow" {

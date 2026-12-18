@@ -358,15 +358,15 @@ func TestModelNamesTheChatKnowingTheOthers(t *testing.T) {
 	}
 }
 
-// Shift+Tab steps ask → file changes → all that can be undone → ask.
+// Shift+Tab steps ask → file changes → all that can be undone → trusted → ask.
 func TestShiftTabStepsThroughPermissions(t *testing.T) {
 	m := testModel()
 	var seen []string
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 4; i++ {
 		m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
 		seen = append(seen, m.permissionMode)
 	}
-	if strings.Join(seen, ",") != "edits,auto," {
+	if strings.Join(seen, ",") != "edits,auto,trusted," {
 		t.Fatalf("modes: %q", seen)
 	}
 }

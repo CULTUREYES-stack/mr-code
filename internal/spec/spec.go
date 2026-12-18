@@ -20,6 +20,7 @@ type Task struct {
 	Scope    string   // a note on what to get right here
 	Check    string   // the command that proves it
 	Judge    string   // a check written in words: the owner judges it
+	AsUser   string   // the live test: the way a person goes through the finished product
 	Unproved bool     // a decision that cannot become a command
 	Done     bool     // its box is ticked: written as finished already
 }
@@ -36,7 +37,7 @@ var (
 	draftFence = regexp.MustCompile("(?m)^[ \\t]*`{3}([^`\\r\\n]*)\\r?$")
 	// A field is written as "check: ..." or "needs 1.2", because the owner
 	// writes the blueprint by hand and should not have to remember punctuation.
-	fieldLine = regexp.MustCompile(`^(serves|needs|touches|scope|check|judge)\s*:?\s*(.*)$`)
+	fieldLine = regexp.MustCompile(`^(serves|needs|touches|scope|check|judge|as a user)\s*:?\s*(.*)$`)
 )
 
 // Draft accepts a plain spec or one wrapped in a Markdown text block by the
@@ -195,6 +196,8 @@ func Parse(text string) Spec {
 				}
 			case "judge":
 				current.Judge = value
+			case "as a user":
+				current.AsUser = value
 			}
 			continue
 		}

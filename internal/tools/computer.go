@@ -21,7 +21,7 @@ import (
 )
 
 // ComputerAction asks before Mr. Code sees the screen or uses the mouse and
-// the keyboard. It is asked at every permission level until the owner's own
+// the keyboard. It is asked below trusted until the owner's own
 // rule covers it.
 const ComputerAction = "Use this computer"
 

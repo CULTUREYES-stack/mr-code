@@ -18,7 +18,7 @@ import (
 // project's tests are as strong as when the task started. A removed test, a
 // skip, a focus marker, a removed assertion or a mock added to a test that
 // was already there is shown to the owner, who accepts it or sends the task
-// back. It runs at every permission level: proof comes before permission.
+// back. It asks below trusted; at trusted the owner already said yes.
 
 // testMark is one line that matters in a test file. Owner is the test it
 // belongs to, or "" for the file itself (a helper, a hook, a top-level mock).

@@ -251,13 +251,14 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 	m.specCard, m.specChoice = nil, 0
 	if edits {
 		m.permissionMode = "edits"
+		m.saveLevel()
 	}
-	start := "Saved and locked. Starting the work."
+	start := "Saved and locked, and written in the project's MRCODE.md. Starting the work."
 	if m.board.Total > 0 {
-		start = fmt.Sprintf("Saved and locked: %s. Starting with task %s. Each task is ticked when its check passes; the plan is proven when all pass together.", tasksWord(m.board.Total), strings.Replace(m.board.Next, " ", ": ", 1))
+		start = fmt.Sprintf("Saved and locked in the project's MRCODE.md: %s. Starting with task %s. Each task is ticked when its check passes; the plan is proven when all pass together.", tasksWord(m.board.Total), strings.Replace(m.board.Next, " ", ": ", 1))
 	}
 	if edits {
-		start += " File changes go ahead without asking for this session; commands still ask."
+		start += " File changes go ahead without asking in this project; commands still ask."
 	}
 	m.addBlock("notice", "Plan approved", start)
 	return m.startWork("")
@@ -470,7 +471,7 @@ func (m *model) cardWithChoices(lines []string, width int, card specCard) []stri
 		"talk":  "Not yet, keep talking about it",
 		"back":  "No, set this aside and go on with the open plan",
 	}
-	question := "  Approve this plan?"
+	question := "  Approve this plan? It is kept in this project's MRCODE.md, with a log of each step."
 	switch {
 	case card.Kind == "study":
 		question = "  Is this what you mean, and who it is for?"

@@ -122,3 +122,32 @@ func inSkippedDir(rel string) bool {
 func OwnersFile(path string) bool {
 	return IsRulesFile(path) || strings.EqualFold(filepath.ToSlash(filepath.Clean(path)), IgnoreFile)
 }
+
+// The project's record is the end of its root MRCODE.md, between these two
+// lines: the approved plan and the log, written by Mr. Code. Everything else
+// in the file is the owner's rules.
+const (
+	RecordStart = "<!-- mrcode:record -->"
+	RecordEnd   = "<!-- /mrcode:record -->"
+)
+
+// IsRecordFile reports the project's root MRCODE.md, the one file that holds
+// the record.
+func IsRecordFile(rel string) bool {
+	rel = filepath.ToSlash(filepath.Clean(rel))
+	return !strings.Contains(rel, "/") && IsOwnRules(rel)
+}
+
+// SplitRecord parts MRCODE.md into the owner's rules and Mr. Code's record.
+func SplitRecord(text string) (rules, record string) {
+	start := strings.Index(text, RecordStart)
+	if start < 0 {
+		return text, ""
+	}
+	end := strings.Index(text[start:], RecordEnd)
+	if end < 0 {
+		return text[:start], text[start:]
+	}
+	end += start + len(RecordEnd)
+	return text[:start] + strings.TrimPrefix(text[end:], "\n"), text[start:end]
+}

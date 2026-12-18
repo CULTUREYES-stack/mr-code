@@ -182,7 +182,7 @@ func ownCorrection(old, revised string) (changes, tasks []string, ok bool) {
 }
 
 // scopeAction is a change to a project file the current task does not list.
-// Only the owner opens it, at every permission level: their yes adds the file
+// Only the owner opens it below trusted: their yes adds the file
 // to the task, so the lock holds the model and never the owner's own answer.
 const scopeAction = "Change a file outside the task"
 
@@ -256,6 +256,7 @@ func (m *model) rewritePlan(revised, said, note string) error {
 		return err
 	}
 	m.say(said)
+	m.writeRecord("Plan changed: "+note, "")
 	path := filepath.Join(m.stateDir, "jobs", m.readSpec().ID, "notes")
 	kept, _ := os.ReadFile(path)
 	return writeState(path, append(kept, []byte("- "+strings.Join(strings.Fields(note), " ")+"\n")...), false)

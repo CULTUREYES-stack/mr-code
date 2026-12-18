@@ -1,0 +1,200 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
+)
+
+// Each project keeps its record in its own root MRCODE.md, after the owner's
+// rules: the owner's notes, a log of what was approved, proven and closed, and
+// the open plan. Mr. Code writes it at those moments and never on opening a
+// project. The approved plan is also sealed in Mr. Code's folder: that sealed
+// copy is what every model follows, so editing the file never changes the plan.
+
+var recordMu sync.Mutex
+
+const (
+	recordNotes = "### Notes"
+	recordLog   = "### Log"
+	recordPlan  = "### Open plan"
+)
+
+// readRecord returns the record part of the project's MRCODE.md.
+func (m *model) readRecord() string {
+	if m.launch || m.root == "" {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(m.root, tools.OwnRules))
+	if err != nil {
+		return ""
+	}
+	_, record := tools.SplitRecord(string(data))
+	return record
+}
+
+// recordParts reads the notes, the log and the plan out of a record. The plan
+// comes last, so a line in it is never taken for a note or a log line.
+func recordParts(record string) (notes, log []string, plan string) {
+	if at := strings.Index(record, "\n"+recordPlan+"\n"); at >= 0 {
+		plan = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(record[at+len(recordPlan)+2:]), tools.RecordEnd))
+		record = record[:at]
+	}
+	section := ""
+	for _, line := range strings.Split(record, "\n") {
+		switch strings.TrimSpace(line) {
+		case recordNotes, recordLog:
+			section = strings.TrimSpace(line)
+			continue
+		}
+		if !strings.HasPrefix(line, "- ") {
+			continue
+		}
+		if section == recordNotes {
+			notes = append(notes, line)
+		} else if section == recordLog {
+			log = append(log, line)
+		}
+	}
+	return notes, log, plan
+}
+
+// writeRecord adds a log line or a note to the record and writes the open
+// plan as approved. The owner's rules above the record stay byte for byte.
+func (m *model) writeRecord(logLine, note string) {
+	if err := m.saveRecord(logLine, note); err != nil {
+		m.say("MRCODE.md could not be written: " + err.Error())
+	}
+}
+
+func (m *model) saveRecord(logLine, note string) error {
+	if m.launch || m.root == "" {
+		return nil
+	}
+	recordMu.Lock()
+	defer recordMu.Unlock()
+	path := filepath.Join(m.root, tools.OwnRules)
+	mode := os.FileMode(0644)
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return errors.New("it is not a regular file")
+		}
+		mode = info.Mode().Perm()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	rules, record := tools.SplitRecord(string(data))
+	notes, log, _ := recordParts(record)
+	if note = strings.Join(strings.Fields(note), " "); note != "" {
+		notes = append(notes, "- "+note)
+	}
+	if logLine = strings.Join(strings.Fields(logLine), " "); logLine != "" {
+		log = append(log, "- "+time.Now().Format("2006-01-02")+" · "+logLine)
+	}
+	plan := "None open."
+	if text, _, _, ok := m.openPlan(); ok {
+		plan = strings.TrimSpace(text)
+	}
+	var b strings.Builder
+	if rules = strings.TrimRight(rules, "\n"); rules != "" {
+		b.WriteString(rules + "\n\n")
+	}
+	b.WriteString(tools.RecordStart + "\n## Mr. Code's record\n\nWritten by Mr. Code. The open plan is locked: it changes only when the owner approves a new plan. Rules for this project go above this record.\n")
+	if len(notes) > 0 {
+		b.WriteString("\n" + recordNotes + "\n" + strings.Join(notes, "\n") + "\n")
+	}
+	if len(log) > 0 {
+		b.WriteString("\n" + recordLog + "\n" + strings.Join(log, "\n") + "\n")
+	}
+	b.WriteString("\n" + recordPlan + "\n" + plan + "\n" + tools.RecordEnd + "\n")
+	tmp, err := os.CreateTemp(m.root, ".mrcode-record-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.WriteString(b.String()); err == nil {
+		err = tmp.Chmod(mode)
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// recordDrift says when the plan written in MRCODE.md is no longer the one
+// the owner approved, once for each different text.
+func (m *model) recordDrift() string {
+	text, _, _, ok := m.openPlan()
+	record := m.readRecord()
+	if !ok || record == "" {
+		return ""
+	}
+	_, _, written := recordParts(record)
+	if written == strings.TrimSpace(text) || written == m.recordWarned {
+		return ""
+	}
+	m.recordWarned = written
+	return "The plan written in MRCODE.md is not the one you approved: it was changed outside Mr. Code. Mr. Code keeps following the approved plan and writes it back at the next step it records. To change the plan, ask for the change: it comes to you as a new plan to approve."
+}
+
+// generalRuleAction is the card for saving a rule for every project.
+const generalRuleAction = "Save a rule for every project"
+
+// generalRuleTool saves a rule meant for every project in the owner's own
+// INSTRUCTIONS.md, on this computer, after their yes.
+func (m *model) generalRuleTool() agent.Tool {
+	return orchestraTool("save_general_rule", "When the owner gives a rule meant for every project, not only this one, offer to keep it in their own instructions for every project (INSTRUCTIONS.md, on this computer, outside every project). Send the rule in their words. The owner sees the exact text and where it goes, and decides. A rule for this project only goes in the rules part of this project's MRCODE.md instead, with edit_file.", []string{"rule"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		var args struct{ Rule string }
+		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Rule) == "" {
+			return agent.ToolResult{Content: "Send the rule in the owner's words.", IsError: true}, nil
+		}
+		config, err := os.UserConfigDir()
+		if err != nil {
+			return agent.ToolResult{}, err
+		}
+		path := filepath.Join(config, "mrcode", "INSTRUCTIONS.md")
+		rule := strings.TrimSpace(args.Rule)
+		if m.project == nil || m.project.ApproveCommand == nil {
+			return agent.ToolResult{Content: "No one can approve this here. Tell the owner the rule and where it would go.", IsError: true}, nil
+		}
+		ok, err := m.project.ApproveCommand(ctx, generalRuleAction, fmt.Sprintf("Kept in %s, for every project on this computer:\n%s\n\nA rule for this project only belongs in its MRCODE.md instead.", path, rule))
+		if err != nil {
+			return agent.ToolResult{}, err
+		}
+		if !ok {
+			return agent.ToolResult{Content: "The owner did not save it.", IsError: true}, nil
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return agent.ToolResult{}, err
+		}
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+		if err != nil {
+			return agent.ToolResult{}, err
+		}
+		defer f.Close()
+		lines := strings.Split(rule, "\n")
+		for i := range lines {
+			lines[i] = strings.TrimRight(lines[i], " ")
+		}
+		if _, err := f.WriteString("- " + strings.Join(lines, "\n  ") + "\n"); err != nil {
+			return agent.ToolResult{}, err
+		}
+		return agent.ToolResult{Content: "Saved for every project. It applies from the next message on."}, nil
+	})
+}

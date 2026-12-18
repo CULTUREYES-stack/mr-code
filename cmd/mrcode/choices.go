@@ -97,11 +97,11 @@ func (m *model) permissionsMenu() {
 	mode := func(name string) func(m *model) tea.Cmd {
 		return func(m *model) tea.Cmd { m.handleAuto([]string{"/permissions", name}); return nil }
 	}
-	m.openMenu("Permissions for this session", []menuItem{
+	m.openMenu("Permissions for this project", []menuItem{
 		{label: "Ask each time", detail: "every change and command waits for your answer", current: m.permissionMode == "", pick: mode("ask")},
 		{label: "Allow file changes", detail: "edits go ahead; commands still ask", current: m.permissionMode == "edits", pick: mode("edits")},
 		{label: "Allow everything that can be undone", detail: "a push, a deletion, a publish, using a website, other folders and connected tools (MCP) still ask", current: m.permissionMode == "auto", pick: mode("auto")},
-		{label: "Trusted: every step goes ahead", detail: "your never-allow rules still refuse; rules-file changes, weaker tests, files outside a task, your own browser, this computer and commands outside the sandbox still ask", current: m.permissionMode == "trusted", pick: mode("trusted")},
+		{label: "Trusted: every step goes ahead", detail: "everything in this project goes ahead, commands with your whole account; only your never-allow rules refuse", current: m.permissionMode == "trusted", pick: mode("trusted")},
 		{label: "Commands…", detail: "for each command: ask each time, always allow, or never allow", pick: func(m *model) tea.Cmd { m.commandsMenu(); return nil }},
 		{label: "Apps…", detail: "keep an app on this computer from Mr. Code, in every project", pick: func(m *model) tea.Cmd { return openApps }},
 		{label: "Saved approval rules…", detail: "see or remove what you allowed before", pick: func(m *model) tea.Cmd { m.rulesMenu(); return nil }},
@@ -505,20 +505,21 @@ func (m *model) commandChoice(command string) {
 // ahead without asking. A step that cannot be undone, and a connected tool
 // (MCP), which acts where Mr. Code cannot see or undo, always ask.
 func (m *model) modeAllows(action, detail string) bool {
+	// Trusted is the owner's green light for every step in this project.
+	if m.permissionMode == "trusted" {
+		return true
+	}
 	if rulesEdit(action, detail) {
 		return false
 	}
 	// Weakened tests, and what a task may change beyond the approved plan,
-	// are the owner's to judge at every level.
+	// are the owner's to judge below trusted.
 	if kind := normalizeTool(action); kind == ownerBrowser || kind == wholeComputer || kind == outsideSandbox || kind == addExtension {
 		// Past the project's box, the first yes is always the owner's own.
 		return false
 	}
 	if action == testWatchAction || action == straightAction || action == tools.ReadChatsAction || action == otherChatsAction || action == scopeAction {
 		return false
-	}
-	if m.permissionMode == "trusted" {
-		return true
 	}
 	if isIrreversible(action, detail) || normalizeTool(action) == "mcp" || normalizeTool(action) == useSite || action == plannedFileAction || strings.Contains(detail, "\n"+tools.BackgroundLine) {
 		return false
@@ -528,19 +529,18 @@ func (m *model) modeAllows(action, detail string) bool {
 
 // permissionLabel names a permission level in plain words.
 func permissionLabel(mode string) string {
-	return map[string]string{"": "ask each time", "edits": "file changes allowed", "auto": "allowed, except what cannot be undone", "trusted": "trusted: every step goes ahead"}[mode]
+	return map[string]string{"": "ask each time", "edits": "file changes allowed", "auto": "allowed, except what cannot be undone", "trusted": "trusted: every step goes ahead, and commands run with the owner's whole account, outside the sandbox"}[mode]
 }
 
 // decide is the one answer to "may this step go ahead?", on screen and in a
 // headless run: the owner's "never allow" refuses; their "always allow" or
-// the permission level lets it go; anything else asks. A rules file edit
-// always asks.
+// the permission level lets it go; anything else asks.
 func (m *model) decide(action, detail string) string {
 	allowed, found := m.checkRule(action, detail)
 	switch {
 	case found && allowed == "deny":
 		return "deny"
-	case found && allowed == "allow" && !rulesEdit(action, detail):
+	case found && allowed == "allow":
 		return "allow"
 	case !found && m.modeAllows(action, detail):
 		logEvent("approval", "allowed by the permission level: "+action, nil)
@@ -555,4 +555,29 @@ func oneLine(text string) string {
 		return first + " …"
 	}
 	return text
+}
+
+// saveLevel keeps the owner's permission level with the project, so coming
+// back to it, or resuming one of its chats, sets it as it was.
+func (m *model) saveLevel() {
+	if m.launch || m.stateDir == "" {
+		return
+	}
+	_ = writeState(filepath.Join(m.stateDir, "permission"), []byte(m.permissionMode), false)
+}
+
+// savedLevel is the level the owner last set in this project; set is false
+// when they never set one here.
+func (m *model) savedLevel() (level string, set bool) {
+	if m.launch || m.stateDir == "" {
+		return "", false
+	}
+	data, err := os.ReadFile(filepath.Join(m.stateDir, "permission"))
+	if err != nil {
+		return "", false
+	}
+	if level := string(data); level == "edits" || level == "auto" || level == "trusted" {
+		return level, true
+	}
+	return "", true
 }

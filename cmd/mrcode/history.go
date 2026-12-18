@@ -31,6 +31,12 @@ func conversationSearchTool(messages func() []provider.Message, stateDir string,
 		}
 		result := searchConversation(ctx, messages(), args.Query)
 		saved := searchSavedSessions(ctx, stateDir, currentPath(), args.Query)
+		if imported := searchSavedSessions(ctx, importedDir(stateDir), "", args.Query); !strings.HasPrefix(imported, "No earlier messages matched") && strings.TrimSpace(imported) != "" {
+			if strings.HasPrefix(saved, "No earlier messages matched") {
+				saved = ""
+			}
+			saved += "\nChats imported from other agents (read one whole with read_imported_chat):\n" + imported
+		}
 		if strings.HasPrefix(result, "No earlier messages matched") {
 			result = saved
 		} else if !strings.HasPrefix(saved, "No earlier messages matched") {

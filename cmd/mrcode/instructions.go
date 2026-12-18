@@ -24,7 +24,7 @@ func (m *model) handleInstructions(parts []string) (*model, tea.Cmd) {
 		}
 		if !confirm {
 			m.instructionDeletePending = key
-			m.addBlock("notice", "Review instruction removal", fmt.Sprintf("This removes %s. No project files or approved blueprint are changed. If this is correct, repeat the command and add `confirm`.", instructionPath(m, key)))
+			m.addBlock("notice", "Review instruction removal", fmt.Sprintf("This removes %s. No project files or approved blueprint are changed, and Mr. Code's record in MRCODE.md stays. If this is correct, repeat the command and add `confirm`.", instructionPath(m, key)))
 			return m, nil
 		}
 		if m.instructionDeletePending != key {
@@ -91,16 +91,16 @@ func (m *model) instructionReport() string {
 	return strings.Join(lines, "\n")
 }
 
-// projectNotes are what the owner saved with /memory for this project. They
-// stay on this computer, outside the project's files, and the model reads
-// them every turn. The newest 16 KB are kept when there are more.
+// projectNotes are what the owner saved with /memory for this project, kept
+// in the record of its MRCODE.md. The model reads them every turn. The newest 16 KB are kept when there are more.
 func (m *model) projectNotes() string {
 	if m.launch || m.stateDir == "" {
 		return ""
 	}
-	data, err := os.ReadFile(filepath.Join(m.stateDir, "memory.md"))
-	if err != nil {
-		return ""
+	// Notes saved before they were kept in MRCODE.md are still read.
+	data, _ := os.ReadFile(filepath.Join(m.stateDir, "memory.md"))
+	if notes, _, _ := recordParts(m.readRecord()); len(notes) > 0 {
+		data = append(data, []byte(strings.Join(notes, "\n")+"\n")...)
 	}
 	if len(data) > notesKB<<10 {
 		data = data[len(data)-notesKB<<10:]
@@ -139,6 +139,14 @@ func (m *model) removeInstruction(key string) error {
 	info, err := root.Stat(key)
 	if err != nil || !info.Mode().IsRegular() {
 		return errors.New("the project instruction file was not found as a regular file")
+	}
+	// Mr. Code's record stays: only the rules above it are removed.
+	data, err := root.ReadFile(key)
+	if err != nil {
+		return err
+	}
+	if _, record := tools.SplitRecord(string(data)); record != "" {
+		return root.WriteFile(key, []byte(record+"\n"), info.Mode().Perm())
 	}
 	return root.Remove(key)
 }

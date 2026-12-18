@@ -92,6 +92,7 @@ func (m *model) lockPlan(blueprint []byte) (planRecord, error) {
 		return planRecord{}, err
 	}
 	m.nameFromPlan(blueprint)
+	m.writeRecord(fmt.Sprintf("Plan approved: %s (%s)", record.Name, tasksWord(len(plan.Tasks))), "")
 	return record, nil
 }
 
@@ -136,6 +137,7 @@ func (m *model) closePlanFiles(reason string) error {
 			return err
 		}
 	}
+	m.writeRecord(fmt.Sprintf("Plan closed: %s (%s)", record.Name, reason), "")
 	return nil
 }
 
