@@ -129,15 +129,21 @@ func (m *model) approvalView(width int) string {
 		where = append(where, fmt.Sprintf("lines %d–%d of %d · PgUp/PgDn", start+1, end, len(lines)))
 	}
 
+	// Where "always" holds, as it is saved: a file change in this project,
+	// any other step in every project.
+	everywhere := " in this project"
+	if ruleEverywhere(m.pending.tool) {
+		everywhere = " in every project"
+	}
 	labels := map[string]string{
 		"allow":   "Yes, once",
 		"session": "Yes, and allow " + ansi.Truncate(m.pending.sessionLabel(), max(10, width-50), "…") + " for this session",
-		"always":  "Yes, and always allow " + ansi.Truncate(m.pending.rule, max(10, width-50), "…") + " in this project",
+		"always":  "Yes, and always allow " + ansi.Truncate(m.pending.rule, max(10, width-50), "…") + everywhere,
 		"decline": "No, and tell Mr. Code what to do instead",
 	}
 	if m.pending.tool == "read folder" {
 		labels["session"] = "Yes, look in it for this session"
-		labels["always"] = "Yes, and always from this project"
+		labels["always"] = "Yes, and always, from every project"
 	}
 	question := "Go ahead?"
 	if m.pending.tool == normalizeTool(testWatchAction) {
@@ -170,7 +176,7 @@ func (m *model) approvalView(width int) string {
 	if m.pending.tool == outsideSandbox {
 		question = "Let it run with your whole account?"
 		labels["session"] = "Yes, and allow " + ansi.Truncate(m.pending.sessionLabel(), max(10, width-70), "…") + " outside the sandbox for this session"
-		labels["always"] = "Yes, and always allow " + ansi.Truncate(m.pending.rule, max(10, width-70), "…") + " outside the sandbox in this project"
+		labels["always"] = "Yes, and always allow " + ansi.Truncate(m.pending.rule, max(10, width-70), "…") + " outside the sandbox" + everywhere
 	}
 	current := m.pending.highlighted()
 	var options []string

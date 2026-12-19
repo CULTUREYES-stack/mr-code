@@ -421,6 +421,7 @@ func TestMouseSelectsClickedToolAndShowsFullOutput(t *testing.T) {
 }
 
 func TestRulesEngineSavesAndRemovesRules(t *testing.T) {
+	ownSettings(t)
 	m := testModel()
 	m.stateDir = t.TempDir()
 	m.addRule("run command", "echo one", "allow")

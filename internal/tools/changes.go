@@ -248,7 +248,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if diff := previewChange(ctx, before, after); diff != "" {
 		detail += "\n" + diff
 	}
-	ok, err := p.ApproveCommand(ctx, "Edit file", detail)
+	ok, err := p.ApproveCommand(ctx, "Edit file", p.secrets.hide(detail))
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
@@ -303,7 +303,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if lost != nil {
 		return agent.ToolResult{Content: detail + "\n" + undoLost(lost), IsError: true}, nil
 	}
-	return agent.ToolResult{Content: detail}, nil
+	return agent.ToolResult{Content: detail + p.editErrors(ctx, args.Path)}, nil
 }
 
 // diffStats counts the lines a change adds and removes.
@@ -407,4 +407,45 @@ func (p *Project) Rewind(redo bool, confirm string) (string, error) {
 		return "", fmt.Errorf("%s was restored, but the undo history could not be saved: %w", change.Path, err)
 	}
 	return "Restored " + change.Path, nil
+}
+
+// CopiedFile is one file a separate copy brings back: its contents and mode,
+// or Gone when the copy removed it.
+type CopiedFile struct {
+	Data []byte
+	Mode os.FileMode
+	Gone bool
+}
+
+// BringIn writes files from a separate copy into the project as one step,
+// so /undo takes all of them back together.
+func (p *Project) BringIn(ctx context.Context, label string, files map[string]CopiedFile) error {
+	err, lost := p.recordStep(ctx, label, func() error {
+		for rel, file := range files {
+			path := filepath.Join(p.Root, filepath.FromSlash(rel))
+			if !strings.HasPrefix(path, p.Root+string(filepath.Separator)) {
+				return fmt.Errorf("%s is outside the project", rel)
+			}
+			if file.Gone {
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				return err
+			}
+			if err := writeFileAtomic(path, file.Data); err != nil {
+				return err
+			}
+			if err := os.Chmod(path, file.Mode.Perm()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil && lost != nil {
+		err = fmt.Errorf("%w\n%s", err, undoLost(lost))
+	}
+	return err
 }

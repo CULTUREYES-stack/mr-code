@@ -113,3 +113,26 @@ func (m *model) openInEditor() (string, error) {
 	}
 	return string(data), nil
 }
+
+// hidePastedKeys rewrites each folded paste in text without the keys an
+// install line writes out, once they have been read.
+func (m *model) hidePastedKeys(text string) {
+	whole := m.expandPastes(text)
+	secrets := installSecrets(whole)
+	if len(secrets) == 0 {
+		return
+	}
+	for _, match := range foldedPasteRow.FindAllStringSubmatch(text, -1) {
+		index, _ := strconv.Atoi(match[1])
+		if index < 1 || index > len(m.foldedPastes) {
+			continue
+		}
+		if data, err := os.ReadFile(m.foldedPastes[index-1]); err == nil {
+			hidden := string(data)
+			for _, secret := range secrets {
+				hidden = strings.ReplaceAll(hidden, secret, "[key]")
+			}
+			_ = os.WriteFile(m.foldedPastes[index-1], []byte(hidden), 0600)
+		}
+	}
+}

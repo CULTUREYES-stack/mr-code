@@ -282,3 +282,25 @@ func TestASilentReplyIsAskedForAgain(t *testing.T) {
 		t.Fatalf("a provider sending keep-alives was cut: err=%v text=%q calls=%d", err, turn.AssistantText, p.calls)
 	}
 }
+
+// The owner can end a long wait for a busy provider and try again at once.
+func TestTheOwnerCanRetryNow(t *testing.T) {
+	now := make(chan struct{}, 1)
+	p := &slowBusyProvider{}
+	a := &Agent{Provider: p, Tools: &ToolRegistry{}, RetryNow: now, OnRetry: func(string, int) { now <- struct{}{} }}
+	began := time.Now()
+	turn, err := a.RunTurn(context.Background(), nil, "hello")
+	if err != nil || turn.AssistantText != "answer" || time.Since(began) > 10*time.Second {
+		t.Fatalf("the wait was not ended: %v %q %s", err, turn.AssistantText, time.Since(began))
+	}
+}
+
+type slowBusyProvider struct{ calls int }
+
+func (b *slowBusyProvider) Stream(context.Context, provider.Request) (provider.Stream, error) {
+	b.calls++
+	if b.calls == 1 {
+		return nil, &provider.Busy{Wait: 4 * time.Minute, Err: errors.New("provider returned HTTP 429: slow down")}
+	}
+	return &eventStream{events: []provider.Event{{TextDelta: "answer"}}}, nil
+}

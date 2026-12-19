@@ -98,7 +98,7 @@ func (m *model) projectNotes() string {
 		return ""
 	}
 	// Notes saved before they were kept in MRCODE.md are still read.
-	data, _ := os.ReadFile(filepath.Join(m.stateDir, "memory.md"))
+	data, _ := os.ReadFile(filepath.Join(m.settingsDir(), "memory.md"))
 	if notes, _, _ := recordParts(m.readRecord()); len(notes) > 0 {
 		data = append(data, []byte(strings.Join(notes, "\n")+"\n")...)
 	}

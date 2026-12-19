@@ -28,7 +28,7 @@ func rulesSums(root string) map[string]string {
 	return sums
 }
 
-func (m *model) agreedRulesPath() string { return filepath.Join(m.stateDir, "rules-agreed.json") }
+func (m *model) agreedRulesPath() string { return filepath.Join(m.settingsDir(), "rules-agreed.json") }
 
 // rememberAgreedRules records the rules files as they were when the owner
 // approved a plan, so the next plan can say what changed since.

@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -18,6 +19,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // runCommand handles a line that starts with a slash and returns the next
@@ -26,6 +28,12 @@ import (
 func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 	parts := strings.Fields(text)
 	command := strings.TrimPrefix(parts[0], "/")
+	if m.commandsUsed == nil {
+		m.commandsUsed = map[string]int{}
+	}
+	if m.commandsUsed[text]++; m.commandsUsed[text] == 3 && len(shortcuts) == 0 {
+		m.tipNow("repeat")
+	}
 	switch command {
 	case "quit", "exit":
 		if m.cancelTurn != nil {
@@ -220,7 +228,22 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 		return m, m.pluginsCommand(parts)
 	case "mcp", "mcps":
 		return m, m.mcpCommand(text)
+	case "worktree", "worktrees":
+		return m, m.handleWorktree(text)
+	case "schedule", "schedules":
+		m.handleSchedule(text)
+		return m, nil
+	case "shortcut", "shortcuts":
+		m.handleShortcut(text)
+		return m, nil
+	case "windows":
+		m.showWindows()
+		return m, nil
 	case "shells", "shell":
+		if len(parts) > 2 {
+			m.typeIntoShell(parts[1], strings.TrimSpace(strings.SplitN(strings.TrimSpace(text), " ", 3)[2]))
+			return m, nil
+		}
 		m.shellsMenu()
 		return m, nil
 	default:
@@ -234,14 +257,54 @@ func (m *model) handleContext() (*model, tea.Cmd) {
 	if m.sessionPlan != "" {
 		body += "\nLocked blueprint is included."
 	}
-	if len(m.activeSkills) > 0 {
-		body += "\n" + fmt.Sprintf("%d skills are active.", len(m.activeSkills))
-	}
 	if m.lastPromptTokens > 0 {
 		body += fmt.Sprintf("\nLast reported prompt: %d tokens", m.lastPromptTokens)
 	}
+	body += "\n\nWhat is sent with every request (about, at 4 characters a token):\n" + strings.Join(m.contextCosts(), "\n")
 	m.addBlock("notice", "Context", body)
 	return m, nil
+}
+
+// contextCosts says how much of every request Mr. Code's own tools, each
+// connected MCP server, the skills list and each skill turned on take.
+func (m *model) contextCosts() []string {
+	size := func(tools []agent.Tool) int {
+		n := 0
+		for _, t := range tools {
+			if t == nil {
+				continue
+			}
+			spec, _ := json.Marshal(t.Spec())
+			n += len(spec)
+		}
+		return n
+	}
+	line := func(label string, bytes int) string {
+		return fmt.Sprintf("  %-34s %7d tokens", label, (bytes+3)/4)
+	}
+	var lines []string
+	if m.agent != nil && m.agent.Tools != nil {
+		var own []agent.Tool
+		for _, spec := range m.agent.Tools.Specs() {
+			own = append(own, m.agent.Tools.Lookup(spec.Name))
+		}
+		lines = append(lines, line(fmt.Sprintf("Mr. Code's own tools (%d)", len(own)), size(own)))
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.mcpClients)) {
+		tools := m.mcpClients[name].tools
+		lines = append(lines, line(fmt.Sprintf("MCP %s (%d %s)", name, len(tools), plural(len(tools), "tool")), size(tools)))
+	}
+	if catalog := m.skillCatalog(); catalog != "" {
+		lines = append(lines, line("The list of skills", len(catalog)))
+	}
+	for _, skill := range m.activeSkills {
+		name, _, _ := strings.Cut(strings.TrimSpace(skill), "\n")
+		lines = append(lines, line("Skill on: "+ansi.Truncate(name, 24, "…"), len(skill)))
+	}
+	if len(m.mcpClients) == 0 {
+		lines = append(lines, "  No MCP server is connected now.")
+	}
+	return lines
 }
 
 // permissionFacts says where reads reach and how commands run.
@@ -514,7 +577,7 @@ func (m *model) handleHandoffImport(command, text string) (*model, tea.Cmd) {
 		return m, nil
 	}
 	if arg == "" {
-		// What other agents set up is used where it is, not copied.
+		// Mr. Code's own setup, and what other agents have that he can bring in.
 		home, _ := os.UserHomeDir()
 		configDir, _ := os.UserConfigDir()
 		var found []string
@@ -523,19 +586,28 @@ func (m *model) handleHandoffImport(command, text string) (*model, tea.Cmd) {
 				found = append(found, rel+": another agent's file, read as notes; each plan quotes the rules you agree to")
 			}
 		}
+		shared := sharedMCP()
+		if len(shared) > 0 {
+			found = append(found, "MCP servers · "+tasksWordAs(len(shared), "server")+" in "+mcpFile()+", connected in every project unless you set one apart")
+		}
 		if servers := discoverMCP(m.root, home, configDir); len(servers) > 0 {
 			from := map[string]int{}
-			for _, server := range servers {
+			for name, server := range servers {
+				if _, own := shared[name]; own {
+					continue
+				}
 				switch {
 				case server.plugin != "":
 					from["from the plugins you installed"]++
-				case inside(m.root, server.source) && !m.launch:
-					from["from this project's own settings"]++
+				case server.foreign:
+					from["in "+agentOf(server.source)+"'s settings"]++
 				default:
-					from["from other agents' settings on this computer"]++
+					from["in this project's .mrcode/mcp.json"]++
 				}
 			}
-			found = append(found, "MCP servers · "+countsLine(from)+". None is connected by itself: /mcp connects the ones you pick")
+			if len(from) > 0 {
+				found = append(found, "More MCP servers · "+countsLine(from)+". Other agents' come in when you pick them: /mcp, then Bring in from other agents")
+			}
 		}
 		if paths, done, err := m.findSkills(); err == nil {
 			if len(paths) > 0 {
@@ -551,6 +623,13 @@ func (m *model) handleHandoffImport(command, text string) (*model, tea.Cmd) {
 			}
 			done()
 		}
+		if others := m.otherAgentsSkills(); len(others) > 0 {
+			from := map[string]int{}
+			for _, s := range others {
+				from["in "+s.agent+"'s folders"]++
+			}
+			found = append(found, "More skills · "+countsLine(from)+". They come in when you pick them: /skills, then Bring in from other agents")
+		}
 		if !m.launch {
 			from := map[string]int{}
 			for _, c := range findForeignChats(m.root, home) {
@@ -558,12 +637,14 @@ func (m *model) handleHandoffImport(command, text string) (*model, tea.Cmd) {
 			}
 			if len(from) > 0 {
 				found = append(found, "Chats from other agents in this folder · "+countsLine(from)+". /import chats brings them in whole, and recaps them in one")
+			} else {
+				found = append(found, "Chats from other agents · none kept for this folder by Claude Code, Codex or OpenCode. A chat exported from any agent comes in with /import chats <file>; /import chats shows how to export one")
 			}
 		}
 		if len(found) == 0 {
 			found = append(found, "Nothing found here yet.")
 		}
-		m.addBlock("notice", "What Mr. Code can already use here", strings.Join(found, "\n")+"\n\nNothing else is copied: each is used where it is. /import <file> opens a Mr. Code handoff file.")
+		m.addBlock("notice", "What Mr. Code can already use here", strings.Join(found, "\n")+"\n\nMr. Code's own servers, skills and plugins are in "+mrcodeHome()+". /import <file> opens a Mr. Code handoff file.")
 		return m, nil
 	}
 	body, err := m.importHandoff(arg)
@@ -845,13 +926,11 @@ func (m *model) handleMouse(text string) (*model, tea.Cmd) {
 		m.mouseMenu()
 		return m, nil
 	}
-	if m.stateDir != "" {
-		value := "off"
-		if m.mouseOn {
-			value = "on"
-		}
-		writeState(filepath.Join(m.stateDir, "mouse"), []byte(value), false)
+	value := "off"
+	if m.mouseOn {
+		value = "on"
 	}
+	_ = writeSetting("mouse", []byte(value))
 	if m.mouseOn {
 		m.addBlock("notice", "Mouse", "On. Drag across visible text and release to copy. Click a tool to open it or click in the draft to move the cursor.")
 		return m, func() tea.Msg { return tea.EnableMouseCellMotion() }
@@ -863,10 +942,10 @@ func (m *model) handleMouse(text string) (*model, tea.Cmd) {
 // handleTUI handles /tui.
 func (m *model) handleTUI() (*model, tea.Cmd) {
 	mode := "Scrollback"
-	if startsInline(false, m.stateDir) {
+	if startsInline(false, m.settingsDir()) {
 		mode = "Fullscreen"
 	}
-	if err := writeState(filepath.Join(m.stateDir, "tui-mode"), []byte(mode), false); err != nil {
+	if err := writeSetting("tui-mode", []byte(mode)); err != nil {
 		m.addBlock("notice", "Display mode", "Not changed: "+err.Error())
 		return m, nil
 	}
@@ -1056,7 +1135,7 @@ func (m *model) handleMode(parts []string) (*model, tea.Cmd) {
 			m.waitsForWork("mode")
 			return m, nil
 		}
-		if err := writeState(filepath.Join(m.stateDir, "mode"), []byte(parts[1]), false); err != nil {
+		if err := writeSetting("mode", []byte(parts[1])); err != nil {
 			m.addBlock("notice", "Working mode", err.Error())
 			return m, nil
 		}
@@ -1415,7 +1494,7 @@ func (m *model) handleHelp() (*model, tea.Cmd) {
 	for _, c := range slashCommands {
 		lines = append(lines, fmt.Sprintf("/%-10s %s", c.Name, c.Description))
 	}
-	m.addBlock("notice", "Commands", howItWorks+"\n\n"+strings.Join(lines, "\n")+"\n\nEnter sends · Ctrl+J adds a line · Ctrl+C cancels/quits · PgUp/PgDn scroll · Ctrl+L latest")
+	m.addBlock("notice", "Commands", howItWorks+"\n\n"+strings.Join(lines, "\n")+"\n\nEnter sends · Ctrl+J adds a line · Ctrl+C cancels/quits · PgUp/PgDn scroll · Ctrl+L latest · Ctrl+B a running command to the background · Ctrl+R try a busy provider again now")
 	return m, nil
 }
 

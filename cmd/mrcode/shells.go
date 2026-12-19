@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -83,6 +84,11 @@ func (m *model) shellsMenu() {
 						m.project.StopShell(now.ID)
 						return nil
 					}},
+					{label: "Type a line into it", detail: "an answer to a question it asks", pick: func(m *model) tea.Cmd {
+						m.input.SetValue(fmt.Sprintf("/shells %d ", now.ID))
+						m.input.CursorEnd()
+						return nil
+					}},
 					{label: "Leave it running", pick: func(*model) tea.Cmd { return nil }},
 				})
 			}
@@ -90,4 +96,18 @@ func (m *model) shellsMenu() {
 		}})
 	}
 	m.openMenu("Shells", items)
+}
+
+// typeIntoShell sends the owner's line to a shell in the background.
+func (m *model) typeIntoShell(id, text string) {
+	n, err := strconv.Atoi(id)
+	if err != nil || m.project == nil {
+		m.addBlock("notice", "Shells", "Write it as /shells <number> <text>, for example /shells 2 y")
+		return
+	}
+	if err := m.project.SendShell(n, text); err != nil {
+		m.addBlock("notice", "Shells", err.Error())
+		return
+	}
+	m.addBlock("notice", fmt.Sprintf("Shell %d", n), "Typed: "+text)
 }

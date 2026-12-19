@@ -18,8 +18,25 @@ const waitingTitle = "You · waiting"
 // passOn hands a message typed during a turn to the model, which reads it
 // between two steps: nothing that runs is stopped for it.
 func (m *model) passOn(text string) bool {
+	if len(m.steer) == cap(m.steer) {
+		// It waits its turn, and its hook runs when it is sent.
+		return false
+	}
+	ok, added := m.messageHook(text)
+	if !ok {
+		if m.input.Value() == "" {
+			m.input.SetValue(text)
+			m.addBlock("notice", "Message hook", "Your message hook stopped this message; it is back in the box.\n"+added)
+		} else {
+			m.addBlock("notice", "Message hook", "Your message hook stopped this message:\n"+text+"\n\n"+added)
+		}
+		return true
+	}
+	if added != "" {
+		added = "\n\n[The project's message hook added]\n" + added
+	}
 	select {
-	case m.steer <- m.expandPastes(text):
+	case m.steer <- m.expandPastes(text) + added:
 		m.waiting = append(m.waiting, text)
 		m.addBlock("user", waitingTitle, text)
 		return true

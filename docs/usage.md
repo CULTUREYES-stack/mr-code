@@ -69,7 +69,7 @@ Everything waits for your answer. If you close a question with Esc, Mr. Code say
 
 A message you type while Mr. Code works shows as `You · waiting` until it is read, between two steps. Nothing that runs, an install for example, is stopped for it unless you choose: `Tab` stops the step and sends your message now, and `↑` with an empty box takes the newest waiting message back so you can change it. While the Coder has a task the line above the box says so: there `Tab` lets the message in after the Coder's current step instead of after its whole task.
 
-A command that goes on by itself (a server, a watcher, a deploy, a long build) can run in the background, so the conversation goes on. Mr. Code starts it that way when it should, and `Ctrl+B` moves a command that is running now there. The footer shows how many run, and a click on it opens `/shells`, as `/shells` itself does: read what one has written, or stop it with everything it started. When one ends, you see it, and Mr. Code reads how it ended and follows up. A plan's check always runs to its end in the turn and never moves. Below the trusted level, starting a command in the background asks you, since `/undo` does not cover it. Every shell is stopped when Mr. Code closes or opens another project, `/new <folder>` included.
+A command that goes on by itself (a server, a watcher, a deploy, a long build) can run in the background, so the conversation goes on. Mr. Code starts it that way when it should, `Ctrl+B` moves a command that is running now there, and a command still running after a minute moves there by itself (one the model gave its own time limit is waited for). The footer shows how many run, and a click on it opens `/shells`, as `/shells` itself does: read what one has written, type a line into one started in the background (an answer to a question it asks, as `/shells 2 y`), or stop it with everything it started. Commands run without the terminal, so nothing they start can write over the screen; one that waits for a password typed in a terminal (sudo, an ssh passphrase) cannot get it there: run that one in a terminal of your own. When one ends, you see it, and Mr. Code reads how it ended and follows up. A plan's check always runs to its end in the turn and never moves. Below the trusted level, starting a command in the background asks you. When it ends, `/undo` can take back the files it changed in the project, apart from files another step changed meanwhile. Every shell is stopped when Mr. Code closes or opens another project, `/new <folder>` included.
 
 `/btw` opens a side chat in its own card. It reads the project and what the work did so far, answers you, and changes nothing. What you type goes to that chat while its card is open. `Ctrl+S` sends the chat to the work, `Esc` closes it.
 
@@ -81,6 +81,13 @@ A command that goes on by itself (a server, a watcher, a deploy, a long build) c
 
 When something needs a key, Mr. Code opens a card that says what it connects and where you find the key. You type it there and only dots show. The key stays in memory for this session: the commands that run here can use it, it is cut out of everything the model and the screen see, and it is not saved. Never paste a key in the chat.
 
+A key already in a file or in a command's output is treated the same way. The model, the screen and the saved chat see a name such as `[FOUND_KEY_0A1B2C3D4E5F]`:
+
+- A command reads it as `$FOUND_KEY_0A1B2C3D4E5F`.
+- Written into a file, the name is the key again, exactly as it was; an edit beside it never changes it.
+- Mr. Code knows keys by their shape (`sk-…`, `sk_live_…`, `ghp_…`, `AIza…`, private key blocks and others) and a secret-named setting with a key-like value (`API_KEY=…`, `"password": "…"`).
+- In /settings, Keys found in files chooses hidden (the default) or shown.
+
 ### Your project's rules
 
 `MRCODE.md` in the project's folder holds its rules. Mr. Code follows it in every step and changes it only after your yes. Tell it a rule in your own words and it offers to write it there. A rule for every project goes instead in your own `INSTRUCTIONS.md`, in Mr. Code's folder on your computer; Mr. Code offers that too, and never mixes the two.
@@ -89,7 +96,7 @@ Below your rules, Mr. Code keeps the project's record in the same file: the appr
 
 ### Answering an approval
 
-A command or a file change offers four answers: once, for this session, always in this project, or no and say what to do instead. For the web, "this session" covers every page and search, and "always" covers that one site. Looking in another folder is allowed for this session or always. A change outside the project, which `/undo` does not cover, offers once, this session for that folder, always, or no; a command that changes another folder is asked for each time. To decide a command before it is asked for, open `/permissions` → Commands. `/rules` shows what you always allowed and removes it.
+A command or a file change offers four answers: once, for this session, always, or no and say what to do instead. Always holds in every project for a command, a site or a server's tool, and in this project for a file change. For the web, "this session" covers every page and search, and "always" covers that one site. Looking in another folder is allowed for this session or always. A change outside the project, which `/undo` does not cover, offers once, this session for that folder, always, or no; a command that changes another folder is asked for each time. To decide a command before it is asked for, open `/permissions` → Commands. `/rules` shows what you always allowed and removes it.
 
 When work on a plan needs a file its current task does not list, a card asks you. Your yes adds that file to the task and the work goes on; "this session" and "always" do the same for any other project file a task needs, and no keeps the task to the plan. The plan stays approved either way.
 
@@ -108,6 +115,7 @@ Mr. Code searches the web through your model provider when it is OpenRouter, Ope
 - Use `/new` to start a fresh session in this project, or `/new <folder>` to start a new project (a name alone is a folder beside the open project, made if it is not there yet). `/clear` also starts a conversation. Use `/resume` to see this project's conversations by name (the model names each one from what it is about) and search them. Use `/resume latest` to go straight to the most recent one. `/resume` also lists your other projects, from the home folder too: open a chat in its own project, bring a copy here, or, when a project moved to a new folder, bring its chats and plan along. Typing in the list searches the chats of every project. Mr. Code himself searches this project's chats; before he looks in your other projects' chats, he asks you. A continued conversation is saved separately so the earlier copy stays available.
 - To remove a saved conversation, open `/resume`, pick **Remove a chat…**, choose the chat, then Remove or Keep. This removes only that chat and its private draft/plan link; project files and the project blueprint stay. `/doctor` reviews setup, storage, and instruction files; `/doctor clean` removes the files `/doctor` lists as leftovers (old outputs, pieces of deleted chats, empty state); the chats, plans, settings and undo history of a project whose folder was moved or is on a disconnected drive are always kept. `/doctor organize` provides a cleanup proposal without editing files. `/instructions` lists the rule files; pick one to read it or remove it (Remove or Keep first).
 - Lock `REQUIREMENTS.md`, `DESIGN.md`, and `TASKS.md` from the project root with `/lock`, or lock a single file with `/lock path/to/blueprint.md`. The files go through the same check and the same plan card as a drafted plan. Use `/unlock` before locking a revised snapshot. Each request gets the locked blueprint; `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` in any folder are named as information, and the plan quotes the rules you agree to.
+- Each message of yours and of Mr. Code shows when it was written beside the name: the time today, the day and time before that. Resumed chats keep their times.
 - Send a message during a run to steer it before the next tool, or press Esc to stop. Start `mrcode -c` from the same project directory to reopen its latest session, then send a message to continue. Completed tool results are saved locally. If a run stopped before a result was recorded, Mr. Code shows the outcome as unknown. Use `/diff` to inspect changes against Git HEAD, including new files that Git does not ignore.
 - Sessions are saved in the operating system's user configuration directory. They contain conversation and tool output. The provider connection is configured separately, so you can resume with a different model.
 - `/undo` and `/redo` preview the latest step that changed files (an edit, a command or a git step), with the files it puts back, then ask ("Undo it" or "Keep the files as they are"). A file you changed by hand since is left as it is and named. Checkpoints are kept in Mr. Code's own store, never in the project's git, and work in folders without git; private files are not kept, and files over `checkpoint_file_mb` are named. `/rewind` also clears the undo history; `/doctor` shows its size. `/rewind chat` forks the conversation at its last prompt.
@@ -120,7 +128,7 @@ Mr. Code searches the web through your model provider when it is OpenRouter, Ope
 - Use the mouse wheel or Page Up and Page Down to read earlier output while a response streams. Scroll back to the bottom or press Ctrl+L to follow new output. Ctrl+O unfolds tool output or a long message to or from an advisor, and Esc folds it again without stopping the work. Launch with `--inline` for native terminal scrollback.
 - When a conversation outgrows the model's room, Mr. Code writes a running summary of your requests, decisions and findings; `/compact` writes it now, and words after it say what to keep (`/compact keep the API decisions`). Every message stays saved and searchable, and the blueprint is always sent whole.
 - Use `/context` for the model, workspace, and context summary, `/permissions` to choose what may go ahead without asking, and `/model` to choose a provider and model.
-- The project map lists declarations from Git-tracked sources. When a language server is installed (gopls, pyright, typescript-language-server or rust-analyzer), the model can also find definitions and references with code navigation; the server keeps running for the session.
+- The project map lists declarations from Git-tracked sources. When a language server is installed (gopls, pyright, typescript-language-server or rust-analyzer), the model can also find definitions and references with code navigation. With **Errors after edits** on in /settings (off at first), after each edit it also gets the errors the server finds in that file (`edit_check_seconds`). Mr. Code says each time it starts a server, and the server stops when Mr. Code closes.
 
 ## Install options
 
@@ -193,7 +201,7 @@ Use `/proof` for the checks and recorded command results. The same records apply
 
 Enter `!command` to run a shell command in the current project. It uses the same approval, execution, and evidence path as model-requested shell commands. Esc cancels the active command. It runs with your own environment, and its output joins the conversation, so the model reads it next: a command that prints a key sends that key to your provider. A passing check receives workspace credit when the tracked and unignored files match before and after it runs.
 
-Each approval is a numbered list: 1 allows once, 2 allows the same kind of step for this session, 3 always allows it in this project, 4 says no and lets you say what to do instead. For a command, 2 and 3 cover its programs ("tail and od commands", "go test commands"), never another subcommand: allowing `git status` never allows `git push`. A step that cannot be undone has an amber border and starts on No. `/rules` lists what you allowed before; pick one to remove it.
+Each approval is a numbered list: 1 allows once, 2 allows the same kind of step for this session, 3 always allows it (in every project; a file change in this project), 4 says no and lets you say what to do instead. For a command, 2 and 3 cover its programs ("tail and od commands", "go test commands"), never another subcommand: allowing `git status` never allows `git push`. A step that cannot be undone has an amber border and starts on No. `/rules` lists what you allowed before; pick one to remove it.
 
 ## One task from the command line
 
@@ -211,6 +219,49 @@ Nothing Mr. Code works within is fixed. `/settings` lists every limit, wait and 
 
 Paste an image with Ctrl+V, or paste or drop an image file's path (PNG, JPEG, GIF or WebP), or write `@shot.png` in your message: it is attached to your message and shown as `[image: name.png]`. The clipboard is read with what the system already has: osascript on macOS, wl-paste or xclip on Linux, PowerShell on Windows. An image over `image_kb` is made smaller first. When the chosen model cannot read images, Mr. Code says so before sending and opens the model list; your message stays in the prompt. Saved chats keep the image's file, not its bytes. Mr. Code can also open a picture file himself, such as a screenshot a command saved.
 
+## Separate copies
+
+Two windows on one project can work at once without changing the same files: `/worktree` gives a window a separate copy (a git worktree), and it reopens there.
+
+- The copy starts from the project as it is, with changes not yet committed and new files. Ignored files (such as `node_modules` or `.env`) are not in it: install or copy what its checks need.
+- It keeps the project's settings: permission, trust, rules, team, servers. Its chats, plan, proof and undo are its own.
+- `/worktree back` brings its changes into the project as one step that `/undo` there takes back. A file changed in both places stops it and is named; nothing is merged by itself.
+- `/worktree drop` removes the copy and its chats. In the project, `/worktree` lists its copies to open again.
+- When another window works in the same folder, Mr. Code says so when it opens.
+- The project needs git and one commit.
+
+## Schedules
+
+`/schedule add weekdays 09:00 tell me what changed in the project since yesterday` runs a task at set times, also while Mr. Code is closed. The times are `daily HH:MM`, `weekdays HH:MM`, `weekly mon HH:MM` and `hourly`. `/schedule` lists this project's schedules; `/schedule remove <id>` ends one.
+
+- Each run is a chat of its own in the project (`/resume`). Its output is kept in `schedules/<id>.log` next to your settings, and `/schedule` shows when each last ran and how it ended.
+- It uses the model you saved with `/connect`. A model set only in a terminal (`MR_CODE_…`) is not seen by a scheduled run.
+- As with `mrcode run`, a task reads, searches and answers; it changes files only in an approved plan. `/schedule add daily 02:00 continue` works on the project's approved plan.
+- It runs at your permission level in that project. A step that would ask you is not taken: the run stops there and its log names the step.
+- The system's own scheduler starts it: launchd on macOS, a systemd user timer on Linux, Task Scheduler on Windows. Its entry holds only the mrcode program, the schedule's id and your PATH, never a key.
+
+## Updates during work
+
+While a plan's work runs, Mr. Code tells the model when you have not heard from it for `update_minutes` (10 at first; 0 = never). The model then says in a sentence or two where the work is and what comes next, and goes on. The Coder on a team is told the same.
+
+## Tips
+
+Once each, at the moment it would help, a line tells you of a helper you can turn on: errors after edits, a commit for each task, `/schedule`, `/review`, vim typing, `/shortcut`. A tip never turns anything on. `/settings` → Tips hides them.
+
+## Shortcuts and vim typing
+
+- `/shortcut ctrl+t /tab new` makes a key that sends its text, as Enter does. `/shortcut ctrl+t` takes it away; `/shortcut` lists them. A shortcut uses Ctrl or Alt, or F1 to F12; Ctrl+C always stays the way out.
+- In /settings, Typing chooses normal or vim. With vim, Esc in a draft goes to normal mode (NORMAL shows in the footer): `h j k l`, `w b`, `0 $`, `x`, `dd`, `D`, and `i a I A o O` to type again. Esc with an empty box, or while he works, keeps its usual meaning.
+- Both are kept for every project.
+
+## A commit for each task
+
+Off until you turn it on in /settings (A commit for each proven task). Then, when a task's check passes, Mr. Code commits that task's own changed files in git, named after the task. Your other changes, staged or not, stay as they were. When git cannot commit (no repository, a signing prompt), the step says so and the work goes on.
+
+## Footer
+
+The footer always shows the model, and Esc stop while he works. In /settings, Footer picks the rest: context use, cost, the keys, the git branch and the folder's name. The choice is kept for every project.
+
 ## Alerts
 
 When the work finishes or pauses, or something waits for you (an approval, a plan, a question), Mr. Code rings the terminal bell and, while you are in another window, sends a desktop notification through the terminal (OSC 9, or OSC 777 in kitty, foot and rxvt; passed through tmux). It names the project and the chat. `/alerts` chooses both (the default), desktop, bell or off, kept for every project.
@@ -221,7 +272,7 @@ The footer shows what this chat has spent on models: the cost the provider repor
 
 `spend_notice` ($10 unless you change it) tells you each time a chat passes another such amount. It is only a message: the work goes on. 0 turns it off.
 
-With a limit set, the footer shows the spend against it, for example `$1.20 / $5.00`; when it is reached the work pauses before the next model call and a list offers a higher limit, no limit, or stopping there.
+With a limit set, the footer shows the spend against it, for example `$1.20 / $5.00`, and you are told once when a chat or a plan passes 70% and 85% of it (only told: the work goes on); when it is reached the work pauses before the next model call and a list offers a higher limit, no limit, or stopping there.
 
 ## Choices are lists
 
@@ -229,13 +280,22 @@ Every command that offers a choice opens a list when you type it alone, the same
 
 With `NO_COLOR` set in your terminal, Mr. Code draws no color; the marks, the words, bold text and the cursor stay.
 
-Permissions for a project are a list too (`/permissions`): ask each time; allow file changes; allow everything that can be undone (a push, a deletion, a publish and connected MCP tools still ask); or trusted, where every step goes ahead and commands run outside the sandbox. Shift+Tab steps through them. At every level your "never allow" rules refuse, and what you allowed always, or for the session, goes ahead. In an approval, besides "allow once" and "always allow in this project", "allow for this session" holds until Mr. Code closes and is never saved. To decide a command before the work asks, open `/permissions` → Commands: each listed command (git, npm, pnpm, yarn, pip, pytest, go, cargo, make, docker and the usual file commands) shows what Mr. Code does now, and picking it offers ask each time, always allow, or never allow. Type a command that is not listed to add it. A command that cannot be undone, such as `rm` or `git push`, is marked when you allow it always.
+Permissions are a list too (`/permissions`): ask each time; allow file changes; allow everything that can be undone (a push, a deletion, a publish and connected MCP tools still ask); or trusted, where every step goes ahead and commands run outside the sandbox. Shift+Tab steps through them. At every level your "never allow" rules refuse, and what you allowed always, or for the session, goes ahead. The level you choose is where every project starts that has no level of its own, the home folder included; a project where you chose one keeps it, and a change in another project never changes it. In an approval, besides "allow once" and "always allow", "allow for this session" holds until Mr. Code closes and is never saved. To decide a command before the work asks, open `/permissions` → Commands: each listed command (git, npm, pnpm, yarn, pip, pytest, go, cargo, make, docker and the usual file commands) shows what Mr. Code does now, and picking it offers ask each time, always allow, or never allow. Type a command that is not listed to add it. A command that cannot be undone, such as `rm` or `git push`, is marked when you allow it always.
 
 `mrcode --sandbox-image=IMAGE` runs the model's commands and a plan's checks in a Linux Docker image that is already on this computer; on Windows this is the sandbox, and it needs Docker Desktop. Only the project is mounted, git's hooks and settings and the rules files are read-only there, the files `.mrcodeignore` names are hidden, and there is no network: a command that asks for the network is refused, so a check that downloads something needs the image to hold it already. If Docker is not available, the command does not run.
 
 ## Hooks
 
-Put an executable script at `.mrcode/hooks/before` or `.mrcode/hooks/after` in a trusted project: a shell script on macOS and Linux, a PowerShell script on Windows. Hooks run as they were when you trusted the project: a hook added or changed later does not run until you trust the project again with `/trust`, and Mr. Code tells you so. `before` runs before every step that asks for approval (commands, edits, web pages, MCP calls); `after` runs after each command. The script gets JSON on stdin with `hook`, `action`, `detail`, `output` and `project`, and the action's name in `MRCODE_ACTION`. A `before` hook that exits non-zero stops the step, and what it printed is shown.
+Put executable scripts in `.mrcode/hooks/` in a trusted project: shell scripts on macOS and Linux, PowerShell on Windows. Hooks run as they were when you trusted the project: one added or changed later does not run until you trust the project again with `/trust`, and Mr. Code tells you so.
+
+- `before`: before every step that asks for approval (commands, edits, web pages, MCP calls). A non-zero exit stops the step, and what it printed is shown.
+- `after`: after every step, with its result (a command's output). Before 1.4 it ran after commands only.
+- `start`: when Mr. Code opens the project. What it prints is shown, and the model reads it.
+- `message`: before each of your messages is sent, also one typed while he works and the task of `mrcode run`. A non-zero exit stops it and puts it back in the box; what it prints goes with the message. The box waits for it, up to `hook_seconds`.
+- `summary`: when the conversation is summarized.
+- `stop`: when a turn ends, with how it ended and the last reply.
+
+Each gets JSON on stdin with `hook`, `action`, `detail`, `output` and `project`, the moment in `MRCODE_HOOK` and the action in `MRCODE_ACTION`. `hook_seconds` in /settings is how long one may run.
 
 ## Notes for a project
 
@@ -247,16 +307,30 @@ Put an executable script at `.mrcode/hooks/before` or `.mrcode/hooks/after` in a
 
 git runs with your own sign-in, as it does in your terminal: a private repository works once git can reach it (for GitHub, `gh auth login` and then `gh auth setup-git`, or an SSH key). Mr. Code never asks for a password itself.
 
-From a plugin Mr. Code uses its skills (they join `/skills` and the list the model reads) and its MCP servers (they appear in `/mcp`, and connect only when you pick them). When a plugin also has commands, agents, hooks or language servers, the install says so: Mr. Code does not run those. In `/plugins`, an installed plugin can be removed, and a marketplace can be updated (its listing and the plugins installed from it are fetched again) or removed with its plugins. Plugins are kept in Mr. Code's own folder (`plugins/` next to `settings.json`) and hold for every project.
+From a plugin Mr. Code uses its skills (they join `/skills` and the list the model reads) and its MCP servers (they appear in `/mcp`, and connect only when you pick one, or Mr. Code connects one the work needs). When a plugin also has commands, agents, hooks or language servers, the install says so: Mr. Code does not run those. In `/plugins`, an installed plugin can be removed, and a marketplace can be updated (its listing and the plugins installed from it are fetched again) or removed with its plugins. Plugins are kept in Mr. Code's own folder, `~/.mrcode/plugins`, and hold for every project. (Plugins installed with 1.3 stay where they were and are reached from there.)
 
 ## Skills and MCP
 
-Open `/skills` for your skills, grouped by where they are and what their plugin is for; typing searches all of them. In `/skills`, `/plugins` and `/mcp` a green ● is connected or on, ◆ is installed or saved, ○ is not connected yet. Pick a skill to turn it on for the session or read it. A skill can name files beside its `SKILL.md` (scripts, references); the model reads them through the same skill. The model also finds skills itself: it gets the list each turn (up to the `skills_kb` setting) and can search the rest. To add a skill from [NVIDIA](https://github.com/NVIDIA/skills) or another GitHub repository, place its whole folder, including `SKILL.md` and any supporting files, under your project’s `.agents/skills/` or your home directory’s `.agents/skills/`. Open `/skills` again to see it. Discovery also includes existing `.github/skills` project directories and supported device install paths. Use `project` for the root file and `/skills off` to clear the active skill.
+Mr. Code keeps his own setup in `~/.mrcode`, in the shapes other agents use, so what a server's or a skill's page gives fits as it is:
 
-Open `/mcp` for a list of saved servers and servers found in supported project and device configs, including Codex, Claude Code, Cursor, VS Code, Copilot CLI, OpenCode and installed plugins. Each server not connected yet says what connecting it takes on this computer: a sign-in in your browser, a key and the name of the setting it is read from (and whether that setting is there yet), or a program and whether it is installed. A failed connect says the same, so you know the next step. Pick a server to connect it, sign in, see its tools (each on or off), resources and prompts, or disconnect it. The list also starts a search of the MCP Registry and adds a server you run yourself. Discovery only reads configuration.
+- `~/.mrcode/mcp.json`: his MCP servers, as `{"mcpServers": {"name": {"type": "http", "url": "…", "headers": {…}}}}`, or `"command"` and `"args"` for a program. You can edit it by hand. A key is written as `${NAME}` and read from the credential store or your environment; a key you write into the file itself is moved to the credential store when Mr. Code reads it, and `${NAME}` takes its place.
+- `~/.mrcode/skills/`: his skills, one folder with a `SKILL.md` each. He also reads `~/.agents/skills`, the folder agents share.
+- `~/.mrcode/plugins/`: his plugins.
+- In a project: `.mrcode/mcp.json` and `.mrcode/skills/` for that project only (and `.agents/skills`).
+
+Other agents' servers and skills (Claude Code, Codex, Cursor, Gemini CLI, OpenCode and others) stay theirs. `/mcp` and `/skills` count them under "Bring in from other agents": pick some or all, and they become Mr. Code's own (a server goes into his `mcp.json` with its keys in the credential store; a skill is copied into his skills folder).
+
+Open `/skills` for Mr. Code's skills, grouped by where they are and what their plugin is for; typing searches all of them. In `/skills`, `/plugins` and `/mcp` a green ● is connected or on, ◆ is installed or saved, ○ is not connected yet. Pick a skill to turn it on for the session or read it. A skill can name files beside its `SKILL.md` (scripts, references); the model reads them through the same skill. The model also finds skills itself: it gets the list each turn (up to the `skills_kb` setting) and can search the rest. To add a skill from [NVIDIA](https://github.com/NVIDIA/skills) or another GitHub repository, place its whole folder, including `SKILL.md` and any supporting files, under `~/.mrcode/skills/` (or the project's `.mrcode/skills/`, or a `.agents/skills/` folder). Open `/skills` again to see it. Use `project` for a root `skills.md` file and `/skills off` to clear the active skill.
+
+Open `/mcp` for Mr. Code's servers, his plugins' servers, known servers, and the bring-in list of other agents' servers (Codex, Claude Code, Cursor, VS Code, Copilot CLI, OpenCode). If `mcp.json` cannot be read, `/mcp` says why at the top, and so does the note the model gets. Each server not connected yet says what connecting it takes on this computer: a sign-in in your browser, a key and the name of the setting it is read from (and whether that setting is there yet), or a program and whether it is installed. A failed connect says the same, so you know the next step. Pick a server to connect it, sign in, see its tools (each on or off), resources and prompts, or disconnect it. The list also starts a search of the MCP Registry and adds a server you run yourself. Discovery only reads configuration.
+
+Mr. Code knows the same list: every server, connected or not, where it comes from, and the plugins installed. He sets them up himself when the work needs it: he connects a server from his list, adds a new one from what its page gives, or installs a plugin from a marketplace you added. Your permission level decides whether a card asks first, as for his other steps; a key is still asked of you in the box that shows only dots, and a sign-in opens in your browser. Other agents' servers stay theirs: he points you to "Bring in from other agents".
 
 You can browse and inspect skills and servers while the model is working. A skill you activate during a turn is available from the next turn; a server you connect is there from the next step.
 
+- `/mcp add`, or `/mcp` alone, takes what a server's page gives, for any agent: its address (`/mcp https://mcp.runpod.io/` or `/mcp add runpod https://mcp.runpod.io/`), its settings block (`/mcp add stitch {"url": …, "headers": {…}}`), or the line it gives for another agent (`claude mcp add …`, `codex mcp add …`). A key written in its settings or headers goes to this computer's credential store and is taken out of what Mr. Code keeps of the line (a key written among a program's own arguments is kept with the program, so give it as a setting instead); a key it needs and does not have is asked for once, in a box that shows only dots. The server is in `mcp.json` before it connects, so a sign-in in your browser always has it to come back to.
+- The same from a terminal or a script: `mrcode mcp add <name> <address>`, `mrcode mcp add <name> -- <program> [args…]`, `mrcode mcp list`, `mrcode mcp remove <name>`.
+- A server is Mr. Code's own once connected: his list keeps its address or program and the names of its keys, the credential store keeps the keys, and it no longer depends on the other agent's settings it was found in (a plugin's server stays with its plugin, a project's with its project).
 - `/mcp connect docs https://example.com/mcp DOCS_MCP_TOKEN` connects to a Streamable HTTP server. Set the token in that environment variable first, or omit the variable for a server without authentication.
 - `/mcp stdio tools ["my-mcp-server","--flag"]` starts a local server. The command must already be installed. Commands and arguments are saved with the profile, so put credentials in your environment instead of the argument array, and name each one the server needs in its `env` (`"GITHUB_TOKEN": "${GITHUB_TOKEN}"`): a local server gets your environment without keys and tokens, and only the ones you name reach it.
 - `/mcp connect docs` connects a discovered server, a preset, or a saved profile. For a discovered remote server that needs credentials, `/mcp auth docs DOCS_MCP_TOKEN` connects using the token you supply for Mr. Code. Other apps' sign-ins remain separate.
@@ -264,11 +338,13 @@ You can browse and inspect skills and servers while the model is working. A skil
 - `/mcp search <words>` searches the public MCP Registry (the official catalog of MCP servers) and lists what it finds in the MCP panel; `/mcp add <registry name>` connects one. A remote server is used when there is one; otherwise its package runs through `npx`, `uvx` or `docker`, with the settings it needs read from your environment.
 - A remote server that needs you to sign in opens its sign-in page in your browser. The sign-in is kept in the system credential store and renewed, so it does not ask again. `/mcp auth <name> <TOKEN_ENV>` uses a token instead.
 - `/mcp presets` lists known servers you can connect by name: github (set `GITHUB_TOKEN`), context7, playwright, memory and sequential-thinking. The local ones run through `npx`, so Node.js must be installed.
-- A server you connected in one project is listed as saved in the others: one pick connects it there. Open it in `/mcp` and pick **Start it in every project** (`/mcp everywhere docs`) to have it ready wherever you work; `/mcp here docs` undoes that.
-- Connected servers start again when the project opens. `/mcp disconnect docs` closes one and keeps it off until you connect it again.
+- A server you connected starts in every project and in the home folder, each time Mr. Code opens. `/mcp here docs` keeps it to the projects where you connected it; `/mcp everywhere docs` undoes that.
+- `/mcp disconnect docs` closes one and keeps it off in this project until you connect it again. `/mcp remove docs` takes it out of your list with its kept key. A tool you turn off stays off after a restart.
+- Mr. Code tells the model which servers are connected, with their tools, and which did not connect and why, at the start of a conversation and again when that changes, so it uses what it has and tells you what one needs.
+- A server that runs on this computer runs outside the sandbox, as in other agents: it is a program you chose to install.
 - `/mcp prompt <server> <prompt> [key=value...]` sends a server's prompt to the model as your message.
 
-Mr. Code gives the connected server's tools to the main model and the Coder, in conversation, planning and work (the side chat, `/review` and advisors only read, so they do not get them), lets the model read the server's resources, and asks before sending anything to a server. On that card, "this session" or "always" covers that one tool of that server, whatever it is given; each other tool asks the first time. MCP auth values provided through the environment are omitted from the profile. The integration supports MCP tools over stdio or Streamable HTTP. When a local server fails to start, the last thing it printed is shown with the error.
+Mr. Code gives the connected server's tools to the main model and the Coder, in conversation, planning and work (the side chat, `/review` and advisors only read, so they do not get them), lets the model read the server's resources, and asks before sending anything to a server, below trusted: at trusted it goes ahead. On that card, "this session" or "always" covers that one tool of that server, whatever it is given; each other tool asks the first time. MCP auth values provided through the environment are omitted from the profile. The integration supports MCP tools over stdio or Streamable HTTP. When a local server fails to start, the last thing it printed is shown with the error.
 
 ## Seeing the app it builds
 
@@ -336,7 +412,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/remember` | Keep the current key for every project (done on connect) |
 | `/status` | Show the API connection and installed version |
 | `/usage` | Show model token use and reported cost |
-| `/context` | Show the current workspace and model context |
+| `/context` | The workspace, the model, and what each MCP server and skill takes |
 | `/project` | Open another project you worked on, or any folder |
 | `/permissions` | Choose what Mr. Code may do without asking in this session |
 | `/trust` | Trust this project or not: its instruction files, hooks and skills |
@@ -367,9 +443,13 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/fresh` | Start a fresh context with your note and recent command evidence |
 | `/handoff` | Export a portable session with its blueprint and command evidence |
 | `/import` | What other agents left here; /import chats brings their chats in |
-| `/skills` | See the skills, read one, or turn one on for the session |
-| `/mcp` | Connect MCP servers, see their tools, search the MCP Registry |
-| `/shells` | See the commands that run in the background, read one, or stop it |
+| `/skills` | See the skills, read one, turn one on, or bring in other agents' |
+| `/mcp` | Your MCP servers: add one from its page, connect, see tools, bring in other agents' |
+| `/shells` | Commands in the background: read one, type a line into it, or stop it |
+| `/windows` | Every open Mr. Code window: its project, chat and what it is doing |
+| `/shortcut` | Your own keys: /shortcut ctrl+t /tab new; /shortcut ctrl+t takes it away |
+| `/worktree` | A separate copy of the project for this window; /worktree back brings its changes in |
+| `/schedule` | Run a task at set times, also while Mr. Code is closed: /schedule add daily 02:00 continue |
 | `/plugins` | Add plugin marketplaces and install plugins: skills and MCP servers |
 | `/btw` | Talk beside the work, which goes on; send it to the work if you want |
 | `/goal` | Set a goal the team judges until it is met |
@@ -406,12 +486,14 @@ Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`,
 | `edit_kb` | 2048 | largest file an edit rewrites |
 | `command_output_kb` | 64 | how much of a command's output is kept |
 | `check_output_kb` | 4 | how much of a failed check's output the model is shown |
+| `update_minutes` | 10; 0 = never remind | during work, remind the model when the owner has not heard from it this long |
 | `list_shown` | 400 | paths a listing shows before it groups the rest by folder |
 | `search_matches` | 200 | matches one search returns |
 | `search_kb` | 64 | size of one search result |
 | `web_kb` | 1024 | most of a web page one fetch returns |
 | `web_seconds` | 30; 0 = no limit | wait for a web page |
 | `lsp_seconds` | 60; 0 = no limit | wait for a language server's answer |
+| `edit_check_seconds` | 3; 0 = do not ask | after an edit, wait for the language server's errors in the file |
 | `checkpoint_days` | 7; 0 = keep every step | days undo keeps a step that changed files |
 | `checkpoint_file_mb` | 20; 0 = no limit | largest file undo keeps; a bigger one is named in the undo preview |
 | `mcp_connect_seconds` | 15; 0 = no limit | wait for an MCP server to connect |

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"github.com/charmbracelet/x/ansi"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,5 +158,21 @@ func TestAnExportedChatComesIn(t *testing.T) {
 	}
 	if !strings.Contains(m.importExported("nowhere"), "hermes sessions export") {
 		t.Fatal("no guide when the file is missing")
+	}
+}
+
+// /import always says what it found about chats, and words in angle brackets
+// stay on the screen.
+func TestImportSaysWhatItFoundAboutChats(t *testing.T) {
+	m := testModel()
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	m.width, m.height = 120, 40
+	t.Setenv("HOME", t.TempDir())
+	m.handleHandoffImport("import", "/import")
+	shown := ansi.Strip(m.transcript)
+	for _, want := range []string{"Chats from other agents", "/import chats <file>", "/import <file> opens"} {
+		if !strings.Contains(strings.Join(strings.Fields(shown), " "), want) {
+			t.Errorf("missing %q in:\n%s", want, shown)
+		}
 	}
 }

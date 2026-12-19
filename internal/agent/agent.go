@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -259,8 +260,10 @@ type Agent struct {
 	OnResponse func()
 	// OnRecovery tells the owner, in plain words, why Mr. Code is asking the
 	// model again. The reply it answers stays where the owner saw it.
-	OnRecovery      func(reason string)
-	OnRetry         func(string, int)
+	OnRecovery func(reason string)
+	OnRetry    func(string, int)
+	// RetryNow ends a wait before trying again, when the owner asks.
+	RetryNow        <-chan struct{}
 	AllowEmptyReply bool
 	// Ready runs when the model replies in words while work is open: Mr. Code
 	// checks the current task itself. moved reports that the board moved.
@@ -339,6 +342,8 @@ type streamResult struct {
 	// thinkingFault says what is wrong when the model got lost in its own
 	// thinking: it went in circles, or wrote its step there.
 	thinkingFault string
+	// servedBy is the provider that served the reply, when it says.
+	servedBy string
 }
 
 // streamRound builds the request, trims to budget, streams one reply, and
@@ -611,6 +616,7 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 	_ = stream.Close()
 	res.calls = calls
 	res.order = order
+	res.servedBy = end.ServedBy
 	if res.thinkingFault == "" && len(order) == 0 && strings.TrimSpace(res.text) == "" {
 		if name, ok := writtenToolCall(recent); ok {
 			res.thinkingFault = fmt.Sprintf("you wrote the %q tool call inside your thinking, where Mr. Code cannot run it. Send it as a real tool call.", name)
@@ -652,18 +658,49 @@ func (a *Agent) handleContextLimit(budgetBytes, sent int, finish string, readErr
 // detectFault inspects a stream result and returns a fault message when the
 // reply is not usable: empty, a tool call written as text, or claimed work with
 // no tool call. An empty fault means no fault.
-func (a *Agent) detectFault(text string, order []int) string {
+func (a *Agent) detectFault(text string, order []int, servedBy string) (owner, fault string) {
 	if len(order) == 0 {
-		if name, ok := writtenToolCall(text); ok {
-			return fmt.Sprintf("your reply contained the %q tool call as text, so Mr. Code could not run it. Send it as a real tool call, not as words.", name)
+		name, ok := writtenToolCall(text)
+		if !ok {
+			name, ok = markedToolCall(text, a.Tools)
+		}
+		if ok {
+			who := a.Model
+			if servedBy != "" {
+				who += " (served by " + servedBy + ")"
+			}
+			return "The step came as text, not as a call: " + strings.TrimSpace(who) + " did not send it properly. Asking for it again.",
+				fmt.Sprintf("your reply contained the %q tool call as text, so Mr. Code could not run it. Send it as a real tool call, not as words.", name)
 		}
 	}
 	if len(order) == 0 && a.CheckResponse != nil {
 		if err := a.CheckResponse(text); err != nil {
-			return err.Error()
+			return "That reply could not be used as a step; asking again.", err.Error()
 		}
 	}
-	return ""
+	return "", ""
+}
+
+// callMarkup finds the tool name in the call formats models write when a
+// provider fails to turn them into a real call: DeepSeek's DSML and its older
+// tokens, <invoke name=…>, Qwen's <tool_call> and <function=…>, Kimi's
+// functions.name, gpt-oss's to=functions.name and Mistral's [TOOL_CALLS].
+var callMarkup = regexp.MustCompile(`(?:<[^<>\n]{0,40}?invoke\s+name\s*=\s*["']?|<function\s*=\s*["']?|\bfunctions\.|<tool_call>\s*(?:\{\s*"name"\s*:\s*")?|\[TOOL_CALLS\]\s*\[?\s*\{?\s*(?:"name"\s*:\s*")?|tool▁sep｜>)([A-Za-z_][\w.-]*)`)
+
+var fencedCode = regexp.MustCompile("(?s)```.*?(```|$)|`[^`\n]*`")
+
+// markedToolCall says whether a reply holds one of this turn's own tools
+// written in a model's call format, outside code shown as an example.
+func markedToolCall(text string, tools *ToolRegistry) (string, bool) {
+	if tools == nil {
+		return "", false
+	}
+	for _, m := range callMarkup.FindAllStringSubmatch(fencedCode.ReplaceAllString(text, ""), -1) {
+		if tools.Lookup(m[1]) != nil {
+			return m[1], true
+		}
+	}
+	return "", false
 }
 
 // recoverWork builds the recovery note appended after a fault or context cut.
@@ -1176,12 +1213,17 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 					}
 					reason = fmt.Sprintf("busy:%s", delay.Round(time.Second))
 				}
+				select {
+				case <-a.RetryNow:
+				default:
+				}
 				if a.OnRetry != nil {
 					a.OnRetry(reason, networkRetries+1)
 				}
 				networkRetries++
 				select {
 				case <-time.After(delay):
+				case <-a.RetryNow:
 				case <-ctx.Done():
 					result.Messages = messages
 					return result, fmt.Errorf("read model stream: %w", readErr)
@@ -1217,10 +1259,10 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			return result, fmt.Errorf("provider stopped before completing the response: %s", finish)
 		}
 
-		fault := a.detectFault(text, order)
+		owner, fault := a.detectFault(text, order, res.servedBy)
 		if fault != "" {
 			messages = withRejected(messages, text)
-			correctionNote = a.recoverWork("That reply could not be used as a step; asking again.", fault, &lastProblem, &recoveryAttempt)
+			correctionNote = a.recoverWork(owner, fault, &lastProblem, &recoveryAttempt)
 			continue
 		}
 		needsOwner := a.Drive && strings.HasPrefix(strings.TrimSpace(text), "NEEDS_OWNER:")

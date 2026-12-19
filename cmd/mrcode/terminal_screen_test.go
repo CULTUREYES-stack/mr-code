@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"math"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -23,6 +26,7 @@ type smallTerminal struct {
 	sync.Mutex
 	w, h, x, y int
 	wrap       bool
+	noWrap     bool // DECAWM off: a long row is cut at the edge
 	rows       [][]string
 }
 
@@ -55,6 +59,8 @@ func (t *smallTerminal) Write(b []byte) (int, error) {
 		}
 		s = s[n:]
 		switch {
+		case width > 0 && t.noWrap && (t.wrap || t.x+width > t.w):
+			// The row ends at the edge; the cursor stays there.
 		case width > 0:
 			if t.wrap || t.x+width > t.w {
 				t.x = 0
@@ -93,6 +99,10 @@ func (t *smallTerminal) Write(b []byte) (int, error) {
 				return 0
 			}
 			switch seq[len(seq)-1] {
+			case 'h', 'l':
+				if seq == "\x1b[?7h" || seq == "\x1b[?7l" {
+					t.noWrap = seq == "\x1b[?7l"
+				}
 			case 'H':
 				t.y, t.x, t.wrap = min(t.h-1, max(1, arg(0))-1), max(1, arg(1))-1, false
 			case 'K':
@@ -374,8 +384,8 @@ func TestOnlyTheChangedPartOfTheHeaderIsDrawn(t *testing.T) {
 			return ansi.Strip(screen.sent[len(screen.sent)-1])
 		}
 		m.status = "Waiting for model"
-		if first := draw(true); !strings.Contains(first, "Mr. Code  ") {
-			t.Fatal("the first drawing has no header")
+		if first := draw(true); !strings.HasPrefix(first, "C✓ Mr. Code · ") {
+			t.Fatalf("the first drawing has no header: %q", first[:min(300, len(first))])
 		}
 		for _, step := range []func(){
 			func() { m.status = "Running tool" },
@@ -391,8 +401,57 @@ func TestOnlyTheChangedPartOfTheHeaderIsDrawn(t *testing.T) {
 			}
 		}
 		m.status = "Running tool"
-		if whole := draw(true); !strings.Contains(whole, "Mr. Code  ") {
+		if whole := draw(true); !strings.HasPrefix(whole, "C✓ Mr. Code · ") {
 			t.Fatal("a whole drawing must repair the whole header")
 		}
+	}
+}
+
+// A row wider than the terminal draws it (a character the terminal shows
+// wider than counted) is cut at the edge: it never pushes the screen up, so
+// the header and the footer stay where they are.
+func TestATooWideRowNeverShiftsTheScreen(t *testing.T) {
+	screen := &steadyScreen{smallTerminal: newSmallTerminal(20, 4)}
+	frame := ansi.CursorHomePosition + "Mr. Code header\r\nbody " + strings.Repeat("x", 30) + "\r\nmore\r\nfooter"
+	_, _ = screen.Write([]byte(frame))
+	rows := strings.Split(screen.text(), "\n")
+	if rows[0] != "Mr. Code header" || rows[3] != "footer" || len(rows[1]) != 20 {
+		t.Fatalf("the screen moved:\n%s", screen.text())
+	}
+	_, _ = screen.smallTerminal.Write([]byte("after " + strings.Repeat("y", 30)))
+	if !strings.Contains(screen.text(), "yyy\n") && !strings.HasSuffix(screen.text(), "y") {
+		t.Fatal("wrapping must be back on after a drawing")
+	}
+}
+
+// Coming back to the window redraws it whole in fullscreen, which mends rows
+// anything moved while it was away; scrollback is left as it is.
+func TestComingBackRedrawsTheWholeScreen(t *testing.T) {
+	m := demoModel()
+	_, cmd := m.Update(tea.FocusMsg{})
+	if cmd == nil || !strings.Contains(fmt.Sprintf("%T", cmd()), "clearScreen") {
+		t.Fatal("focus did not redraw the screen")
+	}
+	m.inline, m.inlinePrinted = true, len(m.blocks)
+	if _, cmd := m.Update(tea.FocusMsg{}); cmd != nil {
+		t.Fatal("scrollback was cleared")
+	}
+}
+
+// An erase of the whole screen is shown together with the drawing after it,
+// inside one update, so the screen never blinks empty.
+func TestAClearedScreenNeverBlinks(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "screen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &steadyOutput{File: file}
+	_, _ = io.WriteString(out, "\x1b[2J")
+	_, _ = io.WriteString(out, "\x1b[H")
+	_, _ = out.Write([]byte("\x1b[H" + "header\r\nbody"))
+	_ = file.Close()
+	data, _ := os.ReadFile(file.Name())
+	if !strings.HasPrefix(string(data), "\x1b[?2026h\x1b[2J") || strings.Count(string(data), "\x1b[2J") != 1 || strings.Count(string(data), "\x1b[?2026h") != 1 || !strings.Contains(string(data), "header") {
+		t.Fatalf("%q", data)
 	}
 }

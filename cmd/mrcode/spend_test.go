@@ -266,3 +266,33 @@ func TestNamingIsPaidByItsOwnChat(t *testing.T) {
 		t.Errorf("its own chat paid %.2f, its plan %.2f", readSpend(chatSpendPath(first)), readSpend(firstPlan))
 	}
 }
+
+// Nearing a limit the owner set is told once at 70% and once at 85%; the
+// work goes on.
+func TestSpendWarnsNearItsLimit(t *testing.T) {
+	defer func(a, b, c int) { spendLimitChat, spendLimitPlan, spendNotice = a, b, c }(spendLimitChat, spendLimitPlan, spendNotice)
+	spendLimitChat, spendNotice = 10, 0
+	m := testModel()
+	m.spend = newSpendMeter()
+	defer func() { openai.OnUsage = nil }()
+	m.spend.follow(filepath.Join(t.TempDir(), "c.json"), "")
+	pay := func(dollars float64) string {
+		openai.OnUsage("x", provider.Usage{Cost: &dollars})
+		return m.spend.notice()
+	}
+	if said := pay(6); said != "" {
+		t.Fatalf("told at 60%%: %s", said)
+	}
+	if said := pay(1.2); !strings.Contains(said, "70%") || !strings.Contains(said, "goes on") {
+		t.Fatalf("70%%: %q", said)
+	}
+	if said := pay(0.1); said != "" {
+		t.Fatalf("told again: %s", said)
+	}
+	if said := pay(1.5); !strings.Contains(said, "85%") {
+		t.Fatalf("85%%: %q", said)
+	}
+	if which, _, _ := m.spend.over(); which != "" {
+		t.Fatal("a warning paused the work")
+	}
+}

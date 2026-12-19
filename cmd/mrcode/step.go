@@ -50,6 +50,7 @@ var stepNames = map[string]string{
 	"save_general_rule":   "✎ Rule for every project",
 	"shell_output":        "$ Read a shell in the background",
 	"stop_shell":          "■ Stop a shell in the background",
+	"mcp_servers":         "⚙ Servers and plugins",
 }
 
 // stepTitle names a step the way a person reads it: the command they would type,

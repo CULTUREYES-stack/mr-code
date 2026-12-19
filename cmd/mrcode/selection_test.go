@@ -106,6 +106,7 @@ func TestSelectionSurvivesRedraw(t *testing.T) {
 // TestMouseIsOnByDefault covers what people expect from the other agents: the
 // wheel scrolls without asking.
 func TestMouseIsOnByDefault(t *testing.T) {
+	ownSettings(t)
 	m := testModel()
 	m.stateDir = t.TempDir()
 	if !initialMouseOn(m.stateDir) {

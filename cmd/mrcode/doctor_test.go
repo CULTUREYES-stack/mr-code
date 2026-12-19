@@ -410,6 +410,7 @@ func TestTypingIntoAShortListKeepsTheText(t *testing.T) {
 // time, always allow, or never allow, and a command not listed is added by
 // typing it. The approval path uses what was chosen.
 func TestCommandsListSetsEachCommand(t *testing.T) {
+	ownSettings(t)
 	m := testModel()
 	m.stateDir = t.TempDir()
 	press := func(keys ...string) {
@@ -457,7 +458,7 @@ func TestCommandsListSetsEachCommand(t *testing.T) {
 	for _, item := range m.menu.items {
 		labels += item.label + " = " + item.detail + "|"
 	}
-	if !strings.Contains(labels, "git status = always allowed|") || !strings.Contains(labels, "git push = never allowed|") || !strings.Contains(labels, "terraform plan = always allowed|") {
+	if !strings.Contains(labels, "git status = always allowed · every project|") || !strings.Contains(labels, "git push = never allowed · every project|") || !strings.Contains(labels, "terraform plan = always allowed · every project|") {
 		t.Fatalf("the list does not show the choices: %s", labels)
 	}
 	m.sessionRules = append(m.sessionRules, approvalRule{Tool: "run command", Pattern: "make", Action: "allow"})

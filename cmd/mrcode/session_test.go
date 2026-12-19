@@ -108,6 +108,7 @@ func TestDeleteSavedSessionRequiresASeparateConfirmationAndKeepsProjectBlueprint
 }
 
 func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
+	ownSettings(t)
 	m := testModel()
 	m.root, m.stateDir = t.TempDir(), t.TempDir()
 	m.projectTrusted = true
@@ -459,5 +460,17 @@ func TestResumeListRemovesAChatAfterAsking(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(m.stateDir, "session-keep.json")); err != nil {
 		t.Fatal("the other chat was removed too")
+	}
+}
+
+// Mr. Code knows where to look for free APIs, MCP servers and open-source
+// tools, without downloading them.
+func TestHeKnowsWhereToLook(t *testing.T) {
+	m := testModel()
+	about := m.aboutMrCode()
+	for _, want := range []string{"github.com/public-apis/public-apis", "github.com/punkpeye/awesome-mcp-servers", "Nothing is downloaded"} {
+		if !strings.Contains(about, want) {
+			t.Errorf("missing %q", want)
+		}
 	}
 }

@@ -57,3 +57,9 @@ func TestMain(m *testing.M) {
 	}
 	os.Exit(code)
 }
+
+// ownSettings gives a test a home of its own, so settings it saves for every
+// project never reach another test.
+func ownSettings(t *testing.T) {
+	useHome(t.Setenv, t.TempDir())
+}

@@ -45,7 +45,16 @@ type Project struct {
 	OnCommandOutput func(string)
 	// OnShellEnd is told when a command in the background ends.
 	OnShellEnd func(ShellView)
-	shells     shells
+	// AutoBackground moves a command still running after this long to the
+	// background, unless the model set its timeout. Zero keeps it waiting.
+	AutoBackground time.Duration
+	// CheckEdits asks the language server for the errors in a file just
+	// written, waiting up to Limits.EditCheckSeconds.
+	CheckEdits bool
+	// OnServerStart is told each time a language server starts here, so
+	// nothing runs without the owner knowing.
+	OnServerStart func(program string)
+	shells        shells
 	// KeepPicture saves a picture a step brought back and returns its file.
 	KeepPicture func(data []byte, name string) (string, error)
 	// Search asks the connected model provider to search the web.
@@ -111,8 +120,8 @@ func (p *Project) Tools() []agent.Tool {
 		tool("write_file", "Create or replace a text file after displaying the exact path and obtaining owner approval. A full path writes outside the open project, with its own approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one uniquely matching passage and show the change for approval; set all true to replace every place the passage appears, such as a renamed name. A full path edits outside the open project, with its own approval.", map[string]any{"type": "object", "required": []string{"path", "old", "new"}, "additionalProperties": false, "properties": map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema(), "all": map[string]any{"type": "boolean", "description": "Replace every place the old text appears"}}}, p.edit),
 		tool("project_map", "List declarations in a Git project with paths and line numbers. Use an empty filter for a general map, or a name to focus the results.", map[string]any{"filter": strSchema()}, p.projectMap),
-		tool("run_command", "Run a shell command in the project after displaying it and obtaining owner approval. It runs in a sandbox where this system has one: writes stay in the project, temp folders and build caches, keys and logins are unreadable, and the network is closed. Set network to true when the command reaches the internet (installing packages) or opens a port on this computer (a dev server, tests that start a local server); the owner sees that on the approval. The graphics chip is open to it. A command that starts a browser (an end-to-end test) needs network true, and Chrome started by hand needs --no-sandbox; to see the app yourself use look_at_app, to use a website use browser. When the sandbox refuses something the work truly needs, run the command again with outside_sandbox true and the reason: the owner decides on the card, and it then runs with their whole account. It runs until it finishes, however long a build or install takes; the owner can stop it, or move it to the background. Prefer background true for anything that may run for minutes or never ends by itself: a server, a watcher, a deploy, a long build or install. The conversation then stays free for the owner, who can talk with you meanwhile. It returns at once with the shell's number; shell_output reads it, stop_shell stops it, and you are told when it ends. A check never runs in the background. A command that moves, deletes or changes anything in a folder outside the project names that folder in folders, as a full path; the owner sees it on the approval and undo does not cover it.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema(), "description": "Folders outside the project that this command changes, as full paths"}, "network": map[string]any{"type": "boolean", "description": "Open the network for this command only"}, "outside_sandbox": map[string]any{"type": "boolean", "description": "Run this command outside the sandbox, with the owner's yes. Only when the sandbox refused what it needs"}, "reason": map[string]any{"type": "string", "description": "With outside_sandbox: why, in one plain sentence for the owner"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "How long the command may run before it is stopped"}, "background": map[string]any{"type": "boolean", "description": "Go on in the background while the conversation goes on"}}}, p.runCommand),
-		tool("shell_output", "Read what a command in the background has written, newest last, and whether it still runs. Without id, list the shells.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}}}, p.shellOutput),
+		tool("run_command", "Run a shell command in the project. The owner sees it on a card first.\n- Sandbox, where this system has one: writes stay in the project, temp folders and build caches; keys and logins are unreadable; the graphics chip is open; no network.\n- network true: the command reaches the internet (installs) or opens a port here (a dev server, tests with a local server or a browser). Chrome started by hand needs --no-sandbox.\n- To see the app use look_at_app; to use a website use browser.\n- outside_sandbox true, with reason: only when the sandbox refused what the work needs. The owner decides; it then runs with their whole account.\n- background true: servers, watchers, deploys, long builds and installs. It returns at once with a shell number; the conversation stays free.\n- On screen, a command still running after a minute goes to the background by itself, unless timeout_seconds is set.\n- A shell in the background: shell_output reads it, stop_shell stops it, and you are told when it ends.\n- A check never runs in the background.\n- folders: each folder outside the project the command moves, deletes or changes, as a full path. Undo does not cover them.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema(), "description": "Folders outside the project that this command changes, as full paths"}, "network": map[string]any{"type": "boolean", "description": "Open the network for this command only"}, "outside_sandbox": map[string]any{"type": "boolean", "description": "Run this command outside the sandbox, with the owner's yes. Only when the sandbox refused what it needs"}, "reason": map[string]any{"type": "string", "description": "With outside_sandbox: why, in one plain sentence for the owner"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Stop it after this long. Set it to wait in the turn for a long command"}, "background": map[string]any{"type": "boolean", "description": "Run on while the conversation goes on: servers, watchers, deploys, long builds. It can be sent input"}}}, p.runCommand),
+		tool("shell_output", "Read a background shell: its output, newest last, and whether it still runs.\n- Without id: list the shells.\n- input: a line to type into it, such as y to a question it asks.\n- wait_seconds: wait up to this long for it to end, then read it.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}, "input": map[string]any{"type": "string", "description": "A line to type into the shell; Enter is added"}, "wait_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 600, "description": "Wait up to this long for it to end"}}}, p.shellOutput),
 		tool("stop_shell", "Stop a command in the background, and everything it started.", map[string]any{"type": "object", "required": []string{"id"}, "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}}}, p.stopShell),
 	}
 	// Offered only when a language server is installed on this computer.
@@ -797,7 +806,7 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 			reach = OutsideLine + strings.Join(folders, ", ") + "\n" + reach
 		}
 		if background {
-			reach += "\n" + BackgroundLine + "the conversation goes on, and Mr. Code is told when it ends; /undo does not cover it"
+			reach += "\n" + BackgroundLine + "the conversation goes on, and Mr. Code is told when it ends; /undo covers its files once it ends"
 		}
 		detail := fmt.Sprintf("Working directory: %s\n%s\nCommand: %s", p.Root, reach, command)
 		if p.SandboxImage != "" && !outside {
@@ -821,6 +830,9 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 		begun()
 	}
 	strict, _ := ctx.Value(proofCommandKey{}).(bool)
+	if timeout > 0 {
+		ctx = context.WithValue(ctx, waitsKey{}, true)
+	}
 	if timeout <= 0 && !strict {
 		// A plan's check always runs to its end; others use the project's
 		// limit when one is set.
@@ -941,27 +953,48 @@ fi`
 	both := io.MultiWriter(&output, tail)
 	cmd.Stdout = both
 	cmd.Stderr = both
+	// A command started in the background keeps an input line, so a
+	// question it asks can be answered; one in the turn reads nothing.
+	var input io.WriteCloser
+	if background {
+		input, _ = cmd.StdinPipe()
+	}
 	shellID := 0
+	label := "command: " + oneLineLabel(command)
+	// The files as they were when the command began: a command that ends in
+	// the background is recorded for undo when it ends.
+	var start *stepStart
+	if !IsOwnerCommand(ctx) && p.checkpointsOn() {
+		var err error
+		if start, err = p.beginStep(ctx); err != nil {
+			return agent.ToolResult{}, err
+		}
+	}
 	run := func() (err error) {
-		shellID, err = p.follow(ctx, cmd, stopRun, command, &output, tail, func(error) {
+		shellID, err = p.follow(ctx, cmd, stopRun, command, &output, tail, input, func(error) {
 			for _, guard := range guards {
 				guard.check()
 			}
 			removeContainer()
 			stopRun()
+			if start != nil {
+				_ = p.keepLateStep(context.Background(), label, start)
+			}
 		})
 		return err
 	}
-	var runErr, lost error
-	if IsOwnerCommand(ctx) || background {
-		runErr = run()
-	} else {
-		runErr, lost = p.recordStep(ctx, "command: "+oneLineLabel(command), run)
+	var lost error
+	runErr := run()
+	if start != nil && !errors.Is(runErr, errDetached) {
+		lost = p.keepStep(context.WithoutCancel(ctx), label, start.before, start.modes, start.unheld)
 	}
 	if errors.Is(runErr, errDetached) {
 		kept = true
 		result := agent.ToolResult{Execution: &provider.Execution{Command: command, Status: "running"}}
-		result.Content = fmt.Sprintf("%s\nShell %d goes on in the background: %s\nThe conversation goes on meanwhile. Read its output with shell_output, stop it with stop_shell; Mr. Code tells you when it ends. /undo does not cover what it changes from now on.", sandboxNote(mode, network), shellID, command)
+		result.Content = fmt.Sprintf("%s\nShell %d goes on in the background: %s\nThe conversation goes on meanwhile. Read its output with shell_output, stop it with stop_shell; Mr. Code tells you when it ends. When it ends, /undo can take back the files it changed.", sandboxNote(mode, network), shellID, command)
+		if errors.Is(runErr, errMovedLong) {
+			result.Content += "\nMr. Code moved it there because it ran past a minute: it is still running, so do not start it again. To wait for its result, use shell_output with its id and wait_seconds."
+		}
 		if so := strings.TrimSpace(p.secrets.hide(tail.String())); so != "" {
 			result.Content += "\nIts output so far:\n" + so
 		}

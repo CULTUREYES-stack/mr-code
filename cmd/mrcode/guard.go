@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
@@ -31,7 +32,7 @@ type approvalRule struct {
 // hooks, or auto-discovered MCP servers loaded. A "no" decision persists so the
 // prompt does not reappear every session.
 func (m *model) trustProject() (trusted bool, decided bool) {
-	data, err := os.ReadFile(filepath.Join(m.stateDir, "trusted"))
+	data, err := os.ReadFile(filepath.Join(m.settingsDir(), "trusted"))
 	if err != nil {
 		return false, false
 	}
@@ -50,16 +51,22 @@ func (m *model) setTrust(trusted bool) error {
 	if !trusted {
 		sums = []byte("{}")
 	}
-	if err := writeState(filepath.Join(m.stateDir, "hooks.trusted"), sums, false); err != nil {
+	if err := writeState(filepath.Join(m.settingsDir(), "hooks.trusted"), sums, false); err != nil {
 		return err
 	}
-	return writeState(filepath.Join(m.stateDir, "trusted"), []byte(value), false)
+	return writeState(filepath.Join(m.settingsDir(), "trusted"), []byte(value), false)
 }
+
+// hookWarnMu guards hookWarned: hooks run from the screen and from a turn.
+var hookWarnMu sync.Mutex
+
+// hookPhases are the moments a project's hooks run at.
+var hookPhases = []string{"before", "after", "start", "message", "summary", "stop"}
 
 // hookSums fingerprints the project's hook files.
 func hookSums(root string) map[string]string {
 	sums := map[string]string{}
-	for _, phase := range []string{"before", "after"} {
+	for _, phase := range hookPhases {
 		if data, err := os.ReadFile(filepath.Join(root, ".mrcode", "hooks", phase)); err == nil {
 			sum := sha256.Sum256(data)
 			sums[phase] = hex.EncodeToString(sum[:])
@@ -71,7 +78,7 @@ func hookSums(root string) map[string]string {
 // hookTrusted reports whether a hook is the one the owner trusted.
 func (m *model) hookTrusted(phase string) bool {
 	var trusted map[string]string
-	data, err := os.ReadFile(filepath.Join(m.stateDir, "hooks.trusted"))
+	data, err := os.ReadFile(filepath.Join(m.settingsDir(), "hooks.trusted"))
 	if err != nil || json.Unmarshal(data, &trusted) != nil {
 		return false
 	}
@@ -109,7 +116,7 @@ func readRules(path string, global bool) []approvalRule {
 func (m *model) loadRules() []approvalRule {
 	var project []approvalRule
 	if m.stateDir != "" {
-		project = readRules(filepath.Join(m.stateDir, "rules.json"), false)
+		project = readRules(filepath.Join(m.settingsDir(), "rules.json"), false)
 	}
 	return append(readRules(globalRulesPath(), true), project...)
 }
@@ -144,7 +151,7 @@ func (m *model) saveRules(rules []approvalRule) error {
 		errs = append(errs, write(path, global))
 	}
 	if m.stateDir != "" {
-		errs = append(errs, write(filepath.Join(m.stateDir, "rules.json"), project))
+		errs = append(errs, write(filepath.Join(m.settingsDir(), "rules.json"), project))
 	}
 	return errors.Join(errs...)
 }
@@ -700,6 +707,17 @@ var commandWrappers = toolSet("sudo", "env", "xargs", "nohup", "time", "timeout"
 // its name on the card. For a command it is each program the command runs,
 // with its subcommand ("git status", "go test", "tail"), as other agents
 // offer it; a command too complex to split is covered only as written.
+// ruleEverywhere reports whether an [A] answer for this kind of step holds in
+// every project: a command, a site, a server's tool or the whole computer
+// mean the same anywhere; a file, a folder or the app of this project do not.
+func ruleEverywhere(tool string) bool {
+	switch tool {
+	case "edit file", normalizeTool(scopeAction), normalizeTool(tools.LookAction):
+		return false
+	}
+	return true
+}
+
 func ruleScope(action, detail string) ([]string, string) {
 	pattern := rulePattern(action, detail)
 	command := normalizeTool(action) == "run command" || normalizeTool(action) == outsideSandbox
@@ -788,11 +806,14 @@ func (m *model) runHook(phase, action, detail, output string) (bool, string) {
 		return true, ""
 	}
 	if !m.hookTrusted(phase) {
-		if m.notify != nil && !m.hookWarned[phase] {
-			if m.hookWarned == nil {
-				m.hookWarned = map[string]bool{}
-			}
-			m.hookWarned[phase] = true
+		hookWarnMu.Lock()
+		warn := !m.hookWarned[phase]
+		if m.hookWarned == nil {
+			m.hookWarned = map[string]bool{}
+		}
+		m.hookWarned[phase] = true
+		hookWarnMu.Unlock()
+		if m.notify != nil && warn {
 			m.notify("The project's " + phase + " hook is new or changed since you trusted this project, so it did not run. Open /trust and trust the project again to use it as it is now.")
 		}
 		return true, ""
@@ -821,6 +842,7 @@ func (m *model) runHook(phase, action, detail, output string) (bool, string) {
 		cmd = exec.CommandContext(ctx, "/bin/sh", hookPath)
 	}
 	cmd.Dir = m.root
+	tools.Detach(cmd)
 	cmd.Env = append(tools.CommandEnv(os.Environ()), "MRCODE_HOOK="+phase, "MRCODE_ACTION="+action)
 	if len(detail) > 64<<10 {
 		detail = detail[:64<<10]

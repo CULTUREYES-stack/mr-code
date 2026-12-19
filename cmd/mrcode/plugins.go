@@ -114,10 +114,24 @@ type marketFile struct {
 	Plugins []marketEntry `json:"plugins"`
 }
 
-func pluginsDir(configDir string) string { return filepath.Join(configDir, "mrcode", "plugins") }
+// pluginsDir is Mr. Code's plugins folder in the given home: ~/.mrcode/plugins.
+func pluginsDir(home string) string {
+	dir := filepath.Join(home, ".mrcode", "plugins")
+	if home == pluginConfigDir() {
+		// Until the move from where 1.3 kept them is done, they are used there.
+		if _, err := os.Stat(dir); err != nil {
+			if legacy := legacyPluginsDir(); legacy != "" {
+				if _, err := os.Stat(legacy); err == nil {
+					return legacy
+				}
+			}
+		}
+	}
+	return dir
+}
 
 func pluginConfigDir() string {
-	dir, _ := os.UserConfigDir()
+	dir, _ := os.UserHomeDir()
 	return dir
 }
 

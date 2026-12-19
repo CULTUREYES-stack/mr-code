@@ -186,6 +186,7 @@ func TestAWaitingMessageCanBeChangedOrSentNow(t *testing.T) {
 // When a command in the background ends, the owner sees it and the model reads
 // it: at its next step, or in a turn of its own when nothing else runs.
 func TestTheModelIsToldWhenAShellEnds(t *testing.T) {
+	ownSettings(t)
 	m := testModel()
 	ended := tools.ShellView{ID: 4, Command: "npm run deploy", Started: time.Now().Add(-time.Minute), Ended: time.Now(), Output: "deployed to production"}
 	m.busy, m.steer = true, make(chan string, 4)

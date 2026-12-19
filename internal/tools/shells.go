@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 	"sync"
@@ -26,6 +27,8 @@ type shell struct {
 	exit    int
 	failed  string
 	origin  string
+	// in is the shell's input line, for a command started in the background.
+	in io.WriteCloser
 }
 
 // ShellView is what the owner and the model see of a shell.
@@ -66,7 +69,13 @@ type shells struct {
 // errDetached ends the wait for a command that goes on in the background.
 var errDetached = errors.New("goes on in the background")
 
+// errMovedLong is a command Mr. Code moved after it ran past AutoBackground.
+var errMovedLong = fmt.Errorf("ran long and %w", errDetached)
+
 type backgroundKey struct{}
+
+// waitsKey marks a command the model gave its own timeout: it is waited for.
+type waitsKey struct{}
 
 type originKey struct{}
 
@@ -86,7 +95,7 @@ func Background(ctx context.Context) context.Context {
 // follow runs the command. One asked for the background returns at once; one
 // in the turn is waited for, until it ends, the turn stops, or the owner moves
 // it to the background.
-func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.CancelFunc, command string, output *limitedBuffer, tail *tailBuffer, done func(error)) (int, error) {
+func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.CancelFunc, command string, output *limitedBuffer, tail *tailBuffer, input io.WriteCloser, done func(error)) (int, error) {
 	if err := cmd.Start(); err != nil {
 		return 0, err
 	}
@@ -98,6 +107,7 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 		// A check runs to its end in the turn: nobody moves it.
 		return 0, <-finished
 	}
+	moved := errDetached
 	if background, _ := ctx.Value(backgroundKey{}).(bool); !background {
 		detach := make(chan struct{})
 		p.shells.mu.Lock()
@@ -111,6 +121,12 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 			delete(p.shells.detach, detach)
 			p.shells.mu.Unlock()
 		}()
+		var later <-chan time.Time
+		if waits, _ := ctx.Value(waitsKey{}).(bool); p.AutoBackground > 0 && !waits {
+			timer := time.NewTimer(p.AutoBackground)
+			defer timer.Stop()
+			later = timer.C
+		}
 		select {
 		case err := <-finished:
 			return 0, err
@@ -118,6 +134,8 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 			stop()
 			return 0, <-finished
 		case <-detach:
+		case <-later:
+			moved = errMovedLong
 		}
 	}
 	output.mu.Lock()
@@ -126,7 +144,7 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 	p.shells.mu.Lock()
 	p.shells.next++
 	origin, _ := ctx.Value(originKey{}).(string)
-	s := &shell{id: p.shells.next, command: command, started: time.Now(), out: tail, stop: stop, origin: origin}
+	s := &shell{id: p.shells.next, command: command, started: time.Now(), out: tail, stop: stop, origin: origin, in: input}
 	p.shells.all = append(p.shells.all, s)
 	p.shells.mu.Unlock()
 	go func() {
@@ -146,7 +164,7 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 			p.OnShellEnd(view)
 		}
 	}()
-	return s.id, errDetached
+	return s.id, moved
 }
 
 func (p *Project) view(s *shell) ShellView {
@@ -261,10 +279,26 @@ func (t *tailBuffer) String() string {
 	return text
 }
 
-func (p *Project) shellOutput(_ context.Context, b json.RawMessage) (agent.ToolResult, error) {
-	var a struct{ ID int }
+func (p *Project) shellOutput(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
+	var a struct {
+		ID    int
+		Input *string
+		Wait  int `json:"wait_seconds"`
+	}
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
+	}
+	if a.ID != 0 && a.Input != nil {
+		if err := p.SendShell(a.ID, *a.Input); err != nil {
+			return agent.ToolResult{Content: err.Error(), IsError: true}, nil
+		}
+		if a.Wait == 0 {
+			// What it says back comes a moment later.
+			a.Wait = 1
+		}
+	}
+	if a.ID != 0 && a.Wait > 0 {
+		p.waitShell(ctx, a.ID, time.Duration(min(a.Wait, 600))*time.Second)
 	}
 	if a.ID == 0 {
 		var lines []string
@@ -283,6 +317,49 @@ func (p *Project) shellOutput(_ context.Context, b json.RawMessage) (agent.ToolR
 	return agent.ToolResult{Content: fmt.Sprintf("Shell %d · %s · %s\n%s", v.ID, v.Ending(), v.Command, v.Output)}, nil
 }
 
+// SendShell writes a line to a shell's input, as typing it would.
+func (p *Project) SendShell(id int, text string) error {
+	p.shells.mu.Lock()
+	var s *shell
+	for _, one := range p.shells.all {
+		if one.id == id {
+			s = one
+		}
+	}
+	p.shells.mu.Unlock()
+	if s == nil {
+		return fmt.Errorf("there is no shell %d", id)
+	}
+	if v := p.view(s); !v.Running {
+		return fmt.Errorf("shell %d has ended", id)
+	}
+	if s.in == nil {
+		return fmt.Errorf("shell %d takes no input: only a command started in the background does", id)
+	}
+	if !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	if _, err := io.WriteString(s.in, text); err != nil {
+		return fmt.Errorf("shell %d did not take it: %v", id, err)
+	}
+	return nil
+}
+
+// waitShell waits for a shell to end, up to the given time.
+func (p *Project) waitShell(ctx context.Context, id int, most time.Duration) {
+	deadline := time.Now().Add(most)
+	for time.Now().Before(deadline) {
+		if v, ok := p.Shell(id); !ok || !v.Running {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 func (p *Project) stopShell(_ context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var a struct{ ID int }
 	if err := json.Unmarshal(b, &a); err != nil {
@@ -293,3 +370,8 @@ func (p *Project) stopShell(_ context.Context, b json.RawMessage) (agent.ToolRes
 	}
 	return agent.ToolResult{Content: fmt.Sprintf("Shell %d is stopped.", a.ID)}, nil
 }
+
+// Detach gives a program Mr. Code starts its own session, as a command gets:
+// no terminal to write over the screen, and stopping it stops what it
+// started too.
+func Detach(cmd *exec.Cmd) { stopWhole(cmd) }

@@ -249,6 +249,7 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 		return nil
 	}
 	m.specCard, m.specChoice = nil, 0
+	m.tipNow("plan")
 	if edits {
 		m.permissionMode = "edits"
 		m.saveLevel()

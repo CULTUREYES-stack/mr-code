@@ -238,7 +238,7 @@ func (m *model) activeOrchestraRole() (string, string) {
 }
 
 func modelRetryMessage(reason string, attempt int) string {
-	message := "Provider connection interrupted"
+	message := "Provider connection interrupted; trying again · Ctrl+R now"
 	switch reason {
 	case "empty":
 		message = "Model sent an empty reply"
@@ -246,7 +246,7 @@ func modelRetryMessage(reason string, attempt int) string {
 		message = "Model ran out of room; retrying with less history"
 	}
 	if wait, ok := strings.CutPrefix(reason, "busy:"); ok {
-		message = "The provider is busy; trying again in " + wait + " · Esc stops"
+		message = "The provider is busy; trying again in " + wait + " · Ctrl+R now · Esc stops"
 	}
 	return fmt.Sprintf("Retry %d · %s", attempt, message)
 }

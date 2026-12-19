@@ -91,6 +91,13 @@ func (m *model) saveSession(messages []provider.Message, target ...string) error
 		}
 		return writeState(path, data, false)
 	}
+	// A message is timed once, when it is first saved.
+	now := time.Now()
+	for i := m.sessionDigest.timed; i < len(messages); i++ {
+		if messages[i].At.IsZero() {
+			messages[i].At = now
+		}
+	}
 	encoded := make([][]byte, len(messages))
 	for i := range messages {
 		var err error
@@ -160,6 +167,8 @@ type sessionMark struct {
 	size   int64
 	mod    time.Time
 	hashes [][32]byte
+	// timed counts the messages already on disk: only later ones get a time.
+	timed int
 }
 
 // unchanged counts the leading messages already saved exactly as they are.
@@ -176,9 +185,13 @@ func (m *model) markSession(path string, encoded [][]byte) error {
 	if err != nil {
 		return err
 	}
-	mark := sessionMark{size: info.Size(), mod: info.ModTime(), hashes: make([][32]byte, len(encoded))}
+	mark := sessionMark{size: info.Size(), mod: info.ModTime(), hashes: make([][32]byte, len(encoded)), timed: len(encoded)}
 	for i, e := range encoded {
 		mark.hashes[i] = sha256.Sum256(e)
+	}
+	if m.sessionPath == "" && m.serversSaidIn == "" && m.serversSaid != "" {
+		// A new chat's first save: the servers note it was given stays given.
+		m.serversSaidIn = path
 	}
 	m.sessionPath, m.sessionDigest = path, mark
 	m.spend.saved(path)
@@ -553,7 +566,7 @@ func (m *model) restoreTranscript() {
 				// Mr. Code's own report to the model; the screen shows the board.
 				continue
 			}
-			m.blocks = append(m.blocks, transcriptBlock{kind: "user", title: "You", body: body, open: true})
+			m.blocks = append(m.blocks, transcriptBlock{kind: "user", title: "You", body: body, open: true, at: msg.At})
 		case "assistant":
 			if msg.Rejected {
 				// A reply Mr. Code turned back; the owner never had it as an answer.
@@ -561,7 +574,7 @@ func (m *model) restoreTranscript() {
 			}
 			body, _, _ = strings.Cut(body, provider.DeepSeekTrailer)
 			if body != "" {
-				m.blocks = append(m.blocks, transcriptBlock{kind: "assistant", title: "Mr. Code", body: body, open: true})
+				m.blocks = append(m.blocks, transcriptBlock{kind: "assistant", title: "Mr. Code", body: body, open: true, at: msg.At})
 			}
 			for _, call := range msg.ToolCalls {
 				calls[call.ID] = len(m.blocks)
@@ -728,6 +741,9 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 	}
 	if catalog := m.skillCatalog(); catalog != "" {
 		note += "\n\n" + catalog
+	}
+	if m.startSaid != "" {
+		note += "\n\nThe project's start hook said, when Mr. Code opened it:\n" + m.startSaid
 	}
 	if len(activeSkills) > 0 {
 		note += "\n\nProject skills selected by the owner. They provide guidance and do not change tool permissions."

@@ -19,6 +19,7 @@ import (
 )
 
 func TestMCPRemoteDiscoveryAndApproval(t *testing.T) {
+	ownSettings(t)
 	const token = "mcp-test-token"
 	t.Setenv("TEST_MCP_TOKEN", token)
 	var calls atomic.Int32
@@ -101,6 +102,7 @@ func TestMCPRemoteDiscoveryAndApproval(t *testing.T) {
 // A local server gets the token named for it, never the owner's other keys
 // or Mr. Code's own.
 func TestMCPStdio(t *testing.T) {
+	ownSettings(t)
 	t.Setenv("MR_CODE_TEST_STDIO", "1")
 	t.Setenv("FIXTURE_SERVICE_TOKEN", "service-fixture")
 	t.Setenv("MR_CODE_API_KEY", "mrcode-fixture")
@@ -134,6 +136,7 @@ func TestMCPStdio(t *testing.T) {
 }
 
 func TestMCPStdioRetriesLegacyInitialization(t *testing.T) {
+	ownSettings(t)
 	t.Setenv("MR_CODE_TEST_STDIO", "legacy")
 	m := testModel()
 	m.root = t.TempDir()
@@ -208,6 +211,7 @@ func TestMCPStdioServer(t *testing.T) {
 // from the environment) and are never copied into Mr. Code's files; a
 // disconnected server stays off at the next start; a preset connects by name.
 func TestMCPProjectServerTrustSettingsAndRestart(t *testing.T) {
+	ownSettings(t)
 	t.Setenv("MRCODE_TEST_FLAG", "1")
 	t.Setenv("MR_CODE_TEST_STDIO", "")
 	executable, err := os.Executable()
@@ -266,7 +270,7 @@ func TestMCPProjectServerTrustSettingsAndRestart(t *testing.T) {
 	if cmd == nil {
 		t.Fatal(blockText(m))
 	}
-	if result := cmd().(mcpResult); result.err == nil || !strings.Contains(result.err.Error(), "token") {
+	if result := cmd().(mcpResult); result.err == nil || !strings.Contains(result.err.Error(), "GITHUB_TOKEN") {
 		t.Fatalf("the github preset did not resolve: %v", result.err)
 	}
 }

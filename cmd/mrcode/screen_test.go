@@ -327,6 +327,7 @@ func TestHyphenDoesNotBreakWrapping(t *testing.T) {
 // How Mr. Code starts in a terminal is one decision: --inline, then what
 // /tui saved, then full screen; and the mouse follows what /mouse saved.
 func TestTerminalStartupPreferences(t *testing.T) {
+	ownSettings(t)
 	_, noTerminal := exec.LookPath("script")
 	exe, err := builtProgram()
 	if err != nil {
@@ -349,9 +350,10 @@ func TestTerminalStartupPreferences(t *testing.T) {
 		if err := m.setTrust(false); err != nil {
 			t.Fatal(err)
 		}
+		_ = os.RemoveAll(filepath.Dir(everywherePath("mouse")))
 		for file, value := range map[string]string{"tui-mode": c.tui, "mouse": c.mouse} {
 			if value != "" {
-				if err := os.WriteFile(filepath.Join(m.stateDir, file), []byte(value), 0o600); err != nil {
+				if err := writeSetting(file, []byte(value)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -380,7 +382,7 @@ func TestTerminalStartupPreferences(t *testing.T) {
 	m.inline = true
 	for _, want := range []string{"Scrollback", "Fullscreen", "Scrollback"} {
 		m.handleTUI()
-		saved, _ := os.ReadFile(filepath.Join(m.stateDir, "tui-mode"))
+		saved, _ := os.ReadFile(everywherePath("tui-mode"))
 		if said := m.blocks[len(m.blocks)-1].body; !m.inline || string(saved) != want || !strings.HasPrefix(said, want) {
 			t.Fatalf("/tui: inline=%t saved=%q want %q, said %q", m.inline, saved, want, said)
 		}

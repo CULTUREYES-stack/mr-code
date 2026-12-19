@@ -24,11 +24,11 @@
 - **Passing every test is not the end.** If you add advisors, they read the whole finished work against what you asked for, and anything that differs from your plan comes back as a task to mend before it is called finished.
 - **Your browser, under his own name.** Mr. Code uses websites in his own browser, or in your Chrome, Edge or Brave, where you are already signed in. The first time, he offers his extension: his name on the browser's bar and his own tab group. He still asks you before each site.
 - **Long jobs in the background.** A server, a deploy or a long build runs on its own while you keep talking. When it ends, he follows up.
-- **Bring your tools.** Use the skills, plugins and MCP servers you already have. Each server not yet connected says what it needs: a sign-in, a key, or a program to install.
+- **Bring your tools.** Mr. Code has his own `~/.mrcode`: `mcp.json` in the familiar `mcpServers` shape, `skills/` and `plugins/`. Paste a server's address, settings or another agent's install line after `/mcp`: it goes in his list for every project, its key in your computer's credential store, then it connects. Servers and skills you set up for Claude Code, Codex or Cursor come in when you pick them. Each server says what it needs: a sign-in, a key, or a program to install.
 - **Bring your chats too.** `/import chats` brings in your whole chats from Claude Code, Codex and OpenCode for the same folder, so you never say it all again. One recap gathers what was decided, what was built, what is still open, and the small things people forget. They stay private on your computer, with keys hidden.
 - **One record for each project.** `MRCODE.md` holds your rules on top and, below them, his record: the approved plan, notes and a dated log of each step. Rules for every project stay in your own `INSTRUCTIONS.md`. The two never mix.
 - **Finished means a person can use it.** For something new, the design includes a live test as a user: how a real person gets it, their whole way through it, and what it needs to be published. The plan ends with that test, and anything found at the end comes to you as a ready fix, not a note.
-- **Your permissions, kept.** Set a project to trusted and every step there goes ahead, and it stays that way when you come back. Below trusted, an "always" you give holds.
+- **Your permissions, kept.** Set trusted and every step goes ahead, in every project that has no level of its own, and it stays that way when you come back; a project you set differently keeps its own. Below trusted, an "always" you give holds.
 
 ## A true story
 

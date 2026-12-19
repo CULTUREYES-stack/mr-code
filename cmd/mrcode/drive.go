@@ -72,7 +72,8 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		return board, err
 	}
-	work.Progress = func(ctx context.Context, _ []provider.Message) (string, bool, error) {
+	heard := newOwnerHeard()
+	work.Progress = func(ctx context.Context, messages []provider.Message) (string, bool, error) {
 		if !work.Drive {
 			return "", false, nil
 		}
@@ -99,7 +100,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				return "", true, err
 			}
 		}
-		report := "Recorded proof:\n" + board.Summary() + "\n" + board.Details + final
+		report := "Recorded proof:\n" + board.Summary() + "\n" + board.Details + final + heard.note(messages)
 		if board.Pending && task.ID == "" {
 			return report, true, fmt.Errorf("the plan needs your decision before work can continue. %s", board.Summary())
 		}
@@ -297,6 +298,11 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 						return err
 					} else {
 						result.Content += report
+						if own, _ := ctx.Value(coderRunKey{}).(bool); !own {
+							// The Coder's own run is not the sign-off: Main's is.
+							result.Content += m.commitTask(ctx, plan, task, reopened)
+							m.tipLater("proven")
+						}
 					}
 				}
 			}
@@ -323,6 +329,10 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		if passed {
 			report, err := m.checkNeighbours(ctx, plan, task)
+			if err == nil {
+				report += m.commitTask(ctx, plan, task, reopened)
+				m.tipLater("proven")
+			}
 			return fmt.Sprintf("Mr. Code ran task %s's check: it passed.", task.ID) + report, true, err
 		}
 		return fmt.Sprintf("Mr. Code ran task %s's check: it failed.\n%s", task.ID, tail(output, checkOutputKB<<10)), false, nil
@@ -560,7 +570,7 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 		if runErr != nil {
 			return false, runErr.Error(), nil
 		}
-		return false, result.Content, nil
+		return false, m.project.Hide(result.Content), nil
 	}
 	run.Plan, run.Task, run.By = plan.ID, t.ID, by
 	if run.Workspace == "" {
@@ -597,7 +607,8 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 		verdict = "did not pass"
 	}
 	m.say(fmt.Sprintf("Task %s's check %s.", t.ID, verdict))
-	return passed, result.Content, nil
+	// What the check printed reaches the model: keys in it go by name.
+	return passed, m.project.Hide(result.Content), nil
 }
 
 // taskReceipts are a task's check receipts in this plan, newest first.
@@ -739,6 +750,7 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 			*runErr = errors.Join(*runErr, err)
 		} else {
 			board.Closed = true
+			m.tipLater("closed")
 		}
 	case !board.Pending:
 		j.step = "close"
@@ -811,3 +823,36 @@ func (m *model) keepNoteTool() agent.Tool {
 // errRevisedPlan ends work while a revised plan waits for the owner: nothing
 // is built on a plan the owner is about to replace.
 var errRevisedPlan = errors.New("a revised plan is waiting for your approval")
+
+// ownerHeard is when the owner last read words from a model at work. Past
+// update_minutes, the model is told so, as a fact: it decides what to say.
+type ownerHeard struct {
+	spoke time.Time
+	seen  int
+}
+
+func newOwnerHeard() *ownerHeard { return &ownerHeard{spoke: time.Now()} }
+
+// note looks at the conversation since the last step and returns the
+// reminder, or "" while the owner heard from the model recently.
+func (h *ownerHeard) note(messages []provider.Message) string {
+	if h.seen > len(messages) {
+		h.seen = 0 // the conversation was folded
+	}
+	for _, msg := range messages[h.seen:] {
+		if msg.Role == "assistant" && strings.TrimSpace(msg.Content) != "" {
+			h.spoke = time.Now()
+		}
+	}
+	h.seen = len(messages)
+	if updateMinutes <= 0 || time.Since(h.spoke) < time.Duration(updateMinutes)*time.Minute {
+		return ""
+	}
+	minutes := int(time.Since(h.spoke).Round(time.Minute) / time.Minute)
+	gone := fmt.Sprintf("%dm", minutes)
+	if minutes >= 60 {
+		gone = fmt.Sprintf("%dh %dm", minutes/60, minutes%60)
+	}
+	h.spoke = time.Now()
+	return "\nThe owner last heard from you " + gone + " ago. In one or two plain sentences, tell them where the work is and what comes next, then go on."
+}

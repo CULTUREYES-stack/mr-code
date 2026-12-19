@@ -259,6 +259,10 @@ func everyProject() []knownProject {
 		if err != nil || folder == "" {
 			continue
 		}
+		if _, _, copy := copyParent(folder); copy {
+			// A separate copy is opened from its project, with /worktree.
+			continue
+		}
 		info, err := os.Stat(folder)
 		p := knownProject{folder: folder, box: filepath.Dir(mark), gone: err != nil || !info.IsDir()}
 		sessions, _ := filepath.Glob(filepath.Join(filepath.Dir(mark), "session-*.json"))

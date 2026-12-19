@@ -181,7 +181,7 @@ func (m *model) View() (frame string) {
 		}
 		tags = append(tags, barItem{ansi.Truncate(name, min(28, max(8, width/3)), "…"), 0})
 	}
-	if limit := m.contextLimits[activeModel]; limit > 0 && m.lastPromptTokens > 0 {
+	if limit := m.contextLimits[activeModel]; limit > 0 && m.lastPromptTokens > 0 && footerShows("context") {
 		pct := int(float64(m.lastPromptTokens) / float64(limit) * 100)
 		usage := fmt.Sprintf("%d%% ctx", pct)
 		if pct == 0 {
@@ -189,11 +189,20 @@ func (m *model) View() (frame string) {
 		}
 		tags = append(tags, barItem{dimStyle.Render(usage), 4})
 	}
-	if cost, est := m.spendLine(); cost != "" {
+	if m.footerBranch != "" && footerShows("branch") {
+		tags = append(tags, barItem{dimStyle.Render("⎇ " + ansi.Truncate(m.footerBranch, 24, "…")), 5})
+	}
+	if footerShows("folder") && m.root != "" {
+		tags = append(tags, barItem{dimStyle.Render(ansi.Truncate(filepath.Base(m.root), 24, "…")), 7})
+	}
+	if cost, est := m.spendLine(); cost != "" && footerShows("cost") {
 		if est {
 			cost += " est"
 		}
 		tags = append(tags, barItem{dimStyle.Render(cost), 6})
+	}
+	if m.vimNormal {
+		tags = append(tags, barItem{accentBold.Render("NORMAL"), 0})
 	}
 	// The model stays in view; a passing notice joins it, never replaces it.
 	switch {
@@ -214,11 +223,13 @@ func (m *model) View() (frame string) {
 	if m.busy {
 		keys = append(keys, barItem{accentStyle.Render("Esc") + dimStyle.Render(" stop"), 0})
 	}
-	keys = append(keys,
-		barItem{accentStyle.Render("/") + dimStyle.Render(" commands"), 3},
-		barItem{accentStyle.Render("F2") + dimStyle.Render(" model"), 5},
-		barItem{accentStyle.Render("Ctrl+O") + dimStyle.Render(" expand"), 7},
-		barItem{accentStyle.Render("/help"), 8})
+	if footerShows("keys") {
+		keys = append(keys,
+			barItem{accentStyle.Render("/") + dimStyle.Render(" commands"), 3},
+			barItem{accentStyle.Render("F2") + dimStyle.Render(" model"), 5},
+			barItem{accentStyle.Render("Ctrl+O") + dimStyle.Render(" expand"), 7},
+			barItem{accentStyle.Render("/help"), 8})
+	}
 	left, hints := fitBar(tags, keys, width)
 
 	// The footer is its own styled band so it reads as a control strip,
@@ -445,7 +456,7 @@ func renderMarkdown(body string, width int) string {
 	if r == nil {
 		return wrapANSI(body, width)
 	}
-	out, err := r.Render(keepCodeWhole(body))
+	out, err := r.Render(keepCodeWhole(showAngles(body)))
 	if err != nil {
 		return wrapANSI(body, width)
 	}
@@ -723,6 +734,9 @@ func (m *model) refreshTranscript() {
 				line = reversedStyle.Render(line)
 			}
 		}
+		if clock := messageClock(b); clock != "" {
+			line += dimStyle.Render(" · " + clock)
+		}
 		if m.busy && i+1 == m.streamBlock && b.kind == "assistant" {
 			line += dimStyle.Render("  · responding")
 		}
@@ -833,4 +847,56 @@ func fitBar(left, right []barItem, width int) (string, string) {
 		}
 		*side = append((*side)[:at:at], (*side)[at+1:]...)
 	}
+}
+
+// showAngles keeps words in angle brackets, such as /import <file>, on the
+// screen: outside code, the markdown library takes them for HTML and drops
+// them.
+func showAngles(body string) string {
+	if !strings.Contains(body, "<") {
+		return body
+	}
+	lines := strings.Split(body, "\n")
+	fenced := false
+	for i, line := range lines {
+		if trimmed := strings.TrimLeft(line, " \t"); strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced || strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
+			continue
+		}
+		parts := strings.Split(line, "`")
+		for j := 0; j < len(parts); j += 2 {
+			var b strings.Builder
+			for k := 0; k < len(parts[j]); k++ {
+				c := parts[j][k]
+				if c == '<' && k+1 < len(parts[j]) {
+					if n := parts[j][k+1]; n == '/' || n == '!' || n == '?' || n >= 'a' && n <= 'z' || n >= 'A' && n <= 'Z' {
+						b.WriteByte('\\')
+					}
+				}
+				b.WriteByte(c)
+			}
+			parts[j] = b.String()
+		}
+		lines[i] = strings.Join(parts, "`")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// messageClock is when a message of the owner or Mr. Code was written: the
+// time today, the day and time before that.
+func messageClock(b transcriptBlock) string {
+	if b.at.IsZero() || b.kind != "user" && b.kind != "assistant" {
+		return ""
+	}
+	at, now := b.at.Local(), time.Now()
+	if y, m, d := at.Date(); y == now.Year() && m == now.Month() && d == now.Day() {
+		return at.Format("15:04")
+	}
+	if at.Year() == now.Year() {
+		return at.Format("Jan 2 15:04")
+	}
+	return at.Format("Jan 2 2006 15:04")
 }

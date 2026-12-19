@@ -65,6 +65,13 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	// What ended in the background meanwhile is read at the first step, also
 	// what this chat started and ended while another chat was open.
 	m.shellNotes = append(m.shellNotes, m.chatNotes[m.sessionPath]...)
+	// A review does not get the servers' tools, so it is not told of them; a
+	// discussion is told what there is, to say it when asked.
+	if !m.reviewing {
+		if note := m.serversNote(act == "discuss", !m.headless); note != "" {
+			m.shellNotes = append(m.shellNotes, note)
+		}
+	}
 	if drift := m.recordDrift(); drift != "" {
 		m.addBlock("notice", "MRCODE.md", drift)
 	}
@@ -100,6 +107,10 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		// Expand @file#lines references so the model can see the referenced
 		// content. Only files inside the project are readable.
 		text = m.expandFileRefs(text)
+		if m.project != nil {
+			// A key in an @file the owner added reaches the model by name.
+			text = m.project.Hide(text)
+		}
 		work := *m.agent
 		work.Images = m.imagesIn(text)
 		work.SessionID = m.conversationID
@@ -143,7 +154,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				m.streamQueue <- turnDoneMsg{err: err}
 				return nil
 			}
-			text += "\n\nProject diff (including unignored new files):\n" + diff
+			text += "\n\nProject diff (including unignored new files):\n" + m.project.Hide(diff)
 		} else if len(toolset) > 0 {
 			registry, err := agent.NewToolRegistry(toolset...)
 			if err != nil {
@@ -206,6 +217,16 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		// home folder as from inside a project.
 		if m.openTool != nil && !review && work.Tools != nil && work.Tools.Lookup("open_project") == nil {
 			tools := []agent.Tool{m.openTool}
+			for _, spec := range work.Tools.Specs() {
+				tools = append(tools, work.Tools.Lookup(spec.Name))
+			}
+			if registry, regErr := agent.NewToolRegistry(tools...); regErr == nil {
+				work.Tools = registry
+			}
+		}
+		// Servers and plugins are set up from the main conversation only.
+		if m.serversTool != nil && !review && !discuss && !m.headless && work.Tools != nil && work.Tools.Lookup("mcp_servers") == nil {
+			tools := []agent.Tool{m.serversTool}
 			for _, spec := range work.Tools.Specs() {
 				tools = append(tools, work.Tools.Lookup(spec.Name))
 			}

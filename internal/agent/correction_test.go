@@ -161,3 +161,59 @@ func TestAnAnswerShowingJSONIsNotACall(t *testing.T) {
 		}
 	}
 }
+
+// A call written in any model's own format is caught when it names a tool of
+// this turn; talk about calls, code shown as an example, and names that are
+// not tools here are answers.
+func TestACallWrittenInAnyModelsFormatIsCaught(t *testing.T) {
+	tools := &ToolRegistry{tools: map[string]Tool{"run_command": nil, "read_file": nil}}
+	tools.tools["run_command"] = ToolFunc{}
+	tools.tools["read_file"] = ToolFunc{}
+	for _, call := range []string{
+		"I'll check the builder.\n\n<｜DSML｜ invoke name=\"run_command\">\n<｜DSML｜ parameter name=\"command\" string=\"true\">ls</｜DSML｜ parameter>\n</｜DSML｜ invoke>",
+		"<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>read_file\n```json\n{\"path\":\"a.go\"}\n```",
+		"<invoke name=\"read_file\"><parameter name=\"path\">a.go</parameter></invoke>",
+		"<tool_call>\n{\"name\": \"run_command\", \"arguments\": {\"command\": \"ls\"}}\n</tool_call>",
+		"<function=run_command>\n<parameter=command>ls</parameter>\n</function>",
+		"<|tool_calls_section_begin|><|tool_call_begin|>functions.read_file:0<|tool_call_argument_begin|>{\"path\":\"a.go\"}",
+		"<|start|>assistant<|channel|>commentary to=functions.run_command <|constrain|>json<|message|>{\"command\":\"ls\"}",
+		"[TOOL_CALLS]run_command[ARGS]{\"command\": \"ls\"}",
+		"[TOOL_CALLS] [{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.go\"}}]",
+	} {
+		if name, ok := markedToolCall(call, tools); !ok || (name != "run_command" && name != "read_file") {
+			t.Errorf("missed (%q): %s", name, call)
+		}
+	}
+	for _, answer := range []string{
+		"The parser reads `<invoke name=\"run_command\">` and turns it into a call.",
+		"An example:\n```\n<tool_call>{\"name\": \"run_command\"}</tool_call>\n```\nThat is the Qwen format.",
+		"<invoke name=\"deploy_site\">",
+		"The tests passed; the function read_file returns the text.",
+	} {
+		if name, ok := markedToolCall(answer, tools); ok {
+			t.Errorf("taken for the call %q: %s", name, answer)
+		}
+	}
+}
+
+// A reply whose call came as text is asked again, and the owner is told why.
+func TestACallThatCameAsTextIsAskedAgain(t *testing.T) {
+	ran, first := 0, 0
+	tool := ToolFunc{ToolSpec: provider.ToolSpec{Name: "run_command"}, Run: func(context.Context, json.RawMessage) (ToolResult, error) {
+		ran++
+		return ToolResult{Content: "ok"}, nil
+	}}
+	p := &eventProvider{responses: [][]provider.Event{
+		{{TextDelta: "Checking.\n<｜DSML｜ invoke name=\"run_command\">\n</｜DSML｜ invoke>"}, {FinishReason: "stop"}},
+		{{ToolCalls: []provider.ToolCall{{Index: &first, ID: "c1", Name: "run_command", Arguments: json.RawMessage(`{"command":"ls"}`)}}}, {FinishReason: "tool_calls"}},
+		{{TextDelta: "Done."}, {FinishReason: "stop"}},
+	}}
+	told := ""
+	a := &Agent{Provider: p, Tools: &ToolRegistry{tools: map[string]Tool{"run_command": tool}}, OnRecovery: func(s string) { told = s }}
+	if _, err := a.RunTurn(context.Background(), nil, "check it"); err != nil {
+		t.Fatal(err)
+	}
+	if ran != 1 || !strings.Contains(told, "came as text") || len(p.requests) != 3 || !strings.Contains(lastNote(p.requests[1]), "\"run_command\" tool call as text") {
+		t.Fatalf("ran %d, told %q, requests %d", ran, told, len(p.requests))
+	}
+}

@@ -202,8 +202,8 @@ func TestAServerSaysWhatItNeeds(t *testing.T) {
 		never   string
 	}{
 		{mcpProfile{URL: "https://example.test/mcp"}, []string{"signs in through your browser"}, "set "},
-		{mcpProfile{URL: "https://example.test/mcp", TokenEnv: "MRCODE_TEST_UNSET"}, []string{"MRCODE_TEST_UNSET", "not set yet"}, ""},
-		{mcpProfile{URL: "https://example.test/mcp", TokenEnv: "MRCODE_TEST_SET"}, []string{"MRCODE_TEST_SET"}, "not set yet"},
+		{mcpProfile{URL: "https://example.test/mcp", TokenEnv: "MRCODE_TEST_UNSET"}, []string{"MRCODE_TEST_UNSET", "asked once"}, ""},
+		{mcpProfile{URL: "https://example.test/mcp", TokenEnv: "MRCODE_TEST_SET"}, []string{"MRCODE_TEST_SET"}, "asked once"},
 		{mcpProfile{Command: []string{"mrcode-no-such-program"}}, []string{"not installed here"}, ""},
 		{mcpProfile{Command: []string{"sh"}, Env: map[string]string{"KEY": "${MRCODE_TEST_UNSET2}"}}, []string{"runs sh", "MRCODE_TEST_UNSET2"}, ""},
 	}

@@ -24,6 +24,7 @@ import (
 // These are the settings that live in this package.
 var (
 	checkOutputKB     = 4
+	updateMinutes     = 10
 	mcpConnectSeconds = 15
 	mcpToolSeconds    = 600
 	mcpResultKB       = 64
@@ -57,12 +58,14 @@ var settings = func() []setting {
 		{"edit_kb", "largest file an edit rewrites", &tools.Limits.EditKB, 0, ""},
 		{"command_output_kb", "how much of a command's output is kept", &tools.Limits.CommandKB, 0, ""},
 		{"check_output_kb", "how much of a failed check's output the model is shown", &checkOutputKB, 0, ""},
+		{"update_minutes", "during work, remind the model when the owner has not heard from it this long", &updateMinutes, 0, "never remind"},
 		{"list_shown", "paths a listing shows before it groups the rest by folder", &tools.Limits.ListShown, 0, ""},
 		{"search_matches", "matches one search returns", &tools.Limits.SearchMatches, 0, ""},
 		{"search_kb", "size of one search result", &tools.Limits.SearchKB, 0, ""},
 		{"web_kb", "most of a web page one fetch returns", &tools.Limits.WebKB, 0, ""},
 		{"web_seconds", "wait for a web page", &tools.Limits.WebSeconds, 0, "no limit"},
 		{"lsp_seconds", "wait for a language server's answer", &tools.Limits.LSPSeconds, 0, "no limit"},
+		{"edit_check_seconds", "after an edit, wait for the language server's errors in the file", &tools.Limits.EditCheckSeconds, 0, "do not ask"},
 		{"checkpoint_days", "days undo keeps a step that changed files", &tools.Limits.CheckpointDays, 0, "keep every step"},
 		{"checkpoint_file_mb", "largest file undo keeps; a bigger one is named in the undo preview", &tools.Limits.CheckpointFileMB, 0, "no limit"},
 		{"mcp_connect_seconds", "wait for an MCP server to connect", &mcpConnectSeconds, 0, "no limit"},

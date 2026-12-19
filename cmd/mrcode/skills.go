@@ -23,8 +23,10 @@ type skillLocation struct {
 	plugin string
 }
 
-// findSkills lists the skills on this computer and in the project, by name:
-// SKILL.md folders in the places other agents use, and a root skills.md.
+// findSkills lists Mr. Code's skills, by name: his own folders
+// (~/.mrcode/skills, the project's .mrcode/skills), the shared .agents/skills
+// that agents read in common, a root skills.md, and his plugins'. Other
+// agents' own folders come in only when the owner picks them (/import).
 // The caller closes the returned roots with done.
 func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 	paths := make(map[string]skillLocation)
@@ -53,15 +55,12 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 				}
 			}
 		}
-		catalogs = append(catalogs, catalog{root, ".agents/skills", "project"}, catalog{root, "skills", "project"},
-			catalog{root, ".claude/skills", "project Claude Code"}, catalog{root, ".github/skills", "project GitHub Copilot"})
+		catalogs = append(catalogs, catalog{root, ".mrcode/skills", "project"}, catalog{root, ".agents/skills", "project"}, catalog{root, "skills", "project"})
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		if device, err := os.OpenRoot(home); err == nil {
 			roots = append(roots, device)
-			catalogs = append(catalogs, catalog{device, ".agents/skills", "device"},
-				catalog{device, ".claude/skills", "device Claude Code"}, catalog{device, ".codex/skills", "device Codex"},
-				catalog{device, ".cursor/skills", "device Cursor"})
+			catalogs = append(catalogs, catalog{device, ".mrcode/skills", "device"}, catalog{device, ".agents/skills", "device .agents (shared by agents)"})
 		}
 	}
 	// Installed plugins' skills, after the project's and this computer's own.

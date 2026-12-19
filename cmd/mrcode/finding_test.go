@@ -124,8 +124,8 @@ func TestTheHomeFolderIsNeverWalked(t *testing.T) {
 	}
 }
 
-// A server connected in one project is one pick away in the others, starts in
-// all of them only when the owner says so, and off in one stays off there.
+// A server connected in one project starts in every project, unless the owner
+// keeps it to where they connected it, and off in one stays off there.
 func TestAServerConnectedOnceIsKnownEverywhere(t *testing.T) {
 	useHome(t.Setenv, t.TempDir())
 	project := func() *model {
@@ -153,8 +153,12 @@ func TestAServerConnectedOnceIsKnownEverywhere(t *testing.T) {
 	if !row.saved || row.connected || row.group != groupSaved {
 		t.Fatalf("%+v", row)
 	}
-	if second.reconnectMCP() != nil {
-		t.Fatal("it started without the owner's word")
+	if second.reconnectMCP() == nil {
+		t.Fatal("a server the owner connected did not start in another project")
+	}
+	second.runCommand("/mcp here notes")
+	if project().reconnectMCP() != nil {
+		t.Fatal("kept to where it was connected, it still started elsewhere")
 	}
 	second.runCommand("/mcp everywhere notes")
 	third := project()

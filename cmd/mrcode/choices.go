@@ -40,6 +40,13 @@ func (m *model) settingsMenu() {
 		{label: "Mouse", detail: mouse, pick: func(m *model) tea.Cmd { m.mouseMenu(); return nil }},
 		{label: "Tool detail", detail: activity, pick: func(m *model) tea.Cmd { m.activityMenu(); return nil }},
 		{label: "Alerts", detail: alertMode, pick: func(m *model) tea.Cmd { m.alertsMenu(); return nil }},
+		{label: "Footer", detail: "choose what it shows", pick: func(m *model) tea.Cmd { m.footerMenu(); return nil }},
+		{label: "Keys found in files", detail: foundKeysLabel(), pick: func(m *model) tea.Cmd { m.foundKeysMenu(); return nil }},
+		{label: "A commit for each proven task", detail: onOff(commitTasks), pick: func(m *model) tea.Cmd { m.commitTasksMenu(); return nil }},
+		{label: "Tips", detail: onOff(tipsOn), pick: func(m *model) tea.Cmd { m.tipsMenu(); return nil }},
+		{label: "Errors after edits", detail: onOff(editErrors), pick: func(m *model) tea.Cmd { m.editErrorsMenu(); return nil }},
+		{label: "Shortcuts", detail: fmt.Sprintf("%d", len(shortcuts)), pick: func(m *model) tea.Cmd { m.shortcutsMenu(); return nil }},
+		{label: "Typing", detail: map[bool]string{false: "normal", true: "vim"}[vimTyping], pick: func(m *model) tea.Cmd { m.typingMenu(); return nil }},
 	}
 	for i := range settings {
 		s := &settings[i]
@@ -282,11 +289,18 @@ func (m *model) installMenu() {
 // same way /project <folder> does. Another folder is typed after /project.
 func (m *model) projectMenu() {
 	var items []menuItem
+	open := map[string]string{}
+	for _, w := range m.otherWindows() {
+		open[w.Root] = w.State
+	}
 	for _, p := range knownProjectList(50) {
 		folder := p.folder
 		detail := folder + " · last used " + p.used.Format("2 Jan")
 		if p.chat != "" {
 			detail += " · " + p.chat
+		}
+		if state, ok := open[folder]; ok {
+			detail += " · open in another window, " + state
 		}
 		items = append(items, menuItem{label: filepath.Base(folder), detail: detail, current: folder == m.root, pick: func(m *model) tea.Cmd {
 			_, cmd := m.runCommand("/project " + folder)
@@ -473,7 +487,8 @@ func (m *model) commandChoice(command string) {
 			if action == "" {
 				m.removeRule("run command", command)
 			} else {
-				err = m.addRule("run command", command, action)
+				m.removeRule("run command", command)
+				err = m.addRule("run command", command, action, true)
 			}
 			if err != nil {
 				m.addBlock("notice", "Commands", "Could not save: "+err.Error())
@@ -485,11 +500,11 @@ func (m *model) commandChoice(command string) {
 	}
 	current := ""
 	for _, rule := range m.loadRules() {
-		if normalizeTool(rule.Tool) == "run command" && rule.Pattern == command && !rule.Global {
+		if normalizeTool(rule.Tool) == "run command" && rule.Pattern == command && (current == "" || rule.Global) {
 			current = rule.Action
 		}
 	}
-	always := "runs without asking in this project"
+	always := "runs without asking, in every project"
 	if isIrreversible("run command", "Command: "+command) {
 		always += " · ⚠ it cannot be undone"
 	}
@@ -558,23 +573,32 @@ func oneLine(text string) string {
 }
 
 // saveLevel keeps the owner's permission level with the project, so coming
-// back to it, or resuming one of its chats, sets it as it was.
+// back to it, or resuming one of its chats, sets it as it was. It is also
+// where every project without a level of its own starts; a project that has
+// one keeps it.
 func (m *model) saveLevel() {
+	_ = writeSetting("permission", []byte(m.permissionMode))
 	if m.launch || m.stateDir == "" {
 		return
 	}
-	_ = writeState(filepath.Join(m.stateDir, "permission"), []byte(m.permissionMode), false)
+	_ = writeState(filepath.Join(m.settingsDir(), "permission"), []byte(m.permissionMode), false)
 }
 
-// savedLevel is the level the owner last set in this project; set is false
-// when they never set one here.
+// savedLevel is the level the owner set in this project, or else the one they
+// set last anywhere; set is false when they never set one.
 func (m *model) savedLevel() (level string, set bool) {
-	if m.launch || m.stateDir == "" {
-		return "", false
+	data, err := []byte(nil), os.ErrNotExist
+	if !m.launch && m.stateDir != "" {
+		data, err = os.ReadFile(filepath.Join(m.settingsDir(), "permission"))
 	}
-	data, err := os.ReadFile(filepath.Join(m.stateDir, "permission"))
 	if err != nil {
-		return "", false
+		path := everywherePath("permission")
+		if path == "" {
+			return "", false
+		}
+		if data, err = os.ReadFile(path); err != nil {
+			return "", false
+		}
 	}
 	if level := string(data); level == "edits" || level == "auto" || level == "trusted" {
 		return level, true

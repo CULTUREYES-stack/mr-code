@@ -2,8 +2,14 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // TestShowRenderedBlocks prints how each block type actually looks, so the
@@ -21,4 +27,62 @@ func TestShowRenderedBlocks(t *testing.T) {
 	}
 	m.refreshTranscript()
 	fmt.Println(m.transcript)
+}
+
+// Each message of the owner and of Mr. Code shows when it was written, the
+// time is saved once with it, and it comes back when the chat is resumed.
+// A chat saved before messages had times gets none made up.
+func TestMessagesShowTheirTime(t *testing.T) {
+	m := testModel()
+	m.width = 76
+	m.stateDir = t.TempDir()
+	m.blocks = []transcriptBlock{{kind: "assistant", title: "Mr. Code", body: "Done.", at: time.Now()}}
+	m.refreshTranscript()
+	if !strings.Contains(ansi.Strip(m.transcript), "Mr. Code · "+time.Now().Format("15:04")) {
+		t.Fatalf("no time beside the name:\n%s", ansi.Strip(m.transcript))
+	}
+	if got := messageClock(transcriptBlock{kind: "assistant", at: time.Date(2025, 3, 4, 9, 5, 0, 0, time.Local)}); got != "Mar 4 2025 09:05" {
+		t.Fatalf("an older message: %q", got)
+	}
+
+	old := time.Date(2025, 3, 4, 9, 5, 0, 0, time.Local)
+	m.messages = []provider.Message{{Role: "user", Content: "fix it", At: old}, {Role: "assistant", Content: "Fixed."}}
+	if err := m.saveSession(m.messages); err != nil {
+		t.Fatal(err)
+	}
+	stamped := m.messages[1].At
+	if !m.messages[0].At.Equal(old) || stamped.IsZero() {
+		t.Fatalf("times: %v %v", m.messages[0].At, stamped)
+	}
+	m.messages = append(m.messages, provider.Message{Role: "user", Content: "thanks"})
+	if err := m.saveSession(m.messages); err != nil {
+		t.Fatal(err)
+	}
+	if !m.messages[1].At.Equal(stamped) || m.messages[2].At.IsZero() {
+		t.Fatal("a saved message's time changed, or a new one has none")
+	}
+	m.sessionPath, m.sessionDigest, m.messages = "", sessionMark{}, nil
+	if err := m.resume(); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.blocks) < 2 || !m.blocks[0].at.Equal(old) || m.blocks[1].at.IsZero() {
+		t.Fatalf("times not back on resume: %+v", m.blocks)
+	}
+
+	// A chat from before: its file has no times, and none are invented.
+	plain := filepath.Join(m.stateDir, "session-20250101T000000.000000000-1.json")
+	if err := os.WriteFile(plain, []byte(`[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.sessionPath, m.sessionDigest, m.messages = "", sessionMark{}, nil
+	if err := m.resume("session-20250101T000000.000000000-1"); err != nil {
+		t.Fatal(err)
+	}
+	m.messages = append(m.messages, provider.Message{Role: "user", Content: "again"})
+	if err := m.saveSession(m.messages); err != nil {
+		t.Fatal(err)
+	}
+	if !m.messages[0].At.IsZero() || !m.messages[1].At.IsZero() || m.messages[2].At.IsZero() {
+		t.Fatalf("old messages got times: %+v", m.messages)
+	}
 }

@@ -44,6 +44,8 @@ type spendMeter struct {
 	models map[string]float64
 	// told is the last whole step of spend_notice the owner was told about.
 	told int
+	// warned holds the shares of a limit the owner was already told about.
+	warned map[string]bool
 }
 
 func newSpendMeter() *spendMeter {
@@ -231,6 +233,9 @@ func (s *spendMeter) notice() string {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if warning := s.nearLimit(); warning != "" {
+		return warning
+	}
 	steps := s.steps(s.chatSpent)
 	if steps == s.told {
 		return ""
@@ -241,6 +246,37 @@ func (s *spendMeter) notice() string {
 		return ""
 	}
 	return fmt.Sprintf("This chat has cost %s so far. The work goes on; this is only to let you know. /usage shows the cost of each model, and spend_notice in /settings changes the amount.", money(s.chatSpent))
+}
+
+// nearLimit says once when a chat or a plan passes 70% and 85% of the limit
+// the owner set. It only tells; the limit itself still decides. s.mu is held.
+func (s *spendMeter) nearLimit() string {
+	for _, l := range []struct {
+		which, key string
+		spent      float64
+		limit      int
+	}{{"plan", s.plan, s.planSpent, spendLimitPlan}, {"chat", s.chat, s.chatSpent, spendLimitChat}} {
+		if l.limit <= 0 || l.which == "plan" && l.key == "" {
+			continue
+		}
+		for _, share := range []int{85, 70} {
+			mark := fmt.Sprintf("%s|%d|%d", l.key, l.limit, share)
+			if l.spent < float64(l.limit)*float64(share)/100 || l.spent >= float64(l.limit) || s.warned[mark] {
+				continue
+			}
+			if s.warned == nil {
+				s.warned = map[string]bool{}
+			}
+			// Passing 85 at once also counts as told about 70.
+			for _, lower := range []int{70, 85} {
+				if lower <= share {
+					s.warned[fmt.Sprintf("%s|%d|%d", l.key, l.limit, lower)] = true
+				}
+			}
+			return fmt.Sprintf("This %s has used %d%% of its %s limit (%s so far). The work goes on; at the limit it pauses and asks you. spend_limit_%s in /settings changes it.", l.which, share, money(float64(l.limit)), money(l.spent), l.which)
+		}
+	}
+	return ""
 }
 
 func (s *spendMeter) add(model string, u provider.Usage) {

@@ -56,12 +56,17 @@ func (p *Project) checkpointsOn() bool {
 // shadowGit runs git on the store with the project as its work tree, apart
 // from the owner's git settings, hooks and environment.
 func (p *Project) shadowGit(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	return p.shadowGitIndex(ctx, filepath.Join(p.checkpointDir(), "index"), stdin, args...)
+}
+
+// shadowGitIndex is shadowGit with an index of its own.
+func (p *Project) shadowGitIndex(ctx context.Context, index string, stdin []byte, args ...string) ([]byte, error) {
 	store := p.checkpointDir()
 	base := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.autocrlf=false", "-c", "core.excludesFile=", "-c", "gc.auto=0",
 		"-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "core.safecrlf=false", "-c", "core.symlinks=true"}
 	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
 	cmd.Dir = p.Root
-	env := []string{"GIT_DIR=" + store, "GIT_WORK_TREE=" + p.Root, "GIT_INDEX_FILE=" + filepath.Join(store, "index"),
+	env := []string{"GIT_DIR=" + store, "GIT_WORK_TREE=" + p.Root, "GIT_INDEX_FILE=" + index,
 		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"}
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "GIT_") {
@@ -207,22 +212,111 @@ func (p *Project) recordStep(ctx context.Context, label string, run func() error
 	if !p.checkpointsOn() {
 		return run(), nil
 	}
-	checkpointLock.Lock()
-	before, _, beforeErr := p.snapshot(ctx)
-	var modes map[string]os.FileMode
-	if beforeErr == nil {
-		modes, beforeErr = p.storedModes(ctx)
-	}
-	var unheld map[string]bool
-	if beforeErr == nil {
-		unheld, beforeErr = p.unheldFiles(ctx)
-	}
-	checkpointLock.Unlock()
-	if beforeErr != nil {
-		return fmt.Errorf("the files could not be recorded for undo first, so nothing was run: %w", beforeErr), nil
+	start, err := p.beginStep(ctx)
+	if err != nil {
+		return err, nil
 	}
 	runErr = run()
-	return runErr, p.keepStep(context.WithoutCancel(ctx), label, before, modes, unheld)
+	return runErr, p.keepStep(context.WithoutCancel(ctx), label, start.before, start.modes, start.unheld)
+}
+
+// stepStart is how the files were when a step began.
+type stepStart struct {
+	before string
+	modes  map[string]os.FileMode
+	unheld map[string]bool
+	at     time.Time
+}
+
+// beginStep records the files before a step runs.
+func (p *Project) beginStep(ctx context.Context) (*stepStart, error) {
+	checkpointLock.Lock()
+	defer checkpointLock.Unlock()
+	start := &stepStart{at: time.Now()}
+	var err error
+	start.before, _, err = p.snapshot(ctx)
+	if err == nil {
+		start.modes, err = p.storedModes(ctx)
+	}
+	if err == nil {
+		start.unheld, err = p.unheldFiles(ctx)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the files could not be recorded for undo first, so nothing was run: %w", err)
+	}
+	return start, nil
+}
+
+// changedNames are the files that differ between two stored trees.
+func (p *Project) changedNames(ctx context.Context, a, b string) ([]string, error) {
+	out, err := p.shadowGit(ctx, nil, "diff-tree", "-r", "-z", "--no-renames", "--name-only", a, b)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(strings.Split(string(out), "\x00"), func(s string) bool { return s == "" }), nil
+}
+
+// keepLateStep records a command that ended in the background, after other
+// steps may have run. Its step holds only the files no other step changed
+// meanwhile, so undoing it never takes back another step's work.
+func (p *Project) keepLateStep(ctx context.Context, label string, start *stepStart) error {
+	checkpointLock.Lock()
+	defer checkpointLock.Unlock()
+	after, skipped, err := p.snapshot(ctx)
+	if err != nil || after == start.before {
+		return err
+	}
+	changed, err := p.changedNames(ctx, start.before, after)
+	if err != nil {
+		return err
+	}
+	steps, err := p.readSteps()
+	if err != nil {
+		return err
+	}
+	others := map[string]bool{}
+	for _, s := range steps {
+		if s.Time.After(start.at) {
+			names, err := p.changedNames(ctx, s.Before, s.After)
+			if err != nil {
+				return err
+			}
+			for _, name := range names {
+				others[name] = true
+			}
+		}
+	}
+	var info bytes.Buffer
+	for _, name := range changed {
+		if others[name] {
+			continue
+		}
+		line, err := p.shadowGit(ctx, nil, "ls-tree", "-z", start.before, "--", name)
+		if err != nil {
+			return err
+		}
+		if len(line) == 0 {
+			// New since the start: undo removes it.
+			line = []byte("0 " + strings.Repeat("0", len(after)) + "\t" + name + "\x00")
+		}
+		info.Write(line)
+	}
+	if info.Len() == 0 {
+		return nil
+	}
+	index := filepath.Join(p.checkpointDir(), "index-late")
+	defer os.Remove(index)
+	if _, err := p.shadowGitIndex(ctx, index, nil, "read-tree", after); err != nil {
+		return err
+	}
+	if _, err := p.shadowGitIndex(ctx, index, info.Bytes(), "update-index", "-z", "--index-info"); err != nil {
+		return err
+	}
+	out, err := p.shadowGitIndex(ctx, index, nil, "write-tree")
+	if err != nil {
+		return err
+	}
+	return p.saveStep(ctx, label, strings.TrimSpace(string(out)), after, skipped, start.modes, start.unheld)
 }
 
 // keepStep adds a step that has run to the history undo reads.
@@ -233,6 +327,12 @@ func (p *Project) keepStep(ctx context.Context, label, before string, modes map[
 	if err != nil || after == before {
 		return err
 	}
+	return p.saveStep(ctx, label, before, after, skipped, modes, unheld)
+}
+
+// saveStep writes a step to the history; checkpointLock is held.
+func (p *Project) saveStep(ctx context.Context, label, before, after string, skipped []string, modes map[string]os.FileMode, unheld map[string]bool) error {
+	var err error
 	step := checkpointStep{ID: strconv.FormatInt(time.Now().UnixNano(), 10), Label: label, Before: before, After: after, Time: time.Now(), Skipped: skipped}
 	if step.Modes, err = p.changedModes(ctx, before, after, modes); err != nil {
 		return err

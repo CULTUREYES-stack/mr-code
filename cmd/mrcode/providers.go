@@ -158,7 +158,7 @@ func (m *model) selectModel(id string) {
 
 func (m *model) providerCredentialDir(endpoint string) string {
 	sum := sha256.Sum256([]byte(strings.TrimRight(endpoint, "/")))
-	return filepath.Join(m.stateDir, "providers", fmt.Sprintf("%x", sum[:]))
+	return filepath.Join(m.settingsDir(), "providers", fmt.Sprintf("%x", sum[:]))
 }
 
 // sharedProviderDir is where /remember keeps a key for every project, the way
@@ -177,7 +177,7 @@ func endpointName(endpoint string) string {
 }
 
 func (m *model) rememberedProvider(endpoint string) providerProfile {
-	for _, dir := range []string{m.providerCredentialDir(endpoint), m.stateDir, sharedProviderDir(endpointName(endpoint)), sharedProviderDir("default")} {
+	for _, dir := range []string{m.providerCredentialDir(endpoint), m.settingsDir(), sharedProviderDir(endpointName(endpoint)), sharedProviderDir("default")} {
 		if dir == "" {
 			continue
 		}
@@ -202,11 +202,15 @@ func (m *model) saveProvider() error {
 		_ = writeState(m.sessionPath+".team", data, false)
 	}
 	// The last choice is also every project's starting point, as in other
-	// agents; a project that chooses its own keeps it. No key is in it.
-	if path := lastProviderPath(); path != "" && !m.launch {
+	// agents; a project that chooses its own keeps it. No key is in it. The
+	// home folder is no project: it has no team of its own.
+	if path := lastProviderPath(); path != "" {
 		_ = writeState(path, data, false)
 	}
-	return writeState(filepath.Join(m.stateDir, "provider.json"), data, false)
+	if m.launch {
+		return nil
+	}
+	return writeState(filepath.Join(m.settingsDir(), "provider.json"), data, false)
 }
 
 // startTeam is the team a session starts with: the project's own, or, for a
@@ -258,7 +262,10 @@ func lastProviderPath() string {
 
 func (m *model) startupProvider() providerProfile {
 	var profile providerProfile
-	data, err := os.ReadFile(filepath.Join(m.stateDir, "provider.json"))
+	data, err := []byte(nil), os.ErrNotExist
+	if !m.launch {
+		data, err = os.ReadFile(filepath.Join(m.settingsDir(), "provider.json"))
+	}
 	if err != nil {
 		data, err = os.ReadFile(lastProviderPath())
 	}

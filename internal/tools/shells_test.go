@@ -331,3 +331,116 @@ func TestTrustedCommandsRunOutsideTheSandbox(t *testing.T) {
 		trusted = false
 	}
 }
+
+// A command still running after the set time moves to the background by
+// itself; one the model gave a timeout is waited for.
+func TestALongCommandMovesToTheBackgroundByItself(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.CloseShells()
+	p.AutoBackground = 200 * time.Millisecond
+	began := time.Now()
+	result, err := p.runCommand(context.Background(), json.RawMessage(`{"command":"sleep 3; echo served"}`))
+	if err != nil || time.Since(began) > 2*time.Second || !strings.Contains(result.Content, "goes on in the background") || !strings.Contains(result.Content, "do not start it again") {
+		t.Fatalf("not moved: %+v %v", result, err)
+	}
+	result, err = p.runCommand(context.Background(), json.RawMessage(`{"command":"sleep 1; echo built","timeout_seconds":20}`))
+	if err != nil || strings.Contains(result.Content, "goes on in the background") || !strings.Contains(result.Content, "built") {
+		t.Fatalf("a command with its own timeout was not waited for: %+v %v", result, err)
+	}
+}
+
+// A command in the background can be answered: a line typed into it reaches
+// it, and the model can wait for it to end instead of asking again and again.
+// One in the turn reads nothing, so a command that reads its input still ends.
+func TestAShellInTheBackgroundCanBeAnswered(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.CloseShells()
+	if _, err := p.runCommand(context.Background(), json.RawMessage(`{"command":"printf 'Ok to proceed? '; read answer; echo \"got $answer\"","background":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := p.shellOutput(context.Background(), json.RawMessage(`{"id":1,"input":"y","wait_seconds":10}`))
+	if !strings.Contains(got.Content, "got y") || strings.Contains(got.Content, "running") {
+		t.Fatalf("the answer did not reach it: %s", got.Content)
+	}
+	if got, _ := p.shellOutput(context.Background(), json.RawMessage(`{"id":1,"input":"again"}`)); !got.IsError {
+		t.Fatalf("an ended shell took input: %s", got.Content)
+	}
+	began := time.Now()
+	result, _ := p.runCommand(context.Background(), json.RawMessage(`{"command":"cat; echo read-all"}`))
+	if time.Since(began) > 5*time.Second || !strings.Contains(result.Content, "read-all") {
+		t.Fatalf("a command in the turn waited for input: %s", result.Content)
+	}
+}
+
+// A command has no terminal: nothing it starts can write over Mr. Code's
+// screen or wait there for typing.
+func TestACommandHasNoTerminal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX terminals")
+	}
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, _ := p.runCommand(context.Background(), json.RawMessage(`{"command":"(echo over-the-screen > /dev/tty) 2>/dev/null && echo reached || echo no-terminal"}`))
+	if !strings.Contains(result.Content, "no-terminal") {
+		t.Fatalf("a command reached the terminal: %s", result.Content)
+	}
+}
+
+// A command that ends in the background is recorded for undo when it ends,
+// with only its own files: a file another step changed meanwhile stays out,
+// so undoing the command never takes back that step's work.
+func TestUndoCoversACommandThatEndedInTheBackground(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	root := t.TempDir()
+	p, err := NewProject(root, func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.CloseShells()
+	p.StateDir = t.TempDir()
+	p.AutoBackground = 200 * time.Millisecond
+	result, err := p.runCommand(context.Background(), json.RawMessage(`{"command":"sleep 1; echo built > out.txt; echo cmd >> b.txt"}`))
+	if err != nil || !strings.Contains(result.Content, "When it ends, /undo can take back") {
+		t.Fatalf("not moved: %+v %v", result, err)
+	}
+	if _, err := p.edit(context.Background(), []byte(`{"path":"b.txt","content":"edited\n"}`)); err != nil {
+		t.Fatal(err)
+	}
+	var preview, confirm string
+	for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(50 * time.Millisecond) {
+		if preview, confirm, _ = p.RewindPreview(false); strings.Contains(preview, "command: sleep") {
+			break
+		}
+	}
+	if !strings.Contains(preview, "Files it puts back: out.txt\n") {
+		t.Fatalf("the command's step: %s", preview)
+	}
+	if _, err := p.Rewind(false, confirm); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "out.txt")); err == nil {
+		t.Fatal("undo did not take back the command's file")
+	}
+	if data, _ := os.ReadFile(filepath.Join(root, "b.txt")); string(data) != "edited\ncmd\n" {
+		t.Fatalf("undo touched a file another step changed: %q", data)
+	}
+}

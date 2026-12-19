@@ -48,6 +48,23 @@ func run(args []string) error {
 		}
 		return uninstall(dryRun, purge)
 	}
+	if len(args) > 1 && args[1] == "mcp" {
+		moveToHome()
+		var ask func(string) (string, error)
+		if term.IsTerminal(int(os.Stdin.Fd())) {
+			ask = func(prompt string) (string, error) {
+				fmt.Fprint(os.Stderr, prompt)
+				value, err := term.ReadPassword(int(os.Stdin.Fd()))
+				fmt.Fprintln(os.Stderr)
+				return string(value), err
+			}
+		}
+		out, err := mcpCLI(args[2:], ask)
+		if out != "" {
+			fmt.Println(out)
+		}
+		return err
+	}
 	var sandboxImage, execTask, directory string
 	// headless is run, -p or exec: the task is the first argument after it
 	// that is not a flag, wherever the flags are and whatever it says.
@@ -66,7 +83,7 @@ func run(args []string) error {
 			fmt.Printf("mrcode %s\n", version)
 			return nil
 		case arg == "help" || arg == "--help" || arg == "-h":
-			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c | -r] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n-C opens a workspace folder. -c resumes its last conversation; -r picks one.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands and a plan's checks in a local Docker image without network access.\n--trusted allows project edits and removes prompts for this launch.\nA headless run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, and 4 when a plan waits for your approval.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
+			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c | -r] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n-C opens a workspace folder. -c resumes its last conversation; -r picks one.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands and a plan's checks in a local Docker image without network access.\n--trusted allows project edits and removes prompts for this launch.\nmrcode mcp add|list|remove manages MCP servers; mrcode mcp shows how.\nA headless run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, and 4 when a plan waits for your approval.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
 			return nil
 		case arg == "update":
 			output, err := installUpdate()
@@ -74,6 +91,11 @@ func run(args []string) error {
 			return err
 		case strings.HasPrefix(arg, "--self-check="):
 			return selfCheck(strings.TrimPrefix(arg, "--self-check="))
+		case arg == "--self-check":
+			if i+1 == len(args) {
+				return errors.New("--self-check needs the name of a check")
+			}
+			return selfCheck(args[i+1])
 		case arg == "verify":
 			return verify()
 		case arg == "--demo":
@@ -103,6 +125,25 @@ func run(args []string) error {
 			inline = true
 		case arg == "--trusted":
 			trusted = true
+		case arg == "--scheduled":
+			// The system's scheduler starts a schedule by its id.
+			if i+1 == len(args) {
+				return errors.New("--scheduled needs a schedule's id")
+			}
+			i++
+			root, task, err := scheduledRun(args[i])
+			if err != nil {
+				return err
+			}
+			// The run writes its own log, on every system, starting with when
+			// and what.
+			if err := os.MkdirAll(filepath.Dir(scheduleLog(args[i])), 0o700); err == nil {
+				if log, err := os.OpenFile(scheduleLog(args[i]), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+					os.Stdout, os.Stderr = log, log
+				}
+			}
+			fmt.Printf("\n=== %s · %s\n", time.Now().Format(time.RFC3339), task)
+			directory, execTask, headless = root, task, "run"
 		default:
 			if image, ok := strings.CutPrefix(arg, "--sandbox-image="); ok && image != "" {
 				sandboxImage = image
@@ -114,6 +155,7 @@ func run(args []string) error {
 	if headless != "" && execTask == "" {
 		return fmt.Errorf("usage: mrcode %s \"task\"", headless)
 	}
+	moveToHome()
 	if !doctor && execTask == "" && (!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd()))) {
 		return errors.New("mrcode needs an interactive terminal; run it directly in your terminal, or use --exec=\"task\" for headless mode")
 	}
@@ -135,6 +177,8 @@ func run(args []string) error {
 	m.mcpContext, cancelMCP = context.WithCancel(context.Background())
 	m.mcpClients = make(map[string]mcpConnection)
 	m.mcpLabels = make(map[string]string)
+	m.mcpFailed = make(map[string]string)
+	m.mcpDisabled = loadDisabledTools()
 	m.shareConnected()
 	defer func() {
 		cancelMCP()
@@ -155,16 +199,20 @@ func run(args []string) error {
 		return err
 	}
 	markFolder(m.stateDir, root)
+	// A separate copy keeps its own chats, plan and undo, and its project's
+	// settings.
+	m.copyBox, m.copyOf, _ = copyParent(root)
+	m.launch = homeRoot(root)
 	openLog(m.stateDir)
 	logEvent("session", "start "+root+" v"+version, nil)
-	if mode, err := os.ReadFile(filepath.Join(m.stateDir, "mode")); err == nil {
+	if mode, err := readSetting(m.settingsDir(), "mode"); err == nil {
 		m.guided = string(mode) == "guided"
 	}
-	m.inline = startsInline(inline, m.stateDir)
+	m.inline = startsInline(inline, m.settingsDir())
 	// Auto mode lasts one session; a file left by an older version is removed.
-	_ = os.Remove(filepath.Join(m.stateDir, "auto-mode"))
-	_, ownErr := os.Stat(filepath.Join(m.stateDir, "provider.json"))
-	profile, carried := startTeam(m.startupProvider(), ownErr == nil, carriedProvider)
+	_ = os.Remove(filepath.Join(m.settingsDir(), "auto-mode"))
+	_, ownErr := os.Stat(filepath.Join(m.settingsDir(), "provider.json"))
+	profile, carried := startTeam(m.startupProvider(), ownErr == nil && !m.launch, carriedProvider)
 	carriedProvider = nil
 	m.modelName, m.baseURL, m.apiKey, m.protocol = profile.Model, profile.BaseURL, profile.Key, profile.Protocol
 	m.reviewModel = profile.ReviewModel
@@ -264,6 +312,14 @@ func run(args []string) error {
 	defer project.CloseBrowser()
 	defer project.CloseShells()
 	project.OnShellEnd = func(v tools.ShellView) { m.streamQueue <- shellEndMsg{v} }
+	// A long command frees the conversation by itself; he is told when it ends.
+	project.AutoBackground = time.Minute
+	project.CheckEdits = editErrors
+	project.OnServerStart = func(program string) {
+		if m.notify != nil {
+			m.notify("Started " + program + ", the language server for this project. It stops when Mr. Code closes.")
+		}
+	}
 	project.OnCommandOutput = func(output string) {
 		select {
 		case m.streamQueue <- streamMsg{kind: "output", text: output}:
@@ -300,6 +356,9 @@ func run(args []string) error {
 			return project.ApproveCommand(ctx, action, detail)
 		}, func(path string, cont bool) { m.openAfterTurn, m.openContinue = path, cont })
 	}
+	m.serversTool = m.serversToolOf(func(ctx context.Context, action, detail string) (bool, error) {
+		return project.ApproveCommand(ctx, action, detail)
+	})
 	registry, err := agent.NewToolRegistry(allTools...)
 	if err != nil {
 		return err
@@ -317,7 +376,11 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	m.agent = &agent.Agent{Connected: m.connectedTools, OnHeard: func() { atomic.StoreInt64(&m.heardAt, time.Now().UnixNano()) }, OnReply: logReply, Model: m.modelName, TextOnly: m.textOnly, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnThinking: func(s string) { m.streamQueue <- streamMsg{kind: "thinking", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnSummary: func(covered int) { m.streamQueue <- streamMsg{kind: "summary", text: strconv.Itoa(covered)} }, OnResponse: func() {
+	m.retryNow = make(chan struct{}, 1)
+	m.agent = &agent.Agent{RetryNow: m.retryNow, Connected: m.connectedTools, OnHeard: func() { atomic.StoreInt64(&m.heardAt, time.Now().UnixNano()) }, OnReply: logReply, Model: m.modelName, TextOnly: m.textOnly, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnThinking: func(s string) { m.streamQueue <- streamMsg{kind: "thinking", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnSummary: func(covered int) {
+		m.runHook("summary", "summarize conversation", strconv.Itoa(covered)+" earlier messages became one summary", "")
+		m.streamQueue <- streamMsg{kind: "summary", text: strconv.Itoa(covered)}
+	}, OnResponse: func() {
 		m.streamQueue <- streamMsg{kind: "response"}
 	}, OnRecovery: func(reason string) {
 		m.streamQueue <- streamMsg{kind: "recovery", text: reason}
@@ -341,7 +404,14 @@ func run(args []string) error {
 		} else {
 			logEvent("tool", fmt.Sprintf("done %s", c.Name), nil)
 		}
+		// A command's after hook runs where it runs, with its output.
+		if c.Name != "run_command" {
+			m.runHook("after", strings.ReplaceAll(c.Name, "_", " "), string(c.Arguments), text)
+		}
 		m.streamQueue <- streamMsg{kind: "result", text: text, call: c, failed: e != nil || r.IsError}
+		if (c.Name == "edit_file" || c.Name == "write_file") && e == nil && !r.IsError {
+			m.tipLater("edit")
+		}
 	}}
 	if m.client != nil {
 		m.agent.Provider = m.provider()
@@ -373,11 +443,12 @@ func run(args []string) error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		var refused bool
+		var refusedStep string
 		m.headless = true
 		// The same decision as on screen; a step that would ask ends the
 		// run, since no one is there to answer.
 		project.ApproveCommand = m.approver(func(_ context.Context, action, detail string) (bool, error) {
-			refused = true
+			refused, refusedStep = true, action
 			if action == testWatchAction {
 				m.notify(detail + "\nOnly you can accept this: open Mr. Code here with mrcode -c.")
 			}
@@ -391,6 +462,7 @@ func run(args []string) error {
 		// events directly (or drop them) instead of blocking on the channel.
 		m.showBoard = nil
 		project.OnCommandOutput = func(output string) { emit(map[string]interface{}{"type": "output", "text": output}) }
+		project.AutoBackground = 0
 		project.OnShellEnd = func(v tools.ShellView) {
 			emit(map[string]interface{}{"type": "shell", "id": v.ID, "command": v.Command, "state": v.Ending()})
 		}
@@ -496,6 +568,11 @@ func run(args []string) error {
 		work := *m.agent
 		wire(&work)
 		execTask = m.attachRefs(execTask)
+		if ok, added := m.messageHook(execTask); !ok {
+			return fmt.Errorf("the project's message hook stopped this task: %s", added)
+		} else if added != "" {
+			execTask += "\n\n[The project's message hook added]\n" + added
+		}
 		if work.Images = m.imagesIn(execTask); len(work.Images) > 0 && !m.modelReadsImages() {
 			return fmt.Errorf("%s cannot read images; set MR_CODE_MODEL to a model that can", m.modelName)
 		}
@@ -547,7 +624,7 @@ func run(args []string) error {
 			if trusted {
 				how = "It is one that always asks you. Open Mr. Code here with mrcode -c to decide."
 			}
-			fmt.Fprintln(os.Stderr, "mrcode: a step needed your approval, and a headless run cannot ask. "+how)
+			fmt.Fprintf(os.Stderr, "mrcode: a step (%s) needed your approval, and a headless run cannot ask. %s\n", refusedStep, how)
 			os.Exit(2)
 		}
 		if err != nil {
@@ -638,12 +715,16 @@ func run(args []string) error {
 		}
 	}
 	loadAlerts()
+	loadFooter()
+	m.refreshBranch()
+	m.openWindow()
+	defer m.closeWindow()
 	applyNoColor()
 	opts := []tea.ProgramOption{withTerminalInput(), tea.WithReportFocus()}
 	if !m.inline {
 		opts = append(opts, tea.WithAltScreen(), tea.WithOutput(&steadyOutput{File: os.Stdout}))
 	}
-	m.mouseOn = initialMouseOn(m.stateDir)
+	m.mouseOn = initialMouseOn(m.settingsDir())
 	if m.mouseOn {
 		opts = append(opts, tea.WithMouseCellMotion())
 	}
@@ -728,16 +809,16 @@ func offScreen(a *agent.Agent) {
 }
 
 // startsInline reports whether a launch keeps the terminal's own scrollback:
-// --inline, else what /tui saved for this project.
+// --inline, else what /tui saved.
 func startsInline(flag bool, stateDir string) bool {
-	saved, _ := os.ReadFile(filepath.Join(stateDir, "tui-mode"))
+	saved, _ := readSetting(stateDir, "tui-mode")
 	return flag || string(saved) == "Scrollback"
 }
 
 // initialMouseOn reports whether a launch will capture the mouse: on unless the
-// owner turned it off for this project.
+// owner turned it off.
 func initialMouseOn(stateDir string) bool {
-	if data, err := os.ReadFile(filepath.Join(stateDir, "mouse")); err == nil {
+	if data, err := readSetting(stateDir, "mouse"); err == nil {
 		return strings.TrimSpace(string(data)) == "on"
 	}
 	return true

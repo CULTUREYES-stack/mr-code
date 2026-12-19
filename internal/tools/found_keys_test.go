@@ -1,0 +1,98 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// A key found in a file reaches the model by name only; written back, the
+// name is the key again, byte for byte; code and words that look near a key
+// stay as they are.
+func TestAKeyFoundInAFileIsSeenByNameOnly(t *testing.T) {
+	const stripe = "sk_live_51HxQ2eLkd93KDl20a9f8"
+	const private = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\nkqhkiG9w0BAQ==\n-----END PRIVATE KEY-----"
+	root := t.TempDir()
+	env := "STRIPE_SECRET_KEY=" + stripe + "\nDB_PASSWORD=\"hunter2hunter\"\nPORT=8080\n"
+	code := "const apiKey = process.env.API_KEY\nconst tokenCount = 1234\n\"tokenizer\": \"gpt2-model\"\n\"integrity\": \"sha512-Abc123Def456Ghi789Jkl0\"\n"
+	_ = os.WriteFile(filepath.Join(root, "settings.ini"), []byte(env), 0o600)
+	_ = os.WriteFile(filepath.Join(root, "deploy.txt"), []byte(private+"\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(root, "app.js"), []byte(code), 0o600)
+	p, err := NewProject(root, func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(tool string, args map[string]any) string {
+		for _, candidate := range p.Tools() {
+			if candidate.Spec().Name == tool {
+				raw, _ := json.Marshal(args)
+				result, err := candidate.Call(context.Background(), raw)
+				if err != nil {
+					return result.Content + err.Error()
+				}
+				return result.Content
+			}
+		}
+		t.Fatalf("no tool %s", tool)
+		return ""
+	}
+	read := call("read_file", map[string]any{"path": "settings.ini"})
+	if strings.Contains(read, stripe) || strings.Contains(read, "hunter2hunter") || !strings.Contains(read, "PORT=8080") || !strings.Contains(read, "A command reads one as") {
+		t.Fatalf("read: %s", read)
+	}
+	names := regexp.MustCompile(`\[FOUND_KEY_[0-9A-F]{12}\]`).FindAllString(read, -1)
+	if len(names) < 2 {
+		t.Fatalf("names: %v", names)
+	}
+	if again := call("read_file", map[string]any{"path": "settings.ini"}); strings.Contains(again, "A command reads one as") {
+		t.Fatal("the model was told twice")
+	}
+	if seen := call("read_file", map[string]any{"path": "app.js"}); strings.Contains(seen, "FOUND_KEY") {
+		t.Fatalf("code taken for a key: %s", seen)
+	}
+	if seen := call("read_file", map[string]any{"path": "deploy.txt"}); strings.Contains(seen, "MIIEvQ") {
+		t.Fatalf("private key shown: %s", seen)
+	}
+
+	// An edit beside the key keeps it exactly.
+	call("edit_file", map[string]any{"path": "settings.ini", "old": "PORT=8080", "new": "PORT=9090"})
+	call("edit_file", map[string]any{"path": "settings.ini", "old": "STRIPE_SECRET_KEY=" + names[0], "new": "STRIPE_SECRET_KEY=" + names[0] + "\nMODE=live"})
+	kept, _ := os.ReadFile(filepath.Join(root, "settings.ini"))
+	if want := "STRIPE_SECRET_KEY=" + stripe + "\nMODE=live\nDB_PASSWORD=\"hunter2hunter\"\nPORT=9090\n"; string(kept) != want {
+		t.Fatalf("file now:\n%s", kept)
+	}
+	// A whole file written with the names holds the keys again.
+	call("write_file", map[string]any{"path": "copy.ini", "content": strings.ReplaceAll(call("read_file", map[string]any{"path": "settings.ini"}), "\n\n[Mr. Code]", "")})
+	copied, _ := os.ReadFile(filepath.Join(root, "copy.ini"))
+	if !strings.Contains(string(copied), stripe) || !strings.Contains(string(copied), "hunter2hunter") {
+		t.Fatalf("copy:\n%s", copied)
+	}
+	// A name from another conversation is never written in place of a key.
+	if got := call("write_file", map[string]any{"path": "other.ini", "content": "KEY=[FOUND_KEY_000000000000]\n"}); !strings.Contains(got, "not seen in this conversation") {
+		t.Fatalf("unknown name written: %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, "other.ini")); err == nil {
+		t.Fatal("a file was written with an unknown name")
+	}
+	if runtime.GOOS != "windows" {
+		name := strings.Trim(names[0], "[]")
+		if ran := call("run_command", map[string]any{"command": "test \"$" + name + "\" = \"$(sed -n 's/^STRIPE_SECRET_KEY=//p' settings.ini)\" && echo same; echo $" + name}); !strings.Contains(ran, "same") || strings.Contains(ran, stripe) {
+			t.Fatalf("command: %s", ran)
+		}
+	}
+}
+
+// The owner can turn it off: keys found are then shown as they are.
+func TestFoundKeysCanBeShown(t *testing.T) {
+	defer func(on bool) { HideFoundKeys = on }(HideFoundKeys)
+	HideFoundKeys = false
+	var h heldSecrets
+	if got := h.hide("OPENAI_API_KEY=sk-proj-abcdefghijklmnop0123456789"); strings.Contains(got, "FOUND_KEY") {
+		t.Fatalf("hidden while off: %s", got)
+	}
+}

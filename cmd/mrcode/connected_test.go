@@ -38,6 +38,7 @@ func use(name, args string) []provider.Event {
 // connectedModel is a project with an open plan and a real server that can be
 // connected with the returned function.
 func connectedModel(t *testing.T, replies ...[]provider.Event) (*model, *offeredProvider, func()) {
+	ownSettings(t)
 	t.Setenv("MR_CODE_TEST_STDIO", "1")
 	m, _ := workerModel(t, workerBlueprint)
 	ctx, cancel := context.WithCancel(t.Context())

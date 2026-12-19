@@ -14,3 +14,6 @@ func stopWhole(cmd *exec.Cmd) {
 		return cmd.Process.Kill()
 	}
 }
+
+// ownSession: a Windows program has no terminal to share with the screen.
+func ownSession(*exec.Cmd) {}

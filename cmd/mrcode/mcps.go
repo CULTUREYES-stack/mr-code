@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -65,17 +66,23 @@ type mcpProfile struct {
 	URL      string   `json:"url,omitempty"`
 	TokenEnv string   `json:"token_env,omitempty"`
 	Command  []string `json:"command,omitempty"`
-	// Env is the server's own settings from the config it came from. Values
-	// may name a variable as ${NAME}. It is read from that config at each
-	// connect and never copied into Mr. Code's files.
-	Env map[string]string `json:"-"`
-	// Source is the config file a discovered server came from.
+	// Env is the server's own settings, and Headers what goes with each of
+	// its requests. A value may name a key as ${NAME}: from the keys kept for
+	// the server in the credential store, else the environment. A file only
+	// ever holds those references (MarshalJSON), never a key.
+	Env     map[string]string `json:"env,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+	// Source is the config file a server is read from at each connect: a
+	// plugin's, or the project's own. Mr. Code's own servers have none.
 	Source string `json:"source,omitempty"`
+	// From is the other agent's file an own server was first found in.
+	From string `json:"from,omitempty"`
+	// Here starts the server only in the projects where it was connected;
+	// without it, a saved server starts in every project.
+	Here bool `json:"here,omitempty"`
 	// Off marks a saved server the owner disconnected, so it does not start
 	// with the project.
 	Off bool `json:"off,omitempty"`
-	// Everywhere, in the shared copy, starts the server in every project.
-	Everywhere bool `json:"everywhere,omitempty"`
 	// Transport is "sse" for a server on the older SSE protocol.
 	Transport string `json:"transport,omitempty"`
 	// Needs names settings the server reads from the owner's environment;
@@ -84,6 +91,9 @@ type mcpProfile struct {
 	// browser lets a sign-in open the browser: true when the owner connects,
 	// false when servers start with the project.
 	browser bool
+	// keys are keys the owner gave that the credential store could not keep:
+	// they hold for this session only.
+	keys map[string]string
 }
 
 // where says plainly what a server is: the program it runs or the site it
@@ -99,24 +109,6 @@ func (p mcpProfile) where() string {
 }
 
 var mcpVariable = regexp.MustCompile(`\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}`)
-
-// expandMCP fills ${NAME} from the environment. A name that is not set is
-// reported, so a server never starts with a blank setting.
-func expandMCP(value string) (string, error) {
-	var missing string
-	out := mcpVariable.ReplaceAllStringFunc(value, func(ref string) string {
-		name := mcpVariable.FindStringSubmatch(ref)[1]
-		v, ok := os.LookupEnv(name)
-		if !ok && missing == "" {
-			missing = name
-		}
-		return v
-	})
-	if missing != "" {
-		return "", errors.New("set " + missing + " in your environment; this server's config uses it")
-	}
-	return out, nil
-}
 
 type mcpConnection struct {
 	profile mcpProfile
@@ -148,8 +140,6 @@ type mcpResult struct {
 	connection mcpConnection
 	err        error
 }
-
-type mcpBearer string
 
 type mcpDiagnostics struct {
 	mu   sync.Mutex
@@ -185,37 +175,64 @@ func (d *mcpDiagnostics) said() string {
 	return text
 }
 
-func (token mcpBearer) RoundTrip(req *http.Request) (*http.Response, error) {
-	req = req.Clone(req.Context())
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+string(token))
-	}
-	response, err := http.DefaultTransport.RoundTrip(req)
-	if err == nil {
-		response.Body = http.MaxBytesReader(nil, response.Body, mcpMessageBytes)
-	}
-	return response, err
-}
-
 func (m *model) mcpNotice(title, body string) {
 	m.addBlock("notice", title, body)
+	if m.serverStep != nil {
+		m.serverStep.said = append(m.serverStep.said, body)
+	}
 }
 
 func (m *model) mcpToggle(parts []string, enable bool) string {
 	if len(parts) < 3 {
 		return "Use /mcp " + map[bool]string{true: "enable", false: "disable"}[enable] + " <server> <tool>"
 	}
+	// The tool's name as the model knows it, whatever its server is called.
 	toolName := "mcp_" + parts[1] + "_" + mcpToolChar.ReplaceAllString(parts[2], "_")
+	for qualified, label := range m.mcpLabels {
+		if label == parts[1]+" · "+parts[2] {
+			toolName = qualified
+		}
+	}
 	if m.mcpDisabled == nil {
 		m.mcpDisabled = make(map[string]bool)
 	}
-	defer m.shareConnected()
+	defer func() {
+		m.shareConnected()
+		saveDisabledTools(m.mcpDisabled)
+	}()
 	if enable {
 		delete(m.mcpDisabled, toolName)
 		return "Enabled " + toolName
 	}
 	m.mcpDisabled[toolName] = true
 	return "Disabled " + toolName
+}
+
+// loadDisabledTools are the servers' tools the owner turned off, in every
+// project; saveDisabledTools keeps them.
+func loadDisabledTools() map[string]bool {
+	off := map[string]bool{}
+	if data, err := readSetting("", "mcp-tools-off"); err == nil {
+		var names []string
+		if json.Unmarshal(data, &names) == nil {
+			for _, name := range names {
+				off[name] = true
+			}
+		}
+	}
+	return off
+}
+
+func saveDisabledTools(off map[string]bool) {
+	var names []string
+	for name, isOff := range off {
+		if isOff {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	data, _ := json.Marshal(names)
+	_ = writeSetting("mcp-tools-off", data)
 }
 
 // withoutDenied leaves out the tools the owner's rules never allow.
@@ -255,6 +272,11 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 	if len(parts) == 0 {
 		return nil
 	}
+	// /mcp followed by what a server's page gives adds it, as /mcp add does.
+	if expanded := strings.Fields(m.expandPastes(text)); len(parts) > 1 && bareAdd(expanded[1:]) {
+		text = parts[0] + " add " + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), parts[0]))
+		parts = strings.Fields(text)
+	}
 	if len(parts) > 1 {
 		switch parts[1] {
 		case "connect", "trust", "add", "auth", "stdio", "disconnect", "resources", "prompts", "read", "prompt":
@@ -277,14 +299,11 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 			return registryMsg{query: query, servers: servers, err: err}
 		}
 	}
-	if len(parts) == 3 && parts[1] == "add" {
-		name := parts[2]
-		return func() tea.Msg {
-			servers, err := searchRegistry(m.mcpContext, name)
-			return registryMsg{servers: servers, add: name, err: err}
-		}
+	if len(parts) > 1 && parts[1] == "add" {
+		return m.mcpAdd(text)
 	}
-	dir := filepath.Join(m.stateDir, "mcps")
+
+	dir := filepath.Join(m.settingsDir(), "mcps")
 	home, _ := os.UserHomeDir()
 	configDir, _ := os.UserConfigDir()
 	discovered := discoverMCP(m.root, home, configDir)
@@ -358,14 +377,34 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 				return nil
 			}
 		}
-		shared.Off, shared.Everywhere = false, parts[1] == "everywhere"
+		shared.Off, shared.Here = false, parts[1] == "here"
 		if err := saveSharedMCP(name, shared); err != nil {
 			m.mcpNotice("MCP servers", err.Error())
-		} else if shared.Everywhere {
-			m.mcpNotice("MCP servers", name+" starts in every project from now on. Disconnecting it in one project keeps it off there.")
+		} else if !shared.Here {
+			m.mcpNotice("MCP servers", name+" starts in every project. Disconnecting it in one project keeps it off there.")
 		} else {
 			m.mcpNotice("MCP servers", name+" starts only in the projects where you connected it.")
 		}
+		return nil
+	case parts[1] == "remove" && len(parts) == 3:
+		_, here := os.Stat(path)
+		if err := removeSharedMCP(name); err != nil && here != nil {
+			m.mcpNotice("MCP servers", err.Error()+".")
+			return nil
+		}
+		_ = os.Remove(path)
+		delete(m.mcpFailed, name)
+		message := name + " is out of your list, with its kept key. /mcp add brings it back."
+		if server, ok := m.mcpClients[name]; ok {
+			delete(m.mcpClients, name)
+			for qualified := range server.labels {
+				delete(m.mcpLabels, qualified)
+			}
+			m.shareConnected()
+			m.mcpNotice("MCP servers", message)
+			return func() tea.Msg { _ = server.session.Close(); return nil }
+		}
+		m.mcpNotice("MCP servers", message)
 		return nil
 	case parts[1] == "disconnect" && len(parts) == 3:
 		server, ok := m.mcpClients[name]
@@ -378,21 +417,25 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		for qualified := range server.labels {
 			delete(m.mcpLabels, qualified)
 		}
-		// A disconnected server stays off when the project opens again.
+		// A disconnected server stays off in this project when it opens
+		// again, also one from the owner's list that starts everywhere.
+		off, known := sharedMCP()[name]
 		if saved, err := os.ReadFile(path); err == nil {
-			var off mcpProfile
-			if json.Unmarshal(saved, &off) == nil {
-				off.Off = true
-				if data, err := json.MarshalIndent(off, "", "  "); err == nil {
-					_ = writeState(path, data, false)
-				}
+			known = json.Unmarshal(saved, &off) == nil
+		}
+		if known && m.stateDir != "" {
+			off.Off = true
+			if data, err := json.MarshalIndent(off, "", "  "); err == nil {
+				_ = writeState(path, data, false)
 			}
 		}
 		m.mcpNotice("MCP servers", name+" disconnected. It stays off until you connect it again.")
 		return func() tea.Msg { _ = server.session.Close(); return nil }
 	case parts[1] == "connect" && len(parts) == 3, parts[1] == "trust" && len(parts) == 3, parts[1] == "auth" && len(parts) == 4:
 		data, err := os.ReadFile(path)
-		if known, ok := sharedMCP()[name]; ok && errors.Is(err, os.ErrNotExist) {
+		// His own list holds the server as it is now; a project's copy from
+		// before is only what it was.
+		if known, ok := sharedMCP()[name]; ok && (errors.Is(err, os.ErrNotExist) || known.Source == "") {
 			data, err = json.Marshal(known)
 		}
 		if errors.Is(err, os.ErrNotExist) {
@@ -429,7 +472,7 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 			m.mcpNotice("MCP servers", name+" · "+err.Error())
 			return nil
 		}
-		profile.Off, profile.Everywhere = false, false
+		profile.Off = false
 		if parts[1] == "auth" {
 			if profile.URL == "" {
 				m.mcpNotice("MCP servers", "Set local server credentials in that server's environment.")
@@ -536,20 +579,115 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		m.mcpNotice("MCP servers", "Disconnect "+name+" before reconnecting it.")
 		return nil
 	}
+	adopted, err := m.adoptMCP(name, profile, discovered)
+	if err != nil {
+		m.mcpNotice("MCP servers", name+" · "+err.Error())
+		return nil
+	}
+	return m.startMCP(name, adopted)
+}
+
+// startMCP connects a server the owner asked for: a key it still needs is
+// asked for first, in a box that shows only dots.
+func (m *model) startMCP(name string, profile mcpProfile) tea.Cmd {
 	m.mcpPending++
+	// The model's own step hears how the connection ends.
+	if m.serverStep != nil {
+		m.serverStep.started = true
+		if m.serverWaits == nil {
+			m.serverWaits = map[string]chan string{}
+		}
+		m.serverWaits[name] = m.serverStep.reply
+	}
 	profile.browser = true
 	message := "Connecting " + name + " (" + profile.where() + ")…"
 	if m.busy {
 		message += " Its tools are there from the next step."
 	}
 	m.mcpNotice("MCP servers", message)
-	return func() tea.Msg { return m.connectMCP(name, profile) }
+	return func() tea.Msg {
+		if err := m.askMissingKeys(name, &profile); err != nil {
+			return mcpResult{name: name, err: err}
+		}
+		return m.connectMCP(name, profile)
+	}
+}
+
+// mcpAdd adds a server from what its page gives, for any agent: its address,
+// its settings block, or another agent's install line. One word is a name to
+// find in the MCP Registry. Keys written in it go to the credential store,
+// and the server goes in Mr. Code's own list, for every project.
+func (m *model) mcpAdd(text string) tea.Cmd {
+	_, after, _ := strings.Cut(text, " add")
+	after = strings.TrimSpace(m.expandPastes(after))
+	m.hidePastedKeys(text)
+	words := strings.Fields(after)
+	if len(words) == 0 {
+		m.mcpNotice("MCP servers", "Paste what the server's page gives after /mcp add: its address (/mcp add runpod https://mcp.runpod.io/), its settings block, or the line it gives for another agent, such as claude mcp add …. A name alone looks it up in the MCP Registry.")
+		return nil
+	}
+	if len(words) == 1 && !strings.Contains(words[0], "://") && !strings.HasPrefix(words[0], "{") {
+		name := words[0]
+		return func() tea.Msg {
+			servers, err := searchRegistry(m.mcpContext, name)
+			return registryMsg{servers: servers, add: name, err: err}
+		}
+	}
+	name, profile, err := readAdd(after)
+	if err != nil {
+		m.mcpNotice("MCP servers", "Not added: "+err.Error()+".")
+		return nil
+	}
+	if _, ok := m.mcpClients[name]; ok {
+		m.mcpNotice("MCP servers", name+" is connected already; disconnect it first to add it again.")
+		return nil
+	}
+	own, keys := splitKeys(profile)
+	if err := keepMCPKeys(name, keys); err != nil {
+		own.keys = keys
+		m.mcpNotice("MCP servers", "This computer's credential store did not keep "+name+"'s key ("+err.Error()+"): it holds for this session only.")
+	}
+	if err := saveSharedMCP(name, own); err != nil {
+		m.mcpNotice("MCP servers", "Not added: "+err.Error())
+		return nil
+	}
+	return m.startMCP(name, own)
+}
+
+// readAdd reads what a server's page gives: a name and its address, its
+// settings block, or the line it gives for another agent.
+func readAdd(after string) (string, mcpProfile, error) {
+	name, body := "", after
+	// A settings block is read from its first brace, the first word before
+	// it naming the server.
+	if start := strings.Index(after, "{"); start >= 0 {
+		body = after[start:]
+		if before := strings.Fields(after[:start]); len(before) > 0 && mcpAlias.MatchString(before[0]) {
+			name = before[0]
+		}
+	}
+	return parseInstall(name, body)
 }
 
 func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 	result := mcpResult{name: name}
 	token := ""
 	// ${NAME} is filled here only; the saved profile keeps the reference.
+	keys := map[string]string{}
+	if profile.TokenEnv != "" || strings.Contains(fmt.Sprint(profile.URL, profile.Command, profile.Env, profile.Headers), "${") {
+		maps.Copy(keys, keptMCPKeys(name))
+		maps.Copy(keys, profile.keys)
+	}
+	expandMCP := func(value string) (string, error) { return expandWith(value, keys) }
+	headers := map[string]string{}
+	for key, value := range profile.Headers {
+		filled, err := expandMCP(value)
+		if err != nil {
+			result.err = err
+			return result
+		}
+		headers[key] = filled
+	}
 	address, err := expandMCP(profile.URL)
 	if err != nil {
 		result.err = err
@@ -567,9 +705,9 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 				result.err = errors.New("provide the environment variable name for the token")
 				return result
 			}
-			token = strings.TrimSpace(os.Getenv(profile.TokenEnv))
+			token = strings.TrimSpace(cmp.Or(keys[profile.TokenEnv], os.Getenv(profile.TokenEnv)))
 			if token == "" {
-				result.err = errors.New("the MCP token environment variable is empty")
+				result.err = errors.New("needs its key " + profile.TokenEnv + ": connect it again from /mcp to give it, or set " + profile.TokenEnv + " in your environment")
 				return result
 			}
 		}
@@ -608,7 +746,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 	// A remote server without a token may ask the person to sign in.
 	var signIn auth.OAuthHandler
 	wait := time.Duration(mcpConnectSeconds) * time.Second
-	if profile.URL != "" && profile.TokenEnv == "" {
+	if profile.URL != "" && profile.TokenEnv == "" && len(headers) == 0 {
 		if signIn, err = m.mcpSignIn(name, address, profile.browser); err != nil {
 			result.err = err
 			return result
@@ -627,9 +765,13 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 		var diagnostic mcpDiagnostics
 		// No time cut of its own: mcp_tool_seconds limits a call, and the
 		// connect waits as long as its own limit.
-		httpClient := &http.Client{Transport: mcpBearer(token), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		host := ""
+		if endpoint, err := url.Parse(address); err == nil {
+			host = endpoint.Host
+		}
+		httpClient := &http.Client{Transport: mcpAuth{host: host, token: token, headers: headers}, CheckRedirect: noRedirect}
 		if profile.URL != "" && profile.Transport == "sse" {
-			transport = &mcp.SSEClientTransport{Endpoint: address, HTTPClient: &http.Client{Transport: mcpBearer(token)}}
+			transport = &mcp.SSEClientTransport{Endpoint: address, HTTPClient: httpClient}
 		} else if profile.URL != "" {
 			transport = &mcp.StreamableClientTransport{
 				Endpoint: address, DisableStandaloneSSE: true, MaxEventSize: mcpMessageBytes,
@@ -642,6 +784,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 			// or env: a package it runs never reads the owner's other keys.
 			cmd.Env = append(tools.CommandEnv(os.Environ()), env...)
 			cmd.Stderr = &diagnostic
+			tools.Detach(cmd)
 			transport = &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second, MaxLineLength: mcpMessageBytes}
 		}
 		session, err = client.Connect(ctx, transport, &mcp.ClientSessionOptions{ProtocolVersion: protocol})
@@ -654,7 +797,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 		}
 	}
 	if err != nil {
-		result.err = mcpError(err, token)
+		result.err = mcpError(err, append(slices.Collect(maps.Values(headers)), token)...)
 		if said != "" {
 			result.err = errors.New(result.err.Error() + "\nThe server said: " + said)
 		}
@@ -663,7 +806,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 	connection := mcpConnection{profile: profile, session: session, labels: make(map[string]string)}
 	for tool, err := range session.Tools(ctx, nil) {
 		if err != nil {
-			result.err = mcpError(err, token)
+			result.err = mcpError(err, append(slices.Collect(maps.Values(headers)), token)...)
 			break
 		}
 		original := "mcp_" + name + "_" + tool.Name
@@ -701,7 +844,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 				defer cancel()
 				call, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool.Name, Arguments: args})
 				if err != nil {
-					return agent.ToolResult{}, mcpError(err, token)
+					return agent.ToolResult{}, mcpError(err, append(slices.Collect(maps.Values(headers)), token)...)
 				}
 				var body strings.Builder
 				var pictures []string
@@ -734,7 +877,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 				if text == "" {
 					text = "MCP tool returned no text or structured result."
 				}
-				return agent.ToolResult{Content: text, IsError: call.IsError, Images: pictures}, nil
+				return agent.ToolResult{Content: m.project.Hide(text), IsError: call.IsError, Images: pictures}, nil
 			},
 		})
 	}
@@ -922,10 +1065,12 @@ func (m *model) getMCPPrompt(name, promptName string, args map[string]string) (s
 	return text, nil
 }
 
-func mcpError(err error, token string) error {
+func mcpError(err error, secrets ...string) error {
 	message := ansi.Strip(err.Error())
-	if token != "" {
-		message = strings.ReplaceAll(message, token, "[redacted]")
+	for _, secret := range secrets {
+		if secret != "" {
+			message = strings.ReplaceAll(message, secret, "[redacted]")
+		}
 	}
 	return errors.New(message)
 }
@@ -938,24 +1083,29 @@ func (m *model) mcpDisplay(name string) string {
 	return name
 }
 
-// savedMCP brings a saved server up to date: one found in another config is
-// read from that config again, so its settings never live in Mr. Code's files.
-// A changed command or address is not started.
+// savedMCP brings a saved server up to date: one read from a config (a
+// plugin's, a project's, or another agent's from before Mr. Code kept his
+// own) is read from it again, wherever it is found now. A changed command or
+// address is not started.
 func savedMCP(profile mcpProfile, name string, discovered map[string]discoveredMCP) (mcpProfile, error) {
 	if profile.Source == "" {
 		return profile, nil
 	}
-	server, ok := discovered[name]
-	if !ok || server.source != profile.Source {
+	found, ok := discovered[name]
+	server := discoveredMCP{}
+	if ok {
+		server, ok = found.from(profile.Source)
+	}
+	if !ok {
 		return profile, errors.New("is no longer in " + profile.Source)
 	}
 	fresh := server.mcpProfile
 	// The owner approved the command or address they connected; a config
 	// edited since then starts nothing until they connect it again.
-	if !slices.Equal(fresh.Command, profile.Command) || fresh.URL != profile.URL {
-		return profile, errors.New("changed in " + profile.Source + " since you connected it, so it did not start; connect it again from /mcp to use it as it is now")
+	if !slices.Equal(fresh.Command, profile.Command) || strings.TrimRight(fresh.URL, "/") != strings.TrimRight(profile.URL, "/") {
+		return profile, errors.New("changed in " + server.source + " since you connected it, so it did not start; connect it again from /mcp to use it as it is now")
 	}
-	fresh.Source, fresh.Off = profile.Source, profile.Off
+	fresh.Source, fresh.Off, fresh.Here = server.source, profile.Off, profile.Here
 	if profile.TokenEnv != "" {
 		fresh.TokenEnv = profile.TokenEnv
 	}
@@ -968,16 +1118,19 @@ func inside(folder, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// reconnectMCP starts the project's saved servers when it opens, as other
-// agents do; one the owner disconnected stays off.
+// reconnectMCP starts the owner's servers when Mr. Code opens, in every
+// project and the home folder, as other agents do: each one saved in his list,
+// and the project's own. One the owner disconnected in a project stays off
+// there, and one they keep for the projects they connected it in starts there
+// only.
 func (m *model) reconnectMCP() tea.Cmd {
-	if m.stateDir == "" || m.launch || m.mcpContext == nil {
+	if m.stateDir == "" || m.mcpContext == nil {
 		return nil
 	}
-	files, _ := os.ReadDir(filepath.Join(m.stateDir, "mcps"))
-	saved := map[string]mcpProfile{}
-	for name, profile := range sharedMCP() {
-		if profile.Everywhere {
+	files, _ := os.ReadDir(filepath.Join(m.settingsDir(), "mcps"))
+	saved, shared := map[string]mcpProfile{}, sharedMCP()
+	for name, profile := range shared {
+		if !profile.Here {
 			saved[name] = profile
 		}
 	}
@@ -986,11 +1139,18 @@ func (m *model) reconnectMCP() tea.Cmd {
 		if !mcpAlias.MatchString(name) || !strings.HasSuffix(file.Name(), ".json") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(m.stateDir, "mcps", file.Name()))
+		data, err := os.ReadFile(filepath.Join(m.settingsDir(), "mcps", file.Name()))
 		var profile mcpProfile
-		// What this project says wins: off here stays off here.
-		delete(saved, name)
-		if err == nil && len(data) <= 64<<10 && json.Unmarshal(data, &profile) == nil && !profile.Off {
+		if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &profile) != nil {
+			continue
+		}
+		// Off here stays off here. The owner's list is the truth for a server
+		// in it; a copy here marks one kept to where it was connected.
+		if profile.Off {
+			delete(saved, name)
+		} else if listed, ok := shared[name]; ok {
+			saved[name] = listed
+		} else {
 			saved[name] = profile
 		}
 	}
@@ -1004,8 +1164,11 @@ func (m *model) reconnectMCP() tea.Cmd {
 	var names []string
 	for _, name := range slices.Sorted(maps.Keys(saved)) {
 		profile, err := savedMCP(saved[name], name, discovered)
-		profile.Everywhere = false
+		if err == nil {
+			profile, err = m.adoptMCP(name, profile, discovered)
+		}
 		if err != nil {
+			m.mcpFailed[name] = err.Error()
 			m.mcpNotice("MCP servers", name+" · "+err.Error())
 			continue
 		}
@@ -1020,52 +1183,13 @@ func (m *model) reconnectMCP() tea.Cmd {
 	return tea.Batch(starts...)
 }
 
-// sharedMCPDir holds the servers connected in any project, so each can be
-// connected in the others without being set up again.
-func sharedMCPDir() string {
-	config, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(config, "mrcode", "mcps")
-}
-
-func sharedMCP() map[string]mcpProfile {
-	out := map[string]mcpProfile{}
-	files, _ := os.ReadDir(sharedMCPDir())
-	for _, file := range files {
-		name, isJSON := strings.CutSuffix(file.Name(), ".json")
-		if !isJSON || !mcpAlias.MatchString(name) {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(sharedMCPDir(), file.Name()))
-		var profile mcpProfile
-		if err == nil && len(data) <= 64<<10 && json.Unmarshal(data, &profile) == nil {
-			out[name] = profile
-		}
-	}
-	return out
-}
-
-func saveSharedMCP(name string, profile mcpProfile) error {
-	dir := sharedMCPDir()
-	if dir == "" {
-		return errors.New("no settings folder on this computer")
-	}
-	data, err := json.MarshalIndent(profile, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeState(filepath.Join(dir, name+".json"), data, false)
-}
-
 // shareMCP remembers a connected server for the other projects. One that a
 // project's own settings define belongs to that project and stays there.
 func (m *model) shareMCP(name string, profile mcpProfile) {
 	if profile.Source != "" && !m.launch && inside(m.root, profile.Source) {
 		return
 	}
-	profile.Off, profile.Everywhere = false, sharedMCP()[name].Everywhere
+	profile.Off, profile.Here = false, sharedMCP()[name].Here
 	if err := saveSharedMCP(name, profile); err != nil {
 		logEvent("mcp", "not saved for other projects", err)
 	}
@@ -1105,7 +1229,7 @@ func (p mcpProfile) toConnect() string {
 		}
 	}
 	if len(missing) > 0 {
-		return says + "; set " + strings.Join(missing, ", ") + " in your environment first (not set yet), then connect"
+		return says + "; needs " + strings.Join(missing, ", ") + ": you are asked once, when you connect, unless you gave it before"
 	}
 	return says
 }
@@ -1117,7 +1241,7 @@ var envReference = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 // saved for every project, found on this computer, or a known one.
 func (m *model) mcpProfileOf(name string, discovered map[string]discoveredMCP) (mcpProfile, bool) {
 	var profile mcpProfile
-	if data, err := os.ReadFile(filepath.Join(m.stateDir, "mcps", name+".json")); err == nil && len(data) <= 64<<10 && json.Unmarshal(data, &profile) == nil {
+	if data, err := os.ReadFile(filepath.Join(m.settingsDir(), "mcps", name+".json")); err == nil && len(data) <= 64<<10 && json.Unmarshal(data, &profile) == nil {
 		return profile, true
 	}
 	if shared, ok := sharedMCP()[name]; ok {

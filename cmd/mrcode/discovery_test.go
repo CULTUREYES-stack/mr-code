@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -23,9 +25,18 @@ func TestMCPDiscoveryDoesNotImportOtherClientsSecrets(t *testing.T) {
 	found := discoverMCP(root, home, "")
 	for _, name := range []string{"private_docs", "catalog"} {
 		server, ok := found[name]
-		if !ok || !server.authRequired || server.TokenEnv != "" {
-			t.Fatalf("remote %s discovery must keep authentication separate", name)
+		if !ok || !server.authRequired {
+			t.Fatalf("remote %s was not found as needing a key", name)
 		}
+		// What the other agent sends goes with the server when connected, and
+		// is never written to Mr. Code's files.
+		saved, _ := json.Marshal(server.mcpProfile)
+		if strings.Contains(string(saved), "other-client-secret") {
+			t.Fatalf("a key was written: %s", saved)
+		}
+	}
+	if found["private_docs"].Headers["Authorization"] != "Bearer other-client-secret" || found["catalog"].TokenEnv != "CATALOG_TOKEN" {
+		t.Fatal("the key another agent sends was not carried to the connection")
 	}
 	if got := found["local"].Command; len(got) != 2 || got[1] != "one two" {
 		t.Fatal("local server arguments were not preserved")

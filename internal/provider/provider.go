@@ -53,6 +53,9 @@ type Message struct {
 	// Images are files the owner attached to this message; saved chats keep
 	// the paths, and each request reads the bytes.
 	Images []string `json:"images,omitempty"`
+	// At is when the message was first saved, shown beside it on screen.
+	// Providers never send it.
+	At time.Time `json:"at,omitzero"`
 }
 
 // ImageData reads an attached image for a request: its media type and its

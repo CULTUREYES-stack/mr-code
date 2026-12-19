@@ -837,3 +837,34 @@ func TestFinalProofEndsWhenAFileChangesInPlace(t *testing.T) {
 		t.Fatalf("the proof outlived the file it covered: %s", board.Summary())
 	}
 }
+
+// During work, a model the owner has not heard from in update_minutes is
+// told so once, as a fact; words to the owner start the time again.
+func TestTheOwnerIsKeptUpdated(t *testing.T) {
+	defer func(n int) { updateMinutes = n }(updateMinutes)
+	updateMinutes = 10
+	h := newOwnerHeard()
+	work := []provider.Message{{Role: "user", Content: "build it"}, {Role: "assistant"}, {Role: "tool", Content: "ok"}}
+	if h.note(work) != "" {
+		t.Fatal("reminded at once")
+	}
+	h.spoke = time.Now().Add(-25 * time.Minute)
+	work = append(work, provider.Message{Role: "assistant"}, provider.Message{Role: "tool", Content: "ok"})
+	note := h.note(work)
+	if !strings.Contains(note, "The owner last heard from you 25m ago") {
+		t.Fatalf("no reminder: %q", note)
+	}
+	if h.note(work) != "" {
+		t.Fatal("reminded twice in a row")
+	}
+	h.spoke = time.Now().Add(-25 * time.Minute)
+	work = append(work, provider.Message{Role: "assistant", Content: "Task 3 is built; its check runs next."})
+	if h.note(work) != "" {
+		t.Fatal("reminded right after the model spoke to the owner")
+	}
+	updateMinutes = 0
+	h.spoke = time.Now().Add(-time.Hour)
+	if h.note(work) != "" {
+		t.Fatal("reminded with update_minutes 0")
+	}
+}

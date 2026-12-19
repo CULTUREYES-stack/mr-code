@@ -147,10 +147,33 @@ func plainText(s string) string {
 type steadyOutput struct {
 	*os.File
 	header string
+	// cleared: an erase of the whole screen waits for the drawing after it,
+	// so the two show at once and the screen never blinks empty.
+	cleared bool
 }
 
+// WriteString goes through Write too: the renderer writes its erase of the
+// screen as a string, which the file underneath would take straight.
+func (o *steadyOutput) WriteString(s string) (int, error) { return o.Write([]byte(s)) }
+
 func (o *steadyOutput) Write(b []byte) (int, error) {
-	if _, err := o.File.Write(steady(&o.header, b)); err != nil {
+	if rest, ok := strings.CutPrefix(string(b), ansi.EraseEntireScreen); ok && (rest == "" || rest == ansi.CursorHomePosition) {
+		o.cleared, o.header = true, ""
+		return len(b), nil
+	}
+	if o.cleared && string(b) == ansi.CursorHomePosition {
+		return len(b), nil
+	}
+	out := steady(&o.header, b)
+	if o.cleared {
+		o.cleared = false
+		if body, synced := bytes.CutPrefix(out, []byte("\x1b[?2026h")); synced {
+			out = append([]byte("\x1b[?2026h"+ansi.EraseEntireScreen), body...)
+		} else {
+			out = append([]byte(ansi.EraseEntireScreen+ansi.CursorHomePosition), out...)
+		}
+	}
+	if _, err := o.File.Write(out); err != nil {
 		return 0, err
 	}
 	return len(b), nil
@@ -160,7 +183,7 @@ func (o *steadyOutput) Write(b []byte) (int, error) {
 // when anything in it changes, so a clock or a new state drew the name and the
 // folder again too: only the part of the header that changed is kept. A whole
 // drawing, which repairs the screen, stays whole. Terminals that can are told
-// to show each drawing at once.
+// to show each drawing at once, and no drawing ever wraps.
 func steady(header *string, b []byte) []byte {
 	frame, drawn := strings.CutPrefix(string(b), ansi.CursorHomePosition)
 	if !drawn {
@@ -180,5 +203,8 @@ func steady(header *string, b []byte) []byte {
 		}
 		*header = row
 	}
-	return []byte("\x1b[?2026h" + start + frame + "\x1b[?2026l")
+	// Wrapping is off while the drawing is written: a row the terminal shows
+	// wider than it was counted is cut at the edge instead of pushing every
+	// row up, which left the header and the footer mixed into the body.
+	return []byte("\x1b[?2026h\x1b[?7l" + start + frame + "\x1b[?7h\x1b[?2026l")
 }

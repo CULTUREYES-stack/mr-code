@@ -272,6 +272,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			// The Coder's words show live under its own name.
 			coder.Yield = func() bool { return atomic.LoadInt32(&m.hurry) == 1 }
 			coder.OnText, coder.OnThinking = role.OnText, role.OnThinking
+			// A long build keeps the owner told, as Main does.
+			heard := newOwnerHeard()
+			coder.Progress = func(_ context.Context, messages []provider.Message) (string, bool, error) {
+				return heard.note(messages), true, nil
+			}
 			memory := coderID + "\x00" + plan.ID + "\x00" + m.sessionPath
 			var changes []string
 			showResult := coder.OnToolResult
@@ -487,7 +492,7 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 
 func observeOrchestraAgent(child, main *agent.Agent, prefix string) {
 	child.OnResponse, child.OnRecovery, child.OnRetry, child.OnUsage, child.SpendOK, child.TextOnly = main.OnResponse, main.OnRecovery, main.OnRetry, main.OnUsage, main.SpendOK, main.TextOnly
-	child.OnHeard, child.OnReply = main.OnHeard, main.OnReply
+	child.OnHeard, child.OnReply, child.RetryNow = main.OnHeard, main.OnReply, main.RetryNow
 	if main.OnToolCall != nil {
 		child.OnToolCall = func(c provider.ToolCall) { c.ID = prefix + c.ID; main.OnToolCall(c) }
 	}

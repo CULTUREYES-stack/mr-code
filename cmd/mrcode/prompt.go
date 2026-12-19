@@ -53,13 +53,22 @@ func (m *model) sendMessage(text string) tea.Cmd {
 		m.addBlock("notice", "Images", m.modelName+" cannot read images. Choose a model that can, or remove the image from the message; your text is back in the prompt.")
 		return m.enterPicker(1)
 	}
+	ok, added := m.messageHook(text)
+	if !ok {
+		m.input.SetValue(text)
+		m.addBlock("notice", "Message hook", "Your message hook stopped this message; it is back in the box.\n"+added)
+		return nil
+	}
+	if added != "" {
+		added = "\n\n[The project's message hook added]\n" + added
+	}
 	m.busy, m.selfTurns = true, 0
 	m.status = "Waiting for model · Esc cancels"
 	m.addBlock("user", "You", text)
 	// A plain request carries no label. The model reads everything the owner
 	// said and decides whether to discuss, investigate, or build. Labelling it
 	// here would make one word decide the work.
-	return m.runTurn(m.expandPastes(text))
+	return m.runTurn(m.expandPastes(text) + added)
 }
 
 func (m *model) runShell(cmdText string) tea.Cmd {

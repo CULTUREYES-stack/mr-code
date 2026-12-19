@@ -29,13 +29,39 @@ type lspClient struct {
 	// asking holds one request at a time; opened is each file's version.
 	asking sync.Mutex
 	opened map[string]int
+	// One reader takes every message: answers go to the request waiting for
+	// them, and the errors the server publishes for each file are kept.
+	waiting  map[int]chan map[string]json.RawMessage
+	readErr  error
+	problems map[string][]lspProblem
+	// published counts each file's publishes, so a wait sees a new one.
+	published map[string]int
+	changed   *sync.Cond
+	// pulls: the server answers a request for a file's errors, so nothing
+	// waits for it to publish them.
+	pulls bool
+}
+
+type lspProblem struct {
+	Severity int    `json:"severity"`
+	Message  string `json:"message"`
+	Range    struct {
+		Start struct {
+			Line      int `json:"line"`
+			Character int `json:"character"`
+		} `json:"start"`
+	} `json:"range"`
 }
 
 // languageServers keeps each started server running for the session, so a
 // call does not wait for a cold start every time.
 var languageServers struct {
 	sync.Mutex
-	running map[string]*lspClient
+	running  map[string]*lspClient
+	starting map[string]bool
+	// failed: a server that could not start is not started again by edits
+	// in this session.
+	failed map[string]bool
 }
 
 type lspLocation struct {
@@ -53,6 +79,7 @@ func newLSPClient(ctx context.Context, args []string, rootPath string) (*lspClie
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env = CommandEnv(os.Environ())
 	cmd.Dir = rootPath
+	ownSession(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -65,21 +92,34 @@ func newLSPClient(ctx context.Context, args []string, rootPath string) (*lspClie
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	c := &lspClient{cmd: cmd, stdin: stdin, reader: bufio.NewReaderSize(stdout, 1<<20), opened: map[string]int{}}
+	c := &lspClient{cmd: cmd, stdin: stdin, reader: bufio.NewReaderSize(stdout, 1<<20), opened: map[string]int{},
+		waiting: map[int]chan map[string]json.RawMessage{}, problems: map[string][]lspProblem{}, published: map[string]int{}}
+	c.changed = sync.NewCond(&c.mu)
+	go c.readAll()
 	rootURI := fileURI(rootPath)
 	initParams := map[string]any{
 		"processId": os.Getpid(),
 		"rootUri":   rootURI,
 		"capabilities": map[string]any{
 			"textDocument": map[string]any{
-				"definition": map[string]any{"linkSupport": true},
-				"references": map[string]any{},
+				"definition":         map[string]any{"linkSupport": true},
+				"references":         map[string]any{},
+				"publishDiagnostics": map[string]any{},
 			},
 		},
 	}
-	if _, err := c.ask(ctx, "initialize", initParams); err != nil {
+	raw, err := c.ask(ctx, "initialize", initParams)
+	if err != nil {
 		c.close()
 		return nil, err
+	}
+	var started struct {
+		Capabilities struct {
+			DiagnosticProvider json.RawMessage `json:"diagnosticProvider"`
+		} `json:"capabilities"`
+	}
+	if json.Unmarshal(raw, &started) == nil {
+		c.pulls = len(started.Capabilities.DiagnosticProvider) > 0 && string(started.Capabilities.DiagnosticProvider) != "null"
 	}
 	_ = c.notify("initialized", map[string]any{})
 	return c, nil
@@ -134,29 +174,70 @@ func (c *lspClient) notify(method string, params any) error {
 }
 
 func (c *lspClient) request(method string, params any) (json.RawMessage, error) {
+	answer := make(chan map[string]json.RawMessage, 1)
+	c.mu.Lock()
+	if c.readErr != nil {
+		c.mu.Unlock()
+		return nil, c.readErr
+	}
 	c.nextID++
 	id := c.nextID
+	c.waiting[id] = answer
+	c.mu.Unlock()
 	if err := c.writeMsg(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
 		return nil, err
 	}
+	msg, ok := <-answer
+	if !ok {
+		return nil, c.readErr
+	}
+	if e, ok := msg["error"]; ok && len(e) > 0 && string(e) != "null" {
+		return nil, fmt.Errorf("lsp error: %s", string(e))
+	}
+	return msg["result"], nil
+}
+
+// readAll reads the server until it ends: answers go to their request,
+// published errors are kept, and a request from the server is answered so
+// it does not hang.
+func (c *lspClient) readAll() {
 	for {
 		msg, err := c.readMsg()
+		c.mu.Lock()
 		if err != nil {
-			return nil, err
-		}
-		// Skip server notifications/requests; wait for our response by id.
-		var respID int
-		if json.Unmarshal(msg["id"], &respID) == nil && respID == id {
-			if e, ok := msg["error"]; ok && len(e) > 0 && string(e) != "null" {
-				return nil, fmt.Errorf("lsp error: %s", string(e))
+			c.readErr = err
+			for id, answer := range c.waiting {
+				close(answer)
+				delete(c.waiting, id)
 			}
-			return msg["result"], nil
+			c.changed.Broadcast()
+			c.mu.Unlock()
+			return
 		}
-		// Respond to server->client requests so the server doesn't hang.
-		if _, hasMethod := msg["method"]; hasMethod {
-			if _, hasID := msg["id"]; hasID {
-				_ = c.writeMsg(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(msg["id"]), "result": nil})
+		method := ""
+		_ = json.Unmarshal(msg["method"], &method)
+		var id int
+		hasID := json.Unmarshal(msg["id"], &id) == nil
+		switch {
+		case method == "textDocument/publishDiagnostics":
+			var params struct {
+				URI         string       `json:"uri"`
+				Diagnostics []lspProblem `json:"diagnostics"`
 			}
+			if json.Unmarshal(msg["params"], &params) == nil {
+				c.problems[params.URI] = params.Diagnostics
+				c.published[params.URI]++
+				c.changed.Broadcast()
+			}
+		case method == "" && hasID:
+			if answer := c.waiting[id]; answer != nil {
+				answer <- msg
+				delete(c.waiting, id)
+			}
+		}
+		c.mu.Unlock()
+		if method != "" && len(msg["id"]) > 0 {
+			_ = c.writeMsg(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(msg["id"]), "result": nil})
 		}
 	}
 }
@@ -200,7 +281,7 @@ func (c *lspClient) close() {
 }
 
 // lspServerFor picks the language server and language id for a file extension.
-func lspServerFor(ext string) (args []string, languageID string, ok bool) {
+var lspServerFor = func(ext string) (args []string, languageID string, ok bool) {
 	switch ext {
 	case ".go":
 		return []string{"gopls"}, "go", true
@@ -242,32 +323,13 @@ func (p *Project) lspNavigate(ctx context.Context, path, kind string, line, colu
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(Limits.LSPSeconds)*time.Second)
 	defer cancel()
-	key := args[0] + "\x00" + p.Root
-	languageServers.Lock()
-	client := languageServers.running[key]
-	if client == nil {
-		client, err = newLSPClient(ctx, args, p.Root)
-		if err != nil {
-			languageServers.Unlock()
-			return "", err
-		}
-		if languageServers.running == nil {
-			languageServers.running = map[string]*lspClient{}
-		}
-		languageServers.running[key] = client
+	client, err := p.languageServer(ctx, args, true)
+	if err != nil {
+		return "", err
 	}
-	languageServers.Unlock()
 	client.asking.Lock()
 	defer client.asking.Unlock()
-	// A server that stops answering is closed and started fresh next time.
-	drop := func() {
-		languageServers.Lock()
-		if languageServers.running[key] == client {
-			delete(languageServers.running, key)
-		}
-		languageServers.Unlock()
-		go client.close()
-	}
+	drop := func() { p.dropServer(args, client) }
 	client.show(resolved, languageID, content)
 	method := "textDocument/definition"
 	if kind == "references" {
@@ -307,6 +369,152 @@ func (p *Project) lspNavigate(ctx context.Context, path, kind string, line, colu
 		out = append(out, fmt.Sprintf("%s:%d:%d", file, loc.Range.Start.Line+1, loc.Range.Start.Character+1))
 	}
 	return strings.Join(out, "\n"), nil
+}
+
+// languageServer is the running server for this project, started when wait
+// is true. Without wait a server not yet running starts in the background,
+// and nil comes back now: an edit never waits for a cold start.
+func (p *Project) languageServer(ctx context.Context, args []string, wait bool) (*lspClient, error) {
+	key := args[0] + "\x00" + p.Root
+	languageServers.Lock()
+	defer languageServers.Unlock()
+	if client := languageServers.running[key]; client != nil {
+		return client, nil
+	}
+	if languageServers.running == nil {
+		languageServers.running = map[string]*lspClient{}
+		languageServers.starting = map[string]bool{}
+		languageServers.failed = map[string]bool{}
+	}
+	if !wait {
+		if !languageServers.starting[key] && !languageServers.failed[key] {
+			languageServers.starting[key] = true
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Duration(Limits.LSPSeconds)*time.Second)
+				defer cancel()
+				client, err := newLSPClient(ctx, args, p.Root)
+				languageServers.Lock()
+				defer languageServers.Unlock()
+				delete(languageServers.starting, key)
+				if err == nil {
+					languageServers.running[key] = client
+					p.serverStarted(args[0])
+				} else {
+					languageServers.failed[key] = true
+				}
+			}()
+		}
+		return nil, nil
+	}
+	client, err := newLSPClient(ctx, args, p.Root)
+	if err != nil {
+		return nil, err
+	}
+	languageServers.running[key] = client
+	p.serverStarted(args[0])
+	return client, nil
+}
+
+// serverStarted tells the owner a language server now runs for the project.
+func (p *Project) serverStarted(program string) {
+	if p.OnServerStart != nil {
+		p.OnServerStart(filepath.Base(program))
+	}
+}
+
+// dropServer closes a server that stopped answering; the next call starts it
+// fresh.
+func (p *Project) dropServer(args []string, client *lspClient) {
+	key := args[0] + "\x00" + p.Root
+	languageServers.Lock()
+	if languageServers.running[key] == client {
+		delete(languageServers.running, key)
+	}
+	languageServers.Unlock()
+	go client.close()
+}
+
+// editErrors are the errors the project's language server finds in a file
+// just written, so the model fixes them in the next step. It waits at most
+// Limits.EditCheckSeconds, and says nothing when no server for the file runs here.
+func (p *Project) editErrors(ctx context.Context, path string) string {
+	if !p.CheckEdits || Limits.EditCheckSeconds <= 0 {
+		return ""
+	}
+	args, languageID, ok := lspServerFor(strings.ToLower(filepath.Ext(path)))
+	if !ok {
+		return ""
+	}
+	if _, err := exec.LookPath(args[0]); err != nil {
+		return ""
+	}
+	resolved, err := p.resolve(path, false)
+	if err != nil {
+		return ""
+	}
+	content, err := os.ReadFile(resolved)
+	if err != nil {
+		return ""
+	}
+	client, err := p.languageServer(ctx, args, false)
+	if client == nil || err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(Limits.EditCheckSeconds)*time.Second)
+	defer cancel()
+	client.asking.Lock()
+	defer client.asking.Unlock()
+	uri := fileURI(resolved)
+	client.mu.Lock()
+	seen := client.published[uri]
+	client.mu.Unlock()
+	client.show(resolved, languageID, content)
+	var problems []lspProblem
+	if client.pulls {
+		raw, err := client.ask(ctx, "textDocument/diagnostic", map[string]any{"textDocument": map[string]any{"uri": uri}})
+		if err != nil {
+			return ""
+		}
+		var report struct {
+			Items []lspProblem `json:"items"`
+		}
+		_ = json.Unmarshal(raw, &report)
+		problems = report.Items
+	} else {
+		stop := context.AfterFunc(ctx, func() {
+			client.mu.Lock()
+			client.changed.Broadcast()
+			client.mu.Unlock()
+		})
+		defer stop()
+		client.mu.Lock()
+		for client.published[uri] == seen && ctx.Err() == nil && client.readErr == nil {
+			client.changed.Wait()
+		}
+		fresh := client.published[uri] != seen
+		problems = client.problems[uri]
+		client.mu.Unlock()
+		if !fresh {
+			// shortcut: a server that publishes only when the errors change says nothing here; such a file kept the errors it had.
+			return ""
+		}
+	}
+	var lines []string
+	for _, problem := range problems {
+		if problem.Severity != 1 {
+			continue
+		}
+		if len(lines) == 20 {
+			lines = append(lines, "…and more")
+			break
+		}
+		message, _, _ := strings.Cut(problem.Message, "\n")
+		lines = append(lines, fmt.Sprintf("%s:%d:%d: %s", filepath.ToSlash(path), problem.Range.Start.Line+1, problem.Range.Start.Character+1, message))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "\n" + args[0] + " finds errors in it now:\n" + strings.Join(lines, "\n")
 }
 
 func parseLocations(raw json.RawMessage) []lspLocation {

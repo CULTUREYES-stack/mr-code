@@ -40,10 +40,13 @@ type mcpEntry struct {
 	name, detail    string
 	connected, auth bool
 	tools           int
-	// group is where it comes from; saved means Mr. Code already knows how to
-	// start it; everywhere means it starts in every project.
-	group             string
-	saved, everywhere bool
+	// group is where it comes from; saved means it is in Mr. Code's list;
+	// here means it starts only where it was connected, not everywhere.
+	group       string
+	saved, here bool
+	// bringIn is the row that opens other agents' servers to pick from;
+	// problem, the one that says mcp.json cannot be read.
+	bringIn, problem bool
 	// needs says what connecting it takes, for one not connected.
 	needs string
 }
@@ -58,11 +61,15 @@ const (
 	groupPreset    = "Known servers, ready to connect"
 )
 
-func (m *model) mcpEntries() ([]mcpEntry, error) {
+func (m *model) mcpEntries() ([]mcpEntry, error) { return m.mcpEntriesOf(true) }
+
+// mcpEntriesOf is the list; with needs false it skips what connecting each
+// one takes, for the model's note, which only names them.
+func (m *model) mcpEntriesOf(needs bool) ([]mcpEntry, error) {
 	home, _ := os.UserHomeDir()
 	configDir, _ := os.UserConfigDir()
 	discovered := discoverMCP(m.root, home, configDir)
-	files, err := os.ReadDir(filepath.Join(m.stateDir, "mcps"))
+	files, err := os.ReadDir(filepath.Join(m.settingsDir(), "mcps"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -74,10 +81,10 @@ func (m *model) mcpEntries() ([]mcpEntry, error) {
 			entry.connected, entry.tools, entry.group = true, len(server.tools), groupConnected
 			entry.detail = "connected · " + tasksWordAs(entry.tools, "tool")
 		}
-		if entry.everywhere {
-			entry.detail += " · starts in every project"
+		if entry.here {
+			entry.detail += " · only where you connected it"
 		}
-		if !entry.connected {
+		if !entry.connected && needs {
 			if profile, ok := m.mcpProfileOf(entry.name, discovered); ok {
 				entry.needs = profile.toConnect()
 				entry.detail += " · " + entry.needs
@@ -91,16 +98,22 @@ func (m *model) mcpEntries() ([]mcpEntry, error) {
 		if !mcpAlias.MatchString(name) || !file.Type().IsRegular() || !strings.HasSuffix(file.Name(), ".json") {
 			continue
 		}
-		add(mcpEntry{name: name, detail: "saved here · not connected", group: groupSaved, saved: true, everywhere: shared[name].Everywhere})
+		add(mcpEntry{name: name, detail: m.notConnected(name), group: groupSaved, saved: true, here: shared[name].Here})
 	}
 	for name, profile := range shared {
 		if !seen[name] {
-			add(mcpEntry{name: name, detail: "connected before in another project · not connected here", group: groupSaved, saved: true, everywhere: profile.Everywhere})
+			add(mcpEntry{name: name, detail: m.notConnected(name), group: groupSaved, saved: true, here: profile.Here})
 		}
 	}
 	var categories map[string]string
+	elsewhere := 0
 	for name, server := range discovered {
 		if seen[name] {
+			continue
+		}
+		// Other agents' servers are theirs until the owner brings one in.
+		if server.foreign {
+			elsewhere++
 			continue
 		}
 		entry := mcpEntry{name: name, detail: "found in " + server.source, group: groupComputer, auth: server.authRequired}
@@ -110,7 +123,7 @@ func (m *model) mcpEntries() ([]mcpEntry, error) {
 		if server.plugin != "" {
 			if categories == nil {
 				categories = map[string]string{}
-				state := loadPlugins(configDir)
+				state := loadPlugins(pluginConfigDir())
 				groups := pluginGroups(state)
 				for _, p := range state.Installed {
 					categories[p.Name] = groups[p.Name+"@"+p.Marketplace]
@@ -128,6 +141,12 @@ func (m *model) mcpEntries() ([]mcpEntry, error) {
 		if !seen[preset.Name] {
 			add(mcpEntry{name: preset.Name, detail: preset.Description, group: groupPreset})
 		}
+	}
+	if problem := mcpFileProblem(); problem != "" {
+		entries = append([]mcpEntry{{name: "mcp.json needs fixing", detail: problem, group: groupConnected, problem: true}}, entries...)
+	}
+	if elsewhere > 0 {
+		entries = append(entries, mcpEntry{name: "Bring in from other agents", detail: tasksWordAs(elsewhere, "server") + " in Claude Code, Codex, Cursor and others' settings · pick the ones Mr. Code should have", group: groupComputer, bringIn: true})
 	}
 	rank := func(group string) int {
 		if strings.HasPrefix(group, groupPlugins) {
@@ -163,6 +182,7 @@ func (m *model) mcpMenu() {
 		return
 	}
 	items := []menuItem{
+		{label: "Add a server from its page…", detail: "paste its address, its settings block or the line it gives for another agent", pick: typeCommand("/mcp add ")},
 		{label: "Search the MCP Registry…", detail: "the public catalog of MCP servers: type what you need, then pick one", pick: typeCommand("/mcp search ")},
 		{label: "Add a server you run yourself…", detail: `a name and its command, e.g. notes "npx","-y","notes-mcp"`, pick: typeCommand("/mcp stdio ")},
 	}
@@ -174,7 +194,17 @@ func (m *model) mcpMenu() {
 		} else if entry.saved {
 			state = "installed"
 		}
-		items = append(items, menuItem{label: entry.name, detail: entry.detail, group: entry.group, state: state, pick: func(m *model) tea.Cmd { m.mcpServerMenu(entry); return nil }})
+		pick := func(m *model) tea.Cmd { m.mcpServerMenu(entry); return nil }
+		if entry.bringIn {
+			pick = func(m *model) tea.Cmd { m.importServersMenu(); return nil }
+		}
+		if entry.problem {
+			pick = func(m *model) tea.Cmd {
+				m.mcpNotice("MCP servers", entry.detail+"\nFix the file, or remove it to start a new list; /mcp again reads it.")
+				return nil
+			}
+		}
+		items = append(items, menuItem{label: entry.name, detail: entry.detail, group: entry.group, state: state, pick: pick})
 	}
 	m.openMenu("MCP servers", items)
 }
@@ -199,11 +229,14 @@ func (m *model) mcpServerMenu(entry mcpEntry) {
 		}
 	}
 	if entry.saved || entry.connected {
-		choice := menuItem{label: "Start it in every project", detail: "it is ready wherever you work; now only where you connect it", pick: runChoice("/mcp everywhere " + name)}
-		if entry.everywhere {
-			choice = menuItem{label: "Start it only where I connect it", detail: "now it starts in every project", pick: runChoice("/mcp here " + name)}
+		choice := menuItem{label: "Start it only where I connect it", detail: "now it starts in every project", pick: runChoice("/mcp here " + name)}
+		if entry.here {
+			choice = menuItem{label: "Start it in every project", detail: "it is ready wherever you work; now only where you connected it", pick: runChoice("/mcp everywhere " + name)}
 		}
 		items = append(items, choice)
+	}
+	if entry.saved {
+		items = append(items, menuItem{label: "Remove from my list", detail: "with its kept key; /mcp add brings it back", pick: runChoice("/mcp remove " + name)})
 	}
 	m.openMenu(name, items)
 }
@@ -217,7 +250,7 @@ func (m *model) mcpToolsMenu(server string) {
 	var items []menuItem
 	for _, tool := range client.tools {
 		full := tool.Spec().Name
-		short := strings.TrimPrefix(full, "mcp_"+server+"_")
+		short := strings.TrimPrefix(cmp.Or(m.mcpLabels[full], full), server+" · ")
 		on := !m.mcpDisabled[full]
 		detail, command := "on · pick to turn off", "/mcp disable "+server+" "+short
 		if !on {
@@ -264,6 +297,9 @@ func (m *model) skillsMenu() {
 		}})
 	}
 	sortGroups(all)
+	if n := len(m.otherAgentsSkills()); n > 0 {
+		items = append(items, menuItem{label: "Bring in from other agents…", detail: tasksWordAs(n, "skill") + " in Claude Code, Codex, Cursor and others' folders · pick the ones Mr. Code should have", pick: func(m *model) tea.Cmd { m.importSkillsMenu(); return nil }})
+	}
 	items = append(items, menuItem{label: "Get more skills…", detail: "install plugins from a marketplace", pick: func(m *model) tea.Cmd { m.pluginsMenu(); return nil }})
 	m.byGroup("Skills", items, all, "skill")
 }
@@ -412,4 +448,16 @@ func (m *model) teamMenu() {
 		items = append(items, menuItem{label: "Work alone", detail: m.modelName + " does everything, no team", pick: then("/team solo")})
 	}
 	m.openMenu("Team", items)
+}
+
+// notConnected says why a server in the owner's list is not connected now.
+func (m *model) notConnected(name string) string {
+	if why := m.mcpFailed[name]; why != "" {
+		first, _, _ := strings.Cut(why, "\n")
+		return "did not connect · " + first
+	}
+	if m.mcpPending > 0 {
+		return "in your list · starting or not connected"
+	}
+	return "in your list · not connected · Enter connects it"
 }

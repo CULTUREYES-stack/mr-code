@@ -258,7 +258,7 @@ var slashCommands = []slashCommand{
 	{"remember", "Keep the current key for every project (done on connect)"},
 	{"status", "Show the API connection and installed version"},
 	{"usage", "Show model token use and reported cost"},
-	{"context", "Show the current workspace and model context"},
+	{"context", "The workspace, the model, and what each MCP server and skill takes"},
 	{"project", "Open another project you worked on, or any folder"},
 	{"permissions", "Choose what Mr. Code may do without asking in this session"},
 	{"trust", "Trust this project or not: its instruction files, hooks and skills"},
@@ -289,9 +289,13 @@ var slashCommands = []slashCommand{
 	{"fresh", "Start a fresh context with your note and recent command evidence"},
 	{"handoff", "Export a portable session with its blueprint and command evidence"},
 	{"import", "What other agents left here; /import chats brings their chats in"},
-	{"skills", "See the skills, read one, or turn one on for the session"},
-	{"mcp", "Connect MCP servers, see their tools, search the MCP Registry"},
-	{"shells", "See the commands that run in the background, read one, or stop it"},
+	{"skills", "See the skills, read one, turn one on, or bring in other agents'"},
+	{"mcp", "Your MCP servers: add one from its page, connect, see tools, bring in other agents'"},
+	{"shells", "Commands in the background: read one, type a line into it, or stop it"},
+	{"windows", "Every open Mr. Code window: its project, chat and what it is doing"},
+	{"shortcut", "Your own keys: /shortcut ctrl+t /tab new; /shortcut ctrl+t takes it away"},
+	{"worktree", "A separate copy of the project for this window; /worktree back brings its changes in"},
+	{"schedule", "Run a task at set times, also while Mr. Code is closed: /schedule add daily 02:00 continue"},
 	{"plugins", "Add plugin marketplaces and install plugins: skills and MCP servers"},
 	{"btw", "Talk beside the work, which goes on; send it to the work if you want"},
 	{"goal", "Set a goal the team judges until it is met"},
@@ -336,6 +340,8 @@ type model struct {
 	openContinue bool
 	// hookWarned: a changed hook is reported once a session, not at every step.
 	hookWarned map[string]bool
+	// startSaid is what the project's start hook printed; the model reads it.
+	startSaid string
 	// workAfterTurn is set by start_work: the work turn starts when this
 	// turn ends, unless the owner stopped it.
 	workAfterTurn bool
@@ -350,14 +356,26 @@ type model struct {
 	// showBoard puts the plan's current proof on screen during work.
 	showBoard func(taskBoard)
 	// continueOpened starts the first turn in a project just opened from home.
-	continueOpened                                 bool
-	activeSkills                                   []string
-	mcpContext                                     context.Context
-	mcpClients                                     map[string]mcpConnection
-	mcpDisabled                                    map[string]bool
-	connected                                      *atomic.Pointer[[]agent.Tool]
-	mcpLabels                                      map[string]string
-	mcpPending                                     int
+	continueOpened bool
+	activeSkills   []string
+	mcpContext     context.Context
+	mcpClients     map[string]mcpConnection
+	mcpDisabled    map[string]bool
+	connected      *atomic.Pointer[[]agent.Tool]
+	mcpLabels      map[string]string
+	mcpPending     int
+	// mcpFailed is each server that did not connect, and why, in words.
+	mcpFailed map[string]string
+	// serversSaid is the last servers note the model was given in this chat,
+	// so it hears again only when something changed.
+	serversSaid, serversSaidIn string
+	// serverStep is the model's mcp_servers step while the screen runs it;
+	// serverWaits answers one whose connection is still being made.
+	serverStep  *serverStep
+	serverWaits map[string]chan string
+	// serversTool adds, connects and installs servers and plugins; only the
+	// main conversation has it.
+	serversTool                                    agent.Tool
 	modelName, reviewModel                         string
 	baseURL, root, protocol                        string
 	apiKey                                         string
@@ -497,8 +515,27 @@ type model struct {
 	// slowTold is the start of the last long step the owner was told about.
 	slowTold time.Time
 	// heardAt is when the model last sent anything (Unix nanoseconds).
-	heardAt         int64
-	modelRetry      string
+	heardAt    int64
+	modelRetry string
+	// retryNow ends the wait before the next try, on Ctrl+R.
+	retryNow chan struct{}
+	// windowLock is held while this window is open; windowSaid is the state
+	// the other windows read; windowsSeen what this one last saw of them.
+	windowLock     *os.File
+	windowSaid     window
+	windowsSeen    map[int]string
+	windowsLooking bool
+	// vimNormal: vim typing is in normal mode; vimPending holds a d waiting
+	// for its second key.
+	vimNormal bool
+	// copyBox and copyOf: this window works in a separate copy of the
+	// project whose box and folder these are.
+	copyBox, copyOf string
+	// commandsUsed counts the commands typed in this window, for one tip.
+	commandsUsed map[string]int
+	vimPending   string
+	// footerBranch is the git branch the footer shows, when chosen.
+	footerBranch    string
 	orchestraRole   string
 	orchestraModel  string
 	turnStopped     bool
@@ -541,6 +578,10 @@ func main() {
 	}
 	args := os.Args
 	settingsNote = loadSettings()
+	loadFoundKeys()
+	loadCommitTasks()
+	loadKeys()
+	loadEditErrors()
 	for {
 		err := run(args)
 		var next projectSwitch
@@ -661,7 +702,7 @@ func (m *model) Init() tea.Cmd {
 		m.status = "Waiting for model · Esc cancels"
 		resume = m.runTurn("[Mr. Code] The project folder " + m.root + " is now open, with its own tools and storage. Continue with the owner's request from here.")
 	}
-	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, update, m.started(), resume, m.reconnectMCP())
+	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, update, m.started(), resume, m.reconnectMCP(), m.startHook(), m.lookAtWindows())
 }
 
 func (m *model) checkConnection(config openai.Config, switchProvider bool) tea.Cmd {
@@ -717,8 +758,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			cmd = tea.Batch(cmd, m.started())
 		}
 		if _, ended := msg.(turnDoneMsg); ended && !m.busy && !m.working {
-			cmd = tea.Batch(cmd, m.refreshLimits())
+			cmd = tea.Batch(cmd, m.refreshLimits(), m.stopHook(m.status))
 		}
+		m.sayWindow()
 	}()
 	defer func() {
 		if !m.inline || m.busy || m.inlinePrinted >= len(m.blocks) {
@@ -751,9 +793,19 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 	}()
 	switch msg := msg.(type) {
+	case serverAsk:
+		return m, tea.Batch(m.waitStream(), m.runServerAsk(msg))
 	case mcpResult:
+		if reply, ok := m.serverWaits[msg.name]; ok {
+			delete(m.serverWaits, msg.name)
+			defer func() { reply <- m.serverOutcome(msg.name) }()
+		}
 		m.mcpPending = max(0, m.mcpPending-1)
+		if m.mcpFailed == nil {
+			m.mcpFailed = make(map[string]string)
+		}
 		if msg.err != nil {
+			m.mcpFailed[msg.name] = msg.err.Error()
 			body := msg.name + " · " + msg.err.Error()
 			if profile, ok := m.mcpProfileOf(msg.name, discoverMCPHere(m)); ok {
 				body += "\nTo connect: it " + profile.toConnect() + "."
@@ -771,7 +823,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			var data []byte
 			data, err = json.MarshalIndent(msg.connection.profile, "", "  ")
 			if err == nil {
-				err = writeState(filepath.Join(m.stateDir, "mcps", msg.name+".json"), data, false)
+				err = writeState(filepath.Join(m.settingsDir(), "mcps", msg.name+".json"), data, false)
 				m.shareMCP(msg.name, msg.connection.profile)
 			}
 		}
@@ -780,6 +832,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, func() tea.Msg { _ = msg.connection.session.Close(); return nil }
 		}
 		m.mcpClients[msg.name] = msg.connection
+		delete(m.mcpFailed, msg.name)
 		m.shareConnected()
 		if m.mcpLabels == nil {
 			m.mcpLabels = make(map[string]string)
@@ -798,7 +851,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.lastCachedPromptTokens = msg.CachedTokens
 		if said := m.spend.notice(); said != "" {
 			m.addBlock("notice", "Cost", said)
-			m.alert("this chat passed the amount you set")
+			if strings.Contains(said, "% of its") {
+				m.alert("this chat nears the spend limit you set")
+			} else {
+				m.alert("this chat passed the amount you set")
+			}
 		}
 		return m, m.waitStream()
 	case updateMsg:
@@ -1130,9 +1187,24 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		m.transcriptScrolled = !m.viewport.AtBottom()
 		return m, nil
+	case windowsMsg:
+		m.windowsLooking = false
+		return m, m.lookAtWindows()
+	case startSaidMsg:
+		if msg.said != "" {
+			m.startSaid = msg.said[:min(len(msg.said), 8<<10)]
+			m.addBlock("notice", "Start hook", m.startSaid)
+		}
+		return m, nil
 	case tea.FocusMsg:
 		m.focused = true
-		return m, nil
+		look := m.lookAtWindows()
+		if !m.inline {
+			// Coming back to the window draws it whole: whatever moved the
+			// rows while it was away is gone.
+			return m, tea.Batch(tea.ClearScreen, look)
+		}
+		return m, look
 	case tea.BlurMsg:
 		m.focused = false
 		return m, nil
@@ -1168,6 +1240,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		return m, waitApproval(m.approvalQueue)
 	case turnDoneMsg:
+		m.refreshBranch()
 		for i := range m.blocks {
 			if m.blocks[i].toolName == "thinking" && m.blocks[i].toolState == "Running" {
 				m.blocks[i].toolState, m.blocks[i].ended = "Done", time.Now()
@@ -1520,6 +1593,14 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.status = "Stopping this step · your message goes now"
 			return m, nil
 		}
+		if msg.Type == tea.KeyCtrlR && m.busy && m.modelRetry != "" && m.retryNow != nil {
+			select {
+			case m.retryNow <- struct{}{}:
+			default:
+			}
+			m.modelRetry, m.status = "", "Trying again now · Esc cancels"
+			return m, nil
+		}
 		if msg.Type == tea.KeyCtrlB && m.busy && m.project != nil && m.project.CommandRunning() && m.pending == nil && m.connectionStep == 0 && m.modelPickerStage == 0 {
 			if m.project.ToBackground() {
 				m.status = "The command goes on in the background · /shells"
@@ -1728,13 +1809,16 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				if len(m.pending.rules) == 0 {
 					return m, nil
 				}
-				// [A] holds in this project. A rule for every project is the
-				// owner's explicit choice, in /rules.
-				where := "in this project"
+				// [A] holds in every project, as the owner's answer; one about
+				// this project's own files or pages holds here.
+				where, everywhere := "in every project", ruleEverywhere(m.pending.tool)
+				if !everywhere {
+					where = "in this project"
+				}
 				var err error
 				for _, pattern := range m.pending.rules {
 					if err == nil {
-						err = m.addRule(m.pending.tool, pattern, "allow")
+						err = m.addRule(m.pending.tool, pattern, "allow", everywhere)
 					}
 				}
 				if err != nil {
@@ -1809,6 +1893,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case "enter":
 				m.infoCard = nil
 			}
+		}
+		if cmd, taken := m.ownKeys(msg); taken {
+			return m, cmd
 		}
 		switch msg.String() {
 		case "esc", "ctrl+c":
@@ -1902,8 +1989,20 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			m.input.Reset()
 			m.showCommands = false
-			m.saveHistory(text)
-			if next, cmd := m.runCommand(text); next != nil {
+			if isMCPAdd(text) {
+				// A pasted install line can hold a key: history keeps the line
+				// without it (mcpAdd does the same for a folded paste's file).
+				m.saveHistory(hideInstallSecrets(text))
+			} else {
+				m.saveHistory(text)
+			}
+			next, cmd := m.runCommand(text)
+			if isMCPAdd(text) {
+				// Also when the add waits or is refused, a folded paste keeps
+				// no key.
+				m.hidePastedKeys(text)
+			}
+			if next != nil {
 				if next.unsent != "" && next.input.Value() == "" {
 					next.input.SetValue(next.unsent)
 					next.input.CursorEnd()
@@ -2012,6 +2111,8 @@ func (m *model) handleEvent(e uiEvent) {
 		return
 	case "summary":
 		m.streamBlock = 0
+		// The servers note may be in what was summarized: it is given again.
+		m.serversSaid = ""
 		m.addBlock("notice", "Mr. Code summarized", "The earlier conversation ("+e.text+" messages) no longer fits "+m.modelName+", so it is now carried as a summary of your requests, decisions and findings. The blueprint is always sent whole, and every message is still saved: ask about anything earlier and it is searched.")
 	case "reset":
 		// The connection dropped mid-reply: the retry replaces the partial
