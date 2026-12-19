@@ -54,7 +54,10 @@ type Project struct {
 	// OnServerStart is told each time a language server starts here, so
 	// nothing runs without the owner knowing.
 	OnServerStart func(program string)
-	shells        shells
+	// OnCheckStuck is told once when a check Mr. Code runs to its end has
+	// printed nothing and used no processor for stuck_check_minutes.
+	OnCheckStuck func(command string, quiet time.Duration)
+	shells       shells
 	// KeepPicture saves a picture a step brought back and returns its file.
 	KeepPicture func(data []byte, name string) (string, error)
 	// Search asks the connected model provider to search the web.
@@ -1104,12 +1107,17 @@ type limitedBuffer struct {
 	truncated bool
 	onWrite   func(string)
 	lastWrite time.Time
+	// printed is when the command last wrote anything, kept or not.
+	printed time.Time
 }
 
 func (w *limitedBuffer) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	n := len(p)
+	if n > 0 {
+		w.printed = time.Now()
+	}
 	remaining := w.max - w.b.Len()
 	if remaining > 0 {
 		if len(p) > remaining {

@@ -105,7 +105,7 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 	check, _ := ctx.Value(planCheckKey{}).(bool)
 	if strict || check {
 		// A check runs to its end in the turn: nobody moves it.
-		return 0, <-finished
+		return 0, p.waitCheck(cmd, command, output, finished)
 	}
 	moved := errDetached
 	if background, _ := ctx.Value(backgroundKey{}).(bool); !background {
@@ -375,3 +375,43 @@ func (p *Project) stopShell(_ context.Context, b json.RawMessage) (agent.ToolRes
 // no terminal to write over the screen, and stopping it stops what it
 // started too.
 func Detach(cmd *exec.Cmd) { stopWhole(cmd) }
+
+// checkLook is how often a running check is looked at.
+var checkLook, stuckUnit = 30 * time.Second, time.Minute
+
+// waitCheck waits for a check to end, however long it works. Working is
+// output or processor use; a check with neither for StuckMinutes is told to
+// the owner once, and again if it works and goes quiet again. It is never
+// stopped here.
+func (p *Project) waitCheck(cmd *exec.Cmd, command string, output *limitedBuffer, finished <-chan error) error {
+	if p.OnCheckStuck == nil || Limits.StuckMinutes <= 0 {
+		return <-finished
+	}
+	limit := time.Duration(Limits.StuckMinutes) * stuckUnit
+	every := min(checkLook, limit)
+	look := time.NewTicker(every)
+	defer look.Stop()
+	used, _ := treeCPU(cmd.Process.Pid)
+	active, told := time.Now(), false
+	for {
+		select {
+		case err := <-finished:
+			return err
+		case <-look.C:
+		}
+		output.mu.Lock()
+		printed := output.printed
+		output.mu.Unlock()
+		// shortcut: a check inside a container uses the processor out of
+		// sight here, so only its output counts; a quiet one is told.
+		now, ok := treeCPU(cmd.Process.Pid)
+		if printed.After(active) || ok && now-used > every/100 {
+			active, told = time.Now(), false
+		}
+		used = now
+		if quiet := time.Since(active); !told && quiet >= limit {
+			told = true
+			p.OnCheckStuck(command, quiet)
+		}
+	}
+}

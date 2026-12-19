@@ -193,7 +193,7 @@ Use `/plan <idea>` to begin a blueprint in the terminal: the study and the desig
 
 Run `/work <objective>` to start the job, or `/work` to resume it with the same objective. Mr. Code carries the verified progress and the next unmet check into each model turn. Shell and edit approvals still apply. If the model stops advancing a job, Mr. Code tries a different step and leaves the job open if it cannot make progress.
 
-When a task's own check passes, Mr. Code compares the project's tests with how they were when the task started (Go, Python, JavaScript/TypeScript, Rust, Java, Ruby): a removed test, a new skip or focus marker, a removed assertion or a new mock opens a card at every level below trusted. Accept keeps the tests as they are; Send back returns the task to the model with the finding, and the task is not built. A test moved to another file or split in two is not a loss.
+Every model is told that tests are real: no test that passes without running the real code, and no weakening, skipping or deleting a test to make a check pass. When a task's own check passes, Mr. Code compares the project's tests with how they were when the task started (Go, Python, JavaScript/TypeScript, Rust, Java, Ruby): a removed test, a new skip or focus marker, a removed assertion or a new mock opens a card at every level below trusted. Accept keeps the tests as they are; Send back returns the task to the model with the finding, and the task is not built. A test moved to another file or split in two is not a loss.
 
 Use `/proof` for the checks and recorded command results. The same records apply across conversations. A passing result only counts for the workspace it verified. A later failure or tracked or unignored change can reopen the job. Use commands that cover the real user workflow, since the score measures the checks you defined.
 
@@ -239,6 +239,10 @@ Two windows on one project can work at once without changing the same files: `/w
 - As with `mrcode run`, a task reads, searches and answers; it changes files only in an approved plan. `/schedule add daily 02:00 continue` works on the project's approved plan.
 - It runs at your permission level in that project. A step that would ask you is not taken: the run stops there and its log names the step.
 - The system's own scheduler starts it: launchd on macOS, a systemd user timer on Linux, Task Scheduler on Windows. Its entry holds only the mrcode program, the schedule's id and your PATH, never a key.
+
+## A check that looks stuck
+
+Mr. Code waits for his own checks as long as they work: printing, or using the processor. When one has done neither for `stuck_check_minutes` (3 at first; 0 = never tell), you are told once that it looks stuck. It keeps running; Esc stops it. A check inside a container is judged by its output alone.
 
 ## Updates during work
 
@@ -493,6 +497,7 @@ Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`,
 | `web_kb` | 1024 | most of a web page one fetch returns |
 | `web_seconds` | 30; 0 = no limit | wait for a web page |
 | `lsp_seconds` | 60; 0 = no limit | wait for a language server's answer |
+| `stuck_check_minutes` | 3; 0 = never tell | tell the owner when a check has printed nothing and used no processor this long; it keeps running |
 | `edit_check_seconds` | 3; 0 = do not ask | after an edit, wait for the language server's errors in the file |
 | `checkpoint_days` | 7; 0 = keep every step | days undo keeps a step that changed files |
 | `checkpoint_file_mb` | 20; 0 = no limit | largest file undo keeps; a bigger one is named in the undo preview |

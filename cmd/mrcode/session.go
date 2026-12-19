@@ -702,6 +702,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 	}
 	note += " Messages that begin with " + strings.TrimSpace(agent.NotePrefix) + " come from Mr. Code itself: the proof board, the current task and corrections. They are not the owner's words."
 	note += " Reply in the language the owner writes in."
+	note += " Tests are real. Never write a test that passes without running the real code: a check of a constant, an expected value copied from the output, a mock of the very thing it tests, a caught failure that is ignored. Never weaken, skip or delete a test to make a check pass. When a test cannot pass honestly, say so and why."
 	note += " Before a group of steps, say in one short plain line what you are about to do and why, so the owner can follow."
 	note += " A key, a token or a password is asked for with ask_secret and nowhere else: never in the chat, and never as a line for the owner to paste with the key in it. Say in plain words what it connects."
 	note += m.aboutMrCode() + m.setNow()

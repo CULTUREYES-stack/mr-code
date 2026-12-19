@@ -24,4 +24,7 @@ var Limits = struct {
 	// CheckpointDays is how long undo keeps a step; CheckpointFileMB is the
 	// largest file a checkpoint stores (a bigger one is named, not stored).
 	CheckpointDays, CheckpointFileMB int
-}{CheckpointDays: 7, CheckpointFileMB: 20, ReadKB: 64, FileKB: 4096, EditKB: 2048, CommandKB: 64, ListShown: 400, SearchMatches: 200, SearchKB: 64, WebKB: 1024, WebSeconds: 30, LSPSeconds: 60, EditCheckSeconds: 3}
+	// StuckMinutes: a check quiet this long, with no output and no
+	// processor use, is told to the owner; 0 never tells.
+	StuckMinutes int
+}{StuckMinutes: 3, CheckpointDays: 7, CheckpointFileMB: 20, ReadKB: 64, FileKB: 4096, EditKB: 2048, CommandKB: 64, ListShown: 400, SearchMatches: 200, SearchKB: 64, WebKB: 1024, WebSeconds: 30, LSPSeconds: 60, EditCheckSeconds: 3}

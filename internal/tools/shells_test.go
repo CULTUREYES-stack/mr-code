@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -442,5 +443,45 @@ func TestUndoCoversACommandThatEndedInTheBackground(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(filepath.Join(root, "b.txt")); string(data) != "edited\ncmd\n" {
 		t.Fatalf("undo touched a file another step changed: %q", data)
+	}
+}
+
+// A check Mr. Code runs to its end is waited for as long as it works:
+// printing or using the processor. One with neither for stuck_check_minutes
+// is told to the owner once, and keeps running.
+func TestAQuietCheckIsToldNeverStopped(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	defer func(look, unit time.Duration, n int) { checkLook, stuckUnit, Limits.StuckMinutes = look, unit, n }(checkLook, stuckUnit, Limits.StuckMinutes)
+	checkLook, stuckUnit, Limits.StuckMinutes = 100*time.Millisecond, 500*time.Millisecond, 1
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.CloseShells()
+	var mu sync.Mutex
+	var told []string
+	p.OnCheckStuck = func(command string, _ time.Duration) { mu.Lock(); told = append(told, command); mu.Unlock() }
+	for _, c := range []struct {
+		command string
+		stuck   bool
+	}{
+		{"sleep 2; echo ended", true},
+		{"for i in 1 2 3 4 5 6 7 8; do echo working; sleep 0.25; done", false},
+		{`end=$(($(date +%s)+3)); while [ $(date +%s) -lt $end ]; do :; done; echo ended`, false},
+	} {
+		told = nil
+		args, _ := json.Marshal(map[string]string{"command": c.command})
+		result, err := p.runCommand(PlanCheck(context.Background()), args)
+		if err != nil || !strings.Contains(result.Content, "ended") && !strings.Contains(result.Content, "working") {
+			t.Fatalf("%s: not run to its end: %+v %v", c.command, result, err)
+		}
+		mu.Lock()
+		got := len(told)
+		mu.Unlock()
+		if c.stuck && got != 1 || !c.stuck && got != 0 {
+			t.Fatalf("%s: told %d times", c.command, got)
+		}
 	}
 }

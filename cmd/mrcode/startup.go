@@ -315,6 +315,11 @@ func run(args []string) error {
 	// A long command frees the conversation by itself; he is told when it ends.
 	project.AutoBackground = time.Minute
 	project.CheckEdits = editErrors
+	project.OnCheckStuck = func(command string, quiet time.Duration) {
+		if m.notify != nil {
+			m.notify(fmt.Sprintf("The check `%s` has printed nothing and used no processor for %d minutes: it looks stuck. It keeps running; Esc stops it.", command, int(quiet.Minutes())))
+		}
+	}
 	project.OnServerStart = func(program string) {
 		if m.notify != nil {
 			m.notify("Started " + program + ", the language server for this project. It stops when Mr. Code closes.")

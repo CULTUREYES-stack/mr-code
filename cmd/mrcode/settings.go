@@ -65,6 +65,7 @@ var settings = func() []setting {
 		{"web_kb", "most of a web page one fetch returns", &tools.Limits.WebKB, 0, ""},
 		{"web_seconds", "wait for a web page", &tools.Limits.WebSeconds, 0, "no limit"},
 		{"lsp_seconds", "wait for a language server's answer", &tools.Limits.LSPSeconds, 0, "no limit"},
+		{"stuck_check_minutes", "tell the owner when a check has printed nothing and used no processor this long; it keeps running", &tools.Limits.StuckMinutes, 0, "never tell"},
 		{"edit_check_seconds", "after an edit, wait for the language server's errors in the file", &tools.Limits.EditCheckSeconds, 0, "do not ask"},
 		{"checkpoint_days", "days undo keeps a step that changed files", &tools.Limits.CheckpointDays, 0, "keep every step"},
 		{"checkpoint_file_mb", "largest file undo keeps; a bigger one is named in the undo preview", &tools.Limits.CheckpointFileMB, 0, "no limit"},
