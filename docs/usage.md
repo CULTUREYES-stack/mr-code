@@ -227,7 +227,7 @@ Two windows on one project can work at once without changing the same files: `/w
 - It keeps the project's settings: permission, trust, rules, team, servers. Its chats, plan, proof and undo are its own.
 - `/worktree back` brings its changes into the project as one step that `/undo` there takes back. A file changed in both places stops it and is named; nothing is merged by itself.
 - `/worktree drop` removes the copy and its chats. In the project, `/worktree` lists its copies to open again.
-- When another window works in the same folder, Mr. Code says so when it opens.
+- When another window works in the same folder, the footer says so when Mr. Code opens.
 - The project needs git and one commit.
 
 ## Schedules

@@ -137,7 +137,7 @@ func (m *model) lookAtWindows() tea.Cmd {
 	if m.windowsSeen == nil && !m.launch {
 		for _, w := range others {
 			if samePath(w.Root, m.root) {
-				m.addBlock("notice", "Another window", "Another window works in this folder too. /worktree gives this window a separate copy, so the two never change the same files.")
+				m.status = "Another window is in this folder · /worktree"
 				break
 			}
 		}

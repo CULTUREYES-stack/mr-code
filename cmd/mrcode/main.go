@@ -806,6 +806,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		if msg.err != nil {
 			m.mcpFailed[msg.name] = msg.err.Error()
+			if msg.quiet {
+				return m, nil
+			}
 			body := msg.name + " · " + msg.err.Error()
 			if profile, ok := m.mcpProfileOf(msg.name, discoverMCPHere(m)); ok {
 				body += "\nTo connect: it " + profile.toConnect() + "."
@@ -828,7 +831,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 		}
 		if err != nil {
-			m.mcpNotice("MCP servers", msg.name+" · "+err.Error())
+			m.mcpFailed[msg.name] = err.Error()
+			if !msg.quiet {
+				m.mcpNotice("MCP servers", msg.name+" · "+err.Error())
+			}
 			return m, func() tea.Msg { _ = msg.connection.session.Close(); return nil }
 		}
 		m.mcpClients[msg.name] = msg.connection
@@ -840,7 +846,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		for qualified, label := range msg.connection.labels {
 			m.mcpLabels[qualified] = label
 		}
-		m.mcpNotice("MCP servers", fmt.Sprintf("%s connected · %d tools", msg.name, len(msg.connection.tools)))
+		if !msg.quiet {
+			m.mcpNotice("MCP servers", fmt.Sprintf("%s connected · %d tools", msg.name, len(msg.connection.tools)))
+		}
 		return m, nil
 	case provider.Usage:
 		m.promptTokens += msg.PromptTokens

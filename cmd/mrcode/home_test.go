@@ -54,6 +54,12 @@ func TestAHandWrittenMCPFileIsKept(t *testing.T) {
 	if _, ok := m.mcpClients["keyed"]; !ok {
 		t.Fatalf("not connected: %s", blockText(*m))
 	}
+	// Servers started with the window say nothing in the chat.
+	for _, b := range m.blocks {
+		if b.title == "MCP servers" {
+			t.Fatalf("the start printed the servers: %s", blockText(*m))
+		}
+	}
 	if err := saveSharedMCP("other", mcpProfile{URL: "https://other.example.com/mcp"}); err != nil {
 		t.Fatal(err)
 	}

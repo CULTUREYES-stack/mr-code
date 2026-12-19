@@ -139,6 +139,9 @@ type mcpResult struct {
 	name       string
 	connection mcpConnection
 	err        error
+	// quiet marks a server started with the window, not by the owner: it
+	// says nothing in the chat; /mcp shows how it went.
+	quiet bool
 }
 
 type mcpDiagnostics struct {
@@ -1169,17 +1172,19 @@ func (m *model) reconnectMCP() tea.Cmd {
 		}
 		if err != nil {
 			m.mcpFailed[name] = err.Error()
-			m.mcpNotice("MCP servers", name+" · "+err.Error())
 			continue
 		}
 		m.mcpPending++
 		names = append(names, name)
-		starts = append(starts, func() tea.Msg { return m.connectMCP(name, profile) })
+		starts = append(starts, func() tea.Msg {
+			result := m.connectMCP(name, profile)
+			result.quiet = true
+			return result
+		})
 	}
 	if len(names) == 0 {
 		return nil
 	}
-	m.mcpNotice("MCP servers", "Starting "+strings.Join(names, ", ")+"…")
 	return tea.Batch(starts...)
 }
 
