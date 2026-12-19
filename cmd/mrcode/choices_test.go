@@ -188,3 +188,23 @@ func TestHistoryRespectsProjectLock(t *testing.T) {
 	}
 	has("three")
 }
+
+func TestUndoCommandSelection(t *testing.T) {
+	m, root := projectWithPlan(t, "")
+	m.project.StateDir = m.stateDir
+	m.project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
+	if r, err := m.project.RunCommand(t.Context(), "echo one > a.txt && echo two > b.txt", 0); err != nil || r.IsError {
+		t.Fatal(r, err)
+	}
+	m.runCommandNow("/rewind code")
+	if m.menu == nil || len(m.menu.items) != 4 || m.menu.index != 0 || !strings.Contains(m.menu.items[0].label, "Keep") {
+		t.Fatal("undo should offer to keep both files first")
+	}
+	m.menu.items[1].pick(m)
+	if _, err := os.Stat(filepath.Join(root, "a.txt")); !os.IsNotExist(err) {
+		t.Fatal("first file still present", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "b.txt")); err != nil || strings.TrimSpace(string(data)) != "two" {
+		t.Fatal("unselected file changed", err)
+	}
+}

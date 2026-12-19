@@ -73,9 +73,14 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	handoffs := 0
 	consultations := 0
 	delegating := false
-	work.Instructions += "\n\nYou are the Main model working inside Mr. Code. Mr. Code controls the locked blueprint, permissions, checks, and completion. Consult a read-only advisor or hand off the current locked task to a Coder when useful or when the owner asks. For a handoff, provide the current task ID and focused instructions. Mr. Code runs the exact locked check when the Coder reports ready. Use actual results before deciding what to do next."
+	work.Instructions += "\n\nYou are the Main model working inside Mr. Code" +
+		"\n- Mr. Code controls the locked blueprint, permissions, checks, and completion." +
+		"\n- Consult a read-only advisor or hand off the current locked task to a Coder when useful or when the owner asks." +
+		"\n- For a handoff, provide the current task ID and focused instructions. Mr. Code runs the exact locked check when the Coder reports ready." +
+		"\n- Use actual results before deciding what to do next."
 	if m.coderModel != "" {
-		work.Instructions += " Use the configured Coder for edits; it keeps what it did in earlier handoffs. In the work you cannot change or delete files or run commands yourself unless you have a tool for it: never say you are doing it, hand it to the Coder."
+		work.Instructions += "\n- Use the configured Coder for edits; it keeps what it did in earlier handoffs." +
+			"\n- In the work you cannot change or delete files or run commands yourself unless you have a tool for it: never say you are doing it, hand it to the Coder."
 	}
 	if len(m.judgeModels) > 0 {
 		work.Instructions += advisorsRule
@@ -258,7 +263,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				// The same steps as Main's tools: the plan's own check runs as
 				// approved with the plan, and a large result is saved, not sent.
 				BeforeTool: role.BeforeTool, AfterTool: role.AfterTool, ToolContext: role.ToolContext, Spill: role.Spill,
-				Instructions: role.Instructions + "\nYou are the Coder. Apply Main's instructions only within the current task. Use file tools for changes. Begin your final reply with READY: when Main can run the acceptance check, or NEEDS_MAIN: followed by a specific obstacle, a file you need opened or a question for the owner: Main decides, and asks the owner when it must. Main runs the locked check."}
+				Instructions: role.Instructions + "\n\nYou are the Coder" +
+					"\n- Apply Main's instructions only within the current task. Use file tools for changes." +
+					"\n- Begin your final reply with READY: when Main can run the acceptance check, or NEEDS_MAIN: followed by a specific obstacle, a file you need opened or a question for the owner: Main decides, and asks the owner when it must." +
+					"\n- Main runs the locked check."}
 			reminded := false
 			coder.CheckResponse = func(reply string) error {
 				if coderReport.MatchString(reply) || reminded {
@@ -394,7 +402,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 
 // advisorsRule is when the owner's advisors are asked: about the whole, at the
 // start and at the end, and in between only when the work needs them.
-const advisorsRule = " The owner set advisors. Mr. Code itself asks them about the whole study, the whole design and the whole plan before the owner sees each one, and about the finished work before it is called finished. In between, ask them (consult_specialist role=advisors) only when you are stuck, such as a check that failed again after a fix, or when the work has to leave what the owner approved. Never ask them about a task that already passed, and never only to confirm."
+const advisorsRule = "\n- The owner set advisors. Mr. Code itself asks them about the whole study, the whole design and the whole plan before the owner sees each one, and about the finished work before it is called finished." +
+	"\n- In between, ask them (consult_specialist role=advisors) only when you are stuck, such as a check that failed again after a fix, or when the work has to leave what the owner approved." +
+	"\n- Never ask them about a task that already passed, and never only to confirm."
 
 // wholeReviewKey carries the advisors' whole review to the tools that put a
 // study, a design or a plan before the owner.
@@ -446,13 +456,20 @@ func wholeReview(what, body, words string) string {
 	}
 	switch what {
 	case "study":
-		return question + "Is this the right understanding of the owner and of the people who will use it? Say which pains or needs are missing, which facts look wrong or old, what a connected service already gives that this would build again, and what must be asked of the owner before anything is designed."
+		return question + "Is this the right understanding of the owner and of the people who will use it?" +
+			"\n- Say which pains or needs are missing, which facts look wrong or old, what a connected service already gives that this would build again, and what must be asked of the owner before anything is designed."
 	case "design":
 		return question + "Would a real person get through this? Say which screen, state, language or person is missing, what will confuse them, and how the owner will be able to see it running."
 	case "plan":
-		return question + "Will following this plan give the owner all they asked for? Say what is missing against the request, the study and the design. Then read every task: does its file list cover its scope and its check, and can its check pass when run from the project's root folder with only the earlier tasks done?"
+		return question + "Will following this plan give the owner all they asked for?" +
+			"\n- Say what is missing against the request, the study and the design." +
+			"\n- Then read every task: does its file list cover its scope and its check, and can its check pass when run from the project's root folder with only the earlier tasks done?"
 	}
-	return question + "The checks all passed. Compare the finished work with what the owner asked for, and with the approved study, design and plan. Read the files and say what is missing, what is wrong, and what nobody has tried. Name only what is real, each with the file or screen, in two groups. First, everything the owner asked for or the approved plan holds that is missing or different in the files, however small, its exact words and texts included: quote the plan's words beside what the file has, and do not take a passing test for it, since a test can be written to match the code. Then, shortly, suggested fixes for what is not in the plan, what would stop, mislead or cost someone using it first. When the first group is empty, say so in one sentence."
+	return question + "The checks all passed. Compare the finished work with what the owner asked for, and with the approved study, design and plan." +
+		"\n- Read the files and say what is missing, what is wrong, and what nobody has tried. Name only what is real, each with the file or screen, in two groups." +
+		"\n- First, everything the owner asked for or the approved plan holds that is missing or different in the files, however small, its exact words and texts included: quote the plan's words beside what the file has, and do not take a passing test for it, since a test can be written to match the code." +
+		"\n- Then, shortly, suggested fixes for what is not in the plan, what would stop, mislead or cost someone using it first." +
+		"\n- When the first group is empty, say so in one sentence."
 }
 
 // ownerWords are the owner's own messages so far, the newest kept whole first.
@@ -483,7 +500,10 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 	}}
 	for i, id := range ids {
 		advisor := &agent.Agent{Provider: main.Provider, Model: id, Tools: withoutTools(m.reviewTools, "ask_owner", "ask_secret"), ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID,
-			Instructions: main.Instructions + "\n\nYou are a read-only advisor to Main (" + label + "), not Main. Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts. Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed. When you would change nothing, say so in one sentence and name the biggest risk left."}
+			Instructions: main.Instructions + "\n\nYou are a read-only advisor to Main (" + label + "), not Main" +
+				"\n- Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts." +
+				"\n- Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed." +
+				"\n- When you would change nothing, say so in one sentence and name the biggest risk left."}
 		observeOrchestraAgent(advisor, main, fmt.Sprintf("%s%d-", prefix, i+1))
 		team.Judges = append(team.Judges, advisor)
 	}

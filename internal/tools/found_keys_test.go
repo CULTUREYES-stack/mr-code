@@ -96,3 +96,19 @@ func TestFoundKeysCanBeShown(t *testing.T) {
 		t.Fatalf("hidden while off: %s", got)
 	}
 }
+
+// A key inside a nested setting, such as a connected tool's own arguments,
+// is put back like one at the top, and numbers keep every digit.
+func TestAFoundKeyInsideANestedSettingIsPutBack(t *testing.T) {
+	h := &heldSecrets{}
+	key := "sk_live_" + strings.Repeat("Ab3", 10)
+	name := strings.Trim(h.hide("STRIPE_SECRET_KEY="+key), "STRIPE_SECRET_KEY=")
+	if !strings.HasPrefix(name, "["+foundPrefix) {
+		t.Fatalf("the key was not held: %q", name)
+	}
+	raw := []byte(`{"server":{"headers":{"Authorization":"Bearer ` + name + `"},"list":["` + name + `"]},"id":12345678901234567890}`)
+	out, err := h.revealArgs(raw)
+	if err != nil || strings.Count(string(out), key) != 2 || !strings.Contains(string(out), "12345678901234567890") {
+		t.Fatalf("nested key not put back: %s %v", out, err)
+	}
+}

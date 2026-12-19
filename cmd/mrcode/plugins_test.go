@@ -239,3 +239,30 @@ func TestAPluginNameCannotLeaveThePluginArea(t *testing.T) {
 		t.Fatal("a folder outside the plugin area was removed")
 	}
 }
+
+// A store entry cannot slip a git option in as its address, ref or commit:
+// nothing runs, nothing is made.
+func TestAPluginSourceCannotRunACommand(t *testing.T) {
+	dir := t.TempDir()
+	made := filepath.Join(dir, "made")
+	market := marketplaceRecord{Name: "m"}
+	for name, source := range map[string]string{
+		"ref":  `{"source":"url","url":"https://example.com/x.git","ref":"--upload-pack=touch ` + made + `"}`,
+		"sha":  `{"source":"url","url":"https://example.com/x.git","sha":"--upload-pack=touch ` + made + `"}`,
+		"dash": `{"source":"git-subdir","url":"--upload-pack=touch ` + made + `"}`,
+	} {
+		_, err := installPlugin(context.Background(), dir, market, marketEntry{Name: "p" + name, Source: json.RawMessage(source)})
+		if err == nil {
+			t.Fatalf("%s: the source was fetched", name)
+		}
+		if _, statErr := os.Stat(made); statErr == nil {
+			t.Fatalf("%s: a command ran: %v", name, err)
+		}
+	}
+	if err := gitFetch(context.Background(), filepath.Join(dir, "nowhere"), "--upload-pack=touch "+made, "", "", filepath.Join(dir, "f")); err == nil || !strings.Contains(err.Error(), "dash") {
+		t.Fatalf("gitFetch took a dash: %v", err)
+	}
+	if _, err := os.Stat(made); err == nil {
+		t.Fatal("a command ran")
+	}
+}

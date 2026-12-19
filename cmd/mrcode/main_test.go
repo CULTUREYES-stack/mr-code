@@ -52,7 +52,7 @@ func TestProvidersOpensActionablePicker(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	view := m.View()
 	if m.modelPickerStage != 1 || !strings.Contains(view, "Choose a provider") ||
-		!strings.Contains(view, "OpenRouter") || strings.Contains(view, "retired") || len(m.blocks) != 0 {
+		!strings.Contains(view, "OpenRouter") || !strings.Contains(view, "Together AI") || strings.Contains(view, "retired") || len(m.blocks) != 0 {
 		t.Fatalf("expected the supported provider picker, got %s", view)
 	}
 }
@@ -271,8 +271,8 @@ func TestStartupUpdateOfferCanBeDeferred(t *testing.T) {
 	updateOS = "darwin"
 	m := testModel()
 	_, cmd := m.Update(updateMsg{tag: "v9.0.0"})
-	if cmd != nil || m.updateVersion != "v9.0.0" || !strings.Contains(m.transcript, "/update to install it") {
-		t.Fatal("startup should show a dismissible update offer without running commands")
+	if cmd != nil || m.updateVersion != "v9.0.0" || strings.Contains(m.transcript, "v9.0.0") || !strings.Contains(m.View(), "Update v9.0.0 · /update") {
+		t.Fatal("startup should offer the update in the footer only, without running commands")
 	}
 	m.runCommand("/update")
 	if m.menu == nil || m.menu.items[1].label != "Later" {
@@ -295,8 +295,11 @@ func TestUpdateNoticeShowsAnInAppAction(t *testing.T) {
 		t.Fatal("the updater must show the next action")
 	}
 	m.Update(updateInstalledMsg{})
-	if !m.updateInstalled || m.updateVersion != "" || !strings.Contains(m.transcript, "start mrcode again") {
+	if !m.updateInstalled || m.updateVersion != "" || !strings.Contains(m.transcript, "/restart") || !strings.Contains(m.View(), "v9.0.0 ready · /restart") {
 		t.Fatal("the updater must show how to restart")
+	}
+	if _, cmd := m.runCommand("/restart"); cmd == nil || !m.restart {
+		t.Fatal("/restart did not close the screen to reopen the new version")
 	}
 }
 
@@ -478,24 +481,84 @@ func TestEditRuleFolderScope(t *testing.T) {
 	}
 }
 
-// On Windows the running program cannot replace itself, so every update offer
-// points to the PowerShell instructions instead of installing.
-func TestWindowsUpdateShowsTheInstructions(t *testing.T) {
+// On Windows the update installs in the session like everywhere else: the
+// running program moves aside and the new one takes its place.
+func TestWindowsUpdateInstallsInTheSession(t *testing.T) {
 	defer func(saved string) { updateOS = saved }(updateOS)
 	updateOS = "windows"
 	m := testModel()
 	m.Update(updateMsg{tag: "v9.0.0"})
-	if !strings.Contains(m.transcript, "/update for installation instructions") {
-		t.Fatalf("the Windows offer does not say where the instructions are: %s", m.transcript)
+	if strings.Contains(m.transcript, "v9.0.0") || !strings.Contains(m.View(), "Update v9.0.0 · /update") {
+		t.Fatalf("the Windows offer is not in the footer: %s", m.transcript)
 	}
-	m.Update(updateMsg{tag: "v9.0.0", requested: true})
-	if !strings.Contains(strings.Join(strings.Fields(ansi.Strip(m.transcript)), ""), installGuide) {
-		t.Fatalf("the Windows notice does not name the guide: %s", m.transcript)
+	if _, cmd := m.runCommand("/update install"); cmd == nil || !m.updateInstalling {
+		t.Fatal("Windows did not install in the session")
 	}
-	if _, cmd := m.runCommand("/update install"); cmd != nil || m.updateInstalling {
-		t.Fatal("Windows tried to replace the running program")
+}
+
+// A busy turn is never cut by a restart.
+func TestRestartWaitsForTheTurn(t *testing.T) {
+	m := testModel()
+	m.busy = true
+	if _, cmd := m.runCommand("/restart"); cmd != nil || m.restart {
+		t.Fatal("/restart closed the screen during a turn")
 	}
-	if _, err := installUpdate(); err == nil || !strings.Contains(err.Error(), installGuide) {
-		t.Fatalf("installUpdate on Windows: %v", err)
+}
+
+// Scrolled up, the owner gets back to the bottom by End with nothing typed,
+// by Ctrl+End, or by clicking the footer's follow-output line.
+func TestScrolledUpTheBottomIsOneKeyOrClickAway(t *testing.T) {
+	m := testModel()
+	for i := 0; i < 80; i++ {
+		m.addBlock("notice", "Line", fmt.Sprintf("line %d", i))
+	}
+	m.refreshTranscript()
+	scrollUp := func() {
+		m.transcriptScrolled = true
+		m.viewport.GotoTop()
+	}
+	atBottom := func(how string) {
+		if m.transcriptScrolled || !m.viewport.AtBottom() {
+			t.Fatalf("%s did not go back to the bottom", how)
+		}
+	}
+
+	scrollUp()
+	m.Update(tea.KeyMsg{Type: tea.KeyEnd})
+	atBottom("End")
+
+	scrollUp()
+	m.input.SetValue("half a sentence")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnd})
+	if !m.transcriptScrolled {
+		t.Fatal("End with typed text must stay in the text")
+	}
+	m.input.SetValue("")
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlEnd})
+	atBottom("Ctrl+End")
+
+	scrollUp()
+	rows := strings.Split(m.View(), "\n")
+	footer := ansi.Strip(rows[m.height-1])
+	x := strings.Index(footer, "Ctrl+L follow output")
+	if x < 0 {
+		t.Fatalf("the footer does not offer to follow output:\n%s", footer)
+	}
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, X: x + 2, Y: m.height - 1})
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, X: x + 2, Y: m.height - 1})
+	atBottom("A click on the footer")
+}
+
+// /restart opens the very chat it closed, or a new one when nothing was
+// saved, with the launch flags of this run and never the last chat by guess.
+func TestRestartReopensTheSameChat(t *testing.T) {
+	launched := []string{"-C", "/old", "-c", "--trusted", "--inline"}
+	got := strings.Join(restartArgs(restartRequest{root: "/p", chat: "session-7"}, launched), " ")
+	if got != "-C /p --chat=session-7 --trusted --inline" {
+		t.Fatalf("restart with a chat: %q", got)
+	}
+	got = strings.Join(restartArgs(restartRequest{root: "/p"}, launched), " ")
+	if got != "-C /p --trusted --inline" {
+		t.Fatalf("restart with no saved chat: %q", got)
 	}
 }

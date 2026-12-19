@@ -202,19 +202,11 @@ func (s *spendMeter) byModel(model string) float64 {
 	return s.models[model]
 }
 
-// perModel lists what each model cost in this chat, the dearest first.
-func (s *spendMeter) perModel() string {
-	if s == nil {
-		return ""
-	}
+// ranked names the models this chat used, the dearest first.
+func (s *spendMeter) ranked() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	names := slices.SortedFunc(maps.Keys(s.models), func(a, b string) int { return cmp.Compare(s.models[b], s.models[a]) })
-	var lines []string
-	for _, name := range names {
-		lines = append(lines, fmt.Sprintf("  %s  %s", money(s.models[name]), name))
-	}
-	return strings.Join(lines, "\n")
+	return slices.SortedFunc(maps.Keys(s.models), func(a, b string) int { return cmp.Compare(s.models[b], s.models[a]) })
 }
 
 // steps is how many whole notice amounts a spend holds.
@@ -395,6 +387,22 @@ func (m *model) spendLine() (string, bool) {
 		return money(m.spend.chatSpent), m.spend.estimated
 	}
 	return "", false
+}
+
+// spendShare is how much of the owner's limit is spent, 0 when none is set.
+func (m *model) spendShare() float64 {
+	if m.spend == nil {
+		return 0
+	}
+	m.spend.mu.Lock()
+	defer m.spend.mu.Unlock()
+	switch {
+	case spendLimitPlan > 0 && m.spend.plan != "":
+		return m.spend.planSpent / float64(spendLimitPlan)
+	case spendLimitChat > 0:
+		return m.spend.chatSpent / float64(spendLimitChat)
+	}
+	return 0
 }
 
 // spendMenu opens after a spending pause: a higher limit continues the

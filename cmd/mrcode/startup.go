@@ -65,7 +65,7 @@ func run(args []string) error {
 		}
 		return err
 	}
-	var sandboxImage, execTask, directory string
+	var sandboxImage, execTask, directory, chatID string
 	// headless is run, -p or exec: the task is the first argument after it
 	// that is not a flag, wherever the flags are and whatever it says.
 	headless := ""
@@ -115,6 +115,9 @@ func run(args []string) error {
 			jsonOut = true
 		case arg == "-c" || arg == "--continue":
 			resume = true
+		case strings.HasPrefix(arg, "--chat="):
+			// /restart reopens the very chat it closed.
+			chatID = arg[7:]
 		case arg == "-C" || arg == "--project":
 			i++
 			if i == len(args) || args[i] == "" {
@@ -244,6 +247,9 @@ func run(args []string) error {
 			return err
 		}
 		m.continueOpened, m.openWaits = !openedWaits, openedWaits
+	} else if chatID != "" {
+		// A chat no longer there starts a new one.
+		_ = m.resume(chatID)
 	} else if resume {
 		if sessionPicker {
 			sessions, err := m.savedSessions()
@@ -594,9 +600,16 @@ func run(args []string) error {
 			tools = append(tools, m.reviewTools.Lookup(spec.Name))
 		}
 		if drafting {
-			work.Instructions += "\n\nNo approved plan has open work. Files change only in work on an approved plan. Read the project with the read-only tools and answer. When the owner's request needs changes, they are planned first." + m.beginRule() + planFormat
+			work.Instructions += "\n\nNo approved plan has open work" +
+				"\n- Files change only in work on an approved plan." +
+				"\n- Read the project with the read-only tools and answer." +
+				"\n- When the owner's request needs changes, they are planned first." + m.beginRule() + planFormat
 		} else {
-			work.Instructions += "\n\nThe open plan's proof now: " + board.Summary() + "\n" + board.Details + "\nFiles change only in work on that plan. When the owner asks, in any words, for its work to start or continue, call start_work. Otherwise read the project with the read-only tools and answer. When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below." + changedIdea + planFormat
+			work.Instructions += "\n\nThe open plan's proof now: " + board.Summary() + "\n" + board.Details +
+				"\n\nThe open plan" +
+				"\n- Files change only in work on that plan." +
+				"\n- When the owner asks, in any words, for its work to start or continue, call start_work. Otherwise read the project with the read-only tools and answer." +
+				"\n- When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below." + changedIdea + planFormat
 		}
 		if work.Tools, err = agent.NewToolRegistry(tools...); err != nil {
 			return err
@@ -737,6 +750,13 @@ func run(args []string) error {
 	_, err = p.Run()
 	if m.cancelTurn != nil {
 		m.cancelTurn()
+	}
+	if err == nil && m.restart {
+		chat := ""
+		if m.sessionPath != "" {
+			chat = strings.TrimSuffix(filepath.Base(m.sessionPath), ".json")
+		}
+		return restartRequest{root: m.root, chat: chat}
 	}
 	if err == nil && m.nextProject != "" {
 		if m.launch {

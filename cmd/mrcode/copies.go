@@ -24,6 +24,18 @@ import (
 // its own chats, plan and undo, and the project's own settings (permission,
 // trust, rules, team, servers). /worktree back brings its changes in.
 
+// gitVerb is a git call's subcommand, after any -c settings.
+func gitVerb(args []string) string {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-c" {
+			i++
+			continue
+		}
+		return args[i]
+	}
+	return ""
+}
+
 // runGit runs git in dir, apart from the terminal, for at most a minute.
 func gitIn(ctx context.Context, dir string, stdin []byte, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -31,6 +43,11 @@ func gitIn(ctx context.Context, dir string, stdin []byte, args ...string) (strin
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = tools.CommandEnv(os.Environ())
+	// Reading a diff runs the folder's filters: in the sandbox, like Mr.
+	// Code's other git reads. Making the copy writes outside the project.
+	if gitVerb(args) == "diff" {
+		tools.ProtectGit(ctx, nil, dir, cmd)
+	}
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -119,7 +136,7 @@ func makeCopy(ctx context.Context, root, box string) (string, error) {
 		_, _ = gitIn(ctx, root, nil, "worktree", "remove", "--force", dir)
 		return "", err
 	}
-	if diff, err := gitIn(ctx, root, nil, "diff", "HEAD", "--binary"); err != nil {
+	if diff, err := gitIn(ctx, root, nil, "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "HEAD", "--binary"); err != nil {
 		return undo(err)
 	} else if diff != "" {
 		if _, err := gitIn(ctx, dir, []byte(diff), "apply", "--binary", "--whitespace=nowarn"); err != nil {

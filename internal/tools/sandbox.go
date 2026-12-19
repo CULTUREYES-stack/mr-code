@@ -84,7 +84,12 @@ var secretPlaces = append([]string{".ssh", ".gnupg", ".aws", ".azure", ".kube", 
 	// Package registry tokens, the cargo home and its tokens, shell history.
 	".npmrc", ".pypirc", ".gem/credentials", ".cargo/credentials", ".cargo/credentials.toml", ".pgpass", ".bash_history", ".zsh_history", ".local/share/fish/fish_history",
 	// Browsers' profiles hold their cookies and sign-ins.
-	".mozilla", "Library/Application Support/Firefox", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", "Library/Cookies"}, browserPlace()...)
+	".mozilla", "Library/Application Support/Firefox", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", "Library/Cookies",
+	"Library/Application Support/Google/Chrome", "Library/Application Support/Microsoft Edge", "Library/Application Support/BraveSoftware", "Library/Application Support/Chromium", "Library/Application Support/Arc", "Library/Safari",
+	// Other agents' sign-ins, model and vault tokens, password managers, and
+	// the shell files where keys are often exported.
+	".codex/auth.json", ".claude/.credentials.json", ".config/github-copilot", ".cache/huggingface/token", ".huggingface/token", ".vault-token", ".config/op",
+	".zshrc", ".zshenv", ".zprofile", ".bashrc", ".bash_profile"}, browserPlace()...)
 
 // browserHome holds the profiles of Mr. Code's own browser: the sites the
 // owner signed in to there.

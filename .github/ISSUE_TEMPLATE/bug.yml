@@ -1,0 +1,39 @@
+name: Bug
+description: Something does not work as the user guide says.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Leave out API keys, code you cannot share, and private tool output.
+  - type: input
+    id: version
+    attributes:
+      label: Mr. Code version
+      description: What `mrcode --version` prints.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [macOS, Linux, Windows]
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Provider and model
+      placeholder: OpenRouter, qwen/qwen4-35b-a3b
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did
+      description: Step by step.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What you expected, and what happened
+    validations:
+      required: true

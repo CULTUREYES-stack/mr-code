@@ -368,6 +368,11 @@ func TestAShellInTheBackgroundCanBeAnswered(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.CloseShells()
+	first, err := p.shellOutput(t.Context(), json.RawMessage(`{"id":123}`))
+	second, secondErr := p.shellOutput(t.Context(), json.RawMessage(`{"id":456}`))
+	if err != nil || secondErr != nil || !first.IsError || !second.IsError || first.Content != second.Content {
+		t.Fatal("missing shell IDs should report the same problem", first, second, err, secondErr)
+	}
 	if _, err := p.runCommand(context.Background(), json.RawMessage(`{"command":"printf 'Ok to proceed? '; read answer; echo \"got $answer\"","background":true}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -432,10 +437,10 @@ func TestUndoCoversACommandThatEndedInTheBackground(t *testing.T) {
 			break
 		}
 	}
-	if !strings.Contains(preview, "Files it puts back: out.txt\n") {
+	if !strings.Contains(preview, "1. \"out.txt\"\n") {
 		t.Fatalf("the command's step: %s", preview)
 	}
-	if _, err := p.Rewind(false, confirm); err != nil {
+	if _, err := p.Rewind(false, confirm+".1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "out.txt")); err == nil {

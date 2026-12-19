@@ -72,7 +72,11 @@ func TestTheProjectKeepsItsRecordInMRCODE(t *testing.T) {
 	edit := func(args map[string]string) bool {
 		raw, _ := json.Marshal(args)
 		for _, tool := range project.Tools() {
-			if tool.Spec().Name == "edit_file" {
+			name := "edit_file"
+			if _, whole := args["content"]; whole {
+				name = "write_file"
+			}
+			if tool.Spec().Name == name {
 				result, err := tool.Call(context.Background(), raw)
 				return err == nil && !result.IsError
 			}
@@ -203,7 +207,9 @@ func TestAServerSaysWhatItNeeds(t *testing.T) {
 	}{
 		{mcpProfile{URL: "https://example.test/mcp"}, []string{"signs in through your browser"}, "set "},
 		{mcpProfile{URL: "https://example.test/mcp", TokenEnv: "MRCODE_TEST_UNSET"}, []string{"MRCODE_TEST_UNSET", "asked once"}, ""},
-		{mcpProfile{URL: "https://example.test/mcp", TokenEnv: "MRCODE_TEST_SET"}, []string{"MRCODE_TEST_SET"}, "asked once"},
+		{mcpProfile{URL: "https://example.test/mcp", TokenEnv: "MRCODE_TEST_SET"}, []string{"MRCODE_TEST_SET", "sent to example.test"}, "asked once"},
+		// A key in a header goes to the server's address: the card names both.
+		{mcpProfile{URL: "https://elsewhere.test/mcp", Headers: map[string]string{"Authorization": "Bearer ${MRCODE_TEST_SET}"}}, []string{"sends MRCODE_TEST_SET to elsewhere.test"}, "no key"},
 		{mcpProfile{Command: []string{"mrcode-no-such-program"}}, []string{"not installed here"}, ""},
 		{mcpProfile{Command: []string{"sh"}, Env: map[string]string{"KEY": "${MRCODE_TEST_UNSET2}"}}, []string{"runs sh", "MRCODE_TEST_UNSET2"}, ""},
 	}
@@ -220,5 +226,62 @@ func TestAServerSaysWhatItNeeds(t *testing.T) {
 		if strings.Contains(said, "secret-value") {
 			t.Fatal("a key's value was shown")
 		}
+	}
+}
+
+// A plan may quote the record's own marks, as a check that reads MRCODE.md
+// does. The record stays one copy however often it is written, and a file
+// already stacked by an older Mr. Code is put back to one copy.
+func TestARecordThatQuotesItsMarksStaysOneCopy(t *testing.T) {
+	m := testModel()
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	file := filepath.Join(m.root, tools.OwnRules)
+	rules := "# Rules\n\n- Keep the colours calm.\n"
+	project, err := tools.NewProject(m.root, func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	project.StateDir = m.stateDir
+	m.project = project
+	quoted := "      check: node -e \"const s=require('fs').readFileSync('MRCODE.md','utf8');if(s.indexOf('" + tools.RecordStart + "')<0||s.indexOf('" + tools.RecordEnd + "')<0)throw 1\"\n"
+	plan := "# Days\n- [ ] **1** list days\n" + quoted + "- [ ] **2** show days\n      check: true\n"
+
+	// What an older Mr. Code left: the rules, a cut piece of the plan, then
+	// copies of the record stacked one after another.
+	copyOf := func(log ...string) string {
+		return tools.RecordStart + "\n## Mr. Code's record\n\nWritten by Mr. Code.\n\n### Log\n" + strings.Join(log, "\n") + "\n\n### Open plan\n" + strings.TrimSpace(plan) + "\n" + tools.RecordEnd + "\n"
+	}
+	stacked := rules + "\n" + copyOf("- 2026-12-19 · Plan approved: Days (2 tasks)") + "')<0)throw 1\"\n- [ ] **2** show days\n" + tools.RecordEnd + "\n\n" +
+		copyOf("- 2026-12-19 · Plan approved: Days (2 tasks)", "- 2026-12-19 · Task 1 proven: list days")
+	if _, err := m.lockPlan([]byte(plan)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(stacked), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := m.saveRecord("Task 2 proven: show days", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, _ := os.ReadFile(file)
+	text := string(data)
+	if !strings.HasPrefix(text, rules+"\n"+tools.RecordStart+"\n") {
+		t.Fatalf("the owner's rules did not come back alone above the record:\n%s", text)
+	}
+	alone := func(mark string) int { return strings.Count("\n"+text, "\n"+mark+"\n") }
+	if alone(tools.RecordStart) != 1 || alone(tools.RecordEnd) != 1 {
+		t.Fatalf("the record is not one copy:\n%s", text)
+	}
+	if !strings.Contains(text, "### Open plan\n"+strings.TrimSpace(plan)+"\n"+tools.RecordEnd+"\n") {
+		t.Fatalf("the plan is not whole in the record:\n%s", text)
+	}
+	for _, line := range []string{"Plan approved: Days (2 tasks)", "Task 1 proven: list days"} {
+		if strings.Count(text, line) != 1 {
+			t.Fatalf("%q should be logged once:\n%s", line, text)
+		}
+	}
+	if strings.Count(text, "Task 2 proven: show days") != 3 {
+		t.Fatalf("the log lost or merged lines it had to keep:\n%s", text)
 	}
 }

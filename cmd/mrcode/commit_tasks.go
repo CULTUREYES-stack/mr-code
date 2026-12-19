@@ -63,6 +63,7 @@ func (m *model) commitTask(ctx context.Context, plan spec.Spec, task spec.Task, 
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = m.root
 		cmd.Env = tools.CommandEnv(os.Environ())
+		tools.ProtectGit(ctx, m.project, m.root, cmd)
 		var out bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &out
 		tools.Detach(cmd)

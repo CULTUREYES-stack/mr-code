@@ -2,6 +2,8 @@ package main
 
 import (
 	"os/exec"
+
+	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"testing"
 )
@@ -16,15 +18,15 @@ func TestStateTellsTheTruth(t *testing.T) {
 		cmd.Dir = m.root
 		_ = cmd.Run()
 	}
-	report := m.stateReport()
-	if !strings.Contains(report, "branch") || !strings.Contains(report, "commit") {
+	report := ansi.Strip(m.stateText())
+	if !strings.Contains(report, "Branch") || !strings.Contains(report, "Commit") {
 		t.Fatalf("the state does not name the commit:\n%s", report)
 	}
 	// A repo with no upstream says so; it does not claim to be pushed.
-	if !strings.Contains(report, "pushed") {
+	if !strings.Contains(report, "Pushed") {
 		t.Fatalf("the state does not say whether it is pushed:\n%s", report)
 	}
-	if strings.Contains(report, "pushed     pushed") {
+	if strings.Contains(report, "✓ pushed") {
 		t.Fatalf("a repo with no upstream was called pushed:\n%s", report)
 	}
 }
@@ -34,7 +36,7 @@ func TestStateTellsTheTruth(t *testing.T) {
 func TestStateAdmitsWhatItCannotKnow(t *testing.T) {
 	m := testModel()
 	m.root, m.stateDir = t.TempDir(), t.TempDir()
-	report := m.stateReport()
+	report := ansi.Strip(m.stateText())
 	if !strings.Contains(report, "not a git repository") {
 		t.Fatalf("a folder with no git was not reported honestly:\n%s", report)
 	}

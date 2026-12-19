@@ -140,14 +140,31 @@ func IsRecordFile(rel string) bool {
 
 // SplitRecord parts MRCODE.md into the owner's rules and Mr. Code's record.
 func SplitRecord(text string) (rules, record string) {
-	start := strings.Index(text, RecordStart)
+	// A mark counts only on a line of its own: a plan or a rule may quote it.
+	start, end := -1, -1
+	for at := 0; at < len(text); {
+		line := text[at:]
+		next := len(text)
+		if cut := strings.IndexByte(line, '\n'); cut >= 0 {
+			line, next = line[:cut], at+cut+1
+		}
+		switch strings.TrimSpace(line) {
+		case RecordStart:
+			if start < 0 {
+				start = at
+			}
+		case RecordEnd:
+			if start >= 0 {
+				end = at + len(strings.TrimRight(line, "\r"))
+			}
+		}
+		at = next
+	}
 	if start < 0 {
 		return text, ""
 	}
-	end := strings.Index(text[start:], RecordEnd)
 	if end < 0 {
 		return text[:start], text[start:]
 	}
-	end += start + len(RecordEnd)
 	return text[:start] + strings.TrimPrefix(text[end:], "\n"), text[start:end]
 }

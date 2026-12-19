@@ -285,3 +285,28 @@ func TestTheOwnerIsOfferedTheExtensionOnce(t *testing.T) {
 		t.Fatalf("asked again in the same session: %q %s", asked, problem)
 	}
 }
+
+// A frame that claims more than the browser ever sends is refused before any
+// room is taken for it, and the helper's folder is this user's alone even when
+// it was made before with a looser mode.
+func TestTheHelperRefusesAnOversizedFrameAndKeepsItsFolderPrivate(t *testing.T) {
+	if _, err := readFrame(strings.NewReader("\xff\xff\xff\xff")); err == nil || !strings.Contains(err.Error(), "larger than the browser sends") {
+		t.Fatalf("an oversized frame was taken: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	folder := filepath.Join(t.TempDir(), "hosts")
+	if err := os.Mkdir(folder, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(folder, 0o777)
+	_ = serveHost("chrome-extension://"+extensionIDs[0]+"/", strings.NewReader(""), io.Discard, folder)
+	info, err := os.Stat(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("the helper's folder is %v", info.Mode().Perm())
+	}
+}

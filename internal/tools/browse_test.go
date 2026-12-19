@@ -243,3 +243,11 @@ func TestACommandLeavesTheSandboxWithTheOwnersYes(t *testing.T) {
 		t.Fatal(said)
 	}
 }
+
+// Every project opens his browser on the same profile, so a sign-in holds in all.
+func TestEveryProjectSharesHisBrowserProfile(t *testing.T) {
+	one, two := &Project{Root: t.TempDir()}, &Project{Root: t.TempDir()}
+	if one.browserProfile() != two.browserProfile() || one.browserProfile() == "" {
+		t.Fatalf("%q and %q", one.browserProfile(), two.browserProfile())
+	}
+}

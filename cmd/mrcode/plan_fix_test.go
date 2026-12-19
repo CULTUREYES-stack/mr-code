@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -51,7 +52,7 @@ func proposeFor(t *testing.T, m *model, plan, why string) agent.ToolResult {
 	return result
 }
 
-// Mr. Code mends its own check or file list alone, the owner is told, and the
+// Mr. Code mends its own check alone, the owner is told, and the
 // other tasks keep their proof; everything else waits for the owner.
 func TestOnlyWhatTheOwnerGetsNeedsTheirYes(t *testing.T) {
 	m, root := workerModel(t, fullPlan(twoTasks))
@@ -65,8 +66,7 @@ func TestOnlyWhatTheOwnerGetsNeedsTheirYes(t *testing.T) {
 	if passed, out, err := m.checkTask(context.Background(), plan, plan.Tasks[0], "mrcode"); err != nil || !passed {
 		t.Fatalf("%s %v", out, err)
 	}
-	mended := strings.Replace(fullPlan(twoTasks), "touches: b.txt", "touches: b.txt, docs/b.md", 1)
-	mended = strings.Replace(mended, "check: git hash-object b.txt", "check: git hash-object b.txt docs/b.md", 1)
+	mended := strings.Replace(fullPlan(twoTasks), "check: git hash-object b.txt", "check: git hash-object -- b.txt", 1)
 	result := proposeFor(t, m, mended, "")
 	if result.IsError || !strings.Contains(result.Content, "needs no approval") {
 		t.Fatalf("%+v", result)
@@ -74,7 +74,7 @@ func TestOnlyWhatTheOwnerGetsNeedsTheirYes(t *testing.T) {
 	if _, waiting := m.waitingDraft(); waiting {
 		t.Fatal("a correction of the plan's own check opened the card")
 	}
-	if now := m.readSpec(); now.ID != plan.ID || now.Tasks[1].Check != "git hash-object b.txt docs/b.md" || !now.Tasks[1].AllowsPath("docs/b.md") {
+	if now := m.readSpec(); now.ID != plan.ID || now.Tasks[1].Check != "git hash-object -- b.txt" || now.Tasks[1].AllowsPath("docs/b.md") {
 		t.Fatalf("the open plan was not mended: %+v", now.Tasks[1])
 	}
 	if len(said) == 0 || !strings.Contains(strings.Join(said, "\n"), "was `git hash-object b.txt` and is now") {
@@ -89,10 +89,10 @@ func TestOnlyWhatTheOwnerGetsNeedsTheirYes(t *testing.T) {
 		"a requirement": strings.Replace(mended, "The work is done as asked.", "Half the work is done.", 1),
 		"a scope":       strings.Replace(mended, "the second note", "no note", 1),
 		"a task less":   mended[:strings.Index(mended, "- [ ] **2**")],
-		"everything":    strings.Replace(mended, "touches: b.txt,", "touches: ., b.txt,", 1),
-		"a whole area":  strings.Replace(mended, "touches: b.txt,", "touches: src, b.txt,", 1),
-		"a rules file":  strings.Replace(mended, "touches: b.txt,", "touches: AGENTS.md, b.txt,", 1),
-		"a file taken":  strings.Replace(mended, "touches: b.txt, docs/b.md", "touches: b.txt", 1),
+		"everything":    strings.Replace(mended, "touches: b.txt", "touches: ., b.txt", 1),
+		"a whole area":  strings.Replace(mended, "touches: b.txt", "touches: src, b.txt", 1),
+		"a rules file":  strings.Replace(mended, "touches: b.txt", "touches: AGENTS.md, b.txt", 1),
+		"a file taken":  strings.Replace(mended, "touches: b.txt", "touches: other.txt", 1),
 	} {
 		if _, _, ok := ownCorrection(mended, changed); ok {
 			t.Errorf("%s was changed without the owner", name)
@@ -316,27 +316,53 @@ func TestPlanHintsLookInsideTheAppTheCheckRunsIn(t *testing.T) {
 	}
 }
 
-// A file a command changed outside the task counts again once the plan's own
-// correction gives it to the task; any other such file stays named.
-func TestAMendedPlanSettlesTheFileItAdds(t *testing.T) {
-	m, root := workerModel(t, fullPlan(twoTasks))
-	ctx := context.Background()
-	m.sessionPath = filepath.Join(m.stateDir, "session-x.json")
-	for _, name := range []string{"shared.txt", "other.txt"} {
-		if err := os.WriteFile(filepath.Join(root, name), []byte("changed"), 0o600); err != nil {
-			t.Fatal(err)
+// A revision may not silently add a file or a whole subtree.
+func TestPlanExpansionWaitsForApproval(t *testing.T) {
+	for _, path := range []string{"shared.txt", "docs/guide"} {
+		m, _ := workerModel(t, fullPlan(twoTasks))
+		m.sessionPath = filepath.Join(m.stateDir, "session-x.json")
+		revised := strings.Replace(fullPlan(twoTasks), "touches: a.txt", "touches: a.txt, "+path, 1)
+		if result := proposeFor(t, m, revised, "Also update the guide."); result.IsError {
+			t.Fatal(result)
+		}
+		if _, waiting := m.waitingDraft(); !waiting || m.readSpec().Tasks[0].AllowsPath(path+"/other.txt") || m.readSpec().Tasks[0].AllowsPath(path) {
+			t.Fatalf("%s added without approval", path)
 		}
 	}
-	outside := m.outsidePath(m.readSpec().ID)
-	if err := m.noteOutside(outside, map[string]string{}, []string{"shared.txt", "other.txt"}); err != nil {
+}
+
+// A check Mr. Code wrote itself was never approved by the owner: it runs as
+// any command does, by the owner's permission level, and asks at theirs.
+func TestAMendedCheckGoesByTheOwnersLevel(t *testing.T) {
+	one := fullPlan("- [ ] **1** Note a\n  touches: a.txt\n  scope: the first note\n  check: git hash-object missing.txt\n")
+	m, _ := workerModel(t, one)
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	var asked []string
+	m.project.ApproveCommand = func(_ context.Context, _, detail string) (bool, error) {
+		asked = append(asked, detail)
+		return true, nil
+	}
+	registry, _ := agent.NewToolRegistry(append(m.project.Tools(), m.proposePlanTool(func(int) {}))...)
+	mended, _ := json.Marshal(map[string]string{"plan": strings.Replace(one, "missing.txt", "a.txt", 1)})
+	p := &scriptProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{ID: "w", Name: "write_file", Arguments: []byte(`{"path":"a.txt","content":"a"}`)}}}},
+		{{TextDelta: "Done."}},
+		{{ToolCalls: []provider.ToolCall{{ID: "p", Name: "propose_plan", Arguments: mended}}}},
+		{{TextDelta: "The check is mended."}},
+		{{TextDelta: "The note is written."}},
+	}}
+	work := agent.Agent{Provider: p, Tools: registry}
+	m.drivePlan(&work, m.readSpec())
+	if _, err := work.RunTurn(context.Background(), nil, "write it"); err != nil {
 		t.Fatal(err)
 	}
-	mended := strings.Replace(fullPlan(twoTasks), "touches: a.txt", "touches: a.txt, shared.txt", 1)
-	if result := proposeFor(t, m, mended, ""); result.IsError || !strings.Contains(result.Content, "is mended") {
-		t.Fatalf("the plan was not mended: %+v", result)
+	if !m.mendedCheck(m.readSpec().ID, "git hash-object a.txt") || m.mendedCheck(m.readSpec().ID, "git hash-object missing.txt") {
+		t.Fatal("the mended check was not kept apart")
 	}
-	still, err := m.stillOutside(ctx, m.readSpec().ID, nil)
-	if err != nil || len(still) != 1 || still[0] != "other.txt" {
-		t.Fatalf("still outside: %v %v, want only other.txt", still, err)
+	if !slices.ContainsFunc(asked, func(detail string) bool { return strings.Contains(detail, "git hash-object a.txt") }) {
+		t.Fatalf("the mended check ran without the owner's level: %q", asked)
+	}
+	if slices.ContainsFunc(asked, func(detail string) bool { return strings.Contains(detail, "git hash-object missing.txt") }) {
+		t.Fatalf("the approved check asked again: %q", asked)
 	}
 }

@@ -270,3 +270,22 @@ func TestAKeyIsTypedUnseen(t *testing.T) {
 		}
 	}
 }
+
+// With a card open, the wheel over the chat scrolls the chat, so what led to
+// the question can be read; over the card it still pages the card.
+func TestTheWheelOverTheChatScrollsTheChatUnderACard(t *testing.T) {
+	m := testModel()
+	m.width, m.height = 90, 40
+	m.addBlock("assistant", "Mr. Code", "why I ask\n"+strings.Repeat("more lines\n", 60))
+	m.pending = &approvalMsg{prompt: "run command\nCommand: go test", answer: make(chan bool, 1), tool: "run command"}
+	_ = m.View()
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Y: m.headerRows() + 1})
+	if !m.transcriptScrolled || m.pending == nil {
+		t.Fatal("the wheel over the chat did not scroll the chat")
+	}
+	m.transcriptScrolled = false
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Y: m.height - 2})
+	if m.transcriptScrolled {
+		t.Fatal("the wheel over the card scrolled the chat")
+	}
+}

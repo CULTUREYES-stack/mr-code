@@ -67,7 +67,7 @@ func TestCheckpointUndoesACommand(t *testing.T) {
 			t.Fatalf("git=%t preview: %v\n%s", withGit, err, preview)
 		}
 		_, id, _ := p.RewindPreview(false)
-		if _, err := p.Rewind(false, id); err != nil {
+		if _, err := p.Rewind(false, id+".all"); err != nil {
 			t.Fatal(err)
 		}
 		if readText(t, p, "main.py") != "print(1)\n" || readText(t, p, "lib/util.py") != "x = 1\n" || readText(t, p, "gen/new.py") != "<missing>" {
@@ -98,7 +98,7 @@ func TestCheckpointLeavesHandEdits(t *testing.T) {
 	if !strings.Contains(preview, "Changed by hand since, left as they are: main.py") {
 		t.Fatalf("preview: %s", preview)
 	}
-	if _, err := p.Rewind(false, id); err != nil {
+	if _, err := p.Rewind(false, id+".all"); err != nil {
 		t.Fatal(err)
 	}
 	if readText(t, p, "main.py") != "mine\n" || readText(t, p, "lib/util.py") != "x = 1\n" {
@@ -195,7 +195,7 @@ func undoID(t *testing.T, p *Project, redo bool) string {
 	if !ok {
 		t.Fatalf("no step offered: %s", preview)
 	}
-	return strings.Fields(after)[0]
+	return strings.Fields(after)[0] + ".all"
 }
 
 // changeFiles records one step that changes files, without a shell.
@@ -569,7 +569,7 @@ func TestUndoLeavesFilesItNeverHeld(t *testing.T) {
 		if _, notes, _ := strings.Cut(preview, "Not covered: "); !strings.Contains(notes, c.file) {
 			t.Errorf("%s: the preview does not name it: %.600s", name, preview)
 		}
-		if result, err := p.Rewind(false, id); err != nil || !strings.Contains(result, c.file) {
+		if result, err := p.Rewind(false, id+".all"); err != nil || !strings.Contains(result, c.file) {
 			t.Errorf("%s: undo: %q %v", name, result, err)
 		}
 		if got := readText(t, p, c.file); got != want {
@@ -585,5 +585,79 @@ func TestUndoLeavesFilesItNeverHeld(t *testing.T) {
 		if readText(t, p, c.file) != want || readText(t, p, "empty/new.txt") != "new\n" {
 			t.Errorf("%s: redo did not put the step again", name)
 		}
+	}
+}
+
+func TestUndoBindsThePreviewAndSelection(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		p := checkpointProject(t, false)
+		ctx := t.Context()
+		start, err := p.beginStep(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		putText(t, p, "notes.txt", "my notes")
+		putText(t, p, "main.py", "changed")
+		if late {
+			err = p.keepLateStep(ctx, "command: build", start)
+		} else {
+			err = p.keepStep(ctx, "command: build", start.before, start.modes, start.unheld)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		putText(t, p, "notes.txt", "newer notes")
+		_, stale, err := p.RewindPreview(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		putText(t, p, "notes.txt", "my notes")
+		if _, err = p.Rewind(false, stale+".all"); err == nil || readText(t, p, "main.py") != "changed" {
+			t.Fatal("a file rejoined after preview")
+		}
+		var choices []string
+		_, id, err := p.RewindPreview(false, &choices)
+		if err != nil || len(choices) != 2 || choices[0] != "main.py" {
+			t.Fatal(choices, err)
+		}
+		if _, err = p.Rewind(false, id); err == nil {
+			t.Fatal("no file chosen")
+		}
+		if _, err = p.Rewind(false, id+".1"); err != nil || readText(t, p, "main.py") != "print(1)\n" || readText(t, p, "notes.txt") != "my notes" {
+			t.Fatal("wrong selection", err)
+		}
+		preview, redo, err := p.RewindPreview(true)
+		if err != nil || strings.Contains(preview, "notes.txt") {
+			t.Fatal(preview, err)
+		}
+		if _, err = p.Rewind(true, redo); err != nil || readText(t, p, "main.py") != "changed" {
+			t.Fatal("redo", err)
+		}
+	}
+}
+
+func TestUndoKeepsCRLFAndNamesUncoveredEdits(t *testing.T) {
+	p := checkpointProject(t, false)
+	putText(t, p, ".gitattributes", "*.txt text eol=crlf\n")
+	putText(t, p, "a.txt", "before\r\n")
+	putText(t, p, ".gitignore", "local.txt\n")
+	if _, err := p.edit(t.Context(), []byte(`{"path":"a.txt","old":"before","new":"after"}`)); err != nil {
+		t.Fatal(err)
+	}
+	var card string
+	p.ApproveCommand = func(_ context.Context, _, detail string) (bool, error) { card = detail; return true, nil }
+	r, err := p.edit(t.Context(), []byte(`{"path":"local.txt","content":"local"}`))
+	if err != nil || r.IsError || !strings.Contains(card, UncoveredEdit) || !strings.Contains(r.Content, UncoveredEdit) {
+		t.Fatal(card, r, err)
+	}
+	preview, id, err := p.RewindPreview(false)
+	if err != nil || !strings.Contains(preview, "local.txt was not covered") || !strings.Contains(preview, "earlier step") {
+		t.Fatal(preview, err)
+	}
+	if _, err := p.Rewind(false, id); err != nil || readText(t, p, "a.txt") != "before\r\n" || readText(t, p, "local.txt") != "local" {
+		t.Fatal(preview, err)
+	}
+	if _, err := p.Rewind(true, undoID(t, p, true)); err != nil || readText(t, p, "a.txt") != "after\r\n" {
+		t.Fatal("redo", err)
 	}
 }

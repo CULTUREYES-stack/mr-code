@@ -82,7 +82,7 @@ const plannedFileAction = "Change a planned file"
 // the open plan builds changes in conversation only with the owner's yes,
 // once a turn.
 func (m *model) askForPlanned(work *agent.Agent, plan spec.Spec) {
-	accepted := false
+	accepted := map[string]bool{}
 	before := work.BeforeTool
 	work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
 		if before != nil {
@@ -90,7 +90,7 @@ func (m *model) askForPlanned(work *agent.Agent, plan spec.Spec) {
 				return err
 			}
 		}
-		if accepted || call.Name != "write_file" && call.Name != "edit_file" {
+		if call.Name != "write_file" && call.Name != "edit_file" {
 			return nil
 		}
 		var a struct{ Path string }
@@ -100,6 +100,9 @@ func (m *model) askForPlanned(work *agent.Agent, plan spec.Spec) {
 		path := filepath.ToSlash(filepath.Clean(a.Path))
 		if rel, err := filepath.Rel(m.root, a.Path); err == nil && filepath.IsAbs(a.Path) {
 			path = filepath.ToSlash(rel)
+		}
+		if accepted[path] {
+			return nil
 		}
 		board, err := m.evaluateSpec(ctx, plan)
 		if err != nil || !board.Pending {
@@ -116,7 +119,7 @@ func (m *model) askForPlanned(work *agent.Agent, plan spec.Spec) {
 			if !ok {
 				return fmt.Errorf("the owner keeps %s for task %s of the open plan; call start_work to build it there", path, task.ID)
 			}
-			accepted = true
+			accepted[path] = true
 			return nil
 		}
 		return nil

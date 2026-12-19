@@ -1,0 +1,14 @@
+name: Idea
+description: Something Mr. Code could do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What you want to do
+    validations:
+      required: true
+  - type: textarea
+    id: help
+    attributes:
+      label: How it would help

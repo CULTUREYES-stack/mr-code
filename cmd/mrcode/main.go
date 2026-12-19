@@ -244,7 +244,7 @@ type slashCommand struct{ Name, Description string }
 type boardMsg struct{ board taskBoard }
 
 var slashCommands = []slashCommand{
-	{"state", "Where this project stands: commit, pushed, changes, progress"},
+	{"state", "Card: where this project stands, its commit, changes and progress"},
 	{"start", "Where you are and the one next step: model, plan, work"},
 	{"stop", "Stop the work or the turn that is running"},
 	{"open", "Show a long paste that was folded into one line"},
@@ -256,14 +256,15 @@ var slashCommands = []slashCommand{
 	{"resume", "Choose a saved conversation, or use /resume latest"},
 	{"connect", "Set up a model provider or custom endpoint"},
 	{"remember", "Keep the current key for every project (done on connect)"},
-	{"status", "Show the API connection and installed version"},
-	{"usage", "Show model token use and reported cost"},
+	{"status", "Card: the connection, models and installed version"},
+	{"usage", "Card: what each model cost and the tokens used"},
 	{"context", "The workspace, the model, and what each MCP server and skill takes"},
 	{"project", "Open another project you worked on, or any folder"},
 	{"permissions", "Choose what Mr. Code may do without asking in this session"},
 	{"trust", "Trust this project or not: its instruction files, hooks and skills"},
 	{"model", "Browse provider models or set a review model"},
-	{"update", "Check for an update and show how to install it"},
+	{"update", "Check for an update and install it while you work"},
+	{"restart", "Open Mr. Code again, on the installed version, with this chat"},
 	{"lock", "Lock the project blueprint"},
 	{"unlock", "Unlock the project blueprint"},
 	{"close", "Close the plan once you judged the tasks Mr. Code cannot check"},
@@ -391,9 +392,13 @@ type model struct {
 	client                   *openai.Client
 	apiStatus, updateVersion string
 	updateInstalled          bool
-	updateInstalling         bool
-	checking                 bool
-	connectionStep           int
+	// updateReady names the version installed while this one runs.
+	updateReady string
+	// restart reopens Mr. Code on this chat once the screen closes.
+	restart, restartWarned bool
+	updateInstalling       bool
+	checking               bool
+	connectionStep         int
 	// backups is shared by every role's connection; backupList is the
 	// owner's order. While one is added from another provider, backupFrom
 	// and backupModels are that provider and its list.
@@ -535,9 +540,11 @@ type model struct {
 	commandsUsed map[string]int
 	vimPending   string
 	// footerBranch is the git branch the footer shows, when chosen.
-	footerBranch    string
-	orchestraRole   string
-	orchestraModel  string
+	footerBranch   string
+	orchestraRole  string
+	orchestraModel string
+	// checkStarted is when the task's locked check began, while it runs.
+	checkStarted    time.Time
 	turnStopped     bool
 	blocks          []transcriptBlock
 	commandMatches  []slashCommand
@@ -568,6 +575,15 @@ type projectSwitch struct {
 
 func (p projectSwitch) Error() string { return "open project " + p.path }
 
+// restartRequest opens the installed version on the same project and chat.
+type restartRequest struct{ root, chat string }
+
+func (r restartRequest) Error() string { return "restart in " + r.root }
+
+// startedAs is the program file this run was started from, before an update
+// could move it aside.
+var startedAs, _ = os.Executable()
+
 func main() {
 	// The browser starts Mr. Code as its extension's helper.
 	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "chrome-extension://") {
@@ -577,6 +593,10 @@ func main() {
 		return
 	}
 	args := os.Args
+	// The version an update on Windows moved aside goes once it no longer runs.
+	if updateOS == "windows" {
+		_ = os.Remove(startedAs + ".old")
+	}
 	settingsNote = loadSettings()
 	loadFoundKeys()
 	loadCommitTasks()
@@ -585,6 +605,10 @@ func main() {
 	for {
 		err := run(args)
 		var next projectSwitch
+		var again restartRequest
+		if errors.As(err, &again) {
+			os.Exit(reopen(again))
+		}
 		if errors.As(err, &next) {
 			args = append([]string{os.Args[0], "-C", next.path}, launchFlags(os.Args[1:])...)
 			if next.resume {
@@ -660,16 +684,16 @@ func (m *model) welcome() string {
 		rows = append(rows, "  This is your home folder. Say which project you mean, or name a new one, and Mr. Code opens it.")
 	}
 	if _, _, record, open := m.openPlan(); open && !m.launch {
-		rows = append(rows, "", "  An approved plan is open: "+accentStyle.Render(record.Name)+". "+accentStyle.Render("/work")+" or just ask, and the work continues.")
+		rows = append(rows, "", "  An approved plan is open: "+accentStyle.Render(record.Name)+". "+toolStyle.Render("/work")+" or just ask, and the work continues.")
 	} else if sessions, err := m.savedSessions(); err == nil && len(sessions) > 0 && m.sessionPath == "" && !m.launch {
 		// A plan drafted in the last conversation is not lost by a fresh start.
 		last := &model{root: m.root, stateDir: m.stateDir, sessionPath: filepath.Join(m.stateDir, sessions[0].id+".json")}
 		if _, waiting := last.waitingDraft(); waiting {
-			rows = append(rows, "", "  Something from your last conversation waits for your yes. "+accentStyle.Render("/resume latest")+" opens it.")
+			rows = append(rows, "", "  Something from your last conversation waits for your yes. "+toolStyle.Render("/resume latest")+" opens it.")
 		}
 	}
 	if m.modelName == "" {
-		rows = append(rows, "", "  "+accentStyle.Render("/connect")+" to choose a model, then type what you want in your own words.")
+		rows = append(rows, "", "  "+toolStyle.Render("/connect")+" to choose a model, then type what you want in your own words.")
 	} else {
 		rows = append(rows, "", "  Ask about this project, or describe a change and Mr. Code will plan it, ask before editing, and prove each step.")
 	}
@@ -751,6 +775,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.turnStopped = false
 			m.modelRetry = ""
 			m.orchestraRole, m.orchestraModel = "", ""
+			m.checkStarted = time.Time{}
 		}
 	}()
 	defer func() {
@@ -878,19 +903,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			switch {
 			case msg.err != nil:
 				body = msg.err.Error()
-			case msg.tag != "" && updateOS == "windows":
-				body = msg.tag + " is available. Close Mr. Code and follow the Windows update instructions at " + installGuide
 			case msg.tag != "":
-				body = msg.tag + " is available. Run /update install, then restart Mr. Code."
+				body = msg.tag + " is available. /update install puts it in place while you work; /restart opens it."
 			}
 			m.addBlock("notice", "Update", body)
-		} else if msg.err == nil && msg.tag != "" {
-			body := msg.tag + " is available. /update to install it or leave it for later."
-			if updateOS == "windows" {
-				body = msg.tag + " is available. Use /update for installation instructions or /update later to dismiss."
-			}
-			m.addBlock("notice", "Update available", body)
 		}
+		// Found at start, it waits in the footer: the chat stays clean.
 		return m, nil
 	case updateInstalledMsg:
 		m.updateInstalling = false
@@ -901,9 +919,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			m.addBlock("notice", "Update failed", body)
 		} else {
-			m.updateInstalled = true
+			m.updateInstalled, m.updateReady = true, m.updateVersion
 			m.updateVersion = ""
-			body := "Type /quit and start mrcode again to use the new version."
+			body := "/restart opens the new version, on this same chat."
 			if strings.TrimSpace(msg.output) != "" {
 				body = strings.TrimSpace(msg.output) + "\n\n" + body
 			}
@@ -1036,6 +1054,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, nil
 		}
 		m.sel = selection{}
+		resized := m.ready
 		m.width, m.height = msg.Width, msg.Height
 		if !m.ready {
 			m.viewport = viewport.New(msg.Width, max(3, msg.Height-12))
@@ -1049,6 +1068,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.connectionInput.Width = max(1, msg.Width-8)
 		m.modelSearch.Width = max(1, msg.Width-8)
 		m.refreshTranscript()
+		// A resized terminal cuts or shifts the rows it shows, and only the
+		// changed part of the header is redrawn: the whole screen is drawn again.
+		if resized && !m.inline {
+			return m, tea.ClearScreen
+		}
 		return m, nil
 
 	case sideMsg:
@@ -1074,8 +1098,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.orchestraRole, _, _ = strings.Cut(msg.event.Role, " · ")
 				m.orchestraModel = msg.event.Model
 			}
+			m.checkStarted = time.Time{}
 			if msg.event.Kind == "verify" {
 				m.status = "Running locked check · Esc cancels"
+				m.checkStarted = time.Now()
 			}
 			m.phaseStarted = time.Now()
 			return m, m.waitStream()
@@ -1180,7 +1206,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		up := msg.Button == tea.MouseButtonWheelUp
 		m.sel = selection{}
-		if m.pending != nil || m.modelPickerStage != 0 || m.showCommands || m.planReviewOpen() {
+		// Over the chat the wheel scrolls the chat, even with a card open, so
+		// what led to a question or a plan can be read; over the card, the card.
+		chatRows := m.height - lipgloss.Height(m.panel()) - m.headerRows() - 1
+		overChat := chatRows > 0 && msg.Y >= m.headerRows() && msg.Y < m.headerRows()+chatRows
+		if (m.pending != nil || m.modelPickerStage != 0 || m.showCommands || m.planReviewOpen()) && !overChat {
 			key := tea.KeyPgDown
 			if up {
 				key = tea.KeyPgUp
@@ -1898,6 +1928,15 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case "pgdown":
 				m.infoCard.offset += max(1, m.height/2-4)
 				return m, nil
+			case "left", "right":
+				if m.infoCard.tabbed && m.input.Value() == "" {
+					step := 1
+					if msg.String() == "left" {
+						step = -1
+					}
+					m.openInfo(m.infoCard.tab + step)
+					return m, nil
+				}
 			case "enter":
 				m.infoCard = nil
 			}
@@ -1946,11 +1985,16 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.addImage(data, "pasted")
 				return m, nil
 			}
+		case "ctrl+end", "end":
+			// End moves in the typed text; with nothing typed and the chat
+			// scrolled up, it goes back to the bottom.
+			if msg.String() == "end" && (!m.transcriptScrolled || m.input.Value() != "") {
+				break
+			}
+			m.followOutput()
+			return m, nil
 		case "ctrl+l":
-			m.activityFocus = nil
-			m.refreshTranscript()
-			m.transcriptScrolled = false
-			m.viewport.GotoBottom()
+			m.followOutput()
 			if !m.inline {
 				return m, tea.ClearScreen
 			}

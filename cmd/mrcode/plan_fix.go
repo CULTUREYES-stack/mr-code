@@ -127,54 +127,25 @@ func namedFiles(text string) []string {
 	return files
 }
 
-// ownCorrection compares a revised plan with the open one. When all that
-// changed is how Mr. Code proves a task or which files a task may touch, with
-// no file taken away and nothing the owner gets different, it returns each
-// change in words; otherwise ok is false and the owner decides.
+// A correction can change the check alone. Changing scope needs the owner's decision.
 func ownCorrection(old, revised string) (changes, tasks []string, ok bool) {
-	was, now := spec.ReadBlueprint(old), spec.ReadBlueprint(revised)
-	for _, left := range was.NotInPlan {
-		if !slices.Contains(now.NotInPlan, left) {
-			return nil, nil, false
-		}
+	if !reflect.DeepEqual(spec.ReadBlueprint(old), spec.ReadBlueprint(revised)) {
+		return nil, nil, false
 	}
-	was.NotInPlan, now.NotInPlan = nil, nil
 	before, after := spec.Parse(old), spec.Parse(revised)
-	if !reflect.DeepEqual(was, now) || len(before.Tasks) != len(after.Tasks) {
+	if len(before.Tasks) != len(after.Tasks) {
 		return nil, nil, false
 	}
 	for i, a := range before.Tasks {
 		b := after.Tasks[i]
-		checkOld, checkNew, filesOld, filesNew := a.Check, b.Check, a.Touches, b.Touches
-		a.Check, b.Check, a.Touches, b.Touches = "", "", nil, nil
+		checkOld, checkNew := a.Check, b.Check
+		a.Check, b.Check = "", ""
 		a.Done, b.Done = false, false
-		if !reflect.DeepEqual(a, b) || checkNew == "" || len(filesOld) == 0 {
+		if !reflect.DeepEqual(a, b) || checkNew == "" || len(a.Touches) == 0 {
 			return nil, nil, false
-		}
-		var added []string
-		for _, path := range filesOld {
-			if !slices.Contains(filesNew, path) {
-				return nil, nil, false
-			}
-		}
-		for _, path := range filesNew {
-			if slices.Contains(filesOld, path) {
-				continue
-			}
-			// One file at a time: never the whole project, a whole folder at
-			// its top, or a file that holds the owner's rules.
-			if path == "." || tools.IsRulesFile(path) || filepath.Ext(path) == "" && !strings.Contains(strings.Trim(path, "/"), "/") {
-				return nil, nil, false
-			}
-			added = append(added, path)
-		}
-		if len(added) > 0 {
-			changes = append(changes, fmt.Sprintf("Task %s may also change %s.", a.ID, strings.Join(added, ", ")))
 		}
 		if checkNew != checkOld {
 			changes = append(changes, fmt.Sprintf("Task %s's check was `%s` and is now `%s`.", a.ID, checkOld, checkNew))
-		}
-		if len(added) > 0 || checkNew != checkOld {
 			tasks = append(tasks, a.ID)
 		}
 	}
@@ -227,17 +198,21 @@ func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task,
 func (m *model) correctPlan(revised string, changes []string) error {
 	before := m.readSpec()
 	said := strings.Join(changes, "\n")
-	if err := m.rewritePlan(revised, "Mr. Code mended its own plan. What you get is the same.\n"+said, "Mr. Code mended the plan itself: "+said); err != nil {
+	// Record permission provenance before the changed check can run.
+	path := m.mendedPath(before.ID)
+	kept, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	// A file the plan now gives to a task is no longer a change outside it.
-	after := m.readSpec()
-	return forgetOutside(m.outsidePath(before.ID), func(file string) bool {
-		return slices.ContainsFunc(after.Tasks, func(task spec.Task) bool {
-			was, _ := before.Task(task.ID)
-			return task.AllowsPath(file) && !was.AllowsPath(file)
-		})
-	})
+	for _, task := range spec.Parse(revised).Tasks {
+		if was, ok := before.Task(task.ID); ok && was.Check != task.Check {
+			kept = append(kept, strings.TrimSpace(task.Check)+"\n"...)
+		}
+	}
+	if err := writeState(path, kept, false); err != nil {
+		return err
+	}
+	return m.rewritePlan(revised, "Mr. Code mended its own plan. What you get is the same.\n"+said, "Mr. Code mended the plan itself: "+said)
 }
 
 // rewritePlan saves the open plan's new text, tells the owner, and keeps a

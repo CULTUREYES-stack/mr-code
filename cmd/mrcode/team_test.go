@@ -103,7 +103,7 @@ func TestCostOfEachModelAndTheNotice(t *testing.T) {
 	if again.byModel("gpt") != 4 || again.byModel("gemini") != 2 || again.notice() != "" {
 		t.Fatalf("after opening the chat again: %v", again.models)
 	}
-	if first := strings.Split(again.perModel(), "\n")[0]; !strings.Contains(first, "gpt") {
-		t.Fatalf("the dearest is not first: %s", again.perModel())
+	if first := again.ranked()[0]; !strings.Contains(first, "gpt") {
+		t.Fatalf("the dearest is not first: %v", again.ranked())
 	}
 }

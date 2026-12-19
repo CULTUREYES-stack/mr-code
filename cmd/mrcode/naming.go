@@ -14,7 +14,12 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 )
 
-const namePrompt = "Name this conversation the way a person names a folder for it: 3 to 7 words, in the language the owner writes in, saying what this conversation's work is (its goal, or the plan it carries out). The project is already known, so do not repeat its name. It must tell this conversation apart from the project's other conversations listed below. Do not quote the owner's first sentence. Answer with the name only."
+const namePrompt = "Name this conversation the way a person names a folder for it." +
+	"\n- 3 to 7 words, in the language the owner writes in, saying what this conversation's work is (its goal, or the plan it carries out)." +
+	"\n- The project is already known, so do not repeat its name." +
+	"\n- It must tell this conversation apart from the project's other conversations listed below." +
+	"\n- Do not quote the owner's first sentence." +
+	"\n- Answer with the name only."
 
 // maybeName names the conversation from its meaning after the owner's first
 // message, and again after the third, when the subject is clearer. A name the

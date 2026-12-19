@@ -306,13 +306,13 @@ func (p *Project) shellOutput(ctx context.Context, b json.RawMessage) (agent.Too
 			lines = append(lines, fmt.Sprintf("Shell %d · %s · %s", v.ID, v.Ending(), v.Command))
 		}
 		if len(lines) == 0 {
-			return agent.ToolResult{Content: "No command runs in the background."}, nil
+			return agent.ToolResult{Content: "No command runs in the background. Continue with another action; poll again after starting a background command."}, nil
 		}
 		return agent.ToolResult{Content: strings.Join(lines, "\n")}, nil
 	}
 	v, ok := p.Shell(a.ID)
 	if !ok {
-		return agent.ToolResult{Content: fmt.Sprintf("There is no shell %d; shell_output without id lists them.", a.ID), IsError: true}, nil
+		return agent.ToolResult{Content: "There is no shell with that id; shell_output without id lists them.", IsError: true}, nil
 	}
 	return agent.ToolResult{Content: fmt.Sprintf("Shell %d · %s · %s\n%s", v.ID, v.Ending(), v.Command, v.Output)}, nil
 }

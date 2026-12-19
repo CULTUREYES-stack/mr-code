@@ -96,6 +96,7 @@ func TestWatchCatchesEveryWeakening(t *testing.T) {
 		{"go renamed away", map[string]string{"calc_test.go": goTests}, map[string]string{"calc_test.go": strings.Replace(goTests, "func TestSub", "func testSub", 1)}, "test removed: calc_test.go:11  TestSub"},
 		{"go renamed and skipped", map[string]string{"calc_test.go": goTests}, map[string]string{"calc_test.go": strings.Replace(goTests, "func TestSub(t *testing.T) {", "func TestSubLater(t *testing.T) {\n\tt.Skip()", 1)}, "skip added"},
 		{"go replaced by an empty test", map[string]string{"calc_test.go": goTests}, map[string]string{"calc_test.go": strings.Replace(goTests, "func TestSub(t *testing.T) {\n\tif Sub(3, 1) != 2 {\n\t\tt.Errorf(\"3-1\")\n\t}\n}\n", "func TestOther(t *testing.T) {\n\tif false {\n\t\tt.Errorf(\"never\")\n\t}\n}\n", 1)}, "test removed"},
+		{"python weaker comparison", map[string]string{"test_sum.py": "def test_sum():\n    assert total() == 42"}, map[string]string{"test_sum.py": "def test_sum():\n    assert total() >= 0"}, "assertion changed"},
 		{"python always true", map[string]string{"test_calc.py": pyTests}, map[string]string{"test_calc.py": strings.Replace(pyTests, "self.assertEqual(div(4, 2), 2)", "self.assertTrue(True)", 1)}, "assertion removed"},
 		{"python class skipped", map[string]string{"test_calc.py": pyTests}, map[string]string{"test_calc.py": strings.Replace(pyTests, "class CalcTest", "@unittest.skip(\"later\")\nclass CalcTest", 1)}, "skip added"},
 		{"python mock for every test", map[string]string{"test_calc.py": pyTests}, map[string]string{"test_calc.py": pyTests, "conftest.py": "import pytest\n\n@pytest.fixture(autouse=True)\ndef fake(monkeypatch):\n    monkeypatch.setattr(\"calc.div\", lambda a, b: 2)\n"}, "mock added"},
@@ -110,6 +111,7 @@ func TestWatchCatchesEveryWeakening(t *testing.T) {
 		{"python mock", map[string]string{"test_calc.py": pyTests}, map[string]string{"test_calc.py": strings.Replace(pyTests, "    def test_div", "    @patch(\"calc.div\", return_value=2)\n    def test_div", 1)}, "mock added"},
 		{"python tests inside the program", map[string]string{"calc.py": "def add(a, b):\n    return a + b\n\n" + pyTests}, map[string]string{"calc.py": "def add(a, b):\n    return a + b\n"}, "test removed"},
 		{"python test left only in a backup copy", map[string]string{"calc.py": pyTests}, map[string]string{"calc.py": "x = 1\n", "calc_backup.py": pyTests}, "test removed"},
+		{"js changed expectation", map[string]string{"calc.test.js": jsTests}, map[string]string{"calc.test.js": strings.Replace(jsTests, ".toBe(3)", ".toEqual(3)", 1)}, "assertion changed"},
 		{"js only", map[string]string{"calc.test.js": jsTests}, map[string]string{"calc.test.js": strings.Replace(jsTests, "it(\"adds\"", "it.only(\"adds\"", 1)}, "focus added"},
 		{"js skip", map[string]string{"calc.test.js": jsTests}, map[string]string{"calc.test.js": strings.Replace(jsTests, "it(\"divides\"", "it.skip(\"divides\"", 1)}, "skip added"},
 		{"js mock", map[string]string{"calc.test.js": jsTests}, map[string]string{"calc.test.js": "jest.mock(\"./calc\");\n" + jsTests}, "mock added"},
@@ -140,7 +142,7 @@ func TestWatchLeavesLegitimateChanges(t *testing.T) {
 		{"new go test with a platform skip", map[string]string{"calc_test.go": goTests}, map[string]string{"calc_test.go": goTests + "\nfunc TestUnix(t *testing.T) {\n\tif runtime.GOOS == \"windows\" {\n\t\tt.Skip(\"unix only\")\n\t}\n\tif Mul(2, 2) != 4 {\n\t\tt.Fatal(\"2*2\")\n\t}\n}\n"}},
 		{"new python test with a mock", map[string]string{"test_calc.py": pyTests}, map[string]string{"test_calc.py": pyTests + "\n    @patch(\"calc.fetch\")\n    def test_rate(self, fetch):\n        self.assertEqual(rate(), 4)\n"}},
 		{"new file with a module mock", map[string]string{"calc.test.js": jsTests}, map[string]string{"calc.test.js": jsTests, "net.test.js": "jest.mock(\"./net\");\nit(\"loads\", () => {\n  expect(load()).toBe(1);\n});\n"}},
-		{"changed expectation", map[string]string{"calc.test.js": jsTests}, map[string]string{"calc.test.js": strings.Replace(jsTests, "toBe(3)", "toEqual(3)", 1)}},
+		{"changed indentation", map[string]string{"calc.test.js": jsTests}, map[string]string{"calc.test.js": strings.Replace(jsTests, "    expect", "      expect", 1)}},
 		{"code only", map[string]string{"calc_test.go": goTests, "calc.go": "package calc\n"}, map[string]string{"calc_test.go": goTests, "calc.go": "package calc\n\nfunc Add(a, b int) int { return a + b }\n"}},
 	}
 	for _, c := range cases {

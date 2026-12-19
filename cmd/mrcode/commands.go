@@ -64,6 +64,8 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 		return m.handleContext()
 	case "update":
 		return m.handleUpdate(parts)
+	case "restart":
+		return m.handleRestart()
 	case "rewind":
 		return m.handleRewind(parts)
 	case "handoff", "import":
@@ -206,8 +208,6 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 		return m.handleOpen(parts)
 	case "stop", "cancel":
 		return m.handleStop()
-	case "state":
-		return m.handleState()
 	case "project":
 		return m.handleProject(text)
 	case "start":
@@ -216,8 +216,9 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 		return m.handleConnect(parts)
 	case "remember":
 		return m.handleRemember()
-	case "status", "usage":
-		return m.handleStatus()
+	case "status", "usage", "state":
+		m.openInfo(slices.Index(infoTabs, strings.ToUpper(command[:1])+command[1:]))
+		return m, nil
 	case "help":
 		return m.handleHelp()
 	case "model", "models", "providers":
@@ -368,12 +369,6 @@ func (m *model) handleStop() (*model, tea.Cmd) {
 	return m, nil
 }
 
-// handleState handles /state.
-func (m *model) handleState() (*model, tea.Cmd) {
-	m.addBlock("notice", "State", m.stateReport())
-	return m, nil
-}
-
 // handleStart handles /start.
 func (m *model) handleStart() (*model, tea.Cmd) {
 	m.addBlock("notice", "Where things stand", m.startSession())
@@ -401,7 +396,7 @@ func (m *model) handleUnknown(command string) (*model, tea.Cmd) {
 // handleUpdate handles /update.
 func (m *model) handleUpdate(parts []string) (*model, tea.Cmd) {
 	if m.updateInstalled {
-		m.addBlock("notice", "Update installed", "Type /quit and start mrcode again.")
+		m.addBlock("notice", "Update installed", "/restart opens the new version, on this same chat.")
 		return m, nil
 	}
 	if m.updateInstalling {
@@ -427,10 +422,6 @@ func (m *model) handleUpdate(parts []string) (*model, tea.Cmd) {
 	}
 	if m.busy {
 		m.addBlock("notice", "Update", "Finish or cancel the current turn before installing an update.")
-		return m, nil
-	}
-	if updateOS == "windows" {
-		m.addBlock("notice", "Update", "Close Mr. Code and follow the Windows update instructions at "+installGuide)
 		return m, nil
 	}
 	if executable, err := os.Executable(); err == nil {
@@ -542,11 +533,7 @@ func (m *model) handleRewind(parts []string) (*model, tea.Cmd) {
 		}
 		m.addBlock("notice", "Rewind chat", "No earlier prompt to rewind to.")
 	case len(parts) == 2 && parts[1] == "code":
-		body, err := m.project.Rewind(false, "")
-		if err != nil {
-			body = err.Error()
-		}
-		m.addBlock("notice", "File history", body)
+		m.rewindMenu(false)
 	default:
 		m.rewindChoices()
 	}
@@ -1440,31 +1427,12 @@ func keepProviderKey(saved providerProfile, first bool) tea.Cmd {
 	}
 }
 
-// handleStatus handles /status and /usage.
-func (m *model) handleStatus() (*model, tea.Cmd) {
+// statusText is the Status tab: what Mr. Code talks to and which release.
+func (m *model) statusText() string {
 	endpoint, _ := url.Parse(m.baseURL)
 	host := ""
 	if endpoint != nil {
 		host = endpoint.Host
-	}
-	usage := fmt.Sprintf("%d input tokens · %d output tokens reported this run", m.promptTokens, m.outputTokens)
-	if cost, est := m.spendLine(); cost != "" {
-		if est {
-			cost += " (estimated from the price list)"
-		}
-		usage += " · spent " + cost
-	}
-	if models := m.spend.perModel(); models != "" {
-		usage += "\nCost of each model in this chat:\n" + models
-	}
-	if m.cachedPromptTokens > 0 || m.cacheWriteTokens > 0 {
-		usage += fmt.Sprintf("\nPrompt cache: %d tokens read · %d written this run", m.cachedPromptTokens, m.cacheWriteTokens)
-	}
-	if m.lastCachedPromptTokens > 0 {
-		usage += fmt.Sprintf("\nLatest reply reused %d cached input tokens", m.lastCachedPromptTokens)
-	}
-	if limit := m.contextLimits[m.modelName]; limit > 0 && m.lastPromptTokens > 0 {
-		usage += fmt.Sprintf("\nLatest prompt: %d of %d context tokens before the reply", m.lastPromptTokens, limit)
 	}
 	release := version
 	if m.updateVersion != "" {
@@ -1474,18 +1442,67 @@ func (m *model) handleStatus() (*model, tea.Cmd) {
 	if reviewModel == "" {
 		reviewModel = m.modelName
 	}
-	statusBlock := fmt.Sprintf("API %s\nProvider %s\nModel %s\nReview model %s\nMr. Code %s\n%s", m.apiStatus, host, m.modelName, reviewModel, release, usage)
-	for i, entry := range m.backupList {
-		statusBlock += fmt.Sprintf("\nBackup %d %s · %s", i+1, entry.name(), hostOf(entry.BaseURL))
+	api := errorStyle.Render("● " + m.apiStatus)
+	if m.apiStatus == "Connected" {
+		api = successStyle.Render("● Connected")
+	} else if m.apiStatus == "" || strings.HasPrefix(m.apiStatus, "Checking") {
+		api = warningStyle.Render("● Checking")
 	}
+	if m.updateVersion != "" {
+		release = version + "  " + warningStyle.Render("update "+m.updateVersion+" available · /update")
+	}
+	rows := [][2]string{{"Mr. Code", release}, {"API", api}, {"Provider", host}, {"Model", accentBold.Render(m.modelName)}}
 	if serving := m.servingModel(m.modelName); serving != m.modelName {
-		statusBlock += "\nAnswering now " + serving
+		rows = append(rows, [2]string{"Answering now", accentStyle.Render(serving)})
+	}
+	rows = append(rows, [2]string{"Review model", reviewModel})
+	for i, entry := range m.backupList {
+		rows = append(rows, [2]string{fmt.Sprintf("Backup %d", i+1), entry.name() + " · " + hostOf(entry.BaseURL)})
 	}
 	if len(m.modelCatalog) > 0 && !m.catalogUpdated.IsZero() {
-		statusBlock += fmt.Sprintf("\n%d models · updated %s", len(m.modelCatalog), m.catalogUpdated.Local().Format("15:04"))
+		rows = append(rows, [2]string{"Models", fmt.Sprintf("%d · updated %s", len(m.modelCatalog), m.catalogUpdated.Local().Format("15:04"))})
 	}
-	m.addBlock("notice", "API and version", statusBlock)
-	return m, nil
+	return infoRows(rows)
+}
+
+// usageText is the Usage tab: what this chat spent and used, with a meter
+// where there is a limit to measure against.
+func (m *model) usageText() string {
+	var rows [][2]string
+	if cost, est := m.spendLine(); cost != "" {
+		if est {
+			cost += dimStyle.Render("  estimated from the price list")
+		}
+		rows = append(rows, [2]string{"Spent", level(m.spendShare()).Bold(true).Render(cost)})
+		if m.spend != nil {
+			m.spend.mu.Lock()
+			spent, limit := m.spend.chatSpent, float64(spendLimitChat)
+			if spendLimitPlan > 0 && m.spend.plan != "" {
+				spent, limit = m.spend.planSpent, float64(spendLimitPlan)
+			}
+			total, models := m.spend.chatSpent, maps.Clone(m.spend.models)
+			m.spend.mu.Unlock()
+			if limit > 0 {
+				rows = append(rows, [2]string{"Of the limit", meter(spent / limit)})
+			}
+			var lines []string
+			for _, name := range m.spend.ranked() {
+				lines = append(lines, bar(models[name]/max(total, 1e-9), toolStyle)+"  "+money(models[name])+"  "+dimStyle.Render(name))
+			}
+			rows = append(rows, [2]string{"Each model", strings.Join(lines, "\n")})
+		}
+	}
+	if limit := m.contextLimits[m.modelName]; limit > 0 && m.lastPromptTokens > 0 {
+		rows = append(rows, [2]string{"Context", meter(float64(m.lastPromptTokens)/float64(limit)) + "  " + thousands(m.lastPromptTokens) + " of " + thousands(limit) + dimStyle.Render(" tokens")})
+	}
+	rows = append(rows, [2]string{"Tokens", thousands(m.promptTokens) + " in · " + thousands(m.outputTokens) + " out" + dimStyle.Render(" this run")})
+	if m.cachedPromptTokens > 0 || m.cacheWriteTokens > 0 {
+		rows = append(rows, [2]string{"Prompt cache", thousands(m.cachedPromptTokens) + " read · " + thousands(m.cacheWriteTokens) + " written" + dimStyle.Render(" this run")})
+	}
+	if m.lastCachedPromptTokens > 0 {
+		rows = append(rows, [2]string{"Latest reply", "reused " + thousands(m.lastCachedPromptTokens) + " cached input tokens"})
+	}
+	return infoRows(rows)
 }
 
 // handleHelp handles /help.

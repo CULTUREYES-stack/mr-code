@@ -212,3 +212,27 @@ func TestTheCheckBeingRunShowsExactly(t *testing.T) {
 		}
 	}
 }
+
+// A task's check shows in the footer with its own clock, apart from the Coder.
+func TestARunningCheckShowsInTheFooter(t *testing.T) {
+	m := testModel()
+	m.width, m.coderModel = 120, "provider/coder"
+	m.busy = true
+	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Coder", Model: m.coderModel, Kind: "start", Text: "Task 1"}})
+	if footer := lastLine(m.View()); strings.Contains(footer, "check running") {
+		t.Fatalf("the Coder's work shows as a check: %s", footer)
+	}
+	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Mr. Code", Kind: "verify", Text: "Checking task 1: `go test ./...`"}})
+	if footer := lastLine(m.View()); !strings.Contains(footer, "check running · 0s") {
+		t.Fatalf("the running check is missing from the footer: %s", footer)
+	}
+	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Coder", Model: m.coderModel, Kind: "start", Text: "Task 2"}})
+	if footer := lastLine(m.View()); strings.Contains(footer, "check running") {
+		t.Fatalf("the check stayed after it ended: %s", footer)
+	}
+}
+
+func lastLine(view string) string {
+	lines := strings.Split(view, "\n")
+	return ansi.Strip(lines[len(lines)-1])
+}

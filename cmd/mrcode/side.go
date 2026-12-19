@@ -161,7 +161,11 @@ type sideMsg struct {
 	err  error
 }
 
-const sideRule = "\n\nThis is a side chat: the owner talks with you while the work goes on by itself beside it. The conversation above is the work's, up to this moment. Here you only read and talk: you change nothing, start nothing and stop nothing. Answer the owner's words directly and briefly. Never say that you did or will do something in the work. When what was said here should change the work, say so in one sentence: the owner sends this chat to the work with Ctrl+S."
+const sideRule = "\n\nThis is a side chat" +
+	"\n- The owner talks with you while the work goes on by itself beside it. The conversation above is the work's, up to this moment." +
+	"\n- Here you only read and talk: you change nothing, start nothing and stop nothing." +
+	"\n- Answer the owner's words directly and briefly. Never say that you did or will do something in the work." +
+	"\n- When what was said here should change the work, say so in one sentence: the owner sends this chat to the work with Ctrl+S."
 
 func waitSide(chat *sideChat) tea.Cmd { return func() tea.Msg { return <-chat.events } }
 

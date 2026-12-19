@@ -73,7 +73,7 @@ func TestAPictureFromAToolReachesTheModel(t *testing.T) {
 	calls := []provider.ToolCall{{ID: "1", Name: "look", Arguments: json.RawMessage(`{}`)}, {ID: "2", Name: "look", Arguments: json.RawMessage(`{}`)}}
 	messages := []provider.Message{{Role: "assistant", ToolCalls: calls}, {Role: "tool", ToolCallID: "1"}, {Role: "tool", ToolCallID: "2"}}
 	var pictures []string
-	if _, _, _, err := a.executeCalls(t.Context(), messages, 1, calls, nil, [32]byte{}, nil, func([]provider.Message) error { return nil }, &pictures); err != nil || len(pictures) != 2 {
+	if _, _, _, err := a.executeCalls(t.Context(), messages, 1, calls, nil, [32]byte{}, nil, func([]provider.Message) error { return nil }, &pictures, new(string)); err != nil || len(pictures) != 2 {
 		t.Fatal(err, pictures)
 	}
 	kept := withNote([]provider.Message{{Role: "user", Note: true, Images: pictures, Content: "the pictures"}}, "go on", "")

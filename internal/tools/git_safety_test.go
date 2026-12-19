@@ -214,3 +214,19 @@ func TestStashShowKeepsWorkingWithoutSecrets(t *testing.T) {
 		t.Fatalf("diff of the stash: %s", out)
 	}
 }
+
+// Git that talks to a remote runs with the owner's whole account: its card
+// says so, so the permission levels treat it as a step outside the sandbox.
+func TestGitThatTalksToARemoteSaysItRunsOutsideTheSandbox(t *testing.T) {
+	root := gitRepo(t)
+	var asked []string
+	p := &Project{Root: root, ApproveCommand: func(_ context.Context, _, detail string) (bool, error) {
+		asked = append(asked, detail)
+		return false, nil
+	}}
+	callGit(t, p, "fetch", filepath.Join(t.TempDir(), "nowhere"))
+	callGit(t, p, "add", "a.txt")
+	if len(asked) != 2 || !strings.Contains(asked[0], OutsideSandboxLine) || strings.Contains(asked[1], OutsideSandboxLine) {
+		t.Fatalf("cards: %q", asked)
+	}
+}

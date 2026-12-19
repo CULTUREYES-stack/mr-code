@@ -254,24 +254,36 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				work.Instructions += readingRule
 			}
 			if discuss {
-				work.Instructions += "\n\nDiscuss the owner's intent and investigate using read-only tools. Explain tradeoffs or ask a focused question if the answer would change what gets built."
+				work.Instructions += "\n\nDiscussing\n- Discuss the owner's intent and investigate using read-only tools.\n- Explain tradeoffs or ask a focused question if the answer would change what gets built."
 			}
 			if draft {
-				work.Instructions += "\n\nThe owner wants something built. When only they can decide what would change it (which folder it is built in, who provides a service, what is left out), ask it in a few short questions and end your reply there: the owner answers, and you go on. Never answer your own question or write it down as if it were settled."
+				work.Instructions += "\n\nThe owner wants something built\n- When only they can decide what would change it (which folder it is built in, who provides a service, what is left out), ask it in a few short questions and end your reply there: the owner answers, and you go on.\n- Never answer your own question or write it down as if it were settled."
 			}
 			if build && !review {
-				work.Instructions += "\n\nWhen the locked plan itself is wrong (a check can never pass, or the owner asks for something it does not cover), send the whole revised plan with propose_plan, written in the plan format below. When only a check or a task's file list needed mending, Mr. Code takes it at once and tells the owner: keep every other word of the plan as it is, and go on with the work. Anything that changes what the owner gets waits for their yes in the plan card: end your reply with NEEDS_OWNER: and one sentence on what changed. Never ask the owner to edit or unlock the plan by hand." + planFormat
+				work.Instructions += "\n\nWhen the locked plan itself is wrong" +
+					"\n- When the locked plan itself is wrong (a check can never pass, or the owner asks for something it does not cover), send the whole revised plan with propose_plan, written in the plan format below." +
+					"\n- For a check correction, keep every other word of the plan and continue. A revised file list needs the owner's approval. Explain the change in why." +
+					"\n- Anything that changes what the owner gets waits for their yes in the plan card: end your reply with NEEDS_OWNER: and one sentence on what changed." +
+					"\n- Never ask the owner to edit or unlock the plan by hand." + planFormat
 			}
 			if draft || canPropose {
 				if canPropose {
 					// No command was typed, so the message itself carries the
 					// intent. The model reads all of it and decides.
-					work.Instructions += "\n\nRead the whole message before choosing a step. Answer greetings and questions directly; never treat a greeting as a request to work or use tools, and avoid recapping project state unless it is relevant. A direct order you can carry out now (move, copy, rename, delete or clean up files, correct a line, run or check something, look something up) needs no plan: do it with your tools, then say what changed. Never send the owner to do by hand what a tool of yours does. Something to build, or a change that needs design, gets a plan first (how it starts is below), and its tasks are built in work on the approved plan, not in conversation."
+					work.Instructions += "\n\nHow to answer a message" +
+						"\n- Read the whole message before choosing a step." +
+						"\n- Answer greetings and questions directly; never treat a greeting as a request to work or use tools, and avoid recapping project state unless it is relevant." +
+						"\n- For a small fix or selective undo, read the current file and use edit_file on just the requested passage. Preserve unrelated work and avoid whole-file replacement or a broad rollback.\n- A direct order you can carry out now (move, copy, rename, delete or clean up files, correct a line, run or check something, look something up) needs no plan: do it with your tools, then say what changed. Never send the owner to do by hand what a tool of yours does." +
+						"\n- Something to build, or a change that needs design, gets a plan first (how it starts is below), and its tasks are built in work on the approved plan, not in conversation." +
+						"\n- A new app or product that is not part of the open project gets a folder of its own: open it with open_project (create when it is new) before proposing the plan, since a plan is built in the project that is open." +
+						"\n- The plan's text goes only into propose_plan; the owner reads it whole in the plan card, so your reply is two or three sentences on what it does and where it is built."
 					if guided {
-						work.Instructions += " The owner chose Guided mode: here you talk the idea through, read, look at pages and screens, and change no file; /mode developer lets you carry out small orders."
+						work.Instructions += "\n- The owner chose Guided mode: here you talk the idea through, read, look at pages and screens, and change no file; /mode developer lets you carry out small orders."
 					}
 					if draftWaiting {
-						work.Instructions += " " + waitingCard.waits() + " is waiting for the owner's approval, and nothing of it can be built before that. When the owner asks, in any words, to approve it, start or go on, call start_work as your first and only step, with no advisor or Coder before it: the card opens and the owner approves it there. When the owner wants changes, send the revised text the way it was sent."
+						work.Instructions += "\n- " + waitingCard.waits() + " is waiting for the owner's approval, and nothing of it can be built before that." +
+							"\n- When the owner asks, in any words, to approve it, start or go on, call start_work as your first and only step, with no advisor or Coder before it: the card opens and the owner approves it there." +
+							"\n- When the owner wants changes, send the revised text the way it was sent."
 					}
 					if openPlan {
 						// The conversation answers from the current proof, not
@@ -279,11 +291,12 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 						if board, err := m.evaluateSpec(ctx, j.Spec); err == nil {
 							work.Instructions += "\n\nThe open plan's proof now: " + board.Summary() + "\n" + board.Details + "\n"
 						}
-						work.Instructions += " An approved plan is open (above). When the owner asks, in any words, for its work to start or continue, call start_work. When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below; approving it files the current plan with its proof." + changedIdea
+						work.Instructions += "\n\nThe open plan" +
+							"\n- An approved plan is open (above). When the owner asks, in any words, for its work to start or continue, call start_work." +
+							"\n- When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below; approving it files the current plan with its proof." + changedIdea
 					} else {
 						work.Instructions += m.beginRule()
 					}
-					work.Instructions += " A new app or product that is not part of the open project gets a folder of its own: open it with open_project (create when it is new) before proposing the plan, since a plan is built in the project that is open. The plan's text goes only into propose_plan; the owner reads it whole in the plan card, so your reply is two or three sentences on what it does and where it is built."
 				}
 				work.Instructions += planFormat
 			}
@@ -461,12 +474,12 @@ func (m *model) expandFileRefs(text string) string {
 // planFormat is how every plan is written, wherever it is drafted.
 // readingRule asks for the model's reading of a request in one line, which
 // the screen pins in the header.
-const readingRule = "\n\nWhen the owner asks for a change, begin with one short line prefixed Understanding: that states the intended outcome, so the owner can correct it. If two readings would produce different work, ask one short question."
+const readingRule = "\n\nYour reading of a request\n- When the owner asks for a change, begin with one short line prefixed Understanding: that states the intended outcome, so the owner can correct it.\n- If two readings would produce different work, ask one short question."
 
 // waitsForYes ends the status of a turn that left something for the owner.
 const waitsForYes = "Review and approve to go on."
 
-const planFormat = "\n\nFor a blueprint, read the project with the read-only tools and use project-relative paths. The blueprint is the owner's main document: write it in full detail, never as a summary. Write it in plain text in this shape:\n" +
+const planFormat = "\n\nThe blueprint\n- For a blueprint, read the project with the read-only tools and use project-relative paths.\n- The blueprint is the owner's main document: write it in full detail, never as a summary.\n- Write it in plain text in this shape:\n" +
 	"# Short name of the plan\n" +
 	"## Requirements\n" +
 	"- **R1** What must be true, in one line.\n" +
@@ -488,7 +501,24 @@ const planFormat = "\n\nFor a blueprint, read the project with the read-only too
 	"      scope: what to get right here\n" +
 	"      check: the exact command that proves it (or a script in a ``` block right under the check: line)\n" +
 	"      as a user: (only on the last task, when a design was approved) the path from the design's live test this check walks\n" +
-	"Every requirement is served by at least one task, and every task serves a requirement. A check runs the way CI runs it (sh -e -o pipefail): every step must succeed and its exit code is the proof. To expect a failure, write it as `! command`. Use one task when implementation and testing belong together. For larger work, end with an integrated acceptance check. A task that builds something a person meets is checked against what they meet: the exact words, the states and the path from the design, not only the logic. When a design was approved, the last task is the live test as a user: it has an 'as a user:' line naming the path it walks, it serves every requirement, and its check runs the finished product the way a person gets and uses it, start to end, where a command can; what only a look can prove, you see with look_at_app at the end. Each check proves its own task on the files that exist once that task and the tasks it needs are done; at the end every check runs again, together, on the same files. A check starts in the project's root folder, also when it runs a package's own script, so write its paths for the folder each command really runs in. It may not name a protected file (.env, keys) or a pattern that could match one. A check must leave the project's files as it found them: build output and caches go only in ignored folders. Drafting uses read-only tools. The owner approves the blueprint in the card. In a revised plan, write a finished task that needs no more work as `- [x]` with its check exactly as it was, and it stays finished; with `- [ ]` and a new scope it is done again."
+	"\nThe shape ends above. How to write it:\n" +
+	"\nTasks and requirements\n" +
+	"- Every requirement is served by at least one task, and every task serves a requirement.\n" +
+	"- Use one task when implementation and testing belong together.\n" +
+	"- For larger work, end with an integrated acceptance check.\n" +
+	"- A task that builds something a person meets is checked against what they meet: the exact words, the states and the path from the design, not only the logic.\n" +
+	"- When a design was approved, the last task is the live test as a user: it has an 'as a user:' line naming the path it walks, it serves every requirement, and its check runs the finished product the way a person gets and uses it, start to end, where a command can; what only a look can prove, you see with look_at_app at the end.\n" +
+	"\nChecks\n" +
+	"- A check runs the way CI runs it (sh -e -o pipefail): every step must succeed and its exit code is the proof. To expect a failure, write it as `! command`.\n" +
+	"- Each check proves its own task on the files that exist once that task and the tasks it needs are done; at the end every check runs again, together, on the same files.\n" +
+	"- A check starts in the project's root folder, also when it runs a package's own script, so write its paths for the folder each command really runs in.\n" +
+	"- It may not name a protected file (.env, keys) or a pattern that could match one.\n" +
+	"- A check must leave the project's files as it found them: build output and caches go only in ignored folders.\n" +
+	"\nThe end of the work\n" +
+	"- When the work is finished and proven it leaves nothing of its own behind: the last task removes the scratch files and scripts, test data and temporary folders the work made, and stops the servers and shells it started, so only what the plan delivers stays.\n" +
+	"\nDrafting\n" +
+	"- Drafting uses read-only tools. The owner approves the blueprint in the card.\n" +
+	"- In a revised plan, write a finished task that needs no more work as `- [x]` with its check exactly as it was, and it stays finished; with `- [ ]` and a new scope it is done again."
 
 // workToolset is every tool a work turn gets of its own: the project's tools, skills, the conversation search and, to revise the plan the one
 // way it is made, propose_plan.

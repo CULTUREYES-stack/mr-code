@@ -44,7 +44,11 @@ func (m *model) prepareProjectFlow(work *agent.Agent, j *job, history []provider
 func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	work.PlanID, work.Drive = plan.ID, true
 	m.spend.follow(m.sessionPath, m.planSpendPath(plan.ID))
-	work.Instructions += "\nThe owner asked for this work. Work through the locked blueprint in order. Inspect what each task depends on and what depends on it. Follow the current scope. When a task is done, say so: Mr. Code runs its check, and the work is complete only when every check passes together on the current files. Ask the owner only for decisions or permissions you cannot supply."
+	work.Instructions += "\n\nThe work on the plan" +
+		"\n- The owner asked for this work. Work through the locked blueprint in order." +
+		"\n- Inspect what each task depends on and what depends on it. Follow the current scope." +
+		"\n- When a task is done, say so: Mr. Code runs its check, and the work is complete only when every check passes together on the current files." +
+		"\n- Ask the owner only for decisions or permissions you cannot supply."
 	var task spec.Task
 	var checkBefore string
 	var sumsBefore map[string]string
@@ -196,7 +200,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			// The task's own check: one path, whoever runs it. Approved
 			// with the plan, unless the owner's rules say otherwise.
 			detail := fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, task.Check)
-			if rule, found := m.checkRule("run command", detail); !found || rule == "allow" {
+			if rule, found := m.checkRule("run command", detail); (!found || rule == "allow") && !m.mendedCheck(plan.ID, task.Check) {
 				return tools.PlanCheck(tools.ProofCommand(ctx))
 			}
 			return tools.ProofCommand(ctx)
@@ -510,6 +514,22 @@ var errOpenCheck = errors.New("a task is still open; /work (or saying continue) 
 var errDeclined = errors.New("you declined a step")
 
 // outsidePath is where a plan keeps files changed outside their task.
+// mendedPath lists the checks Mr. Code changed itself after the owner
+// approved the plan, one a line.
+func (m *model) mendedPath(planID string) string {
+	return filepath.Join(m.stateDir, "jobs", planID, "mended-checks")
+}
+
+// mendedCheck reports a check the owner never approved: Mr. Code changed it
+// itself, so it runs like any command, by the owner's permission level.
+func (m *model) mendedCheck(planID, check string) bool {
+	data, err := os.ReadFile(m.mendedPath(planID))
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	return slices.Contains(strings.Split(string(data), "\n"), strings.TrimSpace(check))
+}
+
 func (m *model) outsidePath(planID string) string {
 	return filepath.Join(m.stateDir, "jobs", planID, "outside.json")
 }
@@ -561,7 +581,11 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 	defer atomic.AddInt32(&m.ownChecks, -1)
 	m.say(checkingLine(t.ID, t.Check))
 	before := m.project.Workspace(ctx)
-	result, runErr := m.project.RunCommand(tools.PlanCheck(tools.ProofCommand(ctx)), t.Check, 0)
+	checkCtx := tools.ProofCommand(ctx)
+	if !m.mendedCheck(plan.ID, t.Check) {
+		checkCtx = tools.PlanCheck(checkCtx)
+	}
+	result, runErr := m.project.RunCommand(checkCtx, t.Check, 0)
 	if ctx.Err() != nil {
 		return false, "", ctx.Err()
 	}
@@ -735,9 +759,10 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 		m.say("The closing report could not be written" + why + ". Nobody has looked at the finished work yet.")
 	}
 	switch {
-	case !board.Pending && turn.NeedsOwner && !turn.Reported:
-		// Paused before the report, such as by a spending limit: the plan
-		// stays open, and /work goes on with the report.
+	case !board.Pending && turn.NeedsOwner:
+		// Paused before the report, such as by a spending limit, or the end
+		// asks the owner something, such as whether to ship it: the plan
+		// stays open, and /work goes on after their answer.
 		j.step = "close"
 	case !board.Pending && m.revisedPlanWaits():
 		// The look at the end found something to mend: the plan stays open,
@@ -777,7 +802,7 @@ func (m *model) revisedPlanWaits() bool {
 // request to look at the result and report before it is called finished.
 func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	dir := filepath.Join(m.stateDir, "jobs", plan.ID)
-	note := "Every check passed, together, on the same files. Before this is called finished, go over the whole as the owner would, against everything they asked for."
+	note := "Every check passed, together, on the same files.\n- Before this is called finished, go over the whole as the owner would, against everything they asked for."
 	if kept, _ := os.ReadFile(filepath.Join(dir, "notes")); len(kept) > 0 {
 		note += "\n\nNotes kept for the end:\n" + string(kept)
 	}
@@ -793,10 +818,27 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		_ = writeState(reviewed, review, false)
 	}
 	if len(review) > 0 {
-		note += "\n\nThe advisors read the whole finished work. Verify what they say before you repeat it:\n" + string(review)
+		note += "\n\nThe advisors read the whole finished work\n- Verify what they say before you repeat it.\n\n" + string(review)
 	}
-	return note + "\n\nWhen it has a screen, open it with look_at_app and use it the way they will, before you report: walk the live test as a user from the approved design, from the first screen to the main thing they came to do, at the size they will use, and check what they see, read and feel at each step against the design. A look is not a file change." +
-		"\n\nThen write the closing report to the owner, in their language, in plain words and short: what they have now and exactly how to open it; what nobody has tried yet; what waits for them, such as a key or an account; and the one next step you suggest. Passing checks is not proof that a person can use it, so say what you saw yourself and what you did not. No file changes now. Measure the work by what the owner asked for and by the approved plan, its exact words, texts and behavior included. Anything there that is missing or different in the files, however small, is never left in the report as a gap: send one plan with propose_plan that mends all of it together, each added task with a check that holds the files to the plan's own words, and tell the owner in one line what it mends. What the plan itself leaves out is not missing. Anything else you found that would stop, mislead or cost someone using it, or keep it from being published, is prepared, never only described: put it in that same plan as its own tasks, each with its check, and say in one line which tasks go beyond the approved plan, so the owner's one yes decides. With nothing left to mend or prepare, the work is finished."
+	return note + "\n\nLook at it as a person" +
+		"\n- When it has a screen, open it with look_at_app and use it the way they will, before you report." +
+		"\n- Walk the live test as a user from the approved design, from the first screen to the main thing they came to do, at the size they will use, and check what they see, read and feel at each step against the design." +
+		"\n- A look is not a file change." +
+		"\n\nChecked live" +
+		"\n- Proven means checked live, the way a person gets it: passing checks in the project folder are not enough." +
+		"\n- Whatever keeps it from working live or being publishable is not a gap to report: it goes in the mending plan below, and the work goes on." +
+		"\n- Only what the owner alone can do (an account, a key, a listing) waits for them, named exactly." +
+		"\n- Shipping it (a push, a deploy, a store, a site) is not done here: suggest it to the owner as the one next step in the closing report." +
+		"\n\nThe closing report" +
+		"\n- Then write the closing report to the owner, in their language, in plain words and short: what they have now and exactly how to open it; what nobody has tried yet; what waits for them, such as a key or an account; and the one next step you suggest." +
+		"\n- Passing checks is not proof that a person can use it, so say what you saw yourself and what you did not." +
+		"\n- No file changes now." +
+		"\n\nWhat is missing is mended, never reported" +
+		"\n- Measure the work by what the owner asked for and by the approved plan, its exact words, texts and behavior included." +
+		"\n- Anything there that is missing or different in the files, however small, is never left in the report as a gap: send one plan with propose_plan that mends all of it together, each added task with a check that holds the files to the plan's own words, and tell the owner in one line what it mends." +
+		"\n- What the plan itself leaves out is not missing." +
+		"\n- Anything else you found that would stop, mislead or cost someone using it, or keep it from being published, is prepared, never only described: put it in that same plan as its own tasks, each with its check, and say in one line which tasks go beyond the approved plan, so the owner's one yes decides." +
+		"\n- With nothing left to mend or prepare, the work is finished."
 }
 
 // keepNoteTool keeps a warning that belongs to no task now, so it is not lost

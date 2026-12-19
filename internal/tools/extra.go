@@ -110,7 +110,7 @@ func matchParts(p, n []string) bool {
 }
 
 func (p *Project) webSearchTool() agent.Tool {
-	return tool("web_search", "Search the web and get the pages that answer the question, with their addresses. Use it whenever you need a company, a product, a price, news or documentation you have no address for; never guess an address. Open a page it finds with web_fetch to read it whole.", map[string]any{"query": strSchema()}, func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
+	return tool("web_search", "Search the web and get the pages that answer the question, with their addresses.\n- Use it whenever you need a company, a product, a price, news or documentation you have no address for; never guess an address.\n- Open a page it finds with web_fetch to read it whole.", map[string]any{"query": strSchema()}, func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
 		var a struct{ Query string }
 		if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Query) == "" {
 			return agent.ToolResult{}, errors.New("query is required")
@@ -216,7 +216,7 @@ func (p *Project) askOwnerTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "ask_owner",
-			Description: "Ask the owner a question and wait for their answer. Say in plain words what it is for. Everything waits until they answer. When they choose between answers, send each as an option (2 to 4, short, the one you advise first): they pick one or type their own. Never ask here for permission to edit a file or run a command: do it, and the owner gets a card when their yes is needed. Never ask for a key or a password here: use ask_secret.",
+			Description: "Ask the owner a question and wait for their answer.\n- Say in plain words what it is for.\n- Everything waits until they answer.\n- When they choose between answers, send each as an option (2 to 4, short, the one you advise first): they pick one or type their own.\n- Never ask here for permission to edit a file or run a command: do it, and the owner gets a card when their yes is needed.\n- Never ask for a key or a password here: use ask_secret.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}},"required":["question"]}`),
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
@@ -367,7 +367,13 @@ func (p *Project) gitTool() agent.Tool {
 				if p.ApproveCommand == nil {
 					return agent.ToolResult{Content: display + " requires approval but no approval handler is configured", IsError: true}, nil
 				}
-				ok, err := p.ApproveCommand(ctx, "run command", "Working directory: "+p.Root+"\nCommand: "+display)
+				detail := "Working directory: " + p.Root + "\nCommand: " + display
+				if gitNetwork[action] {
+					// Git that talks to a remote runs outside the sandbox: the card
+					// says so, and below trusted the first yes is the owner's.
+					detail += "\n" + OutsideSandboxLine
+				}
+				ok, err := p.ApproveCommand(ctx, "run command", detail)
 				if err != nil {
 					return agent.ToolResult{}, err
 				}
@@ -624,6 +630,21 @@ func shellQuote(arg string) string {
 }
 
 // gitDirs is the repository's own folders, when they are outside the project.
+// ProtectGit runs one of Mr. Code's own git calls the way commands run: a
+// program the repository's settings name (a filter, a diff driver, a hook)
+// runs in the sandbox, unless the owner set the project to trusted. Git's
+// own folder stays writable, its settings and hooks do not.
+func ProtectGit(ctx context.Context, p *Project, root string, cmd *exec.Cmd) {
+	if p == nil {
+		sandboxGit(cmd, root, false)
+		return
+	}
+	if p.Trusted != nil && p.Trusted() {
+		return
+	}
+	sandboxGit(cmd, root, false, p.gitDirs(ctx)...)
+}
+
 func (p *Project) gitDirs(ctx context.Context) []string {
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
 	cmd.Dir = p.Root

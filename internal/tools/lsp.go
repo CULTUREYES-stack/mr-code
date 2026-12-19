@@ -74,11 +74,17 @@ type lspLocation struct {
 	} `json:"range"`
 }
 
-func newLSPClient(ctx context.Context, args []string, rootPath string) (*lspClient, error) {
+func newLSPClient(ctx context.Context, args []string, rootPath string, outside bool) (*lspClient, error) {
 	// The server lives past this call; it ends with the session.
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env = CommandEnv(os.Environ())
 	cmd.Dir = rootPath
+	// A language server runs the project's own code (build scripts, the
+	// project's plugins), so it runs in the sandbox as commands do, unless the
+	// owner set the project to trusted.
+	if !outside {
+		sandbox(cmd, rootPath, "", false)
+	}
 	ownSession(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -392,7 +398,7 @@ func (p *Project) languageServer(ctx context.Context, args []string, wait bool) 
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Duration(Limits.LSPSeconds)*time.Second)
 				defer cancel()
-				client, err := newLSPClient(ctx, args, p.Root)
+				client, err := newLSPClient(ctx, args, p.Root, p.Trusted != nil && p.Trusted())
 				languageServers.Lock()
 				defer languageServers.Unlock()
 				delete(languageServers.starting, key)
@@ -406,7 +412,7 @@ func (p *Project) languageServer(ctx context.Context, args []string, wait bool) 
 		}
 		return nil, nil
 	}
-	client, err := newLSPClient(ctx, args, p.Root)
+	client, err := newLSPClient(ctx, args, p.Root, p.Trusted != nil && p.Trusted())
 	if err != nil {
 		return nil, err
 	}

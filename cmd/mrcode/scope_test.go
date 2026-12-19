@@ -94,6 +94,20 @@ func TestTheOwnersYesOpensAFileToTheTask(t *testing.T) {
 	if still, err := m.stillOutside(ctx, id, nil); err != nil || strings.Join(still, ",") != "late.txt" {
 		t.Fatalf("a stop hid the change: %v %v", still, err)
 	}
+	// Approving one later addition leaves the other outstanding change visible.
+	m.project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
+	if err := os.WriteFile(filepath.Join(root, "other.txt"), []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.noteOutside(m.outsidePath(id), map[string]string{}, []string{"other.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := work.BeforeTool(ctx, writeCall("late.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if still, err := m.stillOutside(ctx, id, nil); err != nil || strings.Join(still, ",") != "other.txt" {
+		t.Fatalf("wrong change cleared: %v %v", still, err)
+	}
 }
 
 // The card asks at every level, offers the same four answers as any step,
@@ -185,5 +199,32 @@ func TestAlwaysOnTheFileCardCanBeTakenBack(t *testing.T) {
 	m.removeRule(normalizeTool(scopeAction), anyProjectFile)
 	if m.decide(scopeAction, "Path: a.go") != "ask" {
 		t.Fatal("removed, and still allowed")
+	}
+}
+
+func TestChatApprovalStaysWithThePlannedFile(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	registry, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := agent.Agent{Tools: registry}
+	m.askForPlanned(&work, m.readSpec())
+	asked := 0
+	m.project.ApproveCommand = func(_ context.Context, action, detail string) (bool, error) {
+		if action != plannedFileAction {
+			return true, nil
+		}
+		asked++
+		return strings.Contains(detail, "Path: a.txt"), nil
+	}
+	for _, path := range []string{"a.txt", "a.txt", "b.txt"} {
+		_, err := work.RunTool(t.Context(), writeCall(path))
+		if (err != nil) != (path == "b.txt") {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(m.root, "b.txt")); !os.IsNotExist(err) || asked != 2 {
+		t.Fatalf("second file: %v, asked %d", err, asked)
 	}
 }

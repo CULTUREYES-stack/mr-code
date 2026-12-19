@@ -152,5 +152,5 @@ func (m *model) removeInstruction(key string) error {
 }
 
 func (m *model) doctorOrganize() tea.Cmd {
-	return m.runTurn("Review the instruction files actually loaded for this project and the built-in Mr. Code workflow. Propose a shorter, clearer organization that separates shared guidance from project rules. Preserve every distinct requirement, point out conflicts and repeated directions, and identify exact source files. Do not edit or delete anything; show the proposal for the owner to approve.", "discuss")
+	return m.runTurn("Review the instruction files actually loaded for this project and the built-in Mr.\n- Code workflow.\n- Propose a shorter, clearer organization that separates shared guidance from project rules.\n- Preserve every distinct requirement, point out conflicts and repeated directions, and identify exact source files.\n- Do not edit or delete anything; show the proposal for the owner to approve.", "discuss")
 }

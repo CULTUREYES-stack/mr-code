@@ -40,10 +40,11 @@ func TestStartupPrefersSavedWhenNoEnv(t *testing.T) {
 func TestKeysGoOnlyToTheirOwnProvider(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "openai-key")
 	t.Setenv("OPENROUTER_API_KEY", "router-key")
+	t.Setenv("TOGETHER_API_KEY", "together-key")
 	t.Setenv("MR_CODE_API_KEY", "mine")
 	t.Setenv("MR_CODE_BASE_URL", "https://llm.example.com/v1")
 	for endpoint, want := range map[string]string{
-		"https://llm.example.com/v1": "mine", openRouterURL: "router-key", openAIURL: "openai-key", "https://other.example.com/v1": "",
+		"https://llm.example.com/v1": "mine", openRouterURL: "router-key", togetherURL: "together-key", openAIURL: "openai-key", "https://other.example.com/v1": "",
 	} {
 		if got := providerEnvKey(endpoint); got != want {
 			t.Errorf("%s got %q, want %q", endpoint, got, want)
@@ -67,5 +68,15 @@ func TestTypedKeyIsKeptForEveryProject(t *testing.T) {
 	}
 	if saved, ok := cmd().(keySavedMsg); !ok || saved.err == nil {
 		t.Fatalf("keeping the key did not report back: %#v", saved)
+	}
+}
+
+// /connect together asks for a key and connects to Together AI's address.
+func TestConnectTogetherAsksForItsKey(t *testing.T) {
+	t.Setenv("TOGETHER_API_KEY", "")
+	m := testModel()
+	m.handleConnect([]string{"/connect", "together"})
+	if m.connectionStep != 3 || m.connectionDraft.BaseURL != togetherURL {
+		t.Fatalf("step %d, address %q", m.connectionStep, m.connectionDraft.BaseURL)
 	}
 }

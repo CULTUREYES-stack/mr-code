@@ -1220,11 +1220,28 @@ func (p mcpProfile) toConnect() string {
 			need(found[1])
 		}
 	}
+	// Where a web server's settings send values, named before it connects.
+	var sent []string
+	for _, value := range append(slices.Collect(maps.Values(p.Headers)), p.URL) {
+		for _, found := range mcpVariable.FindAllStringSubmatch(value, -1) {
+			if !slices.Contains(sent, found[1]) {
+				sent = append(sent, found[1])
+				need(found[1])
+			}
+		}
+	}
+	host := p.URL
+	if address, err := url.Parse(p.URL); err == nil && address.Host != "" {
+		host = address.Host
+	}
 	var says string
 	switch {
 	case p.URL != "" && p.TokenEnv != "":
 		need(p.TokenEnv)
-		says = "needs your key for it in " + p.TokenEnv
+		says = "needs your key for it in " + p.TokenEnv + ", sent to " + host
+	case p.URL != "" && len(sent) > 0:
+		slices.Sort(sent)
+		says = "sends " + strings.Join(sent, ", ") + " to " + host
 	case p.URL != "":
 		says = "signs in through your browser when you connect; no key"
 	case len(p.Command) > 0:

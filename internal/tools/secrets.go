@@ -197,7 +197,7 @@ func (h *heldSecrets) told() bool {
 }
 
 func (p *Project) askSecretTool() agent.Tool {
-	return tool("ask_secret", "Ask the owner for a key, a token or a password. They type it in a card that shows only dots; you never see it. It is set as an environment variable for the commands you run in this session, and is kept nowhere else. Use this for every key: never ask for one in the chat, and never give the owner a line to paste with a key in it. Never print it or write it to a file.", map[string]any{
+	return tool("ask_secret", "Ask the owner for a key, a token or a password.\n- They type it in a card that shows only dots; you never see it.\n- It is set as an environment variable for the commands you run in this session, and is kept nowhere else.\n- Use this for every key: never ask for one in the chat, and never give the owner a line to paste with a key in it.\n- Never print it or write it to a file.", map[string]any{
 		"name": map[string]any{"type": "string", "description": "The environment variable the program reads, such as STRIPE_SECRET_KEY"},
 		"why":  map[string]any{"type": "string", "description": "One plain line for the owner: what is being connected, what the key is for, and where they find it"},
 	}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
@@ -233,6 +233,9 @@ func (p *Project) askSecretTool() agent.Tool {
 // read opens another agent's chats without the owner's yes.
 func (p *Project) guardTool(inner agent.Tool) agent.Tool {
 	return agent.ToolFunc{ToolSpec: inner.Spec(), Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		if err := agent.ValidateFileCall(inner.Spec().Name, raw); err != nil {
+			return agent.ToolResult{}, err
+		}
 		if refused, err := p.askChats(ctx, raw); err != nil || refused != "" {
 			return agent.ToolResult{Content: refused, IsError: refused != ""}, err
 		}

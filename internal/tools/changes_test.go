@@ -178,3 +178,35 @@ func TestFallbackUndoSequence(t *testing.T) {
 		t.Fatalf("a history that was not saved is hidden: %v", err)
 	}
 }
+func TestFileToolShapes(t *testing.T) {
+	p := checkpointProject(t, false)
+	approved := 0
+	p.ApproveCommand = func(context.Context, string, string) (bool, error) { approved++; return true, nil }
+	for _, tool := range p.Tools() {
+		name := tool.Spec().Name
+		if name != "edit_file" && name != "write_file" {
+			continue
+		}
+		bad := []string{`{"path":"main.py","old":"1"}`, `{"path":"main.py","old":"1","new":null}`, `{"path":"main.py","old":"1","new":"2","content":"oops"}`, `{"path":"main.py","content":"oops","all":true}`}
+		if name == "edit_file" {
+			bad = append(bad, `{"path":"main.py","content":"oops"}`)
+		} else {
+			bad = append(bad, `{"path":"main.py","old":"1","new":"2"}`)
+		}
+		for _, raw := range bad {
+			if _, err := tool.Call(t.Context(), []byte(raw)); err == nil {
+				t.Errorf("%s accepted %s", name, raw)
+			}
+		}
+	}
+	if approved != 0 || readText(t, p, "main.py") != "print(1)\n" {
+		t.Fatal("a malformed edit reached approval or changed a file")
+	}
+	for _, tool := range p.Tools() {
+		if tool.Spec().Name == "edit_file" {
+			if _, err := tool.Call(t.Context(), []byte(`{"path":"main.py","old":"1","new":""}`)); err != nil || readText(t, p, "main.py") != "print()\n" {
+				t.Fatal("explicit deletion", err)
+			}
+		}
+	}
+}

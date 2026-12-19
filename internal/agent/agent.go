@@ -713,16 +713,16 @@ func (a *Agent) recoverWork(owner, problem string, lastProblem *string, recovery
 	}
 	*recoveryAttempt++
 	if *recoveryAttempt == 1 {
-		return fmt.Sprintf("\n\nRecovery attempt 1. What happened: %s\nAddress that specific result using the current proof and actual tool output. Keep work already recorded. If an owner decision is required, state the exact decision as NEEDS_OWNER:.", problem)
+		return fmt.Sprintf("\n\nRecovery attempt 1. What happened: %s\n- Address that specific result using the current proof and actual tool output.\n- Keep work already recorded.\n- If an owner decision is required, state the exact decision as NEEDS_OWNER:.", problem)
 	}
 	// The same gap again: say so, and ask for a different step rather than
 	// repeating the first correction word for word.
-	return fmt.Sprintf("\n\nRecovery attempt %d. The same gap is still open after %d tries: %s\nWhat was tried did not close it. Read the latest tool output again and take a different step; if the plan itself is wrong or the owner must choose, say so with NEEDS_OWNER:.", *recoveryAttempt, *recoveryAttempt-1, problem)
+	return fmt.Sprintf("\n\nRecovery attempt %d. The same gap is still open after %d tries: %s\n- What was tried did not close it. Read the latest tool output again and take a different step.\n- If the plan itself is wrong or the owner must choose, say so with NEEDS_OWNER:.", *recoveryAttempt, *recoveryAttempt-1, problem)
 }
 
 // executeCalls runs every tool call, recording results into messages. It returns
 // the number of calls actually executed and a stop error if a judge stop arrived.
-func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, resultsStart int, assistantCalls []provider.ToolCall, attempted map[[sha256.Size]byte]string, signature [sha256.Size]byte, steer <-chan string, save func([]provider.Message) error, pictures *[]string) (int, bool, bool, error) {
+func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, resultsStart int, assistantCalls []provider.ToolCall, attempted map[[sha256.Size]byte]string, signature [sha256.Size]byte, steer <-chan string, save func([]provider.Message) error, pictures *[]string, rejectedFile *string) (int, bool, bool, error) {
 	var executed int
 	ended, waits := false, false
 	ran := false
@@ -747,6 +747,8 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 			content = "Tool error: " + toolErr.Error() + "\n" + content
 		} else if tr.IsError {
 			content = "Tool error: " + content
+		} else if call.Name == "edit_file" || call.Name == "write_file" {
+			*rejectedFile = ""
 		}
 		messages[resultsStart+i].Content = a.capResult(content)
 		fmt.Fprintf(&outcomes, "%s: %s\n", call.Name, strings.TrimSpace(content[:min(len(content), 360)]))
@@ -1013,7 +1015,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	var previousProgress, progressSent string
 	var attempted map[[sha256.Size]byte]string
 	managed := a.Drive || a.CheckResponse != nil
-	var lastProblem string
+	var lastProblem, rejectedFile string
 	recoveryAttempt := 0
 	if room, ok := learnedRoom.Load(a.Model); ok && a.ContextBytes <= 0 {
 		a.ContextBytes = room.(int)
@@ -1274,6 +1276,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			needsOwner = true
 		}
+		if a.Drive && len(order) == 0 && !needsOwner && rejectedFile != "" {
+			messages = withRejected(messages, text)
+			correctionNote = a.recoverWork("The file change still needs a correction.", rejectedFile, &lastProblem, &recoveryAttempt)
+			continue
+		}
 		if len(order) == 0 || needsOwner {
 			if a.Drive && !needsOwner && !closing && a.Progress != nil {
 				gap, pending, err := a.Progress(ctx, messages)
@@ -1361,6 +1368,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				correctionNote = a.recoverWork("A step arrived incomplete; asking again.", fmt.Sprintf("The call at position %d was incomplete. Use a declared tool and send a complete JSON object.", idx+1), &lastProblem, &recoveryAttempt)
 				break
 			}
+			if err := ValidateFileCall(c.Name, c.Arguments); err != nil {
+				rejectedFile = err.Error()
+				correctionNote = a.recoverWork("The file change was incomplete. Asking again.", rejectedFile, &lastProblem, &recoveryAttempt)
+				break
+			}
 			assistantCalls = append(assistantCalls, *c)
 		}
 		if correctionNote != "" {
@@ -1401,7 +1413,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			return result, err
 		}
 		var pictures []string
-		executed, ended, waits, err := a.executeCalls(ctx, messages, resultsStart, assistantCalls, attempted, signature, a.Steer, save, &pictures)
+		executed, ended, waits, err := a.executeCalls(ctx, messages, resultsStart, assistantCalls, attempted, signature, a.Steer, save, &pictures, &rejectedFile)
 		awaiting = waits
 		if err == nil && len(pictures) > 0 {
 			// Every result of the round comes first; providers take no
@@ -1456,6 +1468,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 // RunTool executes an owner-selected action through the same guard and receipt
 // path as a model tool call. The caller chooses how to display the result.
 func (a *Agent) RunTool(ctx context.Context, call provider.ToolCall) (ToolResult, error) {
+	if err := ValidateFileCall(call.Name, call.Arguments); err != nil {
+		return ToolResult{}, err
+	}
 	result, toolErr, stopErr := a.executeTool(ctx, call)
 	if stopErr != nil {
 		return result, stopErr

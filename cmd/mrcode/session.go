@@ -262,9 +262,11 @@ func (m *model) projectDiff(ctx context.Context) (string, error) {
 			args = append(append([]string{"diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", "."}, tools.SecretPathspecs()...), tools.IgnorePathspecs(m.root)...)
 			head := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "HEAD")
 			head.Dir = m.root
+			tools.ProtectGit(ctx, m.project, m.root, head)
 			if head.Run() != nil {
 				empty := exec.CommandContext(ctx, "git", "hash-object", "-t", "tree", "--stdin")
 				empty.Dir = m.root
+				tools.ProtectGit(ctx, m.project, m.root, empty)
 				tree, err := empty.Output()
 				if err != nil {
 					return "", fmt.Errorf("find the initial Git tree: %w", err)
@@ -295,6 +297,7 @@ func (m *model) projectDiff(ctx context.Context) (string, error) {
 		}
 		git := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false"}, args...)...)
 		git.Dir = m.root
+		tools.ProtectGit(ctx, m.project, m.root, git)
 		pipe, err := git.StdoutPipe()
 		if err != nil {
 			return "", err
@@ -685,6 +688,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 		gitCtx, cancel := context.WithTimeout(ctx, time.Second)
 		git := exec.CommandContext(gitCtx, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--short", "--branch")
 		git.Dir = m.root
+		tools.ProtectGit(gitCtx, m.project, m.root, git)
 		m.gitStatus, _ = git.Output()
 		cancel()
 		if len(m.gitStatus) > 8192 {
@@ -693,35 +697,49 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 		m.gitStatusFor = m.sessionPath
 	}
 	status := m.gitStatus
-	note := "You are Mr. Code, a coding agent working in " + m.root + ". Choose your own steps. Tool results describe what actually happened."
+	note := "You are Mr. Code, a coding agent working in " + m.root + "."
 	if m.launch {
-		note = "You are Mr. Code, a coding agent. " + launchNote + " Tool results describe what actually happened."
+		note = "You are Mr. Code, a coding agent.\n- " + launchNote
 		if projects := knownProjects(40); len(projects) > 0 {
 			note += "\n\nProjects the owner has worked on with Mr. Code, newest first. Look here first when the owner names a project:\n- " + strings.Join(projects, "\n- ")
 		}
 	}
-	note += " Messages that begin with " + strings.TrimSpace(agent.NotePrefix) + " come from Mr. Code itself: the proof board, the current task and corrections. They are not the owner's words."
-	note += " Reply in the language the owner writes in."
-	note += " Tests are real. Never write a test that passes without running the real code: a check of a constant, an expected value copied from the output, a mock of the very thing it tests, a caught failure that is ignored. Never weaken, skip or delete a test to make a check pass. When a test cannot pass honestly, say so and why."
-	note += " Before a group of steps, say in one short plain line what you are about to do and why, so the owner can follow."
-	note += " A key, a token or a password is asked for with ask_secret and nowhere else: never in the chat, and never as a line for the owner to paste with the key in it. Say in plain words what it connects."
+	steps := "\n- Choose your own steps. Tool results describe what actually happened."
+	if m.launch {
+		steps = "\n- Tool results describe what actually happened."
+	}
+	note += "\n\nRules for every step" + steps +
+		"\n- Messages that begin with " + strings.TrimSpace(agent.NotePrefix) + " come from Mr. Code itself: the proof board, the current task and corrections. They are not the owner's words." +
+		"\n- Reply in the language the owner writes in." +
+		"\n- Before a group of steps, say in one short plain line what you are about to do and why, so the owner can follow." +
+		"\n- Tests are real. Never write a test that passes without running the real code: a check of a constant, an expected value copied from the output, a mock of the very thing it tests, a caught failure that is ignored." +
+		"\n- Never weaken, skip or delete a test to make a check pass. When a test cannot pass honestly, say so and why." +
+		"\n- A key, a token or a password is asked for with ask_secret and nowhere else: never in the chat, and never as a line for the owner to paste with the key in it. Say in plain words what it connects."
 	note += m.aboutMrCode() + m.setNow()
 	// The day, not the time, so the instructions stay the same all day and
 	// providers can reuse their cache.
-	note += "\n\nToday is " + time.Now().Format("2006-01-02") + "; this computer runs " + runtime.GOOS + "."
-	configDir, _ := os.UserConfigDir()
-	note += "\n\nInstruction file locations: Mr. Code's planning, approval and proof workflow is built in and applies to every project. Put guidance meant for every project in " + filepath.Join(configDir, "mrcode", "INSTRUCTIONS.md") + " (it is outside the project, so tools cannot open it; what it holds is already in these instructions). Put project-specific rules in that project's root MRCODE.md, above Mr. Code's record; changing it always asks the owner. When the owner gives a rule for every project, offer it with save_general_rule; a rule for this project only goes in MRCODE.md. Never mix the two. The end of MRCODE.md, between " + tools.RecordStart + " and " + tools.RecordEnd + ", is Mr. Code's record of this project (the owner's notes, the log of approvals, proven tasks and closes, and the open plan): Mr. Code writes it itself, and you never edit it. AGENTS.md, CLAUDE.md and GEMINI.md belong to other agents: read them as notes, and never write the project's rules there. Never put one project's rules in a shared file. If asked where a rule belongs, classify it by scope and recommend that location. Earlier discussion is saved. When the owner refers to previous decisions, plans, or requests, search this conversation and the project's saved conversations before saying they are unavailable; identify the source session and keep conversations separate."
+	note += "\n- Today is " + time.Now().Format("2006-01-02") + "; this computer runs " + runtime.GOOS + "."
 	if m.project != nil && m.project.SandboxImage != "" {
-		note += " Commands run in a Linux container with /bin/sh; the project is its working folder, /workspace, so use relative paths."
+		note += "\n- Commands run in a Linux container with /bin/sh; the project is its working folder, /workspace, so use relative paths."
 	} else if runtime.GOOS == "windows" {
 		if tools.WindowsShell() == "pwsh" {
-			note += " Local commands run in PowerShell 7 (pwsh): && and || work."
+			note += "\n- Local commands run in PowerShell 7 (pwsh): && and || work."
 		} else {
-			note += " Local commands run in Windows PowerShell 5: join commands with ; and check $LASTEXITCODE, since && and || do not work there."
+			note += "\n- Local commands run in Windows PowerShell 5: join commands with ; and check $LASTEXITCODE, since && and || do not work there."
 		}
 	}
+	configDir, _ := os.UserConfigDir()
+	note += "\n\nWhere instructions and rules live" +
+		"\n- Mr. Code's planning, approval and proof workflow is built in and applies to every project." +
+		"\n- Put guidance meant for every project in " + filepath.Join(configDir, "mrcode", "INSTRUCTIONS.md") + " (it is outside the project, so tools cannot open it; what it holds is already in these instructions)." +
+		"\n- Put project-specific rules in that project's root MRCODE.md, above Mr. Code's record; changing it always asks the owner." +
+		"\n- When the owner gives a rule for every project, offer it with save_general_rule; a rule for this project only goes in MRCODE.md. Never mix the two." +
+		"\n- The end of MRCODE.md, between " + tools.RecordStart + " and " + tools.RecordEnd + ", is Mr. Code's record of this project (the owner's notes, the log of approvals, proven tasks and closes, and the open plan): Mr. Code writes it itself, and you never edit it." +
+		"\n- AGENTS.md, CLAUDE.md and GEMINI.md belong to other agents: read them as notes, and never write the project's rules there. Never put one project's rules in a shared file." +
+		"\n- If asked where a rule belongs, classify it by scope and recommend that location." +
+		"\n- Earlier discussion is saved. When the owner refers to previous decisions, plans, or requests, search this conversation and the project's saved conversations before saying they are unavailable; identify the source session and keep conversations separate."
 	if j != nil {
-		note += "\n\nLocked blueprint. Follow these project decisions and raise conflicts with the owner. Only the owner can unlock this snapshot.\n" + j.blueprint
+		note += "\n\nLocked blueprint\n- Follow these project decisions and raise conflicts with the owner. Only the owner can unlock this snapshot.\n\n" + j.blueprint
 		if j.decisions != "" {
 			note += "\n\nRecorded decisions: " + j.decisions
 		}
@@ -738,7 +756,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 		note += "\n\nThe owner's notes for this project (saved with /memory)\n" + notes
 	}
 	if n := len(importedChats(m.stateDir)); n > 0 && !m.launch {
-		note += fmt.Sprintf("\n\nThe owner imported %s from other coding agents for this project. When the work or the owner refers to what was said or done there, read them with read_imported_chat rather than asking again.", tasksWordAs(n, "chat"))
+		note += fmt.Sprintf("\n\nChats imported from other agents\n- The owner imported %s from other coding agents for this project.\n- When the work or the owner refers to what was said or done there, read them with read_imported_chat rather than asking again.", tasksWordAs(n, "chat"))
 	}
 	if catalog := m.skillCatalog(); catalog != "" {
 		note += "\n\n" + catalog
@@ -747,7 +765,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 		note += "\n\nThe project's start hook said, when Mr. Code opened it:\n" + m.startSaid
 	}
 	if len(activeSkills) > 0 {
-		note += "\n\nProject skills selected by the owner. They provide guidance and do not change tool permissions."
+		note += "\n\nProject skills selected by the owner\n- They provide guidance and do not change tool permissions."
 		for _, skill := range activeSkills {
 			note += "\n\n— " + skill
 		}

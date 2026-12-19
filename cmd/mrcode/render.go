@@ -116,7 +116,7 @@ func (m *model) View() (frame string) {
 	case strings.Contains(lowerAPI, "connected") && m.modelName == "":
 		headRight = append(headRight, barItem{warningStyle.Render("No model · /model"), 0})
 	case strings.Contains(lowerAPI, "connected"):
-		headRight = append(headRight, barItem{dimStyle.Render(apiStatus), 3})
+		headRight = append(headRight, barItem{successStyle.Render("●") + dimStyle.Render(" "+apiStatus), 3})
 	default:
 		headRight = append(headRight, barItem{dimStyle.Render(apiStatus), 3})
 	}
@@ -134,7 +134,7 @@ func (m *model) View() (frame string) {
 		headRight = append(headRight, barItem{dimStyle.Render("Plan locked"), 2})
 	}
 	// The level shows once, here.
-	if tag := map[string]string{"auto": "AUTO", "edits": "EDITS", "trusted": "TRUSTED"}[m.permissionMode]; tag != "" {
+	if tag := map[string]string{"auto": "Auto", "edits": "Edits", "trusted": "Trusted"}[m.permissionMode]; tag != "" {
 		headRight = append(headRight, barItem{warningStyle.Render(tag), 1})
 	}
 	// The name stays; on a narrow screen the right side drops whole parts.
@@ -187,7 +187,7 @@ func (m *model) View() (frame string) {
 		if pct == 0 {
 			usage = "<1% ctx"
 		}
-		tags = append(tags, barItem{dimStyle.Render(usage), 4})
+		tags = append(tags, barItem{level(float64(pct) / 100).Render(usage), 4})
 	}
 	if m.footerBranch != "" && footerShows("branch") {
 		tags = append(tags, barItem{dimStyle.Render("⎇ " + ansi.Truncate(m.footerBranch, 24, "…")), 5})
@@ -199,21 +199,27 @@ func (m *model) View() (frame string) {
 		if est {
 			cost += " est"
 		}
-		tags = append(tags, barItem{dimStyle.Render(cost), 6})
+		tags = append(tags, barItem{level(m.spendShare()).Render(cost), 6})
 	}
 	if m.vimNormal {
 		tags = append(tags, barItem{accentBold.Render("NORMAL"), 0})
 	}
+	// A task's check runs in the foreground: its own clock, so it is not taken for the Coder.
+	if m.busy && !m.checkStarted.IsZero() {
+		tags = append(tags, barItem{warningStyle.Render("check running · " + time.Since(m.checkStarted).Truncate(time.Second).String()), 1})
+	}
 	// The model stays in view; a passing notice joins it, never replaces it.
 	switch {
 	case notice:
-		tags = append(tags, barItem{accentStyle.Render(m.status), 2})
-	case m.transcriptScrolled:
-		tags = append(tags, barItem{accentStyle.Render("Ctrl+L") + dimStyle.Render(" follow output"), 2})
+		tags = append(tags, barItem{warningStyle.Render(m.status), 2})
 	case m.updateInstalled:
-		tags = append(tags, barItem{successStyle.Render("Restart to use the update"), 2})
+		ready := "Update ready · /restart"
+		if m.updateReady != "" {
+			ready = m.updateReady + " ready · /restart"
+		}
+		tags = append(tags, barItem{successStyle.Render(ready), 2})
 	case m.updateInstalling:
-		tags = append(tags, barItem{accentStyle.Render("Installing update…"), 2})
+		tags = append(tags, barItem{toolStyle.Render("Installing update…"), 2})
 	case m.updateVersion != "":
 		tags = append(tags, barItem{warningStyle.Render("Update " + m.updateVersion + " · /update"), 2})
 	}
@@ -221,14 +227,14 @@ func (m *model) View() (frame string) {
 	// While he works, stopping him is the first key and the last to go.
 	var keys []barItem
 	if m.busy {
-		keys = append(keys, barItem{accentStyle.Render("Esc") + dimStyle.Render(" stop"), 0})
+		keys = append(keys, barItem{toolStyle.Render("Esc") + dimStyle.Render(" stop"), 0})
 	}
 	if footerShows("keys") {
 		keys = append(keys,
-			barItem{accentStyle.Render("/") + dimStyle.Render(" commands"), 3},
-			barItem{accentStyle.Render("F2") + dimStyle.Render(" model"), 5},
-			barItem{accentStyle.Render("Ctrl+O") + dimStyle.Render(" expand"), 7},
-			barItem{accentStyle.Render("/help"), 8})
+			barItem{toolStyle.Render("/") + dimStyle.Render(" commands"), 3},
+			barItem{toolStyle.Render("F2") + dimStyle.Render(" model"), 5},
+			barItem{toolStyle.Render("Ctrl+O") + dimStyle.Render(" expand"), 7},
+			barItem{toolStyle.Render("/help"), 8})
 	}
 	left, hints := fitBar(tags, keys, width)
 
@@ -294,6 +300,9 @@ func (m *model) footerLinks() []footerLink {
 			m.approvalOffset = 0
 		}})
 	}
+	if m.transcriptScrolled {
+		links = append(links, footerLink{"Ctrl+L follow output", (*model).followOutput})
+	}
 	if m.project != nil {
 		running := 0
 		for _, v := range m.project.Shells() {
@@ -306,6 +315,14 @@ func (m *model) footerLinks() []footerLink {
 		}
 	}
 	return links
+}
+
+// followOutput goes back to the bottom of the chat and follows what comes.
+func (m *model) followOutput() {
+	m.activityFocus = nil
+	m.refreshTranscript()
+	m.transcriptScrolled = false
+	m.viewport.GotoBottom()
 }
 
 // clickFooter opens the footer link under column x.

@@ -294,7 +294,7 @@ func weakenedSince(before, after testCensus) []string {
 	}
 	for key, list := range oldAsserts {
 		missing := len(list) - len(newAsserts[key])
-		if gone[key] || missing <= 0 || strings.HasPrefix(key, "test ") && len(newTests[key]) == 0 {
+		if gone[key] || strings.HasPrefix(key, "test ") && len(newTests[key]) == 0 {
 			continue
 		}
 		have := map[string]int{}
@@ -305,12 +305,15 @@ func weakenedSince(before, after testCensus) []string {
 			switch {
 			case have[mk.Text] > 0:
 				have[mk.Text]--
-			case missing == 0:
 			case spare[mk.Text] > 0:
 				spare[mk.Text]--
 				missing--
 			default:
-				found("assertion removed", mk)
+				if missing > 0 {
+					found("assertion removed", mk)
+				} else {
+					found("assertion changed", mk)
+				}
 				missing--
 			}
 		}
@@ -424,14 +427,14 @@ func (m *model) watchTests(ctx context.Context, plan spec.Spec, task spec.Task, 
 	}
 	list := "\n- " + strings.Join(shown, "\n- ")
 	if !ask || m.project.ApproveCommand == nil {
-		return "The check passed, but with weaker tests than when this task started, and the owner has not accepted them. Put back what was lost, or make the code pass the tests as they were:" + list, nil
+		return "The check passed, but the tests changed during this task, and the owner has not accepted them. Put back what was lost, or make the code pass the tests as they were:" + list, nil
 	}
-	accepted, err := m.project.ApproveCommand(ctx, testWatchAction, fmt.Sprintf("Task %s's check passed, but the tests are weaker than when the task started:%s", task.ID, list))
+	accepted, err := m.project.ApproveCommand(ctx, testWatchAction, fmt.Sprintf("Task %s's check passed, but review these changes to the tests:%s", task.ID, list))
 	if err != nil {
 		return "", err
 	}
 	if !accepted {
-		return "The owner sent this back: the check passed only with weaker tests. Put back what was lost, or make the code pass the tests as they were:" + list, nil
+		return "The owner sent this back: the tests changed. Put back what was lost, or make the code pass the tests as they were:" + list, nil
 	}
 	return "", m.acceptTests(plan, task.ID, after)
 }

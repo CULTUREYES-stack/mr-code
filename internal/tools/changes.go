@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -164,12 +166,16 @@ func placeFile(root *os.Root, path string, want fileVersion, exists bool, unchan
 	return root.Rename(tempPath, path)
 }
 
+const UncoveredEdit = "This file is excluded from undo. Earlier steps stay in history."
+
+var errUncovered = errors.New(UncoveredEdit)
+
 func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var args struct {
 		Path    string
 		Content *string
 		Old     *string
-		New     string
+		New     *string
 		All     bool
 	}
 	if p.Launch {
@@ -205,20 +211,20 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		return agent.ToolResult{}, err
 	}
 	after := before
-	if args.Old != nil && *args.Old != "" && args.Content == nil {
+	if args.Old != nil && *args.Old != "" && args.New != nil && args.Content == nil {
 		count := 0
 		if before.Exists {
 			count = strings.Count(string(before.Contents), *args.Old)
 		}
 		switch {
 		case args.All && count > 0:
-			after.Contents = []byte(strings.ReplaceAll(string(before.Contents), *args.Old, args.New))
+			after.Contents = []byte(strings.ReplaceAll(string(before.Contents), *args.Old, *args.New))
 		case count != 1:
 			return agent.ToolResult{}, fmt.Errorf("old text must match exactly once (it matches %d times); read the current file and choose a unique passage, or set all true to replace every one", count)
 		default:
-			after.Contents = []byte(strings.Replace(string(before.Contents), *args.Old, args.New, 1))
+			after.Contents = []byte(strings.Replace(string(before.Contents), *args.Old, *args.New, 1))
 		}
-	} else if args.Content != nil && args.Old == nil {
+	} else if args.Content != nil && args.Old == nil && args.New == nil && !args.All {
 		after.Contents = []byte(*args.Content)
 		if !before.Exists {
 			after.Exists, after.Mode = true, 0644
@@ -245,6 +251,27 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		return agent.ToolResult{Content: "blocked: the owner keeps this file private", IsError: true}, nil
 	}
 	detail := fmt.Sprintf("Path: %s\nBefore: %d bytes · After: %d bytes", args.Path, len(before.Contents), len(after.Contents))
+	rel := filepath.ToSlash(filepath.Clean(args.Path))
+	var start *stepStart
+	if p.checkpointsOn() {
+		start, err = p.beginStep(ctx)
+		if err != nil {
+			return agent.ToolResult{}, err
+		}
+		limit := Limits.CheckpointFileMB << 20
+		uncovered := generatedPath(rel) || start.unheld[rel] || limit > 0 && max(len(before.Contents), len(after.Contents)) > limit
+		if !before.Exists && !uncovered {
+			_, err := p.shadowGit(ctx, []byte(rel+"\x00"), "check-ignore", "-z", "--stdin")
+			var exit *exec.ExitError
+			if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+				return agent.ToolResult{}, err
+			}
+			uncovered = err == nil
+		}
+		if uncovered {
+			detail += "\n" + UncoveredEdit
+		}
+	}
 	if diff := previewChange(ctx, before, after); diff != "" {
 		detail += "\n" + diff
 	}
@@ -260,7 +287,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	}
 	var record string
 	// Without the checkpoint store (no git), the edit keeps its own record.
-	if p.StateDir != "" && !p.checkpointsOn() {
+	if p.StateDir != "" && start == nil {
 		dir := filepath.Join(p.StateDir, "edits")
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return agent.ToolResult{}, err
@@ -285,11 +312,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 			return agent.ToolResult{}, err
 		}
 	}
-	err, lost := p.recordStep(ctx, "edit: "+filepath.ToSlash(filepath.Clean(args.Path)), func() error { return p.applyChange(args.Path, before, after) })
-	if err != nil {
-		if lost != nil {
-			err = fmt.Errorf("%w\n%s", err, undoLost(lost))
-		}
+	if err := p.applyChange(args.Path, before, after); err != nil {
 		if record != "" {
 			_ = os.Remove(record)
 		}
@@ -300,8 +323,13 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if add > 0 || rem > 0 {
 		detail += fmt.Sprintf(" [+%d -%d]", add, rem)
 	}
-	if lost != nil {
-		return agent.ToolResult{Content: detail + "\n" + undoLost(lost), IsError: true}, nil
+	if start != nil {
+		lost := p.keepStep(context.WithoutCancel(ctx), "edit: "+rel, start.before, start.modes, start.unheld, rel)
+		if errors.Is(lost, errUncovered) {
+			detail += "\n" + UncoveredEdit
+		} else if lost != nil {
+			return agent.ToolResult{Content: detail + "\n" + undoLost(lost), IsError: true}, nil
+		}
 	}
 	return agent.ToolResult{Content: detail + p.editErrors(ctx, args.Path)}, nil
 }
@@ -323,26 +351,34 @@ func diffStats(old, new string) (add, rem int) {
 }
 
 // RewindPreview shows the latest recorded edit and the id that restores it.
-func (p *Project) RewindPreview(redo bool) (string, string, error) {
-	preview, err := p.Rewind(redo, "")
+func (p *Project) RewindPreview(redo bool, candidates ...*[]string) (string, string, error) {
+	var preview string
+	var err error
+	if len(candidates) > 0 && p.checkpointsOn() {
+		preview, err = p.rewindStep(redo, "", candidates[0])
+	} else {
+		preview, err = p.Rewind(redo, "")
+	}
 	if err != nil || preview == "" {
 		return preview, "", err
 	}
 	head, rest, _ := strings.Cut(preview, "\n")
-	_, after, ok := strings.Cut(head, " Apply with ")
-	if !ok {
+	i := strings.LastIndex(head, " Apply with ")
+	if i < 0 {
 		return preview, "", nil
 	}
-	fields := strings.Fields(after)
-	head = strings.TrimSuffix(head, " Apply with "+after)
-	return head + "\n" + rest, fields[len(fields)-1], nil
+	fields := strings.Fields(head[i:])
+	if len(fields) != 4 {
+		return preview, "", errors.New("incomplete undo preview")
+	}
+	return head[:i] + "\n" + rest, fields[3], nil
 }
 
 // Rewind undoes (or redoes) the latest step that changed files, after a
 // preview; files changed by hand since are left as they are.
 func (p *Project) Rewind(redo bool, confirm string) (string, error) {
 	if p.checkpointsOn() {
-		return p.rewindStep(redo, confirm)
+		return p.rewindStep(redo, confirm, nil)
 	}
 	dir := filepath.Join(p.StateDir, "edits")
 	entries, err := os.ReadDir(dir)
@@ -443,9 +479,9 @@ func (p *Project) BringIn(ctx context.Context, label string, files map[string]Co
 			}
 		}
 		return nil
-	})
-	if err != nil && lost != nil {
-		err = fmt.Errorf("%w\n%s", err, undoLost(lost))
+	}, slices.Collect(maps.Keys(files))...)
+	if lost != nil {
+		return errors.Join(err, errors.New(undoLost(lost)))
 	}
 	return err
 }

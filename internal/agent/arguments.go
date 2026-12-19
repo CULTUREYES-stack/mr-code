@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 )
 
@@ -47,4 +48,32 @@ func wholeNumbers(raw json.RawMessage) json.RawMessage {
 		return raw
 	}
 	return fixed
+}
+
+// ValidateFileCall runs before a scope approval and for direct tool callers.
+func ValidateFileCall(name string, raw json.RawMessage) error {
+	if name != "edit_file" && name != "write_file" {
+		return nil
+	}
+	var args map[string]any
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return err
+	}
+	path, _ := args["path"].(string)
+	if strings.TrimSpace(path) == "" {
+		return errors.New("a file path is required")
+	}
+	if name == "write_file" {
+		if _, ok := args["content"].(string); !ok || len(args) != 2 {
+			return errors.New("write_file requires only path and content")
+		}
+		return nil
+	}
+	old, _ := args["old"].(string)
+	_, replacement := args["new"].(string)
+	_, all := args["all"].(bool)
+	if old == "" || !replacement || len(args) != 3 && !(len(args) == 4 && all) {
+		return errors.New("edit_file requires path, a unique nonempty old passage and an explicit new string. Only all (boolean) is optional")
+	}
+	return nil
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"os"
 	"path/filepath"
 	"strings"
@@ -297,5 +298,27 @@ func TestOwnerSpokeCountsOnlyTheOwner(t *testing.T) {
 	}
 	if n := ownerSpoke(history, "a clock for my mother"); n != 2 {
 		t.Fatal(n)
+	}
+}
+
+// More work on the product just finished keeps its approved study: no new one.
+func TestMoreWorkOnTheSameProductNeedsNoNewStudy(t *testing.T) {
+	m, _ := workerModel(t, "")
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	plan := m.proposePlanTool(func(int) {})
+	args := map[string]string{"plan": sampleDraft}
+	if got := callTool(t, plan, args); !got.IsError || !strings.Contains(got.Content, "study") {
+		t.Fatalf("new work went without a study: %+v", got)
+	}
+	if err := writeState(m.beginPath("study.before.md"), []byte("the study"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeState(m.beginPath("plan.before"), []byte(planName(sampleDraft, spec.Parse(sampleDraft))), false); err != nil {
+		t.Fatal(err)
+	}
+	if got := callTool(t, plan, args); got.IsError {
+		t.Fatalf("more work on the same product asked for a new study: %s", got.Content)
 	}
 }

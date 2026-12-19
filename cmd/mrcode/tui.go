@@ -214,7 +214,7 @@ func (m *model) approvalView(width int) string {
 func (a *approvalMsg) title() string {
 	switch a.tool {
 	case normalizeTool(testWatchAction):
-		return "Weaker tests"
+		return "Review test changes"
 	case normalizeTool(tools.ReadChatsAction):
 		return "Read another agent's private chats"
 	case normalizeTool(tools.LookAction):

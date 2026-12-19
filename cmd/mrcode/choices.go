@@ -199,7 +199,8 @@ func (m *model) rewindMenu(redo bool) {
 		m.addBlock("notice", "File history", "No project is open yet, so there is no step to take back or redo.")
 		return
 	}
-	preview, id, err := m.project.RewindPreview(redo)
+	var files []string
+	preview, id, err := m.project.RewindPreview(redo, &files)
 	if err != nil || id == "" {
 		if err == nil {
 			err = fmt.Errorf("no step has changed files yet")
@@ -208,6 +209,23 @@ func (m *model) rewindMenu(redo bool) {
 		return
 	}
 	m.addBlock("notice", "File history", preview)
+	if len(files) > 0 {
+		items := []menuItem{{label: "Keep the files as they are", pick: func(*model) tea.Cmd { return nil }}}
+		for i, file := range files {
+			items = append(items, menuItem{label: "Undo " + strconv.Quote(file), pick: func(m *model) tea.Cmd {
+				m.runCommand(command + " " + id + "." + strconv.Itoa(i+1))
+				return nil
+			}})
+		}
+		if len(files) > 1 {
+			items = append(items, menuItem{label: fmt.Sprintf("Undo all %d files…", len(files)), pick: func(m *model) tea.Cmd {
+				m.confirmMenu("Undo all listed files, including any edits you made during the command?", "Undo all", "Keep the files as they are", func(m *model) { m.runCommand(command + " " + id + ".all") })
+				return nil
+			}})
+		}
+		m.openMenu("Which change should be undone?", items)
+		return
+	}
 	m.confirmMenu(word+" this step?", word+" it", "Keep the files as they are", func(m *model) { m.runCommand(command + " " + id) })
 }
 
@@ -529,7 +547,7 @@ func (m *model) modeAllows(action, detail string) bool {
 	}
 	// Weakened tests, and what a task may change beyond the approved plan,
 	// are the owner's to judge below trusted.
-	if kind := normalizeTool(action); kind == ownerBrowser || kind == wholeComputer || kind == outsideSandbox || kind == addExtension {
+	if kind := normalizeTool(action); kind == ownerBrowser || kind == wholeComputer || kind == outsideSandbox || kind == addExtension || strings.Contains(detail, tools.OutsideSandboxLine) {
 		// Past the project's box, the first yes is always the owner's own.
 		return false
 	}

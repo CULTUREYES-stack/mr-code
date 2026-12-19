@@ -165,6 +165,12 @@ func savePlugins(configDir string, state pluginState) error {
 // folder a plugin lives in when path names one: a plugin that is one folder
 // of a large repository costs that folder, not the repository.
 func gitFetch(ctx context.Context, url, ref, sha, path, dir string) error {
+	// A value that starts with a dash would be read by git as an option.
+	for _, value := range []string{url, ref, sha} {
+		if strings.HasPrefix(strings.TrimSpace(value), "-") {
+			return fmt.Errorf("refused the source %q: it starts with a dash", value)
+		}
+	}
 	if err := runGit(ctx, "", "init", "--quiet", dir); err != nil {
 		return err
 	}

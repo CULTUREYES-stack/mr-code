@@ -510,11 +510,15 @@ func TestPermissionLevelsAllowOnlyWhatTheySay(t *testing.T) {
 		{"run command", "Command: git push origin main"},
 		{"run command", "Command: npm publish"},
 		{"mcp · github.create_issue", "{}"},
+		// Git that talks to a remote runs outside the sandbox: its first yes
+		// is the owner's below trusted.
+		{"run command", "Command: git fetch origin\n" + tools.OutsideSandboxLine},
 	}
 	for mode, want := range map[string][]bool{
-		"":      {false, false, false, false, false},
-		"edits": {true, false, false, false, false},
-		"auto":  {true, true, false, false, false},
+		"":        {false, false, false, false, false, false},
+		"edits":   {true, false, false, false, false, false},
+		"auto":    {true, true, false, false, false, false},
+		"trusted": {true, true, true, true, true, true},
 	} {
 		m.permissionMode = mode
 		for i, step := range steps {

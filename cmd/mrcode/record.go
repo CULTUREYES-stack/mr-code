@@ -45,15 +45,25 @@ func (m *model) readRecord() string {
 // recordParts reads the notes, the log and the plan out of a record. The plan
 // comes last, so a line in it is never taken for a note or a log line.
 func recordParts(record string) (notes, log []string, plan string) {
-	if at := strings.Index(record, "\n"+recordPlan+"\n"); at >= 0 {
-		plan = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(record[at+len(recordPlan)+2:]), tools.RecordEnd))
-		record = record[:at]
-	}
-	section := ""
-	for _, line := range strings.Split(record, "\n") {
+	// A record written more than once (an older Mr. Code took a mark quoted in
+	// a plan for its own) holds stacked copies: their notes and log are merged,
+	// and the last copy's plan is the plan.
+	lines := strings.Split(record, "\n")
+	section, copies, planAt := "", 0, -1
+	for i, line := range lines {
+		if strings.TrimSpace(line) == tools.RecordStart && i+1 < len(lines) && strings.HasPrefix(lines[i+1], "## Mr. Code's record") {
+			section, copies, planAt = "", copies+1, -1
+			continue
+		}
+		if section == recordPlan {
+			continue
+		}
 		switch strings.TrimSpace(line) {
 		case recordNotes, recordLog:
 			section = strings.TrimSpace(line)
+			continue
+		case recordPlan:
+			section, planAt = recordPlan, i+1
 			continue
 		}
 		if !strings.HasPrefix(line, "- ") {
@@ -65,7 +75,25 @@ func recordParts(record string) (notes, log []string, plan string) {
 			log = append(log, line)
 		}
 	}
+	if planAt >= 0 {
+		plan = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(strings.Join(lines[planAt:], "\n")), tools.RecordEnd))
+	}
+	if copies > 1 {
+		notes, log = once(notes), once(log)
+	}
 	return notes, log, plan
+}
+
+func once(lines []string) []string {
+	seen := map[string]bool{}
+	var kept []string
+	for _, line := range lines {
+		if !seen[line] {
+			seen[line] = true
+			kept = append(kept, line)
+		}
+	}
+	return kept
 }
 
 // writeRecord adds a log line or a note to the record and writes the open
@@ -159,7 +187,7 @@ const generalRuleAction = "Save a rule for every project"
 // generalRuleTool saves a rule meant for every project in the owner's own
 // INSTRUCTIONS.md, on this computer, after their yes.
 func (m *model) generalRuleTool() agent.Tool {
-	return orchestraTool("save_general_rule", "When the owner gives a rule meant for every project, not only this one, offer to keep it in their own instructions for every project (INSTRUCTIONS.md, on this computer, outside every project). Send the rule in their words. The owner sees the exact text and where it goes, and decides. A rule for this project only goes in the rules part of this project's MRCODE.md instead, with edit_file.", []string{"rule"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	return orchestraTool("save_general_rule", "When the owner gives a rule meant for every project, not only this one, offer to keep it in their own instructions for every project (INSTRUCTIONS.md, on this computer, outside every project).\n- Send the rule in their words.\n- The owner sees the exact text and where it goes, and decides.\n- A rule for this project only goes in the rules part of this project's MRCODE.md instead, with edit_file.", []string{"rule"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		var args struct{ Rule string }
 		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Rule) == "" {
 			return agent.ToolResult{Content: "Send the rule in the owner's words.", IsError: true}, nil

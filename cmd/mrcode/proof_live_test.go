@@ -93,7 +93,11 @@ func TestProofRecordsTheModelRun(t *testing.T) {
 
 	m.agent = &agent.Agent{Provider: &scriptProvider{responses: [][]provider.Event{{{TextDelta: "The greeting check passed."}}}}, Tools: registry}
 	m.runTurn("What did the check verify?")()
-	msg := (<-m.streamQueue).(turnDoneMsg)
+	// A screen line, such as the first tip after a proof, may come first.
+	var msg turnDoneMsg
+	for done := false; !done; {
+		msg, done = (<-m.streamQueue).(turnDoneMsg)
+	}
 	if msg.err != nil || msg.turn.AssistantText != "The greeting check passed." {
 		t.Fatalf("ordinary chat after proof did not answer: %v, %q", msg.err, msg.turn.AssistantText)
 	}

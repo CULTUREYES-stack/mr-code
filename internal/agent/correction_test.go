@@ -73,9 +73,15 @@ func TestRecoveryChangesPastTwoCorrections(t *testing.T) {
 	fault := provider.Event{TextDelta: `!function_call:{"call":"write_file","arguments":{}}`}
 	p := &eventProvider{responses: [][]provider.Event{
 		{fault}, {fault}, {fault}, {fault},
-		{{ToolCalls: []provider.ToolCall{{ID: "edit", Name: "write_file", Arguments: []byte("{}")}}}},
+		{{TextDelta: "Writing the file.", ToolCalls: []provider.ToolCall{{ID: "bad", Name: "write_file", Arguments: []byte("{}")}}}},
+		{{TextDelta: "Finished."}},
+		{{ToolCalls: []provider.ToolCall{{ID: "edit", Name: "write_file", Arguments: []byte(`{"path":"a.txt","content":"created"}`)}}}},
 	}}
 	work := Agent{Provider: p, Tools: registry, Drive: true,
+		Ready: func(context.Context) (string, bool, error) {
+			t.Fatal("a rejected file call reached proof")
+			return "", false, nil
+		},
 		Progress: func(context.Context, []provider.Message) (string, bool, error) {
 			return "Task 1: create a file", !wrote, nil
 		}}
@@ -84,7 +90,7 @@ func TestRecoveryChangesPastTwoCorrections(t *testing.T) {
 	}
 	for i := 2; i < len(p.requests); i++ {
 		if lastNote(p.requests[i]) == lastNote(p.requests[i-1]) {
-			t.Fatal("recovery repeated the same correction")
+			t.Fatalf("recovery repeated the same correction at %d: %s", i, lastNote(p.requests[i]))
 		}
 	}
 }
@@ -215,5 +221,32 @@ func TestACallThatCameAsTextIsAskedAgain(t *testing.T) {
 	}
 	if ran != 1 || !strings.Contains(told, "came as text") || len(p.requests) != 3 || !strings.Contains(lastNote(p.requests[1]), "\"run_command\" tool call as text") {
 		t.Fatalf("ran %d, told %q, requests %d", ran, told, len(p.requests))
+	}
+}
+
+// A step Mr. Code answered with "send it again" (a plan the advisors read
+// first) may be sent again unchanged: that is what was asked, not a loop.
+func TestAStepAskedToBeSentAgainIsNotARepeat(t *testing.T) {
+	calls := 0
+	registry, err := NewToolRegistry(ToolFunc{ToolSpec: provider.ToolSpec{Name: "propose_plan"},
+		Run: func(context.Context, json.RawMessage) (ToolResult, error) {
+			if calls++; calls == 1 {
+				return ToolResult{Content: "Not shown to the owner yet. Send the whole plan again.", NotRun: true}, nil
+			}
+			return ToolResult{Content: "Saved for the owner."}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	same := []byte(`{"plan":"# Mend\n- [ ] **1** hide Retry"}`)
+	p := &eventProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{ID: "a", Name: "propose_plan", Arguments: same}}}},
+		{{ToolCalls: []provider.ToolCall{{ID: "b", Name: "propose_plan", Arguments: same}}}},
+		{{TextDelta: "The plan waits for you."}},
+	}}
+	work := Agent{Provider: p, Tools: registry, Drive: true,
+		Progress: func(context.Context, []provider.Message) (string, bool, error) { return "Open plan", calls < 2, nil }}
+	if _, err := work.RunTurn(context.Background(), nil, "mend it"); err != nil || calls != 2 {
+		t.Fatalf("the plan sent again as asked was blocked: calls=%d err=%v", calls, err)
 	}
 }

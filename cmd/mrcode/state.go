@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 // stateOf is the honest record of where the project stands right now. Every line
@@ -95,45 +97,10 @@ func (m *model) readState() stateOf {
 func (m *model) git(args ...string) string {
 	cmd := exec.Command("git", append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false"}, args...)...)
 	cmd.Dir = m.root
+	tools.ProtectGit(context.Background(), m.project, m.root, cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
-}
-
-// stateReport puts the state on screen, in words, in one place. It is the answer
-// to "where does this project actually stand", and it is never assembled from
-// what an earlier report claimed.
-func (m *model) stateReport() string {
-	s := m.readState()
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n\n", accentBold.Render("Where this project stands"))
-	fmt.Fprintf(&b, "  folder     %s\n", s.Folder)
-	if s.Branch == "" {
-		b.WriteString("  git        not a git repository\n")
-	} else {
-		fmt.Fprintf(&b, "  branch     %s\n", s.Branch)
-		fmt.Fprintf(&b, "  commit     %s  %s\n", s.Commit, s.Subject)
-		if !s.When.IsZero() {
-			fmt.Fprintf(&b, "  when       %s\n", s.When.Local().Format("2 January 2006, 15:04"))
-		}
-		fmt.Fprintf(&b, "  pushed     %s\n", s.Pushed)
-		switch {
-		case s.Dirty == 0 && s.Untracked == 0:
-			b.WriteString("  changes    none\n")
-		default:
-			fmt.Fprintf(&b, "  changes    %d modified, %d untracked\n", s.Dirty, s.Untracked)
-		}
-	}
-	if s.Blueprint == "" {
-		b.WriteString("  blueprint  not locked\n")
-	} else {
-		fmt.Fprintf(&b, "  blueprint  %s\n", s.Blueprint[:12])
-		fmt.Fprintf(&b, "  tasks      %s\n", s.Proven)
-		if s.Next != "" {
-			fmt.Fprintf(&b, "  next       %s\n", s.Next)
-		}
-	}
-	return b.String()
 }

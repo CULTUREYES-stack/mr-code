@@ -65,7 +65,7 @@ const designFormat = "# Short name of what is being made\n" +
 	"## Look\nColours, type, spacing and the feeling, in exact values.\n" +
 	"## Behind the screens\nWhat is stored and where, the services it calls, and what happens when one fails.\n" +
 	"## How you will see it running\nThe exact way the owner opens it and tries it, and when during the work they first can. You see each screen yourself with look_at_app while it is built; plan for that, not for a browser started by a command. For a phone app, plan a web version of the same screens from the first one on when its framework can make it, since that is the only way you see them; when it cannot, say here that nobody will have seen a screen before the owner holds it on a real phone.\n" +
-	"## Live test as a user\nThe finished product as a real person gets it, ready to publish: how they get it (the install, the link, the store), their whole way through from the first screen to the main thing they came for, what they meet when something fails, and what each step must show them. What must be ready for it to be published, and what only the owner can do (an account, a key, a listing). This becomes the plan's last task."
+	"## Live test as a user\nThe finished product as a real person gets it, ready to publish: how they get it (the install, the link, the store), their whole way through from the first screen to the main thing they came for, what they meet when something fails, and what each step must show them. What must be ready for it to be published, and what only the owner can do (an account, a key, a listing). Once it passes, nothing the work made for itself is left (scratch files, test data, servers and shells it started). This becomes the plan's last task."
 
 func (m *model) beginPath(name string) string {
 	return filepath.Join(m.stateDir, "start", name)
@@ -143,9 +143,9 @@ func (m *model) beginNote() string {
 	for _, kind := range []string{"study", "design"} {
 		name := strings.ToLower(beginParts[kind].title)
 		if text := m.beginText(kind + ".md"); text != "" {
-			fmt.Fprintf(&b, "\n\nThe %s the owner approved. Hold to it in every step.\n%s", name, text)
+			fmt.Fprintf(&b, "\n\nThe %s the owner approved\n- Hold to it in every step.\n\n%s", name, text)
 		} else if text := m.beginText(kind + ".before.md"); text != "" && m.beginStage() != "" {
-			fmt.Fprintf(&b, "\n\nThe %s of the work before this, now finished. Build the next one on it and correct what changed.\n%s", name, text)
+			fmt.Fprintf(&b, "\n\nThe %s of the work before this, now finished\n- Build the next one on it and correct what changed.\n\n%s", name, text)
 		}
 	}
 	return b.String()
@@ -156,15 +156,24 @@ func (m *model) beginRule() string {
 	stage := m.beginStage()
 	if stage == "" {
 		if m.launch {
-			return " New work starts in its own folder: open the project first. There you study it, talk it through with the owner and design it before any plan."
+			return "\n- New work starts in its own folder: open the project first. There you study it, talk it through with the owner and design it before any plan."
 		}
-		return " When the goal is clear, send the plan with propose_plan, written in the format below. The owner can revise or approve it before work starts."
+		return "\n- When the goal is clear, send the plan with propose_plan, written in the format below. The owner can revise or approve it before work starts."
 	}
-	rule := "\n\nHow new work starts: understand, say it back, study, talk, map and design, and only then the plan. The owner approves the study and the design each in its own card. "
+	rule := "\n\nHow new work starts" +
+		"\n- Understand, say it back, study, talk, map and design, and only then the plan." +
+		"\n- The owner approves the study and the design each in its own card.\n"
 	if stage == "study" {
 		rule += "Nothing is agreed yet, so begin with the owner.\n" +
-			"1. Say back in plain words what you understood: what it is, who it is for and what must be true when it is done. Ask the few questions whose answers would change it, and end your reply there. Talk as often as it takes: they know these people and you do not.\n" +
-			"2. Study it, with the reading tools and the web. The people who will use it, what hurts them today, and how each pain can be solved. Similar products, and what their users miss. What the services and products it connects to already give. Today's versions of what it would stand on, looked up now and never from memory. Open the pages; a search line is not a study.\n" +
+			"1. Say back in plain words what you understood: what it is, who it is for and what must be true when it is done.\n" +
+			"   - Ask the few questions whose answers would change it, and end your reply there.\n" +
+			"   - Talk as often as it takes: they know these people and you do not.\n" +
+			"2. Study it, with the reading tools and the web:\n" +
+			"   - The people who will use it, what hurts them today, and how each pain can be solved.\n" +
+			"   - Similar products, and what their users miss.\n" +
+			"   - What the services and products it connects to already give.\n" +
+			"   - Today's versions of what it would stand on, looked up now and never from memory.\n" +
+			"   - Open the pages; a search line is not a study.\n" +
 			"3. Tell the owner what you found that they may not expect, and ask what it opens. Then send the study with propose_study, in this shape:\n" + studyFormat
 	} else {
 		rule += "The study is approved (above). Now the map and design, with the owner.\n" +
@@ -172,7 +181,9 @@ func (m *model) beginRule() string {
 			"2. Draw the whole way through for each person: every screen, every state, every language, the look, and how the owner will see it running.\n" +
 			"3. Send it with propose_design, in this shape:\n" + designFormat
 	}
-	return rule + "\n\nA small change to something that already exists needs none of this: send its plan with propose_plan and say so in \"straight\". The same when the owner tells you, in any words, to go straight to the plan."
+	return rule + "\n\nWhen none of this is needed" +
+		"\n- A small change to something that already exists needs none of this: send its plan with propose_plan and say so in \"straight\"." +
+		"\n- The same when the owner tells you, in any words, to go straight to the plan."
 }
 
 // proposeBeginTools hand the owner the study and the design, each in its own
@@ -213,7 +224,7 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 					return refuse(err.Error())
 				}
 				if said := m.adviseOnce(ctx, kind, text); said != "" {
-					return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read the whole " + kind + " first:\n" + said + "\n\nVerify what they say, look up what is missing, then send the whole " + kind + " again with propose_" + kind + ". The owner reads that version."}, nil
+					return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read the whole " + kind + " first:\n" + said + "\n\n- Verify what they say, look up what is missing, then send the whole " + kind + " again with propose_" + kind + ".\n- The owner reads that version.", NotRun: true}, nil
 				}
 				if err := writeState(m.beginPath(kind+".draft.md"), []byte(text), false); err != nil {
 					return refuse(err.Error())
@@ -327,6 +338,10 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 		}
 		return "", nil
 	}
+	// The next plan for the work just finished builds on its approved study.
+	if name := planName(body, plan); straight == "" && name == m.beginText("plan.before") && m.beginText("study.before.md") != "" {
+		straight = "More work on \"" + name + "\", built on its approved study and design"
+	}
 	if straight == "" {
 		return "the owner has not approved a " + m.beginStage() + " yet. Say back what you understood, study it and talk it through first (propose_study, then propose_design). Only a small change to something that exists, or the owner's own word to go straight to the plan, goes without: then say which in \"straight\"", nil
 	}
@@ -402,7 +417,7 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 }
 
 // changedIdea is what to do when the owner's idea outgrows the open plan.
-const changedIdea = " But when what they say changes who this is for, how people use it or what it does for them, more tasks on the old plan will not reach it: say back what you understood and ask what you need to know, then send the whole corrected study with propose_study and, after their yes, the map and design with propose_design. The revised plan comes after both."
+const changedIdea = "\n- But when what they say changes who this is for, how people use it or what it does for them, more tasks on the old plan will not reach it: say back what you understood and ask what you need to know, then send the whole corrected study with propose_study and, after their yes, the map and design with propose_design. The revised plan comes after both."
 
 // setAside is the owner's order to leave what waits and keep the open plan.
 func (m *model) setAside() error {

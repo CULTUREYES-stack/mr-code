@@ -131,6 +131,8 @@ func (m *model) closePlanFiles(reason string) error {
 	// The study and design belong to the work, and outlive a revised plan.
 	if !strings.HasPrefix(reason, "replaced") {
 		m.clearBegin()
+		// Its name tells a later plan for the same product from new work.
+		_ = writeState(m.beginPath("plan.before"), []byte(record.Name), false)
 	}
 	for _, path := range []string{m.blueprintPath(), m.planPath(), filepath.Join(m.stateDir, "jobs", plan.ID, "scope-pending")} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

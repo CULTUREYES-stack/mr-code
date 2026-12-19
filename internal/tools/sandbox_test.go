@@ -76,6 +76,28 @@ func TestSandboxHidesKeysAndQuotesPaths(t *testing.T) {
 	if out, err := read.CombinedOutput(); err == nil || strings.Contains(string(out), "PRIVATE") {
 		t.Fatalf("a sandboxed command read a key: %q", out)
 	}
+	// The browsers' own profiles on a Mac hold their cookies and sign-ins.
+	// Other agents' sign-ins and the shell files where keys are exported.
+	for _, name := range []string{".codex/auth.json", ".claude/.credentials.json", ".vault-token", ".zshrc", ".bashrc"} {
+		file := filepath.Join(home, filepath.FromSlash(name))
+		_ = os.MkdirAll(filepath.Dir(file), 0700)
+		_ = os.WriteFile(file, []byte("export KEY=PRIVATE"), 0600)
+		read := exec.Command("/bin/cat", file)
+		sandbox(read, project, "", false)
+		if out, err := read.CombinedOutput(); err == nil || strings.Contains(string(out), "PRIVATE") {
+			t.Fatalf("a sandboxed command read %s: %q", name, out)
+		}
+	}
+	for _, profile := range []string{"Google/Chrome", "Microsoft Edge", "BraveSoftware/Brave-Browser", "Chromium", "Arc/User Data"} {
+		cookies := filepath.Join(home, "Library", "Application Support", filepath.FromSlash(profile), "Default", "Cookies")
+		_ = os.MkdirAll(filepath.Dir(cookies), 0700)
+		_ = os.WriteFile(cookies, []byte("SIGNED-IN"), 0600)
+		read := exec.Command("/bin/cat", cookies)
+		sandbox(read, project, "", false)
+		if out, err := read.CombinedOutput(); err == nil || strings.Contains(string(out), "SIGNED-IN") {
+			t.Fatalf("a sandboxed command read %s: %q", profile, out)
+		}
+	}
 	write := exec.Command("/usr/bin/touch", filepath.Join(project, "made"))
 	sandbox(write, project, "", false)
 	if out, err := write.CombinedOutput(); err != nil {

@@ -265,7 +265,15 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 			cmd()
 		}
 	}
-	m.Update(<-m.streamQueue)
+	// Messages arrive in no fixed order on a busy machine: take them until the work ends.
+	for deadline := time.After(time.Minute); m.working; {
+		select {
+		case msg := <-m.streamQueue:
+			m.Update(msg)
+		case <-deadline:
+			t.Fatal("the work never finished")
+		}
+	}
 	if m.board.Proven != 1 || m.board.Pending || m.working || script.i != 5 {
 		t.Fatalf("automatic work did not finish with recorded proof: %+v", m.board)
 	}
@@ -321,6 +329,47 @@ func runBatch(t *testing.T, cmd tea.Cmd) tea.Msg {
 	return <-out
 }
 
+// pumpUntil runs the app's loop the way Bubble Tea does: each message goes
+// back through Update and its commands run, until the awaited message comes.
+// The order in which the chat and the work end is never assumed.
+func pumpUntil(t *testing.T, m *model, cmd tea.Cmd, match func(tea.Msg) bool) tea.Msg {
+	t.Helper()
+	out := make(chan tea.Msg, 64)
+	var start func(tea.Cmd)
+	start = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		go func() {
+			msg := c()
+			if batch, ok := msg.(tea.BatchMsg); ok {
+				for _, b := range batch {
+					start(b)
+				}
+				return
+			}
+			if msg != nil {
+				out <- msg
+			}
+		}()
+	}
+	start(cmd)
+	timeout := time.After(time.Minute)
+	for {
+		select {
+		case msg := <-out:
+			if match(msg) {
+				return msg
+			}
+			_, next := m.Update(msg)
+			start(next)
+		case <-timeout:
+			t.Fatal("the awaited message never came")
+			return nil
+		}
+	}
+}
+
 // With an open plan, conversation changes an unfinished task's file only with
 // the owner's yes. When the owner asks
 // for the work, the model starts it, and it is the same work the plan card
@@ -370,7 +419,7 @@ func TestChatWithAnOpenPlanChangesNothingAndStartsTheSameWork(t *testing.T) {
 	if !m.working {
 		t.Fatal("start_work did not start the work")
 	}
-	done, ok := runBatch(t, next).(turnDoneMsg)
+	done, ok := pumpUntil(t, m, next, func(msg tea.Msg) bool { done, ok := msg.(turnDoneMsg); return ok && done.jobStep != "" }).(turnDoneMsg)
 	if !ok || done.err != nil || done.jobStep != "close" || !strings.Contains(done.taskStatus, "2/2 proven") {
 		t.Fatalf("the work did not use the shared proof flow: %+v, err=%v", done, done.err)
 	}
@@ -483,6 +532,9 @@ func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
 	first, err := tool.Call(ctx, args)
 	if err != nil || !strings.Contains(first.Content, "cannot be seen by the owner") {
 		t.Fatalf("%+v %v", first, err)
+	}
+	if !first.NotRun {
+		t.Fatal("the plan held for the advisors counts as sent: sending it again, as asked, would be blocked as a repeat")
 	}
 	if _, waiting := m.waitingDraft(); waiting {
 		t.Fatal("the owner was shown a plan the advisors had not read")
@@ -866,5 +918,35 @@ func TestTheOwnerIsKeptUpdated(t *testing.T) {
 	h.spoke = time.Now().Add(-time.Hour)
 	if h.note(work) != "" {
 		t.Fatal("reminded with update_minutes 0")
+	}
+}
+
+// Every check passed and the end waits on the owner for
+// something only they can do: the plan stays open until they answer. Then it closes.
+func TestAPlanWaitingOnTheOwnersAnswerAtTheEndStaysOpen(t *testing.T) {
+	m, root := workerModel(t, strings.SplitN(workerBlueprint, "- [ ] **2**", 2)[0])
+	plan := m.readSpec()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("a.txt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if passed, out, err := m.checkTask(context.Background(), plan, plan.Tasks[0], "mrcode"); err != nil || !passed {
+		t.Fatalf("%s %v", out, err)
+	}
+	if final, err := m.finalProof(context.Background(), plan); err != nil {
+		t.Fatal(final, err)
+	}
+	j, err := m.loadJob()
+	if err != nil {
+		t.Fatal(err)
+	}
+	asks := agent.Turn{Reported: true, NeedsOwner: true, AssistantText: "NEEDS_OWNER: Everything passed. The store listing needs your account."}
+	var runErr error
+	summary, step := m.finishPlan(context.Background(), j, &asks, &runErr)
+	if j.board.Closed || strings.Contains(summary, "closed") || step != "close" || m.readSpec().ID == "" {
+		t.Fatalf("the plan closed while the owner's answer was awaited: %s %s %v", summary, step, runErr)
+	}
+	done := agent.Turn{Reported: true, AssistantText: "Shipped; the live site is the new build."}
+	if summary, _ = m.finishPlan(context.Background(), j, &done, &runErr); !strings.Contains(summary, "closed") {
+		t.Fatalf("the plan did not close after the answer: %s %v", summary, runErr)
 	}
 }

@@ -73,7 +73,7 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "start_work",
-			Description: "Start (or continue) the work on the approved plan. Call it only when the owner asks for the work, in any words. Mr. Code then works through the plan's tasks and proves the whole plan. When a drafted plan is waiting for approval, it opens the plan card, where the owner approves it.",
+			Description: "Start (or continue) the work on the approved plan.\n- Call it only when the owner asks for the work, in any words.\n- Mr.\n- Code then works through the plan's tasks and proves the whole plan.\n- When a drafted plan is waiting for approval, it opens the plan card, where the owner approves it.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
 		},
 		Run: func(ctx context.Context, _ json.RawMessage) (agent.ToolResult, error) {
@@ -154,7 +154,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				m.markAdvised("plan-changed")
 			}
 			if said := m.adviseOnce(ctx, "plan", body); said != "" {
-				return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read the whole plan first:\n" + said + "\n\nVerify what they say, then send the whole plan again with propose_plan: take in what is right, and list every piece of advice you leave out, with the reason, under \"Not in this plan\", so the owner sees it. The owner reads that version."}, nil
+				return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read the whole plan first:\n" + said + "\n\n- Verify what they say, then send the whole plan again with propose_plan: take in what is right, and list every piece of advice you leave out, with the reason, under \"Not in this plan\", so the owner sees it.\n- The owner reads that version.", NotRun: true}, nil
 			}
 			if err := writeState(m.sessionPath+".draft.md", []byte(body), false); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil

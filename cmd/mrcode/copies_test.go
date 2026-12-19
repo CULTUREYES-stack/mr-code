@@ -100,22 +100,22 @@ func TestASeparateCopyComesBack(t *testing.T) {
 	if !strings.Contains(call("read_file", map[string]any{"path": "a.txt"}), "two") {
 		t.Fatal("read in the copy")
 	}
-	call("edit_file", map[string]any{"path": "a.txt", "content": "edited\n"})
+	call("edit_file", map[string]any{"path": "a.txt", "old": "two", "new": "edited"})
 	call("run_command", map[string]any{"command": "echo made > c.txt"})
 	if read(dir, "c.txt") == "" || read(root, "c.txt") != "" {
 		t.Fatal("the command did not run in the copy alone")
 	}
-	undo := func() {
+	undo := func(selection string) {
 		_, confirm, err := project.RewindPreview(false)
 		if err == nil {
-			_, err = project.Rewind(false, confirm)
+			_, err = project.Rewind(false, confirm+selection)
 		}
 		if err != nil {
 			t.Fatalf("undo in the copy: %v", err)
 		}
 	}
-	undo()
-	undo()
+	undo(".1")
+	undo("")
 	if read(dir, "a.txt") != "two\n" || read(dir, "c.txt") != "" {
 		t.Fatalf("undo in the copy: %q", read(dir, "a.txt"))
 	}

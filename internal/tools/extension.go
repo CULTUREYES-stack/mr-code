@@ -65,6 +65,10 @@ func readFrame(r io.Reader) ([]byte, error) {
 	if err := binary.Read(r, binary.NativeEndian, &size); err != nil {
 		return nil, err
 	}
+	// Chrome sends at most 64 MB to its helper; a larger length is not a frame.
+	if size > 64<<20 {
+		return nil, fmt.Errorf("a frame of %d bytes is larger than the browser sends", size)
+	}
 	data := make([]byte, size)
 	_, err := io.ReadFull(r, data)
 	return data, err
@@ -91,6 +95,10 @@ func serveHost(origin string, in io.Reader, out io.Writer, folder string) error 
 		return fmt.Errorf("%s is not the Mr. Code extension", origin)
 	}
 	if err := os.MkdirAll(folder, 0o700); err != nil {
+		return err
+	}
+	// A folder made before keeps the mode it had: it is this user's alone.
+	if err := os.Chmod(folder, 0o700); err != nil {
 		return err
 	}
 	place := filepath.Join(folder, fmt.Sprintf("%d.sock", os.Getpid()))

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/scripts"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // updateOS is the system the update path follows; tests set it to walk
@@ -95,9 +96,6 @@ func checkUpdate(requested bool) updateMsg {
 }
 
 func installUpdate() (string, error) {
-	if updateOS == "windows" {
-		return "", errors.New("close Mr. Code and follow the Windows PowerShell update instructions at " + installGuide)
-	}
 	executable, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -108,6 +106,9 @@ func installUpdate() (string, error) {
 	}
 	if manager := packageManager(executable); manager != "" {
 		return "", errors.New("Mr. Code was installed with " + manager + "; quit and run that to update, so it keeps track of the new version")
+	}
+	if updateOS == "windows" {
+		return installOnWindows(executable)
 	}
 	if filepath.Base(executable) != "mrcode" {
 		return "", errors.New("expected an executable named mrcode")
@@ -136,4 +137,95 @@ func packageManager(executable string) string {
 		return "npm (npm install -g mrcode@latest)"
 	}
 	return ""
+}
+
+// installOnWindows puts the new version in place while this one runs. Windows
+// cannot overwrite a running program but lets it be renamed: it moves aside to
+// mrcode.exe.old, the installer writes mrcode.exe, and a failed install moves
+// it back. The old file goes at the next start.
+func installOnWindows(executable string) (string, error) {
+	if !strings.EqualFold(filepath.Base(executable), "mrcode.exe") {
+		return "", errors.New("expected an executable named mrcode.exe")
+	}
+	script, err := os.CreateTemp("", "mrcode-install-*.ps1")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(script.Name())
+	if _, err := script.WriteString(scripts.InstallWindows); err != nil {
+		script.Close()
+		return "", err
+	}
+	script.Close()
+	aside := executable + ".old"
+	_ = os.Remove(aside)
+	if err := os.Rename(executable, aside); err != nil {
+		return "", fmt.Errorf("update failed: %w; the PowerShell steps are at %s", err, installGuide)
+	}
+	cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.Name())
+	cmd.Env = append(os.Environ(), "MRCODE_INSTALL_DIR="+filepath.Dir(executable))
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Run(); err != nil {
+		if _, missing := os.Stat(executable); missing != nil {
+			_ = os.Rename(aside, executable)
+		}
+		return output.String(), fmt.Errorf("update failed: %w; the PowerShell steps are at %s", err, installGuide)
+	}
+	if dir, err := os.UserCacheDir(); err == nil {
+		_ = os.Remove(filepath.Join(dir, "mrcode", "latest"))
+	}
+	return output.String(), nil
+}
+
+// restartArgs open the same project on the same chat, or a new one when it
+// had nothing saved, with the launch flags this run had. The permission level
+// is the one saved with the project.
+func restartArgs(again restartRequest, launched []string) []string {
+	args := []string{"-C", again.root}
+	if again.chat != "" {
+		args = append(args, "--chat="+again.chat)
+	}
+	return append(args, launchFlags(launched)...)
+}
+
+// reopen runs the installed program on the same project and chat with the
+// same launch flags, and returns its exit code. A child process
+// is the one way that works the same on every system.
+func reopen(again restartRequest) int {
+	cmd := exec.Command(startedAs, restartArgs(again, os.Args[1:])...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return exit.ExitCode()
+		}
+		fmt.Fprintln(os.Stderr, "mrcode:", err)
+		return 1
+	}
+	return 0
+}
+
+// handleRestart closes this screen and opens the installed version on the
+// same chat.
+func (m *model) handleRestart() (*model, tea.Cmd) {
+	if m.busy {
+		m.addBlock("notice", "Restart", "Finish or stop the current turn first.")
+		return m, nil
+	}
+	running := 0
+	if m.project != nil {
+		for _, v := range m.project.Shells() {
+			if v.Running {
+				running++
+			}
+		}
+	}
+	if running > 0 && !m.restartWarned {
+		m.restartWarned = true
+		m.addBlock("notice", "Restart", fmt.Sprintf("%d %s still running; closing Mr. Code stops it. /restart again to restart now.", running, plural(running, "shell")))
+		return m, nil
+	}
+	m.restart = true
+	return m, tea.Quit
 }

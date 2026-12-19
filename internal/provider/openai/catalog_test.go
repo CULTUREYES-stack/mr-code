@@ -19,6 +19,7 @@ func TestEveryProvidersListIsRead(t *testing.T) {
 		{"deepinfra", `{"data":[{"id":"a","metadata":{"context_length":262144,"pricing":{"input_tokens":0.1,"output_tokens":0.95}}}]}`, 0.1, 0.95, 262144},
 		{"chutes", `{"data":[{"id":"a","pricing":{"prompt":0.032,"completion":0.117},"context_length":262144}]}`, -1, -1, 262144},
 		{"novita", `{"data":[{"id":"a","pricing":{"prompt":{"price_per_m":3000,"price_per_m_decimal":"0.3"},"completion":{"price_per_m_decimal":"1.2"}}}]}`, 0.3, 1.2, 0},
+		{"together", `[{"id":"a","type":"chat","context_length":131072,"pricing":{"hourly":0,"input":0.88,"output":0.88,"base":0,"finetune":0}}]`, 0.88, 0.88, 131072},
 		{"bare list", `[{"id":"a","context_length":8192,"pricing":{"input":0.2,"output":0.2}}]`, -1, -1, 8192},
 		{"a quoted price for a thousand", `{"data":[{"id":"a","pricing":{"prompt":"0.03","completion":"0.06"}}]}`, -1, -1, 0},
 		{"odd fields", `{"data":[{"id":"a","pricing":"ask us","context_length":"long","architecture":[]}]}`, -1, -1, 0},

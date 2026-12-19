@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/charmbracelet/lipgloss"
 )
 
 // startSession is the first thing an owner should type. It answers one question:
@@ -11,30 +14,38 @@ import (
 // begin. If not, it says exactly which piece is missing and the one command that
 // fixes it. It never guesses and never asks twice.
 func (m *model) startSession() string {
-	var lines []string
-	lines = append(lines, "Mr. Code · "+filepath.Base(m.root))
+	// One row per question, in the cards' look: a coloured mark, a quiet
+	// label, the answer, and the one fix in grey on the same line.
+	row := func(mark, label, value, fix string) string {
+		style := map[string]lipgloss.Style{"✓": successStyle, "!": warningStyle, "✗": errorStyle}[mark]
+		line := "  " + style.Render(mark) + " " + dimStyle.Render(fmt.Sprintf("%-7s", label)) + " " + value
+		if fix != "" {
+			line += dimStyle.Render(" · " + fix)
+		}
+		return line
+	}
+	lines := []string{accentBold.Render("Mr. Code") + dimStyle.Render(" · "+filepath.Base(m.root)), ""}
 	// If this build has never proved itself, say so before anything else. A
 	// person cannot test everything; the product can at least admit when it has
 	// not been checked.
 	if hint := verifyHint(m.stateDir); hint != "" {
-		lines = append(lines, "  ! "+hint)
+		check, fix, _ := strings.Cut(hint, " · ")
+		lines = append(lines, row("!", "Build", check, fix))
 	}
 
 	// 1. Is there a model to think with?
 	connected := m.client != nil && m.modelName != "" && m.apiStatus != "Setup required"
 	switch {
 	case connected:
-		lines = append(lines, "  ✓ model     "+m.modelName+" through "+m.baseURL)
+		lines = append(lines, row("✓", "Model", accentStyle.Render(m.modelName), "through "+m.baseURL))
 	case m.modelName != "":
-		lines = append(lines, "  ! model     "+m.modelName+" is set, but the connection failed")
-		lines = append(lines, "              fix it with /connect")
+		lines = append(lines, row("!", "Model", m.modelName+" · not connected", "fix it with /connect"))
 	default:
-		lines = append(lines, "  ✗ model     none connected")
+		fix := "run /connect openrouter (Ctrl+B there opens the page to create a key)"
 		if firstEnv("OPENROUTER_API_KEY", "OPENAI_API_KEY", "MR_CODE_API_KEY", "ANTHROPIC_API_KEY") != "" {
-			lines = append(lines, "              a key is already set here; run /connect to use it")
-		} else {
-			lines = append(lines, "              run /connect openrouter (Ctrl+B there opens the page to create a key)")
+			fix = "a key is already set here; run /connect to use it"
 		}
+		lines = append(lines, row("✗", "Model", "none connected", fix))
 	}
 
 	// 2. Is there a spec to work from?
@@ -46,32 +57,31 @@ func (m *model) startSession() string {
 		m.blueprintLocked = true
 		if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err == nil {
 			m.board = board
-			lines = append(lines, "  ✓ plan      approved · "+board.Count())
+			next := ""
 			if board.Next != "" {
-				lines = append(lines, "              next: "+board.Next)
+				next = "next: " + board.Next
 			}
+			lines = append(lines, row("✓", "Plan", "approved · "+board.Count(), next))
 		} else {
-			lines = append(lines, "  ✓ plan      approved")
+			lines = append(lines, row("✓", "Plan", "approved", ""))
 		}
 	case waiting:
 		m.specCard, m.draftReady = &card, true
-		lines = append(lines, "  ! plan      "+strings.ToLower(card.waits())+" is waiting for your approval")
-		lines = append(lines, "              /plan review opens it; Y approves it")
+		lines = append(lines, row("!", "Plan", strings.ToLower(card.waits())+" is waiting for your approval", "/plan review opens it; Y approves it"))
 	default:
-		lines = append(lines, "  ✗ plan      none yet")
-		lines = append(lines, "              describe what you want in your own words; Mr. Code studies it with you, then plans it")
+		lines = append(lines, row("✗", "Plan", "none yet", "describe what you want; Mr. Code plans it with you"))
 	}
 
 	// 3. What happens next, in one line.
+	next := "One step left: connect a model with /connect."
 	switch {
 	case connected && locked:
-		lines = append(lines, "", "  Ready. /work (or just ask) continues the plan; describe anything new and Mr. Code plans it.")
+		next = "Ready. /work (or just ask) continues the plan; describe anything new and Mr. Code plans it."
 	case connected && waiting:
-		lines = append(lines, "", "  One step left: your answer (/plan review, then Y).")
+		next = "One step left: your answer (/plan review, then Y)."
 	case connected:
-		lines = append(lines, "", "  Ready. Describe what you want in your own words.")
-	default:
-		lines = append(lines, "", "  One step left: connect a model with /connect.")
+		next = "Ready. Describe what you want in your own words."
 	}
+	lines = append(lines, "", "  "+accentBold.Render(next))
 	return strings.Join(lines, "\n")
 }
