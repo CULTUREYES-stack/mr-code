@@ -165,7 +165,9 @@ func TestTheOwnersBrowserIsReached(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); _ = os.RemoveAll(filepath.Join(folder, "Default")) }()
+	// The browser and every helper it started stop before the folder goes:
+	// a helper still writing there leaves it not empty.
+	defer func() { _ = cmd.Cancel(); _ = cmd.Wait(); _ = os.RemoveAll(filepath.Join(folder, "Default")) }()
 	ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
 	defer stop()
 	var path, port string
