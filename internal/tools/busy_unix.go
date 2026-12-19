@@ -10,19 +10,30 @@ import (
 )
 
 // treeCPU is the processor time used so far by a command and every program
-// it started: they share its process group (stopWhole gives it its own).
+// it started, followed by parent: a sandbox may start its own group.
 func treeCPU(pid int) (time.Duration, bool) {
-	out, err := exec.Command("ps", "-A", "-o", "pgid=,time=").Output()
+	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=,time=").Output()
 	if err != nil {
 		return 0, false
 	}
-	var total time.Duration
+	children := map[string][]string{}
+	used := map[string]time.Duration{}
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 2 || fields[0] != strconv.Itoa(pid) {
+		if len(fields) != 3 {
 			continue
 		}
-		total += psTime(fields[1])
+		children[fields[1]] = append(children[fields[1]], fields[0])
+		used[fields[0]] = psTime(fields[2])
+	}
+	var total time.Duration
+	seen := map[string]bool{}
+	for queue := []string{strconv.Itoa(pid)}; len(queue) > 0; queue = queue[1:] {
+		if id := queue[0]; !seen[id] {
+			seen[id] = true
+			total += used[id]
+			queue = append(queue, children[id]...)
+		}
 	}
 	return total, true
 }

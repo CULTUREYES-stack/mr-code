@@ -469,7 +469,7 @@ func TestAQuietCheckIsToldNeverStopped(t *testing.T) {
 	}{
 		{"sleep 2; echo ended", true},
 		{"for i in 1 2 3 4 5 6 7 8; do echo working; sleep 0.25; done", false},
-		{`end=$(($(date +%s)+3)); while [ $(date +%s) -lt $end ]; do :; done; echo ended`, false},
+		{`i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); done; echo ended`, false},
 	} {
 		told = nil
 		args, _ := json.Marshal(map[string]string{"command": c.command})
