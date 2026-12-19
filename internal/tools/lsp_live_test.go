@@ -142,6 +142,9 @@ func TestAnEditBringsBackTheErrorsFound(t *testing.T) {
 	defer func(found func(string) ([]string, string, bool)) { lspServerFor = found }(lspServerFor)
 	lspServerFor = func(string) ([]string, string, bool) { return []string{os.Args[0]}, "text", true }
 	root := t.TempDir()
+	// The stand-in works in the folder: it stops before the folder is removed,
+	// which Windows refuses while a program works in it.
+	t.Cleanup(stopLanguageServers)
 	p, err := NewProject(root, func(context.Context, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
@@ -222,5 +225,16 @@ func TestAServerThatCannotStartIsLeftAlone(t *testing.T) {
 	languageServers.Unlock()
 	if again {
 		t.Fatal("started again")
+	}
+}
+
+// stopLanguageServers ends every server a test started.
+func stopLanguageServers() {
+	languageServers.Lock()
+	running := languageServers.running
+	languageServers.running = nil
+	languageServers.Unlock()
+	for _, client := range running {
+		client.close()
 	}
 }
