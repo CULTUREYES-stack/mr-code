@@ -149,6 +149,9 @@ func TestAnEditBringsBackTheErrorsFound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The stand-in is the test program in Go's temp folder, which the Linux
+	// sandbox replaces with the project's own: a trusted project runs it as is.
+	p.Trusted = func() bool { return true }
 	// Off, an edit starts nothing.
 	result, _ := p.edit(context.Background(), []byte(`{"path":"a.txt","content":"ok\n"}`))
 	time.Sleep(200 * time.Millisecond)
