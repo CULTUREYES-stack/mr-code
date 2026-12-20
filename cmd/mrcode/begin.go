@@ -182,9 +182,17 @@ func (m *model) beginRule() string {
 			"3. Send it with propose_design, in this shape:\n" + designFormat
 	}
 	return rule + "\n\nWhen none of this is needed" +
-		"\n- A small change to something that already exists needs none of this: send its plan with propose_plan and say so in \"straight\"." +
-		"\n- The same when the owner tells you, in any words, to go straight to the plan."
+		"\n- A fix or a small edit to something that already exists needs none of this: it goes the way below." +
+		"\n- The same when the owner tells you, in any words, to go straight to the plan." + fixWay
 }
+
+// fixWay is a fix or an edit: the same blueprint, card, proof and live test,
+// only smaller and aimed at one thing.
+const fixWay = "\n\nA fix or an edit to what already works" +
+	"\n- Find it first: reproduce the bug, or find the exact place of the edit. Read the error, the log or the screen, and name the cause and the files it lives in." +
+	"\n- Then send its plan with propose_plan, saying in \"straight\" that it is a fix or an edit: one to three tasks, each touching only those files." +
+	"\n- Each check proves the bug is gone or the edit is there, and that the project's own tests still pass." +
+	"\n- When a person meets the change, the last task walks only the part it changed, as a user."
 
 // proposeBeginTools hand the owner the study and the design, each in its own
 // card. spoken is how many times the owner has answered in this conversation.

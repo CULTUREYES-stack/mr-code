@@ -518,7 +518,7 @@ const planFormat = "\n\nThe blueprint\n- For a blueprint, read the project with 
 	"- When the work is finished and proven it leaves nothing of its own behind: the last task removes the scratch files and scripts, test data and temporary folders the work made, and stops the servers and shells it started, so only what the plan delivers stays.\n" +
 	"\nDrafting\n" +
 	"- Drafting uses read-only tools. The owner approves the blueprint in the card.\n" +
-	"- In a revised plan, write a finished task that needs no more work as `- [x]` with its check exactly as it was, and it stays finished; with `- [ ]` and a new scope it is done again."
+	"- In a revised plan, write a finished task that needs no more work as `- [x]` with its check exactly as it was, and it stays finished; with `- [ ]` and a new scope it is done again. A live test from the plan before is not kept as a task of its own: the new last task walks the whole way again from the first screen."
 
 // workToolset is every tool a work turn gets of its own: the project's tools, skills, the conversation search and, to revise the plan the one
 // way it is made, propose_plan.

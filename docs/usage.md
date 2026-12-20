@@ -43,7 +43,7 @@ Before anything is planned, Mr. Code makes sure it understood you:
 
 What you approve stays with every step until the work closes. `/plan study` and `/plan design` show it again. The next piece of work begins from it and corrects what changed.
 
-A small change to something that already exists goes straight to a plan, and the card says **No study, no design** with the reason; you can answer **No, study and design it with me first**. For something new, or more than three tasks, Mr. Code asks you before it skips them. To skip them yourself, say so or type `/plan skip`.
+A fix or an edit to something that already works goes straight to a plan. Mr. Code finds the cause first (it reproduces the bug, reads the error or the log), then sends a plan of one to three tasks that touch only those files. Each check proves the fix and that the project's own tests still pass, and when you meet the change, the last task walks only that part as a user. The card says **No study, no design** with the reason; you can answer **No, study and design it with me first**. For something new, or more than three tasks, Mr. Code asks you before it skips them. To skip them yourself, say so or type `/plan skip`.
 
 ### Answering a plan
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -243,6 +244,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				if err := m.noteOutside(outsidePath, before, outside); err != nil {
 					return err
 				}
+				outside = wholeFolders(outside, before, after)
 				opened, err := m.openForTask(ctx, plan, task, outside)
 				if err != nil {
 					return err
@@ -391,12 +393,9 @@ func recheckSet(plan spec.Spec, task spec.Task, reopened bool) []string {
 		if slices.Contains(t.Needs, task.ID) {
 			set[t.ID] = true
 		}
-		for _, mine := range files {
-			for _, theirs := range t.Touches {
-				if t.AllowsPath(mine) || task.AllowsPath(theirs) {
-					set[t.ID] = true
-				}
-			}
+		// Each side once against the other's list: a long list stays quick.
+		if len(files) > 0 && len(t.Touches) > 0 && (slices.ContainsFunc(files, t.AllowsPath) || slices.ContainsFunc(t.Touches, task.AllowsPath)) {
+			set[t.ID] = true
 		}
 	}
 	if reopened {
@@ -712,6 +711,47 @@ func (m *model) noteOutside(path string, before map[string]string, changed []str
 }
 
 // forgetOutside drops files that have since been opened to a task.
+// wholeFolders names a folder once when every file in it changed together: a
+// step that makes or removes a whole folder (a build, a cache, a scratch
+// folder) adds one line to the task, never each file in it.
+func wholeFolders(changed []string, before, after map[string]string) []string {
+	moved := map[string]bool{}
+	count := map[string]int{}
+	for _, name := range changed {
+		moved[name] = true
+		for dir := pathpkg.Dir(name); dir != "." && dir != "/"; dir = pathpkg.Dir(dir) {
+			count[dir]++
+		}
+	}
+	// A folder that still holds an unchanged file is not changed whole.
+	still := map[string]bool{}
+	for _, files := range []map[string]string{before, after} {
+		for name := range files {
+			if moved[name] {
+				continue
+			}
+			for dir := pathpkg.Dir(name); dir != "." && dir != "/"; dir = pathpkg.Dir(dir) {
+				still[dir] = true
+			}
+		}
+	}
+	var out []string
+	for _, name := range changed {
+		pick := name
+		parts := strings.Split(name, "/")
+		for i := 1; i < len(parts); i++ {
+			if dir := strings.Join(parts[:i], "/"); !still[dir] && count[dir] > 1 {
+				pick = dir
+				break
+			}
+		}
+		if !slices.Contains(out, pick) {
+			out = append(out, pick)
+		}
+	}
+	return out
+}
+
 func forgetOutside(path string, opened func(string) bool) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {

@@ -186,7 +186,10 @@ func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task,
 	if !found || open.ID != plan.ID || slices.ContainsFunc(files, func(file string) bool { return !now.AllowsPath(file) }) {
 		return false, fmt.Errorf("the owner allowed %s, but it could not be added to task %s in the plan", names, task.ID)
 	}
-	if err := forgetOutside(m.outsidePath(plan.ID), func(file string) bool { return slices.Contains(files, file) }); err != nil {
+	inside := func(file string) bool {
+		return slices.ContainsFunc(files, func(opened string) bool { return file == opened || strings.HasPrefix(file, opened+"/") })
+	}
+	if err := forgetOutside(m.outsidePath(plan.ID), inside); err != nil {
 		return false, err
 	}
 	said := fmt.Sprintf("Task %s may also change %s.", task.ID, names)

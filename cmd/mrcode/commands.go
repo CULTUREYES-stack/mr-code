@@ -1644,7 +1644,7 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 const howItWorks = `How it works
   1. Talk in your own words. Mr. Code reads the project and answers.
   2. Ask for something small (move, delete, fix a line, look something up) and it is done. Ask for something to build and Mr. Code says back what it understood, studies it and talks it through with you, draws the map and design, and only then writes a plan with tasks and a check for each.
-  3. The study, the design and the plan each open in a card: approve it, or say what to change. /plan skip goes straight to the plan. After the plan, the work starts; tasks tick off as their checks pass.
+  3. The study, the design and the plan each open in a card: approve it, or say what to change. /plan skip goes straight to the plan. A fix or an edit to what already works skips the study and design: Mr. Code finds the cause first, then a short plan touches only those files. After the plan, the work starts; tasks tick off as their checks pass.
   4. When every check passes together, the plan is proven and closed.
   Type while it works: your message reaches it at the next step.
   Esc stops at any time. /work continues; -c (or /resume) picks up where you left off.
