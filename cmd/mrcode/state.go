@@ -34,10 +34,8 @@ type stateOf struct {
 // readState asks git and the disk what is true now. It never guesses: a value it
 // could not read is left empty and shown as unknown.
 func (m *model) readState() stateOf {
+	// It only reads: the side chat reads the model's folders at the same time.
 	s := stateOf{Folder: m.root}
-	if dir, err := sessionDir(m.root); err == nil {
-		m.stateDir = dir
-	}
 	s.Branch = m.git("rev-parse", "--abbrev-ref", "HEAD")
 	s.Commit = m.git("rev-parse", "--short", "HEAD")
 	s.Subject = m.git("log", "-1", "--pretty=%s")

@@ -700,11 +700,7 @@ func waitApproval(ch <-chan approvalMsg) tea.Cmd { return func() tea.Msg { retur
 func (m *model) welcome() string {
 	if m.welcomeGit == nil {
 		// git is asked once; the panel is drawn again on every resize.
-		// readState also points stateDir at the project's own folder; the
-		// panel only reads, so the chat's folder stays as it was.
-		saved := m.stateDir
 		s := m.readState()
-		m.stateDir = saved
 		m.welcomeGit = &s
 	}
 	s := *m.welcomeGit
