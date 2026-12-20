@@ -383,6 +383,10 @@ func TestAShellInTheBackgroundCanBeAnswered(t *testing.T) {
 	if got, _ := p.shellOutput(context.Background(), json.RawMessage(`{"id":1,"input":"again"}`)); !got.IsError {
 		t.Fatalf("an ended shell took input: %s", got.Content)
 	}
+	// An ended shell says its output is final, so the model does not read it again.
+	if got, _ := p.shellOutput(context.Background(), json.RawMessage(`{"id":1}`)); !strings.Contains(got.Content, "this output is final") {
+		t.Fatalf("an ended shell did not say its output is final: %s", got.Content)
+	}
 	began := time.Now()
 	result, _ := p.runCommand(context.Background(), json.RawMessage(`{"command":"cat; echo read-all"}`))
 	if time.Since(began) > 5*time.Second || !strings.Contains(result.Content, "read-all") {

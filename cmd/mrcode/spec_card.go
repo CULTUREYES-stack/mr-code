@@ -195,7 +195,7 @@ func (m *model) planReviewOpen() bool {
 
 func (m *model) specPageSize() int {
 	// Room left after the chat's last lines, the card's title and its answers.
-	room := m.height - m.headerRows() - 15 - len(m.planChoices())
+	room := m.height - m.headerRows() - footerRows - 14 - len(m.planChoices())
 	// The chat keeps a third of the screen, so what led to the plan stays in
 	// sight and scrolls under the wheel; a small screen keeps the plan readable.
 	room = max(min(room, 8), room-room/3)

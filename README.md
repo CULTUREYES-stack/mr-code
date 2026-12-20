@@ -5,6 +5,10 @@
 [![Stars](https://img.shields.io/github/stars/CULTUREYES-stack/mr-code?style=social)](https://github.com/CULTUREYES-stack/mr-code/stargazers)
 [![Release](https://img.shields.io/github/v/release/CULTUREYES-stack/mr-code)](https://github.com/CULTUREYES-stack/mr-code/releases)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue)](LICENSE)
+[![CI](https://github.com/CULTUREYES-stack/mr-code/actions/workflows/ci.yml/badge.svg)](https://github.com/CULTUREYES-stack/mr-code/actions/workflows/ci.yml)
+[![Downloads](https://img.shields.io/github/downloads/CULTUREYES-stack/mr-code/total)](https://github.com/CULTUREYES-stack/mr-code/releases)
+[![Platforms](https://img.shields.io/badge/macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-informational)](#install-or-update)
+[![Go](https://img.shields.io/github/go-mod/go-version/CULTUREYES-stack/mr-code)](go.mod)
 
 **Plan → Lock Blueprint → Team Execution → Hard Proof.** A terminal coding agent built with engineering sign-off discipline.
 
@@ -30,6 +34,7 @@
 - **One record for each project.** `MRCODE.md` holds your rules on top and, below them, his record: the approved plan, notes and a dated log of each step. Rules for every project stay in your own `INSTRUCTIONS.md`. The two never mix.
 - **Finished means a person can use it.** For something new, the design includes a live test as a user: how a real person gets it, their whole way through it, and what it needs to be published. The plan ends with that test, and anything found at the end comes to you as a ready fix, not a note.
 - **Your permissions, kept.** Set trusted and every step goes ahead, in every project that has no level of its own, and it stays that way when you come back; a project you set differently keeps its own. Below trusted, an "always" you give holds.
+- **Your limits, not ours.** Nothing is fixed: `/settings` lists every limit, wait and size (how often a failing step may repeat, how long a check may stay quiet, spend limits and notices, sizes of reads and results) with what it does. You change any of them, and the ones that can be turned off say so (0).
 
 ## How it works
 

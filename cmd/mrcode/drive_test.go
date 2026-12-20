@@ -565,6 +565,10 @@ func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
 }
 
 func TestManualAndModelUseSameProofRules(t *testing.T) {
+	// A tip shown once would come between the result and the end, and whether
+	// it was shown depends on which tests ran first.
+	defer func(on bool) { tipsOn = on }(tipsOn)
+	tipsOn = false
 	for _, check := range []string{"echo changed > a.txt", "git hash-object missing; echo finished", "git hash-object missing | git hash-object --stdin", "git hash-object a.txt"} {
 		wantPass := check == "git hash-object a.txt"
 		for _, manual := range []bool{true, false} {

@@ -1,0 +1,84 @@
+package openai
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+)
+
+// The owner's /effort goes in each kind of request under its own name, and
+// nothing is sent when it is not set.
+func TestEffortIsSentInEachProvidersOwnWay(t *testing.T) {
+	defer SetEffort("")
+	for _, tc := range []struct{ effort, protocol, field string }{
+		{"high", "", "reasoning_effort"},
+		{"high", Responses, "reasoning"},
+		{"high", Messages, "output_config"},
+		{"", "", ""},
+	} {
+		SetEffort(tc.effort)
+		body := make(chan map[string]any, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			data, _ := io.ReadAll(r.Body)
+			var decoded map[string]any
+			json.Unmarshal(data, &decoded)
+			body <- decoded
+			w.WriteHeader(500)
+		}))
+		client, err := New(Config{BaseURL: server.URL, APIKey: "k", Model: "m", Protocol: tc.protocol})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stream, err := client.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: "user", Content: "hi"}}}); err == nil {
+			stream.Close()
+		}
+		got := <-body
+		server.Close()
+		for _, name := range []string{"reasoning_effort", "reasoning", "output_config"} {
+			if _, sent := got[name]; sent != (name == tc.field) {
+				t.Fatalf("effort %q, protocol %q: %s sent=%v", tc.effort, tc.protocol, name, sent)
+			}
+		}
+	}
+}
+
+// A provider that names each model's kind keeps only the chat models, and a
+// model's effort setting is read from the parameters the provider lists.
+func TestOnlyChatModelsAndWhoThinks(t *testing.T) {
+	list, err := decodeModels([]byte(`[{"id":"a","type":"chat"},{"id":"b","type":"language"},{"id":"c","type":"embedding"},{"id":"d","type":"model"},{"id":"e"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, m := range list {
+		ids = append(ids, m.ID)
+	}
+	if strings.Join(ids, ",") != "a,d,e" {
+		t.Fatalf("kept %v", ids)
+	}
+	models, err := decodeModels([]byte(`[{"id":"own","reasoning":{"supported_efforts":["max","high","low","none"],"default_effort":"max"}},{"id":"all","reasoning":{"supported_efforts":null}},{"id":"fixed","reasoning":{"mandatory":true}},{"id":"plain","supported_parameters":["tools"]},{"id":"silent"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, m := range models {
+		levels, listed := m.Efforts()
+		got[m.ID] = fmt.Sprint(listed, levels)
+	}
+	want := map[string]string{"own": "true [none low high max]", "all": "true [none minimal low medium high xhigh max]", "fixed": "true []", "plain": "true []", "silent": "false []"}
+	for id, w := range want {
+		if got[id] != w {
+			t.Fatalf("%s: %s, want %s", id, got[id], w)
+		}
+	}
+	if models[0].Reasoning.Default != "max" {
+		t.Fatal("the model's own default was lost")
+	}
+}

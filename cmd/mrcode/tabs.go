@@ -15,7 +15,8 @@ type tabContext struct {
 }
 
 func (m *model) headerRows() int {
-	rows := 2
+	// Two rows and the line under them.
+	rows := 3
 	if m.reading != "" {
 		rows++
 	}

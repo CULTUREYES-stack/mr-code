@@ -213,23 +213,34 @@ func TestTheCheckBeingRunShowsExactly(t *testing.T) {
 	}
 }
 
-// A task's check shows in the footer with its own clock, apart from the Coder.
-func TestARunningCheckShowsInTheFooter(t *testing.T) {
+// A task's check shows in the header as Mr. Code's, with its own clock, not
+// as the Coder's work.
+func TestARunningCheckShowsAsMrCodes(t *testing.T) {
 	m := testModel()
 	m.width, m.coderModel = 120, "provider/coder"
 	m.busy = true
+	step := func() string { return ansi.Strip(strings.Split(m.View(), "\n")[1]) }
 	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Coder", Model: m.coderModel, Kind: "start", Text: "Task 1"}})
-	if footer := lastLine(m.View()); strings.Contains(footer, "check running") {
-		t.Fatalf("the Coder's work shows as a check: %s", footer)
+	if now := step(); strings.Contains(now, "Verifying") || !strings.Contains(now, "Coder") {
+		t.Fatalf("the Coder's work shows as a check: %s", now)
 	}
 	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Mr. Code", Kind: "verify", Text: "Checking task 1: `go test ./...`"}})
-	if footer := lastLine(m.View()); !strings.Contains(footer, "check running · 0s") {
-		t.Fatalf("the running check is missing from the footer: %s", footer)
+	if now := step(); !strings.Contains(now, "Mr. Code · Verifying 0s") || strings.Contains(now, "Coder") {
+		t.Fatalf("the running check is not shown as Mr. Code's: %s", now)
+	}
+	if strings.Contains(footerTop(m.View()), "check running") {
+		t.Fatal("the check shows twice")
 	}
 	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Coder", Model: m.coderModel, Kind: "start", Text: "Task 2"}})
-	if footer := lastLine(m.View()); strings.Contains(footer, "check running") {
-		t.Fatalf("the check stayed after it ended: %s", footer)
+	if now := step(); strings.Contains(now, "Verifying") {
+		t.Fatalf("the check stayed after it ended: %s", now)
 	}
+}
+
+// footerTop is the footer's first row: what runs and the model.
+func footerTop(view string) string {
+	lines := strings.Split(view, "\n")
+	return ansi.Strip(lines[len(lines)-footerRows])
 }
 
 func lastLine(view string) string {

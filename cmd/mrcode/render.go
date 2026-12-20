@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -57,8 +59,20 @@ func (m *model) View() (frame string) {
 	if m.checking {
 		apiStatus = "Checking"
 	}
-	var headRight []barItem
+	// Row 1: the connection, always. Row 2: what is happening now.
+	var connection barItem
 	lowerAPI := strings.ToLower(apiStatus)
+	switch {
+	case strings.Contains(lowerAPI, "fail") || strings.Contains(lowerAPI, "setup") || strings.Contains(lowerAPI, "error"):
+		connection = barItem{errorStyle.Render("● " + apiStatus), 0}
+	case strings.Contains(lowerAPI, "connected") && m.modelName == "":
+		connection = barItem{warningStyle.Render("No model · /model"), 0}
+	case strings.Contains(lowerAPI, "connected"):
+		connection = barItem{successStyle.Render("●") + dimStyle.Render(" "+apiStatus), 0}
+	default:
+		connection = barItem{dimStyle.Render(apiStatus), 0}
+	}
+	var headRight []barItem
 	switch {
 	case m.busy:
 		label := m.turnPhase()
@@ -69,6 +83,10 @@ func (m *model) View() (frame string) {
 		started := m.phaseStarted
 		if started.IsZero() {
 			started = m.turnStarted
+		}
+		if label == "Verifying" && !m.checkStarted.IsZero() {
+			// A task's check has its own clock.
+			started = m.checkStarted
 		}
 		if label == "Running tool" {
 			for i := len(m.blocks) - 1; i >= 0; i-- {
@@ -104,6 +122,10 @@ func (m *model) View() (frame string) {
 		}
 		if (m.coderModel != "" || m.orchestraRole != "") && m.pending == nil {
 			role, _ := m.activeOrchestraRole()
+			if label == "Verifying" {
+				// Mr. Code runs the check, not the Coder.
+				role = "Mr. Code"
+			}
 			label = role + " · " + label
 		}
 		headRight = append(headRight, barItem{style.Render(mark+" "+label) + dimStyle.Render(timing), 0})
@@ -111,14 +133,6 @@ func (m *model) View() (frame string) {
 		headRight = append(headRight, barItem{warningStyle.Render("● Waiting for you"), 0})
 	case m.turnStopped:
 		headRight = append(headRight, barItem{warningStyle.Render("Stopped · see chat"), 0})
-	case strings.Contains(lowerAPI, "fail") || strings.Contains(lowerAPI, "setup") || strings.Contains(lowerAPI, "error"):
-		headRight = append(headRight, barItem{errorStyle.Render("● " + apiStatus), 0})
-	case strings.Contains(lowerAPI, "connected") && m.modelName == "":
-		headRight = append(headRight, barItem{warningStyle.Render("No model · /model"), 0})
-	case strings.Contains(lowerAPI, "connected"):
-		headRight = append(headRight, barItem{successStyle.Render("●") + dimStyle.Render(" "+apiStatus), 3})
-	default:
-		headRight = append(headRight, barItem{dimStyle.Render(apiStatus), 3})
 	}
 	if m.working {
 		// The work is the most important thing on the screen while it runs.
@@ -134,18 +148,20 @@ func (m *model) View() (frame string) {
 		headRight = append(headRight, barItem{dimStyle.Render("Plan locked"), 2})
 	}
 	// The level shows once, here.
+	var permission []barItem
 	if tag := map[string]string{"auto": "Auto", "edits": "Edits", "trusted": "Trusted"}[m.permissionMode]; tag != "" {
-		headRight = append(headRight, barItem{warningStyle.Render(tag), 1})
+		permission = append(permission, barItem{warningStyle.Render(tag), 0})
 	}
-	// The name stays; on a narrow screen the right side drops whole parts.
-	_, right := fitBar([]barItem{{brand, 0}}, headRight, width)
-	// The project's name takes the room the status leaves, shortened rather
-	// than pushed off.
+	// The name stays; the project's name takes the room the connection
+	// leaves, shortened rather than pushed off.
+	_, right := fitBar([]barItem{{brand, 0}}, []barItem{connection}, width)
 	headLeft := brand
 	if room := width - lipgloss.Width(brand) - lipgloss.Width(right) - 5; room >= 6 {
 		headLeft += dimStyle.Render(" · " + ansi.Truncate(filepath.Base(m.root), room, "…"))
 	}
-	title := spread(headLeft, right, width)
+	// On a narrow screen the second row drops whole parts, never the step.
+	now, tag := fitBar(headRight, permission, width-2)
+	title := spread(headLeft, right, width) + "\n" + spread("  "+now, tag, width)
 	// The reading sits on its own line, so a wrong understanding is visible
 	// before any file changes and can be corrected in one sentence.
 	if m.reading != "" {
@@ -166,6 +182,7 @@ func (m *model) View() (frame string) {
 	for _, link := range m.footerLinks() {
 		tags = append(tags, barItem{accentBold.Render(link.label), 0})
 	}
+	var model, notices []barItem
 	activeModel := m.modelName
 	if m.coderModel != "" || m.orchestraRole != "" {
 		_, activeModel = m.activeOrchestraRole()
@@ -179,7 +196,7 @@ func (m *model) View() (frame string) {
 		if shown != activeModel {
 			name = "backup: " + shortModel(shown)
 		}
-		tags = append(tags, barItem{ansi.Truncate(name, min(28, max(8, width/3)), "…"), 0})
+		model = []barItem{{ansi.Truncate(name, min(40, max(8, width/3)), "…"), 0}}
 	}
 	if limit := m.contextLimits[activeModel]; limit > 0 && m.lastPromptTokens > 0 && footerShows("context") {
 		pct := int(float64(m.lastPromptTokens) / float64(limit) * 100)
@@ -204,48 +221,44 @@ func (m *model) View() (frame string) {
 	if m.vimNormal {
 		tags = append(tags, barItem{accentBold.Render("NORMAL"), 0})
 	}
-	// A task's check runs in the foreground: its own clock, so it is not taken for the Coder.
-	if m.busy && !m.checkStarted.IsZero() {
-		tags = append(tags, barItem{warningStyle.Render("check running · " + time.Since(m.checkStarted).Truncate(time.Second).String()), 1})
-	}
 	// The model stays in view; a passing notice joins it, never replaces it.
 	switch {
 	case notice:
-		tags = append(tags, barItem{warningStyle.Render(m.status), 2})
+		notices = append(notices, barItem{warningStyle.Render(m.status), 0})
 	case m.updateInstalled:
 		ready := "Update ready · /restart"
 		if m.updateReady != "" {
 			ready = m.updateReady + " ready · /restart"
 		}
-		tags = append(tags, barItem{successStyle.Render(ready), 2})
+		notices = append(notices, barItem{successStyle.Render(ready), 0})
 	case m.updateInstalling:
-		tags = append(tags, barItem{toolStyle.Render("Installing update…"), 2})
+		notices = append(notices, barItem{toolStyle.Render("Installing update…"), 0})
 	case m.updateVersion != "":
-		tags = append(tags, barItem{warningStyle.Render("Update " + m.updateVersion + " · /update"), 2})
+		notices = append(notices, barItem{warningStyle.Render("Update " + m.updateVersion + " · /update"), 0})
 	}
 
 	// While he works, stopping him is the first key and the last to go.
 	var keys []barItem
 	if m.busy {
-		keys = append(keys, barItem{toolStyle.Render("Esc") + dimStyle.Render(" stop"), 0})
+		keys = append(keys, barItem{accentStyle.Render("Esc") + dimStyle.Render(" stop"), 0})
 	}
 	if footerShows("keys") {
 		keys = append(keys,
-			barItem{toolStyle.Render("/") + dimStyle.Render(" commands"), 3},
-			barItem{toolStyle.Render("F2") + dimStyle.Render(" model"), 5},
-			barItem{toolStyle.Render("Ctrl+O") + dimStyle.Render(" expand"), 7},
-			barItem{toolStyle.Render("/help"), 8})
+			barItem{accentStyle.Render("/") + dimStyle.Render(" commands"), 3},
+			barItem{accentStyle.Render("F2") + dimStyle.Render(" model"), 5},
+			barItem{accentStyle.Render("Ctrl+O") + dimStyle.Render(" expand"), 7},
+			barItem{accentStyle.Render("/help"), 8})
 	}
-	left, hints := fitBar(tags, keys, width)
+	running, shown := fitBar(tags, model, width)
+	hints, passing := fitBar(keys, notices, width)
 
 	// The footer is its own styled band so it reads as a control strip,
-	// not part of the transcript.
-	footerBox := lipgloss.NewStyle().
+	// not part of the transcript: two rows, always, so nothing jumps.
+	footer := lipgloss.NewStyle().
 		Foreground(colFaint).
-		Render(spread(left, hints, width))
-	footer := footerBox
+		Render(spread(running, shown, width) + "\n" + spread(hints, passing, width))
 	panel := m.panel()
-	room := max(0, m.height-m.headerRows()-1)
+	room := max(0, m.height-m.headerRows()-footerRows)
 	panelRoom := room
 	if m.planReviewOpen() {
 		panelRoom = max(0, room-5)
@@ -274,7 +287,7 @@ func screenBox(content string, width int, color lipgloss.Color) string {
 func (m *model) transcriptViewport(panel string) viewport.Model {
 	view := m.viewport
 	view.Width = max(1, m.width-2)
-	view.Height = max(1, m.height-lipgloss.Height(panel)-m.headerRows()-1)
+	view.Height = max(1, m.height-lipgloss.Height(panel)-m.headerRows()-footerRows)
 	if !m.transcriptScrolled {
 		view.GotoBottom()
 	} else {
@@ -310,8 +323,25 @@ func (m *model) footerLinks() []footerLink {
 				running++
 			}
 		}
-		if running > 0 {
-			links = append(links, footerLink{fmt.Sprintf("%d %s running", running, plural(running, "shell")), func(m *model) { m.shellsMenu() }})
+		// The command running in the turn counts too: "main" is that one.
+		main := false
+		for i := len(m.blocks) - 1; i >= 0 && m.busy; i-- {
+			if b := m.blocks[i]; b.toolName == "run_command" && b.toolState == "Running" {
+				main = true
+				break
+			}
+		}
+		label := ""
+		switch {
+		case main && running > 0:
+			label = fmt.Sprintf("main + %d %s running", running, plural(running, "shell"))
+		case main:
+			label = "main shell running"
+		case running > 0:
+			label = fmt.Sprintf("%d %s running", running, plural(running, "shell"))
+		}
+		if label != "" {
+			links = append(links, footerLink{label, func(m *model) { m.shellsMenu() }})
 		}
 	}
 	return links
@@ -325,7 +355,10 @@ func (m *model) followOutput() {
 	m.viewport.GotoBottom()
 }
 
-// clickFooter opens the footer link under column x.
+// footerRows is the footer's height: what runs and the model, then the keys.
+const footerRows = 2
+
+// clickFooter opens the footer link under column x of its first row.
 func (m *model) clickFooter(x int) bool {
 	at := 0
 	for _, link := range m.footerLinks() {
@@ -352,7 +385,7 @@ func (m *model) planLineRow() int {
 }
 
 func (m *model) transcriptHeight() int {
-	return max(1, m.height-lipgloss.Height(m.panel())-m.headerRows()-1)
+	return max(1, m.height-lipgloss.Height(m.panel())-m.headerRows()-footerRows)
 }
 
 func (m *model) panel() string {
@@ -469,6 +502,56 @@ func (m *model) panel() string {
 // renderMarkdown renders body for the terminal, wrapping at width and trimming
 // trailing spaces so no line is wider than the screen.
 func renderMarkdown(body string, width int) string {
+	// A fenced code block is laid out here, not by the markdown library,
+	// which cuts a long line and drops characters where it folds: each line
+	// is kept whole and folds at the chat's width.
+	var parts []string
+	var text, code []string
+	inCode := false
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			if inCode {
+				parts = append(parts, codeBlock(code, width))
+				code = nil
+			} else if strings.TrimSpace(strings.Join(text, "")) != "" {
+				parts = append(parts, renderText(strings.Join(text, "\n"), width))
+			}
+			text, inCode = nil, !inCode
+			continue
+		}
+		if inCode {
+			code = append(code, line)
+		} else {
+			text = append(text, line)
+		}
+	}
+	if inCode {
+		parts = append(parts, codeBlock(code, width))
+	} else if strings.TrimSpace(strings.Join(text, "")) != "" {
+		parts = append(parts, renderText(strings.Join(text, "\n"), width))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// codeBlock shows code two spaces in, each line whole: one wider than the
+// chat goes on in the next rows at the same place.
+func codeBlock(lines []string, width int) string {
+	inner := max(1, width-2)
+	var out []string
+	for _, line := range lines {
+		line = strings.ReplaceAll(line, "\t", "    ")
+		if line == "" {
+			out = append(out, "")
+			continue
+		}
+		for _, row := range strings.Split(wrapANSI(line, inner), "\n") {
+			out = append(out, "  "+row)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func renderText(body string, width int) string {
 	r := termRenderer(width)
 	if r == nil {
 		return wrapANSI(body, width)
@@ -741,7 +824,12 @@ func (m *model) refreshTranscript() {
 				marker, label, head = warningStyle.Render("│ "), warningStyle, waitingTitle
 			}
 		case "notice":
-			marker, label, head = accentStyle.Render("· "), accentStyle, ansi.Strip(b.title)
+			// A notice reads as one, apart from the conversation; a tip has
+			// its own colour.
+			marker, label, head = warningStyle.Render("· "), warningStyle, ansi.Strip(b.title)
+			if b.title == "Tip" {
+				marker, label = toolStyle.Render("· "), toolStyle
+			}
 		}
 		line := "  " + marker + label.Render(head)
 		if b.folds && m.toolOutputOpen(b) {
@@ -786,7 +874,7 @@ func (m *model) refreshTranscript() {
 			if diff {
 				rendered = wrapANSI(body, w-4)
 			} else {
-				rendered = renderMarkdown(body, bw)
+				rendered = markKnown(renderMarkdown(body, bw))
 			}
 			m.blocks[i].cacheBody, m.blocks[i].cacheWidth, m.blocks[i].cacheRender, m.blocks[i].cacheOK = body, bw, rendered, true
 		}
@@ -916,4 +1004,37 @@ func messageClock(b transcriptBlock) string {
 		return at.Format("Jan 2 15:04")
 	}
 	return at.Format("Jan 2 2006 15:04")
+}
+
+// knownCommand finds a Mr. Code command written in an answer or a notice:
+// /name after a space, a bracket, a quote or a colour code, and nothing else,
+// so a path such as /Users/... is never one.
+var knownCommand = func() *regexp.Regexp {
+	var names []string
+	for _, c := range slashCommands {
+		names = append(names, regexp.QuoteMeta(c.Name))
+	}
+	sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
+	return regexp.MustCompile("(^|[\\s(\"'`]|\x1b\\[[0-9;]*m)(/(?:" + strings.Join(names, "|") + "))([^\\w/.-]|$)")
+}()
+
+// amount is a sum of money: $12, $0.35, $1,240.50.
+var amount = regexp.MustCompile(`\$[0-9][0-9,]*(?:\.[0-9]+)?`)
+
+// markKnown colours what the owner should be able to spot in the words:
+// commands in teal and money in green. The rest keeps its own look.
+func markKnown(text string) string {
+	// One by one, so the space that ends one command can start the next.
+	var out strings.Builder
+	for {
+		at := knownCommand.FindStringSubmatchIndex(text)
+		if at == nil {
+			out.WriteString(text)
+			break
+		}
+		out.WriteString(text[:at[4]] + toolStyle.Render(text[at[4]:at[5]]))
+		text = text[at[5]:]
+	}
+	text = out.String()
+	return amount.ReplaceAllStringFunc(text, func(found string) string { return successStyle.Render(found) })
 }

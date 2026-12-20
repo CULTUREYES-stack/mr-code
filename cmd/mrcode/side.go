@@ -341,3 +341,25 @@ func (m *model) sideView(width int) []string {
 	body = append(body, dimStyle.Render(foot))
 	return strings.Split(screenBox(strings.Join(body, "\n"), width, colAccent), "\n")
 }
+
+// scrollCard moves the open card's text by n lines; it reports whether a card
+// was there to move.
+func (m *model) scrollCard(up bool, n int) bool {
+	switch {
+	case m.side != nil:
+		if up {
+			m.side.up += n
+		} else {
+			m.side.up = max(0, m.side.up-n)
+		}
+	case m.infoCard != nil:
+		if up {
+			m.infoCard.offset = max(0, m.infoCard.offset-n)
+		} else {
+			m.infoCard.offset += n
+		}
+	default:
+		return false
+	}
+	return true
+}

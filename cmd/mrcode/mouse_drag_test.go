@@ -77,6 +77,8 @@ func TestDragThroughUpdate(t *testing.T) {
 
 func TestMouseCopiesFromPlanApprovalAndDraft(t *testing.T) {
 	m := testModel()
+	// Tall enough for the plan's task row under the two-row header and footer.
+	m.height = 30
 	var copied string
 	m.clipboardWrite = func(text string) error { copied = text; return nil }
 	for _, from := range []string{"plan", "approval", "draft"} {
@@ -159,7 +161,7 @@ func TestMouseMovesCursorAndPasteEditsDraft(t *testing.T) {
 	m := testModel()
 	m.input.SetValue("alpha omega\nsecond line")
 	m.View()
-	y := m.height - m.input.Height() - 2
+	y := m.height - m.input.Height() - 1 - footerRows
 	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, X: 10, Y: y})
 	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, X: 10, Y: y})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("and "), Paste: true})
@@ -192,11 +194,11 @@ func TestFooterLinksOpenThePlanAndTheShells(t *testing.T) {
 		m.Update(tea.MouseMsg{Action: tea.MouseActionRelease, X: x, Y: y})
 	}
 	rows := strings.Split(m.View(), "\n")
-	footer := ansi.Strip(rows[len(rows)-1])
+	footer := ansi.Strip(rows[len(rows)-footerRows])
 	if len(rows) != m.height || !strings.HasPrefix(footer, "Plan ready · 1 shell running") {
 		t.Fatalf("%d rows of %d, footer %q", len(rows), m.height, footer)
 	}
-	click(len("Plan ready · ")+2, m.height-1)
+	click(len("Plan ready · ")+2, m.height-footerRows)
 	if m.menu == nil {
 		t.Fatal("the shells did not open")
 	}
@@ -208,7 +210,7 @@ func TestFooterLinksOpenThePlanAndTheShells(t *testing.T) {
 			}
 		}
 	}
-	click(2, m.height-1)
+	click(2, m.height-footerRows)
 	if !m.planReviewOpen() {
 		t.Fatal("the plan did not open")
 	}

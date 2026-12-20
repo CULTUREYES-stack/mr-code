@@ -226,14 +226,16 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 					return tea.Batch(cmd, m.input.Focus())
 				}
 			}
+			entry := rows[m.modelPickerIndex]
 			if chosen == freeModels {
 				chosen = m.chooseFree()
+				entry = openai.Model{ID: chosen}
 			}
 			m.selectModel(chosen)
 			if m.baseURL == openRouterURL && m.apiKey == "" {
 				return m.startConnection("openrouter", true)
 			}
-			return m.input.Focus()
+			return tea.Batch(m.effortMenu(entry), m.input.Focus())
 		}
 	default:
 		if m.modelPickerStage >= 2 {

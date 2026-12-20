@@ -306,7 +306,7 @@ func (p *Project) shellOutput(ctx context.Context, b json.RawMessage) (agent.Too
 			lines = append(lines, fmt.Sprintf("Shell %d · %s · %s", v.ID, v.Ending(), v.Command))
 		}
 		if len(lines) == 0 {
-			return agent.ToolResult{Content: "No command runs in the background. Continue with another action; poll again after starting a background command."}, nil
+			return agent.ToolResult{Content: "No shells: nothing runs in the background, so there is nothing to read or wait for. Go on with the work."}, nil
 		}
 		return agent.ToolResult{Content: strings.Join(lines, "\n")}, nil
 	}
@@ -314,7 +314,13 @@ func (p *Project) shellOutput(ctx context.Context, b json.RawMessage) (agent.Too
 	if !ok {
 		return agent.ToolResult{Content: "There is no shell with that id; shell_output without id lists them.", IsError: true}, nil
 	}
-	return agent.ToolResult{Content: fmt.Sprintf("Shell %d · %s · %s\n%s", v.ID, v.Ending(), v.Command, v.Output)}, nil
+	// One read is enough: an ended shell does not change, and a running one
+	// is announced when it ends.
+	next := "\nThis shell has ended: this output is final, and reading it again shows the same."
+	if v.Running {
+		next = "\nIt still runs. You are told when it ends: go on with the work, or wait with wait_seconds once, rather than reading it again."
+	}
+	return agent.ToolResult{Content: fmt.Sprintf("Shell %d · %s · %s\n%s%s", v.ID, v.Ending(), v.Command, v.Output, next)}, nil
 }
 
 // SendShell writes a line to a shell's input, as typing it would.

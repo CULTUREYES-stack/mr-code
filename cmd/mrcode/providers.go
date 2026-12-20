@@ -16,7 +16,7 @@ import (
 const openRouterURL = "https://openrouter.ai/api/v1"
 const openAIURL = "https://api.openai.com/v1"
 const anthropicURL = "https://api.anthropic.com/v1"
-const togetherURL = "https://api.together.xyz/v1"
+const togetherURL = "https://api.together.ai/v1"
 
 // openRouterKeys is where the owner creates an OpenRouter key.
 const openRouterKeys = "https://openrouter.ai/keys"

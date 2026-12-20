@@ -287,6 +287,8 @@ var slashCommands = []slashCommand{
 	{"discuss", "Discuss or investigate without editing the project"},
 	{"mode", "Choose Guided or Developer mode"},
 	{"review", "Ask the model to review the diff with read-only tools"},
+	{"security-review", "Review the changes for security holes only: keys, injection, sign-in, exposed data"},
+	{"hooks", "This project's hooks: each moment, whether it is set, and how to add one"},
 	{"fresh", "Start a fresh context with your note and recent command evidence"},
 	{"handoff", "Export a portable session with its blueprint and command evidence"},
 	{"import", "What other agents left here; /import chats brings their chats in"},
@@ -303,7 +305,7 @@ var slashCommands = []slashCommand{
 	{"tui", "Toggle fullscreen or scrollback mode"},
 	{"alerts", "Choose how Mr. Code tells you that work finished or needs you"},
 	{"mouse", "Mouse on or off: scrolling, clicking rows, selecting text"},
-	{"activity", "How much of each step to show"},
+	{"activity", "How much of each step you see: compact, normal, or full (verbose: each step with its output). Only the screen changes"},
 	{"theme", "Choose the colors, background included"},
 	{"rules", "See or remove what you allowed before"},
 	{"fork", "Create a new session from the current conversation"},
@@ -311,6 +313,13 @@ var slashCommands = []slashCommand{
 	{"memory", "Your notes for this project, read by the model every turn"},
 	{"settings", "Model, permissions, theme, and every limit, wait and size"},
 	{"copy", "Copy the last reply"},
+	{"export", "Save this chat as a Markdown file: /export, or /export <file>"},
+	{"recap", "A few lines on this chat: asked, decided, done, still open (in a side card)"},
+	{"init", "Read the project and keep how to install, build, test and run it in MRCODE.md"},
+	{"effort", "How hard the models think in this project. After you pick a model, its own levels are offered, as its provider lists them; /effort <level> or /effort default also sets it"},
+	{"loop", "Send a message again and again while Mr. Code is open: /loop 10m <message>, /loop stop"},
+	{"add-dir", "Let Mr. Code read another folder without asking: /add-dir <folder>, /add-dir remove <folder>"},
+	{"changelog", "What is new in the latest releases"},
 	{"quit", "Exit Mr. Code"},
 }
 
@@ -396,9 +405,11 @@ type model struct {
 	updateReady string
 	// restart reopens Mr. Code on this chat once the screen closes.
 	restart, restartWarned bool
-	updateInstalling       bool
-	checking               bool
-	connectionStep         int
+	// welcomeGit is the project's git state, read once for the start panel.
+	welcomeGit       *stateOf
+	updateInstalling bool
+	checking         bool
+	connectionStep   int
 	// backups is shared by every role's connection; backupList is the
 	// owner's order. While one is added from another provider, backupFrom
 	// and backupModels are that provider and its list.
@@ -430,24 +441,32 @@ type model struct {
 	project            *tools.Project
 	reviewTools        *agent.ToolRegistry
 	reviewing          bool
-	guided             bool
-	inline             bool
-	jobStep            string
-	board              taskBoard
-	frame              int
-	sel                selection
-	working            bool
-	workTask           string
-	workStarted        time.Time
-	reading            string
-	readingBuffer      string
-	readingCaptured    bool
-	pasteSeq           int
-	foldedPastes       []string
-	lastEsc            time.Time
-	projectTrusted     bool
-	draftReady         bool
-	specCard           *specCard
+	// initing is a /init turn: its list is kept in MRCODE.md when it ends.
+	initing  bool
+	initFrom int
+	// loopPrompt is sent every loopEvery while Mr. Code is open (/loop).
+	loopPrompt      string
+	loopEvery       time.Duration
+	loopGen         int
+	loopChat        string
+	guided          bool
+	inline          bool
+	jobStep         string
+	board           taskBoard
+	frame           int
+	sel             selection
+	working         bool
+	workTask        string
+	workStarted     time.Time
+	reading         string
+	readingBuffer   string
+	readingCaptured bool
+	pasteSeq        int
+	foldedPastes    []string
+	lastEsc         time.Time
+	projectTrusted  bool
+	draftReady      bool
+	specCard        *specCard
 	// answers counts the questions the owner answered in their card.
 	answers int32
 	// headless is a run with no screen: nobody is there to answer a card.
@@ -679,26 +698,96 @@ func (m *model) waitStream() tea.Cmd {
 }
 func waitApproval(ch <-chan approvalMsg) tea.Cmd { return func() tea.Msg { return <-ch } }
 func (m *model) welcome() string {
-	rows := []string{"", "  " + dimStyle.Render(ansi.Strip(m.root))}
-	if m.launch {
-		rows = append(rows, "  This is your home folder. Say which project you mean, or name a new one, and Mr. Code opens it.")
+	if m.welcomeGit == nil {
+		// git is asked once; the panel is drawn again on every resize.
+		// readState also points stateDir at the project's own folder; the
+		// panel only reads, so the chat's folder stays as it was.
+		saved := m.stateDir
+		s := m.readState()
+		m.stateDir = saved
+		m.welcomeGit = &s
 	}
+	s := *m.welcomeGit
+	ok, warn, bad := successStyle.Render, warningStyle.Render, errorStyle.Render
+	var rows [][2]string
+	project := accentStyle.Render(filepath.Base(m.root))
+	if s.Branch != "" {
+		project += dimStyle.Render(" · ") + toolStyle.Render(s.Branch)
+		switch {
+		case s.Dirty > 0 || s.Untracked > 0:
+			project += dimStyle.Render(" · ") + warn(fmt.Sprintf("%d changed", s.Dirty+s.Untracked))
+		case s.Pushed == "pushed":
+			project += dimStyle.Render(" · ") + ok("✓ pushed")
+		case strings.HasPrefix(s.Pushed, "not pushed"):
+			project += dimStyle.Render(" · ") + warn("not pushed")
+		}
+	}
+	rows = append(rows, [2]string{"Project", project})
+	switch {
+	case m.modelName == "":
+		rows = append(rows, [2]string{"Model", bad("! none connected") + dimStyle.Render(" · /connect")})
+	case m.apiStatus == "Connected":
+		rows = append(rows, [2]string{"Model", shortModel(m.modelName) + "  " + ok("● connected")})
+	case strings.Contains(m.apiStatus, "failed") || strings.HasPrefix(m.apiStatus, "Invalid"):
+		rows = append(rows, [2]string{"Model", shortModel(m.modelName) + "  " + bad("! not connected") + dimStyle.Render(" · /connect")})
+	default:
+		rows = append(rows, [2]string{"Model", shortModel(m.modelName) + "  " + dimStyle.Render("● "+strings.ToLower(strings.TrimSuffix(m.apiStatus, " · /connect")))})
+	}
+	var team []string
+	if m.coderModel != "" {
+		team = append(team, "Coder "+shortModel(m.coderModel))
+	}
+	if n := len(m.judgeModels); n > 0 {
+		team = append(team, fmt.Sprintf("%d %s", n, plural(n, "advisor")))
+	}
+	rows = append(rows, [2]string{"Team", strings.Join(team, dimStyle.Render(" · "))})
 	if _, _, record, open := m.openPlan(); open && !m.launch {
-		rows = append(rows, "", "  An approved plan is open: "+accentStyle.Render(record.Name)+". "+toolStyle.Render("/work")+" or just ask, and the work continues.")
+		plan := record.Name
+		var done, total int
+		if _, err := fmt.Sscanf(s.Proven, "%d/%d", &done, &total); err == nil && total > 0 {
+			count := fmt.Sprintf("%d of %d proven", done, total)
+			if done == total {
+				plan += dimStyle.Render(" · ") + ok(count)
+			} else {
+				plan += dimStyle.Render(" · ") + warn(count)
+			}
+		}
+		rows = append(rows, [2]string{"Plan", plan})
 	} else if sessions, err := m.savedSessions(); err == nil && len(sessions) > 0 && m.sessionPath == "" && !m.launch {
 		// A plan drafted in the last conversation is not lost by a fresh start.
 		last := &model{root: m.root, stateDir: m.stateDir, sessionPath: filepath.Join(m.stateDir, sessions[0].id+".json")}
 		if _, waiting := last.waitingDraft(); waiting {
-			rows = append(rows, "", "  Something from your last conversation waits for your yes. "+toolStyle.Render("/resume latest")+" opens it.")
+			rows = append(rows, [2]string{"Plan", warn("waits for your yes") + dimStyle.Render(" · /resume latest")})
 		}
 	}
-	if m.modelName == "" {
-		rows = append(rows, "", "  "+toolStyle.Render("/connect")+" to choose a model, then type what you want in your own words.")
-	} else {
-		rows = append(rows, "", "  Ask about this project, or describe a change and Mr. Code will plan it, ask before editing, and prove each step.")
+	if cost, _ := m.spendLine(); cost != "" {
+		rows = append(rows, [2]string{"Spent", level(m.spendShare()).Render(cost)})
 	}
-	rows = append(rows, "  "+dimStyle.Render("/help shows how it works and every command."))
-	return strings.Join(rows, "\n")
+	var lines []string
+	for _, row := range rows {
+		if row[1] != "" {
+			lines = append(lines, dimStyle.Render(fmt.Sprintf("%-9s", row[0]))+" "+row[1])
+		}
+	}
+	title := brandBlue.Render("C") + brandViolet.Render("✓") + " " + accentBold.Render("Mr. Code") + dimStyle.Render(" "+version)
+	body := title + "\n\n" + strings.Join(lines, "\n")
+	width := 0
+	for _, line := range strings.Split(body, "\n") {
+		width = max(width, ansi.StringWidth(line))
+	}
+	box := screenBox(body, min(width+6, max(20, m.width-2)), colAccent)
+	next := "Say what you want."
+	switch {
+	case m.launch:
+		next = "Say which project you mean, or name a new one."
+	case m.modelName == "":
+		next = "Connect a model with /connect, then say what you want."
+	default:
+		if sessions, err := m.savedSessions(); err == nil && len(sessions) > 0 {
+			next = "Say what you want, or /resume to continue."
+		}
+	}
+	return "\n  " + strings.ReplaceAll(box, "\n", "\n  ") + "\n  " + dimStyle.Render(next)
 }
 
 func (m *model) Init() tea.Cmd {
@@ -927,6 +1016,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			m.addBlock("notice", "Update installed", body)
 		}
+		return m, nil
+	case loopTickMsg:
+		return m, m.loopTick(msg)
+	case changelogMsg:
+		m.status = "Ready"
+		m.addBlock("notice", "Changelog", string(msg))
 		return m, nil
 	case shellEndMsg:
 		return m, tea.Batch(m.waitStream(), m.shellEnded(msg.view))
@@ -1184,7 +1279,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			m.sel = selection{}
 			planOpen := m.planReviewOpen()
-			if m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 && m.menu == nil && msg.Y == m.height-1 && (!m.inline || m.busy) && m.clickFooter(msg.X) {
+			if m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 && m.menu == nil && msg.Y == m.height-footerRows && (!m.inline || m.busy) && m.clickFooter(msg.X) {
 				return m, nil
 			}
 			if !planOpen && m.planReviewReady() && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 &&
@@ -1206,9 +1301,16 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		up := msg.Button == tea.MouseButtonWheelUp
 		m.sel = selection{}
+		if m.infoCard != nil || m.side != nil {
+			// Over the card, the wheel scrolls the card.
+			chatRows := m.height - lipgloss.Height(m.panel()) - m.headerRows() - footerRows
+			if msg.Y >= m.headerRows()+max(0, chatRows) && m.scrollCard(up, 3) {
+				return m, nil
+			}
+		}
 		// Over the chat the wheel scrolls the chat, even with a card open, so
 		// what led to a question or a plan can be read; over the card, the card.
-		chatRows := m.height - lipgloss.Height(m.panel()) - m.headerRows() - 1
+		chatRows := m.height - lipgloss.Height(m.panel()) - m.headerRows() - footerRows
 		overChat := chatRows > 0 && msg.Y >= m.headerRows() && msg.Y < m.headerRows()+chatRows
 		if (m.pending != nil || m.modelPickerStage != 0 || m.showCommands || m.planReviewOpen()) && !overChat {
 			key := tea.KeyPgDown
@@ -1288,6 +1390,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.modelRetry = ""
 		m.turnStopped = msg.err != nil || msg.turn.NeedsOwner
 		m.reviewing = false
+		if m.initing {
+			m.initing = false
+			if msg.err == nil {
+				m.keepInit()
+			}
+		}
 		m.cancelTurn = nil
 		m.cancelRequested = false
 		m.turnStarted = time.Time{}
@@ -1603,6 +1711,13 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.transcriptScrolled = false
 			m.refreshTranscript()
 			return m, nil
+		}
+		if (msg.Type == tea.KeyUp || msg.Type == tea.KeyDown) && m.input.Value() == "" && !m.showCommands && m.menu == nil && m.pending == nil && m.connectionStep == 0 && m.modelPickerStage == 0 && !m.planReviewOpen() {
+			// Not every terminal passes PgUp/PgDn on: with nothing typed, the
+			// arrows scroll an open card too.
+			if m.scrollCard(msg.Type == tea.KeyUp, 1) {
+				return m, nil
+			}
 		}
 		if (msg.Type == tea.KeyUp || msg.Type == tea.KeyDown) && !m.busy && m.connectionStep == 0 && m.modelPickerStage == 0 && m.pending == nil {
 			if m.showCommands {
@@ -1928,6 +2043,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case "pgdown":
 				m.infoCard.offset += max(1, m.height/2-4)
 				return m, nil
+
 			case "left", "right":
 				if m.infoCard.tabbed && m.input.Value() == "" {
 					step := 1

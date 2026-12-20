@@ -539,13 +539,13 @@ func TestScrolledUpTheBottomIsOneKeyOrClickAway(t *testing.T) {
 
 	scrollUp()
 	rows := strings.Split(m.View(), "\n")
-	footer := ansi.Strip(rows[m.height-1])
+	footer := ansi.Strip(rows[m.height-footerRows])
 	x := strings.Index(footer, "Ctrl+L follow output")
 	if x < 0 {
 		t.Fatalf("the footer does not offer to follow output:\n%s", footer)
 	}
-	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, X: x + 2, Y: m.height - 1})
-	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, X: x + 2, Y: m.height - 1})
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, X: x + 2, Y: m.height - footerRows})
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, X: x + 2, Y: m.height - footerRows})
 	atBottom("A click on the footer")
 }
 

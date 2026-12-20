@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -41,6 +42,19 @@ type Client struct {
 // model's real limit; replies stream, so a large room costs nothing unused.
 // It is the max_output_tokens setting.
 var DefaultOutputCap = 64000
+
+// effort is how hard the model thinks, as the owner set it with /effort:
+// low, medium or high. Empty sends nothing, so the model uses its own.
+var effort atomic.Value
+
+// SetEffort sets the effort every request sends; empty sends none.
+func SetEffort(level string) { effort.Store(level) }
+
+// CurrentEffort is the effort requests send now.
+func CurrentEffort() string {
+	level, _ := effort.Load().(string)
+	return level
+}
 
 func (c *Client) outputCap(model string) int {
 	c.capsMu.Lock()
@@ -137,6 +151,19 @@ type Model struct {
 	// Supports is what the provider says the model takes: nil when it says
 	// nothing, empty when it takes nothing.
 	Supports []string `json:"supported_parameters"`
+	// Type is the kind a provider gives the model, such as chat or embedding.
+	Type string `json:"type"`
+	// Reasoning is what the provider's list says of the model's effort.
+	Reasoning *Reasoning `json:"reasoning"`
+}
+
+// Reasoning is a model's own effort levels, as its provider lists them.
+type Reasoning struct {
+	// Efforts are the levels it takes; nil with Listed means every level the
+	// provider takes, and not Listed means it offers no choice.
+	Efforts []string `json:"supported_efforts"`
+	Listed  bool     `json:"-"`
+	Default string   `json:"default_effort"`
 }
 
 func New(cfg Config) (*Client, error) {
@@ -280,6 +307,17 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	if c.cfg.BaseURL == "https://openrouter.ai/api/v1" && c.cfg.Protocol == "" && strings.HasPrefix(strings.TrimPrefix(model, "~"), "anthropic/") {
 		// Claude reuses what it already read only when asked to.
 		body["cache_control"] = map[string]string{"type": "ephemeral"}
+	}
+	if level := CurrentEffort(); level != "" {
+		// Each kind of endpoint names it its own way.
+		switch {
+		case c.cfg.Protocol == Messages:
+			body["output_config"] = map[string]any{"effort": level}
+		case c.cfg.Protocol == Responses || c.cfg.BaseURL == "https://openrouter.ai/api/v1":
+			body["reasoning"] = map[string]any{"effort": level}
+		default:
+			body["reasoning_effort"] = level
+		}
 	}
 	encoded, err := json.Marshal(body)
 	if err != nil {

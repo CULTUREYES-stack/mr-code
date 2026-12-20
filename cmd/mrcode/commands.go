@@ -190,6 +190,33 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 		return m.handleProof(command, text)
 	case "review":
 		return m.handleReview()
+	case "security-review":
+		return m.handleSecurityReview()
+	case "hooks":
+		m.addBlock("notice", "Hooks", m.hooksText())
+		return m, nil
+	case "recap":
+		if m.client == nil || m.modelName == "" {
+			m.addBlock("notice", "Connect a model first", "/recap needs a model: /connect, then /model.")
+			return m, nil
+		}
+		return m, m.askSide(recapBrief)
+	case "init":
+		return m.handleInit()
+	case "effort":
+		m.addBlock("notice", "Effort", m.setEffort(strings.TrimSpace(strings.TrimPrefix(text, "/effort"))))
+		return m, nil
+	case "loop":
+		return m, m.handleLoop(strings.TrimSpace(strings.TrimPrefix(text, "/loop")))
+	case "add-dir":
+		m.addBlock("notice", "Folders", m.handleAddDir(strings.TrimSpace(strings.TrimPrefix(text, "/add-dir"))))
+		return m, nil
+	case "changelog":
+		m.status = "Reading the releases…"
+		return m, fetchChangelog
+	case "export":
+		m.addBlock("notice", "Export", m.exportChat(strings.TrimSpace(strings.TrimPrefix(text, "/export"))))
+		return m, nil
 	case "diff":
 		diff, err := m.projectDiff(context.Background())
 		if err != nil {

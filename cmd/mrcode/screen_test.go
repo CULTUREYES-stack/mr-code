@@ -159,7 +159,7 @@ func TestStatusBarDropsWhatMattersLeast(t *testing.T) {
 	m.board = taskBoard{Total: 2, Proven: 1, Pending: true}
 
 	view := m.View()
-	header := strings.Split(view, "\n")[0]
+	header := strings.Split(view, "\n")[1]
 	// At 40 columns the long form cannot fit; the short form must survive.
 	// The line may be truncated mid-glyph, so check the visible text.
 	plain := ansi.Strip(header)

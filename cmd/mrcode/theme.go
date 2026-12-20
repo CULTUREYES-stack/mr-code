@@ -25,7 +25,7 @@ type theme struct {
 // violet. Tool names have their own calm color.
 var themes = []theme{
 	{"dark", "#A07CFB", "#A2ABB5", "#58636F", "#91C0A5", "#E06C75", "#DDB47E", "#7FB3C8", "#E4E7EB", "#14161B"},
-	{"light", "#7D39FA", "#536170", "#83919E", "#27664A", "#C2414B", "#80520F", "#2A677D", "#1B1F24", "#FBFBFD"},
+	{"light", "#7D39FA", "#536170", "#83919E", "#1A7F37", "#CF222E", "#B35900", "#0E7490", "#1B1F24", "#FBFBFD"},
 	{"monokai", "#BED293", "#AAA89A", "#686855", "#B2CB84", "#F2777A", "#DDB182", "#8FC6D4", "#F8F8F2", "#272822"},
 	{"ocean", "#8ABDE0", "#9CAFC1", "#526B80", "#86C6B0", "#E06C75", "#DFC08A", "#9FD3D8", "#DCE6EE", "#0F1C28"},
 	{"nord", "#88C0D0", "#8F9BB3", "#4C566A", "#A3BE8C", "#BF616A", "#EBCB8B", "#81A1C1", "#E5E9F0", "#2E3440"},

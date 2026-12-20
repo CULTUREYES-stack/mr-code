@@ -313,6 +313,8 @@ func run(args []string) error {
 		return err
 	}
 	m.project = project
+	project.SetAdded(m.addedFolders())
+	m.loadEffort()
 	project.HideBrowser = execTask != ""
 	project.KeepsApp = m.keepsApp
 	defer project.CloseBrowser()

@@ -24,7 +24,47 @@ func decodeModels(data []byte) ([]Model, error) {
 	} else if json.Unmarshal(data, &list) != nil || list.Data == nil {
 		return nil, ErrNoList
 	}
-	return list.Data, nil
+	// A provider that names each model's kind (Together) lists base, image,
+	// embedding and other models that cannot chat: only chat models are kept.
+	chat := list.Data[:0]
+	for _, entry := range list.Data {
+		if !notChat[entry.Type] {
+			chat = append(chat, entry)
+		}
+	}
+	return chat, nil
+}
+
+// notChat are the kinds a provider gives models that cannot hold a chat.
+var notChat = map[string]bool{"language": true, "code": true, "image": true, "embedding": true, "moderation": true, "rerank": true, "audio": true, "transcribe": true, "video": true}
+
+// AllEfforts are the levels providers name, from least to most thinking.
+var AllEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// Efforts are the levels the model takes, from least to most thinking, as
+// its provider's list gives them. listed is false when the list says nothing
+// of effort; then levels is nil.
+func (m Model) Efforts() (levels []string, listed bool) {
+	if m.Reasoning != nil {
+		if !m.Reasoning.Listed {
+			return nil, true // the model offers no choice of effort
+		}
+		if m.Reasoning.Efforts == nil {
+			return AllEfforts, true
+		}
+		for _, level := range AllEfforts {
+			for _, own := range m.Reasoning.Efforts {
+				if own == level {
+					levels = append(levels, level)
+				}
+			}
+		}
+		return levels, true
+	}
+	if len(m.Supports) != 0 {
+		return nil, true // a list of parameters without effort: no choice
+	}
+	return nil, false
 }
 
 // UnmarshalJSON reads one model the way each provider writes it. Every
@@ -37,6 +77,16 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 	}
 	*m = Model{}
 	_ = json.Unmarshal(raw["id"], &m.ID)
+	_ = json.Unmarshal(raw["type"], &m.Type)
+	var reasoning map[string]json.RawMessage
+	if json.Unmarshal(raw["reasoning"], &reasoning) == nil && reasoning != nil {
+		m.Reasoning = &Reasoning{}
+		_ = json.Unmarshal(reasoning["default_effort"], &m.Reasoning.Default)
+		if list, ok := reasoning["supported_efforts"]; ok {
+			m.Reasoning.Listed = true
+			_ = json.Unmarshal(list, &m.Reasoning.Efforts)
+		}
+	}
 	_ = json.Unmarshal(raw["name"], &m.Name)
 	_ = json.Unmarshal(raw["display_name"], &m.DisplayName)
 	_ = json.Unmarshal(raw["architecture"], &m.Architecture)

@@ -130,6 +130,10 @@ func (p *Project) readOther(ctx context.Context, name string) (*Project, string,
 		// The owner just opened these chats with their own card.
 		return other, rel, nil
 	}
+	if p.Added(other.Root) {
+		// The owner added this folder with /add-dir: reading it asks nothing.
+		return other, rel, nil
+	}
 	if p.ApproveCommand == nil {
 		return nil, "", errors.New("reading another folder needs the owner's approval")
 	}
@@ -220,4 +224,29 @@ func (p *Project) commandFolders(names []string) ([]string, error) {
 		return nil, errors.New("commands run in a container that holds only the project, so they cannot change another folder")
 	}
 	return folders, nil
+}
+
+// SetAdded keeps the folders the owner added with /add-dir: they are read
+// without asking. A change in one still asks as before.
+func (p *Project) SetAdded(folders []string) {
+	list := make([]string, 0, len(folders))
+	for _, folder := range folders {
+		list = append(list, realPath(filepath.Clean(folder)))
+	}
+	p.added.Store(&list)
+}
+
+// Added reports whether path is in a folder the owner added.
+func (p *Project) Added(path string) bool {
+	list := p.added.Load()
+	if list == nil {
+		return false
+	}
+	path = realPath(filepath.Clean(path))
+	for _, folder := range *list {
+		if within(folder, path) {
+			return true
+		}
+	}
+	return false
 }

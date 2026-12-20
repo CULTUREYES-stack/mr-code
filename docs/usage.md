@@ -125,6 +125,8 @@ Mr. Code searches the web through your model provider when it is OpenRouter, Ope
 ### Chats from other agents
 
 `/import chats` lists the chats Claude Code, Codex and OpenCode kept for this same folder. Pick one, or import them all. Each comes in whole: what you said and what the agent answered, with each tool it used named on its own line (tool outputs and hidden thinking stay out), and keys hidden. They are kept in Mr. Code's store on this computer, apart from your own chats, and never in the project's files. The model reads them when the work refers to what was said there, and searching the conversation looks in them too. Importing a chat again replaces it, so nothing is there twice. **Recap the imported chats** asks the model for one recap of them all (it costs a model reply; the list shows how much there is to read), and the recap stays in your chat.
+- Verbose: `/activity full` (or `/settings` → Tool detail → full) shows every step with its output; `/activity normal` goes back. It changes only what you see: the model, the plan and the summary stay the same.
+- An open card (a task list, /status, a side chat) scrolls with Page Up and Page Down, with the mouse wheel over it, and with ↑ and ↓ when nothing is typed: some terminals, such as macOS Terminal, keep Page Up and Page Down for themselves.
 - Use the mouse wheel or Page Up and Page Down to read earlier output while a response streams. Scroll back to the bottom, press Ctrl+L, Ctrl+End or End (with nothing typed), or click "follow output" in the footer to follow new output. Ctrl+O unfolds tool output or a long message to or from an advisor, and Esc folds it again without stopping the work. Launch with `--inline` for native terminal scrollback.
 - When a conversation outgrows the model's room, Mr. Code writes a running summary of your requests, decisions and findings; `/compact` writes it now, and words after it say what to keep (`/compact keep the API decisions`). Every message stays saved and searchable, and the blueprint is always sent whole.
 - Use `/context` for the model, workspace, and context summary, `/permissions` to choose what may go ahead without asking, and `/model` to choose a provider and model.
@@ -445,6 +447,8 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/discuss` | Discuss or investigate without editing the project |
 | `/mode` | Choose Guided or Developer mode |
 | `/review` | Ask the model to review the diff with read-only tools |
+| `/security-review` | Review the changes for security holes only: keys, injection, sign-in, exposed data |
+| `/hooks` | This project's hooks: each moment, whether it is set, and how to add one |
 | `/fresh` | Start a fresh context with your note and recent command evidence |
 | `/handoff` | Export a portable session with its blueprint and command evidence |
 | `/import` | What other agents left here; /import chats brings their chats in |
@@ -461,7 +465,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/tui` | Toggle fullscreen or scrollback mode |
 | `/alerts` | Choose how Mr. Code tells you that work finished or needs you |
 | `/mouse` | Mouse on or off: scrolling, clicking rows, selecting text |
-| `/activity` | How much of each step to show |
+| `/activity` | How much of each step you see: compact, normal, or full (verbose: each step with its output). Only the screen changes |
 | `/theme` | Choose the colors, background included |
 | `/rules` | See or remove what you allowed before |
 | `/fork` | Create a new session from the current conversation |
@@ -469,6 +473,13 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/memory` | Your notes for this project, read by the model every turn |
 | `/settings` | Model, permissions, theme, and every limit, wait and size |
 | `/copy` | Copy the last reply |
+| `/export` | Save this chat as a Markdown file: /export, or /export <file> |
+| `/recap` | A few lines on this chat: asked, decided, done, still open (in a side card) |
+| `/init` | Read the project and keep how to install, build, test and run it in MRCODE.md |
+| `/effort` | How hard the models think in this project. After you pick a model, its own levels are offered, as its provider lists them; /effort <level> or /effort default also sets it |
+| `/loop` | Send a message again and again while Mr. Code is open: /loop 10m <message>, /loop stop |
+| `/add-dir` | Let Mr. Code read another folder without asking: /add-dir <folder>, /add-dir remove <folder> |
+| `/changelog` | What is new in the latest releases |
 | `/quit` | Exit Mr. Code |
 
 Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`, `/exit` is `/quit`, `/judge` is `/advisor`, `/mcps` is `/mcp`, `/models` is `/model`, `/plugin` is `/plugins`, `/providers` is `/model`, `/reset` is `/clear`, `/sessions` is `/resume`, `/skill` is `/skills`, `/tabs` is `/tab`, `/tasks` is `/proof`.
