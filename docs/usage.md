@@ -19,8 +19,6 @@ You can do everything in plain words. These are the places to look when you want
 
 ### Mode and permissions are two different choices
 
-**As light or as strict as you want.** A small order is done right away, a fix gets a short plan of one to three tasks, and only something new gets the study, design and plan. To go lighter: run one model alone (no advisors, and `/orchestra` set so Main makes the edits), answer **Go straight to the plan** when the study is offered, or use `/discuss` to only talk. To go stricter: add advisors and a Coder in `/team`, and choose **Guided** in `/mode`. One thing does not change: once a plan runs, a task is done only when its check passes.
-
 `/mode` is how you talk to Mr. Code: **Guided** talks an idea through first; **Developer** (the default) does small orders right away and makes a plan first for something to build.
 
 `/permissions` is what Mr. Code may do without asking you in this project. It stays set when you come back to the project or resume one of its chats:
@@ -72,8 +70,6 @@ Everything waits for your answer. While a question or a plan is open, the wheel 
 A message you type while Mr. Code works shows as `You · waiting` until it is read, between two steps. Nothing that runs, an install for example, is stopped for it unless you choose: `Tab` stops the step and sends your message now, and `↑` with an empty box takes the newest waiting message back so you can change it. While the Coder has a task the line above the box says so: there `Tab` lets the message in after the Coder's current step instead of after its whole task.
 
 A command that goes on by itself (a server, a watcher, a deploy, a long build) can run in the background, so the conversation goes on. Mr. Code starts it that way when it should, `Ctrl+B` moves a command that is running now there, and a command still running after a minute moves there by itself (one the model gave its own time limit is waited for). The footer shows how many run, and a click on it opens `/shells`, as `/shells` itself does: read what one has written, type a line into one started in the background (an answer to a question it asks, as `/shells 2 y`), or stop it with everything it started. Commands run without the terminal, so nothing they start can write over the screen; one that waits for a password typed in a terminal (sudo, an ssh passphrase) cannot get it there: run that one in a terminal of your own. When one ends, you see it, and Mr. Code reads how it ended and follows up. A plan's check always runs to its end in the turn and never moves. Below the trusted level, starting a command in the background asks you. When it ends, `/undo` lets you choose from files that changed during the command. Files another recorded step changed meanwhile are left out. Every shell is stopped when Mr. Code closes or opens another project, `/new <folder>` included.
-
-An approved plan runs to its end. Something new you ask while it works is kept, Mr. Code tells you it is held for the next plan, and it becomes that plan after the live check. Say it must change now and the revised plan comes to you at once. A check that can never pass, such as a typo in its command, is mended without stopping, and you are told what changed.
 
 `/btw` opens a side chat in its own card. It reads the project and what the work did so far, answers you, and changes nothing. What you type goes to that chat while its card is open. `Ctrl+S` sends the chat to the work, `Esc` closes it.
 
@@ -157,7 +153,7 @@ Credentials can come from the environment or the OS credential store. Linux cred
 
 ## Working with a team
 
-Use `/model <id>` to choose the worker and `/advisor <id>` to add a read-only model from the same provider. Advisors look at the project as a whole: Mr. Code asks them about the study, the design and the plan before you see each one, and once about the finished work before it is called finished. During the work they are not asked: the locked checks prove each task. What the end read finds is mended in the same plan and proven by its checks, without a second read. The worker follows the blueprint, and its locked checks determine completion.
+Use `/model <id>` to choose the worker and `/advisor <id>` to add a read-only model from the same provider. Advisors look at the project as a whole: Mr. Code asks them about the study, the design and the plan before you see each one, and about the finished work before it is called finished. In between they are asked only when the work is stuck or has to leave what you approved. They are never asked again about a task that passed. The worker follows the blueprint, and its locked checks determine completion.
 
 `/team` shows the roles, with what each advisor has cost in this chat. Pick an advisor there to swap or remove it, at any time, also while the work runs; the change holds from the next question. `/advisor remove <id>` and `/advisor swap <id> <new id>` do the same, and `/advisor off` removes them all. The project remembers its choices.
 

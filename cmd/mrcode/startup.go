@@ -611,7 +611,7 @@ func run(args []string) error {
 				"\n\nThe open plan" +
 				"\n- Files change only in work on that plan." +
 				"\n- When the owner asks, in any words, for its work to start or continue, call start_work. Otherwise read the project with the read-only tools and answer." +
-				heldForNext + changedIdea + planFormat
+				"\n- When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below." + changedIdea + planFormat
 		}
 		if work.Tools, err = agent.NewToolRegistry(tools...); err != nil {
 			return err

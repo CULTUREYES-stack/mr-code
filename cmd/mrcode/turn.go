@@ -261,8 +261,8 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			}
 			if build && !review {
 				work.Instructions += "\n\nWhen the locked plan itself is wrong" +
-					"\n- A check that can never pass (its command is broken, or it names the wrong file): send the plan again with propose_plan, that check corrected and every other word kept, and continue. A revised file list needs the owner's approval. Explain the change in why." +
-					heldForNext +
+					"\n- When the locked plan itself is wrong (a check can never pass, or the owner asks for something it does not cover), send the whole revised plan with propose_plan, written in the plan format below." +
+					"\n- For a check correction, keep every other word of the plan and continue. A revised file list needs the owner's approval. Explain the change in why." +
 					"\n- Anything that changes what the owner gets waits for their yes in the plan card: end your reply with NEEDS_OWNER: and one sentence on what changed." +
 					"\n- Never ask the owner to edit or unlock the plan by hand." + planFormat
 			}
@@ -293,7 +293,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 						}
 						work.Instructions += "\n\nThe open plan" +
 							"\n- An approved plan is open (above). When the owner asks, in any words, for its work to start or continue, call start_work." +
-							heldForNext + changedIdea
+							"\n- When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below; approving it files the current plan with its proof." + changedIdea
 					} else {
 						work.Instructions += m.beginRule()
 					}

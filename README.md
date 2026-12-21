@@ -22,7 +22,6 @@
 
 - **Lock the blueprint.** The requirements, design and tasks you approve are sent to every model, every turn.
 - **Choose the model for the job.** One model is enough. Add a Coder, advisors or a reviewer when you want a team.
-- **As light or as strict as you want.** A small order is done right away, a fix gets a short plan, and only something new gets the full study, design and plan. Run one model alone, skip the study with **Go straight to the plan**, or just talk with `/discuss`. One thing stays: once a plan runs, a task is done only when its check passes. [How](docs/usage.md#mode-and-permissions-are-two-different-choices)
 - **See what changed and what ran.** Read the diff and the real results of each check, and undo any step that changed the project's files.
 - **Every step protects the ones before it.** When a task passes, Mr. Code tests the finished tasks connected to it again. If one broke, it opens again right away.
 - **Review changes to tests.** Mr. Code flags signs of weaker tests, including changed assertions and new skips. Below Trusted, you decide whether to accept them under your permission settings.
