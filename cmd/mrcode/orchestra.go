@@ -180,6 +180,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if len(ids) == 0 {
 					return agent.ToolResult{Content: "No advisors are set. Continue, or ask a model by its ID.", IsError: true}, nil
 				}
+				if work.Drive {
+					return agent.ToolResult{Content: "The owner's advisors read the finished work at the end, not during it. Go on with the plan: its checks prove each task.", IsError: true}, nil
+				}
 			default:
 				label = "Advisor"
 				id := strings.TrimSpace(args.Role)
@@ -403,8 +406,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 // advisorsRule is when the owner's advisors are asked: about the whole, at the
 // start and at the end, and in between only when the work needs them.
 const advisorsRule = "\n- The owner set advisors. Mr. Code itself asks them about the whole study, the whole design and the whole plan before the owner sees each one, and about the finished work before it is called finished." +
-	"\n- In between, ask them (consult_specialist role=advisors) only when you are stuck, such as a check that failed again after a fix, or when the work has to leave what the owner approved." +
-	"\n- Never ask them about a task that already passed, and never only to confirm."
+	"\n- During the work they are not asked: the checks prove each task, and a change to the approved plan goes to the owner."
 
 // wholeReviewKey carries the advisors' whole review to the tools that put a
 // study, a design or a plan before the owner.
@@ -424,6 +426,14 @@ func (m *model) adviseOnce(ctx context.Context, what, body string) string {
 	}
 	m.markAdvised(what)
 	return said
+}
+
+// adviseOnceUnless skips the read when skip is set.
+func (m *model) adviseOnceUnless(ctx context.Context, skip bool, what, body string) string {
+	if skip {
+		return ""
+	}
+	return m.adviseOnce(ctx, what, body)
 }
 
 func (m *model) advisedPath() string { return filepath.Join(m.stateDir, "start", "advised") }

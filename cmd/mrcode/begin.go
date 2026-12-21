@@ -134,6 +134,7 @@ func (m *model) clearBegin() {
 		_ = os.Remove(m.beginPath(kind + ".md"))
 	}
 	_ = os.Remove(m.beginPath("skipped"))
+	_ = os.Remove(m.beginPath("finished-read"))
 	_ = os.Remove(m.advisedPath())
 }
 
@@ -423,6 +424,11 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 	m.addBlock("notice", beginParts[card.Kind].title+" approved", said)
 	return m.goOn(next + was)
 }
+
+// heldForNext keeps an approved plan as it is until its end: what is new
+// becomes the next plan, unless the owner says it must change now.
+const heldForNext = "\n- Something new the owner asks while a plan is open, and anything you find beyond it, does not change the approved plan: keep it with keep_note, tell the owner in one line that it is held for the next plan, and go on. The approved plan runs to its end and its live check first; what was held then becomes the next plan." +
+	"\n- Only when the owner says it must change now, or a task cannot be built as written so the plan can never be proven, send the whole revised plan with propose_plan, in the format below; it waits for their yes."
 
 // changedIdea is what to do when the owner's idea outgrows the open plan.
 const changedIdea = "\n- But when what they say changes who this is for, how people use it or what it does for them, more tasks on the old plan will not reach it: say back what you understood and ask what you need to know, then send the whole corrected study with propose_study and, after their yes, the map and design with propose_design. The revised plan comes after both."

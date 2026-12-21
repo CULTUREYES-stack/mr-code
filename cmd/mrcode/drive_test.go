@@ -954,3 +954,30 @@ func TestAPlanWaitingOnTheOwnersAnswerAtTheEndStaysOpen(t *testing.T) {
 		t.Fatalf("the plan did not close after the answer: %s %v", summary, runErr)
 	}
 }
+
+// The finished work is read once for the whole piece of work: a plan that
+// mends what that read found is proven by its checks, not read again, and the
+// next piece of work is read anew.
+func TestTheFinishedWorkIsReadOncePerPieceOfWork(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	asked := 0
+	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(context.Context, string, string) string {
+		asked++
+		return "the button says Save, the plan says Send"
+	})
+	plan := m.readSpec()
+	if note := m.closing(ctx, plan); asked != 1 || !strings.Contains(note, "the plan says Send") {
+		t.Fatalf("asked=%d\n%s", asked, note)
+	}
+	mend := plan
+	mend.ID = "mending-" + plan.ID
+	if note := m.closing(ctx, mend); asked != 1 || strings.Contains(note, "The advisors read the whole finished work") {
+		t.Fatalf("the mending plan was read again: asked=%d\n%s", asked, note)
+	}
+	m.clearBegin()
+	next := plan
+	next.ID = "next-" + plan.ID
+	if m.closing(ctx, next); asked != 2 {
+		t.Fatalf("the next piece of work was not read: asked=%d", asked)
+	}
+}

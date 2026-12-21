@@ -848,7 +848,11 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	}
 	reviewed := filepath.Join(dir, "review")
 	review, _ := os.ReadFile(reviewed)
-	if ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) string); ok && len(review) == 0 {
+	// One read of the finished work for the whole piece of work: a plan that
+	// mends what it found is proven by its checks, not read again.
+	read := m.beginPath("finished-read")
+	_, readBefore := os.Stat(read)
+	if ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) string); ok && len(review) == 0 && readBefore != nil {
 		text, _, _, _ := m.openPlan()
 		m.say("Every check passed. The advisors now read the finished work as a whole.")
 		review = []byte(ask(ctx, "finished work", "The approved plan:\n"+text))
@@ -856,6 +860,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 			return ""
 		}
 		_ = writeState(reviewed, review, false)
+		_ = writeState(read, nil, false)
 	}
 	if len(review) > 0 {
 		note += "\n\nThe advisors read the whole finished work\n- Verify what they say before you repeat it.\n\n" + string(review)
@@ -872,6 +877,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		"\n\nThe closing report" +
 		"\n- Then write the closing report to the owner, in their language, in plain words and short: what they have now and exactly how to open it; what nobody has tried yet; what waits for them, such as a key or an account; and the one next step you suggest." +
 		"\n- Passing checks is not proof that a person can use it, so say what you saw yourself and what you did not." +
+		"\n- What the owner asked for while the work ran, held in the notes, is offered as the next plan, one line each." +
 		"\n- No file changes now." +
 		"\n\nWhat is missing is mended, never reported" +
 		"\n- Measure the work by what the owner asked for and by the approved plan, its exact words, texts and behavior included." +
@@ -884,7 +890,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 // keepNoteTool keeps a warning that belongs to no task now, so it is not lost
 // before the end.
 func (m *model) keepNoteTool() agent.Tool {
-	return orchestraTool("keep_note", "Keep a warning or an advisor's point that is outside the current task, so it is not lost. It stays on the board and in the closing report to the owner.", []string{"note"}, func(_ context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	return orchestraTool("keep_note", "Keep a warning, an advisor's point outside the current task, or something new the owner asked for while a plan is open, so it is not lost. It stays on the board and in the closing report, where what the owner asked for is offered as the next plan.", []string{"note"}, func(_ context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		var args struct{ Note string }
 		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Note) == "" {
 			return agent.ToolResult{Content: "Send the note in one or two sentences.", IsError: true}, nil

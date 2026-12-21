@@ -126,15 +126,10 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			}
 			open, old, _, revising := m.openPlan()
 			if revising {
-				if changes, ids, ok := ownCorrection(open, body); ok {
-					what := "correction-" + strings.Join(ids, "-")
-					if said := m.adviseOnce(ctx, what, strings.Join(changes, "\n")); said != "" {
-						return agent.ToolResult{Content: "Not changed yet. The owner's advisors read the correction first:\n" + said + "\n\nVerify what they say, then send the whole plan again with propose_plan."}, nil
-					}
+				if changes, _, ok := ownCorrection(open, body); ok {
 					if err := m.correctPlan(body, changes); err != nil {
 						return agent.ToolResult{Content: "The plan was not changed: " + err.Error(), IsError: true}, nil
 					}
-					m.forgetAdvised(what)
 					return agent.ToolResult{Content: "The open plan is mended and the owner was told; it needs no approval. Go on with the work.\n" + strings.Join(changes, "\n") + m.planHints(spec.Parse(body))}, nil
 				}
 				if strings.TrimSpace(args.Why) == "" {
@@ -153,7 +148,9 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				m.forgetAdvised("plan")
 				m.markAdvised("plan-changed")
 			}
-			if said := m.adviseOnce(ctx, "plan", body); said != "" {
+			// The advisors read a plan once, before the owner first approves it;
+			// a change during the work goes to the owner without another read.
+			if said := m.adviseOnceUnless(ctx, revising, "plan", body); said != "" {
 				return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read the whole plan first:\n" + said + "\n\n- Verify what they say, then send the whole plan again with propose_plan: take in what is right, and list every piece of advice you leave out, with the reason, under \"Not in this plan\", so the owner sees it.\n- The owner reads that version.", NotRun: true}, nil
 			}
 			if err := writeState(m.sessionPath+".draft.md", []byte(body), false); err != nil {
