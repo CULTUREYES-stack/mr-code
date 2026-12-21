@@ -494,3 +494,18 @@ func TestAQuietCheckIsToldNeverStopped(t *testing.T) {
 		}
 	}
 }
+
+// A model with no shells is told that shell_output never starts a command
+// and what runs one instead, so it does not ask again and again.
+func TestNoShellsSaysWhatRunsACommand(t *testing.T) {
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []string{`{}`, `{"id":7}`} {
+		result, err := p.shellOutput(context.Background(), json.RawMessage(args))
+		if err != nil || !strings.Contains(result.Content, "never starts one") || !strings.Contains(result.Content, "the Coder runs it") {
+			t.Fatalf("%s: %+v %v", args, result, err)
+		}
+	}
+}

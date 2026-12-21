@@ -247,6 +247,7 @@ func (m *model) carryProof(old, plan spec.Spec) {
 	if old.ID == "" || old.ID == plan.ID {
 		return
 	}
+	m.carryStarts(old, plan)
 	for _, task := range plan.Tasks {
 		for _, was := range old.Tasks {
 			if !staysFinished(task, was) {

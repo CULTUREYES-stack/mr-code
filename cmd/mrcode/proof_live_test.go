@@ -71,6 +71,8 @@ func TestProofRecordsTheModelRun(t *testing.T) {
 	}
 	idx := 0
 	p := &scriptProvider{responses: [][]provider.Event{
+		// The task's work comes first, so its check is the task's proof.
+		{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "w1", Name: "write_file", Arguments: mustJSON(map[string]string{"path": "hello.txt", "content": "hi there\n"})}}}},
 		{{ToolCalls: []provider.ToolCall{{Index: &idx, ID: "c1", Name: "run_command", Arguments: mustJSON(map[string]string{"command": check})}}}},
 		{{TextDelta: "The greeting file exists."}},
 	}}

@@ -396,6 +396,7 @@ func (m *model) carryTestsAtStart(oldPlan, oldTask, plan, task string) {
 	if data, err := os.ReadFile(m.censusPath(oldPlan, oldTask)); err == nil {
 		_ = writeState(m.censusPath(plan, task), data, false)
 	}
+	m.carryFilesAtStart(oldPlan, oldTask, plan, task)
 }
 
 // weakerTests compares the project's tests with how they were when the task

@@ -306,13 +306,13 @@ func (p *Project) shellOutput(ctx context.Context, b json.RawMessage) (agent.Too
 			lines = append(lines, fmt.Sprintf("Shell %d · %s · %s", v.ID, v.Ending(), v.Command))
 		}
 		if len(lines) == 0 {
-			return agent.ToolResult{Content: "No shells: nothing runs in the background, so there is nothing to read or wait for. Go on with the work."}, nil
+			return agent.ToolResult{Content: "No shells: nothing runs in the background, so there is nothing to read or wait for. shell_output only reads commands started in the background and never starts one: run a command with run_command, and without run_command (Main during the work) the Coder runs it in a task, or the task's check does."}, nil
 		}
 		return agent.ToolResult{Content: strings.Join(lines, "\n")}, nil
 	}
 	v, ok := p.Shell(a.ID)
 	if !ok {
-		return agent.ToolResult{Content: "There is no shell with that id; shell_output without id lists them.", IsError: true}, nil
+		return agent.ToolResult{Content: "There is no shell with that id; shell_output without id lists them. shell_output only reads commands started in the background and never starts one: run a command with run_command, and without run_command (Main during the work) the Coder runs it in a task, or the task's check does.", IsError: true}, nil
 	}
 	// One read is enough: an ended shell does not change, and a running one
 	// is announced when it ends.

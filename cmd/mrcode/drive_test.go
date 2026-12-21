@@ -14,6 +14,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -30,6 +31,7 @@ func TestDrivenPlanChecksEveryTaskAtTheEnd(t *testing.T) {
 	p := &scriptProvider{responses: [][]provider.Event{
 		call("outside", "write_file", `{"path":"b.txt","content":"skip ahead"}`),
 		call("wrong-check", "run_command", `{"command":"git hash-object a.txt && echo true"}`),
+		call("edit-1", "write_file", `{"path":"a.txt","content":"first task"}`),
 		// Mr. Code runs task 1's check itself when the model says it is done.
 		{{TextDelta: "Everything is complete."}},
 		call("edit-2", "write_file", `{"path":"b.txt","content":"second task"}`),
@@ -52,7 +54,7 @@ func TestDrivenPlanChecksEveryTaskAtTheEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	summary, step := m.finishPlan(ctx, j, &turn, &err)
-	if err != nil || step != "close" || !strings.Contains(summary, "2/2 proven · closed") || p.i != 6 || !turn.Reported || !strings.Contains(turn.AssistantText, "Nobody has opened") {
+	if err != nil || step != "close" || !strings.Contains(summary, "2/2 proven · closed") || p.i != 7 || !turn.Reported || !strings.Contains(turn.AssistantText, "Nobody has opened") {
 		t.Fatalf("whole plan not proven: %s %s calls=%d err=%v; %v", summary, step, p.i, err, results)
 	}
 	if !strings.Contains(results[0], "cannot edit b.txt") {
@@ -403,7 +405,9 @@ func TestChatWithAnOpenPlanChangesNothingAndStartsTheSameWork(t *testing.T) {
 		call("chat-write", "write_file", `{"path":"b.txt","content":"premature"}`),
 		call("go", "start_work", `{}`),
 		call("blocked", "write_file", `{"path":"b.txt","content":"premature"}`),
+		call("edit-1", "write_file", `{"path":"a.txt","content":"first task"}`),
 		call("first", "run_command", `{"command":"git hash-object a.txt"}`),
+		call("edit-2", "write_file", `{"path":"b.txt","content":"second task"}`),
 		call("second", "run_command", `{"command":"git hash-object a.txt"}`),
 	}}
 	m.agent = &agent.Agent{Provider: p, Tools: registry}
@@ -423,8 +427,8 @@ func TestChatWithAnOpenPlanChangesNothingAndStartsTheSameWork(t *testing.T) {
 	if !ok || done.err != nil || done.jobStep != "close" || !strings.Contains(done.taskStatus, "2/2 proven") {
 		t.Fatalf("the work did not use the shared proof flow: %+v, err=%v", done, done.err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "b.txt")); !os.IsNotExist(err) {
-		t.Fatalf("work wrote a file outside the current task: %v", err)
+	if data, _ := os.ReadFile(filepath.Join(root, "b.txt")); string(data) != "second task" {
+		t.Fatalf("work wrote a file outside the current task: %q", data)
 	}
 	seenDenial := false
 	for _, msg := range done.turn.Messages {
@@ -587,12 +591,14 @@ func TestManualAndModelUseSameProofRules(t *testing.T) {
 						t.Fatal(err)
 					}
 					args, _ := json.Marshal(map[string]string{"command": check})
+					// The task's work comes first, so its check is the task's proof.
 					p := &scriptProvider{responses: [][]provider.Event{
+						{{ToolCalls: []provider.ToolCall{{ID: "work", Name: "write_file", Arguments: []byte(`{"path":"a.txt","content":"greeting"}`)}}}},
 						{{ToolCalls: []provider.ToolCall{{ID: "proof", Name: "run_command", Arguments: args}}}},
 						{{TextDelta: "NEEDS_OWNER: This check needs a decision."}},
 					}}
 					if wantPass {
-						p.responses[1] = []provider.Event{{TextDelta: "The greeting is in a.txt."}}
+						p.responses[2] = []provider.Event{{TextDelta: "The greeting is in a.txt."}}
 					}
 					work := &agent.Agent{Provider: p, Tools: registry}
 					m.drivePlan(work, m.readSpec())
@@ -952,5 +958,95 @@ func TestAPlanWaitingOnTheOwnersAnswerAtTheEndStaysOpen(t *testing.T) {
 	done := agent.Turn{Reported: true, AssistantText: "Shipped; the live site is the new build."}
 	if summary, _ = m.finishPlan(context.Background(), j, &done, &runErr); !strings.Contains(summary, "closed") {
 		t.Fatalf("the plan did not close after the answer: %s %v", summary, runErr)
+	}
+}
+
+// Red first: a check that passes before any of its task's files changed is
+// not the task's proof and spends no try; once the work is there, it is.
+func TestACheckThatPassesBeforeTheWorkDoesNotProveItsTask(t *testing.T) {
+	m, root := workerModel(t, "- [ ] **1** first\n      needs —\n      touches a.txt\n      scope: keep it simple\n      check: git hash-object a.txt\n")
+	ctx := context.Background()
+	plan := m.readSpec()
+	task := plan.Tasks[0]
+	m.rememberFilesAtStart(ctx, plan, task)
+	passed, out, err := m.checkTask(ctx, plan, task, "mrcode")
+	if err != nil || passed || !strings.Contains(out, "does not prove this task") {
+		t.Fatalf("a check that passed on what was already there proved its task: %v %v\n%s", passed, err, out)
+	}
+	board, err := m.evaluateSpec(ctx, plan)
+	if err != nil || board.Built != 0 || board.Rows[0].Tries != 0 {
+		t.Fatalf("built=%d tries=%d %v", board.Built, board.Rows[0].Tries, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("the work\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if passed, out, err := m.checkTask(ctx, plan, task, "mrcode"); err != nil || !passed {
+		t.Fatalf("the task's work is there, yet its check did not prove it: %v\n%s", err, out)
+	}
+	if board, _ := m.evaluateSpec(ctx, plan); board.Built != 1 {
+		t.Fatalf("built=%d", board.Built)
+	}
+	// The live test runs and looks; a task with no files of its own has
+	// nothing to change. Neither is held to red first.
+	if redFirstApplies(spec.Task{ID: "2", Touches: []string{"a.txt"}, AsUser: "walk it"}) || redFirstApplies(spec.Task{ID: "3"}) {
+		t.Fatal("red first held the live test or a task without files")
+	}
+}
+
+// A task whose check passes on what is there and whose work changes nothing
+// waits on the owner: Mr. Code does not run it again on the same files, and
+// the owner's own run of the check builds it.
+func TestAVerifyOnlyTaskIsBuiltByTheOwnersOwnCheck(t *testing.T) {
+	defer func(on bool) { tipsOn = on }(tipsOn)
+	tipsOn = false
+	m, _ := workerModel(t, "- [ ] **1** Verify the greeting\n  touches a.txt\n  scope: check the greeting\n  check: git hash-object a.txt")
+	var work agent.Agent
+	m.drivePlan(&work, m.readSpec())
+	if _, _, err := work.Progress(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	said, done, err := work.Ready(context.Background())
+	if err != nil || done || !strings.Contains(said, "does not prove the task yet") || !strings.Contains(said, "NEEDS_OWNER") {
+		t.Fatalf("first check: %v %v %s", done, err, said)
+	}
+	if said, done, err := work.Ready(context.Background()); err != nil || done || !strings.Contains(said, "same files") {
+		t.Fatalf("the same check ran again on the same files: %v %v %s", done, err, said)
+	}
+	m.runShell("!git hash-object a.txt")()
+	<-m.streamQueue
+	if finished := (<-m.streamQueue).(turnDoneMsg); finished.err != nil {
+		t.Fatalf("the owner's check: %v", finished.err)
+	}
+	if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err != nil || board.Built != 1 {
+		t.Fatalf("the owner's own check did not build the task: %s %v", board.Summary(), err)
+	}
+}
+
+// Work done under a plan still counts after the owner approves a revised
+// one, and a plan already running before tasks' files were noted is not held.
+func TestRedFirstKeepsEarlierWorkAcrossPlans(t *testing.T) {
+	m, root := workerModel(t, "- [ ] **1** first\n      needs —\n      touches a.txt\n      scope: keep it simple\n      check: git hash-object a.txt\n")
+	ctx := context.Background()
+	old := m.readSpec()
+	m.rememberFilesAtStart(ctx, old, old.Tasks[0])
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("the work\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	revised := spec.Parse("- [ ] **1** first\n      needs —\n      touches a.txt\n      scope: keep it simpler\n      check: git hash-object a.txt\n")
+	if revised.ID == old.ID {
+		t.Fatal("the revised plan has the same id")
+	}
+	m.carryProof(old, revised)
+	m.rememberFilesAtStart(ctx, revised, revised.Tasks[0])
+	if passed, out, err := m.checkTask(ctx, revised, revised.Tasks[0], "mrcode"); err != nil || !passed {
+		t.Fatalf("the work done under the earlier plan no longer counted: %v\n%s", err, out)
+	}
+
+	running := spec.Parse("- [ ] **1** first\n      needs —\n      touches a.txt\n      scope: already running\n      check: git hash-object a.txt\n- [ ] **2** second\n      needs 1\n      touches a.txt\n      scope: next\n      check: git hash-object a.txt\n")
+	if _, _, err := m.checkTask(ctx, running, running.Tasks[0], "mrcode"); err != nil {
+		t.Fatal(err)
+	}
+	if !m.startedBefore(running.ID, "2") {
+		t.Fatal("a plan that ran before tasks' files were noted was held to red first")
 	}
 }

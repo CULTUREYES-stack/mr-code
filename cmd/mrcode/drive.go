@@ -71,6 +71,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		task, _ = plan.Task(board.NextID)
 		reopened = board.Reopened
 		m.rememberTestsAtStart(ctx, plan.ID, task.ID)
+		m.rememberFilesAtStart(ctx, plan, task)
 		if err == nil && m.showBoard != nil {
 			// The task list on screen ticks the moment the proof changes.
 			m.showBoard(board)
@@ -283,6 +284,10 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 					run.Status = "unverified"
 					result.IsError = true
 					result.Content += "\nThis check did not prove the task because the project changed while it ran, or its state could not be verified. Inspect the changes and rerun the check on stable files."
+				case !tools.IsOwnerCommand(ctx) && m.workMissing(ctx, plan, task) != "":
+					run.Status = unprovenStatus
+					result.IsError = true
+					result.Content += "\n" + m.workMissing(ctx, plan, task)
 				default:
 					// The Coder's own run is not the sign-off, so it asks the
 					// owner nothing; Main's check after it does.
@@ -341,7 +346,11 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			}
 			return fmt.Sprintf("Mr. Code ran task %s's check: it passed.", task.ID) + report, true, err
 		}
-		return fmt.Sprintf("Mr. Code ran task %s's check: it failed.\n%s", task.ID, tail(output, checkOutputKB<<10)), false, nil
+		verdict := "it failed"
+		if last, ran, _ := m.lastCheck(plan.ID, task.ID); ran && last.Status == unprovenStatus {
+			verdict = "it does not prove the task yet"
+		}
+		return fmt.Sprintf("Mr. Code ran task %s's check: %s.\n%s", task.ID, verdict, tail(output, checkOutputKB<<10)), false, nil
 	}
 	work.Closing = func(ctx context.Context) string { return m.closing(ctx, plan) }
 	work.RecordExecution = func(run provider.Execution) error {
@@ -608,6 +617,9 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 		case before == "" || run.Workspace != before:
 			run.Status = "unverified"
 			result.Content += "\nThe files changed while the check ran."
+		case by == "mrcode" && m.workMissing(ctx, plan, t) != "":
+			run.Status = unprovenStatus
+			result.Content += "\n" + m.workMissing(ctx, plan, t)
 		default:
 			finding, err := m.watchTests(ctx, plan, t, by == "mrcode")
 			if err != nil {
@@ -628,6 +640,9 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 	verdict := "passed"
 	if !passed {
 		verdict = "did not pass"
+	}
+	if run.Status == unprovenStatus {
+		verdict = "passed on what was already there, so it does not prove the task yet"
 	}
 	m.say(fmt.Sprintf("Task %s's check %s.", t.ID, verdict))
 	// What the check printed reaches the model: keys in it go by name.

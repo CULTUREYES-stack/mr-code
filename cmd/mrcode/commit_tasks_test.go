@@ -100,6 +100,7 @@ func TestADrivenPlanCommitsEachProvenTask(t *testing.T) {
 		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: id, Name: name, Arguments: []byte(args)}}}}
 	}
 	p := &scriptProvider{responses: [][]provider.Event{
+		call("edit-1", "write_file", `{"path":"a.txt","content":"first task"}`),
 		{{TextDelta: "Task 1 is done."}},
 		call("edit-2", "write_file", `{"path":"b.txt","content":"second task"}`),
 		call("prove-2", "run_command", `{"command":"git hash-object a.txt"}`),

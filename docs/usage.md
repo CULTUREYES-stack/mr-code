@@ -19,6 +19,8 @@ You can do everything in plain words. These are the places to look when you want
 
 ### Mode and permissions are two different choices
 
+**As light or as strict as you want.** A small order is done right away, a fix gets a short plan of one to three tasks, and only something new gets the study, design and plan. To go lighter: run one model alone (no advisors, and `/orchestra` set so Main makes the edits), answer **Go straight to the plan** when the study is offered, or use `/discuss` to only talk. To go stricter: add advisors and a Coder in `/team`, and choose **Guided** in `/mode`. One thing does not change: once a plan runs, a task is done only when its check passes.
+
 `/mode` is how you talk to Mr. Code: **Guided** talks an idea through first; **Developer** (the default) does small orders right away and makes a plan first for something to build.
 
 `/permissions` is what Mr. Code may do without asking you in this project. It stays set when you come back to the project or resume one of its chats:
