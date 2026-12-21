@@ -18,6 +18,8 @@ type providerProfile struct {
 	ReviewModel, Protocol, Judges string            `json:",omitempty"`
 	CoderModel                    string            `json:",omitempty"`
 	Specialists                   map[string]string `json:",omitempty"`
+	// Places are the team members chosen from another provider than Main's.
+	Places map[string]backupModel `json:",omitempty"`
 }
 
 // keychainOn is off only in tests, which must never touch the owner's real

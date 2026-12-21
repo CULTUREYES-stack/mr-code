@@ -40,7 +40,7 @@ func (m *model) activePickerProvider() int {
 }
 
 func (m *model) enterPicker(stage int) tea.Cmd {
-	m.pickerAssignment = ""
+	m.pickerAssignment, m.otherFor = "", ""
 	m.backupAdding, m.backupFrom, m.backupModels = false, nil, nil
 	m.modelPickerStage, m.modelPickerIndex = stage, 0
 	m.modelSearch = textinput.New()
@@ -184,7 +184,19 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 			m.backupAdding = false
 			m.backupMenu()
 		}
+		if m.otherFor != "" {
+			m.otherFor, m.pickerAssignment = "", ""
+			m.teamMenu()
+		}
 		return m.input.Focus()
+	case "tab":
+		// A team role can come from another provider; Main stays where it is.
+		if m.modelPickerStage == 2 && teamRole(m.pickerAssignment) {
+			m.otherFor = m.pickerAssignment
+			m.backupFrom, m.backupModels = nil, nil
+			m.modelPickerStage, m.modelPickerIndex = 1, 0
+			return nil
+		}
 	case "up":
 		m.modelPickerIndex = max(0, m.modelPickerIndex-1)
 	case "down":
@@ -196,7 +208,7 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 	case "enter":
 		if m.modelPickerStage == 1 {
 			choice := pickerProviders[m.modelPickerIndex]
-			if m.backupAdding {
+			if m.backupAdding || m.otherFor != "" {
 				m.modelPickerStage = 0
 				return m.startConnection(choice.id, false)
 			}
@@ -213,13 +225,28 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 			if m.pickerAssignment != "" {
 				assignment := m.pickerAssignment
 				m.pickerAssignment = ""
-				if from := m.backupFrom; from != nil {
+				if from := m.backupFrom; from != nil && assignment == "/backup add" {
 					m.addBackup(from.BaseURL, from.Protocol, rows[m.modelPickerIndex])
 					m.backupFrom, m.backupModels = nil, nil
 					return m.input.Focus()
 				}
+				if from := m.backupFrom; from != nil {
+					entry := rows[m.modelPickerIndex]
+					if chosen == freeModels {
+						if group := freeGroup(from.BaseURL, from.Protocol, m.backupModels); len(group.Group) > 0 {
+							chosen, entry = group.Group[0].Model, openai.Model{ID: group.Group[0].Model, ContextLength: group.Group[0].Context}
+						}
+					}
+					m.placeMember(chosen, from.BaseURL, from.Protocol, entry)
+					m.backupFrom, m.backupModels = nil, nil
+					_, cmd := m.runCommand(assignment + " " + chosen)
+					return tea.Batch(cmd, m.input.Focus())
+				}
 				if chosen == freeModels && assignment != "/backup add" {
 					chosen = m.chooseFree()
+				}
+				if teamRole(assignment) {
+					m.placeMember(chosen, m.baseURL, m.protocol, rows[m.modelPickerIndex])
 				}
 				if assignment != "/model" {
 					_, cmd := m.runCommand(assignment + " " + chosen)
@@ -275,7 +302,10 @@ func (m *model) modelPickerView(width int) string {
 	rows := m.pickerRows()
 	heading, back := "Choose a model", "Esc providers"
 	if m.pickerAssignment != "" {
-		heading, back = "Choose a model for the "+roleName(m.pickerAssignment), "Esc team"
+		heading, back = "Choose a model for the "+roleName(m.pickerAssignment), "Tab another provider · Esc team"
+		if m.backupFrom != nil {
+			heading += " from " + hostOf(m.backupFrom.BaseURL)
+		}
 		if m.pickerAssignment == "/backup add" {
 			heading, back = "Choose a backup model", "Esc backups"
 		}
@@ -371,4 +401,10 @@ func roleName(assignment string) string {
 		return "advisor in place of " + old
 	}
 	return strings.TrimPrefix(strings.TrimPrefix(assignment, "/specialist "), "/") + " specialist"
+}
+
+// teamRole is a picker choosing the Coder, an advisor or a specialist: the
+// roles that may come from another provider than Main's.
+func teamRole(assignment string) bool {
+	return assignment != "" && assignment != "/model" && assignment != "/backup add"
 }

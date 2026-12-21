@@ -232,7 +232,7 @@ func startTeam(own providerProfile, ownSaved bool, carried *providerProfile) (pr
 
 // teamJSON is the connection and models in use, without the key.
 func (m *model) teamJSON() ([]byte, error) {
-	return json.Marshal(providerProfile{BaseURL: m.baseURL, Model: m.modelName, ReviewModel: m.reviewModel, Protocol: m.protocol, Judges: strings.Join(m.judgeModels, "\n"), CoderModel: m.coderModel, Specialists: m.specialists})
+	return json.Marshal(providerProfile{BaseURL: m.baseURL, Model: m.modelName, ReviewModel: m.reviewModel, Protocol: m.protocol, Judges: strings.Join(m.judgeModels, "\n"), CoderModel: m.coderModel, Specialists: m.specialists, Places: m.memberPlaces()})
 }
 
 // useChatTeam takes back the team a resumed chat was working with.
@@ -246,7 +246,7 @@ func (m *model) useChatTeam(chat string) {
 	}
 	m.modelName, m.reviewModel = team.Model, team.ReviewModel
 	m.judgeModels = strings.Fields(team.Judges)
-	m.coderModel, m.specialists = team.CoderModel, team.Specialists
+	m.coderModel, m.specialists, m.teamPlaces = team.CoderModel, team.Specialists, team.Places
 	if m.agent != nil {
 		m.agent.Model = m.modelName
 	}
@@ -278,7 +278,7 @@ func (m *model) startupProvider() providerProfile {
 		if strings.TrimRight(override, "/") != strings.TrimRight(profile.BaseURL, "/") {
 			profile.Model = ""
 			profile.ReviewModel, profile.Protocol, profile.Judges = "", "", ""
-			profile.CoderModel, profile.Specialists = "", nil
+			profile.CoderModel, profile.Specialists, profile.Places = "", nil, nil
 		}
 		profile.BaseURL = override
 	}

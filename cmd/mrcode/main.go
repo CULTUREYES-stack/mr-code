@@ -413,11 +413,17 @@ type model struct {
 	// backups is shared by every role's connection; backupList is the
 	// owner's order. While one is added from another provider, backupFrom
 	// and backupModels are that provider and its list.
-	backups         *provider.Backups
-	backupList      []backupModel
-	backupAdding    bool
-	backupFrom      *openai.Config
-	backupModels    []openai.Model
+	backups      *provider.Backups
+	backupList   []backupModel
+	backupAdding bool
+	backupFrom   *openai.Config
+	backupModels []openai.Model
+	// teamPlaces are team members on another provider than Main's; otherFor
+	// is the role being chosen from another provider; knownKeys every key in
+	// this window, by provider.
+	teamPlaces      map[string]backupModel
+	otherFor        string
+	knownKeys       map[string]string
 	connectionInput textinput.Model
 	questionInput   textinput.Model
 	connectionDraft openai.Config
@@ -807,9 +813,15 @@ func (m *model) Init() tea.Cmd {
 	if m.continueOpened {
 		m.continueOpened = false
 		m.addBlock("notice", "Project opened", m.root)
-		m.busy = true
-		m.status = "Waiting for model · Esc cancels"
-		resume = m.runTurn("[Mr. Code] The project folder " + m.root + " is now open, with its own tools and storage. Continue with the owner's request from here.")
+		opened := agent.NotePrefix + "The project folder " + m.root + " is now open, with its own tools and storage. Continue with the owner's request from here"
+		if m.sessionPlan != "" && m.blueprintLocked {
+			// A chat on the open plan goes on inside the work: Coder, file gate, proof.
+			resume = m.startWork(opened + ", through the work on the approved plan, from the proof board.")
+		} else {
+			m.busy = true
+			m.status = "Waiting for model · Esc cancels"
+			resume = m.runTurn(opened + ".")
+		}
 	}
 	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, update, m.started(), resume, m.reconnectMCP(), m.startHook(), m.lookAtWindows())
 }
@@ -1053,19 +1065,23 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.backupMenu()
 				return m, nil
 			}
+			if m.otherFor != "" {
+				m.otherFor = ""
+				m.teamMenu()
+				return m, nil
+			}
 			if opened {
 				return m, m.enterPicker(1)
 			}
 			return m, nil
 		}
-		if msg.switchProvider && m.backupAdding {
+		if msg.switchProvider && (m.backupAdding || m.otherFor != "") {
 			return m, m.backupCatalog(msg)
 		}
 		if msg.switchProvider {
 			if strings.TrimRight(msg.config.BaseURL, "/") != m.baseURL || msg.config.Protocol != m.protocol {
 				m.reviewModel = ""
-				m.judgeModels = nil
-				m.coderModel, m.specialists = "", nil
+				m.keepTeamWhere(strings.TrimRight(msg.config.BaseURL, "/"), msg.config.Protocol)
 			}
 			m.client, m.baseURL, m.modelName = msg.client, strings.TrimRight(msg.config.BaseURL, "/"), msg.config.Model
 			m.apiKey, m.protocol = msg.config.APIKey, msg.config.Protocol
@@ -1258,6 +1274,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.handleTick()
 	case tea.MouseMsg:
 		switch {
+		case msg.Action == tea.MouseActionRelease && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 && m.menu == nil && m.onLatest(msg.X, msg.Y):
+			m.sel = selection{}
+			m.followOutput()
+			return m, nil
 		case msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft:
 			m.beginSelection(msg.Y, msg.X)
 			return m, nil
@@ -1803,6 +1823,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				if m.backupAdding {
 					m.backupAdding, m.catalogAfterConnect = false, false
 					m.backupMenu()
+					return m, m.input.Focus()
+				}
+				if m.otherFor != "" {
+					m.otherFor, m.catalogAfterConnect = "", false
+					m.teamMenu()
 					return m, m.input.Focus()
 				}
 				if m.catalogAfterConnect {

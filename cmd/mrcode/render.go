@@ -276,6 +276,46 @@ func (m *model) View() (frame string) {
 	return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, view.View(), panel, footer), width)
 }
 
+// latestButton sits in the input box's top border while the chat is
+// scrolled up: it covers no text and moves nothing. A click on it goes back
+// to the newest message.
+const latestButton = " ↓ Latest "
+
+func (m *model) withLatest(box string, border lipgloss.Color) string {
+	if !m.transcriptScrolled || m.inline && !m.busy {
+		return box
+	}
+	lines := strings.Split(box, "\n")
+	width := ansi.StringWidth(lines[0])
+	label := ansi.StringWidth(latestButton)
+	if width < label+8 {
+		return box
+	}
+	line := lipgloss.NewStyle().Foreground(border)
+	lines[0] = line.Render("╭"+strings.Repeat("─", width-label-4)) +
+		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(accent).Render(latestButton) +
+		line.Render("──╮")
+	return strings.Join(lines, "\n")
+}
+
+// onLatest is a click on the Latest button, wherever the screen has it.
+func (m *model) onLatest(x, y int) bool {
+	if !m.transcriptScrolled || m.inline && !m.busy {
+		return false
+	}
+	rows := strings.Split(m.View(), "\n")
+	if y < 0 || y >= len(rows) {
+		return false
+	}
+	row := ansi.Strip(rows[y])
+	at := strings.Index(row, latestButton)
+	if at < 0 {
+		return false
+	}
+	at = ansi.StringWidth(row[:at])
+	return x >= at && x < at+ansi.StringWidth(latestButton)
+}
+
 func screenBox(content string, width int, color lipgloss.Color) string {
 	lines := strings.Split(content, "\n")
 	for i, line := range lines {
@@ -495,7 +535,7 @@ func (m *model) panel() string {
 		Width(max(1, width-2)).
 		Render(body)
 	rows := above
-	rows = append(rows, box)
+	rows = append(rows, m.withLatest(box, composerBorder))
 	return strings.Join(rows, "\n")
 }
 

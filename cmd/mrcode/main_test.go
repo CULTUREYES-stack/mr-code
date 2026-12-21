@@ -547,6 +547,42 @@ func TestScrolledUpTheBottomIsOneKeyOrClickAway(t *testing.T) {
 	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, X: x + 2, Y: m.height - footerRows})
 	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, X: x + 2, Y: m.height - footerRows})
 	atBottom("A click on the footer")
+
+	// The Latest button: on the chat's last line, at the right, only while
+	// scrolled up, and a click on it goes back to the newest message.
+	scrollUp()
+	rows = strings.Split(m.View(), "\n")
+	y := -1
+	for i, row := range rows {
+		if strings.Contains(ansi.Strip(row), strings.TrimSpace(latestButton)) {
+			y = i
+		}
+	}
+	if y < 0 {
+		t.Fatalf("no Latest button while scrolled up:\n%s", m.View())
+	}
+	row := ansi.Strip(rows[y])
+	x = ansi.StringWidth(row[:strings.Index(row, strings.TrimSpace(latestButton))])
+	if !strings.HasPrefix(row, "╭") {
+		t.Fatalf("the Latest button is not on the input box's border: %q", row)
+	}
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, X: x + 1, Y: y})
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, X: x + 1, Y: y})
+	atBottom("A click on Latest")
+	if strings.Contains(ansi.Strip(m.View()), strings.TrimSpace(latestButton)) {
+		t.Fatal("the Latest button stays at the bottom")
+	}
+
+	// Scrolled down by hand, with the wheel or Page Down, it goes too.
+	for _, down := range []tea.Msg{tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress}, tea.KeyMsg{Type: tea.KeyPgDown}} {
+		scrollUp()
+		for i := 0; i < 200 && m.transcriptScrolled; i++ {
+			m.Update(down)
+		}
+		if strings.Contains(ansi.Strip(m.View()), strings.TrimSpace(latestButton)) {
+			t.Fatalf("the Latest button stays at the bottom after %T", down)
+		}
+	}
 }
 
 // /restart opens the very chat it closed, or a new one when nothing was

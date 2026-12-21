@@ -397,7 +397,7 @@ func (m *model) resumeMenu(sessions []savedSession) {
 
 // teamMenu lists the team's roles; picking one chooses its model.
 func (m *model) teamMenu() {
-	coder := m.coderModel
+	coder := m.memberLabel(m.coderModel)
 	if coder == "" {
 		coder = "Main handles edits"
 	}
@@ -417,7 +417,7 @@ func (m *model) teamMenu() {
 	}
 	for _, id := range m.judgeModels {
 		advisor := id
-		detail := advisor
+		detail := m.memberLabel(advisor)
 		if spent := m.spend.byModel(advisor); spent > 0 {
 			detail += " · " + money(spent) + " in this chat"
 		}
@@ -431,7 +431,7 @@ func (m *model) teamMenu() {
 	}
 	items = append(items, menuItem{label: "Add an advisor", detail: "reads the whole at the start and at the end, changes nothing", pick: choose("/advisor")})
 	for _, name := range slices.Sorted(maps.Keys(m.specialists)) {
-		items = append(items, menuItem{label: "Specialist " + name, detail: m.specialists[name], pick: choose("/specialist " + name)})
+		items = append(items, menuItem{label: "Specialist " + name, detail: m.memberLabel(m.specialists[name]), pick: choose("/specialist " + name)})
 	}
 	backups := "none: a model that runs out is waited for"
 	if n := len(m.backupList); n > 0 {

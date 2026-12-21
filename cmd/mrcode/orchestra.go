@@ -259,7 +259,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			defer func() { delegating = false }()
 			handoffs++
 			prefix := fmt.Sprintf("orchestra-%d-", handoffs)
-			coder := agent.Agent{Provider: work.Provider, Model: coderID, Tools: coderRegistry, Connected: role.Connected, ContextBytes: m.orchestraBudget(coderID), SessionID: work.SessionID,
+			coder := agent.Agent{Provider: m.memberProvider(coderID, work.Provider), Model: coderID, Tools: coderRegistry, Connected: role.Connected, ContextBytes: m.orchestraBudget(coderID), SessionID: work.SessionID,
 				// The same steps as Main's tools: the plan's own check runs as
 				// approved with the plan, and a large result is saved, not sent.
 				BeforeTool: role.BeforeTool, AfterTool: role.AfterTool, ToolContext: role.ToolContext, Spill: role.Spill,
@@ -499,7 +499,7 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 		emitRole(label, event.Model, event.Kind, event.Text)
 	}}
 	for i, id := range ids {
-		advisor := &agent.Agent{Provider: main.Provider, Model: id, Tools: withoutTools(m.reviewTools, "ask_owner", "ask_secret"), ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID,
+		advisor := &agent.Agent{Provider: m.memberProvider(id, main.Provider), Model: id, Tools: withoutTools(m.reviewTools, "ask_owner", "ask_secret"), ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID,
 			Instructions: main.Instructions + "\n\nYou are a read-only advisor to Main (" + label + "), not Main" +
 				"\n- Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts." +
 				"\n- Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed." +

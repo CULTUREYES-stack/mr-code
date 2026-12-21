@@ -220,7 +220,7 @@ func run(args []string) error {
 	m.modelName, m.baseURL, m.apiKey, m.protocol = profile.Model, profile.BaseURL, profile.Key, profile.Protocol
 	m.reviewModel = profile.ReviewModel
 	m.judgeModels = strings.Fields(profile.Judges)
-	m.coderModel, m.specialists = profile.CoderModel, profile.Specialists
+	m.coderModel, m.specialists, m.teamPlaces = profile.CoderModel, profile.Specialists, profile.Places
 	if carried {
 		_ = m.saveProvider()
 	}
@@ -765,7 +765,7 @@ func run(args []string) error {
 			_ = writeState(lastProjectFile(), []byte(m.nextProject), false)
 		}
 		return projectSwitch{path: m.nextProject, session: m.openSession, level: carriedLevel(m.launch, m.permissionMode), waits: m.openWaits, provider: providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol,
-			ReviewModel: m.reviewModel, Judges: strings.Join(m.judgeModels, "\n"), CoderModel: m.coderModel, Specialists: m.specialists}}
+			ReviewModel: m.reviewModel, Judges: strings.Join(m.judgeModels, "\n"), CoderModel: m.coderModel, Specialists: m.specialists, Places: m.memberPlaces()}}
 	}
 	return err
 }

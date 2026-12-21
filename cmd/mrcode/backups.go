@@ -68,17 +68,14 @@ func (m *model) useBackups() {
 	list := make([]provider.Backup, len(all))
 	for i, entry := range all {
 		list[i] = provider.Backup{Place: entry.BaseURL, Model: entry.Model, Room: roomFor(entry.Context), Open: func() (provider.Provider, error) {
-			key := keys[entry.BaseURL]
-			if key == "" {
-				key = providerEnvKey(entry.BaseURL)
-			}
-			if key == "" {
-				key = (&model{stateDir: stateDir}).rememberedProvider(entry.BaseURL).Key
-			}
-			return openai.New(openai.Config{BaseURL: entry.BaseURL, APIKey: key, Model: entry.Model, Protocol: entry.Protocol})
+			return openai.New(openai.Config{BaseURL: entry.BaseURL, APIKey: keyFor(keys, stateDir, entry.BaseURL), Model: entry.Model, Protocol: entry.Protocol})
 		}}
 	}
 	m.backups.Set(list)
+	m.knownKeys = keys
+	for _, place := range m.memberPlaces() {
+		all = append(all, place)
+	}
 	m.spend.backupPrices(all)
 }
 
@@ -293,8 +290,12 @@ func (m *model) backupCatalog(msg connectionMsg) tea.Cmd {
 			keep = keepProviderKey(providerProfile{BaseURL: from.BaseURL, Key: from.APIKey, Protocol: from.Protocol}, false)
 		}
 	}
+	assignment := "/backup add"
+	if m.otherFor != "" {
+		assignment = m.otherFor
+	}
 	open := m.enterPicker(2)
 	m.backupFrom, m.backupModels = &from, byFamily(msg.models)
-	m.pickerAssignment = "/backup add"
+	m.pickerAssignment = assignment
 	return tea.Batch(keep, open)
 }
