@@ -52,6 +52,10 @@ type taskBoard struct {
 	Next        string
 	NextID      string
 	NextName    string
+	// Ready: every open task whose upstream tasks are done, in plan order;
+	// the first is NextID. One that passed before and broke is listed only
+	// as NextID.
+	Ready []string
 	// Reopened marks a current task that was built before and broke: its
 	// neighbours' files may be changed to mend it.
 	Reopened bool
@@ -249,9 +253,17 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		return true
 	}
 	for _, task := range s.Tasks {
-		if board.NextID != "" || judged[task.ID] || built[task.ID] || aside[task.ID] || !ready(task) {
+		if judged[task.ID] || built[task.ID] || aside[task.ID] || !ready(task) {
 			continue
 		}
+		if board.NextID != "" {
+			// One that passed before and broke is mended alone, as the current task.
+			if !reopened[task.ID] {
+				board.Ready = append(board.Ready, task.ID)
+			}
+			continue
+		}
+		board.Ready = append(board.Ready, task.ID)
 		board.NextID, board.NextName = task.ID, task.Name
 		board.Next = strings.TrimSpace(task.ID + " " + task.Name)
 		board.Reopened = reopened[task.ID]

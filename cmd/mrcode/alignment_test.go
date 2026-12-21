@@ -357,7 +357,7 @@ func TestWorkTurnsGetEveryToolTheyNeed(t *testing.T) {
 	}
 	for _, kind := range []map[string]bool{readTools, changeTools} {
 		for name := range kind {
-			if name == "code_navigation" || name == "delegate_task" {
+			if name == "code_navigation" || name == "delegate_task" || name == "delegate_tasks" {
 				continue // offered only with a language server, or by the team
 			}
 			if !have[name] {

@@ -214,6 +214,8 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 	case "changelog":
 		m.status = "Reading the releases…"
 		return m, fetchChangelog
+	case "remote-control":
+		return m, m.handleRemote(text)
 	case "export":
 		m.addBlock("notice", "Export", m.exportChat(strings.TrimSpace(strings.TrimPrefix(text, "/export"))))
 		return m, nil

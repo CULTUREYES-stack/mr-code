@@ -43,6 +43,10 @@ try {
   if ($LASTEXITCODE -ne 0 -or $Candidate -ne ("mrcode " + ($Release.tag_name -replace '^v', ''))) {
     throw 'Downloaded executable did not identify itself.'
   }
+  $NodCandidate = & $Staged nod-daemon --version
+  if ($LASTEXITCODE -ne 0 -or "$NodCandidate" -notlike 'mrcode nod *') {
+    throw 'Downloaded executable has no phone remote built in.'
+  }
   if (Test-Path $Target) {
     [IO.File]::Replace($Staged, $Target, $null)
     $Action = 'Updated'

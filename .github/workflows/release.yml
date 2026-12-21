@@ -33,6 +33,7 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MR_WATCH_NOTE_SECRET: ${{ secrets.MR_WATCH_NOTE_SECRET }}
       # One formula and one npm package, filled from this release's checksums.
       - name: Package for Homebrew and npm
         run: |

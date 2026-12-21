@@ -23,6 +23,7 @@ func (m *model) aboutMrCode() string {
 		"\n- Draft plans and work through them with a check for each task." +
 		"\n- Run what takes long or never ends by itself (a server, a watcher, a deploy, a long build) in the background, so the conversation stays free (run_command with background, then shell_output and stop_shell)." +
 		"\n- When the owner set a team, ask the advisors, a specialist or an independent read-only copy of yourself at once (consult_specialist), and hand the current task to the Coder (delegate_task)." +
+		"\n- When open tasks need nothing from each other and change different files, hand them over together (delegate_tasks, while parallel_tasks in /settings is above 1): their Coders build at once, and each task is still checked alone." +
 		"\n- The owner's permission level decides which steps ask first; asking is normal, so take the step and let the card ask." +
 		"\n- Commands run in a sandbox with the graphics chip open; when it refuses what the work truly needs, ask to run that command outside it (outside_sandbox), and the owner's yes settles it." +
 		"\n- Never say you cannot open a browser, see a page or use an app, and never hand the owner a setup for it.")

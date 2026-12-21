@@ -320,6 +320,7 @@ var slashCommands = []slashCommand{
 	{"loop", "Send a message again and again while Mr. Code is open: /loop 10m <message>, /loop stop"},
 	{"add-dir", "Let Mr. Code read another folder without asking: /add-dir <folder>, /add-dir remove <folder>"},
 	{"changelog", "What is new in the latest releases"},
+	{"remote-control", "Phone remote: your Mr. Code session on your phone. Shows a QR to scan; /remote-control off, /remote-control unlink"},
 	{"quit", "Exit Mr. Code"},
 }
 
@@ -588,6 +589,9 @@ type model struct {
 	pending         *approvalMsg
 	approvalOffset  int
 	approvalQueue   chan approvalMsg
+	// remote is the Nod phone bridge; nil until the screen starts, and it
+	// stays idle unless the owner types /remote-control.
+	remote *remote
 }
 
 type projectSwitch struct {
@@ -823,7 +827,7 @@ func (m *model) Init() tea.Cmd {
 			resume = m.runTurn(opened + ".")
 		}
 	}
-	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, update, m.started(), resume, m.reconnectMCP(), m.startHook(), m.lookAtWindows())
+	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, update, m.started(), resume, m.reconnectMCP(), m.startHook(), m.lookAtWindows(), m.usageNote())
 }
 
 func (m *model) checkConnection(config openai.Config, switchProvider bool) tea.Cmd {
@@ -857,6 +861,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		key.Paste = true
 		msg = key
 	}
+	// The phone mirror runs last, after every other hook has settled the
+	// state; with no Nod connection it returns at once.
+	defer m.remoteAfterUpdate()
 	wasWorking := m.busy || m.working
 	previousTurn := m.turnStarted
 	if m.lastPhase == "" {
@@ -1004,6 +1011,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				body = msg.tag + " is available. /update install puts it in place while you work; /restart opens it."
 			}
 			m.addBlock("notice", "Update", body)
+		}
+		// Nothing new yet: an open window looks again later.
+		if !msg.requested && msg.tag == "" && m.stateDir != "" && os.Getenv("MRCODE_NO_UPDATE") == "" {
+			return m, updateLater()
 		}
 		// Found at start, it waits in the footer: the chat stays clean.
 		return m, nil
@@ -1364,6 +1375,19 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case tea.BlurMsg:
 		m.focused = false
 		return m, nil
+	case remoteLinkMsg:
+		m.remoteShowLink(msg)
+		return m, nil
+	case remoteAnswerMsg:
+		return m, m.remoteApplyAnswer(msg)
+	case remoteMessageMsg:
+		return m, m.remoteMessage(msg.text)
+	case remoteUnlinkedMsg:
+		m.remoteUnlinked()
+		return m, nil
+	case remoteClosedMsg:
+		m.remoteLost()
+		return m, nil
 	case approvalMsg:
 		msg.opened = time.Now()
 		m.pending = &msg
@@ -1397,6 +1421,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, waitApproval(m.approvalQueue)
 	case turnDoneMsg:
 		m.refreshBranch()
+		// A tip belongs to the turn it came in; the next turn finds its own.
+		shownTip.Store("")
 		for i := range m.blocks {
 			if m.blocks[i].toolName == "thinking" && m.blocks[i].toolState == "Running" {
 				m.blocks[i].toolState, m.blocks[i].ended = "Done", time.Now()
@@ -1969,40 +1995,15 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.pending = nil
 				return m, func() tea.Msg { return approvalDoneMsg{approved: true} }
 			case "s", "S":
-				if len(m.pending.rules) == 0 {
-					return m, nil
+				if cmd := m.applySessionAllow(); cmd != nil {
+					return m, cmd
 				}
-				for _, pattern := range m.pending.sessionScope() {
-					m.sessionRules = append(m.sessionRules, approvalRule{Tool: m.pending.tool, Pattern: pattern, Action: "allow"})
-				}
-				m.addBlock("notice", "Allowed for this session", m.pending.sessionLabel()+" — until Mr. Code closes.")
-				m.pending.answer <- true
-				m.pending = nil
-				return m, func() tea.Msg { return approvalDoneMsg{approved: true} }
+				return m, nil
 			case "a", "A":
-				if len(m.pending.rules) == 0 {
-					return m, nil
+				if cmd := m.applyAlwaysAllow(); cmd != nil {
+					return m, cmd
 				}
-				// [A] holds in every project, as the owner's answer; one about
-				// this project's own files or pages holds here.
-				where, everywhere := "in every project", ruleEverywhere(m.pending.tool)
-				if !everywhere {
-					where = "in this project"
-				}
-				var err error
-				for _, pattern := range m.pending.rules {
-					if err == nil {
-						err = m.addRule(m.pending.tool, pattern, "allow", everywhere)
-					}
-				}
-				if err != nil {
-					m.addBlock("notice", "Approval not saved", "Allowed this once. The rule could not be saved: "+err.Error())
-				} else {
-					m.addBlock("notice", "Approval saved", m.pending.rule+" — allowed "+where+". Use /rules to change it.")
-				}
-				m.pending.answer <- true
-				m.pending = nil
-				return m, func() tea.Msg { return approvalDoneMsg{approved: true} }
+				return m, nil
 			case "n", "N", "esc", "ctrl+c":
 				if (msg.String() == "esc" || msg.String() == "ctrl+c") && m.cancelTurn != nil {
 					m.cancelTurn()

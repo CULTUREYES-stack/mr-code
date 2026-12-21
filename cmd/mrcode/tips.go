@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -23,7 +24,7 @@ var tipsOn = true
 
 func tipsPath() string { return filepath.Join(filepath.Dir(settingsPath()), "tips-seen") }
 
-// takeTip says whether the tip is still to be shown, and marks it shown.
+// takeTip says whether tips show: the owner's choice in /settings, kept across windows.
 func takeTip(name string) bool {
 	if !tipsOn {
 		return false
@@ -42,12 +43,16 @@ func takeTip(name string) bool {
 			return false
 		}
 	}
-	if tips.seen[name] {
-		return false
-	}
-	tips.seen[name] = true
-	saveTips()
-	return true
+	return tipsOn
+}
+
+// shownTip is the tip that fits what Mr. Code did last; it shows under the
+// work while he works, never in the chat.
+var shownTip atomic.Value
+
+func currentTip() string {
+	text, _ := shownTip.Load().(string)
+	return text
 }
 
 // saveTips keeps what was shown; tips.mu is held.
@@ -73,8 +78,8 @@ func setTips(on bool) {
 	saveTips()
 }
 
-// tipFor is the tip for a moment, or "" when it was shown or its helper is
-// already on.
+// tipFor is the tip for a moment, or "" when tips are off or its helper is
+// already on. It shows each time its moment comes.
 func tipFor(moment string) string {
 	var text string
 	switch moment {
@@ -100,7 +105,7 @@ func tipFor(moment string) string {
 	if text == "" || !takeTip(moment) {
 		return ""
 	}
-	return "Tip: " + text + " (Off until you turn it on. /settings → Tips hides these.)"
+	return "Tip: " + text
 }
 
 func (m *model) tipsMenu() {
@@ -112,7 +117,7 @@ func (m *model) tipsMenu() {
 	}
 	on, off := set(true), set(false)
 	m.openMenu("Tips", []menuItem{
-		{label: "On", detail: "once each, a line about a helper you can turn on, when it would help", current: tipsOn, pick: func(m *model) tea.Cmd { on(m); return nil }},
+		{label: "On", detail: "a line under the work while Mr. Code works, about a helper that fits what he is doing", current: tipsOn, pick: func(m *model) tea.Cmd { on(m); return nil }},
 		{label: "Off", current: !tipsOn, pick: func(m *model) tea.Cmd { off(m); return nil }},
 	})
 }
@@ -123,16 +128,16 @@ func (m *model) tipNow(moment string) {
 		return
 	}
 	if text := tipFor(moment); text != "" {
-		m.addBlock("notice", "Tip", text)
+		shownTip.Store(text)
 	}
 }
 
 // tipLater shows a tip from a turn's work, under the step it follows.
 func (m *model) tipLater(moment string) {
-	if m.headless || m.streamQueue == nil {
+	if m.headless {
 		return
 	}
 	if text := tipFor(moment); text != "" {
-		m.streamQueue <- streamMsg{kind: "mrcode", text: text}
+		shownTip.Store(text)
 	}
 }

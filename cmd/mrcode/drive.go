@@ -70,6 +70,10 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		board, err := m.evaluateSpec(ctx, plan)
 		task, _ = plan.Task(board.NextID)
 		reopened = board.Reopened
+		// A Coder building beside others: this step is for its own task.
+		if own, ok := batchTask(ctx, plan); ok {
+			task, reopened = own, false
+		}
 		m.rememberTestsAtStart(ctx, plan.ID, task.ID)
 		m.rememberFilesAtStart(ctx, plan, task)
 		if err == nil && m.showBoard != nil {
@@ -115,6 +119,9 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				task.ID, task.Name, task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "), strings.Join(plan.Standing(task.ID), ", "), strings.Join(plan.Depending(task.ID), ", "), task.Check)
 			if reopened {
 				report += "This task passed before and broke. Its upstream and downstream tasks' files may be changed to mend it.\n"
+			}
+			if beside := besideNow(plan, board); len(beside) > 0 {
+				report += "Can be built beside it now, each by its own Coder (delegate_tasks): " + strings.Join(beside, ", ") + "\n"
 			}
 			if still, err := stillOutside(ctx, nil); err != nil {
 				return report, true, err
@@ -171,6 +178,9 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				return fmt.Errorf("task %s cannot edit %s: Mr. Code keeps that folder", task.ID, path)
 			}
 			if !allowedNow(plan, task, reopened)(path) {
+				if other := besideOwns(ctx, plan, task, path); other != "" {
+					return fmt.Errorf("task %s cannot edit %s: task %s, built beside it, changes that file. Report it to Main", task.ID, path, other)
+				}
 				no := task.ID + "\x00" + path
 				opened := false
 				if !keptOut[no] {
@@ -246,9 +256,12 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 					return err
 				}
 				outside = wholeFolders(outside, before, after)
-				opened, err := m.openForTask(ctx, plan, task, outside)
-				if err != nil {
-					return err
+				// A neighbour's file is never opened to this task.
+				opened := false
+				if !slices.ContainsFunc(outside, func(name string) bool { return besideOwns(ctx, plan, task, name) != "" }) {
+					if opened, err = m.openForTask(ctx, plan, task, outside); err != nil {
+						return err
+					}
 				}
 				if opened {
 					if _, err := refresh(ctx); err != nil {

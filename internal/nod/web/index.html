@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#FCFBFD">
+<meta name="color-scheme" content="light">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Nod">
+<title>Nod</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="preload" href="/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/geist-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div class="app" id="app">
+
+  <!-- S1 · Pair this phone -->
+  <section id="screen-pair" class="screen screen--pair" aria-labelledby="pair-heading" hidden>
+    <div class="pair-inner">
+      <div class="brand-row" aria-label="Nod">
+        <img class="brand-mark" src="/icons/cultureyes-mark-96.png" width="36" height="36" alt="">
+        <span class="wordmark">Nod</span>
+      </div>
+      <p id="pair-unlinked" class="unlinked-line" role="status" hidden>This phone was unlinked from Mr. Code. Type /remote-control in your terminal to pair again.</p>
+      <h1 id="pair-heading" class="pair-heading">Pair this phone with Mr. Code</h1>
+      <ul class="pair-steps" role="list">
+        <li>1. In your terminal, type: <code>/remote-control</code></li>
+        <li>2. Type the 6-digit code it shows</li>
+      </ul>
+      <form id="pair-form" class="pair-form" novalidate>
+        <div class="digits" id="digits" role="group" aria-label="6-digit pairing code">
+          <input class="digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Digit 1">
+          <input class="digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Digit 2">
+          <input class="digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Digit 3">
+          <input class="digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Digit 4">
+          <input class="digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Digit 5">
+          <input class="digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Digit 6">
+        </div>
+        <p id="pair-error" class="error-line" role="alert" aria-live="assertive" hidden></p>
+        <button id="pair-submit" class="btn btn--primary btn--full" type="submit" disabled>Pair</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- S2 · Session -->
+  <section id="screen-session" class="screen screen--session" aria-label="Mr. Code session" hidden>
+    <header class="topbar">
+      <div class="topbar__row topbar__row--brand">
+        <div class="brand-row brand-row--session" aria-label="Nod">
+          <img class="brand-mark brand-mark--session" id="session-mark" src="/icons/cultureyes-mark-96.png" width="24" height="24" alt="">
+          <span class="wordmark wordmark--session">Nod</span>
+        </div>
+        <span id="status-pill" class="pill pill--connecting" role="status" aria-live="polite"><span class="pill__dot" aria-hidden="true"></span><span id="status-pill-text">Connecting…</span></span>
+      </div>
+      <div class="topbar__row topbar__row--meta">
+        <div class="topbar__project" id="project-name">Mr. Code</div>
+        <div class="taskline" id="task-line">No plan open</div>
+      </div>
+    </header>
+    <button type="button" id="link-banner" class="banner" hidden aria-label="Phone link lost — reconnecting… Tap to try again now">Phone link lost — reconnecting…</button>
+    <main id="transcript" class="transcript" aria-label="Conversation">
+      <div id="transcript-items" class="transcript__items"></div>
+      <div id="loading-state" class="state-block" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Connecting to Mr. Code…</span>
+      </div>
+      <div id="empty-state" class="state-block state-block--empty" hidden>
+        <img class="empty-mark" src="/icons/cultureyes-mark-96.png" width="40" height="40" alt="">
+        <span class="empty-text">Nothing here yet. Type a message below to talk to Mr. Code.</span>
+      </div>
+    </main>
+    <div id="sheet-host" class="sheet-host" hidden></div>
+    <button type="button" id="new-message" class="new-message" hidden>New message ↓</button>
+    <footer class="composer-wrap">
+      <div id="busy-helper" class="busy-helper" hidden>Mr. Code is working. Your message will be queued.</div>
+      <div class="composer">
+        <textarea id="composer-input" class="composer__input" rows="1" placeholder="Message Mr. Code…" aria-label="Message Mr. Code" autocomplete="off" autocorrect="on" spellcheck="true" enterkeyhint="send"></textarea>
+        <button id="composer-send" class="send-btn" type="button" aria-label="Send" disabled>
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M12 19V5M12 5l-6 6M12 5l6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+    </footer>
+  </section>
+
+  <!-- S6 · Mr. Code was closed -->
+  <section id="screen-ended" class="screen screen--ended" aria-labelledby="ended-heading" hidden>
+    <div class="ended-inner">
+      <div class="brand-row brand-row--ended" aria-label="Nod">
+        <img class="brand-mark brand-mark--lg" src="/icons/cultureyes-mark-96.png" width="44" height="44" alt="">
+        <span class="wordmark">Nod</span>
+      </div>
+      <h1 id="ended-heading" class="ended-heading">Mr. Code was closed at the terminal.</h1>
+      <p class="ended-sub">Your conversation is saved there. Start Mr. Code again and type <code>/remote-control</code> to pick up where you left off.</p>
+      <p id="ended-status" class="ended-status" role="status" aria-live="polite" hidden></p>
+      <button id="try-again" class="btn btn--primary btn--full ended-try" type="button">Try again</button>
+    </div>
+  </section>
+
+  <!-- S3 · Approval card -->
+  <template id="tpl-approve">
+    <div class="sheet" role="dialog" aria-modal="false" aria-labelledby="ask-heading" aria-describedby="sr-approve">
+      <div class="grab" aria-hidden="true"></div>
+      <p class="sr-summary" id="sr-approve"></p>
+      <div class="sheet__head">
+        <div class="sheet__heading" id="ask-heading">Mr. Code needs your answer</div>
+        <span class="chip" data-chip></span>
+      </div>
+      <div class="sheet__asked">Asked by Mr. Code · <span data-project></span></div>
+      <div class="sheet__title" data-title></div>
+      <div class="sheet__question" data-question></div>
+      <pre class="prompt-block" data-body tabindex="0"></pre>
+      <p class="where" data-where hidden></p>
+      <div class="tag" data-tag hidden></div>
+      <div class="sheet__note sheet__note--red" data-irreversible-note hidden>This step cannot be undone.</div>
+      <div class="sheet__expired" data-expired-note role="alert" hidden></div>
+      <div class="sheet__options" data-options></div>
+      <div class="sheet__caption">
+        <div class="sheet__status" data-status role="status" aria-live="polite" hidden></div>
+        <div class="sheet__note" data-terminal>You can also answer in your terminal.</div>
+      </div>
+    </div>
+  </template>
+
+  <!-- S4 · Question card -->
+  <template id="tpl-question">
+    <div class="sheet sheet--question" role="dialog" aria-modal="false" aria-labelledby="ask-heading-q" aria-describedby="sr-question">
+      <div class="grab" aria-hidden="true"></div>
+      <p class="sr-summary" id="sr-question"></p>
+      <div class="sheet__head">
+        <div class="sheet__heading" id="ask-heading-q"><span class="qmark" aria-hidden="true">?</span>Mr. Code asks</div>
+        <span class="chip" data-chip></span>
+      </div>
+      <div class="sheet__question" data-question></div>
+      <div class="sheet__expired" data-expired-note role="alert" hidden></div>
+      <div class="sheet__options" data-options></div>
+      <input class="answer-input" type="text" data-answer-input placeholder="Or type another answer…" aria-label="Or type another answer…" autocomplete="off" enterkeyhint="send">
+      <button class="btn btn--primary btn--full" type="button" data-send-answer>Send answer</button>
+      <div class="sheet__caption">
+        <div class="sheet__status" data-status role="status" aria-live="polite" hidden></div>
+        <div class="sheet__note" data-terminal>You can also answer in your terminal.</div>
+      </div>
+    </div>
+  </template>
+
+  <!-- S5 · Secret card -->
+  <template id="tpl-secret">
+    <div class="sheet" role="dialog" aria-modal="false" aria-labelledby="ask-heading-s" aria-describedby="sr-secret">
+      <div class="grab" aria-hidden="true"></div>
+      <p class="sr-summary" id="sr-secret"></p>
+      <div class="sheet__head">
+        <div class="sheet__heading" id="ask-heading-s">A key is needed · <span class="secret-name" data-secret-name></span></div>
+        <span class="chip" data-chip></span>
+      </div>
+      <div class="sheet__expired" data-expired-note role="alert" hidden></div>
+      <div class="secret-prompt" data-prompt hidden></div>
+      <p class="secret-note">Only dots show. It is used in this session, by the commands that run here. It is never saved, shown or sent to the model.</p>
+      <p class="secret-type">Type it in your terminal.</p>
+      <div class="sheet__caption">
+        <div class="sheet__status" data-status role="status" aria-live="polite" hidden></div>
+      </div>
+      <button class="btn btn--quiet btn--full" type="button" data-ok>OK</button>
+    </div>
+  </template>
+
+</div>
+</body>
+</html>

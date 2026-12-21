@@ -1,0 +1,1562 @@
+/* Nod phone app — plain JS, no framework, no build step.
+ *
+ * Screens: S1 pair, S2 session, S3 approval sheet, S4 question sheet,
+ * S5 secret sheet, S6 Mr. Code was closed.
+ *
+ * The device cookie is HttpOnly, so fetch and WebSocket carry it same-origin
+ * automatically; the app never sees the token. A 401 (or the server closing
+ * the socket because the phone was unlinked) lands on S1 with the unlinked
+ * line.
+ */
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ---------- DOM ----------
+  var screenPair = $('screen-pair');
+  var screenSession = $('screen-session');
+  var screenEnded = $('screen-ended');
+
+  var pairForm = $('pair-form');
+  var digitsWrap = $('digits');
+  var digitInputs = Array.prototype.slice.call(digitsWrap.querySelectorAll('.digit'));
+  var pairError = $('pair-error');
+  var pairSubmit = $('pair-submit');
+  var unlinkedLine = $('pair-unlinked');
+
+  var projectName = $('project-name');
+  var sessionMark = $('session-mark');
+  var statusPill = $('status-pill');
+  var statusPillText = $('status-pill-text');
+  var taskLine = $('task-line');
+  var linkBanner = $('link-banner');
+  var transcript = $('transcript');
+  var transcriptItems = $('transcript-items');
+  var loadingState = $('loading-state');
+  var emptyState = $('empty-state');
+  var sheetHost = $('sheet-host');
+  var newMessageBtn = $('new-message');
+  var busyHelper = $('busy-helper');
+  var composerInput = $('composer-input');
+  var composerSend = $('composer-send');
+
+  var endedStatus = $('ended-status');
+  var tryAgainBtn = $('try-again');
+
+  var tplApprove = $('tpl-approve');
+  var tplQuestion = $('tpl-question');
+  var tplSecret = $('tpl-secret');
+
+  // ---------- Copy (exact words from the design) ----------
+  var COPY = {
+    pairing: 'Pairing…',
+    pair: 'Pair',
+    errWrong: "That code didn't match. Check the 6 digits in your terminal.",
+    errExpired: 'That code has expired. Type /remote-control again in your terminal for a new one.',
+    errRate: 'Too many tries. Wait 60 seconds and try again.',
+    errNoConn: "Can't reach your computer. Check that Mr. Code is still open with /remote-control on and your phone has internet.",
+    unlinked: 'This phone was unlinked from Mr. Code. Type /remote-control in your terminal to pair again.',
+    connecting: 'Connecting to Mr. Code…',
+    empty: 'Nothing here yet. Type a message below to talk to Mr. Code.',
+    pillReady: 'Ready',
+    pillWorking: 'Working',
+    pillWaiting: 'Waiting for you',
+    pillConnecting: 'Connecting…',
+    pillLost: 'Phone link lost',
+    busyHelper: 'Mr. Code is working. Your message will be queued.',
+    lostBanner: 'Phone link lost — reconnecting…',
+    reconnecting: 'Reconnecting…',
+    composer: 'Message Mr. Code…',
+    noPlan: 'No plan open',
+    answeredPhone: 'You answered from your phone: ',
+    answeredTerminal: 'Answered at the terminal',
+    alreadyAnswered: 'This was already answered.',
+    oldRequest: 'This request is old — answer it in your terminal.',
+    couldntSend: "Couldn't send your answer. It is still waiting — check your terminal.",
+    sending: 'Sending…',
+    cannotUndo: 'This step cannot be undone.',
+    terminalNote: 'You can also answer in your terminal.',
+    askHeader: 'Mr. Code needs your answer',
+    askedLine: 'Asked by Mr. Code · ',
+    asksHeader: 'Mr. Code asks',
+    orType: 'Or type another answer…',
+    sendAnswer: 'Send answer',
+    secretTitlePrefix: 'A key is needed · ',
+    secretNote: 'Only dots show. It is used in this session, by the commands that run here. It is never saved, shown or sent to the model.',
+    secretType: 'Type it in your terminal.',
+    defaultWord: 'default',
+    summaryWarning: ' Warning: this step cannot be undone.',
+    summaryUndo: ' This can be undone with /undo.',
+    summaryDefault: 'Default choice: ',
+    ok: 'OK',
+    endedHeading: 'Mr. Code was closed at the terminal.',
+    endedSub: 'Your conversation is saved there. Start Mr. Code again and type /remote-control to pick up where you left off.',
+    looking: 'Looking for Mr. Code…',
+    stillClosed: 'Still closed. Start Mr. Code and type /remote-control in your project folder.',
+    endedNoConn: "Can't reach your computer.",
+    tryAgain: 'Try again'
+  };
+
+  // ---------- State ----------
+  var state = {
+    screen: 'boot',           // boot | pair | session | ended
+    everPaired: false,        // paired or opened a session during this page load
+    unlinked: false,          // show the unlinked line on S1
+    snapshot: null,
+    ws: null,
+    wsOpen: false,
+    wsEverOpened: false,
+    sawLiveSession: false,
+    connecting: true,
+    retryIndex: 0,
+    retryTimer: null,
+    deadTimer: null,
+    lastSeen: 0,
+    pairing: false,
+    // Pending phone messages: {id, text, accepted}
+    pending: [],
+    nextPendingId: 1,
+    // Ask sheet
+    ask: null,                // the ask currently shown (object)
+    askMode: null,            // 'approve' | 'question' | 'secret' | null
+    askKey: null,
+    askContent: null,         // fingerprint of the card's content (rebuild when it changes)
+    askSend: false,
+    askSeenAt: {},            // ask key -> first seen ms (for the 10 min expiry)
+    askExpiryTimer: null,
+    askNoticeTimer: null,
+    askGoneReason: null,      // 'answered' | 'already' | 'expired' | null
+    askDismissed: {},         // S5 OK: dismissed locally
+    askAnswered: {},          // ask key -> label answered from this phone
+    localNotes: [],           // transcript lines added from this phone (survive re-render)
+    renderedCount: -1,        // blocks + pending + local notes shown at the last render
+    newMessageShown: false,   // the "New message ↓" pill is visible
+    askLocalAnswerAt: 0,
+    askLocalKey: null,
+    // S6
+    endedBusy: false
+  };
+
+  // ---------- Helpers ----------
+  function fetchJSON(method, url, body, timeoutMs) {
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = null;
+    if (ctrl && timeoutMs) {
+      timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
+    }
+    var opts = { method: method, credentials: 'same-origin', headers: {} };
+    if (body !== undefined && body !== null) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    if (ctrl) opts.signal = ctrl.signal;
+    return fetch(url, opts).then(function (resp) {
+      if (timer) clearTimeout(timer);
+      return resp.text().then(function (text) {
+        var data = null;
+        if (text) { try { data = JSON.parse(text); } catch (e) { data = null; } }
+        return { status: resp.status, data: data };
+      });
+    }, function (err) {
+      if (timer) clearTimeout(timer);
+      return { status: 0, data: null, error: err };
+    });
+  }
+
+  function makeEl(tag, cls, text) {
+    var el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text !== undefined && text !== null) el.textContent = text;
+    return el;
+  }
+
+  function isNumeric(s) { return /^[0-9]$/.test(s); }
+
+  var LS_KEY = 'nod-paired';
+  function rememberPaired() { try { window.localStorage.setItem(LS_KEY, '1'); } catch (e) {} }
+  function wasLikelyPaired() { try { return window.localStorage.getItem(LS_KEY) === '1'; } catch (e) { return false; } }
+
+  // ---------- Screen switching ----------
+  function show(screen) {
+    state.screen = screen;
+    screenPair.hidden = screen !== 'pair';
+    screenSession.hidden = screen !== 'session';
+    screenEnded.hidden = screen !== 'ended';
+    if (screen === 'pair') {
+      unlinkedLine.hidden = !state.unlinked;
+      window.setTimeout(function () { focusFirstEmptyDigit(); }, 0);
+    }
+    if (screen === 'session') rememberPaired();
+    if (screen !== 'session') setNewMessage(false);
+    document.body.setAttribute('data-screen', screen);
+  }
+
+  // ---------- S1: pairing ----------
+  function codeValue() {
+    return digitInputs.map(function (i) { return i.value; }).join('');
+  }
+
+  function updatePairButton() {
+    var code = codeValue();
+    var full = code.length === 6 && code.split('').every(isNumeric);
+    pairSubmit.disabled = state.pairing || !full;
+  }
+
+  function setPairing(on) {
+    state.pairing = on;
+    digitInputs.forEach(function (i) { i.disabled = on; });
+    pairSubmit.textContent = on ? COPY.pairing : COPY.pair;
+    updatePairButton();
+  }
+
+  function clearError() { pairError.hidden = true; pairError.textContent = ''; }
+
+  function setError(text) {
+    pairError.textContent = text || '';
+    pairError.hidden = !text;
+  }
+
+  function clearDigits() {
+    digitInputs.forEach(function (i) { i.value = ''; });
+    updatePairButton();
+  }
+
+  function focusFirstEmptyDigit() {
+    if (state.screen !== 'pair') return;
+    for (var i = 0; i < digitInputs.length; i++) {
+      if (!digitInputs[i].value) { digitInputs[i].focus(); return; }
+    }
+    digitInputs[5].focus();
+  }
+
+  function fillDigits(str) {
+    var nums = String(str || '').replace(/[^0-9]/g, '').slice(0, 6);
+    digitInputs.forEach(function (inp, idx) { inp.value = nums.charAt(idx) || ''; });
+    updatePairButton();
+    if (nums.length === 6) digitInputs[5].focus();
+    else if (nums.length > 0) digitInputs[nums.length].focus();
+  }
+
+  digitInputs.forEach(function (inp, idx) {
+    inp.addEventListener('input', function () {
+      clearError();
+      var nums = (inp.value || '').replace(/[^0-9]/g, '');
+      if (nums.length > 1) {
+        // Several digits at once (paste, autofill, fast typing): spread from here.
+        inp.value = nums.charAt(0);
+        for (var j = 1; j < nums.length && idx + j < digitInputs.length; j++) {
+          digitInputs[idx + j].value = nums.charAt(j);
+        }
+        digitInputs[Math.min(idx + nums.length, digitInputs.length - 1)].focus();
+      } else {
+        inp.value = nums;
+        if (nums && idx < digitInputs.length - 1) digitInputs[idx + 1].focus();
+      }
+      updatePairButton();
+    });
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Backspace') {
+        if (inp.value) {
+          inp.value = '';
+          e.preventDefault();
+        } else if (idx > 0) {
+          digitInputs[idx - 1].value = '';
+          digitInputs[idx - 1].focus();
+          e.preventDefault();
+        }
+        clearError();
+        updatePairButton();
+      } else if (e.key === 'ArrowLeft' && idx > 0) {
+        digitInputs[idx - 1].focus();
+        e.preventDefault();
+      } else if (e.key === 'ArrowRight' && idx < digitInputs.length - 1) {
+        digitInputs[idx + 1].focus();
+        e.preventDefault();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        submitPair();
+      }
+    });
+    inp.addEventListener('focus', function () { if (inp.select) inp.select(); });
+    inp.addEventListener('paste', function (e) {
+      var clip = e.clipboardData || window.clipboardData;
+      var text = clip ? clip.getData('text') : '';
+      if (text) {
+        e.preventDefault();
+        clearError();
+        fillDigits(text);
+      }
+    });
+  });
+
+  pairForm.addEventListener('submit', function (e) {
+    e.preventDefault();
+    submitPair();
+  });
+
+  function submitPair() {
+    if (state.pairing) return;
+    var code = codeValue();
+    if (code.length !== 6 || !code.split('').every(isNumeric)) return;
+    clearError();
+    setPairing(true);
+    fetchJSON('POST', '/api/pair', { code: code }, 15000).then(function (res) {
+      if (res.status === 200 && res.data && res.data.ok) {
+        state.everPaired = true;
+        state.unlinked = false;
+        setPairing(false);
+        clearDigits();
+        state.connecting = true;
+        state.retryIndex = 0;
+        state.wsEverOpened = false;
+        state.localNotes = [];
+        state.askAnswered = {};
+        state.askDismissed = {};
+        openSessionScreen();
+        connect();
+        return;
+      }
+      setPairing(false);
+      var err = res.data && res.data.error;
+      if (res.status === 0) {
+        setError(COPY.errNoConn);
+      } else if (err === 'expired') {
+        setError(COPY.errExpired);
+        clearDigits();
+      } else if (err === 'rate_limited') {
+        setError(COPY.errRate);
+      } else if (err === 'wrong') {
+        setError(COPY.errWrong);
+        clearDigits();
+      } else {
+        setError(COPY.errNoConn);
+      }
+      focusFirstEmptyDigit();
+    });
+  }
+
+  function goPair(unlinked) {
+    state.unlinked = !!unlinked;
+    stopConnection();
+    state.snapshot = null;
+    closeSheet();
+    clearSheetNotice();
+    state.connecting = false;
+    state.retryIndex = 0;
+    state.wsEverOpened = false;
+    state.sawLiveSession = false;
+    state.pending = [];
+    state.localNotes = [];
+    state.renderedCount = -1;
+    setNewMessage(false);
+    transcriptItems.innerHTML = '';
+    transcriptItems.removeAttribute('data-rendered');
+    show('pair');
+    setPairing(false);
+    clearDigits();
+    updatePairButton();
+  }
+
+  // ---------- S2: session ----------
+  function openSessionScreen() {
+    if (state.screen !== 'session') show('session');
+    refreshSessionUI();
+  }
+
+  function pillFor() {
+    var snap = state.snapshot;
+    if (!state.wsOpen) {
+      if (state.connecting || !state.wsEverOpened) return { text: COPY.pillConnecting, cls: 'pill--connecting' };
+      return { text: COPY.pillLost, cls: 'pill--lost' };
+    }
+    if (!snap) return { text: COPY.pillConnecting, cls: 'pill--connecting' };
+    if (!snap.linkAlive) return { text: COPY.pillLost, cls: 'pill--lost' };
+    switch (snap.pill) {
+      case 'Working': return { text: COPY.pillWorking, cls: 'pill--working' };
+      case 'Waiting for you': return { text: COPY.pillWaiting, cls: 'pill--waiting' };
+      case 'Phone link lost': return { text: COPY.pillLost, cls: 'pill--lost' };
+      case 'Ready': return { text: COPY.pillReady, cls: 'pill--ready' };
+      default:
+        return snap.busy
+          ? { text: COPY.pillWorking, cls: 'pill--working' }
+          : { text: COPY.pillReady, cls: 'pill--ready' };
+    }
+  }
+
+  function setPill() {
+    var p = pillFor();
+    statusPillText.textContent = p.text;
+    statusPill.className = 'pill ' + p.cls;
+    statusPill.setAttribute('aria-label', 'Status: ' + p.text);
+    if (sessionMark) {
+      var markCls = 'brand-mark brand-mark--session';
+      if (p.cls === 'pill--working') markCls += ' brand-mark--working';
+      else if (p.cls === 'pill--connecting' || p.cls === 'pill--lost') markCls += ' brand-mark--dim';
+      sessionMark.className = markCls;
+    }
+  }
+
+  function setNewMessage(shown) {
+    state.newMessageShown = !!shown;
+    if (newMessageBtn) newMessageBtn.hidden = !shown;
+  }
+
+  function linkLostOnScreen() {
+    // WS down after the first connection, or the bridge (Mr. Code) is gone.
+    if (!state.wsOpen) return state.wsEverOpened || !state.connecting;
+    return !!(state.snapshot && !state.snapshot.linkAlive);
+  }
+
+  function refreshSessionUI() {
+    var snap = state.snapshot;
+    if (state.screen !== 'session') return;
+
+    setPill();
+
+    projectName.textContent = (snap && snap.project) ? snap.project : 'Mr. Code';
+    projectName.setAttribute('title', projectName.textContent);
+
+    if (snap && snap.task && snap.task.n > 0 && snap.task.total > 0) {
+      taskLine.textContent = 'Task ' + snap.task.n + ' of ' + snap.task.total + ' · ' + snap.task.title;
+    } else {
+      taskLine.textContent = COPY.noPlan;
+    }
+
+    var lost = linkLostOnScreen();
+    linkBanner.textContent = COPY.lostBanner;
+    linkBanner.hidden = !lost;
+
+    var canType = state.wsOpen && !lost;
+    composerInput.disabled = !canType;
+    composerInput.placeholder = lost ? COPY.reconnecting : COPY.composer;
+    composerSend.disabled = !canType || composerInput.value.trim().length === 0;
+
+    busyHelper.hidden = !(snap && snap.busy && canType);
+    busyHelper.textContent = COPY.busyHelper;
+
+    var blocks = (snap && snap.blocks) || [];
+    var noSnapshotYet = !snap || (!state.wsEverOpened && state.connecting) || (!state.wsEverOpened && !state.wsOpen);
+    if (noSnapshotYet) {
+      loadingState.hidden = false;
+      emptyState.hidden = true;
+    } else {
+      loadingState.hidden = true;
+      emptyState.hidden = blocks.length > 0 || state.pending.length > 0 || !!state.ask;
+    }
+
+    renderTranscript(snap);
+    renderAskSheet(snap);
+  }
+
+  function toolRowClass(block) {
+    var st = String(block.toolState || '').toLowerCase();
+    if (st === 'running') return 'running';
+    if (st === 'done') return 'done';
+    if (st === 'failed') return 'failed';
+    if (st === 'declined') return 'declined';
+    if (st === 'interrupted') return 'interrupted';
+    return '';
+  }
+
+  function toolRowParts(block) {
+    var raw = String(block.title || '').replace(/\s+/g, ' ').trim();
+    var lower = raw.toLowerCase();
+    if (lower.indexOf('running') === 0) return { title: raw, state: '', sep: '' };
+    var word = '';
+    switch (block.toolState) {
+      case 'Running': word = 'running'; break;
+      case 'Done': word = 'done'; break;
+      case 'Failed': word = 'failed'; break;
+      case 'Interrupted': word = 'interrupted'; break;
+      case 'declined': word = 'declined'; break;
+      default: word = block.toolState ? String(block.toolState).toLowerCase() : '';
+    }
+    if (word === 'done' && block.body && /\(exit 0\)\s*$|^exit 0$/i.test(String(block.body).trim())) {
+      return { title: raw, sep: ' · ', state: 'exit 0' };
+    }
+    return word ? { title: raw, sep: ' · ', state: word } : { title: raw, sep: '', state: '' };
+  }
+
+  // Kept for the plain-text form (title + " · " + state word).
+  function toolRowText(block) {
+    var p = toolRowParts(block);
+    return p.title + (p.state ? p.sep + p.state : '');
+  }
+
+  function toolRowEl(block) {
+    var parts = toolRowParts(block);
+    var cls = toolRowClass(block);
+    var row = makeEl('div', 'toolrow' + (cls ? ' toolrow--' + cls : ''));
+    row.appendChild(makeEl('span', 'toolrow__dot'));
+    row.appendChild(makeEl('span', 'toolrow__title', parts.title));
+    if (parts.state) {
+      row.appendChild(makeEl('span', 'toolrow__sep', parts.sep));
+      row.appendChild(makeEl('span', 'toolrow__state', parts.state));
+    }
+    row.setAttribute('title', toolRowText(block));
+    return row;
+  }
+
+  function pendingBubble(pend, accepted) {
+    var u = makeEl('div', 'msg msg--user msg--pending');
+    u.appendChild(makeEl('span', 'msg__label', 'You'));
+    u.appendChild(makeEl('span', 'msg__text', pend.text));
+    var meta = makeEl('span', 'msg__meta' + (accepted ? ' msg__meta--tick' : ''), accepted ? '✓' : '◷');
+    meta.setAttribute('aria-label', accepted ? 'Sent' : 'Sending');
+    u.appendChild(meta);
+    return u;
+  }
+
+  function renderTranscript(snap) {
+    var blocks = (snap && snap.blocks) || [];
+    var nearBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
+    var firstRender = transcriptItems.getAttribute('data-rendered') !== '1';
+
+    var frag = document.createDocumentFragment();
+    var renderedPending = {};
+
+    for (var i = 0; i < blocks.length; i++) {
+      var b = blocks[i] || {};
+      if (b.kind === 'user') {
+        var matched = -1;
+        for (var p = 0; p < state.pending.length; p++) {
+          if (!renderedPending[p] && (state.pending[p].text === b.body || state.pending[p].text === String(b.body || '').trim())) {
+            matched = p;
+            break;
+          }
+        }
+        if (matched >= 0) {
+          renderedPending[matched] = true;
+          frag.appendChild(pendingBubble(state.pending[matched], true));
+          continue;
+        }
+        var u = makeEl('div', 'msg msg--user');
+        u.appendChild(makeEl('span', 'msg__label', 'You'));
+        u.appendChild(makeEl('span', 'msg__text', b.body || b.title || ''));
+        frag.appendChild(u);
+      } else if (b.kind === 'assistant') {
+        var a = makeEl('div', 'msg msg--assistant');
+        a.appendChild(makeEl('span', 'msg__label', b.title || 'Mr. Code'));
+        a.appendChild(makeEl('span', 'msg__text', b.body || ''));
+        if (b.streaming) {
+          a.appendChild(makeEl('span', 'msg__caret', ''));
+          a.setAttribute('aria-live', 'polite');
+        }
+        frag.appendChild(a);
+      } else if (b.kind === 'tool') {
+        frag.appendChild(toolRowEl(b));
+      } else if (b.kind === 'notice') {
+        var n = makeEl('div', 'notice');
+        var title = String(b.title || '').trim();
+        var body = String(b.body || '').trim();
+        if (title && body && title.toLowerCase() !== body.toLowerCase()) {
+          n.appendChild(makeEl('span', 'notice__title', title + ' · '));
+          n.appendChild(document.createTextNode(body));
+        } else {
+          n.textContent = body || title;
+        }
+        frag.appendChild(n);
+      } else {
+        if (b.body || b.title) frag.appendChild(makeEl('div', 'notice', b.body || b.title));
+      }
+    }
+
+    for (var q = 0; q < state.pending.length; q++) {
+      if (!renderedPending[q]) frag.appendChild(pendingBubble(state.pending[q], state.pending[q].accepted));
+    }
+    for (var n2 = 0; n2 < state.localNotes.length; n2++) {
+      frag.appendChild(makeEl('div', 'line', state.localNotes[n2].text));
+    }
+
+    var count = blocks.length + state.pending.length + state.localNotes.length;
+    var grew = state.renderedCount >= 0 && count > state.renderedCount;
+    state.renderedCount = count;
+
+    transcriptItems.innerHTML = '';
+    transcriptItems.appendChild(frag);
+    transcriptItems.setAttribute('data-rendered', '1');
+    if (firstRender || nearBottom) {
+      setNewMessage(false);
+      transcript.scrollTop = transcript.scrollHeight;
+    } else if (grew) {
+      // The reader is scrolled up and something new arrived: offer a jump.
+      setNewMessage(true);
+    }
+  }
+
+  function scrollToBottom() {
+    transcript.scrollTop = transcript.scrollHeight;
+  }
+
+  transcript.addEventListener('scroll', function () {
+    if (state.screen !== 'session') return;
+    var nearBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
+    if (nearBottom && state.newMessageShown) setNewMessage(false);
+  });
+
+  // ---------- Composer ----------
+  function autoGrow() {
+    composerInput.style.height = 'auto';
+    // About five lines (5 × 1.5 line-height on 1rem) then it scrolls.
+    var cap = Math.round(parseFloat(getComputedStyle(composerInput).lineHeight || 24) * 5);
+    if (!isFinite(cap) || cap <= 0) cap = 120;
+    composerInput.style.height = Math.min(composerInput.scrollHeight, cap) + 'px';
+  }
+
+  composerInput.addEventListener('input', function () {
+    autoGrow();
+    refreshSessionUI();
+  });
+
+  composerInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+
+  composerSend.addEventListener('click', function () { sendMessage(); });
+
+  // The "New message ↓" pill sits above the composer while the reader is
+  // scrolled up; tapping it jumps to the latest message and hides the pill.
+  if (newMessageBtn) {
+    newMessageBtn.addEventListener('click', function () {
+      setNewMessage(false);
+      scrollToBottom();
+    });
+  }
+
+  function sendMessage() {
+    var text = composerInput.value.trim();
+    if (!text || composerInput.disabled) return;
+    var pend = { id: state.nextPendingId++, text: text, accepted: false };
+    state.pending.push(pend);
+    composerInput.value = '';
+    autoGrow();
+    refreshSessionUI();
+    scrollToBottom();
+    fetchJSON('POST', '/api/message', { text: text }, 12000).then(function (res) {
+      if (res.status === 200 && res.data && res.data.ok) {
+        pend.accepted = true;
+        // The server carries it from here; the next snapshot shows its block.
+        window.setTimeout(function () {
+          var idx = state.pending.indexOf(pend);
+          if (idx >= 0) {
+            state.pending.splice(idx, 1);
+            if (state.screen === 'session') { refreshSessionUI(); scrollToBottom(); }
+          }
+        }, 1500);
+        if (state.screen === 'session') renderTranscript(state.snapshot);
+      } else if (res.status === 401) {
+        state.everPaired = true;
+        goPair(true);
+      }
+    });
+  }
+
+  // ---------- Ask sheets (S3/S4/S5) ----------
+  function kindOf(ask) {
+    if (!ask) return null;
+    if (ask.kind === 'question') return 'question';
+    if (ask.kind === 'secret') return 'secret';
+    return 'approve';
+  }
+
+  function askKeyOf(ask) {
+    if (!ask) return '';
+    return ask.id || (ask.kind + ':' + ask.title + ':' + ask.question);
+  }
+
+  // askContentOf fingerprints the card's content, so a re-sent ask under the
+  // same id whose content changed (a session/always option added, a body or
+  // where line changed) is rebuilt instead of keeping the first drawing.
+  function askContentOf(ask) {
+    if (!ask) return '';
+    try {
+      return JSON.stringify([
+        ask.kind, ask.title, ask.question, ask.prompt, ask.body || null, ask.where || null,
+        ask.tag || '', !!ask.irreversible, ask.highlighted || '', ask.options || [],
+        ask.secret || '', ask.tool || ''
+      ]);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function clearSheetNotice() {
+    if (state.askNoticeTimer) { clearTimeout(state.askNoticeTimer); state.askNoticeTimer = null; }
+    if (sheetHost) {
+      var stale = sheetHost.querySelector('.sheet--notice');
+      if (stale) stale.parentNode.removeChild(stale);
+    }
+  }
+
+  function closeSheet() {
+    if (state.askExpiryTimer) { clearTimeout(state.askExpiryTimer); state.askExpiryTimer = null; }
+    state.ask = null;
+    state.askMode = null;
+    state.askKey = null;
+    state.askSend = false;
+    state.askGoneReason = null;
+    if (sheetHost) {
+      sheetHost.hidden = true;
+      sheetHost.innerHTML = '';
+    }
+  }
+
+  function askAgeMs(ask) {
+    var key = askKeyOf(ask);
+    if (state.askSeenAt[key] === undefined) state.askSeenAt[key] = Date.now();
+    return Date.now() - state.askSeenAt[key];
+  }
+
+  function askExpired(ask) {
+    if (!ask) return false;
+    if (ask.expired === true) return true;
+    return askAgeMs(ask) >= 10 * 60 * 1000;
+  }
+
+  function setSheetStatus(text, cls) {
+    var el = sheetHost.querySelector('[data-status]');
+    if (!el) return;
+    if (!text) { el.hidden = true; el.textContent = ''; return; }
+    el.textContent = text;
+    el.className = 'sheet__status' + (cls ? ' ' + cls : '');
+    el.hidden = false;
+  }
+
+  // showSheetNotice replaces the sheet with a small box holding one line for
+  // one second (used for "Answered at the terminal").
+  function showSheetNotice(text) {
+    clearSheetNotice();
+    sheetHost.innerHTML = '';
+    sheetHost.hidden = false;
+    var box = makeEl('div', 'sheet sheet--notice');
+    box.setAttribute('role', 'status');
+    box.setAttribute('aria-live', 'polite');
+    box.appendChild(makeEl('div', 'sheet__status sheet__status--ok', text));
+    sheetHost.appendChild(box);
+    state.askNoticeTimer = setTimeout(function () {
+      state.askNoticeTimer = null;
+      var el = sheetHost.querySelector('.sheet--notice');
+      if (el) {
+        sheetHost.hidden = true;
+        sheetHost.innerHTML = '';
+      }
+    }, 1000);
+  }
+
+  function showAnsweredHere(ask, label) {
+    var key = askKeyOf(ask);
+    state.askAnswered[key] = label || '';
+    state.askLocalAnswerAt = Date.now();
+    state.localNotes.push({ key: key, text: COPY.answeredPhone + (label || '') });
+    closeSheet();
+    clearSheetNotice();
+    if (state.screen === 'session') { renderTranscript(state.snapshot); scrollToBottom(); }
+  }
+
+  function chipText() {
+    return (state.snapshot && state.snapshot.project) ? state.snapshot.project : 'Mr. Code';
+  }
+
+  // renderAskSheet keeps the bottom sheet in step with snapshot.ask.
+  function renderAskSheet(snap) {
+    if (state.screen !== 'session') return;
+    var ask = snap && snap.ask;
+
+    if (!ask) {
+      // The ask is gone from the snapshot.
+      if (state.ask) {
+        if (state.askMode === 'secret') {
+          closeSheet(); // terminal answered a secret: close quietly
+        } else if (state.askGoneReason === 'already' || state.askGoneReason === 'expired') {
+          closeSheet();
+        } else if (state.askGoneReason === 'answered') {
+          closeSheet();
+        } else if (state.askKey && Date.now() - (state.askSeenAt[state.askKey] || 0) >= 540000) {
+          // Ten minutes are up: the daemon dropped the request (fail closed).
+          // Nothing can be answered now; say so and close.
+          var oldKey = state.askKey;
+          state.askSeenAt[oldKey] = 0;
+          closeSheet();
+          clearSheetNotice();
+          transcriptItems.appendChild(makeEl('div', 'line', COPY.oldRequest));
+          scrollToBottom();
+        } else {
+          // Answered at the terminal: show it for one second, then close.
+          closeSheet();
+          clearSheetNotice();
+          showSheetNotice(COPY.answeredTerminal);
+        }
+      }
+      return;
+    }
+
+    var mode = kindOf(ask);
+    var key = askKeyOf(ask);
+
+    // Secret dismissed locally with OK stays dismissed for this ask only.
+    if (mode === 'secret' && state.askDismissed[key]) {
+      if (state.askMode === 'secret') closeSheet();
+      return;
+    }
+    // Already answered from this phone: a stale snapshot must not bring the
+    // card back while the daemon finishes clearing it.
+    if (state.askAnswered[key] !== undefined) {
+      if (state.ask && state.askKey === key) closeSheet();
+      return;
+    }
+
+    // Same ask already built with the same content: only refresh
+    // status/lock state. If the card's content changed, fall through and
+    // rebuild it.
+    if (state.ask && state.askKey === key && state.askMode === mode && state.askContent === askContentOf(ask)) {
+      if (mode === 'approve' && !state.askSend) updateApproveLock(ask);
+      return;
+    }
+
+    clearSheetNotice();
+    state.ask = ask;
+    state.askMode = mode;
+    state.askKey = key;
+    state.askContent = askContentOf(ask);
+    state.askSend = false;
+    state.askGoneReason = null;
+    if (state.askExpiryTimer) { clearTimeout(state.askExpiryTimer); state.askExpiryTimer = null; }
+
+    if (mode === 'approve') buildApproveSheet(ask);
+    else if (mode === 'question') buildQuestionSheet(ask);
+    else buildSecretSheet(ask);
+
+    // Re-check expiry when the 10 minutes are up.
+    var left = 10 * 60 * 1000 - askAgeMs(ask);
+    if (left > 0) {
+      state.askExpiryTimer = setTimeout(function () {
+        state.askExpiryTimer = null;
+        if (state.ask && state.askKey === key) markExpired(ask);
+      }, left + 50);
+    }
+  }
+
+  function markExpired(ask) {
+    var el = sheetHost.querySelector('[data-status]');
+    if (el) {
+      el.textContent = COPY.oldRequest;
+      el.className = 'sheet__status sheet__status--red';
+      el.hidden = false;
+    }
+    // The same words above the controls, so a tap finds out before trying.
+    var note = sheetHost.querySelector('[data-expired-note]');
+    if (note) {
+      note.textContent = COPY.oldRequest;
+      note.hidden = false;
+    }
+    var btns = sheetHost.querySelectorAll('.opt-btn, [data-send-answer]');
+    btns.forEach(function (b) { b.disabled = true; });
+    var input = sheetHost.querySelector('[data-answer-input]');
+    if (input) input.disabled = true;
+  }
+
+  // optionButton builds one option button: the label span, and for the
+  // highlighted (default) choice an 18px radio mark plus a small "default"
+  // word — both outside the label's text node, with aria-current="true".
+  // When num is given (S4 question), a muted Geist Mono number span ("1.")
+  // sits first, beside the label and never inside its text node.
+  function optionButton(opt, highlighted, extraClass, onChoose, num) {
+    var label = opt && opt.label ? opt.label : String(opt && opt.value || '');
+    var value = opt && opt.value !== undefined ? opt.value : label;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'opt-btn' + (num ? ' opt-btn--numbered' : '') + (extraClass ? ' ' + extraClass : '');
+    btn.setAttribute('data-value', value);
+    btn.setAttribute('data-label', label);
+    if (num) {
+      var numEl = makeEl('span', 'opt-num', num);
+      numEl.setAttribute('aria-hidden', 'true');
+      btn.appendChild(numEl);
+    }
+    var isMarked = !!(highlighted && (highlighted === value || highlighted === label));
+    if (isMarked) {
+      btn.classList.add('opt-btn--marked');
+      btn.setAttribute('aria-current', 'true');
+      var radio = makeEl('span', 'opt-btn__radio', '');
+      radio.setAttribute('aria-hidden', 'true');
+      btn.appendChild(radio);
+    }
+    btn.appendChild(makeEl('span', 'opt-btn__label', label));
+    if (isMarked) btn.appendChild(makeEl('span', 'opt-btn__default', COPY.defaultWord));
+    btn.addEventListener('click', function () { onChoose(value, label, btn); });
+    return btn;
+  }
+
+  function defaultOptionLabel(options, highlighted) {
+    var i;
+    if (highlighted) {
+      for (i = 0; i < options.length; i++) {
+        var o = options[i] || {};
+        var l = o.label || String(o.value || '');
+        if (highlighted === o.value || highlighted === l) return l;
+      }
+    }
+    for (i = 0; i < options.length; i++) {
+      if (options[i] && options[i].value === 'allow') return options[i].label || 'Yes, once';
+    }
+    return options.length ? (options[0].label || String(options[0].value || '')) : '';
+  }
+
+  // BODY_KINDS are the line kinds Mr. Code's approvalCard sends: command
+  // ($ …), path (✎ …), add (+…), del (-…), hunk (@@…) and text. Anything
+  // else renders as plain text.
+  var BODY_KINDS = { command: 1, path: 1, add: 1, del: 1, hunk: 1, text: 1 };
+
+  // renderBody fills the ink block with the terminal's cleaned body lines,
+  // one span per line so each kind gets its colour. A card from an older
+  // bridge (no body) falls back to the raw prompt, line by line.
+  function renderBody(promptEl, ask) {
+    var lines = [];
+    if (Array.isArray(ask.body) && ask.body.length) {
+      lines = ask.body.map(function (item) {
+        var kind = item && BODY_KINDS[item.kind] ? item.kind : 'text';
+        return { kind: kind, text: item && item.text !== undefined && item.text !== null ? String(item.text) : '' };
+      });
+    } else {
+      lines = String(ask.prompt || '').split('\n').map(function (text) {
+        return { kind: 'text', text: text };
+      });
+    }
+    promptEl.textContent = '';
+    lines.forEach(function (line) {
+      // Each span is display:block with white-space:pre, so it takes exactly
+      // one line (no newline text nodes, which would double-space the pre).
+      var span = document.createElement('span');
+      span.className = 'body-line body-line--' + line.kind;
+      span.textContent = line.text;
+      promptEl.appendChild(span);
+    });
+  }
+
+  function buildApproveSheet(ask) {
+    var node = tplApprove.content.cloneNode(true);
+    var title = ask.title || 'Approve a step';
+    var question = ask.question || 'Go ahead?';
+    node.querySelector('[data-chip]').textContent = chipText();
+    node.querySelector('[data-project]').textContent = chipText();
+    node.querySelector('[data-title]').textContent = title;
+    node.querySelector('[data-question]').textContent = question;
+    var promptEl = node.querySelector('[data-body]');
+    renderBody(promptEl, ask);
+
+    var irreversible = !!ask.irreversible;
+    if (irreversible) promptEl.classList.add('prompt-block--danger');
+
+    // The where line: the terminal's own words joined by " · ".
+    var whereEl = node.querySelector('[data-where]');
+    var where = Array.isArray(ask.where) ? ask.where.filter(Boolean) : [];
+    whereEl.textContent = where.join(' · ');
+    whereEl.hidden = where.length === 0;
+
+    // The tag is the terminal's plain words: can be undone / only reads in
+    // green, ⚠ cannot be undone in red (an irreversible step is always red).
+    var tagEl = node.querySelector('[data-tag]');
+    var tagWords = typeof ask.tag === 'string' ? ask.tag : '';
+    if (irreversible || tagWords === '⚠ cannot be undone') {
+      tagEl.textContent = '⚠ cannot be undone';
+      tagEl.className = 'tag tag--red';
+      tagEl.hidden = false;
+    } else if (tagWords === 'can be undone' || tagWords === 'only reads') {
+      tagEl.textContent = tagWords;
+      tagEl.className = 'tag tag--green';
+      tagEl.hidden = false;
+    } else {
+      tagEl.hidden = true;
+    }
+    node.querySelector('[data-irreversible-note]').hidden = !irreversible;
+
+    var options = Array.isArray(ask.options) ? ask.options.slice() : [];
+    if (!options.length) {
+      // The daemon always sends the terminal's own labels; these two are the
+      // approval words from Mr. Code's labels map, kept as a last resort so
+      // the card is never empty.
+      options = [
+        { label: 'Yes, once', value: 'allow' },
+        { label: 'No, and tell Mr. Code what to do instead', value: 'decline' }
+      ];
+    }
+    var highlighted = ask.highlighted || '';
+    var optsWrap = node.querySelector('[data-options]');
+
+    options.forEach(function (opt) {
+      var value = opt && opt.value !== undefined ? opt.value : (opt && opt.label) || '';
+      var extra = '';
+      if (value === 'decline') {
+        // Irreversible: the No button is the filled one, in solid ink (a
+        // firm stop, never a red siren). A reversible decline stays quiet.
+        if (irreversible) extra = 'opt-btn--ink';
+      } else if (value === 'allow' && !irreversible) {
+        extra = 'opt-btn--primary';
+      }
+      optsWrap.appendChild(optionButton(opt, highlighted, extra, function (v, l, btn) {
+        sendApprove(ask, v, l, btn);
+      }));
+    });
+
+    node.querySelector('[data-terminal]').textContent = COPY.terminalNote;
+
+    // The screen-reader summary heard before the buttons.
+    var defLabel = defaultOptionLabel(options, highlighted);
+    var summary = title + '. ' + question;
+    if (defLabel) summary += ' ' + COPY.summaryDefault + defLabel + '.';
+    if (irreversible) summary += COPY.summaryWarning;
+    else if (tagWords === 'can be undone') summary += COPY.summaryUndo;
+    node.querySelector('#sr-approve').textContent = summary;
+
+    clearSheetNotice();
+    sheetHost.hidden = false;
+    sheetHost.innerHTML = '';
+    sheetHost.appendChild(node);
+
+    if (askExpired(ask)) markExpired(ask);
+    else updateApproveLock(ask);
+  }
+
+  function updateApproveLock(ask) {
+    var locked = state.askSend || askExpired(ask);
+    sheetHost.querySelectorAll('.opt-btn').forEach(function (b) { b.disabled = locked; });
+    if (askExpired(ask)) markExpired(ask);
+  }
+
+  function sendApprove(ask, value, label, btn) {
+    if (state.askSend) return;
+    if (askExpired(ask)) { markExpired(ask); return; }
+    state.askSend = true;
+    sheetHost.querySelectorAll('.opt-btn').forEach(function (b) { b.disabled = true; });
+    var lbl = btn.querySelector('.opt-btn__label');
+    var old = lbl ? lbl.textContent : label;
+    if (lbl) lbl.textContent = COPY.sending;
+    setSheetStatus(COPY.sending, '');
+    fetchJSON('POST', '/api/answer', { id: ask.id, value: value }, 12000).then(function (res) {
+      state.askSend = false;
+      if (res.status === 200 && res.data && res.data.ok) {
+        state.askGoneReason = 'answered';
+        showAnsweredHere(ask, label);
+        return;
+      }
+      if (lbl) lbl.textContent = old;
+      if (res.status === 401) {
+        state.everPaired = true;
+        goPair(true);
+        return;
+      }
+      var err = res.data && res.data.error;
+      if (err === 'already_answered') {
+        state.askGoneReason = 'already';
+        state.askSend = true; // keep locked
+        setSheetStatus(COPY.alreadyAnswered, 'sheet__status--red');
+        return;
+      }
+      setSheetStatus(COPY.couldntSend, 'sheet__status--red');
+      // Still waiting: unlock so the owner can try again.
+      updateApproveLock(ask);
+    });
+  }
+
+  function buildQuestionSheet(ask) {
+    var node = tplQuestion.content.cloneNode(true);
+    var question = ask.question || '';
+    node.querySelector('[data-chip]').textContent = chipText();
+    node.querySelector('[data-question]').textContent = question;
+    var options = Array.isArray(ask.options) ? ask.options : [];
+    var optsWrap = node.querySelector('[data-options]');
+    var highlighted = ask.highlighted || '';
+
+    options.forEach(function (opt, i) {
+      optsWrap.appendChild(optionButton(opt, highlighted, '', function (v) {
+        sendQuestion(ask, v);
+      }, (i + 1) + '.'));
+    });
+
+    // The screen-reader summary: the question, the options in order, the default.
+    var labels = options.map(function (o) {
+      return (o && (o.label || String(o.value || ''))) || '';
+    }).filter(function (l) { return l; });
+    var summary = question;
+    if (labels.length) summary += ' Options: ' + labels.join(', ') + '.';
+    var defLabel = defaultOptionLabel(options, highlighted);
+    if (defLabel) summary += ' ' + COPY.summaryDefault + defLabel + '.';
+    node.querySelector('#sr-question').textContent = summary;
+
+    clearSheetNotice();
+    sheetHost.hidden = false;
+    sheetHost.innerHTML = '';
+    sheetHost.appendChild(node);
+
+    var input = sheetHost.querySelector('[data-answer-input]');
+    var sendBtn = sheetHost.querySelector('[data-send-answer]');
+    input.placeholder = COPY.orType;
+    sendBtn.textContent = COPY.sendAnswer;
+    if (!options.length) {
+      // No choices: the text field alone.
+      var wrap = sheetHost.querySelector('[data-options]');
+      if (wrap) wrap.hidden = true;
+    }
+    sendBtn.addEventListener('click', function () {
+      var typed = (input.value || '').trim();
+      sendQuestion(ask, typed);
+    });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        sendQuestion(ask, (input.value || '').trim());
+      }
+    });
+    sheetHost.querySelector('[data-terminal]').textContent = COPY.terminalNote;
+
+    if (askExpired(ask)) markExpired(ask);
+  }
+
+  function lockQuestion(ask) {
+    var locked = state.askSend || askExpired(ask);
+    sheetHost.querySelectorAll('.opt-btn').forEach(function (b) { b.disabled = locked; });
+    var input = sheetHost.querySelector('[data-answer-input]');
+    if (input) input.disabled = locked;
+    var sendBtn = sheetHost.querySelector('[data-send-answer]');
+    if (sendBtn) sendBtn.disabled = locked;
+    if (askExpired(ask)) markExpired(ask);
+  }
+
+  function sendQuestion(ask, value) {
+    if (state.askSend) return;
+    if (askExpired(ask)) { markExpired(ask); return; }
+    value = String(value || '').trim();
+    if (!value) {
+      setSheetStatus(COPY.orType, '');
+      return;
+    }
+    state.askSend = true;
+    lockQuestion(ask);
+    setSheetStatus(COPY.sending, '');
+    // The daemon needs a non-empty value; the bridge takes the value as the
+    // answer text (option text, or the words typed).
+    fetchJSON('POST', '/api/answer', { id: ask.id, value: value }, 12000).then(function (res) {
+      if (res.status === 200 && res.data && res.data.ok) {
+        state.askGoneReason = 'answered';
+        var sentLabel = value;
+        for (var oi = 0; oi < (ask.options || []).length; oi++) {
+          var o = ask.options[oi];
+          if (o && (o.value === value || o.label === value)) { sentLabel = o.label || value; break; }
+        }
+        showAnsweredHere(ask, sentLabel);
+        return;
+      }
+      state.askSend = false;
+      if (res.status === 401) {
+        state.everPaired = true;
+        goPair(true);
+        return;
+      }
+      var err = res.data && res.data.error;
+      if (err === 'already_answered') {
+        state.askGoneReason = 'already';
+        state.askSend = true;
+        lockQuestion(ask);
+        setSheetStatus(COPY.alreadyAnswered, 'sheet__status--red');
+        return;
+      }
+      setSheetStatus(COPY.couldntSend, 'sheet__status--red');
+      lockQuestion(ask);
+    });
+  }
+
+  function buildSecretSheet(ask) {
+    var node = tplSecret.content.cloneNode(true);
+    node.querySelector('[data-chip]').textContent = chipText();
+    var keyName = (ask.secret === undefined || ask.secret === null) ? '' : String(ask.secret);
+    node.querySelector('[data-secret-name]').textContent = keyName;
+    var promptEl = node.querySelector('[data-prompt]');
+    if (ask.prompt) {
+      promptEl.textContent = ask.prompt;
+      promptEl.hidden = false;
+    } else {
+      promptEl.hidden = true;
+    }
+    // The screen-reader summary: the key being asked for, the terminal's own
+    // note, and that it is typed at the terminal.
+    node.querySelector('#sr-secret').textContent =
+      COPY.secretTitlePrefix + keyName + '. ' + COPY.secretNote + ' ' + COPY.secretType;
+    var ok = node.querySelector('[data-ok]');
+    ok.textContent = COPY.ok;
+    ok.addEventListener('click', function () {
+      // Dismiss this phone card only: nothing is sent, the terminal keeps waiting.
+      state.askDismissed[askKeyOf(ask)] = true;
+      closeSheet();
+    });
+
+    clearSheetNotice();
+    sheetHost.hidden = false;
+    sheetHost.innerHTML = '';
+    sheetHost.appendChild(node);
+
+    if (askExpired(ask)) markExpired(ask);
+  }
+
+  // ---------- WebSocket and connection lifecycle ----------
+  var RECONNECT_DELAYS = [1000, 2000, 4000, 8000, 10000];
+
+  function stopConnection() {
+    state.connecting = false;
+    if (state.retryTimer) { clearTimeout(state.retryTimer); state.retryTimer = null; }
+    stopHeartbeat();
+    if (state.ws) {
+      var ws = state.ws;
+      state.ws = null;
+      ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null;
+      try { ws.close(); } catch (e) {}
+    }
+    state.wsOpen = false;
+  }
+
+  function connect() {
+    if (state.retryTimer) { clearTimeout(state.retryTimer); state.retryTimer = null; }
+    stopWsOnly();
+    if (!state.wsEverOpened) {
+      state.connecting = true;
+      if (state.screen === 'session') refreshSessionUI();
+    }
+
+    var proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    var url = proto + '//' + window.location.host + '/ws';
+    var ws;
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      handleClosed();
+      return;
+    }
+    state.ws = ws;
+    state.lastSeen = Date.now();
+
+    ws.onopen = function () {
+      if (state.ws !== ws) return;
+      state.wsOpen = true;
+      state.wsEverOpened = true;
+      state.connecting = false;
+      state.retryIndex = 0;
+      state.lastSeen = Date.now();
+      startHeartbeat(ws);
+      if (state.screen === 'session') refreshSessionUI();
+    };
+
+    ws.onmessage = function (ev) {
+      if (state.ws !== ws) return;
+      state.lastSeen = Date.now();
+      var snap;
+      try { snap = JSON.parse(ev.data); } catch (e) { return; }
+      applySnapshot(snap);
+    };
+
+    ws.onclose = function () {
+      if (state.ws !== ws) return;
+      state.ws = null;
+      state.wsOpen = false;
+      stopHeartbeat();
+      handleClosed();
+    };
+
+    ws.onerror = function () { /* onclose follows */ };
+  }
+
+  function stopWsOnly() {
+    stopHeartbeat();
+    if (state.ws) {
+      var ws = state.ws;
+      state.ws = null;
+      ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null;
+      try { ws.close(); } catch (e) {}
+    }
+    state.wsOpen = false;
+  }
+
+  function startHeartbeat(ws) {
+    stopHeartbeat();
+    state.lastSeen = Date.now();
+    state.deadTimer = setInterval(function () {
+      if (state.ws !== ws) { stopHeartbeat(); return; }
+      if (Date.now() - state.lastSeen > 30000) {
+        // 30 s of silence: treat the link as dead and reconnect.
+        stopWsOnly();
+        handleClosed();
+      }
+    }, 5000);
+  }
+
+  function stopHeartbeat() {
+    if (state.deadTimer) { clearInterval(state.deadTimer); state.deadTimer = null; }
+  }
+
+  // handleClosed runs after the socket closed or went silent. A quick probe
+  // of /api/session tells an unlink (401: back to S1 with the unlinked line)
+  // from a dropped link (retry with backoff, transcript stays readable).
+  function handleClosed() {
+    if (state.screen === 'ended') {
+      // Stay on S6; reconnect quietly so a returning session is noticed.
+      scheduleReconnect();
+      return;
+    }
+    if (state.screen !== 'session') return;
+    fetchJSON('GET', '/api/session', null, 5000).then(function (res) {
+      if (res.status === 401) {
+        state.everPaired = true;
+        goPair(true);
+        return;
+      }
+      if (res.status === 200 && res.data && res.data.paired === false) {
+        state.everPaired = true;
+        goPair(true);
+        return;
+      }
+      if (state.screen === 'session' || state.screen === 'ended') scheduleReconnect();
+    });
+  }
+
+  function scheduleReconnect() {
+    if (state.screen !== 'session' && state.screen !== 'ended') return;
+    if (state.retryTimer) return;
+    if (state.screen === 'session') state.connecting = false;
+    var delay = RECONNECT_DELAYS[Math.min(state.retryIndex, RECONNECT_DELAYS.length - 1)];
+    state.retryIndex++;
+    if (state.screen === 'session') refreshSessionUI();
+    state.retryTimer = setTimeout(function () {
+      state.retryTimer = null;
+      if (state.screen === 'session' || state.screen === 'ended') connect();
+    }, delay);
+  }
+
+  function applySnapshot(snap) {
+    if (!snap) return;
+
+    if (snap.paired === false) {
+      // Unlinked from the terminal.
+      state.everPaired = true;
+      goPair(true);
+      return;
+    }
+    state.everPaired = true;
+
+    var prev = state.snapshot;
+    state.snapshot = snap;
+
+    // Pending messages accepted once their text is carried in the snapshot.
+    if (snap.blocks && snap.blocks.length) {
+      for (var p = 0; p < state.pending.length; p++) {
+        var pend = state.pending[p];
+        for (var i = snap.blocks.length - 1; i >= 0; i--) {
+          var b = snap.blocks[i];
+          if (b.kind === 'user' && (b.body === pend.text || String(b.body || '').trim() === pend.text)) {
+            pend.accepted = true;
+            break;
+          }
+        }
+      }
+    }
+
+    var live = !!(snap.linkAlive || snap.project || (snap.blocks && snap.blocks.length) || snap.ask);
+    if (live) state.sawLiveSession = true;
+
+    if (state.screen === 'ended') {
+      // Mr. Code is back: return to the session.
+      if (snap.linkAlive) {
+        state.connecting = false;
+        openSessionScreen();
+      }
+      return;
+    }
+
+    if (state.screen === 'pair' && snap.paired) {
+      // Paired elsewhere (or finished in this tab) and the socket is live.
+      openSessionScreen();
+    }
+
+    // Mr. Code closed at the terminal (or /remote-control off): the bridge
+    // link is gone, the session is cleared. Show S6; the socket stays open
+    // so a returning session comes back by itself.
+    if (state.screen === 'session' && snap.linkAlive === false && !live) {
+      enterEnded();
+      return;
+    }
+
+    // The ask vanished while the link is alive and this phone did not answer:
+    // it was answered at the terminal (or expired server-side).
+    if (prev && prev.ask && !snap.ask && snap.linkAlive && state.ask) {
+      var sameKey = state.askKey === askKeyOf(prev.ask);
+      if (sameKey && state.askGoneReason === null && state.askMode !== 'secret') {
+        // Leave the sheet for renderAskSheet to swap to the 1 s notice.
+      }
+    }
+
+    refreshSessionUI();
+  }
+
+  // ---------- S6: Mr. Code was closed ----------
+  function enterEnded() {
+    if (state.screen === 'ended') return;
+    closeSheet();
+    clearSheetNotice();
+    setNewMessage(false);
+    state.snapshot = null;
+    state.connecting = false;
+    endedStatus.hidden = true;
+    endedStatus.textContent = '';
+    endedStatus.className = 'ended-status';
+    tryAgainBtn.textContent = COPY.tryAgain;
+    tryAgainBtn.disabled = false;
+    show('ended');
+  }
+
+  function foundSession(snap) {
+    // A live Mr. Code session is back: open S2 and connect.
+    state.snapshot = snap;
+    state.connecting = true;
+    state.retryIndex = 0;
+    if (!state.wsOpen) connect();
+    openSessionScreen();
+    refreshSessionUI();
+  }
+
+  function endedProbe(started) {
+    return fetchJSON('GET', '/api/session', null, 5000).then(function (res) {
+      if (res.status === 401) {
+        state.endedBusy = false;
+        tryAgainBtn.disabled = false;
+        state.everPaired = true;
+        goPair(true);
+        return;
+      }
+      if (res.status === 0) {
+        state.endedBusy = false;
+        tryAgainBtn.disabled = false;
+        endedStatus.textContent = COPY.endedNoConn;
+        endedStatus.className = 'ended-status ended-status--muted';
+        return;
+      }
+      var snap = res.data;
+      if (snap && snap.linkAlive) {
+        state.endedBusy = false;
+        tryAgainBtn.disabled = false;
+        endedStatus.hidden = true;
+        foundSession(snap);
+        return;
+      }
+      if (Date.now() - started < 3000) {
+        setTimeout(function () { endedProbe(started); }, Math.min(1000, Math.max(0, 3000 - (Date.now() - started))));
+        return;
+      }
+      state.endedBusy = false;
+      tryAgainBtn.disabled = false;
+      endedStatus.textContent = COPY.stillClosed;
+      endedStatus.className = 'ended-status';
+    });
+  }
+
+  tryAgainBtn.addEventListener('click', function () {
+    if (state.endedBusy) return;
+    state.endedBusy = true;
+    tryAgainBtn.disabled = true;
+    endedStatus.hidden = false;
+    endedStatus.className = 'ended-status';
+    endedStatus.textContent = COPY.looking;
+    // Make sure a socket is trying too, then poll for up to 3 s.
+    if (!state.wsOpen) connect();
+    endedProbe(Date.now());
+  });
+
+  // probeSession fetches /api/session and applies the answer: a 401 (or
+  // paired=false) returns to S1 with the unlinked line, a live answer updates
+  // the screens (foundSession on S6 when the link is back).
+  function probeSession() {
+    fetchJSON('GET', '/api/session', null, 5000).then(function (res) {
+      if (res.status === 401) { state.everPaired = true; goPair(true); return; }
+      if (res.status !== 200 || !res.data) return;
+      if (res.data.paired === false) { state.everPaired = true; goPair(true); return; }
+      if (state.screen === 'ended') {
+        if (res.data.linkAlive) foundSession(res.data);
+        return;
+      }
+      if (state.screen === 'session') applySnapshot(res.data);
+    });
+  }
+
+  // ---------- Link-lost banner: tap to retry now ----------
+  // The visible words stay the approved line; a tap cancels the backoff and
+  // connects at once (or probes the session when the socket is still up but
+  // the bridge link is gone).
+  function retryNow() {
+    if (state.screen !== 'session') return;
+    if (!state.wsOpen) {
+      if (state.retryTimer) { clearTimeout(state.retryTimer); state.retryTimer = null; }
+      state.retryIndex = 0;
+      state.connecting = true;
+      connect();
+      return;
+    }
+    if (state.snapshot && !state.snapshot.linkAlive) probeSession();
+  }
+
+  if (linkBanner) {
+    linkBanner.addEventListener('click', function () { retryNow(); });
+  }
+
+  // ---------- Reconnect when the phone comes back ----------
+  // A backgrounded app wakes with a dead socket or a stale snapshot; on
+  // S2/S6 reconnect (or probe) at once so a waiting card is never lost.
+  function reconnectOnWake() {
+    if (document.visibilityState && document.visibilityState !== 'visible') return;
+    if (state.screen !== 'session' && state.screen !== 'ended') return;
+    if (!state.wsOpen) {
+      if (state.screen === 'session' && state.wsEverOpened) state.connecting = false;
+      if (state.retryTimer) { clearTimeout(state.retryTimer); state.retryTimer = null; }
+      state.retryIndex = 0;
+      connect();
+    } else {
+      probeSession();
+    }
+  }
+
+  document.addEventListener('visibilitychange', reconnectOnWake);
+  window.addEventListener('pageshow', reconnectOnWake);
+  window.addEventListener('online', reconnectOnWake);
+
+  // ---------- Boot ----------
+  function boot() {
+    show('hide-all');
+    fetchJSON('GET', '/api/session', null, 8000).then(function (res) {
+      if (res.status === 200 && res.data) {
+        state.snapshot = res.data;
+        if (res.data.paired) {
+          state.everPaired = true;
+          state.connecting = true;
+          openSessionScreen();
+          connect();
+          return;
+        }
+        goPair(false);
+        return;
+      }
+      if (res.status === 401) {
+        // No valid cookie. A browser that held Nod before gets the unlinked line.
+        goPair(wasLikelyPaired());
+        return;
+      }
+      goPair(false);
+      if (res.status === 0) setError(COPY.errNoConn);
+    });
+  }
+
+  digitInputs.forEach(function (i) { i.value = ''; });
+  updatePairButton();
+  boot();
+
+  // A tiny read-only hook for tests and debugging (no data, no token).
+  window.__nod = { state: state, copy: COPY };
+})();

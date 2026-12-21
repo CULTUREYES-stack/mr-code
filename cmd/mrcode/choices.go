@@ -43,6 +43,7 @@ func (m *model) settingsMenu() {
 		{label: "Footer", detail: "choose what it shows", pick: func(m *model) tea.Cmd { m.footerMenu(); return nil }},
 		{label: "Keys found in files", detail: foundKeysLabel(), pick: func(m *model) tea.Cmd { m.foundKeysMenu(); return nil }},
 		{label: "A commit for each proven task", detail: onOff(commitTasks), pick: func(m *model) tea.Cmd { m.commitTasksMenu(); return nil }},
+		{label: "Daily usage note", detail: onOff(usageNoteOn()), pick: func(m *model) tea.Cmd { m.usageNoteMenu(); return nil }},
 		{label: "Tips", detail: onOff(tipsOn), pick: func(m *model) tea.Cmd { m.tipsMenu(); return nil }},
 		{label: "Errors after edits", detail: onOff(editErrors), pick: func(m *model) tea.Cmd { m.editErrorsMenu(); return nil }},
 		{label: "Shortcuts", detail: fmt.Sprintf("%d", len(shortcuts)), pick: func(m *model) tea.Cmd { m.shortcutsMenu(); return nil }},

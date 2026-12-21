@@ -33,6 +33,12 @@ const headlessRetries = 10
 const headlessSilence = 10
 
 func run(args []string) error {
+	// mrcode nod-daemon ... is the hidden phone-remote daemon that
+	// /remote-control starts from this same binary. It is not listed in
+	// --help.
+	if len(args) > 1 && args[1] == "nod-daemon" {
+		return runNodDaemon(args[2:])
+	}
 	var resume, inline, trusted, jsonOut, sessionPicker, doctor bool
 	if len(args) > 1 && args[1] == "uninstall" {
 		var dryRun, purge bool
@@ -749,6 +755,7 @@ func run(args []string) error {
 		opts = append(opts, tea.WithMouseCellMotion())
 	}
 	p := tea.NewProgram(&m, opts...)
+	m.setProgram(p)
 	_, err = p.Run()
 	if m.cancelTurn != nil {
 		m.cancelTurn()

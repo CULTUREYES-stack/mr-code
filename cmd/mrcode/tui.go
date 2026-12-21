@@ -39,17 +39,30 @@ func (m *model) approvalView(width int) string {
 		page := max(1, m.height/2-2)
 		m.approvalOffset = min(m.approvalOffset, max(0, len(lines)-page))
 		start := m.approvalOffset
-		body := strings.Join(lines[start:min(len(lines), start+page)], "\n")
+		end := min(len(lines), start+page)
+		body := strings.Join(lines[start:end], "\n")
+		if len(lines) > page {
+			// More of the question is below or above: say so, and how to read it.
+			body += "\n\n" + dimStyle.Render(fmt.Sprintf("  lines %d–%d of %d · PgUp/PgDn", start+1, end, len(lines)))
+		}
 		keys := m.questionInput.View() + "\n\n" + dimStyle.Render("  Enter answers · Esc skips")
 		if len(m.pending.options) > 0 {
 			var rows []string
 			for i, option := range m.pending.options {
 				number := fmt.Sprintf("%d. ", i+1)
-				option = ansi.Truncate(option, max(10, width-14), "…")
-				if i == m.pending.choice && m.questionInput.Value() == "" {
-					rows = append(rows, "  "+accentStyle.Render("❯ "+number)+accentBold.Render(option))
-				} else {
-					rows = append(rows, "    "+dimStyle.Render(number)+option)
+				// A long answer is shown whole, its next lines under its first word.
+				chosen := i == m.pending.choice && m.questionInput.Value() == ""
+				for n, part := range strings.Split(wrapANSI(option, max(10, width-14)), "\n") {
+					switch {
+					case n > 0 && chosen:
+						rows = append(rows, "       "+accentBold.Render(part))
+					case n > 0:
+						rows = append(rows, "       "+part)
+					case chosen:
+						rows = append(rows, "  "+accentStyle.Render("❯ "+number)+accentBold.Render(part))
+					default:
+						rows = append(rows, "    "+dimStyle.Render(number)+part)
+					}
 				}
 			}
 			keys = strings.Join(rows, "\n") + "\n\n" + m.questionInput.View() + "\n\n" + dimStyle.Render("  ↑↓ choose, or type your own answer · Enter answers · Esc skips")
@@ -60,7 +73,108 @@ func (m *model) approvalView(width int) string {
 		}
 		return screenBox(assistantStyle.Render("? Mr. Code asks")+"\n\n"+body+"\n\n"+keys, width, colAccent)
 	}
-	prompt := ansi.Strip(m.pending.prompt)
+	d := m.approvalCard(m.pending, width)
+	var body []string
+	for _, line := range d.Body {
+		switch line.Kind {
+		case "command":
+			body = append(body, accentBold.Render(line.Text))
+		case "path":
+			body = append(body, accentStyle.Render(line.Text))
+		case "add":
+			body = append(body, successStyle.Render(line.Text))
+		case "del":
+			body = append(body, errorStyle.Render(line.Text))
+		case "hunk":
+			body = append(body, dimStyle.Render(line.Text))
+		default:
+			body = append(body, line.Text)
+		}
+	}
+	lines := strings.Split(wrapANSI(strings.Join(body, "\n"), max(1, width-8)), "\n")
+	page := max(1, m.height/2-6)
+	m.approvalOffset = min(m.approvalOffset, max(0, len(lines)-page))
+	start := m.approvalOffset
+	end := min(len(lines), start+page)
+	for i := start; i < end; i++ {
+		lines[i] = "  " + lines[i]
+	}
+	where := append([]string(nil), d.Where...)
+	if len(lines) > page {
+		where = append(where, fmt.Sprintf("lines %d–%d of %d · PgUp/PgDn", start+1, end, len(lines)))
+	}
+	var options []string
+	for i, opt := range d.Options {
+		number := fmt.Sprintf("%d. ", i+1)
+		line := "    " + dimStyle.Render(number) + opt.Label
+		if opt.Value == d.Highlighted {
+			line = "  " + accentStyle.Render("❯ "+number) + accentBold.Render(opt.Label)
+		}
+		options = append(options, line)
+	}
+	border, tag := colAccent, ""
+	if d.Tag != "" {
+		if d.Irreversible {
+			border, tag = colWarning, warningStyle.Bold(true).Render(d.Tag)
+		} else {
+			tag = successStyle.Render(d.Tag)
+		}
+	}
+	title := assistantStyle.Render("● " + d.Title)
+	gap := max(1, width-6-lipgloss.Width(title)-lipgloss.Width(tag))
+	card := []string{title + strings.Repeat(" ", gap) + tag, ""}
+	card = append(card, lines[start:end]...)
+	card = append(card, "", "  "+dimStyle.Render(strings.Join(where, " · ")), "", "  "+d.Question)
+	card = append(card, options...)
+	card = append(card, "", dimStyle.Render("  ↑↓ or 1–"+fmt.Sprint(len(options))+" · Enter confirms · Esc stops"))
+	return screenBox(strings.Join(card, "\n"), width, border)
+}
+
+// cardLine is one line of an approval card's body, with the kind the
+// terminal colours it by and the phone renders it by.
+type cardLine struct{ Kind, Text string }
+
+// cardOption is one answer on the card: its label as the terminal shows it,
+// and the value the terminal keys, the bridge and the phone all agree on.
+type cardOption struct{ Label, Value string }
+
+// approvalCardData is every piece of an approval card, built once by
+// approvalCard so the terminal card and the phone's ask line say the same
+// thing. The terminal adds its paging marker when the body is longer than
+// the page; the phone never shows it.
+type approvalCardData struct {
+	Title        string
+	Tag          string
+	Question     string
+	Body         []cardLine
+	Where        []string
+	Options      []cardOption
+	Highlighted  string
+	Irreversible bool
+	Labels       map[string]string
+	Scope, Tool  string
+	Prompt       string
+}
+
+// approvalCard cleans a pending approval into the card's own pieces: the
+// action line dropped, git's header lines dropped, `Command: …` as `$ …`,
+// `Path: …` as `✎ …`, added and removed lines marked, `Working directory:`
+// and `Network:` moved to the where line, and every option in the order
+// approvalChoices lists them.
+func (m *model) approvalCard(a *approvalMsg, width int) approvalCardData {
+	labels, question := approvalCardText(a, width)
+	d := approvalCardData{
+		Title:        a.title(),
+		Tag:          approvalTag(a.tool, a.irreversible),
+		Question:     question,
+		Highlighted:  a.highlighted(),
+		Irreversible: a.irreversible,
+		Labels:       labels,
+		Scope:        a.scope,
+		Tool:         a.tool,
+		Prompt:       ansi.Strip(a.prompt),
+	}
+	prompt := d.Prompt
 	if _, details, ok := strings.Cut(prompt, "\n"); ok {
 		prompt = details
 	}
@@ -73,140 +187,122 @@ func (m *model) approvalView(width int) string {
 		kept = append(kept, line)
 	}
 	prompt = strings.Join(kept, "\n")
-
 	// The body reads as what will happen: the command or the file stands
 	// out, a diff is colored, and where it runs goes on one quiet line.
-	var body, where []string
 	for _, line := range strings.Split(prompt, "\n") {
 		switch {
 		case strings.HasPrefix(line, "Command: "):
-			body = append(body, accentBold.Render("$ "+strings.TrimPrefix(line, "Command: ")))
+			d.Body = append(d.Body, cardLine{"command", "$ " + strings.TrimPrefix(line, "Command: ")})
 		case strings.HasPrefix(line, "Path: "):
-			body = append(body, accentStyle.Render("✎ "+strings.TrimPrefix(line, "Path: ")))
+			d.Body = append(d.Body, cardLine{"path", "✎ " + strings.TrimPrefix(line, "Path: ")})
 		case strings.HasPrefix(line, "Working directory: "):
 			dir := strings.TrimPrefix(line, "Working directory: ")
 			if dir == m.root {
 				dir = filepath.Base(m.root)
 			}
-			where = append(where, "in "+dir)
+			d.Where = append(d.Where, "in "+dir)
 		case strings.HasPrefix(line, "Network: "):
-			where = append(where, "network "+strings.TrimPrefix(line, "Network: "))
+			d.Where = append(d.Where, "network "+strings.TrimPrefix(line, "Network: "))
 		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
-			body = append(body, successStyle.Render(line))
+			d.Body = append(d.Body, cardLine{"add", line})
 		case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
-			body = append(body, errorStyle.Render(line))
+			d.Body = append(d.Body, cardLine{"del", line})
 		case strings.HasPrefix(line, "@@"):
-			body = append(body, dimStyle.Render(line))
+			d.Body = append(d.Body, cardLine{"hunk", line})
 		default:
-			body = append(body, line)
+			d.Body = append(d.Body, cardLine{"text", line})
 		}
 	}
-	lines := strings.Split(wrapANSI(strings.Join(body, "\n"), max(1, width-8)), "\n")
-	page := max(1, m.height/2-6)
-	m.approvalOffset = min(m.approvalOffset, max(0, len(lines)-page))
-	start := m.approvalOffset
-	end := min(len(lines), start+page)
-	for i := start; i < end; i++ {
-		lines[i] = "  " + lines[i]
-	}
-
 	if (m.coderModel != "" || m.orchestraRole != "") && m.busy {
 		role, model := m.activeOrchestraRole()
-		where = append([]string{"asked by " + role + " · " + ansi.Strip(model)}, where...)
+		d.Where = append([]string{"asked by " + role + " · " + ansi.Strip(model)}, d.Where...)
 	}
-	if len(where) == 0 {
-		where = append(where, "in "+filepath.Base(m.root))
+	if len(d.Where) == 0 {
+		d.Where = append(d.Where, "in "+filepath.Base(m.root))
 	}
-	repeats := strings.Contains(prompt, "Command: "+m.pending.scope) || strings.Contains(prompt+"\n", "Path: "+m.pending.scope+"\n")
+	repeats := strings.Contains(prompt, "Command: "+a.scope) || strings.Contains(prompt+"\n", "Path: "+a.scope+"\n")
 	// A command is shown whole above; only a file's folder needs naming here.
-	if m.pending.scope != "" && m.pending.tool != "run command" && m.pending.tool != outsideSandbox && !repeats {
-		where = append(where, "touches "+m.pending.scope)
+	if a.scope != "" && a.tool != "run command" && a.tool != outsideSandbox && !repeats {
+		d.Where = append(d.Where, "touches "+a.scope)
 	}
-	if m.pending.tool == "edit file" && !m.pending.irreversible {
-		where = append(where, "/undo takes it back")
+	if a.tool == "edit file" && !a.irreversible {
+		d.Where = append(d.Where, "/undo takes it back")
 	}
-	if len(lines) > page {
-		where = append(where, fmt.Sprintf("lines %d–%d of %d · PgUp/PgDn", start+1, end, len(lines)))
+	for _, choice := range a.approvalChoices() {
+		d.Options = append(d.Options, cardOption{Label: labels[choice], Value: choice})
 	}
+	return d
+}
 
+// approvalCardText is the card's own words in one place: the answer labels
+// (the terminal keys and the phone buttons read the same map) and the
+// question above them, chosen by the kind of step the card is for.
+func approvalCardText(a *approvalMsg, width int) (map[string]string, string) {
 	// Where "always" holds, as it is saved: a file change in this project,
 	// any other step in every project.
 	everywhere := " in this project"
-	if ruleEverywhere(m.pending.tool) {
+	if ruleEverywhere(a.tool) {
 		everywhere = " in every project"
 	}
 	labels := map[string]string{
 		"allow":   "Yes, once",
-		"session": "Yes, and allow " + ansi.Truncate(m.pending.sessionLabel(), max(10, width-50), "…") + " for this session",
-		"always":  "Yes, and always allow " + ansi.Truncate(m.pending.rule, max(10, width-50), "…") + everywhere,
+		"session": "Yes, and allow " + ansi.Truncate(a.sessionLabel(), max(10, width-50), "…") + " for this session",
+		"always":  "Yes, and always allow " + ansi.Truncate(a.rule, max(10, width-50), "…") + everywhere,
 		"decline": "No, and tell Mr. Code what to do instead",
 	}
-	if m.pending.tool == "read folder" {
+	if a.tool == "read folder" {
 		labels["session"] = "Yes, look in it for this session"
 		labels["always"] = "Yes, and always, from every project"
 	}
 	question := "Go ahead?"
-	if m.pending.tool == normalizeTool(testWatchAction) {
+	if a.tool == normalizeTool(testWatchAction) {
 		question = "Accept these test changes?"
 		labels["allow"] = "Accept: the tests may stay as they are now"
 		labels["decline"] = "Send back: the model puts the tests back or fixes the code"
 	}
-	if m.pending.tool == normalizeTool(plannedFileAction) {
+	if a.tool == normalizeTool(plannedFileAction) {
 		question = "Build it in the plan's work, or change it now?"
 		labels["allow"] = "Change it now, outside the plan"
 		labels["decline"] = "Go on with the plan's work; it builds this file there"
 	}
-	if m.pending.tool == normalizeTool(scopeAction) {
+	if a.tool == normalizeTool(scopeAction) {
 		question = "Let this task change it?"
 		labels["allow"] = "Yes, this file"
 		labels["session"] = "Yes, and any other project file it needs, for this session"
 		labels["always"] = "Yes, and always any project file a task needs here"
 		labels["decline"] = "No, keep to the plan"
 	}
-	if m.pending.tool == normalizeTool(straightAction) {
+	if a.tool == normalizeTool(straightAction) {
 		question = "Go straight to the plan?"
 		labels["allow"] = "Yes, straight to the plan"
 		labels["decline"] = "No, study and design it with me first"
 	}
-	if m.pending.tool == normalizeTool(tools.ReadChatsAction) {
+	if a.tool == normalizeTool(tools.ReadChatsAction) {
 		question = "May Mr. Code read them?"
 		labels["allow"] = "Yes, for this session"
 		labels["decline"] = "No, keep them private"
 	}
-	if m.pending.tool == outsideSandbox {
+	if a.tool == outsideSandbox {
 		question = "Let it run with your whole account?"
-		labels["session"] = "Yes, and allow " + ansi.Truncate(m.pending.sessionLabel(), max(10, width-70), "…") + " outside the sandbox for this session"
-		labels["always"] = "Yes, and always allow " + ansi.Truncate(m.pending.rule, max(10, width-70), "…") + " outside the sandbox" + everywhere
+		labels["session"] = "Yes, and allow " + ansi.Truncate(a.sessionLabel(), max(10, width-70), "…") + " outside the sandbox for this session"
+		labels["always"] = "Yes, and always allow " + ansi.Truncate(a.rule, max(10, width-70), "…") + " outside the sandbox" + everywhere
 	}
-	current := m.pending.highlighted()
-	var options []string
-	for i, choice := range m.pending.approvalChoices() {
-		number := fmt.Sprintf("%d. ", i+1)
-		line := "    " + dimStyle.Render(number) + labels[choice]
-		if choice == current {
-			line = "  " + accentStyle.Render("❯ "+number) + accentBold.Render(labels[choice])
-		}
-		options = append(options, line)
-	}
+	return labels, question
+}
 
-	border, tag := colAccent, ""
-	if m.pending.tool == "read folder" {
-		tag = successStyle.Render("only reads")
+// approvalTag is the card's tag in plain words: whether the step can be
+// undone. The terminal colours it; the phone shows it as it is.
+func approvalTag(tool string, irreversible bool) string {
+	if irreversible {
+		return "⚠ cannot be undone"
 	}
-	if m.pending.tool == "edit file" {
-		tag = successStyle.Render("can be undone")
+	if tool == "edit file" {
+		return "can be undone"
 	}
-	if m.pending.irreversible {
-		border, tag = colWarning, warningStyle.Bold(true).Render("⚠ cannot be undone")
+	if tool == "read folder" {
+		return "only reads"
 	}
-	title := assistantStyle.Render("● " + m.pending.title())
-	gap := max(1, width-6-lipgloss.Width(title)-lipgloss.Width(tag))
-	card := []string{title + strings.Repeat(" ", gap) + tag, ""}
-	card = append(card, lines[start:end]...)
-	card = append(card, "", "  "+dimStyle.Render(strings.Join(where, " · ")), "", "  "+question)
-	card = append(card, options...)
-	card = append(card, "", dimStyle.Render("  ↑↓ or 1–"+fmt.Sprint(len(options))+" · Enter confirms · Esc stops"))
-	return screenBox(strings.Join(card, "\n"), width, border)
+	return ""
 }
 
 // title names the step in plain words, so the owner knows what they are

@@ -457,6 +457,9 @@ func (m *model) panel() string {
 	if line := m.waitingLine(); line != "" {
 		above = append(above, warningStyle.Render(ansi.Truncate(line, width, "…")))
 	}
+	if tip := currentTip(); m.busy && tip != "" {
+		above = append(above, mutedStyle.Render(ansi.Truncate("  ⎿ "+tip, width, "…")))
+	}
 	if len(m.queued) > 0 {
 		queue := fmt.Sprintf("  %d queued", len(m.queued))
 		if m.busy {
@@ -908,10 +911,29 @@ func (m *model) refreshTranscript() {
 		if diff {
 			body = colorizeDiff(body)
 		}
+		// A card with a QR block (the /remote-control guide card) is printed
+		// literally: every line of the body verbatim, in order, with the
+		// sentinel line left out. No markdown and no wrapping, so the QR
+		// modules stay square and the accent colours stay on the address and
+		// code.
+		hasQR := false
+		if b.kind == "notice" && !diff {
+			if _, _, _, ok := splitQRBody(body); ok {
+				hasQR = true
+			}
+		}
 		bw := max(1, min(86, w-4))
 		rendered := b.cacheRender
 		if !b.cacheOK || b.cacheBody != body || b.cacheWidth != bw {
-			if diff {
+			if hasQR {
+				var out []string
+				for _, line := range strings.Split(body, "\n") {
+					if line != qrSentinel {
+						out = append(out, line)
+					}
+				}
+				rendered = strings.Join(out, "\n")
+			} else if diff {
 				rendered = wrapANSI(body, w-4)
 			} else {
 				rendered = markKnown(renderMarkdown(body, bw))

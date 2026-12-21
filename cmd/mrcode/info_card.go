@@ -6,6 +6,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // While work runs, what a command shows opens in its own card above the
@@ -155,9 +156,29 @@ func (m *model) waitsForWork(command string) {
 	m.addBlock("notice", "/"+command+" waits for the work", "/"+command+" changes what the running work is using, so it does not run in the middle of it. Esc stops the work; then /"+command+" runs at once. Everything that only shows something works while the work runs.")
 }
 
+// cardBodyLines lays out a card body at width: every line wraps except a QR
+// block, whose lines stay whole (wrapping them would break the modules) and
+// whose sentinel line is left out.
+func cardBodyLines(body string, width int) []string {
+	inner := max(1, width-6)
+	before, block, after, ok := splitQRBody(body)
+	if !ok {
+		return strings.Split(wrapANSI(body, inner), "\n")
+	}
+	var lines []string
+	if head := strings.Join(before, "\n"); strings.TrimSpace(ansi.Strip(head)) != "" {
+		lines = append(lines, strings.Split(wrapANSI(head, inner), "\n")...)
+	}
+	lines = append(lines, block...)
+	if tail := strings.Join(after, "\n"); strings.TrimSpace(ansi.Strip(tail)) != "" {
+		lines = append(lines, strings.Split(wrapANSI(tail, inner), "\n")...)
+	}
+	return lines
+}
+
 func (m *model) cardView(width int) []string {
 	c := m.infoCard
-	lines := strings.Split(wrapANSI(c.body, max(1, width-6)), "\n")
+	lines := cardBodyLines(c.body, width)
 	room := max(3, m.height/2-4)
 	c.offset = min(c.offset, max(0, len(lines)-room))
 	end := min(len(lines), c.offset+room)

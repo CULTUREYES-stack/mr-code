@@ -16,7 +16,7 @@ import (
 func TestThirdPartyNoticesCoverEveryDependency(t *testing.T) {
 	modules := map[string]bool{}
 	for _, goos := range []string{"darwin", "linux", "windows"} {
-		cmd := exec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{with .Module}}{{.Path}}{{end}}{{end}}", "../...")
+		cmd := exec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{with .Module}}{{.Path}}{{end}}{{end}}", "../../...")
 		cmd.Env = append(os.Environ(), "GOOS="+goos)
 		out, err := cmd.Output()
 		if err != nil {

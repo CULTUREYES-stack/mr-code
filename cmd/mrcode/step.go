@@ -63,6 +63,9 @@ func stepTitle(name string, raw json.RawMessage) string {
 		Whose                                    string
 		TaskID                                   string `json:"task_id"`
 		Steps                                    []struct{ Do, On, Text string }
+		Handoffs                                 []struct {
+			TaskID string `json:"task_id"`
+		}
 	}
 	_ = json.Unmarshal(raw, &a)
 	switch name {
@@ -93,6 +96,12 @@ func stepTitle(name string, raw json.RawMessage) string {
 		return title
 	case "delegate_task":
 		return "Coder · task " + firstLineOf(a.TaskID)
+	case "delegate_tasks":
+		var ids []string
+		for _, h := range a.Handoffs {
+			ids = append(ids, firstLineOf(h.TaskID))
+		}
+		return "Coders · tasks " + strings.Join(ids, ", ") + " at once"
 	case "use_skill":
 		var s struct{ Name string }
 		_ = json.Unmarshal(raw, &s)

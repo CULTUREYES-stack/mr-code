@@ -52,6 +52,13 @@ case "$INSTALLED_VERSION" in
   "mrcode "[0-9]*) ;;
   *) echo "mrcode installer: downloaded executable did not identify itself" >&2; exit 1 ;;
 esac
+# The phone remote (Nod) is built into mrcode: a build without it is refused
+# before anything is installed.
+NOD_VERSION=$("$STAGED" nod-daemon --version 2>/dev/null || true)
+case "$NOD_VERSION" in
+  "mrcode nod "*) ;;
+  *) echo "mrcode installer: downloaded executable has no phone remote built in" >&2; exit 1 ;;
+esac
 if [ "${MRCODE_UPDATE:-0}" = 1 ] || [ -x "$INSTALL_DIR/mrcode" ]; then ACTION=Updated; else ACTION=Installed; fi
 [ ! -d "$INSTALL_DIR/mrcode" ] || { echo "mrcode installer: executable path is a directory" >&2; exit 1; }
 BACKUP=

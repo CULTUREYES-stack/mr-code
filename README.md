@@ -1,82 +1,99 @@
-# Mr. Code
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mrcode-lockup-dark.svg" />
+    <img src="docs/assets/mrcode-lockup-light.svg" alt="Mr. Code" width="440" height="86" />
+  </picture>
+</p>
+<h3 align="center">Terminal coding agent with locked blueprints, multi-model teams, and mandatory verification gates.</h3>
 
-### Terminal coding agent with locked blueprints, multi-model teams, and mandatory verification gates.
+<p align="center"><img src="docs/assets/mrcode-readme-hero.png" alt="Mr. Code — the plan card and a real check in the terminal" width="960" /></p>
 
-[![Stars](https://img.shields.io/github/stars/CULTUREYES-stack/mr-code?style=social)](https://github.com/CULTUREYES-stack/mr-code/stargazers)
-[![Release](https://img.shields.io/github/v/release/CULTUREYES-stack/mr-code)](https://github.com/CULTUREYES-stack/mr-code/releases)
-[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue)](LICENSE)
-[![CI](https://github.com/CULTUREYES-stack/mr-code/actions/workflows/ci.yml/badge.svg)](https://github.com/CULTUREYES-stack/mr-code/actions/workflows/ci.yml)
-[![Downloads](https://img.shields.io/github/downloads/CULTUREYES-stack/mr-code/total)](https://github.com/CULTUREYES-stack/mr-code/releases)
-[![Platforms](https://img.shields.io/badge/macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-informational)](#install-or-update)
-[![Go](https://img.shields.io/github/go-mod/go-version/CULTUREYES-stack/mr-code)](go.mod)
+<p align="center"><strong>Keep the project decisions when you change models.</strong> A source-available terminal coding agent for macOS, Linux, and Windows (free for noncommercial use). Bring a hosted or local model, lock the requirements for your project, and pick up the work from a saved session.</p>
 
-**Plan → Lock Blueprint → Team Execution → Hard Proof.** A terminal coding agent built with engineering sign-off discipline.
+<p align="center">
+  <a href="#see-it-in-action"><strong>Watch the tour</strong></a> &nbsp;·&nbsp;
+  <a href="#install-or-update"><strong>Install</strong></a> &nbsp;·&nbsp;
+  <a href="docs/usage.md"><strong>User guide</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/CULTUREYES-stack/mr-code/releases"><strong>Releases</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/CULTUREYES-stack/mr-code/issues"><strong>Issues</strong></a> &nbsp;·&nbsp;
+  <a href="CONTRIBUTING.md"><strong>Contributing</strong></a>
+</p>
 
-> Stop letting coding agents guess in parallel and call broken code "done." Mr. Code locks one source-of-truth blueprint and enforces hard step-by-step proof before sign-off.
+<p align="center">If Mr. Code helps you, a <strong>star</strong> or a quick <strong>comment/issue</strong> means a lot — it's how other people find it.</p>
 
-**Keep the project decisions when you change models.** Mr. Code is a source-available terminal coding agent for macOS, Linux, and Windows (free for noncommercial use). Bring a hosted or local model, lock the requirements for your project, and pick up the work from a saved session.
+<p align="center">
+  <a href="https://github.com/CULTUREYES-stack/mr-code/stargazers"><img src="https://img.shields.io/github/stars/CULTUREYES-stack/mr-code?style=flat-square&logo=github&label=Stars" alt="GitHub stars" /></a>
+  <a href="https://github.com/CULTUREYES-stack/mr-code/releases"><img src="https://img.shields.io/github/v/release/CULTUREYES-stack/mr-code?style=flat-square&label=Release" alt="Latest release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue?style=flat-square" alt="PolyForm Noncommercial 1.0.0" /></a>
+  <a href="https://github.com/CULTUREYES-stack/mr-code/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/CULTUREYES-stack/mr-code/ci.yml?style=flat-square&label=CI" alt="CI" /></a>
+  <a href="https://github.com/CULTUREYES-stack/mr-code/releases"><img src="https://img.shields.io/github/downloads/CULTUREYES-stack/mr-code/total?style=flat-square&label=Downloads" alt="Downloads" /></a>
+  <a href="#install-or-update"><img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-informational?style=flat-square" alt="macOS, Linux and Windows" /></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/CULTUREYES-stack/mr-code?style=flat-square&logo=go&label=Go" alt="Go version" /></a>
+</p>
 
-[Releases](https://github.com/CULTUREYES-stack/mr-code/releases) · [User guide](docs/usage.md) · [Issues](https://github.com/CULTUREYES-stack/mr-code/issues) · [Contributing](CONTRIBUTING.md) · [PolyForm Noncommercial 1.0.0](LICENSE)
+<a id="see-it-in-action"></a>
+## See it in action
 
-> If Mr. Code helps you, a **star** or a quick **comment/issue** means a lot — it's how other people find it.
+**One prompt. A plan you approve, checks that really run, and proof on the same files.** Watch the 60-second tour (voiced, with the real screens of the program):
 
-- **Lock the blueprint.** The requirements, design and tasks you approve are sent to every model, every turn.
-- **Choose the model for the job.** One model is enough. Add a Coder, advisors or a reviewer when you want a team.
-- **As light or as strict as you want.** A small order is done right away, a fix gets a short plan, and only something new gets the full study, design and plan. Run one model alone, skip the study with **Go straight to the plan**, or just talk with `/discuss`. One thing stays: once a plan runs, a task is done only when its check passes. [How](docs/usage.md#mode-and-permissions-are-two-different-choices)
-- **See what changed and what ran.** Read the diff and the real results of each check, and undo any step that changed the project's files.
-- **Every step protects the ones before it.** When a task passes, Mr. Code tests the finished tasks connected to it again. If one broke, it opens again right away.
-- **Review changes to tests.** Mr. Code flags signs of weaker tests, including changed assertions and new skips. Below Trusted, you decide whether to accept them under your permission settings.
-- **Passing every test is not the end.** If you add advisors, they read the whole finished work against what you asked for, and anything that differs from your plan comes back as a task to mend before it is called finished.
-- **Your browser, under his own name.** Mr. Code uses websites in his own browser, or in your Chrome, Edge or Brave, where you are already signed in. The first time, he offers his extension: his name on the browser's bar and his own tab group. He still asks you before each site.
-- **Your whole computer, when you allow it.** Mr. Code sees your screen and uses any app with the mouse and keyboard, on macOS, Windows and Linux, with any model. Besides the picture, he reads the app's buttons and fields as words, so even a model that reads no pictures can work your apps. What a password field holds is never read.
-- **Long jobs in the background.** A server, a deploy or a long build runs on its own while you keep talking. When it ends, he follows up.
-- **Many windows, one view.** Run Mr. Code in several projects at once. When one window waits for you, the others show it in their footer for a moment, by project and chat name. `/windows` lists every open window and what it is doing.
-- **Bring your tools.** Mr. Code has his own `~/.mrcode`: `mcp.json` in the familiar `mcpServers` shape, `skills/` and `plugins/`. Paste a server's address, settings or another agent's install line after `/mcp`: it goes in his list for every project, its key in your computer's credential store, then it connects. Servers and skills you set up for Claude Code, Codex or Cursor come in when you pick them. Each server says what it needs: a sign-in, a key, or a program to install.
-- **Bring your chats too.** `/import chats` brings in your whole chats from Claude Code, Codex and OpenCode for the same folder, so you never say it all again. One recap gathers what was decided, what was built, what is still open, and the small things people forget. They stay private on your computer, with keys hidden.
-- **One record for each project.** `MRCODE.md` holds your rules on top and, below them, his record: the approved plan, notes and a dated log of each step. Rules for every project stay in your own `INSTRUCTIONS.md`. The two never mix.
-- **Finished means a person can use it.** For something new, the design includes a live test as a user: how a real person gets it, their whole way through it, and what it needs to be published. The plan ends with that test, and anything found at the end comes to you as a ready fix, not a note.
-- **Your permissions, kept.** Set trusted and every step goes ahead, in every project that has no level of its own, and it stays that way when you come back; a project you set differently keeps its own. Below trusted, an "always" you give holds.
-- **Your limits, not ours.** Nothing is fixed: `/settings` lists every limit, wait and size (how often a failing step may repeat, how long a check may stay quiet, spend limits and notices, sizes of reads and results) with what it does. You change any of them, and the ones that can be turned off say so (0).
+https://github.com/user-attachments/assets/f0cb9d50-f2db-4de6-9d32-4f6a18ed498a
 
-## How it works
+### Four stories, ten seconds each
 
-From your words to a finished product a person can use:
+**1. One locked blueprint.** You approve a plan once; every model works from it, every turn. *Locked* means it rides with every turn and only your yes changes it: a revised plan is approved again, and `/unlock` lets you lock a new one. [Live page](docs/demos/01-locked-blueprint.html)
 
-```mermaid
-flowchart TD
-  A["You say what you want"] --> B["Study: he says back what he understood"]
-  B -->|you approve| C["Map and design, with a live test as a user"]
-  C -->|you approve| D["Plan: your advisors read it first"]
-  D -->|you approve, and the blueprint is locked| E["The next task"]
-  E --> F["The Coder builds it"]
-  F --> G{"Mr. Code runs the task's locked check"}
-  G -->|fails| F
-  G -->|passes| H["Proven; the finished tasks it touches are tested again"]
-  H -->|more tasks| E
-  H -->|every task proven| I["Final proof, and your advisors read the finished work"]
-  I -->|something differs from the plan| J["A task to mend it"]
-  J --> E
-  I -->|it matches what you asked for| K["Finished"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/demos/01-locked-blueprint-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/demos/01-locked-blueprint.svg">
+  <img alt="One locked blueprint: Plan ready, then Saved and locked, then Every model, every turn." src="docs/demos/01-locked-blueprint.svg" width="100%">
+</picture>
 
-Who does what, when you add a team:
+**2. A team of models.** One model is enough; add a Coder, advisors or a reviewer when you want a team. Main plans with you, the Coder makes the edits, Mr. Code checks them, and an advisor reads the whole at the start and at the end. Each member can come from any provider: Tab another provider. [Live page](docs/demos/02-team-of-models.html)
 
-```mermaid
-flowchart LR
-  You(("You")) <-->|talk and approve| Main["Main model<br/>talks, studies, plans"]
-  Main -->|one task| Coder["Coder<br/>builds it"]
-  Main <-->|the plan and the finished work| Advisors["Advisors<br/>read and question"]
-  Coder --> MC["Mr. Code<br/>holds the blueprint and your permissions,<br/>runs each check, records the proof"]
-  MC -->|the real result| Main
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/demos/02-team-of-models-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/demos/02-team-of-models.svg">
+  <img alt="A team of models: Main plans with you, the Coder makes the edits, Mr. Code checks them, an advisor reads the whole." src="docs/demos/02-team-of-models.svg" width="100%">
+</picture>
 
-With one model, it builds the tasks itself and there are no advisors to ask; Mr. Code still runs every check.
+**3. Nothing is done until a real check proves it.** A model saying "done" closes nothing. Task 1's check does not pass, then is fixed and passes: Task 1 proven. The next task follows, and only the final proof, every check together on the same files, makes it 2/2 proven. [Live page](docs/demos/03-real-check-proves-it.html)
 
-## A true story
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/demos/03-real-check-proves-it-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/demos/03-real-check-proves-it.svg">
+  <img alt="Nothing is done until a real check proves it: Task 1's check did not pass, then Task 1 proven, then Task 2, then 2/2 proven." src="docs/demos/03-real-check-proves-it.svg" width="100%">
+</picture>
 
-The test was failing, and the model wanted it gone. While building a real voice app, the model could not make one test pass, so it asked to set the test aside and let the check go through. Mr. Code did not let that happen on the model's word: he asked the advisor first. The advisor said no. The owner approved an honest new plan instead, and the test stayed.
+**4. Finished means a person can use it.** For something new, the design includes a live test as a user: the plan ends with that test, checked live the way a person gets it, start to end. Anything found at the end comes to you as a ready fix, not a note. [Live page](docs/demos/04-live-test-as-a-user.html)
 
-Later in the same app, all 13 tasks passed their final proof, and Mr. Code still did not stop. His advisors read the finished app, he checked what they found in the code himself, and he proposed two more tasks to mend four misleading messages, such as a refused microphone shown to the person as "that was too short". Both passed. Misleading messages are behind many of the bugs nobody sees coming.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/demos/04-live-test-as-a-user-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/demos/04-live-test-as-a-user.svg">
+  <img alt="Finished means a person can use it: Every check passed, then Live test as a user, then Checked live, then Plan proven." src="docs/demos/04-live-test-as-a-user.svg" width="100%">
+</picture>
+
+## Show what matters
+
+| The plan card: every task, its scope, the check | The team: each role from any provider |
+|---|---|
+| ![The plan card open in the terminal: Requirements with WHEN … THEN, Design, Not in this plan, two Tasks each with files, scope and a check, and the question "Approve this plan?" with "Yes, start the work"](docs/assets/mrcode-plan-card.png) | ![The Team menu: Main, Coder and Advisor on three different providers](docs/assets/mrcode-team.png) |
+| **Approve once.** Nothing is built until you say yes, and every task already carries the check that will prove it. | **One model is enough.** Add a Coder, advisors or a reviewer, and each can come from a different provider. |
+
+<details>
+<summary><strong>How it works: study, design, plan, lock, build, prove</strong></summary>
+
+| Step | What happens |
+|---|---|
+| **Study** | Mr. Code says back what he understood, reads the folder, and checks what already exists. You approve the study. |
+| **Map and design** | Every screen and its words, the look, what is behind it, and the **live test as a user**. You approve the design. |
+| **Plan** | Requirements with WHEN … THEN, the design, what is not in the plan, and tasks with files, scope and a check. Your advisors read it first. |
+| **Lock** | You approve the plan in its card. It is saved and locked in the project's `MRCODE.md`, with a log of each step, and sent to every model on every turn. |
+| **Build and prove** | The Coder makes the edits; Mr. Code runs each task's check itself. A failing check opens the task again; a passing one proves it, and finished tasks connected to it are tested again. |
+| **Final proof** | Every task's check runs together on the same files. Only then is the plan proven and closed, with the closing report and the one next step. |
+
+Ask a small thing and it is done right away, with no plan. A fix or edit gets a short plan. Anything that changes what you get waits for your yes. Your advisors' notes come back as tasks to mend, never as a note.
+
+</details>
 
 ## Install or update
 
@@ -111,11 +128,40 @@ Mr. Code is installed in `.local/bin` in your home folder. If `mrcode` is not fo
    make me a simple page with a tip calculator
    ```
 
-5. Mr. Code says back what it understood, studies it and talks it through with you, and draws the map and design. Then it shows you a plan. Say yes, and it builds, runs each check, and proves the whole plan at the end.
+5. Mr. Code says back what he understood, studies it and talks it through with you, and draws the map and design. Then he shows you a plan. Say yes, and he builds, runs each check, and proves the whole plan at the end.
 
 Small things, like moving files or fixing a line, are done right away without a plan. Mr. Code asks before it changes files, runs commands, uses the web, your browser or your screen, or looks in another folder; `/permissions` sets how often.
 
-Mr. Code is free to use for noncommercial work. Model providers bill you separately, and they receive your conversation and the project files the model reads. With a local model, that stays on your computer.
+Mr. Code is free to use for noncommercial work. Model providers bill you separately, and they receive your conversation and the project files the model reads. With a local model, that stays on your computer. Once a day Mr. Code sends a small note to count installs (version, system, a random install number); [what it is and how to turn it off](docs/usage.md#daily-usage-note).
+
+## Also built in
+
+- **As light or as strict as you want.** A small order is done right away, a fix gets a short plan, and only something new gets the full study, design and plan. Run one model alone, skip the study with **Go straight to the plan**, or just talk with `/discuss`. One thing stays: once a plan runs, a task is done only when its check passes. [How](docs/usage.md#mode-and-permissions-are-two-different-choices)
+- **Your browser, under his own name.** Mr. Code uses websites in his own browser, or in your Chrome, Edge or Brave, where you are already signed in. The first time, he offers his extension: his name on the browser's bar and his own tab group. He still asks you before each site.
+- **Your whole computer, when you allow it.** Mr. Code sees your screen and uses any app with the mouse and keyboard, on macOS, Windows and Linux, with any model. Besides the picture, he reads the app's buttons and fields as words, so even a model that reads no pictures can work your apps. What a password field holds is never read.
+- **Long jobs in the background.** A server, a deploy or a long build runs on its own while you keep talking. When it ends, he follows up.
+- **Many windows, one view.** Run Mr. Code in several projects at once. When one window waits for you, the others show it in their footer for a moment, by project and chat name. `/windows` lists every open window and what it is doing.
+- **Bring your tools.** Mr. Code has his own `~/.mrcode`: `mcp.json` in the familiar `mcpServers` shape, `skills/` and `plugins/`. Paste a server's address, settings or another agent's install line after `/mcp`: it goes in his list for every project, its key in your computer's credential store, then it connects. Servers and skills you set up for Claude Code, Codex or Cursor come in when you pick them. Each server says what it needs: a sign-in, a key, or a program to install.
+- **Bring your chats too.** `/import chats` brings in your whole chats from Claude Code, Codex and OpenCode for the same folder, so you never say it all again. One recap gathers what was decided, what was built, what is still open, and the small things people forget. They stay private on your computer, with keys hidden.
+
+<details>
+<summary><strong>More built in</strong></summary>
+
+- **See what changed and what ran.** Read the diff and the real results of each check, and undo any step that changed the project's files.
+- **Every step protects the ones before it.** When a task passes, Mr. Code tests the finished tasks connected to it again. If one broke, it opens again right away.
+- **Review changes to tests.** Mr. Code flags signs of weaker tests, including changed assertions and new skips. Below Trusted, you decide whether to accept them under your permission settings.
+- **Passing every test is not the end.** If you add advisors, they read the whole finished work against what you asked for, and anything that differs from your plan comes back as a task to mend before it is called finished.
+- **One record for each project.** `MRCODE.md` holds your rules on top and, below them, his record: the approved plan, notes and a dated log of each step. Rules for every project stay in your own `INSTRUCTIONS.md`. The two never mix.
+- **Your permissions, kept.** Set trusted and every step goes ahead, in every project that has no level of its own, and it stays that way when you come back; a project you set differently keeps its own. Below trusted, an "always" you give holds.
+- **Your limits, not ours.** Nothing is fixed: `/settings` lists every limit, wait and size (how often a failing step may repeat, how long a check may stay quiet, spend limits and notices, sizes of reads and results) with what it does. You change any of them, and the ones that can be turned off say so (0).
+
+</details>
+
+## A true story
+
+The test was failing, and the model wanted it gone. While building a real voice app, the model could not make one test pass, so it asked to set the test aside and let the check go through. Mr. Code did not let that happen on the model's word: he asked the advisor first. The advisor said no. The owner approved an honest new plan instead, and the test stayed.
+
+Later in the same app, all 13 tasks passed their final proof, and Mr. Code still did not stop. His advisors read the finished app, he checked what they found in the code himself, and he proposed two more tasks to mend four misleading messages, such as a refused microphone shown to the person as "that was too short". Both passed. Misleading messages are behind many of the bugs nobody sees coming.
 
 ## Good to know
 

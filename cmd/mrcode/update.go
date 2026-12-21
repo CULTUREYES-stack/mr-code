@@ -34,6 +34,14 @@ type updateInstalledMsg struct {
 	output string
 }
 
+// updateEvery: a window that stays open checks again this often, so it learns
+// of a new release without a restart.
+const updateEvery = 3 * time.Hour
+
+func updateLater() tea.Cmd {
+	return tea.Tick(updateEvery, func(time.Time) tea.Msg { return checkUpdate(false) })
+}
+
 func checkUpdate(requested bool) updateMsg {
 	result := updateMsg{requested: requested}
 	currentParsed := false

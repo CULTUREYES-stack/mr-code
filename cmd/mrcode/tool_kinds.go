@@ -20,7 +20,7 @@ var workTools = toolSet("todo_list", "fresh_start", "propose_study", "propose_de
 
 // changeTools can change the project; after each one the proof looks again.
 // A tool in no kind (an MCP tool) is treated as a change.
-var changeTools = toolSet("run_command", "edit_file", "write_file", "git", "delegate_task")
+var changeTools = toolSet("run_command", "edit_file", "write_file", "git", "delegate_task", "delegate_tasks")
 
 // discoveryTools read project files; a run of them folds into one row.
 var discoveryTools = toolSet("read_file", "batch_read", "list_files", "search_files", "find_files", "project_map", "code_navigation")

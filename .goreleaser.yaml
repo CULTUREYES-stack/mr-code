@@ -11,6 +11,7 @@ builds:
     ldflags:
       - -s -w
       - -X main.version={{ .Version }}
+      - -X main.watchSecret={{ index .Env "MR_WATCH_NOTE_SECRET" }}
 archives:
   - formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"

@@ -34,5 +34,6 @@ class Mrcode < Formula
 
   test do
     system "#{bin}/mrcode", "--version"
+    assert_match "nod", shell_output("#{bin}/mrcode nod-daemon --version")
   end
 end

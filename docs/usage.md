@@ -79,6 +79,21 @@ A command that goes on by itself (a server, a watcher, a deploy, a long build) c
 
 `/theme` changes the text and the background of the whole screen. `light` and `dark` are the plain ones; `terminal` keeps the background your terminal already has.
 
+The colours come from cultureyes.ae: exact tokens where they read at 4.5:1 on their ground, and tints of the same hue where the exact site colour would fall below that — Mr. Code's readability rule for every theme. The site's exact tokens are background `#FCFBFD`, ink `#0B0C14`, muted `#5F6168`, blue `#1494FA`, mid `#4161FB`, violet `#8531FC` and code text `#EDEEF7`.
+
+| role | dark theme (ground #0B0C14) | ratio | light theme (ground #FCFBFD) | ratio |
+|---|---|---|---|---|
+| background | `#0B0C14` (site ink) | — | `#FCFBFD` (site background) | — |
+| text | `#EDEEF7` (site code text) | 16.9 | `#1B1F24` | 16.1 |
+| accent | `#B68BFF` (tint of site violet `#8531FC`) | 7.5 | `#4161FB` (site mid, exact) | 4.7 |
+| muted | `#A2ABB5` (tint of site muted `#5F6168`) | 8.4 | `#5F6168` (site muted, exact) | 6.0 |
+| tool | `#5CB5FF` (tint of site blue `#1494FA`) | 8.8 | `#0E7490` | 5.2 |
+| done | `#3FB950` (tint of `#1A7F37`) | 7.7 | `#1A7F37` (exact) | 4.9 |
+| danger / deleted | `#F47067` (tint of `#CF222E`) | 6.8 | `#CF222E` (exact) | 5.2 |
+| brand mark C✓ | `#1494FA` and `#8531FC` (exact site blue and violet, large bold) | large | same | large |
+
+The other themes (`monokai`, `ocean`, `nord`, `cyber`, `terminal`) are unchanged. A test (`cmd/mrcode/theme_contrast_test.go`) asserts each value and its contrast ratio.
+
 ### Giving a key
 
 When something needs a key, Mr. Code opens a card that says what it connects and where you find the key. You type it there and only dots show. The key stays in memory for this session: the commands that run here can use it, it is cut out of everything the model and the screen see, and it is not saved. Never paste a key in the chat.
@@ -138,6 +153,52 @@ Mr. Code searches the web through your model provider when it is OpenRouter, Ope
 
 Run `mrcode --version` to verify the installed binary. On startup, Mr. Code checks for a newer stable release and shows it in the footer only, never in the chat. Nothing installs on its own: `/update` installs it while you keep working, on macOS, Linux and Windows, and `/update later` dismisses it for this session. Once it is in place, the footer says it is ready: `/restart` opens the new version in the same project, on the same chat, with the same permissions. An install made with Homebrew or npm is updated with that tool instead. Updates preserve saved sessions, provider settings, credentials, and project files. Set `MRCODE_INSTALL_DIR` for a custom directory or `MRCODE_VERSION` to install a particular release. You can inspect the installers in [scripts](scripts) before running them.
 
+## Phone remote (Nod)
+
+Your Mr. Code session on your phone. The computer stays on with Mr. Code open; the phone is just a window onto the session running there.
+
+### Turn it on
+
+Type `/remote-control` in Mr. Code. It shows what it is, a QR code to scan, the address, and a 6-digit pairing code (works once, expires in 10 minutes). Scan the QR with your phone camera, or type the address, then type the pairing code.
+
+### Add it to your home screen
+
+On iPhone: in Safari, tap Share → Add to Home Screen.
+
+On Android: in Chrome, tap ⋮ → Add to Home screen.
+
+### What the phone needs
+
+- A browser. Nothing is installed on the phone.
+- Nothing else. Tailscale (free) goes on this computer only: it gives the phone an internet address to reach it.
+
+### From the phone
+
+- Read the session: the project, the status, the transcript and the current plan task.
+- Type messages: they reach the same session as the terminal.
+- Answer approvals and questions: the card is the one the terminal shows, with the same options.
+- See when a key is needed. A key itself is always typed at the terminal, never on the phone.
+
+### Stop or forget the phone
+
+- `/remote-control off` stops this session on the phone. The phone stays paired.
+- `/remote-control unlink` forgets the phone; pair it again with a new code.
+
+### If Tailscale is missing
+
+1. Install Tailscale (free): https://tailscale.com/download
+2. Sign in on this computer, then type /remote-control again.
+
+The card also prints the on-this-computer-only address, which works in a browser on this computer while Tailscale is not set up.
+
+### If Tailscale is installed but Funnel is off
+
+Open Tailscale on this computer, or run `tailscale funnel 8790`, then type `/remote-control` again. The card shows the exact reason Tailscale gave.
+
+### Already inside Mr. Code
+
+Nod is inside `mrcode`: there is no separate download and nothing else to install. Every install method — Homebrew, npm, the install script and the GitHub release archive — includes it, on macOS, Linux and Windows.
+
 ## Connecting a model
 
 `/connect` sets up OpenRouter, Together AI, OpenAI (Chat Completions or Responses), Anthropic, Ollama, Amazon Bedrock, Azure OpenAI, or a custom OpenAI-compatible endpoint. For Bedrock (`/connect bedrock`) you give your AWS Region, the model ID and a Bedrock API key (or `AWS_BEARER_TOKEN_BEDROCK`); that route lists no models, and Claude runs through Anthropic Messages instead. For Azure OpenAI (`/connect azure`) you give your resource name or address, your deployment's name as the model, and its key (or `AZURE_OPENAI_API_KEY`). The key you paste is kept for every project in your system's credential store. `/connect` with the same provider asks again: Enter keeps the key, a new one replaces it. For OpenRouter, Ctrl+B there opens the page where you create a key. A custom endpoint needs only its address and your key: leave the model empty and its list opens by itself, and when it shares no list, Mr. Code asks you for the model's ID. `/model` lists the provider's models by family (all Qwen together, all DeepSeek together) with the prices and context the provider itself reports, unchanged, a price for each request included ("Price unknown" when it gives none or does not say for how many tokens); choose one that supports streaming tool calls. Each project remembers its provider and model.
@@ -175,6 +236,8 @@ Free models stop at a limit, often in the middle of the work. `/backup` keeps a 
 - When the whole list has run out, Mr. Code waits and tries again, as it does without a list.
 
 For delegated work, the Coder edits through the existing project tools and reports when it is ready. Mr. Code runs the exact locked check. A failed check returns to Main for another attempt. The same task list and proof record carry across sessions. `/team status` prints the assignments, and `/orchestra off` returns editing to Main by default.
+
+Tasks that need nothing from each other and change different files can be built at once: Main hands them over together, each to its own Coder. The Coders think at the same time and take their steps one at a time, so a long command of one holds the others' next step. When all have reported, each task's check runs alone, in plan order; after one fails, the next waits. `parallel_tasks` in `/settings` sets how many at once (3 at first; 0 or 1 = one at a time). The Coders share the project folder, so give each its own files.
 
 During a team run, the terminal shows the current role, tool activity, handoffs, and verification results. Model waits and locked checks continue until they finish, return an error, or you stop the run with `Esc`. A provider disconnection is reported with the retry reason. Recovery uses the actual error and current proof.
 
@@ -254,9 +317,18 @@ Mr. Code waits for his own checks as long as they work: printing, or using the p
 
 While a plan's work runs, Mr. Code tells the model when you have not heard from it for `update_minutes` (10 at first; 0 = never). The model then says in a sentence or two where the work is and what comes next, and goes on. The Coder on a team is told the same.
 
+## Daily usage note
+
+Once a day, Mr. Code sends one small note so installs can be counted:
+
+- the version, the system and its chip, and a random install number made on your computer;
+- no code, no chats, no paths, no names, no keys. The IP address is never kept.
+
+The first start tells you this once. Turn it off in `/settings` → Daily usage note, or with `MRCODE_TELEMETRY=0`.
+
 ## Tips
 
-Once each, at the moment it would help, a line tells you of a helper you can turn on: errors after edits, a commit for each task, `/schedule`, `/review`, vim typing, `/shortcut`. A tip never turns anything on. `/settings` → Tips hides them.
+While Mr. Code works, a line under the work tells you of a helper that fits what he is doing and that you can turn on: errors after edits, a commit for each task, `/schedule`, `/review`, vim typing, `/shortcut`. It comes each time it fits, never in the chat, and not for a helper that is already on. A tip never turns anything on. `/settings` → Tips hides them.
 
 ## Shortcuts and vim typing
 
@@ -484,6 +556,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/loop` | Send a message again and again while Mr. Code is open: /loop 10m <message>, /loop stop |
 | `/add-dir` | Let Mr. Code read another folder without asking: /add-dir <folder>, /add-dir remove <folder> |
 | `/changelog` | What is new in the latest releases |
+| `/remote-control` | Phone remote: your Mr. Code session on your phone. Shows a QR to scan; /remote-control off, /remote-control unlink |
 | `/quit` | Exit Mr. Code |
 
 Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`, `/exit` is `/quit`, `/judge` is `/advisor`, `/mcps` is `/mcp`, `/models` is `/model`, `/plugin` is `/plugins`, `/providers` is `/model`, `/reset` is `/clear`, `/sessions` is `/resume`, `/skill` is `/skills`, `/tabs` is `/tab`, `/tasks` is `/proof`.
@@ -497,6 +570,7 @@ Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`,
 | `tries_per_task` | 2; 0 = never set aside | times a task's check may fail before the work moves on to the other tasks; the final proof opens it again |
 | `context_tokens` | 0 (the model says when it is full) | conversation room for a model whose provider does not report its limit (a reported limit is always used); set it for a server that cuts a long conversation without saying so, such as Ollama |
 | `max_output_tokens` | 64000 | room asked for one reply until the provider names the model's own limit |
+| `parallel_tasks` | 3; 0 = one at a time | tasks Coders may build at once, when they need nothing from each other and change different files; each is still checked alone, one after another |
 | `same_step_pause` | 3; 0 = never pause | times the same failing step or the same problem may come back in a row, with nothing changing, before the work pauses and asks you |
 | `network_retries` | 0 (keep trying until Esc) | times a dropped connection, an empty reply or a busy provider is tried again before the turn stops (in mrcode run, 0 means 10) |
 | `silence_minutes` | 0 (wait as long as it takes) | minutes a provider may send nothing at all, not even a keep-alive, before the reply is asked for again (in mrcode run, 0 means 10) |

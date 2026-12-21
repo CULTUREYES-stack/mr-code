@@ -1,4 +1,4 @@
-const { execFileSync } = require("child_process");
+const { execFileSync, spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const https = require("https");
@@ -57,6 +57,11 @@ async function main() {
   }
   const bin = path.join(binDir, "mrcode" + (platform === "windows" ? ".exe" : ""));
   fs.chmodSync(bin, 0o755);
+  // The phone remote (Nod) is built into mrcode: refuse a build without it.
+  const probe = spawnSync(bin, ["nod-daemon", "--version"], { encoding: "utf8" });
+  if (probe.error || probe.status !== 0 || !/^mrcode nod /.test(probe.stdout || "")) {
+    throw new Error("Installed mrcode has no phone remote built in: " + ((probe.stderr || (probe.error && probe.error.message) || "no output").trim()));
+  }
   console.log("Installed mrcode " + tag);
 }
 

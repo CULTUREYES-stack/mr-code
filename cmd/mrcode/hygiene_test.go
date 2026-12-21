@@ -26,7 +26,13 @@ func TestRepositoryHoldsOnlyTheProduct(t *testing.T) {
 	for _, name := range strings.Fields(string(out)) {
 		switch {
 		case allowed[name], strings.HasSuffix(name, ".go"), name == "go.mod", name == "go.sum",
-			strings.HasPrefix(name, ".github/workflows/"), strings.HasPrefix(name, ".github/ISSUE_TEMPLATE/"), strings.HasPrefix(name, "scripts/"), strings.HasPrefix(name, "npm/"), strings.HasPrefix(name, "extension/"):
+			strings.HasPrefix(name, ".github/workflows/"), strings.HasPrefix(name, ".github/ISSUE_TEMPLATE/"), strings.HasPrefix(name, "scripts/"), strings.HasPrefix(name, "npm/"), strings.HasPrefix(name, "extension/"),
+			// The embedded phone remote app (Nod): HTML, CSS, JS, manifest, icons and fonts.
+			strings.HasPrefix(name, "internal/nod/web/"),
+			// The animated README demos: light and dark SVG, and the live player page.
+			strings.HasPrefix(name, "docs/demos/"),
+			// The README's brand lockups, hero and real screen captures.
+			strings.HasPrefix(name, "docs/assets/"):
 		default:
 			t.Errorf("%s is not part of the product", name)
 		}
@@ -170,8 +176,12 @@ func TestInstallerFinalLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const works = "#!/bin/sh\necho 'mrcode 9.9.9'\n"
-	const fails = "#!/bin/sh\ncase \"$0\" in */mrcode) exit 137;; esac\necho 'mrcode 9.9.9'\n"
+	// The fake programs answer the installer's two probes like the real
+	// mrcode: --version (mrcode x.y.z) and nod-daemon --version (mrcode nod x.y.z).
+	const works = "#!/bin/sh\nif [ \"$1\" = nod-daemon ] && [ \"$2\" = --version ]; then echo 'mrcode nod 0.1.0'; exit 0; fi\necho 'mrcode 9.9.9'\n"
+	const fails = "#!/bin/sh\ncase \"$0\" in */mrcode) exit 137;; esac\nif [ \"$1\" = nod-daemon ] && [ \"$2\" = --version ]; then echo 'mrcode nod 0.1.0'; exit 0; fi\necho 'mrcode 9.9.9'\n"
+	// A build without the phone remote: --version answers, nod-daemon --version does not.
+	const noNod = "#!/bin/sh\necho 'mrcode 9.9.9'\n"
 	const old = "#!/bin/sh\necho 'mrcode 1.0.0'\n# the version before\n"
 	for _, c := range []struct {
 		name, program, before string
@@ -183,6 +193,8 @@ func TestInstallerFinalLaunch(t *testing.T) {
 		{"a new install that cannot start", fails, "", false, "nothing was installed"},
 		{"an update that cannot start", fails, old, false, "rolled back to previous version"},
 		{"an update that cannot start or go back", fails, old, true, "is kept at"},
+		{"a build without the phone remote", noNod, "", false, "has no phone remote built in"},
+		{"an update to a build without the phone remote", noNod, old, false, "has no phone remote built in"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			served, bin, dir := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "in stall")

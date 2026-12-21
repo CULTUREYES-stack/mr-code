@@ -19,13 +19,52 @@ type theme struct {
 	text, back lipgloss.Color
 }
 
-// The accent is CULTUREYES violet. On a dark terminal its text is a lighter
-// tint of it (#A07CFB, 5.4:1), since #7D39FA itself is 3.0:1 there; on a light
-// one it is #7D39FA (5.5:1). Errors and deleted lines are a soft red, never
-// violet. Tool names have their own calm color.
+// The CULTUREYES palette, taken from cultureyes.ae's style.css.
+//
+// The site's exact tokens: background #FCFBFD, ink #0B0C14, muted #5F6168,
+// blue #1494FA, mid #4161FB, violet #8531FC, code text #EDEEF7.
+//
+// Small coloured text must read at 4.5:1 (WCAG AA) on its ground, which the
+// exact site colours cannot do on the opposite ground (#8531FC reads 3.6 on
+// #0B0C14, #1494FA reads 3.1 on #FCFBFD, #4161FB reads 4.0 on #0B0C14). So
+// the terminal theme keeps the exact tokens where they read — backgrounds,
+// text, the light accent #4161FB and light muted #5F6168 — and uses lighter
+// tints of the same hue for the rest. brandBlue (#1494FA) and brandViolet
+// (#8531FC) stay exact for the large bold C✓ mark.
+//
+// Dark theme, ground #0B0C14 (site ink):
+//
+//	role            hex      ratio  origin
+//	background      #0B0C14  —      site ink
+//	text            #EDEEF7  16.9   site code text
+//	accent          #B68BFF  7.5    tint of site violet #8531FC
+//	muted           #A2ABB5  8.4    tint of site muted #5F6168
+//	tool            #5CB5FF  8.8    tint of site blue #1494FA
+//	done (add)      #3FB950  7.7    tint of #1A7F37
+//	danger (del)    #F47067  6.8    tint of #CF222E
+//	border          #58636F  3.2    not in the readability set
+//	warning         #DDB47E  10.1   not in the readability set
+//
+// Light theme, ground #FCFBFD (site background):
+//
+//	role            hex      ratio  origin
+//	background      #FCFBFD  —      site background
+//	text            #1B1F24  16.1   site ink
+//	accent          #4161FB  4.7    site mid (exact)
+//	muted           #5F6168  6.0    site muted (exact)
+//	tool            #0E7490  5.2    teal, same family
+//	done (add)      #1A7F37  4.9    exact
+//	danger (del)    #CF222E  5.2    exact
+//	border          #83919E  3.1    not in the readability set
+//	warning         #B35900  4.7    not in the readability set
+//
+// The short tint names (#3FB950, #F47067) stay because the exact site hues
+// fall under 4.5:1 on the opposite ground (#1A7F37 reads 3.84 on #0B0C14,
+// #CF222E reads 3.64 there). Text, accent, muted, tool, done and danger are
+// checked by theme_contrast_test.go; the other themes below are unchanged.
 var themes = []theme{
-	{"dark", "#A07CFB", "#A2ABB5", "#58636F", "#91C0A5", "#E06C75", "#DDB47E", "#7FB3C8", "#E4E7EB", "#14161B"},
-	{"light", "#7D39FA", "#536170", "#83919E", "#1A7F37", "#CF222E", "#B35900", "#0E7490", "#1B1F24", "#FBFBFD"},
+	{"dark", "#B68BFF", "#A2ABB5", "#58636F", "#3FB950", "#F47067", "#DDB47E", "#5CB5FF", "#EDEEF7", "#0B0C14"},
+	{"light", "#4161FB", "#5F6168", "#83919E", "#1A7F37", "#CF222E", "#B35900", "#0E7490", "#1B1F24", "#FCFBFD"},
 	{"monokai", "#BED293", "#AAA89A", "#686855", "#B2CB84", "#F2777A", "#DDB182", "#8FC6D4", "#F8F8F2", "#272822"},
 	{"ocean", "#8ABDE0", "#9CAFC1", "#526B80", "#86C6B0", "#E06C75", "#DFC08A", "#9FD3D8", "#DCE6EE", "#0F1C28"},
 	{"nord", "#88C0D0", "#8F9BB3", "#4C566A", "#A3BE8C", "#BF616A", "#EBCB8B", "#81A1C1", "#E5E9F0", "#2E3440"},
@@ -35,8 +74,8 @@ var themes = []theme{
 
 var (
 	// Blue and violet sampled from the CULTUREYES logo.
-	brandBlue                       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#2982FB"))
-	brandViolet                     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#7D39FA"))
+	brandBlue                       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#1494FA"))
+	brandViolet                     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#8531FC"))
 	colAccent, colFaint, colWarning lipgloss.Color
 	accent, colDim                  lipgloss.Color
 	colText, colBack                lipgloss.Color

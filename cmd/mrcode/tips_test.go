@@ -5,21 +5,22 @@ import (
 	"testing"
 )
 
-// A tip shows once, only while its helper is off, turns nothing on, and the
-// owner can hide all of them.
-func TestTipsShowOnceAndTurnNothingOn(t *testing.T) {
+// A tip shows each time its moment comes, only while its helper is off, under
+// the work and never in the chat; it turns nothing on, and the owner can hide
+// all of them.
+func TestTipsFitTheMomentAndTurnNothingOn(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("APPDATA", home)
-	defer func() { tips.seen, tips.loaded, tipsOn = nil, false, true }()
+	defer func() { tips.seen, tips.loaded, tipsOn = nil, false, true; shownTip.Store("") }()
 	tips.seen, tips.loaded, tipsOn = nil, false, true
 	defer func(e, c, v bool) { editErrors, commitTasks, vimTyping = e, c, v }(editErrors, commitTasks, vimTyping)
 	editErrors, commitTasks, vimTyping = false, false, false
 
 	first := tipFor("edit")
-	if !strings.Contains(first, "Errors after edits") || tipFor("edit") != "" {
-		t.Fatalf("not once: %q", first)
+	if !strings.Contains(first, "Errors after edits") || tipFor("edit") != first {
+		t.Fatalf("the tip did not come again when its moment came again: %q", first)
 	}
 	if editErrors {
 		t.Fatal("a tip turned its helper on")
@@ -28,14 +29,36 @@ func TestTipsShowOnceAndTurnNothingOn(t *testing.T) {
 	if tipFor("proven") != "" {
 		t.Fatal("a tip for a helper already on")
 	}
-	// Seen tips stay seen in a new window.
-	tips.seen, tips.loaded = nil, false
-	if tipFor("edit") != "" {
-		t.Fatal("a seen tip came back")
+
+	m := testModel()
+	m.width, m.height = 100, 30
+	m.tipNow("edit")
+	if strings.Contains(m.transcript, "Errors after edits") {
+		t.Fatal("a tip went into the chat")
 	}
+	m.busy = true
+	if !strings.Contains(m.View(), "Errors after edits") {
+		t.Fatal("the tip is not under the work while Mr. Code works")
+	}
+	m.busy = false
+	if strings.Contains(m.View(), "Errors after edits") {
+		t.Fatal("the tip stayed when Mr. Code was not working")
+	}
+
 	setTips(false)
 	tips.seen, tips.loaded = nil, false
 	if tipFor("draft") != "" || tipsOn {
 		t.Fatal("tips were hidden but showed")
+	}
+}
+
+// A tip belongs to its turn: when the turn ends it is gone, so a tip about a
+// helper the owner just turned on does not stay under every later turn.
+func TestATipEndsWithItsTurn(t *testing.T) {
+	m := testModel()
+	shownTip.Store("Tip: a helper")
+	m.Update(turnDoneMsg{})
+	if currentTip() != "" {
+		t.Fatalf("the tip stayed after its turn: %q", currentTip())
 	}
 }
