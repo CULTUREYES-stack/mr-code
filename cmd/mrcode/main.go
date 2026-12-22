@@ -1378,6 +1378,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case remoteLinkMsg:
 		m.remoteShowLink(msg)
 		return m, nil
+	case remoteStartedMsg:
+		return m, m.remoteStarted(msg)
 	case remoteAnswerMsg:
 		return m, m.remoteApplyAnswer(msg)
 	case remoteMessageMsg:

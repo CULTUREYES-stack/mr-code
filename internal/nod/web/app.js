@@ -1932,6 +1932,7 @@
       state.lastSeen = Date.now();
       var snap;
       try { snap = JSON.parse(ev.data); } catch (e) { return; }
+      if (snap && snap.type === 'beat') return; // the link is alive; nothing changed
       applySnapshot(snap);
     };
 

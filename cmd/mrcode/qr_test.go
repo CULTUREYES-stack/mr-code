@@ -504,7 +504,7 @@ func TestRemoteCardQRIsAddressOnly(t *testing.T) {
 		}
 		if has {
 			pairingLines++
-			if !strings.HasPrefix(line, "Pairing code: "+code+"   (works once, expires in 10 minutes)") {
+			if !strings.HasPrefix(line, "Code: "+code+" · works once, 10 minutes") {
 				t.Fatalf("the code appears on an unexpected line: %q", line)
 			}
 		}
@@ -527,26 +527,18 @@ func TestT1States(t *testing.T) {
 			t.Fatalf("title = %q", title)
 		}
 		lines := t1Lines(body)
-		wantStart := []string{
-			"Your Mr. Code session on your phone. Keep Mr. Code open on this computer.",
-			"",
-			"Scan this with your phone camera:",
-			qrSentinel,
-		}
+		wantStart := []string{"Scan with your phone camera:", qrSentinel}
 		for i, want := range wantStart {
 			if i >= len(lines) || lines[i] != want {
 				t.Fatalf("line %d = %q, want %q", i, lines[i], want)
 			}
 		}
 		order := []string{
-			"Your Mr. Code session on your phone. Keep Mr. Code open on this computer.",
-			"Scan this with your phone camera:",
+			"Scan with your phone camera:",
 			qrSentinel,
-			"Or type it: https://mac.tail.ts.net",
-			"Pairing code: 123456   (works once, expires in 10 minutes)",
-			"Best: add the page to your Home Screen first (iPhone: Share → Add to Home Screen;",
-			"Android: ⋮ → Add to Home screen), open it from there and type the code. It stays paired.",
-			"Only your paired phones can see or answer. Stop it with /remote-control off.",
+			"Or open: https://mac.tail.ts.net",
+			"Code: 123456 · works once, 10 minutes",
+			"Add the page to your Home Screen, then type the code there.",
 		}
 		at := 0
 		for _, want := range order {
@@ -562,23 +554,6 @@ func TestT1States(t *testing.T) {
 			if !found {
 				t.Fatalf("missing %q in order (after line %d):\n%s", want, at, body)
 			}
-		}
-	})
-
-	t.Run("linked", func(t *testing.T) {
-		title, body := remoteCard(remoteLink{URL: "https://mac.tail.ts.net", Paired: true, Mode: "ready"}, local, 100)
-		if title != "Nod · phone linked" {
-			t.Fatalf("title = %q", title)
-		}
-		lines := t1Lines(body)
-		if lines[0] != "This window is on your phone now: tap ☰ there to switch sessions." || lines[2] != "Address: https://mac.tail.ts.net" || strings.Contains(body, qrSentinel) {
-			t.Fatalf("linked card head = %q, want the joined line and the address, no QR", lines[:min(3, len(lines))])
-		}
-		if lines[len(lines)-2] != "" || lines[len(lines)-1] != "Take this window off: /remote-control off · Forget every phone: /remote-control unlink" {
-			t.Fatalf("linked card tail = %q", lines[max(0, len(lines)-2):])
-		}
-		if strings.Contains(body, "Pairing code") {
-			t.Fatalf("linked card shows a pairing code:\n%s", body)
 		}
 	})
 
@@ -684,18 +659,12 @@ func TestT1States(t *testing.T) {
 			}
 		}
 		want := []string{
-			"Your Mr. Code session on your phone. Keep Mr. Code open on this computer.",
-			"",
-			"Scan this with your phone camera:",
+			"Scan with your phone camera:",
 			"Terminal too narrow for the QR — widen the window and type /remote-control again.",
 			"",
-			"Or type it: https://mac.tail.ts.net",
-			"Pairing code: 123456   (works once, expires in 10 minutes)",
-			"",
-			"Best: add the page to your Home Screen first (iPhone: Share → Add to Home Screen;",
-			"Android: ⋮ → Add to Home screen), open it from there and type the code. It stays paired.",
-			"",
-			"Only your paired phones can see or answer. Stop it with /remote-control off.",
+			"Or open: https://mac.tail.ts.net",
+			"Code: 123456 · works once, 10 minutes",
+			"Add the page to your Home Screen, then type the code there.",
 		}
 		if len(lines) != len(want) {
 			t.Fatalf("too-narrow card lines = %q, want %q", lines, want)
@@ -704,10 +673,6 @@ func TestT1States(t *testing.T) {
 			if lines[i] != want[i] {
 				t.Fatalf("line %d = %q, want %q", i, lines[i], want[i])
 			}
-		}
-		_, linked := remoteCard(remoteLink{URL: "https://mac.tail.ts.net", Paired: true, Mode: "ready"}, local, 0)
-		if strings.Contains(linked, "too narrow") || strings.Contains(linked, qrSentinel) {
-			t.Fatalf("a linked card needs no QR, so never a too-narrow line:\n%s", linked)
 		}
 	})
 }

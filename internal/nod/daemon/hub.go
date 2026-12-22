@@ -154,9 +154,14 @@ func (h *hub) serve(c *websocket.Conn, hash string, build func() Snapshot) {
 			}
 		case <-ticker.C:
 			// Ping waits for the pong; on failure the link has been silent
-			// for at least one heartbeat and is treated as dead.
+			// for at least one heartbeat and is treated as dead. The page
+			// cannot see pings, so a small beat tells it the link is alive
+			// while the session is quiet.
 			pctx, cancel := context.WithTimeout(rctx, pongWait)
 			err := c.Ping(pctx)
+			if err == nil {
+				err = wsjson.Write(pctx, c, map[string]string{"type": "beat"})
+			}
 			cancel()
 			if err != nil {
 				c.CloseNow()

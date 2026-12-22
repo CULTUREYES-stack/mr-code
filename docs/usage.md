@@ -178,7 +178,8 @@ A phone keeps the Home Screen app's sign-in apart from the browser's, so pair fr
 - Type `/remote-control` in every Mr. Code window you want on the phone. Each one shows as its own session.
 - On the phone, tap the project name at the top to see the sessions and switch. A dot there means another session is waiting for you.
 - Messages and answers go only to the session on screen.
-- Every `/remote-control` shows a fresh pairing code, so another phone (or the Home Screen app) can pair while the paired ones stay paired.
+- Once a phone is paired, `/remote-control` in another window joins it quietly: one line in the footer, no card and no code. The phone link's own cards never show in the phone's chat.
+- To pair another phone, `/remote-control unlink`, then `/remote-control` shows a new code.
 
 ### What the phone needs
 

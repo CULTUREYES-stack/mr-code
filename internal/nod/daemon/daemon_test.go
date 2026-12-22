@@ -1493,3 +1493,22 @@ func TestMessageCarriesAPicture(t *testing.T) {
 		t.Fatalf("broken picture: status=%d, want 400", status)
 	}
 }
+
+// A quiet session still tells the phone, in a message the page can read,
+// that the link is alive: the page counts only messages, not pings, and
+// would otherwise drop and reopen a working link every 30 seconds.
+func TestQuietLinkSendsABeat(t *testing.T) {
+	_, srv, token, _ := pairedDaemonWith(t, &Options{Heartbeat: 100 * time.Millisecond})
+	p := dialPhone(t, srv, token)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for {
+		var msg map[string]any
+		if err := wsjson.Read(ctx, p.conn, &msg); err != nil {
+			t.Fatalf("no beat on a quiet link: %v", err)
+		}
+		if msg["type"] == "beat" {
+			return
+		}
+	}
+}

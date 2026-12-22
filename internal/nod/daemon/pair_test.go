@@ -115,7 +115,12 @@ func TestPairIssuingNewCodeInvalidatesOld(t *testing.T) {
 // cookie value obtained through the real HTTP pairing endpoint.
 func pairedDaemon(t *testing.T) (*Daemon, *httptest.Server, string, string) {
 	t.Helper()
-	d := startTestDaemon(t, nil)
+	return pairedDaemonWith(t, nil)
+}
+
+func pairedDaemonWith(t *testing.T, opt *Options) (*Daemon, *httptest.Server, string, string) {
+	t.Helper()
+	d := startTestDaemon(t, opt)
 	code, err := d.PairManager().Issue()
 	if err != nil {
 		t.Fatalf("Issue: %v", err)

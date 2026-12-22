@@ -227,8 +227,10 @@ type remote struct {
 	mirrored        bool
 	// wanted: /remote-control turned the link on and neither off nor unlink
 	// turned it off, so a dropped link is joined again by itself.
-	wanted         bool
-	retries        int
+	wanted  bool
+	retries int
+	// starting: /remote-control is connecting in the background.
+	starting       bool
 	expectUnlinked bool
 }
 
@@ -481,6 +483,9 @@ func (m *model) remoteBlocksPayload() remoteBlocks {
 	blocks := make([]remoteBlock, 0, len(m.blocks)-start)
 	for i := start; i < len(m.blocks); i++ {
 		b := m.blocks[i]
+		if b.kind == "notice" && strings.HasPrefix(ansi.Strip(b.title), "Nod") {
+			continue // the phone link's own cards stay in the terminal
+		}
 		blocks = append(blocks, remoteBlock{
 			Kind:      b.kind,
 			Title:     ansi.Strip(b.title),
@@ -789,13 +794,52 @@ func (m *model) remoteStart() tea.Cmd {
 	}
 	r := m.remote
 	if !r.connected() {
-		c, tok, reason := remoteConnect(sock, dir)
-		if c == nil {
-			m.remoteFailed(reason)
+		// Stopping an older link, starting one and dialing it take seconds:
+		// they run beside the work, never in the screen's loop.
+		if r.starting {
 			return nil
 		}
-		r.attach(c, tok)
+		r.starting = true
+		return func() tea.Msg {
+			c, tok, reason := remoteConnect(sock, dir)
+			return remoteStartedMsg{conn: c, token: tok, reason: reason}
+		}
 	}
+	return m.remoteAskLink()
+}
+
+// remoteStartedMsg: the background start of /remote-control finished.
+type remoteStartedMsg struct {
+	conn   net.Conn
+	token  string
+	reason string
+}
+
+// remoteStarted takes the connection /remote-control made in the background.
+func (m *model) remoteStarted(msg remoteStartedMsg) tea.Cmd {
+	r := m.remote
+	if r == nil {
+		if msg.conn != nil {
+			_ = msg.conn.Close()
+		}
+		return nil
+	}
+	r.starting = false
+	if msg.conn == nil {
+		m.remoteFailed(msg.reason)
+		return nil
+	}
+	if r.connected() {
+		_ = msg.conn.Close()
+	} else {
+		r.attach(msg.conn, msg.token)
+	}
+	return m.remoteAskLink()
+}
+
+// remoteAskLink says hello and asks the daemon for the phone link card.
+func (m *model) remoteAskLink() tea.Cmd {
+	r := m.remote
 	r.wanted, r.retries = true, 0
 	m.remoteHello()
 	// Drop any stale reply before asking for a fresh link.
@@ -889,6 +933,11 @@ func (m *model) remoteShowLink(msg remoteLinkMsg) {
 	if width <= 0 {
 		width = 80
 	}
+	if msg.link.Paired && msg.link.URL != "" && msg.link.Mode != "missing" && msg.link.Mode != "funnel_failed" {
+		// Already paired: one passing line in the footer, nothing in the chat.
+		m.status = "On your phone · /remote-control off"
+		return
+	}
 	title, body := remoteCard(msg.link, remoteLocalURL(nodStateDir()), width)
 	m.addBlock("notice", title, body)
 }
@@ -951,9 +1000,9 @@ func localPort(local string) string {
 	return strconv.Itoa(remoteDefaultPort)
 }
 
-// remoteCard is the T1 guide card: what Nod is, a QR for the phone camera,
-// the address and the pairing code, the home-screen steps, or — when the
-// phone cannot reach this computer yet — the one next step to fix it. width
+// remoteCard is the first-pairing card: a QR for the phone camera, the
+// address and the pairing code, or — when the phone cannot reach this
+// computer yet — the one next step to fix it. A paired phone gets no card. width
 // is the terminal width; the QR is left out when it does not fit.
 func remoteCard(link remoteLink, local string, width int) (string, string) {
 	if width <= 0 {
@@ -1002,23 +1051,9 @@ func remoteCard(link remoteLink, local string, width int) (string, string) {
 		return "Nod · phone remote needs Funnel on", strings.Join(lines, "\n")
 	}
 
-	if link.Paired {
-		// A phone is already paired: this window just joins it, so no QR.
-		lines := []string{"This window is on your phone now: tap ☰ there to switch sessions.", "", "Address: " + accentBold.Render(url), ""}
-		if link.Code != "" {
-			lines = append(lines, "Another phone, or the Home Screen app: open the address and type "+accentBold.Render(link.Code)+"   (works once, expires in 10 minutes)")
-		}
-		lines = append(lines, "Take this window off: /remote-control off · Forget every phone: /remote-control unlink")
-		return "Nod · phone linked", strings.Join(lines, "\n")
-	}
-
 	qrl, ok := qrBlock(url, width)
 
-	lines := []string{
-		"Your Mr. Code session on your phone. Keep Mr. Code open on this computer.",
-		"",
-		"Scan this with your phone camera:",
-	}
+	lines := []string{"Scan with your phone camera:"}
 	if ok {
 		lines = append(lines, qrSentinel)
 		lines = append(lines, qrl...)
@@ -1027,13 +1062,9 @@ func remoteCard(link remoteLink, local string, width int) (string, string) {
 	}
 	lines = append(lines,
 		"",
-		"Or type it: "+accentBold.Render(url),
-		"Pairing code: "+accentBold.Render(link.Code)+"   (works once, expires in 10 minutes)",
-		"",
-		"Best: add the page to your Home Screen first (iPhone: Share → Add to Home Screen;",
-		"Android: ⋮ → Add to Home screen), open it from there and type the code. It stays paired.",
-		"",
-		"Only your paired phones can see or answer. Stop it with /remote-control off.",
+		"Or open: "+accentBold.Render(url),
+		"Code: "+accentBold.Render(link.Code)+" · works once, 10 minutes",
+		"Add the page to your Home Screen, then type the code there.",
 	)
 	return "Nod · phone remote is on", strings.Join(lines, "\n")
 }

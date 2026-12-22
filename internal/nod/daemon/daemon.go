@@ -22,7 +22,7 @@ import (
 
 const (
 	// Version is the nod daemon version.
-	Version = "0.2.4"
+	Version = "0.2.5"
 	// Proto is the bridge protocol a daemon speaks, sent in its pong. 2 is
 	// the first with several sessions and phones; a daemon that answers
 	// without it (older) is replaced by a newer Mr. Code.

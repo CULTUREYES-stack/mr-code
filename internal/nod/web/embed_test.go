@@ -455,7 +455,7 @@ func TestSessionMarkupAndStyles(t *testing.T) {
 	}
 	// Mr. Code's header and footer are facts the page draws its own way, the
 	// clock counts on the phone, and Review sends /plan review.
-	for _, want := range []string{"function renderFacts(f)", "snap.facts", "facts.planWaiting", "'/plan review'", "'data-since'", "factsTable(ask.table)", "'data-command'"} {
+	for _, want := range []string{"function renderFacts(f)", "snap.facts", "facts.planWaiting", "'/plan review'", "'data-since'", "factsTable(ask.table)", "snap.type === 'beat'", "'data-command'"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}

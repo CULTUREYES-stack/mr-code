@@ -185,6 +185,22 @@ func (f *fakeNod) waitSent(typ string, n int) []map[string]any {
 	}
 }
 
+// settled waits until no new line has come for a moment and returns how
+// many lines of typ came, so a test counts from where connecting ended.
+func (f *fakeNod) settled(typ string) int {
+	f.t.Helper()
+	n := -1
+	for i := 0; i < 100; i++ {
+		time.Sleep(20 * time.Millisecond)
+		if now := len(f.typesSnapshot()); now == n {
+			break
+		} else {
+			n = now
+		}
+	}
+	return len(f.sent(typ))
+}
+
 func (f *fakeNod) typesSnapshot() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -219,8 +235,16 @@ func connectRemote(t *testing.T, link map[string]any) *remoteHarness {
 	if cmd == nil {
 		t.Fatalf("handleRemote returned no command: %+v", h.m.blocks[len(h.m.blocks)-1])
 	}
-	h.deliver(cmd())
+	h.run(cmd)
 	return h
+}
+
+// run carries a command and the commands its answers return through
+// Update, as the Bubble Tea loop would.
+func (h *remoteHarness) run(cmd tea.Cmd) {
+	for i := 0; cmd != nil && i < 4; i++ {
+		_, cmd = h.m.Update(cmd())
+	}
 }
 
 // deliver runs one message through Update the way the Bubble Tea loop would.
@@ -918,11 +942,7 @@ func TestRemoteT1CardWords(t *testing.T) {
 	if qi < 0 {
 		t.Fatalf("first-time card has no QR block at width 100:\n%s", body)
 	}
-	wantHead := []string{
-		"Your Mr. Code session on your phone. Keep Mr. Code open on this computer.",
-		"",
-		"Scan this with your phone camera:",
-	}
+	wantHead := []string{"Scan with your phone camera:"}
 	for i, want := range wantHead {
 		if i >= len(lines) || lines[i] != want {
 			t.Fatalf("line %d = %q, want %q:\n%s", i, lines[i], want, body)
@@ -942,13 +962,9 @@ func TestRemoteT1CardWords(t *testing.T) {
 	rest := qrRows[nQR:]
 	wantRest := []string{
 		"",
-		"Or type it: https://machine.tailnet.ts.net",
-		"Pairing code: 482913   (works once, expires in 10 minutes)",
-		"",
-		"Best: add the page to your Home Screen first (iPhone: Share → Add to Home Screen;",
-		"Android: ⋮ → Add to Home screen), open it from there and type the code. It stays paired.",
-		"",
-		"Only your paired phones can see or answer. Stop it with /remote-control off.",
+		"Or open: https://machine.tailnet.ts.net",
+		"Code: 482913 · works once, 10 minutes",
+		"Add the page to your Home Screen, then type the code there.",
 	}
 	if len(rest) != len(wantRest) {
 		t.Fatalf("after the QR block there are %d lines, want %d:\n%s", len(rest), len(wantRest), body)
@@ -970,29 +986,8 @@ func TestRemoteT1CardWords(t *testing.T) {
 	if ansi.Strip(colored) == colored {
 		t.Fatalf("the card has no colour at all; the address and code should be accent bold")
 	}
-	if !strings.Contains(strings.Split(ansi.Strip(colored), "\n")[0], "Your Mr. Code session on your phone.") {
+	if !strings.Contains(strings.Split(ansi.Strip(colored), "\n")[0], "Scan with your phone camera:") {
 		t.Fatalf("coloured card does not start with the plain first line")
-	}
-
-	// Already paired: this window joins the phone; no QR, the address, and
-	// how to take it off or forget the phones.
-	title, body = remoteCard(remoteLink{URL: "https://machine.tailnet.ts.net", Paired: true, Mode: "ready"}, "http://127.0.0.1:8790", 100)
-	if title != "Nod · phone linked" {
-		t.Fatalf("linked title = %q", title)
-	}
-	lines = t1Lines(body)
-	want := []string{
-		"This window is on your phone now: tap ☰ there to switch sessions.",
-		"",
-		"Address: https://machine.tailnet.ts.net",
-		"",
-		"Take this window off: /remote-control off · Forget every phone: /remote-control unlink",
-	}
-	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("linked card = %q, want %q", lines, want)
-	}
-	if strings.Contains(ansi.Strip(body), "Pairing code") {
-		t.Fatalf("linked card shows a pairing code:\n%s", body)
 	}
 
 	// Tailscale missing: the plain steps, the loopback address, no QR and no
@@ -1062,13 +1057,10 @@ func TestRemoteControlStartPrintsT1FromDaemon(t *testing.T) {
 	}
 	text := ansi.Strip(b.body)
 	for _, want := range []string{
-		"Your Mr. Code session on your phone. Keep Mr. Code open on this computer.",
-		"Scan this with your phone camera:",
-		"Or type it: https://machine.tailnet.ts.net",
-		"Pairing code: 482913   (works once, expires in 10 minutes)",
-		"Best: add the page to your Home Screen first (iPhone: Share → Add to Home Screen;",
-		"Android: ⋮ → Add to Home screen), open it from there and type the code. It stays paired.",
-		"Only your paired phones can see or answer. Stop it with /remote-control off.",
+		"Scan with your phone camera:",
+		"Or open: https://machine.tailnet.ts.net",
+		"Code: 482913 · works once, 10 minutes",
+		"Add the page to your Home Screen, then type the code there.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("T1 body lacks %q:\n%s", want, text)
@@ -1092,16 +1084,21 @@ func TestRemoteControlStartPrintsT1FromDaemon(t *testing.T) {
 		t.Fatalf("line order = %v, want hello before ensure-link", types)
 	}
 
-	// Typing /remote-control again while linked prints the linked card.
+	// Typing /remote-control again once paired writes nothing in the chat:
+	// one passing line in the footer, and no code.
 	link := h.nod.link
 	link["paired"] = true
-	link["code"] = ""
+	before := len(h.m.blocks)
 	cmd := h.m.handleRemote("/remote-control")
 	h.deliver(cmd())
-	b, ok = findBlock(h.m, "Nod · phone linked")
-	linked := ansi.Strip(b.body)
-	if !ok || !strings.Contains(linked, "Address: https://machine.tailnet.ts.net") || !strings.Contains(linked, "Take this window off: /remote-control off · Forget every phone: /remote-control unlink") || strings.Contains(linked, qrSentinel) {
-		t.Fatalf("linked card = %+v ok=%v", b, ok)
+	if len(h.m.blocks) != before || h.m.status != "On your phone · /remote-control off" {
+		t.Fatalf("paired: blocks %d→%d, status %q", before, len(h.m.blocks), h.m.status)
+	}
+	// The phone's chat never carries the link's own cards.
+	for _, b := range h.m.remoteBlocksPayload().Blocks {
+		if strings.HasPrefix(b.Title, "Nod") {
+			t.Fatalf("the phone chat carries %q", b.Title)
+		}
 	}
 }
 
@@ -1213,7 +1210,13 @@ func TestRemoteControlCompanionFailedIsOneLine(t *testing.T) {
 	m.remote = &remote{m: m, linkCh: make(chan remoteLink, 1)}
 	before := len(m.blocks)
 	cmd := m.handleRemote("/remote-control")
-	if cmd != nil {
+	if cmd == nil {
+		t.Fatal("the start did not run beside the work")
+	}
+	if len(m.blocks) != before {
+		t.Fatal("the start wrote before it knew the outcome")
+	}
+	if _, next := m.Update(cmd()); next != nil {
 		t.Fatal("a failed start returned a command")
 	}
 	if len(m.blocks) != before+1 {
@@ -1237,21 +1240,20 @@ func TestRemoteControlCompanionFailedIsOneLine(t *testing.T) {
 
 func TestRemoteMirrorsBlocksAndStatus(t *testing.T) {
 	h := connectRemote(t, linkFor(t, testLinkReply))
-	// Drain the initial blocks/status sent on connect.
-	h.nod.waitSent("blocks", 1)
-	h.nod.waitSent("status", 1)
+	// Count from the blocks and status sent while connecting.
+	b0, s0 := h.nod.settled("blocks"), h.nod.settled("status")
 
 	// Streaming reply: marked streaming while it is the last block.
 	h.m.busy = true
 	h.m.status = "Writing · Esc cancels"
 	h.m.Update(streamMsg{kind: "text", text: "Hello from Mr. Code"})
-	blocks := h.nod.waitSent("blocks", 2)
+	blocks := h.nod.waitSent("blocks", b0+1)
 	last := blocks[len(blocks)-1]["blocks"].([]any)
 	top := last[len(last)-1].(map[string]any)
 	if top["kind"] != "assistant" || top["body"] != "Hello from Mr. Code" || top["streaming"] != true {
 		t.Fatalf("streaming block = %v", top)
 	}
-	statuses := h.nod.waitSent("status", 2)
+	statuses := h.nod.waitSent("status", s0+1)
 	st := statuses[len(statuses)-1]
 	if st["busy"] != true || st["status"] != "Writing · Esc cancels" {
 		t.Fatalf("status = %v", st)
@@ -1260,7 +1262,7 @@ func TestRemoteMirrorsBlocksAndStatus(t *testing.T) {
 	// ANSI is stripped from block text (the next Update mirrors the change).
 	h.m.addBlock("notice", "Notice", "\x1b[31mred text\x1b[0m")
 	h.m.Update(tea.BlurMsg{})
-	blocks = h.nod.waitSent("blocks", 3)
+	blocks = h.nod.waitSent("blocks", b0+2)
 	all := blocks[len(blocks)-1]["blocks"].([]any)
 	b := all[len(all)-1].(map[string]any)
 	if strings.Contains(b["body"].(string), "\x1b") || b["body"] != "red text" {
@@ -1272,7 +1274,7 @@ func TestRemoteMirrorsBlocksAndStatus(t *testing.T) {
 		h.m.blocks = append(h.m.blocks, transcriptBlock{kind: "assistant", title: "Mr. Code", body: strings.Repeat("x", 9000)})
 	}
 	h.m.Update(tea.BlurMsg{})
-	blocks = h.nod.waitSent("blocks", 4)
+	blocks = h.nod.waitSent("blocks", b0+3)
 	got := blocks[len(blocks)-1]["blocks"].([]any)
 	if len(got) != 200 {
 		t.Fatalf("mirrored %d blocks, want 200", len(got))
@@ -1294,6 +1296,7 @@ func TestRemoteMirrorsBlocksAndStatus(t *testing.T) {
 
 func TestRemoteMirrorsTaskAndBoard(t *testing.T) {
 	h := connectRemote(t, linkFor(t, testLinkReply))
+	s0 := h.nod.settled("status")
 	h.m.blueprintLocked = true
 	h.m.board = taskBoard{
 		Total:    3,
@@ -1308,7 +1311,7 @@ func TestRemoteMirrorsTaskAndBoard(t *testing.T) {
 		},
 	}
 	h.m.Update(streamMsg{kind: "result"})
-	statuses := h.nod.waitSent("status", 2)
+	statuses := h.nod.waitSent("status", s0+1)
 	st := statuses[len(statuses)-1]
 	task := st["task"].(map[string]any)
 	if task["n"].(float64) != 3 || task["title"] != "Build pairing" || task["total"].(float64) != 3 {
@@ -1437,5 +1440,43 @@ func TestRemoteOffDoesNotRejoin(t *testing.T) {
 	h.m.handleRemote("/remote-control off")
 	if cmd := h.m.remoteLost(); cmd != nil {
 		t.Fatal("a link turned off was joined again")
+	}
+}
+
+// /remote-control typed while Mr. Code is working runs at once beside the
+// work: the turn is not stopped, nothing is queued for the model, and the
+// phone card shows.
+func TestRemoteControlDuringWorkKeepsTheWorkGoing(t *testing.T) {
+	nod := newFakeNod(t, linkFor(t, testLinkReply))
+	t.Setenv("NOD_DIR", nod.dir)
+	h := &remoteHarness{m: newBridgeModel(t), nod: nod, inbox: make(chan tea.Msg, 64)}
+	h.remote = &remote{m: h.m, linkCh: make(chan remoteLink, 1)}
+	h.remote.onMsg = func(msg tea.Msg) {
+		select {
+		case h.inbox <- msg:
+		default:
+		}
+	}
+	h.m.remote = h.remote
+	stopped := false
+	h.m.busy = true
+	h.m.cancelTurn = func() { stopped = true }
+	h.m.input.SetValue("/remote-control")
+	_, cmd := h.m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("/remote-control during work started nothing")
+	}
+	if h.remote.connected() {
+		t.Fatal("the link was dialed in the screen's loop, not beside the work")
+	}
+	h.run(cmd)
+	if stopped || !h.m.busy {
+		t.Fatalf("the work was interrupted: stopped=%v busy=%v", stopped, h.m.busy)
+	}
+	if len(h.m.waiting) != 0 {
+		t.Fatalf("the command was queued for the model: %v", h.m.waiting)
+	}
+	if _, ok := findBlock(h.m, "Nod · phone remote is on"); !ok {
+		t.Fatalf("no phone card: %v", h.m.blocks)
 	}
 }

@@ -711,14 +711,6 @@ func TestRemoteSecretAskCarriesNameOnly(t *testing.T) {
 	}
 }
 
-func TestLinkedCardOffersACodeForAnotherPhone(t *testing.T) {
-	_, body := remoteCard(remoteLink{URL: "https://m.ts.net", Code: "123456", Paired: true, Mode: "ready"}, "http://127.0.0.1:8790", 100)
-	plain := ansi.Strip(body)
-	if !strings.Contains(plain, "Another phone, or the Home Screen app: open the address and type 123456") {
-		t.Fatalf("linked card gives no way to pair one more phone:\n%s", plain)
-	}
-}
-
 func TestRemoteToolOutputKeepsItsEnd(t *testing.T) {
 	long := strings.Repeat("ok line\n", 3000) + "FAIL: the error at the end"
 	got := remoteBody("tool", long)
