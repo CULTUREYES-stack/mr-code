@@ -608,13 +608,14 @@ func TestEnsureLinkWithTailscaleReturnsURLAndSavesIt(t *testing.T) {
 		t.Fatalf("pair with ensure-link code = %d, want 200", resp.StatusCode)
 	}
 
-	// Once paired, ensure-link says so and issues no new code.
+	// Once paired, ensure-link says so and still gives a fresh code, so
+	// one more phone can pair.
 	second := ensureLink(t, d)
 	if !second.Paired {
 		t.Fatalf("second ensure-link paired = false, want true")
 	}
-	if second.Code != "" {
-		t.Fatalf("second ensure-link issued a code %q while paired", second.Code)
+	if second.Code == "" {
+		t.Fatalf("second ensure-link gave no code while paired")
 	}
 	if second.URL != "https://mac.tail9999.ts.net" || second.Mode != "ready" || second.Reason != "" {
 		t.Fatalf("second ensure-link = %+v, want the same https url, mode ready and no reason", second)
@@ -775,8 +776,8 @@ func TestUnlinkOverSocketClearsPairingAndClosesPhone(t *testing.T) {
 	}
 
 	// state.json no longer holds a token hash; the phone's cookie now 401s.
-	if d.Store().Paired() || d.Store().StateCopy().TokenHash != "" {
-		t.Fatalf("unlink left pairing in the store: %+v", d.Store().StateCopy())
+	if d.Store().Paired() {
+		t.Fatalf("unlink left pairing in the store")
 	}
 	raw, err := os.ReadFile(d.Store().StatePath())
 	if err != nil {

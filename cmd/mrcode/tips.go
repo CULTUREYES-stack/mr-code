@@ -141,3 +141,17 @@ func (m *model) tipLater(moment string) {
 		shownTip.Store(text)
 	}
 }
+
+// tipLine draws a tip as the chat draws one: "Tip" in the tip colour, the
+// command it names in the accent, the rest quiet.
+func tipLine(tip string) string {
+	words := strings.Split(strings.TrimPrefix(tip, "Tip: "), " ")
+	for i, w := range words {
+		if strings.HasPrefix(w, "/") && len(w) > 1 {
+			words[i] = accentStyle.Render(w)
+		} else {
+			words[i] = mutedStyle.Render(w)
+		}
+	}
+	return mutedStyle.Render("  ⎿ ") + toolStyle.Render("Tip") + mutedStyle.Render(": ") + strings.Join(words, mutedStyle.Render(" "))
+}

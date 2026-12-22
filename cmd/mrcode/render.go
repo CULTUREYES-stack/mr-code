@@ -458,7 +458,7 @@ func (m *model) panel() string {
 		above = append(above, warningStyle.Render(ansi.Truncate(line, width, "…")))
 	}
 	if tip := currentTip(); m.busy && tip != "" {
-		above = append(above, mutedStyle.Render(ansi.Truncate("  ⎿ "+tip, width, "…")))
+		above = append(above, ansi.Truncate(tipLine(tip), width, "…"))
 	}
 	if len(m.queued) > 0 {
 		queue := fmt.Sprintf("  %d queued", len(m.queued))
@@ -479,14 +479,7 @@ func (m *model) panel() string {
 	var body string
 	switch {
 	case m.connectionStep > 0:
-		labels := [3]string{"API base URL (paste a URL or use the suggested one)", "Model ID (optional before browsing)", "API key (Enter uses an available key)"}
-		if help, ok := cloudHelp[m.connectionKind]; ok {
-			labels[0] = help.label
-			if m.connectionKind == "azure" {
-				labels[1] = "Deployment name"
-			}
-		}
-		body = accentStyle.Render(labels[m.connectionStep-1]) + "\n" + m.connectionInput.View() + "\n" + dimStyle.Render("Enter continues · Esc cancels")
+		body = accentStyle.Render(m.connectLabel()) + "\n" + m.connectionInput.View() + "\n" + dimStyle.Render("Enter continues · Esc cancels")
 		if m.connectionStep == 3 && m.connectionDraft.BaseURL == openRouterURL {
 			body += "\n" + dimStyle.Render("Ctrl+B: where to create an OpenRouter key")
 		}
@@ -1099,4 +1092,16 @@ func markKnown(text string) string {
 	}
 	text = out.String()
 	return amount.ReplaceAllStringFunc(text, func(found string) string { return successStyle.Render(found) })
+}
+
+// connectLabel names what the current connect step asks for.
+func (m *model) connectLabel() string {
+	labels := [3]string{"API base URL (paste a URL or use the suggested one)", "Model ID (optional before browsing)", "API key (Enter uses an available key)"}
+	if help, ok := cloudHelp[m.connectionKind]; ok {
+		labels[0] = help.label
+		if m.connectionKind == "azure" {
+			labels[1] = "Deployment name"
+		}
+	}
+	return labels[min(max(m.connectionStep, 1), 3)-1]
 }

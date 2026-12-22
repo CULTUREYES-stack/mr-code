@@ -47,6 +47,8 @@ What you approve stays with every step until the work closes. `/plan study` and 
 
 A fix or an edit to something that already works goes straight to a plan. Mr. Code finds the cause first (it reproduces the bug, reads the error or the log), then sends a plan of one to three tasks that touch only those files. Each check proves the fix and that the project's own tests still pass, and when you meet the change, the last task walks only that part as a user. The card says **No study, no design** with the reason; you can answer **No, study and design it with me first**. For something new, or more than three tasks, Mr. Code asks you before it skips them. To skip them yourself, say so or type `/plan skip`.
 
+`/plan cancel` throws away what is not approved yet: the drafted plan, a study or design waiting for your yes, and the study and design approved for a plan that never came. Mr. Code is told, so it does not go back to them. A plan already open stays; `/unlock` files it unfinished.
+
 ### Answering a plan
 
 When a plan is drafted, its card opens under the reply and says which folder it is built in. Start typing to leave it and answer in your own words; **Plan ready** above the prompt or in the footer, or `/plan review`, opens it again. PgUp and PgDn move through it. Then pick an answer:
@@ -159,13 +161,24 @@ Your Mr. Code session on your phone. The computer stays on with Mr. Code open; t
 
 ### Turn it on
 
-Type `/remote-control` in Mr. Code. It shows what it is, a QR code to scan, the address, and a 6-digit pairing code (works once, expires in 10 minutes). Scan the QR with your phone camera, or type the address, then type the pairing code.
+Type `/remote-control` in Mr. Code. It shows a QR code to scan, the address, and a 6-digit pairing code (works once, expires in 10 minutes). Scan the QR with your phone camera, or type the address, then type the pairing code.
 
-### Add it to your home screen
+A paired phone stays paired, also after closing the page or restarting the computer, until you unlink it.
 
-On iPhone: in Safari, tap Share → Add to Home Screen.
+### Add it to your home screen first
 
-On Android: in Chrome, tap ⋮ → Add to Home screen.
+A phone keeps the Home Screen app's sign-in apart from the browser's, so pair from the Home Screen app itself:
+
+1. Open the address in the browser.
+2. iPhone: Share → Add to Home Screen. Android: ⋮ → Add to Home screen.
+3. Open Nod from the Home Screen and type the pairing code there.
+
+### Several windows, several phones
+
+- Type `/remote-control` in every Mr. Code window you want on the phone. Each one shows as its own session.
+- On the phone, tap the project name at the top to see the sessions and switch. A dot there means another session is waiting for you.
+- Messages and answers go only to the session on screen.
+- Every `/remote-control` shows a fresh pairing code, so another phone (or the Home Screen app) can pair while the paired ones stay paired.
 
 ### What the phone needs
 
@@ -174,15 +187,21 @@ On Android: in Chrome, tap ⋮ → Add to Home screen.
 
 ### From the phone
 
-- Read the session: the project, the status, the transcript and the current plan task.
-- Type messages: they reach the same session as the terminal.
+- Read the session's chat. Under the project's name: what Mr. Code is doing now with its clock, and the permission level. Above the message box: the model, context, cost and running shells. Same facts and colours as the terminal's header and footer, drawn for the phone.
+- When a plan is ready and its card was put away, **Review** under the project's name opens it again, as `/plan review` does.
+- Type messages: they reach the same session as the terminal. A line typed on the phone runs as it would at the terminal, so `/` commands work too; type `/` to see them.
+- Add a picture with the picture button: it goes with your next message.
 - Answer approvals and questions: the card is the one the terminal shows, with the same options.
-- See when a key is needed. A key itself is always typed at the terminal, never on the phone.
+- The plan card, the lists (`/model`, `/settings`, `/theme`, …), `/connect`, `/btw` and the Status, Usage and State cards show on the phone while they are open at the terminal; tap a row or type in the box as you would press keys there.
+- Give a key when Mr. Code asks for one: only dots show, it goes straight to Mr. Code on your computer, and it is never saved, shown or sent to the model. You can also type it at the terminal.
+- Tap **Hide** on a card to read the chat behind it, and **Show** to open it again.
+- Tap a step's line to see its output.
 
 ### Stop or forget the phone
 
-- `/remote-control off` stops this session on the phone. The phone stays paired.
-- `/remote-control unlink` forgets the phone; pair it again with a new code.
+- `/remote-control off` takes this window off the phone. Other windows and the phones stay.
+- `/remote-control unlink` forgets every paired phone and takes every window off.
+- If the phone link restarts (for example after updating Mr. Code), the windows join again by themselves.
 
 ### If Tailscale is missing
 
@@ -201,7 +220,7 @@ Nod is inside `mrcode`: there is no separate download and nothing else to instal
 
 ## Connecting a model
 
-`/connect` sets up OpenRouter, Together AI, OpenAI (Chat Completions or Responses), Anthropic, Ollama, Amazon Bedrock, Azure OpenAI, or a custom OpenAI-compatible endpoint. For Bedrock (`/connect bedrock`) you give your AWS Region, the model ID and a Bedrock API key (or `AWS_BEARER_TOKEN_BEDROCK`); that route lists no models, and Claude runs through Anthropic Messages instead. For Azure OpenAI (`/connect azure`) you give your resource name or address, your deployment's name as the model, and its key (or `AZURE_OPENAI_API_KEY`). The key you paste is kept for every project in your system's credential store. `/connect` with the same provider asks again: Enter keeps the key, a new one replaces it. For OpenRouter, Ctrl+B there opens the page where you create a key. A custom endpoint needs only its address and your key: leave the model empty and its list opens by itself, and when it shares no list, Mr. Code asks you for the model's ID. `/model` lists the provider's models by family (all Qwen together, all DeepSeek together) with the prices and context the provider itself reports, unchanged, a price for each request included ("Price unknown" when it gives none or does not say for how many tokens); choose one that supports streaming tool calls. Each project remembers its provider and model.
+`/connect` sets up OpenRouter, Together AI, Groq, Requesty (`/connect requesty`, or `/connect requesty-eu` for its EU address), OpenAI (Chat Completions or Responses), Anthropic, Ollama, Amazon Bedrock, Azure OpenAI, or a custom OpenAI-compatible endpoint. For Bedrock (`/connect bedrock`) you give your AWS Region, the model ID and a Bedrock API key (or `AWS_BEARER_TOKEN_BEDROCK`); that route lists no models, and Claude runs through Anthropic Messages instead. For Azure OpenAI (`/connect azure`) you give your resource name or address, your deployment's name as the model, and its key (or `AZURE_OPENAI_API_KEY`). The key you paste is kept for every project in your system's credential store. `/connect` with the same provider asks again: Enter keeps the key, a new one replaces it. For OpenRouter, Ctrl+B there opens the page where you create a key. A custom endpoint needs only its address and your key: leave the model empty and its list opens by itself, and when it shares no list, Mr. Code asks you for the model's ID. `/model` lists the provider's models by family (all Qwen together, all DeepSeek together) with the prices and context the provider itself reports, unchanged, a price for each request included ("Price unknown" when it gives none or does not say for how many tokens); choose one that supports streaming tool calls. Each project remembers its provider and model.
 
 Credentials can come from the environment or the OS credential store. Linux credential storage requires `secret-tool` and an active Secret Service. Windows uses user-scoped DPAPI and macOS uses Keychain. `/status` shows the active connection, model choices, usage reported by the provider, and version.
 
@@ -209,7 +228,7 @@ Credentials can come from the environment or the OS credential store. Linux cred
 | --- | --- |
 | `MR_CODE_BASE_URL` | Chat Completions API base URL. Defaults to OpenAI for a new project. |
 | `MR_CODE_MODEL` | Model ID to use at startup. |
-| `MR_CODE_API_KEY` | API key for the configured endpoint. `OPENROUTER_API_KEY` also works with OpenRouter, `TOGETHER_API_KEY` with Together AI. |
+| `MR_CODE_API_KEY` | API key for the configured endpoint. `OPENROUTER_API_KEY` also works with OpenRouter, `TOGETHER_API_KEY` with Together AI, `GROQ_API_KEY` with Groq, `REQUESTY_API_KEY` with Requesty. |
 | `OPENAI_BASE_URL`, `OPENAI_MODEL`, `OPENAI_API_KEY` | OpenAI-compatible environment fallbacks. |
 | `MRCODE_NO_UPDATE=1` | Do not ask GitHub for a newer release at startup. |
 | `MRCODE_SANDBOX=off` | Run commands without the sandbox; each command's note then says so. |

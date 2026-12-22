@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/CULTUREYES-stack/mr-code/internal/nod/tailscale"
 	"io"
 	"net"
 	"net/http"
@@ -53,7 +54,10 @@ func startTestDaemon(t *testing.T, opt *Options) *Daemon {
 		o = *opt
 	}
 	o.Dir = dir
-	o.Port = 0 // free loopback port
+	// A spare loopback port, never the real 8790 a running phone link uses.
+	o.Port = freePort(t)
+	// No test may reach the computer's real Tailscale.
+	t.Setenv(tailscale.BinEnv, "")
 	d, err := Start(o)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
@@ -271,6 +275,23 @@ func (p *phoneWS) waitFor(what string, timeout time.Duration, cond func(Snapshot
 }
 
 // cookieClient returns an HTTP client that sends the given device token.
+// freePort is a loopback port nothing listens on right now.
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("free port: %v", err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// onlySession is the id of the one session on the link ("" when none).
+func onlySession(t *testing.T, d *Daemon) string {
+	t.Helper()
+	return d.Snapshot().SessionID
+}
+
 func cookieClient(token string) *http.Client {
 	return &http.Client{Transport: cookieTransport{token: token}}
 }
@@ -368,6 +389,28 @@ func TestWSInitialSnapshotAndBridgeUpdates(t *testing.T) {
 		t.Fatalf("board = %q, want 2/7", snap.Board)
 	}
 
+	// Mr. Code's header and footer facts reach the page as sent; a line
+	// too big is dropped.
+	bridge.send(map[string]any{"type": "facts", "connection": map[string]any{"text": "Connected", "tone": "ok"}, "model": "test-model", "planWaiting": true})
+	snap = phone.waitFor("facts applied", 3*time.Second, func(s Snapshot) bool { return len(s.Facts) > 0 })
+	var facts struct {
+		Connection struct{ Text, Tone string }
+		Model      string
+		PlanWait   bool `json:"planWaiting"`
+	}
+	if err := json.Unmarshal(snap.Facts, &facts); err != nil || facts.Connection.Tone != "ok" || facts.Model != "test-model" || !facts.PlanWait {
+		t.Fatalf("facts = %s (%v)", snap.Facts, err)
+	}
+	bridge.send(map[string]any{"type": "facts", "model": strings.Repeat("x", maxFacts)})
+	bridge.send(map[string]any{"type": "status", "busy": true, "status": "After the big line", "task": map[string]any{"n": 3, "title": "Build pairing", "total": 7}, "board": "2/7"})
+	snap = phone.waitFor("status after a big line", 3*time.Second, func(s Snapshot) bool { return s.Status == "After the big line" })
+	if !strings.Contains(string(snap.Facts), `"test-model"`) {
+		t.Fatalf("a line over the cap replaced the facts: %d bytes", len(snap.Facts))
+	}
+	if !snap.Busy || snap.Board != "2/7" {
+		t.Fatal("the facts wiped the status")
+	}
+
 	bridge.send(map[string]any{"type": "blocks", "blocks": []map[string]any{
 		{"kind": "user", "title": "You", "body": "Create hello.txt"},
 		{"kind": "assistant", "title": "Mr. Code", "body": "Working on it", "streaming": true},
@@ -382,7 +425,7 @@ func TestWSInitialSnapshotAndBridgeUpdates(t *testing.T) {
 	if snap.Blocks[2].Kind != "tool" || snap.Blocks[2].ToolState != "running" || snap.Blocks[2].Title != "Write file" {
 		t.Fatalf("tool block = %+v", snap.Blocks[2])
 	}
-	if snap.Task.N != 3 || snap.Status != "Running tests…" {
+	if snap.Task.N != 3 || snap.Status != "After the big line" {
 		t.Fatalf("blocks update wiped status/task: %+v %q", snap.Task, snap.Status)
 	}
 
@@ -461,7 +504,7 @@ func TestBridgeAskAndPhoneAnswerFirstWins(t *testing.T) {
 	}
 
 	client := cookieClient(token)
-	status, out := postJSON(t, client, srv.URL+"/api/answer", `{"id":"ask-1","value":"allow"}`)
+	status, out := postJSON(t, client, srv.URL+"/api/answer", `{"session":"`+onlySession(t, d)+`","id":"ask-1","value":"allow"}`)
 	if status != http.StatusOK || out["ok"] != true {
 		t.Fatalf("first answer: status=%d body=%v, want 200 ok", status, out)
 	}
@@ -474,7 +517,7 @@ func TestBridgeAskAndPhoneAnswerFirstWins(t *testing.T) {
 	phone.waitFor("ask cleared", 3*time.Second, func(s Snapshot) bool { return s.Ask == nil })
 
 	// Second answer loses: already_answered, and nothing more reaches the bridge.
-	status, out = postJSON(t, client, srv.URL+"/api/answer", `{"id":"ask-1","value":"decline"}`)
+	status, out = postJSON(t, client, srv.URL+"/api/answer", `{"session":"`+onlySession(t, d)+`","id":"ask-1","value":"decline"}`)
 	if status != http.StatusConflict || out["error"] != "already_answered" {
 		t.Fatalf("second answer: status=%d body=%v, want 409 already_answered", status, out)
 	}
@@ -490,7 +533,7 @@ func TestBridgeAskAndPhoneAnswerFirstWins(t *testing.T) {
 		"highlighted": "decline", "tag": "⚠ cannot be undone",
 	})
 	phone.waitFor("ask-2 visible", 3*time.Second, func(s Snapshot) bool { return s.Ask != nil && s.Ask.ID == "ask-2" })
-	status, out = postJSON(t, client, srv.URL+"/api/answer", `{"id":"ask-2","value":"decline"}`)
+	status, out = postJSON(t, client, srv.URL+"/api/answer", `{"session":"`+onlySession(t, d)+`","id":"ask-2","value":"decline"}`)
 	if status != http.StatusOK || out["ok"] != true {
 		t.Fatalf("decline answer: status=%d body=%v", status, out)
 	}
@@ -502,7 +545,7 @@ func TestBridgeAskAndPhoneAnswerFirstWins(t *testing.T) {
 	// A wrong id while an ask is pending does not clear it.
 	bridge.send(map[string]any{"type": "ask", "id": "ask-3", "kind": "approve", "title": "Run a command"})
 	phone.waitFor("ask-3 visible", 3*time.Second, func(s Snapshot) bool { return s.Ask != nil && s.Ask.ID == "ask-3" })
-	status, out = postJSON(t, client, srv.URL+"/api/answer", `{"id":"other","value":"allow"}`)
+	status, out = postJSON(t, client, srv.URL+"/api/answer", `{"session":"`+onlySession(t, d)+`","id":"other","value":"allow"}`)
 	if status != http.StatusConflict || out["error"] != "already_answered" {
 		t.Fatalf("wrong-id answer: status=%d body=%v, want 409 already_answered", status, out)
 	}
@@ -533,7 +576,7 @@ func TestBridgeQuestionAndSecret(t *testing.T) {
 		"options":  []map[string]string{{"label": "Blue", "value": "Blue"}, {"label": "Green", "value": "Green"}},
 	})
 	phone.waitFor("question visible", 3*time.Second, func(s Snapshot) bool { return s.Ask != nil && s.Ask.ID == "q-1" })
-	status, out := postJSON(t, client, srv.URL+"/api/answer", `{"id":"q-1","value":"Green"}`)
+	status, out := postJSON(t, client, srv.URL+"/api/answer", `{"session":"`+onlySession(t, d)+`","id":"q-1","value":"Green"}`)
 	if status != http.StatusOK || out["ok"] != true {
 		t.Fatalf("question answer: status=%d body=%v", status, out)
 	}
@@ -545,7 +588,7 @@ func TestBridgeQuestionAndSecret(t *testing.T) {
 	// A secret ask carries the key's name and why text only, no options, no
 	// body or where line, and accepts no answer.
 	bridge.send(map[string]any{
-		"type": "ask", "id": "s-1", "kind": "secret", "secret": "OPENAI_API_KEY",
+		"type": "ask", "id": "s-1", "kind": "secret", "secret": "OPENAI_API_KEY", "phoneKey": true,
 		"title":   "A key is needed · OPENAI_API_KEY",
 		"prompt":  "Enter your API key",
 		"body":    []map[string]string{{"kind": "text", "text": "should not reach the phone"}},
@@ -558,15 +601,17 @@ func TestBridgeQuestionAndSecret(t *testing.T) {
 		len(snap.Ask.Options) != 0 || len(snap.Ask.Body) != 0 || len(snap.Ask.Where) != 0 {
 		t.Fatalf("secret ask = %+v, want kind secret, key name, why text, no options/body/where", snap.Ask)
 	}
-	status, out = postJSON(t, client, srv.URL+"/api/answer", `{"id":"s-1","value":"allow"}`)
-	if status != http.StatusConflict || out["error"] != "already_answered" {
-		t.Fatalf("answer to secret: status=%d body=%v, want 409 already_answered", status, out)
+	// The key typed on the phone goes to the window, which alone uses it.
+	status, out = postJSON(t, client, srv.URL+"/api/answer", `{"session":"`+onlySession(t, d)+`","id":"s-1","value":"sk-phone-typed"}`)
+	if status != http.StatusOK || out["ok"] != true {
+		t.Fatalf("key from the phone: status=%d body=%v, want 200 ok", status, out)
 	}
-	if m, ok := bridge.next(200 * time.Millisecond); ok {
-		t.Fatalf("an answer to a secret ask reached the bridge: %+v", m)
+	m, ok := bridge.next(time.Second)
+	if !ok || m.Type != "answer" || m.ID != "s-1" || m.Value != "sk-phone-typed" {
+		t.Fatalf("the window got %+v, want the key as the answer to s-1", m)
 	}
-	if d.Snapshot().Ask == nil {
-		t.Fatalf("a refused answer to a secret ask cleared it")
+	if d.Snapshot().Ask != nil {
+		t.Fatalf("the key request is still open after the phone gave the key")
 	}
 }
 
@@ -616,7 +661,7 @@ func TestExpiredAskIsRefusedAndCleared(t *testing.T) {
 	}
 
 	tick(10*time.Minute + time.Second)
-	status, out := postJSON(t, client, srv.URL+"/api/answer", `{"id":"old-1","value":"allow"}`)
+	status, out := postJSON(t, client, srv.URL+"/api/answer", `{"session":"`+onlySession(t, d)+`","id":"old-1","value":"allow"}`)
 	if status != http.StatusConflict || out["error"] != "already_answered" {
 		t.Fatalf("expired answer: status=%d body=%v, want 409 already_answered", status, out)
 	}
@@ -642,7 +687,8 @@ func TestPhoneMessageRoutesToBridge(t *testing.T) {
 	}
 
 	client := cookieClient(token)
-	status, out := postJSON(t, client, srv.URL+"/api/message", `{"text":"check the mobile layout next"}`)
+	sid := onlySession(t, d)
+	status, out := postJSON(t, client, srv.URL+"/api/message", `{"session":"`+sid+`","text":"check the mobile layout next"}`)
 	if status != http.StatusOK || out["ok"] != true {
 		t.Fatalf("POST /api/message: status=%d body=%v", status, out)
 	}
@@ -652,7 +698,7 @@ func TestPhoneMessageRoutesToBridge(t *testing.T) {
 	}
 
 	// Empty text is refused and never reaches the bridge.
-	status, _ = postJSON(t, client, srv.URL+"/api/message", `{"text":"   "}`)
+	status, _ = postJSON(t, client, srv.URL+"/api/message", `{"session":"`+sid+`","text":"   "}`)
 	if status != http.StatusBadRequest {
 		t.Fatalf("empty message status = %d, want 400", status)
 	}
@@ -669,9 +715,15 @@ func TestPhoneMessageRoutesToBridge(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	status, out = postJSON(t, client, srv.URL+"/api/message", `{"text":"hello?"}`)
+	status, out = postJSON(t, client, srv.URL+"/api/message", `{"session":"`+sid+`","text":"hello?"}`)
 	if status != http.StatusConflict || out["error"] != "link_down" {
-		t.Fatalf("message without bridge: status=%d body=%v, want 409 link_down", status, out)
+		t.Fatalf("message to a closed window: status=%d body=%v, want 409 link_down", status, out)
+	}
+
+	// A message that names no session is refused, never sent to some window.
+	status, _ = postJSON(t, client, srv.URL+"/api/message", `{"text":"hello?"}`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("message without a session = %d, want 400", status)
 	}
 }
 
@@ -687,6 +739,7 @@ func TestBridgeDropClearsAskAndBroadcastsLinkLost(t *testing.T) {
 	snap := phone.waitFor("waiting with ask", 3*time.Second, func(s Snapshot) bool {
 		return s.Ask != nil && s.Pill == "Waiting for you"
 	})
+	sid := snap.SessionID
 	if !snap.LinkAlive {
 		t.Fatalf("linkAlive = false while bridge connected")
 	}
@@ -704,32 +757,75 @@ func TestBridgeDropClearsAskAndBroadcastsLinkLost(t *testing.T) {
 		t.Fatalf("pairing was cleared by a bridge drop")
 	}
 
-	// Answering the vanished ask gets already_answered.
-	status, out := postJSON(t, cookieClient(token), srv.URL+"/api/answer", `{"id":"ask-1","value":"allow"}`)
-	if status != http.StatusConflict || out["error"] != "already_answered" {
+	// Answering the vanished ask finds the window gone: link down.
+	status, out := postJSON(t, cookieClient(token), srv.URL+"/api/answer", `{"session":"`+sid+`","id":"ask-1","value":"allow"}`)
+	if status != http.StatusConflict || out["error"] != "link_down" {
 		t.Fatalf("answer after drop: status=%d body=%v", status, out)
 	}
 
-	// A second bridge replaces the first (one bridge at a time).
+	// Two windows are on the link at once; the same window connecting
+	// again replaces only its own old connection.
 	b2 := dialBridge(t, d)
-	b2.send(map[string]any{"type": "hello", "project": "second"})
-	phone.waitFor("second bridge", 3*time.Second, func(s Snapshot) bool {
-		return s.LinkAlive && s.Project == "second"
-	})
+	b2.send(map[string]any{"type": "hello", "project": "second", "window": "200"})
+	phone.waitFor("window 200", 3*time.Second, func(s Snapshot) bool { return len(s.Sessions) == 1 })
 	b3 := dialBridge(t, d)
-	b3.send(map[string]any{"type": "hello", "project": "third"})
-	phone.waitFor("third bridge replaces second", 3*time.Second, func(s Snapshot) bool {
-		return s.LinkAlive && s.Project == "third"
-	})
-	// b2 was closed by the daemon; b3 is the live one.
-	select {
-	case <-b2.closed:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("replaced bridge connection was not closed")
+	b3.send(map[string]any{"type": "hello", "project": "third", "window": "300"})
+	both := phone.waitFor("two windows", 3*time.Second, func(s Snapshot) bool { return len(s.Sessions) == 2 })
+	if both.SessionID != "" {
+		t.Fatalf("with two windows and none chosen, snapshot picked %q", both.SessionID)
 	}
-	b3.send(map[string]any{"type": "status", "status": "Thinking…"})
-	phone.waitFor("third bridge status", 3*time.Second, func(s Snapshot) bool {
-		return s.Status == "Thinking…"
+	if both.Sessions[0].Project != "second" || both.Sessions[1].Project != "third" {
+		t.Fatalf("session list = %+v, want second then third", both.Sessions)
+	}
+	b3.send(map[string]any{"type": "ask", "id": "q3", "kind": "approve", "title": "Run", "question": "Go?"})
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		third := d.SnapshotFor("w300")
+		if third.Ask != nil && third.Project == "third" {
+			if d.SnapshotFor("w200").Ask != nil {
+				t.Fatalf("the ask of window 300 shows on window 200")
+			}
+			list := third.Sessions
+			if list[0].Waiting || !list[1].Waiting {
+				t.Fatalf("waiting marks = %+v, want only window 300", list)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("ask of window 300 never arrived")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// An answer for window 200 cannot take window 300's ask.
+	client := cookieClient(token)
+	status, out = postJSON(t, client, srv.URL+"/api/answer", `{"session":"w200","id":"q3","value":"allow"}`)
+	if status != http.StatusConflict || out["error"] != "already_answered" {
+		t.Fatalf("cross-window answer: status=%d body=%v", status, out)
+	}
+	if status, out = postJSON(t, client, srv.URL+"/api/answer", `{"session":"w300","id":"q3","value":"allow"}`); status != http.StatusOK {
+		t.Fatalf("answer for window 300: status=%d body=%v", status, out)
+	}
+	if msg := b3.expect("answer", 3*time.Second); msg.ID != "q3" || msg.Value != "allow" {
+		t.Fatalf("window 300 got %+v", msg)
+	}
+	if m, ok := b2.next(150 * time.Millisecond); ok {
+		t.Fatalf("window 200 got %+v", m)
+	}
+	// Window 300 reconnects: its old connection closes, window 200 stays.
+	b4 := dialBridge(t, d)
+	b4.send(map[string]any{"type": "hello", "project": "third", "window": "300"})
+	select {
+	case <-b3.closed:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("the old connection of window 300 was not closed")
+	}
+	if got := len(d.Snapshot().Sessions); got != 2 {
+		t.Fatalf("sessions after reconnect = %d, want 2", got)
+	}
+	// Window 200 closes: only window 300 is left, and it is chosen.
+	b2.close()
+	phone.waitFor("one window left", 3*time.Second, func(s Snapshot) bool {
+		return len(s.Sessions) == 1 && s.SessionID == "w300"
 	})
 }
 
@@ -751,7 +847,7 @@ func TestUnlinkDeletesHashAndBroadcasts(t *testing.T) {
 	if d.Store().Paired() {
 		t.Fatalf("still paired after unlink")
 	}
-	if d.Store().StateCopy().TokenHash != "" {
+	if len(d.Store().state.Devices) != 0 {
 		t.Fatalf("token hash still in state after unlink")
 	}
 	var st State
@@ -765,8 +861,10 @@ func TestUnlinkDeletesHashAndBroadcasts(t *testing.T) {
 	if st.TokenHash != "" {
 		t.Fatalf("state.json still holds tokenHash %q after unlink", st.TokenHash)
 	}
-	if msg := bridge.expect("unlinked", 3*time.Second); msg.Type != "unlinked" {
-		t.Fatalf("bridge got %+v, want unlinked", msg)
+	// The phone's own unlink forgets that phone only: the window stays on
+	// the link for the other phones.
+	if !d.Snapshot().LinkAlive {
+		t.Fatalf("window left the link after one phone unlinked")
 	}
 	// The phone's next request gets 401.
 	status, out = getJSON(t, client, srv.URL+"/api/session")
@@ -888,8 +986,8 @@ func TestEnsureLinkRawReply(t *testing.T) {
 	if !link.Paired {
 		t.Fatalf("second ensure-link paired = false, want true")
 	}
-	if link.Code != "" {
-		t.Fatalf("second ensure-link issued a code %q while paired", link.Code)
+	if link.Code == "" {
+		t.Fatalf("second ensure-link gave no code while paired; one more phone could not pair")
 	}
 }
 
@@ -1118,18 +1216,18 @@ func TestAskSecretNameOnly(t *testing.T) {
 		t.Fatalf("secret ask carried options/body/where: %+v", snap.Ask)
 	}
 
-	client := cookieClient(token)
-	for _, value := range []string{"allow", "session", "always", "decline"} {
-		status, out := postJSON(t, client, srv.URL+"/api/answer", `{"id":"secret-1","value":"`+value+`"}`)
-		if status != http.StatusConflict || out["error"] != "already_answered" {
-			t.Fatalf("answer %q to secret: status=%d body=%v, want 409 already_answered", value, status, out)
-		}
-		if m, ok := bridge.next(100 * time.Millisecond); ok {
-			t.Fatalf("answer %q to a secret ask reached the bridge: %+v", value, m)
-		}
+	// This window did not say it takes a key from the phone: refused, and
+	// nothing reaches it.
+	status, out := postJSON(t, cookieClient(token), srv.URL+"/api/answer", `{"session":"`+onlySession(t, d)+`","id":"secret-1","value":"sk-typed"}`)
+	if status != http.StatusConflict || out["error"] != "already_answered" {
+		t.Fatalf("key to a window that takes none from the phone: status=%d body=%v, want 409", status, out)
 	}
-	if d.Snapshot().Ask == nil || d.Snapshot().Ask.ID != "secret-1" {
-		t.Fatalf("a refused answer to a secret ask cleared it")
+	if m, ok := bridge.next(150 * time.Millisecond); ok {
+		t.Fatalf("a key reached a window that takes none from the phone: %+v", m)
+	}
+	// A key request counts as waiting for the owner in the session list.
+	if list := d.Snapshot().Sessions; len(list) != 1 || !list[0].Waiting {
+		t.Fatalf("session list = %+v, want the window waiting", list)
 	}
 }
 
@@ -1205,7 +1303,7 @@ func TestSubmitAnswerForwardsSessionAndAlways(t *testing.T) {
 		{"a4", "decline"},
 	} {
 		sendAsk(tc.id, "approve")
-		status, out := postJSON(t, client, srv.URL+"/api/answer", `{"id":"`+tc.id+`","value":"`+tc.value+`"}`)
+		status, out := postJSON(t, client, srv.URL+"/api/answer", `{"session":"`+onlySession(t, d)+`","id":"`+tc.id+`","value":"`+tc.value+`"}`)
 		if status != http.StatusOK || out["ok"] != true {
 			t.Fatalf("answer %s=%s: status=%d body=%v, want 200 ok", tc.id, tc.value, status, out)
 		}
@@ -1217,7 +1315,7 @@ func TestSubmitAnswerForwardsSessionAndAlways(t *testing.T) {
 
 	// A question's typed answer forwards unchanged as the value.
 	sendAsk("q1", "question")
-	status, out := postJSON(t, client, srv.URL+"/api/answer", `{"id":"q1","value":"Option B"}`)
+	status, out := postJSON(t, client, srv.URL+"/api/answer", `{"session":"`+onlySession(t, d)+`","id":"q1","value":"Option B"}`)
 	if status != http.StatusOK || out["ok"] != true {
 		t.Fatalf("question answer: status=%d body=%v, want 200 ok", status, out)
 	}
@@ -1273,13 +1371,125 @@ func TestAskWithoutBodyOrWhereHasNoKeys(t *testing.T) {
 
 	// A direct Ask with nil slices snapshots and encodes cleanly too.
 	d.mu.Lock()
-	d.ask = &Ask{ID: "nil-1", Kind: "approve"}
-	snap2 := d.snapshotLocked()
+	for _, ss := range d.sessions {
+		ss.ask = &Ask{ID: "nil-1", Kind: "approve"}
+	}
+	snap2 := d.snapshotForLocked("")
 	d.mu.Unlock()
 	if snap2.Ask == nil || snap2.Ask.Body != nil || snap2.Ask.Where != nil {
 		t.Fatalf("nil-slice ask snapshot = %+v", snap2.Ask)
 	}
 	if _, err := json.Marshal(snap2); err != nil {
 		t.Fatalf("nil-slice snapshot did not marshal: %v", err)
+	}
+}
+
+// A screen the terminal shows (a list, the plan card) does not expire and
+// stays after a tap: the window sends it again as it stands, or closes it.
+func TestLastingAskStaysAndCarriesRows(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	d := startTestDaemon(t, &Options{Now: clock, AskTTL: 10 * time.Minute})
+	srv := httptest.NewServer(d.Handler(nil))
+	t.Cleanup(srv.Close)
+	code, _ := d.PairManager().Issue()
+	resp, err := http.Post(srv.URL+"/api/pair", "application/json", strings.NewReader(`{"code":"`+code+`"}`))
+	if err != nil {
+		t.Fatalf("pair: %v", err)
+	}
+	resp.Body.Close()
+	token := ""
+	for _, c := range resp.Cookies() {
+		if c.Name == CookieName {
+			token = c.Value
+		}
+	}
+	client := cookieClient(token)
+
+	bridge := dialBridge(t, d)
+	bridge.send(map[string]any{"type": "hello", "project": "p", "window": "7", "commands": []map[string]string{{"name": "status", "description": "Card"}}})
+	bridge.send(map[string]any{"type": "ask", "id": "scr-1", "kind": "menu", "title": "Theme", "lasting": true,
+		"rows":  []map[string]any{{"label": "Dark", "current": true}, {"label": "Light"}},
+		"field": map[string]any{"placeholder": "Type to search", "send": "Search", "live": true}})
+	deadline := time.Now().Add(3 * time.Second)
+	for d.Snapshot().Ask == nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("screen never appeared")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	snap := d.Snapshot()
+	if a := snap.Ask; !a.Lasting || len(a.Rows) != 2 || a.Rows[0].Label != "Dark" || a.Field == nil || !a.Field.Live {
+		t.Fatalf("screen = %+v", a)
+	}
+	if len(snap.Commands) != 1 || snap.Commands[0].Name != "status" {
+		t.Fatalf("commands = %+v, want the window's commands", snap.Commands)
+	}
+
+	mu.Lock()
+	now = now.Add(time.Hour)
+	mu.Unlock()
+	status, out := postJSON(t, client, srv.URL+"/api/answer", `{"session":"`+onlySession(t, d)+`","id":"scr-1","value":"pick:1"}`)
+	if status != http.StatusOK {
+		t.Fatalf("tap after an hour: status=%d body=%v, want 200", status, out)
+	}
+	if m, ok := bridge.next(time.Second); !ok || m.Value != "pick:1" {
+		t.Fatalf("bridge got %+v ok=%v, want the tap", m, ok)
+	}
+	if d.Snapshot().Ask == nil {
+		t.Fatal("a tap cleared the screen; it stays until the window closes it")
+	}
+	bridge.send(map[string]any{"type": "ask_closed", "id": "scr-1"})
+	deadline = time.Now().Add(3 * time.Second)
+	for d.Snapshot().Ask != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("ask_closed did not close the screen")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A picture from the phone goes to the window with its name; a broken one
+// is refused.
+func TestMessageCarriesAPicture(t *testing.T) {
+	d := startTestDaemon(t, nil)
+	srv := httptest.NewServer(d.Handler(nil))
+	t.Cleanup(srv.Close)
+	code, _ := d.PairManager().Issue()
+	resp, err := http.Post(srv.URL+"/api/pair", "application/json", strings.NewReader(`{"code":"`+code+`"}`))
+	if err != nil {
+		t.Fatalf("pair: %v", err)
+	}
+	resp.Body.Close()
+	token := ""
+	for _, c := range resp.Cookies() {
+		if c.Name == CookieName {
+			token = c.Value
+		}
+	}
+	client := cookieClient(token)
+	bridge := dialBridge(t, d)
+	bridge.send(map[string]any{"type": "hello", "project": "p", "window": "8"})
+	deadline := time.Now().Add(3 * time.Second)
+	for len(d.Snapshot().Sessions) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("no session")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sid := onlySession(t, d)
+	big := strings.Repeat("A", 200*1024) // over the plain message limit
+	status, out := postJSON(t, client, srv.URL+"/api/message", `{"session":"`+sid+`","text":"","image":"`+big+`","name":"../shot.jpg"}`)
+	if status != http.StatusOK {
+		t.Fatalf("picture message: status=%d body=%v", status, out)
+	}
+	m, ok := bridge.next(time.Second)
+	if !ok || m.Type != "message" || m.Name != "shot.jpg" || m.Image != big {
+		t.Fatalf("bridge got type=%v name=%v ok=%v", m.Type, m.Name, ok)
+	}
+	status, _ = postJSON(t, client, srv.URL+"/api/message", `{"session":"`+sid+`","text":"hi","image":"not base64!"}`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("broken picture: status=%d, want 400", status)
 	}
 }

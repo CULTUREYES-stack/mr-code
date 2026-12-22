@@ -657,22 +657,32 @@ func TestRemoteSecretAskCarriesNameOnly(t *testing.T) {
 		t.Fatalf("terminal secret card lacks the key name or why text:\n%s", view)
 	}
 
-	// Every answer value is refused, and the card stays open.
+	// An empty key is refused; a key typed on the phone goes to the same
+	// reply the terminal's hidden field uses, and only its name is shown.
 	h := connectRemote(t, linkFor(t, testLinkReply))
 	h.m.Update(approvalMsg{prompt: "Connects your shop.", reply: reply, secret: "OPENAI_API_KEY"})
 	sent := h.nod.waitSent("ask", 1)[0]
 	id := sent["id"].(string)
-	for i, value := range []string{"allow", "session", "always", "decline"} {
-		if cmd := h.m.remoteApplyAnswer(remoteAnswerMsg{id: id, value: value}); cmd != nil {
-			t.Fatalf("%s was accepted for a secret card", value)
-		}
-		aa := h.nod.waitSent("already_answered", i+1)[i]
-		if aa["id"] != id {
-			t.Fatalf("already_answered id = %v, want %q", aa["id"], id)
-		}
+	if cmd := h.m.remoteApplyAnswer(remoteAnswerMsg{id: id, value: "  "}); cmd != nil {
+		t.Fatal("an empty key was accepted")
 	}
-	if h.m.pending == nil || len(reply) != 0 {
-		t.Fatal("a secret card was cleared or answered from the phone")
+	h.nod.waitSent("already_answered", 1)
+	h.m.remoteApplyAnswer(remoteAnswerMsg{id: id, value: "sk-from-phone"})
+	select {
+	case got := <-reply:
+		if got != "sk-from-phone" {
+			t.Fatalf("the window got %q, want the typed key", got)
+		}
+	default:
+		t.Fatal("the key typed on the phone never reached the window")
+	}
+	if h.m.pending != nil {
+		t.Fatal("the key card stayed open after the phone gave the key")
+	}
+	for _, b := range h.m.blocks {
+		if strings.Contains(b.title+b.body, "sk-from-phone") {
+			t.Fatalf("the key shows in the chat: %+v", b)
+		}
 	}
 	// The JSON line itself: the name and why text, no options, no body.
 	raw, _ := json.Marshal(ask)
@@ -698,5 +708,24 @@ func TestRemoteSecretAskCarriesNameOnly(t *testing.T) {
 	}
 	if opts, ok := decoded["options"].([]any); ok && len(opts) != 0 {
 		t.Fatalf("secret ask json has options: %s", raw)
+	}
+}
+
+func TestLinkedCardOffersACodeForAnotherPhone(t *testing.T) {
+	_, body := remoteCard(remoteLink{URL: "https://m.ts.net", Code: "123456", Paired: true, Mode: "ready"}, "http://127.0.0.1:8790", 100)
+	plain := ansi.Strip(body)
+	if !strings.Contains(plain, "Another phone, or the Home Screen app: open the address and type 123456") {
+		t.Fatalf("linked card gives no way to pair one more phone:\n%s", plain)
+	}
+}
+
+func TestRemoteToolOutputKeepsItsEnd(t *testing.T) {
+	long := strings.Repeat("ok line\n", 3000) + "FAIL: the error at the end"
+	got := remoteBody("tool", long)
+	if len(got) > remoteMaxBody || !strings.HasSuffix(got, "FAIL: the error at the end") || !strings.HasPrefix(got, "… (start cut") {
+		t.Fatalf("tool output kept %d bytes, start %q, end %q", len(got), got[:min(40, len(got))], got[max(0, len(got)-30):])
+	}
+	if short := remoteBody("tool", "done"); short != "done" {
+		t.Fatalf("short output changed: %q", short)
 	}
 }

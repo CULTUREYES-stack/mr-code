@@ -5,12 +5,14 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -20,10 +22,16 @@ import (
 
 const (
 	// Version is the nod daemon version.
-	Version = "0.1.0"
+	Version = "0.2.4"
+	// Proto is the bridge protocol a daemon speaks, sent in its pong. 2 is
+	// the first with several sessions and phones; a daemon that answers
+	// without it (older) is replaced by a newer Mr. Code.
+	Proto = 2
 
 	maxBlocks    = 200
 	maxBlockBody = 8 * 1024
+	// maxScreenText bounds a screen card's text, such as a whole plan.
+	maxScreenText = 512 * 1024
 	// maxBridgeLine bounds one NDJSON line from the bridge (a full blocks
 	// snapshot of 200 x 8 KB blocks fits comfortably).
 	maxBridgeLine = 8 * 1024 * 1024
@@ -38,6 +46,24 @@ type AskOption struct {
 	Value string `json:"value"`
 }
 
+// AskRow is one row of a screen the phone can tap.
+type AskRow struct {
+	Label   string `json:"label"`
+	Detail  string `json:"detail,omitempty"`
+	Group   string `json:"group,omitempty"`
+	State   string `json:"state,omitempty"`
+	Current bool   `json:"current,omitempty"`
+}
+
+// AskField is the box a screen takes typed words in; Secret shows only dots.
+type AskField struct {
+	Placeholder string `json:"placeholder"`
+	Value       string `json:"value,omitempty"`
+	Secret      bool   `json:"secret,omitempty"`
+	Send        string `json:"send"`
+	Live        bool   `json:"live,omitempty"`
+}
+
 // AskLine is one line of an approval card's body, already cleaned by Mr. Code:
 // Kind is "command" ($ …), "path" (✎ …), "add" (+…), "del" (-…), "hunk"
 // (@@…) or "text", and Text carries its prefix.
@@ -48,20 +74,31 @@ type AskLine struct {
 
 // Ask is the card Mr. Code is waiting on, exactly as the terminal shows it.
 type Ask struct {
-	ID           string      `json:"id"`
-	Kind         string      `json:"kind"`
-	Title        string      `json:"title"`
-	Question     string      `json:"question"`
-	Prompt       string      `json:"prompt"`
-	Body         []AskLine   `json:"body,omitempty"`
-	Where        []string    `json:"where,omitempty"`
-	Secret       string      `json:"secret,omitempty"`
-	Options      []AskOption `json:"options"`
-	Highlighted  string      `json:"highlighted"`
-	Irreversible bool        `json:"irreversible"`
-	Scope        string      `json:"scope"`
-	Tag          string      `json:"tag"`
-	Tool         string      `json:"tool"`
+	ID       string      `json:"id"`
+	Kind     string      `json:"kind"`
+	Title    string      `json:"title"`
+	Question string      `json:"question"`
+	Prompt   string      `json:"prompt"`
+	Body     []AskLine   `json:"body,omitempty"`
+	Where    []string    `json:"where,omitempty"`
+	Secret   string      `json:"secret,omitempty"`
+	PhoneKey bool        `json:"phoneKey,omitempty"`
+	Options  []AskOption `json:"options"`
+	// A screen the terminal shows beside the chat carries these: its text,
+	// the rows to tap, a box to type in, the highlighted row. Lasting: it
+	// does not expire and stays after an answer until the window closes it.
+	Text         string     `json:"text,omitempty"`
+	Mono         bool       `json:"mono,omitempty"`
+	Table        []TableRow `json:"table,omitempty"`
+	Rows         []AskRow   `json:"rows,omitempty"`
+	Field        *AskField  `json:"field,omitempty"`
+	Index        int        `json:"index,omitempty"`
+	Lasting      bool       `json:"lasting,omitempty"`
+	Highlighted  string     `json:"highlighted"`
+	Irreversible bool       `json:"irreversible"`
+	Scope        string     `json:"scope"`
+	Tag          string     `json:"tag"`
+	Tool         string     `json:"tool"`
 
 	expiresAt time.Time
 }
@@ -84,17 +121,45 @@ type Task struct {
 
 // Snapshot is the full state of the session sent to the phone on WebSocket
 // connect and on every change.
+//
+// Sessions lists every Mr. Code window on the link; the other fields
+// describe the one session SessionID names (empty when none is chosen).
 type Snapshot struct {
-	Paired    bool    `json:"paired"`
-	Project   string  `json:"project"`
-	Status    string  `json:"status"`
-	Pill      string  `json:"pill"`
-	Busy      bool    `json:"busy"`
-	Task      Task    `json:"task"`
-	Board     string  `json:"board"`
-	Blocks    []Block `json:"blocks"`
-	Ask       *Ask    `json:"ask"`
-	LinkAlive bool    `json:"linkAlive"`
+	Paired    bool            `json:"paired"`
+	Sessions  []SessionInfo   `json:"sessions"`
+	SessionID string          `json:"sessionId"`
+	Project   string          `json:"project"`
+	Status    string          `json:"status"`
+	Pill      string          `json:"pill"`
+	Busy      bool            `json:"busy"`
+	Task      Task            `json:"task"`
+	Board     string          `json:"board"`
+	Commands  []Command       `json:"commands,omitempty"`
+	Facts     json.RawMessage `json:"facts,omitempty"`
+	Blocks    []Block         `json:"blocks"`
+	Ask       *Ask            `json:"ask"`
+	LinkAlive bool            `json:"linkAlive"`
+}
+
+// TableRow is one row of a Status, Usage or State card: its label and its
+// value's lines.
+type TableRow struct {
+	Label string  `json:"label"`
+	Value [][]Seg `json:"value"`
+}
+
+// Seg is a piece of a value: its words, the meaning of its colour (ok, warn,
+// bad, accent, dim, tool, blue, violet, line) and bold.
+type Seg struct {
+	T string `json:"t"`
+	R string `json:"r,omitempty"`
+	B bool   `json:"b,omitempty"`
+}
+
+// Command is one slash command the window takes, offered as the phone types.
+type Command struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
 }
 
 // Pill maps Mr. Code's own status words to the phone's four status words.
@@ -138,18 +203,12 @@ type Daemon struct {
 	now    func() time.Time
 	askTTL time.Duration
 
+	// mu guards sessions, seq and every bridgeConn.sess.
 	mu       sync.Mutex
-	bridge   *bridgeConn
-	project  string
-	window   string
-	version  string
-	status   string
-	busy     bool
-	task     Task
-	board    string
-	blocks   []Block
-	ask      *Ask
-	askTimer *time.Timer
+	sessions map[string]*session
+	seq      int
+	quit     chan struct{}
+	quitOnce sync.Once
 
 	// tsMu serializes Tailscale Funnel runs requested over the socket.
 	tsMu sync.Mutex
@@ -186,6 +245,9 @@ func Start(opt Options) (*Daemon, error) {
 		now:    opt.Now,
 		askTTL: opt.AskTTL,
 		done:   make(chan struct{}),
+		quit:   make(chan struct{}),
+
+		sessions: make(map[string]*session),
 	}
 	if d.now == nil {
 		d.now = time.Now
@@ -200,12 +262,21 @@ func Start(opt Options) (*Daemon, error) {
 		d.hub.deadAfter = opt.DeadAfter
 	}
 
+	// The loopback port first: only one daemon can hold it, so when several
+	// Mr. Code windows start the link at the same moment the others stop
+	// here, before they could touch the winner's socket.
+	httpLn, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", store.Port()))
+	if err != nil {
+		return nil, fmt.Errorf("listen 127.0.0.1:%d: %w", store.Port(), err)
+	}
+
 	// The bridge transport: the unix socket (state folder's nod.sock) on
 	// macOS and Linux; on Windows AF_UNIX when it works, else loopback TCP
 	// guarded by the token in the state folder's bridge.json (see
 	// transport_unix.go and transport_windows.go).
 	bridgeLn, bridgeT, err := listenBridge(store.Dir())
 	if err != nil {
+		httpLn.Close()
 		return nil, err
 	}
 	d.bridgeLn = bridgeLn
@@ -213,13 +284,6 @@ func Start(opt Options) (*Daemon, error) {
 	// SocketPath keeps reporting the nod.sock path on every system; on
 	// Windows with the TCP fallback it is not a file on disk (bridge.json is).
 	d.unixPath = store.SocketPath()
-
-	httpLn, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", store.Port()))
-	if err != nil {
-		bridgeLn.Close()
-		_ = cleanupBridge(store.Dir(), bridgeT)
-		return nil, fmt.Errorf("listen 127.0.0.1:%d: %w", store.Port(), err)
-	}
 	d.httpLn = httpLn
 	d.port = httpLn.Addr().(*net.TCPAddr).Port
 	d.httpSrv = &http.Server{
@@ -290,14 +354,11 @@ func (d *Daemon) Close() error {
 			firstErr = err
 		}
 		d.mu.Lock()
-		br := d.bridge
-		d.bridge = nil
-		if br != nil {
-			br.conn.Close()
-		}
-		if d.askTimer != nil {
-			d.askTimer.Stop()
-			d.askTimer = nil
+		for id, s := range d.sessions {
+			s.stopAskTimer()
+			s.bridge.sess = nil
+			s.bridge.conn.Close()
+			delete(d.sessions, id)
 		}
 		d.mu.Unlock()
 		d.hub.closeAll()
@@ -309,45 +370,61 @@ func (d *Daemon) Close() error {
 	return firstErr
 }
 
-// Snapshot returns the current session snapshot (the same JSON the phone
-// receives over WebSocket and from GET /api/session).
-func (d *Daemon) Snapshot() Snapshot {
+// Snapshot returns what a phone that chose no session sees (the same JSON
+// GET /api/session gives without ?s=): the session list, and the one
+// session's details when exactly one is on the link.
+func (d *Daemon) Snapshot() Snapshot { return d.SnapshotFor("") }
+
+// SnapshotFor returns the snapshot a phone viewing session sel receives.
+func (d *Daemon) SnapshotFor(sel string) Snapshot {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.snapshotLocked()
+	return d.snapshotForLocked(sel)
 }
 
-func (d *Daemon) snapshotLocked() Snapshot {
-	linkAlive := d.bridge != nil
-	blocks := make([]Block, len(d.blocks))
-	copy(blocks, d.blocks)
+func (d *Daemon) snapshotForLocked(sel string) Snapshot {
+	list := d.sessionListLocked()
+	snap := Snapshot{Paired: d.store.Paired(), Sessions: list, Blocks: []Block{}, Pill: Pill("", false, false)}
+	// The only window is shown when the phone chose none; a phone whose
+	// window is away (closed, or rejoining after a restart) is never moved
+	// to another project by itself.
+	s := d.sessions[sel]
+	if sel == "" && len(list) == 1 {
+		s = d.sessions[list[0].ID]
+	}
+	if s == nil {
+		return snap
+	}
+	blocks := make([]Block, len(s.blocks))
+	copy(blocks, s.blocks)
 	var ask *Ask
-	if d.ask != nil {
-		a := *d.ask
-		a.Options = make([]AskOption, len(d.ask.Options))
-		copy(a.Options, d.ask.Options)
-		if d.ask.Body != nil {
-			a.Body = make([]AskLine, len(d.ask.Body))
-			copy(a.Body, d.ask.Body)
+	if s.ask != nil {
+		a := *s.ask
+		a.Options = make([]AskOption, len(s.ask.Options))
+		copy(a.Options, s.ask.Options)
+		if s.ask.Body != nil {
+			a.Body = make([]AskLine, len(s.ask.Body))
+			copy(a.Body, s.ask.Body)
 		}
-		if d.ask.Where != nil {
-			a.Where = make([]string, len(d.ask.Where))
-			copy(a.Where, d.ask.Where)
+		if s.ask.Where != nil {
+			a.Where = make([]string, len(s.ask.Where))
+			copy(a.Where, s.ask.Where)
 		}
 		ask = &a
 	}
-	return Snapshot{
-		Paired:    d.store.Paired(),
-		Project:   d.project,
-		Status:    d.status,
-		Pill:      Pill(d.status, d.busy, linkAlive),
-		Busy:      d.busy,
-		Task:      d.task,
-		Board:     d.board,
-		Blocks:    blocks,
-		Ask:       ask,
-		LinkAlive: linkAlive,
-	}
+	snap.SessionID = s.id
+	snap.Project = s.project
+	snap.Status = s.status
+	snap.Pill = Pill(s.status, s.busy, true)
+	snap.Busy = s.busy
+	snap.Task = s.task
+	snap.Board = s.board
+	snap.Commands = s.commands
+	snap.Facts = s.facts
+	snap.Blocks = blocks
+	snap.Ask = ask
+	snap.LinkAlive = true
+	return snap
 }
 
 // AnswerError distinguishes why an answer was not delivered.
@@ -362,72 +439,72 @@ const (
 
 func (e AnswerError) Error() string { return string(e) }
 
-// SubmitAnswer routes a phone answer to the bridge. First answer wins: the
+// SubmitAnswer routes a phone answer to the Mr. Code window of session sid. First answer wins: the
 // pending ask is cleared before the answer is sent, so a second answer gets
 // AnswerAlreadyAnswered. An ask older than askTTL is expired (cleared and
 // broadcast) and treated as already answered. Secret asks accept no answer.
-func (d *Daemon) SubmitAnswer(id, value string) error {
+func (d *Daemon) SubmitAnswer(sid, id, value string) error {
 	if value == "" {
 		return AnswerAlreadyAnswered
 	}
 	now := d.now()
 	d.mu.Lock()
-	if d.ask == nil {
+	s := d.sessions[sid]
+	if s == nil {
+		d.mu.Unlock()
+		return AnswerNoBridge
+	}
+	if s.ask == nil {
 		d.mu.Unlock()
 		return AnswerAlreadyAnswered
 	}
-	if !now.Before(d.ask.expiresAt) {
+	if !s.ask.Lasting && !now.Before(s.ask.expiresAt) {
 		// The ask outlived its 10 minutes: drop it (fail closed), tell the
 		// phone, and refuse the answer.
-		d.ask = nil
-		if d.askTimer != nil {
-			d.askTimer.Stop()
-			d.askTimer = nil
-		}
-		snap := d.snapshotLocked()
+		s.ask = nil
+		s.stopAskTimer()
 		d.mu.Unlock()
-		d.hub.broadcast(snap)
+		d.hub.notify()
 		return AnswerAlreadyAnswered
 	}
-	if d.ask.ID != id || d.ask.Kind == "secret" {
+	// A key goes only to a window that says it takes one from the phone.
+	if s.ask.ID != id || s.ask.Kind == "secret" && !s.ask.PhoneKey {
 		d.mu.Unlock()
 		return AnswerAlreadyAnswered
 	}
-	b := d.bridge
-	if b == nil {
-		d.mu.Unlock()
-		return AnswerNoBridge
+	b := s.bridge
+	if !s.ask.Lasting {
+		s.ask = nil
+		s.stopAskTimer()
 	}
-	d.ask = nil
-	if d.askTimer != nil {
-		d.askTimer.Stop()
-		d.askTimer = nil
-	}
-	snap := d.snapshotLocked()
 	d.mu.Unlock()
 
-	if err := b.write(map[string]any{"type": "answer", "id": id, "value": value}); err != nil {
-		// The bridge dropped between check and write; dropBridge will clear
-		// the session and broadcast link lost.
-		d.mu.Lock()
-		s2 := d.snapshotLocked()
-		d.mu.Unlock()
-		d.hub.broadcast(s2)
+	err := b.write(map[string]any{"type": "answer", "id": id, "value": value})
+	d.hub.notify()
+	if err != nil {
+		// The window dropped between check and write; dropBridge clears it.
 		return AnswerNoBridge
 	}
-	d.hub.broadcast(snap)
 	return nil
 }
 
-// SendMessage routes a phone chat message to the bridge.
-func (d *Daemon) SendMessage(text string) error {
+// SendMessage routes a phone chat message to the Mr. Code window of session sid.
+// image, when set, is a base64 picture with its file name.
+func (d *Daemon) SendMessage(sid, text, image, name string) error {
 	d.mu.Lock()
-	b := d.bridge
+	var b *bridgeConn
+	if s := d.sessions[sid]; s != nil {
+		b = s.bridge
+	}
 	d.mu.Unlock()
 	if b == nil {
 		return AnswerNoBridge
 	}
-	return b.write(map[string]any{"type": "message", "text": text})
+	msg := map[string]any{"type": "message", "text": text}
+	if image != "" {
+		msg["image"], msg["name"] = image, filepath.Base(name)
+	}
+	return b.write(msg)
 }
 
 // linkAddress is the public address the phone should open, checked fresh
@@ -487,24 +564,40 @@ func oneLine(s string) string {
 	return s
 }
 
-// Unlink forgets the paired phone: removes the token hash from state.json,
-// sends {"type":"unlinked"} to the bridge, closes phone WebSocket
-// connections and broadcasts paired=false.
-func (d *Daemon) Unlink() error { return d.unlink() }
-
+// unlink forgets every paired phone: clears the device tokens in
+// state.json, sends {"type":"unlinked"} to every Mr. Code window on the link,
+// closes phone WebSocket connections and broadcasts paired=false.
 func (d *Daemon) unlink() error {
 	if err := d.store.ClearPair(); err != nil {
 		return err
 	}
 	d.pairs.Clear()
 	d.mu.Lock()
-	b := d.bridge
-	snap := d.snapshotLocked()
+	var bridges []*bridgeConn
+	for _, s := range d.sessions {
+		bridges = append(bridges, s.bridge)
+	}
 	d.mu.Unlock()
-	if b != nil {
+	for _, b := range bridges {
 		_ = b.write(map[string]any{"type": "unlinked"})
 	}
-	d.hub.broadcast(snap)
+	d.hub.notify()
 	d.hub.closeAll()
 	return nil
 }
+
+// forgetDevice unlinks one phone (the one holding token): the other paired
+// phones and the Mr. Code windows on the link stay as they are.
+func (d *Daemon) forgetDevice(token string) error {
+	hash := HashToken(token)
+	if _, err := d.store.RemoveDevice(hash); err != nil {
+		return err
+	}
+	d.hub.closeDevices(hash)
+	d.hub.notify()
+	return nil
+}
+
+// Quit is closed when a Mr. Code window asks this daemon to stop so a newer
+// one can take its place.
+func (d *Daemon) Quit() <-chan struct{} { return d.quit }

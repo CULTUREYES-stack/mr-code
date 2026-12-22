@@ -1457,7 +1457,8 @@ func keepProviderKey(saved providerProfile, first bool) tea.Cmd {
 }
 
 // statusText is the Status tab: what Mr. Code talks to and which release.
-func (m *model) statusText() string {
+// statusRows are the rows of that card: the terminal and the phone draw them.
+func (m *model) statusRows() [][2]string {
 	endpoint, _ := url.Parse(m.baseURL)
 	host := ""
 	if endpoint != nil {
@@ -1491,12 +1492,13 @@ func (m *model) statusText() string {
 	if len(m.modelCatalog) > 0 && !m.catalogUpdated.IsZero() {
 		rows = append(rows, [2]string{"Models", fmt.Sprintf("%d · updated %s", len(m.modelCatalog), m.catalogUpdated.Local().Format("15:04"))})
 	}
-	return infoRows(rows)
+	return rows
 }
 
 // usageText is the Usage tab: what this chat spent and used, with a meter
 // where there is a limit to measure against.
-func (m *model) usageText() string {
+// usageRows are the rows of that card: the terminal and the phone draw them.
+func (m *model) usageRows() [][2]string {
 	var rows [][2]string
 	if cost, est := m.spendLine(); cost != "" {
 		if est {
@@ -1531,7 +1533,7 @@ func (m *model) usageText() string {
 	if m.lastCachedPromptTokens > 0 {
 		rows = append(rows, [2]string{"Latest reply", "reused " + thousands(m.lastCachedPromptTokens) + " cached input tokens"})
 	}
-	return infoRows(rows)
+	return rows
 }
 
 // handleHelp handles /help.
@@ -1646,7 +1648,7 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 const howItWorks = `How it works
   1. Talk in your own words. Mr. Code reads the project and answers.
   2. Ask for something small (move, delete, fix a line, look something up) and it is done. Ask for something to build and Mr. Code says back what it understood, studies it and talks it through with you, draws the map and design, and only then writes a plan with tasks and a check for each.
-  3. The study, the design and the plan each open in a card: approve it, or say what to change. /plan skip goes straight to the plan. A fix or an edit to what already works skips the study and design: Mr. Code finds the cause first, then a short plan touches only those files. After the plan, the work starts; tasks tick off as their checks pass.
+  3. The study, the design and the plan each open in a card: approve it, or say what to change. /plan skip goes straight to the plan; /plan cancel throws away what is not approved yet. A fix or an edit to what already works skips the study and design: Mr. Code finds the cause first, then a short plan touches only those files. After the plan, the work starts; tasks tick off as their checks pass.
   4. When every check passes together, the plan is proven and closed.
   Type while it works: your message reaches it at the next step.
   Esc stops at any time. /work continues; -c (or /resume) picks up where you left off.

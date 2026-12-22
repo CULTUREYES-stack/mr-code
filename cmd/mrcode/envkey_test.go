@@ -41,10 +41,12 @@ func TestKeysGoOnlyToTheirOwnProvider(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "openai-key")
 	t.Setenv("OPENROUTER_API_KEY", "router-key")
 	t.Setenv("TOGETHER_API_KEY", "together-key")
+	t.Setenv("GROQ_API_KEY", "groq-key")
+	t.Setenv("REQUESTY_API_KEY", "requesty-key")
 	t.Setenv("MR_CODE_API_KEY", "mine")
 	t.Setenv("MR_CODE_BASE_URL", "https://llm.example.com/v1")
 	for endpoint, want := range map[string]string{
-		"https://llm.example.com/v1": "mine", openRouterURL: "router-key", togetherURL: "together-key", openAIURL: "openai-key", "https://other.example.com/v1": "",
+		"https://llm.example.com/v1": "mine", openRouterURL: "router-key", togetherURL: "together-key", groqURL: "groq-key", requestyURL: "requesty-key", requestyEUURL: "requesty-key", openAIURL: "openai-key", "https://other.example.com/v1": "",
 	} {
 		if got := providerEnvKey(endpoint); got != want {
 			t.Errorf("%s got %q, want %q", endpoint, got, want)
@@ -78,5 +80,19 @@ func TestConnectTogetherAsksForItsKey(t *testing.T) {
 	m.handleConnect([]string{"/connect", "together"})
 	if m.connectionStep != 3 || m.connectionDraft.BaseURL != togetherURL {
 		t.Fatalf("step %d, address %q", m.connectionStep, m.connectionDraft.BaseURL)
+	}
+}
+
+// /connect groq, requesty and requesty-eu ask for a key and connect to
+// their own address.
+func TestConnectGroqAndRequestyAskForTheirKey(t *testing.T) {
+	for kind, url := range map[string]string{"groq": groqURL, "requesty": requestyURL, "requesty-eu": requestyEUURL} {
+		t.Setenv("GROQ_API_KEY", "")
+		t.Setenv("REQUESTY_API_KEY", "")
+		m := testModel()
+		m.handleConnect([]string{"/connect", kind})
+		if m.connectionStep != 3 || m.connectionDraft.BaseURL != url {
+			t.Fatalf("%s: step %d, address %q", kind, m.connectionStep, m.connectionDraft.BaseURL)
+		}
 	}
 }

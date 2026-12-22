@@ -34,6 +34,7 @@
         <li>1. In your terminal, type: <code>/remote-control</code></li>
         <li>2. Type the 6-digit code it shows</li>
       </ul>
+      <p id="pair-home" class="pair-home" hidden>On a phone, add this page to your Home Screen first, open it from there, then pair. It stays paired until you unlink it.</p>
       <form id="pair-form" class="pair-form" novalidate>
         <div class="digits" id="digits" role="group" aria-label="6-digit pairing code">
           <input class="digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Digit 1">
@@ -53,16 +54,24 @@
   <section id="screen-session" class="screen screen--session" aria-label="Mr. Code session" hidden>
     <header class="topbar">
       <div class="topbar__row topbar__row--brand">
+        <button type="button" id="sessions-btn" class="menu-btn" aria-label="Sessions" aria-controls="session-picker">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+        </button>
         <div class="brand-row brand-row--session" aria-label="Nod">
           <img class="brand-mark brand-mark--session" id="session-mark" src="/icons/cultureyes-mark-96.png" width="24" height="24" alt="">
           <span class="wordmark wordmark--session">Nod</span>
         </div>
         <span id="status-pill" class="pill pill--connecting" role="status" aria-live="polite"><span class="pill__dot" aria-hidden="true"></span><span id="status-pill-text">Connecting…</span></span>
       </div>
-      <div class="topbar__row topbar__row--meta">
-        <div class="topbar__project" id="project-name">Mr. Code</div>
+      <div id="topbar-meta" class="topbar__row topbar__row--meta">
+        <div class="meta__top">
+          <div class="topbar__project" id="project-name">Mr. Code</div>
+          <span id="perm-badge" class="perm-badge" hidden></span>
+        </div>
+        <div id="activity" class="activity" hidden><span class="activity__dot" aria-hidden="true"></span><span id="activity-text" class="activity__text" role="status" aria-live="polite"></span><span id="activity-clock" class="activity__clock" aria-hidden="true"></span></div>
         <div class="taskline" id="task-line">No plan open</div>
       </div>
+      <button type="button" id="plan-review" class="plan-review" hidden><span class="plan-review__dot" aria-hidden="true"></span><span class="plan-review__text">The plan is ready</span><span class="plan-review__go">Review</span></button>
     </header>
     <button type="button" id="link-banner" class="banner" hidden aria-label="Phone link lost — reconnecting… Tap to try again now">Phone link lost — reconnecting…</button>
     <main id="transcript" class="transcript" aria-label="Conversation">
@@ -77,10 +86,25 @@
       </div>
     </main>
     <div id="sheet-host" class="sheet-host" hidden></div>
+    <div id="session-picker" class="picker" hidden>
+      <div class="sheet picker__sheet" role="dialog" aria-labelledby="picker-heading">
+        <!-- A sidebar: every Mr. Code window on the link; tap one to jump to it. -->
+        <h2 id="picker-heading" class="sheet__heading">Sessions</h2>
+        <div id="session-list" class="sheet__options"></div>
+      </div>
+    </div>
     <button type="button" id="new-message" class="new-message" hidden>New message ↓</button>
     <footer class="composer-wrap">
+      <div id="mc-notice" class="mc-notice" hidden></div>
+      <div id="mc-chips" class="mc-chips" aria-label="Model, context and cost" hidden></div>
       <div id="busy-helper" class="busy-helper" hidden>Mr. Code is working. Your message will be queued.</div>
+      <div id="command-list" class="command-list" role="listbox" aria-label="Commands" hidden></div>
+      <div id="picture-chip" class="picture-chip" hidden><span data-picture-name></span><button type="button" class="picture-chip__x" data-picture-clear aria-label="Remove the picture">×</button></div>
       <div class="composer">
+        <button id="composer-picture" class="picture-btn" type="button" aria-label="Add a picture">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><rect x="3.5" y="5" width="17" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="10" r="1.8" fill="currentColor"/><path d="M5 17l4.5-4.5 3 3L15 13l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+        </button>
+        <input id="picture-input" type="file" accept="image/*" hidden>
         <textarea id="composer-input" class="composer__input" rows="1" placeholder="Message Mr. Code…" aria-label="Message Mr. Code" autocomplete="off" autocorrect="on" spellcheck="true" enterkeyhint="send"></textarea>
         <button id="composer-send" class="send-btn" type="button" aria-label="Send" disabled>
           <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M12 19V5M12 5l-6 6M12 5l6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -111,8 +135,8 @@
       <div class="sheet__head">
         <div class="sheet__heading" id="ask-heading">Mr. Code needs your answer</div>
         <span class="chip" data-chip></span>
+        <button type="button" class="sheet__toggle" data-toggle aria-expanded="true">Hide</button>
       </div>
-      <div class="sheet__asked">Asked by Mr. Code · <span data-project></span></div>
       <div class="sheet__title" data-title></div>
       <div class="sheet__question" data-question></div>
       <pre class="prompt-block" data-body tabindex="0"></pre>
@@ -136,6 +160,7 @@
       <div class="sheet__head">
         <div class="sheet__heading" id="ask-heading-q"><span class="qmark" aria-hidden="true">?</span>Mr. Code asks</div>
         <span class="chip" data-chip></span>
+        <button type="button" class="sheet__toggle" data-toggle aria-expanded="true">Hide</button>
       </div>
       <div class="sheet__question" data-question></div>
       <div class="sheet__expired" data-expired-note role="alert" hidden></div>
@@ -155,17 +180,20 @@
       <div class="grab" aria-hidden="true"></div>
       <p class="sr-summary" id="sr-secret"></p>
       <div class="sheet__head">
-        <div class="sheet__heading" id="ask-heading-s">A key is needed · <span class="secret-name" data-secret-name></span></div>
+        <div class="sheet__heading" id="ask-heading-s">A key is needed</div>
         <span class="chip" data-chip></span>
+        <button type="button" class="sheet__toggle" data-toggle aria-expanded="true">Hide</button>
       </div>
+      <div class="secret-name" data-secret-name></div>
       <div class="sheet__expired" data-expired-note role="alert" hidden></div>
       <div class="secret-prompt" data-prompt hidden></div>
-      <p class="secret-note">Only dots show. It is used in this session, by the commands that run here. It is never saved, shown or sent to the model.</p>
-      <p class="secret-type">Type it in your terminal.</p>
+      <input class="answer-input" type="password" data-answer-input placeholder="Paste the key here" aria-label="Paste the key here" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
+      <button class="btn btn--primary btn--full" type="button" data-send-answer>Use this key</button>
+      <p class="secret-note">Only dots show. It goes straight to Mr. Code on your computer and is used in this session, by the commands that run there. It is never saved, shown or sent to the model.</p>
       <div class="sheet__caption">
         <div class="sheet__status" data-status role="status" aria-live="polite" hidden></div>
+        <div class="sheet__note" data-terminal>You can also type it in your terminal.</div>
       </div>
-      <button class="btn btn--quiet btn--full" type="button" data-ok>OK</button>
     </div>
   </template>
 

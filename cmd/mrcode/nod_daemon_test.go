@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/nod/daemon"
+	"github.com/CULTUREYES-stack/mr-code/internal/nod/tailscale"
 )
 
 // captureStdout runs fn with os.Stdout redirected to a pipe and returns what
@@ -43,8 +45,8 @@ func TestNodDaemonVersionLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run nod-daemon --version: %v", err)
 	}
-	if out != "mrcode nod 0.1.0\n" {
-		t.Fatalf("--version printed %q, want %q", out, "mrcode nod 0.1.0\n")
+	if out != "mrcode nod 0.2.4\n" {
+		t.Fatalf("--version printed %q, want %q", out, "mrcode nod 0.2.4\n")
 	}
 }
 
@@ -107,7 +109,14 @@ func TestNodDaemonEnsureExitZeroWhenRunning(t *testing.T) {
 		t.Fatalf("MkdirTemp: %v", err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	d, err := daemon.Start(daemon.Options{Dir: dir})
+	t.Setenv(tailscale.BinEnv, "")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	d, err := daemon.Start(daemon.Options{Dir: dir, Port: port})
 	if err != nil {
 		t.Fatalf("daemon.Start: %v", err)
 	}

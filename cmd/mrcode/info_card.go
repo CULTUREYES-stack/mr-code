@@ -18,6 +18,8 @@ type infoCard struct {
 	// tabbed is the Status · Usage · State card; tab is the one shown.
 	tabbed bool
 	tab    int
+	// rows are the tab's rows as the body was drawn from them, for the phone.
+	rows [][2]string
 }
 
 // infoTabs are /status, /usage and /state, one card with a tab each.
@@ -27,14 +29,14 @@ var infoTabs = []string{"Status", "Usage", "State"}
 // conversation and never in it.
 func (m *model) openInfo(tab int) {
 	tab = (tab + len(infoTabs)) % len(infoTabs)
-	body := m.statusText()
+	rows := m.statusRows()
 	switch tab {
 	case 1:
-		body = m.usageText()
+		rows = m.usageRows()
 	case 2:
-		body = m.stateText()
+		rows = m.stateRows()
 	}
-	m.infoCard = &infoCard{title: infoTabs[tab], body: body, tabbed: true, tab: tab}
+	m.infoCard = &infoCard{title: infoTabs[tab], body: infoRows(rows), tabbed: true, tab: tab, rows: rows}
 }
 
 // infoRows lines up a card's rows: a quiet label, then its value; a row
@@ -88,7 +90,8 @@ func thousands(n int) string {
 
 // stateText is the State tab: the project's git and plan, coloured by how
 // they stand.
-func (m *model) stateText() string {
+// stateRows are the rows of that card: the terminal and the phone draw them.
+func (m *model) stateRows() [][2]string {
 	s := m.readState()
 	rows := [][2]string{{"Folder", m.shortPaths(s.Folder)}}
 	if s.Branch == "" {
@@ -120,7 +123,7 @@ func (m *model) stateText() string {
 		}
 		rows = append(rows, [2]string{"Plan", toolStyle.Render(s.Blueprint[:12])}, [2]string{"Tasks", tasks}, [2]string{"Next", s.Next})
 	}
-	return infoRows(rows)
+	return rows
 }
 
 // runCommand runs a typed or picked command. During work its notes go to

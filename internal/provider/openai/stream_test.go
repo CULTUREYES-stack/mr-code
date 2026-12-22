@@ -422,3 +422,19 @@ func TestTheListKeepsARequestPriceAndWhatAModelTakes(t *testing.T) {
 		t.Fatalf("%+v", models)
 	}
 }
+
+// Requesty's list gives each price in dollars for one token, its context
+// and its effort levels, as its own fields.
+func TestRequestysListKeepsItsPrices(t *testing.T) {
+	models, err := decodeModels([]byte(`{"object":"list","data":[{"api":"chat","id":"anthropic/claude-opus-5-6","input_price":0.000004,"output_price":0.00002,"context_window":1000000,"reasoning":{"supported_efforts":["low","high"]},"pricing":[{"prompt_tokens_threshold":0,"input_price":0.000004,"output_price":0.00002}]},{"id":"odd","input_price":4,"output_price":20}]}`))
+	if err != nil || len(models) != 2 {
+		t.Fatalf("%v %+v", err, models)
+	}
+	m := models[0]
+	if m.Pricing.Prompt != "4e-06" || m.Pricing.Completion != "2e-05" || m.ContextLength != 1000000 || len(m.Reasoning.Efforts) != 2 {
+		t.Fatalf("%+v", m)
+	}
+	if models[1].Pricing.Prompt != "" {
+		t.Fatalf("a price too big for one token was kept: %+v", models[1].Pricing)
+	}
+}

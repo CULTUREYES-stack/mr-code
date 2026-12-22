@@ -464,25 +464,8 @@ func (m *model) cardWithChoices(lines []string, width int, card specCard) []stri
 		}
 		lines = append(lines, accentStyle.Render(more))
 	}
-	labels := map[string]string{
-		"start": "Yes, start the work",
-		"edits": "Yes, start, and let file changes go ahead without asking",
-		"study": "No, study and design it with me first",
-		"talk":  "Not yet, keep talking about it",
-		"back":  "No, set this aside and go on with the open plan",
-	}
-	question := "  Approve this plan? It is kept in this project's MRCODE.md, with a log of each step."
-	switch {
-	case card.Kind == "study":
-		question = "  Is this what you mean, and who it is for?"
-		labels["start"], labels["straight"] = "Yes, go on to the map and design", "Yes, and go straight to the plan"
-	case card.Kind == "design":
-		question = "  Is this how it should be?"
-		labels["start"] = "Yes, go on to the plan"
-	case m.permissionMode == "":
-		labels["start"] = "Yes, start, and ask me before each change"
-	}
-	lines = append(lines, "", question)
+	question, labels := m.planWords(card)
+	lines = append(lines, "", "  "+question)
 	for i, choice := range m.planChoices() {
 		number := fmt.Sprintf("%d. ", i+1)
 		if i == min(m.specChoice, len(m.planChoices())-1) {
@@ -595,3 +578,51 @@ func plainMarks(s string) string {
 
 // underBold is __bold__ standing as words; __init__.py in a path stays as it is.
 var underBold = regexp.MustCompile(`(^|[\s(])__([^\s_](?:[^_]*[^\s_])?)__([\s.,;:!?)]|$)`)
+
+// planWords is the plan card's question and the words of each answer, the
+// same on the terminal and the phone.
+func (m *model) planWords(card specCard) (string, map[string]string) {
+	labels := map[string]string{
+		"start": "Yes, start the work",
+		"edits": "Yes, start, and let file changes go ahead without asking",
+		"study": "No, study and design it with me first",
+		"talk":  "Not yet, keep talking about it",
+		"back":  "No, set this aside and go on with the open plan",
+	}
+	question := "  Approve this plan? It is kept in this project's MRCODE.md, with a log of each step."
+	switch {
+	case card.Kind == "study":
+		question = "  Is this what you mean, and who it is for?"
+		labels["start"], labels["straight"] = "Yes, go on to the map and design", "Yes, and go straight to the plan"
+	case card.Kind == "design":
+		question = "  Is this how it should be?"
+		labels["start"] = "Yes, go on to the plan"
+	case m.permissionMode == "":
+		labels["start"] = "Yes, start, and ask me before each change"
+	}
+	return strings.TrimSpace(question), labels
+}
+
+// choosePlan answers the plan card with its highlighted choice, from Enter at
+// the terminal or a tap on the phone.
+func (m *model) choosePlan() tea.Cmd {
+	switch m.planChoices()[min(m.specChoice, len(m.planChoices())-1)] {
+	case "start":
+		return m.approvePlanCard(false)
+	case "edits":
+		return m.approvePlanCard(true)
+	case "straight":
+		return m.approveBegin(true)
+	case "study":
+		return m.studyFirst()
+	case "back":
+		if err := m.setAside(); err != nil {
+			m.addBlock("notice", "Plan", err.Error())
+			return nil
+		}
+		m.addBlock("notice", "Set aside", "The open plan goes on as it was.")
+		return m.startWork("")
+	}
+	m.leaveCard()
+	return nil
+}

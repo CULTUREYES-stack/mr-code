@@ -18,7 +18,7 @@ func TestStateTellsTheTruth(t *testing.T) {
 		cmd.Dir = m.root
 		_ = cmd.Run()
 	}
-	report := ansi.Strip(m.stateText())
+	report := ansi.Strip(infoRows(m.stateRows()))
 	if !strings.Contains(report, "Branch") || !strings.Contains(report, "Commit") {
 		t.Fatalf("the state does not name the commit:\n%s", report)
 	}
@@ -36,7 +36,7 @@ func TestStateTellsTheTruth(t *testing.T) {
 func TestStateAdmitsWhatItCannotKnow(t *testing.T) {
 	m := testModel()
 	m.root, m.stateDir = t.TempDir(), t.TempDir()
-	report := ansi.Strip(m.stateText())
+	report := ansi.Strip(infoRows(m.stateRows()))
 	if !strings.Contains(report, "not a git repository") {
 		t.Fatalf("a folder with no git was not reported honestly:\n%s", report)
 	}

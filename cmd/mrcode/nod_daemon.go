@@ -87,6 +87,11 @@ func runNodDaemon(args []string) error {
 
 	// A healthy daemon already answering on the socket means nothing to do:
 	// --ensure exits 0, a plain start says so instead of clobbering it.
+	// A phone link left by an older Mr. Code makes way for this one.
+	if err := daemon.ReplaceOld(stateDir); err != nil {
+		fmt.Fprintf(os.Stderr, "mrcode nod: %v\n", err)
+		return err
+	}
 	if daemon.PingSocket(nodSockPath(stateDir)) {
 		if !*ensure {
 			fmt.Printf("mrcode nod %s is already running\n", daemon.Version)
@@ -106,7 +111,10 @@ func runNodDaemon(args []string) error {
 	// Close stops both servers and removes the socket.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, daemon.StopSignals()...)
-	<-sig
+	select {
+	case <-sig:
+	case <-d.Quit(): // a newer Mr. Code takes over
+	}
 	if err := d.Close(); err != nil {
 		fmt.Fprintf(os.Stderr, "mrcode nod: close: %v\n", err)
 		return err

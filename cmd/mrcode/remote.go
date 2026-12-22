@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -45,6 +46,8 @@ const (
 
 // remoteLine is one JSON line from the daemon.
 type remoteLine struct {
+	Image     string `json:"image"`
+	Name      string `json:"name"`
 	Type      string `json:"type"`
 	ID        string `json:"id"`
 	Value     string `json:"value"`
@@ -84,7 +87,12 @@ type remoteAnswerMsg struct {
 }
 
 // remoteMessageMsg is a chat message typed on the phone.
-type remoteMessageMsg struct{ text string }
+// image is a picture sent with it, and name its file name.
+type remoteMessageMsg struct {
+	text  string
+	image []byte
+	name  string
+}
 
 // remoteLinkMsg carries the daemon's link reply to the Update loop.
 type remoteLinkMsg struct {
@@ -97,6 +105,22 @@ type remoteClosedMsg struct{ r *remote }
 
 // remoteUnlinkedMsg says the daemon forgot the paired phone.
 type remoteUnlinkedMsg struct{}
+
+// remoteRejoinMsg carries a fresh connection made after the link dropped
+// (or the reason none could be made).
+type remoteRejoinMsg struct {
+	conn   net.Conn
+	token  string
+	reason string
+}
+
+// remoteRejoinWaits are the pauses before each try to join the link again
+// after it dropped; after the last, Nod says it is off.
+var remoteRejoinWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second, 30 * time.Second}
+
+// replaceOldNod stops a phone link left running by an older Mr. Code
+// (tests swap it out: their fake link is not a real daemon).
+var replaceOldNod = daemon.ReplaceOld
 
 // remoteOption is one choice sent to the phone, with the terminal's own label.
 type remoteOption struct {
@@ -128,12 +152,22 @@ type remoteAsk struct {
 	Body         []remoteCardLine `json:"body,omitempty"`
 	Where        []string         `json:"where,omitempty"`
 	Secret       string           `json:"secret,omitempty"`
+	PhoneKey     bool             `json:"phoneKey,omitempty"`
 	Options      []remoteOption   `json:"options"`
 	Highlighted  string           `json:"highlighted"`
 	Irreversible bool             `json:"irreversible"`
 	Scope        string           `json:"scope"`
 	Tag          string           `json:"tag"`
 	Tool         string           `json:"tool"`
+	// A screen (a list, a step, the plan card, a side card) carries these.
+	Text string `json:"text,omitempty"`
+	Mono bool   `json:"mono,omitempty"`
+	// Table is a Status, Usage or State card's rows, coloured by meaning.
+	Table   []remoteInfoRow `json:"table,omitempty"`
+	Rows    []remoteRow     `json:"rows,omitempty"`
+	Field   *remoteField    `json:"field,omitempty"`
+	Index   int             `json:"index,omitempty"`
+	Lasting bool            `json:"lasting,omitempty"`
 }
 
 // remoteBlock is one transcript block in the phone's mirror.
@@ -179,12 +213,23 @@ type remote struct {
 	linkCh chan remoteLink
 
 	// Touched only from Update (and the goroutine waiting on linkCh).
-	askFor          *approvalMsg
-	askID           string
-	askOptions      []remoteOption
+	askFor     *approvalMsg
+	askID      string
+	askOptions []remoteOption
+	// askKey is the card on the phone now (an approval or a screen) and
+	// askSig its last words sent, so a changed card is sent again.
+	askKey any
+	askSig string
+	// factsSig is the header and footer facts last sent, so a frame that
+	// changes nothing sends nothing.
+	factsSig        string
 	lastFingerprint uint64
 	mirrored        bool
-	expectUnlinked  bool
+	// wanted: /remote-control turned the link on and neither off nor unlink
+	// turned it off, so a dropped link is joined again by itself.
+	wanted         bool
+	retries        int
+	expectUnlinked bool
 }
 
 // setProgram keeps the screen handle so a phone answer or message can reach
@@ -233,8 +278,8 @@ func (r *remote) close() {
 	if c != nil {
 		_ = c.Close()
 	}
-	r.askFor, r.askID, r.askOptions = nil, "", nil
-	r.mirrored, r.lastFingerprint = false, 0
+	r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
+	r.mirrored, r.lastFingerprint, r.factsSig = false, 0, ""
 }
 
 // deliver hands a line to the Update loop.
@@ -270,7 +315,8 @@ func (r *remote) readLoop(c net.Conn) {
 		case "answer":
 			r.deliver(remoteAnswerMsg{id: l.ID, value: l.Value, text: l.Text})
 		case "message":
-			r.deliver(remoteMessageMsg{text: l.Text})
+			image, _ := base64.StdEncoding.DecodeString(l.Image)
+			r.deliver(remoteMessageMsg{text: l.Text, image: image, name: l.Name})
 		case "unlinked":
 			r.deliver(remoteUnlinkedMsg{})
 		}
@@ -295,18 +341,38 @@ func (m *model) remoteAfterUpdate() {
 	if r == nil || !r.connected() {
 		return
 	}
-	if r.askFor != m.pending {
-		if r.askFor != nil && r.askID != "" {
+	// One card at a time: the one waiting for an answer, else the screen
+	// the terminal shows beside the chat.
+	var key any
+	var ask *remoteAsk
+	if m.pending != nil {
+		a := m.remoteAsk("", m.pending)
+		key, ask = m.pending, &a
+	} else {
+		key, ask = m.remoteScreen()
+	}
+	if key != r.askKey {
+		if r.askKey != nil && r.askID != "" {
 			r.sendJSON(map[string]any{"type": "ask_closed", "id": r.askID, "why": "terminal"})
 		}
-		r.askFor, r.askID, r.askOptions = nil, "", nil
-		if m.pending != nil {
-			r.askFor = m.pending
+		r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, key, ""
+		if key != nil {
 			r.askID = remoteNewID()
-			ask := m.remoteAsk(r.askID, m.pending)
-			r.askOptions = ask.Options
+		}
+		if m.pending != nil {
+			r.askFor, r.askOptions = m.pending, ask.Options
+		}
+	}
+	if ask != nil {
+		ask.ID = r.askID
+		if sig, err := json.Marshal(ask); err == nil && string(sig) != r.askSig {
+			r.askSig = string(sig)
 			r.sendJSON(ask)
 		}
+	}
+	if facts, err := json.Marshal(m.remoteFacts()); err == nil && string(facts) != r.factsSig {
+		r.factsSig = string(facts)
+		r.sendJSON(json.RawMessage(facts))
 	}
 	fp := m.remoteFingerprint()
 	if r.mirrored && fp == r.lastFingerprint {
@@ -346,6 +412,7 @@ func (m *model) remoteAsk(id string, a *approvalMsg) remoteAsk {
 	case a.reply != nil && a.secret != "":
 		ask.Kind = "secret"
 		ask.Secret = a.secret
+		ask.PhoneKey = true
 		ask.Title = "A key is needed · " + a.secret
 	case a.reply != nil:
 		ask.Kind = "question"
@@ -417,12 +484,26 @@ func (m *model) remoteBlocksPayload() remoteBlocks {
 		blocks = append(blocks, remoteBlock{
 			Kind:      b.kind,
 			Title:     ansi.Strip(b.title),
-			Body:      remoteCapBody(ansi.Strip(b.body)),
+			Body:      remoteBody(b.kind, ansi.Strip(b.body)),
 			ToolState: b.toolState,
 			Streaming: b.kind == "assistant" && m.streamBlock > 0 && i == m.streamBlock-1,
 		})
 	}
 	return remoteBlocks{Type: "blocks", Blocks: blocks}
+}
+
+// remoteBody caps a block's body; a step's output keeps its end, where
+// the result and any error are, and says the start was cut.
+func remoteBody(kind, s string) string {
+	if kind != "tool" || len(s) <= remoteMaxBody {
+		return remoteCapBody(s)
+	}
+	const mark = "… (start cut; the full output is in the terminal)\n"
+	cut := len(s) - (remoteMaxBody - len(mark))
+	for cut < len(s) && !utf8.RuneStart(s[cut]) {
+		cut++
+	}
+	return mark + s[cut:]
 }
 
 // remoteCapBody keeps a block's body to 8 KB on a rune boundary.
@@ -477,8 +558,8 @@ func (m *model) remoteTask() remoteTask {
 // remoteApplyAnswer handles a phone's answer to the pending card: an
 // approval goes into the same answer channel the terminal keys use, a
 // question into its reply channel. First answer wins: with no matching
-// pending card the daemon is told already_answered. A secret is never
-// answerable from the phone.
+// pending card the daemon is told already_answered. A key goes to the same
+// reply channel the terminal's hidden field uses, and is never shown.
 func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 	r := m.remote
 	if r == nil {
@@ -488,12 +569,35 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 		r.sendJSON(map[string]any{"type": "already_answered", "id": msg.id})
 		return nil
 	}
+	if m.pending == nil && r.askKey != nil && r.askID == msg.id {
+		if key, _ := m.remoteScreen(); key == r.askKey && msg.value != "" {
+			// The card stays: the phone gets it again as it is after the answer.
+			r.askSig = ""
+			return m.remoteAnswerScreen(msg.value)
+		}
+	}
 	if m.pending == nil || r.askID == "" || r.askID != msg.id || r.askFor != m.pending {
 		return refuse()
 	}
 	a := m.pending
-	if a.secret != "" || a.answer == nil && a.reply == nil {
+	if a.answer == nil && a.reply == nil {
 		return refuse()
+	}
+	if a.secret != "" {
+		key := strings.TrimSpace(msg.value)
+		if key == "" {
+			return refuse()
+		}
+		r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
+		m.pending = nil
+		m.questionInput.Reset()
+		m.status = "Continuing"
+		m.addBlock("notice", "Key given from your phone", a.secret)
+		select {
+		case a.reply <- key:
+		default:
+		}
+		return waitApproval(m.approvalQueue)
 	}
 	if a.reply != nil {
 		// A question: the typed words, an option's number or its text.
@@ -507,7 +611,7 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 		if answer == "" {
 			return refuse()
 		}
-		r.askFor, r.askID, r.askOptions = nil, "", nil
+		r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
 		m.pending = nil
 		m.questionInput.Reset()
 		m.status = "Continuing"
@@ -531,7 +635,7 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 				label = o.Label
 			}
 		}
-		r.askFor, r.askID, r.askOptions = nil, "", nil
+		r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
 		m.pending = nil
 		m.addBlock("notice", "Answered from your phone", label)
 		if approved {
@@ -561,7 +665,7 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 			labels, _ := approvalCardText(a, 100)
 			label = labels[value]
 		}
-		r.askFor, r.askID, r.askOptions = nil, "", nil
+		r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
 		m.addBlock("notice", "Answered from your phone", label)
 		var cmd tea.Cmd
 		if value == "session" {
@@ -626,17 +730,31 @@ func (m *model) applyAlwaysAllow() tea.Cmd {
 // message while a card is open, otherwise it enters through queueEnter, the
 // same path the terminal box uses (message hooks, queuing while busy), after
 // a From your phone notice so the terminal shows where it came from.
-func (m *model) remoteMessage(text string) tea.Cmd {
+func (m *model) remoteMessage(text string, image []byte, name string) tea.Cmd {
 	text = strings.TrimSpace(text)
+	if len(image) > 0 {
+		// Kept with the chat as a pasted picture is, named in the message.
+		token, err := m.attachImage(image, name)
+		if err != nil {
+			m.addBlock("notice", "Picture from your phone", "Not attached: "+err.Error())
+			return nil
+		}
+		text = strings.TrimSpace(token + " " + text)
+	}
 	if text == "" {
 		return nil
 	}
 	if m.pending != nil {
+		// The card waits for its answer first; the line follows it.
 		m.queued = append(m.queued, text)
+		m.addBlock("notice", "From your phone · after the card", text)
 		return nil
 	}
 	m.addBlock("notice", "From your phone", text)
-	return m.queueEnter(text)
+	// The same path as Enter at the terminal: a command, a side question,
+	// a shell line or a message.
+	_, cmd := m.submitLine(text)
+	return cmd
 }
 
 // handleRemote runs /remote-control and its off and unlink subcommands.
@@ -645,6 +763,7 @@ func (m *model) handleRemote(text string) tea.Cmd {
 	switch arg {
 	case "off":
 		if m.remote != nil {
+			m.remote.wanted = false
 			m.remote.close()
 		}
 		m.addBlock("notice", "Nod", "Nod is off. This session stays in the terminal only.")
@@ -670,41 +789,15 @@ func (m *model) remoteStart() tea.Cmd {
 	}
 	r := m.remote
 	if !r.connected() {
-		c, tok, err := remoteDial(dir)
-		if err != nil {
-			reason, ok := ensureNod(sock, dir)
-			if !ok {
-				m.remoteFailed(reason)
-				return nil
-			}
-			c, tok, err = remoteDial(dir)
-		}
-		if err != nil {
-			m.remoteFailed("nod did not start")
+		c, tok, reason := remoteConnect(sock, dir)
+		if c == nil {
+			m.remoteFailed(reason)
 			return nil
 		}
-		r.mu.Lock()
-		r.conn = c
-		r.token = tok
-		r.mu.Unlock()
-		r.askFor, r.askID, r.askOptions = nil, "", nil
-		r.mirrored, r.lastFingerprint = false, 0
-		go r.readLoop(c)
+		r.attach(c, tok)
 	}
-	project := "project"
-	if m.root != "" {
-		if base := filepath.Base(m.root); base != "" && base != "." && base != string(filepath.Separator) {
-			project = base
-		}
-	}
-	hello := map[string]any{"type": "hello", "project": project, "window": strconv.Itoa(os.Getpid()), "version": remoteVersion}
-	// On a loopback TCP transport (Windows without AF_UNIX) the first line
-	// must carry the token from bridge.json; on the unix socket it is empty
-	// and left out.
-	if tok := r.token; tok != "" {
-		hello["token"] = tok
-	}
-	r.sendJSON(hello)
+	r.wanted, r.retries = true, 0
+	m.remoteHello()
 	// Drop any stale reply before asking for a fresh link.
 	select {
 	case <-r.linkCh:
@@ -712,6 +805,62 @@ func (m *model) remoteStart() tea.Cmd {
 	}
 	r.sendJSON(map[string]any{"type": "ensure-link"})
 	return r.waitLink()
+}
+
+// remoteConnect opens the bridge to the daemon in dir, first stopping one
+// left by an older Mr. Code and starting it when none listens. reason is the
+// plain line when it fails.
+func remoteConnect(sock, dir string) (net.Conn, string, string) {
+	if err := replaceOldNod(dir); err != nil {
+		return nil, "", err.Error()
+	}
+	c, tok, err := remoteDial(dir)
+	if err != nil {
+		reason, ok := ensureNod(sock, dir)
+		if !ok {
+			return nil, "", reason
+		}
+		c, tok, err = remoteDial(dir)
+	}
+	if err != nil {
+		return nil, "", "nod did not start"
+	}
+	return c, tok, ""
+}
+
+// attach makes c the live connection and mirrors everything afresh.
+func (r *remote) attach(c net.Conn, tok string) {
+	r.mu.Lock()
+	r.conn = c
+	r.token = tok
+	r.mu.Unlock()
+	r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
+	r.mirrored, r.lastFingerprint, r.factsSig = false, 0, ""
+	go r.readLoop(c)
+}
+
+// remoteHello tells the daemon which window and project this is, so it
+// shows as its own session on the phone.
+func (m *model) remoteHello() {
+	r := m.remote
+	project := "project"
+	if m.root != "" {
+		if base := filepath.Base(m.root); base != "" && base != "." && base != string(filepath.Separator) {
+			project = base
+		}
+	}
+	commands := make([]map[string]string, 0, len(slashCommands))
+	for _, c := range slashCommands {
+		commands = append(commands, map[string]string{"name": c.Name, "description": c.Description})
+	}
+	hello := map[string]any{"type": "hello", "project": project, "window": strconv.Itoa(os.Getpid()), "version": remoteVersion, "commands": commands}
+	// On a loopback TCP transport (Windows without AF_UNIX) the first line
+	// must carry the token from bridge.json; on the unix socket it is empty
+	// and left out.
+	if tok := r.token; tok != "" {
+		hello["token"] = tok
+	}
+	r.sendJSON(hello)
 }
 
 // waitLink waits for the daemon's link reply without blocking the screen.
@@ -853,17 +1002,17 @@ func remoteCard(link remoteLink, local string, width int) (string, string) {
 		return "Nod · phone remote needs Funnel on", strings.Join(lines, "\n")
 	}
 
-	qrl, ok := qrBlock(url, width)
 	if link.Paired {
-		lines := []string{"Open on your phone: " + accentBold.Render(url), ""}
-		if ok {
-			lines = append(lines, qrSentinel)
-			lines = append(lines, qrl...)
-			lines = append(lines, "")
+		// A phone is already paired: this window just joins it, so no QR.
+		lines := []string{"This window is on your phone now: tap ☰ there to switch sessions.", "", "Address: " + accentBold.Render(url), ""}
+		if link.Code != "" {
+			lines = append(lines, "Another phone, or the Home Screen app: open the address and type "+accentBold.Render(link.Code)+"   (works once, expires in 10 minutes)")
 		}
-		lines = append(lines, "Forget the phone: /remote-control unlink")
+		lines = append(lines, "Take this window off: /remote-control off · Forget every phone: /remote-control unlink")
 		return "Nod · phone linked", strings.Join(lines, "\n")
 	}
+
+	qrl, ok := qrBlock(url, width)
 
 	lines := []string{
 		"Your Mr. Code session on your phone. Keep Mr. Code open on this computer.",
@@ -881,10 +1030,10 @@ func remoteCard(link remoteLink, local string, width int) (string, string) {
 		"Or type it: "+accentBold.Render(url),
 		"Pairing code: "+accentBold.Render(link.Code)+"   (works once, expires in 10 minutes)",
 		"",
-		"On iPhone: in Safari, tap Share → Add to Home Screen.",
-		"On Android: in Chrome, tap ⋮ → Add to Home screen.",
+		"Best: add the page to your Home Screen first (iPhone: Share → Add to Home Screen;",
+		"Android: ⋮ → Add to Home screen), open it from there and type the code. It stays paired.",
 		"",
-		"Only your paired phone can see or answer. Stop it with /remote-control off.",
+		"Only your paired phones can see or answer. Stop it with /remote-control off.",
 	)
 	return "Nod · phone remote is on", strings.Join(lines, "\n")
 }
@@ -907,6 +1056,7 @@ func (m *model) remoteUnlink() tea.Cmd {
 		return nil
 	}
 	r.expectUnlinked = true
+	r.wanted = false
 	r.sendJSON(map[string]any{"type": "unlink"})
 	m.addBlock("notice", "Nod", "The phone is unlinked. Type /remote-control to pair again.")
 	return nil
@@ -921,21 +1071,64 @@ func (m *model) remoteUnlinked() {
 	}
 	expected := r.expectUnlinked
 	r.expectUnlinked = false
+	r.wanted = false
 	r.close()
 	if !expected {
 		m.addBlock("notice", "Nod", "The phone is unlinked. Type /remote-control to pair again.")
 	}
 }
 
-// remoteLost handles a socket the daemon closed while it was in use.
-func (m *model) remoteLost() {
+// remoteLost handles a socket the daemon closed while it was in use. While
+// the link is wanted (a newer daemon took over, or it restarted) the window
+// joins again by itself, quietly; Nod says it is off only when that fails.
+func (m *model) remoteLost() tea.Cmd {
 	r := m.remote
 	if r == nil {
-		return
+		return nil
 	}
-	r.askFor, r.askID, r.askOptions = nil, "", nil
-	r.mirrored, r.lastFingerprint = false, 0
-	m.addBlock("notice", "Nod", "Nod is off (connection closed). Mr. Code works as normal.")
+	r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
+	r.mirrored, r.lastFingerprint, r.factsSig = false, 0, ""
+	if !r.wanted {
+		m.addBlock("notice", "Nod", "Nod is off (connection closed). Mr. Code works as normal.")
+		return nil
+	}
+	return r.rejoinAfter(0)
+}
+
+// rejoinAfter waits the try's pause, then connects in the background.
+func (r *remote) rejoinAfter(try int) tea.Cmd {
+	wait := remoteRejoinWaits[min(try, len(remoteRejoinWaits)-1)]
+	dir := nodStateDir()
+	sock := filepath.Join(dir, "nod.sock")
+	return func() tea.Msg {
+		time.Sleep(wait)
+		c, tok, reason := remoteConnect(sock, dir)
+		return remoteRejoinMsg{conn: c, token: tok, reason: reason}
+	}
+}
+
+// remoteRejoined takes a connection made after the link dropped.
+func (m *model) remoteRejoined(msg remoteRejoinMsg) tea.Cmd {
+	r := m.remote
+	if r == nil || !r.wanted || r.connected() {
+		if msg.conn != nil {
+			_ = msg.conn.Close()
+		}
+		return nil
+	}
+	if msg.conn == nil {
+		r.retries++
+		if r.retries < len(remoteRejoinWaits) {
+			return r.rejoinAfter(r.retries)
+		}
+		r.wanted = false
+		m.remoteFailed(msg.reason)
+		return nil
+	}
+	r.retries = 0
+	r.attach(msg.conn, msg.token)
+	m.remoteHello()
+	return nil
 }
 
 // nodStateDir is where nod keeps its socket: NOD_DIR, or ~/.agent-phone.

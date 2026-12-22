@@ -19,10 +19,11 @@ const (
 	pongWait = 15 * time.Second
 )
 
-// hub fans snapshots out to every connected phone WebSocket. Each phone
-// connection has its own writer goroutine: it sends the latest snapshot
-// (older queued snapshots are replaced by newer ones) and pings the phone so
-// a dead link is noticed within deadAfter.
+// hub tells every connected phone WebSocket that something changed. Each
+// phone connection has its own writer goroutine: on a change it builds the
+// snapshot for the session that phone is viewing (changes that land while
+// it is still writing fold into one) and pings the phone so a dead link is
+// noticed within deadAfter.
 type hub struct {
 	mu        sync.Mutex
 	conns     map[*wsConn]struct{}
@@ -32,7 +33,8 @@ type hub struct {
 
 type wsConn struct {
 	c    *websocket.Conn
-	send chan Snapshot
+	hash string // the hash of the phone's device token
+	kick chan struct{}
 	done chan struct{}
 	once sync.Once
 }
@@ -57,29 +59,15 @@ func (h *hub) remove(w *wsConn) {
 	h.mu.Unlock()
 }
 
-// broadcast queues snap on every connected phone; a phone that has not yet
-// sent the previous snapshot gets the newest one instead.
-func (h *hub) broadcast(snap Snapshot) {
+// notify wakes every connected phone's writer to send a fresh snapshot.
+func (h *hub) notify() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for w := range h.conns {
-		w.push(snap)
-	}
-}
-
-func (w *wsConn) push(snap Snapshot) {
-	select {
-	case w.send <- snap:
-		return
-	default:
-	}
-	select {
-	case <-w.send:
-	default:
-	}
-	select {
-	case w.send <- snap:
-	default:
+		select {
+		case w.kick <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -97,6 +85,20 @@ func (h *hub) closeAll() {
 	}
 }
 
+// closeDevices closes the open connections of the phones whose token hashes
+// are given, so a forgotten phone stops seeing the session at once.
+func (h *hub) closeDevices(hashes ...string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for w := range h.conns {
+		for _, hash := range hashes {
+			if w.hash == hash {
+				w.close()
+			}
+		}
+	}
+}
+
 // count reports how many phones are connected (used by tests).
 func (h *hub) count() int {
 	h.mu.Lock()
@@ -104,16 +106,18 @@ func (h *hub) count() int {
 	return len(h.conns)
 }
 
-// serve runs one authenticated phone WebSocket until it closes, goes silent
+// serve runs one authenticated phone WebSocket (build gives the snapshot it
+// shows) until it closes, goes silent
 // past deadAfter, or the daemon closes it.
-func (h *hub) serve(c *websocket.Conn, initial Snapshot) {
+func (h *hub) serve(c *websocket.Conn, hash string, build func() Snapshot) {
 	// CloseRead keeps a reader running so control frames (pongs, close) are
 	// processed; its context is cancelled when the phone goes away.
 	rctx := c.CloseRead(context.Background())
 
 	wc := &wsConn{
 		c:    c,
-		send: make(chan Snapshot, 1),
+		hash: hash,
+		kick: make(chan struct{}, 1),
 		done: make(chan struct{}),
 	}
 	h.add(wc)
@@ -121,7 +125,7 @@ func (h *hub) serve(c *websocket.Conn, initial Snapshot) {
 
 	{
 		wctx, cancel := context.WithTimeout(rctx, pongWait)
-		err := wsjson.Write(wctx, c, initial)
+		err := wsjson.Write(wctx, c, build())
 		cancel()
 		if err != nil {
 			c.CloseNow()
@@ -140,9 +144,9 @@ func (h *hub) serve(c *websocket.Conn, initial Snapshot) {
 		case <-wc.done:
 			_ = c.Close(websocket.StatusGoingAway, "unlinked")
 			return
-		case snap := <-wc.send:
+		case <-wc.kick:
 			wctx, cancel := context.WithTimeout(rctx, pongWait)
-			err := wsjson.Write(wctx, c, snap)
+			err := wsjson.Write(wctx, c, build())
 			cancel()
 			if err != nil {
 				c.CloseNow()

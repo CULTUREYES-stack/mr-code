@@ -120,7 +120,7 @@ Mr. Code is installed in `.local/bin` in your home folder. If `mrcode` is not fo
 ## Start
 
 1. Open a terminal in your project folder, or in a new empty one, and run `mrcode`.
-2. Connect a model: `/connect openrouter`, `/connect together`, `/connect openai`, `/connect anthropic`, `/connect bedrock`, `/connect azure`, or `/connect ollama` for models on your own computer. Paste your key when it asks; for OpenRouter, create one at [openrouter.ai/keys](https://openrouter.ai/keys). The key is kept in your system's credential store.
+2. Connect a model: `/connect openrouter`, `/connect together`, `/connect groq`, `/connect requesty` (or `requesty-eu`), `/connect openai`, `/connect anthropic`, `/connect bedrock`, `/connect azure`, or `/connect ollama` for models on your own computer. Paste your key when it asks; for OpenRouter, create one at [openrouter.ai/keys](https://openrouter.ai/keys). The key is kept in your system's credential store.
 3. Choose one with `/model`. It must support tools.
 4. Say what you want in your own words:
 

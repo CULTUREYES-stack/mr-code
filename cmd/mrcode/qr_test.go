@@ -544,9 +544,9 @@ func TestT1States(t *testing.T) {
 			qrSentinel,
 			"Or type it: https://mac.tail.ts.net",
 			"Pairing code: 123456   (works once, expires in 10 minutes)",
-			"On iPhone: in Safari, tap Share → Add to Home Screen.",
-			"On Android: in Chrome, tap ⋮ → Add to Home screen.",
-			"Only your paired phone can see or answer. Stop it with /remote-control off.",
+			"Best: add the page to your Home Screen first (iPhone: Share → Add to Home Screen;",
+			"Android: ⋮ → Add to Home screen), open it from there and type the code. It stays paired.",
+			"Only your paired phones can see or answer. Stop it with /remote-control off.",
 		}
 		at := 0
 		for _, want := range order {
@@ -571,10 +571,10 @@ func TestT1States(t *testing.T) {
 			t.Fatalf("title = %q", title)
 		}
 		lines := t1Lines(body)
-		if lines[0] != "Open on your phone: https://mac.tail.ts.net" || lines[1] != "" || lines[2] != qrSentinel {
-			t.Fatalf("linked card head = %q", lines[:min(3, len(lines))])
+		if lines[0] != "This window is on your phone now: tap ☰ there to switch sessions." || lines[2] != "Address: https://mac.tail.ts.net" || strings.Contains(body, qrSentinel) {
+			t.Fatalf("linked card head = %q, want the joined line and the address, no QR", lines[:min(3, len(lines))])
 		}
-		if lines[len(lines)-2] != "" || lines[len(lines)-1] != "Forget the phone: /remote-control unlink" {
+		if lines[len(lines)-2] != "" || lines[len(lines)-1] != "Take this window off: /remote-control off · Forget every phone: /remote-control unlink" {
 			t.Fatalf("linked card tail = %q", lines[max(0, len(lines)-2):])
 		}
 		if strings.Contains(body, "Pairing code") {
@@ -692,10 +692,10 @@ func TestT1States(t *testing.T) {
 			"Or type it: https://mac.tail.ts.net",
 			"Pairing code: 123456   (works once, expires in 10 minutes)",
 			"",
-			"On iPhone: in Safari, tap Share → Add to Home Screen.",
-			"On Android: in Chrome, tap ⋮ → Add to Home screen.",
+			"Best: add the page to your Home Screen first (iPhone: Share → Add to Home Screen;",
+			"Android: ⋮ → Add to Home screen), open it from there and type the code. It stays paired.",
 			"",
-			"Only your paired phone can see or answer. Stop it with /remote-control off.",
+			"Only your paired phones can see or answer. Stop it with /remote-control off.",
 		}
 		if len(lines) != len(want) {
 			t.Fatalf("too-narrow card lines = %q, want %q", lines, want)
@@ -706,8 +706,8 @@ func TestT1States(t *testing.T) {
 			}
 		}
 		_, linked := remoteCard(remoteLink{URL: "https://mac.tail.ts.net", Paired: true, Mode: "ready"}, local, 0)
-		if strings.Contains(linked, "too narrow") || !strings.Contains(linked, qrSentinel) {
-			t.Fatalf("linked card at width 0 (means 80) should carry the QR and no too-narrow line:\n%s", linked)
+		if strings.Contains(linked, "too narrow") || strings.Contains(linked, qrSentinel) {
+			t.Fatalf("a linked card needs no QR, so never a too-narrow line:\n%s", linked)
 		}
 	})
 }
@@ -733,7 +733,7 @@ func TestNoticeWithQRRendersLiterally(t *testing.T) {
 		qrSentinel,
 	}
 	bodyLines = append(bodyLines, qrl...)
-	bodyLines = append(bodyLines, "", "After the code: Or type it: "+url, "Only your paired phone can see or answer. Stop it with /remote-control off.")
+	bodyLines = append(bodyLines, "", "After the code: Or type it: "+url, "Only your paired phones can see or answer. Stop it with /remote-control off.")
 	m.addBlock("notice", "Nod · phone remote is on", strings.Join(bodyLines, "\n"))
 	rendered := m.transcript
 	if strings.Contains(rendered, qrSentinel) {
@@ -754,7 +754,7 @@ func TestNoticeWithQRRendersLiterally(t *testing.T) {
 	if !(atBefore >= 0 && atQR > atBefore && atAfter > atQR) {
 		t.Fatalf("order wrong: before=%d qr=%d after=%d", atBefore, atQR, atAfter)
 	}
-	if !strings.Contains(plain, "Only your paired phone can see or answer. Stop it with /remote-control off.") {
+	if !strings.Contains(plain, "Only your paired phones can see or answer. Stop it with /remote-control off.") {
 		t.Fatalf("the line after the QR block is missing:\n%s", plain)
 	}
 	// A plain notice is still markdown-rendered as before.

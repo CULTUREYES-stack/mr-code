@@ -99,6 +99,13 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 				m.ContextLength = int(n)
 			}
 		}
+		// Requesty's list: input_price and output_price, dollars for one token.
+		inEach, inSaid := number(fields["input_price"])
+		outEach, outSaid := number(fields["output_price"])
+		if m.Pricing.Prompt == "" && inSaid && outSaid && inEach < 0.001 && outEach < 0.001 {
+			m.Pricing.Prompt = json.Number(strconv.FormatFloat(inEach, 'g', -1, 64))
+			m.Pricing.Completion = json.Number(strconv.FormatFloat(outEach, 'g', -1, 64))
+		}
 		var pricing map[string]json.RawMessage
 		if json.Unmarshal(fields["pricing"], &pricing) != nil || m.Pricing.Prompt != "" {
 			continue
@@ -123,7 +130,8 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 // tokenPrice is the price of one token in dollars, only where the provider's
 // own way of writing it says the unit: OpenRouter's quoted price of one token
 // (prompt, completion), a price named for a million, DeepInfra's
-// input_tokens and output_tokens, or Together's input and output, each for a million. Any other price is left out:
+// input_tokens and output_tokens, or Together's input and output, each for a
+// million (Requesty's input_price and output_price are read above). Any other price is left out:
 // a guessed unit would show and count a wrong one.
 func tokenPrice(pricing map[string]json.RawMessage, each, million string) (json.Number, bool) {
 	raw := pricing[each]

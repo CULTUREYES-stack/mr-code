@@ -17,6 +17,9 @@ const openRouterURL = "https://openrouter.ai/api/v1"
 const openAIURL = "https://api.openai.com/v1"
 const anthropicURL = "https://api.anthropic.com/v1"
 const togetherURL = "https://api.together.ai/v1"
+const groqURL = "https://api.groq.com/openai/v1"
+const requestyURL = "https://router.requesty.ai/v1"
+const requestyEUURL = "https://router.eu.requesty.ai/v1"
 
 // openRouterKeys is where the owner creates an OpenRouter key.
 const openRouterKeys = "https://openrouter.ai/keys"
@@ -40,7 +43,7 @@ func (m *model) startConnection(kind string, askKey bool) tea.Cmd {
 	switch {
 	case kind == "ollama":
 		return m.checkConnection(m.connectionDraft, true)
-	case kind == "openrouter" || kind == "together" || kind == "openai" || kind == "anthropic":
+	case kind == "openrouter" || kind == "together" || kind == "groq" || kind == "requesty" || kind == "requesty-eu" || kind == "openai" || kind == "anthropic":
 		cfg := m.connectionDraft
 		cfg.APIKey = providerEnvKey(cfg.BaseURL)
 		if cfg.APIKey == "" && cfg.BaseURL == m.baseURL {
@@ -337,6 +340,10 @@ func providerEnvKey(endpoint string) string {
 		return firstEnv("OPENAI_API_KEY")
 	case togetherURL:
 		return firstEnv("TOGETHER_API_KEY")
+	case groqURL:
+		return firstEnv("GROQ_API_KEY")
+	case requestyURL, requestyEUURL:
+		return firstEnv("REQUESTY_API_KEY")
 	}
 	switch cloudOf(endpoint + "/") {
 	case "bedrock":

@@ -40,6 +40,12 @@ func (m *model) sendQueued() tea.Cmd {
 	}
 	next := m.queued[0]
 	m.queued = m.queued[1:]
+	// A command held for its turn runs as a command, never as words to the model.
+	if strings.HasPrefix(next, "/") {
+		if handled, cmd := m.runCommand(next); handled != nil {
+			return cmd
+		}
+	}
 	return m.sendMessage(next)
 }
 

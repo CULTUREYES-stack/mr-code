@@ -19,8 +19,8 @@ func TestProtectedRoutesRequireValidCookie(t *testing.T) {
 		body   string
 	}{
 		{http.MethodGet, "/api/session", ""},
-		{http.MethodPost, "/api/message", `{"text":"hello"}`},
-		{http.MethodPost, "/api/answer", `{"id":"a1","value":"allow"}`},
+		{http.MethodPost, "/api/message", `{"session":"w1","text":"hello"}`},
+		{http.MethodPost, "/api/answer", `{"session":"w1","id":"a1","value":"allow"}`},
 		{http.MethodPost, "/api/unlink", `{}`},
 		{http.MethodGet, "/ws", ""},
 		{http.MethodGet, "/some/unknown/path", ""},

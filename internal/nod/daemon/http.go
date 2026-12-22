@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +16,10 @@ import (
 
 // maxJSONBody bounds request bodies on the small JSON API endpoints.
 const maxJSONBody = 64 * 1024
+
+// maxImageBody bounds a message carrying a picture from the phone; the page
+// makes the picture smaller before it sends it.
+const maxImageBody = 6 << 20
 
 // Handler returns the daemon's single HTTP mux:
 //
@@ -219,20 +224,12 @@ func (d *Daemon) handlePair(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 		return
 	}
-	d.mu.Lock()
-	linked := d.bridge != nil
-	d.mu.Unlock()
-	if err := d.store.SetPair(HashToken(token), deviceLabel(r), d.now()); err != nil {
+	if err := d.store.AddDevice(HashToken(token), deviceLabel(r), d.now()); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 		return
 	}
 	setTokenCookie(w, token)
-	if linked {
-		d.mu.Lock()
-		snap := d.snapshotLocked()
-		d.mu.Unlock()
-		d.hub.broadcast(snap)
-	}
+	d.hub.notify()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -248,7 +245,11 @@ func deviceLabel(r *http.Request) string {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
+	return decodeJSONUpTo(w, r, v, maxJSONBody)
+}
+
+func decodeJSONUpTo(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
 		return err
@@ -265,11 +266,17 @@ func (d *Daemon) handleSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 		return
 	}
-	writeJSON(w, http.StatusOK, d.Snapshot())
+	writeJSON(w, http.StatusOK, d.SnapshotFor(r.URL.Query().Get("s")))
 }
 
+// Every message and answer names the session it is for; one without a
+// session is refused rather than sent to some window.
 type messageRequest struct {
-	Text string `json:"text"`
+	Session string `json:"session"`
+	Text    string `json:"text"`
+	// Image is a picture from the phone, base64, and Name its file name.
+	Image string `json:"image,omitempty"`
+	Name  string `json:"name,omitempty"`
 }
 
 func (d *Daemon) handleMessage(w http.ResponseWriter, r *http.Request) {
@@ -279,11 +286,17 @@ func (d *Daemon) handleMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req messageRequest
-	if err := decodeJSON(w, r, &req); err != nil || strings.TrimSpace(req.Text) == "" {
+	if err := decodeJSONUpTo(w, r, &req, maxImageBody); err != nil || (strings.TrimSpace(req.Text) == "" && req.Image == "") || req.Session == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
 		return
 	}
-	if err := d.SendMessage(req.Text); err != nil {
+	if req.Image != "" {
+		if _, err := base64.StdEncoding.DecodeString(req.Image); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+			return
+		}
+	}
+	if err := d.SendMessage(req.Session, req.Text, req.Image, req.Name); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "link_down"})
 		return
 	}
@@ -291,8 +304,9 @@ func (d *Daemon) handleMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 type answerRequest struct {
-	ID    string `json:"id"`
-	Value string `json:"value"`
+	Session string `json:"session"`
+	ID      string `json:"id"`
+	Value   string `json:"value"`
 }
 
 func (d *Daemon) handleAnswer(w http.ResponseWriter, r *http.Request) {
@@ -302,11 +316,11 @@ func (d *Daemon) handleAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req answerRequest
-	if err := decodeJSON(w, r, &req); err != nil || req.ID == "" || req.Value == "" {
+	if err := decodeJSON(w, r, &req); err != nil || req.ID == "" || req.Value == "" || req.Session == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
 		return
 	}
-	if err := d.SubmitAnswer(req.ID, req.Value); err != nil {
+	if err := d.SubmitAnswer(req.Session, req.ID, req.Value); err != nil {
 		switch {
 		case errors.Is(err, AnswerAlreadyAnswered):
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "already_answered"})
@@ -326,7 +340,8 @@ func (d *Daemon) handleUnlink(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 		return
 	}
-	if err := d.Unlink(); err != nil {
+	// The phone's own unlink forgets that phone only.
+	if err := d.forgetDevice(tokenFromRequest(r)); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 		return
 	}
@@ -348,5 +363,6 @@ func (d *Daemon) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.SetReadLimit(1024)
-	d.hub.serve(c, d.Snapshot())
+	sel := r.URL.Query().Get("s")
+	d.hub.serve(c, HashToken(tokenFromRequest(r)), func() Snapshot { return d.SnapshotFor(sel) })
 }

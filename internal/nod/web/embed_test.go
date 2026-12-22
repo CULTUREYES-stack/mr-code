@@ -254,7 +254,6 @@ func TestScreensCopyIsInTheEmbeddedAssets(t *testing.T) {
 		},
 		"S3 approval": {
 			"Mr. Code needs your answer",
-			"Asked by Mr. Code · ",
 			"Go ahead?",
 			"can be undone",
 			"only reads",
@@ -277,10 +276,11 @@ func TestScreensCopyIsInTheEmbeddedAssets(t *testing.T) {
 			"You can also answer in your terminal.",
 		},
 		"S5 secret": {
-			"A key is needed · ",
-			"Only dots show. It is used in this session, by the commands that run here. It is never saved, shown or sent to the model.",
-			"Type it in your terminal.",
-			"OK",
+			"A key is needed",
+			"Only dots show. It goes straight to Mr. Code on your computer and is used in this session, by the commands that run there. It is never saved, shown or sent to the model.",
+			"Paste the key here",
+			"Use this key",
+			"You can also type it in your terminal.",
 		},
 		"S6 ended": {
 			"Mr. Code was closed at the terminal.",
@@ -364,17 +364,14 @@ func TestScreensCopyIsInTheEmbeddedAssets(t *testing.T) {
 		}
 	}
 
-	// S1 has six numeric digit boxes; S5 has no input (the OK button only).
+	// S1 has six numeric digit boxes; S5 takes the key in a hidden field.
 	if got := strings.Count(html, `inputmode="numeric"`); got != 6 {
 		t.Errorf("index.html has %d numeric digit inputs, want 6", got)
 	}
 	secretTpl := html[strings.Index(html, `id="tpl-secret"`):]
 	secretTpl = secretTpl[:strings.Index(secretTpl, "</template>")]
-	if strings.Contains(secretTpl, "<input") || strings.Contains(secretTpl, "<textarea") {
-		t.Errorf("the secret card template contains an input field")
-	}
-	if !strings.Contains(secretTpl, "data-ok") {
-		t.Errorf("the secret card template lacks the OK button")
+	if !strings.Contains(secretTpl, `type="password"`) || !strings.Contains(secretTpl, `autocomplete="off"`) {
+		t.Errorf("the secret card's key field is not a hidden, non-remembered field")
 	}
 }
 
@@ -450,6 +447,25 @@ func TestSessionMarkupAndStyles(t *testing.T) {
 	css := readFS(t, "app.css")
 	js := readFS(t, "app.js")
 
+	// The sidebar is the sessions list only: no plan or Status tabs there.
+	for _, gone := range []string{`id="session-detail"`, `data-info=`, "/api/info"} {
+		if strings.Contains(html, gone) || strings.Contains(js, gone) {
+			t.Errorf("the sidebar still has %q", gone)
+		}
+	}
+	// Mr. Code's header and footer are facts the page draws its own way, the
+	// clock counts on the phone, and Review sends /plan review.
+	for _, want := range []string{"function renderFacts(f)", "snap.facts", "facts.planWaiting", "'/plan review'", "'data-since'", "factsTable(ask.table)", "'data-command'"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+	for _, want := range []string{".activity--warn", ".mc-chip--bad", ".facts-table", ".mc-r-ok", "prefers-reduced-motion", ".screen__row { flex: 0 0 auto;"} {
+		if !strings.Contains(strings.ReplaceAll(css, "\n  ", " "), want) {
+			t.Errorf("app.css lacks %q", want)
+		}
+	}
+
 	// --- Header markup ---
 	sessStart := strings.Index(html, `id="screen-session"`)
 	if sessStart < 0 {
@@ -469,6 +485,10 @@ func TestSessionMarkupAndStyles(t *testing.T) {
 		`id="task-line"`,
 		`id="new-message"`,
 		`>New message ↓</button>`,
+		`id="perm-badge"`,
+		`id="activity-text"`,
+		`id="mc-chips"`,
+		`id="plan-review"`,
 	} {
 		if !strings.Contains(sess, want) {
 			t.Errorf("S2 markup lacks %s", want)
@@ -687,7 +707,6 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 	}
 	for _, want := range []string{
 		`Mr. Code needs your answer`,
-		`Asked by Mr. Code · <span data-project></span>`,
 		`<pre class="prompt-block" data-body tabindex="0"></pre>`,
 		`<p class="where" data-where hidden></p>`,
 		`This step cannot be undone.`,
@@ -733,42 +752,24 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		t.Errorf("question sheet does not show the expired note above the options")
 	}
 
-	// --- Secret sheet: the terminal's own card, quiet OK, no input ---
+	// --- Secret sheet: the key's name, the why text, a hidden field ---
 	for _, want := range []string{
-		`<div class="sheet__heading" id="ask-heading-s">A key is needed · <span class="secret-name" data-secret-name></span></div>`,
+		`<div class="sheet__heading" id="ask-heading-s">A key is needed</div>`,
+		`<div class="secret-name" data-secret-name></div>`,
 		`<div class="secret-prompt" data-prompt hidden></div>`,
-		`<p class="secret-note">Only dots show. It is used in this session, by the commands that run here. It is never saved, shown or sent to the model.</p>`,
-		`<p class="secret-type">Type it in your terminal.</p>`,
-		`class="btn btn--quiet btn--full" type="button" data-ok>OK</button>`,
+		`type="password" data-answer-input`,
+		`data-send-answer>Use this key</button>`,
+		`You can also type it in your terminal.`,
 	} {
 		if !strings.Contains(secret, want) {
 			t.Errorf("secret sheet lacks %q", want)
 		}
 	}
-	// The prompt block comes before the terminal note, which comes before
-	// the phone's one-line "Type it in your terminal." — both above the OK.
-	sPrompt := strings.Index(secret, `data-prompt`)
-	sNote := strings.Index(secret, `class="secret-note"`)
-	sType := strings.Index(secret, `class="secret-type"`)
-	sOK := strings.Index(secret, `data-ok`)
-	if sPrompt < 0 || sNote < 0 || sType < 0 || sOK < 0 || sPrompt > sNote || sNote > sType || sType > sOK {
-		t.Errorf("secret sheet does not order the prompt block, the terminal note, the phone line and the OK button")
-	}
-	// The old phone-only lines are gone from the template.
-	for _, retired := range []string{
-		`Type this at the terminal`,
-		`Mr. Code needs something secret`,
-		`Nothing to type here — the phone only lets you know.`,
-	} {
-		if strings.Contains(secret, retired) {
-			t.Errorf("secret sheet still carries retired %q", retired)
+	// Every card folds away to read the chat.
+	for name, tplText := range map[string]string{"approve": approve, "question": question, "secret": secret} {
+		if !strings.Contains(tplText, `data-toggle aria-expanded="true">Hide</button>`) {
+			t.Errorf("%s sheet lacks the Hide button", name)
 		}
-	}
-	if strings.Contains(secret, "btn--primary") {
-		t.Errorf("secret OK button still uses the gradient primary class")
-	}
-	if strings.Contains(secret, "<input") || strings.Contains(secret, "<textarea") {
-		t.Errorf("the secret card template contains an input field")
 	}
 
 	// --- Stylesheet ---
@@ -823,7 +824,7 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		"width: 8px;",
 		"height: 8px;",
 		".opt-btn__default {",
-		"font-size: 0.75rem;",
+		"font-size: 0.8125rem;",
 		".sheet__caption {",
 		".sheet__status--red { color: #CF222E; }",
 		".sheet__status--ok { color: #1A7F37; }",
@@ -896,10 +897,12 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		// the heading, the why text, the terminal's note and the phone line.
 		"data-secret-name",
 		"secretTitlePrefix",
-		"Only dots show. It is used in this session, by the commands that run here. It is never saved, shown or sent to the model.",
+		"Only dots show. It goes straight to Mr. Code on your computer and is used in this session, by the commands that run there. It is never saved, shown or sent to the model.",
 		"secretNote",
-		"Type it in your terminal.",
+		"You can also type it in your terminal.",
 		"secretType",
+		"function sendSecret(ask, input)",
+		"input.value = '';",
 		// S3 renders the terminal's own card: cleaned body lines by kind,
 		// the where line, the plain tag words and every option in order.
 		"body-line body-line--",

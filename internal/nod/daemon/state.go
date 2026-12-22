@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,9 +24,20 @@ const (
 	fileMode = 0o600
 )
 
-// State is what is persisted in state.json. Only the SHA-256 hash of the
-// device token is ever written; the raw token exists only in the phone's cookie.
+// Device is one paired phone or Home Screen app. Only the SHA-256 hash of its
+// token is ever written; the raw token exists only in that device's cookie.
+type Device struct {
+	TokenHash string `json:"tokenHash"`
+	Label     string `json:"label,omitempty"`
+	PairedAt  string `json:"pairedAt,omitempty"`
+}
+
+// State is what is persisted in state.json: every paired device, kept until
+// it is unlinked. TokenHash, DeviceLabel and PairedAt are the single-phone
+// shape of earlier versions, read once as the first device and never written.
 type State struct {
+	Devices []Device `json:"devices,omitempty"`
+
 	TokenHash   string `json:"tokenHash,omitempty"`
 	DeviceLabel string `json:"deviceLabel,omitempty"`
 	PairedAt    string `json:"pairedAt,omitempty"`
@@ -76,6 +88,13 @@ func OpenStore(dir string) (*Store, error) {
 		}
 	} else {
 		_ = os.Chmod(statePath, fileMode)
+	}
+	if s.state.TokenHash != "" {
+		// A phone paired by an earlier version stays paired.
+		if len(s.state.Devices) == 0 {
+			s.state.Devices = []Device{{TokenHash: s.state.TokenHash, Label: s.state.DeviceLabel, PairedAt: s.state.PairedAt}}
+		}
+		s.state.TokenHash, s.state.DeviceLabel, s.state.PairedAt = "", "", ""
 	}
 
 	cfgPath := s.ConfigPath()
@@ -204,41 +223,70 @@ func (s *Store) SetPublicURL(url string) error {
 	return nil
 }
 
-// Paired reports whether a phone token hash is on record.
+// Paired reports whether any device is paired.
 func (s *Store) Paired() bool {
-	return s.StateCopy().TokenHash != ""
-}
-
-// StateCopy returns a copy of the stored state.
-func (s *Store) StateCopy() State {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state
+	return len(s.state.Devices) > 0
 }
 
-// SetPair stores the hash of a newly paired phone's token. The raw token is
-// never stored.
-func (s *Store) SetPair(tokenHash, label string, at time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	prev := s.state
-	s.state = State{
-		TokenHash:   tokenHash,
-		DeviceLabel: label,
-		PairedAt:    at.UTC().Format(time.RFC3339),
+// HasDevice reports whether tokenHash belongs to a paired device.
+func (s *Store) HasDevice(tokenHash string) bool {
+	if tokenHash == "" {
+		return false
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.state.Devices {
+		if subtle.ConstantTimeCompare([]byte(d.TokenHash), []byte(tokenHash)) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// AddDevice pairs one more device by the hash of its token; the devices
+// already paired stay paired until unlinked. The raw token is never stored.
+func (s *Store) AddDevice(tokenHash, label string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.state.Devices
+	s.state.Devices = append(append([]Device(nil), prev...), Device{TokenHash: tokenHash, Label: label, PairedAt: at.UTC().Format(time.RFC3339)})
 	if err := s.writeFileLocked(stateFileName, s.state); err != nil {
-		s.state = prev
+		s.state.Devices = prev
 		return err
 	}
 	return nil
 }
 
-// ClearPair forgets the paired phone by removing the stored token hash.
+// RemoveDevice forgets the device with tokenHash and reports how many stay
+// paired.
+func (s *Store) RemoveDevice(tokenHash string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.state.Devices
+	var next []Device
+	for _, d := range prev {
+		if d.TokenHash != tokenHash {
+			next = append(next, d)
+		}
+	}
+	if len(next) == len(prev) {
+		return len(prev), nil
+	}
+	s.state.Devices = next
+	if err := s.writeFileLocked(stateFileName, s.state); err != nil {
+		s.state.Devices = prev
+		return len(prev), err
+	}
+	return len(next), nil
+}
+
+// ClearPair forgets every paired device.
 func (s *Store) ClearPair() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state == (State{}) {
+	if len(s.state.Devices) == 0 {
 		return nil
 	}
 	prev := s.state

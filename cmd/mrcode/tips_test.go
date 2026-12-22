@@ -3,6 +3,10 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 )
 
 // A tip shows each time its moment comes, only while its helper is off, under
@@ -60,5 +64,26 @@ func TestATipEndsWithItsTurn(t *testing.T) {
 	m.Update(turnDoneMsg{})
 	if currentTip() != "" {
 		t.Fatalf("the tip stayed after its turn: %q", currentTip())
+	}
+}
+
+// A tip has colour: "Tip" in the tip colour, the command in the accent.
+func TestTipLineHasItsColours(t *testing.T) {
+	before := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(before)
+	m := &model{}
+	m.applyTheme("light")
+	defer m.applyTheme("dark")
+	segs := styledLine(tipLine("Tip: /review has a model read all the changes."), m.colourRoles())
+	roles := map[string]string{}
+	for _, s := range segs {
+		roles[strings.TrimSpace(s.T)] = s.R
+	}
+	if roles["Tip"] != "tool" || roles["/review"] != "accent" || segs[len(segs)-1].R != "dim" {
+		t.Fatalf("tip pieces = %+v", segs)
+	}
+	if plain := ansi.Strip(tipLine("Tip: /review has a model read all the changes.")); plain != "  ⎿ Tip: /review has a model read all the changes." {
+		t.Fatalf("tip words = %q", plain)
 	}
 }

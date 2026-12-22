@@ -23,7 +23,7 @@ func TestModelPickerConnectsFirstThenShowsPricesAndSearch(t *testing.T) {
 	m.stateDir = t.TempDir()
 	m.input.SetValue("/model")
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if screen := m.View(); !strings.Contains(screen, "OpenRouter") || !strings.Contains(screen, "Ollama") {
+	if screen := m.View(); !strings.Contains(screen, "OpenRouter") || !strings.Contains(screen, "Groq") {
 		t.Fatalf("missing providers: %s", screen)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})

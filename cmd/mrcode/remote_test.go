@@ -53,6 +53,10 @@ func newFakeNod(t *testing.T, link map[string]any) *fakeNod {
 		t.Fatalf("listen: %v", err)
 	}
 	f := &fakeNod{t: t, ln: ln, dir: dir, link: link}
+	// The fake is no real daemon: nothing to replace.
+	prevReplace := replaceOldNod
+	replaceOldNod = func(string) error { return nil }
+	t.Cleanup(func() { replaceOldNod = prevReplace })
 	t.Cleanup(func() { ln.Close() })
 	go f.accept()
 	return f
@@ -774,17 +778,14 @@ func TestRemoteSecretIsNeverAnswerable(t *testing.T) {
 		t.Fatalf("the why text is missing from the ask: %s", raw)
 	}
 
-	// No answer is accepted for it.
+	if ask["phoneKey"] != true {
+		t.Fatalf("the key request does not say this window takes a key from the phone: %v", ask)
+	}
+	// The key typed on the phone is the answer; it is never echoed.
 	id := ask["id"].(string)
-	if cmd := h.m.remoteApplyAnswer(remoteAnswerMsg{id: id, value: "allow"}); cmd != nil {
-		t.Fatal("an answer to a secret ask was accepted")
-	}
-	aa := h.nod.waitSent("already_answered", 1)[0]
-	if aa["id"] != id {
-		t.Fatalf("already_answered id = %v", aa["id"])
-	}
-	if h.m.pending == nil || len(reply) != 0 {
-		t.Fatal("secret card was cleared or answered from the phone")
+	h.m.remoteApplyAnswer(remoteAnswerMsg{id: id, value: "typed-key"})
+	if len(reply) != 1 || <-reply != "typed-key" {
+		t.Fatal("the key typed on the phone did not reach the window")
 	}
 }
 
@@ -835,7 +836,8 @@ func TestRemoteMessageIdleAddsNoticeAndUserBlock(t *testing.T) {
 	h := connectRemote(t, linkFor(t, testLinkReply))
 	// Idle: queueEnter goes straight to sendMessage, which notices the phone
 	// origin, adds the owner's block and marks the turn busy.
-	cmd := h.m.remoteMessage("check the mobile layout next")
+	withModel(t, h.m)
+	cmd := h.m.remoteMessage("check the mobile layout next", nil, "")
 	if cmd == nil {
 		t.Fatal("idle message returned no turn command")
 	}
@@ -866,7 +868,7 @@ func TestRemoteMessageWhilePendingIsHeldInQueued(t *testing.T) {
 	h.m.Update(approvalMsg{prompt: "run command\nCommand: go test", answer: answer, tool: "run command"})
 	h.nod.waitSent("ask", 1)
 
-	h.m.remoteMessage("hold this until the card closes")
+	h.m.remoteMessage("hold this until the card closes", nil, "")
 	if len(h.m.queued) != 1 || h.m.queued[0] != "hold this until the card closes" {
 		t.Fatalf("queued = %v, want the phone message held", h.m.queued)
 	}
@@ -877,10 +879,11 @@ func TestRemoteMessageWhilePendingIsHeldInQueued(t *testing.T) {
 
 func TestRemoteMessageWhileBusyQueues(t *testing.T) {
 	h := connectRemote(t, linkFor(t, testLinkReply))
+	withModel(t, h.m)
 	h.m.busy = true
 	h.m.status = "Waiting for model · Esc cancels"
 	// No steer channel in this harness: passOn returns false and it queues.
-	h.m.remoteMessage("also check the docs")
+	h.m.remoteMessage("also check the docs", nil, "")
 	b, ok := findBlock(h.m, "From your phone")
 	if !ok || b.body != "also check the docs" {
 		t.Fatalf("notice block = %+v ok=%v", b, ok)
@@ -942,10 +945,10 @@ func TestRemoteT1CardWords(t *testing.T) {
 		"Or type it: https://machine.tailnet.ts.net",
 		"Pairing code: 482913   (works once, expires in 10 minutes)",
 		"",
-		"On iPhone: in Safari, tap Share → Add to Home Screen.",
-		"On Android: in Chrome, tap ⋮ → Add to Home screen.",
+		"Best: add the page to your Home Screen first (iPhone: Share → Add to Home Screen;",
+		"Android: ⋮ → Add to Home screen), open it from there and type the code. It stays paired.",
 		"",
-		"Only your paired phone can see or answer. Stop it with /remote-control off.",
+		"Only your paired phones can see or answer. Stop it with /remote-control off.",
 	}
 	if len(rest) != len(wantRest) {
 		t.Fatalf("after the QR block there are %d lines, want %d:\n%s", len(rest), len(wantRest), body)
@@ -971,28 +974,22 @@ func TestRemoteT1CardWords(t *testing.T) {
 		t.Fatalf("coloured card does not start with the plain first line")
 	}
 
-	// Already paired: the address, the QR again, and how to forget the phone.
+	// Already paired: this window joins the phone; no QR, the address, and
+	// how to take it off or forget the phones.
 	title, body = remoteCard(remoteLink{URL: "https://machine.tailnet.ts.net", Paired: true, Mode: "ready"}, "http://127.0.0.1:8790", 100)
 	if title != "Nod · phone linked" {
 		t.Fatalf("linked title = %q", title)
 	}
 	lines = t1Lines(body)
-	if len(lines) < 14 || lines[0] != "Open on your phone: https://machine.tailnet.ts.net" || lines[1] != "" || lines[2] != qrSentinel {
-		t.Fatalf("linked card head = %q, want Open / blank / QR:\n%s", lines[:min(3, len(lines))], body)
+	want := []string{
+		"This window is on your phone now: tap ☰ there to switch sessions.",
+		"",
+		"Address: https://machine.tailnet.ts.net",
+		"",
+		"Take this window off: /remote-control off · Forget every phone: /remote-control unlink",
 	}
-	nQR = 0
-	for _, line := range lines[3:] {
-		if !qrLineRunes(line) {
-			break
-		}
-		nQR++
-	}
-	if nQR < 10 {
-		t.Fatalf("linked card QR block has %d lines:\n%s", nQR, body)
-	}
-	tail := lines[3+nQR:]
-	if len(tail) != 2 || tail[0] != "" || tail[1] != "Forget the phone: /remote-control unlink" {
-		t.Fatalf("linked card tail = %q, want blank then the unlink line:\n%s", tail, body)
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("linked card = %q, want %q", lines, want)
 	}
 	if strings.Contains(ansi.Strip(body), "Pairing code") {
 		t.Fatalf("linked card shows a pairing code:\n%s", body)
@@ -1069,9 +1066,9 @@ func TestRemoteControlStartPrintsT1FromDaemon(t *testing.T) {
 		"Scan this with your phone camera:",
 		"Or type it: https://machine.tailnet.ts.net",
 		"Pairing code: 482913   (works once, expires in 10 minutes)",
-		"On iPhone: in Safari, tap Share → Add to Home Screen.",
-		"On Android: in Chrome, tap ⋮ → Add to Home screen.",
-		"Only your paired phone can see or answer. Stop it with /remote-control off.",
+		"Best: add the page to your Home Screen first (iPhone: Share → Add to Home Screen;",
+		"Android: ⋮ → Add to Home screen), open it from there and type the code. It stays paired.",
+		"Only your paired phones can see or answer. Stop it with /remote-control off.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("T1 body lacks %q:\n%s", want, text)
@@ -1103,7 +1100,7 @@ func TestRemoteControlStartPrintsT1FromDaemon(t *testing.T) {
 	h.deliver(cmd())
 	b, ok = findBlock(h.m, "Nod · phone linked")
 	linked := ansi.Strip(b.body)
-	if !ok || !strings.Contains(linked, "Open on your phone: https://machine.tailnet.ts.net") || !strings.Contains(linked, "Forget the phone: /remote-control unlink") || !strings.Contains(linked, qrSentinel) {
+	if !ok || !strings.Contains(linked, "Address: https://machine.tailnet.ts.net") || !strings.Contains(linked, "Take this window off: /remote-control off · Forget every phone: /remote-control unlink") || strings.Contains(linked, qrSentinel) {
 		t.Fatalf("linked card = %+v ok=%v", b, ok)
 	}
 }
@@ -1373,5 +1370,72 @@ func TestRemoteAfterUpdateIdleWithoutNodDoesNothing(t *testing.T) {
 		if b.title == "From your phone" || strings.HasPrefix(b.body, "Nod is off") {
 			t.Fatalf("idle remote hook wrote a block: %+v", b)
 		}
+	}
+}
+
+func TestRemoteRejoinsByItselfAfterTheLinkDrops(t *testing.T) {
+	prev := remoteRejoinWaits
+	remoteRejoinWaits = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { remoteRejoinWaits = prev })
+	h := connectRemote(t, linkFor(t, `{"type":"link","url":"https://m.ts.net","code":"123456","expiresIn":600,"mode":"ready"}`))
+	h.nod.waitSent("hello", 1)
+	// An approval waits when the link drops.
+	h.m.Update(approvalMsg{prompt: "run command\nCommand: go test ./...", answer: make(chan bool, 1), tool: "run command", rules: []string{"go test"}})
+	h.nod.waitSent("ask", 1)
+	before := len(h.m.blocks)
+
+	// The daemon drops the window (a newer one took over, say).
+	h.nod.mu.Lock()
+	h.nod.conn.Close()
+	h.nod.mu.Unlock()
+	var closed remoteClosedMsg
+	select {
+	case msg := <-h.inbox:
+		c, ok := msg.(remoteClosedMsg)
+		if !ok {
+			t.Fatalf("first message after the drop = %T", msg)
+		}
+		closed = c
+	case <-time.After(3 * time.Second):
+		t.Fatal("the drop was not noticed")
+	}
+	_ = closed
+	cmd := h.m.remoteLost()
+	if cmd == nil {
+		t.Fatal("a wanted link was not joined again")
+	}
+	if len(h.m.blocks) != before {
+		t.Fatalf("rejoining printed %q", lastBlock(h.m).body)
+	}
+	rejoin, ok := cmd().(remoteRejoinMsg)
+	if !ok || rejoin.conn == nil {
+		t.Fatalf("rejoin = %+v", rejoin)
+	}
+	blocksBefore := len(h.nod.sent("blocks"))
+	h.deliver(rejoin) // through Update, as the program does
+	h.nod.waitSent("hello", 2)
+	// The chat and the waiting approval go to the phone again at once,
+	// without a keypress.
+	h.nod.waitSent("blocks", blocksBefore+1)
+	h.nod.waitSent("ask", 2)
+	if !h.remote.connected() || len(h.m.blocks) != before {
+		t.Fatalf("after rejoin: connected=%v, new blocks=%d", h.remote.connected(), len(h.m.blocks)-before)
+	}
+
+	// When every try fails, Nod says it is off, once.
+	h.remote.close()
+	for i := 0; i < len(remoteRejoinWaits); i++ {
+		h.m.remoteRejoined(remoteRejoinMsg{reason: "nod did not start"})
+	}
+	if b := lastBlock(h.m); !strings.Contains(b.body, "Nod is off (nod did not start)") || h.remote.wanted {
+		t.Fatalf("after failed tries: wanted=%v last=%q", h.remote.wanted, b.body)
+	}
+}
+
+func TestRemoteOffDoesNotRejoin(t *testing.T) {
+	h := connectRemote(t, linkFor(t, `{"type":"link","url":"https://m.ts.net","code":"123456","expiresIn":600,"mode":"ready"}`))
+	h.m.handleRemote("/remote-control off")
+	if cmd := h.m.remoteLost(); cmd != nil {
+		t.Fatal("a link turned off was joined again")
 	}
 }

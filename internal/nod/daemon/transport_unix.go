@@ -43,6 +43,11 @@ func dialBridgeAt(sockPath string) (net.Conn, string, error) {
 // listenBridge binds the bridge listener: the unix socket, mode 0600.
 func listenBridge(dir string) (net.Listener, bridgeTransport, error) {
 	t := bridgeAddr(dir)
+	// A socket that still answers belongs to a running daemon: never
+	// remove it.
+	if PingSocket(t.Address) {
+		return nil, t, fmt.Errorf("listen %s: a phone link already runs there", t.Address)
+	}
 	if err := removeStaleSocket(t.Address); err != nil {
 		return nil, t, err
 	}

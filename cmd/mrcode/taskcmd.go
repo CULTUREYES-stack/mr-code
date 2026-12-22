@@ -33,6 +33,14 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 			}
 			m.addBlock("notice", beginParts[part].title, body)
 			return m, nil
+		case "cancel":
+			if m.busy || m.working {
+				m.waitsForWork(command)
+				return m, nil
+			}
+			title, said := m.cancelStart()
+			m.addBlock("notice", title, said)
+			return m, nil
 		case "skip":
 			if m.busy || m.working {
 				m.waitsForWork(command)
@@ -79,7 +87,7 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 	if prompt == "" {
 		switch command {
 		case "plan":
-			m.addBlock("notice", "Planning", "Type /plan followed by what you want to build, or just say it.\nMr. Code says back what it understood, studies it and talks it through, draws the map and design, and then writes the plan. You approve each one in its card.\n/plan review opens what waits for you · /plan study and /plan design show what you approved · /plan skip goes straight to the plan.")
+			m.addBlock("notice", "Planning", "Type /plan followed by what you want to build, or just say it.\nMr. Code says back what it understood, studies it and talks it through, draws the map and design, and then writes the plan. You approve each one in its card.\n/plan review opens what waits for you · /plan study and /plan design show what you approved · /plan skip goes straight to the plan · /plan cancel throws away what is not approved yet.")
 		case "discuss":
 			m.addBlock("notice", "Discuss", "Use /discuss followed by what you want to talk about.\nMr. Code will investigate using read-only tools and explain tradeoffs.")
 		case "work":

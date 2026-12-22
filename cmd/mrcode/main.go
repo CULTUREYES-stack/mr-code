@@ -1381,13 +1381,14 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case remoteAnswerMsg:
 		return m, m.remoteApplyAnswer(msg)
 	case remoteMessageMsg:
-		return m, m.remoteMessage(msg.text)
+		return m, m.remoteMessage(msg.text, msg.image, msg.name)
 	case remoteUnlinkedMsg:
 		m.remoteUnlinked()
 		return m, nil
 	case remoteClosedMsg:
-		m.remoteLost()
-		return m, nil
+		return m, m.remoteLost()
+	case remoteRejoinMsg:
+		return m, m.remoteRejoined(msg)
 	case approvalMsg:
 		msg.opened = time.Now()
 		m.pending = &msg
@@ -1671,25 +1672,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case "y", "Y":
 				return m, m.approvePlanCard(false)
 			case "enter":
-				switch m.planChoices()[min(m.specChoice, len(m.planChoices())-1)] {
-				case "start":
-					return m, m.approvePlanCard(false)
-				case "edits":
-					return m, m.approvePlanCard(true)
-				case "straight":
-					return m, m.approveBegin(true)
-				case "study":
-					return m, m.studyFirst()
-				case "back":
-					if err := m.setAside(); err != nil {
-						m.addBlock("notice", "Plan", err.Error())
-						return m, nil
-					}
-					m.addBlock("notice", "Set aside", "The open plan goes on as it was.")
-					return m, m.startWork("")
-				}
-				m.leaveCard()
-				return m, nil
+				return m, m.choosePlan()
 			case "n", "N", "esc":
 				m.leaveCard()
 				return m, nil
@@ -2186,42 +2169,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			} else {
 				m.saveHistory(text)
 			}
-			next, cmd := m.runCommand(text)
-			if isMCPAdd(text) {
-				// Also when the add waits or is refused, a folded paste keeps
-				// no key.
-				m.hidePastedKeys(text)
-			}
-			if next != nil {
-				if next.unsent != "" && next.input.Value() == "" {
-					next.input.SetValue(next.unsent)
-					next.input.CursorEnd()
-				}
-				return next, cmd
-			}
-			m.unsent = ""
-			if m.side != nil && !strings.HasPrefix(text, "!") {
-				return m, m.askSide(text)
-			}
-			if strings.HasPrefix(text, "!") {
-				return m, m.queueEnter(text)
-			}
-			if m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
-				m.unsent = text
-				m.input.SetValue(text)
-				m.input.CursorEnd()
-				// Say it where the owner is looking. A status line alone leaves a
-				// first-time user staring at nothing when a request does not send.
-				if m.baseURL == openRouterURL && m.apiKey == "" {
-					m.status = "OpenRouter needs an API key before sending"
-					m.addBlock("notice", "Connect first", "Your message is ready and waiting in the box.\n\nOpenRouter needs a key before it can answer. Press Ctrl+B to open the page where you create one, paste it below, then press Enter to send your message.")
-					return m, m.startConnection("openrouter", true)
-				}
-				m.status = "Use /connect and choose a model with /model"
-				m.addBlock("notice", "No model connected", "Your message is ready and waiting in the box.\n\nMr. Code needs a model before it can answer:\n  /connect openrouter   an OpenRouter key\n  /connect openai       an OpenAI key\n  /connect anthropic    an Anthropic key\n  /connect ollama       models already on this machine\n\nThen choose one with /model and press Enter to send.")
-				return m, nil
-			}
-			return m, m.queueEnter(text)
+			return m.submitLine(text)
 		}
 	}
 	var c tea.Cmd
@@ -2546,4 +2494,45 @@ func money(v float64) string {
 		return "<$0.01"
 	}
 	return fmt.Sprintf("$%.2f", v)
+}
+
+// submitLine runs one line as Enter does: a command, a side question, a
+// shell line or a message. The phone sends its lines here too.
+func (m *model) submitLine(text string) (*model, tea.Cmd) {
+	next, cmd := m.runCommand(text)
+	if isMCPAdd(text) {
+		// Also when the add waits or is refused, a folded paste keeps
+		// no key.
+		m.hidePastedKeys(text)
+	}
+	if next != nil {
+		if next.unsent != "" && next.input.Value() == "" {
+			next.input.SetValue(next.unsent)
+			next.input.CursorEnd()
+		}
+		return next, cmd
+	}
+	m.unsent = ""
+	if m.side != nil && !strings.HasPrefix(text, "!") {
+		return m, m.askSide(text)
+	}
+	if strings.HasPrefix(text, "!") {
+		return m, m.queueEnter(text)
+	}
+	if m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
+		m.unsent = text
+		m.input.SetValue(text)
+		m.input.CursorEnd()
+		// Say it where the owner is looking. A status line alone leaves a
+		// first-time user staring at nothing when a request does not send.
+		if m.baseURL == openRouterURL && m.apiKey == "" {
+			m.status = "OpenRouter needs an API key before sending"
+			m.addBlock("notice", "Connect first", "Your message is ready and waiting in the box.\n\nOpenRouter needs a key before it can answer. Press Ctrl+B to open the page where you create one, paste it below, then press Enter to send your message.")
+			return m, m.startConnection("openrouter", true)
+		}
+		m.status = "Use /connect and choose a model with /model"
+		m.addBlock("notice", "No model connected", "Your message is ready and waiting in the box.\n\nMr. Code needs a model before it can answer:\n  /connect openrouter   an OpenRouter key\n  /connect openai       an OpenAI key\n  /connect anthropic    an Anthropic key\n  /connect ollama       models already on this machine\n\nThen choose one with /model and press Enter to send.")
+		return m, nil
+	}
+	return m, m.queueEnter(text)
 }

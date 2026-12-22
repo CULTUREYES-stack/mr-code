@@ -21,6 +21,9 @@ type pickerProvider struct{ id, label, endpoint, protocol string }
 var pickerProviders = []pickerProvider{
 	{"openrouter", "OpenRouter", openRouterURL, ""},
 	{"together", "Together AI", togetherURL, ""},
+	{"groq", "Groq", groqURL, ""},
+	{"requesty", "Requesty", requestyURL, ""},
+	{"requesty-eu", "Requesty EU", requestyEUURL, ""},
 	{"openai", "OpenAI Chat Completions", openAIURL, ""},
 	{"responses", "OpenAI Responses", openAIURL, openai.Responses},
 	{"anthropic", "Anthropic Messages", anthropicURL, openai.Messages},

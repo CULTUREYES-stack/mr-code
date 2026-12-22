@@ -30,6 +30,13 @@
   var statusPill = $('status-pill');
   var statusPillText = $('status-pill-text');
   var taskLine = $('task-line');
+  var planReview = $('plan-review');
+  var permBadge = $('perm-badge');
+  var activityEl = $('activity');
+  var activityText = $('activity-text');
+  var activityClock = $('activity-clock');
+  var mcNotice = $('mc-notice');
+  var mcChips = $('mc-chips');
   var linkBanner = $('link-banner');
   var transcript = $('transcript');
   var transcriptItems = $('transcript-items');
@@ -40,6 +47,15 @@
   var busyHelper = $('busy-helper');
   var composerInput = $('composer-input');
   var composerSend = $('composer-send');
+  var commandList = $('command-list');
+  var pictureBtn = $('composer-picture');
+  var pictureInput = $('picture-input');
+  var pictureChip = $('picture-chip');
+
+  var sessionPicker = $('session-picker');
+  var sessionList = $('session-list');
+  var sessionsBtn = $('sessions-btn');
+  var pairHome = $('pair-home');
 
   var endedStatus = $('ended-status');
   var tryAgainBtn = $('try-again');
@@ -83,8 +99,20 @@
     orType: 'Or type another answer…',
     sendAnswer: 'Send answer',
     secretTitlePrefix: 'A key is needed · ',
-    secretNote: 'Only dots show. It is used in this session, by the commands that run here. It is never saved, shown or sent to the model.',
-    secretType: 'Type it in your terminal.',
+    secretNote: 'Only dots show. It goes straight to Mr. Code on your computer and is used in this session, by the commands that run there. It is never saved, shown or sent to the model.',
+    secretType: 'You can also type it in your terminal.',
+    useKey: 'Use this key',
+    terminalOnly: 'Type it in your terminal.',
+    pasteKey: 'Paste the key here',
+    keyGiven: 'key given',
+    hide: 'Hide',
+    notSent: 'Not sent. Check your connection and tap again.',
+    closedThere: 'This closed in your terminal.',
+    nothingMatches: 'Nothing matches.',
+    commandsHint: 'Commands',
+    addPicture: 'Add a picture',
+    pictureTooBig: 'That picture is too big to send.',
+    show: 'Show',
     defaultWord: 'default',
     summaryWarning: ' Warning: this step cannot be undone.',
     summaryUndo: ' This can be undone with /undo.',
@@ -95,7 +123,9 @@
     looking: 'Looking for Mr. Code…',
     stillClosed: 'Still closed. Start Mr. Code and type /remote-control in your project folder.',
     endedNoConn: "Can't reach your computer.",
-    tryAgain: 'Try again'
+    tryAgain: 'Try again',
+    choose: 'Choose a session',
+    waitingForYou: 'Waiting for you'
   };
 
   // ---------- State ----------
@@ -128,6 +158,8 @@
     askNoticeTimer: null,
     askGoneReason: null,      // 'answered' | 'already' | 'expired' | null
     askDismissed: {},         // S5 OK: dismissed locally
+    askCollapsed: {},         // cards the owner folded away to read the chat
+    openTools: {},            // tool rows opened to show their output
     askAnswered: {},          // ask key -> label answered from this phone
     localNotes: [],           // transcript lines added from this phone (survive re-render)
     renderedCount: -1,        // blocks + pending + local notes shown at the last render
@@ -135,8 +167,126 @@
     askLocalAnswerAt: 0,
     askLocalKey: null,
     // S6
-    endedBusy: false
+    endedBusy: false,
+    // The Mr. Code window (session) this phone views; kept across visits.
+    sel: loadSel(),
+    pickerOpen: false
   };
+
+  // ---------- Sessions ----------
+  // Every Mr. Code window that typed /remote-control is one session. The
+  // phone views one at a time; the server names it in snapshot.sessionId,
+  // and every message and answer carries it.
+  function loadSel() { try { return window.localStorage.getItem('nod.sel') || ''; } catch (e) { return ''; } }
+  function saveSel(id) { try { window.localStorage.setItem('nod.sel', id || ''); } catch (e) {} }
+  function withSel(path) { return state.sel ? path + '?s=' + encodeURIComponent(state.sel) : path; }
+  function currentSession() { return (state.snapshot && state.snapshot.sessionId) || ''; }
+  function sessionsOf(snap) { return (snap && snap.sessions) || []; }
+  // choosing: windows are on the link but none is chosen yet.
+  function choosing(snap) { return !!(snap && !snap.sessionId && sessionsOf(snap).length > 0); }
+
+  function pillClass(pill) {
+    switch (pill) {
+      case 'Ready': return 'pill--ready';
+      case 'Working': return 'pill--working';
+      case 'Waiting for you': return 'pill--waiting';
+      default: return 'pill--lost';
+    }
+  }
+
+  function renderPicker() {
+    var list = sessionsOf(state.snapshot);
+    sessionList.innerHTML = '';
+    list.forEach(function (info) {
+      var btn = makeEl('button', 'opt-btn picker__item' + (info.id === currentSession() ? ' picker__item--current' : ''));
+      btn.type = 'button';
+      btn.appendChild(makeEl('span', 'picker__name', info.project || 'Mr. Code'));
+      var word = info.waiting ? COPY.waitingForYou : info.pill;
+      btn.appendChild(makeEl('span', 'pill pill--small ' + pillClass(word), word));
+      if (info.task && info.task.n > 0 && info.task.total > 0) {
+        btn.appendChild(makeEl('span', 'picker__task', 'Task ' + info.task.n + ' of ' + info.task.total + ' · ' + info.task.title));
+      }
+      btn.addEventListener('click', function () { chooseSession(info.id); });
+      sessionList.appendChild(btn);
+    });
+  }
+
+  function openPicker() {
+    if (sessionsOf(state.snapshot).length === 0) return;
+    state.pickerOpen = true;
+    renderPicker();
+    sessionPicker.hidden = false;
+  }
+
+  function closePicker() {
+    state.pickerOpen = false;
+    state.pickerAuto = false;
+    sessionPicker.hidden = true;
+  }
+
+  function chooseSession(id) {
+    closePicker();
+    if (id === currentSession()) return;
+    state.sel = id;
+    saveSel(id);
+    closeSheet();
+    clearSheetNotice();
+    setNewMessage(false);
+    state.snapshot = null;
+    state.pending = [];
+    state.localNotes = [];
+    state.renderedCount = -1;
+    transcriptItems.innerHTML = '';
+    transcriptItems.removeAttribute('data-rendered');
+    state.wsEverOpened = false;
+    state.connecting = true;
+    state.retryIndex = 0;
+    refreshSessionUI();
+    connect();
+  }
+
+  projectName.setAttribute('role', 'button');
+  projectName.setAttribute('tabindex', '0');
+  projectName.addEventListener('click', function () { if (state.screen === 'session') { openPicker(); state.pickerAuto = false; } });
+  projectName.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (state.screen === 'session') openPicker(); }
+  });
+  sessionsBtn.addEventListener('click', function () {
+    if (state.screen !== 'session') return;
+    if (state.pickerOpen) { if (!choosing(state.snapshot)) closePicker(); return; }
+    openPicker();
+    state.pickerAuto = false;
+  });
+  // A plan that is ready and was put away opens again, as /plan review does.
+  // sendCommand sends one command to the open session, as if typed there.
+  function sendCommand(btn, text) {
+    if (!currentSession()) return;
+    btn.disabled = true;
+    fetchJSON('POST', '/api/message', { session: currentSession(), text: text }, 12000).then(function (res) {
+      btn.disabled = false;
+      if (res.status === 401) { state.everPaired = true; goPair(true); }
+    });
+  }
+  planReview.addEventListener('click', function () { sendCommand(planReview, '/plan review'); });
+  // A link chip opens what the terminal's footer link opens (/shells).
+  mcChips.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-command]');
+    if (btn) sendCommand(btn, btn.getAttribute('data-command'));
+  });
+  // The phone's keyboard shrinks what can be seen, not the page: the page
+  // follows what can be seen, so the card and the message box stay in view.
+  if (window.visualViewport) {
+    var fitView = function () {
+      document.documentElement.style.setProperty('--app-h', window.visualViewport.height + 'px');
+      if (window.scrollY) window.scrollTo(0, 0);
+    };
+    window.visualViewport.addEventListener('resize', fitView);
+    window.visualViewport.addEventListener('scroll', fitView);
+    fitView();
+  }
+  sessionPicker.addEventListener('click', function (e) {
+    if (e.target === sessionPicker && !choosing(state.snapshot)) closePicker();
+  });
 
   // ---------- Helpers ----------
   function fetchJSON(method, url, body, timeoutMs) {
@@ -352,7 +502,9 @@
     setNewMessage(false);
     transcriptItems.innerHTML = '';
     transcriptItems.removeAttribute('data-rendered');
+    closePicker();
     show('pair');
+    pairHome.hidden = !wantsHomeScreenHint();
     setPairing(false);
     clearDigits();
     updatePairButton();
@@ -371,6 +523,7 @@
       return { text: COPY.pillLost, cls: 'pill--lost' };
     }
     if (!snap) return { text: COPY.pillConnecting, cls: 'pill--connecting' };
+    if (choosing(snap)) return { text: sessionsOf(snap).length + ' sessions', cls: 'pill--connecting' };
     if (!snap.linkAlive) return { text: COPY.pillLost, cls: 'pill--lost' };
     switch (snap.pill) {
       case 'Working': return { text: COPY.pillWorking, cls: 'pill--working' };
@@ -405,6 +558,7 @@
   function linkLostOnScreen() {
     // WS down after the first connection, or the bridge (Mr. Code) is gone.
     if (!state.wsOpen) return state.wsEverOpened || !state.connecting;
+    if (choosing(state.snapshot)) return false;
     return !!(state.snapshot && !state.snapshot.linkAlive);
   }
 
@@ -414,23 +568,39 @@
 
     setPill();
 
-    projectName.textContent = (snap && snap.project) ? snap.project : 'Mr. Code';
-    projectName.setAttribute('title', projectName.textContent);
+    var list = sessionsOf(snap);
+    var picking = choosing(snap);
+    var name = picking ? COPY.choose : ((snap && snap.project) ? snap.project : 'Mr. Code');
+    projectName.textContent = list.length > 1 || picking ? name + ' \u25BE' : name;
+    projectName.setAttribute('title', name);
+    var othersWaiting = list.some(function (i) { return i.waiting && i.id !== currentSession(); });
+    projectName.classList.toggle('topbar__project--others-waiting', othersWaiting);
+    sessionsBtn.classList.toggle('menu-btn--others-waiting', othersWaiting);
+    if (picking && !state.pickerOpen) { openPicker(); state.pickerAuto = true; }
+    else if (!picking && state.pickerOpen && state.pickerAuto) closePicker();
+    else if (state.pickerOpen) renderPicker();
+
+    // What Mr. Code's header and footer say, drawn the app's way.
+    var facts = (!picking && snap && snap.facts) || null;
+    renderFacts(facts);
+    planReview.hidden = !(facts && facts.planWaiting && state.wsOpen);
 
     if (snap && snap.task && snap.task.n > 0 && snap.task.total > 0) {
       taskLine.textContent = 'Task ' + snap.task.n + ' of ' + snap.task.total + ' · ' + snap.task.title;
     } else {
       taskLine.textContent = COPY.noPlan;
     }
+    taskLine.hidden = !planReview.hidden && !(snap && snap.task && snap.task.n > 0);
 
     var lost = linkLostOnScreen();
     linkBanner.textContent = COPY.lostBanner;
     linkBanner.hidden = !lost;
 
-    var canType = state.wsOpen && !lost;
+    var canType = state.wsOpen && !lost && !!currentSession();
     composerInput.disabled = !canType;
-    composerInput.placeholder = lost ? COPY.reconnecting : COPY.composer;
-    composerSend.disabled = !canType || composerInput.value.trim().length === 0;
+    composerInput.placeholder = lost ? COPY.reconnecting : (choosing(snap) ? COPY.choose : COPY.composer);
+    composerSend.disabled = !canType || (composerInput.value.trim().length === 0 && !picture);
+    pictureBtn.disabled = !canType;
 
     busyHelper.hidden = !(snap && snap.busy && canType);
     busyHelper.textContent = COPY.busyHelper;
@@ -442,7 +612,7 @@
       emptyState.hidden = true;
     } else {
       loadingState.hidden = true;
-      emptyState.hidden = blocks.length > 0 || state.pending.length > 0 || !!state.ask;
+      emptyState.hidden = blocks.length > 0 || state.pending.length > 0 || !!state.ask || choosing(snap);
     }
 
     renderTranscript(snap);
@@ -484,7 +654,34 @@
     return p.title + (p.state ? p.sep + p.state : '');
   }
 
-  function toolRowEl(block) {
+  // toolRowEl is the step's one line; when the step has output, tapping the
+  // line opens it below (and the choice holds while the chat updates).
+  function toolRowEl(block, key) {
+    var row = toolLineEl(block);
+    var out = String(block.body || '').replace(/\s+$/, '');
+    if (!out) return row;
+    var wrap = makeEl('div', 'toolblock');
+    row.classList.add('toolrow--openable');
+    row.setAttribute('role', 'button');
+    row.setAttribute('tabindex', '0');
+    var pre = makeEl('pre', 'toolrow__out', out);
+    function apply() {
+      var open = !!state.openTools[key];
+      pre.hidden = !open;
+      row.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    function flip() { state.openTools[key] = !state.openTools[key]; apply(); }
+    row.addEventListener('click', flip);
+    row.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); }
+    });
+    apply();
+    wrap.appendChild(row);
+    wrap.appendChild(pre);
+    return wrap;
+  }
+
+  function toolLineEl(block) {
     var parts = toolRowParts(block);
     var cls = toolRowClass(block);
     var row = makeEl('div', 'toolrow' + (cls ? ' toolrow--' + cls : ''));
@@ -496,6 +693,66 @@
     }
     row.setAttribute('title', toolRowText(block));
     return row;
+  }
+
+  // markdownEl draws Mr. Code's reply with the few marks it uses: ``` code
+  // blocks, # headings, - and 1. lists, `code` and **bold**. Built from DOM
+  // nodes only (never innerHTML), so nothing in a reply can run as code.
+  function markdownEl(text) {
+    var root = makeEl('div', 'msg__text md');
+    var lines = String(text).split('\n');
+    var para = null;
+    var list = null;
+    function inline(el, s) {
+      var re = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+      var last = 0, m;
+      while ((m = re.exec(s)) !== null) {
+        if (m.index > last) el.appendChild(document.createTextNode(s.slice(last, m.index)));
+        var t = m[0];
+        if (t.charAt(0) === '`') el.appendChild(makeEl('code', 'md-code', t.slice(1, -1)));
+        else el.appendChild(makeEl('strong', '', t.slice(2, -2)));
+        last = m.index + t.length;
+      }
+      if (last < s.length) el.appendChild(document.createTextNode(s.slice(last)));
+      return el;
+    }
+    function endBlocks() { para = null; list = null; }
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var fence = /^\s*```/.test(line);
+      if (fence) {
+        endBlocks();
+        var code = [];
+        for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
+        root.appendChild(makeEl('pre', 'md-pre', code.join('\n')));
+        continue;
+      }
+      if (!line.trim()) {
+        var next = lines[i + 1] || '';
+        if (list && /^\s*(?:[-*•]|\d+[.)])\s+/.test(next)) continue;
+        endBlocks();
+        continue;
+      }
+      var h = /^(#{1,6})\s+(.*)$/.exec(line);
+      if (h) { endBlocks(); root.appendChild(inline(makeEl('div', 'md-h'), h[2])); continue; }
+      var li = /^\s*(?:[-*•]|(\d+)[.)])\s+(.*)$/.exec(line);
+      if (li) {
+        var tag = li[1] ? 'ol' : 'ul';
+        if (!list || list.tagName.toLowerCase() !== tag) {
+          para = null;
+          list = makeEl(tag, 'md-list');
+          if (li[1] && li[1] !== '1') list.setAttribute('start', li[1]);
+          root.appendChild(list);
+        }
+        list.appendChild(inline(makeEl('li', ''), li[2]));
+        continue;
+      }
+      list = null;
+      if (!para) { para = makeEl('p', 'md-p'); root.appendChild(para); }
+      else para.appendChild(document.createTextNode('\n'));
+      inline(para, line);
+    }
+    return root;
   }
 
   function pendingBubble(pend, accepted) {
@@ -538,14 +795,14 @@
       } else if (b.kind === 'assistant') {
         var a = makeEl('div', 'msg msg--assistant');
         a.appendChild(makeEl('span', 'msg__label', b.title || 'Mr. Code'));
-        a.appendChild(makeEl('span', 'msg__text', b.body || ''));
+        a.appendChild(markdownEl(b.body || ''));
         if (b.streaming) {
           a.appendChild(makeEl('span', 'msg__caret', ''));
           a.setAttribute('aria-live', 'polite');
         }
         frag.appendChild(a);
       } else if (b.kind === 'tool') {
-        frag.appendChild(toolRowEl(b));
+        frag.appendChild(toolRowEl(b, i + ':' + (b.title || '')));
       } else if (b.kind === 'notice') {
         var n = makeEl('div', 'notice');
         var title = String(b.title || '').trim();
@@ -607,6 +864,7 @@
   composerInput.addEventListener('input', function () {
     autoGrow();
     refreshSessionUI();
+    showCommands();
   });
 
   composerInput.addEventListener('keydown', function (e) {
@@ -615,6 +873,81 @@
       sendMessage();
     }
   });
+
+  // showCommands lists the window's slash commands while the message starts
+  // with "/" and is one word; a tap puts the command in the box.
+  function showCommands() {
+    var text = composerInput.value;
+    var cmds = (state.snapshot && state.snapshot.commands) || [];
+    if (!cmds.length || text.charAt(0) !== '/' || /\s/.test(text)) {
+      commandList.hidden = true;
+      commandList.innerHTML = '';
+      return;
+    }
+    var word = text.toLowerCase();
+    var hits = cmds.filter(function (c) { return ('/' + c.name).toLowerCase().indexOf(word) === 0; });
+    commandList.innerHTML = '';
+    hits.slice(0, 40).forEach(function (c) {
+      var row = makeEl('button', 'command-row');
+      row.type = 'button';
+      row.setAttribute('role', 'option');
+      row.appendChild(makeEl('span', 'command-row__name', '/' + c.name));
+      if (c.description) row.appendChild(makeEl('span', 'command-row__about', c.description));
+      row.addEventListener('click', function () {
+        composerInput.value = '/' + c.name + ' ';
+        commandList.hidden = true;
+        autoGrow();
+        refreshSessionUI();
+        composerInput.focus();
+      });
+      commandList.appendChild(row);
+    });
+    commandList.hidden = hits.length === 0;
+  }
+
+  // A picture goes with the next message. It is made smaller first, so a
+  // phone photo is a few hundred kilobytes, not many megabytes.
+  var picture = null;
+  pictureBtn.addEventListener('click', function () { pictureInput.click(); });
+  pictureInput.addEventListener('change', function () {
+    var file = pictureInput.files && pictureInput.files[0];
+    pictureInput.value = '';
+    if (!file) return;
+    shrinkPicture(file).then(function (p) {
+      picture = p;
+      pictureChip.querySelector('[data-picture-name]').textContent = p.name;
+      pictureChip.hidden = false;
+      refreshSessionUI();
+    }, function () {
+      showSheetNotice(COPY.pictureTooBig);
+    });
+  });
+  pictureChip.querySelector('[data-picture-clear]').addEventListener('click', function () {
+    picture = null;
+    pictureChip.hidden = true;
+    refreshSessionUI();
+  });
+
+  function shrinkPicture(file) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        var data = canvas.toDataURL('image/jpeg', 0.85).split(',')[1] || '';
+        if (!data || data.length > 3 * 1024 * 1024) { reject(); return; }
+        var name = (file.name || 'photo').replace(/\.[^.]*$/, '') + '.jpg';
+        resolve({ data: data, name: name });
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(); };
+      img.src = url;
+    });
+  }
 
   composerSend.addEventListener('click', function () { sendMessage(); });
 
@@ -629,14 +962,20 @@
 
   function sendMessage() {
     var text = composerInput.value.trim();
-    if (!text || composerInput.disabled) return;
-    var pend = { id: state.nextPendingId++, text: text, accepted: false };
+    var pic = picture;
+    if ((!text && !pic) || composerInput.disabled) return;
+    picture = null;
+    pictureChip.hidden = true;
+    commandList.hidden = true;
+    var pend = { id: state.nextPendingId++, text: text || ('[' + pic.name + ']'), accepted: false };
     state.pending.push(pend);
     composerInput.value = '';
     autoGrow();
     refreshSessionUI();
     scrollToBottom();
-    fetchJSON('POST', '/api/message', { text: text }, 12000).then(function (res) {
+    var body = { session: currentSession(), text: text };
+    if (pic) { body.image = pic.data; body.name = pic.name; }
+    fetchJSON('POST', '/api/message', body, pic ? 60000 : 12000).then(function (res) {
       if (res.status === 200 && res.data && res.data.ok) {
         pend.accepted = true;
         // The server carries it from here; the next snapshot shows its block.
@@ -656,10 +995,14 @@
   }
 
   // ---------- Ask sheets (S3/S4/S5) ----------
+  // A screen is what the terminal shows beside the chat: a list, the model
+  // picker, a connect step, the side chat, the plan card, an info card.
+  var SCREEN_KINDS = { menu: 1, picker: 1, connect: 1, side: 1, plan: 1, info: 1 };
   function kindOf(ask) {
     if (!ask) return null;
     if (ask.kind === 'question') return 'question';
     if (ask.kind === 'secret') return 'secret';
+    if (SCREEN_KINDS[ask.kind]) return 'screen';
     return 'approve';
   }
 
@@ -677,7 +1020,8 @@
       return JSON.stringify([
         ask.kind, ask.title, ask.question, ask.prompt, ask.body || null, ask.where || null,
         ask.tag || '', !!ask.irreversible, ask.highlighted || '', ask.options || [],
-        ask.secret || '', ask.tool || ''
+        ask.secret || '', ask.tool || '', ask.text || '', ask.rows || null,
+        ask.field || null, ask.index || 0
       ]);
     } catch (e) {
       return '';
@@ -712,7 +1056,7 @@
   }
 
   function askExpired(ask) {
-    if (!ask) return false;
+    if (!ask || ask.lasting) return false;
     if (ask.expired === true) return true;
     return askAgeMs(ask) >= 10 * 60 * 1000;
   }
@@ -769,7 +1113,9 @@
     if (!ask) {
       // The ask is gone from the snapshot.
       if (state.ask) {
-        if (state.askMode === 'secret') {
+        if (state.askMode === 'screen') {
+          closeSheet(); // the terminal closed it, or the answer moved on
+        } else if (state.askMode === 'secret') {
           closeSheet(); // terminal answered a secret: close quietly
         } else if (state.askGoneReason === 'already' || state.askGoneReason === 'expired') {
           closeSheet();
@@ -828,6 +1174,7 @@
 
     if (mode === 'approve') buildApproveSheet(ask);
     else if (mode === 'question') buildQuestionSheet(ask);
+    else if (mode === 'screen') { buildScreenSheet(ask); return; }
     else buildSecretSheet(ask);
 
     // Re-check expiry when the 10 minutes are up.
@@ -942,7 +1289,6 @@
     var title = ask.title || 'Approve a step';
     var question = ask.question || 'Go ahead?';
     node.querySelector('[data-chip]').textContent = chipText();
-    node.querySelector('[data-project]').textContent = chipText();
     node.querySelector('[data-title]').textContent = title;
     node.querySelector('[data-question]').textContent = question;
     var promptEl = node.querySelector('[data-body]');
@@ -1016,9 +1362,35 @@
     sheetHost.hidden = false;
     sheetHost.innerHTML = '';
     sheetHost.appendChild(node);
+    wireToggle(ask);
 
     if (askExpired(ask)) markExpired(ask);
     else updateApproveLock(ask);
+  }
+
+  // wireToggle lets the owner fold a card down to its head line to read the
+  // chat behind it, and open it again; the choice holds for that card.
+  function wireToggle(ask) {
+    var key = askKeyOf(ask);
+    var sheet = sheetHost.querySelector('.sheet');
+    var btn = sheetHost.querySelector('[data-toggle]');
+    if (!sheet || !btn) return;
+    function apply() {
+      var folded = !!state.askCollapsed[key];
+      sheet.classList.toggle('sheet--folded', folded);
+      btn.textContent = folded ? COPY.show : COPY.hide;
+      btn.setAttribute('aria-expanded', folded ? 'false' : 'true');
+    }
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      state.askCollapsed[key] = !state.askCollapsed[key];
+      apply();
+    });
+    var head = sheet.querySelector('.sheet__head');
+    if (head) head.addEventListener('click', function () {
+      if (state.askCollapsed[key]) { state.askCollapsed[key] = false; apply(); }
+    });
+    apply();
   }
 
   function updateApproveLock(ask) {
@@ -1036,7 +1408,7 @@
     var old = lbl ? lbl.textContent : label;
     if (lbl) lbl.textContent = COPY.sending;
     setSheetStatus(COPY.sending, '');
-    fetchJSON('POST', '/api/answer', { id: ask.id, value: value }, 12000).then(function (res) {
+    fetchJSON('POST', '/api/answer', { session: currentSession(), id: ask.id, value: value }, 12000).then(function (res) {
       state.askSend = false;
       if (res.status === 200 && res.data && res.data.ok) {
         state.askGoneReason = 'answered';
@@ -1112,6 +1484,7 @@
       }
     });
     sheetHost.querySelector('[data-terminal]').textContent = COPY.terminalNote;
+    wireToggle(ask);
 
     if (askExpired(ask)) markExpired(ask);
   }
@@ -1139,7 +1512,7 @@
     setSheetStatus(COPY.sending, '');
     // The daemon needs a non-empty value; the bridge takes the value as the
     // answer text (option text, or the words typed).
-    fetchJSON('POST', '/api/answer', { id: ask.id, value: value }, 12000).then(function (res) {
+    fetchJSON('POST', '/api/answer', { session: currentSession(), id: ask.id, value: value }, 12000).then(function (res) {
       if (res.status === 200 && res.data && res.data.ok) {
         state.askGoneReason = 'answered';
         var sentLabel = value;
@@ -1169,6 +1542,273 @@
     });
   }
 
+  // buildScreenSheet draws a screen: its title, words, a box to type in, the
+  // rows to tap and its buttons. A tap or typed words go to Mr. Code as the
+  // terminal's keys would; the card then comes back as it stands.
+  // factsTable draws Status, Usage or State: a quiet label beside its value,
+  // each piece of the value in its meaning colour.
+  function factsTable(rows) {
+    var dl = makeEl('dl', 'facts-table');
+    rows.forEach(function (row) {
+      if (!row || !row.label) return;
+      dl.appendChild(makeEl('dt', 'facts-table__label', row.label));
+      var dd = makeEl('dd', 'facts-table__value');
+      (Array.isArray(row.value) ? row.value : []).forEach(function (segs) {
+        var line = makeEl('div', 'facts-table__line');
+        (Array.isArray(segs) ? segs : []).forEach(function (sg) {
+          if (!sg || !sg.t) return;
+          var cls = (sg.r ? 'mc-r-' + sg.r : '') + (sg.b ? ' mc-b' : '') + (/[\u2580-\u259F]/.test(sg.t) ? ' facts-table__meter' : '');
+          line.appendChild(makeEl('span', cls, sg.t));
+        });
+        dd.appendChild(line);
+      });
+      dl.appendChild(dd);
+    });
+    return dl;
+  }
+
+  // TONES are the meanings a fact's colour can have.
+  var TONES = { ok: 1, warn: 1, bad: 1, accent: 1 };
+  function toneOf(f) { return f && TONES[f.tone] ? f.tone : 'plain'; }
+
+  // renderFacts draws what Mr. Code's header and footer say: the state of
+  // the work under the project's name, model, context and cost above the
+  // message box. Same facts and meanings as the terminal, the app's look.
+  function renderFacts(f) {
+    var perm = f && f.permission;
+    permBadge.hidden = !perm;
+    permBadge.textContent = perm || '';
+
+    var now = f && (f.activity || f.connection);
+    activityEl.hidden = !(now && now.text);
+    if (now && now.text) {
+      activityEl.className = 'activity activity--' + toneOf(now);
+      activityText.textContent = now.text;
+      activityClock.setAttribute('data-since', now.since ? String(now.since) : '');
+    } else {
+      activityClock.setAttribute('data-since', '');
+    }
+    tickClock();
+
+    mcNotice.hidden = !(f && f.notice && f.notice.text);
+    if (!mcNotice.hidden) {
+      mcNotice.className = 'mc-notice mc-notice--' + toneOf(f.notice);
+      mcNotice.textContent = f.notice.text;
+    }
+
+    mcChips.innerHTML = '';
+    if (f) {
+      var chip = function (label, value, tone, cls, command) {
+        var c = makeEl(command ? 'button' : 'span', 'mc-chip mc-chip--' + (tone || 'plain') + (cls ? ' ' + cls : ''));
+        if (command) { c.type = 'button'; c.setAttribute('data-command', command); }
+        if (label) c.appendChild(makeEl('span', 'mc-chip__label', label));
+        c.appendChild(makeEl('span', 'mc-chip__value', value));
+        mcChips.appendChild(c);
+      };
+      if (f.model) chip(f.backup ? 'Backup' : '', f.model, f.backup ? 'warn' : '', 'mc-chip--model');
+      if (f.context && f.context.text) chip('Context', f.context.text, toneOf(f.context));
+      if (f.cost && f.cost.text) chip(f.cost.est ? 'About' : 'Spent', f.cost.text, toneOf(f.cost));
+      if (f.planLocked) chip('', 'Plan locked', 'accent');
+      if (f.branch) chip('Branch', f.branch);
+      (Array.isArray(f.links) ? f.links : []).forEach(function (l) {
+        if (l && l.text) chip('', l.text, 'accent', 'mc-chip--link', l.command);
+      });
+    }
+    mcChips.hidden = !mcChips.firstChild;
+    markChipsMore();
+  }
+
+  // markChipsMore fades the chips' right edge while more of them are out of
+  // sight, so it is clear they scroll.
+  function markChipsMore() {
+    var more = mcChips.scrollWidth - mcChips.clientWidth - mcChips.scrollLeft > 4;
+    mcChips.classList.toggle('mc-chips--more', more);
+  }
+  mcChips.addEventListener('scroll', markChipsMore, { passive: true });
+
+  // tickClock counts the work's clock on the phone, from when it started,
+  // so the window does not send a new header every second.
+  var clockTimer = 0;
+  function tickClock() {
+    var since = Number(activityClock.getAttribute('data-since')) || 0;
+    if (!since || activityEl.hidden) {
+      activityClock.textContent = '';
+      if (clockTimer) { clearInterval(clockTimer); clockTimer = 0; }
+      return;
+    }
+    var s = Math.max(0, Math.floor((Date.now() - since) / 1000));
+    var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = s % 60;
+    activityClock.textContent = (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (sec < 10 ? '0' : '') + sec;
+    if (!clockTimer) clockTimer = setInterval(tickClock, 1000);
+  }
+
+  var STATE_MARK = { connected: '\u25CF', installed: '\u25C6', available: '\u25CB' };
+
+  function buildScreenSheet(ask) {
+    var key = askKeyOf(ask);
+    var prev = sheetHost.querySelector('.sheet--screen');
+    var keep = null;
+    if (prev && prev.getAttribute('data-key') === key) {
+      var pf = prev.querySelector('[data-field]');
+      var pl = prev.querySelector('.screen__rows');
+      var pt = prev.querySelector('.screen__text, .screen__mono');
+      keep = {
+        focused: !!pf && document.activeElement === pf,
+        value: pf ? pf.value : null,
+        caret: pf && pf.type !== 'password' ? pf.selectionStart : null,
+        rows: pl ? pl.scrollTop : 0,
+        text: pt ? pt.scrollTop : 0
+      };
+    }
+    clearSheetNotice();
+    sheetHost.innerHTML = '';
+    sheetHost.hidden = false;
+
+    var sheet = makeEl('div', 'sheet sheet--screen sheet--' + ask.kind);
+    sheet.setAttribute('data-key', key);
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-modal', 'false');
+    sheet.appendChild(makeEl('div', 'grab'));
+    var head = makeEl('div', 'sheet__head');
+    var heading = makeEl('div', 'sheet__heading', ask.title || 'Mr. Code');
+    heading.id = 'screen-heading';
+    sheet.setAttribute('aria-labelledby', heading.id);
+    head.appendChild(heading);
+    var toggle = makeEl('button', 'sheet__toggle', COPY.hide);
+    toggle.type = 'button';
+    toggle.setAttribute('data-toggle', '');
+    toggle.setAttribute('aria-expanded', 'true');
+    head.appendChild(toggle);
+    sheet.appendChild(head);
+
+    if (ask.question) sheet.appendChild(makeEl('div', 'sheet__question', ask.question));
+    if (ask.prompt) sheet.appendChild(makeEl('div', 'screen__prompt', ask.prompt));
+    var textEl = null;
+    if (ask.text) {
+      if (Array.isArray(ask.table) && ask.table.length) {
+        textEl = factsTable(ask.table);
+      } else if (ask.mono) {
+        textEl = makeEl('pre', 'screen__mono', ask.text);
+      } else {
+        textEl = markdownEl(ask.text);
+        textEl.className += ' screen__text';
+      }
+      // The plan's choices come first, in reach; its words follow below.
+      if (ask.kind !== 'plan') sheet.appendChild(textEl);
+    }
+
+    var field = null;
+    if (ask.field) {
+      var box = makeEl('div', 'screen__field');
+      field = makeEl('input', 'answer-input');
+      field.type = ask.field.secret ? 'password' : 'text';
+      field.placeholder = ask.field.placeholder || '';
+      field.setAttribute('aria-label', ask.field.placeholder || ask.title || 'Type here');
+      field.setAttribute('data-field', '');
+      field.autocomplete = 'off';
+      field.setAttribute('autocapitalize', 'off');
+      field.setAttribute('autocorrect', 'off');
+      field.spellcheck = false;
+      field.setAttribute('enterkeyhint', 'send');
+      field.value = keep && keep.value !== null ? keep.value : (ask.field.value || '');
+      var go = makeEl('button', 'btn btn--primary screen__send', ask.field.send || 'Send');
+      go.type = 'button';
+      var submit = function () {
+        var v = field.value;
+        if (ask.field.secret) field.value = '';
+        sendScreen(ask, 'text:' + v);
+      };
+      go.addEventListener('click', submit);
+      field.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(); }
+      });
+      if (ask.field.live && !ask.field.secret) {
+        var timer = null;
+        field.addEventListener('input', function () {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(function () { sendScreen(ask, 'text:' + field.value); }, 350);
+        });
+      }
+      box.appendChild(field);
+      box.appendChild(go);
+      sheet.appendChild(box);
+    }
+
+    var rows = Array.isArray(ask.rows) ? ask.rows : [];
+    if (rows.length) {
+      var list = makeEl('div', 'screen__rows');
+      var group = null;
+      rows.forEach(function (row, i) {
+        if (row.group && row.group !== group) {
+          list.appendChild(makeEl('div', 'screen__group', row.group));
+          group = row.group;
+        }
+        var btn = makeEl('button', 'screen__row' + (row.current ? ' screen__row--current' : '') + (i === ask.index ? ' screen__row--at' : ''));
+        btn.type = 'button';
+        if (row.state) {
+          var mark = makeEl('span', 'screen__dot screen__dot--' + row.state, STATE_MARK[row.state] || '\u25CB');
+          mark.setAttribute('aria-hidden', 'true');
+          btn.appendChild(mark);
+        }
+        var words = makeEl('span', 'screen__words');
+        words.appendChild(makeEl('span', 'screen__label', row.label));
+        if (row.detail) words.appendChild(makeEl('span', 'screen__detail', row.detail));
+        btn.appendChild(words);
+        if (row.state) btn.appendChild(makeEl('span', 'screen__state screen__state--' + row.state, row.state));
+        if (row.current) btn.appendChild(makeEl('span', 'screen__mark', '\u2713'));
+        btn.addEventListener('click', function () {
+          btn.classList.add('screen__row--sent');
+          sendScreen(ask, 'pick:' + i);
+        });
+        list.appendChild(btn);
+      });
+      sheet.appendChild(list);
+    } else if (ask.kind === 'picker' || ask.kind === 'menu') {
+      sheet.appendChild(makeEl('div', 'screen__prompt', COPY.nothingMatches));
+    }
+
+    if (textEl && ask.kind === 'plan') sheet.appendChild(textEl);
+
+    var opts = Array.isArray(ask.options) ? ask.options : [];
+    if (opts.length) {
+      var bar = makeEl('div', 'screen__buttons');
+      opts.forEach(function (o) {
+        var b = makeEl('button', 'screen__btn' + (o.value === ask.highlighted ? ' screen__btn--on' : ''), o.label);
+        b.type = 'button';
+        b.addEventListener('click', function () { sendScreen(ask, o.value); });
+        bar.appendChild(b);
+      });
+      sheet.appendChild(bar);
+    }
+    var status = makeEl('div', 'sheet__status');
+    status.setAttribute('data-status', '');
+    status.setAttribute('role', 'status');
+    status.hidden = true;
+    sheet.appendChild(status);
+
+    sheetHost.appendChild(sheet);
+    wireToggle(ask);
+    if (keep) {
+      var nl = sheet.querySelector('.screen__rows');
+      if (nl) nl.scrollTop = keep.rows;
+      var nt = sheet.querySelector('.screen__text, .screen__mono');
+      if (nt) nt.scrollTop = keep.text;
+      if (field && keep.focused) {
+        field.focus();
+        if (keep.caret !== null) { try { field.setSelectionRange(keep.caret, keep.caret); } catch (e) {} }
+      }
+    }
+  }
+
+  function sendScreen(ask, value) {
+    setSheetStatus('', '');
+    fetchJSON('POST', '/api/answer', { session: currentSession(), id: ask.id, value: value }, 12000).then(function (res) {
+      if (res.status === 200) return;
+      if (res.status === 401) { state.everPaired = true; goPair(true); return; }
+      setSheetStatus(res.status === 0 ? COPY.notSent : COPY.closedThere, 'sheet__status--err');
+    });
+  }
+
   function buildSecretSheet(ask) {
     var node = tplSecret.content.cloneNode(true);
     node.querySelector('[data-chip]').textContent = chipText();
@@ -1181,24 +1821,63 @@
     } else {
       promptEl.hidden = true;
     }
-    // The screen-reader summary: the key being asked for, the terminal's own
-    // note, and that it is typed at the terminal.
+    // The screen-reader summary: the key being asked for and the terminal's own note.
     node.querySelector('#sr-secret').textContent =
       COPY.secretTitlePrefix + keyName + '. ' + COPY.secretNote + ' ' + COPY.secretType;
-    var ok = node.querySelector('[data-ok]');
-    ok.textContent = COPY.ok;
-    ok.addEventListener('click', function () {
-      // Dismiss this phone card only: nothing is sent, the terminal keeps waiting.
-      state.askDismissed[askKeyOf(ask)] = true;
-      closeSheet();
-    });
 
     clearSheetNotice();
     sheetHost.hidden = false;
     sheetHost.innerHTML = '';
     sheetHost.appendChild(node);
 
+    var input = sheetHost.querySelector('[data-answer-input]');
+    var sendBtn = sheetHost.querySelector('[data-send-answer]');
+    input.placeholder = COPY.pasteKey;
+    sendBtn.textContent = COPY.useKey;
+    // A window from before keys could be given here takes it only at the terminal.
+    var phoneKey = !!ask.phoneKey;
+    input.hidden = !phoneKey;
+    sendBtn.hidden = !phoneKey;
+    sheetHost.querySelector('[data-terminal]').textContent = phoneKey ? COPY.secretType : COPY.terminalOnly;
+    sendBtn.addEventListener('click', function () { sendSecret(ask, input); });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); sendSecret(ask, input); }
+    });
+    wireToggle(ask);
+
     if (askExpired(ask)) markExpired(ask);
+  }
+
+  // sendSecret hands the key to the Mr. Code window and forgets it here: the
+  // field is cleared at once and only "key given" is noted on the phone.
+  function sendSecret(ask, input) {
+    if (state.askSend) return;
+    if (askExpired(ask)) { markExpired(ask); return; }
+    var value = String(input.value || '').trim();
+    if (!value) { setSheetStatus(COPY.pasteKey, ''); return; }
+    input.value = '';
+    state.askSend = true;
+    lockQuestion(ask);
+    setSheetStatus(COPY.sending, '');
+    fetchJSON('POST', '/api/answer', { session: currentSession(), id: ask.id, value: value }, 12000).then(function (res) {
+      value = '';
+      if (res.status === 200 && res.data && res.data.ok) {
+        state.askGoneReason = 'answered';
+        showAnsweredHere(ask, (ask.secret ? ask.secret + ' ' : '') + COPY.keyGiven);
+        return;
+      }
+      state.askSend = false;
+      if (res.status === 401) { state.everPaired = true; goPair(true); return; }
+      if (res.data && res.data.error === 'already_answered') {
+        state.askGoneReason = 'already';
+        state.askSend = true;
+        lockQuestion(ask);
+        setSheetStatus(COPY.alreadyAnswered, 'sheet__status--red');
+        return;
+      }
+      setSheetStatus(COPY.couldntSend, 'sheet__status--red');
+      lockQuestion(ask);
+    });
   }
 
   // ---------- WebSocket and connection lifecycle ----------
@@ -1226,7 +1905,7 @@
     }
 
     var proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    var url = proto + '//' + window.location.host + '/ws';
+    var url = proto + '//' + window.location.host + withSel('/ws');
     var ws;
     try {
       ws = new WebSocket(url);
@@ -1305,7 +1984,7 @@
       return;
     }
     if (state.screen !== 'session') return;
-    fetchJSON('GET', '/api/session', null, 5000).then(function (res) {
+    fetchJSON('GET', withSel('/api/session'), null, 5000).then(function (res) {
       if (res.status === 401) {
         state.everPaired = true;
         goPair(true);
@@ -1343,8 +2022,24 @@
       return;
     }
     state.everPaired = true;
-
+    if (snap.sessionId && !state.sel) {
+      // The phone had chosen nothing and the server showed the only window:
+      // view it from now on, and stay on it when more windows join.
+      state.sel = snap.sessionId;
+      saveSel(state.sel);
+      if (state.wsOpen) { stopWsOnly(); connect(); }
+    }
     var prev = state.snapshot;
+    if (prev && snap.sessionId !== prev.sessionId) {
+      // Another session (or none) is shown now: start its transcript afresh.
+      closeSheet();
+      state.pending = [];
+      state.localNotes = [];
+      state.renderedCount = -1;
+      transcriptItems.innerHTML = '';
+      transcriptItems.removeAttribute('data-rendered');
+      prev = null;
+    }
     state.snapshot = snap;
 
     // Pending messages accepted once their text is carried in the snapshot.
@@ -1361,12 +2056,12 @@
       }
     }
 
-    var live = !!(snap.linkAlive || snap.project || (snap.blocks && snap.blocks.length) || snap.ask);
+    var live = !!(snap.linkAlive || sessionsOf(snap).length || snap.project || (snap.blocks && snap.blocks.length) || snap.ask);
     if (live) state.sawLiveSession = true;
 
     if (state.screen === 'ended') {
       // Mr. Code is back: return to the session.
-      if (snap.linkAlive) {
+      if (snap.linkAlive || sessionsOf(snap).length) {
         state.connecting = false;
         openSessionScreen();
       }
@@ -1401,6 +2096,7 @@
   // ---------- S6: Mr. Code was closed ----------
   function enterEnded() {
     if (state.screen === 'ended') return;
+    closePicker();
     closeSheet();
     clearSheetNotice();
     setNewMessage(false);
@@ -1425,7 +2121,7 @@
   }
 
   function endedProbe(started) {
-    return fetchJSON('GET', '/api/session', null, 5000).then(function (res) {
+    return fetchJSON('GET', withSel('/api/session'), null, 5000).then(function (res) {
       if (res.status === 401) {
         state.endedBusy = false;
         tryAgainBtn.disabled = false;
@@ -1441,7 +2137,7 @@
         return;
       }
       var snap = res.data;
-      if (snap && snap.linkAlive) {
+      if (snap && (snap.linkAlive || sessionsOf(snap).length)) {
         state.endedBusy = false;
         tryAgainBtn.disabled = false;
         endedStatus.hidden = true;
@@ -1475,12 +2171,12 @@
   // paired=false) returns to S1 with the unlinked line, a live answer updates
   // the screens (foundSession on S6 when the link is back).
   function probeSession() {
-    fetchJSON('GET', '/api/session', null, 5000).then(function (res) {
+    fetchJSON('GET', withSel('/api/session'), null, 5000).then(function (res) {
       if (res.status === 401) { state.everPaired = true; goPair(true); return; }
       if (res.status !== 200 || !res.data) return;
       if (res.data.paired === false) { state.everPaired = true; goPair(true); return; }
       if (state.screen === 'ended') {
-        if (res.data.linkAlive) foundSession(res.data);
+        if (res.data.linkAlive || sessionsOf(res.data).length) foundSession(res.data);
         return;
       }
       if (state.screen === 'session') applySnapshot(res.data);
@@ -1500,7 +2196,7 @@
       connect();
       return;
     }
-    if (state.snapshot && !state.snapshot.linkAlive) probeSession();
+    if (state.snapshot && !state.snapshot.linkAlive && !choosing(state.snapshot)) probeSession();
   }
 
   if (linkBanner) {
@@ -1527,10 +2223,20 @@
   window.addEventListener('pageshow', reconnectOnWake);
   window.addEventListener('online', reconnectOnWake);
 
+  // A phone browser and its Home Screen app keep separate cookies, so
+  // pairing in the browser does not carry over: pair from the Home Screen
+  // app itself. The hint shows on touch screens outside that app.
+  function wantsHomeScreenHint() {
+    var standalone = window.navigator.standalone === true ||
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+    var touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    return !standalone && !!touch;
+  }
+
   // ---------- Boot ----------
   function boot() {
     show('hide-all');
-    fetchJSON('GET', '/api/session', null, 8000).then(function (res) {
+    fetchJSON('GET', withSel('/api/session'), null, 8000).then(function (res) {
       if (res.status === 200 && res.data) {
         state.snapshot = res.data;
         if (res.data.paired) {

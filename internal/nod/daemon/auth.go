@@ -3,7 +3,6 @@ package daemon
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
 )
@@ -37,14 +36,7 @@ func (s *Store) VerifyToken(token string) bool {
 	if token == "" {
 		return false
 	}
-	h := HashToken(token)
-	s.mu.Lock()
-	stored := s.state.TokenHash
-	s.mu.Unlock()
-	if stored == "" || len(stored) != len(h) {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(h), []byte(stored)) == 1
+	return s.HasDevice(HashToken(token))
 }
 
 func setTokenCookie(w http.ResponseWriter, token string) {

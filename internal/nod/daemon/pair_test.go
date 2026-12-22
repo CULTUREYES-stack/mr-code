@@ -209,10 +209,10 @@ func TestPairCookieAndStoredState(t *testing.T) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatalf("state.json is not JSON: %v", err)
 	}
-	if st.TokenHash != HashToken(token) {
-		t.Fatalf("state.json tokenHash = %q, want %q", st.TokenHash, HashToken(token))
+	if len(st.Devices) != 1 || st.Devices[0].TokenHash != HashToken(token) || st.TokenHash != "" {
+		t.Fatalf("state.json devices = %+v (old tokenHash %q), want one device with the token hash", st.Devices, st.TokenHash)
 	}
-	if st.PairedAt == "" {
+	if st.Devices[0].PairedAt == "" {
 		t.Fatalf("state.json has no pairedAt")
 	}
 

@@ -438,6 +438,54 @@ func (m *model) setAside() error {
 	return nil
 }
 
+// cancelStart is the owner's order to throw away what is not approved yet:
+// the drafted plan, the study and the design waiting for a yes and, when no
+// plan is open, the study and design agreed for a plan that never came, so
+// none of them steers the next idea. A plan that is open stays; /unlock files
+// it. The model is told, so it does not go back to what was cancelled.
+func (m *model) cancelStart() (string, string) {
+	_, _, _, open := m.openPlan()
+	var gone []string
+	if card, waiting := m.waitingBegin(); waiting {
+		gone = append(gone, strings.ToLower(card.waits()))
+	}
+	if m.planReviewReady() || m.sessionPath != "" && fileReadable(m.sessionPath+".draft.md") {
+		gone = append(gone, "the drafted plan")
+	}
+	if !open {
+		for _, kind := range []string{"study", "design"} {
+			if m.beginText(kind+".md") != "" {
+				gone = append(gone, "the "+strings.ToLower(beginParts[kind].title)+" you approved for it")
+			}
+		}
+	}
+	if len(gone) == 0 {
+		if open {
+			return "Plan", "Nothing waits to be cancelled. The open plan stays; /unlock files it unfinished."
+		}
+		return "Plan", "Nothing waits to be cancelled."
+	}
+	if err := m.setAside(); err != nil {
+		return "Plan", err.Error()
+	}
+	if !open {
+		for _, name := range []string{"study.md", "design.md", "skipped"} {
+			if err := os.Remove(m.beginPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "Plan", err.Error()
+			}
+		}
+	}
+	m.messages = append(m.messages, provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "The owner cancelled " + strings.Join(gone, ", ") + ". Do not go back to it or build on it; start from what the owner says next."})
+	said := "Thrown away: " + strings.Join(gone, ", ") + ". Say what you want next."
+	if open {
+		said += " The open plan stays as it was."
+	}
+	if err := m.saveSession(m.messages); err != nil {
+		said += "\nThe note to Mr. Code could not be saved: " + err.Error()
+	}
+	return "Cancelled", said
+}
+
 // skipBegin is the owner's own order to go without a study or a design.
 func (m *model) skipBegin(why string) error {
 	for _, kind := range []string{"study", "design"} {
@@ -522,4 +570,9 @@ func (c specCard) ready() string {
 		return beginParts[c.Kind].title + " ready"
 	}
 	return "Plan ready"
+}
+
+func fileReadable(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }

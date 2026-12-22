@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -18,9 +19,10 @@ type bridgeMsg struct {
 	Token string `json:"token,omitempty"`
 
 	// hello
-	Project string `json:"project"`
-	Window  string `json:"window"`
-	Version string `json:"version"`
+	Project  string    `json:"project"`
+	Window   string    `json:"window"`
+	Version  string    `json:"version"`
+	Commands []Command `json:"commands"`
 
 	// ask
 	ID           string      `json:"id"`
@@ -31,12 +33,19 @@ type bridgeMsg struct {
 	Body         []AskLine   `json:"body"`
 	Where        []string    `json:"where"`
 	Secret       string      `json:"secret"`
+	PhoneKey     bool        `json:"phoneKey"`
 	Options      []AskOption `json:"options"`
 	Highlighted  string      `json:"highlighted"`
 	Irreversible bool        `json:"irreversible"`
 	Scope        string      `json:"scope"`
 	Tag          string      `json:"tag"`
 	Tool         string      `json:"tool"`
+	Mono         bool        `json:"mono"`
+	Table        []TableRow  `json:"table"`
+	Rows         []AskRow    `json:"rows"`
+	Field        *AskField   `json:"field"`
+	Index        int         `json:"index"`
+	Lasting      bool        `json:"lasting"`
 
 	// ask_closed / already_answered
 	Why string `json:"why"`
@@ -50,10 +59,17 @@ type bridgeMsg struct {
 	Task   Task   `json:"task"`
 	Board  string `json:"board"`
 
+	// facts: what Mr. Code's header and footer say, kept as sent (the
+	// window's own line), for the page to draw its own way
+	facts json.RawMessage
+
 	// Replies the daemon writes back to the bridge (also decoded by the
 	// tests through this same shape).
-	Value     string `json:"value"`
-	Text      string `json:"text"`
+	Value string `json:"value"`
+	Text  string `json:"text"`
+	// message to the window: a picture from the phone and its file name
+	Image     string `json:"image"`
+	Name      string `json:"name"`
 	URL       string `json:"url"`
 	Code      string `json:"code"`
 	ExpiresIn int    `json:"expiresIn"`
@@ -61,12 +77,12 @@ type bridgeMsg struct {
 	Reason    string `json:"reason"`
 }
 
-// bridgeConn is one accepted unix socket connection. attached is guarded by
-// Daemon.mu; wmu serialises writes so a ping probe and a broadcast never
+// bridgeConn is one accepted unix socket connection (one Mr. Code window); wmu serialises writes so a ping probe and a broadcast never
 // interleave inside one line.
 type bridgeConn struct {
 	conn net.Conn
 	wmu  sync.Mutex
+	sess *session // the session this window joined; guarded by Daemon.mu
 }
 
 func (b *bridgeConn) write(v any) error {
@@ -128,6 +144,9 @@ func (d *Daemon) serveBridge(c net.Conn, token string) {
 			}
 		}
 		first = false
+		if msg.Type == "facts" {
+			msg.facts = append(json.RawMessage(nil), line...)
+		}
 		if !d.handleBridgeMsg(b, &msg) {
 			return
 		}
@@ -139,21 +158,28 @@ func (d *Daemon) serveBridge(c net.Conn, token string) {
 func (d *Daemon) handleBridgeMsg(b *bridgeConn, msg *bridgeMsg) bool {
 	switch msg.Type {
 	case "ping":
-		// Answered without attaching, so a health probe never displaces the
-		// live bridge.
-		_ = b.write(map[string]any{"type": "pong"})
+		// Answered without joining, so a health probe never shows up as a
+		// session. proto lets a newer Mr. Code tell an older daemon apart.
+		_ = b.write(map[string]any{"type": "pong", "proto": Proto, "version": Version})
 		return true
+
+	case "shutdown":
+		// A newer Mr. Code replaces this daemon. Only a local process that
+		// can open the bridge socket can ask.
+		d.quitOnce.Do(func() { close(d.quit) })
+		return false
 
 	case "hello":
 		d.mu.Lock()
-		old := d.attachBridgeLocked(b)
-		d.project, d.window, d.version = msg.Project, msg.Window, msg.Version
-		snap := d.snapshotLocked()
+		old := d.joinLocked(b, msg.Project, msg.Window, msg.Version)
+		if b.sess != nil && msg.Commands != nil {
+			b.sess.commands = msg.Commands
+		}
 		d.mu.Unlock()
 		if old != nil {
 			old.conn.Close()
 		}
-		d.hub.broadcast(snap)
+		d.hub.notify()
 
 	case "ask":
 		if msg.ID == "" {
@@ -168,68 +194,59 @@ func (d *Daemon) handleBridgeMsg(b *bridgeConn, msg *bridgeMsg) bool {
 			Body:         msg.Body,
 			Where:        msg.Where,
 			Secret:       msg.Secret,
+			PhoneKey:     msg.PhoneKey,
 			Options:      msg.Options,
 			Highlighted:  msg.Highlighted,
 			Irreversible: msg.Irreversible,
 			Scope:        msg.Scope,
 			Tag:          msg.Tag,
 			Tool:         msg.Tool,
+			Text:         capScreen(msg.Text),
+			Mono:         msg.Mono,
+			Table:        capTable(msg.Table),
+			Rows:         msg.Rows,
+			Field:        msg.Field,
+			Index:        msg.Index,
+			Lasting:      msg.Lasting,
 		}
 		if ask.Options == nil {
 			ask.Options = []AskOption{}
 		}
 		if ask.Kind == "secret" {
-			// Secrets never reach the phone: only the key's name and why text,
-			// no choices, no body or where line, no answer channel.
+			// Only the key's name and why text reach the phone, no choices,
+			// body or where line; PhoneKey says the window takes the key
+			// typed there.
 			ask.Options = []AskOption{}
 			ask.Body = nil
 			ask.Where = nil
 		}
 
 		d.mu.Lock()
-		old := d.attachBridgeLocked(b)
-		if d.askTimer != nil {
-			d.askTimer.Stop()
-			d.askTimer = nil
+		s, old := d.sessionOfLocked(b)
+		s.stopAskTimer()
+		s.ask = ask
+		if !ask.Lasting {
+			// A request for an answer expires; a screen (a list, the plan
+			// card) stays as long as the terminal shows it.
+			ttl := d.askTTL
+			ask.expiresAt = d.now().Add(ttl)
+			sid, id := s.id, ask.ID
+			s.askTimer = time.AfterFunc(ttl, func() { d.expireAsk(sid, id) })
 		}
-		ttl := d.askTTL
-		ask.expiresAt = d.now().Add(ttl)
-		d.ask = ask
-		id := ask.ID
-		d.askTimer = time.AfterFunc(ttl, func() { d.expireAsk(id) })
-		snap := d.snapshotLocked()
 		d.mu.Unlock()
 		if old != nil {
 			old.conn.Close()
 		}
-		d.hub.broadcast(snap)
+		d.hub.notify()
 
-	case "ask_closed":
+	case "ask_closed", "already_answered":
 		d.mu.Lock()
-		if d.ask != nil && d.ask.ID == msg.ID {
-			d.ask = nil
-			if d.askTimer != nil {
-				d.askTimer.Stop()
-				d.askTimer = nil
-			}
-			snap := d.snapshotLocked()
+		s := b.sess
+		if s != nil && s.ask != nil && s.ask.ID == msg.ID {
+			s.ask = nil
+			s.stopAskTimer()
 			d.mu.Unlock()
-			d.hub.broadcast(snap)
-			return true
-		}
-		d.mu.Unlock()
-
-	case "already_answered":
-		d.mu.Lock()
-		if d.ask != nil && d.ask.ID == msg.ID {
-			d.ask = nil
-			if d.askTimer != nil {
-				d.askTimer.Stop()
-				d.askTimer = nil
-			}
-			snap := d.snapshotLocked()
-			d.mu.Unlock()
-			d.hub.broadcast(snap)
+			d.hub.notify()
 			return true
 		}
 		d.mu.Unlock()
@@ -237,40 +254,50 @@ func (d *Daemon) handleBridgeMsg(b *bridgeConn, msg *bridgeMsg) bool {
 	case "blocks":
 		blocks := capBlocks(msg.Blocks)
 		d.mu.Lock()
-		old := d.attachBridgeLocked(b)
-		d.blocks = blocks
-		snap := d.snapshotLocked()
+		s, old := d.sessionOfLocked(b)
+		s.blocks = blocks
 		d.mu.Unlock()
 		if old != nil {
 			old.conn.Close()
 		}
-		d.hub.broadcast(snap)
+		d.hub.notify()
+
+	case "facts":
+		if len(msg.facts) > maxFacts {
+			break
+		}
+		d.mu.Lock()
+		s, old := d.sessionOfLocked(b)
+		s.facts = msg.facts
+		d.mu.Unlock()
+		if old != nil {
+			old.conn.Close()
+		}
+		d.hub.notify()
 
 	case "status":
 		d.mu.Lock()
-		old := d.attachBridgeLocked(b)
-		d.busy = msg.Busy
-		d.status = msg.Status
-		d.task = msg.Task
-		d.board = msg.Board
-		snap := d.snapshotLocked()
+		s, old := d.sessionOfLocked(b)
+		s.busy = msg.Busy
+		s.status = msg.Status
+		s.task = msg.Task
+		s.board = msg.Board
 		d.mu.Unlock()
 		if old != nil {
 			old.conn.Close()
 		}
-		d.hub.broadcast(snap)
+		d.hub.notify()
 
 	case "ensure-link":
 		url, mode, reason := d.linkAddress()
 		paired := d.store.Paired()
-		code := ""
-		if !paired {
-			var err error
-			code, err = d.pairs.Issue()
-			if err != nil {
-				_ = b.write(map[string]any{"type": "link", "error": "code_failed"})
-				return true
-			}
+		// A fresh single-use code every time, so one more phone (or the
+		// Home Screen app, which keeps its own cookies) can pair while the
+		// phones already paired stay paired.
+		code, err := d.pairs.Issue()
+		if err != nil {
+			_ = b.write(map[string]any{"type": "link", "error": "code_failed"})
+			return true
 		}
 		_ = b.write(map[string]any{
 			"type":      "link",
@@ -291,67 +318,121 @@ func (d *Daemon) handleBridgeMsg(b *bridgeConn, msg *bridgeMsg) bool {
 	return true
 }
 
-// attachBridgeLocked makes b the one live bridge connection, replacing any
-// previous one and clearing the previous session (fail closed). The returned
-// connection, when not nil, must be closed by the caller after unlocking.
-func (d *Daemon) attachBridgeLocked(b *bridgeConn) *bridgeConn {
-	if d.bridge == b {
+// joinLocked puts window b on the link as a session, or updates the session
+// it already joined. A window keeps its id ("w" + its process id) across
+// reconnects, so a phone viewing it stays on it; a second connection for the
+// same window replaces the first, which is returned for the caller to close
+// after unlocking.
+func (d *Daemon) joinLocked(b *bridgeConn, project, window, version string) *bridgeConn {
+	id := ""
+	if window != "" {
+		id = "w" + window
+	}
+	if s := b.sess; s != nil && (id == "" || s.id == id) {
+		s.project, s.window, s.version = project, window, version
 		return nil
 	}
-	old := d.bridge
-	d.bridge = b
-	d.clearSessionLocked()
+	if b.sess != nil {
+		d.removeLocked(b.sess)
+	}
+	if id == "" {
+		id = "s" + strconv.Itoa(d.seq+1)
+	}
+	var old *bridgeConn
+	if prev := d.sessions[id]; prev != nil {
+		old = prev.bridge
+		d.removeLocked(prev)
+	}
+	d.seq++
+	s := &session{id: id, seq: d.seq, bridge: b, project: project, window: window, version: version}
+	d.sessions[id] = s
+	b.sess = s
 	return old
 }
 
-// dropBridge forgets the bridge if it is still the current one and clears
-// the session and any pending ask (fail closed), then broadcasts the
-// link-lost snapshot. If the connection was already replaced or never
-// attached (a ping probe), nothing changes.
+// sessionOfLocked returns the session window b joined, joining it without a
+// name when it sent no hello first.
+func (d *Daemon) sessionOfLocked(b *bridgeConn) (*session, *bridgeConn) {
+	if b.sess != nil {
+		return b.sess, nil
+	}
+	old := d.joinLocked(b, "", "", "")
+	return b.sess, old
+}
+
+// removeLocked takes s off the link and drops its pending ask (fail closed).
+func (d *Daemon) removeLocked(s *session) {
+	s.stopAskTimer()
+	s.ask = nil
+	if d.sessions[s.id] == s {
+		delete(d.sessions, s.id)
+	}
+	if s.bridge != nil && s.bridge.sess == s {
+		s.bridge.sess = nil
+	}
+}
+
+// dropBridge takes the window's session off the link when its connection
+// closes, then tells the phones. A ping probe never joined, so nothing
+// changes for it.
 func (d *Daemon) dropBridge(b *bridgeConn) {
 	d.mu.Lock()
-	if d.bridge != b {
+	s := b.sess
+	if s == nil {
 		d.mu.Unlock()
 		return
 	}
-	d.bridge = nil
-	d.clearSessionLocked()
-	snap := d.snapshotLocked()
+	d.removeLocked(s)
 	d.mu.Unlock()
-	d.hub.broadcast(snap)
+	d.hub.notify()
 }
 
-// clearSessionLocked wipes everything that came from Mr. Code's bridge.
-// Pairing (in state.json) is untouched.
-func (d *Daemon) clearSessionLocked() {
-	d.project = ""
-	d.window = ""
-	d.version = ""
-	d.status = ""
-	d.busy = false
-	d.task = Task{}
-	d.board = ""
-	d.blocks = nil
-	d.ask = nil
-	if d.askTimer != nil {
-		d.askTimer.Stop()
-		d.askTimer = nil
-	}
-}
-
-// expireAsk clears the pending ask when its 10-minute life ends, so the
-// phone stops showing a card nothing will wait for.
-func (d *Daemon) expireAsk(id string) {
+// expireAsk clears session sid's pending ask when its 10-minute life ends,
+// so the phone stops showing a card nothing will wait for.
+func (d *Daemon) expireAsk(sid, id string) {
 	d.mu.Lock()
-	if d.ask == nil || d.ask.ID != id {
+	s := d.sessions[sid]
+	if s == nil || s.ask == nil || s.ask.ID != id {
 		d.mu.Unlock()
 		return
 	}
-	d.ask = nil
-	d.askTimer = nil
-	snap := d.snapshotLocked()
+	s.ask = nil
+	s.askTimer = nil
 	d.mu.Unlock()
-	d.hub.broadcast(snap)
+	d.hub.notify()
+}
+
+// maxFacts bounds the header and footer facts a window sends.
+const maxFacts = 8 << 10
+
+// capTable keeps an info card's rows within the screen text's size.
+func capTable(rows []TableRow) []TableRow {
+	size := 0
+	for i, row := range rows {
+		size += len(row.Label)
+		for _, line := range row.Value {
+			for _, seg := range line {
+				size += len(seg.T)
+			}
+		}
+		if size > maxScreenText {
+			return rows[:i]
+		}
+	}
+	return rows
+}
+
+// capScreen bounds a screen's text (a whole plan); the window already cuts
+// it with a mark well below this.
+func capScreen(s string) string {
+	if len(s) <= maxScreenText {
+		return s
+	}
+	cut := maxScreenText
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // capBlocks keeps the snapshot light: the last 200 blocks, 8 KB per body.
@@ -374,36 +455,12 @@ func capBlocks(in []Block) []Block {
 }
 
 // PingSocket reports whether a healthy nod daemon answers on sockPath. It
-// sends {"type":"ping"} and waits for {"type":"pong"}; a ping never attaches
-// as the bridge, so probing does not disturb a live Mr. Code session. On
+// sends {"type":"ping"} and waits for {"type":"pong"}; a ping never joins
+// as a session, so probing does not disturb a live Mr. Code window. On
 // Windows without AF_UNIX (loopback TCP transport) it dials the address in
 // the state folder's bridge.json and carries that file's token on the ping
 // line.
 func PingSocket(sockPath string) bool {
-	c, token, err := dialBridgeAt(sockPath)
-	if err != nil {
-		return false
-	}
-	defer c.Close()
-	if err := c.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		return false
-	}
-	ping, err := json.Marshal(bridgeMsg{Type: "ping", Token: token})
-	if err != nil {
-		return false
-	}
-	if _, err := c.Write(append(ping, '\n')); err != nil {
-		return false
-	}
-	line, err := bufio.NewReader(c).ReadBytes('\n')
-	if err != nil {
-		return false
-	}
-	var msg struct {
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(bytes.TrimSpace(line), &msg); err != nil {
-		return false
-	}
-	return msg.Type == "pong"
+	_, ok := PingProto(sockPath)
+	return ok
 }
