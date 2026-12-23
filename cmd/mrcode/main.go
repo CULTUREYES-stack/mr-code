@@ -448,6 +448,7 @@ type model struct {
 	switching bool
 	// unsent is the message that waits in the box until a model is connected.
 	unsent             string
+	phoneBack          remoteBack
 	transcriptScrolled bool
 	contextLimits      map[string]int
 	lastPromptTokens   int
@@ -493,8 +494,22 @@ type model struct {
 	permissionMode string
 	// sessionRules are what the owner allowed "for this session".
 	sessionRules []approvalRule
-	judgeModels  []string
-	coderModel   string
+	// restrictions are the rows of /permissions, Restrictions, as they hold now.
+	restrictions map[string]string
+	// strayTold are the keys in files the last final proof named.
+	strayTold []string
+	// leaksTold: the same for private content in what ships.
+	leaksTold []string
+	// buildKeysTold: the same for a release that needs the owner's real keys.
+	buildKeysTold []string
+	// buildKeysNo is the release command the owner refused their keys.
+	buildKeysNo string
+	// testsTold is the last loss in the tests the model was sent to put back.
+	testsTold string
+	// mustTry: the open plan closes only after tries to break it.
+	mustTry     bool
+	judgeModels []string
+	coderModel  string
 	// coderHistory is what each Coder did in earlier handoffs of a plan.
 	coderHistory map[string][]provider.Message
 	specialists  map[string]string
@@ -614,7 +629,11 @@ type projectSwitch struct {
 func (p projectSwitch) Error() string { return "open project " + p.path }
 
 // restartRequest opens the installed version on the same project and chat.
-type restartRequest struct{ root, chat string }
+type restartRequest struct {
+	root, chat string
+	// remote: the phone link was on, so the new screen joins it again.
+	remote bool
+}
 
 func (r restartRequest) Error() string { return "restart in " + r.root }
 
@@ -640,6 +659,8 @@ func main() {
 	loadCommitTasks()
 	loadKeys()
 	loadEditErrors()
+	carriedRemote = os.Getenv(phoneOnEnv) != ""
+	_ = os.Unsetenv(phoneOnEnv)
 	for {
 		err := run(args)
 		var next projectSwitch
@@ -668,6 +689,9 @@ func main() {
 // carriedRemote: the project left had the phone link on; the next one
 // rejoins it.
 var carriedRemote bool
+
+// phoneOnEnv tells the program /restart starts that the phone link was on.
+const phoneOnEnv = "MRCODE_PHONE_ON"
 
 // settingsNote names a saved setting that could not be used.
 var settingsNote string
@@ -1411,6 +1435,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, nil
 	case approvalDoneMsg:
 		m.refreshTranscript()
+		if !m.busy && !m.working && m.pending == nil && !m.planReviewOpen() {
+			// With no turn to end, what waited for the card goes now.
+			if cmd := m.sendQueued(); cmd != nil {
+				return m, tea.Batch(m.waitStream(), waitApproval(m.approvalQueue), cmd)
+			}
+		}
 		if !m.busy {
 			return m, waitApproval(m.approvalQueue)
 		}
@@ -1565,6 +1595,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			} else {
 				m.addBlock("notice", "Work paused", "Mr. Code revised the plan. Read it in the plan card; approving it continues the work under it.")
 			}
+		} else if m.working && errors.Is(msg.err, errNotLookedAt) {
+			_, why, _ := strings.Cut(friendlyError(msg.err), ": ")
+			m.addBlock("notice", "Not finished yet", "Every check passed, and "+why+".")
 		} else if m.working && errors.Is(msg.err, errDeclined) {
 			m.addBlock("notice", "Work paused", "You declined a step ("+msg.err.Error()+"). Nothing is lost. Tell Mr. Code what to do instead, or /work to go on.")
 		} else if m.working && errors.Is(msg.err, errOpenCheck) {

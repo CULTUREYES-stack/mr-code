@@ -106,13 +106,16 @@ func loadSettings() string {
 	if err != nil {
 		return ""
 	}
-	saved := map[string]int{}
+	saved := map[string]json.RawMessage{}
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return "settings.json could not be read: " + err.Error()
 	}
 	var problems []string
-	for key, value := range saved {
-		if err := setSetting(key, value); err != nil {
+	for key, raw := range saved {
+		var value int
+		if err := json.Unmarshal(raw, &value); err != nil {
+			problems = append(problems, key+" in settings.json is not a number")
+		} else if err := setSetting(key, value); err != nil {
 			problems = append(problems, err.Error())
 		}
 	}
@@ -141,9 +144,18 @@ func setSetting(key string, value int) error {
 	return nil
 }
 
-// saveSettings keeps only the values the owner changed.
+// saveSettings keeps only the values the owner changed, and what another
+// version of Mr. Code wrote there.
 func saveSettings() error {
-	changed := map[string]int{}
+	saved, changed := map[string]json.RawMessage{}, map[string]any{}
+	if data, err := os.ReadFile(settingsPath()); err == nil {
+		_ = json.Unmarshal(data, &saved)
+	}
+	for key, value := range saved {
+		if findSetting(key) == nil {
+			changed[key] = value
+		}
+	}
 	for _, s := range settings {
 		if *s.value != s.start {
 			changed[s.key] = *s.value

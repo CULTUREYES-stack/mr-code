@@ -44,6 +44,15 @@ func workerModel(t *testing.T, blueprint string) (*model, string) {
 	return &m, root
 }
 
+// builtBlueprint is workerBlueprint with checks that fail until each task's
+// own work is there.
+var builtBlueprint = strings.Replace(strings.Replace(workerBlueprint, "check: git hash-object a.txt", "check: "+builtFirst, 1), "check: git hash-object a.txt", "check: "+builtSecond, 1)
+
+const (
+	builtFirst  = "git grep --no-index -q first a.txt"
+	builtSecond = "git hash-object b.txt"
+)
+
 const workerBlueprint = `- [ ] **1** first
       needs —
       touches a.txt

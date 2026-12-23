@@ -228,3 +228,30 @@ func TestChatApprovalStaysWithThePlannedFile(t *testing.T) {
 		t.Fatalf("second file: %v, asked %d", err, asked)
 	}
 }
+
+// A no to a file a command changed holds for the next command too.
+func TestANoToACommandsFileIsAskedOnce(t *testing.T) {
+	m, root := workerModel(t, workerBlueprint)
+	ctx, asked := context.Background(), 0
+	m.project.ApproveCommand = func(context.Context, string, string) (bool, error) { asked++; return false, nil }
+	work := &agent.Agent{}
+	m.drivePlan(work, m.readSpec())
+	if _, _, err := work.Progress(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"one", "two"} {
+		if err := work.BeforeTool(ctx, provider.ToolCall{Name: "run_command"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "scratch.txt"), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		result := agent.ToolResult{}
+		if err := work.AfterTool(ctx, provider.ToolCall{}, &result); err != nil || !result.IsError || !strings.Contains(result.Content, "scratch.txt") {
+			t.Fatalf("the change went unsaid: %v %+v", err, result)
+		}
+	}
+	if asked != 1 {
+		t.Fatalf("asked %d times", asked)
+	}
+}

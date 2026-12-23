@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -517,16 +518,24 @@ func TestCheckpointFailureReporting(t *testing.T) {
 // by undo, whatever made it look new; a file the step created is removed.
 func TestUndoLeavesFilesItNeverHeld(t *testing.T) {
 	defer func(v int) { Limits.CheckpointFileMB = v }(Limits.CheckpointFileMB)
-	Limits.CheckpointFileMB = 1
-	big := strings.Repeat("a line of a large file\n", 60_000)
+	Limits.CheckpointFileMB = 2
+	big := strings.Repeat("a line of a large file\n", 120_000)
+	// more files that git ignores in one folder than a step keeps
+	crowd := func(ignore, file string) map[string]string {
+		files := map[string]string{".gitignore": ignore, file: "mine\n"}
+		for i := range 510 {
+			files[strings.Replace(file, "my.", fmt.Sprintf("my%d.", i), 1)] = "x\n"
+		}
+		return files
+	}
 	for name, c := range map[string]struct {
 		before map[string]string
 		step   map[string]string // "" removes the file
 		file   string
 	}{
 		"too large, then small":           {map[string]string{"data.csv": big}, map[string]string{"data.csv": "small\n"}, "data.csv"},
-		"left out by .gitignore":          {map[string]string{".gitignore": "*.local\n", "my.local": "mine\n"}, map[string]string{".gitignore": ""}, "my.local"},
-		"in a folder .gitignore left out": {map[string]string{".gitignore": "/data/\n", "data/a/my.txt": "mine\n"}, map[string]string{".gitignore": ""}, "data/a/my.txt"},
+		"left out by .gitignore":          {crowd("*.local\n", "my.local"), map[string]string{".gitignore": ""}, "my.local"},
+		"in a folder .gitignore left out": {crowd("/data/\n", "data/a/my.txt"), map[string]string{".gitignore": ""}, "data/a/my.txt"},
 		"left out by .mrcodeignore":       {map[string]string{IgnoreFile: "private/\n", "private/a.txt": "mine\n"}, map[string]string{IgnoreFile: ""}, "private/a.txt"},
 		"held once, then too large":       {map[string]string{"main.py": big}, map[string]string{"main.py": "small\n"}, "main.py"},
 	} {
@@ -640,21 +649,20 @@ func TestUndoKeepsCRLFAndNamesUncoveredEdits(t *testing.T) {
 	p := checkpointProject(t, false)
 	putText(t, p, ".gitattributes", "*.txt text eol=crlf\n")
 	putText(t, p, "a.txt", "before\r\n")
-	putText(t, p, ".gitignore", "local.txt\n")
 	if _, err := p.edit(t.Context(), []byte(`{"path":"a.txt","old":"before","new":"after"}`)); err != nil {
 		t.Fatal(err)
 	}
 	var card string
 	p.ApproveCommand = func(_ context.Context, _, detail string) (bool, error) { card = detail; return true, nil }
-	r, err := p.edit(t.Context(), []byte(`{"path":"local.txt","content":"local"}`))
+	r, err := p.edit(t.Context(), []byte(`{"path":"build/local.txt","content":"local"}`))
 	if err != nil || r.IsError || !strings.Contains(card, UncoveredEdit) || !strings.Contains(r.Content, UncoveredEdit) {
 		t.Fatal(card, r, err)
 	}
 	preview, id, err := p.RewindPreview(false)
-	if err != nil || !strings.Contains(preview, "local.txt was not covered") || !strings.Contains(preview, "earlier step") {
+	if err != nil || !strings.Contains(preview, "build/local.txt was not covered") || !strings.Contains(preview, "earlier step") {
 		t.Fatal(preview, err)
 	}
-	if _, err := p.Rewind(false, id); err != nil || readText(t, p, "a.txt") != "before\r\n" || readText(t, p, "local.txt") != "local" {
+	if _, err := p.Rewind(false, id); err != nil || readText(t, p, "a.txt") != "before\r\n" || readText(t, p, "build/local.txt") != "local" {
 		t.Fatal(preview, err)
 	}
 	if _, err := p.Rewind(true, undoID(t, p, true)); err != nil || readText(t, p, "a.txt") != "after\r\n" {

@@ -65,6 +65,30 @@ func TestLongMessagesToAndFromAnAdvisorFold(t *testing.T) {
 	}
 }
 
+// The phone gets the same fold: the question alone, or an answer's start.
+func TestThePhoneFoldsAdvisorMessagesToo(t *testing.T) {
+	m := testModel()
+	m.busy, m.streamQueue, m.blocks = true, make(chan tea.Msg, 1), nil
+	long := strings.Repeat("a line of background\n", 900) // more than the phone gets of a body
+	send := func(kind, text string) remoteBlock {
+		m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Advisor", Model: "provider/advisor", Kind: kind, Text: text}})
+		blocks := m.remoteBlocksPayload().Blocks
+		return blocks[len(blocks)-1]
+	}
+	if asked := send("start", long+askedLine+"Is this safe?"); asked.Fold != "Is this safe?" {
+		t.Fatalf("the question folds to %q", asked.Fold)
+	}
+	if said := send("say", long); !strings.HasPrefix(said.Fold, "a line of background") || len(said.Fold) > 310 || len(said.Body) < 1000 {
+		t.Fatalf("the answer folds to %q", said.Fold)
+	}
+	if short := send("say", "Nothing to change."); short.Fold != "" {
+		t.Fatalf("a short answer is folded: %q", short.Fold)
+	}
+	if failed := send("error", long); failed.Fold != "" {
+		t.Fatal("an advisor's error is folded")
+	}
+}
+
 // A short hand-off, such as a Coder's task, has nothing to fold.
 func TestAShortHandOffIsNotFolded(t *testing.T) {
 	m := testModel()

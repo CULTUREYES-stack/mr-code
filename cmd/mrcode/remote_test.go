@@ -1348,8 +1348,8 @@ func TestRemoteLinesDispatchThroughUpdate(t *testing.T) {
 	for _, b := range h.m.blocks {
 		reached = reached || (b.kind == "user" && b.body == "hello from the phone")
 	}
-	// With no model connected it waits in the box, as a typed line would.
-	reached = reached || h.m.input.Value() == "hello from the phone"
+	// With no model connected it goes back to the phone's box.
+	reached = reached || h.m.phoneBack.Text == "hello from the phone"
 	if !reached {
 		t.Fatal("message line from the daemon did not reach the window")
 	}

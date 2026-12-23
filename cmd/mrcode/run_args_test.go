@@ -28,7 +28,7 @@ var builtProgram = sync.OnceValues(func() (string, error) {
 		name += ".exe"
 	}
 	// TestMain removes this home when the tests end.
-	exe := filepath.Join(os.Getenv("HOME"), name)
+	exe := filepath.Join(testHome, name)
 	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build: %w\n%s", err, out)
 	}
@@ -113,6 +113,11 @@ func runProgram(t *testing.T, root, model string, started func(*os.Process), arg
 	}
 	_ = cmd.Wait()
 	return runResult{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode(), ctx.Err() != nil}
+}
+
+// triesFile is the try to break the work that comes after its checks passed.
+func triesFile() []frame {
+	return callsTool("t", tryTool, frame{"mistake": "The file is empty.", "command": "git grep --no-index -q . a.txt"})
 }
 
 // projectWithPlan is a project whose approved plan the real program finds.
@@ -205,6 +210,8 @@ func TestHeadlessStreamsFinish(t *testing.T) {
 			return callsTool(fmt.Sprint("r", n), "read_file", frame{"path": fmt.Sprintf("n%d.txt", n-2)})
 		case n == 152:
 			return callsTool("w", "write_file", frame{"path": "a.txt", "content": "made"})
+		case n == 154:
+			return triesFile()
 		}
 		return saysText("Done.")
 	})
@@ -334,6 +341,8 @@ func TestHeadlessPendingDraft(t *testing.T) {
 			return callsTool("s", "start_work", frame{})
 		case 3:
 			return callsTool("w", "write_file", frame{"path": "a.txt", "content": "made"})
+		case 5:
+			return triesFile()
 		}
 		return saysText("Done.")
 	})
@@ -448,6 +457,8 @@ func TestHeadlessHookParity(t *testing.T) {
 				return callsTool("c", "run_command", frame{"command": command})
 			case 3:
 				return callsTool("w", "write_file", frame{"path": "a.txt", "content": "made"})
+			case 5:
+				return triesFile()
 			}
 			return saysText(last)
 		})

@@ -42,7 +42,11 @@ var chatPlaces = []struct{ agent, place string }{
 	{"Claude", ".config/Claude"},
 }
 
-// allowedChats are the agents whose chats the owner opened in this session.
+// ownChats names what Mr. Code kept of the owner's other projects.
+const ownChats = "Mr. Code in your other projects"
+
+// allowedChats are the agents whose chats are open in this session. The value
+// says the trusted level opened them, with no card: they close with it.
 var allowedChats sync.Map
 
 // chatsOf names the agent whose chats a path belongs to, or "".
@@ -64,6 +68,19 @@ func chatsClosed(path string) bool {
 	agent := chatsOf(path)
 	_, open := allowedChats.Load(agent)
 	return agent != "" && !open
+}
+
+// ownChatsClosed reports a path among what Mr. Code kept of another project.
+func (p *Project) ownChatsClosed(path string) bool {
+	base := mrcodeState()
+	if _, open := allowedChats.Load(ownChats); open || base == "" {
+		return false
+	}
+	_, own := otherProjects(p.Root)
+	inside := func(place string) bool {
+		return within(strings.ToLower(resolvedPath(place)), strings.ToLower(path))
+	}
+	return (own == "" || !inside(own)) && (inside(filepath.Join(base, "projects")) || inside(filepath.Join(base, "launch")))
 }
 
 // closedChats are the real paths a command may not read now. A project that
@@ -92,6 +109,13 @@ func (p *Project) askChats(ctx context.Context, raw json.RawMessage) (string, er
 	}
 	_ = json.Unmarshal(raw, &a)
 	home, _ := os.UserHomeDir()
+	trusted := p.Trusted != nil && p.Trusted()
+	allowedChats.Range(func(agent, byLevel any) bool {
+		if byLevel.(bool) && !trusted {
+			allowedChats.Delete(agent)
+		}
+		return true
+	})
 	need := map[string]bool{}
 	for _, name := range append(a.Paths, a.Path) {
 		if name == "" {
@@ -105,6 +129,9 @@ func (p *Project) askChats(ctx context.Context, raw json.RawMessage) (string, er
 		}
 		if path = realPath(filepath.Clean(path)); chatsClosed(path) && !within(chatsRoot(path), p.Root) {
 			need[chatsOf(path)] = true
+		}
+		if p.ownChatsClosed(path) {
+			need[ownChats] = true
 		}
 	}
 	if a.Command != "" {
@@ -125,7 +152,7 @@ func (p *Project) askChats(ctx context.Context, raw json.RawMessage) (string, er
 		if !ok {
 			return "The owner keeps their " + agent + " chats private. Go on without them, or ask the owner for what you need.", nil
 		}
-		allowedChats.Store(agent, true)
+		allowedChats.Store(agent, trusted)
 	}
 	return "", nil
 }
@@ -145,7 +172,8 @@ func chatsRoot(path string) string {
 // withoutChats drops other agents' closed chats from a folder's files, so a
 // search above them never reads one.
 func (p *Project) withoutChats(files []string) []string {
-	hidden := false
+	base := mrcodeState()
+	hidden := base != "" && (within(p.Root, resolvedPath(base)) || within(resolvedPath(base), p.Root))
 	for _, place := range closedChats(p.Root) {
 		hidden = hidden || within(p.Root, place)
 	}
@@ -154,7 +182,7 @@ func (p *Project) withoutChats(files []string) []string {
 	}
 	kept := files[:0]
 	for _, name := range files {
-		if !chatsClosed(filepath.Join(p.Root, filepath.FromSlash(name))) {
+		if path := filepath.Join(p.Root, filepath.FromSlash(name)); !chatsClosed(path) && !p.ownChatsClosed(path) && !savedKeys(path) {
 			kept = append(kept, name)
 		}
 	}

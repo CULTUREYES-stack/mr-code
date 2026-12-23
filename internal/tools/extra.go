@@ -360,6 +360,12 @@ func (p *Project) gitTool() agent.Tool {
 			for _, arg := range args {
 				display += " " + shellQuote(arg)
 			}
+			if p.Never != nil && p.Never(display) {
+				return agent.ToolResult{Content: "Owner denied " + display, IsError: true}, nil
+			}
+			if refused := p.commitRefusal(display); refused != "" {
+				return agent.ToolResult{Content: refused, IsError: true}, nil
+			}
 			readOnly := gitReadOnly[action]
 			if !readOnly {
 				// The same approval and rules as every other command, so a saved
@@ -379,6 +385,11 @@ func (p *Project) gitTool() agent.Tool {
 				}
 				if !ok {
 					return agent.ToolResult{Content: "Owner denied " + display, IsError: true}, nil
+				}
+			}
+			if p.BeforeHook != nil {
+				if allowed, output := p.BeforeHook(ctx, display); !allowed {
+					return agent.ToolResult{Content: "blocked by before hook: " + output, IsError: true}, nil
 				}
 			}
 			// Settings in the repository can make even "git status" start a
@@ -420,6 +431,9 @@ func (p *Project) gitTool() agent.Tool {
 			}
 			if err != nil {
 				return agent.ToolResult{Content: out, IsError: true}, fmt.Errorf("git %s failed: %w", action, err)
+			}
+			if p.AfterHook != nil {
+				p.AfterHook(ctx, display, p.secrets.hide(out))
 			}
 			return agent.ToolResult{Content: out, IsError: lost != nil}, nil
 		},
@@ -639,7 +653,7 @@ func ProtectGit(ctx context.Context, p *Project, root string, cmd *exec.Cmd) {
 		sandboxGit(cmd, root, false)
 		return
 	}
-	if p.Trusted != nil && p.Trusted() {
+	if p.opened() {
 		return
 	}
 	sandboxGit(cmd, root, false, p.gitDirs(ctx)...)
@@ -697,7 +711,16 @@ func (p *Project) freshStartTool() agent.ToolFunc {
 // host, or the same host with or without "www.".
 func sameSite(approved, next *url.URL) bool {
 	trim := func(h string) string { return strings.TrimPrefix(strings.ToLower(h), "www.") }
-	return trim(approved.Hostname()) == trim(next.Hostname())
+	return trim(approved.Hostname()) == trim(next.Hostname()) && OwnPort(approved) == OwnPort(next)
+}
+
+// OwnPort is ":8080" for an address with a port of its own, and nothing for
+// the web's usual ones. Another port is another program.
+func OwnPort(u *url.URL) string {
+	if port := u.Port(); port != "" && port != "80" && port != "443" {
+		return ":" + port
+	}
+	return ""
 }
 
 // htmlText turns a web page into readable text: scripts, styles and markup

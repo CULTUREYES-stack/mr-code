@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -112,8 +114,9 @@ func (m *model) permissionsMenu() {
 	m.openMenu("Permissions for this project", []menuItem{
 		{label: "Ask each time", detail: "every change and command waits for your answer", current: m.permissionMode == "", pick: mode("ask")},
 		{label: "Allow file changes", detail: "edits go ahead; commands still ask", current: m.permissionMode == "edits", pick: mode("edits")},
-		{label: "Allow everything that can be undone", detail: "a push, a deletion, a publish, using a website, other folders and connected tools (MCP) still ask", current: m.permissionMode == "auto", pick: mode("auto")},
-		{label: "Trusted: every step goes ahead", detail: "everything in this project goes ahead, commands with your whole account; only your never-allow rules refuse", current: m.permissionMode == "trusted", pick: mode("trusted")},
+		{label: "Allow everything that can be undone", detail: "a push, a deletion, a publish, using a website, a change in another folder and connected tools (MCP) still ask", current: m.permissionMode == "auto", pick: mode("auto")},
+		{label: "Trusted: every step goes ahead", detail: "everything in this project goes ahead, commands with your whole account; your never-allow rules and restrictions hold", current: m.permissionMode == "trusted", pick: mode("trusted")},
+		{label: "Restrictions…", detail: "what asks you first, or never happens, at every level, trusted too", pick: func(m *model) tea.Cmd { m.restrictionsMenu(); return nil }},
 		{label: "Commands…", detail: "for each command: ask each time, always allow, or never allow", pick: func(m *model) tea.Cmd { m.commandsMenu(); return nil }},
 		{label: "Apps…", detail: "keep an app on this computer from Mr. Code, in every project", pick: func(m *model) tea.Cmd { return openApps }},
 		{label: "Saved approval rules…", detail: "see or remove what you allowed before", pick: func(m *model) tea.Cmd { m.rulesMenu(); return nil }},
@@ -124,6 +127,9 @@ func (m *model) permissionsMenu() {
 func (m *model) rulesMenu() {
 	var items []menuItem
 	for _, r := range m.loadRules() {
+		if r.Tool == restrictionRule {
+			continue
+		}
 		rule := r
 		where := "this project"
 		if rule.Global {
@@ -546,6 +552,9 @@ func (m *model) commandChoice(command string) {
 // ahead without asking. A step that cannot be undone, and a connected tool
 // (MCP), which acts where Mr. Code cannot see or undo, always ask.
 func (m *model) modeAllows(action, detail string) bool {
+	if action == strayKeyAction || action == buildKeysAction || action == testWatchAction || m.asksFirst(action, detail) {
+		return false
+	}
 	// Trusted is the owner's green light for every step in this project.
 	if m.permissionMode == "trusted" {
 		return true
@@ -553,16 +562,16 @@ func (m *model) modeAllows(action, detail string) bool {
 	if rulesEdit(action, detail) {
 		return false
 	}
-	// Weakened tests, and what a task may change beyond the approved plan,
-	// are the owner's to judge below trusted.
+	// What a task may change beyond the approved plan is the owner's to judge
+	// below trusted.
 	if kind := normalizeTool(action); kind == ownerBrowser || kind == wholeComputer || kind == outsideSandbox || kind == addExtension || strings.Contains(detail, tools.OutsideSandboxLine) {
 		// Past the project's box, the first yes is always the owner's own.
 		return false
 	}
-	if action == testWatchAction || action == straightAction || action == tools.ReadChatsAction || action == otherChatsAction || action == scopeAction {
+	if action == straightAction || action == tools.ReadChatsAction || action == otherChatsAction || action == scopeAction {
 		return false
 	}
-	if isIrreversible(action, detail) || normalizeTool(action) == "mcp" || normalizeTool(action) == useSite || action == plannedFileAction || strings.Contains(detail, "\n"+tools.BackgroundLine) {
+	if isIrreversible(action, detail) || normalizeTool(action) == "mcp" || normalizeTool(action) == useSite || action == plannedFileAction || strings.Contains(detail, "\n"+tools.BackgroundLine) || usesKey(detail) {
 		return false
 	}
 	return m.permissionMode == "auto" || m.permissionMode == "edits" && normalizeTool(action) == "edit file"
@@ -579,8 +588,13 @@ func permissionLabel(mode string) string {
 func (m *model) decide(action, detail string) string {
 	allowed, found := m.checkRule(action, detail)
 	switch {
+	case !(found && allowed == "deny") && m.changesGuard(action, detail):
+		// What the owner allows is changed only with their yes.
+		return "ask"
 	case found && allowed == "deny":
 		return "deny"
+	case m.asksFirst(action, detail):
+		return "ask"
 	case found && allowed == "allow":
 		return "allow"
 	case !found && m.modeAllows(action, detail):
@@ -588,6 +602,91 @@ func (m *model) decide(action, detail string) string {
 		return "allow"
 	}
 	return "ask"
+}
+
+// guardPath finds, in a command, the files that hold what the owner allows.
+var guardPath = regexp.MustCompile(`(?i)\.mrcode[/\\]+hooks\b|\.mrcodeignore|mrcode["'\\]*[/\\]+(?:projects[/\\][^\s;&|]*)?(?:rules\.json|settings\.json|permission\b|trusted\b|hooks\.trusted|found-keys|keys-left|leaks-left|keys-in-builds)`)
+
+// changesGuard reports a step that could change what the owner allows: an
+// edit of one of those files, or a command that names one and does more than
+// read it.
+// shortcut: a command that builds the name while it runs is not seen; below trusted the sandbox stops it.
+func (m *model) changesGuard(action, detail string) bool {
+	switch normalizeTool(action) {
+	case "edit file":
+		return tools.OwnersGuard(editPathOf(detail))
+	case "run command", outsideSandbox:
+		command := rulePattern(action, detail)
+		if !guardPath.MatchString(command) {
+			return m.writesNever(command)
+		}
+		parts, complex := scanCommand(command)
+		if complex || strings.Contains(command, ">") {
+			return true
+		}
+		for _, part := range parts {
+			if !guardPath.MatchString(part) {
+				continue
+			}
+			switch strings.Fields(part)[0] {
+			case "cat", "head", "tail", "less", "grep", "rg", "ls", "wc", "diff", "stat", "file", "shasum":
+			default:
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// writesNever reports a command that names a folder the owner never lets be
+// edited, in a step that writes.
+func (m *model) writesNever(command string) bool {
+	var folders []string
+	for _, r := range append(m.loadRules(), m.sessionRules...) {
+		if normalizeTool(r.Tool) == "edit file" && r.Action == "deny" {
+			folders = append(folders, r.Pattern)
+		}
+	}
+	if len(folders) == 0 {
+		return false
+	}
+	parts, _ := scanCommand(command)
+	for _, part := range parts {
+		words := strings.Fields(unquoted(strings.ReplaceAll(part, ">", " > ")))
+		if len(words) == 0 {
+			continue
+		}
+		writes := slices.Contains(words, ">")
+		switch filepath.Base(words[0]) {
+		case "cp", "mv", "rm", "tee", "touch", "ln", "install", "rsync", "truncate", "dd", "mkdir", "rmdir", "chmod", "patch", "unlink":
+			writes = true
+		case "sed", "perl":
+			writes = writes || slices.ContainsFunc(words, func(w string) bool { return strings.HasPrefix(w, "-i") || strings.HasPrefix(w, "-pi") })
+		}
+		for _, word := range words {
+			if writes && slices.ContainsFunc(folders, func(folder string) bool { return m.underFolder(word, folder) }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// underFolder reports a path in a rule's folder, as the disk reads names: on
+// macOS and Windows letter case does not count. Relative ones start at the
+// project.
+func (m *model) underFolder(target, folder string) bool {
+	full := func(p string) string {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(m.root, p)
+		}
+		if p = filepath.Clean(p); runtime.GOOS != "linux" {
+			p = strings.ToLower(p)
+		}
+		return p
+	}
+	return pathWithinDir(full(target), full(folder))
 }
 
 // oneLine keeps a list row on one line: a script shows its first line.

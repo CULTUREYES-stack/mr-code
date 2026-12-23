@@ -3,14 +3,17 @@ package tools
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -171,6 +174,14 @@ func (p *Project) snapshot(ctx context.Context) (string, []string, error) {
 	for _, rel := range strings.Split(string(out), "\x00") {
 		consider(rel)
 	}
+	ignored, left, err := p.ignoredFiles(ctx, seen)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, rel := range ignored {
+		consider(rel)
+	}
+	skipped = append(skipped, left...)
 	if add.Len() > 0 {
 		if _, err := p.shadowGit(ctx, add.Bytes(), "update-index", "-z", "--add", "--remove", "--stdin"); err != nil {
 			return "", nil, err
@@ -199,6 +210,77 @@ func (p *Project) nestedFiles(dir string, visit func(rel string)) {
 		}
 		return nil
 	})
+}
+
+// ignoredFiles are the files git ignores that a step can still lose, such as a
+// local database or a config of this computer. listed are the others.
+// A file over the owner's checkpoint_file_mb is left out and named, like any
+// other; so is a folder that would take a step past 500 new files or four
+// such files, which is a cache or a data folder.
+func (p *Project) ignoredFiles(ctx context.Context, listed map[string]bool) (files, left []string, err error) {
+	limit := int64(Limits.CheckpointFileMB) << 20
+	out, err := p.shadowGit(ctx, nil, "ls-files", "-z", "-o", "--exclude-from="+filepath.Join(p.checkpointDir(), "info", "exclude"))
+	if err != nil {
+		return nil, nil, err
+	}
+	folders, sizes := map[string][]string{}, map[string]int64{}
+	for _, rel := range strings.Split(string(out), "\x00") {
+		if rel == "" || listed[rel] || strings.HasSuffix(rel, "/") || generatedPath(rel) {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(p.Root, filepath.FromSlash(rel)))
+		if err != nil || !info.Mode().IsRegular() || isSecret(rel) {
+			continue
+		}
+		if limit > 0 && info.Size() > limit {
+			left = append(left, rel)
+			continue
+		}
+		folder, _, _ := strings.Cut(rel, "/")
+		if folder == rel {
+			folder = ""
+		}
+		folders[folder], sizes[folder] = append(folders[folder], rel), sizes[folder]+info.Size()
+	}
+	// The folders with the fewest files first: a cache of thousands is left
+	// out, and never takes the rest with it.
+	names := slices.SortedFunc(maps.Keys(folders), func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(folders[a]), len(folders[b])), cmp.Compare(a, b))
+	})
+	var total int64
+	for _, name := range names {
+		if len(files)+len(folders[name]) <= 500 && (limit == 0 || total+sizes[name] <= 4*limit) {
+			files, total = append(files, folders[name]...), total+sizes[name]
+		} else {
+			left = append(left, fmt.Sprintf("%s (%d files git ignores)", cmp.Or(name, "the project's top folder")+"/", len(folders[name])))
+		}
+	}
+	return files, left, nil
+}
+
+// passing names files that programs rewrite as they run.
+var passing = regexp.MustCompile(`(?i)(\.(log|pid|tmp|lock|tsbuildinfo|swp)|(^|/)\.DS_Store|-(wal|shm|journal))$`)
+
+// ignoredChanged are the files git ignores that were there before a step and
+// that it changed or removed. No other list shows them.
+func (p *Project) ignoredChanged(ctx context.Context, before string) []string {
+	after, err := p.shadowGit(ctx, nil, "write-tree")
+	if err != nil || strings.TrimSpace(string(after)) == before {
+		return nil
+	}
+	out, err := p.shadowGit(ctx, nil, "diff-tree", "-r", "-z", "--name-only", "--diff-filter=MD", before, strings.TrimSpace(string(after)))
+	if err != nil || len(out) == 0 {
+		return nil
+	}
+	// Exit code 1 says none of them is ignored.
+	hidden, _ := p.shadowGit(ctx, out, "check-ignore", "-z", "--no-index", "--stdin")
+	var names []string
+	for _, rel := range strings.Split(string(hidden), "\x00") {
+		if rel != "" && !passing.MatchString(rel) {
+			names = append(names, rel)
+		}
+	}
+	return names
 }
 
 // unheldFiles are the files on disk the last snapshot left out, or holds only
@@ -497,6 +579,7 @@ func (p *Project) dropSteps(old []checkpointStep) {
 		}
 	}
 	if len(old) > 0 {
+		p.dropStarts()
 		_, _ = p.shadowGit(context.Background(), nil, "gc", "-q", "--prune=now")
 	}
 }
@@ -763,7 +846,7 @@ func (p *Project) rewindStep(redo bool, confirm string, choices *[]string) (stri
 			body += "\nNot covered: " + strings.Join(notes, ", ")
 		}
 		if len(step.Skipped) > 0 {
-			body += "\nToo large to keep (/settings checkpoint_file_mb): " + strings.Join(step.Skipped, ", ")
+			body += "\nToo much to keep, so not covered (/settings checkpoint_file_mb): " + strings.Join(step.Skipped, ", ")
 		}
 		return body + "\n" + preview.String(), nil
 	}

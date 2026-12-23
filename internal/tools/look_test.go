@@ -42,6 +42,8 @@ func TestTheAppIsOpenedUsedAndSeen(t *testing.T) {
 	if findBrowser() == "" {
 		t.Skip("no browser on this computer")
 	}
+	// Its own temp folder: another window's browser keeps one in the shared one.
+	t.Setenv("TMPDIR", t.TempDir())
 	p, asked := lookProject(t)
 	_ = os.WriteFile(filepath.Join(p.Root, "index.html"), []byte(lookPage), 0o600)
 	_ = os.WriteFile(filepath.Join(p.Root, ".env"), []byte("KEY=abc"), 0o600)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -314,18 +315,19 @@ func needsKey(place string) bool {
 }
 
 // useChatTeam takes back the provider and team a resumed chat was working
-// with, whatever another window of the project uses now.
-func (m *model) useChatTeam(chat string) {
+// with, whatever another window of the project uses now. It returns what the
+// owner is told when it could not.
+func (m *model) useChatTeam(chat string) string {
 	data, err := os.ReadFile(chat + ".team")
 	var team providerProfile
 	if err != nil || json.Unmarshal(data, &team) != nil || team.Model == "" {
-		return
+		return ""
 	}
 	place := strings.TrimRight(team.BaseURL, "/")
 	if place != strings.TrimRight(m.baseURL, "/") || team.Protocol != m.protocol {
 		// An address set for this launch stays.
 		if firstEnv("MR_CODE_BASE_URL", "OPENAI_BASE_URL") != "" {
-			return
+			return ""
 		}
 		keys := map[string]string{strings.TrimRight(m.baseURL, "/"): m.apiKey}
 		maps.Copy(keys, m.providerKeys)
@@ -333,7 +335,7 @@ func (m *model) useChatTeam(chat string) {
 		client, err := openai.New(to)
 		if err != nil || to.APIKey == "" && needsKey(place) {
 			logEvent("provider", "chat stays at "+hostOf(m.baseURL)+": no key kept for "+hostOf(place), err)
-			return
+			return fmt.Sprintf("This chat worked with %s at %s, and no key is kept for it. It goes on with %s and the team set now. /connect brings its own back.", team.Model, hostOf(place), cmp.Or(m.modelName, "no model"))
 		}
 		logEvent("provider", fmt.Sprintf("chat resumed with main %q at %s", team.Model, hostOf(place)), nil)
 		m.providerKeys = keys
@@ -353,6 +355,7 @@ func (m *model) useChatTeam(chat string) {
 	if m.agent != nil {
 		m.agent.Model = m.modelName
 	}
+	return ""
 }
 
 // lastProviderPath holds the provider and models chosen last, in any project.

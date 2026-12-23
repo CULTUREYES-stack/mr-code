@@ -948,6 +948,15 @@ button:disabled { cursor: not-allowed; }
   font-weight: 700;
 }
 
+/* What is asked is read whole; only the lines of a file change keep their
+   shape and scroll. */
+.body-line--command,
+.body-line--path,
+.prompt-block:not(:has(.body-line--add, .body-line--del, .body-line--hunk)) .body-line--text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .body-line--add { color: #3FB950; }
 
 .body-line--del { color: #F47067; }
@@ -1431,6 +1440,30 @@ button:disabled { cursor: not-allowed; }
 }
 /* A run of steps folded into one line, as in the terminal. */
 .toolrow--group .toolrow__title { color: #5F6168; }
+/* A long message to or from an advisor: its first lines until it is opened. */
+.toolrow--words { white-space: normal; }
+.toolrow--words .toolrow__title {
+  white-space: normal;
+  overflow: visible;
+  color: #5F6168;
+  font-family: var(--sans);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.words__first {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  cursor: pointer;
+  margin-left: 0.65rem;
+  color: #5F6168;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.words > .msg__text { margin: 0.2rem 0 0.2rem 0.65rem; font-size: 0.9375rem; overflow-wrap: anywhere; }
+.words > [hidden] { display: none; }
 .toolgroup__steps { display: flex; flex-direction: column; margin-left: 0.65rem; }
 .sheet__head { flex-wrap: nowrap; }
 .sheet__heading { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

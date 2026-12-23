@@ -45,8 +45,8 @@ func TestNodDaemonVersionLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run nod-daemon --version: %v", err)
 	}
-	if out != "mrcode nod 0.2.6\n" {
-		t.Fatalf("--version printed %q, want %q", out, "mrcode nod 0.2.6\n")
+	if out != "mrcode nod 0.2.7\n" {
+		t.Fatalf("--version printed %q, want %q", out, "mrcode nod 0.2.7\n")
 	}
 }
 

@@ -304,6 +304,7 @@ func TestCommandsWithChoicesOpenAList(t *testing.T) {
 // "Allow file changes" lets edits go ahead and still asks for commands;
 // "for this session" holds until Mr. Code closes and is never saved.
 func TestPermissionModesAndSessionAllow(t *testing.T) {
+	ownSettings(t) // the level it saves stays its own
 	m := testModel()
 	m.stateDir = t.TempDir()
 	m.handleAuto([]string{"/permissions", "edits"})

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -66,9 +67,13 @@ func TestAKeyFoundInAFileIsSeenByNameOnly(t *testing.T) {
 	if want := "STRIPE_SECRET_KEY=" + stripe + "\nMODE=live\nDB_PASSWORD=\"hunter2hunter\"\nPORT=9090\n"; string(kept) != want {
 		t.Fatalf("file now:\n%s", kept)
 	}
-	// A whole file written with the names holds the keys again.
-	call("write_file", map[string]any{"path": "copy.ini", "content": strings.ReplaceAll(call("read_file", map[string]any{"path": "settings.ini"}), "\n\n[Mr. Code]", "")})
-	copied, _ := os.ReadFile(filepath.Join(root, "copy.ini"))
+	// The whole file written back with the names holds the keys again; another
+	// file never gets them.
+	call("write_file", map[string]any{"path": "settings.ini", "content": strings.ReplaceAll(call("read_file", map[string]any{"path": "settings.ini"}), "\n\n[Mr. Code]", "")})
+	copied, _ := os.ReadFile(filepath.Join(root, "settings.ini"))
+	if got := call("write_file", map[string]any{"path": "copy.ini", "content": "KEY=" + names[0] + "\n"}); !strings.Contains(got, "Not written") {
+		t.Fatalf("a key went into another file: %s", got)
+	}
 	if !strings.Contains(string(copied), stripe) || !strings.Contains(string(copied), "hunter2hunter") {
 		t.Fatalf("copy:\n%s", copied)
 	}
@@ -110,5 +115,38 @@ func TestAFoundKeyInsideANestedSettingIsPutBack(t *testing.T) {
 	out, err := h.revealArgs(raw)
 	if err != nil || strings.Count(string(out), key) != 2 || !strings.Contains(string(out), "12345678901234567890") {
 		t.Fatalf("nested key not put back: %s %v", out, err)
+	}
+}
+
+// A found key reaches only the command that names it, and the owner's card
+// says a key is used, by its name or by the file that holds it.
+func TestACommandGetsOnlyTheKeysItNames(t *testing.T) {
+	root, key := t.TempDir(), "sk_live_"+"FaKe0FaKe1FaKe2FaKe3"
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("login "+key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var h heldSecrets
+	name := strings.Trim(strings.Fields(h.hide("login " + key))[1], "[]")
+	h.set("TYPED_KEY", "typed-by-the-owner-1")
+	if got := h.env("printenv"); !slices.Equal(got, []string{"TYPED_KEY=typed-by-the-owner-1"}) {
+		t.Errorf("a command that names no key got %d values", len(got))
+	}
+	if got := h.env("curl -u $" + name); !slices.Contains(got, name+"="+key) {
+		t.Error("the key a command names did not reach it")
+	}
+	for _, c := range []struct {
+		command string
+		network bool
+		want    []string
+	}{
+		{"curl -u $" + name + ": https://a.example", true, []string{name}},
+		{"./sign.sh ${" + name + "}", false, []string{name}},
+		{`curl -d @notes.txt https://a.example`, true, []string{"notes.txt"}},
+		{`grep login "notes.txt"`, false, nil},
+		{"go test ./...", true, nil},
+	} {
+		if got := h.usedBy(root, c.command, c.network); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.command, got, c.want)
+		}
 	}
 }

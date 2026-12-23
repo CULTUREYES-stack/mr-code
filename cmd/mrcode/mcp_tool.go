@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -194,6 +195,10 @@ func (m *model) serversToolOf(approve askFunc) agent.Tool {
 					return refuse(in.Name + " is in " + agentOf(server.source) + "'s settings. Other agents' servers are theirs until the owner brings one in: /mcp, Bring in from other agents.")
 				}
 				origin, verb := "In Mr. Code's list", "connect"
+				if found && server.inProject && profile.Source == server.source {
+					// The project's entry as it is now, not as it was saved.
+					profile, own = server.mcpProfile, false
+				}
 				switch {
 				case own:
 				case found && server.plugin != "":
@@ -202,7 +207,11 @@ func (m *model) serversToolOf(approve askFunc) agent.Tool {
 					// The card is the owner's yes to a program the project names.
 					origin, verb = "From this project's settings: "+server.source, "trust"
 				}
-				ok, err := approve(ctx, "MCP · "+in.Name+" · connect", "Server: "+in.Name+"\n"+origin+"\nIt "+profile.toConnect()+".")
+				detail := "Server: " + in.Name + "\n" + origin + "\nIt " + profile.toConnect() + "."
+				if len(profile.Command) != 0 {
+					detail += "\nIt " + profile.where()
+				}
+				ok, err := approve(ctx, "MCP · "+in.Name+" · connect server", detail)
 				if err != nil {
 					return agent.ToolResult{}, err
 				}
@@ -227,8 +236,18 @@ func (m *model) serversToolOf(approve askFunc) agent.Tool {
 				if writtenKey(profile) {
 					return refuse("Not added: a key is written in it. Write each key as ${NAME} (for example \"headers\": {\"Authorization\": \"Bearer ${SERVICE_API_KEY}\"}): the owner is asked for it in a hidden box. Never put a key in this step.")
 				}
-				detail := "Server: " + name + "\nIt " + profile.where() + "\nIt goes in Mr. Code's list (~/.mrcode/mcp.json), for every project."
-				ok, err := approve(ctx, "MCP · "+name+" · add", detail)
+				detail := "Server: " + name + "\nIt " + profile.where()
+				if profile.needsTrust() && len(profile.Command) == 0 {
+					detail += "\nIt " + profile.toConnect()
+				}
+				if len(profile.Env) != 0 {
+					detail += "\nWith settings: " + visible(strings.Join(slices.Sorted(maps.Keys(profile.Env)), ", "))
+				}
+				if replaced := replaces(name, profile); replaced != "" {
+					detail += "\n" + replaced
+				}
+				detail += "\nIt goes in Mr. Code's list (~/.mrcode/mcp.json), for every project."
+				ok, err := approve(ctx, "MCP · "+name+" · add server", detail)
 				if err != nil {
 					return agent.ToolResult{}, err
 				}

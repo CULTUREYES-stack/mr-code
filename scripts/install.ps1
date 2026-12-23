@@ -48,7 +48,16 @@ try {
     throw 'Downloaded executable has no phone remote built in.'
   }
   if (Test-Path $Target) {
-    [IO.File]::Replace($Staged, $Target, [NullString]::Value)
+    $Backup = Join-Path $InstallDir ("mrcode-previous-" + [guid]::NewGuid() + ".exe")
+    [IO.File]::Replace($Staged, $Target, $Backup)
+    $Started = $false
+    try { & $Target --version | Out-Null; $Started = $LASTEXITCODE -eq 0 } catch { }
+    if (-not $Started) {
+      [IO.File]::Replace($Backup, $Target, [NullString]::Value)
+      throw 'Update failed, rolled back to previous version.'
+    }
+    # Windows keeps it while an open window still runs it.
+    Remove-Item $Backup -Force -ErrorAction SilentlyContinue
     $Action = 'Updated'
   } else {
     [IO.File]::Move($Staged, $Target)

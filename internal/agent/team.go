@@ -18,6 +18,8 @@ type JudgeEvent struct {
 
 // Team is the set of advisors Main consults at once.
 type Team struct {
+	// MustOpen: an answer counts only from one that opened something.
+	MustOpen     bool
 	Judges       []*Agent
 	OnJudgeEvent func(JudgeEvent)
 }
@@ -25,9 +27,9 @@ type Team struct {
 // Consult asks every advisor the same question at once and returns every
 // outcome to Main, failures included, so Main never mistakes a failed advisor
 // for one with nothing to add.
-func (t *Team) Consult(ctx context.Context, messages []provider.Message, question string) string {
+func (t *Team) Consult(ctx context.Context, messages []provider.Message, question string) Reading {
 	if len(t.Judges) == 0 {
-		return ""
+		return Reading{}
 	}
 	var wg sync.WaitGroup
 	outcomes := make([]JudgeEvent, len(t.Judges))
@@ -46,8 +48,12 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 			switch {
 			case err != nil:
 				event.Kind, event.Text = "error", err.Error()
+			case turn.Paused:
+				event.Kind, event.Text = "error", text
 			case text == "":
 				event.Kind, event.Text = "error", "The advisor returned no answer."
+			case t.MustOpen && turn.ToolCalls == 0:
+				event.Kind, event.Text = "error", "It answered without opening a single file. It said: "+text
 			case strings.EqualFold(text, "OK"):
 				event.Kind, event.Text = "ok", "No issue reported."
 			default:
@@ -58,6 +64,7 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 	}
 	wg.Wait()
 	var findings []string
+	var reading Reading
 	for _, event := range outcomes {
 		if t.OnJudgeEvent != nil {
 			t.OnJudgeEvent(event)
@@ -69,7 +76,18 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 			findings = append(findings, event.Model+": no issue to add.")
 		default:
 			findings = append(findings, event.Model+" could not answer: "+event.Text)
+			why, _, _ := strings.Cut(event.Text, "\n")
+			reading.Unread = append(reading.Unread, event.Model+" ("+why+")")
 		}
 	}
-	return strings.Join(findings, "\n")
+	reading.Said, reading.Read = strings.Join(findings, "\n"), len(t.Judges)-len(reading.Unread)
+	return reading
+}
+
+// Reading is what the advisors made of a question. One that paused, said
+// nothing or failed has not read it, whatever text came back.
+type Reading struct {
+	Said   string
+	Read   int
+	Unread []string // who could not, and why
 }

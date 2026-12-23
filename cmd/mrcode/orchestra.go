@@ -208,7 +208,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			question += "\n\n" + askedLine + args.Question
 			consultations++
-			return agent.ToolResult{Content: m.consult(ctx, &role, label, ids, question, fmt.Sprintf("specialist-%d-", consultations), emitRole)}, nil
+			return agent.ToolResult{Content: m.consult(ctx, &role, label, ids, question, fmt.Sprintf("specialist-%d-", consultations), false, emitRole).Said}, nil
 		}))
 	}
 	plan := m.readSpec()
@@ -592,9 +592,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	}
 	work.Tools = registry
 	if len(m.judgeModels) > 0 && m.reviewTools != nil {
-		ctx = context.WithValue(ctx, wholeReviewKey{}, func(ctx context.Context, what, body string) string {
+		ctx = context.WithValue(ctx, wholeReviewKey{}, func(ctx context.Context, what, body string) agent.Reading {
 			consultations++
-			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), wholeReview(what, body, ownerWords(history, text)), fmt.Sprintf("whole-%d-", consultations), emitRole)
+			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), wholeReview(what, body, ownerWords(history, text)), fmt.Sprintf("whole-%d-", consultations), what == finishedWork, emitRole)
 		})
 	}
 	return work.RunTurn(ctx, history, text)
@@ -611,20 +611,41 @@ const advisorsRule = "\n- The owner set advisors. Mr. Code itself asks them abou
 type wholeReviewKey struct{}
 
 // adviseOnce gives a whole piece to the advisors once before the owner sees
-// it. It returns what they said, or "" when there are none or they already
-// read this kind of piece since the last approved plan.
+// it. It returns what they said, or "" when there are none, they already read
+// this kind of piece since the last approved plan, or none of them could read
+// it: then it does not count as read, and the owner's card says so.
 func (m *model) adviseOnce(ctx context.Context, what, body string) string {
-	ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) string)
-	if !ok || m.advised(what) {
+	ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading)
+	if !ok {
+		m.noteUnread(m.beginPath("unread."+what), nil)
 		return ""
 	}
-	said := ask(ctx, what, body)
+	if m.advised(what) {
+		return ""
+	}
+	reading := ask(ctx, what, body)
 	if ctx.Err() != nil {
 		return ""
 	}
+	m.noteUnread(m.beginPath("unread."+what), reading.Unread)
+	if reading.Read == 0 {
+		return ""
+	}
 	m.markAdvised(what)
-	return said
+	return reading.Said
 }
+
+// noteUnread keeps who could not read a piece, and why, beside it.
+func (m *model) noteUnread(path string, unread []string) {
+	if len(unread) == 0 {
+		_ = os.Remove(path)
+	} else if err := writeState(path, []byte(strings.Join(unread, "\n")), false); err != nil {
+		logEvent("advisors", "cannot keep who did not read it", err)
+	}
+}
+
+// finishedWork names the advisors' last reading, of what was built.
+const finishedWork = "finished work"
 
 func (m *model) advisedPath() string { return filepath.Join(m.stateDir, "start", "advised") }
 
@@ -651,9 +672,6 @@ const askedLine = "The question to answer:\n"
 // wholeReview asks for a reading of the whole piece, not of one step.
 func wholeReview(what, body, words string) string {
 	question := "What the owner asked for, in their own words:\n" + words + "\n\nThe whole " + what + ":\n" + body + "\n\n" + askedLine
-	if strings.HasPrefix(what, "correction-") {
-		return "Main wants to mend its own plan, without changing what the owner gets:\n" + body + "\n\n" + askedLine + "Does each new check still prove its task's scope at least as strictly as before, and can it pass when run from the project's root folder? Is each added file really needed for that task?"
-	}
 	switch what {
 	case "study":
 		return question + "Is this the right understanding of the owner and of the people who will use it?" +
@@ -663,10 +681,12 @@ func wholeReview(what, body, words string) string {
 	case "plan":
 		return question + "Will following this plan give the owner all they asked for?" +
 			"\n- Say what is missing against the request, the study and the design." +
-			"\n- Then read every task: does its file list cover its scope and its check, and can its check pass when run from the project's root folder with only the earlier tasks done?"
+			"\n- Then read every task: does its file list cover its scope and its check, and can its check pass when run from the project's root folder with only the earlier tasks done?" +
+			"\n- For each task, name a wrong or half-done result its check would still pass, and the check that would catch it." +
+			"\n- When something must never happen or never be shown, say whether a check looks for it everywhere it could end up, everything that is built or shipped included, with an example the code was not written around."
 	}
 	return question + "The checks all passed. Compare the finished work with what the owner asked for, and with the approved study, design and plan." +
-		"\n- Read the files and say what is missing, what is wrong, and what nobody has tried. Name only what is real, each with the file or screen, in two groups." +
+		"\n- Read the files and say what is missing, what is wrong, and which ways it could still be wrong that no check would catch and nobody has tried. Name only what is real, each with the file or screen, in two groups." +
 		"\n- First, everything the owner asked for or the approved plan holds that is missing or different in the files, however small, its exact words and texts included: quote the plan's words beside what the file has, and do not take a passing test for it, since a test can be written to match the code." +
 		"\n- Then, shortly, suggested fixes for what is not in the plan, what would stop, mislead or cost someone using it first." +
 		"\n- When the first group is empty, say so in one sentence."
@@ -694,12 +714,12 @@ func ownerWords(history []provider.Message, text string) string {
 
 // consult asks the named models at once, each read-only and on its own, and
 // returns every answer, a failed one included.
-func (m *model) consult(ctx context.Context, main *agent.Agent, label string, ids []string, question, prefix string, emitRole func(role, model, kind, text string)) string {
-	team := agent.Team{OnJudgeEvent: func(event agent.JudgeEvent) {
+func (m *model) consult(ctx context.Context, main *agent.Agent, label string, ids []string, question, prefix string, mustOpen bool, emitRole func(role, model, kind, text string)) agent.Reading {
+	team := agent.Team{MustOpen: mustOpen, OnJudgeEvent: func(event agent.JudgeEvent) {
 		emitRole(label, event.Model, event.Kind, event.Text)
 	}}
 	for i, id := range ids {
-		advisor := &agent.Agent{Provider: m.memberProvider(id, main.Provider), Model: id, Tools: withoutTools(m.reviewTools, "ask_owner", "ask_secret"), ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID,
+		advisor := &agent.Agent{Provider: m.memberProvider(id, main.Provider), Model: id, Tools: withoutTools(m.reviewTools, "ask_owner", "ask_secret", "shell_output"), ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID,
 			Instructions: main.Instructions + "\n\nYou are a read-only advisor to Main (" + label + "), not Main" +
 				"\n- Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts." +
 				"\n- Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed." +

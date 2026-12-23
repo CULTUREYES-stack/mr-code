@@ -122,9 +122,9 @@ func (m *model) saveBackups(list []backupModel) {
 // owner's backup models when one has run out.
 func (m *model) provider() provider.Provider {
 	if m.backups == nil {
-		return m.client
+		return m.project.HideFrom(m.client)
 	}
-	return m.backups.Through(m.client, m.baseURL)
+	return m.project.HideFrom(m.backups.Through(m.client, m.baseURL))
 }
 
 // servingModel is the model that answers now for the one chosen.

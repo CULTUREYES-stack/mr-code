@@ -357,6 +357,7 @@ func run(args []string) error {
 	}
 	project.SandboxImage = sandboxImage
 	project.Trusted = func() bool { return m.permissionMode == "trusted" }
+	project.KeepSandbox = m.keepsSandbox
 	// An open plan's tasks show at once, on a fresh start as on a resume.
 	m.refreshBoard(context.Background())
 	allTools := append(project.Tools(), conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }, m.askOwner), importedChatTool(m.stateDir), m.skillTool())
@@ -443,6 +444,11 @@ func run(args []string) error {
 	project.BeforeHook = func(ctx context.Context, command string) (bool, string) {
 		return m.runHook("before", "run command", command, "")
 	}
+	logHide = project.Hide
+	project.Never = func(command string) bool {
+		verdict, _ := m.checkRule("run command", "Command: "+command)
+		return verdict == "deny"
+	}
 	project.AfterHook = func(ctx context.Context, command, output string) {
 		m.runHook("after", "run command", command, output)
 	}
@@ -520,7 +526,8 @@ func run(args []string) error {
 			if err != nil {
 				return err
 			}
-			drafting = !board.Pending
+			// Every check may pass while the look at the whole is still to come.
+			drafting = !board.Pending && len(board.Judged) > 0
 		}
 		activeRole, activeModel := "Main", "Main"
 		wire := func(a *agent.Agent) {
@@ -631,7 +638,11 @@ func run(args []string) error {
 			flow := *m.agent
 			wire(&flow)
 			activeModel = flow.Model
-			flow.Instructions = instructions
+			flow.Instructions = instructions + wrongPlan + planFormat
+			// The same tools as work in an open window.
+			if flow.Tools, err = agent.NewToolRegistry(m.workToolset()...); err != nil {
+				return err
+			}
 			history, guard, flowErr := m.prepareProjectFlow(&flow, j, turn.Messages)
 			if flowErr != nil {
 				return flowErr
@@ -776,7 +787,7 @@ func run(args []string) error {
 		if m.sessionPath != "" {
 			chat = strings.TrimSuffix(filepath.Base(m.sessionPath), ".json")
 		}
-		return restartRequest{root: m.root, chat: chat}
+		return restartRequest{root: m.root, chat: chat, remote: phoneOn}
 	}
 	if err == nil && m.nextProject != "" {
 		if m.launch {

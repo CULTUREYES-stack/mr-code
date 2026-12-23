@@ -58,6 +58,7 @@ type bridgeMsg struct {
 	Status string `json:"status"`
 	Task   Task   `json:"task"`
 	Board  string `json:"board"`
+	Back   Back   `json:"back"`
 
 	// facts: what Mr. Code's header and footer say, kept as sent (the
 	// window's own line), for the page to draw its own way
@@ -282,6 +283,7 @@ func (d *Daemon) handleBridgeMsg(b *bridgeConn, msg *bridgeMsg) bool {
 		s.status = msg.Status
 		s.task = msg.Task
 		s.board = msg.Board
+		s.back = msg.Back
 		d.mu.Unlock()
 		if old != nil {
 			old.conn.Close()

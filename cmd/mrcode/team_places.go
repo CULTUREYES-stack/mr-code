@@ -60,9 +60,9 @@ func (m *model) memberProvider(id string, mains provider.Provider) provider.Prov
 	}
 	// The owner's backup models stand in for it too when it runs out.
 	if m.backups != nil {
-		return m.backups.Through(client, place.BaseURL)
+		return m.project.HideFrom(m.backups.Through(client, place.BaseURL))
 	}
-	return client
+	return m.project.HideFrom(client)
 }
 
 // placeMember records where a member was chosen from; Main's provider needs

@@ -21,6 +21,7 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 	_ "modernc.org/sqlite"
 )
@@ -356,12 +357,12 @@ func readForeignChat(c foreignChat, home string) ([]provider.Message, error) {
 var secretLike = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|nvapi-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{30,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{16}|whsec_[A-Za-z0-9]{16,}|opsk_[A-Za-z0-9_-]{16,}|org_[A-Za-z0-9]{20,})|(?i:bearer\s+)[A-Za-z0-9._~+/=-]{20,}`)
 
 func maskSecrets(s string) string {
-	return secretLike.ReplaceAllStringFunc(s, func(found string) string {
+	return tools.MaskKeys(secretLike.ReplaceAllStringFunc(s, func(found string) string {
 		if strings.HasPrefix(strings.ToLower(found), "bearer") {
 			return "Bearer [hidden]"
 		}
 		return found[:min(4, len(found))] + "…[hidden]"
-	})
+	}))
 }
 
 // importChat keeps a foreign chat in Mr. Code's store, whole, after a line

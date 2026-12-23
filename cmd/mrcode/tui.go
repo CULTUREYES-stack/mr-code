@@ -260,6 +260,21 @@ func approvalCardText(a *approvalMsg, width int) (map[string]string, string) {
 		labels["allow"] = "Accept: the tests may stay as they are now"
 		labels["decline"] = "Send back: the model puts the tests back or fixes the code"
 	}
+	if a.tool == normalizeTool(buildKeysAction) {
+		question = "May it use your real keys?"
+		labels["allow"] = "Yes, this command may use them"
+		labels["decline"] = "No, build it without them"
+	}
+	if a.tool == normalizeTool(shipPrivateAction) {
+		question = "Let it ship like this?"
+		labels["allow"] = "Yes, ship it as it is"
+		labels["decline"] = "No, take it out first"
+	}
+	if a.tool == normalizeTool(strayKeyAction) {
+		question = "Let it stay there?"
+		labels["allow"] = "Yes, it may stay"
+		labels["decline"] = "No, take it out"
+	}
 	if a.tool == normalizeTool(plannedFileAction) {
 		question = "Build it in the plan's work, or change it now?"
 		labels["allow"] = "Change it now, outside the plan"
@@ -311,6 +326,12 @@ func (a *approvalMsg) title() string {
 	switch a.tool {
 	case normalizeTool(testWatchAction):
 		return "Review test changes"
+	case normalizeTool(buildKeysAction):
+		return "Building what ships needs your real keys"
+	case normalizeTool(shipPrivateAction):
+		return "Something private could be in what ships"
+	case normalizeTool(strayKeyAction):
+		return "A key is in a file that is not for keys"
 	case normalizeTool(tools.ReadChatsAction):
 		return "Read another agent's private chats"
 	case normalizeTool(tools.LookAction):
@@ -347,6 +368,10 @@ func (a *approvalMsg) title() string {
 		return "Create a folder"
 	case "mcp":
 		return "Use a connected tool"
+	}
+	// Any other step says what it is, in its own words.
+	if action := strings.TrimSpace(firstLine(a.prompt, "")); action != "" {
+		return action
 	}
 	return "Approve a step"
 }

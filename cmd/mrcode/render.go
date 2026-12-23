@@ -26,6 +26,15 @@ const runningLines = 6
 // foldedLines is how much of a folded message stays on screen.
 const foldedLines = 3
 
+// askedIn is the question in a message to an advisor, without its background.
+func askedIn(body string) (string, bool) {
+	at := strings.LastIndex(body, askedLine)
+	if at < 0 {
+		return "", false
+	}
+	return strings.TrimSpace(body[at+len(askedLine):]), true
+}
+
 func (m *model) View() (frame string) {
 	defer func() {
 		if m.sel.active || m.sel.completed {
@@ -560,7 +569,7 @@ func renderText(body string, width int) string {
 	if r == nil {
 		return wrapANSI(body, width)
 	}
-	out, err := r.Render(keepCodeWhole(showAngles(body)))
+	out, err := r.Render(cutLongWords(keepCodeWhole(showAngles(body)), width))
 	if err != nil {
 		return wrapANSI(body, width)
 	}
@@ -576,6 +585,23 @@ func renderText(body string, width int) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// cutLongWords breaks a word of a thousand letters or more into rows: the
+// markdown library measures a word again for each of its letters, and cuts
+// off what does not fit.
+func cutLongWords(body string, width int) string {
+	row := max(8, width-8)
+	return longWord.ReplaceAllStringFunc(body, func(word string) string {
+		var rows []string
+		for rest := []rune(word); len(rest) > 0; {
+			n := min(row, len(rest))
+			rows, rest = append(rows, string(rest[:n])), rest[n:]
+		}
+		return strings.Join(rows, " ")
+	})
+}
+
+var longWord = regexp.MustCompile(`\S{1000}\S*`)
 
 // The markdown library's line wrapping splits text wrongly in two cases: a
 // space inside `inline code`, and a hyphen inside a word or flag (it counts
@@ -909,8 +935,8 @@ func (m *model) refreshTranscript() {
 		}
 		if total := strings.Count(rendered, "\n") + 1; b.folds && !m.toolOutputOpen(b) && total > foldedLines+1 {
 			first := strings.TrimLeft(rendered, "\n")
-			if at := strings.LastIndex(body, askedLine); at >= 0 {
-				first = wrapANSI(strings.TrimSpace(body[at+len(askedLine):]), bw)
+			if asked, found := askedIn(body); found {
+				first = wrapANSI(asked, bw)
 			}
 			lines := strings.Split(first, "\n")
 			for _, bl := range lines[:min(foldedLines, len(lines))] {

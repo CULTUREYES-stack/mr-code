@@ -41,7 +41,7 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 		root         *os.Root
 		path, source string
 	}
-	var catalogs []catalog
+	var catalogs, project []catalog
 	if !m.launch {
 		root, err := os.OpenRoot(m.root)
 		if err != nil {
@@ -56,7 +56,10 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 				}
 			}
 		}
-		catalogs = append(catalogs, catalog{root, ".mrcode/skills", "project"}, catalog{root, ".agents/skills", "project"}, catalog{root, "skills", "project"})
+		project = []catalog{{root, ".mrcode/skills", "project"}, {root, ".agents/skills", "project"}, {root, "skills", "project"}}
+	}
+	if m.projectTrusted {
+		catalogs = append(catalogs, project...)
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		if device, err := os.OpenRoot(home); err == nil {
@@ -88,6 +91,10 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 			continue
 		}
 		catalogs = append(catalogs, p.catalog)
+	}
+	if !m.projectTrusted {
+		// One of a project not trusted never takes the place of the owner's own.
+		catalogs = append(catalogs, project...)
 	}
 	pluginRoot := map[*os.Root]string{}
 	for _, p := range plugins {

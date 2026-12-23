@@ -187,6 +187,9 @@ type remoteBlock struct {
 	// is that line, and GroupSize how many steps it holds.
 	Group     string `json:"group,omitempty"`
 	GroupSize int    `json:"groupSize,omitempty"`
+	// Fold is what stays on screen of a long message to or from an advisor
+	// until it is opened.
+	Fold string `json:"fold,omitempty"`
 }
 
 type remoteBlocks struct {
@@ -206,6 +209,14 @@ type remoteStatus struct {
 	Status string     `json:"status"`
 	Task   remoteTask `json:"task"`
 	Board  string     `json:"board"`
+	// Back is what the phone wrote and Mr. Code did not take: it goes back
+	// into the phone's own box, once for each N.
+	Back remoteBack `json:"back"`
+}
+
+type remoteBack struct {
+	N    int64  `json:"n"`
+	Text string `json:"text"`
 }
 
 // remote is this session's link to the daemon. m.remote is nil until the
@@ -242,6 +253,8 @@ type remote struct {
 	// starting: /remote-control is connecting in the background.
 	starting       bool
 	expectUnlinked bool
+	// unlinking: the connection being made is only to forget the phones.
+	unlinking bool
 }
 
 // setProgram keeps the screen handle so a phone answer or message can reach
@@ -263,11 +276,13 @@ func (r *remote) connected() bool {
 // sendJSON writes one NDJSON line to the daemon; a closed socket is ignored
 // here (the reader notices the drop and tells Update).
 func (r *remote) sendJSON(v any) {
-	data, err := json.Marshal(v)
-	if err != nil {
+	var line bytes.Buffer
+	encoder := json.NewEncoder(&line)
+	encoder.SetEscapeHTML(false)
+	if encoder.Encode(v) != nil {
 		return
 	}
-	data = append(data, '\n')
+	data := line.Bytes()
 	r.mu.Lock()
 	c := r.conn
 	r.mu.Unlock()
@@ -466,9 +481,13 @@ func (m *model) remoteFingerprint() uint64 {
 			h.Write([]byte{0})
 		}
 	}
+	write(m.queued...)
 	write(strconv.Itoa(len(m.blocks)), strconv.FormatBool(m.busy), strconv.FormatBool(m.working), ansi.Strip(m.status), strconv.Itoa(m.streamBlock))
 	for i, b := range m.blocks {
 		write(b.kind, b.title, b.toolState, strconv.Itoa(len(b.body)))
+		if i >= len(m.blocks)-remoteMaxBlocks {
+			write(b.actor, b.detail)
+		}
 		if i >= len(m.blocks)-2 {
 			h.Write([]byte(b.body))
 		}
@@ -505,6 +524,9 @@ func (m *model) remoteBlocksPayload() remoteBlocks {
 			Clock:     messageClock(b) + doneClock(b),
 			Detail:    remoteCapBody(strings.TrimSpace(ansi.Strip(b.actor + "\n" + b.detail))),
 		}
+		if b.folds {
+			block.Fold = remoteFold(ansi.Strip(b.body))
+		}
 		// The same runs of steps the terminal folds, folded on the phone too.
 		if i >= groupEnd {
 			if groupEnd = m.activityEnd(i); groupEnd > i {
@@ -514,7 +536,56 @@ func (m *model) remoteBlocksPayload() remoteBlocks {
 		}
 		blocks = append(blocks, block)
 	}
+	// What waits its turn is shown where the owner sent it.
+	for _, text := range m.queued {
+		blocks = append(blocks, remoteBlock{Kind: "user", Title: waitingTitle, Body: remoteCapBody(ansi.Strip(text))})
+	}
+	for len(blocks) > 1 && remoteSize(blocks) > remoteMaxLine {
+		blocks = blocks[len(blocks)/4+1:]
+	}
 	return remoteBlocks{Type: "blocks", Blocks: blocks}
+}
+
+// remoteMaxLine keeps a chat under what the link takes in one line (8 MB).
+const remoteMaxLine = 6 << 20
+
+// remoteSize is the most room the blocks can take as JSON: a control
+// character, a quote or a backslash becomes up to six bytes.
+func remoteSize(blocks []remoteBlock) int {
+	size := 0
+	for _, b := range blocks {
+		size += 256
+		for _, text := range []string{b.Title, b.Body, b.Detail, b.Fold, b.Group} {
+			size += len(text)
+			for _, c := range text {
+				switch {
+				case c == '"', c == '\\', c == '\n', c == '\t', c == '\r':
+					size++
+				case c < ' ', c == utf8.RuneError:
+					size += 5
+				}
+			}
+		}
+	}
+	return size
+}
+
+// remoteFold is the start of a message the terminal folds: the question of
+// one sent to an advisor, the first words of an answer. A short one is whole.
+func remoteFold(body string) string {
+	const most = 300
+	body = strings.TrimSpace(body)
+	if strings.Count(body, "\n") <= foldedLines && len(body) <= most {
+		return ""
+	}
+	first := body
+	if asked, found := askedIn(body); found {
+		first = asked
+	}
+	if len(first) > most {
+		first = strings.ToValidUTF8(first[:most], "") + "…"
+	}
+	return first
 }
 
 // remoteBody caps a block's body; a step's output keeps its end, where
@@ -551,6 +622,7 @@ func (m *model) remoteStatus() remoteStatus {
 		Busy:   m.busy || m.working,
 		Status: ansi.Strip(m.status),
 		Task:   m.remoteTask(),
+		Back:   m.phoneBack,
 	}
 	if m.blueprintLocked && m.board.Total > 0 {
 		st.Board = ansi.Strip(m.board.Summary())
@@ -715,7 +787,7 @@ func (m *model) applySessionAllow() tea.Cmd {
 		return nil
 	}
 	for _, pattern := range m.pending.sessionScope() {
-		m.sessionRules = append(m.sessionRules, approvalRule{Tool: m.pending.tool, Pattern: pattern, Action: "allow"})
+		m.sessionRules = append(m.sessionRules, approvalRule{Tool: m.pending.tool, Pattern: pattern, Action: "allow", Offline: networkClosed(m.pending.prompt)})
 	}
 	m.addBlock("notice", "Allowed for this session", m.pending.sessionLabel()+" — until Mr. Code closes.")
 	m.pending.answer <- true
@@ -738,7 +810,7 @@ func (m *model) applyAlwaysAllow() tea.Cmd {
 	var err error
 	for _, pattern := range m.pending.rules {
 		if err == nil {
-			err = m.addRule(m.pending.tool, pattern, "allow", everywhere)
+			err = m.allowRule(approvalRule{Tool: m.pending.tool, Pattern: pattern, Action: "allow", Global: everywhere, Offline: networkClosed(m.pending.prompt)})
 		}
 	}
 	if err != nil {
@@ -774,9 +846,23 @@ func (m *model) remoteMessage(text string, image []byte, name string) tea.Cmd {
 		m.queued = append(m.queued, text)
 		return nil
 	}
+	if m.planReviewOpen() {
+		// Writing leaves the plan card, as typing does.
+		m.leaveCard()
+	}
+	// What is half typed at the keyboard is not this message's to take.
+	draft, unsent := m.input.Value(), m.unsent
+	m.input.Reset()
+	m.unsent, m.phoneBack.Text = "", ""
 	// The same path as Enter at the terminal: a command, a side question,
 	// a shell line or a message.
 	_, cmd := m.submitLine(text)
+	if back := m.input.Value(); back != "" {
+		m.phoneBack = remoteBack{N: time.Now().UnixMilli(), Text: back}
+	}
+	m.unsent = unsent
+	m.input.SetValue(draft)
+	m.input.CursorEnd()
 	return cmd
 }
 
@@ -810,6 +896,13 @@ func (m *model) remoteStart() tea.Cmd {
 	if m.remote == nil {
 		m.remote = &remote{m: m, linkCh: make(chan remoteLink, 1)}
 	}
+	r := m.remote
+	r.unlinking = false
+	return m.remoteOpen(sock, dir)
+}
+
+// remoteOpen connects this window to the link, and goes on from there.
+func (m *model) remoteOpen(sock, dir string) tea.Cmd {
 	r := m.remote
 	if !r.connected() {
 		// Stopping an older link, starting one and dialing it take seconds:
@@ -851,6 +944,11 @@ func (m *model) remoteStarted(msg remoteStartedMsg) tea.Cmd {
 		_ = msg.conn.Close()
 	} else {
 		r.attach(msg.conn, msg.token)
+	}
+	if r.unlinking {
+		r.unlinking = false
+		m.remoteHello()
+		return m.remoteUnlink()
 	}
 	return m.remoteAskLink()
 }
@@ -1099,10 +1197,16 @@ func (m *model) remoteFailed(reason string) {
 
 // remoteUnlink forgets the paired phone through the daemon.
 func (m *model) remoteUnlink() tea.Cmd {
+	if m.remote == nil {
+		m.remote = &remote{m: m, linkCh: make(chan remoteLink, 1)}
+	}
 	r := m.remote
-	if r == nil || !r.connected() {
-		m.addBlock("notice", "Nod", "Nod is off (not connected). Mr. Code works as normal.")
-		return nil
+	if !r.connected() {
+		// The phones are kept by the link, not by this window: it connects
+		// for a moment to have them forgotten.
+		r.unlinking = true
+		dir := nodStateDir()
+		return m.remoteOpen(filepath.Join(dir, "nod.sock"), dir)
 	}
 	r.expectUnlinked = true
 	r.wanted = false

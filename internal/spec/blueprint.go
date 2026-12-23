@@ -3,6 +3,7 @@ package spec
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -27,6 +28,14 @@ type Blueprint struct {
 	Rules        []Rule
 	RulesNote    []string
 	NotInPlan    []string
+	// What people are handed, the command that only builds it, and the files
+	// whose content and names never go with it.
+	Ships      []string
+	ShipsBy    string
+	NeverShips []string
+	// ShipsUnread is a command on the Ships line that nothing says makes it.
+	ShipsUnread string
+	SaysShips   bool
 }
 
 var (
@@ -101,6 +110,7 @@ func ReadBlueprint(text string) Blueprint {
 				r.Text = strings.TrimSpace(r.Text + " " + line)
 			}
 		case "design":
+			b.readShips(item)
 			if strings.HasPrefix(line, "-") || strings.HasPrefix(line, "*") || strings.HasPrefix(line, "•") || len(b.Design) == 0 {
 				b.Design = append(b.Design, item)
 			} else {
@@ -121,6 +131,60 @@ func ReadBlueprint(text string) Blueprint {
 	return b
 }
 
+var (
+	shipsLine = regexp.MustCompile(`(?i)^\**(never ships|ships)\s*:?\**\s*:?\s*(.*)$`)
+	madeBy    = regexp.MustCompile("(?i)[,;]?\\s*\\(?(?:is |are )?(?:made|built|created|produced|generated|packed|written)\\b[^`]*\\b(?:by|with|using)\\b[^`]*`([^`]+)`.*$")
+	// aCommand is a program with something after it, in code marks.
+	aCommand  = regexp.MustCompile("`([\\w./-]+ [^`]+)`")
+	inMarks   = regexp.MustCompile("`([^`]+)`")
+	inBracket = regexp.MustCompile(`\([^)]*\)`)
+	// handsOver is a plan that builds, packs or releases something.
+	handsOver = regexp.MustCompile(`(?i)\b(release|publish|deploy|bundle|run build)\b|(^|[\s/"'=(])(dist|\.next|\.output)(/|["'\s)]|$)`)
+)
+
+// readShips reads the Design's lines on what is handed over.
+func (b *Blueprint) readShips(item string) {
+	m := shipsLine.FindStringSubmatch(item)
+	if m == nil {
+		return
+	}
+	value, never := m[2], strings.EqualFold(m[1], "never ships")
+	if by := madeBy.FindStringSubmatch(value); by != nil && !never {
+		b.ShipsBy, value = strings.TrimSpace(by[1]), madeBy.ReplaceAllString(value, "")
+	}
+	if cmd := aCommand.FindStringSubmatch(value); cmd != nil && !never && b.ShipsBy == "" {
+		b.ShipsUnread = cmd[1]
+	}
+	var paths []string
+	// What stands in code marks is the path; the words around it explain it.
+	var parts []string
+	marked := inMarks.MatchString(value)
+	for _, part := range strings.Split(inBracket.ReplaceAllString(value, ""), ",") {
+		if named := inMarks.FindAllStringSubmatch(part, -1); named != nil {
+			for _, m := range named {
+				parts = append(parts, m[1])
+			}
+			continue
+		}
+		part, _, _ = strings.Cut(strings.TrimSpace(part), " — ")
+		// Words after what ships are no file of it. What never ships stays, for
+		// the plan to be refused over: nothing private is dropped in silence.
+		if never || !marked || !strings.Contains(part, " ") {
+			parts = append(parts, part)
+		}
+	}
+	for _, path := range parts {
+		if path = strings.TrimRight(strings.TrimLeft(path, "`\"' \t"), "`\"'. \t"); path != "" && strings.Trim(path, "—–-") != "" && !strings.EqualFold(path, "nothing") && !strings.EqualFold(path, "none") {
+			paths = append(paths, path)
+		}
+	}
+	if never {
+		b.NeverShips, b.SaysShips = append(b.NeverShips, paths...), true
+	} else {
+		b.Ships = append(b.Ships, paths...)
+	}
+}
+
 // Complete says what a drafted blueprint lacks, or nil: every part written,
 // every requirement with criteria and served by a task, every task serving one.
 func Complete(text string) error {
@@ -134,6 +198,9 @@ func Complete(text string) error {
 	}
 	if len(s.Tasks) == 0 {
 		gaps = append(gaps, "a Tasks part")
+	}
+	if !b.SaysShips && slices.ContainsFunc(s.Tasks, func(t Task) bool { return handsOver.MatchString(strings.Join(t.Touches, "\n") + "\n" + t.Check) }) {
+		gaps = append(gaps, "what never ships: this plan makes something people are handed, so the Design says it on one line, '- Never ships: ' and the files, folders or patterns that are secret from the people who get it, no word of which may be in it (not the files whose words it shows, nor the script that makes it), or — when nothing is secret; with '- Ships: <folder>, made by `<the command that only builds it>`' above it")
 	}
 	known := map[string]bool{}
 	for _, r := range b.Requirements {

@@ -283,7 +283,7 @@ func TestReleaseWaitsForEverySystem(t *testing.T) {
 		return strings.ReplaceAll(string(data), "\r\n", "\n")
 	}
 	ci, release := read("ci.yml"), read("release.yml")
-	for _, want := range []string{"\n  workflow_call:\n", "os: [ubuntu-latest, macos-latest, windows-latest]", "go vet ./...", "go test -race -count=1 ./...", "go build ./...", "mrcode verify", "mrcode.exe\" verify"} {
+	for _, want := range []string{"\n  workflow_call:\n", "os: [ubuntu-latest, macos-latest, windows-latest]", "go vet ./...", "go test -race -count=1 -timeout 25m ./...", "go build ./...", "mrcode verify", "mrcode.exe\" verify"} {
 		if !strings.Contains(ci, want) {
 			t.Errorf("the tests lack %q", want)
 		}

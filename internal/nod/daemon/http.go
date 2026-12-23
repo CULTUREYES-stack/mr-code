@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"strings"
 
@@ -187,6 +188,19 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// sender is the address a request comes from. Tailscale brings every phone in
+// from this computer and names the real one, last, in X-Forwarded-For.
+func sender(r *http.Request) string {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		names := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+		if last := strings.TrimSpace(names[len(names)-1]); last != "" {
+			return last
+		}
+	}
+	return host
+}
+
 type pairRequest struct {
 	Code string `json:"code"`
 }
@@ -202,7 +216,7 @@ func (d *Daemon) handlePair(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
 		return
 	}
-	if err := d.pairs.Check(req.Code); err != nil {
+	if err := d.pairs.Check(req.Code, sender(r)); err != nil {
 		status := http.StatusBadRequest
 		code := err.Error()
 		switch {

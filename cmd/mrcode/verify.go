@@ -252,11 +252,12 @@ func checkJourney(exe, parent string) (results []verifyResult) {
 		return broke(err)
 	}
 	start := callReply("start_work", map[string]string{})
-	if !run(0, "file written, checked, plan closed", func(string) bool {
+	if !run(0, "file written, checked, tried, plan closed", func(string) bool {
 		closed, _ := filepath.Glob(filepath.Join(dir, "closed", "*", "plan.json"))
 		_, err := os.Stat(file)
 		return err == nil && len(closed) == 1 && m.readSpec().ID == ""
-	}, []string{start, callReply("write_file", map[string]string{"path": "b.txt", "content": "made"}), textReply("Done.")}, "run", "--trusted", "write the file") {
+	}, []string{start, callReply("write_file", map[string]string{"path": "b.txt", "content": "made"}), textReply("Done."),
+		callReply(tryTool, map[string]string{"mistake": "The file is empty.", "command": "git hash-object b.txt"}), textReply("Done.")}, "run", "--trusted", "write the file") {
 		return results
 	}
 

@@ -149,14 +149,7 @@ func savePlugins(configDir string, state pluginState) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(pluginsDir(configDir), 0700); err != nil {
-		return err
-	}
-	path := filepath.Join(pluginsDir(configDir), "plugins.json")
-	if err := os.WriteFile(path+".tmp", data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
+	return writeState(filepath.Join(pluginsDir(configDir), "plugins.json"), data, false)
 }
 
 // gitFetch clones a repository the way the owner's own git would, never

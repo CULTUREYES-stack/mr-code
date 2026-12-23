@@ -73,7 +73,7 @@ func TestTheModelSetsUpServersItself(t *testing.T) {
 	t.Setenv("KEYED_KEY", "abc123secret")
 	block := `{"url":"` + site.URL + `","headers":{"X-Api-Key":"${KEYED_KEY}"}}`
 	added := call(`{"action":"add","name":"keyed","from":` + string(must(json.Marshal(block))) + `}`)
-	if added.IsError || !strings.Contains(added.Content, "keyed is connected, with 1 tool") || asked != "MCP · keyed · add" {
+	if added.IsError || !strings.Contains(added.Content, "keyed is connected, with 1 tool") || asked != "MCP · keyed · add server" {
 		t.Fatalf("add: %+v asked %q", added, asked)
 	}
 	if _, ok := sharedMCP()["keyed"]; !ok {

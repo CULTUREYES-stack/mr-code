@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -309,11 +310,31 @@ func (m *model) handleSchedule(text string) {
 			show("Schedules", "Removed "+id+": "+s.Task)
 			return
 		}
+		// The system may still start one whose line here is gone.
+		if scheduleID.MatchString(id) {
+			home, _ := os.UserHomeDir()
+			w, _, _ := parseWhen("hourly x")
+			if entry, err := entryFor(runtime.GOOS, home, schedule{ID: id}, w, stableBinary(), "", scheduleLog(id)); err == nil {
+				removed := false
+				for _, command := range entry.unregister {
+					removed = runScheduler(command) == nil || removed
+				}
+				for file := range entry.files {
+					removed = os.Remove(file) == nil || removed
+				}
+				if removed {
+					show("Schedules", "Removed "+id+" from this computer's own timers; it was not in the list any more.")
+					return
+				}
+			}
+		}
 		show("Schedules", "No schedule "+id+". /schedule lists them.")
 	default:
 		show("Schedules", "/schedule lists them; /schedule add daily 09:00 <task>; /schedule remove <id>.")
 	}
 }
+
+var scheduleID = regexp.MustCompile(`^[0-9a-f]{8}$`)
 
 // lastRun says when a schedule last ran and the last thing it said.
 func lastRun(id string) string {

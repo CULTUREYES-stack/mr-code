@@ -398,7 +398,7 @@ func (p *Project) languageServer(ctx context.Context, args []string, wait bool) 
 			go func() {
 				ctx, cancel := lspTime(context.Background())
 				defer cancel()
-				client, err := newLSPClient(ctx, args, p.Root, p.Trusted != nil && p.Trusted())
+				client, err := newLSPClient(ctx, args, p.Root, p.opened())
 				languageServers.Lock()
 				defer languageServers.Unlock()
 				delete(languageServers.starting, key)
@@ -412,7 +412,7 @@ func (p *Project) languageServer(ctx context.Context, args []string, wait bool) 
 		}
 		return nil, nil
 	}
-	client, err := newLSPClient(ctx, args, p.Root, p.Trusted != nil && p.Trusted())
+	client, err := newLSPClient(ctx, args, p.Root, p.opened())
 	if err != nil {
 		return nil, err
 	}

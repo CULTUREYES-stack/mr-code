@@ -204,6 +204,15 @@ func TestCheckBlockOpenedOnTheCheckLine(t *testing.T) {
 
 // A check written as one command whose quote spans lines is read to the
 // closing quote; a quote that never closes fails validation.
+// "check: |" with the script set in under it is how YAML writes one.
+func TestCheckAsAnIndentedBlock(t *testing.T) {
+	s := Parse("# p\n\n- [ ] **1** build\n      touches: a.ts\n      check: |\n        set -eu\n        cat > b.ts <<'EOF'\n        const x = {\n          a: 1,\n        };\n        EOF\n\n        test -f b.ts\n      scope: the file\n- [ ] **2** next\n      check: true\n")
+	want := "set -eu\ncat > b.ts <<'EOF'\nconst x = {\n  a: 1,\n};\nEOF\n\ntest -f b.ts"
+	if len(s.Tasks) != 2 || s.Tasks[0].Check != want || s.Tasks[0].Scope != "the file" || s.Tasks[1].Check != "true" {
+		t.Fatalf("%+v", s.Tasks)
+	}
+}
+
 func TestCheckWithAQuoteOverSeveralLines(t *testing.T) {
 	plan := "# p\n\n- [ ] **1** count\n      touches: wc.py\n      check: sh -e -c '\nprintf \"a b\\n\" > /tmp/in\n[ \"$(python3 wc.py /tmp/in)\" = \"2\" ]\n'\n- [ ] **2** next\n      check: true\n"
 	s := Parse(plan)

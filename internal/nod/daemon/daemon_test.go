@@ -414,7 +414,7 @@ func TestWSInitialSnapshotAndBridgeUpdates(t *testing.T) {
 	bridge.send(map[string]any{"type": "blocks", "blocks": []map[string]any{
 		{"kind": "user", "title": "You", "body": "Create hello.txt"},
 		{"kind": "assistant", "title": "Mr. Code", "body": "Working on it", "streaming": true},
-		{"kind": "tool", "title": "Write file", "body": "hello.txt", "toolState": "running", "clock": "done at 14:32", "detail": "$ go test", "group": "Activity · 1 change", "groupSize": 1},
+		{"kind": "tool", "title": "Write file", "body": "hello.txt", "toolState": "running", "clock": "done at 14:32", "detail": "$ go test", "group": "Activity · 1 change", "groupSize": 1, "fold": "Is this safe?"},
 	}})
 	snap = phone.waitFor("blocks applied", 3*time.Second, func(s Snapshot) bool {
 		return len(s.Blocks) == 3
@@ -424,7 +424,7 @@ func TestWSInitialSnapshotAndBridgeUpdates(t *testing.T) {
 	}
 	// Every field the window sends reaches the phone: the time, what a step
 	// did, and the fold the terminal shows.
-	if b := snap.Blocks[2]; b.Clock != "done at 14:32" || b.Detail != "$ go test" || b.Group != "Activity · 1 change" || b.GroupSize != 1 {
+	if b := snap.Blocks[2]; b.Clock != "done at 14:32" || b.Detail != "$ go test" || b.Group != "Activity · 1 change" || b.GroupSize != 1 || b.Fold != "Is this safe?" {
 		t.Fatalf("tool block lost fields: %+v", b)
 	}
 	if snap.Blocks[2].Kind != "tool" || snap.Blocks[2].ToolState != "running" || snap.Blocks[2].Title != "Write file" {

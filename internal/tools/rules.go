@@ -117,10 +117,40 @@ func inSkippedDir(rel string) bool {
 	return false
 }
 
-// OwnersFile is a file only the owner changes: a rules file, or the
-// project's .mrcodeignore, which decides what stays private.
+// OwnersFile is a file only the owner changes: a rules file, the project's
+// .mrcodeignore, which decides what stays private, or its .mcp.json, which
+// decides what starts on their computer.
 func OwnersFile(path string) bool {
-	return IsRulesFile(path) || strings.EqualFold(filepath.ToSlash(filepath.Clean(path)), IgnoreFile)
+	return IsRulesFile(path) || strings.EqualFold(filepath.ToSlash(filepath.Clean(path)), IgnoreFile) || strings.EqualFold(filepath.Base(path), ".mcp.json")
+}
+
+// closedToCommands are the files at the root and below that a command reads
+// but never writes: the edit tool changes them, with the owner's yes.
+func closedToCommands(root string) []string {
+	return append(RulesFiles(root), IgnoreFile, ".mcp.json")
+}
+
+// OwnersGuard is a file that holds what the owner allows: their hooks,
+// .mrcodeignore, and Mr. Code's own rules, levels and settings. Changing one
+// is always theirs to approve, trusted included.
+func OwnersGuard(path string) bool {
+	path = strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
+	if strings.HasPrefix(path, ".mrcode/hooks/") || strings.Contains(path, "/.mrcode/hooks/") || filepath.Base(path) == IgnoreFile {
+		return true
+	}
+	config, err := os.UserConfigDir()
+	if err != nil || !filepath.IsAbs(path) {
+		return false
+	}
+	for _, home := range []string{config, resolvedPath(config)} {
+		if within(strings.ToLower(filepath.Join(home, "mrcode")), path) {
+			switch filepath.Base(path) {
+			case "rules.json", "settings.json", "permission", "trusted", "hooks.trusted", "found-keys", "keys-left", "leaks-left", "keys-in-builds":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // The project's record is the end of its root MRCODE.md, between these two

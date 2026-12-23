@@ -404,3 +404,65 @@ func TestOlderProofDoesNotHold(t *testing.T) {
 		t.Fatalf("an older final proof still holds: %s", board.Summary())
 	}
 }
+
+// A test can stop proving anything while its assertions stay in the file.
+func TestATestThatNoLongerProvesIsSeen(t *testing.T) {
+	goTest := "package x\n\nfunc TestAdd(t *testing.T) {\n\tfor _, c := range []struct{ a, b, w int }{\n\t\t{1, 2, 3},\n\t\t{-1, -2, -3},\n\t} {\n\t\tif add(c.a, c.b) != c.w {\n\t\t\tt.Fatal(c)\n\t\t}\n\t}\n}\n"
+	py := "import pytest\n@pytest.mark.parametrize('a,w', [\n    (1, 2),\n    (-1, 0),\n])\ndef test_inc(a, w):\n    assert inc(a) == w\n"
+	js := "test('adds', () => {\n  expect(add(1, 2)).toBe(3)\n})\n"
+	cut := func(s, old, with string) string {
+		if !strings.Contains(s, old) {
+			t.Fatalf("%q is not in the sample", old)
+		}
+		return strings.Replace(s, old, with, 1)
+	}
+	for name, c := range map[string]struct{ file, before, after, want string }{
+		"go build line":     {"x_test.go", goTest, "//go:build ignore\n\n" + goTest, "no longer runs"},
+		"go early return":   {"x_test.go", goTest, cut(goTest, "\tfor _", "\treturn\n\tfor _"), "no longer runs"},
+		"go case":           {"x_test.go", goTest, cut(goTest, "\t\t{-1, -2, -3},\n", ""), "case removed"},
+		"go case hidden":    {"x_test.go", goTest, cut(goTest, "\t\t{-1", "\t\t// {-1"), "case removed"},
+		"python case":       {"test_x.py", py, cut(py, "    (-1, 0),\n", ""), "case removed"},
+		"python return":     {"test_x.py", py, cut(py, "    assert", "    return\n    assert"), "no longer runs"},
+		"js never":          {"x.test.js", js, cut(js, "  expect(add(1, 2)).toBe(3)\n", "  if (false) {\n    expect(add(1, 2)).toBe(3)\n  }\n"), "no longer runs"},
+		"kotlin":            {"src/test/kotlin/XTest.kt", "@Test fun adds() {\n  assertEquals(3, add(1,2))\n}\n", "@Test fun adds() {\n}\n", "assertion removed"},
+		"kotlin words":      {"src/test/kotlin/XTest.kt", "@Test\nfun `adds two`() {\n  assertEquals(3, add(1,2))\n}\n", "", "test removed"},
+		"swift":             {"Tests/XTests.swift", "func testAdd() {\n  XCTAssertEqual(add(1,2), 3)\n}\n", "func testAdd() {\n}\n", "assertion removed"},
+		"php":               {"tests/XTest.php", "<?php\nfunction testAdd() {\n  $this->assertEquals(3, add(1,2));\n}\n", "<?php\nfunction testAdd() {\n}\n", "assertion removed"},
+		"php method":        {"tests/XTest.php", "<?php\nclass X {\n  public function testAdd(): void {\n    $this->assertEquals(3, add(1,2));\n  }\n}\n", "<?php\nclass X {\n}\n", "test removed"},
+		"dart":              {"test/x_test.dart", "test('adds', () {\n  expect(add(1,2), 3);\n});\n", "test('adds', () {\n});\n", "assertion removed"},
+		"c#":                {"Tests/XTests.cs", "[Fact]\npublic void Adds() {\n  Assert.Equal(3, Add(1,2));\n}\n", "[Fact]\npublic void Adds() {\n}\n", "assertion removed"},
+		"c# skipped":        {"Tests/XTests.cs", "[Fact]\npublic void Adds() {\n  Assert.Equal(3, Add(1,2));\n}\n", "[Fact(Skip = \"later\")]\npublic void Adds() {\n  Assert.Equal(3, Add(1,2));\n}\n", "skip added"},
+		"expected result":   {"testdata/want.txt", "3\n", "999\n", "expected result changed"},
+		"new case":          {"x_test.go", goTest, cut(goTest, "\t\t{1, 2, 3},\n", "\t\t{1, 2, 3},\n\t\t{4, 5, 9},\n"), ""},
+		"cases in order":    {"x_test.go", goTest, cut(cut(goTest, "\t\t{1, 2, 3},\n", ""), "-3},\n", "-3},\n\t\t{1, 2, 3},\n"), ""},
+		"return at the end": {"x_test.go", goTest, cut(goTest, "\t}\n}\n", "\t}\n\treturn\n}\n"), ""},
+		"new expected file": {"testdata/want.txt", "", "3\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, root := workerModel(t, oneNote)
+			put := func(text string) testCensus {
+				path := filepath.Join(root, filepath.FromSlash(c.file))
+				_ = os.MkdirAll(filepath.Dir(path), 0o755)
+				_ = os.Remove(path)
+				if text != "" {
+					if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				census, err := m.takeCensus(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return census
+			}
+			before, after := put(c.before), put(c.after)
+			got := strings.Join(weakenedSince(before, after), "\n")
+			if c.want == "" && got != "" || !strings.Contains(got, c.want) {
+				t.Errorf("want %q, found %q", c.want, got)
+			}
+			if before.Version = 0; strings.Contains(strings.Join(weakenedSince(before, after), "\n"), "no longer") {
+				t.Error("tests counted by an older version are not compared on what it did not count")
+			}
+		})
+	}
+}

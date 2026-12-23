@@ -34,9 +34,15 @@ type Project struct {
 	SandboxImage string
 	// Trusted reports the owner's trusted level: commands then run outside
 	// the sandbox.
-	Trusted        func() bool
+	Trusted func() bool
+	// KeepSandbox reports that the owner keeps commands in the sandbox at
+	// trusted too.
+	KeepSandbox    func() bool
 	ApproveCommand func(context.Context, string, string) (bool, error)
 	BeforeHook     func(context.Context, string) (bool, string)
+	// Never reports a command the owner never allows, for the steps that ask
+	// for no approval: reading with git, and a line typed into a shell.
+	Never          func(command string) bool
 	AfterHook      func(context.Context, string, string)
 	SandboxEnabled bool
 	AskOwner       func(ctx context.Context, question string, options []string) (string, error)
@@ -144,6 +150,7 @@ func (p *Project) Tools() []agent.Tool {
 		p.gitTool(),
 		agent.Tool(p.freshStartTool()),
 		p.askSecretTool(),
+		p.saveKeyTool(),
 		p.lookTool(),
 		p.browserTool(),
 		p.computerTool(),
@@ -351,7 +358,8 @@ func ProtectedName(path string) bool { return isSecret(path) }
 // Best-effort: the sandbox is the real boundary; this catches direct references.
 func commandSecretRef(root, command string) (string, bool) {
 	seps := " \t\n|&;()<>"
-	fields := strings.FieldsFunc(command, func(r rune) bool { return strings.ContainsRune(seps, r) })
+	fields := strings.FieldsFunc(withoutNamesOnly(root, command), func(r rune) bool { return strings.ContainsRune(seps, r) })
+	moves := slices.Contains(fields, "cd") || slices.Contains(fields, "pushd")
 	for _, f := range fields {
 		tok := strings.Trim(f, "\"'`")
 		if tok == "" {
@@ -391,8 +399,90 @@ func commandSecretRef(root, command string) (string, bool) {
 		if filepath.Ext(base) == "" && !secretExact[strings.ToLower(base)] && !strings.HasPrefix(strings.ToLower(base), ".env") {
 			continue
 		}
+		if secretExt[strings.ToLower(filepath.Ext(base))] && !moves && !strings.ContainsAny(tok, `/\~`) {
+			// process.env.KEY, item.key and jq's .key are code: with no such
+			// file here they name none.
+			if _, err := os.Lstat(filepath.Join(root, tok)); err != nil {
+				continue
+			}
+		}
 		if isSecret(tok) {
 			return strings.ToLower(base), true
+		}
+	}
+	return "", false
+}
+
+// namesOnly are programs that never print what is in a file they are given.
+var namesOnly = map[string]bool{"ls": true, "test": true, "[": true, "[[": true, "stat": true, "touch": true, "echo": true}
+
+var commandBreak = regexp.MustCompile(`&&|\|\||[;|&\n]`)
+
+// withoutNamesOnly leaves out the parts of a command that name a protected
+// file without reading it: [ -f .env ], ls .env, and a new .env made from the
+// project's own template. A part with quotes, $ or a redirection is kept, so
+// nothing hides in one.
+func withoutNamesOnly(root, command string) string {
+	// Copying the template over a filled .env would lose its keys, and /undo
+	// keeps no key file: only a .env that is not there yet is made.
+	fresh := func(words []string) bool {
+		target := words[len(words)-1]
+		if slices.Contains(words, "-n") && !slices.Contains(words, "-f") {
+			return true
+		}
+		if strings.HasPrefix(target, "~") || slices.Contains(strings.Fields(command), "cd") || slices.Contains(strings.Fields(command), "pushd") {
+			return false
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(root, target)
+		}
+		_, err := os.Lstat(target)
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	var kept []string
+	for _, part := range commandBreak.Split(command, -1) {
+		words := strings.Fields(part)
+		if len(words) > 0 && !strings.ContainsAny(part, "\"'`$<>\\(){}") {
+			if namesOnly[words[0]] || len(words) > 2 && words[0] == "git" && words[1] == "check-ignore" {
+				continue
+			}
+			if n := len(words); words[0] == "cp" && n >= 3 && envTemplate[strings.ToLower(filepath.Base(words[n-2]))] && !slices.ContainsFunc(words[1:n-2], func(w string) bool { return !strings.HasPrefix(w, "-") }) && fresh(words) {
+				continue
+			}
+		}
+		kept = append(kept, part)
+	}
+	return strings.Join(kept, "\n")
+}
+
+// commandPrivateRef reports a command that names a file .mrcodeignore hides.
+// shortcut: a name built while it runs is not seen; the sandbox closes those, and trusted has none.
+func (p *Project) commandPrivateRef(command string) (string, bool) {
+	rules := ignoreRules(p.Root)
+	if len(rules) == 0 {
+		return "", false
+	}
+	for _, word := range strings.FieldsFunc(command, func(r rune) bool { return strings.ContainsRune(" \t\n|&;()<>\"'`=", r) }) {
+		quoted := strings.Contains(command, `"`+word) || strings.Contains(command, "'"+word)
+		if !filepath.IsAbs(word) {
+			word = filepath.Join(p.Root, word)
+		}
+		named := []string{filepath.Clean(word)}
+		if strings.ContainsAny(word, "*?[") && !quoted {
+			// The shell puts the files a wildcard matches in its place.
+			named, _ = filepath.Glob(word)
+		}
+		for _, name := range named {
+			rel, err := filepath.Rel(p.Root, name)
+			if err != nil || !filepath.IsLocal(rel) || rel == "." {
+				continue
+			}
+			if _, err := os.Lstat(name); err != nil {
+				continue
+			}
+			if ignoredBy(rules, rel) || isDir(name) && ignoredBy(rules, filepath.Join(rel, "x")) {
+				return filepath.ToSlash(rel), true
+			}
 		}
 	}
 	return "", false
@@ -748,6 +838,11 @@ type outsideKey struct{}
 // It is asked below trusted until the owner's own rule covers it.
 const OutsideSandboxAction = "Run outside the sandbox"
 
+// opened reports that programs run outside the sandbox, as the owner's do.
+func (p *Project) opened() bool {
+	return p.Trusted != nil && p.Trusted() && (p.KeepSandbox == nil || !p.KeepSandbox())
+}
+
 // OutsideSandboxLine is on the card of every step that runs with the owner's
 // whole account: below trusted, its first yes is the owner's own.
 const OutsideSandboxLine = "Outside the sandbox: it can read, change and send anything your account can"
@@ -793,6 +888,12 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	if ref, blocked := commandSecretRef(p.Root, command); blocked && !IsOwnerCommand(ctx) {
 		return agent.ToolResult{Content: "blocked: command references protected file (" + ref + ")", IsError: true}, nil
 	}
+	if !IsOwnerCommand(ctx) {
+		if refused := p.commitRefusal(command); refused != "" {
+			return agent.ToolResult{Content: refused, IsError: true, Execution: &provider.Execution{Command: command, Status: "not run"}}, nil
+		}
+		p.secrets.learnEnv(p.Root)
+	}
 	planCheck, _ := ctx.Value(planCheckKey{}).(bool)
 	background, _ := ctx.Value(backgroundKey{}).(bool)
 	if strict, _ := ctx.Value(proofCommandKey{}).(bool); background && (strict || planCheck) {
@@ -805,8 +906,13 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	reason, outside := ctx.Value(outsideKey{}).(string)
 	// Trusted: the owner opened everything, so commands run as their own do.
 	// A container the owner named stays theirs.
-	if !outside && p.SandboxImage == "" && p.Trusted != nil && p.Trusted() && sandboxHere("") != SandboxNone {
+	if !outside && p.SandboxImage == "" && p.opened() && sandboxHere("") != SandboxNone {
 		outside, reason = true, "the owner set this project to trusted"
+	}
+	// The sandbox keeps private files shut by itself; outside it, and on a
+	// system without one, their names do.
+	if ref, private := p.commandPrivateRef(command); private && (outside || sandboxHere(p.SandboxImage) == SandboxNone) && !IsOwnerCommand(ctx) {
+		return agent.ToolResult{Content: "blocked: the owner keeps " + ref + " private (" + IgnoreFile + ")", IsError: true}, nil
 	}
 	// free runs as the owner's own programs do: typed by them, or taken
 	// outside the sandbox with their yes.
@@ -836,6 +942,10 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 			if len(ignoreRules(p.Root)) > 0 {
 				reach += "\nNo sandbox: this command could read the files " + IgnoreFile + " keeps private"
 			}
+		}
+		open := outside || network || sandboxHere(p.SandboxImage) == SandboxNone
+		if uses := p.secrets.usedBy(p.Root, command, open); len(uses) > 0 {
+			reach += "\n" + UsesKeyLine + strings.Join(uses, ", ")
 		}
 		if len(folders) > 0 {
 			reach = OutsideLine + strings.Join(folders, ", ") + "\n" + reach
@@ -905,16 +1015,18 @@ fi`
 	}
 	if !posix {
 		shell := WindowsShell()
-		script := command + "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
+		script := command + "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; if ($Error.Count -and $Error[0].FullyQualifiedErrorId -eq 'CommandNotFoundException') { exit 127 }; exit 1 }"
+		// A program that is not there ends as it does in sh: 127, not a failure.
+		const notThere = "trap [System.Management.Automation.CommandNotFoundException] { [Console]::Error.WriteLine($_.Exception.Message); exit 127 }\n"
 		if strict && shell == "pwsh" {
 			// PowerShell 7 stops on a failing native command anywhere in the
 			// check, so chains (a && b) and pipelines are judged whole.
-			script = "$ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true\n" + command + "\nif (-not $?) { exit 1 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }"
+			script = notThere + "$ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true\n" + command + "\nif (-not $?) { exit 1 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }"
 		} else if strict {
 			// Windows PowerShell 5 cannot reliably propagate native failures
 			// from intermediate pipeline stages. Require a single command.
 			encodedCheck := strings.ReplaceAll(command, "'", "''")
-			script = "$ErrorActionPreference = 'Stop'; $check = '" + encodedCheck + "'; $tokens = $null; $parseErrors = $null; " +
+			script = notThere + "$ErrorActionPreference = 'Stop'; $check = '" + encodedCheck + "'; $tokens = $null; $parseErrors = $null; " +
 				"$ast = [System.Management.Automation.Language.Parser]::ParseInput($check,[ref]$tokens,[ref]$parseErrors); " +
 				"if ($parseErrors.Count -or $ast.EndBlock.Statements.Count -ne 1 -or $ast.EndBlock.Statements[0] -isnot [System.Management.Automation.Language.PipelineAst] -or $ast.EndBlock.Statements[0].PipelineElements.Count -ne 1) { Write-Error 'Use one command or a test script that exits on failure'; exit 1 }; " +
 				"& ([scriptblock]::Create($check)); if (-not $?) { exit 1 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }"
@@ -938,7 +1050,7 @@ fi`
 		})
 	}
 	// Keys the owner typed for this session reach only what runs here.
-	held := p.secrets.env()
+	held := p.secrets.env(command)
 	cmd.Env = append(cmd.Env, held...)
 	if !free && sandboxHere(p.SandboxImage) != SandboxNone {
 		cmd.Env = sandboxEnv(cmd.Env, network)
@@ -949,7 +1061,8 @@ fi`
 	// terminal.
 	mode, container := SandboxNone, ""
 	if !free {
-		mode, container = sandbox(cmd, p.Root, p.SandboxImage, network, folders...)
+		root, open := p.sandboxFolders(ctx, folders)
+		mode, container = sandbox(cmd, root, p.SandboxImage, network, open...)
 	}
 	if p.SandboxImage != "" && mode != SandboxContainer && !free {
 		return agent.ToolResult{}, errors.New("requested container is unavailable; check Docker and the sandbox configuration")
@@ -980,8 +1093,9 @@ fi`
 	var output limitedBuffer
 	output.max = Limits.CommandKB << 10
 	if p.OnCommandOutput != nil {
-		output.onWrite = func(text string) { p.OnCommandOutput(p.secrets.hide(text)) }
+		output.onWrite = func(text string) { p.OnCommandOutput(p.secrets.hideOutput(text)) }
 	}
+	startedAt := time.Now()
 	stopWhole(cmd)
 	cmd.WaitDelay = 250 * time.Millisecond
 	tail := &tailBuffer{max: Limits.CommandKB << 10}
@@ -1020,8 +1134,13 @@ fi`
 	}
 	var lost error
 	runErr := run()
+	var tookBack, ignored []string
 	if start != nil && !errors.Is(runErr, errDetached) {
 		lost = p.keepStep(context.WithoutCancel(ctx), label, start.before, start.modes, start.unheld)
+		if lost == nil {
+			tookBack = p.takeBackKeys(context.WithoutCancel(ctx), start, startedAt.Add(-time.Second))
+		}
+		ignored = p.ignoredChanged(context.WithoutCancel(ctx), start.before)
 	}
 	if errors.Is(runErr, errDetached) {
 		kept = true
@@ -1030,7 +1149,7 @@ fi`
 		if errors.Is(runErr, errMovedLong) {
 			result.Content += "\nMr. Code moved it there because it ran past a minute: it is still running, so do not start it again. To wait for its result, use shell_output with its id and wait_seconds."
 		}
-		if so := strings.TrimSpace(p.secrets.hide(tail.String())); so != "" {
+		if so := strings.TrimSpace(p.secrets.hideOutput(tail.String())); so != "" {
 			result.Content += "\nIts output so far:\n" + so
 		}
 		if lost != nil {
@@ -1043,7 +1162,19 @@ fi`
 		blockedHooks = append(blockedHooks, guard.check()...)
 	}
 	evidence := &provider.Execution{Command: command, Status: "passed"}
-	result := agent.ToolResult{Content: p.secrets.hide(keptOutput(&output, tail)), Execution: evidence}
+	result := agent.ToolResult{Content: p.secrets.hideOutput(keptOutput(&output, tail)), Execution: evidence}
+	if len(tookBack) > 0 {
+		result.Content += "\n\n[Mr. Code] This command wrote a key into a file, so each such file is back as it was before the command: " + strings.Join(tookBack, ", ") + ". Whatever else changed there meanwhile is gone too; /undo brings it back. " + keepKeyAdvice
+	}
+	if len(ignored) > 0 {
+		shown := ignored[:min(len(ignored), 5)]
+		result.Content += fmt.Sprintf("\n\n[Mr. Code] This command changed %d file(s) that git ignores: %s. No diff shows them. If the work did not ask for it, put them back; /undo can.", len(ignored), strings.Join(shown, ", "))
+	}
+	if !IsOwnerCommand(ctx) {
+		if stray := p.StrayKeys(startedAt.Add(-time.Second)); len(stray) > 0 {
+			result.Content += "\n\n[Mr. Code] This command left a key where it does not belong: " + strings.Join(stray, ", ") + ". Take it out now, and change what put it there. " + keepKeyAdvice
+		}
+	}
 	// A command that succeeds quietly must say so. An empty result leaves the
 	// model to fill the silence, and it invents an error that never happened.
 	if runErr == nil && strings.TrimSpace(result.Content) == "" {
@@ -1107,6 +1238,8 @@ fi`
 	return result, nil
 }
 
+var addressPassword = regexp.MustCompile(`://[^/\s:@]*:[^/\s@]+@`)
+
 // CommandEnv removes credential-bearing environment variables from model-controlled child processes. Matching is on the name.
 func CommandEnv(env []string) []string {
 	secret := func(name string) bool {
@@ -1120,12 +1253,13 @@ func CommandEnv(env []string) []string {
 				return true
 			}
 		}
-		return u == "GITHUB_TOKEN" || u == "GH_TOKEN" || u == "AWS_SESSION_TOKEN" || u == "NPM_TOKEN" || u == "DOCKER_PASSWORD"
+		return strings.HasSuffix(u, "_KEY") || strings.HasSuffix(u, "_PWD") || strings.Contains(u, "PASSWD") || strings.Contains(u, "PASSPHRASE")
 	}
 	out := make([]string, 0, len(env))
 	for _, e := range env {
-		name, _, _ := strings.Cut(e, "=")
-		if !secret(name) {
+		name, value, _ := strings.Cut(e, "=")
+		// An address with a password in it (DATABASE_URL) is a key too.
+		if !secret(name) && !addressPassword.MatchString(value) {
 			out = append(out, e)
 		}
 	}

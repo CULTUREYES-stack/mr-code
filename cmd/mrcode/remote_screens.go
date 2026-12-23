@@ -67,6 +67,9 @@ func (m *model) remoteScreen() (any, *remoteAsk) {
 		if why := strings.TrimSpace(card.Why + "\n" + card.Changes); why != "" {
 			text = append(text, "**What changed, and why**\n\n"+why)
 		}
+		if card.Unread != "" {
+			text = append(text, "**Not read by**\n\n"+card.Unread)
+		}
 		if card.Replaces != "" {
 			text = append(text, "**Replaces the open plan:** "+card.Replaces)
 		}
@@ -184,11 +187,40 @@ func (m *model) remoteScreen() (any, *remoteAsk) {
 	return nil, nil
 }
 
+// remoteRowNamed is where the row the phone showed at row, under label, is now;
+// "" when it is gone or cannot be told from another.
+func (m *model) remoteRowNamed(row, label string) string {
+	_, ask := m.remoteScreen()
+	if ask == nil {
+		return ""
+	}
+	if n, err := strconv.Atoi(row); err == nil && n >= 0 && n < len(ask.Rows) && ask.Rows[n].Label == label {
+		return row
+	}
+	found := ""
+	for i, r := range ask.Rows {
+		if r.Label == label {
+			if found != "" {
+				return ""
+			}
+			found = strconv.Itoa(i)
+		}
+	}
+	return found
+}
+
 // remoteAnswerScreen applies the phone's answer to the open screen through
 // the terminal's own keys: pick:N chooses row N, text:… is what was typed,
 // key:… a key, tab:N a tab of the info card.
 func (m *model) remoteAnswerScreen(value string) tea.Cmd {
 	kind, arg, _ := strings.Cut(value, ":")
+	if row, label, named := strings.Cut(arg, ":"); kind == "pick" && named {
+		// The list may have moved since the phone drew it: the row tapped is
+		// the one with that name, or none.
+		if arg = m.remoteRowNamed(row, label); arg == "" {
+			return nil
+		}
+	}
 	press := func(k tea.KeyMsg) tea.Cmd {
 		_, cmd := m.Update(k)
 		return cmd

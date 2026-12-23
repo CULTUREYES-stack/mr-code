@@ -6,8 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -25,6 +28,16 @@ type heldSecrets struct {
 	// says one was found since the model was last told how they work.
 	found map[string]bool
 	fresh bool
+	// private are the keys in the project's environment files, by their own
+	// names; inFiles are found keys its other files already hold.
+	private map[string]string
+	inFiles map[string]bool
+	// settings are the environment files' other values. Any may be a login
+	// no name gives away, so what a command prints shows them by name.
+	settings map[string]string
+	// shown remembers texts already read for keys, as of shownAt.
+	shown   map[string]string
+	shownAt string
 }
 
 // HideFoundKeys: a key found in a file or in output reaches the model, the
@@ -34,7 +47,7 @@ var HideFoundKeys = true
 
 // foundKey matches keys by the shapes their services give them, and the
 // value of a secret-named setting (API_KEY=..., "password": "...").
-// shortcut: known shapes only; a key of another shape stays as it is, add its shape here.
+// shortcut: known shapes only; a key of another shape stays as it is, add its shape in key_guard.go.
 var foundKey = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----` +
 	`|\b(?:sk-(?:proj-|ant-[a-z0-9]+-|or-v1-)?[A-Za-z0-9_\-]{20,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{20,}` +
 	`|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_\-]{20,}|xox[abposr]-[A-Za-z0-9\-]{10,}` +
@@ -67,16 +80,59 @@ func (h *heldSecrets) set(name, value string) {
 	h.values[name] = value
 }
 
-// env is every held key as NAME=value, in a steady order.
-func (h *heldSecrets) env() []string {
+// env is what a command gets as NAME=value, in a steady order: every key the
+// owner typed, and a found one only when the command names it, so using one
+// always shows in the command the owner is asked about.
+func (h *heldSecrets) env(command string) []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var out []string
 	for name, value := range h.values {
-		out = append(out, name+"="+value)
+		if !h.found[name] || strings.Contains(command, name) {
+			out = append(out, name+"="+value)
+		}
 	}
 	sort.Strings(out)
 	return out
+}
+
+// UsesKeyLine is the approval line of a command that can use a key found in
+// the project: the names it calls, or the files that hold one.
+const UsesKeyLine = "Uses a key from your files: "
+
+// usedBy lists the found keys a command names and, when it can reach the
+// network, the project files it names that hold a key.
+// shortcut: files are looked up from the project's folder, by the words of the command; one a script opens by itself is not seen.
+func (h *heldSecrets) usedBy(root, command string, network bool) (uses []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for name := range h.found {
+		if strings.Contains(command, name) {
+			uses = append(uses, name)
+		}
+	}
+	sort.Strings(uses)
+	if !network || !HideFoundKeys {
+		return uses
+	}
+	for _, word := range strings.FieldsFunc(command, func(r rune) bool { return strings.ContainsRune(" \t\r\n'\"`=;|&<>()@,", r) }) {
+		path := word
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(root, path)
+		}
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 || slices.Contains(uses, word) {
+			continue
+		}
+		data, _ := os.ReadFile(path)
+		text := string(data)
+		holds := func(value string) bool { return strings.Contains(text, value) }
+		if len(shapedKeys(text)) > 0 || slices.ContainsFunc(slices.Collect(maps.Values(h.private)), holds) ||
+			slices.ContainsFunc(slices.Collect(maps.Keys(h.found)), func(name string) bool { return holds(h.values[name]) }) {
+			uses = append(uses, word)
+		}
+	}
+	return uses
 }
 
 // hide replaces every held key in a text with its name, after taking in
@@ -87,14 +143,48 @@ func (h *heldSecrets) hide(text string) string {
 	if HideFoundKeys {
 		h.find(text)
 	}
-	names := make([]string, 0, len(h.values))
-	for name := range h.values {
-		names = append(names, name)
+	type held struct{ name, value string }
+	all := make([]held, 0, len(h.values)+len(h.private))
+	for name, value := range h.values {
+		all = append(all, held{name, value})
+	}
+	if HideFoundKeys {
+		for name, value := range h.private {
+			all = append(all, held{name, value})
+		}
 	}
 	// The longest first, so a key inside another is never cut in half.
-	sort.Slice(names, func(i, j int) bool { return len(h.values[names[i]]) > len(h.values[names[j]]) })
+	sort.Slice(all, func(i, j int) bool {
+		if len(all[i].value) != len(all[j].value) {
+			return len(all[i].value) > len(all[j].value)
+		}
+		return all[i].name < all[j].name
+	})
+	for _, one := range all {
+		text = strings.ReplaceAll(text, one.value, "["+one.name+"]")
+	}
+	return text
+}
+
+// hideOutput hides what a command printed: the keys, and every other value
+// of the project's environment files.
+func (h *heldSecrets) hideOutput(text string) string {
+	text = h.hide(text)
+	if !HideFoundKeys {
+		return text
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	names := sortedNames(h.settings)
+	sort.SliceStable(names, func(i, j int) bool { return len(h.settings[names[i]]) > len(h.settings[names[j]]) })
 	for _, name := range names {
-		text = strings.ReplaceAll(text, h.values[name], "["+name+"]")
+		value := h.settings[name]
+		if everydayValue.MatchString(value) {
+			// The word alone is in every other message; only the setting is hidden.
+			text = strings.ReplaceAll(text, name+"="+value, name+"=["+name+"]")
+			continue
+		}
+		text = strings.ReplaceAll(text, value, "["+name+"]")
 	}
 	return text
 }
@@ -102,19 +192,12 @@ func (h *heldSecrets) hide(text string) string {
 // find holds each key in a text that is not held yet, by a name of its own.
 // s.mu is held.
 func (h *heldSecrets) find(text string) {
-	for _, at := range foundKey.FindAllStringSubmatchIndex(text, -1) {
-		value := text[at[0]:at[1]]
-		if at[2] >= 0 {
-			value = text[at[2]:at[3]]
-			if !secretValue(value) {
-				continue
-			}
-		}
-		if len(value) < minSecret {
-			continue
-		}
+	for _, value := range keysIn(text) {
 		held := false
 		for _, v := range h.values {
+			held = held || v == value
+		}
+		for _, v := range h.private {
 			held = held || v == value
 		}
 		if held {
@@ -197,7 +280,7 @@ func (h *heldSecrets) told() bool {
 }
 
 func (p *Project) askSecretTool() agent.Tool {
-	return tool("ask_secret", "Ask the owner for a key, a token or a password.\n- They type it in a card that shows only dots; you never see it.\n- It is set as an environment variable for the commands you run in this session, and is kept nowhere else.\n- Use this for every key: never ask for one in the chat, and never give the owner a line to paste with a key in it.\n- Never print it or write it to a file.", map[string]any{
+	return tool("ask_secret", "Ask the owner for a key, a token or a password.\n- They type it in a card that shows only dots; you never see it.\n- It is set as an environment variable for the commands you run in this session, and is kept nowhere else.\n- Use this for every key: never ask for one in the chat, and never give the owner a line to paste with a key in it.\n- Never print it or write it to a file; when the app needs it again later, keep it with save_key.", map[string]any{
 		"name": map[string]any{"type": "string", "description": "The environment variable the program reads, such as STRIPE_SECRET_KEY"},
 		"why":  map[string]any{"type": "string", "description": "One plain line for the owner: what is being connected, what the key is for, and where they find it"},
 	}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
@@ -225,7 +308,7 @@ func (p *Project) askSecretTool() agent.Tool {
 			return agent.ToolResult{Content: "What the owner typed is too short to be a key. Ask again, and say what the key looks like.", IsError: true}, nil
 		}
 		p.secrets.set(a.Name, value)
-		return agent.ToolResult{Content: "The owner typed " + a.Name + ". Commands you run in this session read it from the environment. It is not saved: a new session asks again."}, nil
+		return agent.ToolResult{Content: "The owner typed " + a.Name + ". Commands you run in this session read it from the environment. It is not saved: a new session asks again, unless save_key keeps it for the app."}, nil
 	})
 }
 
@@ -245,11 +328,27 @@ func (p *Project) guardTool(inner agent.Tool) agent.Tool {
 				return agent.ToolResult{Content: err.Error(), IsError: true}, nil
 			}
 			raw = revealed
+			p.secrets.learnEnv(p.Root)
+			var args struct{ Path, Content, New string }
+			if json.Unmarshal(raw, &args) == nil {
+				path := args.Path
+				if !filepath.IsAbs(path) {
+					path = filepath.Join(p.Root, path)
+				}
+				had, _ := os.ReadFile(path)
+				if refused := p.secrets.keyInText(args.Content+"\n"+args.New, string(had)); refused != "" {
+					return agent.ToolResult{Content: refused, IsError: true}, nil
+				}
+			}
 		}
+		before := p.secrets.foundNames()
 		result, err := inner.Call(ctx, raw)
 		result.Content = p.secrets.hide(result.Content)
+		if name := inner.Spec().Name; slices.Contains([]string{"read_file", "batch_read", "search_files", "write_file", "edit_file"}, name) && !strings.Contains(string(raw), SavedOutputs) {
+			p.secrets.sawInFiles(before)
+		}
 		if p.secrets.told() {
-			result.Content += "\n\n[Mr. Code] Keys found here are shown by name, such as [FOUND_KEY_0A1B2C3D4E5F]: neither you, the screen nor the saved chat sees them. A command reads one as $FOUND_KEY_0A1B2C3D4E5F. Written in a file, the name becomes the key again, exactly as it was."
+			result.Content += "\n\n[Mr. Code] Keys found here are shown by name, such as [FOUND_KEY_0A1B2C3D4E5F]: neither you, the screen nor the saved chat sees them. A command reads one as $FOUND_KEY_0A1B2C3D4E5F, and gets only the ones it names. Written back in the file that holds it, the name becomes the key again; it goes into no other file: save_key keeps one for the app."
 		}
 		if err != nil {
 			if text := err.Error(); p.secrets.hide(text) != text {

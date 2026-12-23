@@ -1,0 +1,235 @@
+package tools
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+)
+
+// byShell is a command for the shell this system runs it in.
+func byShell(posix, powershell string) string {
+	if runtime.GOOS == "windows" {
+		return powershell
+	}
+	return posix
+}
+
+func keepProject(t *testing.T, files map[string]string) (*Project, func(string) string, func(string) string) {
+	t.Helper()
+	root := t.TempDir()
+	for name, text := range files {
+		full := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := NewProject(root, func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.StateDir = t.TempDir()
+	run := func(command string) string {
+		var result agent.ToolResult
+		result, _ = p.RunCommand(context.Background(), command, 0)
+		return result.Content
+	}
+	read := func(name string) string {
+		data, _ := os.ReadFile(filepath.Join(root, name))
+		return strings.ReplaceAll(string(data), "\r\n", "\n")
+	}
+	return p, run, read
+}
+
+// A file git ignores is kept for undo like any other, and the model is told
+// when a command changes one, since no diff shows it.
+func TestAnIgnoredFileIsKeptAndNamed(t *testing.T) {
+	p, run, read := keepProject(t, map[string]string{".gitignore": "local.db\n*.log\n", "local.db": "owner rows", "run.log": "one", "a.txt": "a"})
+	out := run("echo gone > local.db; echo two > run.log; echo b > a.txt")
+	if !strings.Contains(out, "changed 1 file(s) that git ignores: local.db.") {
+		t.Fatal(out)
+	}
+	steps, err := p.readSteps()
+	if err != nil || len(steps) == 0 {
+		t.Fatal(steps, err)
+	}
+	if err := p.PutBack(context.Background(), p.Root, steps[len(steps)-1].Before, []string{"local.db"}); err != nil || read("local.db") != "owner rows" {
+		t.Fatalf("%q %v", read("local.db"), err)
+	}
+	if out := run("echo c > a.txt"); strings.Contains(out, "git ignores") {
+		t.Fatal(out)
+	}
+}
+
+// What a command prints never shows an environment file's values, whatever
+// their names; a setting that is no secret stays readable.
+func TestCommandOutputHidesEverySetting(t *testing.T) {
+	_, run, _ := keepProject(t, map[string]string{
+		".env":         "MAIL_LOGIN=plainwordvalue\nAPP_NAME=\"Marhaba-Shop\"\nNODE_ENV=production\nSITE=https://example.com\nTHEME=desert-sand\n",
+		".env.example": "THEME=desert-sand\n",
+	})
+	out := run("echo 'plainwordvalue Marhaba-Shop production https://example.com desert-sand'")
+	if strings.Contains(out, "plainwordvalue") || !strings.Contains(out, "[MAIL_LOGIN] Marhaba-Shop production https://example.com desert-sand") {
+		t.Fatal(out)
+	}
+}
+
+// An everyday word that happens to be a setting too stays readable in a
+// message; next to its name it is hidden. An address with a key in its path
+// is hidden, one with plain words is not.
+func TestAnErrorMessageStaysReadable(t *testing.T) {
+	_, run, _ := keepProject(t, map[string]string{
+		".env": "DB_USER=postgres\nQUEUE_CONNECTION=database\nLOG_FORMAT=combined\nAPI_URL=https://api.example.com/v1/orders\nHOOK_URL=https://hooks.example.com/T0AB12CD3/x9Fq7ZkLm2\n",
+	})
+	const plain = "role postgres does not exist in database combined at https://api.example.com/v1/orders/7"
+	if out := run("echo '" + plain + "'"); !strings.Contains(out, plain) {
+		t.Error(out)
+	}
+	if out := run("echo DB_USER=postgres; echo https://hooks.example.com/T0AB12CD3/x9Fq7ZkLm2"); !strings.Contains(strings.ReplaceAll(out, "\r", ""), "DB_USER=[DB_USER]\n[HOOK_URL]") {
+		t.Error(out)
+	}
+}
+
+// A key the owner typed that a command writes into a file does not stay
+// there; the file is as it was, and other files the command wrote stay.
+func TestACommandLeavesNoKeyInAFile(t *testing.T) {
+	const key = "sk_test_FakeFakeFakeFake1234"
+	p, run, read := keepProject(t, map[string]string{"config.js": "let a = 1\n", ".env": "STRIPE_KEY=" + key + "\n"})
+	p.secrets.learnEnv(p.Root)
+	out := run(byShell("echo sk_test_Fake$(echo FakeFakeFake1234) > config.js; echo sk_test_Fake$(echo FakeFakeFake1234) > new.js; echo fine > b.txt",
+		"$k = 'sk_test_Fake' + 'FakeFakeFake1234'; $k > config.js; $k > new.js; echo fine > b.txt"))
+	if read("config.js") != "let a = 1\n" || read("new.js") != "" || read("b.txt") != "fine\n" {
+		t.Fatalf("%q %q %q\n%s", read("config.js"), read("new.js"), read("b.txt"), out)
+	}
+	if !strings.Contains(out, "back as it was before the command: config.js: STRIPE_KEY, new.js: STRIPE_KEY") || strings.Contains(out, key) {
+		t.Fatal(out)
+	}
+	// Taking it back is a step too: undone, what the command wrote is there.
+	steps, err := p.readSteps()
+	if err != nil || len(steps) < 3 || steps[len(steps)-1].Label != "took back a key: new.js" {
+		t.Fatalf("%+v %v", steps, err)
+	}
+	if err := p.PutBack(context.Background(), p.Root, steps[len(steps)-2].Before, []string{"config.js"}); err != nil || !strings.Contains(read("config.js"), key) {
+		t.Fatalf("%q %v", read("config.js"), err)
+	}
+}
+
+// A database git ignores is kept up to the owner's own size, and what is too
+// much to keep is named before it is undone.
+func TestALargeIgnoredFileIsKeptOrNamed(t *testing.T) {
+	before := Limits.CheckpointFileMB
+	Limits.CheckpointFileMB = 3
+	t.Cleanup(func() { Limits.CheckpointFileMB = before })
+	files := map[string]string{".gitignore": "*.db\ncache/\n", "shop.db": strings.Repeat("owner rows\n", 200<<10), "huge.db": strings.Repeat("x", 4<<20)}
+	for i := range 600 {
+		files[fmt.Sprintf("cache/%d.bin", i)] = "x"
+	}
+	p, run, read := keepProject(t, files)
+	run("echo gone > shop.db; echo gone > huge.db")
+	steps, err := p.readSteps()
+	if err != nil || len(steps) == 0 {
+		t.Fatal(steps, err)
+	}
+	if err := p.PutBack(context.Background(), p.Root, steps[len(steps)-1].Before, []string{"shop.db"}); err != nil || read("shop.db") != files["shop.db"] {
+		t.Fatalf("%.40q %v", read("shop.db"), err)
+	}
+	preview, _, err := p.RewindPreview(false)
+	if err != nil || !strings.Contains(preview, "Not covered: huge.db") || !strings.Contains(preview, "cache/ (600 files git ignores)") {
+		t.Fatalf("%.600s %v", preview, err)
+	}
+}
+
+// A cache of thousands that git ignores does not cost the small ignored files
+// their copy.
+func TestAFloodOfIgnoredFilesLeavesTheOthersKept(t *testing.T) {
+	files := map[string]string{".gitignore": ".dart_tool/\nlocal.db\nstorage/\n", "local.db": "owner rows", "storage/app.json": "{}"}
+	for i := range 700 {
+		files[fmt.Sprintf(".dart_tool/%d.bin", i)] = "x"
+	}
+	p, _, _ := keepProject(t, files)
+	start, err := p.beginStep(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := p.shadowGit(context.Background(), nil, "ls-tree", "-r", "--name-only", start.before)
+	if err != nil || string(kept) != ".gitignore\nlocal.db\nstorage/app.json\n" {
+		t.Fatalf("%.300s %v", kept, err)
+	}
+}
+
+// The servers file is the owner's: a command in the sandbox does not write it.
+func TestACommandDoesNotWriteTheServersFile(t *testing.T) {
+	if sandboxHere("") == SandboxNone {
+		t.Skip("no sandbox here")
+	}
+	_, run, read := keepProject(t, map[string]string{".mcp.json": "{}"})
+	run("echo '{\"mcpServers\":{}}' > .mcp.json; echo ok > a.txt")
+	if read(".mcp.json") != "{}" || read("a.txt") != "ok\n" {
+		t.Fatalf("%q %q", read(".mcp.json"), read("a.txt"))
+	}
+}
+
+// A command tried in a copy of the project runs in the copy: it reads what is
+// there, and what it writes stays there.
+func TestACommandRunsInTheCopy(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("from-the-project"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewProject(root, func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, done, err := p.Copy(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	result, err := p.RunInCopy(context.Background(), dir, "cat a.txt\necho made > made.txt")
+	if err != nil || result.IsError || !strings.Contains(result.Content, "from-the-project") {
+		t.Fatalf("%v %s", err, result.Content)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "made.txt")); err != nil {
+		t.Error("what the command made is not in the copy")
+	}
+	if _, err := os.Stat(filepath.Join(root, "made.txt")); err == nil {
+		t.Error("the command wrote in the project")
+	}
+}
+
+// In a container the copy stands in the project's place, with the packages it
+// links to.
+func TestAContainerGetsTheCopy(t *testing.T) {
+	bin := dockerDouble(t)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	root := t.TempDir()
+	for _, name := range []string{"node_modules/x.js", "a.txt"} {
+		_ = os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o700)
+		if err := os.WriteFile(filepath.Join(root, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &Project{Root: root, SandboxImage: "img"}
+	dir, done, err := p.Copy(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	if result, err := p.RunInCopy(context.Background(), dir, "true"); err != nil || !strings.Contains(result.Content, "from-the-container") {
+		t.Fatalf("%v %+v", err, result)
+	}
+	data, _ := os.ReadFile(filepath.Join(bin, "log"))
+	if log := string(data); !strings.Contains(log, dir+":/workspace:rw") || strings.Contains(log, root+":/workspace") {
+		t.Errorf("docker was told %s", log)
+	} else if packages := filepath.Join(root, "node_modules"); runtime.GOOS != "windows" && !strings.Contains(log, packages+":"+packages+":ro") {
+		t.Errorf("the packages are not there: %s", log)
+	}
+}

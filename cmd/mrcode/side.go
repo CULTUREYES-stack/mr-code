@@ -36,7 +36,7 @@ func (m *model) passOn(text string) bool {
 		added = "\n\n[The project's message hook added]\n" + added
 	}
 	select {
-	case m.steer <- m.expandPastes(text) + added:
+	case m.steer <- m.project.Hide(m.expandPastes(text) + added):
 		m.waiting = append(m.waiting, text)
 		m.addBlock("user", waitingTitle, text)
 		return true

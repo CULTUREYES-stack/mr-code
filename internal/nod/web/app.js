@@ -106,6 +106,7 @@
     pasteKey: 'Paste the key here',
     keyGiven: 'key given',
     hide: 'Hide',
+    messageBack: 'Not sent, or no answer came back. Your message is in the box again.',
     notSent: 'Not sent. Check your connection and tap again.',
     closedThere: 'This closed in your terminal.',
     nothingMatches: 'Nothing matches.',
@@ -146,6 +147,7 @@
     pairing: false,
     // Pending phone messages: {id, text, accepted}
     pending: [],
+    backSeen: {},
     nextPendingId: 1,
     // Ask sheet
     ask: null,                // the ask currently shown (object)
@@ -161,6 +163,7 @@
     askCollapsed: {},         // cards the owner folded away to read the chat
     openTools: {},            // tool rows opened to show their output
     openGroups: {},           // folded runs of steps opened to show each step
+    openWords: {},            // long messages to or from an advisor, opened
     askAnswered: {},          // ask key -> label answered from this phone
     localNotes: [],           // transcript lines added from this phone (survive re-render)
     renderedCount: -1,        // blocks + pending + local notes shown at the last render
@@ -685,13 +688,15 @@
   }
 
   // openable makes a line a button that shows or hides what is under it; the
-  // choice is kept in open[key] while the chat updates.
-  function openable(row, under, open, key) {
+  // choice is kept in open[key] while the chat updates. brief, when given, is
+  // what shows in its place while it is closed.
+  function openable(row, under, open, key, brief) {
     row.classList.add('toolrow--openable');
     row.setAttribute('role', 'button');
     row.setAttribute('tabindex', '0');
     function apply() {
       under.hidden = !open[key];
+      if (brief) brief.hidden = !!open[key];
       row.setAttribute('aria-expanded', open[key] ? 'true' : 'false');
     }
     function flip() { open[key] = !open[key]; apply(); }
@@ -719,6 +724,23 @@
     openable(row, steps, state.openGroups, from + ':' + (first.title || ''));
     wrap.appendChild(row);
     wrap.appendChild(steps);
+    return wrap;
+  }
+
+  // foldedWordsEl is a long message to or from an advisor: who and when, and
+  // its first lines; tapping the line opens it whole, as in the terminal.
+  function foldedWordsEl(block) {
+    var title = String(block.title || '').trim();
+    var row = makeEl('div', 'toolrow toolrow--words');
+    row.appendChild(makeEl('span', 'toolrow__title', title + (block.clock ? ' · ' + block.clock : '')));
+    var first = makeEl('div', 'words__first', block.fold.replace(/\*\*|`|^#+\s+/gm, ''));
+    first.addEventListener('click', function () { row.click(); });
+    var whole = markdownEl(block.body || '');
+    var wrap = makeEl('div', 'toolblock words');
+    openable(row, whole, state.openWords, title + '|' + (block.clock || '') + '|' + block.fold, first);
+    wrap.appendChild(row);
+    wrap.appendChild(first);
+    wrap.appendChild(whole);
     return wrap;
   }
 
@@ -848,6 +870,8 @@
         i += size - 1;
       } else if (b.kind === 'tool') {
         frag.appendChild(toolRowEl(b, i + ':' + (b.title || '')));
+      } else if (b.fold) {
+        frag.appendChild(foldedWordsEl(b));
       } else if (b.kind === 'notice') {
         var n = makeEl('div', 'notice');
         var title = String(b.title || '').trim();
@@ -873,8 +897,12 @@
     }
 
     var count = blocks.length + state.pending.length + state.localNotes.length;
-    var grew = state.renderedCount >= 0 && count > state.renderedCount;
+    // A long chat keeps its number of blocks: its first one moving on is
+    // what says something new came.
+    var first = blocks.length ? [blocks[0].kind, blocks[0].title, blocks[0].clock || '', String(blocks[0].body || '').slice(0, 120)].join('|') : '';
+    var grew = state.renderedCount >= 0 && (count > state.renderedCount || first !== state.renderedFirst);
     state.renderedCount = count;
+    state.renderedFirst = first;
 
     transcriptItems.innerHTML = '';
     transcriptItems.appendChild(frag);
@@ -1006,6 +1034,27 @@
     });
   }
 
+  // What Mr. Code did not take returns to this phone's box, once.
+  function takeBack(snap) {
+    var back = snap.back;
+    if (!back || !back.text || !back.n) return;
+    // Kept by the browser, so a reload does not put it in the box again.
+    var seen = {};
+    try { seen = JSON.parse(window.localStorage.getItem('nod.back')) || {}; } catch (e) {}
+    if (state.backSeen[snap.sessionId] === back.n || seen[snap.sessionId] === back.n) return;
+    state.backSeen[snap.sessionId] = seen[snap.sessionId] = back.n;
+    try { window.localStorage.setItem('nod.back', JSON.stringify(seen)); } catch (e) {}
+    state.pending = state.pending.filter(function (p) { return p.text !== back.text; });
+    if (composerInput.value.indexOf(back.text) < 0) {
+      composerInput.value = back.text + (composerInput.value ? '\n' + composerInput.value : '');
+      autoGrow();
+    }
+  }
+
+  function forgetNotSent() {
+    state.localNotes = state.localNotes.filter(function (n) { return n.key !== 'not-sent'; });
+  }
+
   function sendMessage() {
     var text = composerInput.value.trim();
     var pic = picture;
@@ -1024,6 +1073,7 @@
     fetchJSON('POST', '/api/message', body, pic ? 60000 : 12000).then(function (res) {
       if (res.status === 200 && res.data && res.data.ok) {
         pend.accepted = true;
+        forgetNotSent();
         // The server carries it from here; the next snapshot shows its block.
         window.setTimeout(function () {
           var idx = state.pending.indexOf(pend);
@@ -1033,10 +1083,22 @@
           }
         }, 1500);
         if (state.screen === 'session') renderTranscript(state.snapshot);
-      } else if (res.status === 401) {
+        return;
+      }
+      // Nothing written here is lost: it goes back in the box to send again.
+      var at = state.pending.indexOf(pend);
+      if (at >= 0) state.pending.splice(at, 1);
+      if (text) composerInput.value = text + (composerInput.value ? '\n' + composerInput.value : '');
+      if (pic && !picture) { picture = pic; pictureChip.hidden = false; }
+      autoGrow();
+      if (res.status === 401) {
         state.everPaired = true;
         goPair(true);
+        return;
       }
+      forgetNotSent();
+      state.localNotes.push({ key: 'not-sent', text: COPY.messageBack });
+      if (state.screen === 'session') { refreshSessionUI(); scrollToBottom(); }
     });
   }
 
@@ -1804,7 +1866,7 @@
         if (row.current) btn.appendChild(makeEl('span', 'screen__mark', '\u2713'));
         btn.addEventListener('click', function () {
           btn.classList.add('screen__row--sent');
-          sendScreen(ask, 'pick:' + i);
+          sendScreen(ask, 'pick:' + i + ':' + row.label);
         });
         list.appendChild(btn);
       });
@@ -2088,6 +2150,7 @@
       prev = null;
     }
     state.snapshot = snap;
+    takeBack(snap);
 
     // Pending messages accepted once their text is carried in the snapshot.
     if (snap.blocks && snap.blocks.length) {

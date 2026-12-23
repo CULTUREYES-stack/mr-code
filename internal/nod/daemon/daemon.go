@@ -22,7 +22,7 @@ import (
 
 const (
 	// Version is the nod daemon version.
-	Version = "0.2.6"
+	Version = "0.2.7"
 	// Proto is the bridge protocol a daemon speaks, sent in its pong. 2 is
 	// the first with several sessions and phones; a daemon that answers
 	// without it (older) is replaced by a newer Mr. Code.
@@ -117,6 +117,8 @@ type Block struct {
 	Detail    string `json:"detail,omitempty"`
 	Group     string `json:"group,omitempty"`
 	GroupSize int    `json:"groupSize,omitempty"`
+	// Fold is what shows of a long message until it is opened.
+	Fold string `json:"fold,omitempty"`
 }
 
 // Task is the current plan task, as the phone's task line shows it.
@@ -141,11 +143,19 @@ type Snapshot struct {
 	Busy      bool            `json:"busy"`
 	Task      Task            `json:"task"`
 	Board     string          `json:"board"`
+	Back      Back            `json:"back"`
 	Commands  []Command       `json:"commands,omitempty"`
 	Facts     json.RawMessage `json:"facts,omitempty"`
 	Blocks    []Block         `json:"blocks"`
 	Ask       *Ask            `json:"ask"`
 	LinkAlive bool            `json:"linkAlive"`
+}
+
+// Back is what the phone wrote and the window did not take. It returns to the
+// phone's box, once for each N.
+type Back struct {
+	N    int64  `json:"n"`
+	Text string `json:"text"`
 }
 
 // TableRow is one row of a Status, Usage or State card: its label and its
@@ -426,6 +436,7 @@ func (d *Daemon) snapshotForLocked(sel string) Snapshot {
 	snap.Busy = s.busy
 	snap.Task = s.task
 	snap.Board = s.board
+	snap.Back = s.back
 	snap.Commands = s.commands
 	snap.Facts = s.facts
 	snap.Blocks = blocks

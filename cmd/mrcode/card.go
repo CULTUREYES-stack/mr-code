@@ -49,6 +49,18 @@ func approvalScope(action, detail string) string {
 		return "any app on your screen"
 	case outsideSandbox:
 		return "anything your account can"
+	case normalizeTool(otherChatsAction):
+		return "nothing, it reads your other projects' chats"
+	case normalizeTool(generalRuleAction):
+		return "every project, from now on"
+	case "install plugin":
+		return "Mr. Code itself, in every project"
+	case normalizeTool(buildKeysAction):
+		return "your accounts, with your real keys"
+	case normalizeTool(shipPrivateAction):
+		return "everyone who gets what you ship"
+	case normalizeTool(strayKeyAction):
+		return "everyone who gets this project or its build"
 	case "read folder":
 		return "nothing, it only reads"
 	case "mcp":
@@ -60,7 +72,7 @@ func approvalScope(action, detail string) string {
 // isIrreversible reports whether a step cannot be taken back. Deleting is the
 // clear case; a plain edit can be undone, so it is not.
 func isIrreversible(action, detail string) bool {
-	if outsideFolder(detail) != "" || normalizeTool(action) == outsideSandbox || strings.Contains(detail, "\n"+tools.UncoveredEdit) {
+	if outsideFolder(detail) != "" || normalizeTool(action) == outsideSandbox || action == buildKeysAction || action == shipPrivateAction || strings.Contains(detail, "\n"+tools.UncoveredEdit) {
 		// Undo covers the open project only.
 		return true
 	}
@@ -128,7 +140,30 @@ func isIrreversible(action, detail string) bool {
 					return true
 				}
 			case "find":
-				if strings.Contains(args, " -delete ") || strings.Contains(args, " -exec rm ") || strings.Contains(args, " -execdir rm ") {
+				for _, run := range runsOf(part, 0)[1:] {
+					if isIrreversible(action, "Command: "+run) {
+						return true
+					}
+				}
+			case "rsync":
+				if strings.Contains(args, " --delete") || strings.Contains(args, " --remove-source-files ") {
+					return true
+				}
+			case "curl", "wget":
+				// Lower case here: -X DELETE, -XDELETE, --request=DELETE, --method=DELETE.
+				if curlDeletes.MatchString(args) {
+					return true
+				}
+			case "aws", "gcloud", "az", "gsutil", "supabase", "stripe":
+				if cloudDeletes.MatchString(args) {
+					return true
+				}
+			case "vercel", "netlify", "wrangler", "firebase", "fly", "flyctl", "heroku", "eas", "railway", "serverless", "sls", "cdk", "pulumi", "surge":
+				if len(words) == 1 || releases.MatchString(args) {
+					return true
+				}
+			case "python", "python3", "node", "ruby", "perl", "deno", "bun", "php":
+				if codeDeletes.MatchString(cmd) {
 					return true
 				}
 			case "git":
@@ -139,7 +174,11 @@ func isIrreversible(action, detail string) bool {
 				if strings.Contains(args, " publish ") || strings.Contains(args, " upload ") || strings.Contains(args, " unpublish ") {
 					return true
 				}
-			case "gh", "terraform", "kubectl", "helm":
+			case "gh":
+				if ghChanges.MatchString(args) {
+					return true
+				}
+			case "terraform", "kubectl", "helm":
 				if strings.Contains(args, " delete ") || strings.Contains(args, " destroy ") || strings.Contains(args, " apply ") || strings.Contains(args, " uninstall ") {
 					return true
 				}
@@ -153,6 +192,16 @@ func isIrreversible(action, detail string) bool {
 	// Deleting a file through an edit is irreversible too.
 	return normalizeTool(action) == "edit file" && strings.Contains(lower, "remove the file")
 }
+
+// What reaches or removes something outside the project's undo, by tool. The
+// text is in lower case.
+var (
+	curlDeletes  = regexp.MustCompile(`(-x\s*|--request[= ]|--method[= ])["']?delete\b`)
+	cloudDeletes = regexp.MustCompile(` (rm|rb|delete|remove|destroy|terminate|purge|(delete|terminate|remove|purge)-[a-z-]+|--delete) `)
+	releases     = regexp.MustCompile(` (deploy|publish|--prod|--production|submit|destroy|delete|remove|rm|up|promote|rollback|[a-z:]+:(destroy|delete|remove)) `)
+	ghChanges    = regexp.MustCompile(` (create|delete|merge|close|reopen|edit|upload|comment|review|archive|rename|transfer|set|remove|delete-asset) |(-x|--method)[= ]*(post|put|patch|delete)\b`)
+	codeDeletes  = regexp.MustCompile(`os\.(remove|unlink|rmdir|removedirs)|rmtree|\.unlink\(|\bunlink(sync)?\b|rm(dir)?sync|\bfs(\.promises)?\.rm|file\.delete|fileutils\.rm|deno\.remove`)
+)
 
 var pipedToShell = regexp.MustCompile(`(^|[^|])\|\s*(sudo\s+)?(sh|bash|zsh|dash|fish|pwsh|python3?|node|ruby|perl)\b([^;&|)]*)`)
 

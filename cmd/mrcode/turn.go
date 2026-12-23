@@ -20,8 +20,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// fileRefRe matches @path or @path#start or @path#start-end references.
-var fileRefRe = regexp.MustCompile(`@([^\s#]+)(?:#(\d+)(?:-(\d+))?)?`)
+// fileRefRe matches @path or @path#start or @path#start-end references. The
+// @ begins a word, so an email, ssh root@host or a link stays as written.
+var fileRefRe = regexp.MustCompile(`(^|[\s("'\[])@([^\s#]+)(?:#(\d+)(?:-(\d+))?)?`)
 
 // imageRefRe matches "@image path" and "@shot.png", whatever punctuation
 // follows.
@@ -260,11 +261,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				work.Instructions += "\n\nThe owner wants something built\n- When only they can decide what would change it (which folder it is built in, who provides a service, what is left out), ask it in a few short questions and end your reply there: the owner answers, and you go on.\n- Never answer your own question or write it down as if it were settled."
 			}
 			if build && !review {
-				work.Instructions += "\n\nWhen the locked plan itself is wrong" +
-					"\n- When the locked plan itself is wrong (a check can never pass, or the owner asks for something it does not cover), send the whole revised plan with propose_plan, written in the plan format below." +
-					"\n- For a check correction, keep every other word of the plan and continue. A revised file list needs the owner's approval. Explain the change in why." +
-					"\n- Anything that changes what the owner gets waits for their yes in the plan card: end your reply with NEEDS_OWNER: and one sentence on what changed." +
-					"\n- Never ask the owner to edit or unlock the plan by hand." + planFormat
+				work.Instructions += wrongPlan + planFormat
 			}
 			if draft || canPropose {
 				if canPropose {
@@ -429,6 +426,18 @@ func (m *model) proposedBlueprint(reply string, required bool) (string, int, err
 	if err := m.planFault(plan); err != nil {
 		return "", 0, err
 	}
+	if err := m.shipsFault(body, plan); err != nil {
+		return "", 0, err
+	}
+	if wrong := m.tickedWrongly(m.readSpec(), plan); len(wrong) > 0 {
+		var why []string
+		for _, task := range plan.Tasks {
+			if reason, found := wrong[task.ID]; found {
+				why = append(why, fmt.Sprintf("task %s is ticked, but %s", task.ID, reason))
+			}
+		}
+		return "", 0, fmt.Errorf("%s. A finished task keeps its number, scope, files and check word for word with `- [x]`; one that changed is written with `- [ ]` and is built again", strings.Join(why, "; "))
+	}
 	return body, len(plan.Tasks), nil
 }
 
@@ -445,21 +454,20 @@ func (m *model) resetReading() {
 func (m *model) expandFileRefs(text string) string {
 	return fileRefRe.ReplaceAllStringFunc(text, func(match string) string {
 		groups := fileRefRe.FindStringSubmatch(match)
-		if len(groups) < 2 {
-			return match
-		}
-		path := groups[1]
+		// Punctuation after the name belongs to the sentence.
+		before, path := groups[1], strings.TrimRight(groups[2], `.,;:!?)]}"'`)
+		after := groups[2][len(path):]
 		if m.project == nil || m.launch {
 			return match
 		}
 		// The same reader as read_file: inside the project only, secrets
 		// refused, links and size checked.
 		offset, limit := 0, 0
-		if groups[2] != "" {
-			offset, _ = strconv.Atoi(groups[2])
+		if groups[3] != "" {
+			offset, _ = strconv.Atoi(groups[3])
 			limit = 1
-			if groups[3] != "" {
-				end, _ := strconv.Atoi(groups[3])
+			if groups[4] != "" {
+				end, _ := strconv.Atoi(groups[4])
 				limit = max(1, end-offset+1)
 			}
 		}
@@ -467,7 +475,7 @@ func (m *model) expandFileRefs(text string) string {
 		if err != nil {
 			return match + " (" + err.Error() + ")"
 		}
-		return fmt.Sprintf("\n[File: %s]\n%s\n[/File]\n", path, body)
+		return before + fmt.Sprintf("\n[File: %s]\n%s\n[/File]\n", path, body) + after
 	})
 }
 
@@ -488,6 +496,10 @@ const planFormat = "\n\nThe blueprint\n- For a blueprint, read the project with 
 	"## Design\n" +
 	"- Each decision taken: what, why, and where it lives in the code (files, functions).\n" +
 	"- What stays unchanged.\n" +
+	"- Ships: the folders people are handed, made by `the command that only builds them, needs no real key or login, and never publishes`\n" +
+	"- Never ships: the secret files, folders or patterns, separated by commas and nothing else, or — when nothing is secret\n" +
+	"  (secret means no word of it may reach the people who get this; a file whose words it shows, and the script that makes it, are not secret even though they are not handed over themselves)\n" +
+	"  (both lines only when the plan builds, packs or releases something; Mr. Code builds it in a copy, looks for the private content himself, and plants a public file that uses a private one)\n" +
 	"### Project rules for this plan\n" +
 	"- \"exact words of the rule\" — FILE:LINE · why it applies, or a mark if it contradicts another rule, only makes sense for another agent, or does not read like the owner\n" +
 	"- N lines of these files are not used in this plan.\n" +
@@ -511,6 +523,7 @@ const planFormat = "\n\nThe blueprint\n- For a blueprint, read the project with 
 	"\nChecks\n" +
 	"- A check runs the way CI runs it (sh -e -o pipefail): every step must succeed and its exit code is the proof. To expect a failure, write it as `! command`.\n" +
 	"- Each check proves its own task on the files that exist once that task and the tasks it needs are done; at the end every check runs again, together, on the same files.\n" +
+	"- A check fails until its task's work is there: Mr. Code runs it again in a copy with that work taken away, new tests left in, and a check that passes there proves nothing. A build or a file being there is not enough; look for what the scope asks.\n" +
 	"- A check starts in the project's root folder, also when it runs a package's own script, so write its paths for the folder each command really runs in.\n" +
 	"- It may not name a protected file (.env, keys) or a pattern that could match one.\n" +
 	"- A check must leave the project's files as it found them: build output and caches go only in ignored folders.\n" +
@@ -520,10 +533,16 @@ const planFormat = "\n\nThe blueprint\n- For a blueprint, read the project with 
 	"- Drafting uses read-only tools. The owner approves the blueprint in the card.\n" +
 	"- In a revised plan, write a finished task that needs no more work as `- [x]` with its check exactly as it was, and it stays finished; with `- [ ]` and a new scope it is done again. A live test from the plan before is not kept as a task of its own: the new last task walks the whole way again from the first screen."
 
+// wrongPlan is how a work turn changes the plan it works on.
+const wrongPlan = "\n\nWhen the locked plan itself is wrong" +
+	"\n- When the locked plan itself is wrong (a check can never pass, or the owner asks for something it does not cover), send the whole revised plan with propose_plan, written in the plan format below. Keep every word that does not have to change, and explain the change in why." +
+	"\n- Every change waits for the owner's yes in the plan card, a corrected check too: end your reply with NEEDS_OWNER: and one sentence on what changed." +
+	"\n- Never ask the owner to edit or unlock the plan by hand."
+
 // workToolset is every tool a work turn gets of its own: the project's tools, skills, the conversation search and, to revise the plan the one
 // way it is made, propose_plan.
 func (m *model) workToolset() []agent.Tool {
-	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool(), m.generalRuleTool()}
+	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool(), m.tryToBreakTool(), m.generalRuleTool()}
 	if m.project != nil {
 		tools = append(tools, m.withoutDenied(m.project.Tools())...)
 		tools = append(tools, conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }, m.askOwner), importedChatTool(m.stateDir))

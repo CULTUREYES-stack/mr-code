@@ -19,7 +19,7 @@ import (
 )
 
 func TestDrivenPlanChecksEveryTaskAtTheEnd(t *testing.T) {
-	m, _ := workerModel(t, workerBlueprint)
+	m, _ := workerModel(t, builtBlueprint)
 	ctx := context.Background()
 	registry, err := agent.NewToolRegistry(m.project.Tools()...)
 	if err != nil {
@@ -30,14 +30,14 @@ func TestDrivenPlanChecksEveryTaskAtTheEnd(t *testing.T) {
 	}
 	p := &scriptProvider{responses: [][]provider.Event{
 		call("outside", "write_file", `{"path":"b.txt","content":"skip ahead"}`),
-		call("wrong-check", "run_command", `{"command":"git hash-object a.txt && echo true"}`),
+		call("wrong-check", "run_command", `{"command":"git grep --no-index -q first a.txt && echo true"}`),
 		call("edit-1", "write_file", `{"path":"a.txt","content":"first task"}`),
 		// Mr. Code runs task 1's check itself when the model says it is done.
 		{{TextDelta: "Everything is complete."}},
 		call("edit-2", "write_file", `{"path":"b.txt","content":"second task"}`),
 		// Task 2's check: it passes, task 1 next to it is checked again,
 		// and the final proof runs every check on the same files.
-		call("prove-2", "run_command", `{"command":"git hash-object a.txt"}`),
+		call("prove-2", "run_command", `{"command":"git hash-object b.txt"}`),
 		{{TextDelta: "Both files are written. Nobody has opened them yet."}},
 	}}
 	var results []string
@@ -377,7 +377,7 @@ func pumpUntil(t *testing.T, m *model, cmd tea.Cmd, match func(tea.Msg) bool) te
 // for the work, the model starts it, and it is the same work the plan card
 // and /work start: the task's scope and the whole plan's proof.
 func TestChatWithAnOpenPlanChangesNothingAndStartsTheSameWork(t *testing.T) {
-	m, root := workerModel(t, workerBlueprint)
+	m, root := workerModel(t, builtBlueprint)
 	m.permissionMode = "auto"
 	asked := 0
 	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) {
@@ -406,9 +406,11 @@ func TestChatWithAnOpenPlanChangesNothingAndStartsTheSameWork(t *testing.T) {
 		call("go", "start_work", `{}`),
 		call("blocked", "write_file", `{"path":"b.txt","content":"premature"}`),
 		call("edit-1", "write_file", `{"path":"a.txt","content":"first task"}`),
-		call("first", "run_command", `{"command":"git hash-object a.txt"}`),
+		call("first", "run_command", `{"command":"git grep --no-index -q first a.txt"}`),
 		call("edit-2", "write_file", `{"path":"b.txt","content":"second task"}`),
-		call("second", "run_command", `{"command":"git hash-object a.txt"}`),
+		call("second", "run_command", `{"command":"git hash-object b.txt"}`),
+		call("try", tryTool, `{"mistake":"b.txt holds the wrong words.","command":"git grep --no-index -q second b.txt"}`),
+		says("Both notes are written."),
 	}}
 	m.agent = &agent.Agent{Provider: p, Tools: registry}
 	m.busy = true
@@ -478,6 +480,7 @@ func TestAdvisorsReadTheWholeAtTheEndAndNeverEachTask(t *testing.T) {
 		{{ToolCalls: []provider.ToolCall{{ID: "note", Name: "keep_note", Arguments: []byte(`{"note":"The name is English only."}`)}}}},
 		{{ToolCalls: []provider.ToolCall{{ID: "fix", Name: "write_file", Arguments: []byte(`{"path":"a.txt","content":"corrected\n"}`)}}}},
 		{{TextDelta: "Task 1 is done."}},
+		{{ToolCalls: []provider.ToolCall{{ID: "look", Name: "read_file", Arguments: []byte(`{"path":"a.txt"}`)}}}},
 		{{TextDelta: "nothing opens the file"}},
 		{{TextDelta: "a.txt is corrected. Nobody has opened it yet."}},
 	}}
@@ -527,9 +530,9 @@ func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
 	}
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	asked := 0
-	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(_ context.Context, what, body string) string {
+	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(_ context.Context, what, body string) agent.Reading {
 		asked++
-		return "task 1 cannot be seen by the owner"
+		return agent.Reading{Said: "task 1 cannot be seen by the owner", Read: 1}
 	})
 	tool := m.proposePlanTool(func(int) {})
 	args, _ := json.Marshal(map[string]string{"plan": sampleDraft, "straight": "a small change"})
@@ -573,12 +576,15 @@ func TestManualAndModelUseSameProofRules(t *testing.T) {
 	// it was shown depends on which tests ran first.
 	defer func(on bool) { tipsOn = on }(tipsOn)
 	tipsOn = false
-	for _, check := range []string{"echo changed > a.txt", "git hash-object missing; echo finished", "git hash-object missing | git hash-object --stdin", "git hash-object a.txt"} {
-		wantPass := check == "git hash-object a.txt"
+	for _, check := range []string{"echo changed > a.txt", "git hash-object missing; echo finished", "git hash-object missing | git hash-object --stdin", "git grep --no-index -q greeting a.txt"} {
+		wantPass := check == "git grep --no-index -q greeting a.txt"
 		for _, manual := range []bool{true, false} {
 			t.Run(fmt.Sprintf("manual=%t/%s", manual, check), func(t *testing.T) {
-				m, _ := workerModel(t, "- [ ] **1** Verify the greeting\n  touches a.txt\n  scope: check the greeting\n  check: "+check)
+				m, root := workerModel(t, "- [ ] **1** Verify the greeting\n  touches a.txt\n  scope: check the greeting\n  check: "+check)
 				if manual {
+					if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("greeting"), 0600); err != nil {
+						t.Fatal(err)
+					}
 					m.runShell("!" + check)()
 					<-m.streamQueue // tool output
 					done := (<-m.streamQueue).(turnDoneMsg)
@@ -980,11 +986,12 @@ func TestACheckThatPassesBeforeTheWorkDoesNotProveItsTask(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("the work\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if passed, out, err := m.checkTask(ctx, plan, task, "mrcode"); err != nil || !passed {
-		t.Fatalf("the task's work is there, yet its check did not prove it: %v\n%s", err, out)
+	// With the work there too: this check passes with or without it.
+	if passed, out, err := m.checkTask(ctx, plan, task, "mrcode"); err != nil || passed || !strings.Contains(out, "taken away") {
+		t.Fatalf("a check that cannot tell proved its task: %v\n%s", err, out)
 	}
-	if board, _ := m.evaluateSpec(ctx, plan); board.Built != 1 {
-		t.Fatalf("built=%d", board.Built)
+	if board, _ := m.evaluateSpec(ctx, plan); board.Built != 0 || board.Rows[0].Tries != 0 {
+		t.Fatalf("built=%d tries=%d", board.Built, board.Rows[0].Tries)
 	}
 	// The live test runs and looks; a task with no files of its own has
 	// nothing to change. Neither is held to red first.
@@ -1025,14 +1032,14 @@ func TestAVerifyOnlyTaskIsBuiltByTheOwnersOwnCheck(t *testing.T) {
 // Work done under a plan still counts after the owner approves a revised
 // one, and a plan already running before tasks' files were noted is not held.
 func TestRedFirstKeepsEarlierWorkAcrossPlans(t *testing.T) {
-	m, root := workerModel(t, "- [ ] **1** first\n      needs —\n      touches a.txt\n      scope: keep it simple\n      check: git hash-object a.txt\n")
+	m, root := workerModel(t, "- [ ] **1** first\n      needs —\n      touches a.txt\n      scope: keep it simple\n      check: git grep --no-index -q work a.txt\n")
 	ctx := context.Background()
 	old := m.readSpec()
 	m.rememberFilesAtStart(ctx, old, old.Tasks[0])
 	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("the work\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	revised := spec.Parse("- [ ] **1** first\n      needs —\n      touches a.txt\n      scope: keep it simpler\n      check: git hash-object a.txt\n")
+	revised := spec.Parse("- [ ] **1** first\n      needs —\n      touches a.txt\n      scope: keep it simpler\n      check: git grep --no-index -q work a.txt\n")
 	if revised.ID == old.ID {
 		t.Fatal("the revised plan has the same id")
 	}
@@ -1048,5 +1055,89 @@ func TestRedFirstKeepsEarlierWorkAcrossPlans(t *testing.T) {
 	}
 	if !m.startedBefore(running.ID, "2") {
 		t.Fatal("a plan that ran before tasks' files were noted was held to red first")
+	}
+}
+
+// Told that its check passes on a file already there, a task takes the file
+// away and has its check corrected. Making the same file again is its work.
+func TestAFileTakenAwayAndMadeAgainIsWork(t *testing.T) {
+	plan := func(check string) string {
+		return "- [ ] **1** first\n      needs —\n      touches made.txt\n      scope: make it\n      check: " + check + "\n"
+	}
+	for name, taken := range map[string]bool{"taken away first": true, "left as it was": false} {
+		t.Run(name, func(t *testing.T) {
+			m, root := workerModel(t, plan("git hash-object made.txt"))
+			ctx, file := context.Background(), filepath.Join(root, "made.txt")
+			write := func() {
+				if err := os.WriteFile(file, []byte("the same every time\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write()
+			old := m.readSpec()
+			m.rememberFilesAtStart(ctx, old, old.Tasks[0])
+			if taken {
+				if err := os.Remove(file); err != nil {
+					t.Fatal(err)
+				}
+			}
+			revised := spec.Parse(plan("git grep --no-index -q same made.txt"))
+			m.carryProof(old, revised)
+			m.carryTestsAtStart(old.ID, "1", revised.ID, "1")
+			m.rememberFilesAtStart(ctx, revised, revised.Tasks[0])
+			write()
+			run, out, err := m.checkTask(ctx, revised, revised.Tasks[0], "mrcode")
+			if last, _, _ := m.lastCheck(revised.ID, "1"); err != nil || (last.Status == "passed") != taken {
+				t.Errorf("recorded %s, %v: %v\n%s", last.Status, run, err, out)
+			}
+		})
+	}
+}
+
+// A live test that also builds something is not proven by a check that passes
+// on what earlier tasks built; one that only runs and looks is.
+func TestALiveTestThatBuildsNeedsItsWork(t *testing.T) {
+	t.Run("the final proof opened it again", func(t *testing.T) {
+		m, _ := workerModel(t, "- [ ] **1** Live test\n  touches: a.txt, made.txt\n  as a user: open it and look\n  check: git hash-object a.txt")
+		ctx, plan := context.Background(), m.readSpec()
+		m.rememberFilesAtStart(ctx, plan, plan.Tasks[0])
+		if err := m.reopenForBreak(plan, nil, "made.txt is missing", m.project.Workspace(ctx)); err != nil {
+			t.Fatal(err)
+		}
+		// No check failed, so the record says none did, and the task still
+		// needs its work.
+		if last, ran, _ := m.lastCheck(plan.ID, "1"); !ran || last.Status != reopenedStatus {
+			t.Fatalf("recorded as %+v", last)
+		}
+		_, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode")
+		if board, _ := m.evaluateSpec(ctx, plan); err != nil || board.Built != 0 || !strings.Contains(out, "made.txt") {
+			t.Errorf("built %d without its work: %v\n%s", board.Built, err, out)
+		}
+	})
+	for name, c := range map[string]struct {
+		touches string
+		make    string
+		built   int
+	}{
+		"it lists a file nobody made":  {"a.txt, made.txt", "", 0},
+		"the file is made":             {"a.txt, made.txt", "made.txt", 1},
+		"it only runs what is there":   {"a.txt", "", 1},
+		"it changed a file of its own": {"a.txt, made.txt", "a.txt", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, root := workerModel(t, "- [ ] **1** Live test\n  touches: "+c.touches+"\n  as a user: open it and look\n  check: git hash-object a.txt")
+			ctx, plan := context.Background(), m.readSpec()
+			m.rememberFilesAtStart(ctx, plan, plan.Tasks[0])
+			if c.make != "" {
+				if err := os.WriteFile(filepath.Join(root, c.make), []byte("new\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode")
+			board, _ := m.evaluateSpec(ctx, plan)
+			if err != nil || board.Built != c.built || c.built == 0 && !strings.Contains(out, "made.txt") {
+				t.Errorf("built %d, want %d: %v\n%s", board.Built, c.built, err, out)
+			}
+		})
 	}
 }

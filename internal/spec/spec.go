@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -102,8 +103,25 @@ func Parse(text string) Spec {
 	// A check may also be one shell command whose quote spans lines
 	// (check: sh -c ' … '); it runs to the line that closes the quote.
 	var quoted *Task
+	// Or a block under "check: |": the lines set further in than that line.
+	var block *Task
+	under := 0
+	setIn := func(raw string) int { return len(raw) - len(strings.TrimLeft(raw, " \t")) }
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
+		if block != nil {
+			if line == "" || setIn(raw) > under {
+				if len(script) == 0 {
+					indent = raw[:setIn(raw)]
+				}
+				if line != "" || len(script) > 0 {
+					script = append(script, strings.TrimRight(strings.TrimPrefix(raw, indent), " \t"))
+				}
+				block.Check = strings.TrimSpace(strings.Join(script, "\n"))
+				continue
+			}
+			block = nil
+		}
 		if quoted != nil && taskLine.MatchString(line) {
 			quoted = nil // never closed: the plan check below says so
 		}
@@ -188,6 +206,10 @@ func Parse(text string) Spec {
 				// models often write it; the block runs to the closing fence.
 				if strings.HasPrefix(value, "```") && !strings.Contains(strings.TrimPrefix(value, "```"), "```") {
 					fence, scriptFor, script, indent = true, current, nil, "\x00"
+					break
+				}
+				if slices.Contains([]string{"|", "|-", ">", ">-"}, value) {
+					block, under, script = current, setIn(raw), nil
 					break
 				}
 				current.Check = cleanCheck(value)

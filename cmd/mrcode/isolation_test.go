@@ -24,8 +24,24 @@ func byShell(posix, powershell string) string {
 	return posix
 }
 
+// ownGoCache gives the Go builds of a test a cache its sandbox may write: the
+// one of the tests' own home folder.
+func ownGoCache(t *testing.T) {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := os.Getenv("GOCACHE")
+	os.Setenv("GOCACHE", filepath.Join(home, ".cache", "go-build"))
+	t.Cleanup(func() { os.Setenv("GOCACHE", before) })
+}
+
 // holdsCorrected passes when a.txt holds the line "corrected".
 var holdsCorrected = byShell("grep -qx corrected a.txt", "if (-not (Select-String -Quiet '^corrected$' a.txt)) { exit 1 }")
+
+// testHome is the home all tests share, there until the last one ends.
+var testHome string
 
 // Tests never read or write the owner's real Mr. Code folders: every test in
 // this package runs with a throwaway home and config folder.
@@ -48,6 +64,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	testHome = home
 	useHome(func(name, value string) { os.Setenv(name, value) }, home)
 	keychainOn = false
 	code := m.Run()

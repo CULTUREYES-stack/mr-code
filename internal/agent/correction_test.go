@@ -174,7 +174,7 @@ func TestAnAnswerShowingJSONIsNotACall(t *testing.T) {
 func TestACallWrittenInAnyModelsFormatIsCaught(t *testing.T) {
 	tools := &ToolRegistry{tools: map[string]Tool{"run_command": nil, "read_file": nil}}
 	tools.tools["run_command"] = ToolFunc{}
-	tools.tools["read_file"] = ToolFunc{}
+	tools.tools["read_file"] = ToolFunc{ToolSpec: provider.ToolSpec{Name: "read_file"}}
 	for _, call := range []string{
 		"I'll check the builder.\n\n<｜DSML｜ invoke name=\"run_command\">\n<｜DSML｜ parameter name=\"command\" string=\"true\">ls</｜DSML｜ parameter>\n</｜DSML｜ invoke>",
 		"<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>read_file\n```json\n{\"path\":\"a.go\"}\n```",
@@ -189,6 +189,13 @@ func TestACallWrittenInAnyModelsFormatIsCaught(t *testing.T) {
 		if name, ok := markedToolCall(call, tools); !ok || (name != "run_command" && name != "read_file") {
 			t.Errorf("missed (%q): %s", name, call)
 		}
+	}
+	// Main in a team has no run_command: its call is still a step.
+	if name, ok := markedToolCall("<｜DSML｜ invoke name=\"write_file\">\n<｜DSML｜ parameter name=\"path\">a</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n", tools); !ok || name != "write_file" {
+		t.Errorf("a call to a tool that is not here was taken for an answer: %q", name)
+	}
+	if _, fault := (&Agent{Tools: tools}).detectFault("<tool_call>{\"name\": \"write_file\"}</tool_call>", nil, ""); !strings.Contains(fault, "not a tool of yours") || !strings.Contains(fault, "read_file") {
+		t.Errorf("told: %q", fault)
 	}
 	for _, answer := range []string{
 		"The parser reads `<invoke name=\"run_command\">` and turns it into a call.",

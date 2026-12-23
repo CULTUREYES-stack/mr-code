@@ -20,6 +20,7 @@ type session struct {
 	busy     bool
 	task     Task
 	board    string
+	back     Back
 	commands []Command
 	// facts: Mr. Code's header and footer as the window last sent them
 	facts    json.RawMessage

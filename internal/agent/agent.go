@@ -50,7 +50,7 @@ func (a *Agent) pauseFor(result Turn, messages []provider.Message, save func([]p
 		a.OnText(text)
 	}
 	messages = append(messages, provider.Message{Role: "assistant", Content: text})
-	result.Messages, result.NeedsOwner, result.AssistantText = messages, true, text
+	result.Messages, result.NeedsOwner, result.Paused, result.AssistantText = messages, true, true, text
 	return result, save(messages)
 }
 
@@ -226,6 +226,8 @@ type Turn struct {
 	AssistantText string
 	ToolCalls     int
 	NeedsOwner    bool
+	// Paused: Mr. Code stopped the turn; its text is why, not an answer.
+	Paused bool
 	// Reported: the closing report on the whole was given.
 	Reported bool
 }
@@ -242,7 +244,10 @@ type Agent struct {
 	// Closing runs once, when nothing is open any more: what it returns asks
 	// the model to look at the whole and report to the owner, and the model's
 	// next words end the turn. An empty note ends it at once.
-	Closing         func(context.Context) string
+	Closing func(context.Context) string
+	// Report is asked when the model reports on the whole: what it returns
+	// still has to be done first, "" takes the report.
+	Report          func(context.Context) string
 	RecordExecution func(provider.Execution) error
 	Drive           bool
 	ContextBytes    int
@@ -669,7 +674,15 @@ func (a *Agent) detectFault(text string, order []int, servedBy string) (owner, f
 			if servedBy != "" {
 				who += " (served by " + servedBy + ")"
 			}
-			return "The step came as text, not as a call: " + strings.TrimSpace(who) + " did not send it properly. Asking for it again.",
+			owner = "The step came as text, not as a call: " + strings.TrimSpace(who) + " did not send it properly. Asking for it again."
+			if a.Tools != nil && a.Tools.Lookup(name) == nil {
+				var names []string
+				for _, tool := range a.Tools.Specs() {
+					names = append(names, tool.Name)
+				}
+				return owner, fmt.Sprintf("your reply ended with a call to %q written as text, and that is not a tool of yours in this work. Yours are: %s.", name, strings.Join(names, ", "))
+			}
+			return owner,
 				fmt.Sprintf("your reply contained the %q tool call as text, so Mr. Code could not run it. Send it as a real tool call, not as words.", name)
 		}
 	}
@@ -687,6 +700,9 @@ func (a *Agent) detectFault(text string, order []int, servedBy string) (owner, f
 // functions.name, gpt-oss's to=functions.name and Mistral's [TOOL_CALLS].
 var callMarkup = regexp.MustCompile(`(?:<[^<>\n]{0,40}?invoke\s+name\s*=\s*["']?|<function\s*=\s*["']?|\bfunctions\.|<tool_call>\s*(?:\{\s*"name"\s*:\s*")?|\[TOOL_CALLS\]\s*\[?\s*\{?\s*(?:"name"\s*:\s*")?|tool▁sep｜>)([A-Za-z_][\w.-]*)`)
 
+// callEnd is a reply whose last words close a call.
+var callEnd = regexp.MustCompile(`</[^<>\n]{0,40}?(?:invoke|function|tool_call|tool_calls|function_calls)>\s*$`)
+
 var fencedCode = regexp.MustCompile("(?s)```.*?(```|$)|`[^`\n]*`")
 
 // markedToolCall says whether a reply holds one of this turn's own tools
@@ -695,10 +711,17 @@ func markedToolCall(text string, tools *ToolRegistry) (string, bool) {
 	if tools == nil {
 		return "", false
 	}
-	for _, m := range callMarkup.FindAllStringSubmatch(fencedCode.ReplaceAllString(text, ""), -1) {
+	text = fencedCode.ReplaceAllString(text, "")
+	called := callMarkup.FindAllStringSubmatch(text, -1)
+	for _, m := range called {
 		if tools.Lookup(m[1]) != nil {
 			return m[1], true
 		}
+	}
+	// A reply that ends with a whole call is a step, not an answer, whoever's
+	// tool it names.
+	if len(called) > 0 && callEnd.MatchString(text) {
+		return called[len(called)-1][1], true
 	}
 	return "", false
 }
@@ -1353,6 +1376,12 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			if err := save(messages); err != nil {
 				result.Messages = messages
 				return result, err
+			}
+			if closing && !needsOwner && a.Report != nil {
+				if first := a.Report(ctx); first != "" {
+					correctionNote, begun = first, ""
+					continue
+				}
 			}
 			result.Reported = closing
 			result.NeedsOwner, result.AssistantText = needsOwner, begun+text

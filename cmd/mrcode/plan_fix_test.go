@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -52,13 +51,13 @@ func proposeFor(t *testing.T, m *model, plan, why string) agent.ToolResult {
 	return result
 }
 
-// Mr. Code mends its own check alone, the owner is told, and the
-// other tasks keep their proof; everything else waits for the owner.
-func TestOnlyWhatTheOwnerGetsNeedsTheirYes(t *testing.T) {
+// Once the owner approved a plan, no word of it changes without their yes, a
+// check least of all: the card shows the old check beside the new one, at
+// every permission level, and until then the plan stands as it was.
+func TestOnlyTheOwnerChangesACheck(t *testing.T) {
 	m, root := workerModel(t, fullPlan(twoTasks))
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
-	var said []string
-	m.notify = func(text string) { said = append(said, text) }
+	m.permissionMode = "trusted"
 	plan := m.readSpec()
 	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("a"), 0600); err != nil {
 		t.Fatal(err)
@@ -66,40 +65,26 @@ func TestOnlyWhatTheOwnerGetsNeedsTheirYes(t *testing.T) {
 	if passed, out, err := m.checkTask(context.Background(), plan, plan.Tasks[0], "mrcode"); err != nil || !passed {
 		t.Fatalf("%s %v", out, err)
 	}
-	mended := strings.Replace(fullPlan(twoTasks), "check: git hash-object b.txt", "check: git hash-object -- b.txt", 1)
-	result := proposeFor(t, m, mended, "")
-	if result.IsError || !strings.Contains(result.Content, "needs no approval") {
-		t.Fatalf("%+v", result)
+	weaker := strings.Replace(fullPlan(twoTasks), "check: git hash-object b.txt", "check: true", 1)
+	if got := proposeFor(t, m, weaker, ""); !got.IsError || !strings.Contains(got.Content, "why") {
+		t.Fatalf("another check came without its reason: %+v", got)
 	}
-	if _, waiting := m.waitingDraft(); waiting {
-		t.Fatal("a correction of the plan's own check opened the card")
+	if got := proposeFor(t, m, weaker, "The check could not run."); got.IsError {
+		t.Fatalf("%+v", got)
 	}
-	if now := m.readSpec(); now.ID != plan.ID || now.Tasks[1].Check != "git hash-object -- b.txt" || now.Tasks[1].AllowsPath("docs/b.md") {
-		t.Fatalf("the open plan was not mended: %+v", now.Tasks[1])
+	card, waiting := m.waitingDraft()
+	if !waiting || !strings.Contains(card.Changes, "Task 2's check was: git hash-object b.txt\nand would be: true") {
+		t.Fatalf("the owner does not see both checks: waiting %t, %q", waiting, card.Changes)
 	}
-	if len(said) == 0 || !strings.Contains(strings.Join(said, "\n"), "was `git hash-object b.txt` and is now") {
-		t.Fatalf("the owner was not told: %q", said)
+	if now := m.readSpec(); now.ID != plan.ID || now.Tasks[1].Check != "git hash-object b.txt" {
+		t.Fatalf("the check changed before their yes: %+v", now.Tasks[1])
+	}
+	if err := m.approveSpec(card.blueprint); err != nil {
+		t.Fatal(err)
 	}
 	board, err := m.evaluateSpec(context.Background(), m.readSpec())
-	if err != nil || board.Built != 1 || board.NextID != "2" {
+	if err != nil || board.Built != 1 || board.NextID != "2" || m.readSpec().Tasks[1].Check != "true" {
 		t.Fatalf("%s %v", board.Summary(), err)
-	}
-	// Each of these changes what the owner gets, or opens too much.
-	for name, changed := range map[string]string{
-		"a requirement": strings.Replace(mended, "The work is done as asked.", "Half the work is done.", 1),
-		"a scope":       strings.Replace(mended, "the second note", "no note", 1),
-		"a task less":   mended[:strings.Index(mended, "- [ ] **2**")],
-		"everything":    strings.Replace(mended, "touches: b.txt", "touches: ., b.txt", 1),
-		"a whole area":  strings.Replace(mended, "touches: b.txt", "touches: src, b.txt", 1),
-		"a rules file":  strings.Replace(mended, "touches: b.txt", "touches: AGENTS.md, b.txt", 1),
-		"a file taken":  strings.Replace(mended, "touches: b.txt", "touches: other.txt", 1),
-	} {
-		if _, _, ok := ownCorrection(mended, changed); ok {
-			t.Errorf("%s was changed without the owner", name)
-		}
-	}
-	if got := proposeFor(t, m, strings.Replace(mended, "the second note", "no note", 1), ""); !got.IsError || !strings.Contains(got.Content, "why") {
-		t.Fatalf("a revised plan came without its reason: %+v", got)
 	}
 }
 
@@ -138,9 +123,11 @@ func TestFinishedTasksStayFinishedUnderANewPlan(t *testing.T) {
 	}
 }
 
-// A finished task left ticked stays finished when only its words changed; one
-// written open under a new scope, or ticked with another check, is work again.
-func TestAFinishedTaskInOtherWordsStaysFinished(t *testing.T) {
+// A finished task stays finished with its own words and check. One asked for
+// something else is built again: the model is told to say so, and a plan that
+// ticks it anyway opens its box.
+func TestAFinishedTaskIsTheOneThatWasBuilt(t *testing.T) {
+	const check = "git grep --no-index -q marhaba a.txt"
 	first := func(box, scope, check string) string {
 		plan := strings.Replace(fullPlan(twoTasks), "- [ ] **1**", "- ["+box+"] **1**", 1)
 		plan = strings.Replace(plan, "the first note", scope, 1)
@@ -148,59 +135,132 @@ func TestAFinishedTaskInOtherWordsStaysFinished(t *testing.T) {
 		return strings.Replace(plan, "the second note", "the second note, longer", 1)
 	}
 	for name, c := range map[string]struct {
-		plan, says string
-		built      int
+		plan, refused string
+		built         int
 	}{
-		"ticked, other words":   {first("x", "note one", "git hash-object a.txt"), "changed: 2 · stay finished: 1 · finished, only reworded: 1", 1},
-		"open, new scope":       {first(" ", "note one, signed", "git hash-object a.txt"), "changed: 1, 2", 0},
-		"ticked, one more file": {strings.Replace(first("x", "note one", "git hash-object a.txt"), "touches: a.txt", "touches: a.txt, c.txt", 1), "changed: 1, 2", 0},
-		"ticked, other check":   {first("x", "the first note", "git hash-object ./a.txt"), "changed: 1, 2", 0},
+		"ticked, as it was":         {first("x", "the first note", check), "", 1},
+		"ticked, other punctuation": {first("x", "The first note.", check), "", 1},
+		"ticked, other words":       {first("x", "note one, in Arabic", check), "its scope or its files", 0},
+		"open, new scope":           {first(" ", "note one, signed", check), "", 0},
+		"ticked, one more file":     {strings.Replace(first("x", "the first note", check), "touches: a.txt", "touches: a.txt, c.txt", 1), "its scope or its files", 0},
+		"ticked, other check":       {first("x", "the first note", "git grep --no-index -q . a.txt"), "its check is not the one", 0},
 	} {
-		m, root := workerModel(t, fullPlan(twoTasks))
-		m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
-		old := m.readSpec()
-		if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("a"), 0600); err != nil {
+		m, root := workerModel(t, strings.Replace(fullPlan(twoTasks), "check: git hash-object a.txt", "check: "+check, 1))
+		m.sessionPath, m.project.StateDir = filepath.Join(m.stateDir, "session-a.json"), m.stateDir
+		ctx, old := context.Background(), m.readSpec()
+		m.rememberFilesAtStart(ctx, old, old.Tasks[0])
+		if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("marhaba"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if passed, out, err := m.checkTask(context.Background(), old, old.Tasks[0], "mrcode"); err != nil || !passed {
+		if passed, out, err := m.checkTask(ctx, old, old.Tasks[0], "mrcode"); err != nil || !passed {
 			t.Fatalf("%s %v", out, err)
 		}
-		got := proposeFor(t, m, c.plan, "The second note is longer.")
-		if got.IsError || !strings.Contains(got.Content, "("+c.says+")") {
+		if got := proposeFor(t, m, c.plan, "The second note is longer."); got.IsError != (c.refused != "") || !strings.Contains(got.Content, c.refused) {
 			t.Fatalf("%s: %+v", name, got)
 		}
 		if err := m.approveSpec([]byte(c.plan)); err != nil {
 			t.Fatal(err)
 		}
-		if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err != nil || board.Built != c.built {
+		plan := m.readSpec()
+		if board, err := m.evaluateSpec(ctx, plan); err != nil || board.Built != c.built {
 			t.Fatalf("%s: %s %v", name, board.Summary(), err)
+		}
+		// What was built before does not prove what is asked for now.
+		if name == "ticked, other words" || name == "open, new scope" {
+			m.rememberFilesAtStart(ctx, plan, plan.Tasks[0])
+			if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode"); err != nil || passed {
+				t.Errorf("%s: the old work proved the new scope: %s %v", name, out, err)
+			}
+			_, _ = m.finalProof(ctx, plan)
+			if board, _ := m.evaluateSpec(ctx, plan); board.Proven != 0 {
+				t.Errorf("%s: the final proof took the old work: %s", name, board.Summary())
+			}
 		}
 	}
 }
 
-// Work goes on under the mended check in the same turn.
-func TestTheWorkFollowsAMendedCheck(t *testing.T) {
+// A built task whose file is gone is open again, until it is back or its
+// check passes without it.
+func TestABuiltTaskWithoutItsFileIsOpenAgain(t *testing.T) {
+	m, root := workerModel(t, "- [ ] **1** A\n  touches a.txt\n  scope: a\n  check: git hash-object a.txt")
+	ctx, plan := context.Background(), m.readSpec()
+	row := func() string {
+		board, err := m.evaluateSpec(ctx, plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return board.Rows[0].State
+	}
+	if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode"); err != nil || !passed || row() != "built" {
+		t.Fatalf("%s %v %s", out, err, row())
+	}
+	file := filepath.Join(root, "a.txt")
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if row() != "reopened" {
+		t.Fatalf("the file is gone and the board says %s", row())
+	}
+	if err := os.WriteFile(file, []byte("hello\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if row() != "built" {
+		t.Fatalf("the file is back and the board says %s", row())
+	}
+}
+
+// A later task that moves an earlier one's file, as its own list allows, does
+// not open that task again.
+func TestATaskMayMoveAnEarlierTasksFile(t *testing.T) {
+	m, root := workerModel(t, "- [ ] **1** A\n  touches a.txt\n  scope: a\n  check: git hash-object a.txt\n- [ ] **2** Move it\n  touches a.txt, c.txt\n  scope: a.txt becomes c.txt\n  check: git hash-object c.txt")
+	ctx, plan := context.Background(), m.readSpec()
+	state := func(id string) string {
+		if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[id[0]-'1'], "mrcode"); err != nil || !passed {
+			t.Fatalf("%s %v", out, err)
+		}
+		board, err := m.evaluateSpec(ctx, plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return board.Rows[0].State
+	}
+	if got := state("1"); got != "built" {
+		t.Fatal(got)
+	}
+	if err := os.Rename(filepath.Join(root, "a.txt"), filepath.Join(root, "c.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if got := state("2"); got != "built" {
+		t.Fatalf("task 1 is %s after task 2 moved its file", got)
+	}
+}
+
+// A check that cannot run stops the work for the owner's yes; the work never
+// goes on under one they have not seen.
+func TestTheWorkWaitsForAChangedCheck(t *testing.T) {
 	one := fullPlan("- [ ] **1** Note a\n  touches: a.txt\n  scope: the first note\n  check: git hash-object missing.txt\n")
 	m, _ := workerModel(t, one)
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.project.ApproveCommand = approveAll
 	registry, _ := agent.NewToolRegistry(append(m.project.Tools(), m.proposePlanTool(func(int) {}))...)
-	mended, _ := json.Marshal(map[string]string{"plan": strings.Replace(one, "missing.txt", "a.txt", 1)})
+	mended, _ := json.Marshal(map[string]string{"plan": strings.Replace(one, "missing.txt", "a.txt", 1), "why": "The check named a file that is not made."})
 	p := &scriptProvider{responses: [][]provider.Event{
 		{{ToolCalls: []provider.ToolCall{{ID: "w", Name: "write_file", Arguments: []byte(`{"path":"a.txt","content":"a"}`)}}}},
 		{{TextDelta: "Done."}},
 		{{ToolCalls: []provider.ToolCall{{ID: "p", Name: "propose_plan", Arguments: mended}}}},
-		{{TextDelta: "The check is mended."}},
-		{{TextDelta: "The note is written."}},
+		{{TextDelta: "NEEDS_OWNER: the check needs your yes."}},
 	}}
 	work := agent.Agent{Provider: p, Tools: registry}
 	m.drivePlan(&work, m.readSpec())
 	turn, err := work.RunTurn(context.Background(), nil, "write it")
-	if err != nil || !turn.Reported {
+	if turn.Reported || err != nil && !errors.Is(err, errRevisedPlan) {
 		t.Fatalf("reported=%v err=%v", turn.Reported, err)
 	}
-	if board, _ := m.evaluateSpec(context.Background(), m.readSpec()); board.Pending {
-		t.Fatal(board.Summary())
+	if now := m.readSpec(); now.Tasks[0].Check != "git hash-object missing.txt" {
+		t.Fatalf("the check changed: %q", now.Tasks[0].Check)
+	}
+	if board, _ := m.evaluateSpec(context.Background(), m.readSpec()); !board.Pending || !m.revisedPlanWaits() {
+		t.Fatal("the work did not wait for the owner: " + board.Summary())
 	}
 }
 
@@ -331,38 +391,27 @@ func TestPlanExpansionWaitsForApproval(t *testing.T) {
 	}
 }
 
-// A check Mr. Code wrote itself was never approved by the owner: it runs as
-// any command does, by the owner's permission level, and asks at theirs.
-func TestAMendedCheckGoesByTheOwnersLevel(t *testing.T) {
-	one := fullPlan("- [ ] **1** Note a\n  touches: a.txt\n  scope: the first note\n  check: git hash-object missing.txt\n")
-	m, _ := workerModel(t, one)
-	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+// A check an earlier version wrote itself was never approved by the owner: it
+// runs as any command does, by the owner's permission level.
+func TestACheckTheOwnerNeverSawGoesByTheirLevel(t *testing.T) {
+	m, root := workerModel(t, fullPlan(twoTasks))
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("a"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	var asked []string
 	m.project.ApproveCommand = func(_ context.Context, _, detail string) (bool, error) {
 		asked = append(asked, detail)
 		return true, nil
 	}
-	registry, _ := agent.NewToolRegistry(append(m.project.Tools(), m.proposePlanTool(func(int) {}))...)
-	mended, _ := json.Marshal(map[string]string{"plan": strings.Replace(one, "missing.txt", "a.txt", 1)})
-	p := &scriptProvider{responses: [][]provider.Event{
-		{{ToolCalls: []provider.ToolCall{{ID: "w", Name: "write_file", Arguments: []byte(`{"path":"a.txt","content":"a"}`)}}}},
-		{{TextDelta: "Done."}},
-		{{ToolCalls: []provider.ToolCall{{ID: "p", Name: "propose_plan", Arguments: mended}}}},
-		{{TextDelta: "The check is mended."}},
-		{{TextDelta: "The note is written."}},
-	}}
-	work := agent.Agent{Provider: p, Tools: registry}
-	m.drivePlan(&work, m.readSpec())
-	if _, err := work.RunTurn(context.Background(), nil, "write it"); err != nil {
-		t.Fatal(err)
-	}
-	if !m.mendedCheck(m.readSpec().ID, "git hash-object a.txt") || m.mendedCheck(m.readSpec().ID, "git hash-object missing.txt") {
-		t.Fatal("the mended check was not kept apart")
-	}
-	if !slices.ContainsFunc(asked, func(detail string) bool { return strings.Contains(detail, "git hash-object a.txt") }) {
-		t.Fatalf("the mended check ran without the owner's level: %q", asked)
-	}
-	if slices.ContainsFunc(asked, func(detail string) bool { return strings.Contains(detail, "git hash-object missing.txt") }) {
-		t.Fatalf("the approved check asked again: %q", asked)
+	plan := m.readSpec()
+	for _, mended := range []bool{false, true} {
+		if mended {
+			if err := writeState(m.mendedPath(plan.ID), []byte("git hash-object a.txt\n"), false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, _, err := m.checkTask(context.Background(), plan, plan.Tasks[0], "mrcode"); err != nil || len(asked) > 0 != mended {
+			t.Fatalf("mended %t: asked %q, %v", mended, asked, err)
+		}
 	}
 }

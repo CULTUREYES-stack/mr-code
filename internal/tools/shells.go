@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -291,6 +293,9 @@ func (p *Project) shellOutput(ctx context.Context, b json.RawMessage) (agent.Too
 		return agent.ToolResult{}, err
 	}
 	if a.ID != 0 && a.Input != nil {
+		if refused, err := p.typedRefusal(ctx, a.ID, *a.Input); err != nil || refused != "" {
+			return agent.ToolResult{Content: refused, IsError: refused != ""}, err
+		}
 		if err := p.SendShell(a.ID, *a.Input); err != nil {
 			return agent.ToolResult{Content: err.Error(), IsError: true}, nil
 		}
@@ -323,6 +328,40 @@ func (p *Project) shellOutput(ctx context.Context, b json.RawMessage) (agent.Too
 		next = "\nIt still runs. You are told when it ends: go on with the work, or wait with wait_seconds once, rather than reading it again."
 	}
 	return agent.ToolResult{Content: fmt.Sprintf("Shell %d · %s · %s\n%s%s", v.ID, v.Ending(), v.Command, v.Output, next)}, nil
+}
+
+// runsLines are programs that run each line typed to them.
+var runsLines = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true, "pwsh": true, "powershell": true, "cmd": true, "ssh": true, "docker": true, "su": true, "sudo": true}
+
+// typedRefusal holds a line the model types into a shell to the same rules as
+// a command: never allowed is refused, and one that a shell would run asks as
+// a command does. An answer to a program's question goes in as it is.
+func (p *Project) typedRefusal(ctx context.Context, id int, text string) (string, error) {
+	line := strings.TrimSpace(text)
+	if line == "" {
+		return "", nil
+	}
+	if p.Never != nil && p.Never(line) {
+		return "Owner denied typing this", nil
+	}
+	if ref, blocked := commandSecretRef(p.Root, line); blocked {
+		return "blocked: command references protected file (" + ref + ")", nil
+	}
+	v, ok := p.Shell(id)
+	words := strings.Fields(v.Command)
+	if !ok || !slices.ContainsFunc(words, func(w string) bool { return runsLines[filepath.Base(w)] }) || p.ApproveCommand == nil {
+		return "", nil
+	}
+	if p.BeforeHook != nil {
+		if allowed, output := p.BeforeHook(ctx, line); !allowed {
+			return "blocked by before hook: " + output, nil
+		}
+	}
+	allowed, err := p.ApproveCommand(ctx, "run command", fmt.Sprintf("Working directory: %s\nTyped into: shell %d (%s)\nCommand: %s", p.Root, id, v.Command, line))
+	if err != nil || allowed {
+		return "", err
+	}
+	return "Owner denied typing this", nil
 }
 
 // SendShell writes a line to a shell's input, as typing it would.

@@ -665,6 +665,7 @@ func removeSharedMCP(name string) error {
 	if !mcpAlias.MatchString(name) {
 		return errors.New("no server named " + name)
 	}
+	was := sharedMCP()[name]
 	err := changeMCPFile(name, nil)
 	config, _ := os.UserConfigDir()
 	boxes, _ := filepath.Glob(filepath.Join(config, "mrcode", "projects", "*"))
@@ -681,6 +682,14 @@ func removeSharedMCP(name string) error {
 		}
 		if removeErr := os.Remove(copyPath); removeErr == nil && errors.Is(err, os.ErrNotExist) {
 			err = nil
+		}
+	}
+	// Its sign-in goes with it, unless another server in the list uses it.
+	shares := slices.ContainsFunc(slices.Collect(maps.Values(sharedMCP())), func(other mcpProfile) bool { return sameServer(other, was) })
+	if login := mcpLoginDir(was.URL); err == nil && was.URL != "" && login != "" && !shares {
+		if _, statErr := os.Stat(login); statErr == nil {
+			_, _ = keepSecret(login, "Mr. Code MCP sign-in", []byte("{}"))
+			_ = os.RemoveAll(login)
 		}
 	}
 	if keptMCPKeys(name) != nil {
@@ -764,10 +773,14 @@ func mcpCLI(args []string, ask func(prompt string) (string, error)) (string, err
 			return "", errors.New("this computer's credential store did not keep its key (" + err.Error() + "); set " + key + " in your environment instead")
 		}
 	}
+	replaced := replaces(name, own)
 	if err := saveSharedMCP(name, own); err != nil {
 		return "", err
 	}
-	return name + " added. Mr. Code connects it in every project when he starts; a sign-in, if it asks for one, opens in the browser then.", nil
+	if replaced != "" {
+		replaced = " " + replaced
+	}
+	return name + " added." + replaced + " Mr. Code connects it in every project when he starts; a sign-in, if it asks for one, opens in the browser then.", nil
 }
 
 // missingKeys are the keys a server names, ${NAME} or its token's variable,

@@ -208,7 +208,7 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 			continue
 		}
 		runs := receipts[task.ID] // newest first
-		if len(runs) > 0 && passed(runs[0]) {
+		if len(runs) > 0 && passed(runs[0]) && !m.madeGone(s.ID, task.ID) {
 			built[task.ID] = true
 			board.Built++
 			continue

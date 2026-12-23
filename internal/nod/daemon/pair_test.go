@@ -26,11 +26,11 @@ func TestPairCodeSingleUse(t *testing.T) {
 			t.Fatalf("code %q has non-digit %q", code, r)
 		}
 	}
-	if err := pm.Check(code); err != nil {
+	if err := pm.Check(code, ""); err != nil {
 		t.Fatalf("first Check(%q): %v", code, err)
 	}
 	// The same code can never be used again.
-	if err := pm.Check(code); !errors.Is(err, ErrCodeExpired) && !errors.Is(err, ErrWrongCode) {
+	if err := pm.Check(code, ""); !errors.Is(err, ErrCodeExpired) && !errors.Is(err, ErrWrongCode) {
 		t.Fatalf("second Check(%q) = %v, want expired or wrong", code, err)
 	}
 }
@@ -42,11 +42,11 @@ func TestPairCodeWrong(t *testing.T) {
 	if code == wrong {
 		wrong = "111111"
 	}
-	if err := pm.Check(wrong); !errors.Is(err, ErrWrongCode) {
+	if err := pm.Check(wrong, ""); !errors.Is(err, ErrWrongCode) {
 		t.Fatalf("Check(wrong) = %v, want ErrWrongCode", err)
 	}
 	// A wrong try does not consume the code.
-	if err := pm.Check(code); err != nil {
+	if err := pm.Check(code, ""); err != nil {
 		t.Fatalf("Check(right after wrong): %v", err)
 	}
 }
@@ -60,14 +60,14 @@ func TestPairCodeExpires(t *testing.T) {
 	}
 	now = now.Add(PairCodeTTL - time.Second)
 	now = now.Add(2 * time.Second) // past the 10 minute life
-	if err := pm.Check(code); !errors.Is(err, ErrCodeExpired) {
+	if err := pm.Check(code, ""); !errors.Is(err, ErrCodeExpired) {
 		t.Fatalf("Check(expired) = %v, want ErrCodeExpired", err)
 	}
 }
 
 func TestPairNoCodeIssuedIsExpired(t *testing.T) {
 	pm := NewPairManager(nil)
-	if err := pm.Check("123456"); !errors.Is(err, ErrCodeExpired) {
+	if err := pm.Check("123456", ""); !errors.Is(err, ErrCodeExpired) {
 		t.Fatalf("Check with no code = %v, want ErrCodeExpired", err)
 	}
 }
@@ -81,18 +81,18 @@ func TestPairRateLimitAfterFiveWrongTries(t *testing.T) {
 		wrong = "111111"
 	}
 	for i := 1; i <= PairMaxWrong; i++ {
-		if err := pm.Check(wrong); !errors.Is(err, ErrWrongCode) {
+		if err := pm.Check(wrong, ""); !errors.Is(err, ErrWrongCode) {
 			t.Fatalf("try %d = %v, want ErrWrongCode", i, err)
 		}
 		now = now.Add(time.Second)
 	}
 	// Even the right code is refused while rate limited.
-	if err := pm.Check(code); !errors.Is(err, ErrRateLimited) {
+	if err := pm.Check(code, ""); !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("Check(right while limited) = %v, want ErrRateLimited", err)
 	}
 	// After the 60 s window passes, the right code works again.
 	now = now.Add(PairWrongWindow)
-	if err := pm.Check(code); err != nil {
+	if err := pm.Check(code, ""); err != nil {
 		t.Fatalf("Check(right after window) = %v", err)
 	}
 }
@@ -102,11 +102,11 @@ func TestPairIssuingNewCodeInvalidatesOld(t *testing.T) {
 	first, _ := pm.Issue()
 	second, _ := pm.Issue()
 	if first != second {
-		if err := pm.Check(first); !errors.Is(err, ErrWrongCode) {
+		if err := pm.Check(first, ""); !errors.Is(err, ErrWrongCode) {
 			t.Fatalf("old code = %v, want wrong", err)
 		}
 	}
-	if err := pm.Check(second); err != nil {
+	if err := pm.Check(second, ""); err != nil {
 		t.Fatalf("new code: %v", err)
 	}
 }

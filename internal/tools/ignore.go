@@ -141,6 +141,20 @@ func (p *Project) linksToPrivate(rel string) bool {
 // IgnorePathspecs are git exclusions for every path .mrcodeignore hides.
 func IgnorePathspecs(root string) []string {
 	var specs []string
+	// By pattern too: a private file deleted since is still in the history.
+	for _, r := range ignoreRules(root) {
+		if r.negate {
+			continue
+		}
+		at := ":(exclude,icase,glob)"
+		if !r.anchored {
+			at += "**/"
+		}
+		specs = append(specs, at+r.pattern+"/**")
+		if !r.dirOnly {
+			specs = append(specs, at+r.pattern)
+		}
+	}
 	for _, rel := range IgnoredPaths(root) {
 		specs = append(specs, ":(exclude,literal)"+rel)
 	}

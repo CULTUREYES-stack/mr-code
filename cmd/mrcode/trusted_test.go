@@ -32,7 +32,6 @@ func TestTrustedIsALevel(t *testing.T) {
 		{tools.OutsideSandboxAction, "Command: gh pr list"},
 		{tools.OwnerBrowserAction, "https://shop.example · /"},
 		{tools.ComputerAction, "Look at the screen"},
-		{testWatchAction, "weaker tests"},
 		{scopeAction, "Path: other.go"},
 		{straightAction, "a plan"},
 		{tools.ReadChatsAction, "chats"},
@@ -40,6 +39,12 @@ func TestTrustedIsALevel(t *testing.T) {
 	} {
 		if got := m.decide(step[0], step[1]); got != "allow" {
 			t.Errorf("trusted is a green light, but %s = %s", step[0], got)
+		}
+	}
+	// What a proof stands on is never taken as a yes.
+	for _, action := range []string{testWatchAction, strayKeyAction, shipPrivateAction} {
+		if got := m.decide(action, "x"); got != "ask" {
+			t.Errorf("%s went ahead without the owner: %s", action, got)
 		}
 	}
 	m.sessionRules = append(m.sessionRules, approvalRule{Tool: "run command", Pattern: "git push", Action: "deny"})
@@ -97,6 +102,7 @@ func TestTheLevelStaysWithTheProject(t *testing.T) {
 // kept with the project and lets the next one go ahead after a restart,
 // whatever kind of step it is, and a saved level does the same for all.
 func TestTheCardTheLevelAndTheRulesAreWired(t *testing.T) {
+	ownSettings(t) // the level it saves stays its own
 	state := t.TempDir()
 	for _, step := range [][2]string{
 		{"Edit file", "Path: MRCODE.md\nBefore: 1 bytes · After: 2 bytes"},

@@ -3,24 +3,34 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 // Red first: a task's check proves the task only once the task's own work is
-// there. A check that passes while none of the task's files changed since the
-// task opened, and never failed for it, tests something that was already true.
+// there. A check that never failed for its task is run again in a copy where
+// that work is taken away: passing there too, it tests something that was
+// already true.
 
 // unprovenStatus marks such a run: neither a pass nor a try.
 const unprovenStatus = "unproven"
 
+// reopenedStatus marks a task the final proof opened again for a break its own
+// check does not see. No check ran, and none failed.
+const reopenedStatus = "reopened"
+
 type filesAtStart struct {
 	Late  bool              `json:"late,omitempty"` // taken after the task had already run its check
 	Files map[string]string `json:"files"`
+	// Kept names the stored content of these files, for taking the work away.
+	Kept string `json:"kept,omitempty"`
 }
 
 func (m *model) filesAtStartPath(planID, taskID string) string {
@@ -47,7 +57,7 @@ func ownSums(task spec.Task, sums map[string]string) map[string]string {
 
 // rememberFilesAtStart notes the task's files the first time the task opens.
 func (m *model) rememberFilesAtStart(ctx context.Context, plan spec.Spec, task spec.Task) {
-	if !redFirstApplies(task) || m.stateDir == "" || m.project == nil {
+	if !redFirstApplies(task) && task.AsUser == "" || len(task.Touches) == 0 || m.stateDir == "" || m.project == nil {
 		return
 	}
 	path := m.filesAtStartPath(plan.ID, task.ID)
@@ -58,7 +68,7 @@ func (m *model) rememberFilesAtStart(ctx context.Context, plan spec.Spec, task s
 	if err != nil {
 		return
 	}
-	start := filesAtStart{Files: ownSums(task, sums), Late: m.startedBefore(plan.ID, task.ID)}
+	start := filesAtStart{Files: ownSums(task, sums), Late: m.startedBefore(plan.ID, task.ID), Kept: m.project.KeepFiles(ctx)}
 	if data, err := json.Marshal(start); err == nil {
 		_ = writeState(path, data, false)
 	}
@@ -79,8 +89,21 @@ func (m *model) startedBefore(planID, taskID string) bool {
 
 // carryStarts keeps each task's starting files when a new plan replaces the
 // open one, so work done under the old plan still counts as the task's work.
+// A finished task that is asked for something else starts from here.
 func (m *model) carryStarts(old, plan spec.Spec) {
 	for _, task := range plan.Tasks {
+		if m.startsWithout(old, plan, task) {
+			continue
+		}
+		if was, found := old.Task(task.ID); found && !staysFinished(task, was) && was.Check != "" && !sameWords(task.Scope, was.Scope) {
+			if run, ran, _ := m.lastCheck(old.ID, was.ID); ran && run.Status == "passed" && m.project != nil {
+				if sums, err := m.project.FileSums(context.Background()); err == nil {
+					fresh, _ := json.Marshal(filesAtStart{Files: ownSums(task, sums), Kept: m.project.KeepFiles(context.Background())})
+					_ = writeState(m.filesAtStartPath(plan.ID, task.ID), fresh, false)
+					continue
+				}
+			}
+		}
 		if data, err := os.ReadFile(m.filesAtStartPath(old.ID, task.ID)); err == nil {
 			_ = writeState(m.filesAtStartPath(plan.ID, task.ID), data, false)
 		} else if runs, _ := m.taskReceipts(old.ID, task.ID); len(runs) > 0 {
@@ -90,10 +113,35 @@ func (m *model) carryStarts(old, plan spec.Spec) {
 	}
 }
 
+// startsWithout begins an open task from here when a file it started with has
+// been taken away since: made again, even the same, it is the task's work.
+func (m *model) startsWithout(old, plan spec.Spec, task spec.Task) bool {
+	data, err := os.ReadFile(m.filesAtStartPath(old.ID, task.ID))
+	var start filesAtStart
+	if err != nil || json.Unmarshal(data, &start) != nil || start.Late || task.Done || m.project == nil {
+		return false
+	}
+	sums, err := m.project.FileSums(context.Background())
+	if err != nil {
+		return false
+	}
+	now := ownSums(task, sums)
+	for rel := range start.Files {
+		if _, there := now[rel]; !there && task.AllowsPath(rel) {
+			fresh, _ := json.Marshal(filesAtStart{Files: now, Kept: m.project.KeepFiles(context.Background())})
+			return writeState(m.filesAtStartPath(plan.ID, task.ID), fresh, false) == nil
+		}
+	}
+	return false
+}
+
 // carryFilesAtStart keeps the open task's starting files under a revised plan.
 func (m *model) carryFilesAtStart(oldPlan, oldTask, plan, task string) {
 	if oldTask == "" || task == "" || oldPlan == plan {
 		return
+	}
+	if _, err := os.Stat(m.filesAtStartPath(plan, task)); err == nil {
+		return // carryStarts said where it starts
 	}
 	if data, err := os.ReadFile(m.filesAtStartPath(oldPlan, oldTask)); err == nil {
 		_ = writeState(m.filesAtStartPath(plan, task), data, false)
@@ -102,7 +150,7 @@ func (m *model) carryFilesAtStart(oldPlan, oldTask, plan, task string) {
 
 // workMissing says why a passing check does not prove its task yet, or "".
 func (m *model) workMissing(ctx context.Context, plan spec.Spec, task spec.Task) string {
-	if !redFirstApplies(task) || m.project == nil {
+	if !redFirstApplies(task) && task.AsUser == "" || m.project == nil {
 		return ""
 	}
 	data, err := os.ReadFile(m.filesAtStartPath(plan.ID, task.ID))
@@ -123,14 +171,65 @@ func (m *model) workMissing(ctx context.Context, plan spec.Spec, task spec.Task)
 	if err != nil {
 		return ""
 	}
-	now := ownSums(task, sums)
-	if len(now) != len(start.Files) {
-		return ""
-	}
-	for name, sum := range now {
-		if start.Files[name] != sum {
+	work := tools.ChangedFiles(start.Files, ownSums(task, sums))
+	if task.AsUser != "" {
+		// A live test may have nothing to change. One that lists a file nobody
+		// made also builds something, and that is not there yet.
+		missing := slices.IndexFunc(task.Touches, func(path string) bool {
+			_, err := os.Lstat(filepath.Join(m.root, filepath.FromSlash(path)))
+			return errors.Is(err, os.ErrNotExist)
+		})
+		if len(work) > 0 || missing < 0 {
 			return ""
 		}
+		return fmt.Sprintf("Task %s's check passed, but %s, which the task lists, does not exist, and none of its other files changed since the task opened: the check passed on what earlier tasks built. Build what this task's scope asks for, with tests in its check that fail without it.", task.ID, task.Touches[missing])
 	}
-	return fmt.Sprintf("Task %s's check passed, but none of the task's own files (%s) changed since the task opened, so it does not prove this task: it passed on what was already there. A check fails until its task's work exists. Build the task; or, when the check itself cannot tell, send the plan again with only this check corrected so it fails now and passes once the work is done. If the task truly needs no change to its files, tell the owner with NEEDS_OWNER.", task.ID, strings.Join(task.Touches, ", "))
+	if len(work) > 0 {
+		return m.passesWithoutWork(ctx, plan, task, start.Kept, work)
+	}
+	return fmt.Sprintf("Task %s's check passed, but none of the task's own files (%s) changed since the task opened, so it does not prove this task: it passed on what was already there. A check fails until its task's work exists. Build the task; or, when the check itself cannot tell, send the plan again with only this check corrected so it fails now and passes once the work is done; the owner approves it. If the task truly needs no change to its files, tell the owner with NEEDS_OWNER.", task.ID, strings.Join(task.Touches, ", "))
+}
+
+// passesWithoutWork runs a task's check in a copy of the project where the
+// task's work is taken away, its new tests left in, and says so when the
+// check passes there too. A copy where nothing could be run says nothing.
+func (m *model) passesWithoutWork(ctx context.Context, plan spec.Spec, task spec.Task, kept string, work []string) string {
+	work = slices.DeleteFunc(work, testFile)
+	if kept == "" || len(work) == 0 {
+		return ""
+	}
+	told := filepath.Join(m.stateDir, "jobs", plan.ID, "without-work-"+task.ID+".json")
+	type answer struct {
+		Workspace, Check string
+		Passes           bool
+	}
+	now := answer{Workspace: m.project.Workspace(ctx), Check: task.Check}
+	var last answer
+	if data, err := os.ReadFile(told); err == nil && json.Unmarshal(data, &last) == nil && last.Workspace == now.Workspace && last.Check == now.Check {
+		now.Passes = last.Passes
+	} else {
+		dir, done, err := m.project.Copy(ctx)
+		if err != nil {
+			logEvent("proof", "no copy to take the work away in", err)
+			return ""
+		}
+		defer done()
+		if err := m.project.PutBack(ctx, dir, kept, work); err != nil {
+			logEvent("proof", "the files a task began with are not kept", err)
+			return ""
+		}
+		m.say(fmt.Sprintf("Task %s's check passed. Running it in a copy without the task's work: it must fail there.", task.ID))
+		result, _ := m.project.RunInCopy(ctx, dir, task.Check)
+		if ctx.Err() != nil {
+			return ""
+		}
+		now.Passes = result.Execution != nil && result.Execution.Status == "passed"
+		if data, err := json.Marshal(now); err == nil {
+			_ = writeState(told, data, false)
+		}
+	}
+	if !now.Passes {
+		return ""
+	}
+	return fmt.Sprintf("Task %s's check also passes with the task's work taken away (%s), so it cannot tell whether the work is right and does not prove this task. Send the plan again with only this check corrected, so it looks for what the scope asks and fails without it; the owner approves it. If nothing can tell the difference, tell the owner with NEEDS_OWNER.", task.ID, strings.Join(work, ", "))
 }

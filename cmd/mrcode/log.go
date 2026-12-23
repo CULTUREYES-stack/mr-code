@@ -29,6 +29,9 @@ func openLog(dir string) error {
 	return os.MkdirAll(dir, 0700)
 }
 
+// logHide keeps keys out of the log; the open project sets it at the start.
+var logHide = func(text string) string { return text }
+
 func logEvent(kind, details string, err error) {
 	if logPath == "" {
 		return
@@ -41,6 +44,7 @@ func logEvent(kind, details string, err error) {
 	if err != nil {
 		entry.Error = err.Error()
 	}
+	entry.Details, entry.Error = logHide(entry.Details), logHide(entry.Error)
 	data, _ := json.Marshal(entry)
 	data = append(data, '\n')
 	f, openErr := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)

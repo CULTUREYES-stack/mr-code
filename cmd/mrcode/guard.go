@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -28,6 +29,9 @@ type approvalRule struct {
 	Pattern string `json:"pattern"`
 	Action  string `json:"action"`
 	Global  bool   `json:"global,omitempty"`
+	// Offline: the owner allowed it with the network closed, so with the
+	// network open it asks. A rule saved before this covers both, as it did.
+	Offline bool `json:"offline,omitempty"`
 }
 
 // trustProject reports whether the project is trusted and whether the owner has
@@ -80,12 +84,20 @@ func hookSums(root string) map[string]string {
 
 // hookTrusted reports whether a hook is the one the owner trusted.
 func (m *model) hookTrusted(phase string) bool {
+	sum := m.trustedHooks()[phase]
+	return sum != "" && sum == hookSums(m.root)[phase]
+}
+
+// hookChosen reports a hook the owner trusted, whatever became of it.
+func (m *model) hookChosen(phase string) bool { return m.trustedHooks()[phase] != "" }
+
+func (m *model) trustedHooks() map[string]string {
 	var trusted map[string]string
 	data, err := os.ReadFile(filepath.Join(m.settingsDir(), "hooks.trusted"))
 	if err != nil || json.Unmarshal(data, &trusted) != nil {
-		return false
+		return nil
 	}
-	return trusted[phase] != "" && trusted[phase] == hookSums(m.root)[phase]
+	return trusted
 }
 
 // Rules live in two places: the owner's rules for every project in the
@@ -190,15 +202,19 @@ func (m *model) saveRules(rules []approvalRule) error {
 }
 
 func (m *model) addRule(tool, pattern, action string, global ...bool) error {
+	return m.allowRule(approvalRule{Tool: tool, Pattern: pattern, Action: action, Global: len(global) > 0 && global[0]})
+}
+
+// allowRule saves a rule in place of the one for the same step.
+func (m *model) allowRule(rule approvalRule) error {
 	rules := m.loadRules()
-	isGlobal := len(global) > 0 && global[0]
 	for i := range rules {
-		if rules[i].Tool == tool && rules[i].Pattern == pattern && rules[i].Global == isGlobal {
-			rules[i].Action = action
+		if rules[i].Tool == rule.Tool && rules[i].Pattern == rule.Pattern && rules[i].Global == rule.Global {
+			rules[i] = rule
 			return m.saveRules(rules)
 		}
 	}
-	return m.saveRules(append(rules, approvalRule{Tool: tool, Pattern: pattern, Action: action, Global: isGlobal}))
+	return m.saveRules(append(rules, rule))
 }
 
 // normalizeTool names the kind of a step from the exact label its tool asks
@@ -267,6 +283,9 @@ func sameProgram(command string) string {
 // the target (command part or file path). Deny wins over allow. Global rules
 // match every project; project-relative rules match only this project.
 func (m *model) checkRule(action, detail string) (string, bool) {
+	if m.forbidden(action, detail) {
+		return "deny", true
+	}
 	// Rules allowed "for this session" hold until Mr. Code closes.
 	rules := append(m.loadRules(), m.sessionRules...)
 	want := normalizeTool(action)
@@ -275,10 +294,6 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 		if target == "" {
 			return "", false
 		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(m.root, target)
-		}
-		target = filepath.Clean(target)
 		foundAllow := false
 		for _, r := range rules {
 			if normalizeTool(r.Tool) != want {
@@ -286,11 +301,7 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 			}
 			// A relative folder is read inside the open project, so a rule for
 			// all projects allows that folder in each of them.
-			dir := r.Pattern
-			if !filepath.IsAbs(dir) {
-				dir = filepath.Join(m.root, dir)
-			}
-			if !pathWithinDir(target, filepath.Clean(dir)) {
+			if !m.underFolder(target, r.Pattern) {
 				continue
 			}
 			if r.Action == "deny" {
@@ -308,7 +319,7 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 		target := rulePattern(action, detail)
 		covers := func(pattern string) bool {
 			if want == "web" {
-				return pattern == "*" || target != "" && (pattern == detail || target == pattern || strings.HasSuffix(target, "."+pattern))
+				return pattern == "*" || pattern == detail || siteCovers(pattern, target)
 			}
 			if tools.LaunchFolder(pattern) {
 				// The home folder's own files, never everything under it.
@@ -334,7 +345,7 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 		target, verdict := rulePattern(action, detail), ""
 		for _, r := range rules {
 			tool, pattern := normalizeTool(r.Tool), strings.TrimSpace(r.Pattern)
-			if tool != want && !(tool == "web" && r.Action == "deny") || pattern != "*" && target != pattern && !strings.HasSuffix(target, "."+pattern) {
+			if tool != want && !(tool == "web" && r.Action == "deny") || pattern != "*" && !siteCovers(pattern, target) {
 				continue
 			}
 			if r.Action == "deny" {
@@ -367,6 +378,9 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 			// A rule for a program speaks for this project only.
 			rules = slices.DeleteFunc(rules, func(r approvalRule) bool { return r.Action != "deny" })
 		}
+		if !networkClosed(detail) {
+			rules = slices.DeleteFunc(rules, func(r approvalRule) bool { return r.Offline && r.Action != "deny" })
+		}
 		cmd := rulePattern("run command", detail)
 		if cmd == "" {
 			cmd = strings.TrimSpace(detail)
@@ -392,6 +406,12 @@ func (m *model) checkRule(action, detail string) (string, bool) {
 		verdict = "allow"
 	}
 	return verdict, verdict != ""
+}
+
+// networkClosed reports a command step whose network stays shut.
+func networkClosed(detail string) bool {
+	facts, _, _ := strings.Cut(detail, "Command: ")
+	return strings.Contains(facts, "Network: closed")
 }
 
 // mentionsDenied reports a command that names a denied program anywhere, as
@@ -511,12 +531,25 @@ func commandRule(rules []approvalRule, cmd string) (string, bool) {
 				break
 			}
 		}
+		if runs := runsOf(part, 0); strings.HasPrefix(part, "find ") && len(runs) > 1 {
+			// What find runs or deletes needs a yes of its own.
+			allowed = allowed && isPlainAllowed(rules, runs[1:])
+		}
 		allowAll = allowAll && allowed
 	}
 	if allowAll {
 		return "allow", true
 	}
 	return "", false
+}
+
+// isPlainAllowed reports that a rule of the owner's allows each command.
+func isPlainAllowed(rules []approvalRule, runs []string) bool {
+	return !slices.ContainsFunc(runs, func(run string) bool {
+		return !slices.ContainsFunc(rules, func(r approvalRule) bool {
+			return normalizeTool(r.Tool) == "run command" && r.Action == "allow" && patternMatches(r.Pattern, run)
+		})
+	})
 }
 
 // scanCommand splits a shell line into the commands it runs, the way a shell
@@ -678,6 +711,18 @@ func pathWithinDir(path, dir string) bool {
 	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }
 
+// siteCovers reports whether a saved site covers another: itself and its
+// sub-sites. One saved with a port covers that port; one saved without covers
+// them all, as every rule saved before ports were told apart does.
+func siteCovers(saved, site string) bool {
+	if _, _, err := net.SplitHostPort(saved); err != nil {
+		if host, _, err := net.SplitHostPort(site); err == nil {
+			site = host
+		}
+	}
+	return site != "" && (site == saved || strings.HasSuffix(site, "."+saved))
+}
+
 // rulePattern extracts the stable identifier [A] should save: the command for
 // shell actions, the file path for edit actions.
 func rulePattern(action, detail string) string {
@@ -688,7 +733,7 @@ func rulePattern(action, detail string) string {
 			return where
 		}
 		if site, err := url.Parse(where); err == nil {
-			return strings.TrimPrefix(strings.ToLower(site.Hostname()), "www.")
+			return strings.TrimPrefix(strings.ToLower(site.Hostname()), "www.") + tools.OwnPort(site)
 		}
 	case wholeComputer:
 		return tools.WholeComputer
@@ -731,7 +776,7 @@ func rulePattern(action, detail string) string {
 		}
 		// The site, so one answer covers its pages.
 		if target, err := url.Parse(detail); err == nil && target.Hostname() != "" {
-			return strings.TrimPrefix(strings.ToLower(target.Hostname()), "www.")
+			return strings.TrimPrefix(strings.ToLower(target.Hostname()), "www.") + tools.OwnPort(target)
 		}
 	}
 	return ""
@@ -754,6 +799,9 @@ var interpreters = toolSet("python", "python3", "node", "bash", "sh", "zsh", "ru
 
 // commandWrappers run another command; a rule for them is the exact command.
 var commandWrappers = toolSet("sudo", "env", "xargs", "nohup", "time", "timeout", "nice", "exec", "eval", "command", "builtin", "watch", "doas")
+
+// hasSubcommands are programs whose first word decides what they do.
+var hasSubcommands = toolSet("git", "gh", "docker", "podman", "kubectl", "helm", "npm", "pnpm", "yarn", "bunx", "npx", "cargo", "go", "aws", "gcloud", "az", "terraform", "vercel", "netlify", "wrangler", "firebase", "supabase", "heroku", "fly", "flyctl", "eas", "brew", "systemctl", "launchctl")
 
 // ruleScope is what "allow for this session" or "always allow" covers, and
 // its name on the card. For a command it is each program the command runs,
@@ -809,6 +857,10 @@ func ruleScope(action, detail string) ([]string, string) {
 			default:
 				return []string{pattern}, exact
 			}
+		case hasSubcommands[program] && len(words) > 1 && strings.HasPrefix(words[1], "-"):
+			// git -C . status: the options hide which command it is, and the
+			// program alone would cover every one of them.
+			return []string{pattern}, exact
 		case len(words) > 1 && !strings.ContainsAny(words[1][:1], "-./~$\"'") && !strings.ContainsAny(words[1], "./="):
 			program += " " + words[1]
 		}
@@ -856,7 +908,10 @@ func (m *model) runHook(phase, action, detail, output string) (bool, string) {
 	}
 	hookPath := filepath.Join(m.root, ".mrcode", "hooks", phase)
 	info, err := os.Stat(hookPath)
-	if err != nil || !info.Mode().IsRegular() {
+	if there := err == nil && info.Mode().IsRegular(); phase == "before" && m.hookChosen(phase) && (!there || !m.hookTrusted(phase)) {
+		// The hook that may stop a step does not go away by being changed.
+		return false, "the project's before hook was changed or removed since the owner trusted it, so nothing passes it. Only the owner decides: /trust takes the hooks as they are now."
+	} else if !there {
 		return true, ""
 	}
 	if !m.hookTrusted(phase) {
@@ -939,6 +994,9 @@ func runsOf(part string, depth int) []string {
 			for i, w := range words {
 				if (w == "-exec" || w == "-execdir" || w == "-ok" || w == "-okdir") && i+1 < len(words) {
 					runs = append(runs, runsOf(strings.Join(words[i+1:], " "), depth+1)...)
+				}
+				if w == "-delete" {
+					runs = append(runs, "rm")
 				}
 			}
 			return runs

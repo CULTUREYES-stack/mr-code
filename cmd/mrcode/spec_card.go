@@ -38,11 +38,14 @@ type specCard struct {
 	Kind string
 	// Straight says why this plan came without a study and a design.
 	Straight string
+	// Unread names the advisors who could not read this, and why.
+	Unread string
 }
 
 // buildSpecCard reads the draft the planner wrote and turns it into the card.
 func (m *model) buildSpecCard() (specCard, error) {
 	if card, waiting := m.waitingBegin(); waiting {
+		card.Unread = m.beginText("unread." + card.Kind)
 		return card, nil
 	}
 	return m.buildPlanCard()
@@ -71,8 +74,9 @@ func (m *model) buildPlanCard() (specCard, error) {
 	if straight, err := os.ReadFile(m.beginPath("straight")); err == nil {
 		card.Straight = strings.TrimSpace(string(straight))
 	}
+	card.Unread = m.beginText("unread.plan")
 	if current, old, record, ok := m.openPlan(); ok && current != text {
-		card.Changes = m.planChanges(old, parsed)
+		card.Changes = m.planChanges(old, parsed) + planDetails(old, parsed) + shipsChange(current, text)
 		card.Replaces = fmt.Sprintf("%q (%s). Approving this files it with its proof.", record.Name, m.board.Count())
 	}
 	return card, nil
@@ -278,6 +282,20 @@ func (m *model) studyFirst() tea.Cmd {
 	return m.goOn("The owner set the plan aside: they want this studied and designed with them first. Begin with the study: say back what you understood and ask what you need to know.")
 }
 
+// unreadLines warn that advisors the owner set have not read what is on the card.
+func unreadLines(unread string, inner int) []string {
+	if unread == "" {
+		return nil
+	}
+	lines := []string{"  " + warningStyle.Bold(true).Render("Not read by")}
+	for _, one := range strings.Split(unread, "\n") {
+		for _, line := range wrapText(plainMarks(one), inner) {
+			lines = append(lines, "   "+line)
+		}
+	}
+	return append(lines, "")
+}
+
 // specCardView draws the card, so the owner sees exactly what they approve.
 func (m *model) specCardView(card specCard, width int) []string {
 	// Text is wrapped once, with its indent counted, so no line spills past
@@ -296,6 +314,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 		name := beginParts[card.Kind].title
 		gap := max(1, width-6-lipgloss.Width(head)-lipgloss.Width(name))
 		lines := []string{head + strings.Repeat(" ", gap) + dimStyle.Render(name), ""}
+		lines = append(lines, unreadLines(card.Unread, inner)...)
 		return m.cardWithChoices(append(lines, beginCardLines(string(card.blueprint), inner)...), width, card)
 	}
 	count := tasksWord(len(card.Tasks))
@@ -307,6 +326,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 	head := assistantStyle.Render("☰ " + title)
 	gap := max(1, width-6-lipgloss.Width(head)-lipgloss.Width(count))
 	lines := []string{head + strings.Repeat(" ", gap) + dimStyle.Render(count), ""}
+	lines = append(lines, unreadLines(card.Unread, inner)...)
 	if card.Why != "" || card.Changes != "" {
 		lines = append(lines, "  "+accentBold.Render("What changed, and why"))
 		for _, part := range strings.Split(strings.TrimSpace(card.Why+"\n"+card.Changes), "\n") {
@@ -497,6 +517,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 		}
 	}
 	_, old, _, _ := m.openPlan()
+	blueprint = []byte(openTicked(string(blueprint), m.tickedWrongly(old, spec.Parse(string(blueprint)))))
 	openPlan, openTask := m.sessionPlan, ""
 	if openPlan != "" {
 		if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err == nil && board.Pending {

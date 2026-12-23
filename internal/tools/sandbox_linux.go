@@ -122,7 +122,7 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 	if keepSettings {
 		guarded = append(guarded, gitSettingsFiles(projectRoot)...)
 	}
-	for _, rel := range append(RulesFiles(projectRoot), IgnoreFile) {
+	for _, rel := range closedToCommands(projectRoot) {
 		guarded = append(guarded, filepath.Join(projectRoot, rel))
 	}
 	guarded = append(guarded, envFiles(projectRoot)...)

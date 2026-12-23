@@ -203,6 +203,9 @@ func restartArgs(again restartRequest, launched []string) []string {
 func reopen(again restartRequest) int {
 	cmd := exec.Command(startedAs, restartArgs(again, os.Args[1:])...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if again.remote {
+		cmd.Env = append(os.Environ(), phoneOnEnv+"=1")
+	}
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {

@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -68,7 +69,7 @@ func sandboxWith(cmd *exec.Cmd, projectRoot, image string, network, keepSettings
 				// Windows has no such ids; Docker gives its files to the owner.
 				args = append(args, "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
 			}
-			args = append(args, containerGuards(projectRoot)...)
+			args = append(append(args, containerGuards(projectRoot)...), linkVolumes(projectRoot)...)
 			args = append(append(args, image), cmd.Args...)
 			cmd.Path, cmd.Args, cmd.Err = docker, append([]string{"docker"}, args...), nil
 			return SandboxContainer, name
@@ -114,6 +115,26 @@ var mrcodeState = func() string {
 // ownKeys are the files in a project's own box that hold its saved key and
 // its servers: the box stays open to its commands, these never are.
 var ownKeys = []string{"provider.json", "mcps"}
+
+// savedKeys reports a path among the keys and servers Mr. Code saved, its own
+// or any project's: no read opens them, whatever the owner opened beside them.
+func savedKeys(path string) bool {
+	base := mrcodeState()
+	if base == "" {
+		return false
+	}
+	rel, err := filepath.Rel(strings.ToLower(resolvedPath(base)), strings.ToLower(path))
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if parts[0] == "projects" && len(parts) > 2 {
+		parts = parts[2:]
+	} else if parts[0] == "launch" && len(parts) > 1 {
+		parts = parts[1:]
+	}
+	return slices.Contains([]string{"provider.json", "providers", "mcps", "mcp-sign-in", "backups.json"}, parts[0])
+}
 
 // otherProjects are the parts of Mr. Code's own folder that a command in this
 // project never reads: every other project's chats, logs and outputs, and the
@@ -165,7 +186,7 @@ func containerGuards(root string) []string {
 		fields.Flush()
 		args = append(args, "--mount", strings.TrimSpace(spec.String()))
 	}
-	kept := append(RulesFiles(root), IgnoreFile)
+	kept := closedToCommands(root)
 	for _, place := range append(gitHookFolders(root), gitSettingsFiles(root)...) {
 		if rel, err := filepath.Rel(root, place); err == nil {
 			kept = append(kept, rel)

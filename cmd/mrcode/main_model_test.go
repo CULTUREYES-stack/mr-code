@@ -287,7 +287,10 @@ func TestAResumedChatKeepsItsOwnProvider(t *testing.T) {
 	if err := os.WriteFile(chat+".team", lost, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m.useChatTeam(chat)
+	told := m.useChatTeam(chat)
+	if !strings.Contains(told, "r/main") || !strings.Contains(told, "goes on with g/main") {
+		t.Fatalf("the owner is not told their team changed: %q", told)
+	}
 	if m.baseURL != groqURL || m.modelName != "g/main" {
 		t.Fatalf("without a key the chat moved to %s", m.baseURL)
 	}

@@ -193,6 +193,9 @@ func discoverMCP(root, home, configDir string) (found map[string]discoveredMCP) 
 				}
 				profile.Source = source
 				inProject := root != "" && root != home && inside(root, source)
+				if inProject {
+					profile.Approved = profile.print()
+				}
 				// A project's own config stays the project's, as before.
 				foreign := source != ownProject && pluginName[source] == "" && !inProject
 				if first, exists := found[name]; exists {

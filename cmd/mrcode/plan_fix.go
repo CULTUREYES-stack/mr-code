@@ -1,15 +1,17 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	pathpkg "path"
 	"path/filepath"
-	"reflect"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
@@ -127,31 +129,6 @@ func namedFiles(text string) []string {
 	return files
 }
 
-// A correction can change the check alone. Changing scope needs the owner's decision.
-func ownCorrection(old, revised string) (changes, tasks []string, ok bool) {
-	if !reflect.DeepEqual(spec.ReadBlueprint(old), spec.ReadBlueprint(revised)) {
-		return nil, nil, false
-	}
-	before, after := spec.Parse(old), spec.Parse(revised)
-	if len(before.Tasks) != len(after.Tasks) {
-		return nil, nil, false
-	}
-	for i, a := range before.Tasks {
-		b := after.Tasks[i]
-		checkOld, checkNew := a.Check, b.Check
-		a.Check, b.Check = "", ""
-		a.Done, b.Done = false, false
-		if !reflect.DeepEqual(a, b) || checkNew == "" || len(a.Touches) == 0 {
-			return nil, nil, false
-		}
-		if checkNew != checkOld {
-			changes = append(changes, fmt.Sprintf("Task %s's check was `%s` and is now `%s`.", a.ID, checkOld, checkNew))
-			tasks = append(tasks, a.ID)
-		}
-	}
-	return changes, tasks, len(changes) > 0
-}
-
 // scopeAction is a change to a project file the current task does not list.
 // Only the owner opens it below trusted: their yes adds the file
 // to the task, so the lock holds the model and never the owner's own answer.
@@ -194,28 +171,6 @@ func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task,
 	}
 	said := fmt.Sprintf("Task %s may also change %s.", task.ID, names)
 	return true, m.rewritePlan(revised, said, "The owner allowed it: "+said)
-}
-
-// correctPlan mends the open plan in place. The plan stays the one the owner
-// approved, with its proof; a task whose check changed is proven again.
-func (m *model) correctPlan(revised string, changes []string) error {
-	before := m.readSpec()
-	said := strings.Join(changes, "\n")
-	// Record permission provenance before the changed check can run.
-	path := m.mendedPath(before.ID)
-	kept, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	for _, task := range spec.Parse(revised).Tasks {
-		if was, ok := before.Task(task.ID); ok && was.Check != task.Check {
-			kept = append(kept, strings.TrimSpace(task.Check)+"\n"...)
-		}
-	}
-	if err := writeState(path, kept, false); err != nil {
-		return err
-	}
-	return m.rewritePlan(revised, "Mr. Code mended its own plan. What you get is the same.\n"+said, "Mr. Code mended the plan itself: "+said)
 }
 
 // rewritePlan saves the open plan's new text, tells the owner, and keeps a
@@ -269,19 +224,67 @@ func (m *model) carryProof(old, plan spec.Spec) {
 	}
 }
 
-// staysFinished reports a finished task the new plan asks no more work of. A
-// box left open under a new scope is work to do again, and so is a task that
-// gained a file.
+// staysFinished reports a finished task the new plan asks no more work of:
+// its check and its words are as they were. A task with a new scope or a new
+// file is work to do again, whatever its box says.
 func staysFinished(task, was spec.Task) bool {
 	if task.Check == "" || task.Check != was.Check {
 		return false
 	}
 	gained := slices.ContainsFunc(task.Touches, func(path string) bool { return !slices.Contains(was.Touches, path) })
-	return sameTask(task, was) || task.Done && task.ID == was.ID && !gained
+	return sameTask(task, was) || task.Done && task.ID == was.ID && !gained && sameWords(task.Scope, was.Scope)
+}
+
+// sameWords compares two texts by their words alone.
+func sameWords(a, b string) bool {
+	words := func(s string) string {
+		return strings.Join(strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), " ")
+	}
+	return words(a) == words(b)
+}
+
+// tickedWrongly are the tasks a new plan ticks as finished that the open one
+// did not finish as they stand, with what is different.
+func (m *model) tickedWrongly(old, plan spec.Spec) map[string]string {
+	wrong := map[string]string{}
+	if old.ID == "" || old.ID == plan.ID {
+		return wrong
+	}
+	for _, task := range plan.Tasks {
+		if !task.Done || task.Check == "" {
+			continue
+		}
+		was, found := old.Task(task.ID)
+		run, ran, _ := m.lastCheck(old.ID, was.ID)
+		switch {
+		case !found:
+			wrong[task.ID] = "the open plan has no task of that number"
+		case was.Check != task.Check:
+			wrong[task.ID] = "its check is not the one it passed"
+		case !staysFinished(task, was):
+			wrong[task.ID] = "its scope or its files are not the ones it was built to"
+		case !was.Done && (!ran || run.Status != "passed"):
+			wrong[task.ID] = "its check has not passed"
+		}
+	}
+	return wrong
+}
+
+var tickedBox = regexp.MustCompile(`(?m)^(\s*-\s*\[)[xX](\]\s*\*\*\s*(\d+(?:\.\d+)*))`)
+
+// openTicked opens the boxes of tasks that are not finished as they stand.
+func openTicked(text string, wrong map[string]string) string {
+	return tickedBox.ReplaceAllStringFunc(text, func(box string) string {
+		m := tickedBox.FindStringSubmatch(box)
+		if _, open := wrong[m[3]]; open {
+			return m[1] + " " + m[2]
+		}
+		return box
+	})
 }
 
 func sameTask(a, b spec.Task) bool {
-	return a.Check == b.Check && a.Scope == b.Scope && sameFiles(a.Touches, b.Touches)
+	return a.Check == b.Check && sameWords(a.Scope, b.Scope) && sameFiles(a.Touches, b.Touches)
 }
 
 func sameFiles(a, b []string) bool {
@@ -296,7 +299,7 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 	for _, row := range board.Rows {
 		built[row.ID] = row.Passed
 	}
-	var added, changed, kept, reworded []string
+	var added, changed, kept []string
 	seen := map[string]bool{}
 	for _, task := range plan.Tasks {
 		was, found := old.Task(task.ID)
@@ -306,9 +309,6 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 			added = append(added, task.ID)
 		case built[task.ID] && staysFinished(task, was):
 			kept = append(kept, task.ID)
-			if !sameTask(task, was) {
-				reworded = append(reworded, task.ID)
-			}
 		case !sameTask(task, was):
 			changed = append(changed, task.ID)
 		}
@@ -323,12 +323,45 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 	for _, part := range []struct {
 		word string
 		ids  []string
-	}{{"new", added}, {"changed", changed}, {"removed", gone}, {"stay finished", kept}, {"finished, only reworded", reworded}} {
+	}{{"new", added}, {"changed", changed}, {"removed", gone}, {"stay finished", kept}} {
 		if len(part.ids) > 0 {
 			parts = append(parts, part.word+": "+strings.Join(part.ids, ", "))
 		}
 	}
 	return strings.Join(parts, " · ")
+}
+
+// planDetails shows the owner what a new plan asks for differently in a task it
+// keeps: the check that proves it.
+func planDetails(old, plan spec.Spec) string {
+	var out strings.Builder
+	for _, task := range plan.Tasks {
+		was, found := old.Task(task.ID)
+		if !found {
+			continue
+		}
+		if was.Check != task.Check {
+			fmt.Fprintf(&out, "\nTask %s's check was: %s\nand would be: %s", task.ID, was.Check, task.Check)
+		}
+	}
+	return out.String()
+}
+
+// shipsChange shows the owner when a new plan says differently what is handed
+// over, how it is made, or what never goes with it.
+func shipsChange(old, body string) string {
+	was, now := spec.ReadBlueprint(old), spec.ReadBlueprint(body)
+	var out strings.Builder
+	for _, part := range []struct{ what, was, now string }{
+		{"What ships", strings.Join(was.Ships, ", "), strings.Join(now.Ships, ", ")},
+		{"The command that makes it", was.ShipsBy, now.ShipsBy},
+		{"What never ships", strings.Join(was.NeverShips, ", "), strings.Join(now.NeverShips, ", ")},
+	} {
+		if part.was != part.now {
+			fmt.Fprintf(&out, "\n%s was: %s\nand would be: %s", part.what, cmp.Or(part.was, "nothing"), cmp.Or(part.now, "nothing"))
+		}
+	}
+	return out.String()
 }
 
 // whyPath keeps the model's two lines on why the waiting plan was sent.

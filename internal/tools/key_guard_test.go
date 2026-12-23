@@ -1,0 +1,208 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+)
+
+const fakeKey = "sk_live_FaKe0FaKe1FaKe2FaKe3"
+
+func use(t *testing.T, p *Project, tool string, args map[string]any) string {
+	t.Helper()
+	for _, candidate := range p.Tools() {
+		if candidate.Spec().Name == tool {
+			raw, _ := json.Marshal(args)
+			result, err := candidate.Call(context.Background(), raw)
+			if err != nil {
+				return result.Content + err.Error()
+			}
+			return result.Content
+		}
+	}
+	t.Fatalf("no tool %s", tool)
+	return ""
+}
+
+func TestKeysAreKnownByShapeAndBySetting(t *testing.T) {
+	for text, key := range map[string]string{
+		"x SG.FaKe0FaKe0FaKe0FaKe0.FaKe0FaKe0FaKe0FaKe0FaKe0 y":            "SG.FaKe0FaKe0FaKe0FaKe0.FaKe0FaKe0FaKe0FaKe0FaKe0",
+		"TELEGRAM_BOT_TOKEN=123456789:FaKe0FaKe0FaKe0FaKe0FaKe0FaKe0FaKe0": "123456789:FaKe0FaKe0FaKe0FaKe0FaKe0FaKe0FaKe0",
+		"Authorization: Bearer FaKe0FaKe0FaKe0FaKe0FaKe0":                  "FaKe0FaKe0FaKe0FaKe0FaKe0",
+		"DATABASE_URL=postgres://admin:Fake1234word@db.test/x":             "Fake1234word",
+		"DB_PASSWORD=correcthorsebattery":                                  "correcthorsebattery",
+		"DB_PASSWORD=Xy7!kq#99zz$":                                         "Xy7!kq#99zz$",
+		"export STRIPE_KEY=fakefake0fakefake1":                             "fakefake0fakefake1",
+	} {
+		if got := MaskKeys(text); strings.Contains(got, key) {
+			t.Errorf("not hidden: %s", got)
+		}
+	}
+	for _, text := range []string{
+		"const key = process.env.API_KEY", "PASSWORD=$(cat x)", "API_KEY=your_key_here_1", "DB_PASSWORD=changeme123", "SORT_KEY=created_at",
+		"password: string", "https://user:password@example.test/", "PRIMARY_KEY=customers.id", "a tokenizer of 32000 tokens", "MAX_TOKENS=4096", "commit 9b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c",
+	} {
+		if got := MaskKeys(text); got != text {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+}
+
+// A key the owner gave, or one kept in .env, goes into no code, whichever way
+// it is written; .env is where it is kept, and git leaves that out.
+func TestAKeyGoesNowhereButTheEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands here are for sh")
+	}
+	p := gitProject(t, map[string]string{"app.js": "start()\n"})
+	p.AskSecret = func(context.Context, string, string) (string, error) { return fakeKey, nil }
+	use(t, p, "ask_secret", map[string]any{"name": "STRIPE_SECRET_KEY", "why": "payments"})
+
+	if got := use(t, p, "write_file", map[string]any{"path": "config.js", "content": "key = '" + fakeKey + "'\n"}); !strings.Contains(got, "Not written") || strings.Contains(got, fakeKey) {
+		t.Errorf("written into code: %q", got)
+	}
+	// Seen in what a command prints, then put back by its name.
+	shown := use(t, p, "run_command", map[string]any{"command": "echo OTHER_API_KEY=abc123def456ghi789"})
+	name := foundName.FindString(shown)
+	if name == "" {
+		t.Fatalf("no name in %q", shown)
+	}
+	if got := use(t, p, "write_file", map[string]any{"path": "config.js", "content": "key = '" + name + "'\n"}); !strings.Contains(got, "Not written") {
+		t.Errorf("put back into code: %q", got)
+	}
+	if got := use(t, p, "run_command", map[string]any{"command": "mkdir -p dist && echo \"k='$STRIPE_SECRET_KEY'\" > dist/main.js"}); !strings.Contains(got, "dist/main.js: STRIPE_SECRET_KEY") {
+		t.Errorf("a command left a key in a build and nothing was said: %q", got)
+	}
+	// Reading the file it went into does not make the key at home there.
+	use(t, p, "read_file", map[string]any{"path": "dist/main.js"})
+	if got := use(t, p, "write_file", map[string]any{"path": "a.js", "content": "k='" + "sk_live_" + "UnSeen0UnSeen1UnSeen2'\n"}); !strings.Contains(got, "Not written") {
+		t.Errorf("a real looking key written: %q", got)
+	}
+	if got := p.StrayKeys(time.Time{}); len(got) != 1 {
+		t.Errorf("stray keys: %q", got)
+	}
+	for _, commit := range []map[string]any{{"command": "git add -A && git commit -m x"}, {"command": "git add dist; git commit -qm x"}} {
+		if got := use(t, p, "run_command", commit); !strings.Contains(got, "Not committed") {
+			t.Errorf("committed: %q", got)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(p.Root, "dist")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := use(t, p, "save_key", map[string]any{"key": "STRIPE_SECRET_KEY", "name": "STRIPE_SECRET_KEY"}); !strings.Contains(got, "Saved") || strings.Contains(got, fakeKey) {
+		t.Fatalf("save_key: %q", got)
+	}
+	if got := use(t, p, "save_key", map[string]any{"key": name, "name": "OTHER_API_KEY"}); !strings.Contains(got, "Saved") {
+		t.Fatalf("save_key of a found key: %q", got)
+	}
+	env, _ := os.ReadFile(filepath.Join(p.Root, ".env"))
+	if want := "STRIPE_SECRET_KEY=" + fakeKey + "\nOTHER_API_KEY=abc123def456ghi789\n"; string(env) != want {
+		t.Errorf(".env is %q", env)
+	}
+	if info, err := os.Stat(filepath.Join(p.Root, ".env")); err != nil || info.Mode().Perm() != 0600 {
+		t.Errorf(".env mode: %v %v", info.Mode(), err)
+	}
+	if exec.Command("git", "-C", p.Root, "check-ignore", "-q", ".env").Run() != nil {
+		t.Error("git does not leave .env out")
+	}
+	if got := use(t, p, "run_command", map[string]any{"command": "git add -A && git -c user.name=T -c user.email=t@t.test commit -qm 'work' && echo made"}); !strings.Contains(got, "made") {
+		t.Errorf("an ordinary commit: %q", got)
+	}
+
+	// Another session knows .env's keys without being told: a name built
+	// while the command runs prints only names.
+	fresh, err := NewProject(p.Root, p.ApproveCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := use(t, fresh, "run_command", map[string]any{"command": "f=.en; cat ${f}v"}); strings.Contains(got, fakeKey) || strings.Contains(got, "abc123def456ghi789") {
+		t.Errorf("a command showed .env: %q", got)
+	}
+}
+
+func TestANewEnvironmentFileIsNotCommitted(t *testing.T) {
+	p := gitProject(t, map[string]string{"a.txt": "a\n"})
+	if err := os.WriteFile(filepath.Join(p.Root, ".env.local"), []byte("PORT=1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", p.Root, "add", ".env.local").CombinedOutput(); err != nil {
+		t.Fatal(string(out))
+	}
+	if got := use(t, p, "git", map[string]any{"action": "commit", "args": []string{"-m", "x"}}); !strings.Contains(got, "Not committed") {
+		t.Errorf("committed: %q", got)
+	}
+}
+
+// A key the project's code already holds can be moved about in it, and a
+// setting meant for the page may be in the page.
+func TestOrdinaryWorkWithKeysGoesOn(t *testing.T) {
+	p := gitProject(t, map[string]string{"fixture.js": "k = '" + fakeKey + "'\n", ".env": "VITE_MAP_KEY=fakefake0fakefake1\n", "page.js": "k = 'fakefake0fakefake1'\n"})
+	name := foundName.FindString(use(t, p, "read_file", map[string]any{"path": "fixture.js"}))
+	if got := use(t, p, "write_file", map[string]any{"path": "fixture.js", "content": "key = '" + name + "'\n"}); strings.Contains(got, "Not written") {
+		t.Errorf("refused: %q", got)
+	}
+	// A made-up password in a test is read, changed beside and committed.
+	if got := use(t, p, "write_file", map[string]any{"path": "login_test.js", "content": "login({password: 'hunter2hunter'})\n"}); strings.Contains(got, "Not written") {
+		t.Errorf("refused: %q", got)
+	}
+	use(t, p, "read_file", map[string]any{"path": "login_test.js"})
+	if got := use(t, p, "run_command", map[string]any{"command": "git add -A && git -c user.name=T -c user.email=t@t.test commit -qm work && echo made"}); !strings.Contains(got, "made") {
+		t.Errorf("an ordinary commit: %q", got)
+	}
+	if got := p.StrayKeys(time.Time{}); len(got) != 0 {
+		t.Errorf("stray keys: %q", got)
+	}
+	// The owner's switch turns all of it off.
+	defer func(on bool) { HideFoundKeys = on }(HideFoundKeys)
+	p.secrets.set("OWN_KEY", "fakefake9fakefake8")
+	if p.secrets.keyInText("x fakefake9fakefake8", "") == "" {
+		t.Error("the guard did not see a typed key")
+	}
+	HideFoundKeys = false
+	if got := p.secrets.keyInText("x fakefake9fakefake8", ""); got != "" {
+		t.Errorf("the guard is off: %q", got)
+	}
+}
+
+type recorder struct{ sent []provider.Request }
+
+func (r *recorder) Stream(_ context.Context, request provider.Request) (provider.Stream, error) {
+	r.sent = append(r.sent, request)
+	return nil, nil
+}
+
+// Every model is reached through one gate, whatever brought a key in, and
+// the conversation itself is not changed by it.
+func TestNoModelIsSentAKey(t *testing.T) {
+	p := gitProject(t, map[string]string{"a.txt": "a\n"})
+	r := &recorder{}
+	gate := p.HideFrom(r)
+	messages := []provider.Message{{Role: "user", Content: "use " + fakeKey}, {Role: "assistant", Content: "yes"}, {Role: "tool", Content: "KEY " + fakeKey}}
+	for range 2 {
+		_, _ = gate.Stream(context.Background(), provider.Request{Messages: messages})
+	}
+	p.secrets.set("LATER", "yes-a-later-key")
+	_, _ = gate.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: "user", Content: "yes-a-later-key"}}})
+	for _, request := range r.sent {
+		for _, m := range request.Messages {
+			if strings.Contains(m.Content, fakeKey) || strings.Contains(m.Content, "yes-a-later-key") {
+				t.Errorf("a model was sent %q", m.Content)
+			}
+		}
+	}
+	if messages[0].Content != "use "+fakeKey || r.sent[0].Messages[1].Content != "yes" {
+		t.Error("the gate changed more than what is sent")
+	}
+	if gate.(interface{ Room(string, int) int }).Room("m", 7) != 7 {
+		t.Error("the room of a provider without backups changed")
+	}
+}

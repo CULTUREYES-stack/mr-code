@@ -101,7 +101,7 @@ func TestADrivenPlanCommitsEachProvenTask(t *testing.T) {
 	for _, name := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
 		t.Setenv(name, "owner@example.com")
 	}
-	m, root := workerModel(t, workerBlueprint)
+	m, root := workerModel(t, builtBlueprint)
 	hook := filepath.Join(root, ".git", "hooks", "pre-commit")
 	_ = os.MkdirAll(filepath.Dir(hook), 0o755)
 	if err := os.WriteFile(hook, []byte("#!/bin/sh\nif [ -f b.txt ]; then echo hooked >> b.txt; git add b.txt; fi\nexit 0\n"), 0o755); err != nil {
@@ -118,7 +118,7 @@ func TestADrivenPlanCommitsEachProvenTask(t *testing.T) {
 		call("edit-1", "write_file", `{"path":"a.txt","content":"first task"}`),
 		{{TextDelta: "Task 1 is done."}},
 		call("edit-2", "write_file", `{"path":"b.txt","content":"second task"}`),
-		call("prove-2", "run_command", `{"command":"git hash-object a.txt"}`),
+		call("prove-2", "run_command", `{"command":"git hash-object b.txt"}`),
 		{{TextDelta: "Both files are written."}},
 	}}
 	var said []string

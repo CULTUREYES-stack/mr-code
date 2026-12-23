@@ -37,7 +37,7 @@ func (m *model) foundKeysMenu() {
 		}
 	}
 	m.openMenu("Keys found in files and output", []menuItem{
-		{label: "Hidden", detail: "the model, the screen and saved chats see a name; written back, it is the key again", current: tools.HideFoundKeys, pick: set(true)},
-		{label: "Shown", detail: "as they are", current: !tools.HideFoundKeys, pick: set(false)},
+		{label: "Hidden", detail: "models, the screen and saved chats see a name; no key goes into code, a build or a commit", current: tools.HideFoundKeys, pick: set(true)},
+		{label: "Shown", detail: "as they are, and nothing keeps them out of files", current: !tools.HideFoundKeys, pick: set(false)},
 	})
 }

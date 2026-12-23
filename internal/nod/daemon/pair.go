@@ -24,6 +24,8 @@ const (
 	PairCodeTTL = 10 * time.Minute
 	// PairMaxWrong is how many wrong tries are allowed per window.
 	PairMaxWrong = 5
+	// PairMaxGuesses is how many wrong tries one code outlives, from anywhere.
+	PairMaxGuesses = 100
 	// PairWrongWindow is the sliding window for wrong tries.
 	PairWrongWindow = 60 * time.Second
 )
@@ -40,7 +42,8 @@ type PairManager struct {
 	code    string
 	expires time.Time
 	used    bool
-	fails   []time.Time
+	fails   map[string][]time.Time
+	wrong   int
 }
 
 // NewPairManager returns a pairing manager; now may be nil for time.Now.
@@ -68,7 +71,7 @@ func (p *PairManager) Issue() (string, error) {
 	p.code = code
 	p.expires = p.now().Add(p.ttl)
 	p.used = false
-	p.fails = nil
+	p.fails, p.wrong = nil, 0
 	p.mu.Unlock()
 	return code, nil
 }
@@ -79,35 +82,41 @@ func (p *PairManager) Clear() {
 	p.code = ""
 	p.expires = time.Time{}
 	p.used = false
-	p.fails = nil
+	p.fails, p.wrong = nil, 0
 	p.mu.Unlock()
 }
 
 // Check validates a submitted pairing code. On success the code is consumed
-// and cannot be used again. After PairMaxWrong wrong tries within the window,
-// every attempt returns ErrRateLimited until the window passes.
-func (p *PairManager) Check(code string) error {
+// and cannot be used again. After PairMaxWrong wrong tries within the window
+// from one address, that address gets ErrRateLimited until the window passes;
+// the owner's phone is not held up by a stranger's guesses. After
+// PairMaxGuesses from everywhere the code itself is dropped.
+func (p *PairManager) Check(code, from string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	now := p.now()
 	cutoff := now.Add(-p.window)
-	kept := p.fails[:0]
-	for _, t := range p.fails {
+	recent := 0
+	for _, t := range p.fails[from] {
 		if t.After(cutoff) {
-			kept = append(kept, t)
+			recent++
 		}
 	}
-	p.fails = kept
-
-	if len(p.fails) >= p.maxWrong {
+	if recent >= p.maxWrong {
 		return ErrRateLimited
 	}
 	if p.code == "" || p.used || !now.Before(p.expires) {
 		return ErrCodeExpired
 	}
 	if subtle.ConstantTimeCompare([]byte(code), []byte(p.code)) != 1 {
-		p.fails = append(p.fails, now)
+		if p.fails == nil {
+			p.fails = map[string][]time.Time{}
+		}
+		p.fails[from] = append(p.fails[from], now)
+		if p.wrong++; p.wrong >= PairMaxGuesses {
+			p.code, p.fails = "", nil
+		}
 		return ErrWrongCode
 	}
 	p.used = true

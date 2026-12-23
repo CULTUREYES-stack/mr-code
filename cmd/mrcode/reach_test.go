@@ -51,6 +51,24 @@ func TestReachingPastTheBoxWaitsForTheOwner(t *testing.T) {
 			t.Errorf("%s has no card of its own: %s, %s", c.action, title, m.pending.scope)
 		}
 	}
+	// So do the cards on keys and on what ships: each says what it is about,
+	// at every level.
+	for _, action := range []string{otherChatsAction, generalRuleAction, "Install plugin"} {
+		card := &approvalMsg{prompt: action + "\nmore", tool: normalizeTool(action), scope: approvalScope(action, "")}
+		if card.title() != action || card.scope == "nothing outside this project" {
+			t.Errorf("%s: the card says %s, %s", action, card.title(), card.scope)
+		}
+	}
+	for _, action := range []string{buildKeysAction, shipPrivateAction, strayKeyAction} {
+		card := &approvalMsg{prompt: action, tool: normalizeTool(action), scope: approvalScope(action, "")}
+		_, question := approvalCardText(card, 80)
+		if card.title() == "Approve a step" || question == "Go ahead?" || card.scope == "nothing outside this project" {
+			t.Errorf("%s has no card of its own: %s, %s, %s", action, card.title(), question, card.scope)
+		}
+		if isIrreversible(action, "") != (action != strayKeyAction) {
+			t.Errorf("%s: what is out cannot be taken back, a key in a file can", action)
+		}
+	}
 	m := testModel()
 	m.stateDir = t.TempDir()
 	// Below trusted, a yes inside the sandbox is not a yes outside it.

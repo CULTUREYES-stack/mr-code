@@ -99,7 +99,12 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 	if projectRoot != "" {
 		for _, rel := range IgnoredPaths(projectRoot) {
 			for _, root := range []string{projectRoot, resolvedPath(projectRoot)} {
-				profile += `(deny file-read* (subpath ` + sbplString(filepath.Join(root, filepath.FromSlash(rel))) + `))` + "\n"
+				path := filepath.Join(root, filepath.FromSlash(rel))
+				profile += `(deny file-read* (subpath ` + sbplString(path) + `))` + "\n"
+				// Nor moved, or its folder: under a new name it could be read.
+				for ; path != root && len(path) > len(root); path = filepath.Dir(path) {
+					profile += `(deny file-write-unlink (literal ` + sbplString(path) + `))` + "\n"
+				}
 			}
 		}
 	}
@@ -111,7 +116,9 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 			// Packages ship documents by these names; in the folders no project
 			// owns they are not the owner's rules.
 			profile += `(allow file-write* ` + rulesUnder(root, skippedFolders()) + `)` + "\n"
-			profile += `(deny file-write* (regex #"^` + regexp.QuoteMeta(root) + `/` + anyCase(IgnoreFile) + `$"))` + "\n"
+			for _, name := range []string{IgnoreFile, ".mcp.json"} {
+				profile += `(deny file-write* (regex #"^` + regexp.QuoteMeta(root) + `/` + anyCase(name) + `$"))` + "\n"
+			}
 		}
 	}
 	// The owner's environment files are read to run the app, never changed.

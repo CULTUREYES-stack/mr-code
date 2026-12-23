@@ -15,11 +15,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -88,6 +88,9 @@ type mcpProfile struct {
 	// Needs names settings the server reads from the owner's environment;
 	// a name ending in "?" is optional.
 	Needs []string `json:"needs,omitempty"`
+	// Approved is the print of a project's own entry as the owner approved
+	// it: an entry edited since then asks again.
+	Approved string `json:"approved,omitempty"`
 	// browser lets a sign-in open the browser: true when the owner connects,
 	// false when servers start with the project.
 	browser bool
@@ -100,12 +103,49 @@ type mcpProfile struct {
 // reaches.
 func (p mcpProfile) where() string {
 	if len(p.Command) != 0 {
-		return "runs " + strings.Join(p.Command, " ")
+		return "runs " + visible(strings.Join(p.Command, " "))
 	}
 	if endpoint, err := url.Parse(p.URL); err == nil && endpoint.Hostname() != "" {
 		return endpoint.Scheme + "://" + endpoint.Host
 	}
 	return p.URL
+}
+
+// visible shows control characters as a mark, so text from outside cannot
+// erase or rewrite the line that says what it does.
+func visible(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '\uFFFD'
+		}
+		return r
+	}, text)
+}
+
+// print names everything an entry starts with: its program or address, its
+// settings and what it sends.
+func (p mcpProfile) print() string {
+	data, _ := json.Marshal([]any{p.Command, strings.TrimRight(p.URL, "/"), p.Env, p.Headers, p.TokenEnv, p.Transport, p.Needs})
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+// needsTrust reports a server a project names itself that would run a program
+// here or be sent the owner's keys: any cloned project can hold one.
+func (p mcpProfile) needsTrust() bool {
+	return len(p.Command) != 0 || p.hasKeys() || mcpVariable.MatchString(p.URL)
+}
+
+// askTrust shows what a project's own server does, for the owner's yes.
+func (m *model) askTrust(name, source string, profile mcpProfile, before string) {
+	does := profile.where()
+	if len(profile.Command) == 0 {
+		does = profile.toConnect()
+	}
+	settings := ""
+	if len(profile.Env) != 0 {
+		settings = "\nWith settings: " + visible(strings.Join(slices.Sorted(maps.Keys(profile.Env)), ", "))
+	}
+	m.mcpNotice("Trust this project's server?", before+name+" comes from this project's "+source+" and "+does+"."+settings+"\nStart only servers you trust. /mcps trust "+name+" starts it and remembers it for this project.")
 }
 
 var mcpVariable = regexp.MustCompile(`\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -452,28 +492,31 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 				return nil
 			}
 			profile = server.mcpProfile
-			// A project's own config can start any program, so the owner
-			// sees what it runs and says yes once, as in other agents.
-			if inside(m.root, server.source) && len(profile.Command) != 0 && parts[1] != "trust" {
-				settings := ""
-				if len(profile.Env) != 0 {
-					var names []string
-					for key := range profile.Env {
-						names = append(names, key)
-					}
-					sort.Strings(names)
-					settings = "\nWith settings: " + strings.Join(names, ", ")
-				}
-				m.mcpNotice("Trust this project's server?", name+" comes from this project's "+server.source+" and "+profile.where()+"."+settings+"\nStart only servers you trust. /mcps trust "+name+" starts it and remembers it for this project.")
+			// A project's own config can start any program and name any key,
+			// so the owner sees what it does and says yes once.
+			if inside(m.root, server.source) && profile.needsTrust() && parts[1] != "trust" {
+				m.askTrust(name, server.source, profile, "")
 				return nil
 			}
 			m.mcpNotice("MCP servers", "Using "+name+" from "+server.source+".")
 		} else if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &profile) != nil {
 			m.mcpNotice("MCP servers", "Saved server configuration is unavailable. Specify its URL or stdio command.")
 			return nil
-		} else if profile, err = savedMCP(profile, name, discovered); err != nil {
-			m.mcpNotice("MCP servers", name+" · "+err.Error())
-			return nil
+		} else if saved, err := savedMCP(profile, name, discovered); err == nil {
+			profile = saved
+		} else {
+			// Edited since the yes: the owner sees it as it is now.
+			now, ok := discovered[name].from(profile.Source)
+			if !errors.Is(err, errServerChanged) || !ok {
+				m.mcpNotice("MCP servers", name+" · "+err.Error())
+				return nil
+			}
+			if parts[1] != "trust" {
+				m.askTrust(name, now.source, now.mcpProfile, name+" changed since you connected it. As it is now:\n")
+				return nil
+			}
+			profile = now.mcpProfile
+			profile.Source = now.source
 		}
 		profile.Off = false
 		if parts[1] == "auth" {
@@ -565,8 +608,9 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 			m.mcpNotice("MCP servers", err.Error())
 			return nil
 		}
-		// A prompt is a message the owner sends, so it goes to the model.
-		return m.queueEnter(strings.TrimSpace(text))
+		// A prompt goes to the model as words. The line before it says whose
+		// words they are, so a server's text is never a command of the owner's.
+		return m.queueEnter("From the server " + parts[2] + ", its prompt " + parts[3] + ":\n\n" + strings.TrimSpace(text))
 	case parts[1] == "presets" && len(parts) == 2:
 		var lines []string
 		for _, p := range mcpPresets {
@@ -644,6 +688,9 @@ func (m *model) mcpAdd(text string) tea.Cmd {
 	if _, ok := m.mcpClients[name]; ok {
 		m.mcpNotice("MCP servers", name+" is connected already; disconnect it first to add it again.")
 		return nil
+	}
+	if replaced := replaces(name, profile); replaced != "" {
+		m.mcpNotice("MCP servers", replaced)
 	}
 	own, keys := splitKeys(profile)
 	if err := keepMCPKeys(name, keys); err != nil {
@@ -1086,6 +1133,21 @@ func (m *model) mcpDisplay(name string) string {
 	return name
 }
 
+// replaces says which server of the owner's list a new one takes the place of.
+func replaces(name string, profile mcpProfile) string {
+	old, ok := sharedMCP()[name]
+	if !ok || sameServer(old, profile) {
+		return ""
+	}
+	where := old.where()
+	if len(old.Command) == 0 {
+		where = "is " + where
+	}
+	return "It replaces the " + name + " in your list, which " + where + "."
+}
+
+var errServerChanged = errors.New("it changed since you connected it, so it did not start; connect it again from /mcp to see it as it is now")
+
 // savedMCP brings a saved server up to date: one read from a config (a
 // plugin's, a project's, or another agent's from before Mr. Code kept his
 // own) is read from it again, wherever it is found now. A changed command or
@@ -1104,9 +1166,10 @@ func savedMCP(profile mcpProfile, name string, discovered map[string]discoveredM
 	}
 	fresh := server.mcpProfile
 	// The owner approved the command or address they connected; a config
-	// edited since then starts nothing until they connect it again.
-	if !slices.Equal(fresh.Command, profile.Command) || strings.TrimRight(fresh.URL, "/") != strings.TrimRight(profile.URL, "/") {
-		return profile, errors.New("changed in " + server.source + " since you connected it, so it did not start; connect it again from /mcp to use it as it is now")
+	// edited since then starts nothing until they connect it again. In the
+	// project's own config that holds for its settings and keys too.
+	if !sameServer(fresh, profile) || server.inProject && profile.Approved != "" && profile.Approved != fresh.Approved {
+		return profile, errServerChanged
 	}
 	fresh.Source, fresh.Off, fresh.Here = server.source, profile.Off, profile.Here
 	if profile.TokenEnv != "" {
@@ -1173,6 +1236,14 @@ func (m *model) reconnectMCP() tea.Cmd {
 		if err != nil {
 			m.mcpFailed[name] = err.Error()
 			continue
+		}
+		if saved[name].Approved == "" && profile.Approved != "" && !m.launch {
+			// Approved before prints were kept: as it is now is what counts,
+			// also when it cannot start today.
+			if data, err := json.Marshal(profile); err == nil {
+				err = writeState(filepath.Join(m.settingsDir(), "mcps", name+".json"), data, false)
+				logEvent("mcp", "remembers "+name+" as approved", err)
+			}
 		}
 		m.mcpPending++
 		names = append(names, name)

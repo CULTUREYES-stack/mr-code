@@ -107,6 +107,9 @@ func realPath(path string) string {
 
 // secretPlace reports a path in a folder that holds keys and logins.
 func secretPlace(path string) bool {
+	if savedKeys(path) {
+		return true
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return false

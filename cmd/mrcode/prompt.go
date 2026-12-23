@@ -205,7 +205,7 @@ func (m *model) saveHistory(text string) {
 	}
 	m.history = append(m.history, text)
 	if path := m.historyPath(); path != "" {
-		line, _ := json.Marshal(text)
+		line, _ := json.Marshal(m.project.Hide(text))
 		if file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
 			file.Write(append(line, '\n'))
 			file.Close()

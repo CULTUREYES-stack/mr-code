@@ -73,7 +73,7 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "start_work",
-			Description: "Start (or continue) the work on the approved plan.\n- Call it only when the owner asks for the work, in any words.\n- Mr.\n- Code then works through the plan's tasks and proves the whole plan.\n- When a drafted plan is waiting for approval, it opens the plan card, where the owner approves it.",
+			Description: "Start (or continue) the work on the approved plan.\n- Call it only when the owner asks for the work, in any words.\n- Mr. Code then works through the plan's tasks and proves the whole plan.\n- When a drafted plan is waiting for approval, it opens the plan card, where the owner approves it.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
 		},
 		Run: func(ctx context.Context, _ json.RawMessage) (agent.ToolResult, error) {
@@ -93,7 +93,7 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 			if err != nil {
 				return agent.ToolResult{Content: "Could not read the plan's proof: " + err.Error(), IsError: true}, nil
 			}
-			if !board.Pending {
+			if !board.Pending && len(board.Judged) > 0 {
 				return agent.ToolResult{Content: "The approved plan is already proven: " + board.Summary() + " For more work, propose a new plan.", IsError: true}, nil
 			}
 			ready()
@@ -124,19 +124,8 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if m.sessionPath == "" {
 				return agent.ToolResult{Content: "The plan was not saved: this conversation has no saved session yet.", IsError: true}, nil
 			}
-			open, old, _, revising := m.openPlan()
+			_, old, _, revising := m.openPlan()
 			if revising {
-				if changes, ids, ok := ownCorrection(open, body); ok {
-					what := "correction-" + strings.Join(ids, "-")
-					if said := m.adviseOnce(ctx, what, strings.Join(changes, "\n")); said != "" {
-						return agent.ToolResult{Content: "Not changed yet. The owner's advisors read the correction first:\n" + said + "\n\nVerify what they say, then send the whole plan again with propose_plan."}, nil
-					}
-					if err := m.correctPlan(body, changes); err != nil {
-						return agent.ToolResult{Content: "The plan was not changed: " + err.Error(), IsError: true}, nil
-					}
-					m.forgetAdvised(what)
-					return agent.ToolResult{Content: "The open plan is mended and the owner was told; it needs no approval. Go on with the work.\n" + strings.Join(changes, "\n") + m.planHints(spec.Parse(body))}, nil
-				}
 				if strings.TrimSpace(args.Why) == "" {
 					return agent.ToolResult{Content: "The plan was not saved: the owner has an open plan, so say in \"why\", in at most two plain lines, why it changes and what is different for them. Their card opens with it.", IsError: true}, nil
 				}
@@ -177,7 +166,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			proposed(tasks)
 			hints := m.planHints(spec.Parse(body))
 			if revising {
-				return agent.ToolResult{Content: fmt.Sprintf("Revised plan saved with %s (%s). The owner reviews and approves it in the plan card, which opens with your reason. Tell them in a sentence or two what changed; during work, end your reply with NEEDS_OWNER: and that sentence.", tasksWord(tasks), m.planChanges(old, spec.Parse(body))) + hints}, nil
+				return agent.ToolResult{Content: fmt.Sprintf("Revised plan saved with %s (%s). The owner reviews and approves it in the plan card, which opens with your reason. Tell them in a sentence or two what changed; during work, end your reply with NEEDS_OWNER: and that sentence.", tasksWord(tasks), m.planChanges(old, spec.Parse(body))) + planDetails(old, spec.Parse(body)) + hints}, nil
 			}
 			return agent.ToolResult{Content: fmt.Sprintf("Plan saved with %s. It waits for the owner, who approves it in the plan card; nothing is handed to a Coder before that, and the work then starts by itself. End this reply now with a sentence or two on what the plan does.", tasksWord(tasks)) + hints}, nil
 		},

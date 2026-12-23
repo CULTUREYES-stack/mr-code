@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -113,10 +114,18 @@ func (m *model) exportChat(name string) string {
 	} else if !filepath.IsAbs(path) {
 		path = filepath.Join(m.root, path)
 	}
-	if _, err := os.Stat(path); err == nil {
+	// O_EXCL also refuses a link, wherever it leads.
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
 		return "Not saved: " + path + " is already there, and /export never replaces a file. Name another."
 	}
-	if err := os.WriteFile(path, []byte(b.String()), 0600); err != nil {
+	if err == nil {
+		_, err = file.WriteString(b.String())
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
 		return "Not saved: " + err.Error()
 	}
 	return "Saved: " + path
