@@ -194,7 +194,7 @@ func (m *model) leftovers() []leftover {
 		files, _ := os.ReadDir(m.stateDir)
 		for _, file := range files {
 			name := file.Name()
-			for _, suffix := range []string{".json.lock", ".json.plan", ".json.draft.md", ".spend", ".costs"} {
+			for _, suffix := range append([]string{".json.lock"}, chatPieces...) {
 				if strings.HasPrefix(name, "session-") && strings.HasSuffix(name, suffix) {
 					chat := filepath.Join(m.stateDir, strings.TrimSuffix(name, suffix)+".json")
 					deleted := func() bool {

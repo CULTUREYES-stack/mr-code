@@ -226,3 +226,11 @@ func TestCheckWithAQuoteOverSeveralLines(t *testing.T) {
 		t.Fatalf("an open quote passed validation: %v", err)
 	}
 }
+
+// A scope note that wraps onto a line starting with a field's word stays a note.
+func TestAWrappedScopeNoteDoesNotReplaceTheCheck(t *testing.T) {
+	plan := Parse("- [ ] **1 Login**\n  touches: login.go\n  check: go test ./login\n  scope: the form only, and\n  check that the old page still opens\n- [ ] **2 Next**\n  scope: small\n  check go vet ./...\n")
+	if len(plan.Tasks) != 2 || plan.Tasks[0].Check != "go test ./login" || plan.Tasks[0].Scope != "the form only, and check that the old page still opens" || plan.Tasks[1].Check != "go vet ./..." {
+		t.Fatalf("%+v", plan.Tasks)
+	}
+}

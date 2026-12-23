@@ -514,7 +514,7 @@ func (m *model) handleResume(command string, parts []string) (*model, tea.Cmd) {
 		if err := m.resume(parts[1:]...); err != nil {
 			m.addBlock("notice", "Resume", err.Error())
 		}
-		return m, nil
+		return m, m.refreshLimits()
 	}
 	sessions, err := m.savedSessions()
 	if err != nil || len(sessions) == 0 && len(everyProject()) == 0 {
@@ -778,9 +778,20 @@ func (m *model) handleRename(text string) (*model, tea.Cmd) {
 		m.addBlock("notice", "Rename", "Use /rename <name> to name this session.")
 		return m, nil
 	}
-	if m.sessionPath != "" {
-		metaPath := strings.TrimSuffix(m.sessionPath, ".json") + ".name"
-		writeState(metaPath, []byte(name+"\nowner"), false)
+	if m.sessionPath == "" && len(m.messages) > 0 && !m.busy {
+		// A copy just made by /fork is kept first, so the name has a place.
+		if err := m.saveSession(m.messages); err != nil {
+			m.addBlock("notice", "Rename", "Not saved: "+err.Error())
+			return m, nil
+		}
+	}
+	if m.sessionPath == "" {
+		m.addBlock("notice", "Rename", "This chat is not saved yet. Send a message first, then name it.")
+		return m, nil
+	}
+	if err := writeState(strings.TrimSuffix(m.sessionPath, ".json")+".name", []byte(name+"\nowner"), false); err != nil {
+		m.addBlock("notice", "Rename", "Not saved: "+err.Error())
+		return m, nil
 	}
 	m.addBlock("notice", "Session renamed", name)
 	return m, nil
@@ -867,21 +878,7 @@ func (m *model) handleSettings(parts []string) (*model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if len(parts) != 1 {
-		m.addBlock("notice", "Settings", "Use /settings to see them all, /settings <name> <value> to change one, /settings <name> default to go back.")
-		return m, nil
-	}
-	info := fmt.Sprintf("Version: %s\nModel: %s\nProvider: %s\nWorkspace: %s\nInline: %t\nGuided: %t", version, m.modelName, m.baseURL, m.root, m.inline, m.guided)
-	if m.sessionPlan != "" {
-		info += "\nBlueprint: locked"
-	}
-	info += fmt.Sprintf("\nTheme: %s\nMouse: %t\nState: %s", m.themeName, m.mouseOn, m.stateDir)
-	rules := m.loadRules()
-	if len(rules) > 0 {
-		info += fmt.Sprintf("\nRules: %d saved", len(rules))
-	}
-	info += "\n\nLimits, waits and sizes · /settings <name> <value> · kept in " + settingsPath() + "\n\n" + settingsList()
-	m.addBlock("notice", "Settings", info)
+	m.addBlock("notice", "Settings", "Use /settings to see them all, /settings <name> <value> to change one, /settings <name> default to go back.")
 	return m, nil
 }
 
@@ -1086,6 +1083,10 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 		}
 		return m, nil
 	}
+	if (parts[1] == "remove" || parts[1] == "swap") && len(parts) == 2 {
+		m.addBlock("notice", "Advisor", "Say which one: /advisor "+parts[1]+" <model>. "+map[bool]string{true: "There are no advisors now.", false: "Now: " + strings.Join(m.judgeModels, ", ") + "."}[len(m.judgeModels) == 0])
+		return m, nil
+	}
 	if (parts[1] == "remove" || parts[1] == "swap") && len(parts) > 2 {
 		at := slices.Index(m.judgeModels, parts[2])
 		if at < 0 {
@@ -1217,7 +1218,7 @@ func (m *model) handleReview() (*model, tea.Cmd) {
 		m.waitsForWork("review")
 		return m, nil
 	}
-	if m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
+	if m.noModel() {
 		m.addBlock("notice", "Review", "Connect a model first: /connect, then /model.")
 		return m, nil
 	}
@@ -1406,7 +1407,7 @@ func (m *model) handleProject(text string) (*model, tea.Cmd) {
 
 // handleConnect handles /connect.
 func (m *model) handleConnect(parts []string) (*model, tea.Cmd) {
-	if m.busy || m.working || m.checking {
+	if m.busy || m.working || m.switching {
 		m.waitsForWork("connect")
 		return m, nil
 	}
@@ -1425,7 +1426,7 @@ func (m *model) handleConnect(parts []string) (*model, tea.Cmd) {
 
 // handleRemember handles /remember.
 func (m *model) handleRemember() (*model, tea.Cmd) {
-	if m.client == nil || m.checking {
+	if m.client == nil || m.switching {
 		m.addBlock("notice", "Provider", "Connect a provider first.")
 		return m, nil
 	}
@@ -1487,7 +1488,11 @@ func (m *model) statusRows() [][2]string {
 	}
 	rows = append(rows, [2]string{"Review model", reviewModel})
 	for i, entry := range m.backupList {
-		rows = append(rows, [2]string{fmt.Sprintf("Backup %d", i+1), entry.name() + " · " + hostOf(entry.BaseURL)})
+		line := entry.name() + " · " + hostOf(entry.BaseURL)
+		if len(entry.members()) == 0 {
+			line += " · off"
+		}
+		rows = append(rows, [2]string{fmt.Sprintf("Backup %d", i+1), line})
 	}
 	if len(m.modelCatalog) > 0 && !m.catalogUpdated.IsZero() {
 		rows = append(rows, [2]string{"Models", fmt.Sprintf("%d · updated %s", len(m.modelCatalog), m.catalogUpdated.Local().Format("15:04"))})
@@ -1549,14 +1554,14 @@ func (m *model) handleHelp() (*model, tea.Cmd) {
 // handleModel handles /model, /models, /providers.
 func (m *model) handleModel(command string, parts []string) (*model, tea.Cmd) {
 	if command == "providers" || len(parts) == 1 {
-		if m.busy || m.working || m.checking {
+		if m.busy || m.working || m.switching {
 			m.waitsForWork(command)
 			return m, nil
 		}
 		return m, m.enterPicker(1)
 	}
 	if len(parts) >= 2 && parts[1] == "review" {
-		if len(parts) != 3 || m.client == nil || m.busy || m.checking {
+		if len(parts) != 3 || m.client == nil || m.busy || m.switching {
 			m.addBlock("notice", "Review model", "With a provider connected and idle, use /model review <id> or /model review default.")
 			return m, nil
 		}
@@ -1574,7 +1579,7 @@ func (m *model) handleModel(command string, parts []string) (*model, tea.Cmd) {
 		return m, nil
 	}
 	if len(parts) == 2 && parts[1] != "list" {
-		if m.busy || m.working || m.checking {
+		if m.busy || m.working || m.switching {
 			m.waitsForWork(command)
 			return m, nil
 		}

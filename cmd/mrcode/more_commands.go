@@ -24,7 +24,7 @@ func (m *model) handleSecurityReview() (*model, tea.Cmd) {
 		m.waitsForWork("security-review")
 		return m, nil
 	}
-	if m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
+	if m.noModel() {
 		m.addBlock("notice", "Security review", "Connect a model first: /connect, then /model.")
 		return m, nil
 	}
@@ -108,6 +108,8 @@ func (m *model) exportChat(name string) string {
 			folder = home
 		}
 		path = filepath.Join(folder, fmt.Sprintf("mrcode-%s-%s.md", filepath.Base(m.root), time.Now().Format("20060102-150405")))
+	} else if home, _ := os.UserHomeDir(); strings.HasPrefix(path, "~") {
+		path = folderPath(home, path)
 	} else if !filepath.IsAbs(path) {
 		path = filepath.Join(m.root, path)
 	}
@@ -136,7 +138,7 @@ func (m *model) handleInit() (*model, tea.Cmd) {
 		m.addBlock("notice", "Init", "No project is open: open one first.")
 		return m, nil
 	}
-	if m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
+	if m.noModel() {
 		m.addBlock("notice", "Init", "Connect a model first: /connect, then /model.")
 		return m, nil
 	}

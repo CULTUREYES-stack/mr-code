@@ -345,7 +345,7 @@ func (m *model) resumeMenu(sessions []savedSession) {
 			if err := m.resume(session.id); err != nil {
 				m.addBlock("notice", "Resume", err.Error())
 			}
-			return nil
+			return m.refreshLimits()
 		}})
 	}
 	var all []menuItem
@@ -434,8 +434,14 @@ func (m *model) teamMenu() {
 		items = append(items, menuItem{label: "Specialist " + name, detail: m.memberLabel(m.specialists[name]), pick: choose("/specialist " + name)})
 	}
 	backups := "none: a model that runs out is waited for"
-	if n := len(m.backupList); n > 0 {
-		backups = fmt.Sprintf("%d, first %s", n, shortModel(m.backupList[0].name()))
+	if len(m.backupList) > 0 {
+		backups = "off: a model that runs out is waited for"
+		for _, entry := range m.backupList {
+			if first := entry.members(); len(first) > 0 {
+				backups = fmt.Sprintf("%d on, first %s", backupsOn(m.backupList), shortModel(first[0].Model))
+				break
+			}
+		}
 	}
 	items = append(items, menuItem{label: "Backup models", detail: backups, pick: func(m *model) tea.Cmd { _, cmd := m.runCommand("/backup"); return cmd }})
 	if m.coderModel != "" {

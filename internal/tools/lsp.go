@@ -327,7 +327,7 @@ func (p *Project) lspNavigate(ctx context.Context, path, kind string, line, colu
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(Limits.LSPSeconds)*time.Second)
+	ctx, cancel := lspTime(ctx)
 	defer cancel()
 	client, err := p.languageServer(ctx, args, true)
 	if err != nil {
@@ -396,7 +396,7 @@ func (p *Project) languageServer(ctx context.Context, args []string, wait bool) 
 		if !languageServers.starting[key] && !languageServers.failed[key] {
 			languageServers.starting[key] = true
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Duration(Limits.LSPSeconds)*time.Second)
+				ctx, cancel := lspTime(context.Background())
 				defer cancel()
 				client, err := newLSPClient(ctx, args, p.Root, p.Trusted != nil && p.Trusted())
 				languageServers.Lock()
@@ -582,4 +582,12 @@ func installedLanguageServers() []string {
 		}
 	}
 	return found
+}
+
+// lspTime is how long a language server may take; 0 is no limit.
+func lspTime(ctx context.Context) (context.Context, context.CancelFunc) {
+	if Limits.LSPSeconds <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, time.Duration(Limits.LSPSeconds)*time.Second)
 }

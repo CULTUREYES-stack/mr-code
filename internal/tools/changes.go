@@ -72,7 +72,7 @@ func readVersion(root *os.Root, path string) (fileVersion, error) {
 		return fileVersion{}, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > int64(Limits.EditKB<<10) {
-		return fileVersion{}, errors.New("file must be regular and at most 2 MiB")
+		return fileVersion{}, errors.New("file must be regular and at most " + kbText(Limits.EditKB))
 	}
 	file, err := root.Open(path)
 	if err != nil {
@@ -81,7 +81,7 @@ func readVersion(root *os.Root, path string) (fileVersion, error) {
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, int64(Limits.EditKB<<10)+1))
 	if err == nil && len(data) > Limits.EditKB<<10 {
-		err = errors.New("file exceeds 2 MiB")
+		err = errors.New("file exceeds " + kbText(Limits.EditKB))
 	}
 	return fileVersion{Exists: true, Mode: info.Mode().Perm(), Contents: data}, err
 }
@@ -233,7 +233,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		return agent.ToolResult{}, errors.New("provide replacement content or a nonempty old text and new text")
 	}
 	if len(after.Contents) > Limits.EditKB<<10 {
-		return agent.ToolResult{}, errors.New("file exceeds 2 MiB write limit")
+		return agent.ToolResult{}, errors.New("file exceeds the " + kbText(Limits.EditKB) + " write limit")
 	}
 	if before.Exists && bytes.Equal(before.Contents, after.Contents) {
 		return agent.ToolResult{Content: "File already has the requested contents."}, nil
@@ -471,7 +471,7 @@ func (p *Project) BringIn(ctx context.Context, label string, files map[string]Co
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				return err
 			}
-			if err := writeFileAtomic(path, file.Data); err != nil {
+			if err := writeProjectFile(path, file.Data); err != nil {
 				return err
 			}
 			if err := os.Chmod(path, file.Mode.Perm()); err != nil {

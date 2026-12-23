@@ -43,6 +43,15 @@ func (m *model) activePickerProvider() int {
 }
 
 func (m *model) enterPicker(stage int) tea.Cmd {
+	focus := m.openPicker(stage)
+	if stage == 2 && m.client != nil && !m.checking && (len(m.modelCatalog) == 0 || time.Since(m.catalogUpdated) > 10*time.Minute) {
+		return tea.Batch(focus, m.checkConnection(openai.Config{}, false))
+	}
+	return focus
+}
+
+// openPicker shows the picker without asking the provider in use again.
+func (m *model) openPicker(stage int) tea.Cmd {
 	m.pickerAssignment, m.otherFor = "", ""
 	m.backupAdding, m.backupFrom, m.backupModels = false, nil, nil
 	m.modelPickerStage, m.modelPickerIndex = stage, 0
@@ -51,9 +60,6 @@ func (m *model) enterPicker(stage int) tea.Cmd {
 	m.modelSearch.Width = max(1, m.width-8)
 	m.input.Blur()
 	if stage >= 2 {
-		if stage == 2 && m.client != nil && !m.checking && (len(m.modelCatalog) == 0 || time.Since(m.catalogUpdated) > 10*time.Minute) {
-			return tea.Batch(m.modelSearch.Focus(), m.checkConnection(openai.Config{}, false))
-		}
 		if stage > 2 {
 			m.modelSearch.Placeholder = "Search names or sources"
 		}
@@ -61,7 +67,7 @@ func (m *model) enterPicker(stage int) tea.Cmd {
 	}
 	if m.client != nil && len(m.modelCatalog) != 0 {
 		m.modelPickerIndex = m.activePickerProvider()
-	} else if m.client != nil {
+	} else if m.client != nil && !m.checking {
 		return m.checkConnection(openai.Config{}, false)
 	}
 	return nil
@@ -159,7 +165,7 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 	page := max(1, (m.height-12)/2)
 	switch key.String() {
 	case "ctrl+b", "ctrl+k":
-		if m.modelPickerStage == 2 && m.pickerAssignment == "" && m.baseURL == openRouterURL {
+		if m.modelPickerStage == 2 && m.pickerAssignment == "" && m.backupFrom == nil && m.baseURL == openRouterURL {
 			m.modelPickerStage = 0
 			m.catalogAfterConnect = true
 			if key.String() == "ctrl+b" {
@@ -185,7 +191,7 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 		m.backupFrom, m.backupModels = nil, nil
 		if m.backupAdding {
 			m.backupAdding = false
-			m.backupMenu()
+			m.backupMenu("")
 		}
 		if m.otherFor != "" {
 			m.otherFor, m.pickerAssignment = "", ""
@@ -236,9 +242,8 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 				if from := m.backupFrom; from != nil {
 					entry := rows[m.modelPickerIndex]
 					if chosen == freeModels {
-						if group := freeGroup(from.BaseURL, from.Protocol, m.backupModels); len(group.Group) > 0 {
-							chosen, entry = group.Group[0].Model, openai.Model{ID: group.Group[0].Model, ContextLength: group.Group[0].Context}
-						}
+						entry = m.chooseFree(from.BaseURL, from.Protocol, m.backupModels)
+						chosen = entry.ID
 					}
 					m.placeMember(chosen, from.BaseURL, from.Protocol, entry)
 					m.backupFrom, m.backupModels = nil, nil
@@ -246,7 +251,7 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 					return tea.Batch(cmd, m.input.Focus())
 				}
 				if chosen == freeModels && assignment != "/backup add" {
-					chosen = m.chooseFree()
+					chosen = m.chooseFree(m.baseURL, m.protocol, m.modelCatalog).ID
 				}
 				if teamRole(assignment) {
 					m.placeMember(chosen, m.baseURL, m.protocol, rows[m.modelPickerIndex])
@@ -257,15 +262,33 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 				}
 			}
 			entry := rows[m.modelPickerIndex]
+			var keep tea.Cmd
+			if from := m.backupFrom; from != nil {
+				// A model of another provider is chosen: Main moves there now.
+				to, models := *from, m.backupModels
+				m.backupFrom, m.backupModels = nil, nil
+				if chosen == freeModels {
+					entry = m.chooseFree(to.BaseURL, to.Protocol, models)
+					chosen = entry.ID
+				}
+				to.Model = chosen
+				client, err := openai.New(to)
+				if err != nil {
+					m.addBlock("notice", "API connection", friendlyError(err))
+					return m.input.Focus()
+				}
+				keep = m.moveMain(client, to)
+				m.useCatalog(models)
+			}
 			if chosen == freeModels {
-				chosen = m.chooseFree()
-				entry = openai.Model{ID: chosen}
+				entry = m.chooseFree(m.baseURL, m.protocol, m.modelCatalog)
+				chosen = entry.ID
 			}
 			m.selectModel(chosen)
 			if m.baseURL == openRouterURL && m.apiKey == "" {
 				return m.startConnection("openrouter", true)
 			}
-			return tea.Batch(m.effortMenu(entry), m.input.Focus())
+			return tea.Batch(keep, m.effortMenu(entry), m.input.Focus())
 		}
 	default:
 		if m.modelPickerStage >= 2 {
@@ -304,6 +327,12 @@ func (m *model) modelPickerView(width int) string {
 	}
 	rows := m.pickerRows()
 	heading, back := "Choose a model", "Esc providers"
+	if m.backupFrom != nil {
+		heading += " from " + hostOf(m.backupFrom.BaseURL)
+		if m.pickerAssignment == "" {
+			back = shortModel(m.modelName) + " stays until you choose · " + back
+		}
+	}
 	if m.pickerAssignment != "" {
 		heading, back = "Choose a model for the "+roleName(m.pickerAssignment), "Tab another provider · Esc team"
 		if m.backupFrom != nil {

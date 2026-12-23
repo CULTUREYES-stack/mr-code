@@ -220,7 +220,7 @@ func repoURL(source string) (url, ref string) {
 }
 
 func localSource(source string) bool {
-	return strings.HasPrefix(source, "./") || strings.HasPrefix(source, "../") || strings.HasPrefix(source, "/") || strings.HasPrefix(source, "~")
+	return strings.HasPrefix(source, "./") || strings.HasPrefix(source, "../") || strings.HasPrefix(source, `.\`) || strings.HasPrefix(source, `..\`) || strings.HasPrefix(source, "/") || strings.HasPrefix(source, "~") || filepath.IsAbs(source)
 }
 
 // readMarket reads a marketplace folder. With no marketplace file the folder
@@ -405,11 +405,22 @@ func installPlugin(ctx context.Context, configDir string, market marketplaceReco
 			return plugin, fmt.Errorf("plugin %s: incomplete source", entry.Name)
 		}
 		dir := filepath.Join(pluginsDir(configDir), "cache", market.Name, entry.Name)
-		os.RemoveAll(dir)
 		if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
 			return plugin, err
 		}
-		if err := gitFetch(ctx, url, source.Ref, source.SHA, source.Path, dir); err != nil {
+		// The one that works stays until the new one is here.
+		fresh, err := os.MkdirTemp(filepath.Dir(dir), ".incoming-")
+		if err != nil {
+			return plugin, err
+		}
+		defer os.RemoveAll(fresh)
+		if err := gitFetch(ctx, url, source.Ref, source.SHA, source.Path, fresh); err != nil {
+			return plugin, err
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return plugin, err
+		}
+		if err := os.Rename(fresh, dir); err != nil {
 			return plugin, err
 		}
 		plugin.Path, plugin.Own = filepath.Join(dir, source.Path), true
@@ -483,7 +494,31 @@ func updateMarketplace(ctx context.Context, configDir, name string) (string, err
 	}
 	if !market.Local {
 		if _, err := os.Stat(filepath.Join(market.Path, ".git")); err == nil {
-			if err := runGit(ctx, market.Path, "pull", "--quiet", "--ff-only"); err != nil {
+			_, ref := repoURL(market.Source)
+			if ref == "" {
+				ref = "HEAD"
+			}
+			if err := runGit(ctx, market.Path, "fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", ref); err != nil {
+				return "", err
+			}
+			if err := runGit(ctx, market.Path, "checkout", "--quiet", "FETCH_HEAD"); err != nil {
+				return "", err
+			}
+		} else if strings.HasPrefix(market.Source, "https://") && strings.HasSuffix(market.Source, ".json") {
+			// The answer replaces the list only when it is one.
+			fresh, err := os.MkdirTemp(pluginsDir(configDir), "incoming-")
+			if err != nil {
+				return "", err
+			}
+			defer os.RemoveAll(fresh)
+			file := filepath.Join(".claude-plugin", "marketplace.json")
+			if err := download(ctx, market.Source, filepath.Join(fresh, file)); err != nil {
+				return "", err
+			}
+			if _, err := readMarket(fresh, market.Name); err != nil {
+				return "", err
+			}
+			if err := os.Rename(filepath.Join(fresh, file), filepath.Join(market.Path, file)); err != nil {
 				return "", err
 			}
 		}

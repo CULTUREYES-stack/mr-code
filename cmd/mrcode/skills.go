@@ -13,6 +13,7 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -325,6 +326,10 @@ func (m *model) skillTool() agent.Tool {
 			path := location.path
 			if a.File != "" {
 				path = filepath.Join(filepath.Dir(location.path), filepath.Clean("/" + a.File)[1:])
+				rel, err := filepath.Rel(m.root, filepath.Join(location.root.Name(), path))
+				if tools.ProtectedName(path) || err == nil && m.project != nil && m.project.Private(filepath.ToSlash(rel)) {
+					return agent.ToolResult{Content: "blocked: protected file", IsError: true}, nil
+				}
 			}
 			// The skill's folder is an os.Root, so file can never leave it.
 			body, err := projectText(location.root, []string{path}, false)

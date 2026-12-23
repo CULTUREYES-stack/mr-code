@@ -83,10 +83,12 @@ func (m *model) setNow() string {
 	if len(m.judgeModels) > 0 {
 		now += "; advisors: " + strings.Join(m.judgeModels, ", ")
 	}
-	if len(m.backupList) > 0 {
+	if backupsOn(m.backupList) > 0 {
 		var names []string
 		for _, entry := range m.backupList {
-			names = append(names, entry.name()+" ("+hostOf(entry.BaseURL)+")")
+			if len(entry.members()) > 0 {
+				names = append(names, entry.name()+" ("+hostOf(entry.BaseURL)+")")
+			}
 		}
 		now += "; backup models, which go on in this order when one runs out: " + strings.Join(names, ", ")
 	}

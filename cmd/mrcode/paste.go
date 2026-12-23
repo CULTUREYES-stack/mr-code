@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -58,12 +60,17 @@ func (m *model) foldPaste(text string) string {
 	}
 	folder := dir + "/pastes"
 	os.MkdirAll(folder, 0700)
-	path := fmt.Sprintf("%s/paste-%d.txt", folder, m.pasteSeq)
-	if err := os.WriteFile(path, []byte(whole), 0600); err != nil {
+	// A name of its own: other windows of the project keep pastes here too.
+	file, err := os.CreateTemp(folder, "paste-*.txt")
+	if err != nil {
 		return text
 	}
-	m.pasteSeq++
-	m.foldedPastes = append(m.foldedPastes, path)
+	_, err = file.WriteString(whole)
+	if err = errors.Join(err, file.Close()); err != nil {
+		_ = os.Remove(file.Name())
+		return text
+	}
+	m.foldedPastes = append(m.foldedPastes, file.Name())
 	return fmt.Sprintf("[pasted %s · /open %d to see it]", size, len(m.foldedPastes))
 }
 
@@ -82,7 +89,8 @@ func (m *model) openPaste(index int) string {
 // openInEditor hands the draft to the owner's own editor. Ctrl+G is the habit
 // from every other terminal tool, and a long instruction is easier to write
 // there than in a box three lines tall.
-func (m *model) openInEditor() (string, error) {
+func (m *model) openInEditor() tea.Cmd {
+	failed := func(err error) tea.Cmd { return func() tea.Msg { return editorDoneMsg{err: err} } }
 	editor := firstEnv("VISUAL", "EDITOR")
 	if editor == "" {
 		editor = "vi"
@@ -92,27 +100,27 @@ func (m *model) openInEditor() (string, error) {
 	}
 	file, err := os.CreateTemp("", "mrcode-draft-*.md")
 	if err != nil {
-		return "", err
+		return failed(err)
 	}
 	path := file.Name()
-	defer os.Remove(path)
-	if _, err := file.WriteString(m.input.Value()); err != nil {
-		file.Close()
-		return "", err
+	_, err = file.WriteString(m.input.Value())
+	if err = errors.Join(err, file.Close()); err != nil {
+		_ = os.Remove(path)
+		return failed(err)
 	}
-	file.Close()
-
-	cmd := editorCommand(editor, path)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("%s: %w", editor, err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
+	// The editor gets the terminal to itself until it closes.
+	return runInTerminal(editorCommand(editor, path), func(err error) tea.Msg {
+		defer os.Remove(path)
+		if err != nil {
+			return editorDoneMsg{err: fmt.Errorf("%s: %w", editor, err)}
+		}
+		data, err := os.ReadFile(path)
+		return editorDoneMsg{text: string(data), err: err}
+	})
 }
+
+// runInTerminal hands the terminal to another program; tests replace it.
+var runInTerminal = tea.ExecProcess
 
 // hidePastedKeys rewrites each folded paste in text without the keys an
 // install line writes out, once they have been read.

@@ -73,6 +73,9 @@ func writeState(path string, data []byte, exclusive bool) error {
 	return os.Rename(file.Name(), path)
 }
 
+// chatPieces are the files kept beside a chat's own .json, all of them.
+var chatPieces = []string{".json.plan", ".json.draft.md", ".json.team", ".name", ".spend", ".costs"}
+
 func (m *model) saveSession(messages []provider.Message, target ...string) error {
 	if m.stateDir == "" {
 		return nil
@@ -460,7 +463,7 @@ func (m *model) deleteSavedSession(id string) error {
 		return err
 	}
 	var moved []string
-	for _, suffix := range []string{".json", ".json.plan", ".json.draft.md", ".json.team", ".name", ".spend", ".costs"} {
+	for _, suffix := range append([]string{".json"}, chatPieces...) {
 		from := filepath.Join(m.stateDir, id+suffix)
 		info, err := os.Lstat(from)
 		if errors.Is(err, os.ErrNotExist) {

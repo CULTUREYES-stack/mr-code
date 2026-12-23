@@ -23,7 +23,7 @@ import (
 // a protected one.
 func (m *model) planFault(plan spec.Spec) error {
 	for _, task := range plan.Tasks {
-		if ref, blocked := tools.BlockedCommand(task.Check); blocked {
+		if ref, blocked := tools.BlockedCommand(m.root, task.Check); blocked {
 			return fmt.Errorf("task %s's check can never run: Mr. Code refuses a command that names a protected file, and %q could be one. Write the check without it, for example as a small test script, or with full names instead of a pattern", task.ID, ref)
 		}
 		if m.stateDir != "" {

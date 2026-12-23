@@ -344,6 +344,9 @@ type model struct {
 	// openAfterTurn is the project open_project named; the conversation moves
 	// there when the turn ends. openSession is its name in that project.
 	openAfterTurn, openSession string
+	// rejoinPhone: this run opened a project the last one moved to with the
+	// phone link on.
+	rejoinPhone bool
 	// openWaits: the owner chose the folder, so the next word is theirs.
 	openWaits bool
 	// openContinue: the owner means earlier work there; its latest
@@ -422,7 +425,9 @@ type model struct {
 	// teamPlaces are team members on another provider than Main's; otherFor
 	// is the role being chosen from another provider; knownKeys every key in
 	// this window, by provider.
-	teamPlaces      map[string]backupModel
+	teamPlaces map[string]backupModel
+	// teamMissing is the last "not offered" line shown, so it is said once.
+	teamMissing     string
 	otherFor        string
 	knownKeys       map[string]string
 	connectionInput textinput.Model
@@ -439,6 +444,8 @@ type model struct {
 	pickerAssignment    string
 	modelSearch         textinput.Model
 	catalogAfterConnect bool
+	// switching: a provider is being opened, not only the one in use checked.
+	switching bool
 	// unsent is the message that waits in the box until a model is connected.
 	unsent             string
 	transcriptScrolled bool
@@ -468,7 +475,6 @@ type model struct {
 	reading         string
 	readingBuffer   string
 	readingCaptured bool
-	pasteSeq        int
 	foldedPastes    []string
 	lastEsc         time.Time
 	projectTrusted  bool
@@ -600,6 +606,9 @@ type projectSwitch struct {
 	provider      providerProfile
 	waits         bool
 	resume        bool
+	// remote: the phone link was on, so the project opened next joins it
+	// under its own name.
+	remote bool
 }
 
 func (p projectSwitch) Error() string { return "open project " + p.path }
@@ -645,6 +654,7 @@ func main() {
 			}
 			openedSession, openedLevel, openedWaits = next.session, next.level, next.waits
 			carriedProvider = &next.provider
+			carriedRemote = next.remote
 			continue
 		}
 		if err == nil {
@@ -654,6 +664,10 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// carriedRemote: the project left had the phone link on; the next one
+// rejoins it.
+var carriedRemote bool
 
 // settingsNote names a saved setting that could not be used.
 var settingsNote string
@@ -827,11 +841,17 @@ func (m *model) Init() tea.Cmd {
 			resume = m.runTurn(opened + ".")
 		}
 	}
-	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, update, m.started(), resume, m.reconnectMCP(), m.startHook(), m.lookAtWindows(), m.usageNote())
+	var phone tea.Cmd
+	if m.rejoinPhone {
+		m.rejoinPhone = false
+		phone = m.handleRemote("/remote-control")
+	}
+	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, update, m.started(), resume, m.reconnectMCP(), m.startHook(), m.lookAtWindows(), m.usageNote(), phone)
 }
 
 func (m *model) checkConnection(config openai.Config, switchProvider bool) tea.Cmd {
 	m.checking = true
+	m.switching = m.switching || switchProvider
 	client, named := m.client, config.Model
 	if !switchProvider {
 		named = m.modelName
@@ -1058,6 +1078,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.sendQueued()
 	case connectionMsg:
 		m.checking = false
+		if msg.switchProvider {
+			m.switching = false
+		} else if msg.client != nil && msg.client != m.client {
+			// The list of a provider left meanwhile.
+			return m, nil
+		}
 		if msg.err != nil && msg.quiet {
 			return m, nil
 		}
@@ -1065,18 +1091,22 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			if !msg.switchProvider || m.client == nil {
 				m.apiStatus = "Check failed · /connect"
 			}
-			opened := m.catalogAfterConnect
-			m.catalogAfterConnect = false
+			// Only the provider being opened answers for its list; a check of
+			// the one in use may end first.
+			opened := msg.switchProvider && m.catalogAfterConnect
+			if msg.switchProvider {
+				m.catalogAfterConnect = false
+			}
 			if msg.switchProvider && errors.Is(msg.err, openai.ErrNoList) {
 				return m, m.askModelID(msg.config)
 			}
 			m.addBlock("notice", "API connection", friendlyError(msg.err))
-			if m.backupAdding {
+			if msg.switchProvider && m.backupAdding {
 				m.backupAdding = false
-				m.backupMenu()
+				m.backupMenu("")
 				return m, nil
 			}
-			if m.otherFor != "" {
+			if msg.switchProvider && m.otherFor != "" {
 				m.otherFor = ""
 				m.teamMenu()
 				return m, nil
@@ -1086,54 +1116,22 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			return m, nil
 		}
-		if msg.switchProvider && (m.backupAdding || m.otherFor != "") {
+		if msg.switchProvider && (m.backupAdding || m.otherFor != "" || m.modelName != "" && msg.config.Model == "") {
+			// Another provider's list opens beside the one in use. Main moves
+			// there when a model of it is chosen, not before.
+			if len(msg.models) == 0 {
+				return m, m.askModelID(msg.config)
+			}
 			return m, m.backupCatalog(msg)
 		}
 		if msg.switchProvider {
-			if strings.TrimRight(msg.config.BaseURL, "/") != m.baseURL || msg.config.Protocol != m.protocol {
-				m.reviewModel = ""
-				m.keepTeamWhere(strings.TrimRight(msg.config.BaseURL, "/"), msg.config.Protocol)
-			}
-			m.client, m.baseURL, m.modelName = msg.client, strings.TrimRight(msg.config.BaseURL, "/"), msg.config.Model
-			m.apiKey, m.protocol = msg.config.APIKey, msg.config.Protocol
-			if m.apiKey != "" {
-				if m.providerKeys == nil {
-					m.providerKeys = make(map[string]string)
-				}
-				m.providerKeys[m.baseURL] = m.apiKey
-			}
-			m.lastPromptTokens = 0
-			m.useBackups()
-			m.agent.Provider, m.agent.Model = m.provider(), m.modelName
-			m.status = "Ready"
-			if err := m.saveProvider(); err != nil {
-				m.addBlock("notice", "Provider settings", err.Error())
-			}
-			// A key the owner typed is kept for every project, as other
-			// agents keep a sign-in, so no project starts logged out.
-			if msg.config.APIKey != "" && providerEnvKey(m.baseURL) != msg.config.APIKey && m.rememberedProvider(m.baseURL).Key != msg.config.APIKey {
-				cmd = m.keepKey()
-			}
+			cmd = m.moveMain(msg.client, msg.config)
 			if m.modelName == "" && !m.catalogAfterConnect {
 				m.addBlock("notice", "Model catalog ready", "Use /model to choose a model.")
 			}
 		}
-		m.models = nil
-		m.modelCatalog = byFamily(msg.models)
-		m.refreshFree(m.baseURL, m.modelCatalog)
-		m.spend.setPrices(msg.models)
-		m.learnImageModels(msg.models)
-		m.catalogUpdated = time.Now()
-		m.contextLimits = make(map[string]int, len(msg.models))
-		for _, entry := range msg.models {
-			m.models = append(m.models, entry.ID)
-			m.contextLimits[entry.ID] = entry.ContextLength
-		}
-		m.apiStatus = "Connected"
-		if m.baseURL == openRouterURL && m.apiKey == "" {
-			m.apiStatus = "Catalog available · sign-in required"
-		}
-		if m.catalogAfterConnect {
+		m.useCatalog(msg.models)
+		if msg.switchProvider && m.catalogAfterConnect {
 			m.catalogAfterConnect = false
 			return m, tea.Batch(cmd, m.enterPicker(2))
 		}
@@ -1720,13 +1718,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, nil
 		}
 		if msg.Type == tea.KeyCtrlG && m.pending == nil && m.connectionStep == 0 && m.modelPickerStage == 0 {
-			return m, func() tea.Msg {
-				text, err := m.openInEditor()
-				if err != nil {
-					return editorDoneMsg{err: err}
-				}
-				return editorDoneMsg{text: text}
-			}
+			return m, m.openInEditor()
 		}
 		if msg.Type == tea.KeyCtrlP && m.pending == nil && m.connectionStep == 0 && m.modelPickerStage == 0 && m.input.Value() == "" {
 			m.input.SetValue("/")
@@ -1734,7 +1726,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.updateCommandPicker()
 			return m, nil
 		}
-		if msg.Type == tea.KeyCtrlR {
+		if msg.Type == tea.KeyCtrlR && !(m.busy && m.modelRetry != "" && m.retryNow != nil) {
 			m.transcriptScrolled = false
 			m.refreshTranscript()
 			return m, nil
@@ -1746,7 +1738,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				return m, nil
 			}
 		}
-		if (msg.Type == tea.KeyUp || msg.Type == tea.KeyDown) && !m.busy && m.connectionStep == 0 && m.modelPickerStage == 0 && m.pending == nil {
+		if (msg.Type == tea.KeyUp || msg.Type == tea.KeyDown) && (!m.busy || m.showCommands) && m.connectionStep == 0 && m.modelPickerStage == 0 && m.pending == nil {
 			if m.showCommands {
 				if msg.Type == tea.KeyUp {
 					m.commandIndex = max(0, m.commandIndex-1)
@@ -1760,6 +1752,17 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			} else {
 				m.promptHistory(msg.Type == tea.KeyUp)
 			}
+			return m, nil
+		}
+		if msg.Type == tea.KeyTab && m.showCommands && m.pending == nil && m.connectionStep == 0 && m.modelPickerStage == 0 {
+			// Tab takes the highlighted one into the box; Enter sends.
+			if len(m.fileMatches) > 0 {
+				m.input.SetValue("@" + m.fileMatches[m.commandIndex] + " ")
+			} else {
+				m.input.SetValue("/" + m.commandMatches[m.commandIndex].Name + " ")
+			}
+			m.input.CursorEnd()
+			m.updateCommandPicker()
 			return m, nil
 		}
 		if msg.Type == tea.KeyTab && m.busy && len(m.waiting) > 0 && m.orchestraRole == "Coder" && !m.showCommands {
@@ -1811,6 +1814,13 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.cancelRequested = true
 			m.status = "Cancelling · Ctrl+C exits"
 			if m.pending != nil {
+				// A question or a key waits on reply, a step on answer.
+				if m.pending.reply != nil {
+					m.pending.reply <- ""
+					m.pending = nil
+					m.questionInput.Reset()
+					return m, waitApproval(m.approvalQueue)
+				}
 				m.pending.answer <- false
 				m.pending = nil
 				return m, func() tea.Msg { return approvalDoneMsg{} }
@@ -1833,7 +1843,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.connectionInput.Reset()
 				if m.backupAdding {
 					m.backupAdding, m.catalogAfterConnect = false, false
-					m.backupMenu()
+					m.backupMenu("")
 					return m, m.input.Focus()
 				}
 				if m.otherFor != "" {
@@ -2154,7 +2164,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				}
 			}
 			if m.showCommands && len(m.fileMatches) > 0 {
+				// The file goes into the message, which is still being written.
 				m.input.SetValue("@" + m.fileMatches[m.commandIndex] + " ")
+				m.input.CursorEnd()
+				m.updateCommandPicker()
+				return m, nil
 			} else if m.showCommands && len(m.commandMatches) > 0 {
 				m.input.SetValue("/" + m.commandMatches[m.commandIndex].Name)
 			}
@@ -2438,7 +2452,11 @@ func friendlyError(err error) string {
 		return "Authentication failed. Check provider endpoint and API key; the key is not shown."
 	}
 	if strings.Contains(s, "HTTP 404") {
-		return "Model or endpoint not found. Check the provider's exact model ID and base URL."
+		hint := "Model or endpoint not found. Check the provider's exact model ID and base URL."
+		if _, said, ok := providerSaid(s); ok {
+			return hint + " The provider said: " + strings.TrimRight(said, ".") + "."
+		}
+		return hint
 	}
 	if strings.Contains(s, "HTTP 429") {
 		return "The provider's usage or rate limit was reached. Wait and retry, or choose another model with /model."
@@ -2452,7 +2470,43 @@ func friendlyError(err error) string {
 	if strings.Contains(l, "outside the open project") || strings.Contains(l, "symlink escapes project root") {
 		return "That path leads outside the open project. Name the other folder by its full path, and Mr. Code asks you before it goes there."
 	}
+	if code, said, ok := providerSaid(s); ok {
+		return fmt.Sprintf("The provider refused the request (HTTP %d): %s.", code, said)
+	}
 	return s
+}
+
+// providerSaid is the provider's own words in an HTTP error, without the JSON
+// around them or the account details it carries.
+func providerSaid(s string) (int, string, bool) {
+	i := strings.Index(s, "provider returned HTTP ")
+	if i < 0 {
+		return 0, "", false
+	}
+	var code int
+	if _, err := fmt.Sscanf(s[i+len("provider returned HTTP "):], "%d", &code); err != nil {
+		return 0, "", false
+	}
+	type body struct {
+		Error struct {
+			Message  string
+			Metadata struct{ Raw string }
+		}
+	}
+	var outer body
+	if j := strings.Index(s[i:], "{"); j < 0 || json.Unmarshal([]byte(s[i+j:]), &outer) != nil {
+		return 0, "", false
+	}
+	said := outer.Error.Message
+	// A router passes the model host's answer on as text inside its own.
+	var inner body
+	if json.Unmarshal([]byte(outer.Error.Metadata.Raw), &inner) == nil && inner.Error.Message != "" {
+		said = inner.Error.Message
+	} else if raw := strings.TrimSpace(outer.Error.Metadata.Raw); raw != "" && !strings.HasPrefix(raw, "{") {
+		said = raw
+	}
+	said = strings.TrimRight(strings.TrimSpace(said), ".")
+	return code, said, said != ""
 }
 
 // clampLines guarantees no rendered line exceeds width (display cells),
@@ -2521,10 +2575,14 @@ func (m *model) submitLine(text string) (*model, tea.Cmd) {
 	if strings.HasPrefix(text, "!") {
 		return m, m.queueEnter(text)
 	}
-	if m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
+	if m.noModel() {
 		m.unsent = text
 		m.input.SetValue(text)
 		m.input.CursorEnd()
+		if m.switching {
+			m.status = "Connecting · press Enter again in a moment"
+			return m, nil
+		}
 		// Say it where the owner is looking. A status line alone leaves a
 		// first-time user staring at nothing when a request does not send.
 		if m.baseURL == openRouterURL && m.apiKey == "" {

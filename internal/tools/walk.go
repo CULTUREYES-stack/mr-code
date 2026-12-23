@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -390,17 +391,27 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	var a struct {
 		Query   string `json:"query"`
 		Path    string `json:"path"`
-		Pattern bool   `json:"pattern"`
+		Pattern any    `json:"pattern"`
 		Files   string `json:"files"`
 	}
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
 	}
+	// Other agents' search takes the expression itself in pattern, so models
+	// send it there too.
+	expression, _ := a.Pattern.(bool)
+	if words, sent := a.Pattern.(string); sent {
+		if on, err := strconv.ParseBool(words); err == nil {
+			expression = on
+		} else if a.Query == "" {
+			a.Query, expression = words, true
+		}
+	}
 	if a.Query == "" {
-		return agent.ToolResult{}, errors.New("query is required")
+		return agent.ToolResult{}, errors.New("query is required: the text to search for. Set pattern true when it is a regular expression")
 	}
 	matches := func(line string) bool { return strings.Contains(strings.ToLower(line), strings.ToLower(a.Query)) }
-	if a.Pattern {
+	if expression {
 		re, err := regexp.Compile("(?i)" + a.Query)
 		if err != nil {
 			return agent.ToolResult{Content: "The pattern is not a valid regular expression: " + err.Error(), IsError: true}, nil
@@ -448,7 +459,7 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 			more = true
 			break
 		}
-		if isSecret(name) || a.Files != "" && !(globMatch(a.Files, name) || !strings.Contains(a.Files, "/") && globMatch(a.Files, path.Base(name))) {
+		if isSecret(name) || p.linksToPrivate(name) || a.Files != "" && !(globMatch(a.Files, name) || !strings.Contains(a.Files, "/") && globMatch(a.Files, path.Base(name))) {
 			continue
 		}
 		info, err := root.Stat(name)
@@ -518,7 +529,7 @@ func (p *Project) mapFiles(ctx context.Context, pattern string) (agent.ToolResul
 		default:
 			continue
 		}
-		if isSecret(name) {
+		if isSecret(name) || p.linksToPrivate(name) {
 			continue
 		}
 		data, err := root.ReadFile(name)

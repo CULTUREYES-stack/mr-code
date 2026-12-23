@@ -70,6 +70,21 @@ func TestAProvenTaskIsCommittedWithItsOwnFiles(t *testing.T) {
 	if status := run("status", "--porcelain"); strings.TrimSpace(status) != "M  notes.txt" {
 		t.Fatalf("the owner's change moved: %q", status)
 	}
+
+	// A project that is a folder of a larger repository commits too.
+	if err := os.Mkdir(filepath.Join(root, "part"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write("part/app.txt", "three\n")
+	write("app.txt", "not this task's\n")
+	m.root = filepath.Join(root, "part")
+	m.project, _ = tools.NewProject(m.root, nil)
+	if said := m.commitTask(context.Background(), spec.Spec{Tasks: []spec.Task{task}}, task, false); !strings.Contains(said, "Committed") {
+		t.Fatalf("in a subfolder: %q", said)
+	}
+	if files := run("show", "--name-only", "--format=", "HEAD"); strings.TrimSpace(files) != "part/app.txt" {
+		t.Fatalf("the subfolder's commit holds %q", files)
+	}
 }
 
 // Through the real work loop: each proven task gets its own commit, the plan

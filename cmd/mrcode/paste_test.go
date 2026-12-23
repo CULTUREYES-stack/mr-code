@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -88,10 +89,17 @@ func TestEditorRoundTrip(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Setenv("EDITOR", "echo added in the editor>>")
 	}
-	text, err := m.openInEditor()
-	if err != nil {
-		t.Fatal(err)
+	real := runInTerminal
+	defer func() { runInTerminal = real }()
+	runInTerminal = func(cmd *exec.Cmd, done tea.ExecCallback) tea.Cmd {
+		return func() tea.Msg { return done(cmd.Run()) }
 	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
+	back := cmd().(editorDoneMsg)
+	if back.err != nil {
+		t.Fatal(back.err)
+	}
+	text := back.text
 	if !strings.Contains(text, "start of a long instruction") || !strings.Contains(text, "added in the editor") {
 		t.Fatalf("editor round trip lost the draft: %q", text)
 	}

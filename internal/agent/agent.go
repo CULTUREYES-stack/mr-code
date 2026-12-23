@@ -944,10 +944,11 @@ const awaitNote = "The owner has not answered your question yet. Say in one or t
 // NotePrefix opens every message Mr. Code itself sends the model.
 const NotePrefix = "[Mr. Code] "
 
-// withNote adds Mr. Code's message for this round. A note that is still the
-// last message (nothing answered it) is replaced, so notes never pile up.
-func withNote(messages []provider.Message, note, board string) []provider.Message {
-	if last := len(messages) - 1; last >= 0 && messages[last].Note && len(messages[last].Images) == 0 {
+// withNote adds Mr. Code's message for this round. The one it sent before is
+// replaced while it is still the last message (nothing answered it), so notes
+// never pile up; any other note, such as a command that ended, stays.
+func withNote(messages []provider.Message, note, board, sent string) []provider.Message {
+	if last := len(messages) - 1; last >= 0 && sent != "" && messages[last].Note && messages[last].Content == sent && len(messages[last].Images) == 0 {
 		// Replacing the last note must never drop the board it carried.
 		if board = strings.TrimSpace(board); board != "" && !strings.Contains(note, board) {
 			note = board + "\n\n" + note
@@ -1012,7 +1013,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	if err != nil {
 		return result, err
 	}
-	var previousProgress, progressSent string
+	var previousProgress, progressSent, noteSent string
 	var attempted map[[sha256.Size]byte]string
 	managed := a.Drive || a.CheckResponse != nil
 	var lastProblem, rejectedFile string
@@ -1100,7 +1101,8 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		}
 		correctionNote = ""
 		if note != "" {
-			messages = withNote(messages, note, progressSent)
+			messages = withNote(messages, note, progressSent, noteSent)
+			noteSent = messages[len(messages)-1].Content
 			if err := save(messages); err != nil {
 				result.Messages = messages
 				return result, err

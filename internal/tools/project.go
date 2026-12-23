@@ -120,7 +120,7 @@ func tool(name, description string, props map[string]any, run func(context.Conte
 func (p *Project) Tools() []agent.Tool {
 	result := []agent.Tool{
 		tool("list_files", "List the project's own files under a folder (ignored and generated folders are left out).\n- A big folder is summarized by sub-folder with file counts; list a sub-folder to see its files.\n- Give a full path to look in a folder outside the project: the owner is asked first.", map[string]any{"path": strSchema()}, p.list),
-		tool("read_file", "Read a UTF-8 text file, or see a picture (PNG, JPEG, GIF or WebP), such as a screenshot a command saved.\n- A full path reads a file outside the open project: the owner is asked first.\n- One result holds at most 64 KB; a longer file is read in parts with offset and limit, as the result says.\n- If a single line is too long, continue with byte_offset shown in the result.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
+		tool("read_file", "Read a UTF-8 text file, or see a picture (PNG, JPEG, GIF or WebP), such as a screenshot a command saved.\n- A full path reads a file outside the open project: the owner is asked first.\n- One result holds at most "+kbText(Limits.ReadKB)+"; a longer file is read in parts with offset and limit, as the result says.\n- If a single line is too long, continue with byte_offset shown in the result.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
 		tool("search_files", "Search text (case-insensitive) in the project's own files.\n- Set pattern true to search with a regular expression (Go syntax), and files to search only names that match, such as *.go or src/**/*.ts.\n- Give path to search one folder; a full path searches a folder outside the project, once the owner allows it.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": map[string]any{"type": "string", "description": "Optional folder to search in"}, "pattern": map[string]any{"type": "boolean", "description": "The query is a regular expression"}, "files": map[string]any{"type": "string", "description": "Only files whose path matches this, such as *.go or src/**/*.ts"}}, "required": []string{"query"}, "additionalProperties": false}, p.search),
 		tool("write_file", "Create a text file or replace the entire file with owner approval. For a small fix or selective undo, read the file and use edit_file on the exact passage. A full path outside the project needs separate approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one uniquely matching passage and show the change for approval; set all true to replace every place the passage appears, such as a renamed name. A full path edits outside the open project, with its own approval.", map[string]any{"type": "object", "required": []string{"path", "old", "new"}, "additionalProperties": false, "properties": map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema(), "all": map[string]any{"type": "boolean", "description": "Replace every place the old text appears"}}}, p.edit),
@@ -341,7 +341,7 @@ var secretSamples = []string{".env", ".env.local", ".netrc", ".npmrc", ".git-cre
 
 // BlockedCommand reports a command that Mr. Code refuses to run because it
 // names a protected file, and the word that does.
-func BlockedCommand(command string) (string, bool) { return commandSecretRef(command) }
+func BlockedCommand(root, command string) (string, bool) { return commandSecretRef(root, command) }
 
 // ProtectedName reports a file no tool opens, by its name.
 func ProtectedName(path string) bool { return isSecret(path) }
@@ -349,7 +349,7 @@ func ProtectedName(path string) bool { return isSecret(path) }
 // commandSecretRef reports whether a shell command references a protected file.
 // It tokenizes on whitespace/shell operators and checks each token as a path.
 // Best-effort: the sandbox is the real boundary; this catches direct references.
-func commandSecretRef(command string) (string, bool) {
+func commandSecretRef(root, command string) (string, bool) {
 	seps := " \t\n|&;()<>"
 	fields := strings.FieldsFunc(command, func(r rune) bool { return strings.ContainsRune(seps, r) })
 	for _, f := range fields {
@@ -358,6 +358,24 @@ func commandSecretRef(command string) (string, bool) {
 			continue
 		}
 		base := filepath.Base(tok)
+		if strings.Trim(base, "*?") == "" {
+			// Only wildcards (rm -rf dist/*, 2 * 3): it names a protected file
+			// when one is there for the shell to put in its place. A shell's
+			// star leaves dot files out, and does nothing in quotes.
+			if strings.ContainsAny(f, "\"'`") {
+				continue
+			}
+			if !filepath.IsAbs(tok) {
+				tok = filepath.Join(root, tok)
+			}
+			there, _ := filepath.Glob(tok)
+			for _, name := range there {
+				if name = filepath.Base(name); !strings.HasPrefix(name, ".") && isSecret(name) {
+					return strings.ToLower(name), true
+				}
+			}
+			continue
+		}
 		if strings.ContainsAny(base, "*?[") {
 			for _, name := range secretSamples {
 				if ok, _ := filepath.Match(base, name); ok {
@@ -640,6 +658,14 @@ func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (ag
 }
 
 // maxFileBytes is the largest file read_file opens (the file_kb setting).
+// kbText is a limit in KB as a person reads it.
+func kbText(kb int) string {
+	if kb >= 1024 && kb%1024 == 0 {
+		return fmt.Sprintf("%d MiB", kb/1024)
+	}
+	return fmt.Sprintf("%d KB", kb)
+}
+
 func maxFileBytes() int64 { return int64(Limits.FileKB) << 10 }
 
 // junkFile filters OS cruft that shouldn't appear in listings or search.
@@ -764,7 +790,7 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	}
 	// The owner's own command runs as in their terminal: their files and
 	// their logins are theirs.
-	if ref, blocked := commandSecretRef(command); blocked && !IsOwnerCommand(ctx) {
+	if ref, blocked := commandSecretRef(p.Root, command); blocked && !IsOwnerCommand(ctx) {
 		return agent.ToolResult{Content: "blocked: command references protected file (" + ref + ")", IsError: true}, nil
 	}
 	planCheck, _ := ctx.Value(planCheckKey{}).(bool)
@@ -1085,8 +1111,8 @@ fi`
 func CommandEnv(env []string) []string {
 	secret := func(name string) bool {
 		u := strings.ToUpper(name)
-		// SSH_AUTH_SOCK and GIT_AUTHOR_* carry no secret; git and ssh need them.
-		if u == "SSH_AUTH_SOCK" || strings.HasPrefix(u, "GIT_AUTHOR_") {
+		// These carry no secret; git, ssh, the display and model tools need them.
+		if strings.HasPrefix(u, "GIT_AUTHOR_") || slices.Contains([]string{"SSH_AUTH_SOCK", "XAUTHORITY", "AUTHOR", "MAX_TOKENS", "TOKENIZERS_PARALLELISM"}, u) {
 			return false
 		}
 		for _, s := range []string{"API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "PRIVATE_KEY", "ACCESS_KEY", "AUTH"} {

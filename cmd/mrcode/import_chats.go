@@ -3,7 +3,9 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -480,6 +483,10 @@ func (m *model) importChatsMenu() {
 			size += info.Size()
 		}
 		items = append(items, menuItem{label: "Recap the imported chats", detail: fmt.Sprintf("%s, about %d KB for the model to read, so it costs a model reply; the recap stays in this chat", tasksWordAs(n, "chat"), size>>10), pick: func(m *model) tea.Cmd {
+			if m.noModel() {
+				_, cmd := m.submitLine(recapAsk)
+				return cmd
+			}
 			return m.sendMessage(recapAsk)
 		}})
 	}
@@ -554,7 +561,10 @@ func (m *model) importExported(path string) string {
 	if m.launch || m.stateDir == "" {
 		return "Open a project first: chats are imported for the folder they belong to."
 	}
-	if !filepath.IsAbs(path) {
+	home, _ := os.UserHomeDir()
+	if strings.HasPrefix(path, "~") {
+		path = folderPath(home, path)
+	} else if !filepath.IsAbs(path) {
 		path = filepath.Join(m.root, path)
 	}
 	info, err := os.Stat(path)
@@ -628,6 +638,15 @@ func (m *model) keepExported(file string) error {
 	if err != nil {
 		return err
 	}
-	c := foreignChat{Agent: "File", ID: strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))}
+	id := strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
+	if ext := filepath.Ext(file); !strings.EqualFold(ext, ".md") {
+		id += ext // chat.md and chat.json are two chats
+	}
+	if strings.ContainsFunc(id, func(r rune) bool { return r > unicode.MaxASCII }) {
+		// The kept name has only plain letters: this tells two such files apart.
+		sum := sha256.Sum256([]byte(filepath.Base(file)))
+		id += "-" + hex.EncodeToString(sum[:4])
+	}
+	c := foreignChat{Agent: "File", ID: id}
 	return writeState(importedFile(m.stateDir, c), data, false)
 }

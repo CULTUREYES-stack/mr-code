@@ -153,11 +153,11 @@ func TestRemotePictureGoesWithTheMessage(t *testing.T) {
 	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
 		t.Fatal(err)
 	}
+	withModel(t, h.m)
 	h.m.busy = true
 	h.m.remoteMessage("what is this", buf.Bytes(), "shot.png")
-	b, ok := findBlock(h.m, "From your phone")
-	if !ok || !imageToken.MatchString(b.body) || !strings.Contains(b.body, "what is this") {
-		t.Fatalf("block = %+v ok=%v, want the picture named with the words", b, ok)
+	if len(h.m.queued) != 1 || !imageToken.MatchString(h.m.queued[0]) || !strings.Contains(h.m.queued[0], "what is this") {
+		t.Fatalf("queued = %v, want the picture named with the words", h.m.queued)
 	}
 }
 

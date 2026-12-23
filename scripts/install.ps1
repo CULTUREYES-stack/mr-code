@@ -48,7 +48,7 @@ try {
     throw 'Downloaded executable has no phone remote built in.'
   }
   if (Test-Path $Target) {
-    [IO.File]::Replace($Staged, $Target, $null)
+    [IO.File]::Replace($Staged, $Target, [NullString]::Value)
     $Action = 'Updated'
   } else {
     [IO.File]::Move($Staged, $Target)

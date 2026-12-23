@@ -871,6 +871,23 @@ func writeFileAtomic(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
+// writeProjectFile is writeFileAtomic among the owner's files.
+func writeProjectFile(path string, data []byte) error {
+	// A name of its own: path.tmp may be a file of the project.
+	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	if err = errors.Join(err, file.Close()); err == nil {
+		err = os.Rename(file.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
+	}
+	return err
+}
+
 // oneLineLabel names a command in the undo list.
 func oneLineLabel(command string) string {
 	line, _, more := strings.Cut(strings.TrimSpace(command), "\n")

@@ -24,7 +24,7 @@ const twoTasks = "- [ ] **1** Note a\n  touches: a.txt\n  scope: the first note\
 func TestAPlanThatCannotRunIsSentBack(t *testing.T) {
 	m, _ := workerModel(t, "")
 	for name, c := range map[string]struct{ from, to, want string }{
-		"a pattern that could match a secret": {"git hash-object a.txt", "find dist -path '*_expo/static/js/*' | grep -q .", "can never run"},
+		"a pattern that could match a secret": {"git hash-object a.txt", "cat .e* | grep -q .", "can never run"},
 		"a secret file in the list":           {"touches: a.txt", "touches: a.txt, .env", "protected file"},
 		"a sentence in the list":              {"touches: a.txt", "touches: a.txt and the vendor file (a package copy) it needs", "sentence"},
 		"two paths without a comma":           {"touches: a.txt", "touches: a.txt src/b.go", "more than one path"},

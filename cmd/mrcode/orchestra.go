@@ -113,7 +113,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			return err
 		}
 		if !slices.ContainsFunc(models, func(entry openai.Model) bool { return entry.ID == id }) {
-			return errors.New("pick a model from the active provider catalog or use Main for this role")
+			return errors.New("pick a model from the active provider catalog")
 		}
 		if m.project == nil || m.project.ApproveCommand == nil {
 			return errors.New("this extra model needs owner approval")
@@ -162,7 +162,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		if len(names) > 0 {
 			work.Instructions += "\nConfigured advisors and specialists: " + strings.Join(names, ", ")
 		}
-		mainTools = append(mainTools, orchestraTool("consult_specialist", "Ask the owner's advisors all at once (role=advisors), a configured specialist, a model ID from the provider catalog, or an independent read-only instance of Main (role=main). Every answer comes back, a failed one included.", []string{"role", "question"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("consult_specialist", "Ask the owner's advisors all at once (role=advisors), a configured specialist, a model ID from the provider catalog, or, when the owner set no advisors, an independent read-only instance of Main (role=main). Every answer comes back, a failed one included.", []string{"role", "question"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct{ Role, Question string }
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return agent.ToolResult{}, err
@@ -187,6 +187,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				id := strings.TrimSpace(args.Role)
 				if id == "" || id == "main" {
 					id = work.Model
+				}
+				if id == work.Model && len(m.judgeModels) > 0 {
+					// Main is not a second opinion on itself when the owner set advisors.
+					return agent.ToolResult{Content: "The owner's advisors are " + strings.Join(m.judgeModels, ", ") + ": ask them (role=advisors).", IsError: true}, nil
 				}
 				if err := allowModel(ctx, "Advisor", id); err != nil {
 					return agent.ToolResult{Content: err.Error(), IsError: true}, nil
@@ -222,10 +226,14 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		if err != nil {
 			return agent.Turn{}, err
 		}
-		// coderFor is the Coder's model: the one named, or the configured
-		// Coder, or Main; a different catalog model needs the owner's yes.
+		// coderFor is the Coder's model: the owner's Coder when one is set,
+		// never replaced by Main; with none set, Main, or a catalog model the
+		// owner says yes to.
 		coderFor := func(ctx context.Context, named string) (string, error) {
 			coderID := strings.TrimSpace(named)
+			if m.coderModel != "" && coderID != "" && coderID != m.coderModel {
+				return "", errors.New("the owner set the Coder: " + m.coderModel + ". Leave model_id blank; only the owner changes it, in /team")
+			}
 			if coderID == "" {
 				coderID = m.coderModel
 				if coderID == "" {
@@ -392,7 +400,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			return agent.ToolResult{Content: report + "\nMain's check: " + result.Content, IsError: result.IsError}, nil
 		}
-		mainTools = append(mainTools, orchestraTool("delegate_task", "Give a Coder instructions for the current locked task. Leave model_id blank for the configured Coder or Main. A different catalog model needs owner approval. Mr. Code runs the exact check after the report.", []string{"task_id", "instructions", "model_id"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("delegate_task", "Give a Coder instructions for the current locked task. Leave model_id blank: the owner's Coder builds it (Main when none is set). Only with no Coder set may another catalog model be named, with owner approval. Mr. Code runs the exact check after the report.", []string{"task_id", "instructions", "model_id"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {
 				ID           string `json:"task_id"`
 				Instructions string
@@ -435,7 +443,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			return checkTask(ctx, task, done.report, prefix)
 		}))
 		if parallelTasks > 1 {
-			together := orchestraTool("delegate_tasks", fmt.Sprintf("Only while the plan's work runs: hand over up to %d open tasks at once, starting with the current task, when none needs another and none shares files with another. Each gets its own Coder; they build at the same time. When all have reported, Mr. Code runs each task's exact check, one after another, in plan order. Leave model_id blank for the configured Coder or Main. Tell each Coder which tasks build beside it and their files, so it changes only its own.", max(2, parallelTasks)), []string{"handoffs", "model_id"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			together := orchestraTool("delegate_tasks", fmt.Sprintf("Only while the plan's work runs: hand over up to %d open tasks at once, starting with the current task, when none needs another and none shares files with another. Each gets its own Coder; they build at the same time. When all have reported, Mr. Code runs each task's exact check, one after another, in plan order. Leave model_id blank: the owner's Coder builds them (Main when none is set). Tell each Coder which tasks build beside it and their files, so it changes only its own.", max(2, parallelTasks)), []string{"handoffs", "model_id"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 				var args struct {
 					Handoffs []struct {
 						ID           string `json:"task_id"`
@@ -726,4 +734,10 @@ func orchestraTool(name, description string, fields []string, run func(context.C
 	}}, Run: run}
 }
 
-func (m *model) orchestraBudget(id string) int { return m.contextBytes(id) }
+// orchestraBudget is a member's own room, as its own provider lists it.
+func (m *model) orchestraBudget(id string) int {
+	if place, ok := m.teamPlaces[id]; ok && (place.BaseURL != m.baseURL || place.Protocol != m.protocol) {
+		return roomFor(place.Context)
+	}
+	return m.contextBytes(id)
+}

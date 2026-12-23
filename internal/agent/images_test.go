@@ -76,8 +76,22 @@ func TestAPictureFromAToolReachesTheModel(t *testing.T) {
 	if _, _, _, err := a.executeCalls(t.Context(), messages, 1, calls, nil, [32]byte{}, nil, func([]provider.Message) error { return nil }, &pictures, new(string)); err != nil || len(pictures) != 2 {
 		t.Fatal(err, pictures)
 	}
-	kept := withNote([]provider.Message{{Role: "user", Note: true, Images: pictures, Content: "the pictures"}}, "go on", "")
+	kept := withNote([]provider.Message{{Role: "user", Note: true, Images: pictures, Content: "the pictures"}}, "go on", "", "")
 	if len(kept) != 2 || len(kept[0].Images) != 2 {
 		t.Fatalf("%+v", kept)
+	}
+}
+
+// Mr. Code's own message for a round is replaced while nothing answered it;
+// another note, such as a command that ended, is never overwritten.
+func TestANoteOfSomethingElseStays(t *testing.T) {
+	first := withNote([]provider.Message{{Role: "user", Content: "go"}}, "Board: 1 of 3", "Board: 1 of 3", "")
+	sent := first[len(first)-1].Content
+	if again := withNote(first, "Board: 2 of 3", "Board: 2 of 3", sent); len(again) != 2 || !strings.Contains(again[1].Content, "2 of 3") {
+		t.Fatalf("the round's note piled up: %+v", again)
+	}
+	ended := append(first, provider.Message{Role: "user", Note: true, Content: NotePrefix + "Shell 1 failed"})
+	if kept := withNote(ended, "Board: 2 of 3", "Board: 2 of 3", sent); len(kept) != 4 || !strings.Contains(kept[2].Content, "Shell 1 failed") {
+		t.Fatalf("the shell's note was lost: %+v", kept)
 	}
 }

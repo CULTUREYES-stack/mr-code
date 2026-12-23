@@ -229,8 +229,10 @@ func stateMark(state string) string {
 		return successStyle.Render("● ")
 	case "installed":
 		return toolStyle.Render("◆ ")
-	case "available":
+	case "available", "off":
 		return dimStyle.Render("○ ")
+	case "on":
+		return successStyle.Render("● ")
 	}
 	return ""
 }

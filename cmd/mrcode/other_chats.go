@@ -74,7 +74,7 @@ func (m *model) otherChat(p knownProject, chat savedSession, in string) menuItem
 				if err != nil {
 					m.addBlock("notice", "Resume", err.Error())
 				}
-				return nil
+				return m.refreshLimits()
 			}})
 		}
 		if len(items) == 0 {
@@ -100,7 +100,7 @@ func copyChat(from, to, id string) error {
 		}
 		return err
 	}
-	for _, name := range []string{id + ".json.draft.md", id + ".name", id + ".spend", id + ".costs"} {
+	for _, name := range []string{id + ".json.draft.md", id + ".json.team", id + ".name", id + ".spend", id + ".costs"} {
 		if extra, err := os.ReadFile(filepath.Join(from, name)); err == nil {
 			_ = writeState(filepath.Join(to, name), extra, true)
 		}

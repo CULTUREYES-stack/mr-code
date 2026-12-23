@@ -306,7 +306,12 @@ func installWords(line string) []string {
 	var words []string
 	var word strings.Builder
 	quote, started := rune(0), false
-	for _, r := range line {
+	letters := []rune(line)
+	for i := 0; i < len(letters); i++ {
+		r, next := letters[i], rune(0)
+		if i+1 < len(letters) {
+			next = letters[i+1]
+		}
 		switch {
 		case quote != 0 && r == quote:
 			quote = 0
@@ -320,8 +325,11 @@ func installWords(line string) []string {
 				word.Reset()
 				started = false
 			}
-		case r == '\\':
+		case r == '\\' && (next == '\n' || next == '\r' || next == 0):
 			// A line continued on the next one.
+		case r == '\\' && (next == ' ' || next == '"' || next == '\''):
+			word.WriteRune(next)
+			i++
 		default:
 			word.WriteRune(r)
 		}

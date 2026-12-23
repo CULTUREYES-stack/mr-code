@@ -86,3 +86,32 @@ func TestMessagesShowTheirTime(t *testing.T) {
 		t.Fatalf("old messages got times: %+v", m.messages)
 	}
 }
+
+// A notice shows when it came, and a finished step says how and when it
+// ended, in the terminal and on the phone.
+func TestNoticesAndFinishedStepsShowTheirTime(t *testing.T) {
+	m := testModel()
+	m.width = 90
+	at := time.Now()
+	end := at.Add(90 * time.Second)
+	m.blocks = []transcriptBlock{
+		{kind: "notice", title: "Saved", body: "The plan is saved.", at: at},
+		{kind: "tool", title: "Run go test", toolName: "run_command", toolState: "Done", at: at, started: at, ended: end},
+		{kind: "tool", title: "Run go vet", toolName: "run_command", toolState: "Failed", at: at, started: at, ended: end},
+		{kind: "notice", title: "Tip", body: "Try /help.", at: at},
+	}
+	m.refreshTranscript()
+	screen := ansi.Strip(m.transcript)
+	for _, want := range []string{"Saved · " + at.Format("15:04"), "done at " + end.Format("15:04"), "failed at " + end.Format("15:04")} {
+		if !strings.Contains(screen, want) {
+			t.Fatalf("missing %q:\n%s", want, screen)
+		}
+	}
+	if strings.Contains(screen, "Tip · ") {
+		t.Fatalf("a tip got a time:\n%s", screen)
+	}
+	got := m.remoteBlocksPayload().Blocks
+	if got[0].Clock != at.Format("15:04") || got[1].Clock != "done at "+end.Format("15:04") || got[3].Clock != "" {
+		t.Fatalf("phone clocks: %q %q %q", got[0].Clock, got[1].Clock, got[3].Clock)
+	}
+}

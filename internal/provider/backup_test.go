@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -147,5 +148,67 @@ func TestARefusedBackupDoesNotEndTheWork(t *testing.T) {
 	}
 	if !slices.Equal(refused, []string{"z"}) {
 		t.Fatalf("refused %v", refused)
+	}
+}
+
+// A backup whose provider refuses the conversation itself (HTTP 422, such as
+// a safety screen), whether at the start or in the middle of its answer, is
+// passed over, and the model asked for is waited for.
+func TestABackupThatRefusesTheConversationIsPassedOver(t *testing.T) {
+	refusal := errors.New(`provider returned HTTP 422: {"error":{"message":"input rejected by content safety screening"}}`)
+	for _, mid := range []bool{false, true} {
+		var asked, refused []string
+		day := &Busy{Wait: time.Hour, Err: errors.New("HTTP 429")}
+		b := &Backups{Refused: func(m Backup, _ error) { refused = append(refused, m.Model) }}
+		backup := &script{name: "b", asked: &asked, fails: []error{refusal}}
+		if mid {
+			backup = &script{name: "b", asked: &asked, cut: refusal}
+		}
+		b.Set([]Backup{{Place: "b", Model: "z", Open: func() (Provider, error) { return backup, nil }}})
+		err := ask(t, b.Through(&script{name: "a", asked: &asked, fails: []error{day}}, "a"), "x")
+		var busy *Busy
+		if !errors.As(err, &busy) || busy.Next || busy.Wait < 59*time.Minute || !slices.Equal(refused, []string{"z"}) {
+			t.Fatalf("mid=%v err=%v refused=%v", mid, err, refused)
+		}
+	}
+}
+
+// When the model asked for refuses the conversation, a backup goes on; with
+// no backup, the refusal is shown.
+func TestARefusingMainHandsTheWorkToABackup(t *testing.T) {
+	refusal := errors.New("provider returned HTTP 422: input rejected")
+	var asked []string
+	b := &Backups{}
+	b.Set([]Backup{{Place: "b", Model: "z", Open: func() (Provider, error) { return &script{name: "b", asked: &asked}, nil }}})
+	if err := ask(t, b.Through(&script{name: "a", asked: &asked, fails: []error{refusal}}, "a"), "x"); err != nil || !slices.Equal(asked, []string{"a:x", "b:z"}) {
+		t.Fatalf("err=%v asked=%v", err, asked)
+	}
+	alone := &Backups{}
+	alone.Set(nil)
+	if err := ask(t, alone.Through(&script{name: "a", asked: &asked, fails: []error{refusal}}, "a"), "x"); err == nil || !strings.Contains(err.Error(), "HTTP 422") {
+		t.Fatalf("with no backup: %v", err)
+	}
+}
+
+// A backup that cannot be opened is passed over, and one taken off the list
+// answers for nobody any more.
+func TestABackupThatCannotOpenIsPassedOver(t *testing.T) {
+	var asked []string
+	first := &script{name: "first", fails: []error{errors.New("provider returned HTTP 402: no credit")}, asked: &asked}
+	good := &script{name: "good", asked: &asked}
+	b := &Backups{}
+	b.Set([]Backup{
+		{Place: "bad", Model: "b", Open: func() (Provider, error) { return nil, errors.New("no key") }},
+		{Place: "good", Model: "g", Open: func() (Provider, error) { return good, nil }},
+	})
+	if err := ask(t, b.Through(first, "first"), "m"); err != nil || strings.Join(asked, " ") != "first:m good:g" {
+		t.Fatalf("asked %v: %v", asked, err)
+	}
+	if b.Serving("first", "m").Model != "g" {
+		t.Fatal("the backup that answers is not named")
+	}
+	b.Set(nil)
+	if b.Serving("first", "m").Model != "m" {
+		t.Fatal("a backup off the list is still named")
 	}
 }

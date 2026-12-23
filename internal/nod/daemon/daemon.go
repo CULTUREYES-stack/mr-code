@@ -22,7 +22,7 @@ import (
 
 const (
 	// Version is the nod daemon version.
-	Version = "0.2.5"
+	Version = "0.2.6"
 	// Proto is the bridge protocol a daemon speaks, sent in its pong. 2 is
 	// the first with several sessions and phones; a daemon that answers
 	// without it (older) is replaced by a newer Mr. Code.
@@ -110,6 +110,13 @@ type Block struct {
 	Body      string `json:"body"`
 	ToolState string `json:"toolState"`
 	Streaming bool   `json:"streaming"`
+	// Clock is when it was written, or how and when a step ended.
+	Clock string `json:"clock,omitempty"`
+	// Detail is what a step did; Group and GroupSize fold a run of steps
+	// into one line, as the terminal does.
+	Detail    string `json:"detail,omitempty"`
+	Group     string `json:"group,omitempty"`
+	GroupSize int    `json:"groupSize,omitempty"`
 }
 
 // Task is the current plan task, as the phone's task line shows it.

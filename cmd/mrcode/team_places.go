@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
@@ -110,4 +112,37 @@ func (m *model) memberLabel(id string) string {
 		return id + " · " + hostOf(place.BaseURL)
 	}
 	return id
+}
+
+// sayMissingMembers tells the owner, once, when a team member called through
+// Main's provider is not offered there. Nothing is changed or swapped in.
+func (m *model) sayMissingMembers() {
+	if len(m.models) == 0 {
+		return
+	}
+	roles := [][2]string{{"Coder", m.coderModel}}
+	for _, id := range m.judgeModels {
+		roles = append(roles, [2]string{"Advisor", id})
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.specialists)) {
+		roles = append(roles, [2]string{"Specialist " + name, m.specialists[name]})
+	}
+	var missing []string
+	for _, role := range roles {
+		id := role[1]
+		if place, ok := m.teamPlaces[id]; id == "" || ok && (place.BaseURL != m.baseURL || place.Protocol != m.protocol) {
+			continue // a member on its own provider is called there
+		}
+		if !slices.Contains(m.models, id) {
+			missing = append(missing, role[0]+" "+id)
+		}
+	}
+	said := m.baseURL + "\x00" + strings.Join(missing, "\x00")
+	if said == m.teamMissing {
+		return
+	}
+	m.teamMissing = said
+	if len(missing) > 0 {
+		m.addBlock("notice", "Team", fmt.Sprintf("%s does not offer: %s. /team chooses another.", hostOf(m.baseURL), strings.Join(missing, ", ")))
+	}
 }

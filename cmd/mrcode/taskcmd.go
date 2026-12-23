@@ -65,7 +65,7 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 		m.waitsForWork(command)
 		return m, nil
 	}
-	if m.client == nil || m.checking || m.modelName == "" || (m.baseURL == openRouterURL && m.apiKey == "") {
+	if m.noModel() {
 		m.addBlock("notice", "Connect a model first", "/"+command+" needs a model: /connect, then /model.")
 		return m, nil
 	}

@@ -75,42 +75,17 @@ func (m *model) View() (frame string) {
 	var headRight []barItem
 	switch {
 	case m.busy:
-		label := m.turnPhase()
+		label, warn, started, silent := m.turnFact()
 		style := accentBold
-		if m.pending != nil || label == "Running tool" || label == "Reconnecting" || label == "Retrying" {
+		if warn {
 			style = warningStyle.Bold(true)
-		}
-		started := m.phaseStarted
-		if started.IsZero() {
-			started = m.turnStarted
-		}
-		if label == "Verifying" && !m.checkStarted.IsZero() {
-			// A task's check has its own clock.
-			started = m.checkStarted
-		}
-		if label == "Running tool" {
-			for i := len(m.blocks) - 1; i >= 0; i-- {
-				if b := m.blocks[i]; b.toolState == "Running" && !b.started.IsZero() {
-					started = b.started
-					break
-				}
-			}
 		}
 		timing := ""
 		if !started.IsZero() {
 			timing = " " + time.Since(started).Truncate(time.Second).String()
 		}
-		heard := started
-		if at := time.Unix(0, atomic.LoadInt64(&m.heardAt)); at.After(heard) {
-			heard = at
-		}
-		if silent := time.Since(heard); label == "Thinking" && !started.IsZero() && silent >= time.Minute {
-			// Mr. Code keeps waiting; the owner sees the silence and decides.
-			model := m.modelName
-			if _, active := m.activeOrchestraRole(); active != "" {
-				model = active
-			}
-			label, timing, style = "No response from "+model+" for "+silent.Truncate(time.Second).String(), "", warningStyle.Bold(true)
+		if silent {
+			timing = " for" + timing
 		}
 		if width >= 62 && !m.turnStarted.IsZero() && !m.working {
 			// While work runs, its own clock is on this line already.
@@ -119,14 +94,6 @@ func (m *model) View() (frame string) {
 		mark := "●"
 		if m.pending == nil && m.frame%2 == 0 {
 			mark = "◉"
-		}
-		if (m.coderModel != "" || m.orchestraRole != "") && m.pending == nil {
-			role, _ := m.activeOrchestraRole()
-			if label == "Verifying" {
-				// Mr. Code runs the check, not the Coder.
-				role = "Mr. Code"
-			}
-			label = role + " · " + label
 		}
 		headRight = append(headRight, barItem{style.Render(mark+" "+label) + dimStyle.Render(timing), 0})
 	case m.planReviewOpen():
@@ -494,7 +461,8 @@ func (m *model) panel() string {
 		items := []string{m.input.View(), dimStyle.Render("  " + label)}
 		if len(m.fileMatches) > 0 {
 			maxItems := min(max(1, (m.height-m.headerRows()-lipgloss.Height(m.input.View())-len(above)-6)/2), len(m.fileMatches))
-			for i := 0; i < min(len(m.fileMatches), maxItems); i++ {
+			start := max(0, m.commandIndex-maxItems+1)
+			for i := start; i < min(len(m.fileMatches), start+maxItems); i++ {
 				cursor := "  "
 				if i == m.commandIndex {
 					cursor = accentStyle.Render("› ")
@@ -786,6 +754,12 @@ func (m *model) refreshTranscript() {
 				meta = "Running · " + time.Since(b.started).Truncate(time.Second).String()
 			default:
 				meta = b.elapsed()
+				if done := doneClock(b); done != "" {
+					if meta != "" {
+						meta += " · "
+					}
+					meta += done
+				}
 			}
 			line := "  " + stateStyle.Render(symbol+" ") + accentStyle.Render(arrow+" ") + toolStyle.Render(b.title)
 			if meta != "" {
@@ -1045,13 +1019,37 @@ func showAngles(body string) string {
 	return strings.Join(lines, "\n")
 }
 
-// messageClock is when a message of the owner or Mr. Code was written: the
-// time today, the day and time before that.
+// messageClock is when a message of the owner or Mr. Code, or a notice, was
+// written: the time today, the day and time before that. A tip has none.
 func messageClock(b transcriptBlock) string {
-	if b.at.IsZero() || b.kind != "user" && b.kind != "assistant" {
+	if b.at.IsZero() || b.kind != "user" && b.kind != "assistant" && b.kind != "notice" || b.kind == "notice" && b.title == "Tip" {
 		return ""
 	}
-	at, now := b.at.Local(), time.Now()
+	return clockText(b.at)
+}
+
+// doneClock is when a finished step ended, said with how it ended:
+// "done at 14:32", "failed at 14:32", "stopped at 14:32".
+func doneClock(b transcriptBlock) string {
+	if b.kind != "tool" || b.ended.IsZero() || b.toolState == "Running" {
+		return ""
+	}
+	word := "done at "
+	switch b.toolState {
+	case "Failed":
+		word = "failed at "
+	case "Interrupted":
+		word = "stopped at "
+	case "declined":
+		word = "declined at "
+	}
+	return word + clockText(b.ended)
+}
+
+// clockText is a moment as the chat shows it: the time today, the day and
+// time before that.
+func clockText(t time.Time) string {
+	at, now := t.Local(), time.Now()
 	if y, m, d := at.Date(); y == now.Year() && m == now.Month() && d == now.Day() {
 		return at.Format("15:04")
 	}
@@ -1104,4 +1102,48 @@ func (m *model) connectLabel() string {
 		}
 	}
 	return labels[min(max(m.connectionStep, 1), 3)-1]
+}
+
+// turnFact is what the turn is doing now and since when, the one reading the
+// terminal and the phone both show. silent: the model has not answered since
+// then; Mr. Code keeps waiting, the owner sees it and decides.
+func (m *model) turnFact() (label string, warn bool, since time.Time, silent bool) {
+	label = m.turnPhase()
+	verifying := label == "Verifying"
+	warn = m.pending != nil || label == "Running tool" || label == "Reconnecting" || label == "Retrying"
+	since = m.phaseStarted
+	if since.IsZero() {
+		since = m.turnStarted
+	}
+	if verifying && !m.checkStarted.IsZero() {
+		// A task's check has its own clock.
+		since = m.checkStarted
+	}
+	if label == "Running tool" {
+		for i := len(m.blocks) - 1; i >= 0; i-- {
+			if b := m.blocks[i]; b.toolState == "Running" && !b.started.IsZero() {
+				since = b.started
+				break
+			}
+		}
+	}
+	role, active := m.activeOrchestraRole()
+	heard := since
+	if at := time.Unix(0, atomic.LoadInt64(&m.heardAt)); at.After(heard) {
+		heard = at
+	}
+	if label == "Thinking" && !since.IsZero() && time.Since(heard) >= time.Minute {
+		if active == "" {
+			active = m.modelName
+		}
+		label, warn, since, silent = "No response from "+active, true, heard, true
+	}
+	if (m.coderModel != "" || m.orchestraRole != "") && m.pending == nil {
+		if verifying {
+			// Mr. Code runs the check, not the Coder.
+			role = "Mr. Code"
+		}
+		label = role + " · " + label
+	}
+	return label, warn, since, silent
 }

@@ -223,6 +223,7 @@ func run(args []string) error {
 	_, ownErr := os.Stat(filepath.Join(m.settingsDir(), "provider.json"))
 	profile, carried := startTeam(m.startupProvider(), ownErr == nil && !m.launch, carriedProvider)
 	carriedProvider = nil
+	m.rejoinPhone, carriedRemote = carriedRemote, false
 	m.modelName, m.baseURL, m.apiKey, m.protocol = profile.Model, profile.BaseURL, profile.Key, profile.Protocol
 	m.reviewModel = profile.ReviewModel
 	m.judgeModels = strings.Fields(profile.Judges)
@@ -308,6 +309,9 @@ func run(args []string) error {
 	}
 	if settingsNote != "" {
 		m.addBlock("notice", "Settings", settingsNote)
+	}
+	if err := rulesFault(m.rulesPaths()...); err != nil {
+		m.addBlock("notice", "Approval rules", err.Error())
 	}
 	if askTrust {
 		// The first question in a new project, as other agents ask it.
@@ -405,7 +409,7 @@ func run(args []string) error {
 		m.streamQueue <- streamMsg{kind: "recovery", text: reason}
 	}, OnRetry: func(reason string, attempt int) {
 		text := modelRetryMessage(reason, attempt)
-		if strings.HasPrefix(reason, "busy:") && len(m.backupList) == 0 {
+		if strings.HasPrefix(reason, "busy:") && backupsOn(m.backupList) == 0 {
 			text += " · /backup lets another model go on"
 		}
 		m.streamQueue <- streamMsg{kind: "retry", text: text}
@@ -760,6 +764,13 @@ func run(args []string) error {
 	if m.cancelTurn != nil {
 		m.cancelTurn()
 	}
+	// The screen is gone: its phone session goes with it, so the phone never
+	// keeps a window under a name it no longer has.
+	phoneOn := m.remote != nil && m.remote.wanted
+	if m.remote != nil {
+		m.remote.wanted = false
+		m.remote.close()
+	}
 	if err == nil && m.restart {
 		chat := ""
 		if m.sessionPath != "" {
@@ -771,7 +782,7 @@ func run(args []string) error {
 		if m.launch {
 			_ = writeState(lastProjectFile(), []byte(m.nextProject), false)
 		}
-		return projectSwitch{path: m.nextProject, session: m.openSession, level: carriedLevel(m.launch, m.permissionMode), waits: m.openWaits, provider: providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol,
+		return projectSwitch{path: m.nextProject, session: m.openSession, level: carriedLevel(m.launch, m.permissionMode), waits: m.openWaits, remote: phoneOn, provider: providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol,
 			ReviewModel: m.reviewModel, Judges: strings.Join(m.judgeModels, "\n"), CoderModel: m.coderModel, Specialists: m.specialists, Places: m.memberPlaces()}}
 	}
 	return err

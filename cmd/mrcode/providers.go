@@ -4,9 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -36,6 +38,7 @@ func (m *model) startConnection(kind string, askKey bool) tea.Cmd {
 	m.connectionInput.Width = max(1, m.width-8)
 	for _, item := range pickerProviders {
 		if item.id == kind || kind == "local" && item.id == "ollama" {
+			kind = item.id
 			m.connectionDraft.BaseURL, m.connectionDraft.Protocol = item.endpoint, item.protocol
 			break
 		}
@@ -43,7 +46,7 @@ func (m *model) startConnection(kind string, askKey bool) tea.Cmd {
 	switch {
 	case kind == "ollama":
 		return m.checkConnection(m.connectionDraft, true)
-	case kind == "openrouter" || kind == "together" || kind == "groq" || kind == "requesty" || kind == "requesty-eu" || kind == "openai" || kind == "anthropic":
+	case m.connectionDraft.BaseURL != "":
 		cfg := m.connectionDraft
 		cfg.APIKey = providerEnvKey(cfg.BaseURL)
 		if cfg.APIKey == "" && cfg.BaseURL == m.baseURL {
@@ -51,19 +54,21 @@ func (m *model) startConnection(kind string, askKey bool) tea.Cmd {
 		}
 		if cfg.APIKey == "" {
 			remembered := m.rememberedProvider(cfg.BaseURL)
-			cfg.APIKey = remembered.Key
-			if cfg.Model == "" {
-				cfg.Model = remembered.Model
+			cfg.APIKey, cfg.Model = remembered.Key, remembered.Model
+		}
+		if m.modelName != "" {
+			// The same provider keeps its model. At another one the owner
+			// chooses: a model remembered from before never becomes Main.
+			cfg.Model = ""
+			if cfg.BaseURL == m.baseURL {
+				cfg.Model = m.modelName
 			}
 		}
-		if cfg.APIKey != "" && !askKey || cfg.BaseURL == "" {
+		if cfg.APIKey != "" && !askKey {
 			m.connectionDraft = openai.Config{}
 			return m.checkConnection(cfg, true)
 		}
 		m.connectionDraft.Model = cfg.Model
-		if cfg.BaseURL == m.baseURL && m.modelName != "" {
-			m.connectionDraft.Model = m.modelName
-		}
 		m.connectionStep = 3
 		m.input.Blur()
 		m.catalogAfterConnect = true
@@ -147,7 +152,67 @@ func (m *model) askModelID(cfg openai.Config) tea.Cmd {
 	return m.connectionInput.Focus()
 }
 
+// noModel reports that nothing can be asked yet. A check of the provider in
+// use does not close sending.
+func (m *model) noModel() bool {
+	return m.client == nil || m.switching || m.modelName == "" || m.baseURL == openRouterURL && m.apiKey == ""
+}
+
+// moveMain makes a provider that answered the one Main is called through.
+func (m *model) moveMain(client *openai.Client, to openai.Config) tea.Cmd {
+	place := strings.TrimRight(to.BaseURL, "/")
+	if place != m.baseURL || to.Protocol != m.protocol {
+		m.reviewModel = ""
+		m.keepTeamWhere(place, to.Protocol)
+	}
+	logEvent("provider", fmt.Sprintf("main %q at %s -> %q at %s", m.modelName, hostOf(m.baseURL), to.Model, hostOf(place)), nil)
+	m.client, m.baseURL, m.modelName = client, place, to.Model
+	m.apiKey, m.protocol = to.APIKey, to.Protocol
+	if m.apiKey != "" {
+		if m.providerKeys == nil {
+			m.providerKeys = make(map[string]string)
+		}
+		m.providerKeys[m.baseURL] = m.apiKey
+	}
+	m.lastPromptTokens = 0
+	m.useBackups()
+	m.agent.Provider, m.agent.Model = m.provider(), m.modelName
+	m.status = "Ready"
+	if err := m.saveProvider(); err != nil {
+		m.addBlock("notice", "Provider settings", err.Error())
+	}
+	// A key the owner typed is kept for every project, as other agents keep a
+	// sign-in, so no project starts logged out.
+	if to.APIKey != "" && providerEnvKey(m.baseURL) != to.APIKey && m.rememberedProvider(m.baseURL).Key != to.APIKey {
+		return m.keepKey()
+	}
+	return nil
+}
+
+// useCatalog takes the list of the provider in use: names, prices and limits.
+func (m *model) useCatalog(models []openai.Model) {
+	m.models = nil
+	m.modelCatalog = byFamily(models)
+	m.refreshFree(m.baseURL, m.modelCatalog)
+	m.spend.setPrices(models)
+	m.learnImageModels(models)
+	m.catalogUpdated = time.Now()
+	m.contextLimits = make(map[string]int, len(models))
+	for _, entry := range models {
+		m.models = append(m.models, entry.ID)
+		m.contextLimits[entry.ID] = entry.ContextLength
+	}
+	m.sayMissingMembers()
+	m.apiStatus = "Connected"
+	if m.baseURL == openRouterURL && m.apiKey == "" {
+		m.apiStatus = "Catalog available · sign-in required"
+	}
+}
+
 func (m *model) selectModel(id string) {
+	if id != m.modelName {
+		logEvent("provider", fmt.Sprintf("main %q -> %q at %s", m.modelName, id, hostOf(m.baseURL)), nil)
+	}
 	m.modelName, m.lastPromptTokens = id, 0
 	if m.agent != nil {
 		m.agent.Model = id
@@ -238,14 +303,49 @@ func (m *model) teamJSON() ([]byte, error) {
 	return json.Marshal(providerProfile{BaseURL: m.baseURL, Model: m.modelName, ReviewModel: m.reviewModel, Protocol: m.protocol, Judges: strings.Join(m.judgeModels, "\n"), CoderModel: m.coderModel, Specialists: m.specialists, Places: m.memberPlaces()})
 }
 
-// useChatTeam takes back the team a resumed chat was working with.
-// shortcut: only on the same connection; a chat from another provider keeps
-// this one until connections are switched per chat.
+// needsKey reports that a provider answers only with a key.
+func needsKey(place string) bool {
+	for _, item := range pickerProviders {
+		if item.endpoint == place && item.id != "ollama" {
+			return true
+		}
+	}
+	return cloudOf(place+"/") != ""
+}
+
+// useChatTeam takes back the provider and team a resumed chat was working
+// with, whatever another window of the project uses now.
 func (m *model) useChatTeam(chat string) {
 	data, err := os.ReadFile(chat + ".team")
 	var team providerProfile
-	if err != nil || json.Unmarshal(data, &team) != nil || team.Model == "" || strings.TrimRight(team.BaseURL, "/") != strings.TrimRight(m.baseURL, "/") {
+	if err != nil || json.Unmarshal(data, &team) != nil || team.Model == "" {
 		return
+	}
+	place := strings.TrimRight(team.BaseURL, "/")
+	if place != strings.TrimRight(m.baseURL, "/") || team.Protocol != m.protocol {
+		// An address set for this launch stays.
+		if firstEnv("MR_CODE_BASE_URL", "OPENAI_BASE_URL") != "" {
+			return
+		}
+		keys := map[string]string{strings.TrimRight(m.baseURL, "/"): m.apiKey}
+		maps.Copy(keys, m.providerKeys)
+		to := openai.Config{BaseURL: place, Protocol: team.Protocol, Model: team.Model, APIKey: keyFor(keys, m.stateDir, place)}
+		client, err := openai.New(to)
+		if err != nil || to.APIKey == "" && needsKey(place) {
+			logEvent("provider", "chat stays at "+hostOf(m.baseURL)+": no key kept for "+hostOf(place), err)
+			return
+		}
+		logEvent("provider", fmt.Sprintf("chat resumed with main %q at %s", team.Model, hostOf(place)), nil)
+		m.providerKeys = keys
+		m.baseURL, m.apiKey, m.protocol = place, to.APIKey, to.Protocol
+		if m.agent != nil {
+			// Its list is asked for again; the one here is another provider's.
+			m.client = client
+			m.models, m.modelCatalog, m.contextLimits, m.catalogUpdated = nil, nil, nil, time.Time{}
+			m.lastPromptTokens = 0
+			m.useBackups()
+			m.agent.Provider = m.provider()
+		}
 	}
 	m.modelName, m.reviewModel = team.Model, team.ReviewModel
 	m.judgeModels = strings.Fields(team.Judges)

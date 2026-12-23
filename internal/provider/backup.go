@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +59,22 @@ func (b *Backups) Set(list []Backup) {
 	if b.out == nil {
 		b.out, b.busy, b.rests = map[string]time.Time{}, map[string]int{}, map[string]int{}
 		b.now, b.told = map[string]Backup{}, map[string]string{}
+	}
+	// One taken off the list no longer answers for anybody.
+	for own, to := range b.now {
+		if to.key() != own && !slices.ContainsFunc(list, func(have Backup) bool { return have.key() == to.key() }) {
+			delete(b.now, own)
+		}
+	}
+}
+
+// broken rests a backup that cannot even be opened.
+func (b *Backups) broken(m Backup, err error) {
+	b.mu.Lock()
+	b.out[m.key()] = time.Now().Add(restMost)
+	b.mu.Unlock()
+	if b.Refused != nil {
+		b.Refused(m, err)
 	}
 }
 
@@ -144,9 +161,15 @@ func (b *Backups) failed(own, asked Backup, err error) bool {
 			key = asked.allowance()
 		}
 	case strings.Contains(text, "HTTP 402"),
-		asked.key() != own.key() && (strings.Contains(text, "HTTP 401") || strings.Contains(text, "HTTP 403") || strings.Contains(text, "HTTP 404")):
-		// No credit, or a backup that cannot be used: the next one goes on.
+		asked.key() != own.key() && (strings.Contains(text, "HTTP 401") || strings.Contains(text, "HTTP 403") || strings.Contains(text, "HTTP 404") || strings.Contains(text, "HTTP 422")):
+		// No credit, or a backup that cannot be used or refuses the
+		// conversation: the next one goes on.
 		wait = restMost
+	case strings.Contains(text, "HTTP 422"):
+		// The model asked for refuses this conversation: a backup goes on
+		// while it rests a little; with none left, the refusal is shown.
+		wait = min(restMost, restFirst<<min(b.rests[key], 5))
+		b.rests[key]++
 	default:
 		b.mu.Unlock()
 		return false
@@ -236,7 +259,13 @@ func (r relay) Stream(ctx context.Context, req Request) (Stream, error) {
 		client, err := r.first, error(nil)
 		if next.key() != own.key() {
 			if client, err = r.shared.provider(next); err != nil {
-				return nil, err
+				// The next one goes on; with none left, the one asked for is
+				// waited for.
+				r.shared.broken(next, err)
+				if refused == nil {
+					refused = &Busy{Wait: r.shared.until(own), Err: err}
+				}
+				continue
 			}
 			if r.shared.hand(own, next) && next.Room > 0 && size(req.Messages) > next.Room {
 				// The conversation is made to fit the new model first.
@@ -282,8 +311,13 @@ func (s *relayed) Next(ctx context.Context) (Event, error) {
 		}
 	case errors.Is(err, io.EOF):
 		s.shared.answered(s.asked)
-	case ctx.Err() == nil && s.shared.failed(s.own, s.asked, err):
-		err = &Busy{Next: true, Err: err}
+	case ctx.Err() == nil:
+		if s.shared.failed(s.own, s.asked, err) {
+			err = &Busy{Next: true, Err: err}
+		} else if s.asked.key() != s.own.key() && !s.shared.usable(s.asked) {
+			// No backup is left: the model asked for is waited for.
+			err = &Busy{Wait: s.shared.until(s.own), Err: err}
+		}
 	}
 	return event, err
 }

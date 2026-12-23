@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -596,5 +597,16 @@ func TestRestartReopensTheSameChat(t *testing.T) {
 	got = strings.Join(restartArgs(restartRequest{root: "/p"}, launched), " ")
 	if got != "-C /p --trusted --inline" {
 		t.Fatalf("restart with no saved chat: %q", got)
+	}
+}
+
+// A provider's refusal reads as its own words: no JSON, no account id.
+func TestAProviderRefusalReadsPlainly(t *testing.T) {
+	err := fmt.Errorf("read model stream: %w", errors.New(`provider returned HTTP 422: {"error":{"message":"Provider returned error","code":422,"metadata":{"raw":"{\"error\":{\"message\":\"input rejected by content safety screening\"}}","provider_name":"Nvidia","is_byok":false}},"user_id":"org_abc123"}`))
+	if got := friendlyError(err); got != "The provider refused the request (HTTP 422): input rejected by content safety screening." {
+		t.Fatalf("got %q", got)
+	}
+	if got := friendlyError(errors.New("provider returned HTTP 500: upstream gone")); got != "provider returned HTTP 500: upstream gone" {
+		t.Fatalf("a non-JSON answer changed: %q", got)
 	}
 }

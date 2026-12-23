@@ -205,7 +205,7 @@ func (p *Project) webFetchTool() agent.Tool {
 				text = htmlText(text)
 			}
 			if len(body) > Limits.WebKB<<10 {
-				text += "\n[The page is longer than 1 MiB; the rest was not read.]"
+				text += "\n[The page is longer than " + kbText(Limits.WebKB) + "; the rest was not read.]"
 			}
 			return agent.ToolResult{Content: "Fetched " + resp.Request.URL.Redacted() + "\n\n" + text}, nil
 		},

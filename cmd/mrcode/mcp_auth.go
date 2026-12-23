@@ -63,7 +63,8 @@ func (s *savingSource) Token() (*oauth2.Token, error) {
 		s.last = token.AccessToken
 		s.login.Token = token
 		if data, err := json.Marshal(s.login); err == nil {
-			_, _ = keepSecret(s.dir, "Mr. Code MCP sign-in", data)
+			_, err = keepSecret(s.dir, "Mr. Code MCP sign-in", data)
+			logEvent("mcp", "keep the sign-in", err)
 		}
 	}
 	return token, nil
@@ -98,7 +99,8 @@ func (m *model) mcpSignIn(name, endpoint string, browser bool) (auth.OAuthHandle
 		NewTokenSource: func(ctx context.Context, c *oauth2.Config, token *oauth2.Token) (oauth2.TokenSource, error) {
 			login := mcpLogin{Token: token, ClientID: c.ClientID, ClientSecret: c.ClientSecret, AuthURL: c.Endpoint.AuthURL, TokenURL: c.Endpoint.TokenURL, AuthStyle: c.Endpoint.AuthStyle, Scopes: c.Scopes, RedirectURL: c.RedirectURL}
 			if data, err := json.Marshal(login); err == nil {
-				_, _ = keepSecret(dir, "Mr. Code MCP sign-in", data)
+				_, err = keepSecret(dir, "Mr. Code MCP sign-in", data)
+				logEvent("mcp", "keep the sign-in", err)
 			}
 			return loginSource(login, dir), nil
 		},

@@ -648,6 +648,7 @@ button:disabled { cursor: not-allowed; }
 }
 
 .notice__title { color: #5F6168; font-weight: 600; }
+.notice__clock { color: #5F6168; font-size: 0.8125rem; white-space: nowrap; }
 
 .line {
   align-self: flex-end;
@@ -1413,6 +1414,24 @@ button:disabled { cursor: not-allowed; }
   white-space: pre;
 }
 .toolrow__out[hidden] { display: none; }
+.toolrow__opened[hidden], .toolgroup__steps[hidden] { display: none; }
+/* What a step did: who ran it, the command, Main's words to a Coder or advisor. */
+.toolrow__detail {
+  margin: 0.3rem 0 0.1rem 0.65rem;
+  padding: 0.45rem 0.7rem;
+  border-radius: 10px;
+  background: rgba(65, 97, 251, 0.06);
+  color: #0B0C14;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow: auto;
+}
+/* A run of steps folded into one line, as in the terminal. */
+.toolrow--group .toolrow__title { color: #5F6168; }
+.toolgroup__steps { display: flex; flex-direction: column; margin-left: 0.65rem; }
 .sheet__head { flex-wrap: nowrap; }
 .sheet__heading { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The project already shows at the top of the screen. */
@@ -1599,7 +1618,17 @@ body:has(.command-list:not([hidden])) .sheet--screen { max-height: 28dvh; }
   --tool: #0E7490;
   --app-h: 100dvh;
 }
-.screen--session { height: var(--app-h); }
+/* The session sits on what can be seen: fixed, its height and its top follow
+   the phone's visible area (the keyboard shrinks it, typing slides it). */
+.screen--session {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--app-h);
+  transform: translateY(var(--app-top, 0px));
+}
+body:has(.screen--session:not([hidden])) { overflow: hidden; }
 
 /* Under the project's name: what Mr. Code is doing now, in its meaning
    colour, with its clock; above the message box: model, context, cost. */
@@ -1801,7 +1830,7 @@ body:has(.command-list:not([hidden])) .sheet--screen { max-height: calc(var(--ap
 .screen__detail { font-size: 0.75rem; line-height: 1.4; color: var(--dim); }
 .sheet--picker .screen__detail { font-family: var(--mono); font-size: 0.6875rem; }
 .screen__dot { flex: 0 0 auto; font-size: 0.75rem; width: 0.9rem; text-align: center; color: var(--dim); }
-.screen__dot--connected { color: var(--ok); }
+.screen__dot--connected, .screen__dot--on { color: var(--ok); }
 .screen__dot--installed { color: var(--tool); }
 .screen__state { font-size: 0.6875rem; padding: 0.1rem 0.45rem; }
 .screen__state--installed { background: rgba(14, 116, 144, 0.08); color: var(--tool); }

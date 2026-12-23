@@ -5,8 +5,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync/atomic"
-	"time"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -104,43 +102,10 @@ func (m *model) remoteFacts() remoteFacts {
 	}
 	switch {
 	case m.busy:
-		label := m.turnPhase()
+		label, warn, started, _ := m.turnFact()
 		tone := "accent"
-		if m.pending != nil || label == "Running tool" || label == "Reconnecting" || label == "Retrying" {
+		if warn {
 			tone = "warn"
-		}
-		started := m.phaseStarted
-		if started.IsZero() {
-			started = m.turnStarted
-		}
-		if label == "Verifying" && !m.checkStarted.IsZero() {
-			started = m.checkStarted
-		}
-		if label == "Running tool" {
-			for i := len(m.blocks) - 1; i >= 0; i-- {
-				if b := m.blocks[i]; b.toolState == "Running" && !b.started.IsZero() {
-					started = b.started
-					break
-				}
-			}
-		}
-		heard := started
-		if at := time.Unix(0, atomic.LoadInt64(&m.heardAt)); at.After(heard) {
-			heard = at
-		}
-		if silent := time.Since(heard); label == "Thinking" && !started.IsZero() && silent >= time.Minute {
-			model := m.modelName
-			if _, active := m.activeOrchestraRole(); active != "" {
-				model = active
-			}
-			label, tone, started = "No response from "+model, "warn", heard
-		}
-		if (m.coderModel != "" || m.orchestraRole != "") && m.pending == nil {
-			role, _ := m.activeOrchestraRole()
-			if label == "Verifying" {
-				role = "Mr. Code"
-			}
-			label = role + " · " + label
 		}
 		f.Activity = &remoteFact{Text: label, Tone: tone}
 		if !started.IsZero() {

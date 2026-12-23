@@ -153,7 +153,7 @@ func Parse(text string) Spec {
 		if current == nil {
 			continue
 		}
-		if m := fieldLine.FindStringSubmatch(line); m != nil {
+		if m := fieldLine.FindStringSubmatch(line); m != nil && !(inScope && current.has(m[1]) && !strings.HasPrefix(line[len(m[1]):], ":")) {
 			value := strings.TrimSpace(m[2])
 			inScope = m[1] == "scope"
 			lastField = m[1]
@@ -215,6 +215,26 @@ func Parse(text string) Spec {
 		s.Tasks[i].Unproved = s.Tasks[i].Check == ""
 	}
 	return s
+}
+
+// has reports a field the task already gives. In a scope note, a sentence
+// that goes on with such a word ("check that ...") is the note's own text.
+func (t *Task) has(field string) bool {
+	switch field {
+	case "touches":
+		return len(t.Touches) > 0
+	case "check":
+		return t.Check != ""
+	case "judge":
+		return t.Judge != ""
+	case "needs":
+		return len(t.Needs) > 0
+	case "serves":
+		return len(t.Serves) > 0
+	case "as a user":
+		return t.AsUser != ""
+	}
+	return false
 }
 
 // Task returns one task by id.

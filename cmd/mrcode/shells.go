@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -79,7 +80,7 @@ func (m *model) shellsMenu() {
 			}
 			m.addBlock("notice", fmt.Sprintf("Shell %d · %s", now.ID, now.Ending()), now.Command+"\n\n"+output)
 			if now.Running {
-				m.openMenu(fmt.Sprintf("Shell %d", now.ID), []menuItem{
+				rows := []menuItem{
 					{label: "Stop it", detail: "it and everything it started", pick: func(m *model) tea.Cmd {
 						m.project.StopShell(now.ID)
 						return nil
@@ -90,7 +91,11 @@ func (m *model) shellsMenu() {
 						return nil
 					}},
 					{label: "Leave it running", pick: func(*model) tea.Cmd { return nil }},
-				})
+				}
+				if !now.Input {
+					rows = slices.Delete(rows, 1, 2) // it takes no typing
+				}
+				m.openMenu(fmt.Sprintf("Shell %d", now.ID), rows)
 			}
 			return nil
 		}})

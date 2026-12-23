@@ -177,6 +177,16 @@ type remoteBlock struct {
 	Body      string `json:"body"`
 	ToolState string `json:"toolState"`
 	Streaming bool   `json:"streaming"`
+	// Clock is when it was written, or for a finished step how and when it
+	// ended ("done at 14:32"), as the terminal shows it.
+	Clock string `json:"clock,omitempty"`
+	// Detail is what a step did, shown when it is opened: who ran it, the
+	// command, or Main's words to the Coder or an advisor.
+	Detail string `json:"detail,omitempty"`
+	// Group, on the first of a run of steps the terminal folds into one line,
+	// is that line, and GroupSize how many steps it holds.
+	Group     string `json:"group,omitempty"`
+	GroupSize int    `json:"groupSize,omitempty"`
 }
 
 type remoteBlocks struct {
@@ -481,18 +491,28 @@ func (m *model) remoteBlocksPayload() remoteBlocks {
 		start = len(m.blocks) - remoteMaxBlocks
 	}
 	blocks := make([]remoteBlock, 0, len(m.blocks)-start)
-	for i := start; i < len(m.blocks); i++ {
+	for i, groupEnd := start, start; i < len(m.blocks); i++ {
 		b := m.blocks[i]
 		if b.kind == "notice" && strings.HasPrefix(ansi.Strip(b.title), "Nod") {
 			continue // the phone link's own cards stay in the terminal
 		}
-		blocks = append(blocks, remoteBlock{
+		block := remoteBlock{
 			Kind:      b.kind,
 			Title:     ansi.Strip(b.title),
 			Body:      remoteBody(b.kind, ansi.Strip(b.body)),
 			ToolState: b.toolState,
 			Streaming: b.kind == "assistant" && m.streamBlock > 0 && i == m.streamBlock-1,
-		})
+			Clock:     messageClock(b) + doneClock(b),
+			Detail:    remoteCapBody(strings.TrimSpace(ansi.Strip(b.actor + "\n" + b.detail))),
+		}
+		// The same runs of steps the terminal folds, folded on the phone too.
+		if i >= groupEnd {
+			if groupEnd = m.activityEnd(i); groupEnd > i {
+				block.Group = strings.TrimSuffix(ansi.Strip(m.activitySummary(i, groupEnd)), " · click or Ctrl+O to open")
+				block.GroupSize = groupEnd - i
+			}
+		}
+		blocks = append(blocks, block)
 	}
 	return remoteBlocks{Type: "blocks", Blocks: blocks}
 }
@@ -733,8 +753,8 @@ func (m *model) applyAlwaysAllow() tea.Cmd {
 
 // remoteMessage handles a chat message typed on the phone: held like a typed
 // message while a card is open, otherwise it enters through queueEnter, the
-// same path the terminal box uses (message hooks, queuing while busy), after
-// a From your phone notice so the terminal shows where it came from.
+// same path the terminal box uses (message hooks, queuing while busy). The
+// message itself is the only line it adds: no notice repeats it.
 func (m *model) remoteMessage(text string, image []byte, name string) tea.Cmd {
 	text = strings.TrimSpace(text)
 	if len(image) > 0 {
@@ -752,10 +772,8 @@ func (m *model) remoteMessage(text string, image []byte, name string) tea.Cmd {
 	if m.pending != nil {
 		// The card waits for its answer first; the line follows it.
 		m.queued = append(m.queued, text)
-		m.addBlock("notice", "From your phone · after the card", text)
 		return nil
 	}
-	m.addBlock("notice", "From your phone", text)
 	// The same path as Enter at the terminal: a command, a side question,
 	// a shell line or a message.
 	_, cmd := m.submitLine(text)

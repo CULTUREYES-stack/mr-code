@@ -441,3 +441,72 @@ func TestHandingOffADraftOpensThePlanCard(t *testing.T) {
 		t.Fatalf("started=%t reviewed=%t err=%v %+v", started, reviewed, err, turn.Messages)
 	}
 }
+
+// The owner's Coder and advisors bind Main: it cannot name itself, or another
+// model, in the Coder's place, nor ask itself in place of the advisors.
+func TestMainCannotReplaceTheOwnersCoderOrAdvisors(t *testing.T) {
+	m, root := workerModel(t, "- [ ] **1** Fix content\n  touches: a.txt\n  scope: a.txt holds corrected.\n  check: "+holdsCorrected+"\n")
+	m.project.ApproveCommand = approveAll
+	projectTools, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reviewTools, _ = agent.NewToolRegistry(projectTools.Lookup("read_file"))
+	m.coderModel, m.judgeModels = "coder", []string{"advisor"}
+	m.modelCatalog = []openai.Model{{ID: "coder"}, {ID: "other"}, {ID: "main"}}
+	call := func(id, name, args string) []provider.Event {
+		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: id, Name: name, Arguments: []byte(args)}}}}
+	}
+	main := [][]provider.Event{
+		call("a", "consult_specialist", `{"role":"main","question":"Is this right?"}`),
+		call("b", "delegate_task", `{"task_id":"1","model_id":"main","instructions":"Write corrected to a.txt."}`),
+		call("c", "delegate_task", `{"task_id":"1","model_id":"other","instructions":"Write corrected to a.txt."}`),
+		call("d", "delegate_task", `{"task_id":"1","model_id":"","instructions":"Write corrected to a.txt."}`),
+		{{TextDelta: "Task 1 is done."}},
+	}
+	coder := [][]provider.Event{
+		call("e", "write_file", `{"path":"a.txt","content":"corrected\n"}`),
+		{{TextDelta: "READY: written."}},
+	}
+	var refusals []string
+	work := agent.Agent{Model: "main", Tools: projectTools, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+		switch request.Model {
+		case "coder":
+			events := coder[0]
+			coder = coder[1:]
+			return &scriptStream{events: events}, nil
+		case "advisor":
+			// The owner's advisor reads the finished work, as always.
+			return &scriptStream{events: []provider.Event{{TextDelta: "Looks right."}}}, nil
+		case "main":
+		default:
+			t.Fatalf("%s was asked in place of the owner's team", request.Model)
+		}
+		last := request.Messages[len(request.Messages)-1].Content
+		if strings.Contains(last, "owner") && (strings.Contains(last, "advisors are advisor") || strings.Contains(last, "set the Coder: coder")) {
+			refusals = append(refusals, last)
+		}
+		if len(main) == 0 {
+			t.Fatalf("Main was asked again: %s", last)
+		}
+		events := main[0]
+		main = main[1:]
+		return &scriptStream{events: events}, nil
+	})}
+	job, err := m.loadJob()
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, lock, err := m.prepareProjectFlow(&work, job, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := m.runOrchestra(context.Background(), &work, history, "Finish the task.", nil); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(root, "a.txt"))
+	if len(refusals) != 3 || string(data) != "corrected\n" {
+		t.Fatalf("refusals=%d %q, file=%q", len(refusals), refusals, data)
+	}
+}

@@ -423,6 +423,16 @@ func (m *model) spendMenu() {
 		return
 	}
 	key := "spend_limit_" + which
+	// Work that paused goes on as work, not as a message about it.
+	work := m.working
+	goOn := func(m *model) tea.Cmd {
+		if work {
+			if cmd := m.startWork(""); cmd != nil {
+				return cmd
+			}
+		}
+		return m.sendMessage("continue")
+	}
 	var items []menuItem
 	for _, v := range []int{1, 2, 5, 10, 20, 50, 100, 200} {
 		if float64(v) <= spent {
@@ -431,18 +441,18 @@ func (m *model) spendMenu() {
 		value := v
 		items = append(items, menuItem{label: fmt.Sprintf("Continue with a $%d limit", v), pick: func(m *model) tea.Cmd {
 			m.handleSettings([]string{"/settings", key, strconv.Itoa(value)})
-			return m.sendMessage("continue")
+			return goOn(m)
 		}})
 	}
 	items = append(items,
 		menuItem{label: "Continue with no limit", detail: "spend_limit_" + which + " 0", pick: func(m *model) tea.Cmd {
 			m.handleSettings([]string{"/settings", key, "0"})
-			return m.sendMessage("continue")
+			return goOn(m)
 		}},
 		menuItem{label: "Stop here", detail: "the work waits; /work continues it", pick: func(m *model) tea.Cmd { return nil }})
 	m.openMenu(fmt.Sprintf("This %s reached its spending limit (%s spent)", which, money(spent)), items).number = func(m *model, v int) tea.Cmd {
 		m.handleSettings([]string{"/settings", key, strconv.Itoa(v)})
-		return m.sendMessage("continue")
+		return goOn(m)
 	}
 }
 

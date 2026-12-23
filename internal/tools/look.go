@@ -142,7 +142,7 @@ func (p *Project) look(ctx context.Context, raw json.RawMessage) (agent.ToolResu
 			return refuse("Something already answers at " + a.Address + ". If that is this app, look again without start; if it is another program, start the app on a free port.")
 		}
 		before, _ := p.FileSums(ctx)
-		running, stop := context.WithCancel(context.WithValue(ctx, networkKey{}, true))
+		running, stop := context.WithCancel(context.WithValue(context.WithValue(ctx, networkKey{}, true), waitsKey{}, true))
 		// The command asks the owner first; the wait counts from its start.
 		begun := make(chan struct{})
 		running = context.WithValue(running, begunKey{}, func() { close(begun) })

@@ -203,7 +203,7 @@ func (m *model) carryToProject(project string, continueLast bool) (string, error
 			return "", err
 		}
 	}
-	for _, suffix := range []string{".name", ".spend", ".costs"} {
+	for _, suffix := range []string{".json.team", ".name", ".spend", ".costs"} {
 		if data, err := os.ReadFile(strings.TrimSuffix(m.sessionPath, ".json") + suffix); err == nil && m.sessionPath != "" {
 			_ = writeState(filepath.Join(dir, name+suffix), data, false)
 		}
@@ -215,11 +215,9 @@ func (m *model) carryToProject(project string, continueLast bool) (string, error
 		}
 	}
 	if m.sessionPath != "" && filepath.Dir(m.sessionPath) == m.stateDir {
-		for _, suffix := range []string{"", ".lock", ".plan", ".draft.md"} {
-			_ = os.Remove(m.sessionPath + suffix)
+		for _, suffix := range append([]string{".json", ".json.lock"}, chatPieces...) {
+			_ = os.Remove(strings.TrimSuffix(m.sessionPath, ".json") + suffix)
 		}
-		_ = os.Remove(strings.TrimSuffix(m.sessionPath, ".json") + ".name")
-		_ = os.Remove(chatSpendPath(m.sessionPath))
 	}
 	return name, nil
 }

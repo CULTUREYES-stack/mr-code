@@ -60,7 +60,7 @@ func (m *model) refreshFree(place string, models []openai.Model) {
 			continue
 		}
 		now := freeGroup(place, entry.Protocol, models)
-		now.Without = entry.Without
+		now.Without, now.Off, now.Paused = entry.Without, entry.Off, entry.Paused
 		if len(now.Group) > 0 && !slices.EqualFunc(now.Group, entry.Group, func(a, b backupModel) bool { return a.Model == b.Model && a.Context == b.Context }) {
 			list := slices.Clone(m.backupList)
 			list[i] = now
@@ -69,22 +69,38 @@ func (m *model) refreshFree(place string, models []openai.Model) {
 	}
 }
 
-// chooseFree is the group chosen for a role: its first model is the role's
-// own, and the group goes on the backup list, so the others take over.
-func (m *model) chooseFree() string {
-	group := freeGroup(m.baseURL, m.protocol, m.modelCatalog)
+// chooseFree is the group chosen for a role, from the list of the provider it
+// is chosen from: its first model is the role's own, and the group goes on
+// the backup list, so the others take over. A model the owner left out is
+// not chosen, and backups they turned off stay off.
+func (m *model) chooseFree(place, protocol string, models []openai.Model) openai.Model {
+	group := freeGroup(place, protocol, models)
 	if len(group.Group) == 0 {
-		return ""
+		return openai.Model{}
 	}
-	if !slices.ContainsFunc(m.backupList, func(have backupModel) bool { return have.BaseURL == m.baseURL && len(have.Group) > 0 }) {
+	at := slices.IndexFunc(m.backupList, func(have backupModel) bool { return have.BaseURL == place && len(have.Group) > 0 })
+	if at < 0 {
 		m.saveBackups(append(slices.Clone(m.backupList), group))
+	} else {
+		m.refreshFree(place, models)
+		group = m.backupList[at]
 	}
-	m.addBlock("notice", "Free models", fmt.Sprintf("%s answers first. When it stops, the next of the %d free models goes on. /backup shows them.", shortModel(group.Group[0].Model), len(group.Group)))
-	return group.Group[0].Model
+	on := group.members()
+	first := group.Group[0]
+	said := "%s answers. Backups are off, so it is waited for when it stops; /backup turns them on."
+	if len(on) > 0 {
+		first = on[0]
+		said = "%s answers first. When it stops, the next of the " + fmt.Sprint(len(on)) + " free models goes on. /backup shows them."
+	}
+	m.addBlock("notice", "Free models", fmt.Sprintf(said, shortModel(first.Model)))
+	return openai.Model{ID: first.Model, ContextLength: first.Context}
 }
 
 // members are the models a line of the list stands for, in order.
 func (b backupModel) members() []backupModel {
+	if b.Off || b.Paused {
+		return nil
+	}
 	if len(b.Group) == 0 {
 		return []backupModel{b}
 	}
@@ -104,5 +120,7 @@ func (b backupModel) name() string {
 	if len(b.Group) == 0 {
 		return b.Model
 	}
-	return fmt.Sprintf("All free models (%d)", len(b.members()))
+	on := b
+	on.Off, on.Paused = false, false
+	return fmt.Sprintf("All free models (%d)", len(on.members()))
 }

@@ -856,7 +856,7 @@ func TestRemoteAllowKeyAlsoClosesAsk(t *testing.T) {
 
 // --- messages from the phone ------------------------------------------------
 
-func TestRemoteMessageIdleAddsNoticeAndUserBlock(t *testing.T) {
+func TestRemoteMessageIdleAddsOnlyTheUserBlock(t *testing.T) {
 	h := connectRemote(t, linkFor(t, testLinkReply))
 	// Idle: queueEnter goes straight to sendMessage, which notices the phone
 	// origin, adds the owner's block and marks the turn busy.
@@ -865,21 +865,17 @@ func TestRemoteMessageIdleAddsNoticeAndUserBlock(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("idle message returned no turn command")
 	}
-	b, ok := findBlock(h.m, "From your phone")
-	if !ok || b.kind != "notice" || b.body != "check the mobile layout next" {
-		t.Fatalf("notice block = %+v ok=%v, want notice From your phone", b, ok)
-	}
-	noticeAt, userAt := -1, -1
-	for i, b := range h.m.blocks {
-		if b.title == "From your phone" && b.body == "check the mobile layout next" {
-			noticeAt = i
-		}
-		if b.kind == "user" && b.body == "check the mobile layout next" {
-			userAt = i
+	seen := 0
+	for _, b := range h.m.blocks {
+		if strings.Contains(b.body, "check the mobile layout next") {
+			seen++
+			if b.kind != "user" {
+				t.Fatalf("block %+v repeats the phone message", b)
+			}
 		}
 	}
-	if noticeAt < 0 || userAt < 0 || noticeAt > userAt {
-		t.Fatalf("notice=%d user=%d, want the From your phone notice before the user block", noticeAt, userAt)
+	if seen != 1 {
+		t.Fatalf("the phone message shows %d times, want once as the owner's message", seen)
 	}
 	if !h.m.busy || !strings.HasPrefix(h.m.status, "Waiting for model") {
 		t.Fatalf("busy=%v status=%q, want the turn started as a typed message would", h.m.busy, h.m.status)
@@ -908,9 +904,8 @@ func TestRemoteMessageWhileBusyQueues(t *testing.T) {
 	h.m.status = "Waiting for model · Esc cancels"
 	// No steer channel in this harness: passOn returns false and it queues.
 	h.m.remoteMessage("also check the docs", nil, "")
-	b, ok := findBlock(h.m, "From your phone")
-	if !ok || b.body != "also check the docs" {
-		t.Fatalf("notice block = %+v ok=%v", b, ok)
+	if b, ok := findBlock(h.m, "From your phone"); ok {
+		t.Fatalf("notice block %+v repeats the queued message", b)
 	}
 	if len(h.m.queued) != 1 || h.m.queued[0] != "also check the docs" {
 		t.Fatalf("queued = %v, want the message queued for the next step", h.m.queued)
@@ -1349,8 +1344,14 @@ func TestRemoteLinesDispatchThroughUpdate(t *testing.T) {
 	// runs it through queueEnter.
 	h.nod.push(`{"type":"message","text":"hello from the phone"}`)
 	h.drain(300 * time.Millisecond)
-	if _, ok := findBlock(h.m, "From your phone"); !ok {
-		t.Fatal("message line from the daemon did not reach the transcript")
+	reached := len(h.m.queued) > 0 && h.m.queued[0] == "hello from the phone"
+	for _, b := range h.m.blocks {
+		reached = reached || (b.kind == "user" && b.body == "hello from the phone")
+	}
+	// With no model connected it waits in the box, as a typed line would.
+	reached = reached || h.m.input.Value() == "hello from the phone"
+	if !reached {
+		t.Fatal("message line from the daemon did not reach the window")
 	}
 }
 
@@ -1478,5 +1479,44 @@ func TestRemoteControlDuringWorkKeepsTheWorkGoing(t *testing.T) {
 	}
 	if _, ok := findBlock(h.m, "Nod · phone remote is on"); !ok {
 		t.Fatalf("no phone card: %v", h.m.blocks)
+	}
+}
+
+// A window that moved into a project with the phone link on rejoins it from
+// the new project, so the phone lists it under the project's own name.
+func TestOpenedProjectRejoinsThePhone(t *testing.T) {
+	nod := newFakeNod(t, linkFor(t, testLinkReply))
+	t.Setenv("NOD_DIR", nod.dir)
+	m := newBridgeModel(t)
+	m.rejoinPhone = true
+	m.Init()
+	if m.rejoinPhone || m.remote == nil {
+		t.Fatalf("rejoinPhone=%v remote=%v, want the link started once", m.rejoinPhone, m.remote)
+	}
+	plain := newBridgeModel(t)
+	plain.Init()
+	if plain.remote != nil {
+		t.Fatal("a window that never had the link joined it by itself")
+	}
+}
+
+// The phone gets the runs of steps the terminal folds, as one line each, and
+// what each step did: the command, or Main's words to the Coder.
+func TestThePhoneFoldsStepsAndShowsWhatEachDid(t *testing.T) {
+	m := testModel()
+	at := time.Now()
+	m.blocks = []transcriptBlock{
+		{kind: "user", body: "Fix it.", at: at},
+		{kind: "tool", title: "Read a.go", toolName: "read_file", toolState: "Done", at: at},
+		{kind: "tool", title: "Run go test", toolName: "run_command", toolState: "Done", detail: "$ go test ./...", at: at},
+		{kind: "tool", title: "Coder · task 1", toolName: "delegate_task", toolState: "Done", actor: "Coder · qwen", detail: "Write corrected to a.txt.", at: at},
+		{kind: "assistant", title: "Mr. Code", body: "Done.", at: at},
+	}
+	got := m.remoteBlocksPayload().Blocks
+	if got[1].GroupSize != 3 || !strings.Contains(got[1].Group, "1 read") || strings.Contains(got[1].Group, "Ctrl+O") {
+		t.Fatalf("fold: %q size %d", got[1].Group, got[1].GroupSize)
+	}
+	if got[2].Group != "" || got[2].Detail != "$ go test ./..." || got[3].Detail != "Coder · qwen\nWrite corrected to a.txt." {
+		t.Fatalf("details: %q %q", got[2].Detail, got[3].Detail)
 	}
 }

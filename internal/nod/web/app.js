@@ -160,6 +160,7 @@
     askDismissed: {},         // S5 OK: dismissed locally
     askCollapsed: {},         // cards the owner folded away to read the chat
     openTools: {},            // tool rows opened to show their output
+    openGroups: {},           // folded runs of steps opened to show each step
     askAnswered: {},          // ask key -> label answered from this phone
     localNotes: [],           // transcript lines added from this phone (survive re-render)
     renderedCount: -1,        // blocks + pending + local notes shown at the last render
@@ -273,12 +274,20 @@
     var btn = e.target.closest('[data-command]');
     if (btn) sendCommand(btn, btn.getAttribute('data-command'));
   });
-  // The phone's keyboard shrinks what can be seen, not the page: the page
-  // follows what can be seen, so the card and the message box stay in view.
+  // The phone's keyboard shrinks what can be seen, and while you type the
+  // phone slides what can be seen to keep the letters in view. The app sits
+  // exactly on what can be seen and moves with it; it never pulls the page
+  // back, so nothing fights the phone and nothing shakes.
   if (window.visualViewport) {
+    var fitH = -1, fitTop = -1;
     var fitView = function () {
-      document.documentElement.style.setProperty('--app-h', window.visualViewport.height + 'px');
-      if (window.scrollY) window.scrollTo(0, 0);
+      var vv = window.visualViewport;
+      if (vv.scale > 1.01) return; // pinch-zoomed: leave the page as it is
+      var h = Math.round(vv.height), top = Math.round(vv.offsetTop);
+      if (h === fitH && top === fitTop) return;
+      fitH = h; fitTop = top;
+      document.documentElement.style.setProperty('--app-h', h + 'px');
+      document.documentElement.style.setProperty('--app-top', top + 'px');
     };
     window.visualViewport.addEventListener('resize', fitView);
     window.visualViewport.addEventListener('scroll', fitView);
@@ -643,8 +652,10 @@
       default: word = block.toolState ? String(block.toolState).toLowerCase() : '';
     }
     if (word === 'done' && block.body && /\(exit 0\)\s*$|^exit 0$/i.test(String(block.body).trim())) {
-      return { title: raw, sep: ' · ', state: 'exit 0' };
+      return { title: raw, sep: ' · ', state: block.clock ? 'exit 0 · ' + block.clock : 'exit 0' };
     }
+    // A finished step says how and when it ended: "done at 14:32".
+    if (block.clock) return { title: raw, sep: ' · ', state: block.clock };
     return word ? { title: raw, sep: ' · ', state: word } : { title: raw, sep: '', state: '' };
   }
 
@@ -659,25 +670,55 @@
   function toolRowEl(block, key) {
     var row = toolLineEl(block);
     var out = String(block.body || '').replace(/\s+$/, '');
-    if (!out) return row;
+    var detail = String(block.detail || '').trim();
+    if (!out && !detail) return row;
     var wrap = makeEl('div', 'toolblock');
+    // What the step did (who ran it, the command, Main's words to a
+    // Coder or advisor) comes first, then what came back.
+    var opened = makeEl('div', 'toolrow__opened');
+    if (detail) opened.appendChild(makeEl('div', 'toolrow__detail', detail));
+    if (out) opened.appendChild(makeEl('pre', 'toolrow__out', out));
+    openable(row, opened, state.openTools, key);
+    wrap.appendChild(row);
+    wrap.appendChild(opened);
+    return wrap;
+  }
+
+  // openable makes a line a button that shows or hides what is under it; the
+  // choice is kept in open[key] while the chat updates.
+  function openable(row, under, open, key) {
     row.classList.add('toolrow--openable');
     row.setAttribute('role', 'button');
     row.setAttribute('tabindex', '0');
-    var pre = makeEl('pre', 'toolrow__out', out);
     function apply() {
-      var open = !!state.openTools[key];
-      pre.hidden = !open;
-      row.setAttribute('aria-expanded', open ? 'true' : 'false');
+      under.hidden = !open[key];
+      row.setAttribute('aria-expanded', open[key] ? 'true' : 'false');
     }
-    function flip() { state.openTools[key] = !state.openTools[key]; apply(); }
+    function flip() { open[key] = !open[key]; apply(); }
     row.addEventListener('click', flip);
     row.addEventListener('keydown', function (e) {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); }
     });
     apply();
+  }
+
+  // toolGroupEl is a run of steps folded into one line, as the terminal
+  // shows it; tapping it lists each step, and each step opens on its own.
+  function toolGroupEl(blocks, from, size) {
+    var first = blocks[from] || {};
+    var last = blocks[from + size - 1] || {};
+    var cls = toolRowClass(last) === 'running' ? 'running' : 'done';
+    var row = makeEl('div', 'toolrow toolrow--group toolrow--' + cls);
+    row.appendChild(makeEl('span', 'toolrow__dot'));
+    row.appendChild(makeEl('span', 'toolrow__title', first.group));
+    var steps = makeEl('div', 'toolgroup__steps');
+    for (var k = from; k < from + size; k++) {
+      steps.appendChild(toolRowEl(blocks[k] || {}, k + ':' + ((blocks[k] || {}).title || '')));
+    }
+    var wrap = makeEl('div', 'toolblock');
+    openable(row, steps, state.openGroups, from + ':' + (first.title || ''));
     wrap.appendChild(row);
-    wrap.appendChild(pre);
+    wrap.appendChild(steps);
     return wrap;
   }
 
@@ -789,18 +830,22 @@
           continue;
         }
         var u = makeEl('div', 'msg msg--user');
-        u.appendChild(makeEl('span', 'msg__label', 'You'));
+        u.appendChild(makeEl('span', 'msg__label', b.clock ? 'You · ' + b.clock : 'You'));
         u.appendChild(makeEl('span', 'msg__text', b.body || b.title || ''));
         frag.appendChild(u);
       } else if (b.kind === 'assistant') {
         var a = makeEl('div', 'msg msg--assistant');
-        a.appendChild(makeEl('span', 'msg__label', b.title || 'Mr. Code'));
+        a.appendChild(makeEl('span', 'msg__label', (b.title || 'Mr. Code') + (b.clock ? ' · ' + b.clock : '')));
         a.appendChild(markdownEl(b.body || ''));
         if (b.streaming) {
           a.appendChild(makeEl('span', 'msg__caret', ''));
           a.setAttribute('aria-live', 'polite');
         }
         frag.appendChild(a);
+      } else if (b.kind === 'tool' && b.group && b.groupSize > 0) {
+        var size = Math.min(b.groupSize, blocks.length - i);
+        frag.appendChild(toolGroupEl(blocks, i, size));
+        i += size - 1;
       } else if (b.kind === 'tool') {
         frag.appendChild(toolRowEl(b, i + ':' + (b.title || '')));
       } else if (b.kind === 'notice') {
@@ -813,6 +858,7 @@
         } else {
           n.textContent = body || title;
         }
+        if (b.clock) n.appendChild(makeEl('span', 'notice__clock', ' · ' + b.clock));
         frag.appendChild(n);
       } else {
         if (b.body || b.title) frag.appendChild(makeEl('div', 'notice', b.body || b.title));
@@ -1642,7 +1688,7 @@
     if (!clockTimer) clockTimer = setInterval(tickClock, 1000);
   }
 
-  var STATE_MARK = { connected: '\u25CF', installed: '\u25C6', available: '\u25CB' };
+  var STATE_MARK = { connected: '\u25CF', on: '\u25CF', installed: '\u25C6', available: '\u25CB', off: '\u25CB' };
 
   function buildScreenSheet(ask) {
     var key = askKeyOf(ask);

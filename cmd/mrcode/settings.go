@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -55,7 +54,7 @@ var settings = func() []setting {
 		{"silence_minutes", "minutes a provider may send nothing at all, not even a keep-alive, before the reply is asked for again (in mrcode run, 0 means 10)", &agent.Limits.SilenceMinutes, 0, "wait as long as it takes"},
 		{"tool_result_kb", "most of one tool result kept in the conversation; the whole result is saved to a file the model can read", &agent.Limits.ToolResultKB, 0, ""},
 		{"read_kb", "most of a file one read returns; a longer file is read in parts", &tools.Limits.ReadKB, 0, ""},
-		{"file_kb", "largest file a read opens", &tools.Limits.FileKB, 0, ""},
+		{"file_kb", "largest picture a read opens and largest file a search looks in; a longer text is read in parts", &tools.Limits.FileKB, 0, ""},
 		{"edit_kb", "largest file an edit rewrites", &tools.Limits.EditKB, 0, ""},
 		{"command_output_kb", "how much of a command's output is kept", &tools.Limits.CommandKB, 0, ""},
 		{"check_output_kb", "how much of a failed check's output the model is shown", &checkOutputKB, 0, ""},
@@ -152,25 +151,6 @@ func saveSettings() error {
 	}
 	data, _ := json.MarshalIndent(changed, "", "  ")
 	return writeState(settingsPath(), append(data, '\n'), false)
-}
-
-func settingsList() string {
-	var b strings.Builder
-	for _, s := range settings {
-		value := strconv.Itoa(*s.value)
-		if *s.value == 0 {
-			value = "0 (" + s.zero + ")"
-		}
-		if *s.value != s.start {
-			value += fmt.Sprintf(" · starts at %d", s.start)
-		}
-		fmt.Fprintf(&b, "%s = %s — %s", s.key, value, s.about)
-		if s.zero != "" && *s.value != 0 {
-			fmt.Fprintf(&b, "; 0 = %s", s.zero)
-		}
-		b.WriteString("\n")
-	}
-	return strings.TrimRight(b.String(), "\n")
 }
 
 // within bounds ctx by seconds; 0 sets no bound.

@@ -42,6 +42,8 @@ type ShellView struct {
 	// Failed says why it ended without an exit code of its own.
 	Failed string
 	Output string
+	// Input: a line can be typed into it.
+	Input bool
 	// Origin is the conversation that started it.
 	Origin string
 }
@@ -170,7 +172,7 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 func (p *Project) view(s *shell) ShellView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return ShellView{ID: s.id, Command: s.command, Started: s.started, Ended: s.ended, Running: s.ended.IsZero(), Exit: s.exit, Failed: s.failed, Output: p.secrets.hide(s.out.String()), Origin: s.origin}
+	return ShellView{ID: s.id, Command: s.command, Started: s.started, Ended: s.ended, Running: s.ended.IsZero(), Exit: s.exit, Failed: s.failed, Output: p.secrets.hide(s.out.String()), Origin: s.origin, Input: s.in != nil}
 }
 
 // Shells lists this project's shells, the newest last.

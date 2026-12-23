@@ -124,6 +124,20 @@ func (p *Project) Private(rel string) bool {
 	return isSecret(rel) || ignoredBy(ignoreRules(p.Root), rel)
 }
 
+// linksToPrivate reports a link in the project that leads to a private file.
+func (p *Project) linksToPrivate(rel string) bool {
+	full := filepath.Join(p.Root, rel)
+	if info, err := os.Lstat(full); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	target, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return false
+	}
+	inside, err := filepath.Rel(p.Root, target)
+	return isSecret(target) || err == nil && p.Private(filepath.ToSlash(inside))
+}
+
 // IgnorePathspecs are git exclusions for every path .mrcodeignore hides.
 func IgnorePathspecs(root string) []string {
 	var specs []string

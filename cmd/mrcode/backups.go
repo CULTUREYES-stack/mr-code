@@ -29,6 +29,32 @@ type backupModel struct {
 	// Without names the ones the owner left out.
 	Group   []backupModel `json:",omitempty"`
 	Without []string      `json:",omitempty"`
+	// Off keeps the line on the list without using it.
+	Off bool `json:",omitempty"`
+	// Paused is the switch for the whole list, on every line of it, so each
+	// line keeps its own choice.
+	Paused bool `json:",omitempty"`
+}
+
+// onlyThis makes the list what it shows when one model is turned on while
+// all are off: that one on, the others off.
+func onlyThis(list []backupModel, at int) {
+	if !slices.ContainsFunc(list, func(entry backupModel) bool { return entry.Paused }) {
+		return
+	}
+	for i := range list {
+		list[i].Paused, list[i].Off = false, i != at
+	}
+}
+
+// leaveAllBut leaves out every free model of a line that shows them all off.
+func (b *backupModel) leaveAllBut(id string) {
+	b.Without = nil
+	for _, member := range b.Group {
+		if member.Model != id {
+			b.Without = append(b.Without, member.Model)
+		}
+	}
 }
 
 // backupsPath holds the owner's list, one for every project.
@@ -134,6 +160,8 @@ func (m *model) backupRefused(model provider.Backup, why error) {
 		reason = "no credit left there"
 	case strings.Contains(text, "HTTP 401"):
 		reason = "its provider refused the key"
+	case strings.Contains(text, "HTTP 422"):
+		reason = "its provider refused this conversation"
 	}
 	m.notify(fmt.Sprintf("Backup %s was passed over: %s (%s).", shortModel(model.Model), reason, hostOf(model.Place)))
 }
@@ -141,6 +169,9 @@ func (m *model) backupRefused(model provider.Backup, why error) {
 func ranOut(why error, until time.Time) string {
 	if strings.Contains(why.Error(), "HTTP 402") {
 		return "has no credit left"
+	}
+	if strings.Contains(why.Error(), "HTTP 422") {
+		return "refused this conversation"
 	}
 	var busy *provider.Busy
 	if errors.As(why, &busy) && busy.Wait > time.Minute {
@@ -158,34 +189,57 @@ func hostOf(address string) string {
 	return address
 }
 
-// backupMenu shows the list in its order and changes it.
-func (m *model) backupMenu() {
+// backupMenu shows every backup model by name, on or off, in the order they
+// are tried, and changes them; focus is the row that stays chosen.
+func (m *model) backupMenu(focus string) {
 	var items []menuItem
+	change := func(command string) func(m *model) tea.Cmd {
+		return func(m *model) tea.Cmd { _, cmd := m.runCommand(command); return cmd }
+	}
+	on := backupsOn(m.backupList)
+	if len(m.backupList) > 0 {
+		switchRow := menuItem{label: "Backups are on", detail: fmt.Sprintf("%d models go on when one runs out; choose it to turn them all off", on), state: "on", pick: change("/backup off")}
+		if on == 0 {
+			switchRow = menuItem{label: "Backups are off", detail: "a model that runs out is waited for; choose it to turn them on", state: "off", pick: change("/backup on")}
+		}
+		items = append(items, switchRow)
+	}
 	for i, entry := range m.backupList {
-		items = append(items, menuItem{label: fmt.Sprintf("%d. %s", i+1, entry.name()), detail: entry.detail(), pick: func(m *model) tea.Cmd {
-			change := func(command string) func(m *model) tea.Cmd {
-				return func(m *model) tea.Cmd { _, cmd := m.runCommand(command); return cmd }
+		n := strconv.Itoa(i + 1)
+		heading := fmt.Sprintf("%d. %s · %s", i+1, entry.name(), hostOf(entry.BaseURL))
+		if len(entry.Group) == 0 {
+			state, does := "on", "Turn it off"
+			if len(entry.members()) == 0 {
+				state, does = "off", "Turn it on"
 			}
-			rows := []menuItem{{label: "Remove it", pick: change("/backup remove " + strconv.Itoa(i+1))}}
+			rows := []menuItem{{label: does, pick: change("/backup " + map[string]string{"off": "on", "on": "off"}[state] + " " + n)}}
 			if i > 0 {
-				rows = append([]menuItem{{label: "Move it up", detail: "it is tried earlier", pick: change("/backup up " + strconv.Itoa(i+1))}}, rows...)
+				rows = append(rows, menuItem{label: "Move it up", detail: "it is tried earlier", pick: change("/backup up " + n)})
 			}
-			for _, member := range entry.Group {
-				label, does := "Leave out "+member.Model, "leave"
-				if slices.Contains(entry.Without, member.Model) {
-					label, does = "Put back "+member.Model, "back"
-				}
-				rows = append(rows, menuItem{label: label, detail: fmt.Sprintf("%d context", member.Context), pick: change("/backup " + does + " " + strconv.Itoa(i+1) + " " + member.Model)})
+			rows = append(rows, menuItem{label: "Remove it", pick: change("/backup remove " + n)})
+			items = append(items, menuItem{label: entry.Model, detail: entry.detail(), group: heading, state: state, pick: func(m *model) tea.Cmd {
+				m.openMenu(entry.Model, rows).back = func(m *model) { m.backupMenu(n) }
+				return nil
+			}})
+			continue
+		}
+		for _, member := range entry.Group {
+			state, does := "on", "leave"
+			if entry.Off || entry.Paused || slices.Contains(entry.Without, member.Model) {
+				state, does = "off", "back"
 			}
-			m.openMenu(entry.name(), rows).back = func(m *model) { m.backupMenu() }
-			return nil
-		}})
+			items = append(items, menuItem{label: member.Model, detail: groupedDigits(member.Context) + " context", group: heading, state: state, pick: change("/backup " + does + " " + n + " " + member.Model)})
+		}
+		if i > 0 {
+			items = append(items, menuItem{label: "Move the free models up", detail: "they are tried earlier", group: heading, pick: change("/backup up " + n)})
+		}
+		items = append(items, menuItem{label: "Remove the free models", detail: "from " + hostOf(entry.BaseURL), group: heading, pick: change("/backup remove " + n)})
 	}
 	if m.client != nil {
-		items = append(items, menuItem{label: "Add a model from " + hostOf(m.baseURL), detail: "the provider in use", pick: func(m *model) tea.Cmd { return m.pickModelFor("/backup add") }})
+		items = append(items, menuItem{label: "Add a model from " + hostOf(m.baseURL), detail: "the provider in use", group: "Add or remove", pick: func(m *model) tea.Cmd { return m.pickModelFor("/backup add") }})
 	}
-	items = append(items, menuItem{label: "Add a model from another provider", detail: "your main model stays", pick: func(m *model) tea.Cmd {
-		if m.busy || m.working || m.checking {
+	items = append(items, menuItem{label: "Add a model from another provider", detail: "your main model stays", group: "Add or remove", pick: func(m *model) tea.Cmd {
+		if m.busy || m.working || m.switching {
 			m.waitsForWork("backup")
 			return nil
 		}
@@ -195,9 +249,35 @@ func (m *model) backupMenu() {
 		return nil
 	}})
 	if len(m.backupList) > 0 {
-		items = append(items, menuItem{label: "Remove them all", detail: "a busy model is waited for", pick: func(m *model) tea.Cmd { _, cmd := m.runCommand("/backup off"); return cmd }})
+		items = append(items, menuItem{label: "Remove them all", detail: "a model that runs out is waited for", group: "Add or remove", pick: change("/backup clear")})
 	}
-	m.openMenu("Backup models, tried in this order when a model runs out", items)
+	shown := m.openMenu("Backup models, tried in this order when a model runs out", items)
+	for i, item := range items {
+		// The row just changed stays under the cursor.
+		model := item.state != "" && strings.HasPrefix(item.group, focus+". ")
+		if focus == "switch" && i == 0 || focus != "" && focus != "switch" && (item.label == focus && item.state != "" || model) {
+			shown.index = i
+			break
+		}
+	}
+}
+
+// backupsOn counts the models that go on now.
+func backupsOn(list []backupModel) int {
+	n := 0
+	for _, entry := range list {
+		n += len(entry.members())
+	}
+	return n
+}
+
+// groupedDigits writes 1048576 as 1,048,576.
+func groupedDigits(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 func (b backupModel) detail() string {
@@ -207,13 +287,14 @@ func (b backupModel) detail() string {
 func (m *model) handleBackup(parts []string) (*model, tea.Cmd) {
 	if len(parts) == 1 {
 		m.loadBackups()
-		m.backupMenu()
+		m.backupMenu("")
 		return m, nil
 	}
 	list := append([]backupModel(nil), m.backupList...)
-	at := 0
+	at, focus := 0, ""
 	if len(parts) >= 3 && parts[1] != "add" {
 		at, _ = strconv.Atoi(parts[2])
+		focus = parts[2]
 	}
 	switch {
 	case len(parts) == 3 && parts[1] == "add" && parts[2] == freeModels && len(freeIn(m.modelCatalog)) == 0:
@@ -228,9 +309,32 @@ func (m *model) handleBackup(parts []string) (*model, tea.Cmd) {
 		}
 		m.addBackup(m.baseURL, m.protocol, openai.Model{ID: parts[2]})
 		return m, nil
-	case len(parts) == 2 && parts[1] == "off":
+	case len(parts) == 2 && parts[1] == "clear":
 		list = nil
+	case len(parts) == 2 && (parts[1] == "off" || parts[1] == "on"):
+		for i := range list {
+			list[i].Paused = parts[1] == "off"
+		}
+		if parts[1] == "on" && backupsOn(list) == 0 {
+			// Every one was off by itself: the switch turns them all on.
+			for i := range list {
+				list[i].Off, list[i].Without = false, nil
+			}
+		}
+		focus = "switch"
+	case len(parts) == 3 && at >= 1 && at <= len(list) && (parts[1] == "off" || parts[1] == "on"):
+		if parts[1] == "on" {
+			onlyThis(list, at-1)
+		}
+		list[at-1].Off = parts[1] == "off"
 	case len(parts) == 4 && at >= 1 && at <= len(list) && (parts[1] == "leave" || parts[1] == "back"):
+		focus = parts[3]
+		if line := &list[at-1]; parts[1] == "back" && (line.Off || line.Paused) {
+			onlyThis(list, at-1)
+			line.Off = false
+			line.leaveAllBut(parts[3])
+			break
+		}
 		without := slices.DeleteFunc(slices.Clone(list[at-1].Without), func(id string) bool { return id == parts[3] })
 		if parts[1] == "leave" {
 			without = append(without, parts[3])
@@ -241,7 +345,7 @@ func (m *model) handleBackup(parts []string) (*model, tea.Cmd) {
 	case parts[1] == "up" && at >= 2 && at <= len(list):
 		list[at-2], list[at-1] = list[at-1], list[at-2]
 	default:
-		m.addBlock("notice", "Backup models", "Use /backup, /backup add <model-id>, /backup add free, /backup up <number>, /backup remove <number> or /backup off.")
+		m.addBlock("notice", "Backup models", "Use /backup, /backup add <model-id>, /backup add free, /backup on, /backup off, /backup up <number>, /backup remove <number> or /backup clear.")
 		return m, nil
 	}
 	m.saveBackups(list)
@@ -249,14 +353,14 @@ func (m *model) handleBackup(parts []string) (*model, tea.Cmd) {
 		m.addBlock("notice", "Backup models", "None. When a model runs out, Mr. Code waits for it.")
 		return m, nil
 	}
-	m.backupMenu()
+	m.backupMenu(focus)
 	return m, nil
 }
 
 func (m *model) addBackup(place, protocol string, entry openai.Model) {
 	for _, have := range m.backupList {
 		if have.BaseURL == place && have.Model == entry.ID {
-			m.backupMenu()
+			m.backupMenu("")
 			return
 		}
 	}
@@ -267,15 +371,15 @@ func (m *model) addBackup(place, protocol string, entry openai.Model) {
 		}
 		m.backupFrom, m.backupModels = nil, nil
 		m.saveBackups(append(slices.Clone(m.backupList), freeGroup(place, protocol, models)))
-		m.backupMenu()
+		m.backupMenu("")
 		return
 	}
 	m.saveBackups(append(append([]backupModel(nil), m.backupList...), backupModel{BaseURL: place, Protocol: protocol, Model: entry.ID, Context: entry.ContextLength, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion, Each: entry.Pricing.Request}))
-	m.backupMenu()
+	m.backupMenu("")
 }
 
-// backupCatalog opens another provider's list to choose a backup from; the
-// provider in use stays.
+// backupCatalog opens another provider's list, to choose a backup, a team
+// member or a new Main from; the provider in use stays meanwhile.
 func (m *model) backupCatalog(msg connectionMsg) tea.Cmd {
 	m.catalogAfterConnect = false
 	from := msg.config
@@ -290,11 +394,15 @@ func (m *model) backupCatalog(msg connectionMsg) tea.Cmd {
 			keep = keepProviderKey(providerProfile{BaseURL: from.BaseURL, Key: from.APIKey, Protocol: from.Protocol}, false)
 		}
 	}
-	assignment := "/backup add"
-	if m.otherFor != "" {
+	assignment := ""
+	switch {
+	case m.otherFor != "":
 		assignment = m.otherFor
+	case m.backupAdding:
+		assignment = "/backup add"
 	}
-	open := m.enterPicker(2)
+	m.refreshFree(from.BaseURL, msg.models)
+	open := m.openPicker(2)
 	m.backupFrom, m.backupModels = &from, byFamily(msg.models)
 	m.pickerAssignment = assignment
 	return tea.Batch(keep, open)

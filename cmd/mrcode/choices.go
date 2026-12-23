@@ -64,7 +64,11 @@ func (m *model) settingsMenu() {
 // as it is.
 func (m *model) settingMenu(s *setting) {
 	choices := map[int]bool{*s.value: true, s.start: true}
-	if s.start <= 10 {
+	if s.start == 0 && strings.HasSuffix(s.key, "_tokens") {
+		for _, v := range []int{8192, 16384, 32768, 65536, 131072} {
+			choices[v] = true
+		}
+	} else if s.start <= 10 {
 		for _, v := range []int{1, 2, 3, 5, 10, 20} {
 			choices[v] = true
 		}
@@ -128,7 +132,7 @@ func (m *model) rulesMenu() {
 		shown := oneLine(rule.Pattern)
 		items = append(items, menuItem{label: rule.Action + " · " + rule.Tool + " · " + shown, detail: where, pick: func(m *model) tea.Cmd {
 			m.confirmMenu("Remove this rule? "+rule.Tool+" · "+shown+" — Mr. Code asks again next time", "Remove it", "Keep it", func(m *model) {
-				if m.removeRule(rule.Tool, rule.Pattern) {
+				if m.removeRule(rule.Tool, rule.Pattern, rule.Global) {
 					m.addBlock("notice", "Rule removed", rule.Tool+" · "+shown+" — Mr. Code asks again next time.")
 				}
 			})
@@ -137,6 +141,9 @@ func (m *model) rulesMenu() {
 	}
 	if len(items) == 0 {
 		items = append(items, menuItem{label: "No saved rules", detail: "answer \"always allow\" in an approval to save one"})
+	}
+	if err := rulesFault(m.rulesPaths()...); err != nil {
+		m.addBlock("notice", "Approval rules", err.Error())
 	}
 	m.openMenu("Saved approval rules", items)
 }
@@ -474,7 +481,7 @@ func (m *model) appsMenu(open appsMsg) {
 		if m.keepsApp(name) {
 			for _, r := range m.loadRules() {
 				if normalizeTool(r.Tool) == wholeComputer && tools.AppName(r.Pattern) == tools.AppName(name) {
-					m.removeRule(r.Tool, r.Pattern)
+					m.removeRule(r.Tool, r.Pattern, r.Global)
 				}
 			}
 		} else if err := m.addRule(wholeComputer, name, "deny", true); err != nil {

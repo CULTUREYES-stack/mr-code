@@ -156,6 +156,10 @@ func (m *model) showCard(title, body string) {
 // waitsForWork says, in the card, why a command that changes what the work
 // is using does not run while it runs, and what to do.
 func (m *model) waitsForWork(command string) {
+	if m.switching && !m.busy && !m.working {
+		m.status = "Connecting · try /" + command + " again in a moment"
+		return
+	}
 	m.addBlock("notice", "/"+command+" waits for the work", "/"+command+" changes what the running work is using, so it does not run in the middle of it. Esc stops the work; then /"+command+" runs at once. Everything that only shows something works while the work runs.")
 }
 

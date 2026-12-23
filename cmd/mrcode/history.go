@@ -91,25 +91,9 @@ func searchConversation(ctx context.Context, messages []provider.Message, query 
 			break
 		}
 		message := messages[i]
-		if message.Role != "user" && message.Role != "assistant" || message.Note || message.Rejected {
+		text, found := excerpt(message, terms)
+		if !found {
 			continue
-		}
-		body := strings.ToLower(message.Content)
-		matched := true
-		for _, term := range terms {
-			if !strings.Contains(body, term) {
-				matched = false
-				break
-			}
-		}
-		if !matched {
-			continue
-		}
-		text := strings.Join(strings.Fields(message.Content), " ")
-		if len(text) > 900 {
-			at := strings.Index(strings.ToLower(text), terms[0])
-			start := max(0, at-300)
-			text = text[start:min(len(text), start+900)] + " …"
 		}
 		matches = append(matches, fmt.Sprintf("Message %d (%s): %s", i+1, message.Role, text))
 		if len(matches) == 8 {
@@ -165,25 +149,9 @@ func searchSavedSessions(ctx context.Context, dir, currentPath, query string) st
 				break
 			}
 			index++
-			if message.Role != "user" && message.Role != "assistant" || message.Note || message.Rejected {
+			text, found := excerpt(message, terms)
+			if !found {
 				continue
-			}
-			body := strings.ToLower(message.Content)
-			matched := true
-			for _, term := range terms {
-				if !strings.Contains(body, term) {
-					matched = false
-					break
-				}
-			}
-			if !matched {
-				continue
-			}
-			text := strings.Join(strings.Fields(message.Content), " ")
-			if len(text) > 900 {
-				at := strings.Index(strings.ToLower(text), terms[0])
-				start := max(0, at-300)
-				text = text[start:min(len(text), start+900)] + " …"
 			}
 			fmt.Fprintf(&out, "Saved session %s · message %d (%s): %s\n", strings.TrimSuffix(info.Name(), ".json"), index, message.Role, text)
 			count++
@@ -200,4 +168,24 @@ func searchSavedSessions(ctx context.Context, dir, currentPath, query string) st
 		return "No earlier messages matched those words in this project's saved conversations. Try a shorter or different phrase."
 	}
 	return out.String()
+}
+
+// excerpt is what a message said around the words searched for, when it was
+// said in the conversation and holds them all.
+func excerpt(message provider.Message, terms []string) (string, bool) {
+	if message.Role != "user" && message.Role != "assistant" || message.Note || message.Rejected {
+		return "", false
+	}
+	text := strings.Join(strings.Fields(message.Content), " ")
+	lower := strings.ToLower(text)
+	for _, term := range terms {
+		if !strings.Contains(lower, term) {
+			return "", false
+		}
+	}
+	if len(text) > 900 {
+		start := min(max(0, strings.Index(lower, terms[0])-300), len(text))
+		text = strings.ToValidUTF8(text[start:min(len(text), start+900)], "") + " …"
+	}
+	return text, true
 }

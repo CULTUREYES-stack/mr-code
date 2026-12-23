@@ -134,7 +134,7 @@ func TestABackupIsChosenFromAnotherProvider(t *testing.T) {
 		t.Fatalf("order %+v", m.backupList)
 	}
 	m.runCommand("/backup remove 1")
-	m.runCommand("/backup off")
+	m.runCommand("/backup clear")
 	if len(m.backupList) != 0 {
 		t.Fatal("not removed")
 	}
@@ -266,5 +266,119 @@ func TestAllFreeModelsAreOneGroup(t *testing.T) {
 	m.modelCatalog = []openai.Model{{ID: "x"}, {ID: "y"}}
 	if rows := m.pickerCatalog(); len(rows) != 2 {
 		t.Fatalf("a group was guessed: %+v", rows)
+	}
+}
+
+// The list shows every backup model by name, on or off; one switch turns them
+// all off and on, and each model turns on or off by itself.
+func TestEveryBackupShowsByNameAndTurnsOnAndOff(t *testing.T) {
+	m := testModel()
+	m.stateDir, m.agent = t.TempDir(), &agent.Agent{}
+	m.width, m.height = 120, 40
+	m.baseURL, m.apiKey, m.modelName = "https://first.test/v1", "first-test-value", "a/main"
+	m.client, _ = openai.New(openai.Config{BaseURL: m.baseURL, Model: m.modelName})
+	m.modelCatalog = []openai.Model{priced("a/main", "0.1", "0.1", 9000, "tools"), priced("a/one:free", "0", "0", 1048576, "tools"), priced("a/two:free", "0", "0", 60000, "tools"), priced("a/paid", "0.1", "0.1", 9000, "tools")}
+	m.loadBackups()
+	t.Cleanup(func() { _ = os.Remove(backupsPath()) })
+	m.runCommand("/backup add free")
+	m.runCommand("/backup add a/paid")
+	view := m.View()
+	for _, want := range []string{"Backups are on", "a/one:free", "a/two:free", "1,048,576 context", "1. All free models (2) · first.test", "2. a/paid · first.test"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("%q is not shown:\n%s", want, view)
+		}
+	}
+	if backupsOn(m.backupList) != 3 {
+		t.Fatalf("on: %d", backupsOn(m.backupList))
+	}
+	m.runCommand("/backup off")
+	if backupsOn(m.backupList) != 0 || !strings.Contains(m.View(), "Backups are off") || m.backups.Serving(m.baseURL, "a/main").Model != "a/main" {
+		t.Fatalf("still on: %d\n%s", backupsOn(m.backupList), m.View())
+	}
+	again := testModel()
+	again.loadBackups()
+	if backupsOn(again.backupList) != 0 || len(again.backupList) != 2 {
+		t.Fatalf("another window reads %+v", again.backupList)
+	}
+	m.runCommand("/backup leave 1 a/two:free")
+	m.runCommand("/backup on")
+	if backupsOn(m.backupList) != 2 {
+		t.Fatalf("the choice left out was lost: %d", backupsOn(m.backupList))
+	}
+	m.runCommand("/backup off 2")
+	if got := m.backupList[0].members(); backupsOn(m.backupList) != 1 || got[0].Model != "a/one:free" {
+		t.Fatalf("one line off: %+v", m.backupList)
+	}
+	m.runCommand("/backup back 1 a/two:free")
+	if backupsOn(m.backupList) != 2 || m.menu.items[m.menu.index].label != "a/two:free" {
+		t.Fatalf("put back: %d, chosen row %q", backupsOn(m.backupList), m.menu.items[m.menu.index].label)
+	}
+}
+
+// Each backup keeps its own choice when they are all turned off and on, one
+// turned on alone is the only one on, and the provider's list changes nothing
+// the owner chose.
+func TestEachBackupKeepsItsOwnChoice(t *testing.T) {
+	m := testModel()
+	m.stateDir, m.agent = t.TempDir(), &agent.Agent{}
+	m.width, m.height = 120, 40
+	m.baseURL, m.apiKey, m.modelName = "https://first.test/v1", "first-test-value", "a/main"
+	m.client, _ = openai.New(openai.Config{BaseURL: m.baseURL, Model: m.modelName})
+	m.modelCatalog = []openai.Model{priced("a/main", "0.1", "0.1", 9000, "tools"), priced("a/one:free", "0", "0", 90000, "tools"), priced("a/two:free", "0", "0", 60000, "tools"), priced("a/paid", "0.1", "0.1", 9000, "tools")}
+	m.loadBackups()
+	t.Cleanup(func() { _ = os.Remove(backupsPath()) })
+	m.runCommand("/backup add free")
+	m.runCommand("/backup add a/paid")
+	on := func() string {
+		var ids []string
+		for _, entry := range m.backupList {
+			for _, member := range entry.members() {
+				ids = append(ids, member.Model)
+			}
+		}
+		return strings.Join(ids, " ")
+	}
+	for _, step := range []struct{ commands, want string }{
+		{"/backup off 2|/backup off", ""},
+		{"/backup on", "a/one:free a/two:free"},
+		{"/backup off|/backup back 1 a/two:free", "a/two:free"},
+		{"/backup off|/backup on 2", "a/paid"},
+		{"/backup off 2|/backup on", "a/one:free a/two:free a/paid"},
+		{"/backup off", ""},
+	} {
+		for _, command := range strings.Split(step.commands, "|") {
+			m.runCommand(command)
+		}
+		if on() != step.want {
+			t.Fatalf("after %s: on %q, want %q", step.commands, on(), step.want)
+		}
+	}
+	m.refreshFree(m.baseURL, append(m.modelCatalog, priced("a/new:free", "0", "0", 70000, "tools")))
+	if on() != "" || len(m.backupList[0].Group) != 3 {
+		t.Fatalf("the provider's list turned on %q", on())
+	}
+	// Chosen for a role while backups are off: nothing claims they go on.
+	if chosen := m.chooseFree(m.baseURL, "", m.modelCatalog); chosen.ID != "a/one:free" || on() != "" || !strings.Contains(m.blocks[len(m.blocks)-1].body, "Backups are off") {
+		t.Fatalf("chose %q, on %q, said %q", chosen.ID, on(), m.blocks[len(m.blocks)-1].body)
+	}
+	m.runCommand("/backup on")
+	m.runCommand("/backup leave 1 a/one:free")
+	if chosen := m.chooseFree(m.baseURL, "", m.modelCatalog); chosen.ID != "a/two:free" {
+		t.Fatalf("a model left out was chosen: %q", chosen.ID)
+	}
+	// From another provider's list the group joins the backups too.
+	if chosen := m.chooseFree("https://other.test/v1", "", []openai.Model{priced("o/x:free", "0", "0", 9000, "tools")}); chosen.ID != "o/x:free" || !strings.Contains(on(), "o/x:free") {
+		t.Fatalf("from another provider: %q, on %q", chosen.ID, on())
+	}
+}
+
+// A member called at its own provider has the room that provider lists.
+func TestAMemberElsewhereHasItsOwnRoom(t *testing.T) {
+	m := testModel()
+	m.baseURL = "https://first.test/v1"
+	m.contextLimits = map[string]int{"near": 50000, "far": 1000}
+	m.teamPlaces = map[string]backupModel{"far": {BaseURL: "https://other.test/v1", Context: 200000}}
+	if m.orchestraBudget("far") != roomFor(200000) || m.orchestraBudget("near") != roomFor(50000) {
+		t.Fatalf("far %d, near %d", m.orchestraBudget("far"), m.orchestraBudget("near"))
 	}
 }

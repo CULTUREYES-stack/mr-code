@@ -157,3 +157,32 @@ func TestAMemberFromAProviderWithNoList(t *testing.T) {
 		t.Fatalf("Main moved: %s %s", m.baseURL, m.modelName)
 	}
 }
+
+// A team member Main's provider does not offer is named once; one on its own
+// provider is not checked against Main's list.
+func TestATeamModelTheProviderLacksIsSaidOnce(t *testing.T) {
+	m := testModel()
+	m.baseURL = "https://router.example/v1"
+	m.coderModel, m.judgeModels = "gone/coder", []string{"here/advisor"}
+	m.specialists = map[string]string{"design": "far/designer"}
+	m.teamPlaces = map[string]backupModel{"far/designer": {BaseURL: "https://other.example/v1", Model: "far/designer"}}
+	m.models = []string{"here/advisor", "main"}
+	count := func() (n int, last string) {
+		for _, b := range m.blocks {
+			if b.kind == "notice" && b.title == "Team" {
+				n, last = n+1, b.body
+			}
+		}
+		return
+	}
+	m.sayMissingMembers()
+	m.sayMissingMembers()
+	if n, last := count(); n != 1 || last != "router.example does not offer: Coder gone/coder. /team chooses another." {
+		t.Fatalf("%d notices, last %q", n, last)
+	}
+	m.models = append(m.models, "gone/coder")
+	m.sayMissingMembers()
+	if n, _ := count(); n != 1 {
+		t.Fatalf("a team the provider offers was reported")
+	}
+}

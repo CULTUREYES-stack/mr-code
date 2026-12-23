@@ -72,8 +72,11 @@ func (m *model) commitTask(ctx context.Context, plan spec.Spec, task spec.Task, 
 	}
 	status, err := git("status", "--porcelain", "-z", "--untracked-files=all")
 	if err != nil {
-		return ""
+		return "\nNot committed: " + gitSaid(status)
 	}
+	// Git names files from the repository's folder, the plan from the project's.
+	folder, _ := git("rev-parse", "--show-prefix")
+	folder = strings.TrimSpace(folder)
 	mine := allowedNow(plan, task, reopened)
 	var files []string
 	entries := strings.Split(status, "\x00")
@@ -85,7 +88,7 @@ func (m *model) commitTask(ctx context.Context, plan spec.Spec, task spec.Task, 
 		if entry[0] == 'R' || entry[0] == 'C' {
 			i++ // the old name follows a renamed file
 		}
-		if path := filepath.ToSlash(entry[3:]); mine(path) {
+		if path, here := strings.CutPrefix(filepath.ToSlash(entry[3:]), folder); here && mine(path) {
 			files = append(files, path)
 		}
 	}
@@ -105,8 +108,8 @@ func (m *model) commitTask(ctx context.Context, plan spec.Spec, task spec.Task, 
 	said := fmt.Sprintf("\nCommitted %s: %s (%s).", hash, message, tasksWordAs(len(files), "file"))
 	// The owner's commit hook may rewrite a file the check proved: in what
 	// was committed, or in the folder.
-	inCommit, _ := git(append([]string{"diff", "--name-only", strings.TrimSpace(proven), "HEAD", "--"}, files...)...)
-	inFolder, _ := git(append([]string{"diff", "--name-only", "HEAD", "--"}, files...)...)
+	inCommit, _ := git(append([]string{"diff", "--relative", "--name-only", strings.TrimSpace(proven), "HEAD", "--"}, files...)...)
+	inFolder, _ := git(append([]string{"diff", "--relative", "--name-only", "HEAD", "--"}, files...)...)
 	if changed := slices.Compact(slices.Sorted(slices.Values(strings.Fields(inCommit + " " + inFolder)))); len(changed) > 0 {
 		said += " The commit hook changed " + strings.Join(changed, ", ") + " after the check: run the check again."
 	}

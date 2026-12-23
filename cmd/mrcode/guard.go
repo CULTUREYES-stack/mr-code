@@ -7,15 +7,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
@@ -113,6 +116,33 @@ func readRules(path string, global bool) []approvalRule {
 	return list
 }
 
+// rulesFault names a rules file that is there and cannot be read as rules,
+// so it is neither ignored in silence nor written over.
+func rulesFault(paths ...string) error {
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if path == "" || errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		var list []approvalRule
+		if err == nil {
+			err = json.Unmarshal(data, &list)
+		}
+		if err != nil {
+			return fmt.Errorf("the rules in %s hold nothing until the file is mended (%w); it is left as it is", path, err)
+		}
+	}
+	return nil
+}
+
+func (m *model) rulesPaths() []string {
+	paths := []string{globalRulesPath()}
+	if m.stateDir != "" {
+		paths = append(paths, filepath.Join(m.settingsDir(), "rules.json"))
+	}
+	return paths
+}
+
 func (m *model) loadRules() []approvalRule {
 	var project []approvalRule
 	if m.stateDir != "" {
@@ -122,6 +152,9 @@ func (m *model) loadRules() []approvalRule {
 }
 
 func (m *model) saveRules(rules []approvalRule) error {
+	if err := rulesFault(m.rulesPaths()...); err != nil {
+		return err
+	}
 	var global, project []approvalRule
 	for _, r := range rules {
 		if r.Global {
@@ -204,10 +237,29 @@ func patternMatches(pattern, target string) bool {
 		return false
 	}
 	if strings.Contains(pattern, "*") {
-		matched, _ := filepath.Match(pattern, target)
+		// A star stands for anything, slashes too: rm * covers rm -rf a/b.
+		pieces := strings.Split(pattern, "*")
+		for i := range pieces {
+			pieces[i] = regexp.QuoteMeta(pieces[i])
+		}
+		matched, _ := regexp.MatchString("(?s)^"+strings.Join(pieces, ".*")+"$", target)
 		return matched
 	}
 	return target == pattern || strings.HasPrefix(target, pattern+" ")
+}
+
+// sameProgram is a command with its program named the one way it has where
+// names ignore case: RM and rm.exe are rm. For deny rules.
+func sameProgram(command string) string {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		return command
+	}
+	program, rest, more := strings.Cut(strings.TrimSpace(command), " ")
+	program = strings.TrimSuffix(strings.ToLower(program), ".exe")
+	if more {
+		return program + " " + rest
+	}
+	return program
 }
 
 // checkRule reports allow, deny, or "" (no rule) for an action+detail pair.
@@ -429,7 +481,7 @@ func commandRule(rules []approvalRule, cmd string) (string, bool) {
 		}
 		for _, part := range parts {
 			for _, run := range runsOf(part, 0) {
-				if patternMatches(r.Pattern, run) {
+				if patternMatches(r.Pattern, run) || patternMatches(sameProgram(r.Pattern), sameProgram(run)) {
 					return "deny", true
 				}
 			}
@@ -772,12 +824,14 @@ func ruleScope(action, detail string) ([]string, string) {
 	return programs, label + " commands"
 }
 
-func (m *model) removeRule(tool, pattern string) bool {
+// removeRule takes a saved rule away: in both places, or only where global
+// says it is kept.
+func (m *model) removeRule(tool, pattern string, global ...bool) bool {
 	rules := m.loadRules()
 	var filtered []approvalRule
 	found := false
 	for _, r := range rules {
-		if r.Tool == tool && r.Pattern == pattern {
+		if r.Tool == tool && r.Pattern == pattern && (len(global) == 0 || r.Global == global[0]) {
 			found = true
 			continue
 		}
@@ -852,7 +906,13 @@ func (m *model) runHook(phase, action, detail, output string) (bool, string) {
 	}
 	input, _ := json.Marshal(map[string]string{"hook": phase, "action": action, "detail": detail, "output": output, "project": m.root})
 	cmd.Stdin = bytes.NewReader(input)
+	// A program the hook leaves running may hold its output open: the hook is
+	// over when it ends, not when that program does.
+	cmd.WaitDelay = time.Second
 	out, runErr := cmd.CombinedOutput()
+	if errors.Is(runErr, exec.ErrWaitDelay) {
+		runErr = nil
+	}
 	blocked := runErr != nil
 	return !blocked, string(out)
 }
@@ -912,11 +972,11 @@ func runsOf(part string, depth int) []string {
 			// No -c and no script: the commands come from stdin, which no
 			// rule can read.
 			return []string{"$stdin"}
-		case first == "git":
+		case sameProgram(first) == "git":
 			out := []string{"git"}
 			rest := words[1:]
 			for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
-				if (rest[0] == "-C" || rest[0] == "-c") && len(rest) > 1 {
+				if slices.Contains([]string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}, rest[0]) && len(rest) > 1 {
 					rest = rest[1:]
 				}
 				rest = rest[1:]
