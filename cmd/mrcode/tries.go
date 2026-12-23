@@ -22,6 +22,10 @@ import (
 
 const tryTool = "try_to_break"
 
+// putBack is how the work goes on after a try left files behind. Main puts
+// them back: Mr. Code cannot tell a leftover from what the owner just saved.
+const putBack = "The proof is of the files as they were, permissions included. Put them back first: send try_to_break with only the command that does, such as rm for a file the try made. That run is no try; the tries go on after it."
+
 // errNotLookedAt keeps a plan open after its checks passed.
 var errNotLookedAt = errors.New("every check passed, but the plan stays open")
 
@@ -56,7 +60,15 @@ func (m *model) tryToBreakTool() agent.Tool {
 		if err != nil {
 			return agent.ToolResult{}, err
 		}
-		if len(plan.Tasks) == 0 || board.Pending {
+		var left []string // what an earlier try left changed
+		// A task opens again when a try took its file away; what counts is
+		// that every check had passed together before.
+		if pass, _ := m.readPass(plan.ID); board.Pending && pass.Final != nil {
+			if left, err = m.stillOutside(ctx, plan.ID, nil); err != nil {
+				return agent.ToolResult{}, err
+			}
+		}
+		if len(plan.Tasks) == 0 || board.Pending && len(left) == 0 {
 			return refuse("Every check passes first; then try to break the whole.")
 		}
 		against, refused := m.triedFor(plan, args.Requirement, args.Command)
@@ -85,7 +97,19 @@ func (m *model) tryToBreakTool() agent.Tool {
 			if err := m.noteOutside(m.outsidePath(plan.ID), before, changed); err != nil {
 				return agent.ToolResult{}, err
 			}
-			result.Content += "\nThis try changed files of the project: " + strings.Join(wholeFolders(changed, before, after), ", ") + ". Put them back as they were: the proof is of those files."
+			if len(left) == 0 {
+				result.Content += "\nThis try changed files of the project: " + strings.Join(wholeFolders(changed, before, after), ", ") + ". " + putBack
+			}
+		}
+		if len(left) > 0 {
+			if left, err = m.stillOutside(ctx, plan.ID, nil); err != nil {
+				return agent.ToolResult{}, err
+			}
+			if len(left) > 0 {
+				return refuse(result.Content + "\nNothing was tried. Not as they were when every check passed: " + strings.Join(left, ", ") + ". " + putBack)
+			}
+			result.Content += "\nThe files are as they were when every check passed. This run put them back and is no try: go on with the tries."
+			return result, nil
 		}
 		run := result.Execution
 		ran := run != nil && run.ExitCode != nil && (run.Status == "passed" || run.Status == "failed") && *run.ExitCode >= 0 && *run.ExitCode != 126 && *run.ExitCode != 127

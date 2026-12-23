@@ -470,6 +470,9 @@ type model struct {
 	board           taskBoard
 	frame           int
 	sel             selection
+	inputSel        inputSelection
+	dragX, dragY    int
+	dragging        bool
 	working         bool
 	workTask        string
 	workStarted     time.Time
@@ -1305,21 +1308,41 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.waitStream()
 	case tickMsg:
 		return m, m.handleTick()
+	case dragScrollMsg:
+		m.dragging = false
+		if m.sel.active {
+			m.extendSelection(m.dragY, m.dragX)
+		}
+		return m, m.dragOn(m.dragX, m.dragY)
 	case tea.MouseMsg:
 		switch {
+		case m.inputSel.dragging && msg.Action == tea.MouseActionMotion:
+			m.dragInput(msg.X, msg.Y)
+			return m, nil
+		case m.inputSel.dragging && msg.Action == tea.MouseActionRelease:
+			m.releaseInput(msg.X, msg.Y)
+			return m, m.input.Focus()
 		case msg.Action == tea.MouseActionRelease && m.pending == nil && m.modelPickerStage == 0 && m.connectionStep == 0 && m.menu == nil && m.onLatest(msg.X, msg.Y):
 			m.sel = selection{}
 			m.followOutput()
 			return m, nil
 		case msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft:
+			if m.boxOpen() {
+				if at, inside := m.inputAt(msg.X, msg.Y); inside {
+					m.sel = selection{}
+					m.pressInput(at)
+					return m, nil
+				}
+			}
+			m.inputSel = inputSelection{}
 			m.beginSelection(msg.Y, msg.X)
 			return m, nil
 		case msg.Action == tea.MouseActionMotion && m.sel.active:
-			if msg.Y != m.sel.anchor || msg.X != m.sel.anchorCol {
+			m.extendSelection(msg.Y, msg.X)
+			if m.sel.focus != m.sel.anchor || m.sel.focusCol != m.sel.anchorCol {
 				m.transcriptScrolled = true
 			}
-			m.extendSelection(msg.Y, msg.X)
-			return m, nil
+			return m, m.dragOn(msg.X, msg.Y)
 		case msg.Action == tea.MouseActionRelease && m.sel.active:
 			m.extendSelection(msg.Y, msg.X)
 			if m.sel.anchor != m.sel.focus || m.sel.anchorCol != m.sel.focusCol {
@@ -1338,9 +1361,6 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				return m, nil
 			}
 			if !planOpen && m.pending == nil && m.modelPickerStage == 0 && !m.showCommands && m.connectionStep == 0 {
-				if m.placeInputCursor(msg.X, msg.Y) {
-					return m, m.input.Focus()
-				}
 				m.clickTool(msg.Y)
 			}
 			return m, nil
@@ -1349,7 +1369,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, nil
 		}
 		up := msg.Button == tea.MouseButtonWheelUp
-		m.sel = selection{}
+		if !m.sel.chat {
+			m.sel = selection{}
+		}
 		if m.infoCard != nil || m.side != nil {
 			// Over the card, the wheel scrolls the card.
 			chatRows := m.height - lipgloss.Height(m.panel()) - m.headerRows() - footerRows
@@ -1375,6 +1397,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.viewport.ScrollDown(3)
 		}
 		m.transcriptScrolled = !m.viewport.AtBottom()
+		if m.sel.active {
+			// The wheel during a drag: the selection goes on to the pointer.
+			m.transcriptScrolled = true
+			m.extendSelection(msg.Y, msg.X)
+		}
 		return m, nil
 	case windowsMsg:
 		m.windowsLooking = false
@@ -2106,6 +2133,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case "enter":
 				m.infoCard = nil
 			}
+		}
+		if m.selectionKeys(msg) {
+			return m, nil
 		}
 		if cmd, taken := m.ownKeys(msg); taken {
 			return m, cmd

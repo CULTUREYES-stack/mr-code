@@ -910,16 +910,20 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 		m.say("The closing report could not be written" + why + ". Nobody has looked at the finished work yet.")
 	}
 	switch {
+	case m.revisedPlanWaits() && (!board.Pending || *runErr == nil):
+		// The look at the end found something to mend: the plan stays open,
+		// so what is proven stays proven under the plan that mends it. It
+		// waits for the owner whatever else is open.
+		j.step = "close"
+		if board.Pending {
+			j.step = "build"
+		}
+		*runErr = errors.Join(*runErr, errRevisedPlan)
 	case !board.Pending && turn.NeedsOwner:
 		// Paused before the report, such as by a spending limit, or the end
 		// asks the owner something, such as whether to ship it: the plan
 		// stays open, and /work goes on after their answer.
 		j.step = "close"
-	case !board.Pending && m.revisedPlanWaits():
-		// The look at the end found something to mend: the plan stays open,
-		// so what is proven stays proven under the plan that mends it.
-		j.step = "close"
-		*runErr = errors.Join(*runErr, errRevisedPlan)
 	case !board.Pending && len(board.Judged) == 0:
 		j.step = "close"
 		if err := m.closePlanFiles("proven"); err != nil {

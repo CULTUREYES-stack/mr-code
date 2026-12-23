@@ -102,6 +102,49 @@ func TestATryThatChangesTheProjectIsNotAProof(t *testing.T) {
 	}
 }
 
+// A try that leaves a file behind is told which one, Main can put the project
+// back with undo off too, and the tries go on to the end.
+func TestWhatATryLeftBehindCanBePutBack(t *testing.T) {
+	again := tryCall("It is empty.", "grep -q . a.txt")
+	for name, c := range map[string]struct {
+		leaves, clean string
+		changed       string
+		closed        bool
+		left          []string
+	}{
+		"a new file":         {"echo x > exp.txt; grep -q . a.txt", "rm exp.txt", "exp.txt", true, []string{"a.txt"}},
+		"changes more files": {"echo x > exp.txt; grep -q . a.txt", "rm exp.txt; echo y > other.txt", "exp.txt", false, []string{"a.txt", "other.txt"}},
+		"a changed file":     {"echo x >> a.txt; grep -q . a.txt", "cp kept.txt a.txt", "a.txt", true, []string{"a.txt"}},
+		"a deleted file":     {"rm a.txt", "cp kept.txt a.txt", "a.txt", true, []string{"a.txt"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, root, _ := noteDone(t)
+			m.project.StateDir = ""
+			// Copied back, since each system's shell writes its own line ends,
+			// from the project, since the sandbox hides other folders.
+			if err := os.WriteFile(filepath.Join(root, "kept.txt"), []byte("corrected\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			closed, why, p := workToTheEnd(t, m, tryCall("It is empty.", c.leaves), again, tryCall("It is empty.", c.clean), again, says("It is finished."), says("Done."), says("Done."), says("Done."))
+			if closed != c.closed {
+				t.Fatalf("closed=%v: %s", closed, why)
+			}
+			var heard strings.Builder
+			for _, message := range p.last.Messages {
+				heard.WriteString(message.Content + "\n")
+			}
+			if !strings.Contains(heard.String(), c.changed+". "+putBack) {
+				t.Fatalf("not told how to go on:\n%s", heard.String())
+			}
+			for _, file := range c.left {
+				if _, err := os.Stat(filepath.Join(root, file)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 // An advisor that paused, said nothing, failed or opened no file has not read
 // the finished work: with none that did, the plan stays open and says why.
 func TestThePlanStaysOpenUntilAnAdvisorReadIt(t *testing.T) {
@@ -200,7 +243,37 @@ func TestAPlanChangedInAnUnwatchedRunWaits(t *testing.T) {
 	if out.code == 0 || out.timedOut || len(drafts) != 1 || m.readSpec().ID != was || !strings.Contains(m.readSpec().Tasks[0].Check, "hash-object") {
 		t.Fatalf("drafts=%d check=%q %+v", len(drafts), m.readSpec().Tasks[0].Check, out)
 	}
-	t.Logf("code %d: %s", out.code, out.stderr)
+	if out.code != 4 || !strings.Contains(out.stderr, "waits for your approval") {
+		t.Fatalf("not told that it waits for the owner: %+v", out)
+	}
+}
+
+// The same at the end of the work, where a try left a file behind and the plan
+// that mends it is sent: whoever runs it hears that it waits, however the
+// model ends its reply.
+func TestAMendingPlanAtTheEndWaitsForTheOwner(t *testing.T) {
+	for _, last := range []string{"The mending plan waits for you.", "NEEDS_OWNER: a plan that mends it."} {
+		ownSettings(t)
+		_, root := projectWithPlan(t, "- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n")
+		out := runProgram(t, root, localModel(t, func(n int, _ string) []frame {
+			switch n {
+			case 1:
+				return callsTool("s", "start_work", frame{})
+			case 2:
+				return callsTool("w", "write_file", frame{"path": "a.txt", "content": "made"})
+			case 4:
+				return callsTool("t", tryTool, frame{"mistake": "It is empty.", "command": "echo x > exp.txt; git grep --no-index -q . a.txt"})
+			case 5:
+				return callsTool("p", "propose_plan", frame{"plan": "## Requirements\n- **R1** A file is there.\n  - WHEN the work ends THEN a.txt exists\n\n## Design\nOne file, nothing else changes.\n\n## Not in this plan\nAnything else.\n\n## Tasks\n- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  serves: R1\n  check: git hash-object a.txt\n- [ ] **2** Take the stray file away\n  touches: exp.txt\n  scope: one file\n  serves: R1\n  check: test ! -e exp.txt\n", "why": "A stray file is left."})
+			case 3:
+				return saysText("Done.")
+			}
+			return saysText(last)
+		}), nil, "--trusted", "-c", "run", "go on")
+		if out.code != 4 || !strings.Contains(out.stderr, "a revised plan waits for your approval") {
+			t.Fatalf("%q: %+v", last, out)
+		}
+	}
 }
 
 // Each requirement is tried on its own: one easy try does not close a plan

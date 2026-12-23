@@ -128,9 +128,11 @@ func TestProofRecordsTheModelRun(t *testing.T) {
 type scriptProvider struct {
 	responses [][]provider.Event
 	i         int
+	last      provider.Request
 }
 
-func (s *scriptProvider) Stream(context.Context, provider.Request) (provider.Stream, error) {
+func (s *scriptProvider) Stream(_ context.Context, asked provider.Request) (provider.Stream, error) {
+	s.last = asked
 	if s.i >= len(s.responses) {
 		return nil, fmt.Errorf("the script has no reply %d: an earlier step failed", s.i+1)
 	}

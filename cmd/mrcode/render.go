@@ -37,8 +37,8 @@ func askedIn(body string) (string, bool) {
 
 func (m *model) View() (frame string) {
 	defer func() {
-		if m.sel.active || m.sel.completed {
-			frame = m.sel.highlightFrame(frame)
+		if _, _, typed := m.inputSelected(); typed || m.sel.active || m.sel.completed {
+			frame = m.highlightSelection(frame)
 		}
 		if noColor {
 			frame = dropColors(frame)
@@ -233,6 +233,16 @@ func (m *model) View() (frame string) {
 	footer := lipgloss.NewStyle().
 		Foreground(colFaint).
 		Render(spread(running, shown, width) + "\n" + spread(hints, passing, width))
+	panel, view, chat := m.chatAndPanel()
+	if !chat {
+		return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer), width)
+	}
+	return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, view.View(), panel, footer), width)
+}
+
+// chatAndPanel are the two parts between the header and the footer as they are
+// drawn: the panel cut to its room, and the chat above it when it is shown.
+func (m *model) chatAndPanel() (string, viewport.Model, bool) {
 	panel := m.panel()
 	room := max(0, m.height-m.headerRows()-footerRows)
 	panelRoom := room
@@ -242,14 +252,10 @@ func (m *model) View() (frame string) {
 	if lines := strings.Split(panel, "\n"); len(lines) > panelRoom {
 		panel = strings.Join(lines[:panelRoom], "\n")
 	}
-	if m.inline && !m.busy && len(m.blocks) > 0 && m.activityFocus == nil && !m.planReviewOpen() {
-		return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer), width)
+	if !m.planReviewOpen() && (m.inline && !m.busy && len(m.blocks) > 0 && m.activityFocus == nil || lipgloss.Height(panel) >= room) {
+		return panel, viewport.Model{}, false
 	}
-	if lipgloss.Height(panel) >= room && !m.planReviewOpen() {
-		return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, panel, footer), width)
-	}
-	view := m.transcriptViewport(panel)
-	return clampLines(lipgloss.JoinVertical(lipgloss.Left, title, sep, view.View(), panel, footer), width)
+	return panel, m.transcriptViewport(panel), true
 }
 
 // latestButton sits in the input box's top border while the chat is
@@ -962,6 +968,12 @@ func (m *model) refreshTranscript() {
 		row += len(barred)
 	}
 	m.transcript = strings.Join(rows, "\n")
+	if s := m.sel; s.chat && s.completed {
+		// Rows above it folded or opened: the mark would sit on other words.
+		if lines := m.chatLines(); s.anchor >= len(lines) || lines[s.anchor] != s.rows[s.anchor] {
+			m.sel = selection{}
+		}
+	}
 	m.viewport.Width = w
 	m.viewport.Height = m.transcriptHeight()
 	m.viewport.SetContent(m.transcript)
