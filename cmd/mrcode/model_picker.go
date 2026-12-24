@@ -35,7 +35,7 @@ var pickerProviders = []pickerProvider{
 
 func (m *model) activePickerProvider() int {
 	for i, item := range pickerProviders {
-		if item.endpoint != "" && item.endpoint == m.baseURL && item.protocol == m.protocol || item.id == cloudOf(m.baseURL) {
+		if item.endpoint != "" && item.endpoint == m.baseURL && item.protocol == m.protocol || item.id == cloudOf(m.baseURL+"/") {
 			return i
 		}
 	}
@@ -104,9 +104,18 @@ func (m *model) pickerRows() []openai.Model {
 
 // familyName is the name a model shares with its relatives: the letters its
 // own name starts with, whoever serves it (qwen/qwen3.8-flash and
-// Qwen/Qwen4-35B are both qwen).
+// Qwen/Qwen4-35B are both qwen). Bedrock writes the place and the maker
+// before it: us.anthropic.claude-opus is claude.
 func familyName(id string) string {
 	name := strings.ToLower(id[strings.LastIndex(id, "/")+1:])
+	for {
+		maker, rest, ok := strings.Cut(name, ".")
+		if !ok || strings.IndexFunc(maker, func(r rune) bool { return !unicode.IsLetter(r) && r != '-' }) >= 0 ||
+			strings.IndexFunc(rest, func(r rune) bool { return !unicode.IsLetter(r) }) < 2 {
+			break
+		}
+		name = rest
+	}
 	if end := strings.IndexFunc(name, func(r rune) bool { return !unicode.IsLetter(r) }); end > 0 {
 		return name[:end]
 	}

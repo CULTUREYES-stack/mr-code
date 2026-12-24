@@ -47,44 +47,11 @@ func (m *model) startConnection(kind string, askKey bool) tea.Cmd {
 	switch {
 	case kind == "ollama":
 		return m.checkConnection(m.connectionDraft, true)
+	case kind == "bedrock":
+		m.regionMenu(askKey)
+		return nil
 	case m.connectionDraft.BaseURL != "":
-		cfg := m.connectionDraft
-		cfg.APIKey = providerEnvKey(cfg.BaseURL)
-		if cfg.APIKey == "" && cfg.BaseURL == m.baseURL {
-			cfg.APIKey = m.apiKey
-		}
-		if cfg.APIKey == "" {
-			remembered := m.rememberedProvider(cfg.BaseURL)
-			cfg.APIKey, cfg.Model = remembered.Key, remembered.Model
-		}
-		if m.modelName != "" {
-			// The same provider keeps its model. At another one the owner
-			// chooses: a model remembered from before never becomes Main.
-			cfg.Model = ""
-			if cfg.BaseURL == m.baseURL {
-				cfg.Model = m.modelName
-			}
-		}
-		if cfg.APIKey != "" && !askKey {
-			m.connectionDraft = openai.Config{}
-			return m.checkConnection(cfg, true)
-		}
-		m.connectionDraft.Model = cfg.Model
-		m.connectionStep = 3
-		m.input.Blur()
-		m.catalogAfterConnect = true
-		note := "Paste your API key below."
-		if cfg.APIKey != "" {
-			note = "A key is already kept. Press Enter to keep it, or paste a new one to replace it."
-		} else if kind == "openrouter" {
-			note += " Ctrl+B opens the page where you create one."
-		}
-		m.transcriptScrolled = false
-		m.addBlock("notice", "Connect "+kind, note)
-		m.connectionInput.EchoMode = textinput.EchoPassword
-		m.connectionInput.Placeholder = "Paste API key"
-		m.connectionInput.CursorEnd()
-		return m.connectionInput.Focus()
+		return m.connectKey(kind, askKey)
 	default:
 		m.connectionStep, m.connectionKind = 1, kind
 		m.input.Blur()
@@ -103,10 +70,115 @@ func (m *model) startConnection(kind string, askKey bool) tea.Cmd {
 	}
 }
 
+// connectKey goes on once the address is known: with the kept key, or to the
+// field for one.
+func (m *model) connectKey(kind string, askKey bool) tea.Cmd {
+	cfg := m.connectionDraft
+	cfg.APIKey = providerEnvKey(cfg.BaseURL)
+	if cfg.APIKey == "" && cfg.BaseURL == m.baseURL {
+		cfg.APIKey = m.apiKey
+	}
+	if cfg.APIKey == "" {
+		remembered := m.keptKey(cfg.BaseURL)
+		cfg.APIKey, cfg.Model = remembered.Key, remembered.Model
+	}
+	if m.modelName != "" {
+		// The same provider keeps its model. At another one the owner
+		// chooses: a model remembered from before never becomes Main.
+		cfg.Model = ""
+		if cfg.BaseURL == m.baseURL {
+			cfg.Model = m.modelName
+		}
+	}
+	if cfg.APIKey != "" && !askKey {
+		m.connectionDraft = openai.Config{}
+		return m.checkConnection(cfg, true)
+	}
+	m.connectionDraft.Model = cfg.Model
+	m.connectionStep = 3
+	m.input.Blur()
+	m.catalogAfterConnect = true
+	note := "Paste your API key below."
+	if cfg.APIKey != "" {
+		note = "A key is already kept. Press Enter to keep it, or paste a new one to replace it."
+	} else if kind == "openrouter" {
+		note += " Ctrl+B opens the page where you create one."
+	} else if cloudOf(cfg.BaseURL+"/") == "bedrock" {
+		note = "Paste a Bedrock API key below. You make one in the Amazon Bedrock console, under API keys."
+	}
+	m.transcriptScrolled = false
+	m.addBlock("notice", "Connect "+kind, note)
+	m.connectionInput.EchoMode = textinput.EchoPassword
+	m.connectionInput.Placeholder = "Paste API key"
+	m.connectionInput.CursorEnd()
+	return m.connectionInput.Focus()
+}
+
+// cancelConnection leaves a connection half made and goes back to the list it
+// was opened from.
+func (m *model) cancelConnection() tea.Cmd {
+	m.connectionStep = 0
+	m.connectionDraft = openai.Config{}
+	m.connectionInput.Reset()
+	if m.backupAdding {
+		m.backupAdding, m.catalogAfterConnect = false, false
+		m.backupMenu("")
+		return m.input.Focus()
+	}
+	if m.otherFor != "" {
+		m.otherFor, m.catalogAfterConnect = "", false
+		m.teamMenu()
+		return m.input.Focus()
+	}
+	if m.catalogAfterConnect {
+		m.catalogAfterConnect = false
+		return m.enterPicker(1)
+	}
+	return m.input.Focus()
+}
+
+// bedrockRegions are the AWS Regions with Bedrock, as AWS lists them; any
+// other can be typed.
+var bedrockRegions = [][2]string{
+	{"us-east-1", "N. Virginia"}, {"us-east-2", "Ohio"}, {"us-west-1", "N. California"}, {"us-west-2", "Oregon"},
+	{"ca-central-1", "Canada"}, {"ca-west-1", "Calgary"}, {"mx-central-1", "Mexico"}, {"sa-east-1", "São Paulo"},
+	{"eu-central-1", "Frankfurt"}, {"eu-central-2", "Zurich"}, {"eu-north-1", "Stockholm"}, {"eu-south-1", "Milan"},
+	{"eu-south-2", "Spain"}, {"eu-west-1", "Ireland"}, {"eu-west-2", "London"}, {"eu-west-3", "Paris"},
+	{"me-central-1", "UAE"}, {"me-south-1", "Bahrain"}, {"il-central-1", "Tel Aviv"}, {"af-south-1", "Cape Town"},
+	{"ap-south-1", "Mumbai"}, {"ap-south-2", "Hyderabad"}, {"ap-southeast-1", "Singapore"}, {"ap-southeast-2", "Sydney"},
+	{"ap-southeast-3", "Jakarta"}, {"ap-southeast-4", "Melbourne"}, {"ap-southeast-5", "Malaysia"}, {"ap-southeast-6", "New Zealand"},
+	{"ap-southeast-7", "Thailand"}, {"ap-northeast-1", "Tokyo"}, {"ap-northeast-2", "Seoul"}, {"ap-northeast-3", "Osaka"},
+	{"ap-east-2", "Taipei"}, {"us-gov-east-1", "GovCloud US-East"}, {"us-gov-west-1", "GovCloud US-West"},
+}
+
+// regionMenu asks which AWS Region to call Bedrock in, then for the key.
+func (m *model) regionMenu(askKey bool) {
+	use := func(m *model, region string) tea.Cmd {
+		m.connectionDraft.BaseURL = strings.TrimRight(cloudAddress("bedrock", strings.ToLower(region)), "/")
+		return m.connectKey("Amazon Bedrock", askKey)
+	}
+	var items []menuItem
+	for _, region := range bedrockRegions {
+		items = append(items, menuItem{label: region[0], detail: region[1], current: strings.Contains(m.baseURL, "://bedrock-runtime."+region[0]+"."),
+			pick: func(m *model) tea.Cmd { return use(m, region[0]) }})
+	}
+	menu := m.openMenu("Amazon Bedrock · choose your AWS Region", items)
+	menu.other, menu.otherIs = use, "a Region not in the list, or a whole address"
+	menu.back = func(m *model) { m.menu = nil; m.cancelConnection() }
+}
+
+// keptKey is the key kept for an address. A Bedrock key kept before the list
+// of models was there stands under the address used then.
+func (m *model) keptKey(endpoint string) providerProfile {
+	kept := m.rememberedProvider(endpoint)
+	if kept.Key == "" && cloudOf(endpoint+"/") == "bedrock" {
+		kept.Key = m.rememberedProvider(strings.TrimRight(endpoint, "/") + "/openai/v1").Key
+	}
+	return kept
+}
+
 // cloudHelp is what the owner gives for a cloud that needs their own address.
 var cloudHelp = map[string]struct{ name, label, example, steps string }{
-	"bedrock": {"Amazon Bedrock", "AWS Region of your Bedrock key", "for example us-east-1",
-		"Type the AWS Region your Bedrock API key belongs to. Then the model ID as Bedrock writes it: this route lists no models, and Claude does not run on it (use Anthropic Messages for Claude). Then a Bedrock API key, made in the Bedrock console under API keys; AWS_BEARER_TOKEN_BEDROCK is used when you leave it empty."},
 	"azure": {"Azure OpenAI", "Azure OpenAI resource name, or its address", "for example my-resource",
 		"Type your Azure OpenAI resource name, or its whole address. Then your deployment's name as the model. Then the resource's key; AZURE_OPENAI_API_KEY is used when you leave it empty."},
 }
@@ -120,7 +192,7 @@ func cloudAddress(kind, typed string) string {
 	}
 	switch kind {
 	case "bedrock":
-		return "https://bedrock-runtime." + typed + ".amazonaws.com/openai/v1"
+		return "https://bedrock-runtime." + typed + ".amazonaws.com"
 	case "azure":
 		host := strings.TrimRight(typed, "/")
 		if !strings.Contains(host, ".") {

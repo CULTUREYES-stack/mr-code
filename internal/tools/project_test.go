@@ -291,4 +291,9 @@ func TestWebFetchFollowsTheSiteAndReadsText(t *testing.T) {
 	if err != nil || !strings.Contains(got.Content, "moved to another site") {
 		t.Fatalf("another site: %q %v", got.Content, err)
 	}
+	for _, page := range []string{"http://169.254.169.254/latest/meta-data", "http://[::ffff:169.254.169.254]/", "http://100.100.100.200/"} {
+		if _, err := fetch.Call(context.Background(), []byte(`{"url":"`+page+`"}`)); err == nil || !strings.Contains(err.Error(), "hands out a cloud machine's keys") {
+			t.Errorf("%s: %v", page, err)
+		}
+	}
 }

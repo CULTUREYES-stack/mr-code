@@ -282,7 +282,7 @@ func (m *model) handleSchedule(text string) {
 			show("Schedules", "Not saved: "+err.Error())
 			return
 		}
-		said := fmt.Sprintf("Scheduled %s: %s · %s\nIt runs also while Mr. Code is closed, here, at your permission level in this project. Each run is a chat of its own (/resume); /schedule shows how the last one ended.", s.ID, s.When, s.Task)
+		said := fmt.Sprintf("Scheduled %s: %s · %s\nIt runs also while Mr. Code is closed, here, at your permission level in this project. Each run is a chat of its own (/sessions); /schedule shows how the last one ended.", s.ID, s.When, s.Task)
 		if os.Getenv("MR_CODE_MODEL") != "" || os.Getenv("MR_CODE_API_KEY") != "" || os.Getenv("MR_CODE_BASE_URL") != "" {
 			said += "\nYour model is set in this terminal (MR_CODE_…), which a scheduled run does not see: /connect saves one it can use."
 		}

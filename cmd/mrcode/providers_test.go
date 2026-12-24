@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -128,7 +130,7 @@ func TestNewStartsASessionOrAProject(t *testing.T) {
 // make the address from it; each takes its key from its own variable.
 func TestCloudsTakeTheOwnersAddress(t *testing.T) {
 	for _, c := range []struct{ kind, typed, want string }{
-		{"bedrock", "eu-west-1", "https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1"},
+		{"bedrock", "eu-west-1", "https://bedrock-runtime.eu-west-1.amazonaws.com"},
 		{"azure", "my-resource", "https://my-resource.openai.azure.com/openai/v1"},
 		{"azure", "team.services.ai.azure.com", "https://team.services.ai.azure.com/openai/v1"},
 		{"azure", "https://x.openai.azure.com/openai/v1", "https://x.openai.azure.com/openai/v1"},
@@ -141,19 +143,68 @@ func TestCloudsTakeTheOwnersAddress(t *testing.T) {
 		t.Setenv(name, "")
 	}
 	t.Setenv("AWS_BEARER_TOKEN_BEDROCK", "bedrock-fixture")
-	if providerEnvKey("https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1") != "bedrock-fixture" || providerEnvKey("https://my-resource.openai.azure.com/openai/v1") != "" {
+	if providerEnvKey("https://bedrock-runtime.eu-west-1.amazonaws.com") != "bedrock-fixture" || providerEnvKey("https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1") != "bedrock-fixture" || providerEnvKey("https://my-resource.openai.azure.com/openai/v1") != "" {
 		t.Fatal("a key went to the wrong cloud")
 	}
 	m := testModel()
-	m.startConnection("bedrock", true)
+	m.startConnection("azure", true)
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.connectionStep != 1 {
-		t.Fatal("an empty Region was taken")
+		t.Fatal("an empty resource was taken")
 	}
-	m.connectionInput.SetValue("us-west-2")
+	m.connectionInput.SetValue("my-resource")
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.connectionStep != 2 || m.connectionDraft.BaseURL != "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1" {
+	if m.connectionStep != 2 || m.connectionDraft.BaseURL != "https://my-resource.openai.azure.com/openai/v1" {
 		t.Fatalf("step %d, %q", m.connectionStep, m.connectionDraft.BaseURL)
+	}
+}
+
+// Bedrock's Region is chosen from a list, found by its name or its city, or
+// typed; then comes the key. A key kept under the older address still counts.
+func TestBedrockRegionIsChosenFromAList(t *testing.T) {
+	secret := secretStore
+	t.Cleanup(func() { secretStore = secret })
+	older := "https://bedrock-runtime.me-central-1.amazonaws.com/openai/v1"
+	secretStore = func(dir, _ string, _ []byte) ([]byte, error) {
+		if strings.HasSuffix(dir, endpointName(older)) {
+			return json.Marshal(providerProfile{BaseURL: older, Key: "older-fixture"})
+		}
+		return nil, os.ErrNotExist
+	}
+	t.Setenv("AWS_BEARER_TOKEN_BEDROCK", "")
+	for typed, want := range map[string]string{
+		"":              "https://bedrock-runtime.us-east-1.amazonaws.com",
+		"frankfurt":     "https://bedrock-runtime.eu-central-1.amazonaws.com",
+		"uae":           "https://bedrock-runtime.me-central-1.amazonaws.com",
+		"xx-new-9":      "https://bedrock-runtime.xx-new-9.amazonaws.com",
+		older:           older,
+		"US-GOV-WEST-1": "https://bedrock-runtime.us-gov-west-1.amazonaws.com",
+	} {
+		made := testModel()
+		m := &made
+		m.stateDir = t.TempDir()
+		m.startConnection("bedrock", true)
+		if m.menu == nil || len(m.menu.shown()) != len(bedrockRegions) {
+			t.Fatal("no list of Regions")
+		}
+		if typed != "" {
+			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(typed)})
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if m.menu != nil || m.connectionStep != 3 || m.connectionDraft.BaseURL != want {
+			t.Errorf("%q: step %d, %q", typed, m.connectionStep, m.connectionDraft.BaseURL)
+		}
+	}
+	made := testModel()
+	m := &made
+	m.stateDir = t.TempDir()
+	if got := m.keptKey("https://bedrock-runtime.me-central-1.amazonaws.com").Key; got != "older-fixture" {
+		t.Fatalf("the key kept before is asked for again: %q", got)
+	}
+	m.startConnection("bedrock", true)
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.menu != nil || m.connectionStep != 0 || m.connectionDraft.BaseURL != "" {
+		t.Fatal("Esc did not leave the list of Regions")
 	}
 }
 
@@ -186,5 +237,18 @@ func TestABackgroundCommandAsks(t *testing.T) {
 	}
 	if m.decide("run command", "Working directory: /p\nNetwork: closed\nCommand: npm test") != "allow" {
 		t.Fatal("an ordinary command asked at this level")
+	}
+}
+
+// Bedrock's own way names five levels of effort; its older address three.
+func TestBedrockEffortLevels(t *testing.T) {
+	for base, want := range map[string]int{"https://bedrock-runtime.eu-west-1.amazonaws.com": 6, "https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1": 4} {
+		made := testModel()
+		m := &made
+		m.stateDir, m.baseURL = t.TempDir(), base
+		m.effortMenu(openai.Model{ID: "eu.anthropic.claude-opus-5-5"})
+		if m.menu == nil || len(m.menu.items) != want {
+			t.Errorf("%s: wrong levels", base)
+		}
 	}
 }

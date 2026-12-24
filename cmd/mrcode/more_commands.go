@@ -389,7 +389,7 @@ func (m *model) effortMenu(entry openai.Model) tea.Cmd {
 	if !listed {
 		// The list says nothing: the levels this provider's docs name.
 		levels, source = []string{"low", "medium", "high"}, "levels from "+hostOf(m.baseURL)+"'s docs"
-		if m.protocol == openai.Messages || strings.Contains(m.baseURL, "anthropic.com") {
+		if m.protocol == openai.Messages || strings.Contains(m.baseURL, "anthropic.com") || strings.HasSuffix(m.baseURL, ".amazonaws.com") {
 			levels = []string{"low", "medium", "high", "xhigh", "max"}
 		}
 	}

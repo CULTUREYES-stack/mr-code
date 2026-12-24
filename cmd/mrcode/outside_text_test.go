@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -232,5 +234,32 @@ func TestAnAddressIsNotAFileReference(t *testing.T) {
 		if got := m.expandFileRefs(text); !strings.Contains(got, "the notes") {
 			t.Errorf("%q did not bring its file: %q", text, got)
 		}
+	}
+}
+
+// Another program on this computer cannot end a sign-in with an answer of its
+// own: only the page Mr. Code opened knows the state.
+func TestAStrangersAnswerDoesNotEndASignIn(t *testing.T) {
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	probe.Close()
+	back := fmt.Sprintf("http://127.0.0.1:%d/callback?", port)
+	t.Cleanup(func() { openPage = openBrowser })
+	openPage = func(string) {
+		go func() {
+			for _, query := range []string{"code=theirs&state=guess", "error=denied", "code=mine&state=ours"} {
+				if resp, err := http.Get(back + query); err == nil {
+					resp.Body.Close()
+				}
+			}
+		}()
+	}
+	m := testModel()
+	got, err := m.browserSignIn(t.Context(), "notes", port, "https://sign.example/in?state=ours")
+	if err != nil || got.Code != "mine" {
+		t.Fatalf("%+v %v", got, err)
 	}
 }

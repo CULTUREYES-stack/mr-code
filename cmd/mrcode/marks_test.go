@@ -19,12 +19,12 @@ func TestCommandsAndMoneyStandOut(t *testing.T) {
 	before := lipgloss.ColorProfile()
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	defer lipgloss.SetColorProfile(before)
-	text := "Run /connect then /resume latest. It cost $1.20 so far; see /Users/me/update and https://x.dev/model."
+	text := "Run /connect then /sessions latest. It cost $1.20 so far; see /Users/me/update and https://x.dev/model."
 	marked := markKnown(text)
 	if ansi.Strip(marked) != text {
 		t.Fatalf("the words changed: %q", ansi.Strip(marked))
 	}
-	for _, want := range []string{toolStyle.Render("/connect"), toolStyle.Render("/resume"), successStyle.Render("$1.20")} {
+	for _, want := range []string{toolStyle.Render("/connect"), toolStyle.Render("/sessions"), successStyle.Render("$1.20")} {
 		if !strings.Contains(marked, want) {
 			t.Fatalf("%q is not marked in %q", ansi.Strip(want), marked)
 		}

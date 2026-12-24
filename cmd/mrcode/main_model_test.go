@@ -163,7 +163,7 @@ func TestMainStaysUntilAModelOfTheNewProviderIsChosen(t *testing.T) {
 	}
 }
 
-// Bedrock, Azure and a custom address are typed in: with a model named, Main
+// Bedrock (its whole address), Azure and a custom address are typed in: with a model named, Main
 // moves; with none, their list opens and Main stays until one is chosen.
 func TestTypedProvidersKeepMainUntilAModelIsNamed(t *testing.T) {
 	for _, kind := range []string{"bedrock", "azure", "custom"} {
@@ -171,6 +171,14 @@ func TestTypedProvidersKeepMainUntilAModelIsNamed(t *testing.T) {
 		address := pickerProviders[0].endpoint
 		fill := func(values ...string) {
 			answer(m, m.startConnection(kind, true))
+			if kind == "bedrock" {
+				// Its address is typed into the list of Regions, and its list
+				// asks for no model first.
+				m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(values[0])})
+				press(m, tea.KeyEnter)
+				m.connectionDraft.Model = values[1]
+				values = values[2:]
+			}
 			for _, value := range values {
 				m.connectionInput.SetValue(value)
 				press(m, tea.KeyEnter)

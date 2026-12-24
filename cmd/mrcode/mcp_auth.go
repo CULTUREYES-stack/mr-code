@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -127,6 +128,10 @@ func (m *model) browserSignIn(ctx context.Context, name string, port int, page s
 	if err != nil {
 		return nil, err
 	}
+	state := ""
+	if asked, err := url.Parse(page); err == nil {
+		state = asked.Query().Get("state")
+	}
 	answer := make(chan *auth.AuthorizationResult, 1)
 	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/callback" {
@@ -134,6 +139,12 @@ func (m *model) browserSignIn(ctx context.Context, name string, port int, page s
 			return
 		}
 		q := r.URL.Query()
+		// Only the page opened here knows the state; another program's answer
+		// must not end the sign-in.
+		if q.Get("state") != state {
+			http.Error(w, "This is not the sign-in Mr. Code opened.", http.StatusBadRequest)
+			return
+		}
 		if q.Get("code") == "" {
 			fmt.Fprintln(w, "Sign-in was not completed: "+q.Get("error")+". You can close this page.")
 			select {
@@ -153,7 +164,7 @@ func (m *model) browserSignIn(ctx context.Context, name string, port int, page s
 	if m.notify != nil {
 		m.notify(name + " needs you to sign in. Your browser is opening the page; if it does not, open:\n" + page)
 	}
-	openBrowser(page)
+	openPage(page)
 	wait, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	select {

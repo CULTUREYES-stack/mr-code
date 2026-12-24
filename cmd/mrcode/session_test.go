@@ -46,10 +46,11 @@ func TestSessionPickerOpensTheSelectedConversation(t *testing.T) {
 	if m.sessionPath != "" || len(m.messages) != 0 {
 		t.Fatal("new conversation retained the old history")
 	}
-	m.input.SetValue("/resume")
+	m.input.SetValue("/sessions")
 	m.Update(enter)
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("earlier")})
 	m.Update(enter)
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Open
 	if m.modelPickerStage != 0 || m.sessionPath != filepath.Join(m.stateDir, "session-earlier.json") ||
 		len(m.messages) != 1 || m.messages[0].Content != "session-earlier" {
 		t.Fatalf("wrong session opened: %s %+v", m.sessionPath, m.messages)
@@ -431,7 +432,7 @@ func TestNewChatIsolatedFromProjectAndOtherDrafts(t *testing.T) {
 	}
 }
 
-// /resume ends with "Remove a chat…": picking a chat there asks first, and
+// Picking a chat in /sessions offers Open and Remove: removing asks first, and
 // removing it leaves the other chats.
 func TestResumeListRemovesAChatAfterAsking(t *testing.T) {
 	m := testModel()
@@ -442,10 +443,10 @@ func TestResumeListRemovesAChatAfterAsking(t *testing.T) {
 		}
 	}
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
-	m.runCommand("/resume")
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Remove a chat")})
-	m.Update(enter)
+	m.runCommand("/sessions")
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("drop")})
+	m.Update(enter)
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	m.Update(enter)
 	if screen := m.View(); !strings.Contains(screen, "Remove the chat") {
 		t.Fatalf("removing did not ask first: %s", screen)

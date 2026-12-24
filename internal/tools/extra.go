@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"golang.org/x/net/html"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -15,6 +17,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -139,6 +142,25 @@ func (p *Project) webSearchTool() agent.Tool {
 	})
 }
 
+// webTransport never reaches the address where a cloud machine hands out its
+// own keys, whatever name leads there.
+var webTransport = func() http.RoundTripper {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, _ := net.SplitHostPort(address)
+		if ip, err := netip.ParseAddr(host); err == nil && cloudKeys(ip) {
+			return errors.New("this address hands out a cloud machine's keys; it is never read")
+		}
+		return nil
+	}}).DialContext
+	return transport
+}()
+
+func cloudKeys(ip netip.Addr) bool {
+	ip = ip.Unmap().WithZone("")
+	return ip.IsLinkLocalUnicast() || ip == netip.MustParseAddr("fd00:ec2::254") || ip == netip.MustParseAddr("100.100.100.200")
+}
+
 func (p *Project) webFetchTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
@@ -161,7 +183,8 @@ func (p *Project) webFetchTool() agent.Tool {
 			// Redirects within the approved site are followed; a move to
 			// another site needs its own approval.
 			client := &http.Client{
-				Timeout: time.Duration(Limits.WebSeconds) * time.Second,
+				Transport: webTransport,
+				Timeout:   time.Duration(Limits.WebSeconds) * time.Second,
 				CheckRedirect: func(next *http.Request, via []*http.Request) error {
 					if len(via) >= 5 || !sameSite(target, next.URL) || next.URL.Scheme != "https" && next.URL.Scheme != "http" {
 						return http.ErrUseLastResponse

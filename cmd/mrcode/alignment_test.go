@@ -235,6 +235,7 @@ func TestCommandsThatTookArgumentsOpenLists(t *testing.T) {
 
 // Every choice in every list a command opens can be picked without a crash.
 func TestEveryListChoiceCanBePicked(t *testing.T) {
+	ownSettings(t)
 	skip := map[string]bool{"quit": true, "exit": true, "update": true, "connect": true, "providers": true, "model": true, "models": true}
 	for _, c := range slashCommands {
 		if skip[c.Name] {

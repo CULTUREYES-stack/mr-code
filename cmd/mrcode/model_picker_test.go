@@ -252,3 +252,16 @@ func TestTheChosenModelIsAlwaysOnScreen(t *testing.T) {
 		}
 	}
 }
+
+// Bedrock writes the place and the maker before a model's own name.
+func TestBedrockModelsStandByFamily(t *testing.T) {
+	for id, want := range map[string]string{
+		"anthropic.claude-opus-5-5": "claude", "us.anthropic.claude-sonnet-5-5": "claude", "us-gov.anthropic.claude-sonnet-4-5-v1:0": "claude",
+		"meta.llama3-70b-instruct-v1:0": "llama", "openai.gpt-oss-120b-1:0": "gpt", "qwen.qwen3-coder": "qwen", "us.deepseek.r1-v1:0": "deepseek",
+		"qwen/qwen3.8-flash": "qwen", "gpt-5.5": "gpt", "z-ai/glm-5.3": "glm", "moonshotai/kimi-k2.6": "kimi",
+	} {
+		if got := familyName(id); got != want {
+			t.Errorf("%s stands under %q, not %q", id, got, want)
+		}
+	}
+}

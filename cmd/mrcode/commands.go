@@ -48,7 +48,7 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 			return m, nil
 		}
 		m.newConversation()
-		m.status = "New conversation; the last one is saved (/resume)"
+		m.status = "New conversation; the last one is saved (/sessions)"
 		return m, nil
 	case "compact":
 		if m.busy || m.working {
@@ -469,9 +469,9 @@ func (m *model) handleUpdate(parts []string) (*model, tea.Cmd) {
 	}
 }
 
-// handleResume handles /resume and /sessions.
+// handleResume handles /sessions, and /resume, its older name.
 func (m *model) handleResume(command string, parts []string) (*model, tea.Cmd) {
-	if command == "sessions" && len(parts) > 1 && parts[1] == "delete" {
+	if len(parts) > 1 && parts[1] == "delete" {
 		if m.busy {
 			m.addBlock("notice", "Remove a conversation", "Finish or stop the current turn first.")
 			return m, nil
@@ -499,9 +499,9 @@ func (m *model) handleResume(command string, parts []string) (*model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if command == "resume" && len(parts) > 1 {
+	if len(parts) > 1 {
 		if len(parts) != 2 {
-			m.addBlock("notice", "Resume", "Use /resume, /resume latest, or /resume <session ID>.")
+			m.addBlock("notice", "Resume", "Use /sessions, /sessions latest, or /sessions <session ID>.")
 			return m, nil
 		}
 		if m.busy {
@@ -1316,8 +1316,8 @@ func (m *model) handleNew(text string) (*model, tea.Cmd) {
 	folder := strings.TrimSpace(strings.TrimPrefix(text, "/new"))
 	if folder == "" {
 		m.newConversation()
-		m.status = "New session; the last one is saved (/resume)"
-		m.addBlock("notice", "New session", "A fresh conversation in "+filepath.Base(m.root)+". The last one is saved: /resume opens it. /new <folder> starts a new project instead.")
+		m.status = "New session; the last one is saved (/sessions)"
+		m.addBlock("notice", "New session", "A fresh conversation in "+filepath.Base(m.root)+". The last one is saved: /sessions opens it. /new <folder> starts a new project instead.")
 		return m, nil
 	}
 	home, _ := os.UserHomeDir()
@@ -1656,7 +1656,7 @@ const howItWorks = `How it works
   3. The study, the design and the plan each open in a card: approve it, or say what to change. /plan skip goes straight to the plan; /plan cancel throws away what is not approved yet. A fix or an edit to what already works skips the study and design: Mr. Code finds the cause first, then a short plan touches only those files. After the plan, the work starts; tasks tick off as their checks pass.
   4. When every check passes together, the plan is proven and closed.
   Type while it works: your message reaches it at the next step.
-  Esc stops at any time. /work continues; -c (or /resume) picks up where you left off.
+  Esc stops at any time. /work continues; -c (or /sessions) picks up where you left off.
 
 Subagents
   Mr. Code works as one team on the same plan: Main talks with you and leads;

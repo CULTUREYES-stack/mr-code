@@ -26,6 +26,9 @@ type menu struct {
 	back func(m *model)
 	// other takes what the owner typed when no row is it: "Add …".
 	other func(m *model, text string) tea.Cmd
+	// otherIs says what such a typed answer is, where it is not a command;
+	// it is offered only when no row matches.
+	otherIs string
 }
 
 type menuItem struct {
@@ -78,9 +81,13 @@ func (u *menu) shown() []menuItem {
 		}
 	}
 	out = append(out, byDetail...)
-	if typed := strings.TrimSpace(u.filter); typed != "" && u.other != nil && !slices.ContainsFunc(out, func(item menuItem) bool { return item.label == typed }) {
+	if typed := strings.TrimSpace(u.filter); typed != "" && u.other != nil && (u.otherIs == "" || len(out) == 0) && !slices.ContainsFunc(out, func(item menuItem) bool { return item.label == typed }) {
 		other := u.other
-		out = append(out, menuItem{label: "Add " + typed, detail: "a command not in the list", pick: func(m *model) tea.Cmd { return other(m, typed) }})
+		label, detail := "Add "+typed, "a command not in the list"
+		if u.otherIs != "" {
+			label, detail = "Use "+typed, u.otherIs
+		}
+		out = append(out, menuItem{label: label, detail: detail, pick: func(m *model) tea.Cmd { return other(m, typed) }})
 	}
 	if n, err := strconv.Atoi(strings.TrimSpace(u.filter)); err == nil && u.number != nil {
 		number := u.number

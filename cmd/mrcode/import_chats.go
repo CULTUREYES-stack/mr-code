@@ -33,7 +33,7 @@ type foreignChat struct {
 }
 
 // importedDir keeps the chats brought in from other agents: private to this
-// computer, apart from Mr. Code's own chats so /resume stays his.
+// computer, apart from Mr. Code's own chats so /sessions stays his.
 func importedDir(stateDir string) string { return filepath.Join(stateDir, "imported") }
 
 // importedFile is where one foreign chat is kept; importing it again replaces

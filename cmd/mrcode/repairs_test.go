@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -298,6 +299,14 @@ func TestSmallCommandRepairs(t *testing.T) {
 	}
 	if said := friendlyError(errors.New(`provider returned HTTP 404: {"error":{"message":"No endpoints found for x/y."}}`)); !strings.Contains(said, "No endpoints found for x/y") {
 		t.Fatalf("the provider's reason is hidden: %s", said)
+	}
+	if said := friendlyError(errors.New(`provider returned HTTP 404: {"status":404,"title":"Not Found","detail":"Function 'f1': Not found for account 'secret-1'"}`)); !strings.Contains(said, "Not found for your account") || strings.Contains(said, "secret-1") {
+		t.Fatalf("NVIDIA's reason is hidden, or the account shows: %s", said)
+	}
+	for _, preset := range mcpPresets {
+		if n := len(preset.Command); n > 0 && !regexp.MustCompile(`@\d+(\.\d+)+$`).MatchString(preset.Command[n-1]) {
+			t.Errorf("%s has no fixed version: %v", preset.Name, preset.Command)
+		}
 	}
 }
 

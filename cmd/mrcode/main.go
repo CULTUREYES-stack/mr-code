@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -253,7 +255,7 @@ var slashCommands = []slashCommand{
 	{"clear", "Start a new conversation"},
 	{"new", "Start a fresh session here, or a new project: /new <folder>"},
 	{"compact", "Summarize the conversation now; add words to say what to keep"},
-	{"resume", "Choose a saved conversation, or use /resume latest"},
+	{"sessions", "Your chats, in every project: open one or remove it; /sessions latest opens the last"},
 	{"connect", "Set up a model provider or custom endpoint"},
 	{"remember", "Keep the current key for every project (done on connect)"},
 	{"status", "Card: the connection, models and installed version"},
@@ -804,7 +806,7 @@ func (m *model) welcome() string {
 		// A plan drafted in the last conversation is not lost by a fresh start.
 		last := &model{root: m.root, stateDir: m.stateDir, sessionPath: filepath.Join(m.stateDir, sessions[0].id+".json")}
 		if _, waiting := last.waitingDraft(); waiting {
-			rows = append(rows, [2]string{"Plan", warn("waits for your yes") + dimStyle.Render(" · /resume latest")})
+			rows = append(rows, [2]string{"Plan", warn("waits for your yes") + dimStyle.Render(" · /sessions latest")})
 		}
 	}
 	if cost, _ := m.spendLine(); cost != "" {
@@ -831,7 +833,7 @@ func (m *model) welcome() string {
 		next = "Connect a model with /connect, then say what you want."
 	default:
 		if sessions, err := m.savedSessions(); err == nil && len(sessions) > 0 {
-			next = "Say what you want, or /resume to continue."
+			next = "Say what you want, or /sessions to continue."
 		}
 	}
 	return "\n  " + strings.ReplaceAll(box, "\n", "\n  ") + "\n  " + dimStyle.Render(next)
@@ -1898,24 +1900,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				}
 				return m, nil
 			case "esc", "ctrl+c":
-				m.connectionStep = 0
-				m.connectionDraft = openai.Config{}
-				m.connectionInput.Reset()
-				if m.backupAdding {
-					m.backupAdding, m.catalogAfterConnect = false, false
-					m.backupMenu("")
-					return m, m.input.Focus()
-				}
-				if m.otherFor != "" {
-					m.otherFor, m.catalogAfterConnect = "", false
-					m.teamMenu()
-					return m, m.input.Focus()
-				}
-				if m.catalogAfterConnect {
-					m.catalogAfterConnect = false
-					return m, m.enterPicker(1)
-				}
-				return m, m.input.Focus()
+				return m, m.cancelConnection()
 			case "enter":
 				value := strings.TrimSpace(m.connectionInput.Value())
 				switch m.connectionStep {
@@ -1956,7 +1941,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						value = m.apiKey
 					}
 					if value == "" {
-						value = m.rememberedProvider(m.connectionDraft.BaseURL).Key
+						value = m.keptKey(m.connectionDraft.BaseURL).Key
 					}
 					m.connectionDraft.APIKey = value
 					check := m.checkConnection(m.connectionDraft, true)
@@ -2539,6 +2524,8 @@ func friendlyError(err error) string {
 	return s
 }
 
+var accountNamed = regexp.MustCompile(`account '[^']*'`)
+
 // providerSaid is the provider's own words in an HTTP error, without the JSON
 // around them or the account details it carries.
 func providerSaid(s string) (int, string, bool) {
@@ -2555,12 +2542,16 @@ func providerSaid(s string) (int, string, bool) {
 			Message  string
 			Metadata struct{ Raw string }
 		}
+		Message string // Bedrock says it without a wrapper
+		Detail  any    // NVIDIA too, by this name
 	}
 	var outer body
 	if j := strings.Index(s[i:], "{"); j < 0 || json.Unmarshal([]byte(s[i+j:]), &outer) != nil {
 		return 0, "", false
 	}
-	said := outer.Error.Message
+	detail, _ := outer.Detail.(string)
+	detail = accountNamed.ReplaceAllString(detail, "your account")
+	said := cmp.Or(outer.Error.Message, outer.Message, detail)
 	// A router passes the model host's answer on as text inside its own.
 	var inner body
 	if json.Unmarshal([]byte(outer.Error.Metadata.Raw), &inner) == nil && inner.Error.Message != "" {

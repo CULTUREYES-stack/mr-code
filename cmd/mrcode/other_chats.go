@@ -14,78 +14,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// Chats belong to the folder they were made in. From any other folder they
-// are listed, opened where they are, or brought here.
-
-func (m *model) otherChatsMenu(p knownProject) {
-	there := &model{stateDir: p.box}
-	chats, err := there.savedSessions()
-	if err != nil {
-		m.addBlock("notice", "Resume", err.Error())
-		return
-	}
-	var items []menuItem
-	if !m.launch && m.stateDir != "" {
-		if _, _, _, open := m.openPlan(); !open {
-			items = append(items, menuItem{label: "This project moved here: bring its chats and plan", detail: "a copy; what you allowed there is asked again here", pick: func(m *model) tea.Cmd { return m.bringProject(p) }})
-		}
-	}
-	for _, chat := range chats {
-		items = append(items, m.otherChat(p, chat, ""))
-	}
-	m.openMenu(filepath.Base(p.folder), items)
-}
-
-func (m *model) otherChat(p knownProject, chat savedSession, in string) menuItem {
-	label := chat.preview
-	if label == "" {
-		label = chat.id
-	}
-	detail := chat.updated.Local().Format("Jan 2, 2006 at 15:04")
-	if in != "" {
-		detail = in + " · " + detail
-	}
-	open := func(m *model) tea.Cmd {
-		if m.busy || m.working {
-			m.waitsForWork("resume")
-			return nil
-		}
-		m.nextProject, m.openSession = p.folder, chat.id
-		return tea.Quit
-	}
-	return menuItem{label: label, detail: detail, pick: func(m *model) tea.Cmd {
-		if m.launch && !p.gone {
-			return open(m)
-		}
-		var items []menuItem
-		if !p.gone {
-			items = append(items, menuItem{label: "Open it in its own project", detail: p.folder, pick: open})
-		}
-		if !m.launch {
-			items = append(items, menuItem{label: "Bring a copy here", detail: "it goes on in this project; the original stays", pick: func(m *model) tea.Cmd {
-				if m.busy || m.working {
-					m.waitsForWork("resume")
-					return nil
-				}
-				err := copyChat(p.box, m.stateDir, chat.id)
-				if err == nil {
-					err = m.resume(chat.id)
-				}
-				if err != nil {
-					m.addBlock("notice", "Resume", err.Error())
-				}
-				return m.refreshLimits()
-			}})
-		}
-		if len(items) == 0 {
-			m.addBlock("notice", "Resume", "The folder of this chat is gone ("+p.folder+"). Open the project it belongs to now, then /resume brings it there.")
-			return nil
-		}
-		m.openMenu(label, items)
-		return nil
-	}}
-}
-
 // copyChat copies one conversation with its draft plan, name, cost and the
 // saved outputs it points at. Nothing that exists is replaced.
 func copyChat(from, to, id string) error {
@@ -149,7 +77,7 @@ func travels(rel string) bool {
 // this folder, then opens it again with its latest chat.
 func (m *model) bringProject(p knownProject) tea.Cmd {
 	if m.busy || m.working {
-		m.waitsForWork("resume")
+		m.waitsForWork("sessions")
 		return nil
 	}
 	err := filepath.WalkDir(p.box, func(path string, entry fs.DirEntry, err error) error {

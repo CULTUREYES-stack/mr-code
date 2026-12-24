@@ -41,12 +41,14 @@ type mcpPreset struct {
 	mcpProfile
 }
 
+// Their versions are fixed, so none changes by itself; a release of Mr. Code
+// moves them on.
 var mcpPresets = []mcpPreset{
 	{"github", "GitHub issues, pull requests and repositories; set GITHUB_TOKEN first", mcpProfile{URL: "https://api.githubcopilot.com/mcp/", TokenEnv: "GITHUB_TOKEN"}},
 	{"context7", "Current documentation for libraries and frameworks", mcpProfile{URL: "https://mcp.context7.com/mcp"}},
-	{"playwright", "Drive a real browser to open and test web pages", mcpProfile{Command: []string{"npx", "-y", "@playwright/mcp@latest"}}},
-	{"memory", "A knowledge graph the model keeps notes in", mcpProfile{Command: []string{"npx", "-y", "@modelcontextprotocol/server-memory"}}},
-	{"sequential-thinking", "Step-by-step problem solving", mcpProfile{Command: []string{"npx", "-y", "@modelcontextprotocol/server-sequential-thinking"}}},
+	{"playwright", "Drive a real browser to open and test web pages", mcpProfile{Command: []string{"npx", "-y", "@playwright/mcp@0.0.88"}}},
+	{"memory", "A knowledge graph the model keeps notes in", mcpProfile{Command: []string{"npx", "-y", "@modelcontextprotocol/server-memory@2.2.4"}}},
+	{"sequential-thinking", "Step-by-step problem solving", mcpProfile{Command: []string{"npx", "-y", "@modelcontextprotocol/server-sequential-thinking@2.2.2"}}},
 }
 
 func presetMCP(name string) (mcpPreset, bool) {

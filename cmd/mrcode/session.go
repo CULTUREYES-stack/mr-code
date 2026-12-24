@@ -481,6 +481,9 @@ func (m *model) deleteSavedSession(id string) error {
 	if err != nil || !info.Mode().IsRegular() {
 		return errors.New("that saved conversation was not found in this project")
 	}
+	if m.openElsewhere(path) {
+		return errors.New("this conversation is open in another Mr. Code window; close it there before removing it")
+	}
 	lockPath := path + ".lock"
 	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -531,10 +534,8 @@ func (m *model) deleteSavedSession(id string) error {
 	if err := lock.Close(); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(staging); err != nil {
-		return err
-	}
-	return nil
+	_ = os.Remove(lockPath)
+	return os.RemoveAll(staging)
 }
 
 // Only the plan ID travels with a conversation. The project owns the approved bytes and proof.

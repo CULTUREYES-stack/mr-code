@@ -54,7 +54,7 @@ func TestChatsAreFoundFromAnyFolder(t *testing.T) {
 	fromHome := testModel()
 	fromHome.root, fromHome.launch = home, true
 	fromHome.stateDir, _ = sessionDir(home)
-	fromHome.runCommand("/resume")
+	fromHome.runCommand("/sessions")
 	if fromHome.menu == nil {
 		t.Fatalf("no list from home: %+v", fromHome.blocks)
 	}
@@ -65,6 +65,7 @@ func TestChatsAreFoundFromAnyFolder(t *testing.T) {
 	fromHome.menu.filter = ""
 	pickRow(t, &fromHome, "old-shop")
 	pickRow(t, &fromHome, "lantern")
+	pickRow(t, &fromHome, "Open")
 	if fromHome.nextProject != old || !strings.HasPrefix(fromHome.openSession, "session-") {
 		t.Fatalf("opened %q %q", fromHome.nextProject, fromHome.openSession)
 	}
@@ -75,7 +76,7 @@ func TestChatsAreFoundFromAnyFolder(t *testing.T) {
 	here := testModel()
 	here.root = moved
 	here.stateDir, _ = sessionDir(moved)
-	here.runCommand("/resume")
+	here.runCommand("/sessions")
 	pickRow(t, &here, "old-shop")
 	pickRow(t, &here, "moved here")
 	if here.nextProject != moved || here.openSession == "" {

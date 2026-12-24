@@ -70,13 +70,47 @@ func (c *Client) nativePayload(model string, req provider.Request) (map[string]a
 		}
 		return body, "/responses", scope
 	}
-	var system []string
-	type turn struct {
-		Role    string `json:"role"`
-		Content []any  `json:"content"`
+	system, turns := turnsOf(req.Messages)
+	if c.cfg.Protocol == Converse {
+		body, path := c.conversePayload(model, system, turns, req.Tools)
+		return body, path, ""
 	}
-	var turns []turn
-	for _, message := range req.Messages {
+	for _, tool := range req.Tools {
+		tools = append(tools, map[string]any{"name": tool.Name, "description": tool.Description, "input_schema": tool.Parameters})
+	}
+	// Anthropic caches a prefix up to a marked block, with at most four marks:
+	// one after the instructions (stable for the conversation) and one on the
+	// newest block, so each request reuses everything sent before it.
+	anthropic := strings.HasPrefix(c.cfg.BaseURL, "https://api.anthropic.com")
+	if anthropic && len(turns) > 0 {
+		last := turns[len(turns)-1].Content
+		if block, ok := last[len(last)-1].(map[string]any); ok {
+			block["cache_control"] = map[string]string{"type": "ephemeral"}
+		}
+	}
+	body["messages"], body["max_tokens"] = turns, c.outputCap(model)
+	if len(system) > 0 {
+		if anthropic {
+			body["system"] = []any{map[string]any{"type": "text", "text": strings.Join(system, "\n\n"), "cache_control": map[string]string{"type": "ephemeral"}}}
+		} else {
+			body["system"] = strings.Join(system, "\n\n")
+		}
+	}
+	if len(tools) > 0 {
+		body["tools"] = tools
+	}
+	return body, "/messages", ""
+}
+
+type turn struct {
+	Role    string `json:"role"`
+	Content []any  `json:"content"`
+}
+
+// turnsOf writes a conversation as Anthropic Messages does: the instructions
+// apart, and turns that alternate, with tool results in the user's.
+func turnsOf(messages []provider.Message) (system []string, turns []turn) {
+	for _, message := range messages {
 		role := message.Role
 		if role == "system" {
 			system = append(system, message.Content)
@@ -106,31 +140,7 @@ func (c *Client) nativePayload(model string, req provider.Request) (map[string]a
 			turns = append(turns, turn{role, blocks})
 		}
 	}
-	for _, tool := range req.Tools {
-		tools = append(tools, map[string]any{"name": tool.Name, "description": tool.Description, "input_schema": tool.Parameters})
-	}
-	// Anthropic caches a prefix up to a marked block, with at most four marks:
-	// one after the instructions (stable for the conversation) and one on the
-	// newest block, so each request reuses everything sent before it.
-	anthropic := strings.HasPrefix(c.cfg.BaseURL, "https://api.anthropic.com")
-	if anthropic && len(turns) > 0 {
-		last := turns[len(turns)-1].Content
-		if block, ok := last[len(last)-1].(map[string]any); ok {
-			block["cache_control"] = map[string]string{"type": "ephemeral"}
-		}
-	}
-	body["messages"], body["max_tokens"] = turns, c.outputCap(model)
-	if len(system) > 0 {
-		if anthropic {
-			body["system"] = []any{map[string]any{"type": "text", "text": strings.Join(system, "\n\n"), "cache_control": map[string]string{"type": "ephemeral"}}}
-		} else {
-			body["system"] = strings.Join(system, "\n\n")
-		}
-	}
-	if len(tools) > 0 {
-		body["tools"] = tools
-	}
-	return body, "/messages", ""
+	return system, turns
 }
 
 func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {

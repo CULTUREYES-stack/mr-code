@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,9 @@ type window struct {
 	Chat  string    `json:"chat"`
 	State string    `json:"state"`
 	Since time.Time `json:"since"`
+	// Chats are the files of the chats open in it, every tab's: another
+	// window does not remove them. An older window says nothing.
+	Chats []string `json:"chats"`
 }
 
 // windowsLook is how often a window looks at the others while there are
@@ -84,11 +88,23 @@ func (m *model) sayWindow() {
 	if m.sessionPath != "" {
 		chat, _ = readName(strings.TrimSuffix(m.sessionPath, ".json") + ".name")
 	}
-	state := m.windowState()
-	if state == m.windowSaid.State && chat == m.windowSaid.Chat && m.root == m.windowSaid.Root {
-		return
+	chats := []string{}
+	if m.sessionPath != "" {
+		chats = append(chats, m.sessionPath)
 	}
-	m.windowSaid = window{PID: os.Getpid(), Root: m.root, Chat: chat, State: state, Since: time.Now()}
+	for _, tab := range m.tabs {
+		if tab.sessionPath != "" && !slices.Contains(chats, tab.sessionPath) {
+			chats = append(chats, tab.sessionPath)
+		}
+	}
+	state, since := m.windowState(), time.Now()
+	if state == m.windowSaid.State && chat == m.windowSaid.Chat && m.root == m.windowSaid.Root {
+		if slices.Equal(chats, m.windowSaid.Chats) {
+			return
+		}
+		since = m.windowSaid.Since
+	}
+	m.windowSaid = window{PID: os.Getpid(), Root: m.root, Chat: chat, State: state, Since: since, Chats: chats}
 	data, _ := json.Marshal(m.windowSaid)
 	_ = writeState(strings.TrimSuffix(m.windowLock.Name(), ".lock")+".json", data, false)
 }
@@ -125,6 +141,21 @@ func (m *model) otherWindows() []window {
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].Since.After(found[j].Since) })
 	return found
+}
+
+// openElsewhere reports whether another window has this chat open. A window
+// that does not say which chats it has may have any chat of its project.
+func (m *model) openElsewhere(path string) bool {
+	folder := m.root
+	if data, err := os.ReadFile(filepath.Join(filepath.Dir(path), "folder")); err == nil {
+		folder = strings.TrimSpace(string(data))
+	}
+	return slices.ContainsFunc(m.otherWindows(), func(w window) bool {
+		if w.Chats == nil {
+			return samePath(w.Root, folder)
+		}
+		return slices.ContainsFunc(w.Chats, func(open string) bool { return samePath(open, path) })
+	})
 }
 
 // lookAtWindows tells the owner when another window starts waiting for them

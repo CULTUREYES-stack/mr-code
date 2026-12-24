@@ -441,3 +441,21 @@ func TestRemoteFactsMatchTheTerminal(t *testing.T) {
 		}
 	}
 }
+
+// The phone shows Bedrock's Regions as the terminal does, with the box to
+// find or type one, and then the box for the key.
+func TestPhoneChoosesABedrockRegion(t *testing.T) {
+	t.Setenv("AWS_BEARER_TOKEN_BEDROCK", "")
+	made := testModel()
+	m := &made
+	m.stateDir = t.TempDir()
+	m.startConnection("bedrock", true)
+	_, ask := m.remoteScreen()
+	if len(ask.Rows) != len(bedrockRegions) || ask.Field == nil || ask.Rows[0].Label != "us-east-1" {
+		t.Fatalf("the phone shows %d Regions", len(ask.Rows))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if _, ask = m.remoteScreen(); ask.Kind != "connect" || ask.Field == nil || !ask.Field.Secret {
+		t.Fatalf("the phone does not ask for the key: %+v", ask)
+	}
+}

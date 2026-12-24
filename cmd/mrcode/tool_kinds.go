@@ -60,7 +60,7 @@ var commandAliases = map[string]string{
 	"plugin":    "plugins",
 	"mcps":      "mcp",
 	"reset":     "clear",
-	"sessions":  "resume",
+	"resume":    "sessions",
 	"models":    "model",
 	"providers": "model",
 	"auto":      "permissions",

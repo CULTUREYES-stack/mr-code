@@ -29,6 +29,8 @@ type Config struct {
 const (
 	Responses = "responses"
 	Messages  = "messages"
+	// Converse is Amazon Bedrock's own way, the one nearly all its models take.
+	Converse = "converse"
 )
 
 type Client struct {
@@ -36,12 +38,16 @@ type Client struct {
 	// caps are output limits a provider named for a model.
 	capsMu sync.Mutex
 	caps   map[string]int
+	// refused is what a model on Bedrock turned down, by model and kind.
+	refused map[string]bool
 }
 
 // defaultOutputCap is the output room asked for until the provider names a
 // model's real limit; replies stream, so a large room costs nothing unused.
 // It is the max_output_tokens setting.
-var DefaultOutputCap = 64000
+var DefaultOutputCap = standardOutputCap
+
+const standardOutputCap = 64000
 
 // effort is how hard the model thinks, as the owner set it with /effort:
 // low, medium or high. Empty sends nothing, so the model uses its own.
@@ -75,14 +81,15 @@ func (c *Client) setOutputCap(model string, cap int) {
 }
 
 // outputCapFrom reads the limit from a refusal like "max_tokens: 64000 >
-// 32000, which is the maximum allowed number of output tokens".
+// 32000, which is the maximum allowed number of output tokens", or Bedrock's
+// "The maximum tokens you requested exceeds the model limit of 8192".
 func outputCapFrom(message string) int {
-	if !strings.Contains(message, "max_tokens") {
+	if !strings.Contains(message, "max_tokens") && !strings.Contains(message, "maximum tokens you requested") {
 		return 0
 	}
 	match := regexp.MustCompile(`>\s*(\d+)`).FindStringSubmatch(message)
 	if match == nil {
-		match = regexp.MustCompile(`(?i)maximum[^0-9]{0,40}(\d+)`).FindStringSubmatch(message)
+		match = regexp.MustCompile(`(?i)maximum[^0-9]{0,60}(\d+)`).FindStringSubmatch(message)
 	}
 	if match == nil {
 		return 0
@@ -167,10 +174,13 @@ type Reasoning struct {
 }
 
 func New(cfg Config) (*Client, error) {
-	if cfg.Protocol != "" && cfg.Protocol != Responses && cfg.Protocol != Messages {
+	if cfg.Protocol != "" && cfg.Protocol != Responses && cfg.Protocol != Messages && cfg.Protocol != Converse {
 		return nil, errors.New("unsupported provider protocol")
 	}
 	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if cfg.Protocol == "" && bedrockHost.MatchString(cfg.BaseURL) {
+		cfg.Protocol = Converse
+	}
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = "https://api.openai.com/v1"
 	}
@@ -206,6 +216,9 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 		if check.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("OpenRouter key check returned HTTP %d", check.StatusCode)
 		}
+	}
+	if c.cfg.Protocol == Converse {
+		return c.bedrockModels(ctx)
 	}
 	catalog := c.cfg.BaseURL + "/models"
 	if c.cfg.Protocol == Messages {
@@ -311,6 +324,10 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	if level := CurrentEffort(); level != "" {
 		// Each kind of endpoint names it its own way.
 		switch {
+		case c.cfg.Protocol == Converse:
+			if !c.turnedDown(model, "effort") {
+				body["outputConfig"] = map[string]any{"effort": level}
+			}
 		case c.cfg.Protocol == Messages:
 			body["output_config"] = map[string]any{"effort": level}
 		case c.cfg.Protocol == Responses || c.cfg.BaseURL == "https://openrouter.ai/api/v1":
@@ -331,6 +348,9 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
+	if c.cfg.Protocol == Converse {
+		httpReq.Header.Set("Accept", "application/vnd.amazon.eventstream")
+	}
 	c.authorize(httpReq)
 	resp, err := c.cfg.Client.Do(httpReq)
 	if err != nil {
@@ -352,9 +372,12 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 			message = strings.ReplaceAll(message, c.cfg.APIKey, "[redacted]")
 		}
 		err := fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, message)
-		if cap := outputCapFrom(message); resp.StatusCode == http.StatusBadRequest && c.cfg.Protocol == Messages && cap > 0 && cap < c.outputCap(model) {
+		if cap := outputCapFrom(message); resp.StatusCode == http.StatusBadRequest && (c.cfg.Protocol == Messages || c.cfg.Protocol == Converse) && cap > 0 && cap < c.outputCap(model) {
 			// The model's real output limit is in the refusal: send again with it.
 			c.setOutputCap(model, cap)
+			return c.Stream(ctx, req)
+		}
+		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden) && c.cfg.Protocol == Converse && c.sendsLess(model, message, body) {
 			return c.Stream(ctx, req)
 		}
 		if busyStatus(resp.StatusCode) && !strings.Contains(message, "enforced_spend_limit_reached") {
@@ -378,6 +401,11 @@ type sseStream struct {
 	client                  *Client
 	usage                   provider.Usage
 	toolInput               map[int]json.RawMessage
+	// total is the reply's latest usage, not passed on yet; end is what
+	// followed it; hear is who counts it.
+	total *provider.Usage
+	end   error
+	hear  func(model string, usage provider.Usage)
 }
 type chunk struct {
 	Provider json.RawMessage `json:"provider"`
@@ -428,13 +456,21 @@ func WithUsage(ctx context.Context, hear func(model string, usage provider.Usage
 }
 
 func (s *sseStream) Next(ctx context.Context) (provider.Event, error) {
-	event, err := s.next(ctx)
-	hear := OnUsage
-	if own, _ := ctx.Value(usageKey{}).(func(string, provider.Usage)); own != nil {
-		hear = own
+	if s.end != nil {
+		return provider.Event{}, s.end
 	}
-	if event.Usage != nil && hear != nil {
-		hear(s.model, *event.Usage)
+	s.hear = OnUsage
+	if own, _ := ctx.Value(usageKey{}).(func(string, provider.Usage)); own != nil {
+		s.hear = own
+	}
+	event, err := s.next(ctx)
+	if err != nil && s.total != nil {
+		s.end = err
+		event, err = provider.Event{Usage: s.total}, nil
+		s.total = nil
+	}
+	if event.Usage != nil && s.hear != nil {
+		s.hear(s.model, *event.Usage)
 	}
 	return event, err
 }
@@ -446,6 +482,13 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return provider.Event{}, err
+		}
+		if s.protocol == Converse {
+			event, err := s.converseNext()
+			if err != nil || event.TextDelta != "" || event.ThinkingDelta != "" || len(event.ToolCalls) != 0 || event.FinishReason != "" {
+				return event, err
+			}
+			continue
 		}
 		line, err := s.reader.ReadString('\n')
 		if err != nil && (!errors.Is(err, io.EOF) || line == "") {
@@ -499,12 +542,13 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 				return provider.Event{}, fmt.Errorf("provider reported a stream error: %s %s", code, message)
 			}
 		}
-		var usage *provider.Usage
+		// Some providers repeat the running total with every piece of a reply,
+		// so Next passes on only the last one, once, when the reply ends.
 		if ch.Usage != nil {
-			usage = &provider.Usage{PromptTokens: ch.Usage.PromptTokens, CompletionTokens: ch.Usage.CompletionTokens, Cost: ch.Usage.Cost,
+			s.total = &provider.Usage{PromptTokens: ch.Usage.PromptTokens, CompletionTokens: ch.Usage.CompletionTokens, Cost: ch.Usage.Cost,
 				CachedTokens: ch.Usage.Details.CachedTokens, CacheWriteTokens: ch.Usage.Details.CacheWriteTokens}
 		}
-		event := provider.Event{Usage: usage, ServedBy: strings.Trim(string(ch.Provider), `"`)}
+		event := provider.Event{ServedBy: strings.Trim(string(ch.Provider), `"`)}
 		if len(ch.Choices) > 0 {
 			d := ch.Choices[0].Delta
 			if text, ok := d.Content.(string); ok {
@@ -519,7 +563,7 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 				event.ToolCalls = append(event.ToolCalls, provider.ToolCall{Index: &call.Index, ID: call.ID, Name: call.Function.Name, Arguments: json.RawMessage(call.Function.Arguments)})
 			}
 		}
-		if event.TextDelta != "" || event.ThinkingDelta != "" || len(event.ToolCalls) != 0 || event.FinishReason != "" || event.Usage != nil {
+		if event.TextDelta != "" || event.ThinkingDelta != "" || len(event.ToolCalls) != 0 || event.FinishReason != "" {
 			return event, nil
 		}
 	}
@@ -529,6 +573,10 @@ func (s *sseStream) Close() error {
 		return nil
 	}
 	s.closed = true
+	// A reply stopped halfway still cost what it had used.
+	if s.total != nil && s.hear != nil {
+		s.hear(s.model, *s.total)
+	}
 	s.cancel(nil)
 	return s.body.Close()
 }
