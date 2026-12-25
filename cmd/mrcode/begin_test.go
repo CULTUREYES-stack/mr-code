@@ -266,7 +266,7 @@ func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 		}
 	}
 	plan := m.proposePlanTool(func(int) {})
-	args := map[string]string{"plan": sampleDraft, "straight": "two small tasks", "unknown": "none", "undo": "undo the edit"}
+	args := map[string]any{"plan": sampleDraft, "straight": "two small tasks", "unknown": []string{}, "can_undo": true, "undo": "undo the edit"}
 	if got := callTool(t, plan, args); got.IsError {
 		t.Fatal(got.Content)
 	}
@@ -343,7 +343,7 @@ func TestMoreWorkOnTheSameProductNeedsNoNewStudy(t *testing.T) {
 // judged records the facts on a small new page, as Main does before a study.
 func judged(t *testing.T, m *model) {
 	t.Helper()
-	if got := callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"pages/days.html"}, "unknown": "none", "undo": "delete the page"}); got.IsError {
+	if got := callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"pages/days.html"}, "unknown": []string{}, "can_undo": true, "undo": "delete the page"}); got.IsError {
 		t.Fatal(got.Content)
 	}
 }

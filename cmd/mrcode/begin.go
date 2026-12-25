@@ -162,8 +162,7 @@ func (m *model) beginRule() string {
 		return "\n- When the goal is clear, send the plan with propose_plan, written in the format below. The owner can revise or approve it before work starts."
 	}
 	rule := "\n\nProject facts, read from the folder" +
-		"\n- The software read these files and gives no label. Decide the project kind from them and record it with set_project_kind." +
-		"\n- Kinds: " + strings.Join(projectKinds, ", ") + ". If there are no facts, take the kind from the owner's request; if that is not clear, ask them and do not guess." +
+		"\n- Decide the project kind from them, or with no facts from the owner's request, and record it with set_project_kind. If it is not clear, ask them." +
 		"\n- " + m.factsForPrompt() + "\n"
 	if m.projectKind() != "" {
 		rule += "- Kind already recorded: " + m.projectKind() + (func() string {
@@ -173,11 +172,10 @@ func (m *model) beginRule() string {
 			return ". It has no screens, so the design does not need the Screens heading; cover every command or page a person meets instead. The live test as a user stays."
 		})() + "\n"
 	} else {
-		rule += "- No kind recorded yet. Record it with set_project_kind before sending the study.\n"
+		rule += "- No kind recorded yet.\n"
 	}
 	rule += "\nHow new work starts" +
-		"\n- Understand, say it back, study, talk, map and design, and only then the plan." +
-		"\n- The owner approves the study and the design each in its own card.\n"
+		"\n- Understand, say it back, study, talk, map and design, each approved by the owner in its card, and only then the plan.\n"
 	if stage == "study" {
 		rule += "Nothing is agreed yet, so begin with the owner.\n" +
 			"1. Say back in plain words what you understood: what it is, who it is for and what must be true when it is done.\n" +
@@ -213,8 +211,8 @@ const fixWay = "\n\nA fix or an edit to what already works" +
 // card. spoken is how many times the owner has answered in this conversation.
 func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []agent.Tool {
 	about := map[string]string{
-		"study":  "Send the study for the owner to read and approve in its card: what they want, the people, their pains and how each is solved, similar products, what the services already give, and today's versions. Say back what you understood and hear the owner's answer first.",
-		"design": "Send the map and design for the owner to read and approve in its card: the people's way through, every screen with its states and words, languages, the look, what is behind it, how the owner will see it running, and the live test as a user that proves it is ready to publish. It comes after the approved study.",
+		"study":  "Send the study for the owner to approve in its card. Say back what you understood and hear their answer first.",
+		"design": "Send the map and design for the owner to approve in its card, after the approved study.",
 	}
 	var out []agent.Tool
 	for _, kind := range []string{"study", "design"} {
@@ -269,7 +267,7 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 	out = append(out, m.judgeChangeTool(), agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "set_project_kind",
-			Description: "Record what kind of project this is, decided from the facts read from the folder (or, in an empty folder, from the owner's request). Kinds: " + strings.Join(projectKinds, ", ") + ". The owner can correct it on the card.",
+			Description: "Record what kind of project this is, one of: " + strings.Join(projectKinds, ", ") + ".",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string"},"why":{"type":"string","description":"One sentence naming the facts it rests on"}},"required":["kind"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
@@ -389,7 +387,7 @@ const straightAction = "Skip the study"
 
 // wayToPlan reports why a plan cannot be sent yet, or "" when it can. straight
 // is the model's one-line reason for going without a study and a design.
-func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, body, size, facts string) (string, error) {
+func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, body string, judged changeSize) (string, error) {
 	if _, waiting := m.waitingBegin(); waiting {
 		return "the owner has not answered what you already sent them. End your reply and let them read it in its card", nil
 	}
@@ -411,7 +409,9 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 	if straight == "" {
 		return "the owner has not approved a " + m.beginStage() + " yet. Say back what you understood, study it and talk it through first (propose_study, then propose_design). Only a small change to something that exists, or the owner's own word to go straight to the plan, goes without: then say which in \"straight\"", nil
 	}
-	if size == smallChange {
+	// An edit whose facts are all known goes on; its card says who uses it,
+	// and offers the study.
+	if !judged.Study {
 		return "", nil
 	}
 	// A run without a screen has only the owner's standing yes to go on.
@@ -419,12 +419,12 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 		if m.decide(straightAction, "") == "allow" {
 			return "", nil
 		}
-		return "this change is " + size + ", and nobody is here to say it may go without a study:\n" + facts + "\nSend the study with propose_study, with your questions for the owner in it. It waits for them", nil
+		return "this change is " + judged.Size + ", and nobody is here to say it may go without a study:\n" + judged.Facts + "\nSend the study with propose_study, with your questions for the owner in it. It waits for them", nil
 	}
 	if m.project == nil || m.project.ApproveCommand == nil {
 		return "only the owner can skip the study, and there is no one to ask here", nil
 	}
-	ok, err := m.project.ApproveCommand(ctx, straightAction, "Mr. Code wants to go straight to a plan with "+tasksWord(len(plan.Tasks))+":\n"+straight+"\n\nThis change is "+size+":\n"+facts+"\n\nWithout a study and a design it builds from what you said so far. Nobody has looked at the people who will use it, at similar products or at the screens.")
+	ok, err := m.project.ApproveCommand(ctx, straightAction, "Mr. Code wants to go straight to a plan with "+tasksWord(len(plan.Tasks))+":\n"+straight+"\n\nThis change is "+judged.Size+":\n"+judged.Facts+"\n\nWithout a study and a design it builds from what you said so far. Nobody has looked at the people who will use it, at similar products or at the screens.")
 	if err != nil {
 		return "", err
 	}

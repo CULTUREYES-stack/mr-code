@@ -6,8 +6,10 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 )
 
 var (
@@ -27,7 +29,8 @@ type Uses struct {
 
 // UsedBy reads the project's files and reports which of them name the changed
 // ones: by path, by an import, by a name declared beside them, or by a type
-// called as its file. skip leaves files out as users.
+// called as its file. A changed file counts as a user of another one, so a
+// longer list never finds fewer. skip leaves files out as users.
 func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string) bool) (Uses, error) {
 	files, err := p.projectFiles(ctx, "")
 	if err != nil {
@@ -89,18 +92,12 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		}
 	}
 	users := map[string]map[string]bool{}
-	for user, text := range texts {
-		if err := ctx.Err(); err != nil {
-			return Uses{}, err
-		}
+	named := func(user, text string) map[string]bool {
+		targets := map[string]bool{}
 		link := func(target string) {
-			if target == user {
-				return
+			if target != user {
+				targets[target] = true
 			}
-			if users[target] == nil {
-				users[target] = map[string]bool{}
-			}
-			users[target][user] = true
 		}
 		dir, ext := path.Dir(user), path.Ext(user)
 		for _, token := range pathMark.FindAllString(text, -1) {
@@ -150,11 +147,35 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 				}
 			}
 		}
+		return targets
+	}
+	var reading sync.WaitGroup
+	var hold sync.Mutex
+	turns := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for user, text := range texts {
+		reading.Add(1)
+		turns <- struct{}{}
+		go func() {
+			defer func() { <-turns; reading.Done() }()
+			if ctx.Err() != nil {
+				return
+			}
+			targets := named(user, text)
+			hold.Lock()
+			defer hold.Unlock()
+			for target := range targets {
+				if users[target] == nil {
+					users[target] = map[string]bool{}
+				}
+				users[target][user] = true
+			}
+		}()
+	}
+	reading.Wait()
+	if err := ctx.Err(); err != nil {
+		return Uses{}, err
 	}
 	seen := map[string]bool{}
-	for _, f := range changed {
-		seen[f] = true
-	}
 	next := slices.Clone(changed)
 	for step := 0; len(next) > 0; step++ {
 		var found []string

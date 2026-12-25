@@ -19,17 +19,23 @@ func TestAChangeIsJudgedByFactsNotByItsTasks(t *testing.T) {
 	for n := 1; n <= 20; n++ {
 		twenty += task(n, "notes/alone.csv")
 	}
+	yes, no := true, false
 	for _, tc := range []struct {
-		name, tasks, unknown, undo, size string
-		facts                            []string
-		asks                             bool
+		name, tasks string
+		unknown     any
+		can         *bool
+		undo, size  string
+		facts       []string
+		asks        bool
 	}{
-		{"one line in shared data", task(1, "data/languages.json"), "none", "put the old line back", largeChange, []string{"2 other files use", "web/a.py", "web/b.py", "Can be undone"}, true},
-		{"a new page alone", task(1, "pages/about.html"), "none", "delete the page", newWork, []string{"Mostly new files: pages/about.html"}, true},
-		{"twenty small edits to a file nobody uses", twenty, "none", "undo the edits", smallChange, []string{"No other file was found", "not proof"}, false},
-		{"something not known", task(1, "notes/alone.csv"), "who reads the export", "undo the edit", largeChange, []string{"Not known yet, says Mr. Code: who reads the export"}, true},
-		{"cannot be undone", task(1, "notes/alone.csv"), "none", "No, the old rows are gone", largeChange, []string{"Cannot be undone, says Mr. Code"}, true},
-		{"not said", task(1, "notes/alone.csv"), "", "", largeChange, []string{"did not say what is still unknown", "did not say whether it can be undone"}, true},
+		{"one line in shared data", task(1, "data/languages.json"), []string{}, &yes, "put the old line back", largeChange, []string{"2 files name what changes", "web/a.py", "web/b.py", "Can be undone"}, false},
+		{"the same with its users in the plan", task(1, "data/languages.json, web"), []string{}, &yes, "put the old line back", largeChange, []string{"2 files name what changes"}, false},
+		{"a new page alone", task(1, "pages/about.html"), []string{}, &yes, "delete the page", newWork, []string{"Makes new files: pages/about.html"}, true},
+		{"twenty small edits to a file nobody uses", twenty, []string{}, &yes, "undo the edits", smallChange, []string{"No other file was found", "not proof"}, false},
+		{"something not known", task(1, "notes/alone.csv"), []string{"who reads the export"}, &yes, "undo the edit", largeChange, []string{"Not known yet, says Mr. Code: who reads the export"}, true},
+		{"not known, in one line", task(1, "notes/alone.csv"), "who reads the export", &yes, "undo the edit", largeChange, []string{"Not known yet"}, true},
+		{"cannot be undone, in any words", task(1, "notes/alone.csv"), []string{}, &no, "It drops the old rows", largeChange, []string{"Cannot be undone, says Mr. Code: It drops the old rows"}, true},
+		{"not said", task(1, "notes/alone.csv"), nil, nil, "It cannot be undone", largeChange, []string{"did not say what is still unknown", "did not say whether it can be undone"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, root := workerModel(t, "")
@@ -55,7 +61,7 @@ func TestAChangeIsJudgedByFactsNotByItsTasks(t *testing.T) {
 				}
 				return true, nil
 			}
-			args := map[string]string{"plan": fullPlan(tc.tasks), "straight": "a small edit", "unknown": tc.unknown, "undo": tc.undo}
+			args := map[string]any{"plan": fullPlan(tc.tasks), "straight": "a small edit", "unknown": tc.unknown, "can_undo": tc.can, "undo": tc.undo}
 			if got := callTool(t, m.proposePlanTool(func(int) {}), args); got.IsError {
 				t.Fatal(got.Content)
 			}
@@ -80,6 +86,40 @@ func TestAChangeIsJudgedByFactsNotByItsTasks(t *testing.T) {
 			if tc.asks && !strings.Contains(asked, tc.facts[0]) {
 				t.Fatalf("the question leaves out the facts: %s", asked)
 			}
+			if err := m.approveSpec(card.blueprint); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, record, open := m.openPlan(); !open || record.Size != tc.size || !strings.Contains(record.SizeFacts, tc.facts[0]) {
+				t.Fatalf("the approved plan lost why it is %s: %+v", tc.size, record)
+			}
 		})
+	}
+}
+
+// Naming more files never makes a change smaller.
+func TestALongerListIsNeverJudgedSmaller(t *testing.T) {
+	m, root := workerModel(t, "")
+	writeFiles(t, root, "alone.csv", "shared.json", "web/a.py")
+	if err := os.WriteFile(filepath.Join(root, "web", "a.py"), []byte("open('shared.json')\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	said := saidOfChange{Unknown: answers{}, CanUndo: &yes, Undo: "undo it"}
+	rank := map[string]int{smallChange: 0, newWork: 1, largeChange: 2}
+	all := []string{"alone.csv", "new.html", "shared.json", "web", "."}
+	for set := 1; set < 1<<len(all); set++ {
+		var areas []string
+		for i, area := range all {
+			if set&(1<<i) != 0 {
+				areas = append(areas, area)
+			}
+		}
+		was := m.judgeChange(context.Background(), areas, said)
+		for _, area := range all {
+			now := m.judgeChange(context.Background(), append(areas[:len(areas):len(areas)], area), said)
+			if rank[now.Size] < rank[was.Size] || was.Study && !now.Study {
+				t.Fatalf("%v is %s, and with %s it is %s", areas, was.Size, area, now.Size)
+			}
+		}
 	}
 }

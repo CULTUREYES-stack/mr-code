@@ -26,6 +26,9 @@ type planRecord struct {
 	Name     string `json:"name"`
 	Project  string `json:"project"`
 	Approved string `json:"approved"`
+	// Size is how big the change was judged, and SizeFacts why.
+	Size      string `json:"size,omitempty"`
+	SizeFacts string `json:"size_facts,omitempty"`
 	// Closed and Reason are set when the plan is filed.
 	Closed string `json:"closed,omitempty"`
 	Reason string `json:"reason,omitempty"`
@@ -81,6 +84,7 @@ func (m *model) lockPlan(blueprint []byte) (planRecord, error) {
 		}
 	}
 	record := planRecord{ID: plan.ID, Name: planName(string(blueprint), plan), Project: m.root, Approved: time.Now().UTC().Format(time.RFC3339)}
+	record.Size, record.SizeFacts, _ = strings.Cut(m.beginText("size"), "\n")
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return planRecord{}, err

@@ -238,7 +238,7 @@ func checkJourney(exe, parent string) (results []verifyResult) {
 		drafts, _ := filepath.Glob(filepath.Join(dir, "*.draft.md"))
 		_, err := os.Stat(file)
 		return len(drafts) == 1 && os.IsNotExist(err)
-	}, []string{callReply("propose_plan", map[string]string{"plan": plan, "straight": "a one-file check of Mr. Code itself", "unknown": "none", "undo": "delete the file"}), textReply("The plan is ready.")}, "run", "--trusted", "plan a file") {
+	}, []string{callReply("propose_plan", map[string]any{"plan": plan, "straight": "a one-file check of Mr. Code itself", "unknown": []string{}, "can_undo": true, "undo": "delete the file"}), textReply("The plan is ready.")}, "run", "--trusted", "plan a file") {
 		return results
 	}
 

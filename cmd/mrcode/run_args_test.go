@@ -552,12 +552,12 @@ func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 				case strings.Contains(body, "Look hardest where"):
 					return callsTool("s", "propose_study", frame{"text": sampleStudy})
 				case strings.Contains(body, "Project kind recorded"):
-					return callsTool("j", "judge_change", frame{"files": []string{tc.file}, "unknown": "none", "undo": "take it back"})
+					return callsTool("j", "judge_change", frame{"files": []string{tc.file}, "unknown": "none", "can_undo": true, "undo": "take it back"})
 				case strings.Contains(body, "nobody is here to say"):
 					refused = true
 					return callsTool("k", "set_project_kind", frame{"kind": "data", "why": "one text file"})
 				}
-				return callsTool("p", "propose_plan", frame{"plan": plan(tc.file), "straight": "a small change", "unknown": "none", "undo": "take it back"})
+				return callsTool("p", "propose_plan", frame{"plan": plan(tc.file), "straight": "a small change", "unknown": "none", "can_undo": true, "undo": "take it back"})
 			})
 			args := []string{"run", "change it"}
 			if tc.trusted {

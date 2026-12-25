@@ -53,3 +53,29 @@ func TestUsedByFindsWhoNamesAFile(t *testing.T) {
 		})
 	}
 }
+
+// A text too large to open is told as not read; a picture is not a text.
+func TestUsedByTellsWhatItCouldNotRead(t *testing.T) {
+	root := t.TempDir()
+	was := Limits.FileKB
+	Limits.FileKB = 1
+	defer func() { Limits.FileKB = was }()
+	for name, text := range map[string]string{"a.csv": "1\n", "big.py": strings.Repeat("x = 1\n", 400), "photo.png": strings.Repeat("\x00\x01", 1000)} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := NewProject(root, func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.UsedBy(context.Background(), []string{"a.csv"}, func(string) bool { return false })
+	if err != nil || !slices.Equal(got.Unread, []string{"big.py"}) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	if _, err := p.UsedBy(ctx, []string{"a.csv"}, func(string) bool { return false }); err == nil {
+		t.Fatal("a reading that was stopped looks finished")
+	}
+}

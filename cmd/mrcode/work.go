@@ -110,12 +110,15 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 		ToolSpec: provider.ToolSpec{
 			Name:        "propose_plan",
 			Description: "Send a plan (or a revised plan) for the owner to review and approve in the plan card. Write it in the plan format from the instructions.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"plan":{"type":"string","description":"The whole plan, in the plan format"},"why":{"type":"string","description":"For a plan that changes an earlier one: at most two plain lines for the owner, why it changed and what is different for them"},"straight":{"type":"string","description":"Only for a plan sent without an approved study and design: one plain line saying which it is, a small change to something that exists, or the owner told you to go straight to the plan"},"unknown":{"type":"string","description":"What you still do not know that could change this plan, or none"},"undo":{"type":"string","description":"How this is undone if it is wrong, or no and why it cannot be"}},"required":["plan","unknown","undo"]}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"plan":{"type":"string","description":"The whole plan, in the plan format"},"why":{"type":"string","description":"For a changed plan: at most two plain lines for the owner, why, and what is different for them"},"straight":{"type":"string","description":"Only without an approved study and design: one plain line, which it is: a small change to something that exists, or the owner told you to go straight to the plan"},` + saidFields + `},"required":["plan","unknown","can_undo","undo"]}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
-			var args struct{ Plan, Why, Straight, Unknown, Undo string }
+			var args struct {
+				Plan, Why, Straight string
+				saidOfChange
+			}
 			if err := json.Unmarshal(raw, &args); err != nil {
-				return agent.ToolResult{Content: "Send the plan as {\"plan\": \"...\"}.", IsError: true}, nil
+				return agent.ToolResult{Content: "Send the plan as {\"plan\": \"...\", \"unknown\": [], \"can_undo\": true, \"undo\": \"...\"}.", IsError: true}, nil
 			}
 			body, tasks, err := m.proposedBlueprint(args.Plan, true)
 			if err != nil {
@@ -131,8 +134,8 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				}
 			}
 			unstudied := m.beginStage() != ""
-			size, facts := m.changeSize(ctx, planAreas(spec.Parse(body)), args.Unknown, args.Undo)
-			if fault, err := m.wayToPlan(ctx, strings.TrimSpace(args.Straight), spec.Parse(body), body, size, facts); err != nil {
+			judged := m.judgeChange(ctx, planAreas(spec.Parse(body)), args.saidOfChange)
+			if fault, err := m.wayToPlan(ctx, strings.TrimSpace(args.Straight), spec.Parse(body), body, judged); err != nil {
 				return agent.ToolResult{}, err
 			} else if fault != "" {
 				return agent.ToolResult{Content: "The plan was not saved: " + fault + ".", IsError: true}, nil
@@ -160,7 +163,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
-			if err := writeState(m.sizePath(), []byte(size+"\n"+facts), false); err != nil {
+			if err := writeState(m.sizePath(), []byte(judged.Size+"\n"+judged.Facts), false); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
 			if err := writeState(m.whyPath(), []byte(strings.TrimSpace(args.Why)), false); err != nil {

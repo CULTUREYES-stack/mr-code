@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -21,19 +23,55 @@ const (
 	largeChange = "large"
 )
 
-// changeSize judges a change to these files or folders and returns the word
-// with the facts behind it, one to a line. What could not be found out never
-// makes a change small.
-func (m *model) changeSize(ctx context.Context, areas []string, unknown, undo string) (string, string) {
+// readUsesFor is how long the project is read for who uses a change.
+const readUsesFor = 20 * time.Second
+
+// answers is a list a model may also send as one line.
+type answers []string
+
+func (a *answers) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return nil // not said
+	}
+	var one string
+	if json.Unmarshal(data, &one) == nil {
+		*a = answers{one}
+		return nil
+	}
+	return json.Unmarshal(data, (*[]string)(a))
+}
+
+// saidOfChange is what only the model can say of a change; nil is not said.
+type saidOfChange struct {
+	Unknown answers `json:"unknown"`
+	CanUndo *bool   `json:"can_undo"`
+	Undo    string  `json:"undo"`
+}
+
+const saidFields = `"unknown":{"type":"array","items":{"type":"string"},"description":"What you still do not know that could change this; empty if nothing"},"can_undo":{"type":"boolean","description":"All of it, data included, can be put back"},"undo":{"type":"string","description":"How, or why not"}`
+
+// changeSize is the judgement of one change: the word, the facts behind it,
+// one to a line, and whether they call for a study. Who uses a change makes it
+// large; what is new, unknown or cannot be undone is what has to be studied.
+type changeSize struct {
+	Size, Facts string
+	Study       bool
+}
+
+// judgeChange judges a change to these files or folders. What could not be
+// found out never makes it small, and a longer list never makes it smaller.
+func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChange) changeSize {
 	var why, facts []string
 	var changed, made []string
+	study := func(line string) { why = append(why, line) }
+	uses := ""
 	if len(areas) == 0 || slices.Contains(areas, "") {
-		why = append(why, "Not every file it changes is named, so what it reaches is not known.")
+		study("Not every file it changes is named, so what it reaches is not known.")
 	}
 	if m.project == nil {
-		why = append(why, "The project could not be read.")
+		study("The project could not be read.")
 	} else if files, err := m.project.Files(ctx); err != nil {
-		why = append(why, "The project could not be read: "+err.Error())
+		study("The project could not be read: " + err.Error())
 	} else {
 		for _, area := range areas {
 			if area == "" {
@@ -52,65 +90,76 @@ func (m *model) changeSize(ctx context.Context, areas []string, unknown, undo st
 				made = append(made, area)
 			}
 		}
-		uses, err := m.project.UsedBy(ctx, changed, testFile)
+		reading, stop := context.WithTimeout(ctx, readUsesFor)
+		found, err := m.project.UsedBy(reading, changed, testFile)
+		stop()
 		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			study("The project is too large to read for who uses this, so that is not known.")
 		case err != nil:
-			why = append(why, "Who uses these files could not be read: "+err.Error())
-		case len(uses.Direct) > 0:
-			line := fmt.Sprintf("%s: %s", usersWord(len(uses.Direct)), someOf(uses.Direct))
-			if len(uses.Further) > 0 {
-				line += fmt.Sprintf(", and %d more through them", len(uses.Further))
+			study("Who uses these files could not be read: " + err.Error())
+		case len(found.Direct) > 0:
+			uses = usersWord(len(found.Direct)) + ": " + someOf(found.Direct)
+			if len(found.Further) > 0 {
+				uses += fmt.Sprintf(", and %d more through them", len(found.Further))
 			}
-			why = append(why, line+".")
+			uses += "."
 		case len(changed) > 0:
 			facts = append(facts, "No other file was found that uses what changes. It is searched by name, so that is not proof.")
 		}
-		if len(uses.Unread) > 0 {
-			why = append(why, "Too large to read for who uses this: "+someOf(uses.Unread)+".")
+		if len(found.Unread) > 0 {
+			study("Too large to read for who uses this: " + someOf(found.Unread) + ".")
 		}
 	}
-	// The model's own two answers, marked as its own.
-	switch said := strings.Join(strings.Fields(unknown), " "); {
-	case said == "":
-		why = append(why, "Mr. Code did not say what is still unknown.")
-	case !saysNothing(said):
-		why = append(why, "Not known yet, says Mr. Code: "+said)
+	// The model's own answers, marked as its own.
+	if said.Unknown == nil {
+		study("Mr. Code did not say what is still unknown.")
 	}
-	said := strings.Join(strings.Fields(undo), " ")
-	first := strings.ToLower(strings.Trim(strings.SplitN(said+" ", " ", 2)[0], ".,:;"))
+	for _, unknown := range said.Unknown {
+		if unknown = strings.Join(strings.Fields(unknown), " "); !saysNothing(unknown) {
+			study("Not known yet, says Mr. Code: " + unknown)
+		}
+	}
+	undo := strings.Join(strings.Fields(said.Undo), " ")
 	switch {
-	case said == "":
-		why = append(why, "Mr. Code did not say whether it can be undone.")
-	case first == "no" || first == "not" || first == "cannot":
-		why = append(why, "Cannot be undone, says Mr. Code: "+said)
+	case said.CanUndo == nil:
+		study("Mr. Code did not say whether it can be undone.")
+	case !*said.CanUndo:
+		study("Cannot be undone, says Mr. Code: " + undo)
 	default:
-		facts = append(facts, "Can be undone, says Mr. Code: "+said)
+		facts = append(facts, strings.TrimSuffix("Can be undone, says Mr. Code: "+undo, ": "))
 	}
-	word := smallChange
-	if len(made) > len(changed) {
-		word = newWork
-		facts = append([]string{"Mostly new files: " + someOf(made) + "."}, facts...)
+	judged := changeSize{Size: smallChange, Study: len(why)+len(made) > 0}
+	if len(made) > 0 {
+		judged.Size = newWork
+		facts = append([]string{"Makes new files: " + someOf(made) + "."}, facts...)
 	}
-	if len(why) > 0 {
-		word = largeChange
+	if uses != "" {
+		facts = append([]string{uses}, facts...)
 	}
-	return word, strings.Join(append(why, facts...), "\n")
+	if len(why) > 0 || uses != "" {
+		judged.Size = largeChange
+	}
+	judged.Facts = strings.Join(append(why, facts...), "\n")
+	return judged
 }
 
 // saysNothing reports an answer that there is nothing unknown.
 func saysNothing(said string) bool {
 	switch strings.ToLower(strings.Trim(said, ".-— ")) {
-	case "none", "nothing", "no", "n/a", "nothing unknown", "no unknowns":
+	case "", "none", "nothing", "no", "n/a", "nothing unknown", "no unknowns":
 		return true
 	}
 	return false
 }
 
+// usersWord counts the files that name a change. A build file may name only
+// its folder.
 func usersWord(n int) string {
 	if n == 1 {
-		return "1 other file uses what changes"
+		return "1 file names what changes, or its folder"
 	}
-	return fmt.Sprintf("%d other files use what changes", n)
+	return fmt.Sprintf("%d files name what changes, or its folder", n)
 }
 
 // someOf names the first few files of a list.
@@ -143,25 +192,25 @@ func (m *model) judgeChangeTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "judge_change",
-			Description: "Before the study: name what this work would change, and Mr. Code reads the project for who depends on it and says how big the change is, with the facts. The owner sees them on the card.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"files":{"type":"array","items":{"type":"string"},"description":"Every file or folder it would change or make"},"unknown":{"type":"string","description":"What you still do not know that could change this work, or none"},"undo":{"type":"string","description":"How this is undone if it is wrong, or no and why it cannot be"}},"required":["files","unknown","undo"],"additionalProperties":false}`),
+			Description: "Before the study: name what the work would change. Mr. Code reads the project for who uses it and gives the facts, which the owner also sees.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"files":{"type":"array","items":{"type":"string"},"description":"Files or folders it changes or makes"},` + saidFields + `},"required":["files","unknown","can_undo","undo"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {
-				Files         []string
-				Unknown, Undo string
+				Files answers
+				saidOfChange
 			}
 			if err := json.Unmarshal(raw, &args); err != nil {
-				return agent.ToolResult{Content: "Send {\"files\": [\"...\"], \"unknown\": \"...\", \"undo\": \"...\"}.", IsError: true}, nil
+				return agent.ToolResult{Content: "Send {\"files\": [\"...\"], \"unknown\": [], \"can_undo\": true, \"undo\": \"...\"}.", IsError: true}, nil
 			}
 			if m.launch {
 				return agent.ToolResult{Content: "No project is open. Open the folder the work will be made in with open_project first.", IsError: true}, nil
 			}
-			size, facts := m.changeSize(ctx, args.Files, args.Unknown, args.Undo)
-			if err := writeState(m.sizePath(), []byte(size+"\n"+facts), false); err != nil {
+			judged := m.judgeChange(ctx, args.Files, args.saidOfChange)
+			if err := writeState(m.sizePath(), []byte(judged.Size+"\n"+judged.Facts), false); err != nil {
 				return agent.ToolResult{Content: "Not saved: " + err.Error(), IsError: true}, nil
 			}
-			return agent.ToolResult{Content: "This change is " + size + ".\n" + facts + "\nLook hardest where these facts point. Judge it again when they change."}, nil
+			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + "\nLook hardest where these facts point. Judge it again when they change."}, nil
 		},
 	}
 }
