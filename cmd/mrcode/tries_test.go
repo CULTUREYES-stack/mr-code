@@ -157,7 +157,7 @@ func TestThePlanStaysOpenUntilAnAdvisorReadIt(t *testing.T) {
 	if closed || !strings.Contains(why, "no advisor could read the finished work: advisor (") || !strings.Contains(strings.Join(*said, "\n"), "was not read by advisor") {
 		t.Fatalf("closed %t, %q, said %q", closed, why, *said)
 	}
-	closed, why, p := workToTheEnd(t, m, reads("a.txt"), says("The word is there; nobody tried it in Arabic."), held, says("It is finished."))
+	closed, why, p := workToTheEnd(t, m, reads("a.txt"), says("The word is there.\nNOTHING OPEN"), held, says("It is finished."))
 	if !closed || p.i != 4 {
 		t.Fatalf("closed %t, %q after %d replies", closed, why, p.i)
 	}
@@ -301,5 +301,35 @@ func TestEveryRequirementIsTried(t *testing.T) {
 	}
 	if closed, why, _ := workToTheEnd(t, m, try("r2", "git grep --no-index -q -v hello a.txt"), says("Done.")); !closed {
 		t.Fatal(why)
+	}
+}
+
+// What an advisor leaves open is answered with a try that held, or the plan
+// stays open and names it.
+func TestAnAdvisorsOpenPointNeedsProof(t *testing.T) {
+	held := tryCall("The word is missing.", "git grep --no-index -q corrected a.txt")
+	answer := func(command string) []provider.Event {
+		args, _ := json.Marshal(map[string]string{"mistake": "It ends without a line end.", "requirement": "A1", "command": command})
+		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "answer", Name: tryTool, Arguments: args}}}}
+	}
+	done := says("It is finished.")
+	for name, c := range map[string]struct {
+		replies [][]provider.Event
+		closed  bool
+	}{
+		"ignored":  {[][]provider.Event{held, done, done, done}, false},
+		"broke":    {[][]provider.Event{held, answer("git grep --no-index -q marhaba a.txt"), done, done, done}, false},
+		"answered": {[][]provider.Event{held, answer("git grep --no-index -q ted a.txt"), done}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _, _ := noteDone(t)
+			m.judgeModels = []string{"advisor"}
+			m.reviewTools, _ = agent.NewToolRegistry(m.project.Tools()...)
+			reading := [][]provider.Event{reads("a.txt"), says("The word is there."), says("- **OPEN:** a.txt may end without a line end.\nSuggestion: a title.")}
+			closed, why, _ := workToTheEnd(t, m, append(reading, c.replies...)...)
+			if closed != c.closed || !closed && !strings.Contains(why, "line end") {
+				t.Fatalf("closed %t, %q", closed, why)
+			}
+		})
 	}
 }

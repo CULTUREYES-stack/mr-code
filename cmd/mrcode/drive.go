@@ -983,6 +983,12 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	}
 	if len(review) > 0 {
 		note += "\n\nWhat the advisors said about the whole finished work\n- Verify what they say before you repeat it.\n\n" + string(review)
+		if ids, points := m.advisorPoints(plan.ID); len(ids) > 0 {
+			note += "\n\nWhat they left open\n- Answer each with proof: a try_to_break with its number as the requirement that looks for exactly what it says, or the mending plan. Where an advisor is wrong, that try shows it."
+			for _, id := range ids {
+				note += "\n- " + id + ": " + points[id]
+			}
+		}
 	}
 	return note + "\n\nTry to break it, before you report" +
 		"\n- A passing check shows only what it looks for. Run try_to_break at least once for each requirement of the plan, for every way it can still be wrong that no check covers: what the owner said must never happen, wrong or empty input, the second use, and what the advisors say nobody tried." +

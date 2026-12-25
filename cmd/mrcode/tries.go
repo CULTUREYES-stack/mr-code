@@ -49,7 +49,7 @@ func (m *model) readTries(planID string) []breakTry {
 }
 
 func (m *model) tryToBreakTool() agent.Tool {
-	return orchestraTool(tryTool, "Once every check has passed, try to show that the finished work is still wrong.\n- mistake: the one way it could be wrong, in plain words the owner reads.\n- requirement: the one this try goes against, such as R2. Every requirement of the plan needs a try of its own that held.\n- command: looks for that mistake and exits with an error when it is there, or when the work is not there at all. Leave the project's files as they are: try in a copy under the temp folder. Never a task's own check: that one passed already.\n- The same mistake tried again replaces the earlier try.", []string{"mistake", "requirement", "command"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	return orchestraTool(tryTool, "Once every check has passed, try to show that the finished work is still wrong.\n- mistake: the one way it could be wrong, in plain words the owner reads.\n- requirement: the one this try goes against, such as R2, or the advisors' open point it answers, such as A1. Each needs a try of its own that held.\n- command: looks for that mistake and exits with an error when it is there, or when the work is not there at all. Leave the project's files as they are: try in a copy under the temp folder. Never a task's own check: that one passed already.\n- The same mistake tried again replaces the earlier try.", []string{"mistake", "requirement", "command"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		refuse := func(why string) (agent.ToolResult, error) { return agent.ToolResult{Content: why, IsError: true}, nil }
 		var args struct{ Mistake, Requirement, Command string }
 		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Mistake) == "" || strings.TrimSpace(args.Command) == "" {
@@ -184,7 +184,36 @@ func (m *model) triesGap(ctx context.Context, planID string) string {
 	if left := slices.DeleteFunc(m.requirements(), func(id string) bool { return held[id] }); len(left) > 0 {
 		return "nobody has tried to break " + strings.Join(left, ", ")
 	}
+	ids, points := m.advisorPoints(planID)
+	if left := slices.DeleteFunc(ids, func(id string) bool { return held[id] }); len(left) > 0 {
+		for i, id := range left {
+			left[i] = id + " (" + points[id] + ")"
+		}
+		return "what the advisors left open has no proof yet: " + strings.Join(left, "; ")
+	}
 	return ""
+}
+
+// openLine is one thing an advisor found missing, wrong or untested. The first
+// line of an answer has the advisor's name before it.
+var openLine = regexp.MustCompile(`(?im)^(?:\S+: )?[\s>*_#\d.)-]*OPEN:[\s*_]*(\S.*)$`)
+
+func openPoints(review string) (points []string) {
+	for _, found := range openLine.FindAllStringSubmatch(review, -1) {
+		points = append(points, strings.TrimSpace(found[1]))
+	}
+	return points
+}
+
+// advisorPoints are what the advisors left open on the finished work, by id.
+func (m *model) advisorPoints(planID string) (ids []string, points map[string]string) {
+	review, _ := os.ReadFile(filepath.Join(m.stateDir, "jobs", planID, "review"))
+	points = map[string]string{}
+	for i, point := range openPoints(string(review)) {
+		id := fmt.Sprintf("A%d", i+1)
+		ids, points[id] = append(ids, id), point
+	}
+	return ids, points
 }
 
 // requirements are the ids of what the open plan has to make true.
@@ -207,11 +236,13 @@ func (m *model) triedFor(plan spec.Spec, named, command string) (against, refuse
 			return "", "That is task " + task.ID + "'s own check, and it passed already. A try looks for what no check covers."
 		}
 	}
+	against = strings.ToUpper(strings.TrimSpace(named))
 	ids := m.requirements()
-	if len(ids) == 0 {
+	points, _ := m.advisorPoints(plan.ID)
+	if len(ids) == 0 && !slices.Contains(points, against) {
 		return "", ""
 	}
-	against = strings.ToUpper(strings.TrimSpace(named))
+	ids = append(ids, points...)
 	if against == "" && len(ids) == 1 {
 		against = ids[0]
 	}

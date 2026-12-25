@@ -686,10 +686,11 @@ func wholeReview(what, body, words string) string {
 			"\n- When something must never happen or never be shown, say whether a check looks for it everywhere it could end up, everything that is built or shipped included, with an example the code was not written around."
 	}
 	return question + "The checks all passed. Compare the finished work with what the owner asked for, and with the approved study, design and plan." +
-		"\n- Read the files and say what is missing, what is wrong, and which ways it could still be wrong that no check would catch and nobody has tried. Name only what is real, each with the file or screen, in two groups." +
+		"\n- Read the files. Write each thing that is missing, wrong or not tested as one line of its own that begins with OPEN: and names the file or screen. The work stays open until every such line is answered with proof, so write only what is real." +
 		"\n- First, everything the owner asked for or the approved plan holds that is missing or different in the files, however small, its exact words and texts included: quote the plan's words beside what the file has, and do not take a passing test for it, since a test can be written to match the code." +
-		"\n- Then, shortly, suggested fixes for what is not in the plan, what would stop, mislead or cost someone using it first." +
-		"\n- When the first group is empty, say so in one sentence."
+		"\n- Then the inputs, files and states the request allows and this project does not hold now: one line for each that could give a wrong result and that no check covers." +
+		"\n- Last, shortly and without OPEN:, suggested fixes for what is not in the plan, what would stop, mislead or cost someone using it first." +
+		"\n- With nothing open, write NOTHING OPEN."
 }
 
 // ownerWords are the owner's own messages so far, the newest kept whole first.
@@ -724,6 +725,17 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 				"\n- Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts." +
 				"\n- Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed." +
 				"\n- When you would change nothing, say so in one sentence and name the biggest risk left."}
+		if mustOpen {
+			reminded := false
+			advisor.CheckResponse = func(reply string) error {
+				if reminded || len(openPoints(reply)) > 0 || strings.Contains(strings.ToUpper(reply), "NOTHING OPEN") {
+					return nil
+				}
+				// One reminder; then its words go to Main as they are.
+				reminded = true
+				return errors.New("write what is open as lines that begin with OPEN:, or NOTHING OPEN")
+			}
+		}
 		observeOrchestraAgent(advisor, main, label, fmt.Sprintf("%s%d-", prefix, i+1))
 		team.Judges = append(team.Judges, advisor)
 	}
