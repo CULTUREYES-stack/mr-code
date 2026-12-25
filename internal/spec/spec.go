@@ -13,17 +13,18 @@ import (
 
 // Task is one unit of work that can be approved, started and closed.
 type Task struct {
-	ID       string   // "1.1"
-	Name     string   // "Read tasks with wires and scopes"
-	Serves   []string // requirements this task is for
-	Needs    []string // tasks that must be proven before this one starts
-	Touches  []string // areas this task may change
-	Scope    string   // a note on what to get right here
-	Check    string   // the command that proves it
-	Judge    string   // a check written in words: the owner judges it
-	AsUser   string   // the live test: the way a person goes through the finished product
-	Unproved bool     // a decision that cannot become a command
-	Done     bool     // its box is ticked: written as finished already
+	ID         string   // "1.1"
+	Name       string   // "Read tasks with wires and scopes"
+	Serves     []string // requirements this task is for
+	Obligation string   `json:"-"` // exact requirement text and criteria for proof reuse
+	Needs      []string // tasks that must be proven before this one starts
+	Touches    []string // areas this task may change
+	Scope      string   // a note on what to get right here
+	Check      string   // the command that proves it
+	Judge      string   // a check written in words: the owner judges it
+	AsUser     string   // the live test: the way a person goes through the finished product
+	Unproved   bool     // a decision that cannot become a command
+	Done       bool     // its box is ticked: written as finished already
 }
 
 // Spec is the whole locked blueprint.
@@ -233,8 +234,15 @@ func Parse(text string) Spec {
 	}
 	flush()
 
+	requirements := ReadBlueprint(text).Requirements
 	for i := range s.Tasks {
-		s.Tasks[i].Unproved = s.Tasks[i].Check == ""
+		task := &s.Tasks[i]
+		task.Unproved = task.Check == ""
+		for _, r := range requirements {
+			if slices.Contains(task.Serves, r.ID) {
+				task.Obligation += fmt.Sprintf("%q:%q:%q;", r.ID, r.Text, r.Criteria)
+			}
+		}
 	}
 	return s
 }

@@ -83,6 +83,11 @@ func sideBySide(plan spec.Spec, board taskBoard, ids []string) string {
 		if !slices.Contains(board.Ready, id) {
 			return "task " + id + " is not open with its upstream tasks done"
 		}
+		for _, need := range plan.Standing(id) {
+			if !slices.ContainsFunc(board.Rows, func(r taskRow) bool { return r.ID == need && r.Passed }) {
+				return "task " + id + " waits for upstream task " + need
+			}
+		}
 		t, _ := plan.Task(id)
 		if t.AsUser != "" || t.Unproved || strings.TrimSpace(t.Check) == "" {
 			return "task " + id + " is checked alone"

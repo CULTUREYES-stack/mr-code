@@ -288,53 +288,18 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				// The owner checking for themselves never spends a try.
 				run.By = "owner"
 			}
-			if run.Workspace == "" {
-				// A failed check is recorded with the files it ran on, so it
-				// is not run again on the same files.
-				run.Workspace = checkBefore
+			if err := m.assessCheck(ctx, plan, task, result, checkBefore, after, true, true); err != nil {
+				return err
 			}
 			if run.Status == "passed" {
-				still, err := stillOutside(ctx, after)
-				switch {
-				case err != nil || len(still) > 0:
-					run.Status = "unverified"
-					result.IsError = true
-					result.Content += "\nThis check does not prove the task while files outside it are changed: " + strings.Join(still, ", ") + "."
-				case checkBefore == "" || run.Workspace == "" || checkBefore != run.Workspace:
-					run.Status = "unverified"
-					result.IsError = true
-					result.Content += "\nThis check did not prove the task because the project changed while it ran, or its state could not be verified. Inspect the changes and rerun the check on stable files."
-				case !tools.IsOwnerCommand(ctx) && m.workMissing(ctx, plan, task) != "":
-					run.Status = unprovenStatus
-					result.IsError = true
-					result.Content += "\n" + m.workMissing(ctx, plan, task)
-				default:
-					// The Coder's own run is not the sign-off, so it asks the
-					// owner nothing; Main's check after it does.
-					finding := ""
-					if own, _ := ctx.Value(coderRunKey{}).(bool); !own {
-						var err error
-						if finding, err = m.watchTests(ctx, plan, task, true); err != nil {
-							return err
-						}
-					}
-					if finding != "" {
-						run.Status = "unverified"
-						result.IsError = true
-						result.Content += "\n" + finding
-						break
-					}
-					run.ProofVersion = currentProofVersion
-					if report, err := m.checkNeighbours(ctx, plan, task); err != nil {
-						return err
-					} else {
-						result.Content += report
-						if own, _ := ctx.Value(coderRunKey{}).(bool); !own {
-							// The Coder's own run is not the sign-off: Main's is.
-							result.Content += m.commitTask(ctx, plan, task, reopened)
-							m.tipLater("proven")
-						}
-					}
+				report, err := m.checkNeighbours(ctx, plan, task)
+				if err != nil {
+					return err
+				}
+				result.Content += report
+				if own, _ := ctx.Value(coderRunKey{}).(bool); !own {
+					result.Content += m.commitTask(ctx, plan, task, reopened)
+					m.tipLater("proven")
 				}
 			}
 		}
@@ -376,11 +341,16 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		return fmt.Sprintf("Mr. Code ran task %s's check: %s.\n%s", task.ID, verdict, tail(output, checkOutputKB<<10)), false, nil
 	}
 	work.Closing = func(ctx context.Context) string { return m.closing(ctx, plan) }
-	m.mustTry = work.Tools != nil && work.Tools.Lookup(tryTool) != nil
+	m.mustTry = m.mustTry || work.Tools != nil && work.Tools.Lookup(tryTool) != nil
 	reminded := 0
 	work.Report = func(ctx context.Context) string {
-		gap := m.triesGap(ctx, plan.ID)
-		if gap == "" || m.revisedPlanWaits() || reminded == 2 {
+		// A reminder can ask only for an action this turn can take. The
+		// board still refuses closure if a comparison is unavailable.
+		if work.Tools == nil || work.Tools.Lookup(tryTool) == nil || m.revisedPlanWaits() || reminded == 2 {
+			return ""
+		}
+		gap, _ := m.reviewEvidence(plan, m.project.Workspace(ctx))
+		if gap == "" {
 			return ""
 		}
 		reminded++
@@ -666,6 +636,49 @@ func (m *model) stillOutside(ctx context.Context, planID string, sums map[string
 	return still, nil
 }
 
+// assessCheck is the single acceptance path for a direct command, a delegated
+// check, a neighbour and the final run. A Coder's observation is not sign-off.
+func (m *model) assessCheck(ctx context.Context, plan spec.Spec, task spec.Task, result *agent.ToolResult, before string, after map[string]string, first, ask bool) error {
+	run := result.Execution
+	if run.Status != "passed" {
+		if run.Workspace == "" {
+			run.Workspace = before
+		}
+		return nil
+	}
+	still, err := m.stillOutside(ctx, plan.ID, after)
+	if err != nil {
+		return err
+	}
+	reason, status := "", "unverified"
+	switch {
+	case result.IsError || !completedCheck(run):
+		reason = "The check has no clean exit record."
+	case len(still) > 0:
+		reason = "This check does not prove the task while files outside it are changed: " + strings.Join(still, ", ") + "."
+	case before == "" || run.Workspace != before:
+		reason = "This check did not prove the task because the project changed while it ran, or its state could not be verified. Inspect the changes and rerun the check on stable files."
+	case first && !tools.IsOwnerCommand(ctx):
+		reason = m.workMissing(ctx, plan, task)
+		if reason != "" {
+			status = unprovenStatus
+		}
+	}
+	if own, _ := ctx.Value(coderRunKey{}).(bool); !own && reason == "" {
+		if reason, err = m.watchTests(ctx, plan, task, ask); err != nil {
+			return err
+		}
+	}
+	if reason != "" {
+		run.Status = status
+		result.IsError = true
+		result.Content += "\n" + reason
+	} else {
+		run.ProofVersion = currentProofVersion
+	}
+	return nil
+}
+
 // checkTask runs a task's exact check the way a proof is earned: on stable
 // files, with nothing outside a task left changed, and leaves its receipt.
 // The owner approved the check with the plan; their deny rules still apply.
@@ -695,37 +708,13 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 		return false, m.project.Hide(result.Content), nil
 	}
 	run.Plan, run.Task, run.By = plan.ID, t.ID, by
-	if run.Workspace == "" {
-		run.Workspace = before
+	last, ran, err := m.lastCheck(plan.ID, t.ID)
+	if err != nil {
+		return false, "", err
 	}
-	if run.Status == "passed" {
-		// Whoever runs it, a check proves a task the first time only with the
-		// task's work there.
-		last, ran, _ := m.lastCheck(plan.ID, t.ID)
-		first := by == "mrcode" || !ran || last.Status != "passed"
-		still, err := m.stillOutside(ctx, plan.ID, nil)
-		switch {
-		case err != nil || len(still) > 0:
-			run.Status = "unverified"
-			result.Content += "\nFiles outside the tasks are still changed: " + strings.Join(still, ", ") + "."
-		case before == "" || run.Workspace != before:
-			run.Status = "unverified"
-			result.Content += "\nThe files changed while the check ran."
-		case first && m.workMissing(ctx, plan, t) != "":
-			run.Status = unprovenStatus
-			result.Content += "\n" + m.workMissing(ctx, plan, t)
-		default:
-			finding, err := m.watchTests(ctx, plan, t, by == "mrcode")
-			if err != nil {
-				return false, "", err
-			}
-			if finding != "" {
-				run.Status = "unverified"
-				result.Content += "\n" + finding
-			} else {
-				run.ProofVersion = currentProofVersion
-			}
-		}
+	first := by == "mrcode" || !ran || last.Status != "passed" || last.ProofVersion != currentProofVersion
+	if err := m.assessCheck(ctx, plan, t, &result, before, nil, first, by == "mrcode"); err != nil {
+		return false, "", err
 	}
 	if err := m.recordExecution(*run); err != nil {
 		return false, "", err
@@ -887,16 +876,19 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 	if ctx.Err() != nil {
 		return "", j.roadLabel()
 	}
-	if now := m.readSpec(); now.ID == j.ID {
-		j.Spec = now
+	now := m.readSpec()
+	if now.ID == "" || now.ID != j.ID {
+		*runErr = errors.Join(*runErr, errors.New("the approved plan changed before closing; resume the current plan"))
+		return "", j.roadLabel()
 	}
+	j.Spec = now
 	board, err := m.evaluateSpec(ctx, j.Spec)
 	if err != nil {
 		*runErr = errors.Join(*runErr, fmt.Errorf("could not check project proof: %w", err))
 		return "", j.roadLabel()
 	}
 	if !board.Pending && !turn.NeedsOwner && !m.revisedPlanWaits() {
-		if gap := m.notLookedAt(ctx, j.ID); gap != "" {
+		if gap := board.Open; gap != "" {
 			j.step, j.board = "close", board
 			*runErr = errors.Join(*runErr, fmt.Errorf("%w: %s", errNotLookedAt, gap), m.saveJobStep(j))
 			return board.Summary(), j.roadLabel()
@@ -924,7 +916,7 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 			j.step = "build"
 		}
 		*runErr = errors.Join(*runErr, errRevisedPlan)
-	case !board.Pending && turn.NeedsOwner:
+	case !board.Pending && (turn.NeedsOwner || *runErr != nil || turn.Paused):
 		// Paused before the report, such as by a spending limit, or the end
 		// asks the owner something, such as whether to ship it: the plan
 		// stays open, and /work goes on after their answer.
@@ -966,7 +958,11 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	if kept, _ := os.ReadFile(filepath.Join(dir, "notes")); len(kept) > 0 {
 		note += "\n\nNotes kept for the end:\n" + string(kept)
 	}
-	reviewed := filepath.Join(dir, "review")
+	workspace := m.project.Workspace(ctx)
+	if workspace == "" {
+		return ""
+	}
+	reviewed := m.reviewPath(plan.ID, workspace)
 	review, _ := os.ReadFile(reviewed)
 	if ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading); ok && len(review) == 0 {
 		text, _, _, _ := m.openPlan()
@@ -979,12 +975,15 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		if len(reading.Unread) > 0 {
 			m.say("The finished work was not read by " + strings.Join(reading.Unread, "; ") + ".")
 		}
-		if reading.Read == 0 {
+		if reading.Read == 0 || len(reading.Unread) > 0 || workspace != m.project.Workspace(ctx) {
 			// The plan stays open: see notLookedAt.
 			return ""
 		}
 		review = []byte(reading.Said)
-		_ = writeState(reviewed, review, false)
+		if err := writeState(reviewed, review, false); err != nil {
+			m.say("Could not save the final review: " + err.Error())
+			return ""
+		}
 	}
 	if len(review) > 0 {
 		note += "\n\nWhat the advisors said about the whole finished work\n- Verify what they say before you repeat it.\n\n" + string(review)

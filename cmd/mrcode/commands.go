@@ -1635,6 +1635,10 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 		m.addBlock("notice", "Plan", "Not every check has passed yet: "+board.Summary()+"\nUse /work to continue, or /unlock to file the plan unfinished.")
 		return m, nil
 	}
+	if board.Open != "" {
+		m.addBlock("notice", "Plan", "Still unverified: "+board.Open+". Use /work to continue, or /unlock to file unfinished.")
+		return m, nil
+	}
 	if err := m.closePlan("closed by the owner after judging"); err != nil {
 		m.addBlock("notice", "Plan", err.Error())
 		return m, nil

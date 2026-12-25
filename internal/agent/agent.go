@@ -132,6 +132,7 @@ func modelContextError(err error) bool {
 }
 
 type ToolResult struct {
+	ReadFile  bool // a real file was opened, not a missing-path suggestion or a directory listing
 	Content   string
 	IsError   bool
 	Execution *provider.Execution

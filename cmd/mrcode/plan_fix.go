@@ -208,19 +208,16 @@ func (m *model) carryProof(old, plan spec.Spec) {
 		addSpend(to, spent-readSpend(to))
 	}
 	for _, task := range plan.Tasks {
-		for _, was := range old.Tasks {
-			if !staysFinished(task, was) {
-				continue
-			}
-			run, ran, err := m.lastCheck(old.ID, was.ID)
-			if err != nil || !ran || run.Status != "passed" || run.ProofVersion != currentProofVersion {
-				continue
-			}
-			run.Plan, run.Task = plan.ID, task.ID
-			if err := m.recordExecution(run); err != nil {
-				logEvent("plan", "proof not carried", err)
-			}
-			break
+		if !revisionKeeps(old, plan, task) {
+			continue
+		}
+		run, ran, err := m.lastCheck(old.ID, task.ID)
+		if err != nil || !ran || run.Status != "passed" || run.ProofVersion != currentProofVersion || run.ExitCode == nil || *run.ExitCode != 0 {
+			continue
+		}
+		run.Plan = plan.ID
+		if err := m.recordExecution(run); err != nil {
+			logEvent("plan", "proof not carried", err)
 		}
 	}
 	if notes, err := os.ReadFile(filepath.Join(m.stateDir, "jobs", old.ID, "notes")); err == nil {
@@ -232,11 +229,23 @@ func (m *model) carryProof(old, plan spec.Spec) {
 // its check and its words are as they were. A task with a new scope or a new
 // file is work to do again, whatever its box says.
 func staysFinished(task, was spec.Task) bool {
-	if task.Check == "" || task.Check != was.Check {
+	if task.ID != was.ID || task.Check == "" || task.Check != was.Check || task.Obligation != was.Obligation || task.AsUser != was.AsUser || !sameFiles(task.Needs, was.Needs) || !sameFiles(task.Serves, was.Serves) {
 		return false
 	}
 	gained := slices.ContainsFunc(task.Touches, func(path string) bool { return !slices.Contains(was.Touches, path) })
 	return sameTask(task, was) || task.Done && task.ID == was.ID && !gained && sameWords(task.Scope, was.Scope)
+}
+
+// The approval card and the evidence transfer use the same transitive boundary.
+func revisionKeeps(old, plan spec.Spec, task spec.Task) bool {
+	for _, id := range append(plan.Standing(task.ID), task.ID) {
+		was, found := old.Task(id)
+		current, ok := plan.Task(id)
+		if !ok || !found || !staysFinished(current, was) {
+			return false
+		}
+	}
+	return true
 }
 
 // sameWords compares two texts by their words alone.
@@ -251,7 +260,7 @@ func sameWords(a, b string) bool {
 // did not finish as they stand, with what is different.
 func (m *model) tickedWrongly(old, plan spec.Spec) map[string]string {
 	wrong := map[string]string{}
-	if old.ID == "" || old.ID == plan.ID {
+	if old.ID == plan.ID {
 		return wrong
 	}
 	for _, task := range plan.Tasks {
@@ -259,15 +268,17 @@ func (m *model) tickedWrongly(old, plan spec.Spec) map[string]string {
 			continue
 		}
 		was, found := old.Task(task.ID)
+		if old.ID == "" || !found {
+			wrong[task.ID] = "there is no approved earlier task with this number"
+			continue
+		}
 		run, ran, _ := m.lastCheck(old.ID, was.ID)
 		switch {
-		case !found:
-			wrong[task.ID] = "the open plan has no task of that number"
 		case was.Check != task.Check:
 			wrong[task.ID] = "its check is not the one it passed"
-		case !staysFinished(task, was):
+		case !revisionKeeps(old, plan, task):
 			wrong[task.ID] = "its scope or its files are not the ones it was built to"
-		case !was.Done && (!ran || run.Status != "passed"):
+		case !ran || !completedCheck(&run) || run.Status != "passed" || run.ProofVersion != currentProofVersion:
 			wrong[task.ID] = "its check has not passed"
 		}
 	}
@@ -311,9 +322,9 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 		switch {
 		case !found:
 			added = append(added, task.ID)
-		case built[task.ID] && staysFinished(task, was):
+		case built[task.ID] && revisionKeeps(old, plan, task):
 			kept = append(kept, task.ID)
-		case !sameTask(task, was):
+		case !sameTask(task, was) || !revisionKeeps(old, plan, task):
 			changed = append(changed, task.ID)
 		}
 	}

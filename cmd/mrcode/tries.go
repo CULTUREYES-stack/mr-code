@@ -55,7 +55,11 @@ func (m *model) tryToBreakTool() agent.Tool {
 		var args struct{ Mistake, Requirement, Command, Objection string }
 		err := json.Unmarshal(raw, &args)
 		plan := m.readSpec()
-		point, theirs := m.advisorTest(plan.ID, args.Requirement)
+		var point advisorPoint
+		var theirs bool
+		if advisorID.MatchString(strings.ToUpper(strings.TrimSpace(args.Requirement))) {
+			point, theirs = m.advisorTest(plan.ID, m.project.Workspace(ctx), args.Requirement)
+		}
 		if err != nil || !theirs && (strings.TrimSpace(args.Mistake) == "" || strings.TrimSpace(args.Command) == "") {
 			return refuse("Send the mistake to look for and the command that finds it.")
 		}
@@ -86,13 +90,7 @@ func (m *model) tryToBreakTool() agent.Tool {
 		if strings.TrimSpace(args.Command) == "" {
 			return refuse(putBack)
 		}
-		against, refused := "", ""
-		if !theirs {
-			against, refused = m.triedFor(plan, args.Requirement, args.Command)
-		}
-		if refused != "" {
-			return refuse(refused)
-		}
+		against := args.Requirement
 		return m.runTry(ctx, plan, breakTry{What: strings.Join(strings.Fields(m.project.Hide(args.Mistake)), " "), For: against}, args.Command, left)
 	})
 }
@@ -109,6 +107,16 @@ func (m *model) runTry(ctx context.Context, plan spec.Spec, try breakTry, comman
 		return agent.ToolResult{}, err
 	}
 	try.Command, try.Workspace = m.project.Hide(command), m.project.Workspace(ctx)
+	if try.Workspace == "" {
+		return refuse("The current files could not be identified. No try was run.")
+	}
+	if len(left) == 0 {
+		id, why := m.triedFor(plan, try.For, command, try.Workspace)
+		if why != "" {
+			return refuse(why)
+		}
+		try.For = id
+	}
 	result, runErr := m.project.RunCommand(tools.ProofCommand(ctx), command, 0)
 	if ctx.Err() != nil {
 		return result, ctx.Err()
@@ -138,8 +146,7 @@ func (m *model) runTry(ctx context.Context, plan spec.Spec, try breakTry, comman
 		return result, nil
 	}
 	run := result.Execution
-	ran := run != nil && run.ExitCode != nil && (run.Status == "passed" || run.Status == "failed") && *run.ExitCode >= 0 && *run.ExitCode != 126 && *run.ExitCode != 127
-	if !ran {
+	if !completedCheck(run) {
 		result.IsError = true
 		result.Content += "\nThis command did not run to its end, so nothing was tried."
 		return result, nil
@@ -149,7 +156,7 @@ func (m *model) runTry(ctx context.Context, plan spec.Spec, try breakTry, comman
 		return refuse("Nothing was tried: this command also passes in an empty folder, so it cannot tell a right work from a wrong one. Make it read or run the finished work, and fail when that is not there.")
 	}
 	tries := append(slices.DeleteFunc(m.readTries(plan.ID), func(t breakTry) bool {
-		return t.What == try.What && (t.For == try.For || !advisorID.MatchString(try.For))
+		return t.What == try.What && t.For == try.For && t.Workspace == try.Workspace
 	}), try)
 	data, err := json.Marshal(tries)
 	if err != nil {
@@ -185,51 +192,13 @@ func (m *model) looksAtNothing(ctx context.Context, command string) bool {
 	return result.Execution != nil && result.Execution.Status == "passed"
 }
 
-// triesGap says what the tries to break the finished work still lack.
-func (m *model) triesGap(ctx context.Context, planID string) string {
-	if !m.mustTry || m.project == nil {
-		return ""
+// An absent, interrupted or unlaunchable command is not a negative result.
+func completedCheck(run *provider.Execution) bool {
+	if run == nil || run.ExitCode == nil {
+		return false
 	}
-	now, made, held := m.project.Workspace(ctx), 0, map[string]bool{}
-	var broke []string
-	points := m.advisorPoints(planID)
-	for _, try := range m.readTries(planID) {
-		i := slices.IndexFunc(points, func(p advisorPoint) bool { return p.ID == try.For })
-		switch {
-		case try.Workspace != now:
-		case advisorID.MatchString(try.For) && (i < 0 || !m.ranAs(try, points[i])):
-			// Dropped, or its test has been rewritten since.
-		case try.Held:
-			made++
-			held[try.For] = true
-			if i >= 0 {
-				for _, id := range requirementIn.FindAllString(points[i].Text, -1) {
-					held[id] = true
-				}
-			}
-		default:
-			broke = append(broke, try.What)
-		}
-	}
-	switch {
-	case len(broke) > 0:
-		return "a try to break it did: " + strings.Join(broke, "; ")
-	case made == 0:
-		return "nobody has tried to break it"
-	}
-	if left := slices.DeleteFunc(m.requirements(), func(id string) bool { return held[id] }); len(left) > 0 {
-		return "nobody has tried to break " + strings.Join(left, ", ")
-	}
-	var left []string
-	for _, point := range points {
-		if !held[point.ID] {
-			left = append(left, point.ID+" ("+point.Text+")")
-		}
-	}
-	if len(left) > 0 {
-		return "the advisors' tests have not all held: " + strings.Join(left, "; ")
-	}
-	return ""
+	code := *run.ExitCode
+	return run.Status == "passed" && code == 0 || run.Status == "failed" && code > 0 && code != 126 && code != 127
 }
 
 // requirements are the ids of what the open plan has to make true.
@@ -242,30 +211,38 @@ func (m *model) requirements() []string {
 	return ids
 }
 
-// requirementLines say, for each requirement, what shows it is true on the
-// files as they are now, and what is still missing.
-func (m *model) requirementLines(ctx context.Context, plan spec.Spec) string {
+// Read the same evidence once for the board, the closing report and the stop decision.
+func (m *model) reviewEvidence(plan spec.Spec, now string) (gap, details string) {
 	text, _, _, _ := m.openPlan()
-	now, tried := m.project.Workspace(ctx), map[string][]string{}
-	points := m.advisorPoints(plan.ID)
+	tried, held := map[string][]string{}, map[string]bool{}
+	var broke, missing, open []string
+	points := m.advisorPoints(plan.ID, now)
 	for _, try := range m.readTries(plan.ID) {
-		i := slices.IndexFunc(points, func(p advisorPoint) bool { return p.ID == try.For })
-		if try.Workspace != now || advisorID.MatchString(try.For) && (i < 0 || !m.ranAs(try, points[i])) {
+		if try.Workspace != now || now == "" {
 			continue
 		}
-		said := "held: "
+		i := slices.IndexFunc(points, func(p advisorPoint) bool { return p.ID == try.For })
+		if advisorID.MatchString(try.For) && (i < 0 || !m.ranAs(try, points[i])) {
+			continue
+		}
+		verdict := "held"
 		if !try.Held {
-			said = "broke: "
+			verdict = "broke"
+			broke = append(broke, try.What)
+		} else {
+			held[try.For] = true
 		}
 		if i >= 0 {
-			for _, id := range requirementIn.FindAllString(try.What, -1) {
-				tried[id] = append(tried[id], said+try.For+", an advisor's test")
+			for _, id := range requirementIn.FindAllString(points[i].Text, -1) {
+				tried[id] = append(tried[id], verdict+": "+try.For+", an advisor's test")
+				if try.Held {
+					held[id] = true
+				}
 			}
-			said = strings.TrimSuffix(said, ": ")
-			tried[try.For] = append(tried[try.For], said)
-			continue
+			tried[try.For] = append(tried[try.For], verdict)
+		} else {
+			tried[try.For] = append(tried[try.For], verdict+": "+try.What)
 		}
-		tried[try.For] = append(tried[try.For], said+try.What)
 	}
 	var out strings.Builder
 	line := func(id, what string, shown []string) {
@@ -275,13 +252,16 @@ func (m *model) requirementLines(ctx context.Context, plan spec.Spec) string {
 		fmt.Fprintf(&out, "%s %s · %s\n", id, what, strings.Join(append(shown, tried[id]...), " · "))
 	}
 	for _, r := range spec.ReadBlueprint(text).Requirements {
+		if !held[r.ID] {
+			missing = append(missing, r.ID)
+		}
 		var shown []string
 		for _, task := range plan.Tasks {
 			switch {
 			case !slices.Contains(task.Serves, r.ID):
 			case task.Unproved:
 				shown = append(shown, "task "+task.ID+": you judge")
-			case m.failedWithoutWork(plan.ID, task):
+			case m.failedWithoutWork(plan.ID, task, now):
 				shown = append(shown, "task "+task.ID+"'s check passed")
 			default:
 				shown = append(shown, "task "+task.ID+"'s check passed, never seen to fail without the work")
@@ -291,26 +271,60 @@ func (m *model) requirementLines(ctx context.Context, plan spec.Spec) string {
 	}
 	for _, point := range points {
 		line(point.ID, point.Text, nil)
+		if !held[point.ID] {
+			open = append(open, point.ID+" ("+point.Text+")")
+		}
 	}
-	return out.String()
+	details = out.String()
+	for _, task := range plan.Tasks {
+		if !redFirstApplies(task) {
+			continue
+		}
+		var start filesAtStart
+		data, err := os.ReadFile(m.filesAtStartPath(plan.ID, task.ID))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		} // older plans predate start records
+		if err != nil || json.Unmarshal(data, &start) != nil || start.Late || start.Kept == "" {
+			return "task " + task.ID + ": its command passed but its baseline is unavailable; keep the plan open for an independent comparison", details
+		}
+	}
+	if len(m.judgeModels) > 0 {
+		if review, _ := os.ReadFile(m.reviewPath(plan.ID, now)); len(review) == 0 {
+			if unread, _ := os.ReadFile(filepath.Join(m.stateDir, "jobs", plan.ID, "unread")); len(unread) > 0 {
+				return fmt.Sprintf("no advisor could read the finished work: %s. %s asks them again; /team changes or removes one", strings.ReplaceAll(string(unread), "\n", "; "), m.goesOnWith()), details
+			}
+			return "the advisors have not reviewed these files; " + m.goesOnWith() + " asks them", details
+		}
+	}
+	if !m.mustTry {
+		return "", details
+	}
+	switch {
+	case len(broke) > 0:
+		gap = "a try to break it did: " + strings.Join(broke, "; ")
+	case len(held) == 0:
+		gap = "nobody has tried to break it"
+	case len(missing) > 0:
+		gap = "nobody has tried to break " + strings.Join(missing, ", ")
+	case len(open) > 0:
+		gap = "the advisors' tests have not all held: " + strings.Join(open, "; ")
+	}
+	if gap != "" {
+		gap += ". " + m.goesOnWith() + " goes on from there"
+	}
+	return gap, details
 }
 
-// failedWithoutWork reports a check seen to fail while its task's work was not
-// there: before it was built, or in a copy with it taken away.
-func (m *model) failedWithoutWork(planID string, task spec.Task) bool {
-	runs, _ := m.taskReceipts(planID, task.ID)
-	if slices.ContainsFunc(runs, func(run provider.Execution) bool {
-		return strings.TrimSpace(run.Command) == strings.TrimSpace(task.Check) && (run.Status == "failed" || run.Status == unprovenStatus)
-	}) {
-		return true
-	}
+// A prior unrelated failure is not evidence that removing this work mattered.
+func (m *model) failedWithoutWork(planID string, task spec.Task, workspace string) bool {
 	var last withoutWork
 	data, err := os.ReadFile(m.withoutWorkPath(planID, task.ID))
-	return err == nil && json.Unmarshal(data, &last) == nil && last.Check == task.Check && !last.Passes
+	return err == nil && json.Unmarshal(data, &last) == nil && last.Workspace == workspace && len(last.Joined) == 0 && last.Baseline != "" && last.Check == task.Check && last.ExitCode != nil && *last.ExitCode > 0 && !last.Passes
 }
 
 // triedFor says which requirement a try goes against, or why it is no try.
-func (m *model) triedFor(plan spec.Spec, named, command string) (against, refused string) {
+func (m *model) triedFor(plan spec.Spec, named, command, workspace string) (against, refused string) {
 	same := func(a, b string) bool {
 		return strings.Join(strings.Fields(a), " ") == strings.Join(strings.Fields(b), " ")
 	}
@@ -321,22 +335,26 @@ func (m *model) triedFor(plan spec.Spec, named, command string) (against, refuse
 	}
 	against = strings.ToUpper(strings.TrimSpace(named))
 	ids := m.requirements()
-	for _, point := range m.advisorPoints(plan.ID) {
+	n := len(ids)
+	for _, point := range m.advisorPoints(plan.ID, workspace) {
 		ids = append(ids, point.ID)
 	}
-	if len(ids) == 0 || len(m.requirements()) == 0 && !slices.Contains(ids, against) {
-		return "", ""
-	}
-	if against == "" && len(ids) == 1 {
+	if n == 0 && !slices.Contains(ids, against) {
+		against = ""
+	} else if against == "" && n == 1 {
 		against = ids[0]
 	}
-	if !slices.Contains(ids, against) {
+	if (n > 0 || against != "") && !slices.Contains(ids, against) {
 		return "", "Name the requirement this try goes against: " + strings.Join(ids, ", ") + "."
 	}
 	for _, try := range m.readTries(plan.ID) {
-		if try.For != against && same(try.Command, m.project.Hide(command)) {
-			return "", "The same command was tried for " + try.For + ". What could still be wrong with " + against + " needs a try of its own."
+		if try.Workspace != workspace || !same(try.Command, m.project.Hide(command)) {
+			continue
 		}
+		if try.For == against {
+			return "", "This command was already tried on these files. Use a different observation or mend the work."
+		}
+		return "", "The same command was tried for " + try.For + ". What could still be wrong with " + against + " needs a try of its own."
 	}
 	return against, ""
 }
@@ -347,20 +365,4 @@ func (m *model) goesOnWith() string {
 		return "running it again with -c"
 	}
 	return "/work"
-}
-
-// notLookedAt says why a plan whose checks all pass is not proven yet: the
-// advisors the owner set have not read it, or nobody tried to break it.
-func (m *model) notLookedAt(ctx context.Context, planID string) string {
-	again := m.goesOnWith()
-	dir := filepath.Join(m.stateDir, "jobs", planID)
-	if review, _ := os.ReadFile(filepath.Join(dir, "review")); len(review) == 0 && len(m.judgeModels) > 0 {
-		if unread, _ := os.ReadFile(filepath.Join(dir, "unread")); len(unread) > 0 {
-			return fmt.Sprintf("no advisor could read the finished work: %s. %s asks them again; /team changes or removes one", strings.ReplaceAll(string(unread), "\n", "; "), again)
-		}
-	}
-	if gap := m.triesGap(ctx, planID); gap != "" {
-		return gap + ". " + again + " goes on from there"
-	}
-	return ""
 }

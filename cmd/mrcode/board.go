@@ -273,8 +273,10 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		board.Next = strings.TrimSpace(task.ID + " " + task.Name)
 		board.Reopened = reopened[task.ID]
 	}
+	var evidence string
 	if finalHolds {
-		if board.Open = m.notLookedAt(ctx, s.ID); board.Open == "" {
+		board.Open, evidence = m.reviewEvidence(s, board.WorkspaceID)
+		if board.Open == "" {
 			board.Proven = checked
 		}
 	}
@@ -301,8 +303,9 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		board.Rows = append(board.Rows, row)
 		board.Details += rowLine(row) + "\n"
 	}
-	if finalHolds {
-		board.Details += m.requirementLines(ctx, s)
+	board.Details += evidence
+	if board.Open != "" {
+		board.Details += "Still open: " + board.Open + "\n"
 	}
 	return board, nil
 }

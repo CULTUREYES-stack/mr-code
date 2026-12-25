@@ -353,11 +353,20 @@ func BlockedCommand(root, command string) (string, bool) { return commandSecretR
 // ProtectedName reports a file no tool opens, by its name.
 func ProtectedName(path string) bool { return isSecret(path) }
 
+// A bracket-only capture in a regular-expression literal is not a path glob.
+// Discard only that capture from the filename check, never a whole script,
+// command, glob operand or literal name. The executed command is unchanged.
+var patternLiteral = regexp.MustCompile(`\.(?:match(?:All)?|search|replace(?:All)?|split)\(\s*/(?:\\.|[^/\r\n\\])+/[dgimsuvy]*\s*[,)]`)
+var classCapture = regexp.MustCompile(`\((?:\[(?:[a-zA-Z0-9_\^-]|\\[a-zA-Z\]])+\])+[*+?]\??\)`)
+
 // commandSecretRef reports whether a shell command references a protected file.
 // It tokenizes on whitespace/shell operators and checks each token as a path.
 // Best-effort: the sandbox is the real boundary; this catches direct references.
 func commandSecretRef(root, command string) (string, bool) {
 	seps := " \t\n|&;()<>"
+	if strings.Contains(command, "[") && strings.Contains(command, "/") {
+		command = patternLiteral.ReplaceAllStringFunc(command, func(literal string) string { return classCapture.ReplaceAllLiteralString(literal, "()") })
+	}
 	fields := strings.FieldsFunc(withoutNamesOnly(root, command), func(r rune) bool { return strings.ContainsRune(seps, r) })
 	moves := slices.Contains(fields, "cd") || slices.Contains(fields, "pushd")
 	for _, f := range fields {
@@ -508,6 +517,7 @@ func (p *Project) read(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if errors.Is(err, fs.ErrNotExist) {
 		return agent.ToolResult{Content: p.missingPath(a.Path)}, nil
 	}
+	result.ReadFile = err == nil && !result.IsError
 	return result, err
 }
 

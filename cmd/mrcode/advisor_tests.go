@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,23 +64,24 @@ func bare(command string) string {
 	return strings.TrimSpace(command)
 }
 
-func (m *model) answersPath(planID string) string {
-	return filepath.Join(m.stateDir, "jobs", planID, "advisor-tests.json")
+// Bind the review and its amendments to the work and team that produced it.
+func (m *model) reviewPath(planID, workspace string) string {
+	return filepath.Join(m.stateDir, "jobs", planID, fmt.Sprintf("review-%x", sha256.Sum256([]byte(workspace+"\x00"+strings.Join(m.judgeModels, "\x00")))))
 }
 
-func (m *model) readAnswers(planID string) map[string]pointAnswer {
+func readAnswers(path string) map[string]pointAnswer {
 	answers := map[string]pointAnswer{}
-	if data, err := os.ReadFile(m.answersPath(planID)); err == nil && json.Unmarshal(data, &answers) != nil {
+	if data, err := os.ReadFile(path); err == nil && (json.Unmarshal(data, &answers) != nil || answers == nil) {
 		logEvent("advisors", "their answers on the tests cannot be read", nil)
+		return map[string]pointAnswer{}
 	}
 	return answers
 }
 
-// advisorPoints are the advisors' tests of the finished work, as their
-// authors last left them.
-func (m *model) advisorPoints(planID string) []advisorPoint {
-	review, _ := os.ReadFile(filepath.Join(m.stateDir, "jobs", planID, "review"))
-	answers := m.readAnswers(planID)
+func (m *model) advisorPoints(planID, workspace string) []advisorPoint {
+	path := m.reviewPath(planID, workspace)
+	review, _ := os.ReadFile(path)
+	answers := readAnswers(path + ".answers")
 	points := openPoints(string(review), m.judgeModels)
 	for i := range points {
 		if test := answers[points[i].ID].Test; test != "" {
@@ -91,8 +93,8 @@ func (m *model) advisorPoints(planID string) []advisorPoint {
 
 // advisorTest finds the test a try names. One whose author the owner took off
 // the team is nobody's: Main tries it with a command of its own.
-func (m *model) advisorTest(planID, named string) (advisorPoint, bool) {
-	points := m.advisorPoints(planID)
+func (m *model) advisorTest(planID, workspace, named string) (advisorPoint, bool) {
+	points := m.advisorPoints(planID, workspace)
 	i := slices.IndexFunc(points, func(p advisorPoint) bool { return strings.EqualFold(p.ID, strings.TrimSpace(named)) })
 	if i < 0 || points[i].Author == "" {
 		return advisorPoint{}, false
@@ -132,7 +134,7 @@ func (m *model) runAdvisorTests(ctx context.Context, plan spec.Spec) string {
 	}
 	var out strings.Builder
 	now, tries := m.project.Workspace(ctx), m.readTries(plan.ID)
-	for _, point := range m.advisorPoints(plan.ID) {
+	for _, point := range m.advisorPoints(plan.ID, now) {
 		if point.Author == "" {
 			fmt.Fprintf(&out, "\n- %s: %s: not run, its author is unknown; try it with a command of your own", point.ID, point.Text)
 			continue
@@ -165,7 +167,9 @@ type authorKey struct{}
 // objectTo puts Main's objection to the test's author, whose answer stands.
 func (m *model) objectTo(ctx context.Context, plan spec.Spec, point advisorPoint, objection string) (agent.ToolResult, error) {
 	refuse := func(why string) (agent.ToolResult, error) { return agent.ToolResult{Content: why, IsError: true}, nil }
-	answers, now := m.readAnswers(plan.ID), m.project.Workspace(ctx)
+	now := m.project.Workspace(ctx)
+	path := m.reviewPath(plan.ID, now) + ".answers"
+	answers := readAnswers(path)
 	if point.Test != "" && answers[point.ID].Kept == now {
 		return refuse(point.Author + " already answered: the test for " + point.ID + " stands on these files. Mend the work with a plan.")
 	}
@@ -211,7 +215,7 @@ func (m *model) objectTo(ctx context.Context, plan spec.Spec, point advisorPoint
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
-	if err := writeState(m.answersPath(plan.ID), data, false); err != nil {
+	if err := writeState(path, data, false); err != nil {
 		return agent.ToolResult{}, err
 	}
 	m.say("Main objected to an advisor's test: " + point.Text + " " + point.Author + " answered, and it " + said + ".")

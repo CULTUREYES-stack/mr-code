@@ -675,7 +675,7 @@ const askedLine = "The question to answer:\n"
 
 // lacksOnFinished holds a reading of the finished work to its tests.
 func (m *model) lacksOnFinished(what string) func(string) error {
-	if what != finishedWork {
+	if what != finishedWork || !m.mustTry {
 		return nil
 	}
 	required := m.requirements()
@@ -729,7 +729,7 @@ func ownerWords(history []provider.Message, text string) string {
 // consult asks the named models at once, each read-only and on its own, and
 // returns every answer, a failed one included.
 func (m *model) consult(ctx context.Context, main *agent.Agent, label string, ids []string, question, prefix string, mustOpen bool, lacks func(string) error, emitRole func(role, model, kind, text string)) agent.Reading {
-	team := agent.Team{MustOpen: mustOpen, OnJudgeEvent: func(event agent.JudgeEvent) {
+	team := agent.Team{MustOpen: mustOpen, Validate: lacks, OnJudgeEvent: func(event agent.JudgeEvent) {
 		emitRole(label, event.Model, event.Kind, event.Text)
 	}}
 	for i, id := range ids {
@@ -744,7 +744,7 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 				if reminded {
 					return nil
 				}
-				// One reminder; then its words go to Main as they are.
+				// One reminder; Consult rejects a second incomplete reading.
 				err := lacks(reply)
 				reminded = err != nil
 				return err

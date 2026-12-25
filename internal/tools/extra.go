@@ -306,6 +306,7 @@ func (p *Project) batchReadTool() agent.Tool {
 			}
 			var result strings.Builder
 			var pictures []string
+			read := false
 			for _, path := range a.Paths {
 				if err := ctx.Err(); err != nil {
 					return agent.ToolResult{}, err
@@ -319,9 +320,10 @@ func (p *Project) batchReadTool() agent.Tool {
 					continue
 				}
 				fmt.Fprintf(&result, "--- %s ---\n%s\n", path, file.Content)
+				read = read || file.ReadFile
 				pictures = append(pictures, file.Images...)
 			}
-			return agent.ToolResult{Content: result.String(), Images: pictures}, nil
+			return agent.ToolResult{Content: result.String(), Images: pictures, ReadFile: read}, nil
 		},
 	}
 }
