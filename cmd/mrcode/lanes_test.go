@@ -17,6 +17,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // laneBlueprint is one task: the Coder writes corrected to a.txt, the check
@@ -1310,5 +1311,201 @@ func TestGoOnKeepsOpenPlan(t *testing.T) {
 		if text == "" || strings.Contains(text, "Leave its work until the owner approves") == fromWork {
 			t.Fatalf("fromWork=%v: Main was told:\n%s", fromWork, text)
 		}
+	}
+}
+
+// typeKeys presses what the owner types on an open card, one key at a time.
+func typeKeys(m *model, text string) {
+	for _, r := range text {
+		key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}
+		if r == ' ' {
+			key.Type = tea.KeySpace
+		}
+		m.Update(key)
+	}
+}
+
+// openCard shows a permission card the owner has had time to see.
+func openCard(m *model, card approvalMsg) chan bool {
+	card.answer = make(chan bool, 1)
+	m.Update(card)
+	m.pending.opened = time.Now().Add(-time.Second)
+	return card.answer
+}
+
+// TestLaneCardWordsTouchOnce: a card takes the answer and the owner's words
+// together, and Main gets those words once.
+func TestLaneCardWordsTouchOnce(t *testing.T) {
+	enter, esc := tea.KeyMsg{Type: tea.KeyEnter}, tea.KeyMsg{Type: tea.KeyEsc}
+	step := approvalMsg{prompt: "run command\nCommand: go test ./...", tool: "run command", rule: "go test commands", rules: []string{"go test"}}
+	busy := func() *model {
+		m := laneTestModel(t)
+		m.width, m.height = 100, 40
+		m.busy, m.steer, m.approvalQueue = true, make(chan string, 4), make(chan approvalMsg, 1)
+		m.input.SetValue("half a message")
+		return m
+	}
+	passed := func(m *model, want ...string) {
+		t.Helper()
+		var got []string
+		for len(m.steer) > 0 {
+			got = append(got, <-m.steer)
+		}
+		if strings.Join(got, "|") != strings.Join(want, "|") || len(m.waiting) != len(want) || len(m.queued) != 0 {
+			t.Fatalf("Main got %q (waiting %q, queued %q), want %q", got, m.waiting, m.queued, want)
+		}
+	}
+
+	// Words that begin with a card's own keys are still words.
+	for _, c := range []struct {
+		moves int
+		want  bool
+	}{{0, true}, {1, true}, {3, false}} {
+		m := busy()
+		answer := openCard(m, step)
+		typeKeys(m, " yes and use 2 colours")
+		if view := ansi.Strip(m.approvalView(100)); !strings.Contains(view, "yes and use 2 colours") {
+			t.Fatalf("the card does not show the words:\n%s", view)
+		}
+		for range c.moves {
+			m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		}
+		if len(answer) != 0 || m.pending == nil {
+			t.Fatal("the card was answered while the owner was still writing")
+		}
+		m.Update(enter)
+		if got := <-answer; got != c.want || m.pending != nil {
+			t.Fatalf("after %d moves the answer is %v, want %v", c.moves, got, c.want)
+		}
+		passed(m, "yes and use 2 colours")
+		if m.input.Value() != "half a message" {
+			t.Fatalf("the owner's half-written message became %q", m.input.Value())
+		}
+	}
+
+	// With nothing written, the card's own keys answer it as before.
+	for key, want := range map[string]bool{"y": true, "n": false, "1": true} {
+		m := busy()
+		answer := openCard(m, step)
+		m.Update(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")})
+		m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+		typeKeys(m, key)
+		if got := <-answer; got != want {
+			t.Fatalf("%s answered %v", key, got)
+		}
+		passed(m)
+	}
+
+	// Esc stops, and what was written is not lost.
+	m := busy()
+	answer := openCard(m, step)
+	typeKeys(m, " wait")
+	m.Update(esc)
+	if <-answer {
+		t.Fatal("Esc approved the step")
+	}
+	passed(m)
+	if m.input.Value() != "half a message\nwait" {
+		t.Fatalf("the box holds %q", m.input.Value())
+	}
+
+	// A key card takes the key and nothing else.
+	m = busy()
+	reply := make(chan string, 1)
+	m.Update(approvalMsg{prompt: "It signs in.", secret: "API_KEY", reply: reply})
+	m.pending.opened = time.Now().Add(-time.Second)
+	typeKeys(m, " k-1")
+	m.Update(enter)
+	if got := <-reply; strings.TrimSpace(got) != "k-1" {
+		t.Fatalf("the key given is %q", got)
+	}
+	passed(m)
+
+	// The plan card: started with words, talked about with words, and Esc.
+	plan := func() *model {
+		m := laneTestModel(t)
+		m.width, m.height, m.launch = 100, 40, false
+		withModel(t, m)
+		draftFor(t, m, sampleDraft)
+		card, err := m.buildSpecCard()
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.specCard, m.draftReady, m.specReview = &card, true, true
+		m.specSelfOpened = time.Now().Add(-time.Second)
+		typeKeys(m, " yes, days in blue")
+		if !m.planReviewOpen() || !strings.Contains(ansi.Strip(strings.Join(m.specCardView(*m.specCard, 100), "\n")), "yes, days in blue") {
+			t.Fatal("the plan card closed, or does not show the words")
+		}
+		return m
+	}
+	m = plan()
+	m.Update(enter)
+	if m.specCard != nil || !m.working {
+		t.Fatal("the plan did not start")
+	}
+	passed(m, "yes, days in blue")
+
+	m = plan()
+	for i, choice := range m.planChoices() {
+		if choice == "talk" {
+			m.specChoice = i
+		}
+	}
+	m.Update(enter)
+	if m.working || m.specCard == nil || m.planReviewOpen() || !m.busy {
+		t.Fatalf("working %v, open %v, busy %v", m.working, m.planReviewOpen(), m.busy)
+	}
+	sent := 0
+	for _, b := range m.blocks {
+		sent += strings.Count(b.body, "yes, days in blue")
+	}
+	if sent != 1 || m.input.Value() != "" {
+		t.Fatalf("the words were sent %d times, box %q", sent, m.input.Value())
+	}
+
+	m = plan()
+	m.Update(esc)
+	if m.specCard == nil || m.busy || m.input.Value() != "yes, days in blue" {
+		t.Fatalf("after Esc: busy %v, box %q", m.busy, m.input.Value())
+	}
+}
+
+// TestRemoteCardWords: the phone's answer carries the owner's words the same
+// way, and never with a key.
+func TestRemoteCardWords(t *testing.T) {
+	h := connectRemote(t, linkFor(t, testLinkReply))
+	h.m.busy, h.m.steer = true, make(chan string, 4)
+	for i, value := range []string{"allow", "session", "decline"} {
+		answer := openCard(h.m, approvalMsg{prompt: "run command\nCommand: go test ./...", tool: "run command", rules: []string{"go test"}})
+		ask := h.nod.waitSent("ask", i+1)[i]
+		if ask["field"] == nil {
+			t.Fatalf("the phone's card has no place for words: %v", ask)
+		}
+		h.m.remoteApplyAnswer(remoteAnswerMsg{id: ask["id"].(string), value: value, text: "and use blue"})
+		if got := <-answer; got != (value != "decline") {
+			t.Fatalf("%s answered %v", value, got)
+		}
+		if len(h.m.steer) != 1 || <-h.m.steer != "and use blue" {
+			t.Fatalf("%s: Main did not get the words once", value)
+		}
+	}
+
+	h = connectRemote(t, linkFor(t, testLinkReply))
+	withModel(t, h.m)
+	draftFor(t, h.m, sampleDraft)
+	card, err := h.m.buildSpecCard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.m.specCard, h.m.draftReady, h.m.specReview = &card, true, true
+	h.m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	ask := h.nod.waitSent("ask", 1)[0]
+	if ask["kind"] != "plan" || ask["field"] == nil {
+		t.Fatalf("the phone's plan card has no place for words: %v", ask["field"])
+	}
+	h.m.remoteApplyAnswer(remoteAnswerMsg{id: ask["id"].(string), value: "pick:0", text: "and use blue"})
+	if !h.m.blueprintLocked || len(h.m.steer) != 1 || <-h.m.steer != "and use blue" {
+		t.Fatal("the plan did not start with the owner's words")
 	}
 }

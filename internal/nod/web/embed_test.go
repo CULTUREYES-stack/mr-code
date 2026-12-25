@@ -692,7 +692,7 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 	}
 
 	// --- Approve card order: body, where, tag, irreversible note, expired note, options, caption ---
-	order := []string{`data-body`, `data-where`, `data-tag`, `data-irreversible-note`, `data-expired-note`, `data-options`, `class="sheet__caption"`, `data-status`, `data-terminal`}
+	order := []string{`data-body`, `data-where`, `data-tag`, `data-irreversible-note`, `data-expired-note`, `data-words`, `data-options`, `class="sheet__caption"`, `data-status`, `data-terminal`}
 	last := -1
 	for _, k := range order {
 		i := strings.Index(approve, k)
@@ -729,6 +729,22 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 	tagAt := strings.Index(approve, `data-tag`)
 	if bodyAt < 0 || whereAt < 0 || tagAt < 0 || bodyAt > whereAt || whereAt > tagAt {
 		t.Errorf("approve sheet does not put the where line under the body block and above the tag")
+	}
+
+	// The owner's words go with the choice, on the approval and the plan
+	// card; a key card takes the key alone.
+	if strings.Contains(secret, "data-words") {
+		t.Errorf("the key sheet takes words")
+	}
+	for _, want := range []string{
+		"answerBody(ask, value, wordsEl && wordsEl.value)",
+		"answerBody(ask, value, words)",
+		"if (words) body.text = words;",
+		"ask.kind === 'plan' && field ? field.value : ''",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
 	}
 
 	// --- Question sheet: the "?" glyph before "Mr. Code asks" ---

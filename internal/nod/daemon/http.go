@@ -321,6 +321,8 @@ type answerRequest struct {
 	Session string `json:"session"`
 	ID      string `json:"id"`
 	Value   string `json:"value"`
+	// Text is what the owner wrote with the answer, if anything.
+	Text string `json:"text"`
 }
 
 func (d *Daemon) handleAnswer(w http.ResponseWriter, r *http.Request) {
@@ -334,7 +336,7 @@ func (d *Daemon) handleAnswer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
 		return
 	}
-	if err := d.SubmitAnswer(req.Session, req.ID, req.Value); err != nil {
+	if err := d.SubmitAnswer(req.Session, req.ID, req.Value, req.Text); err != nil {
 		switch {
 		case errors.Is(err, AnswerAlreadyAnswered):
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "already_answered"})

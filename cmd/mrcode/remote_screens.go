@@ -84,6 +84,7 @@ func (m *model) remoteScreen() (any, *remoteAsk) {
 			ask.Rows = append(ask.Rows, remoteRow{Label: labels[choice], Current: i == min(m.specChoice, len(m.planChoices())-1)})
 		}
 		ask.Index = -1
+		ask.Field = &remoteField{Placeholder: cardWordsAsk}
 		return card, ask
 	case "menu":
 		u := m.menu
@@ -214,8 +215,8 @@ func (m *model) remoteRowNamed(row, label string) string {
 
 // remoteAnswerScreen applies the phone's answer to the open screen through
 // the terminal's own keys: pick:N chooses row N, text:… is what was typed,
-// key:… a key, tab:N a tab of the info card.
-func (m *model) remoteAnswerScreen(value string) tea.Cmd {
+// key:… a key, tab:N a tab of the info card. words go with a plan's answer.
+func (m *model) remoteAnswerScreen(value, words string) tea.Cmd {
 	kind, arg, _ := strings.Cut(value, ":")
 	if row, label, named := strings.Cut(arg, ":"); kind == "pick" && named {
 		// The list may have moved since the phone drew it: the row tapped is
@@ -237,7 +238,9 @@ func (m *model) remoteAnswerScreen(value string) tea.Cmd {
 			return nil
 		}
 		m.specChoice = n
-		return m.choosePlan()
+		m.keepCardWords()
+		cmd, _ := m.answerPlan(words)
+		return cmd
 	case "menu":
 		switch kind {
 		case "pick":

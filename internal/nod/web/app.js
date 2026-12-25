@@ -1392,8 +1392,26 @@
     });
   }
 
+  // answerBody is what an answer sends: the choice, and the owner's words
+  // beside it when they wrote any.
+  function answerBody(ask, value, words) {
+    var body = { session: currentSession(), id: ask.id, value: value };
+    words = String(words || '').trim();
+    if (words) body.text = words;
+    return body;
+  }
+
   function buildApproveSheet(ask) {
     var node = tplApprove.content.cloneNode(true);
+    var wordsEl = node.querySelector('[data-words]');
+    if (ask.field) {
+      wordsEl.placeholder = ask.field.placeholder || '';
+      wordsEl.setAttribute('data-key', askKeyOf(ask));
+      wordsEl.hidden = false;
+      // The same card drawn again keeps what is being written.
+      var before = sheetHost.querySelector('[data-words]');
+      if (before && before.getAttribute('data-key') === askKeyOf(ask)) wordsEl.value = before.value;
+    }
     var title = ask.title || 'Approve a step';
     var question = ask.question || 'Go ahead?';
     node.querySelector('[data-chip]').textContent = chipText();
@@ -1516,7 +1534,8 @@
     var old = lbl ? lbl.textContent : label;
     if (lbl) lbl.textContent = COPY.sending;
     setSheetStatus(COPY.sending, '');
-    fetchJSON('POST', '/api/answer', { session: currentSession(), id: ask.id, value: value }, 12000).then(function (res) {
+    var wordsEl = sheetHost.querySelector('[data-words]');
+    fetchJSON('POST', '/api/answer', answerBody(ask, value, wordsEl && wordsEl.value), 12000).then(function (res) {
       state.askSend = false;
       if (res.status === 200 && res.data && res.data.ok) {
         state.askGoneReason = 'answered';
@@ -1828,7 +1847,10 @@
       };
       go.addEventListener('click', submit);
       field.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(); }
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          if (ask.kind === 'plan') field.blur(); else submit();
+        }
       });
       if (ask.field.live && !ask.field.secret) {
         var timer = null;
@@ -1838,7 +1860,8 @@
         });
       }
       box.appendChild(field);
-      box.appendChild(go);
+      // A plan's words go with the choice tapped below them.
+      if (ask.kind !== 'plan') box.appendChild(go);
       sheet.appendChild(box);
     }
 
@@ -1866,7 +1889,7 @@
         if (row.current) btn.appendChild(makeEl('span', 'screen__mark', '\u2713'));
         btn.addEventListener('click', function () {
           btn.classList.add('screen__row--sent');
-          sendScreen(ask, 'pick:' + i + ':' + row.label);
+          sendScreen(ask, 'pick:' + i + ':' + row.label, ask.kind === 'plan' && field ? field.value : '');
         });
         list.appendChild(btn);
       });
@@ -1908,9 +1931,9 @@
     }
   }
 
-  function sendScreen(ask, value) {
+  function sendScreen(ask, value, words) {
     setSheetStatus('', '');
-    fetchJSON('POST', '/api/answer', { session: currentSession(), id: ask.id, value: value }, 12000).then(function (res) {
+    fetchJSON('POST', '/api/answer', answerBody(ask, value, words), 12000).then(function (res) {
       if (res.status === 200) return;
       if (res.status === 401) { state.everPaired = true; goPair(true); return; }
       setSheetStatus(res.status === 0 ? COPY.notSent : COPY.closedThere, 'sheet__status--err');

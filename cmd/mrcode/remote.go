@@ -170,6 +170,9 @@ type remoteAsk struct {
 	Lasting bool            `json:"lasting,omitempty"`
 }
 
+// cardWordsAsk is the phone's box for words that go with a card's answer.
+const cardWordsAsk = "Add your words (optional), then choose"
+
 // remoteBlock is one transcript block in the phone's mirror.
 type remoteBlock struct {
 	Kind      string `json:"kind"`
@@ -466,6 +469,7 @@ func (m *model) remoteAsk(id string, a *approvalMsg) remoteAsk {
 			ask.Options = append(ask.Options, remoteOption{Label: opt.Label, Value: opt.Value})
 		}
 		ask.Highlighted = d.Highlighted
+		ask.Field = &remoteField{Placeholder: cardWordsAsk}
 	}
 	return ask
 }
@@ -670,7 +674,7 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 		if key, _ := m.remoteScreen(); key == r.askKey && msg.value != "" {
 			// The card stays: the phone gets it again as it is after the answer.
 			r.askSig = ""
-			return m.remoteAnswerScreen(msg.value)
+			return m.remoteAnswerScreen(msg.value, msg.text)
 		}
 	}
 	if m.pending == nil || r.askID == "" || r.askID != msg.id || r.askFor != m.pending {
@@ -733,8 +737,10 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 			}
 		}
 		r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
-		m.pending = nil
 		m.addBlock("notice", "Answered from your phone", label)
+		m.keepCardWords()
+		said := m.sayWords(msg.text)
+		m.pending = nil
 		if approved {
 			m.status = "Running approved action"
 		} else {
@@ -744,7 +750,7 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 		case a.answer <- approved:
 		default:
 		}
-		return func() tea.Msg { return approvalDoneMsg{approved: approved} }
+		return withWords(func() tea.Msg { return approvalDoneMsg{approved: approved} }, said)
 	case "session", "always":
 		// The same rules, the same saved rule and the same notices the
 		// terminal's s and a keys produce. A card with no rules does not
@@ -764,6 +770,8 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 		}
 		r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
 		m.addBlock("notice", "Answered from your phone", label)
+		m.keepCardWords()
+		said := m.sayWords(msg.text)
 		var cmd tea.Cmd
 		if value == "session" {
 			cmd = m.applySessionAllow()
@@ -771,9 +779,9 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 			cmd = m.applyAlwaysAllow()
 		}
 		if cmd == nil {
-			return func() tea.Msg { return approvalDoneMsg{approved: true} }
+			cmd = func() tea.Msg { return approvalDoneMsg{approved: true} }
 		}
-		return cmd
+		return withWords(cmd, said)
 	default:
 		return refuse()
 	}

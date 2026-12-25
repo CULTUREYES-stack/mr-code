@@ -85,7 +85,11 @@ When you have already allowed file changes or more, the first two become one ans
 
 Everything waits for your answer. While a question or a plan is open, the wheel over the chat above it scrolls the chat, so you can read what led to it; over the card it pages the card. If you close a question with Esc, Mr. Code says what it needs and what you can choose, and stops there; nothing goes on until you write. While a plan waits for your yes, saying "continue" opens its card.
 
+Every card but a key card takes your words with your answer: press Space, write ("yes, and use blue"), choose with `↑` `↓`, and Enter sends both. On the phone, write in the box on the card, then tap your choice. Mr. Code reads the words once. If you leave the card without answering, they go back to the message box.
+
 ### Talking while it works
+
+You can always talk to the main model, whoever is working: the Coder, several Coders, the advisors, a check or a long command. Write as you would in any chat ("stop that part and change the color first"). It answers while the work goes on, and it can stop, pause, resume or redirect what runs, or line up what comes next. A task that was stopped or paused is never shown as done, and Mr. Code never ends his turn while something he started is still at work.
 
 A message you type while Mr. Code works shows as `You · waiting` until it is read, between two steps. Nothing that runs, an install for example, is stopped for it unless you choose: `Tab` stops the step and sends your message now, and `↑` with an empty box takes the newest waiting message back so you can change it. While the Coder has a task the line above the box says so: there `Tab` lets the message in after the Coder's current step instead of after its whole task.
 

@@ -438,6 +438,8 @@ type model struct {
 	knownKeys       map[string]string
 	connectionInput textinput.Model
 	questionInput   textinput.Model
+	// cardWriting is on while the owner writes words to go with their answer.
+	cardWriting     bool
 	connectionDraft openai.Config
 	// connectionKind is the provider being connected, for one that asks for
 	// the owner's own address first.
@@ -1447,6 +1449,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case remoteRejoinMsg:
 		return m, m.remoteRejoined(msg)
 	case approvalMsg:
+		m.keepCardWords()
 		msg.opened = time.Now()
 		m.pending = &msg
 		m.alert(msg.title() + " waits for your answer")
@@ -1616,7 +1619,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.addBlock("notice", title, msg.taskStatus)
 			}
 		}
-		sendNow := m.sendNow
+		// After a No, what the owner wrote instead goes now.
+		sendNow := m.sendNow || errors.Is(msg.err, errDeclined)
 		m.sendNow = false
 		if drafts := m.takeWaiting(); len(drafts) > 0 && (msg.err == nil || sendNow) && !m.planReviewOpen() {
 			// The turn ended before they were read: they are sent next.
@@ -1741,7 +1745,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.initTabs()
 		// A ready spec card answers before anything else, so a stray key cannot
 		// slip past the one decision the owner has to make.
-		if m.planReviewOpen() && !m.specSelfOpened.IsZero() && msg.Type == tea.KeyRunes {
+		if m.planReviewOpen() && !m.cardWriting && !m.specSelfOpened.IsZero() && msg.Type == tea.KeyRunes {
 			if answer := len(msg.Runes) == 1 && msg.Runes[0] >= '1' && int(msg.Runes[0]-'1') < len(m.planChoices()); !answer {
 				m.leaveCard()
 			}
@@ -1749,6 +1753,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if m.planReviewOpen() {
 			if !m.specSelfOpened.IsZero() && time.Since(m.specSelfOpened) < cardGrace {
 				return m, nil
+			}
+			if cmd, taken := m.cardWordsKey(msg); taken {
+				return m, cmd
 			}
 			switch msg.String() {
 			case "pgup", "pgdown":
@@ -1774,7 +1781,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case "y", "Y":
 				return m, m.approvePlanCard(false)
 			case "enter":
-				return m, m.choosePlan()
+				cmd, open := m.answerPlan(m.cardWords())
+				if !open {
+					m.closeCardWords()
+				}
+				return m, cmd
 			case "n", "N", "esc":
 				m.leaveCard()
 				return m, nil
@@ -1921,6 +1932,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.cancelTurn()
 			m.cancelRequested = true
 			m.status = "Cancelling · Ctrl+C exits"
+			m.keepCardWords()
 			if m.pending != nil {
 				// A question or a key waits on reply, a step on answer.
 				if m.pending.reply != nil {
@@ -2044,6 +2056,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					return m, cmd
 				}
 			}
+			if cmd, taken := m.cardWordsKey(msg); taken {
+				return m, cmd
+			}
 			switch msg.String() {
 			case "pgup":
 				m.approvalOffset = max(0, m.approvalOffset-max(1, m.height/2-2))
@@ -2075,22 +2090,24 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			if m.pending.tool == "read folder" && (key == "y" || key == "Y") {
 				key = "s"
 			}
+			var said tea.Cmd
+			if msg.Type == tea.KeyEnter {
+				// The words go first, so Main has them when the answer lets it on.
+				words := m.cardWords()
+				m.closeCardWords()
+				said = m.sayWords(words)
+			}
 			switch key {
 			case "y", "Y":
 				m.pending.answer <- true
 				m.pending = nil
-				return m, func() tea.Msg { return approvalDoneMsg{approved: true} }
+				return m, withWords(func() tea.Msg { return approvalDoneMsg{approved: true} }, said)
 			case "s", "S":
-				if cmd := m.applySessionAllow(); cmd != nil {
-					return m, cmd
-				}
-				return m, nil
+				return m, withWords(m.applySessionAllow(), said)
 			case "a", "A":
-				if cmd := m.applyAlwaysAllow(); cmd != nil {
-					return m, cmd
-				}
-				return m, nil
+				return m, withWords(m.applyAlwaysAllow(), said)
 			case "n", "N", "esc", "ctrl+c":
+				m.keepCardWords()
 				if (msg.String() == "esc" || msg.String() == "ctrl+c") && m.cancelTurn != nil {
 					m.cancelTurn()
 					m.cancelRequested = true
@@ -2098,7 +2115,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.pending.answer <- false
 				m.pending = nil
 				m.status = "Denied"
-				return m, func() tea.Msg { return approvalDoneMsg{} }
+				return m, withWords(func() tea.Msg { return approvalDoneMsg{} }, said)
 			}
 			return m, nil
 		}

@@ -190,6 +190,7 @@ func (m *model) planReviewReady() bool {
 
 // leaveCard closes the card without an answer; /plan review opens it again.
 func (m *model) leaveCard() {
+	m.keepCardWords()
 	m.specReview, m.cardLeft = false, string(m.specCard.blueprint)
 }
 
@@ -200,6 +201,9 @@ func (m *model) planReviewOpen() bool {
 func (m *model) specPageSize() int {
 	// Room left after the chat's last lines, the card's title and its answers.
 	room := m.height - m.headerRows() - footerRows - 14 - len(m.planChoices())
+	if m.cardWriting {
+		room -= 2
+	}
 	// The chat keeps a third of the screen, so what led to the plan stays in
 	// sight and scrolls under the wheel; a small screen keeps the plan readable.
 	room = max(min(room, 8), room-room/3)
@@ -498,7 +502,12 @@ func (m *model) cardWithChoices(lines []string, width int, card specCard) []stri
 			lines = append(lines, "    "+dimStyle.Render(number)+labels[choice])
 		}
 	}
-	lines = append(lines, "", dimStyle.Render(fmt.Sprintf("  ↑↓ or 1–%d · Enter confirms · Esc reads the reply", len(m.planChoices()))))
+	hint := fmt.Sprintf("  ↑↓ or 1–%d · Space adds your words · Enter confirms · Esc reads the reply", len(m.planChoices()))
+	if m.cardWriting {
+		lines = append(lines, "", m.questionInput.View())
+		hint = "  " + writingHint + " · Esc reads the reply"
+	}
+	lines = append(lines, "", dimStyle.Render(hint))
 	return []string{screenBox(strings.Join(lines, "\n"), width, colAccent)}
 }
 
@@ -627,6 +636,26 @@ func (m *model) planWords(card specCard) (string, map[string]string) {
 		labels["start"] = "Yes, start, and ask me before each change"
 	}
 	return strings.TrimSpace(question), labels
+}
+
+// answerPlan answers the plan card and passes on the words written with it.
+// open says the card stays, and its words with it.
+func (m *model) answerPlan(words string) (cmd tea.Cmd, open bool) {
+	talk := m.planChoices()[min(m.specChoice, len(m.planChoices())-1)] == "talk"
+	if talk {
+		// Its words are sent, not put back in the box.
+		m.closeCardWords()
+	}
+	cmd = m.choosePlan()
+	if m.planReviewOpen() {
+		return cmd, true
+	}
+	if !talk && !m.busy {
+		// The answer did not go through; the card's notice says why.
+		m.backToBox(words)
+		return cmd, false
+	}
+	return withWords(cmd, m.sayWords(words)), false
 }
 
 // choosePlan answers the plan card with its highlighted choice, from Enter at

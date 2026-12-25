@@ -461,7 +461,7 @@ func (e AnswerError) Error() string { return string(e) }
 // pending ask is cleared before the answer is sent, so a second answer gets
 // AnswerAlreadyAnswered. An ask older than askTTL is expired (cleared and
 // broadcast) and treated as already answered. Secret asks accept no answer.
-func (d *Daemon) SubmitAnswer(sid, id, value string) error {
+func (d *Daemon) SubmitAnswer(sid, id, value, text string) error {
 	if value == "" {
 		return AnswerAlreadyAnswered
 	}
@@ -491,13 +491,17 @@ func (d *Daemon) SubmitAnswer(sid, id, value string) error {
 		return AnswerAlreadyAnswered
 	}
 	b := s.bridge
+	line := map[string]any{"type": "answer", "id": id, "value": value}
+	if text = strings.TrimSpace(text); text != "" && s.ask.Kind != "secret" {
+		line["text"] = text
+	}
 	if !s.ask.Lasting {
 		s.ask = nil
 		s.stopAskTimer()
 	}
 	d.mu.Unlock()
 
-	err := b.write(map[string]any{"type": "answer", "id": id, "value": value})
+	err := b.write(line)
 	d.hub.notify()
 	if err != nil {
 		// The window dropped between check and write; dropBridge clears it.
