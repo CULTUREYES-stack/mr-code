@@ -211,3 +211,64 @@ func TestLaneWordsWithNoCoderSet(t *testing.T) {
 		return sayStep("I stopped that; the color is done.")
 	}, nil)
 }
+
+// Main answers the owner, then waits for the Coder: when the task passes, the
+// count on screen says so before the turn is over.
+func TestLaneWaitShowsTheBuiltTask(t *testing.T) {
+	m, _ := workerModel(t, laneBlueprint)
+	m.project.ApproveCommand = approveAll
+	projectTools, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reviewTools, _ = agent.NewToolRegistry(projectTools.Lookup("read_file"))
+	m.coderModel, m.busy, m.width, m.height = "coder", true, 100, 40
+	m.turnStarted = time.Now()
+	m.streamQueue, m.steer = make(chan tea.Msg, 256), make(chan string, 16)
+	waiting := make(chan struct{})
+	mainSteps, coderSteps := 0, 0
+	work := agent.Agent{Model: "main", Tools: projectTools, Steer: m.steer, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+		if request.Model == "coder" {
+			coderSteps++
+			if coderSteps == 1 {
+				m.steer <- ownerRedirect
+				<-waiting
+				return toolStep("write_file", `{"path":"a.txt","content":"corrected\n"}`)
+			}
+			return sayStep("READY: written.")
+		}
+		mainSteps++
+		switch mainSteps {
+		case 1:
+			return toolStep("delegate_task", `{"task_id":"1","instructions":"Write corrected to a.txt."}`)
+		case 2:
+			close(waiting)
+			return toolStep("wait_lane", `{"lane":"`+laneIDOf(requestText(request))+`"}`)
+		}
+		return sayStep("Built.")
+	})}
+	shown := 0
+	work.OnToolResult = func(call provider.ToolCall, _ agent.ToolResult, _ error) {
+		// The screen reads the proof at each step that can change it.
+		if projectChange(call) {
+			if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err == nil {
+				shown = board.Built
+			}
+		}
+	}
+	job, err := m.loadJob()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, lock, err := m.prepareProjectFlow(&work, job, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := m.runOrchestra(context.Background(), &work, nil, "Go on with the plan.", nil); err != nil {
+		t.Fatal(err)
+	}
+	if mainSteps != 3 || shown != 1 {
+		t.Fatalf("after %d of Main's steps the screen shows %d built, want 1", mainSteps, shown)
+	}
+}
