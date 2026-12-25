@@ -133,6 +133,10 @@ func TestAStudyOpensAgainWhenItsFactIsWrong(t *testing.T) {
 		}
 		approve(full)
 		writeTree(t, root, map[string]string{"api/users.py": "open('locale.json')\n"})
+		// Judging again after the approval never moves what it rests on.
+		if got, bad := judge(facts); bad {
+			t.Fatal(got)
+		}
 		args := map[string]any{"plan": fullPlan(localeTask), "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
 		plan := m.proposePlanTool(func(int) {})
 		got := callTool(t, plan, args)
@@ -142,11 +146,16 @@ func TestAStudyOpensAgainWhenItsFactIsWrong(t *testing.T) {
 		if m.beginStage() != "study" || !strings.Contains(m.beginRule()+m.beginNote(), "api/users.py") {
 			t.Fatalf("stage %q; the turn does not say why:\n%s", m.beginStage(), m.beginNote())
 		}
+		if m.beginText("study.md") != "" {
+			t.Fatal("the study still stands")
+		}
 		if got := callTool(t, plan, args); !got.IsError {
 			t.Fatal("the same plan passed the second time")
 		}
 		if skips {
-			m.skipBegin("the owner said so")
+			if err := m.skipBegin("the owner said so"); err != nil || strings.Contains(m.beginNote(), "open again") {
+				t.Fatalf("skipped, and still said to be open: %v", err)
+			}
 		} else {
 			if got, bad := judge(facts); bad {
 				t.Fatal(got)
@@ -154,7 +163,14 @@ func TestAStudyOpensAgainWhenItsFactIsWrong(t *testing.T) {
 			if got, bad := study(map[string]string{"text": full}); !bad || !strings.Contains(got, "Who uses it") {
 				t.Fatalf("the corrected study may leave out who uses it: %s", got)
 			}
-			approve(strings.Replace(full, "- **How it is today:**", "- **Who uses it:** `api/users.py` keeps its en.\n- **How it is today:**", 1))
+			whole := strings.Replace(full, "- **How it is today:**", "- **Who uses it:** `api/users.py` keeps its en.\n- **How it is today:**", 1)
+			if got, bad := study(map[string]string{"text": whole}); !bad || !strings.Contains(got, "nothing was tried") {
+				t.Fatalf("what others use was not tried: %s", got)
+			}
+			if got, bad := beginTool(t, m, tryInCopy)(map[string]any{"command": "git grep --no-index -n en locale.json", "seconds": 30}); bad {
+				t.Fatal(got)
+			}
+			approve(whole)
 		}
 		if got := callTool(t, plan, args); got.IsError {
 			t.Fatalf("skipped %t: the plan is held for nothing: %s", skips, got.Content)
@@ -163,9 +179,11 @@ func TestAStudyOpensAgainWhenItsFactIsWrong(t *testing.T) {
 }
 
 // A trial runs in a copy: the project stays as it is, a failure is a finding,
-// it ends when its time is up, and the card shows what was tried.
-func TestATrialLeavesTheProjectAlone(t *testing.T) {
+// it ends when its time is up, the owner's rules decide, and both cards show
+// what was tried.
+func TestATrialRunsInACopy(t *testing.T) {
 	m, root := workerModel(t, "")
+	m.setProjectKind("data", "owner", "")
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -181,10 +199,13 @@ func TestATrialLeavesTheProjectAlone(t *testing.T) {
 		t.Fatal(got)
 	}
 	got, bad := try(map[string]any{"command": "git hash-object missing.txt", "seconds": 30})
-	if bad || !strings.Contains(got, "now thrown away: exit ") || strings.Contains(got, "exit 0") || !strings.Contains(asked, "copy that is thrown away") {
-		t.Fatalf("%q asked %q", got, asked)
+	if bad || !strings.Contains(got, "now thrown away: exit ") || strings.Contains(got, "exit 0") {
+		t.Fatal(got)
 	}
-	if got, bad = try(map[string]any{"command": "echo two > a.txt", "seconds": 30}); bad || !strings.Contains(got, "exit 0") {
+	if !strings.Contains(asked, "In a copy of the project that is thrown away, for at most 30s") || !strings.HasSuffix(asked, "Command: git hash-object missing.txt") {
+		t.Fatalf("the owner is not told where it runs: %s", asked)
+	}
+	if got, bad = try(map[string]any{"command": "echo two > a.txt", "seconds": 30}); bad || !strings.Contains(got, "exit 0") || strings.Contains(got, "project itself changed") {
 		t.Fatal(got)
 	}
 	if data, _ := os.ReadFile(filepath.Join(root, "a.txt")); string(data) != "one\n" {
@@ -193,11 +214,50 @@ func TestATrialLeavesTheProjectAlone(t *testing.T) {
 	if got, _ = try(map[string]any{"command": "sleep 30", "seconds": 1}); !strings.Contains(got, "stopped after its 1 seconds") {
 		t.Fatal(got)
 	}
-	if got, bad := judge(facts); bad || !strings.Contains(m.beginText("size"), "Tried in a copy: `echo two > a.txt`, exit 0.") {
-		t.Fatalf("the card lost what was tried: %s\n%s", got, m.beginText("size"))
+	// A command that names the project's own folder can still reach it; then
+	// it is told, never hidden.
+	if got, _ = try(map[string]any{"command": "echo three > '" + filepath.Join(root, "a.txt") + "'", "seconds": 30}); !strings.Contains(got, "project itself changed meanwhile: a.txt") {
+		t.Fatal(got)
 	}
 	allow = false
 	if got, bad = try(map[string]any{"command": "echo no", "seconds": 5}); !bad {
 		t.Fatalf("ran without the owner's yes: %s", got)
+	}
+	if got, bad := judge(facts); bad {
+		t.Fatal(got)
+	}
+	args := map[string]any{"plan": strings.ReplaceAll(fullPlan(localeTask), "locale.json", "a.txt"), "straight": "one edit", "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
+	if got := callTool(t, m.proposePlanTool(func(int) {}), args); got.IsError {
+		t.Fatal(got.Content)
+	}
+	card, _ := m.waitingPlan()
+	m.specCard, m.draftReady, m.height = &card, true, 0
+	_, ask := m.remoteScreen()
+	view := strings.Join(strings.Fields(strings.Join(m.specCardView(card, 160), " ")), " ")
+	for _, want := range []string{"echo two > a.txt", "exit 0", "short study", "The place is known"} {
+		if want != "short study" && (ask == nil || !strings.Contains(strings.ToLower(ask.Text), strings.ToLower(want))) {
+			t.Fatalf("the phone's card lacks %q: %+v", want, ask)
+		}
+		if !strings.Contains(strings.ToLower(view), strings.ToLower(want)) {
+			t.Fatalf("the card lacks %q:\n%s", want, view)
+		}
+	}
+}
+
+// How the study is made follows what Main has shown and takes.
+func TestTheStudyFitsTheModel(t *testing.T) {
+	m, root := workerModel(t, "")
+	writeTree(t, root, map[string]string{"a.txt": "one\n"})
+	m.setProjectKind("app", "owner", "")
+	m.modelName = "blind"
+	m.modelCatalog = nil
+	m.teamPlaces = map[string]backupModel{"blind": {Inputs: []string{"text"}}}
+	facts := map[string]any{"files": []string{"a.txt"}, "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
+	if got, bad := beginTool(t, m, "judge_change")(facts); bad || !strings.Contains(got, "You take no pictures") {
+		t.Fatal(got)
+	}
+	m.teamPlaces["blind"] = backupModel{Inputs: []string{"text", "image"}}
+	if got, _ := beginTool(t, m, "judge_change")(facts); strings.Contains(got, "You take no pictures") {
+		t.Fatal(got)
 	}
 }

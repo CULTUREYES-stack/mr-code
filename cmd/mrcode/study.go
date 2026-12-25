@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 // Every study takes the same seven steps, whatever the project. How deep it
@@ -33,45 +35,47 @@ const studyShape = "# Short name\n" +
 
 // shortStudy is the same study inside the plan of a change that has no study
 // of its own.
-const shortStudy = "\n- A plan without an approved study begins with \"## Study\": the same seven, one short line each, as \"- **What you want:** ...\", and a line for each thing it must find out."
+const shortStudy = "\n- A plan without an approved study begins with \"## Study\": the seven, one short line each as \"- **What you want:** ...\", and one for each thing it must find out."
 
 // studyNeed is one thing a study must find out. A sourced one names the
 // command, file or address it came from.
 type studyNeed struct {
 	name, ask string
 	sourced   bool
+	// untried is a finding that must be seen happening, and nothing was tried.
+	untried bool
 }
 
 // kindNeeds are what each kind of project must find out before something new,
 // unknown or lasting is designed in it.
 var kindNeeds = map[string][]studyNeed{
 	"app": {
-		{"The people and their pains", "each kind of person who will use it, and what hurts them today", false},
-		{"Similar products", "what they do well and what their users miss", true},
+		{"The people and their pains", "each kind of person who will use it, and what hurts them today", false, false},
+		{"Similar products", "what they do well and what their users miss", true, false},
 	},
 	"service": {
-		{"Who calls it", "each caller, and what it relies on", true},
-		{"When a part fails", "what each caller gets then", false},
+		{"Who calls it", "each caller, and what it relies on", true, false},
+		{"When a part fails", "what each caller gets then", false, false},
 	},
 	"data": {
-		{"The data itself", "a real sample: its shape, gaps and size", true},
-		{"Who reads the result", "and what they rely on in it", false},
+		{"The data itself", "a real sample: its shape, gaps and size", true, false},
+		{"Who reads the result", "and what they rely on in it", false, false},
 	},
 	"calculation": {
-		{"Results known to be right", "to compare with, and where they come from", true},
-		{"How exact it must be", "and for which inputs", false},
+		{"Results known to be right", "to compare with, and where they come from", true, false},
+		{"How exact it must be", "and for which inputs", false, false},
 	},
 	"ML": {
-		{"Measured today", "the number now, with the model, data and machine it was measured on", true},
-		{"What may vary", "between two runs, and what must stay the same", false},
+		{"Measured today", "the number now, with the model, data and machine it was measured on", true, false},
+		{"What may vary", "between two runs, and what must stay the same", false, false},
 	},
 	"library": {
-		{"What it promises its callers", "the names and behavior they build on", true},
-		{"Versions it must work with", "of the language and of what it stands on", true},
+		{"What it promises its callers", "the names and behavior they build on", true, false},
+		{"Versions it must work with", "of the language and of what it stands on", true, false},
 	},
 	"mixed": {
-		{"The people and their pains", "each kind of person who will use it, and what hurts them today", false},
-		{"Where the parts meet", "what one hands the other, and what happens when it does not arrive", true},
+		{"The people and their pains", "each kind of person who will use it, and what hurts them today", false, false},
+		{"Where the parts meet", "what one hands the other, and what happens when it does not arrive", true, false},
 	},
 }
 
@@ -79,21 +83,26 @@ var kindNeeds = map[string][]studyNeed{
 func studyNeeds(judged changeSize, kind string) []studyNeed {
 	var needs []studyNeed
 	if judged.Changes {
-		needs = append(needs, studyNeed{"How it is today", "see it happen with try_in_copy, or read the place", true})
+		// What others use, nobody knows or cannot be undone is seen happening first.
+		today := studyNeed{"How it is today", "read the place, or see it with try_in_copy", true, false}
+		if judged.Unknown || judged.Lasting || len(judged.Uses) > 0 {
+			today = studyNeed{"How it is today", "reproduce or measure it with try_in_copy, or begin with None and why it cannot be tried", true, len(judged.Tried) == 0}
+		}
+		needs = append(needs, today)
 	}
 	if len(judged.Uses) > 0 {
-		needs = append(needs, studyNeed{"Who uses it", "what each must keep getting", true})
+		needs = append(needs, studyNeed{"Who uses it", "what each must keep getting", true, false})
 	}
 	if judged.Unknown {
-		needs = append(needs, studyNeed{"What was not known", "the answer and how you got it, or why only the owner can say", false})
+		needs = append(needs, studyNeed{"What was not known", "the answer and how you got it, or why only the owner can say", false, false})
 	}
 	if judged.Lasting {
-		needs = append(needs, studyNeed{"If it goes wrong", "what is lost, and what is kept first", false})
+		needs = append(needs, studyNeed{"If it goes wrong", "what is lost, and what is kept first", false, false})
 	}
 	if judged.Makes {
 		needs = append(needs,
-			studyNeed{"What already exists", "here and in what it connects to, so nothing is built twice", true},
-			studyNeed{"Versions today", "of what it stands on, looked up now", true})
+			studyNeed{"What already exists", "here and in what it connects to, so nothing is built twice", true, false},
+			studyNeed{"Versions today", "of what it stands on, looked up now", true, false})
 	}
 	if judged.Study {
 		needs = append(needs, kindNeeds[kind]...)
@@ -151,10 +160,12 @@ func studyFault(text string, needs []studyNeed) error {
 		names = append(names, need.name)
 	}
 	parts := studyParts(text, names)
+	// None counts with its reason.
 	none := func(body string) bool {
-		return strings.HasPrefix(strings.ToLower(strings.TrimLeft(body, "-* \n")), "none")
+		said := strings.Fields(strings.ToLower(strings.TrimLeft(body, "-* \n")))
+		return len(said) > 1 && strings.HasPrefix(said[0], "none")
 	}
-	var missing, unsourced []string
+	var missing, unsourced, untried []string
 	for _, name := range beginParts["study"].sections {
 		// The findings may be nothing but their own named lines.
 		if strings.TrimSpace(parts[name]) == "" && !(name == "What was found" && len(needs) > 0) {
@@ -165,6 +176,8 @@ func studyFault(text string, needs []studyNeed) error {
 		switch body := strings.TrimSpace(parts[need.name]); {
 		case body == "":
 			missing = append(missing, need.name+" ("+need.ask+")")
+		case need.untried && !none(body):
+			untried = append(untried, need.name)
 		case need.sourced && !none(body) && !sourceMark.MatchString(body):
 			unsourced = append(unsourced, need.name)
 		}
@@ -178,6 +191,9 @@ func studyFault(text string, needs []studyNeed) error {
 	}
 	if len(unsourced) > 0 {
 		faults = append(faults, "it names no source for: "+strings.Join(unsourced, "; ")+". Look it up now and give the `command`, `file` or address, or begin it with None and say why")
+	}
+	if len(untried) > 0 {
+		faults = append(faults, "nothing was tried for: "+strings.Join(untried, "; ")+". Reproduce or measure it with try_in_copy, or begin it with None and why it cannot be tried")
 	}
 	if len(faults) > 0 {
 		return errors.New(strings.Join(faults, ". And "))
@@ -238,11 +254,15 @@ func (m *model) reopenStudy(why string, now changeSize) error {
 // approved one rests on a fact that is not so, or, when nobody approved one,
 // the plan's own short study lacks something.
 func (m *model) studyHolds(body string, judged changeSize) (string, error) {
-	if _, _, _, open := m.openPlan(); open {
+	// With no project open there is nothing to study yet.
+	if _, _, _, open := m.openPlan(); open || m.launch {
 		return "", nil
 	}
+	latest, _ := m.judgedChange()
+	judged.Tried = latest.Tried
 	if m.beginText("study.md") != "" {
-		before, found := m.judgedChange()
+		var before changeSize
+		found := json.Unmarshal([]byte(m.beginText("rests.json")), &before) == nil
 		why := contradicted(before, judged)
 		if !found || why == "" {
 			return "", nil
@@ -252,13 +272,29 @@ func (m *model) studyHolds(body string, judged changeSize) (string, error) {
 		}
 		return "the study the owner approved is open again: " + why + ". Look into that, tell the owner what it changes, and send the corrected study with propose_study" + m.needsNow(), nil
 	}
+	var lacks []string
 	if judged.Study && m.projectKind() == "" {
-		return "no project kind is recorded yet, and it decides part of what the study must find out. Read the facts and record it with set_project_kind first", nil
+		lacks = append(lacks, "no project kind is recorded yet: read the facts and record it with set_project_kind, which adds what the study must find out for it")
 	}
 	if err := studyFault(studyPart(body), studyNeeds(judged, m.projectKind())); err != nil {
-		return fmt.Sprintf("nobody has approved a study, so the plan holds a short one under \"## Study\", and %v. One line for each: - **Name:** ... for %s", err, strings.Join(beginParts["study"].sections, ", ")), nil
+		lacks = append(lacks, fmt.Sprintf("nobody has approved a study, so the plan holds a short one under \"## Study\", and %v. One line for each: - **Name:** ... for %s", err, strings.Join(beginParts["study"].sections, ", ")))
 	}
-	return "", nil
+	if len(lacks) == 0 {
+		return "", nil
+	}
+	return strings.Join(lacks, ". And "), m.keepJudged(judged)
+}
+
+// studyMethod fits how the study is made to what Main has shown and takes.
+func (m *model) studyMethod() string {
+	main, said := m.capabilityOf("Main", m.modelName), ""
+	if main.seen.losesSteps() {
+		said += "\nSome of your own steps were lost lately: look into one thing at a time, and keep each line of the study short."
+	}
+	if len(main.says.Inputs) > 0 && !slices.Contains(main.says.Inputs, "image") && visualKind(m.projectKind()) {
+		said += "\nYou take no pictures: read what a screen shows as text, and ask the owner what only a look can tell."
+	}
+	return said
 }
 
 const tryInCopy = "try_in_copy"
@@ -269,57 +305,62 @@ func (m *model) tryInCopyTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        tryInCopy,
-			Description: "For the study: run a command in a copy of the project that is thrown away, to see how it is today, reproduce a fault or measure. The project itself stays as it is.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"seconds":{"type":"integer","description":"The longest it may take"}},"required":["command","seconds"],"additionalProperties":false}`),
+			Description: "For the study: run a command in a copy of the project that is thrown away, to see how it is today, reproduce a fault or measure.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"seconds":{"type":"integer","description":"The longest it may take"},"network":{"type":"boolean"}},"required":["command","seconds"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			refuse := func(why string) (agent.ToolResult, error) { return agent.ToolResult{Content: why, IsError: true}, nil }
 			var args struct {
 				Command string
 				Seconds int
+				Network bool
 			}
 			if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Command) == "" || args.Seconds <= 0 {
 				return refuse("Send the command and the most seconds it may take.")
 			}
-			if m.launch || m.project == nil || m.project.ApproveCommand == nil {
+			if m.launch || m.project == nil {
 				return refuse("No project is open to copy.")
 			}
-			command := m.project.PlainCommand(args.Command)
-			if ok, err := m.project.ApproveCommand(ctx, "Run command", "In a copy that is thrown away, for at most "+fmt.Sprint(args.Seconds)+" seconds\nWorking directory: "+m.root+"\nCommand: "+command); err != nil {
+			before, err := m.project.FileSums(ctx)
+			if err != nil {
 				return agent.ToolResult{}, err
-			} else if !ok {
-				return refuse("Not run: the owner did not allow it.")
 			}
 			dir, done, err := m.project.Copy(ctx)
 			if err != nil {
 				return refuse("Not run: no copy could be made: " + err.Error())
 			}
 			defer done()
-			limited, stop := context.WithTimeout(ctx, time.Duration(args.Seconds)*time.Second)
-			defer stop()
-			result, runErr := m.project.RunInCopy(limited, dir, command)
+			command := m.project.PlainCommand(args.Command)
+			result, runErr := m.project.TryInCopy(ctx, dir, command, args.Network, time.Duration(args.Seconds)*time.Second)
 			if ctx.Err() != nil {
 				return result, ctx.Err()
 			}
+			run := result.Execution
+			if run == nil || run.Status == "not run" || run.Status == "hook blocked" {
+				return result, runErr
+			}
 			ended := "did not run to its end"
-			switch run := result.Execution; {
-			case limited.Err() != nil:
+			switch {
+			case run.Status == "interrupted":
 				ended = fmt.Sprintf("stopped after its %d seconds", args.Seconds)
-			case run != nil && run.ExitCode != nil:
+			case run.ExitCode != nil:
 				ended = fmt.Sprintf("exit %d", *run.ExitCode)
-			case runErr != nil:
-				result.Content += "\n" + runErr.Error()
 			}
 			result.Content = m.project.Hide(result.Content) + "\nIn a copy, now thrown away: " + ended + "."
+			if after, err := m.project.FileSums(ctx); err != nil {
+				return agent.ToolResult{}, err
+			} else if changed := tools.ChangedFiles(before, after); len(changed) > 0 {
+				ended += "; files of the project itself changed meanwhile: " + someOf(changed)
+				result.Content += "\nFiles of the project itself changed meanwhile: " + strings.Join(changed, ", ") + ". If the command did it, tell the owner and put them back; /undo can."
+			}
 			if judged, found := m.judgedChange(); found {
 				judged.Tried = append(judged.Tried, "Tried in a copy: `"+strings.Join(strings.Fields(m.project.Hide(command)), " ")+"`, "+ended+".")
 				if err := m.keepJudged(judged); err != nil {
 					return agent.ToolResult{}, err
 				}
 			}
-			// A failure is a finding here; the command did what it was asked.
-			result.IsError = false
-			result.Execution = nil
+			// A failure is a finding here: the command did what it was asked.
+			result.IsError, result.Execution = false, nil
 			return result, nil
 		},
 	}

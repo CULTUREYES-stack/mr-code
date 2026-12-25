@@ -925,6 +925,7 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	// check may need to fetch what it tests.
 	network, _ := ctx.Value(networkKey{}).(bool)
 	folders, _ := ctx.Value(foldersKey{}).([]string)
+	trial, _ := ctx.Value(trialKey{}).(string)
 	reason, outside := ctx.Value(outsideKey{}).(string)
 	// Trusted: the owner opened everything, so commands run as their own do.
 	// A container the owner named stays theirs.
@@ -972,6 +973,9 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 		if len(folders) > 0 {
 			reach = OutsideLine + strings.Join(folders, ", ") + "\n" + reach
 		}
+		if trial != "" {
+			reach += fmt.Sprintf("\nIn a copy of the project that is thrown away, for at most %s. Installed packages and private files are the project's own", timeout)
+		}
 		if background {
 			reach += "\n" + BackgroundLine + "the conversation goes on, and Mr. Code is told when it ends; /undo covers its files once it ends"
 		}
@@ -995,6 +999,14 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	}
 	if begun, ok := ctx.Value(begunKey{}).(func()); ok {
 		begun()
+	}
+	// The container already shows the copy in the project's place.
+	if trial != "" && p.SandboxImage == "" {
+		if runtime.GOOS == "windows" {
+			command = "Set-Location -LiteralPath " + shellQuote(trial) + " -ErrorAction Stop\n" + command
+		} else {
+			command = "cd " + shellQuote(trial) + " || exit 1\n" + command
+		}
 	}
 	strict, _ := ctx.Value(proofCommandKey{}).(bool)
 	if timeout > 0 {

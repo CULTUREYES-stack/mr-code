@@ -115,12 +115,30 @@ func (p *Project) RunInCopy(ctx context.Context, dir, command string) (agent.Too
 	if p.SandboxImage == "" {
 		command = "cd " + shellQuote(dir) + "\n" + command
 	}
-	// Linux's sandbox leaves an empty folder where it showed the copy.
-	if _, own := otherProjects(p.Root); own != "" && runtime.GOOS == "linux" {
-		defer os.Remove(filepath.Join(own, "tmp", filepath.Base(dir)))
-	}
+	defer p.clearPlace(dir)
 	return p.RunCommand(context.WithValue(PlanCheck(ProofCommand(ctx)), copyKey{}, dir), command, 0)
 }
+
+// TryInCopy runs an ordinary command in a copy: the owner's rules and card
+// decide, as for any other, and the card says where it runs and how long.
+func (p *Project) TryInCopy(ctx context.Context, dir, command string, network bool, limit time.Duration) (agent.ToolResult, error) {
+	if network {
+		ctx = context.WithValue(ctx, networkKey{}, true)
+	}
+	defer p.clearPlace(dir)
+	return p.RunCommand(context.WithValue(context.WithValue(ctx, copyKey{}, dir), trialKey{}, dir), command, limit)
+}
+
+// clearPlace removes the empty folder Linux's sandbox leaves where it showed
+// the copy.
+func (p *Project) clearPlace(dir string) {
+	if _, own := otherProjects(p.Root); own != "" && runtime.GOOS == "linux" {
+		_ = os.Remove(filepath.Join(own, "tmp", filepath.Base(dir)))
+	}
+}
+
+// trialKey marks a command tried in a copy.
+type trialKey struct{}
 
 // copyKey carries the copy a command runs in: the sandbox opens it beside the
 // project, and a container gets it in the project's place.

@@ -235,7 +235,7 @@ func (m *model) judgeChangeTool() agent.Tool {
 			if err := m.keepJudged(judged); err != nil {
 				return agent.ToolResult{Content: "Not saved: " + err.Error(), IsError: true}, nil
 			}
-			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + kindFirst(m.projectKind()) + m.needsNow() + "\nJudge it again when these facts change."}, nil
+			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + kindFirst(m.projectKind()) + m.needsNow() + m.studyMethod() + "\nJudge it again when these facts change."}, nil
 		},
 	}
 }

@@ -125,7 +125,7 @@ func (m *model) clearBegin() {
 		}
 		_ = os.Remove(m.beginPath(kind + ".md"))
 	}
-	for _, name := range []string{"skipped", "reopened", "judged.json"} {
+	for _, name := range []string{"skipped", "reopened", "judged.json", "rests.json"} {
 		_ = os.Remove(m.beginPath(name))
 	}
 	_ = os.Remove(m.advisedPath())
@@ -154,7 +154,12 @@ func (m *model) beginRule() string {
 		if m.launch {
 			return "\n- New work starts in its own folder: open the project first. There you study it, talk it through with the owner and design it before any plan."
 		}
-		return "\n- When the goal is clear, send the plan with propose_plan, written in the format below. The owner can revise or approve it before work starts."
+		rule := "\n- When the goal is clear, send the plan with propose_plan, written in the format below. The owner can revise or approve it before work starts."
+		if m.beginText("study.md") == "" {
+			rule += "\n- Nobody studied it yet, so judge_change says what a study must find out." + shortStudy +
+				"\n- The seven: " + strings.Join(beginParts["study"].sections, ", ") + "."
+		}
+		return rule
 	}
 	rule := "\n\nProject facts, read from the folder" +
 		"\n- Decide the project kind from them, or with no facts from the owner's request, and record it with set_project_kind. If it is not clear, ask them." +
@@ -178,7 +183,6 @@ func (m *model) beginRule() string {
 			"   - Talk as often as it takes: they know these people and you do not.\n" +
 			"2. Name what it would change with judge_change. It answers with what this study must find out: begin with what would cost most if it were wrong.\n" +
 			"   - See it for yourself: read the place, run it with try_in_copy, open the page. A search line or your memory is no source.\n" +
-			"   - A trial that shows you were wrong is a finding; write it down.\n" +
 			"3. Tell the owner what you found that they may not expect, and ask what it opens. Then send the study with propose_study, in this shape:\n" + studyShape
 	} else {
 		rule += "The study is approved (above). Now the map and design, with the owner.\n" +
@@ -493,6 +497,10 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 	was := ""
 	if card.Kind == "study" {
 		_ = os.Remove(m.beginPath("reopened"))
+		// The facts the owner approved it on; judging again never moves them.
+		if err := writeState(m.beginPath("rests.json"), []byte(m.beginText("judged.json")), false); err != nil {
+			return fail(err)
+		}
 		// A design drawn for an earlier study no longer holds.
 		if was = m.beginText("design.md"); was != "" {
 			if err := os.Rename(m.beginPath("design.md"), m.beginPath("design.before.md")); err != nil {
@@ -561,7 +569,7 @@ func (m *model) cancelStart() (string, string) {
 		return "Plan", err.Error()
 	}
 	if !open {
-		for _, name := range []string{"study.md", "design.md", "skipped", "reopened", "judged.json"} {
+		for _, name := range []string{"study.md", "design.md", "skipped", "reopened", "judged.json", "rests.json"} {
 			if err := os.Remove(m.beginPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return "Plan", err.Error()
 			}
@@ -584,6 +592,9 @@ func (m *model) skipBegin(why string) error {
 		if err := os.Remove(m.beginPath(kind + ".draft.md")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+	}
+	if err := os.Remove(m.beginPath("reopened")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return writeState(m.beginPath("skipped"), []byte(why), false)
 }

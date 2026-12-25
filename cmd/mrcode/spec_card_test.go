@@ -34,7 +34,7 @@ const shortStudyText = `## Study
 - **What matters most:** that it does what was asked.
 - **How it was looked into:** ran ` + "`" + `ls` + "`" + `.
 - **What was found:** the place is known.
-- **How it is today:** read with ` + "`" + `ls` + "`" + `.
+- **How it is today:** None could be tried here; read with ` + "`" + `ls` + "`" + `.
 - **Who uses it:** the files ` + "`" + `git grep` + "`" + ` named.
 - **What was not known:** nothing is left open.
 - **If it goes wrong:** the old file is kept first.
