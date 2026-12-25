@@ -225,6 +225,13 @@ func (l *bgLane) release(queue chan tea.Msg) {
 	}
 }
 
+// waitedFor says whether a tool of Main's waits for this lane now.
+func (l *bgLane) waitedFor() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.claimed
+}
+
 // stoppedOnPurpose says whether the owner stopped this lane, read under its
 // lock.
 func (l *bgLane) stoppedOnPurpose() bool {

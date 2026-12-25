@@ -1133,6 +1133,13 @@ func TestTurnStaysOpenWhileWorkRuns(t *testing.T) {
 			answer.Do(func() { close(answered) })
 			return &scriptStream{events: []provider.Event{{TextDelta: "I heard you; the work goes on."}}}, nil
 		})}
+		var spoken strings.Builder
+		var speaking sync.Mutex
+		work.OnText = func(text string) {
+			speaking.Lock()
+			defer speaking.Unlock()
+			spoken.WriteString(text)
+		}
 		work.OnToolCall = func(call provider.ToolCall) {
 			if call.Name == "run_command" {
 				checks.Add(1)
@@ -1174,6 +1181,11 @@ func TestTurnStaysOpenWhileWorkRuns(t *testing.T) {
 		if err != nil {
 			t.Fatalf("together=%v: %v", together, err)
 		}
+		speaking.Lock()
+		if text := spoken.String(); strings.Contains(text, "is written.") {
+			t.Fatalf("together=%v: the Coder's words ran into Main's: %q", together, text)
+		}
+		speaking.Unlock()
 		if got := notes(); len(got) != 1 || !strings.Contains(got[0], "READY: a.txt is written.") {
 			t.Fatalf("together=%v: the Coder's result came %d times: %q", together, len(got), got)
 		}

@@ -52,6 +52,22 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		}
 	}
 	var eventsMu sync.Mutex
+	// The Coder's steps and Main's are told one at a time.
+	var stepsMu sync.Mutex
+	if told := work.OnToolCall; told != nil {
+		work.OnToolCall = func(call provider.ToolCall) {
+			stepsMu.Lock()
+			defer stepsMu.Unlock()
+			told(call)
+		}
+	}
+	if told := work.OnToolResult; told != nil {
+		work.OnToolResult = func(call provider.ToolCall, result agent.ToolResult, err error) {
+			stepsMu.Lock()
+			defer stepsMu.Unlock()
+			told(call, result, err)
+		}
+	}
 	emitRole := func(role, model, kind, text string) {
 		if events == nil {
 			return
@@ -360,7 +376,20 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				return atomic.LoadInt32(&m.hurry) == 1
 			}
 			if step == nil {
-				coder.OnText, coder.OnThinking = role.OnText, role.OnThinking
+				// Its words show live while Main waits for it; while Main talks
+				// with the owner the two would run together.
+				l, _ := ctx.Value(laneKey{}).(*bgLane)
+				alone := func(say func(string)) func(string) {
+					if say == nil || l == nil {
+						return say
+					}
+					return func(text string) {
+						if l.waitedFor() {
+							say(text)
+						}
+					}
+				}
+				coder.OnText, coder.OnThinking = alone(role.OnText), alone(role.OnThinking)
 			}
 			// A long build keeps the owner told, as Main does.
 			heard := newOwnerHeard()
