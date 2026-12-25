@@ -222,9 +222,9 @@ func (m *model) cardAnswers() []string {
 	if m.specCard != nil {
 		switch {
 		case m.specCard.Kind == "study":
-			return []string{"start", "straight", "talk"}
+			return []string{"start", "straight", "talk", "kind"}
 		case m.specCard.Kind == "design":
-			return []string{"start", "talk"}
+			return []string{"start", "talk", "kind"}
 		case m.specCard.Straight != "" && m.permissionMode == "":
 			return []string{"start", "edits", "study", "talk"}
 		case m.specCard.Straight != "":
@@ -314,6 +314,10 @@ func (m *model) specCardView(card specCard, width int) []string {
 		name := beginParts[card.Kind].title
 		gap := max(1, width-6-lipgloss.Width(head)-lipgloss.Width(name))
 		lines := []string{head + strings.Repeat(" ", gap) + dimStyle.Render(name), ""}
+		for _, line := range wrapText(plainMarks(m.kindLine()), inner) {
+			lines = append(lines, "  "+line)
+		}
+		lines = append(lines, "")
 		lines = append(lines, unreadLines(card.Unread, inner)...)
 		return m.cardWithChoices(append(lines, beginCardLines(string(card.blueprint), inner)...), width, card)
 	}
@@ -608,6 +612,7 @@ func (m *model) planWords(card specCard) (string, map[string]string) {
 		"edits": "Yes, start, and let file changes go ahead without asking",
 		"study": "No, study and design it with me first",
 		"talk":  "Not yet, keep talking about it",
+		"kind":  "The project kind is not right — change it to " + nextKind(m.projectKind()),
 		"back":  "No, set this aside and go on with the open plan",
 	}
 	question := "  Approve this plan? It is kept in this project's MRCODE.md, with a log of each step."
@@ -636,6 +641,11 @@ func (m *model) choosePlan() tea.Cmd {
 		return m.approveBegin(true)
 	case "study":
 		return m.studyFirst()
+	case "kind":
+		if err := m.setProjectKind(nextKind(m.projectKind()), "owner", ""); err != nil {
+			m.addBlock("notice", "Project kind", err.Error())
+		}
+		return nil
 	case "back":
 		if err := m.setAside(); err != nil {
 			m.addBlock("notice", "Plan", err.Error())

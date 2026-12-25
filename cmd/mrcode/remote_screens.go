@@ -64,6 +64,9 @@ func (m *model) remoteScreen() (any, *remoteAsk) {
 		question, labels := m.planWords(*card)
 		ask.Kind, ask.Title, ask.Question = "plan", card.ready(), question
 		var text []string
+		if card.Kind != "" {
+			text = append(text, "**"+m.kindLine()+"**")
+		}
 		if why := strings.TrimSpace(card.Why + "\n" + card.Changes); why != "" {
 			text = append(text, "**What changed, and why**\n\n"+why)
 		}

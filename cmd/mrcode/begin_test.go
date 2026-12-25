@@ -65,6 +65,7 @@ func callTool(t *testing.T, tool agent.Tool, args map[string]string) agent.ToolR
 // is filed when the work closes.
 func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +140,7 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 // again with the owner, and the revised plan is held to the new design.
 func TestAChangedIdeaGoesBackToTheStudy(t *testing.T) {
 	m, _ := workerModel(t, fullPlan(twoTasks))
+	m.setProjectKind("app", "owner", "")
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -185,6 +187,7 @@ func TestAChangedIdeaGoesBackToTheStudy(t *testing.T) {
 func TestTheOwnerCanSetAsideWhatWaitsBesideAnOpenPlan(t *testing.T) {
 	for _, way := range []string{"card", "command", "plan"} {
 		m, _ := workerModel(t, fullPlan(twoTasks))
+		m.setProjectKind("app", "owner", "")
 		if err := m.saveSession(nil); err != nil {
 			t.Fatal(err)
 		}
@@ -220,6 +223,7 @@ func TestTheOwnerCanSetAsideWhatWaitsBesideAnOpenPlan(t *testing.T) {
 // The owner's yes to a study never starts the work of the plan made before it.
 func TestApprovingAStudyLeavesTheOpenPlanAlone(t *testing.T) {
 	m, _ := workerModel(t, fullPlan(twoTasks))
+	m.setProjectKind("app", "owner", "")
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -248,6 +252,7 @@ func TestApprovingAStudyLeavesTheOpenPlanAlone(t *testing.T) {
 // own card that nobody studied it, and the owner can send it back.
 func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 	m, root := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -304,6 +309,7 @@ func TestOwnerSpokeCountsOnlyTheOwner(t *testing.T) {
 // More work on the product just finished keeps its approved study: no new one.
 func TestMoreWorkOnTheSameProductNeedsNoNewStudy(t *testing.T) {
 	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}

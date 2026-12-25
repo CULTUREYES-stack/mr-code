@@ -160,7 +160,22 @@ func (m *model) beginRule() string {
 		}
 		return "\n- When the goal is clear, send the plan with propose_plan, written in the format below. The owner can revise or approve it before work starts."
 	}
-	rule := "\n\nHow new work starts" +
+	rule := "\n\nProject facts, read from the folder" +
+		"\n- The software read these files and gives no label. Decide the project kind from them and record it with set_project_kind." +
+		"\n- Kinds: " + strings.Join(projectKinds, ", ") + ". If there are no facts, take the kind from the owner's request; if that is not clear, ask them and do not guess." +
+		"\n- The owner can correct the kind on the card." +
+		"\n- " + m.factsForPrompt() + "\n"
+	if m.projectKind() != "" {
+		rule += "- Kind already recorded: " + m.projectKind() + (func() string {
+			if visualKind(m.projectKind()) {
+				return ". It has screens, so the design keeps the Screens heading."
+			}
+			return ". It has no screens, so the design does not need the Screens heading; cover every command or page a person meets instead. The live test as a user stays."
+		})() + "\n"
+	} else {
+		rule += "- No kind recorded yet. Record it with set_project_kind before sending the study.\n"
+	}
+	rule += "\nHow new work starts" +
 		"\n- Understand, say it back, study, talk, map and design, and only then the plan." +
 		"\n- The owner approves the study and the design each in its own card.\n"
 	if stage == "study" {
@@ -224,11 +239,17 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 				if kind == "study" && spoken() < 2 {
 					return refuse("the owner has not heard you yet. Say back in plain words what you understood, ask what you need to know, and end your reply there; send the study after they answer")
 				}
+				if kind == "study" && m.projectKind() == "" {
+					return refuse("no project kind is recorded yet. Read the facts and record it with set_project_kind first; a study does not go out without one")
+				}
 				if kind == "design" && m.beginText("study.md") == "" && m.beginText("skipped") == "" {
 					return refuse("the owner has not approved a study yet. Send it with propose_study first")
 				}
+				if kind == "design" && m.projectKind() == "" {
+					return refuse("no project kind is recorded yet. Record it with set_project_kind first; a design does not go out without one, so an app cannot pass without screens")
+				}
 				text := strings.TrimSpace(args.Text)
-				if err := part.complete(text); err != nil {
+				if err := part.complete(text, m.projectKind()); err != nil {
 					return refuse(err.Error())
 				}
 				if said := m.adviseOnce(ctx, kind, text); said != "" {
@@ -242,6 +263,23 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 			},
 		})
 	}
+	out = append(out, agent.ToolFunc{
+		ToolSpec: provider.ToolSpec{
+			Name:        "set_project_kind",
+			Description: "Record what kind of project this is, decided from the facts read from the folder (or, in an empty folder, from the owner's request). Kinds: " + strings.Join(projectKinds, ", ") + ". The owner can correct it on the card.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string"},"why":{"type":"string","description":"One sentence naming the facts it rests on"}},"required":["kind"],"additionalProperties":false}`),
+		},
+		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			var args struct{ Kind, Why string }
+			if err := json.Unmarshal(raw, &args); err != nil || !validKind(strings.TrimSpace(args.Kind)) {
+				return agent.ToolResult{Content: "The kind was not saved. Give one of: " + strings.Join(projectKinds, ", "), IsError: true}, nil
+			}
+			if err := m.setProjectKind(strings.TrimSpace(args.Kind), "main", args.Why); err != nil {
+				return agent.ToolResult{Content: "The kind was not saved: " + err.Error(), IsError: true}, nil
+			}
+			return agent.ToolResult{Content: "Project kind recorded as " + m.projectKind() + ". The owner sees it, and why, on the card and can correct it."}, nil
+		},
+	})
 	return out
 }
 
@@ -250,11 +288,27 @@ var (
 	sourceMark = regexp.MustCompile("https?://|`[^`]+`")
 )
 
+// sectionsFor is the headings this piece needs for the project kind. A design
+// for a project without screens does not ask for "Screens"; the live test as
+// a user stays for every project.
+func (p beginPart) sectionsFor(kind string) []string {
+	if p.kind != "design" || visualKind(kind) {
+		return p.sections
+	}
+	var out []string
+	for _, name := range p.sections {
+		if name != "Screens" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // complete says what the piece still lacks, so the next version adds that.
-func (p beginPart) complete(text string) error {
+func (p beginPart) complete(text, kind string) error {
 	found := p.read(text)
 	var missing []string
-	for _, name := range p.sections {
+	for _, name := range p.sectionsFor(kind) {
 		if strings.TrimSpace(found[name]) == "" {
 			missing = append(missing, "\"## "+name+"\"")
 		}
@@ -276,6 +330,11 @@ func (p beginPart) complete(text string) error {
 	}
 	screens := screenLine.FindAllStringSubmatchIndex(found["Screens"], -1)
 	if len(screens) == 0 {
+		// Without screens in the project, no screen list is required; when
+		// the designer wrote screens anyway, they are still held to the shape.
+		if !visualKind(kind) {
+			return nil
+		}
 		return errors.New("\"Screens\" lists none. Begin each with \"- **S1** name: what is on it\", so the plan can be held to it")
 	}
 	for i, at := range screens {
@@ -391,6 +450,25 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 		m.specReview = false
 		m.addBlock("notice", beginParts[card.Kind].title, err.Error())
 		return nil
+	}
+	// The kind can have been corrected on the card after the draft was sent;
+	// the design must still fit the kind the owner is approving under.
+	if card.Kind == "design" && m.projectKind() == "" {
+		m.specReview = false
+		m.addBlock("notice", beginParts[card.Kind].title, "This design is not approved because no project kind is recorded. Mr. Code will fix it.")
+		return m.goOn("The owner tried to approve the design, and it was refused: no project kind is recorded, so nobody knows whether screens are needed. Record the kind from the facts with set_project_kind, then send the design again with propose_design.")
+	}
+	if err := beginParts[card.Kind].complete(string(card.blueprint), m.projectKind()); err != nil {
+		m.specReview = false
+		missing := err.Error()
+		if at := strings.Index(missing, ","); at > 0 {
+			missing = missing[:at]
+		}
+		if at := strings.Index(missing, ". The whole shape"); at > 0 {
+			missing = missing[:at]
+		}
+		m.addBlock("notice", beginParts[card.Kind].title, "This "+card.Kind+" is not approved because "+missing+". Mr. Code will fix it.")
+		return m.goOn("The owner tried to approve the " + card.Kind + ", and it was refused: " + err.Error() + " Fix it and send it again with propose_" + card.Kind + ".")
 	}
 	if err := writeState(m.beginPath(card.Kind+".md"), card.blueprint, false); err != nil {
 		return fail(err)
