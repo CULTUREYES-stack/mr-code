@@ -45,3 +45,11 @@ func TestEveryProvidersListIsRead(t *testing.T) {
 		}
 	}
 }
+
+// The longest reply is read the way OpenRouter lists it.
+func TestTheLongestReplyIsReadFromTheList(t *testing.T) {
+	models, err := decodeModels([]byte(`{"data":[{"id":"a","context_length":1048576,"top_provider":{"context_length":1048576,"max_completion_tokens":943718,"is_moderated":false}},{"id":"b","top_provider":{"max_completion_tokens":null}}]}`))
+	if err != nil || len(models) != 2 || models[0].MaxOutput != 943718 || models[1].MaxOutput != 0 {
+		t.Fatalf("%v %+v", err, models)
+	}
+}

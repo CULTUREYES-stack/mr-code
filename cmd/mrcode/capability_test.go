@@ -101,7 +101,7 @@ func TestAModelListedWithoutToolsBuildsOnlyOnTheOwnersWord(t *testing.T) {
 		m.seen = ownRecords(t)
 		asked := 0
 		m.project.ApproveCommand = func(ctx context.Context, action, detail string) (bool, error) {
-			if action == "Build with coder" {
+			if action == "Assign model" && strings.Contains(detail, "Model: coder\nIts provider lists it without tools") {
 				asked++
 				return yes, nil
 			}
@@ -146,6 +146,16 @@ func TestAnOrdinaryCoderAddsNothingToTheInstructions(t *testing.T) {
 	})
 	if got := m.teamMethod() + m.coderMethod("coder"); got != "" {
 		t.Fatal(got)
+	}
+	// Nor does a Coder nobody has seen yet; the card says so to the owner.
+	m.coderModel = "new"
+	if got := m.teamMethod() + m.coderMethod("new"); got != "" {
+		t.Fatal(got)
+	}
+	// One that holds less costs one short line.
+	m.modelCatalog = []openai.Model{{ID: "main", ContextLength: 1000000}, {ID: "new", ContextLength: 200000}}
+	if got := m.teamMethod(); !strings.Contains(got, "holds less") || len(got) > 200 {
+		t.Fatalf("%d characters: %s", len(got), got)
 	}
 }
 

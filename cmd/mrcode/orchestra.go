@@ -332,7 +332,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			allowed, asked := approved[key]
 			if !asked && m.project != nil && m.project.ApproveCommand != nil {
 				var err error
-				if allowed, err = m.project.ApproveCommand(ctx, "Build with "+id, "Its provider lists it without tools, so it may not be able to change files.\nNo to choose another in /team."); err != nil {
+				if allowed, err = m.project.ApproveCommand(ctx, "Assign model", "Role: Coder\nModel: "+id+"\nIts provider lists it without tools, so it may not be able to change files. No to choose another in /team."); err != nil {
 					return err
 				}
 				approved[key] = allowed

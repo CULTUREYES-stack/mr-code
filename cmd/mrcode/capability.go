@@ -340,8 +340,12 @@ func (c capability) takes(names ...string) bool {
 // shown is what the model has shown lately, in one line.
 func (c capability) shown() string {
 	if c.noTools {
-		return "takes no tools, as its provider lists it"
+		return "its provider lists it without tools; " + c.atWork()
 	}
+	return c.atWork()
+}
+
+func (c capability) atWork() string {
 	if c.seen.Answers == 0 && c.seen.Handoffs == "" {
 		return "not seen at work yet"
 	}
@@ -389,7 +393,7 @@ func (c capability) lines() []string {
 	if len(says) == 0 {
 		out = []string{"Its provider says nothing of it."}
 	}
-	seen := "Seen: " + c.shown()
+	seen := "Seen: " + c.atWork()
 	if c.seen.Answers > 0 {
 		seen += fmt.Sprintf(", over %d answers", c.seen.Answers)
 	}
@@ -496,11 +500,8 @@ func (m *model) teamMethod() string {
 	}
 	if m.coderModel != "" {
 		coder := m.capabilityOf("Coder", m.coderModel)
-		switch {
-		case coder.seen.losesSteps() || coder.seen.failsChecks():
+		if coder.seen.losesSteps() || coder.seen.failsChecks() {
 			lines = append(lines, "The Coder lost steps or failed checks lately: hand over one small step at a time with the exact files and lines, and look at the result before the next.")
-		case coder.seen.Answers == 0:
-			lines = append(lines, "Nobody has seen this Coder work yet: begin with a small hand-off and look at the result.")
 		}
 		if coder.says.Context > 0 && main.says.Context > coder.says.Context {
 			lines = append(lines, "The Coder holds less than you do: give it only the files and lines it needs.")
