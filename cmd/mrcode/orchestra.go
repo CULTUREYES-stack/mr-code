@@ -12,11 +12,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 type orchestraTaskKey struct{}
@@ -30,10 +32,16 @@ type coderRunKey struct{}
 var errOrchestraTaskChanged = errors.New("the next open task changed")
 
 func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []provider.Message, text string, events func(agent.JudgeEvent)) (agent.Turn, error) {
+	// A lane reports from its own goroutine while Main goes on, so the events
+	// are kept under one lock: two lanes never write one list together.
+	var eventsMu sync.Mutex
 	emitRole := func(role, model, kind, text string) {
-		if events != nil {
-			events(agent.JudgeEvent{Role: role, Model: model, Kind: kind, Text: text})
+		if events == nil {
+			return
 		}
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		events(agent.JudgeEvent{Role: role, Model: model, Kind: kind, Text: text})
 	}
 	var talkTools []agent.Tool
 	if m.reviewTools != nil {
@@ -208,11 +216,45 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			question += "\n\n" + askedLine + args.Question
 			consultations++
-			return agent.ToolResult{Content: m.consult(ctx, &role, label, ids, question, fmt.Sprintf("specialist-%d-", consultations), false, nil, emitRole).Said}, nil
+			// The advisors work in a lane: Main stays free while they read, and
+			// the owner's words reach Main while they do.
+			l := m.startLane(context.WithoutCancel(ctx), label, "", func(ctx context.Context) (agent.ToolResult, error) {
+				reading := m.consult(ctx, &role, label, ids, question, fmt.Sprintf("specialist-%d-", consultations), false, nil, emitRole)
+				return agent.ToolResult{Content: reading.Said}, nil
+			})
+			l.claim()
+			done, words := m.awaitLane(ctx, l, role.Steer)
+			if done {
+				if result, err := l.finish(); err != nil {
+					return agent.ToolResult{}, err
+				} else {
+					return result, nil
+				}
+			}
+			// The lane keeps working; its answer comes back as a note when it
+			// finishes, so the claim is released. A result that arrived while
+			// Main was reading the owner's words goes out now.
+			l.release(m.streamQueue)
+			return agent.ToolResult{Content: laneWords(words) + "\nThe " + label + " " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its answer."}, nil
 		}))
 	}
 	plan := m.readSpec()
 	if work.PlanID != "" && len(plan.Tasks) != 0 {
+		// Each Coder lane and its check get their own plan gate: the shared
+		// closures from Main's turn hold one task and one file snapshot, and
+		// an asynchronous lane calling them beside Main's turn races on them.
+		gate := role
+		m.drivePlan(&gate, plan)
+		// While Mr. Code's own check runs, no model changes files: the check
+		// must see stable files. The check's own command is marked, and the
+		// owner's own command is theirs, so neither is refused.
+		driveBefore := gate.BeforeTool
+		gate.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
+			if err := checkGate(ctx, m, call); err != nil {
+				return err
+			}
+			return driveBefore(ctx, call)
+		}
 		// The Coder reports to Main, and only Main asks the owner.
 		coderTools := slices.DeleteFunc(slices.Clone(talkTools), func(t agent.Tool) bool {
 			return t.Spec().Name == "ask_owner" || t.Spec().Name == "ask_secret"
@@ -264,7 +306,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			coder := agent.Agent{Provider: m.memberProvider(coderID, work.Provider), Model: coderID, Tools: coderRegistry, Connected: role.Connected, ContextBytes: m.orchestraBudget(coderID), SessionID: work.SessionID,
 				// The same steps as Main's tools: the plan's own check runs as
 				// approved with the plan, and a large result is saved, not sent.
-				BeforeTool: role.BeforeTool, AfterTool: role.AfterTool, ToolContext: role.ToolContext, Spill: role.Spill,
+				BeforeTool: gate.BeforeTool, AfterTool: gate.AfterTool, ToolContext: gate.ToolContext, Spill: role.Spill,
 				Instructions: role.Instructions + "\n\nYou are the Coder" +
 					"\n- Apply Main's instructions only within the current task. Use file tools for changes." +
 					"\n- Begin your final reply with READY: when Main can run the acceptance check, or NEEDS_MAIN: followed by a specific obstacle, a file you need opened or a question for the owner: Main decides, and asks the owner when it must." +
@@ -272,7 +314,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if step != nil {
 				coder.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
 					step.Lock()
-					if err := role.BeforeTool(ctx, call); err != nil {
+					if err := gate.BeforeTool(ctx, call); err != nil {
 						step.Unlock()
 						return err
 					}
@@ -280,7 +322,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				coder.AfterTool = func(ctx context.Context, call provider.ToolCall, result *agent.ToolResult) error {
 					defer step.Unlock()
-					return role.AfterTool(ctx, call, result)
+					return gate.AfterTool(ctx, call, result)
 				}
 			}
 			reminded := false
@@ -295,7 +337,12 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			observeOrchestraAgent(&coder, work, "Coder", prefix)
 			// The Coder's words show live under its own name; Coders side by
 			// side show their steps, as their words would run together.
-			coder.Yield = func() bool { return atomic.LoadInt32(&m.hurry) == 1 }
+			coder.Yield = func() bool {
+				if l, _ := ctx.Value(laneKey{}).(*bgLane); l != nil && l.held(ctx) {
+					return true
+				}
+				return atomic.LoadInt32(&m.hurry) == 1
+			}
 			if step == nil {
 				coder.OnText, coder.OnThinking = role.OnText, role.OnThinking
 			}
@@ -381,16 +428,19 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			taskCtx := context.WithValue(ctx, orchestraTaskKey{}, task.ID)
 			command, _ := json.Marshal(map[string]string{"command": task.Check})
 			emitRole("Mr. Code", "", "verify", checkingLine(task.ID, task.Check))
-			verifier := role
+			verifier := gate
 			verifier.AfterTool = func(ctx context.Context, call provider.ToolCall, result *agent.ToolResult) error {
-				fatal = role.AfterTool(ctx, call, result)
+				fatal = gate.AfterTool(ctx, call, result)
 				return fatal
 			}
 			verifier.RecordExecution = func(run provider.Execution) error {
-				fatal = errors.Join(fatal, role.RecordExecution(run))
+				fatal = errors.Join(fatal, gate.RecordExecution(run))
 				return fatal
 			}
+			atomic.StoreInt64(&m.ownCheckAt, time.Now().UnixNano())
+			atomic.AddInt32(&m.ownChecks, 1)
 			result, err := verifier.RunTool(taskCtx, provider.ToolCall{ID: prefix + "proof", Name: "run_command", Arguments: command, Role: "Mr. Code"})
+			atomic.AddInt32(&m.ownChecks, -1)
 			if err != nil {
 				if fatal == nil && (errors.Is(err, errOrchestraTaskChanged) || result.Execution != nil && result.Execution.Status == "failed" && result.Execution.ExitCode != nil) {
 					return agent.ToolResult{Content: report + "\nMain's check: " + err.Error() + "\n" + result.Content, IsError: true}, nil
@@ -432,17 +482,40 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			handoffs++
 			prefix := fmt.Sprintf("orchestra-%d-", handoffs)
 			emitRole("Coder", coderID, "start", "Task "+task.ID+": "+task.Name)
-			done := runCoder(ctx, task, args.Instructions, coderID, progress, prefix, nil)
-			if done.err != nil {
-				fatal = done.err
-				return agent.ToolResult{}, fatal
+			play := func(ctx context.Context) (agent.ToolResult, error) {
+				done := runCoder(ctx, task, args.Instructions, coderID, progress, prefix, nil)
+				if done.err != nil {
+					return agent.ToolResult{}, done.err
+				}
+				if !done.check {
+					return done.result, nil
+				}
+				return checkTask(ctx, task, done.report, prefix)
 			}
-			if !done.check {
-				return done.result, nil
+			if m.coderLaneActive() {
+				return agent.ToolResult{Content: "A Coder is already working in this project. Wait for its report, or pause or stop it first.", IsError: true}, nil
 			}
-			return checkTask(ctx, task, done.report, prefix)
+			l := m.startLane(context.Background(), "Coder", task.ID, play)
+			l.claim()
+			done, words := m.awaitLane(ctx, l, role.Steer)
+			if done {
+				// A failed Coder stops the turn with its reason.
+				if result, err := l.finish(); err != nil {
+					fatal = err
+					return agent.ToolResult{}, err
+				} else {
+					return result, nil
+				}
+			}
+			// The lane keeps working; its result comes back as a note when it
+			// finishes, so the claim is released. A result that arrived while
+			// Main was reading the owner's words goes out now.
+			l.release(m.streamQueue)
+			return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its report."}, nil
 		}))
 		if parallelTasks > 1 {
+			// The batch is one lane: Main stays free while the Coders build,
+			// and the owner's words reach Main while they work.
 			together := orchestraTool("delegate_tasks", fmt.Sprintf("Only while the plan's work runs: hand over up to %d open tasks at once, starting with the current task, when none needs another and none shares files with another. Each gets its own Coder; they build at the same time. When all have reported, Mr. Code runs each task's exact check, one after another, in plan order. Leave model_id blank: the owner's Coder builds them (Main when none is set). Tell each Coder which tasks build beside it and their files, so it changes only its own.", max(2, parallelTasks)), []string{"handoffs", "model_id"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 				var args struct {
 					Handoffs []struct {
@@ -490,67 +563,87 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					m.rememberTestsAtStart(ctx, plan.ID, id)
 					m.rememberFilesAtStart(ctx, plan, task)
 				}
+				if m.coderLaneActive() {
+					return agent.ToolResult{Content: "A Coder is already working in this project. Wait for its report, or pause or stop it first.", IsError: true}, nil
+				}
 				batchCtx, stop := context.WithCancel(context.WithValue(ctx, parallelBatchKey{}, ids))
+				l := m.startLane(batchCtx, "Coder", ids[0], func(ctx context.Context) (agent.ToolResult, error) {
+					var step sync.Mutex
+					lanes := make([]lane, len(ids))
+					prefixes := make([]string, len(ids))
+					var wg sync.WaitGroup
+					for i, h := range args.Handoffs {
+						task, _ := plan.Task(h.ID)
+						handoffs++
+						prefixes[i] = fmt.Sprintf("orchestra-%d-", handoffs)
+						beside := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == task.ID })
+						emitRole("Coder", coderID, "start", "Task "+task.ID+": "+task.Name+" · beside "+strings.Join(beside, ", "))
+						wg.Add(1)
+						go func(i int, task spec.Task, instructions string) {
+							defer wg.Done()
+							lanes[i] = runCoder(ctx, task, instructions, coderID, progress, prefixes[i], &step)
+							if lanes[i].err != nil {
+								stop() // the owner's stop or no ends every Coder
+							}
+						}(i, task, h.Instructions)
+					}
+					wg.Wait()
+					for _, l := range lanes {
+						if l.said != "" && ctx.Err() == nil {
+							emitRole("Coder", coderID, "error", "Task "+l.task.ID+": "+l.said)
+						}
+					}
+					emitRole("Coder", coderID, "end", "")
+					for _, l := range lanes {
+						if l.err != nil {
+							fatal = l.err
+							return agent.ToolResult{}, fatal
+						}
+					}
+					// Each check is its own task's, whichever task is next.
+					checkCtx := context.WithValue(ctx, parallelBatchKey{}, ids)
+					// Every Coder is done: each check runs alone, on files no one
+					// is changing, in plan order. After one fails, the next wait,
+					// as one task's broken file can fail another's check.
+					var out []string
+					isError, held := false, ""
+					for i, l := range lanes {
+						var result agent.ToolResult
+						switch {
+						case !l.check:
+							result = l.result
+						case held != "":
+							result = agent.ToolResult{Content: l.report + "\nIts check was not run yet: task " + held + "'s check failed first. Hand it over again once task " + held + " passes.", IsError: true}
+						default:
+							var err error
+							if result, err = checkTask(checkCtx, l.task, l.report, prefixes[i]); err != nil {
+								return result, err
+							}
+							if result.IsError {
+								held = l.task.ID
+							}
+						}
+						isError = isError || result.IsError
+						out = append(out, "Task "+l.task.ID+":\n"+result.Content)
+					}
+					return agent.ToolResult{Content: strings.Join(out, "\n\n"), IsError: isError}, nil
+				})
+				l.claim()
 				defer stop()
-				var step sync.Mutex
-				lanes := make([]lane, len(ids))
-				prefixes := make([]string, len(ids))
-				var wg sync.WaitGroup
-				for i, h := range args.Handoffs {
-					task, _ := plan.Task(h.ID)
-					handoffs++
-					prefixes[i] = fmt.Sprintf("orchestra-%d-", handoffs)
-					beside := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == task.ID })
-					emitRole("Coder", coderID, "start", "Task "+task.ID+": "+task.Name+" · beside "+strings.Join(beside, ", "))
-					wg.Add(1)
-					go func(i int, task spec.Task, instructions string) {
-						defer wg.Done()
-						lanes[i] = runCoder(batchCtx, task, instructions, coderID, progress, prefixes[i], &step)
-						if lanes[i].err != nil {
-							stop() // the owner's stop or no ends every Coder
-						}
-					}(i, task, h.Instructions)
-				}
-				wg.Wait()
-				for _, l := range lanes {
-					if l.said != "" && ctx.Err() == nil {
-						emitRole("Coder", coderID, "error", "Task "+l.task.ID+": "+l.said)
+				done, words := m.awaitLane(ctx, l, role.Steer)
+				if done {
+					if result, err := l.finish(); err != nil {
+						fatal = err
+						return agent.ToolResult{}, err
+					} else {
+						return result, nil
 					}
 				}
-				emitRole("Coder", coderID, "end", "")
-				for _, l := range lanes {
-					if l.err != nil {
-						fatal = l.err
-						return agent.ToolResult{}, fatal
-					}
-				}
-				// Each check is its own task's, whichever task is next.
-				checkCtx := context.WithValue(ctx, parallelBatchKey{}, ids)
-				// Every Coder is done: each check runs alone, on files no one
-				// is changing, in plan order. After one fails, the next wait,
-				// as one task's broken file can fail another's check.
-				var out []string
-				isError, held := false, ""
-				for i, l := range lanes {
-					var result agent.ToolResult
-					switch {
-					case !l.check:
-						result = l.result
-					case held != "":
-						result = agent.ToolResult{Content: l.report + "\nIts check was not run yet: task " + held + "'s check failed first. Hand it over again once task " + held + " passes.", IsError: true}
-					default:
-						var err error
-						if result, err = checkTask(checkCtx, l.task, l.report, prefixes[i]); err != nil {
-							return result, err
-						}
-						if result.IsError {
-							held = l.task.ID
-						}
-					}
-					isError = isError || result.IsError
-					out = append(out, "Task "+l.task.ID+":\n"+result.Content)
-				}
-				return agent.ToolResult{Content: strings.Join(out, "\n\n"), IsError: isError}, nil
+				// The lane keeps working; its result comes back as a note when
+				// it finishes, so the claim is released. A result that arrived
+				// while Main was reading the owner's words goes out now.
+				l.release(m.streamQueue)
+				return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its report."}, nil
 			}).(agent.ToolFunc)
 			// Each handoff is a task and its instructions.
 			together.ToolSpec.Parameters.(map[string]any)["properties"].(map[string]any)["handoffs"] = map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{
@@ -559,6 +652,70 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}, "required": []string{"task_id", "instructions"}}}
 			mainTools = append(mainTools, together)
 		}
+		mainTools = append(mainTools,
+			orchestraTool("pause_lane", "Pause a background lane after its current step. It keeps its files; the task is not proven.", []string{"lane"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+				var args struct{ Lane string }
+				if err := json.Unmarshal(raw, &args); err != nil {
+					return agent.ToolResult{}, err
+				}
+				l := m.laneByID(args.Lane)
+				if l == nil {
+					return agent.ToolResult{Content: "No such lane: " + args.Lane, IsError: true}, nil
+				}
+				l.pause()
+				return agent.ToolResult{Content: "Paused " + l.id + " after its current step."}, nil
+			}),
+			orchestraTool("wait_lane", "Wait for a background lane to finish, or for the owner to write. Returns the lane's result when it finishes.", []string{"lane"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+				var args struct{ Lane string }
+				if err := json.Unmarshal(raw, &args); err != nil {
+					return agent.ToolResult{}, err
+				}
+				l := m.laneByID(args.Lane)
+				if l == nil {
+					return agent.ToolResult{Content: "No such lane: " + args.Lane, IsError: true}, nil
+				}
+				l.claim()
+				done, words := m.awaitLane(ctx, l, role.Steer)
+				if !done {
+					// The lane keeps working; its result comes back as a note
+					// when it finishes, so the claim is released. A result
+					// that arrived while Main was reading the owner's words
+					// goes out now.
+					l.release(m.streamQueue)
+					return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working."}, nil
+				}
+				if result, err := l.finish(); err != nil {
+					fatal = err
+					return agent.ToolResult{}, err
+				} else {
+					return result, nil
+				}
+			}),
+			orchestraTool("resume_lane", "Resume a paused background lane from its next step.", []string{"lane"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+				var args struct{ Lane string }
+				if err := json.Unmarshal(raw, &args); err != nil {
+					return agent.ToolResult{}, err
+				}
+				l := m.laneByID(args.Lane)
+				if l == nil {
+					return agent.ToolResult{Content: "No such lane: " + args.Lane, IsError: true}, nil
+				}
+				l.resume()
+				return agent.ToolResult{Content: "Resumed " + l.id + "."}, nil
+			}),
+			orchestraTool("stop_lane", "Stop a background lane now. Its command tree is cancelled; the task is not proven.", []string{"lane"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+				var args struct{ Lane string }
+				if err := json.Unmarshal(raw, &args); err != nil {
+					return agent.ToolResult{}, err
+				}
+				l := m.laneByID(args.Lane)
+				if l == nil {
+					return agent.ToolResult{Content: "No such lane: " + args.Lane, IsError: true}, nil
+				}
+				l.stop()
+				return agent.ToolResult{Content: "Stopped " + l.id + ". The task is not proven."}, nil
+			}),
+		)
 		// The handoff itself has no file effects. Its nested writes and check
 		// each enter the original tool guard under the same project lock.
 		work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
@@ -585,6 +742,53 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			return result, err
 		}))
+	}
+	// A long command Main runs itself is a lane: the owner's words reach Main
+	// while it runs, and pause and stop work on it. The whole request goes
+	// through unchanged, so timeout_seconds, network, outside_sandbox, folders
+	// and reason all reach the project's run_command. A proof-marked command
+	// runs inline, so a locked check never becomes a nested lane; one the
+	// owner asked to go to the background returns at once, as before.
+	// With a Coder set, Main keeps no run_command of its own: the Coder runs
+	// commands. The wrapper is installed on what Main does have.
+	tool := registry0(mainTools, "run_command")
+	if tool == nil && m.coderModel != "" && work.Tools != nil {
+		tool = work.Tools.Lookup("run_command")
+	}
+	if tool != nil && m.project != nil {
+		mainTools = slices.DeleteFunc(mainTools, func(t agent.Tool) bool { return t.Spec().Name == "run_command" })
+		mainTools = append(mainTools, agent.ToolFunc{
+			ToolSpec: tool.Spec(),
+			Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+				var args struct {
+					Command    string
+					Background bool
+				}
+				if err := json.Unmarshal(raw, &args); err != nil {
+					return agent.ToolResult{}, err
+				}
+				// A proof-marked command, the owner's own, or one that goes to
+				// the background runs inline: only a command in the turn is a
+				// lane, one with its own time limit included.
+				if markedForCheck(ctx) || tools.IsOwnerCommand(ctx) || args.Background {
+					return tool.Call(ctx, raw)
+				}
+				command := strings.TrimSpace(m.project.PlainCommand(args.Command))
+				if command == "" {
+					return tool.Call(ctx, raw)
+				}
+				l := m.startLane(context.WithoutCancel(ctx), "Command", "", func(ctx context.Context) (agent.ToolResult, error) {
+					return tool.Call(ctx, raw)
+				})
+				l.claim()
+				done, words := m.awaitLane(ctx, l, role.Steer)
+				if done {
+					return l.finish()
+				}
+				l.release(m.streamQueue)
+				return agent.ToolResult{Content: laneWords(words) + "\nThe command " + l.id + " is still running. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its result."}, nil
+			},
+		})
 	}
 	registry, err := agent.NewToolRegistry(mainTools...)
 	if err != nil {

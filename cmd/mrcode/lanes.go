@@ -1,0 +1,372 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// lane is one background worker (a Coder, an advisor batch, a check or a long
+// command) while Main stays free to read the owner's words and answer.
+//
+// A lane finished while a tool waits for it fills result and closes doneCh,
+// and that waiting tool returns the result: no note goes out, so the result
+// arrives exactly once. A lane that finishes with nobody waiting sends its
+// note to the main loop instead. claim and claimed keep those two paths apart.
+type bgLane struct {
+	id      string
+	label   string
+	task    string
+	started time.Time
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	paused  bool
+	stopped bool
+	done    bool
+	result  agent.ToolResult
+	err     error
+	sent    bool
+	claimed bool
+	queue   chan tea.Msg
+	steer   chan string
+	doneCh  chan struct{}
+}
+
+// laneDoneMsg returns a finished lane's result to the main loop, when no tool
+// is waiting for it. stopped says the owner stopped the lane on purpose: Main
+// is told, but its turn goes on.
+type laneDoneMsg struct {
+	id      string
+	label   string
+	task    string
+	result  agent.ToolResult
+	err     error
+	stopped bool
+}
+
+// laneSet is the project's background lanes. It lives behind a pointer, so
+// the model can be copied by value while the main loop and the tool
+// goroutines share one set.
+type laneSet struct {
+	mu    sync.Mutex
+	lanes map[string]*bgLane
+	seq   int
+}
+
+func (m *model) laneInit() {
+	if m.lanes == nil {
+		m.lanes = &laneSet{lanes: map[string]*bgLane{}}
+	}
+}
+
+// laneKey marks the lane a Coder works in, so its steps are held while it is
+// paused.
+type laneKey struct{}
+
+// held reports whether this lane is paused; while paused it waits here between
+// steps, and stops as soon as its context is cancelled.
+func (l *bgLane) held(ctx context.Context) bool {
+	for {
+		l.mu.Lock()
+		paused := l.paused
+		l.mu.Unlock()
+		if !paused {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return true
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+}
+
+// claim marks the lane as waited for: when it finishes, its result goes to the
+// tool that called this, and never also as a note to Main.
+func (l *bgLane) claim() {
+	l.mu.Lock()
+	l.claimed = true
+	l.mu.Unlock()
+}
+
+// release gives back a claim when the waiting tool returned on the owner's
+// words. If the lane finished in that window, nobody else will carry its
+// result: it goes to Main now, once.
+// release gives back a claim when the waiting tool returned on the owner's
+// words. If the lane finished in that window, nobody else will carry its
+// result: it goes to Main now, once, on the queue the model runs on.
+func (l *bgLane) release(queue chan tea.Msg) {
+	l.mu.Lock()
+	l.claimed = false
+	done, sent := l.done, l.sent
+	result, err, stopped := l.result, l.err, l.stopped
+	l.mu.Unlock()
+	if !done || sent {
+		return
+	}
+	l.mu.Lock()
+	l.sent = true
+	l.mu.Unlock()
+	if queue == nil {
+		return
+	}
+	queue <- laneDoneMsg{id: l.id, label: l.label, task: l.task, result: result, err: err, stopped: stopped}
+}
+
+// stoppedOnPurpose says whether the owner stopped this lane, read under its
+// lock.
+func (l *bgLane) stoppedOnPurpose() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.stopped
+}
+
+func (m *model) startLane(ctx context.Context, label, task string, fn func(context.Context) (agent.ToolResult, error)) *bgLane {
+	m.laneInit()
+	ctx, cancel := context.WithCancel(ctx)
+	id := m.lanes.nextID(task, label)
+	queue := m.streamQueue
+	l := &bgLane{id: id, label: label, task: task, started: time.Now(), cancel: cancel, queue: queue, steer: m.steer, doneCh: make(chan struct{})}
+	m.lanes.add(l)
+	ctx = context.WithValue(ctx, laneKey{}, l)
+	go func() {
+		res, err := fn(ctx)
+		l.mu.Lock()
+		l.done, l.result, l.err = true, res, err
+		claimed, stopped := l.claimed, l.stopped
+		l.mu.Unlock()
+		close(l.doneCh)
+		if claimed {
+			// The waiting tool returns this result; a note would repeat it.
+			return
+		}
+		l.mu.Lock()
+		l.sent = true
+		l.mu.Unlock()
+		if queue != nil {
+			queue <- laneDoneMsg{id: id, label: label, task: task, result: res, err: err, stopped: stopped}
+		}
+	}()
+	return l
+}
+
+// nextID takes the next free lane key, and reserves it so two lanes started at
+// the same moment never take the same one.
+func (s *laneSet) nextID(task, label string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	base := "lane-" + strings.TrimSpace(task+"-"+label)
+	if base == "lane-" {
+		base = "lane"
+	}
+	base += "-" + strings.TrimSpace(time.Now().Format("150405.000")) + "-"
+	for letter := 0; ; letter++ {
+		id := base + string(rune('a'+(s.seq+letter)%26))
+		if _, taken := s.lanes[id]; !taken {
+			s.seq += letter + 1
+			s.lanes[id] = nil
+			return id
+		}
+	}
+}
+
+func (s *laneSet) add(l *bgLane) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lanes[l.id] = l
+}
+
+func (s *laneSet) get(id string) *bgLane {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lanes[id]
+}
+
+func (s *laneSet) drop(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.lanes, id)
+}
+
+func (s *laneSet) all() []*bgLane {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lanes := make([]*bgLane, 0, len(s.lanes))
+	for _, l := range s.lanes {
+		lanes = append(lanes, l)
+	}
+	return lanes
+}
+
+func (m *model) laneByID(id string) *bgLane {
+	m.laneInit()
+	return m.lanes.get(id)
+}
+
+func (m *model) lanesActive() []*bgLane {
+	m.laneInit()
+	var out []*bgLane
+	for _, l := range m.lanes.all() {
+		if l == nil {
+			continue
+		}
+		l.mu.Lock()
+		active := !l.done
+		l.mu.Unlock()
+		if active {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// laneWait reports whether a Coder is working in this project.
+func (m *model) laneWait() bool { return len(m.lanesActive()) > 0 }
+
+// laneWords is what a waiting tool gives Main when the owner wrote first: the
+// words as they are when they are a Mr. Code note, and named as the owner's
+// when they are theirs.
+func laneWords(words string) string {
+	if strings.HasPrefix(words, agent.NotePrefix) {
+		// Mr. Code's own note: shown as it is, never as the owner's words.
+		return "Mr. Code's note: " + strings.TrimPrefix(words, agent.NotePrefix)
+	}
+	return "The owner said: " + words
+}
+
+// awaitLane waits for the lane to finish or for the owner to write. When the
+// owner writes first, it returns the words so Main can answer while the lane
+// keeps working, and marks them read so the turn does not send them again.
+func (m *model) awaitLane(ctx context.Context, l *bgLane, steer <-chan string) (done bool, words string) {
+	select {
+	case <-l.doneCh:
+		return true, ""
+	case text := <-steer:
+		if !strings.HasPrefix(text, agent.NotePrefix) {
+			// The words are read: the Update loop takes them off the waiting
+			// list, so takeWaiting does not send them to Main again.
+			if m.streamQueue != nil {
+				select {
+				case m.streamQueue <- streamMsg{kind: "read"}:
+				default:
+				}
+			}
+		}
+		return false, text
+	case <-ctx.Done():
+		l.stop()
+		return true, ""
+	}
+}
+
+// finish is what the waiting tool returns when the lane is done: its result
+// and its error, never both empty and never silent.
+func (l *bgLane) finish() (agent.ToolResult, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.done {
+		return agent.ToolResult{}, nil
+	}
+	return l.result, l.err
+}
+
+// stopLanes cancels every lane, called when the owner stops or closes.
+func (m *model) stopLanes() {
+	for _, l := range m.lanesActive() {
+		l.stop()
+	}
+}
+
+func (l *bgLane) pause() {
+	l.mu.Lock()
+	l.paused = true
+	l.mu.Unlock()
+}
+
+func (l *bgLane) resume() {
+	l.mu.Lock()
+	l.paused = false
+	l.mu.Unlock()
+}
+
+// stop cancels the lane and marks it stopped on purpose: Main is told it
+// stopped, but its own turn goes on. Only a real failure stops the turn.
+func (l *bgLane) stop() {
+	if l != nil {
+		l.mu.Lock()
+		l.stopped = true
+		l.mu.Unlock()
+		l.cancel()
+	}
+}
+
+// laneNote is what Main reads when a lane finishes with nobody waiting for it.
+func (m *model) laneNote(msg laneDoneMsg) string {
+	m.laneInit()
+	m.lanes.drop(msg.id)
+	text := msg.label
+	if msg.task != "" {
+		text = "Task " + msg.task + " (" + msg.label + ")"
+	}
+	if msg.err != nil {
+		return "Background work ended: " + text + " stopped: " + msg.err.Error() + "\n" + msg.result.Content
+	}
+	return "Background work finished: " + text + "\n" + msg.result.Content
+}
+
+var _ tea.Msg = laneDoneMsg{}
+
+// checkGate refuses a model's file-changing tool while Mr. Code's own check
+// runs, so the check sees stable files. The check's own command is marked
+// proof or plan check, and the owner's own command is theirs; neither is
+// refused. An owner command that changes files makes the running check not
+// count and it runs again, as assessCheck already records.
+func checkGate(ctx context.Context, m *model, call provider.ToolCall) error {
+	if atomic.LoadInt32(&m.ownChecks) == 0 || !changeTools[call.Name] {
+		return nil
+	}
+	if tools.IsOwnerCommand(ctx) || markedForCheck(ctx) || call.Role == "Mr. Code" {
+		return nil
+	}
+	return fmt.Errorf("a check is running; wait for it to finish before %s", call.Name)
+}
+
+// markedForCheck says whether this context carries Mr. Code's own check mark,
+// the proof or the plan check mark the project puts on a check's command.
+func markedForCheck(ctx context.Context) bool {
+	return tools.IsProofCommand(ctx) || tools.IsPlanCheck(ctx)
+}
+
+// coderLaneActive says whether a Coder is working in a lane now. A long
+// command or an advisor lane does not block a handoff.
+func (m *model) coderLaneActive() bool {
+	for _, l := range m.lanesActive() {
+		if l.label == "Coder" {
+			return true
+		}
+	}
+	return false
+}
+
+// registry0 finds a tool by name in a list.
+func registry0(tools []agent.Tool, name string) agent.Tool {
+	for _, tool := range tools {
+		if tool != nil && tool.Spec().Name == name {
+			return tool
+		}
+	}
+	return nil
+}
+
+// wait waits for the lane to finish. The owner's words that come in the
+// meantime are taken off the stream, marked read so the turn does not send
+// them again, and held: the waiting tool returns them to Main in the same
+// turn, and the turn ends with them read.

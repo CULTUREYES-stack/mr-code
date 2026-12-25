@@ -335,6 +335,10 @@ type model struct {
 	historyFrom string
 	// specChoice is the highlighted answer on the plan card.
 	specChoice int
+	// lanes holds background Coder/advisor/check work while Main stays free,
+	// under its own lock: the main loop and the tool goroutines both touch
+	// them, and the model itself is copied by value.
+	lanes *laneSet
 	// menu is the open list of choices, if any.
 	menu        *menu
 	nextProject string
@@ -1479,6 +1483,38 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.status = "Action denied"
 		}
 		return m, waitApproval(m.approvalQueue)
+	case laneDoneMsg:
+		note := m.laneNote(msg)
+		m.addBlock("notice", "Background work", note)
+		if m.busy {
+			// A lane the owner stopped on purpose is told, not a failure: Main
+			// goes on with its turn. Only a real failure stops it.
+			if msg.err != nil && !msg.stopped {
+				if m.cancelTurn != nil {
+					m.cancelTurn()
+				}
+				m.addBlock("notice", "Work stopped", "The background work stopped: "+friendlyError(msg.err)+"\nWhat was proven stays proven. /work goes on from the next open task once the cause is fixed.")
+				m.turnStopped = true
+				return m, nil
+			}
+			if m.steer != nil {
+				select {
+				case m.steer <- agent.NotePrefix + note:
+				default:
+				}
+			}
+			return m, nil
+		}
+		if msg.err != nil && !msg.stopped {
+			// Nothing was running: the reason shows, and the work does not go on.
+			m.status = "Stopped: " + friendlyError(msg.err)
+			return m, nil
+		}
+		if msg.stopped {
+			// The owner stopped it on purpose: no turn was running to stop.
+			return m, nil
+		}
+		return m, m.goOn(note)
 	case turnDoneMsg:
 		m.refreshBranch()
 		// A tip belongs to the turn it came in; the next turn finds its own.
@@ -1869,7 +1905,13 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, nil
 		}
 		if msg.Type == tea.KeyCtrlC && m.cancelRequested {
+			m.stopLanes()
 			return m, tea.Quit
+		}
+		if !m.busy && m.laneWait() && (msg.Type == tea.KeyEsc || msg.Type == tea.KeyCtrlC) {
+			m.stopLanes()
+			m.addBlock("notice", "Stopped", "The background work was stopped. Its task is not proven.")
+			return m, nil
 		}
 		if msg.Type == tea.KeyCtrlC && m.busy && m.cancelTurn != nil {
 			m.cancelTurn()

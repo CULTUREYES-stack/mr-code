@@ -54,7 +54,7 @@ func roomFor(limit int) int {
 
 func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	ctx, cancel := context.WithCancel(tools.FromConversation(context.Background(), m.sessionPath))
-	m.cancelTurn = cancel
+	m.cancelTurn = func() { m.stopLanes(); cancel() }
 	m.turnStarted = time.Now()
 	act := ""
 	if len(action) > 0 {

@@ -886,6 +886,18 @@ func IsOwnerCommand(ctx context.Context) bool {
 	return owner
 }
 
+// IsProofCommand reports a context carrying the exact check mark.
+func IsProofCommand(ctx context.Context) bool {
+	strict, _ := ctx.Value(proofCommandKey{}).(bool)
+	return strict
+}
+
+// IsPlanCheck reports a context carrying a task's exact check mark.
+func IsPlanCheck(ctx context.Context) bool {
+	check, _ := ctx.Value(planCheckKey{}).(bool)
+	return check
+}
+
 func (p *Project) RunCommand(ctx context.Context, command string, timeout time.Duration) (agent.ToolResult, error) {
 	if strings.TrimSpace(command) == "" {
 		return agent.ToolResult{}, errors.New("command is required")
