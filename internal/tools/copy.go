@@ -2,7 +2,10 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -159,11 +162,18 @@ const startRefs = "refs/mrcode/start/"
 // KeepFiles stores the project's files as they are now and returns the name
 // they are kept under, or "" where nothing can be stored.
 func (p *Project) KeepFiles(ctx context.Context) string {
-	if !p.checkpointsOn() {
+	if p.StateDir == "" || p.Launch {
 		return ""
 	}
 	checkpointLock.Lock()
 	defer checkpointLock.Unlock()
+	if !p.checkpointsOn() {
+		kept, err := p.keepPlain(ctx)
+		if err != nil {
+			return ""
+		}
+		return kept
+	}
 	tree, _, err := p.snapshot(ctx)
 	if err != nil {
 		return ""
@@ -177,6 +187,9 @@ func (p *Project) KeepFiles(ctx context.Context) string {
 // PutBack gives the named files in a copy the content they were kept with; a
 // file that was not there then is removed.
 func (p *Project) PutBack(ctx context.Context, dir, kept string, names []string) error {
+	if list, plain := strings.CutPrefix(kept, plainKept); plain {
+		return p.putBackPlain(dir, list, names)
+	}
 	if _, err := p.shadowGit(ctx, nil, "cat-file", "-e", kept); err != nil {
 		return err
 	}
@@ -208,6 +221,113 @@ func (p *Project) PutBack(ctx context.Context, dir, kept string, names []string)
 		}
 	}
 	return nil
+}
+
+// plainKept marks files kept without git: a list of names, each with the
+// name its content is stored under, or "" for a file too large to keep.
+const plainKept = "files:"
+
+func (p *Project) plainDir() string { return filepath.Join(p.StateDir, "kept-files") }
+
+func (p *Project) keepPlain(ctx context.Context) (string, error) {
+	names, err := p.projectFiles(ctx, "")
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(p.plainDir(), 0o700); err != nil {
+		return "", err
+	}
+	p.dropPlain()
+	limit := int64(Limits.CheckpointFileMB) << 20
+	list := map[string]string{}
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		full := filepath.Join(p.Root, filepath.FromSlash(name))
+		info, err := os.Lstat(full)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() || p.Private(name) || limit > 0 && info.Size() > limit {
+			list[name] = ""
+			continue
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return "", err
+		}
+		if list[name], err = p.storePlain(data); err != nil {
+			return "", err
+		}
+	}
+	data, err := json.Marshal(list)
+	if err != nil {
+		return "", err
+	}
+	sum, err := p.storePlain(data)
+	return plainKept + sum, err
+}
+
+// storePlain keeps content under its own sum, once, and marks it as used now.
+func (p *Project) storePlain(data []byte) (string, error) {
+	sum := fmt.Sprintf("%x", sha256.Sum256(data))
+	path, now := filepath.Join(p.plainDir(), sum), time.Now()
+	if os.Chtimes(path, now, now) == nil {
+		return sum, nil
+	}
+	if err := os.WriteFile(path+".new", data, 0o600); err != nil {
+		return "", err
+	}
+	return sum, os.Rename(path+".new", path)
+}
+
+func (p *Project) putBackPlain(dir, kept string, names []string) error {
+	data, err := os.ReadFile(filepath.Join(p.plainDir(), kept))
+	if err != nil {
+		return err
+	}
+	var list map[string]string
+	if err := json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	for _, name := range names {
+		to := filepath.Join(dir, filepath.FromSlash(name))
+		sum, was := list[name]
+		if !was {
+			if err := os.Remove(to); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			continue
+		}
+		if sum == "" {
+			return fmt.Errorf("%s was not kept", name)
+		}
+		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+			return err
+		}
+		if err := copyFile(filepath.Join(p.plainDir(), sum), to, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropPlain lets go of content no list has used for as long as undo keeps steps.
+func (p *Project) dropPlain() {
+	if Limits.CheckpointDays <= 0 {
+		return
+	}
+	cutoff := time.Now().AddDate(0, 0, -Limits.CheckpointDays)
+	files, _ := os.ReadDir(p.plainDir())
+	for _, f := range files {
+		if info, err := f.Info(); err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(p.plainDir(), f.Name()))
+		}
+	}
 }
 
 // dropStarts lets go of kept files as old as the steps undo no longer keeps.

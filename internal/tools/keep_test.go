@@ -233,3 +233,31 @@ func TestAContainerGetsTheCopy(t *testing.T) {
 		t.Errorf("the packages are not there: %s", log)
 	}
 }
+
+// Where git is not installed, a task's work can still be taken away: changed
+// files get their old content, and files that are new go.
+func TestFilesAreKeptWithoutGit(t *testing.T) {
+	p, _, read := keepProject(t, map[string]string{"src/a.txt": "one", "gone.txt": "here", ".env": "KEY=x"})
+	t.Setenv("PATH", t.TempDir())
+	kept := p.KeepFiles(context.Background())
+	for name, text := range map[string]string{"src/a.txt": "two", "new.txt": "new"} {
+		if err := os.WriteFile(filepath.Join(p.Root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(p.Root, "gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.PutBack(context.Background(), p.Root, kept, []string{"src/a.txt", "gone.txt", "new.txt"}); err != nil {
+		t.Fatal(kept, err)
+	}
+	if read("src/a.txt") != "one" || read("gone.txt") != "here" || read("new.txt") != "" {
+		t.Fatal(read("src/a.txt"), read("gone.txt"), read("new.txt"))
+	}
+	stored, _ := os.ReadDir(p.plainDir())
+	for _, f := range stored {
+		if data, _ := os.ReadFile(filepath.Join(p.plainDir(), f.Name())); strings.Contains(string(data), "KEY=x") {
+			t.Fatal("a private file was kept")
+		}
+	}
+}
