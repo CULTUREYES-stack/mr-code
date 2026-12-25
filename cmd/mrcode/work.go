@@ -131,7 +131,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				}
 			}
 			unstudied := m.beginStage() != ""
-			size, facts := m.changeSize(ctx, spec.Parse(body), args.Unknown, args.Undo)
+			size, facts := m.changeSize(ctx, planAreas(spec.Parse(body)), args.Unknown, args.Undo)
 			if fault, err := m.wayToPlan(ctx, strings.TrimSpace(args.Straight), spec.Parse(body), body, size, facts); err != nil {
 				return agent.ToolResult{}, err
 			} else if fault != "" {

@@ -278,7 +278,7 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 // studyFirst sets a plan aside that came without a study: the owner wants the
 // work understood and designed before it is planned.
 func (m *model) studyFirst() tea.Cmd {
-	for _, path := range []string{m.sessionPath + ".draft.md", m.sizePath(), m.beginPath("straight"), m.beginPath("skipped")} {
+	for _, path := range []string{m.sessionPath + ".draft.md", m.beginPath("straight"), m.beginPath("skipped")} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			m.addBlock("notice", "Plan", err.Error())
 			return nil
@@ -287,6 +287,20 @@ func (m *model) studyFirst() tea.Cmd {
 	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
 	m.addBlock("notice", "Study first", "The plan is set aside. Mr. Code starts with you.")
 	return m.goOn("The owner set the plan aside: they want this studied and designed with them first. Begin with the study: say back what you understood and ask what you need to know.")
+}
+
+// sizeLines say how big the change is and the facts behind it.
+func sizeLines(card specCard, inner int) []string {
+	if card.Size == "" {
+		return nil
+	}
+	lines := []string{"  " + accentBold.Render("This change is "+card.Size)}
+	for _, fact := range strings.Split(card.SizeFacts, "\n") {
+		for _, line := range wrapText(plainMarks(fact), inner) {
+			lines = append(lines, "   "+line)
+		}
+	}
+	return append(lines, "")
 }
 
 // unreadLines warn that advisors the owner set have not read what is on the card.
@@ -325,6 +339,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 			lines = append(lines, "  "+line)
 		}
 		lines = append(lines, "")
+		lines = append(lines, sizeLines(card, inner)...)
 		lines = append(lines, unreadLines(card.Unread, inner)...)
 		return m.cardWithChoices(append(lines, beginCardLines(string(card.blueprint), inner)...), width, card)
 	}
@@ -354,15 +369,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 		}
 		lines = append(lines, "")
 	}
-	if card.Size != "" {
-		lines = append(lines, "  "+accentBold.Render("This change is "+card.Size))
-		for _, fact := range strings.Split(card.SizeFacts, "\n") {
-			for _, line := range wrapText(plainMarks(fact), inner) {
-				lines = append(lines, "   "+line)
-			}
-		}
-		lines = append(lines, "")
-	}
+	lines = append(lines, sizeLines(card, inner)...)
 	if m.root != "" {
 		lines = append(lines, "  "+accentBold.Render("Built in")+"  "+m.shortPaths(m.root), "")
 	}

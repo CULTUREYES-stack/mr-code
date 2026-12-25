@@ -176,6 +176,14 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 	if got := callTool(t, set, map[string]string{"kind": "banana"}); !got.IsError {
 		t.Fatal("an unknown kind was accepted")
 	}
+	for _, tool := range tools {
+		if tool.Spec().Name == "propose_study" {
+			if got := callTool(t, tool, map[string]string{"text": sampleStudy}); !got.IsError || !strings.Contains(got.Content, "judge_change") {
+				t.Fatalf("a study went out before the change was judged: %+v", got)
+			}
+		}
+	}
+	judged(t, m)
 	if rule := m.beginRule(); !strings.Contains(rule, "go.mod") || !strings.Contains(rule, "Kind already recorded: service") || !strings.Contains(rule, "does not need the Screens heading") {
 		t.Fatalf("the model does not get the facts and the kind:\n%s", rule)
 	}
@@ -192,13 +200,13 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 	}
 	m.specCard, m.draftReady, m.width, m.height = &card, true, 120, 60
 	view := strings.Join(m.specCardView(card, 120), "\n")
-	for _, want := range []string{"Project kind: service (chosen by Mr. Code: go.mod and a Dockerfile, no screens)", "go.mod", "Dockerfile"} {
+	for _, want := range []string{"Project kind: service (chosen by Mr. Code: go.mod and a Dockerfile, no screens)", "go.mod", "Dockerfile", "This change is new", "pages/days.html"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("terminal card lacks %q:\n%s", want, view)
 		}
 	}
 	_, ask := m.remoteScreen()
-	if ask == nil || !strings.Contains(ask.Text, "Project kind: service") || !strings.Contains(ask.Text, "go.mod") {
+	if ask == nil || !strings.Contains(ask.Text, "Project kind: service") || !strings.Contains(ask.Text, "go.mod") || !strings.Contains(ask.Text, "This change is new") {
 		t.Fatalf("phone card lacks the kind and its files: %+v", ask)
 	}
 	choice := -1

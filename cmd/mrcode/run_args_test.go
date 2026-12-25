@@ -292,7 +292,7 @@ func TestHeadlessPendingDraft(t *testing.T) {
 			return callsTool("p", "propose_plan", frame{"plan": plan, "straight": "a one-file change"})
 		})
 		root := t.TempDir()
-		if out := runProgram(t, root, model, nil, "run", "make a file"); out.code != 4 {
+		if out := runProgram(t, root, model, nil, "run", "--trusted", "make a file"); out.code != 4 {
 			t.Fatalf("drafting: %+v", out)
 		}
 		m := testModel()
@@ -522,5 +522,60 @@ func TestHeadlessHookParity(t *testing.T) {
 	_, root, _ = setup("nothing-like-this")
 	if out = runProgram(t, root, work("echo from-the-model", "Done."), nil, "run", "go"); out.code != 2 || made(root) {
 		t.Errorf("a step that needs an answer: made=%t %+v", made(root), out)
+	}
+}
+
+// Nobody can be asked in a run without a screen: new or large work goes out as
+// a study that waits for the owner, a small edit as its plan, and only a run
+// the owner trusts goes straight to a plan for the rest.
+func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
+	plan := func(file string) string {
+		return fullPlan("- [ ] **1** Edit it\n  serves: R1\n  needs: —\n  touches: " + file + "\n  scope: one file\n  check: git hash-object a.txt\n")
+	}
+	for _, tc := range []struct {
+		name, file, waits string
+		trusted           bool
+	}{
+		{"new work", "b.txt", "study", false},
+		{"new work in a trusted run", "b.txt", "plan", true},
+		{"a small edit", "a.txt", "plan", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ownSettings(t)
+			root := t.TempDir()
+			writeFiles(t, root, "a.txt")
+			refused := false
+			model := localModel(t, func(_ int, body string) []frame {
+				switch {
+				case strings.Contains(body, "Study saved") || strings.Contains(body, "Plan saved with"):
+					return saysText("It waits for you.")
+				case strings.Contains(body, "Look hardest where"):
+					return callsTool("s", "propose_study", frame{"text": sampleStudy})
+				case strings.Contains(body, "Project kind recorded"):
+					return callsTool("j", "judge_change", frame{"files": []string{tc.file}, "unknown": "none", "undo": "take it back"})
+				case strings.Contains(body, "nobody is here to say"):
+					refused = true
+					return callsTool("k", "set_project_kind", frame{"kind": "data", "why": "one text file"})
+				}
+				return callsTool("p", "propose_plan", frame{"plan": plan(tc.file), "straight": "a small change", "unknown": "none", "undo": "take it back"})
+			})
+			args := []string{"run", "change it"}
+			if tc.trusted {
+				args = []string{"run", "--trusted", "change it"}
+			}
+			out := runProgram(t, root, model, nil, args...)
+			m := testModel()
+			real, _ := filepath.EvalSymlinks(root)
+			m.root = real
+			m.stateDir, _ = sessionDir(real)
+			_, study := m.waitingBegin()
+			drafts, _ := filepath.Glob(filepath.Join(m.stateDir, "session-*.draft.md"))
+			if out.code != 4 || study != (tc.waits == "study") || refused != study || (len(drafts) == 1) != (tc.waits == "plan") {
+				t.Fatalf("study waits %t, plans %d, refused %t: %+v", study, len(drafts), refused, out)
+			}
+			if m.beginText("size") == "" {
+				t.Fatal("the facts are not on record")
+			}
+		})
 	}
 }

@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 )
 
@@ -18,34 +21,35 @@ const (
 	largeChange = "large"
 )
 
-// changeSize judges a plan and returns the word with the facts behind it, one
-// to a line. What could not be found out never makes a change small.
-func (m *model) changeSize(ctx context.Context, plan spec.Spec, unknown, undo string) (string, string) {
+// changeSize judges a change to these files or folders and returns the word
+// with the facts behind it, one to a line. What could not be found out never
+// makes a change small.
+func (m *model) changeSize(ctx context.Context, areas []string, unknown, undo string) (string, string) {
 	var why, facts []string
 	var changed, made []string
-	for _, task := range plan.Tasks {
-		if len(task.Touches) == 0 {
-			why = append(why, "Task "+task.ID+" names no files, so what it changes is not known.")
-		}
+	if len(areas) == 0 || slices.Contains(areas, "") {
+		why = append(why, "Not every file it changes is named, so what it reaches is not known.")
 	}
 	if m.project == nil {
 		why = append(why, "The project could not be read.")
 	} else if files, err := m.project.Files(ctx); err != nil {
 		why = append(why, "The project could not be read: "+err.Error())
 	} else {
-		for _, task := range plan.Tasks {
-			if len(task.Touches) == 0 {
+		for _, area := range areas {
+			if area == "" {
 				continue
 			}
+			there := false
 			for _, f := range files {
-				if task.AllowsPath(f) && !testFile(f) && !slices.Contains(changed, f) {
-					changed = append(changed, f)
+				if (spec.Task{Touches: []string{area}}).AllowsPath(f) {
+					there = true
+					if !testFile(f) && !slices.Contains(changed, f) {
+						changed = append(changed, f)
+					}
 				}
 			}
-			for _, area := range task.Touches {
-				if !slices.ContainsFunc(files, spec.Task{Touches: []string{area}}.AllowsPath) && !testFile(area) && !slices.Contains(made, area) {
-					made = append(made, area)
-				}
+			if !there && !testFile(area) && !slices.Contains(made, area) {
+				made = append(made, area)
 			}
 		}
 		uses, err := m.project.UsedBy(ctx, changed, testFile)
@@ -117,5 +121,47 @@ func someOf(files []string) string {
 	return strings.Join(files, ", ")
 }
 
-// sizePath keeps the judgement of the waiting plan for its card.
+// planAreas are the files and folders a plan changes; "" for a task that
+// names none.
+func planAreas(plan spec.Spec) []string {
+	var areas []string
+	for _, task := range plan.Tasks {
+		if len(task.Touches) == 0 {
+			areas = append(areas, "")
+		}
+		areas = append(areas, task.Touches...)
+	}
+	return areas
+}
+
+// sizePath keeps the judgement of what waits for the owner, for its card.
 func (m *model) sizePath() string { return m.beginPath("size") }
+
+// judgeChangeTool gives the model the facts on what it is about to change,
+// before it decides how deep the study goes.
+func (m *model) judgeChangeTool() agent.Tool {
+	return agent.ToolFunc{
+		ToolSpec: provider.ToolSpec{
+			Name:        "judge_change",
+			Description: "Before the study: name what this work would change, and Mr. Code reads the project for who depends on it and says how big the change is, with the facts. The owner sees them on the card.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"files":{"type":"array","items":{"type":"string"},"description":"Every file or folder it would change or make"},"unknown":{"type":"string","description":"What you still do not know that could change this work, or none"},"undo":{"type":"string","description":"How this is undone if it is wrong, or no and why it cannot be"}},"required":["files","unknown","undo"],"additionalProperties":false}`),
+		},
+		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			var args struct {
+				Files         []string
+				Unknown, Undo string
+			}
+			if err := json.Unmarshal(raw, &args); err != nil {
+				return agent.ToolResult{Content: "Send {\"files\": [\"...\"], \"unknown\": \"...\", \"undo\": \"...\"}.", IsError: true}, nil
+			}
+			if m.launch {
+				return agent.ToolResult{Content: "No project is open. Open the folder the work will be made in with open_project first.", IsError: true}, nil
+			}
+			size, facts := m.changeSize(ctx, args.Files, args.Unknown, args.Undo)
+			if err := writeState(m.sizePath(), []byte(size+"\n"+facts), false); err != nil {
+				return agent.ToolResult{Content: "Not saved: " + err.Error(), IsError: true}, nil
+			}
+			return agent.ToolResult{Content: "This change is " + size + ".\n" + facts + "\nLook hardest where these facts point. Judge it again when they change."}, nil
+		},
+	}
+}

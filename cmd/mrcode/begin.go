@@ -102,6 +102,7 @@ func (m *model) waitingBegin() (specCard, bool) {
 	for _, kind := range []string{"study", "design"} {
 		if text := m.beginText(kind + ".draft.md"); text != "" {
 			card := specCard{Kind: kind, blueprint: []byte(text)}
+			card.Size, card.SizeFacts, _ = strings.Cut(m.beginText("size"), "\n")
 			if _, _, record, open := m.openPlan(); open {
 				card.Replaces = record.Name
 			}
@@ -163,7 +164,6 @@ func (m *model) beginRule() string {
 	rule := "\n\nProject facts, read from the folder" +
 		"\n- The software read these files and gives no label. Decide the project kind from them and record it with set_project_kind." +
 		"\n- Kinds: " + strings.Join(projectKinds, ", ") + ". If there are no facts, take the kind from the owner's request; if that is not clear, ask them and do not guess." +
-		"\n- The owner can correct the kind on the card." +
 		"\n- " + m.factsForPrompt() + "\n"
 	if m.projectKind() != "" {
 		rule += "- Kind already recorded: " + m.projectKind() + (func() string {
@@ -183,7 +183,7 @@ func (m *model) beginRule() string {
 			"1. Say back in plain words what you understood: what it is, who it is for and what must be true when it is done.\n" +
 			"   - Ask the few questions whose answers would change it, and end your reply there.\n" +
 			"   - Talk as often as it takes: they know these people and you do not.\n" +
-			"2. Study it, with the reading tools and the web:\n" +
+			"2. Name what it would change with judge_change, then study it with the reading tools and the web:\n" +
 			"   - The people who will use it, what hurts them today, and how each pain can be solved.\n" +
 			"   - Similar products, and what their users miss.\n" +
 			"   - What the services and products it connects to already give.\n" +
@@ -236,11 +236,14 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 				if m.launch {
 					return refuse("no project is open. Open the folder the work will be made in with open_project first")
 				}
-				if kind == "study" && spoken() < 2 {
+				if kind == "study" && !m.headless && spoken() < 2 {
 					return refuse("the owner has not heard you yet. Say back in plain words what you understood, ask what you need to know, and end your reply there; send the study after they answer")
 				}
 				if kind == "study" && m.projectKind() == "" {
 					return refuse("no project kind is recorded yet. Read the facts and record it with set_project_kind first; a study does not go out without one")
+				}
+				if kind == "study" && m.beginText("size") == "" {
+					return refuse("nobody has judged this change yet. Name what it would change with judge_change first; the owner sees the facts on the card")
 				}
 				if kind == "design" && m.beginText("study.md") == "" && m.beginText("skipped") == "" {
 					return refuse("the owner has not approved a study yet. Send it with propose_study first")
@@ -263,7 +266,7 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 			},
 		})
 	}
-	out = append(out, agent.ToolFunc{
+	out = append(out, m.judgeChangeTool(), agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "set_project_kind",
 			Description: "Record what kind of project this is, decided from the facts read from the folder (or, in an empty folder, from the owner's request). Kinds: " + strings.Join(projectKinds, ", ") + ". The owner can correct it on the card.",
@@ -408,10 +411,15 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 	if straight == "" {
 		return "the owner has not approved a " + m.beginStage() + " yet. Say back what you understood, study it and talk it through first (propose_study, then propose_design). Only a small change to something that exists, or the owner's own word to go straight to the plan, goes without: then say which in \"straight\"", nil
 	}
-	// Nobody can answer a study in a run without a screen, so its plan goes on
-	// with the facts on it.
-	if m.headless || size == smallChange {
+	if size == smallChange {
 		return "", nil
+	}
+	// A run without a screen has only the owner's standing yes to go on.
+	if m.headless {
+		if m.decide(straightAction, "") == "allow" {
+			return "", nil
+		}
+		return "this change is " + size + ", and nobody is here to say it may go without a study:\n" + facts + "\nSend the study with propose_study, with your questions for the owner in it. It waits for them", nil
 	}
 	if m.project == nil || m.project.ApproveCommand == nil {
 		return "only the owner can skip the study, and there is no one to ask here", nil

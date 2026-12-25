@@ -50,7 +50,7 @@ Open index.html.
 ## Live test as a user
 Open index.html in a browser, write a note, close it, open it again and read the note.`
 
-func callTool(t *testing.T, tool agent.Tool, args map[string]string) agent.ToolResult {
+func callTool(t *testing.T, tool agent.Tool, args any) agent.ToolResult {
 	t.Helper()
 	raw, _ := json.Marshal(args)
 	result, err := tool.Call(context.Background(), raw)
@@ -66,6 +66,7 @@ func callTool(t *testing.T, tool agent.Tool, args map[string]string) agent.ToolR
 func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	m, _ := workerModel(t, "")
 	m.setProjectKind("app", "owner", "")
+	judged(t, m)
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +142,7 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 func TestAChangedIdeaGoesBackToTheStudy(t *testing.T) {
 	m, _ := workerModel(t, fullPlan(twoTasks))
 	m.setProjectKind("app", "owner", "")
+	judged(t, m)
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -188,6 +190,7 @@ func TestTheOwnerCanSetAsideWhatWaitsBesideAnOpenPlan(t *testing.T) {
 	for _, way := range []string{"card", "command", "plan"} {
 		m, _ := workerModel(t, fullPlan(twoTasks))
 		m.setProjectKind("app", "owner", "")
+		judged(t, m)
 		if err := m.saveSession(nil); err != nil {
 			t.Fatal(err)
 		}
@@ -224,6 +227,7 @@ func TestTheOwnerCanSetAsideWhatWaitsBesideAnOpenPlan(t *testing.T) {
 func TestApprovingAStudyLeavesTheOpenPlanAlone(t *testing.T) {
 	m, _ := workerModel(t, fullPlan(twoTasks))
 	m.setProjectKind("app", "owner", "")
+	judged(t, m)
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -333,5 +337,13 @@ func TestMoreWorkOnTheSameProductNeedsNoNewStudy(t *testing.T) {
 	}
 	if got := callTool(t, plan, args); got.IsError {
 		t.Fatalf("more work on the same product asked for a new study: %s", got.Content)
+	}
+}
+
+// judged records the facts on a small new page, as Main does before a study.
+func judged(t *testing.T, m *model) {
+	t.Helper()
+	if got := callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"pages/days.html"}, "unknown": "none", "undo": "delete the page"}); got.IsError {
+		t.Fatal(got.Content)
 	}
 }

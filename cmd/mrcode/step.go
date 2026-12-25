@@ -34,6 +34,8 @@ var stepIcons = map[string]string{
 
 // stepNames are the steps that carry no file or command, in plain words.
 var stepNames = map[string]string{
+	"set_project_kind":    "☰ Project kind noted",
+	"judge_change":        "☰ How big the change is",
 	"propose_study":       "☰ Study written",
 	"propose_design":      "☰ Map and design drawn",
 	"propose_plan":        "☰ Plan drafted",
