@@ -641,7 +641,7 @@ func run(args []string) error {
 		if err == nil && startWork {
 			flow := *m.agent
 			wire(&flow)
-			flow.Instructions = instructions + wrongPlan + planFormat
+			flow.Instructions = instructions + wrongPlan + m.wrongDesign() + planFormat
 			// The same tools as work in an open window.
 			if flow.Tools, err = agent.NewToolRegistry(m.workToolset()...); err != nil {
 				return err
@@ -680,6 +680,9 @@ func run(args []string) error {
 				what := "a revised plan"
 				if card, waiting := m.waitingBegin(); waiting {
 					what = "a corrected " + card.Kind
+				} else if m.planOutdated() {
+					fmt.Fprintln(os.Stderr, "mrcode: the design changed, and the plan does not follow it yet. mrcode -p \"continue\" writes the revised plan. What is built stays.")
+					os.Exit(4)
 				}
 				fmt.Fprintln(os.Stderr, "mrcode: "+what+" waits for your approval. Open Mr. Code here with mrcode -c and say continue: its card opens. What is built stays.")
 				os.Exit(4)

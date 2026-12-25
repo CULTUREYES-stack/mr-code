@@ -207,3 +207,72 @@ func (m *model) redesignFault(text, why string) error {
 	}
 	return nil
 }
+
+// designChanges are the numbered lines a new design drops, changes or adds.
+func designChanges(old, text string) string {
+	names, was := designLines(old)
+	added, now := designLines(text)
+	plain := func(line string) string {
+		return strings.TrimSpace(designLine.ReplaceAllString(line, ""))
+	}
+	var out []string
+	for _, name := range names {
+		switch {
+		case now[name] == "":
+			out = append(out, "Gone: "+name+" "+plain(was[name]))
+		case now[name] != was[name]:
+			out = append(out, "Changed: "+name+" was: "+plain(was[name]))
+		}
+	}
+	for _, name := range added {
+		if was[name] == "" {
+			out = append(out, "New: "+name+" "+plain(now[name]))
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// namesToPlan tells which lines of the design the plan has to carry.
+func namesToPlan(design string) string {
+	names, _ := designLines(design)
+	names = slices.DeleteFunc(names, func(name string) bool { return name[0] == 'D' })
+	if len(names) == 0 {
+		return ""
+	}
+	return " Name each of " + strings.Join(names, ", ") + " in the task that makes or tests it."
+}
+
+// holdForDesign holds the open plan while the owner's new design has no plan
+// of its own yet, and keeps the design that plan was made for.
+func (m *model) holdForDesign() error {
+	_, plan, _, open := m.openPlan()
+	if !open || m.planOutdated() {
+		return nil
+	}
+	old := m.beginText("design.md")
+	if old == "" {
+		old = m.beginText("design.before.md")
+	}
+	if err := writeState(m.beginPath("design.kept.md"), []byte(old), false); err != nil {
+		return err
+	}
+	return writeState(m.beginPath("redesigned"), []byte(plan.ID), false)
+}
+
+// planOutdated reports an open plan that was made for a design the owner has
+// replaced since: nothing is built on it before the revised plan.
+func (m *model) planOutdated() bool {
+	_, plan, _, open := m.openPlan()
+	return open && m.beginText("redesigned") == plan.ID
+}
+
+// followDesign is what comes after a corrected design.
+const followDesign = "The owner approved a corrected design, and the open plan was made for the one before. Send the revised plan with propose_plan; the work goes on after the owner's yes."
+
+// wrongDesign is how the work goes back to a design it shows wrong.
+func (m *model) wrongDesign() string {
+	if m.beginText("design.md") == "" {
+		return ""
+	}
+	return "\n- When the work shows a decision of the approved design wrong, correct the design first with propose_design, naming the decision and what showed it in why; the revised plan follows the owner's yes."
+}

@@ -261,7 +261,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				work.Instructions += "\n\nThe owner wants something built\n- When only they can decide what would change it (which folder it is built in, who provides a service, what is left out), ask it in a few short questions and end your reply there: the owner answers, and you go on.\n- Never answer your own question or write it down as if it were settled."
 			}
 			if build && !review {
-				work.Instructions += wrongPlan + planFormat
+				work.Instructions += wrongPlan + m.wrongDesign() + planFormat
 			}
 			if draft || canPropose {
 				if canPropose {
@@ -536,17 +536,18 @@ const planFormat = "\n\nThe blueprint\n- For a blueprint, read the project with 
 // wrongPlan is how a work turn changes the plan it works on.
 const wrongPlan = "\n\nWhen the locked plan itself is wrong" +
 	"\n- When the locked plan itself is wrong (a check can never pass, or the owner asks for something it does not cover), send the whole revised plan with propose_plan, written in the plan format below. Keep every word that does not have to change, and explain the change in why." +
-	"\n- When the work shows a decision of the approved design wrong, correct the design first with propose_design, naming the decision and what showed it in why." +
-	"\n- Every change waits for the owner's yes in its card, a corrected check too: end your reply with NEEDS_OWNER: and one sentence on what changed." +
+	"\n- Every change waits for the owner's yes in the plan card, a corrected check too: end your reply with NEEDS_OWNER: and one sentence on what changed." +
 	"\n- Never ask the owner to edit or unlock the plan by hand."
 
 // workToolset is every tool a work turn gets of its own: the project's tools, skills, the conversation search and, to revise the plan the one
 // way it is made, propose_plan.
 func (m *model) workToolset() []agent.Tool {
-	// A decision of the design that the work shows wrong goes back to the
-	// design; the study and its card belong to the talk.
-	redesign := m.proposeBeginTools(func() int { return 2 }, func(string) {})[1]
-	tools := []agent.Tool{m.skillTool(), redesign, m.proposePlanTool(func(int) {}), m.keepNoteTool(), m.tryToBreakTool(), m.generalRuleTool()}
+	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool(), m.tryToBreakTool(), m.generalRuleTool()}
+	if m.beginText("design.md") != "" {
+		// A decision the work shows wrong goes back to the design; the study
+		// and its card belong to the talk.
+		tools = append(tools, m.proposeBeginTools(func() int { return 2 }, func(string) {})[1])
+	}
 	if m.project != nil {
 		tools = append(tools, m.withoutDenied(m.project.Tools())...)
 		tools = append(tools, conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }, m.askOwner), importedChatTool(m.stateDir))

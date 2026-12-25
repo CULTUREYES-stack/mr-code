@@ -84,8 +84,8 @@ https://github.com/user-attachments/assets/f0cb9d50-f2db-4de6-9d32-4f6a18ed498a
 
 | Step | What happens |
 |---|---|
-| **Study** | Mr. Code says back what he understood, reads the folder, and checks what already exists. You approve the study. |
-| **Map and design** | Every screen and its words, the look, what is behind it, and the **live test as a user**. You approve the design. |
+| **Study** | Mr. Code says back what he understood, reads the folder, and finds out what this kind of project and this change need: who uses it, how it is today, what already exists. He can try things in a copy. You approve the study. |
+| **Map and design** | Shaped by what is made: every screen, its words and the look, or what goes in, what comes out and what happens when something fails. Always what must stay true, and the **live test as a user**. You approve the design. |
 | **Plan** | Requirements with WHEN … THEN, the design, what is not in the plan, and tasks with files, scope and a check. Your advisors read it first. |
 | **Lock** | You approve the plan in its card. It is saved and locked in the project's `MRCODE.md`, with a log of each step, and sent to every model on every turn. |
 | **Build and prove** | The Coder makes the edits; Mr. Code runs each task's check itself. A failing check opens the task again; a passing one proves it, and finished tasks connected to it are tested again. |

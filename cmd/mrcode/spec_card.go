@@ -587,6 +587,8 @@ func (m *model) approveSpec(blueprint []byte) error {
 	_ = os.Remove(m.sizePath())
 	_ = os.Remove(m.beginPath("straight"))
 	_ = os.Remove(m.beginPath("skipped"))
+	_ = os.Remove(m.beginPath("redesigned"))
+	_ = os.Remove(m.beginPath("design.kept.md"))
 	m.carryProof(old, m.readSpec())
 	m.rememberAgreedRules()
 	m.blueprintLocked = true

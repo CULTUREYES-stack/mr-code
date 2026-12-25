@@ -945,8 +945,11 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 }
 
 func (m *model) revisedPlanWaits() bool {
-	_, waiting := m.waitingDraft()
-	return waiting
+	if _, waiting := m.waitingPlan(); waiting || m.planOutdated() {
+		return true
+	}
+	card, waiting := m.waitingBegin()
+	return waiting && card.Kind == "design"
 }
 
 // closing is what the model gets once every check passed together: the

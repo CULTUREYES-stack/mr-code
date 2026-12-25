@@ -77,6 +77,9 @@ func (m *model) waitingBegin() (specCard, bool) {
 			card := specCard{Kind: kind, blueprint: []byte(text)}
 			card.Size, card.SizeFacts, _ = strings.Cut(m.beginText("size"), "\n")
 			card.Why = m.beginText(kind + ".why")
+			if old := m.beginText("design.md"); kind == "design" && old != "" {
+				card.Changes = designChanges(old, text)
+			}
 			if _, _, record, open := m.openPlan(); open {
 				card.Replaces = record.Name
 			}
@@ -108,7 +111,7 @@ func (m *model) clearBegin() {
 		}
 		_ = os.Remove(m.beginPath(kind + ".md"))
 	}
-	for _, name := range []string{"skipped", "reopened", "judged.json", "rests.json"} {
+	for _, name := range []string{"skipped", "reopened", "judged.json", "rests.json", "redesigned", "design.kept.md"} {
 		_ = os.Remove(m.beginPath(name))
 	}
 	_ = os.Remove(m.advisedPath())
@@ -422,6 +425,11 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 		m.addBlock("notice", beginParts[card.Kind].title, "This "+card.Kind+" is not approved because "+missing+". Mr. Code will fix it.")
 		return m.goOn("The owner tried to approve the " + card.Kind + ", and it was refused: " + err.Error() + " Fix it and send it again with propose_" + card.Kind + ".")
 	}
+	if card.Kind == "design" {
+		if err := m.holdForDesign(); err != nil {
+			return fail(err)
+		}
+	}
 	if err := writeState(m.beginPath(card.Kind+".md"), card.blueprint, false); err != nil {
 		return fail(err)
 	}
@@ -453,7 +461,7 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 		}
 		said, next = "Saved. It stays with every step from here. Next: the plan.", "The owner approved the study and wants the plan now, without a separate design. Ask only what would change the plan, then send it with propose_plan."
 	case card.Kind == "design":
-		said, next = "Saved. It stays with every step from here. Next: the plan.", "The owner approved the map and design. Now write the plan that builds all of it and send it with propose_plan. Name each screen (S1, S2 …) where it is made."
+		said, next = "Saved. It stays with every step from here. Next: the plan.", "The owner approved the map and design. Now write the plan that builds all of it and send it with propose_plan."+namesToPlan(string(card.blueprint))
 	}
 	m.addBlock("notice", beginParts[card.Kind].title+" approved", said)
 	return m.goOn(next + was)
@@ -464,7 +472,13 @@ const changedIdea = "\n- But when what they say changes who this is for, how peo
 
 // setAside is the owner's order to leave what waits and keep the open plan.
 func (m *model) setAside() error {
-	for _, path := range []string{m.beginPath("study.draft.md"), m.beginPath("design.draft.md"), m.sessionPath + ".draft.md", m.whyPath(), m.sizePath(), m.beginPath("straight")} {
+	if kept := m.beginText("design.kept.md"); kept != "" && m.planOutdated() {
+		// The plan that stays was made for this design.
+		if err := writeState(m.beginPath("design.md"), []byte(kept), false); err != nil {
+			return err
+		}
+	}
+	for _, path := range []string{m.beginPath("study.draft.md"), m.beginPath("design.draft.md"), m.sessionPath + ".draft.md", m.whyPath(), m.sizePath(), m.beginPath("straight"), m.beginPath("redesigned"), m.beginPath("design.kept.md")} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -486,6 +500,9 @@ func (m *model) cancelStart() (string, string) {
 	}
 	if m.planReviewReady() || m.sessionPath != "" && fileReadable(m.sessionPath+".draft.md") {
 		gone = append(gone, "the drafted plan")
+	}
+	if m.planOutdated() {
+		gone = append(gone, "the corrected design")
 	}
 	if !open {
 		for _, kind := range []string{"study", "design"} {

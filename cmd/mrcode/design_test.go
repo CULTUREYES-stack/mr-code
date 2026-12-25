@@ -11,6 +11,7 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 )
 
 const serviceDesign = `# Default language
@@ -121,6 +122,7 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 		t.Fatal("the work cannot send a corrected design")
 	}
 	redone := strings.Replace(serviceDesign, "**D1** the default is read at each request, as api/users.py does. instead of: writing it to every account. wrong if: a caller keeps its own copy", "**D1** the default is sent to every caller. instead of: reading it at each request. wrong if: a caller does not listen", 1)
+	redone = strings.Replace(redone, "**F1** the file is missing: callers get en. test: start it without the file", "**F2** a caller is away: it hears later. test: stop one caller", 1)
 	for _, tc := range []struct{ text, why, want string }{
 		{redone, "", "say in \"why\""},
 		{serviceDesign, "D1: jobs/mail.py keeps its own copy", "still says the same"},
@@ -154,13 +156,67 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 	after.height = 0
 	view := strings.Join(strings.Fields(strings.Join(after.specCardView(*after.specCard, 160), " ")), " ")
 	_, ask := after.remoteScreen()
-	for _, want := range []string{"What changed, and why", "jobs/mail.py keeps its own copy"} {
+	for _, want := range []string{"What changed, and why", "jobs/mail.py keeps its own copy", "Gone: F1 the file is missing", "Changed: D1 was: the default is read", "New: F2 a caller is away"} {
 		if !strings.Contains(view, want) || ask == nil || !strings.Contains(ask.Text, want) {
 			t.Fatalf("a card lacks %q:\n%s", want, view)
 		}
 	}
 	after.approveBegin(false)
-	if !strings.Contains(after.beginText("design.md"), "sent to every caller") || after.revisedPlanWaits() {
+	if _, waiting := after.waitingDraft(); waiting || !strings.Contains(after.beginText("design.md"), "sent to every caller") {
 		t.Fatal("the corrected design was not taken")
+	}
+
+	// The plan made for the design before it builds nothing more.
+	after.busy = false
+	after.modelName = "main"
+	after.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "main"})
+	after.startWork("")
+	after.busy = false
+	if after.working || !strings.Contains(after.blocks[len(after.blocks)-1].body+after.blocks[max(0, len(after.blocks)-2)].body, "does not follow it yet") {
+		t.Fatalf("/work went on under the old plan: %+v", after.blocks[len(after.blocks)-1])
+	}
+	started := false
+	if got := callTool(t, after.startWorkTool(func() { started = true }, func() {}), map[string]string{}); !got.IsError || started {
+		t.Fatalf("the model started the old plan: %+v", got)
+	}
+	p = &scriptProvider{responses: [][]provider.Event{{{ToolCalls: []provider.ToolCall{{ID: "w", Name: "write_file", Arguments: []byte(`{"path":"locale.json","content":"{}"}`)}}}}, {{TextDelta: "Done."}}}}
+	again := agent.Agent{Provider: p, Tools: registry}
+	after.drivePlan(&again, after.readSpec())
+	if _, err := again.RunTurn(context.Background(), nil, "go on"); !errors.Is(err, errRevisedPlan) {
+		t.Fatalf("the drive went on: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "locale.json")); err == nil {
+		t.Fatal("something was built")
+	}
+	revise := func(scope string) agent.ToolResult {
+		text := fullPlan("- [ ] **1** Change it\n  touches: locale.json\n  scope: " + scope + "\n  check: git hash-object locale.json\n  as a user: sign up\n")
+		return callTool(t, after.proposePlanTool(func(int) {}), map[string]any{"plan": text, "why": "The design changed.", "unknown": []string{}, "can_undo": true, "undo": "edit it back"})
+	}
+	if got := revise("K1, F1"); !got.IsError || !strings.Contains(got.Content, "no task tests F2") {
+		t.Fatalf("the plan for the old design passed: %+v", got)
+	}
+	if got := revise("K1, F2"); got.IsError {
+		t.Fatal(got.Content)
+	}
+	// Cancelled, the open plan goes on with the design it was made for.
+	draft, _ := os.ReadFile(after.sessionPath + ".draft.md")
+	after.cancelStart()
+	if after.planOutdated() || after.revisedPlanWaits() || after.beginText("design.md") != strings.TrimSpace(serviceDesign) {
+		t.Fatalf("cancelling did not bring back the design of the open plan:\n%s", after.beginText("design.md"))
+	}
+	for name, text := range map[string]string{after.beginPath("design.draft.md"): redone, after.sessionPath + ".draft.md": string(draft)} {
+		if err := writeState(name, []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	begin, _ := after.waitingBegin()
+	after.specCard, after.draftReady = &begin, true
+	after.approveBegin(false)
+	card, _ := after.waitingPlan()
+	if err := after.approveSpec(card.blueprint); err != nil {
+		t.Fatal(err)
+	}
+	if after.planOutdated() || after.revisedPlanWaits() {
+		t.Fatal("the revised plan is held too")
 	}
 }

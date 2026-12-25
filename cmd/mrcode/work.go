@@ -34,6 +34,10 @@ func (m *model) startWork(text string) tea.Cmd {
 		m.status = "Mr. Code is already working · Esc stops"
 		return nil
 	}
+	if _, waiting := m.waitingDraft(); !waiting && m.planOutdated() {
+		m.addBlock("notice", "The plan comes first", "The design changed, and the plan does not follow it yet. Mr. Code writes the revised plan now; the work goes on after your yes. To keep the plan as it is, type /plan cancel.")
+		return m.goOn(followDesign)
+	}
 	if text == "" {
 		text = agent.NotePrefix + "The owner asked for the work on the approved plan. Continue from the proof board."
 	}
@@ -88,6 +92,9 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 			plan := m.readSpec()
 			if plan.ID == "" || len(plan.Tasks) == 0 {
 				return agent.ToolResult{Content: "No approved plan is open. Propose one for the owner to approve.", IsError: true}, nil
+			}
+			if m.planOutdated() {
+				return agent.ToolResult{Content: "Not started. " + followDesign, IsError: true}, nil
 			}
 			board, err := m.evaluateSpec(ctx, plan)
 			if err != nil {
