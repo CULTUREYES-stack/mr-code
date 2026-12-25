@@ -23,6 +23,7 @@ type Rule struct {
 
 // Blueprint is a plan's parts besides its tasks.
 type Blueprint struct {
+	Study        []string
 	Requirements []Requirement
 	Design       []string
 	Rules        []Rule
@@ -64,6 +65,8 @@ func sectionOf(line string) string {
 		return "rules"
 	case strings.HasPrefix(h, "not in this plan"), strings.Contains(h, "out of scope"):
 		return "not"
+	case h == "study":
+		return "study"
 	case strings.HasPrefix(h, "requirement"):
 		return "requirements"
 	case strings.HasPrefix(h, "design"):
@@ -93,6 +96,8 @@ func ReadBlueprint(text string) Blueprint {
 		}
 		item := strings.TrimSpace(strings.TrimLeft(line, "-*• "))
 		switch section {
+		case "study":
+			b.Study = append(b.Study, item)
 		case "requirements":
 			if m := requirementLine.FindStringSubmatch(line); m != nil && !criterionLine.MatchString(line) {
 				b.Requirements = append(b.Requirements, Requirement{ID: m[1], Text: strings.Trim(m[2], "* ")})

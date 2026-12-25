@@ -56,6 +56,16 @@ const saidFields = `"unknown":{"type":"array","items":{"type":"string"},"descrip
 type changeSize struct {
 	Size, Facts string
 	Study       bool
+	// The facts on their own, for what the study must find out: files that
+	// exist change, new ones are made, something is unknown, it cannot be
+	// undone; who uses it; and what was tried in a copy.
+	Changes, Makes, Unknown, Lasting bool
+	Uses, Tried                      []string
+}
+
+// card is the judgement as the owner reads it: the word, then its facts.
+func (c changeSize) card() string {
+	return strings.Join(append([]string{c.Size, c.Facts}, c.Tried...), "\n")
 }
 
 // judgeChange judges a change to these files or folders. What could not be
@@ -64,6 +74,7 @@ func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChan
 	var why, facts []string
 	var changed, made []string
 	study := func(line string) { why = append(why, line) }
+	var judged changeSize
 	uses := ""
 	if len(areas) == 0 || slices.Contains(areas, "") {
 		study("Not every file it changes is named, so what it reaches is not known.")
@@ -99,6 +110,7 @@ func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChan
 		case err != nil:
 			study("Who uses these files could not be read: " + err.Error())
 		case len(found.Direct) > 0:
+			judged.Uses = found.Direct
 			uses = usersWord(len(found.Direct)) + ": " + someOf(found.Direct)
 			if len(found.Further) > 0 {
 				uses += fmt.Sprintf(", and %d more through them", len(found.Further))
@@ -117,6 +129,7 @@ func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChan
 	}
 	for _, unknown := range said.Unknown {
 		if unknown = strings.Join(strings.Fields(unknown), " "); !saysNothing(unknown) {
+			judged.Unknown = true
 			study("Not known yet, says Mr. Code: " + unknown)
 		}
 	}
@@ -125,11 +138,13 @@ func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChan
 	case said.CanUndo == nil:
 		study("Mr. Code did not say whether it can be undone.")
 	case !*said.CanUndo:
+		judged.Lasting = true
 		study("Cannot be undone, says Mr. Code: " + undo)
 	default:
 		facts = append(facts, strings.TrimSuffix("Can be undone, says Mr. Code: "+undo, ": "))
 	}
-	judged := changeSize{Size: smallChange, Study: len(why)+len(made) > 0}
+	judged.Size, judged.Study = smallChange, len(why)+len(made) > 0
+	judged.Changes, judged.Makes = len(changed) > 0, len(made) > 0
 	if len(made) > 0 {
 		judged.Size = newWork
 		facts = append([]string{"Makes new files: " + someOf(made) + "."}, facts...)
@@ -186,6 +201,14 @@ func planAreas(plan spec.Spec) []string {
 // sizePath keeps the judgement of what waits for the owner, for its card.
 func (m *model) sizePath() string { return m.beginPath("size") }
 
+// kindFirst reminds that part of the study follows from the project's kind.
+func kindFirst(kind string) string {
+	if kind != "" {
+		return ""
+	}
+	return "\nRecord the project kind with set_project_kind: it decides part of what the study must find out."
+}
+
 // judgeChangeTool gives the model the facts on what it is about to change,
 // before it decides how deep the study goes.
 func (m *model) judgeChangeTool() agent.Tool {
@@ -207,10 +230,12 @@ func (m *model) judgeChangeTool() agent.Tool {
 				return agent.ToolResult{Content: "No project is open. Open the folder the work will be made in with open_project first.", IsError: true}, nil
 			}
 			judged := m.judgeChange(ctx, args.Files, args.saidOfChange)
-			if err := writeState(m.sizePath(), []byte(judged.Size+"\n"+judged.Facts), false); err != nil {
+			before, _ := m.judgedChange()
+			judged.Tried = before.Tried
+			if err := m.keepJudged(judged); err != nil {
 				return agent.ToolResult{Content: "Not saved: " + err.Error(), IsError: true}, nil
 			}
-			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + "\nLook hardest where these facts point. Judge it again when they change."}, nil
+			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + kindFirst(m.projectKind()) + m.needsNow() + "\nJudge it again when these facts change."}, nil
 		},
 	}
 }

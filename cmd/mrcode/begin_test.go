@@ -18,16 +18,23 @@ import (
 const sampleStudy = `# Days for my mother
 ## What you want
 A page that says today's day out loud.
-## The people who will use it
-One woman of 80, alone at home.
-## Their pains, and how each is solved
-- She mixes up the days: the day fills the screen and is spoken.
-## Similar products
-- A day clock, https://example.com/clock: silent.
-## What the services already give
-- The browser already speaks text.
-## Versions today
-- None, plain HTML.
+## What it is made of
+One page, met by one woman of 80, and its voice.
+## What matters most
+That she can hear it: a silent page is no use to her.
+## How it was looked into
+- Opened https://example.com/clock.
+## What was found
+- **The people and their pains:** she is alone at home and mixes up the days.
+- **Similar products:** a day clock, https://example.com/clock: silent.
+- **What already exists:** the browser speaks text, https://example.com/speech.
+- **Versions today:** None, plain HTML.
+- **Who calls it:** None, it is new.
+- **When a part fails:** the day still shows.
+- **The data itself:** None yet.
+- **Who reads the result:** she does.
+## What follows
+Go on; if her browser has no voice, look for another.
 ## Still open for you
 - Which voice does she like?`
 
@@ -82,8 +89,8 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	refused(plan, map[string]string{"plan": sampleDraft}, "has not approved a study")
 	refused(study, map[string]string{"text": sampleStudy}, "has not heard you yet")
 	spoken = 2
-	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "## Versions today\n- None, plain HTML.", "", 1)}, "Versions today")
-	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "- None, plain HTML.", "- React 18", 1)}, "names no source")
+	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "- **Versions today:** None, plain HTML.", "", 1)}, "Versions today")
+	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "None, plain HTML.", "React 18", 1)}, "names no source")
 	refused(design, map[string]string{"text": sampleDesign}, "has not approved a study")
 
 	if got := callTool(t, study, map[string]string{"text": sampleStudy}); got.IsError || sent != "study" {
@@ -93,7 +100,7 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	m.width, m.height = 100, 60
 	m.Update(turnDoneMsg{taskStatus: "Study ready. " + waitsForYes})
 	view := m.View()
-	for _, want := range []string{"Days for my mother", "She mixes up the days", "Yes, go on to the map and design", "Yes, and go straight to the plan", "Not yet, keep talking"} {
+	for _, want := range []string{"Days for my mother", "mixes up the days", "Yes, go on to the map and design", "Yes, and go straight to the plan", "Not yet, keep talking"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("the study card lacks %q:\n%s", want, view)
 		}
@@ -126,7 +133,7 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 		t.Fatal(err)
 	}
 	note, _, err := m.turnInstructions(context.Background(), nil, true)
-	if err != nil || !strings.Contains(note, "She mixes up the days") || !strings.Contains(note, "**S2** Setup") {
+	if err != nil || !strings.Contains(note, "mixes up the days") || !strings.Contains(note, "**S2** Setup") {
 		t.Fatalf("work does not carry the study and the design: %v", err)
 	}
 	if err := m.closePlan("test"); err != nil {
@@ -155,7 +162,7 @@ func TestAChangedIdeaGoesBackToTheStudy(t *testing.T) {
 	if _, _, _, open := m.openPlan(); !open || m.beginStage() != "" {
 		t.Fatal("this test needs an open plan")
 	}
-	if got := callTool(t, begin[0], map[string]string{"text": "# Days"}); !got.IsError || !strings.Contains(got.Content, "The people who will use it\nEach kind") {
+	if got := callTool(t, begin[0], map[string]string{"text": "# Days"}); !got.IsError || !strings.Contains(got.Content, "The people and their pains (each kind") {
 		t.Fatalf("the shape was not given: %+v", got)
 	}
 	if got := callTool(t, begin[0], map[string]string{"text": sampleStudy}); got.IsError {
@@ -272,7 +279,8 @@ func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 	}
 	card, _ := m.waitingPlan()
 	m.specCard, m.draftReady = &card, true
-	if view := strings.Join(m.specCardView(card, 100), "\n"); !strings.Contains(view, "No study, no design") || !strings.Contains(view, "study and design it with me first") {
+	m.height = 0
+	if view := strings.Join(m.specCardView(card, 100), "\n"); !strings.Contains(view, "No study of its own, no design") || !strings.Contains(view, "The short study") || !strings.Contains(view, "study and design it with me first") {
 		t.Fatal(view)
 	}
 	m.studyFirst()

@@ -280,7 +280,7 @@ func TestHeadlessContinuedAnswer(t *testing.T) {
 // Asked to start a plan that still waits for approval, a run without a screen
 // says so the way it does for a new draft, and changes nothing.
 func TestHeadlessPendingDraft(t *testing.T) {
-	const plan = "# One file\n\n## Requirements\n\n- **R1** The file is there\n  - WHEN the work ends THEN a.txt exists\n\n## Design\n\nOne plain file.\n\n## Tasks\n\n- [ ] **1** Make a file\n  serves: R1\n  needs: —\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"
+	const plan = "# One file\n\n" + shortStudyText + "## Requirements\n\n- **R1** The file is there\n  - WHEN the work ends THEN a.txt exists\n\n## Design\n\nOne plain file.\n\n## Tasks\n\n- [ ] **1** Make a file\n  serves: R1\n  needs: —\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"
 	for _, starts := range []string{"start_work", "delegate_task"} {
 		model := localModel(t, func(_ int, body string) []frame {
 			switch {
@@ -288,6 +288,8 @@ func TestHeadlessPendingDraft(t *testing.T) {
 				return callsTool("s", starts, frame{"instructions": "do it"})
 			case strings.Contains(body, "Plan saved with"):
 				return saysText("I drafted it.")
+			case strings.Contains(body, "no project kind is recorded yet") && !strings.Contains(body, "Project kind recorded"):
+				return callsTool("k", "set_project_kind", frame{"kind": "data", "why": "one text file"})
 			}
 			return callsTool("p", "propose_plan", frame{"plan": plan, "straight": "a one-file change"})
 		})
@@ -549,12 +551,12 @@ func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 				switch {
 				case strings.Contains(body, "Study saved") || strings.Contains(body, "Plan saved with"):
 					return saysText("It waits for you.")
-				case strings.Contains(body, "Look hardest where"):
+				case strings.Contains(body, "Judge it again when these facts change"):
 					return callsTool("s", "propose_study", frame{"text": sampleStudy})
-				case strings.Contains(body, "Project kind recorded"):
-					return callsTool("j", "judge_change", frame{"files": []string{tc.file}, "unknown": "none", "can_undo": true, "undo": "take it back"})
 				case strings.Contains(body, "nobody is here to say"):
 					refused = true
+					return callsTool("j", "judge_change", frame{"files": []string{tc.file}, "unknown": "none", "can_undo": true, "undo": "take it back"})
+				case strings.Contains(body, "no project kind is recorded yet") && !strings.Contains(body, "Project kind recorded"):
 					return callsTool("k", "set_project_kind", frame{"kind": "data", "why": "one text file"})
 				}
 				return callsTool("p", "propose_plan", frame{"plan": plan(tc.file), "straight": "a small change", "unknown": "none", "can_undo": true, "undo": "take it back"})

@@ -30,11 +30,11 @@ type beginPart struct {
 var beginParts = map[string]beginPart{
 	"study": {"study", "Study", []string{
 		"What you want",
-		"The people who will use it",
-		"Their pains, and how each is solved",
-		"Similar products",
-		"What the services already give",
-		"Versions today",
+		"What it is made of",
+		"What matters most",
+		lookedInto,
+		"What was found",
+		"What follows",
 		"Still open for you",
 	}},
 	"design": {"design", "Map and design", []string{
@@ -47,15 +47,6 @@ var beginParts = map[string]beginPart{
 		"Live test as a user",
 	}},
 }
-
-const studyFormat = "# Short name of what is being made\n" +
-	"## What you want\nWhat you understood, in the owner's own terms, and what must be true when it is done.\n" +
-	"## The people who will use it\nEach kind of person, where and how they will use it, and what they should see, feel and get at each moment: their whole experience, not only the features.\n" +
-	"## Their pains, and how each is solved\n- What hurts them today, where you found it, and how it can be solved here.\n" +
-	"## Similar products\n- Each one, its address, what it does well and what its users miss.\n" +
-	"## What the services already give\n- Each service, account or connected product this will use, and what it already does, so nothing is built twice. For a copy of a product found on this computer: how old it is, and whether the running one is newer.\n" +
-	"## Versions today\n- Each language, framework and model it would stand on: the current version and the address or command you read it from. Write None when it stands on nothing.\n" +
-	"## Still open for you\n- The questions only the owner can answer, or None."
 
 const designFormat = "# Short name of what is being made\n" +
 	"## People and their way through\n- Each kind of person and their path, screen by screen: S1 → S2 → S4.\n" +
@@ -134,7 +125,9 @@ func (m *model) clearBegin() {
 		}
 		_ = os.Remove(m.beginPath(kind + ".md"))
 	}
-	_ = os.Remove(m.beginPath("skipped"))
+	for _, name := range []string{"skipped", "reopened", "judged.json"} {
+		_ = os.Remove(m.beginPath(name))
+	}
 	_ = os.Remove(m.advisedPath())
 }
 
@@ -145,7 +138,9 @@ func (m *model) beginNote() string {
 		name := strings.ToLower(beginParts[kind].title)
 		if text := m.beginText(kind + ".md"); text != "" {
 			fmt.Fprintf(&b, "\n\nThe %s the owner approved\n- Hold to it in every step.\n\n%s", name, text)
-		} else if text := m.beginText(kind + ".before.md"); text != "" && m.beginStage() != "" {
+		} else if text := m.beginText(kind + ".before.md"); text != "" && m.beginText("reopened") != "" {
+			fmt.Fprintf(&b, "\n\nThe %s the owner approved, open again\n- It no longer holds: %s.\n- Correct what that changes and keep the rest.\n\n%s", name, m.beginText("reopened"), text)
+		} else if text != "" && m.beginStage() != "" {
 			fmt.Fprintf(&b, "\n\nThe %s of the work before this, now finished\n- Build the next one on it and correct what changed.\n\n%s", name, text)
 		}
 	}
@@ -181,13 +176,10 @@ func (m *model) beginRule() string {
 			"1. Say back in plain words what you understood: what it is, who it is for and what must be true when it is done.\n" +
 			"   - Ask the few questions whose answers would change it, and end your reply there.\n" +
 			"   - Talk as often as it takes: they know these people and you do not.\n" +
-			"2. Name what it would change with judge_change, then study it with the reading tools and the web:\n" +
-			"   - The people who will use it, what hurts them today, and how each pain can be solved.\n" +
-			"   - Similar products, and what their users miss.\n" +
-			"   - What the services and products it connects to already give.\n" +
-			"   - Today's versions of what it would stand on, looked up now and never from memory.\n" +
-			"   - Open the pages; a search line is not a study.\n" +
-			"3. Tell the owner what you found that they may not expect, and ask what it opens. Then send the study with propose_study, in this shape:\n" + studyFormat
+			"2. Name what it would change with judge_change. It answers with what this study must find out: begin with what would cost most if it were wrong.\n" +
+			"   - See it for yourself: read the place, run it with try_in_copy, open the page. A search line or your memory is no source.\n" +
+			"   - A trial that shows you were wrong is a finding; write it down.\n" +
+			"3. Tell the owner what you found that they may not expect, and ask what it opens. Then send the study with propose_study, in this shape:\n" + studyShape
 	} else {
 		rule += "The study is approved (above). Now the map and design, with the owner.\n" +
 			"1. Ask what the study left open and what the map needs from them, a few short questions at a time, and end your reply there.\n" +
@@ -203,7 +195,7 @@ func (m *model) beginRule() string {
 // only smaller and aimed at one thing.
 const fixWay = "\n\nA fix or an edit to what already works" +
 	"\n- Find it first: reproduce the bug, or find the exact place of the edit. Read the error, the log or the screen, and name the cause and the files it lives in." +
-	"\n- Then send its plan with propose_plan, saying in \"straight\" that it is a fix or an edit, each task touching only those files." +
+	"\n- Then send its plan with propose_plan, saying in \"straight\" that it is a fix or an edit, each task touching only those files." + shortStudy +
 	"\n- Each check proves the bug is gone or the edit is there, and that the project's own tests still pass." +
 	"\n- When a person meets the change, the last task walks only the part it changed, as a user."
 
@@ -250,7 +242,7 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 					return refuse("no project kind is recorded yet. Record it with set_project_kind first; a design does not go out without one, so an app cannot pass without screens")
 				}
 				text := strings.TrimSpace(args.Text)
-				if err := part.complete(text, m.projectKind()); err != nil {
+				if err := m.beginFault(part, text); err != nil {
 					return refuse(err.Error())
 				}
 				if said := m.adviseOnce(ctx, kind, text); said != "" {
@@ -264,7 +256,7 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 			},
 		})
 	}
-	out = append(out, m.judgeChangeTool(), agent.ToolFunc{
+	out = append(out, m.judgeChangeTool(), m.tryInCopyTool(), agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "set_project_kind",
 			Description: "Record what kind of project this is, one of: " + strings.Join(projectKinds, ", ") + ".",
@@ -278,7 +270,7 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 			if err := m.setProjectKind(strings.TrimSpace(args.Kind), "main", args.Why); err != nil {
 				return agent.ToolResult{Content: "The kind was not saved: " + err.Error(), IsError: true}, nil
 			}
-			return agent.ToolResult{Content: "Project kind recorded as " + m.projectKind() + ". The owner sees it, and why, on the card and can correct it."}, nil
+			return agent.ToolResult{Content: "Project kind recorded as " + m.projectKind() + ". The owner sees it, and why, on the card and can correct it." + m.needsNow()}, nil
 		},
 	})
 	return out
@@ -305,7 +297,29 @@ func (p beginPart) sectionsFor(kind string) []string {
 	return out
 }
 
-// complete says what the piece still lacks, so the next version adds that.
+// beginFault says what a study or a design still lacks for this project and
+// this change.
+func (m *model) beginFault(part beginPart, text string) error {
+	if part.kind != "study" {
+		return part.complete(text, m.projectKind())
+	}
+	judged, _ := m.judgedChange()
+	if err := studyFault(text, studyNeeds(judged, m.projectKind())); err != nil {
+		return fmt.Errorf("%w. The whole shape:\n%s", err, studyShape)
+	}
+	return nil
+}
+
+// needsNow lists what the study of the judged change must find out.
+func (m *model) needsNow() string {
+	judged, found := m.judgedChange()
+	if !found {
+		return ""
+	}
+	return needsText(studyNeeds(judged, m.projectKind()))
+}
+
+// complete says what the design still lacks, so the next version adds that.
 func (p beginPart) complete(text, kind string) error {
 	found := p.read(text)
 	var missing []string
@@ -315,19 +329,7 @@ func (p beginPart) complete(text, kind string) error {
 		}
 	}
 	if len(missing) > 0 {
-		shape := studyFormat
-		if p.kind == "design" {
-			shape = designFormat
-		}
-		return errors.New("it lacks " + strings.Join(missing, ", ") + ", each a heading with its text under it. The whole shape:\n" + shape)
-	}
-	if p.kind == "study" {
-		for _, name := range []string{"Similar products", "Versions today"} {
-			if body := strings.TrimSpace(found[name]); !sourceMark.MatchString(body) && !strings.HasPrefix(strings.ToLower(strings.TrimLeft(body, "-* ")), "none") {
-				return fmt.Errorf("\"%s\" names no source. Look it up now and give the address or the command you read it from, or begin it with None and say why", name)
-			}
-		}
-		return nil
+		return errors.New("it lacks " + strings.Join(missing, ", ") + ", each a heading with its text under it. The whole shape:\n" + designFormat)
 	}
 	screens := screenLine.FindAllStringSubmatchIndex(found["Screens"], -1)
 	if len(screens) == 0 {
@@ -348,6 +350,16 @@ func (p beginPart) complete(text, kind string) error {
 		}
 	}
 	return nil
+}
+
+// studyPart is what a plan says under its own "## Study".
+func studyPart(body string) string {
+	_, after, found := strings.Cut("\n"+body, "\n## Study\n")
+	if !found {
+		return ""
+	}
+	part, _, _ := strings.Cut(after, "\n## ")
+	return part
 }
 
 // read splits the text at its ## headings.
@@ -392,6 +404,9 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 		return "the owner has not answered what you already sent them. End your reply and let them read it in its card", nil
 	}
 	if m.beginStage() == "" {
+		if why, err := m.studyHolds(body, judged); why != "" || err != nil {
+			return why, err
+		}
 		if m.beginText("skipped") == "" && !m.launch {
 			if missing := m.missingScreens(body); len(missing) > 0 {
 				return "it never names " + strings.Join(missing, ", ") + " from the approved design. Name each one in the requirement or task that makes it, or under \"Not in this plan\" with the reason", nil
@@ -402,12 +417,18 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 		}
 		return "", nil
 	}
+	if why := m.beginText("reopened"); why != "" && m.beginText("study.md") == "" {
+		return "the approved study is open again: " + why + ". Send the corrected one with propose_study first", nil
+	}
 	// The next plan for the work just finished builds on its approved study.
 	if name := planName(body, plan); straight == "" && name == m.beginText("plan.before") && m.beginText("study.before.md") != "" {
 		straight = "More work on \"" + name + "\", built on its approved study and design"
 	}
 	if straight == "" {
 		return "the owner has not approved a " + m.beginStage() + " yet. Say back what you understood, study it and talk it through first (propose_study, then propose_design). Only a small change to something that exists, or the owner's own word to go straight to the plan, goes without: then say which in \"straight\"", nil
+	}
+	if why, err := m.studyHolds(body, judged); why != "" || err != nil {
+		return why, err
 	}
 	// An edit whose facts are all known goes on; its card says who uses it,
 	// and offers the study.
@@ -450,7 +471,7 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 		m.addBlock("notice", beginParts[card.Kind].title, "This design is not approved because no project kind is recorded. Mr. Code will fix it.")
 		return m.goOn("The owner tried to approve the design, and it was refused: no project kind is recorded, so nobody knows whether screens are needed. Record the kind from the facts with set_project_kind, then send the design again with propose_design.")
 	}
-	if err := beginParts[card.Kind].complete(string(card.blueprint), m.projectKind()); err != nil {
+	if err := m.beginFault(beginParts[card.Kind], string(card.blueprint)); err != nil {
 		m.specReview = false
 		missing := err.Error()
 		if at := strings.Index(missing, ","); at > 0 {
@@ -471,6 +492,7 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 	m.forgetAdvised(card.Kind)
 	was := ""
 	if card.Kind == "study" {
+		_ = os.Remove(m.beginPath("reopened"))
 		// A design drawn for an earlier study no longer holds.
 		if was = m.beginText("design.md"); was != "" {
 			if err := os.Rename(m.beginPath("design.md"), m.beginPath("design.before.md")); err != nil {
@@ -539,7 +561,7 @@ func (m *model) cancelStart() (string, string) {
 		return "Plan", err.Error()
 	}
 	if !open {
-		for _, name := range []string{"study.md", "design.md", "skipped"} {
+		for _, name := range []string{"study.md", "design.md", "skipped", "reopened", "judged.json"} {
 			if err := os.Remove(m.beginPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return "Plan", err.Error()
 			}

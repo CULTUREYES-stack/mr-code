@@ -363,7 +363,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 		lines = append(lines, "")
 	}
 	if card.Straight != "" {
-		lines = append(lines, "  "+warningStyle.Bold(true).Render("No study, no design"))
+		lines = append(lines, "  "+warningStyle.Bold(true).Render("No study of its own, no design"))
 		for _, line := range wrapText("Mr. Code goes straight to the plan: "+plainMarks(card.Straight), inner) {
 			lines = append(lines, "   "+line)
 		}
@@ -406,6 +406,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 		lines = append(lines, "")
 	}
 	plain := func(s ...string) string { return strings.Join(s, "") }
+	bullets("The short study", "•", card.Parts.Study, plain)
 	if parts := card.Parts; len(parts.Requirements) > 0 {
 		lines = append(lines, section("Requirements"))
 		for _, r := range parts.Requirements {

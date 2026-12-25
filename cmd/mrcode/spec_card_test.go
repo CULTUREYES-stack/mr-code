@@ -27,9 +27,33 @@ func draftFor(t *testing.T, m *model, body string) {
 	}
 }
 
+// shortStudyText is a study inside a plan that answers whatever it must find out.
+const shortStudyText = `## Study
+- **What you want:** the work done as asked, the rest unchanged.
+- **What it is made of:** the files it names.
+- **What matters most:** that it does what was asked.
+- **How it was looked into:** ran ` + "`" + `ls` + "`" + `.
+- **What was found:** the place is known.
+- **How it is today:** read with ` + "`" + `ls` + "`" + `.
+- **Who uses it:** the files ` + "`" + `git grep` + "`" + ` named.
+- **What was not known:** nothing is left open.
+- **If it goes wrong:** the old file is kept first.
+- **What already exists:** None, looked with ` + "`" + `ls` + "`" + `.
+- **Versions today:** None, plain files.
+- **The people and their pains:** the owner, who does this by hand.
+- **Similar products:** None, it is for one person.
+- **Who calls it:** None, found with ` + "`" + `git grep` + "`" + `.
+- **When a part fails:** the old answer stays.
+- **The data itself:** None yet, looked with ` + "`" + `ls` + "`" + `.
+- **Who reads the result:** the owner.
+- **What follows:** go on.
+- **Still open for you:** None.
+
+`
+
 const sampleDraft = `# Days of the week
 
-## Requirements
+` + shortStudyText + `## Requirements
 - **R1** A program prints the days of the week, in order.
   - WHEN it runs with no argument THEN it prints Monday to Sunday, one per line.
 - **R2** It can start from a given day.
@@ -60,7 +84,7 @@ const sampleDraft = `# Days of the week
 // fullPlan wraps tasks in the parts every drafted blueprint has.
 func fullPlan(tasks string) string {
 	tasks = regexp.MustCompile(`(?m)^(- \[ \] \*\*[0-9.]+\*\*.*)$`).ReplaceAllString(tasks, "$1\n      serves: R1")
-	return "# Test plan\n\n## Requirements\n- **R1** The work is done as asked.\n  - WHEN the work ends THEN every task's check passes.\n\n## Design\n- Plain files, nothing else changes.\n\n## Tasks\n" + tasks
+	return "# Test plan\n\n" + shortStudyText + "## Requirements\n- **R1** The work is done as asked.\n  - WHEN the work ends THEN every task's check passes.\n\n## Design\n- Plain files, nothing else changes.\n\n## Tasks\n" + tasks
 }
 
 // TestSpecCard: the owner sees the whole blueprint: requirements with their

@@ -36,6 +36,7 @@ var stepIcons = map[string]string{
 var stepNames = map[string]string{
 	"set_project_kind":    "☰ Project kind noted",
 	"judge_change":        "☰ How big the change is",
+	tryInCopy:             "⚒ Tried in a copy",
 	"propose_study":       "☰ Study written",
 	"propose_design":      "☰ Map and design drawn",
 	"propose_plan":        "☰ Plan drafted",

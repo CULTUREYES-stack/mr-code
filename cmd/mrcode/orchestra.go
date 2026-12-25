@@ -1023,8 +1023,8 @@ func wholeReview(what, body, words string) string {
 	question := "What the owner asked for, in their own words:\n" + words + "\n\nThe whole " + what + ":\n" + body + "\n\n" + askedLine
 	switch what {
 	case "study":
-		return question + "Is this the right understanding of the owner and of the people who will use it?" +
-			"\n- Say which pains or needs are missing, which facts look wrong or old, what a connected service already gives that this would build again, and what must be asked of the owner before anything is designed."
+		return question + "Is this the right understanding of the owner, and of who and what will use it?" +
+			"\n- Say which finding is wrong, old or not shown by its source, what was not looked into, what exists already and would be built again, and what must be asked of the owner before anything is designed."
 	case "design":
 		return question + "Would a real person get through this? Say which screen, state, language or person is missing, what will confuse them, and how the owner will be able to see it running."
 	case "plan":
