@@ -212,3 +212,31 @@ func TestABackupThatCannotOpenIsPassedOver(t *testing.T) {
 		t.Fatal("a backup off the list is still named")
 	}
 }
+
+// A reply says when a backup wrote it, by its own place and name, and says
+// nothing when the model asked for did.
+func TestAReplySaysWhenABackupStoodIn(t *testing.T) {
+	var asked []string
+	day := &Busy{Wait: 5 * time.Hour, Err: errors.New("provider returned HTTP 429: free-models-per-day")}
+	b := &Backups{}
+	b.Set([]Backup{{Place: "b", Model: "spare", Open: func() (Provider, error) { return &script{name: "b", asked: &asked}, nil }}})
+	p := b.Through(&script{name: "a", asked: &asked, fails: []error{nil, day}}, "a")
+	for turn, want := range []*Backup{nil, {Place: "b", Model: "spare"}} {
+		stream, err := p.Stream(context.Background(), Request{Model: "x", Messages: []Message{{Role: "user", Content: "hello"}}})
+		var busy *Busy
+		if errors.As(err, &busy) && busy.Next {
+			stream, err = p.Stream(context.Background(), Request{Model: "x", Messages: []Message{{Role: "user", Content: "hello"}}})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, err := stream.Next(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := event.StoodIn
+		if (got == nil) != (want == nil) || got != nil && (got.Place != want.Place || got.Model != want.Model) {
+			t.Fatalf("answer %d: %+v (asked %v)", turn+1, got, asked)
+		}
+	}
+}

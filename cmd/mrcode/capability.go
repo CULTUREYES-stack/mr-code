@@ -20,6 +20,10 @@ import (
 const (
 	recentSteps    = 50
 	recentHandoffs = 10
+	// In real work one check in five fails the first time and almost no step
+	// is lost, so only clearly more than that changes the way of working.
+	manyLost   = 3
+	manyFailed = 2
 )
 
 // modelRecord is what one model has shown in one role at one provider, in
@@ -29,6 +33,8 @@ type modelRecord struct {
 	Role, Place, Model string
 	Answers, Calls     int
 	Thought, Largest   int            `json:",omitempty"`
+	Longest            int            `json:",omitempty"` // the longest reply, in tokens
+	AtOnce, Cached     bool           `json:",omitempty"` // several calls in one reply; a price for text sent before
 	Failed             map[string]int `json:",omitempty"` // calls with no answer, by what stopped them
 	ServedBy, Reported map[string]int `json:",omitempty"`
 	// Steps and Handoffs are the newest ones, oldest first: "." worked, "x"
@@ -39,6 +45,11 @@ type modelRecord struct {
 
 func (r modelRecord) lost() int   { return len(r.Steps) - strings.Count(r.Steps, ".") }
 func (r modelRecord) failed() int { return strings.Count(r.Handoffs, "x") }
+
+func (r modelRecord) losesSteps() bool { return r.lost() >= manyLost && r.lost()*20 >= len(r.Steps) }
+func (r modelRecord) failsChecks() bool {
+	return r.failed() >= manyFailed && r.failed()*2 >= len(r.Handoffs)
+}
 
 func newest(marks, mark string, keep int) string {
 	marks += mark
@@ -141,6 +152,21 @@ func (r *modelRecords) of(role, place, model string) modelRecord {
 	return modelRecord{}
 }
 
+// usedTools reports a model seen calling tools there, in any role.
+func (r *modelRecords) usedTools(place, model string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, record := range r.list {
+		if record.Place == place && record.Model == model && record.Calls > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // placeOf is the provider a member is called at.
 func (m *model) placeOf(id string) string {
 	if place, ok := m.teamPlaces[id]; ok {
@@ -182,6 +208,9 @@ func (m *model) heardReply(r agent.ReplyEnd) {
 			record.Thought++
 		}
 		record.Largest = max(record.Largest, r.Usage.PromptTokens)
+		record.Longest = max(record.Longest, r.Usage.CompletionTokens)
+		record.AtOnce = record.AtOnce || r.Calls > 1
+		record.Cached = record.Cached || r.Usage.CachedTokens > 0
 		mark := "."
 		switch {
 		case r.Finish == "stopped: repeating":
@@ -199,7 +228,7 @@ func (m *model) heardReply(r agent.ReplyEnd) {
 	})
 	if m.seen != nil && r.Err == nil {
 		m.seen.mu.Lock()
-		m.seen.served[role] = servedLine(r)
+		m.seen.served[role] = servedLine(r, place)
 		m.seen.mu.Unlock()
 	}
 }
@@ -234,7 +263,7 @@ func noAnswer(r agent.ReplyEnd) string {
 }
 
 // servedLine is who really answered, beside the model that was asked.
-func servedLine(r agent.ReplyEnd) string {
+func servedLine(r agent.ReplyEnd, place string) string {
 	line := r.Model
 	if r.StoodIn != nil {
 		line += " · " + r.StoodIn.Model + " stood in"
@@ -244,8 +273,8 @@ func servedLine(r agent.ReplyEnd) string {
 	}
 	if r.ServedBy != "" {
 		line += " · served by " + r.ServedBy
-	} else {
-		line += " · its provider does not say who served it"
+	} else if place != "" {
+		line += " · from " + hostOf(place)
 	}
 	return line
 }
@@ -267,12 +296,14 @@ func (m *model) builderServed() string {
 	return role + ": " + m.seen.served[role]
 }
 
-// sawHandoff records whether what a Coder built passed the plan's own check.
-func (m *model) sawHandoff(id string, passed bool) {
+// sawHandoff records whether what a Coder built passed the plan's own check,
+// and logs which model really built that task.
+func (m *model) sawHandoff(task, id string, passed bool) {
 	mark := "x"
 	if passed {
 		mark = "."
 	}
+	logEvent("built", fmt.Sprintf("task=%s passed=%t asked=%s %s", task, passed, id, m.builderServed()), nil)
 	m.seen.change("Coder", m.placeOf(id), id, func(record *modelRecord) {
 		record.Handoffs = newest(record.Handoffs, mark, recentHandoffs)
 	})
@@ -292,11 +323,11 @@ func (m *model) capabilityOf(role, id string) capability {
 	if c.says.BaseURL == "" || c.says.BaseURL == m.baseURL {
 		if i := slices.IndexFunc(m.modelCatalog, func(entry openai.Model) bool { return entry.ID == id }); i >= 0 {
 			entry := m.modelCatalog[i]
-			c.says = backupModel{Context: entry.ContextLength, Supports: entry.Supports, Inputs: entry.Architecture.InputModalities}
+			c.says = backupModel{In: entry.Pricing.Prompt, MaxOutput: entry.MaxOutput, Context: entry.ContextLength, Supports: entry.Supports, Inputs: entry.Architecture.InputModalities}
 		}
 	}
 	// What was seen working outweighs a list that leaves it out.
-	c.noTools = len(c.says.Supports) > 0 && !c.takes("tool", "function") && c.seen.Calls == 0
+	c.noTools = listedWithoutTools(c.says.Supports) && !m.seen.usedTools(m.placeOf(id), id)
 	return c
 }
 
@@ -329,6 +360,16 @@ func (c capability) lines() []string {
 	} else {
 		unknown = append(unknown, "its memory")
 	}
+	if c.says.MaxOutput > 0 {
+		says = append(says, fmt.Sprintf("replies of up to %d tokens", c.says.MaxOutput))
+	} else {
+		unknown = append(unknown, "its longest reply")
+	}
+	if c.says.In != "" {
+		says = append(says, "its price")
+	} else {
+		unknown = append(unknown, "its price")
+	}
 	declared := func(name string, known, has, seen bool) {
 		switch {
 		case known && has:
@@ -340,7 +381,8 @@ func (c capability) lines() []string {
 		}
 	}
 	listed := len(c.says.Supports) > 0
-	declared("tools", listed, c.takes("tool", "function"), c.seen.Calls > 0)
+	declared("tools", listed, c.takes("tool"), c.seen.Calls > 0)
+	declared("several tools at once", listed && c.takes("parallel_tool_calls"), true, c.seen.AtOnce)
 	declared("thinking", listed, c.takes("reasoning", "thinking", "effort"), c.seen.Thought > 0)
 	declared("pictures", len(c.says.Inputs) > 0, slices.Contains(c.says.Inputs, "image"), false)
 	out := []string{"Its provider says: " + strings.Join(says, ", ")}
@@ -354,8 +396,18 @@ func (c capability) lines() []string {
 	if c.seen.Largest > 0 {
 		seen += fmt.Sprintf(", largest conversation %d tokens", c.seen.Largest)
 	}
-	if c.seen.Calls > 0 {
+	if c.seen.Longest > 0 {
+		seen += fmt.Sprintf(", longest reply %d tokens", c.seen.Longest)
+	}
+	if c.seen.AtOnce {
+		seen += ", uses several tools at once"
+	} else if c.seen.Calls > 0 {
 		seen += ", uses tools"
+	}
+	if c.seen.Cached {
+		seen += ", pays less for text sent before"
+	} else {
+		unknown = append(unknown, "a lower price for text sent before")
 	}
 	if c.seen.Thought > 0 {
 		seen += ", thinks"
@@ -363,6 +415,8 @@ func (c capability) lines() []string {
 	out = append(out, seen)
 	if len(c.seen.ServedBy) > 0 {
 		out = append(out, "Served by: "+strings.Join(byCount(c.seen.ServedBy), ", "))
+	} else {
+		unknown = append(unknown, "who serves it")
 	}
 	if len(c.seen.Reported) > 0 {
 		out = append(out, "Answered as: "+strings.Join(byCount(c.seen.Reported), ", "))
@@ -431,27 +485,19 @@ func (m *model) teamRecord() string {
 	return strings.Join(out, "\n\n")
 }
 
-// canBuild stops a hand-off to a model that cannot change a file.
-func (m *model) canBuild(id string) error {
-	if !m.capabilityOf("Coder", id).noTools {
-		return nil
-	}
-	return errors.New(id + " takes no tools, as its provider lists it, so it cannot build. Only the owner changes a model: tell them with NEEDS_OWNER: to choose another in /team")
-}
-
 // teamMethod fits Main's way of handing over to what the team has shown. It
 // holds no numbers, so the instructions stay the same from turn to turn. The
 // model, the checks and the requirements never change with it.
 func (m *model) teamMethod() string {
 	var lines []string
 	main := m.capabilityOf("Main", m.modelName)
-	if main.seen.lost() > 0 {
+	if main.seen.losesSteps() {
 		lines = append(lines, "Some of your own steps were lost lately: send one whole tool call at a time.")
 	}
 	if m.coderModel != "" {
 		coder := m.capabilityOf("Coder", m.coderModel)
 		switch {
-		case coder.seen.lost()+coder.seen.failed() > 0:
+		case coder.seen.losesSteps() || coder.seen.failsChecks():
 			lines = append(lines, "The Coder lost steps or failed checks lately: hand over one small step at a time with the exact files and lines, and look at the result before the next.")
 		case coder.seen.Answers == 0:
 			lines = append(lines, "Nobody has seen this Coder work yet: begin with a small hand-off and look at the result.")
@@ -468,7 +514,7 @@ func (m *model) teamMethod() string {
 
 // coderMethod is the same for the Coder itself.
 func (m *model) coderMethod(id string) string {
-	if m.capabilityOf("Coder", id).seen.lost() == 0 {
+	if !m.capabilityOf("Coder", id).seen.losesSteps() {
 		return ""
 	}
 	return "\n- Send one whole tool call in each reply, with a small change in it."

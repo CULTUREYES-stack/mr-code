@@ -27,6 +27,7 @@ type backupModel struct {
 	In, Out, Each  json.Number `json:",omitempty"`
 	// Supports and Inputs are what its provider's list says the model takes.
 	Supports, Inputs []string `json:",omitempty"`
+	MaxOutput        int      `json:",omitempty"`
 	// Group is every free model of the provider as one line of the list;
 	// Without names the ones the owner left out.
 	Group   []backupModel `json:",omitempty"`

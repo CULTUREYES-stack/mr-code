@@ -598,7 +598,8 @@
     planReview.hidden = !(facts && facts.planWaiting && state.wsOpen);
 
     if (snap && snap.task && snap.task.n > 0 && snap.task.total > 0) {
-      taskLine.textContent = 'Task ' + snap.task.n + ' of ' + snap.task.total + ' · ' + snap.task.title;
+      taskLine.textContent = 'Task ' + snap.task.n + ' of ' + snap.task.total + ' · ' + snap.task.title +
+        (snap.busy && snap.task.served ? ' · ' + snap.task.served : '');
     } else {
       taskLine.textContent = COPY.noPlan;
     }

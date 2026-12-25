@@ -146,7 +146,9 @@ type Model struct {
 	Name          string `json:"name"`
 	DisplayName   string `json:"display_name"`
 	ContextLength int    `json:"context_length"`
-	Pricing       struct {
+	// MaxOutput is the longest reply, when the provider's list says it.
+	MaxOutput int `json:"-"`
+	Pricing   struct {
 		Prompt     json.Number `json:"prompt"`
 		Completion json.Number `json:"completion"`
 		// Request is a price for each request, whatever its length.

@@ -322,6 +322,26 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			return coderID, nil
 		}
+		// A model its provider lists without tools builds only when the owner
+		// says so; once it has used a tool, its record answers.
+		mayBuild := func(ctx context.Context, id string) error {
+			if !m.capabilityOf("Coder", id).noTools {
+				return nil
+			}
+			key := [2]string{"tools", id}
+			allowed, asked := approved[key]
+			if !asked && m.project != nil && m.project.ApproveCommand != nil {
+				var err error
+				if allowed, err = m.project.ApproveCommand(ctx, "Build with "+id, "Its provider lists it without tools, so it may not be able to change files.\nNo to choose another in /team."); err != nil {
+					return err
+				}
+				approved[key] = allowed
+			}
+			if allowed {
+				return nil
+			}
+			return errors.New(id + " takes no tools, as its provider lists it, and the owner did not say to build with it. Only the owner changes a model: tell them with NEEDS_OWNER: to choose another in /team")
+		}
 		// lane is one Coder's handoff: what it reported, and whether its
 		// task's check runs next.
 		type lane struct {
@@ -489,7 +509,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			result, err := verifier.RunTool(taskCtx, provider.ToolCall{ID: prefix + "proof", Name: "run_command", Arguments: command, Role: "Mr. Code"})
 			atomic.AddInt32(&m.ownChecks, -1)
 			if run := result.Execution; run != nil && run.ExitCode != nil {
-				m.sawHandoff(coderID, err == nil && !result.IsError)
+				m.sawHandoff(task.ID, coderID, err == nil && !result.IsError)
 			}
 			if err != nil {
 				if fatal == nil && (errors.Is(err, errOrchestraTaskChanged) || result.Execution != nil && result.Execution.Status == "failed" && result.Execution.ExitCode != nil) {
@@ -531,7 +551,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			coderID, err := coderFor(ctx, args.ModelID)
 			if err == nil {
-				err = m.canBuild(coderID)
+				err = mayBuild(ctx, coderID)
 			}
 			if err != nil {
 				return agent.ToolResult{Content: err.Error(), IsError: true}, nil
@@ -615,7 +635,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				coderID, err := coderFor(ctx, args.ModelID)
 				if err == nil {
-					err = m.canBuild(coderID)
+					err = mayBuild(ctx, coderID)
 				}
 				if err != nil {
 					return agent.ToolResult{Content: err.Error(), IsError: true}, nil

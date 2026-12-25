@@ -204,6 +204,8 @@ type remoteTask struct {
 	N     int    `json:"n"`
 	Title string `json:"title"`
 	Total int    `json:"total"`
+	// Served is who really answered last for the one who builds.
+	Served string `json:"served,omitempty"`
 }
 
 type remoteStatus struct {
@@ -644,7 +646,7 @@ func (m *model) remoteTask() remoteTask {
 	if b.NextID != "" {
 		for i, row := range b.Rows {
 			if row.ID == b.NextID {
-				return remoteTask{N: i + 1, Title: row.Name, Total: b.Total}
+				return remoteTask{N: i + 1, Title: row.Name, Total: b.Total, Served: m.builderServed()}
 			}
 		}
 		return remoteTask{N: 1, Title: b.NextName, Total: b.Total}

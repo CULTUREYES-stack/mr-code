@@ -71,24 +71,81 @@ func TestWhatStoppedACallIsNamed(t *testing.T) {
 	if seen := m.seen.of("Main", m.baseURL, "x"); seen.lost() != 0 || seen.Answers != 1 {
 		t.Fatalf("%+v", seen)
 	}
-	if got := m.builderServed(); got != "Main: x · answered as y · its provider does not say who served it" {
+	if got := m.builderServed(); got != "Main: x · answered as y · from a.test" {
 		t.Fatal(got)
 	}
 }
 
 func TestWhatIsSaidSeenAndUnknownStayApart(t *testing.T) {
 	m := &model{modelName: "x", baseURL: "https://a.test/v1", seen: ownRecords(t)}
-	if got := strings.Join(m.capabilityOf("Main", "x").lines(), "\n"); !strings.Contains(got, "says nothing of it") || !strings.Contains(got, "Not known: its memory, tools, thinking, pictures") {
+	if got := strings.Join(m.capabilityOf("Main", "x").lines(), "\n"); !strings.Contains(got, "says nothing of it") || !strings.Contains(got, "Not known: its memory, its longest reply, its price, tools, several tools at once, thinking, pictures") {
 		t.Fatal(got)
 	}
-	m.modelCatalog = []openai.Model{{ID: "x", ContextLength: 5000, Supports: []string{"temperature"}}}
-	if err := m.canBuild("x"); err == nil || !strings.Contains(err.Error(), "NEEDS_OWNER:") {
-		t.Fatalf("a model listed without tools was handed the build: %v", err)
+	m.modelCatalog = []openai.Model{{ID: "x", ContextLength: 5000, MaxOutput: 900, Supports: []string{"temperature"}}}
+	c := m.capabilityOf("Coder", "x")
+	if got := strings.Join(c.lines(), "\n"); !c.noTools || !strings.Contains(got, "5000 tokens of memory, replies of up to 900 tokens, no tools") {
+		t.Fatal(got)
 	}
-	// What was seen working outweighs the list.
-	m.seen.change("Coder", m.baseURL, "x", func(r *modelRecord) { r.Answers, r.Calls = 1, 1 })
-	if err := m.canBuild("x"); err != nil {
-		t.Fatal(err)
+	// What was seen working, in any role, outweighs the list.
+	m.seen.change("Main", m.baseURL, "x", func(r *modelRecord) { r.Answers, r.Calls = 1, 1 })
+	if m.capabilityOf("Coder", "x").noTools {
+		t.Fatal("a model seen using tools is still taken to have none")
+	}
+}
+
+// The owner decides whether a model listed without tools builds, and is
+// asked once in a turn.
+func TestAModelListedWithoutToolsBuildsOnlyOnTheOwnersWord(t *testing.T) {
+	for _, yes := range []bool{true, false} {
+		m, _ := workerModel(t, workerBlueprint)
+		m.seen = ownRecords(t)
+		asked := 0
+		m.project.ApproveCommand = func(ctx context.Context, action, detail string) (bool, error) {
+			if action == "Build with coder" {
+				asked++
+				return yes, nil
+			}
+			return approveAll(ctx, action, detail)
+		}
+		registry, err := agent.NewToolRegistry(m.project.Tools()...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
+		m.modelName, m.coderModel = "main", "coder"
+		m.modelCatalog = []openai.Model{{ID: "coder", Supports: []string{"temperature"}}}
+		reached, main, heard := 0, 0, ""
+		work := agent.Agent{Model: "main", Tools: registry, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+			if request.Model == "coder" {
+				reached++
+				return &scriptStream{events: []provider.Event{{TextDelta: "I cannot open the file."}}}, nil
+			}
+			main++
+			heard = request.Messages[len(request.Messages)-1].Content
+			if main <= 2 {
+				return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "d", Name: "delegate_task", Arguments: []byte(`{"task_id":"1","model_id":"","instructions":"Go ` + strings.Repeat("on", main) + `."}`)}}}}}, nil
+			}
+			return &scriptStream{events: []provider.Event{{TextDelta: "NEEDS_OWNER: choose another Coder?"}}}, nil
+		})}
+		m.drivePlan(&work, m.readSpec())
+		if _, err := m.runOrchestra(context.Background(), &work, nil, "finish", nil); err != nil {
+			t.Fatal(err)
+		}
+		if asked != 1 || (reached > 0) != yes || !yes && !strings.Contains(heard, "Only the owner changes a model") {
+			t.Fatalf("yes=%t: asked %d times, reached the Coder %d times; Main heard %q", yes, asked, reached, heard)
+		}
+	}
+}
+
+// An ordinary Coder, whose checks fail now and then, changes nothing in what
+// Main is told.
+func TestAnOrdinaryCoderAddsNothingToTheInstructions(t *testing.T) {
+	m := &model{modelName: "main", coderModel: "coder", baseURL: "https://a.test/v1", seen: ownRecords(t)}
+	m.seen.change("Coder", m.baseURL, "coder", func(r *modelRecord) {
+		r.Answers, r.Steps, r.Handoffs = 50, strings.Repeat(".", 48)+"xc", "x..x..x..."
+	})
+	if got := m.teamMethod() + m.coderMethod("coder"); got != "" {
+		t.Fatal(got)
 	}
 }
 
@@ -106,7 +163,7 @@ func TestTheSameProofForASmallAndALargeModel(t *testing.T) {
 		}
 		m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
 		m.modelName, m.coderModel = "main", "coder"
-		size := 1000000
+		place, size := m.baseURL, 1000000
 		if small {
 			size = 60000
 		}
@@ -115,7 +172,7 @@ func TestTheSameProofForASmallAndALargeModel(t *testing.T) {
 		m.seen.change("Coder", m.baseURL, "coder", func(r *modelRecord) {
 			r.Answers, r.Calls, r.Steps, r.Handoffs = 20, 20, "....", ".."
 			if small {
-				r.Steps, r.Handoffs = "x.x.", "x."
+				r.Steps, r.Handoffs = "x.x.x", "xx"
 			}
 		})
 		call := func(id, name, args string) provider.Event {
@@ -159,7 +216,7 @@ func TestTheSameProofForASmallAndALargeModel(t *testing.T) {
 		if board.Proven != 1 || m.modelName != "main" || m.coderModel != "coder" {
 			t.Fatalf("small=%t: %s, team %s and %s", small, board.Summary(), m.modelName, m.coderModel)
 		}
-		if marks := m.seen.of("Coder", m.baseURL, "coder").Handoffs; !strings.HasSuffix(marks, "x.") || len(marks) != 4 {
+		if marks := m.seen.of("Coder", m.baseURL, "coder").Handoffs; !strings.HasSuffix(marks, "x.") || len(marks) != 4 || m.baseURL != place || len(m.teamPlaces) != 0 {
 			t.Fatalf("the two checks were not recorded: %q", marks)
 		}
 		return outcome{strings.Join(checks, "\n"), work.Instructions}
@@ -195,6 +252,10 @@ func TestTheRecordIsShownWhereModelsAreChosenAndUsed(t *testing.T) {
 		if got := strings.Join(view, "\n"); !strings.Contains(got, "Coder: coder · answered as coder-0901 · served by Acme") {
 			t.Fatal(got)
 		}
+	}
+	m.board, m.blueprintLocked = board, true
+	if got := m.remoteTask().Served; got != "Coder: coder · answered as coder-0901 · served by Acme" {
+		t.Fatalf("the phone's task says %q", got)
 	}
 	m.teamMenu()
 	if m.menu == nil || !slices.ContainsFunc(m.menu.items, func(item menuItem) bool { return item.label == "What each has shown" }) {
