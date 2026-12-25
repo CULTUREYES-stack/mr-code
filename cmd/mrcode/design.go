@@ -1,0 +1,209 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+)
+
+// A design is shaped by what is being made. Screens, looks and languages are
+// asked for only where people meet screens; everything else is designed from
+// what goes in to what comes out. Every design says what must stay true and
+// what it rests on, so the plan can be held to it and a wrong decision can be
+// named.
+
+const (
+	mustStay = "What must stay true"
+	whenFail = "When something fails"
+	decided  = "What was decided"
+)
+
+// designPart is one heading of a design and what stands under it.
+type designPart struct{ name, ask string }
+
+var (
+	wayParts = []designPart{
+		{"The way through", "From what goes in to what comes out, step by step, today and after: every command, call, file or page someone meets, what each takes and gives, and where it is kept."},
+	}
+	screenParts = []designPart{
+		{"People and their way through", "- Each kind of person and their path, screen by screen: S1 → S2 → S4."},
+		{"Screens", "- **S1** name: what is on it, the exact words a person reads there, and what each part does.\n  states: first time, loading, empty, working, something went wrong, no connection"},
+		{"Languages and reading", "Which languages, which direction they read, text size and what is spoken aloud."},
+		{"Look", "Colours, type, spacing and the feeling, in exact values."},
+		{"Behind the screens", "What is stored and where, the services it calls, and what happens when one fails."},
+	}
+	failParts = []designPart{
+		{whenFail, "- **F1** what goes wrong, and what whoever relies on it gets then. test: how that is shown"},
+	}
+	everyPart = []designPart{
+		{"What may change", "The files and behavior this may touch, and nothing else."},
+		{mustStay, "- **K1** what is true before and after. test: how that is shown"},
+		{decided, "- **D1** the choice, and the finding it rests on. instead of: what was turned down, and why. wrong if: what would show it is wrong"},
+		{"How you will see it running", "The exact way the owner opens it and tries it, and when during the work they first can."},
+		{"Live test as a user", "The finished product the way a real person gets it: how they get it, their whole way to the main thing they came for, what they meet when something fails, and what each step must show. What must be ready to publish it, and what only the owner can do. Then nothing the work made for itself is left. This becomes the plan's last task."},
+	}
+)
+
+// seeScreens is how screens are seen while they are built.
+const seeScreens = " You see each screen yourself with look_at_app while it is built. For a phone app, plan a web version of the same screens from the first one on when its framework can make it; when it cannot, say that nobody will have seen a screen before the owner holds it."
+
+// staysFor is what must stay true most often in each kind of project.
+var staysFor = map[string]string{
+	"service":     "what each caller gets today, and what is stored",
+	"data":        "the source as it was, every row accounted for, the shape its readers take",
+	"calculation": "the results known to be right, within the tolerance",
+	"ML":          "the same model, data and quality, measured the same way",
+	"library":     "every public name and what it does",
+	"app":         "what people already do in it, and what they saved",
+	"mixed":       "what each part hands the next, and what people already do in it",
+}
+
+// designParts are the headings a design has for this kind of project.
+func designParts(kind string) []designPart {
+	switch {
+	case kind == "mixed":
+		return slices.Concat(screenParts, wayParts, failParts, everyPart)
+	case visualKind(kind):
+		return slices.Concat(screenParts, everyPart)
+	}
+	return slices.Concat(wayParts, failParts, everyPart)
+}
+
+// designShape is the whole shape of a design for this kind of project.
+func designShape(kind string) string {
+	var b strings.Builder
+	b.WriteString("# Short name of what is being made")
+	for _, part := range designParts(kind) {
+		b.WriteString("\n## " + part.name + "\n" + part.ask)
+		if part.name == mustStay && staysFor[kind] != "" {
+			b.WriteString("\n(here first: " + staysFor[kind] + ")")
+		}
+		if part.name == "How you will see it running" && visualKind(kind) {
+			b.WriteString(seeScreens)
+		}
+	}
+	return b.String()
+}
+
+var designLine = regexp.MustCompile(`(?m)^\s*[-*]\s+\*\*([SKFD]\d+)\*\*`)
+
+// designLines are the numbered lines of a design, by name, each with all that
+// stands under it.
+func designLines(text string) (names []string, body map[string]string) {
+	body = map[string]string{}
+	at := designLine.FindAllStringSubmatchIndex(text, -1)
+	for i, line := range at {
+		end := len(text)
+		if i+1 < len(at) {
+			end = at[i+1][0]
+		}
+		said, _, _ := strings.Cut(text[line[0]:end], "\n## ")
+		name := text[line[2]:line[3]]
+		if body[name] == "" {
+			names = append(names, name)
+		}
+		body[name] += strings.Join(strings.Fields(said), " ")
+	}
+	return names, body
+}
+
+// numbered holds the lines of one part to what each must say.
+func numbered(part, letter, text string, says ...string) error {
+	names, body := designLines(text)
+	names = slices.DeleteFunc(names, func(name string) bool { return !strings.HasPrefix(name, letter) })
+	if len(names) == 0 {
+		return fmt.Errorf("\"%s\" lists none. Begin each with \"- **%s1** \", so the plan can be held to it", part, letter)
+	}
+	for _, name := range names {
+		for _, word := range says {
+			_, after, found := strings.Cut(strings.ToLower(body[name]), word+":")
+			if !found || strings.TrimSpace(after) == "" {
+				return fmt.Errorf("%s does not say \"%s:\"", name, word)
+			}
+		}
+	}
+	return nil
+}
+
+// complete says what the design still lacks, so the next version adds that.
+func (p beginPart) complete(text, kind string) error {
+	found := p.read(text)
+	var missing []string
+	for _, part := range designParts(kind) {
+		if strings.TrimSpace(found[part.name]) == "" {
+			missing = append(missing, "\"## "+part.name+"\"")
+		}
+	}
+	if len(missing) > 0 {
+		return errors.New("it lacks " + strings.Join(missing, ", ") + ", each a heading with its text under it. The whole shape:\n" + designShape(kind))
+	}
+	faults := []error{numbered(mustStay, "K", found[mustStay], "test"), numbered(decided, "D", found[decided], "instead of", "wrong if")}
+	// Written without being asked for, they are still held to the shape.
+	if visualKind(kind) || designLine.MatchString(found["Screens"]) {
+		faults = append(faults, numbered("Screens", "S", found["Screens"], "states"))
+	}
+	if !visualKind(kind) || kind == "mixed" || designLine.MatchString(found[whenFail]) {
+		faults = append(faults, numbered(whenFail, "F", found[whenFail], "test"))
+	}
+	for _, fault := range faults {
+		if fault != nil {
+			return fault
+		}
+	}
+	return nil
+}
+
+// leftOutOfPlan says what of the approved design the plan drops: a screen it
+// never names, or something that must stay true or a failure that no task
+// tests.
+func (m *model) leftOutOfPlan(body string, plan spec.Spec) string {
+	var tested strings.Builder
+	for _, task := range plan.Tasks {
+		tested.WriteString(task.Name + "\n" + task.Scope + "\n" + task.Check + "\n" + task.Judge + "\n" + task.AsUser + "\n")
+	}
+	names, _ := designLines(m.beginText("design.md"))
+	var unnamed, untested []string
+	for _, name := range names {
+		word := regexp.MustCompile(`\b` + name + `\b`)
+		switch {
+		case name[0] == 'S' && !word.MatchString(body):
+			unnamed = append(unnamed, name)
+		case (name[0] == 'K' || name[0] == 'F') && !word.MatchString(tested.String()):
+			untested = append(untested, name)
+		}
+	}
+	if len(unnamed) > 0 {
+		return "it never names " + strings.Join(unnamed, ", ") + " from the approved design. Name each one in the requirement or task that makes it, or under \"Not in this plan\" with the reason"
+	}
+	if len(untested) > 0 {
+		return "no task tests " + strings.Join(untested, ", ") + " from the approved design. Name each one in the scope of the task whose check shows it"
+	}
+	return ""
+}
+
+// redesignFault holds a design that replaces an approved one, while its plan
+// is open, to its reason: which decision fell, and what stands there now.
+func (m *model) redesignFault(text, why string) error {
+	old := m.beginText("design.md")
+	if _, _, _, open := m.openPlan(); !open || old == "" {
+		return nil
+	}
+	if strings.TrimSpace(why) == "" {
+		return errors.New("the owner approved a design and its plan is open, so say in \"why\" which decision no longer holds, such as D1, and what showed it, or what the owner changed")
+	}
+	_, was := designLines(old)
+	_, now := designLines(text)
+	for _, name := range regexp.MustCompile(`\bD\d+\b`).FindAllString(why, -1) {
+		if was[name] == "" {
+			return fmt.Errorf("the approved design has no %s", name)
+		}
+		if was[name] == now[name] {
+			return fmt.Errorf("you say %s no longer holds, and the new design still says the same", name)
+		}
+	}
+	return nil
+}

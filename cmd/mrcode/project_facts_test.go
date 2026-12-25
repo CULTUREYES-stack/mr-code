@@ -184,7 +184,7 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 		}
 	}
 	judged(t, m)
-	if rule := m.beginRule(); !strings.Contains(rule, "go.mod") || !strings.Contains(rule, "Kind already recorded: service") || !strings.Contains(rule, "does not need the Screens heading") {
+	if rule := m.beginRule(); !strings.Contains(rule, "go.mod") || !strings.Contains(rule, "Kind already recorded: service") {
 		t.Fatalf("the model does not get the facts and the kind:\n%s", rule)
 	}
 	for _, tool := range tools {

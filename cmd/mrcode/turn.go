@@ -536,13 +536,17 @@ const planFormat = "\n\nThe blueprint\n- For a blueprint, read the project with 
 // wrongPlan is how a work turn changes the plan it works on.
 const wrongPlan = "\n\nWhen the locked plan itself is wrong" +
 	"\n- When the locked plan itself is wrong (a check can never pass, or the owner asks for something it does not cover), send the whole revised plan with propose_plan, written in the plan format below. Keep every word that does not have to change, and explain the change in why." +
-	"\n- Every change waits for the owner's yes in the plan card, a corrected check too: end your reply with NEEDS_OWNER: and one sentence on what changed." +
+	"\n- When the work shows a decision of the approved design wrong, correct the design first with propose_design, naming the decision and what showed it in why." +
+	"\n- Every change waits for the owner's yes in its card, a corrected check too: end your reply with NEEDS_OWNER: and one sentence on what changed." +
 	"\n- Never ask the owner to edit or unlock the plan by hand."
 
 // workToolset is every tool a work turn gets of its own: the project's tools, skills, the conversation search and, to revise the plan the one
 // way it is made, propose_plan.
 func (m *model) workToolset() []agent.Tool {
-	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool(), m.tryToBreakTool(), m.generalRuleTool()}
+	// A decision of the design that the work shows wrong goes back to the
+	// design; the study and its card belong to the talk.
+	redesign := m.proposeBeginTools(func() int { return 2 }, func(string) {})[1]
+	tools := []agent.Tool{m.skillTool(), redesign, m.proposePlanTool(func(int) {}), m.keepNoteTool(), m.tryToBreakTool(), m.generalRuleTool()}
 	if m.project != nil {
 		tools = append(tools, m.withoutDenied(m.project.Tools())...)
 		tools = append(tools, conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }, m.askOwner), importedChatTool(m.stateDir))

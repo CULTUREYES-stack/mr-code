@@ -289,6 +289,20 @@ func (m *model) studyFirst() tea.Cmd {
 	return m.goOn("The owner set the plan aside: they want this studied and designed with them first. Begin with the study: say back what you understood and ask what you need to know.")
 }
 
+// whyLines say what changed since the owner's last yes, and why.
+func whyLines(card specCard, inner int) []string {
+	if card.Why == "" && card.Changes == "" {
+		return nil
+	}
+	lines := []string{"  " + accentBold.Render("What changed, and why")}
+	for _, part := range strings.Split(strings.TrimSpace(card.Why+"\n"+card.Changes), "\n") {
+		for _, line := range wrapText(plainMarks(part), inner) {
+			lines = append(lines, "   "+line)
+		}
+	}
+	return append(lines, "")
+}
+
 // sizeLines say how big the change is and the facts behind it.
 func sizeLines(card specCard, inner int) []string {
 	if card.Size == "" {
@@ -339,6 +353,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 			lines = append(lines, "  "+line)
 		}
 		lines = append(lines, "")
+		lines = append(lines, whyLines(card, inner)...)
 		lines = append(lines, sizeLines(card, inner)...)
 		lines = append(lines, unreadLines(card.Unread, inner)...)
 		return m.cardWithChoices(append(lines, beginCardLines(string(card.blueprint), inner)...), width, card)
@@ -353,15 +368,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 	gap := max(1, width-6-lipgloss.Width(head)-lipgloss.Width(count))
 	lines := []string{head + strings.Repeat(" ", gap) + dimStyle.Render(count), ""}
 	lines = append(lines, unreadLines(card.Unread, inner)...)
-	if card.Why != "" || card.Changes != "" {
-		lines = append(lines, "  "+accentBold.Render("What changed, and why"))
-		for _, part := range strings.Split(strings.TrimSpace(card.Why+"\n"+card.Changes), "\n") {
-			for _, line := range wrapText(plainMarks(part), inner) {
-				lines = append(lines, "   "+line)
-			}
-		}
-		lines = append(lines, "")
-	}
+	lines = append(lines, whyLines(card, inner)...)
 	if card.Straight != "" {
 		lines = append(lines, "  "+warningStyle.Bold(true).Render("No study of its own, no design"))
 		for _, line := range wrapText("Mr. Code goes straight to the plan: "+plainMarks(card.Straight), inner) {

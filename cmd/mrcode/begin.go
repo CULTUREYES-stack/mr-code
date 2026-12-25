@@ -37,26 +37,8 @@ var beginParts = map[string]beginPart{
 		"What follows",
 		"Still open for you",
 	}},
-	"design": {"design", "Map and design", []string{
-		"People and their way through",
-		"Screens",
-		"Languages and reading",
-		"Look",
-		"Behind the screens",
-		"How you will see it running",
-		"Live test as a user",
-	}},
+	"design": {"design", "Map and design", designNames()},
 }
-
-const designFormat = "# Short name of what is being made\n" +
-	"## People and their way through\n- Each kind of person and their path, screen by screen: S1 → S2 → S4.\n" +
-	"## Screens\n- **S1** name: what is on it, the exact words a person reads there, and what each part does.\n  states: first time, loading, empty, working, something went wrong, no connection\n" +
-	"(one for every screen a person meets, with its states; for something without screens, every command or page they meet)\n" +
-	"## Languages and reading\nWhich languages, which direction they read, text size and what is spoken aloud.\n" +
-	"## Look\nColours, type, spacing and the feeling, in exact values.\n" +
-	"## Behind the screens\nWhat is stored and where, the services it calls, and what happens when one fails.\n" +
-	"## How you will see it running\nThe exact way the owner opens it and tries it, and when during the work they first can. You see each screen yourself with look_at_app while it is built; plan for that, not for a browser started by a command. For a phone app, plan a web version of the same screens from the first one on when its framework can make it, since that is the only way you see them; when it cannot, say here that nobody will have seen a screen before the owner holds it on a real phone.\n" +
-	"## Live test as a user\nThe finished product as a real person gets it, ready to publish: how they get it (the install, the link, the store), their whole way through from the first screen to the main thing they came for, what they meet when something fails, and what each step must show them. What must be ready for it to be published, and what only the owner can do (an account, a key, a listing). Once it passes, nothing the work made for itself is left (scratch files, test data, servers and shells it started). This becomes the plan's last task."
 
 func (m *model) beginPath(name string) string {
 	return filepath.Join(m.stateDir, "start", name)
@@ -94,6 +76,7 @@ func (m *model) waitingBegin() (specCard, bool) {
 		if text := m.beginText(kind + ".draft.md"); text != "" {
 			card := specCard{Kind: kind, blueprint: []byte(text)}
 			card.Size, card.SizeFacts, _ = strings.Cut(m.beginText("size"), "\n")
+			card.Why = m.beginText(kind + ".why")
 			if _, _, record, open := m.openPlan(); open {
 				card.Replaces = record.Name
 			}
@@ -165,12 +148,7 @@ func (m *model) beginRule() string {
 		"\n- Decide the project kind from them, or with no facts from the owner's request, and record it with set_project_kind. If it is not clear, ask them." +
 		"\n- " + m.factsForPrompt() + "\n"
 	if m.projectKind() != "" {
-		rule += "- Kind already recorded: " + m.projectKind() + (func() string {
-			if visualKind(m.projectKind()) {
-				return ". It has screens, so the design keeps the Screens heading."
-			}
-			return ". It has no screens, so the design does not need the Screens heading; cover every command or page a person meets instead. The live test as a user stays."
-		})() + "\n"
+		rule += "- Kind already recorded: " + m.projectKind() + ".\n"
 	} else {
 		rule += "- No kind recorded yet.\n"
 	}
@@ -187,8 +165,8 @@ func (m *model) beginRule() string {
 	} else {
 		rule += "The study is approved (above). Now the map and design, with the owner.\n" +
 			"1. Ask what the study left open and what the map needs from them, a few short questions at a time, and end your reply there.\n" +
-			"2. Draw the whole way through for each person: every screen, every state, every language, the look, and how the owner will see it running.\n" +
-			"3. Send it with propose_design, in this shape:\n" + designFormat
+			"2. Work out the whole way through before any task: what may change, what must not, and what each decision rests on.\n" +
+			"3. Send it with propose_design, in this shape:\n" + designShape(m.projectKind())
 	}
 	return rule + "\n\nWhen none of this is needed" +
 		"\n- A fix or a small edit to something that already exists needs none of this: it goes the way below." +
@@ -210,6 +188,7 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 		"study":  "Send the study for the owner to approve in its card. Say back what you understood and hear their answer first.",
 		"design": "Send the map and design for the owner to approve in its card, after the approved study.",
 	}
+	more := map[string]string{"design": `,"why":{"type":"string","description":"For a changed design: which decision no longer holds, and what showed it"}`}
 	var out []agent.Tool
 	for _, kind := range []string{"study", "design"} {
 		part := beginParts[kind]
@@ -217,13 +196,13 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 			ToolSpec: provider.ToolSpec{
 				Name:        "propose_" + kind,
 				Description: about[kind],
-				Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","description":"The whole ` + kind + `, in the shape from the instructions"}},"required":["text"],"additionalProperties":false}`),
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","description":"The whole ` + kind + `, in the shape from the instructions"}` + more[kind] + `},"required":["text"],"additionalProperties":false}`),
 			},
 			Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 				refuse := func(why string) (agent.ToolResult, error) {
 					return agent.ToolResult{Content: "The " + kind + " was not saved: " + why, IsError: true}, nil
 				}
-				var args struct{ Text string }
+				var args struct{ Text, Why string }
 				if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Text) == "" {
 					return refuse("send it whole as {\"text\": \"...\"}")
 				}
@@ -249,10 +228,18 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 				if err := m.beginFault(part, text); err != nil {
 					return refuse(err.Error())
 				}
+				if kind == "design" {
+					if err := m.redesignFault(text, args.Why); err != nil {
+						return refuse(err.Error())
+					}
+				}
 				if said := m.adviseOnce(ctx, kind, text); said != "" {
 					return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read the whole " + kind + " first:\n" + said + "\n\n- Verify what they say, look up what is missing, then send the whole " + kind + " again with propose_" + kind + ".\n- The owner reads that version.", NotRun: true}, nil
 				}
 				if err := writeState(m.beginPath(kind+".draft.md"), []byte(text), false); err != nil {
+					return refuse(err.Error())
+				}
+				if err := writeState(m.beginPath(kind+".why"), []byte(strings.TrimSpace(m.project.Hide(args.Why))), false); err != nil {
 					return refuse(err.Error())
 				}
 				saved(kind)
@@ -281,24 +268,16 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 }
 
 var (
-	screenLine = regexp.MustCompile(`(?m)^\s*[-*]\s+\*\*(S\d+)\*\*`)
 	sourceMark = regexp.MustCompile("https?://|`[^`]+`")
 )
 
-// sectionsFor is the headings this piece needs for the project kind. A design
-// for a project without screens does not ask for "Screens"; the live test as
-// a user stays for every project.
-func (p beginPart) sectionsFor(kind string) []string {
-	if p.kind != "design" || visualKind(kind) {
-		return p.sections
+// designNames are the headings of every kind of design.
+func designNames() []string {
+	var names []string
+	for _, part := range designParts("mixed") {
+		names = append(names, part.name)
 	}
-	var out []string
-	for _, name := range p.sections {
-		if name != "Screens" {
-			out = append(out, name)
-		}
-	}
-	return out
+	return names
 }
 
 // beginFault says what a study or a design still lacks for this project and
@@ -321,39 +300,6 @@ func (m *model) needsNow() string {
 		return ""
 	}
 	return needsText(studyNeeds(judged, m.projectKind()))
-}
-
-// complete says what the design still lacks, so the next version adds that.
-func (p beginPart) complete(text, kind string) error {
-	found := p.read(text)
-	var missing []string
-	for _, name := range p.sectionsFor(kind) {
-		if strings.TrimSpace(found[name]) == "" {
-			missing = append(missing, "\"## "+name+"\"")
-		}
-	}
-	if len(missing) > 0 {
-		return errors.New("it lacks " + strings.Join(missing, ", ") + ", each a heading with its text under it. The whole shape:\n" + designFormat)
-	}
-	screens := screenLine.FindAllStringSubmatchIndex(found["Screens"], -1)
-	if len(screens) == 0 {
-		// Without screens in the project, no screen list is required; when
-		// the designer wrote screens anyway, they are still held to the shape.
-		if !visualKind(kind) {
-			return nil
-		}
-		return errors.New("\"Screens\" lists none. Begin each with \"- **S1** name: what is on it\", so the plan can be held to it")
-	}
-	for i, at := range screens {
-		end := len(found["Screens"])
-		if i+1 < len(screens) {
-			end = screens[i+1][0]
-		}
-		if !strings.Contains(strings.ToLower(found["Screens"][at[0]:end]), "states:") {
-			return fmt.Errorf("%s has no \"states:\" line: what the person sees the first time, while it loads, when it is empty and when something goes wrong", found["Screens"][at[2]:at[3]])
-		}
-	}
-	return nil
 }
 
 // studyPart is what a plan says under its own "## Study".
@@ -387,17 +333,6 @@ func (p beginPart) read(text string) map[string]string {
 	return out
 }
 
-// missingScreens are the approved design's screens the plan never names.
-func (m *model) missingScreens(plan string) []string {
-	var out []string
-	for _, match := range screenLine.FindAllStringSubmatch(m.beginText("design.md"), -1) {
-		if !regexp.MustCompile(`\b` + match[1] + `\b`).MatchString(plan) {
-			out = append(out, match[1])
-		}
-	}
-	return out
-}
-
 // straightAction asks the owner whether new work may go without a study.
 const straightAction = "Skip the study"
 
@@ -412,8 +347,8 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 			return why, err
 		}
 		if m.beginText("skipped") == "" && !m.launch {
-			if missing := m.missingScreens(body); len(missing) > 0 {
-				return "it never names " + strings.Join(missing, ", ") + " from the approved design. Name each one in the requirement or task that makes it, or under \"Not in this plan\" with the reason", nil
+			if left := m.leftOutOfPlan(body, plan); left != "" {
+				return left, nil
 			}
 			if err := m.liveTestFault(body, plan); err != nil {
 				return err.Error(), nil

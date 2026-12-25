@@ -677,7 +677,11 @@ func run(args []string) error {
 				os.Exit(3)
 			}
 			if errors.Is(err, errRevisedPlan) {
-				fmt.Fprintln(os.Stderr, "mrcode: a revised plan waits for your approval. Open Mr. Code here with mrcode -c and say continue: its card opens. What is built stays.")
+				what := "a revised plan"
+				if card, waiting := m.waitingBegin(); waiting {
+					what = "a corrected " + card.Kind
+				}
+				fmt.Fprintln(os.Stderr, "mrcode: "+what+" waits for your approval. Open Mr. Code here with mrcode -c and say continue: its card opens. What is built stays.")
 				os.Exit(4)
 			}
 			fmt.Fprintf(os.Stderr, "mrcode: %s\n", friendlyError(err))

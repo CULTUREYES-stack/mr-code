@@ -90,9 +90,9 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if len(plan.Tasks) == 0 {
 			return "", true, errors.New("the locked plan has no tasks; add tasks with acceptance checks and lock the revised plan")
 		}
-		// A revised plan waiting for the owner pauses the work: nothing is
-		// built on a plan the owner is about to replace.
-		if _, waiting := m.waitingPlan(); waiting {
+		// A revised plan or design waiting for the owner pauses the work:
+		// nothing is built on what the owner is about to replace.
+		if m.revisedPlanWaits() {
 			return "", true, errRevisedPlan
 		}
 		board, err := refresh(ctx)
@@ -945,7 +945,7 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 }
 
 func (m *model) revisedPlanWaits() bool {
-	_, waiting := m.waitingPlan()
+	_, waiting := m.waitingDraft()
 	return waiting
 }
 
@@ -1042,7 +1042,7 @@ func (m *model) keepNoteTool() agent.Tool {
 
 // errRevisedPlan ends work while a revised plan waits for the owner: nothing
 // is built on a plan the owner is about to replace.
-var errRevisedPlan = errors.New("a revised plan is waiting for your approval")
+var errRevisedPlan = errors.New("a change to the plan or its design is waiting for your approval")
 
 // ownerHeard is when the owner last read words from a model at work. Past
 // update_minutes, the model is told so, as a fact: it decides what to say.

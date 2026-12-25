@@ -52,6 +52,16 @@ Arabic and English.
 Black on white.
 ## Behind the screens
 Nothing is stored online.
+## The way through
+The day goes in, and is shown and spoken.
+## When something fails
+- **F1** no voice: the day still shows. test: open it with the sound off
+## What may change
+The one page.
+## What must stay true
+- **K1** the day is right at midnight. test: set the clock
+## What was decided
+- **D1** one page, since she opens one thing. instead of: an app. wrong if: her browser cannot speak
 ## How you will see it running
 Open index.html.
 ## Live test as a user
@@ -111,7 +121,7 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 		t.Fatalf("the owner's yes did not move on: %q", m.beginStage())
 	}
 	refused(plan, map[string]string{"plan": sampleDraft}, "has not approved a design")
-	refused(design, map[string]string{"text": strings.Replace(sampleDesign, "  states: first time, saved\n", "", 1)}, "S2 has no")
+	refused(design, map[string]string{"text": strings.Replace(sampleDesign, "  states: first time, saved\n", "", 1)}, "S2 does not say")
 	if got := callTool(t, design, map[string]string{"text": sampleDesign}); got.IsError {
 		t.Fatal(got.Content)
 	}
@@ -123,7 +133,7 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	m.approvePlanCard(false)
 
 	refused(plan, map[string]string{"plan": sampleDraft}, "S1, S2")
-	whole := strings.NewReplacer("print the days", "print the days (S1)", "- Time zones", "- S2 waits for the next plan.\n- Time zones").Replace(sampleDraft)
+	whole := strings.NewReplacer("scope: keep the list in order", "scope: keep the list in order, K1, F1", "print the days", "print the days (S1)", "- Time zones", "- S2 waits for the next plan.\n- Time zones").Replace(sampleDraft)
 	refused(plan, map[string]string{"plan": whole}, "as a user")
 	whole += "\n- [ ] **9** live test as a user\n      serves: R1, R2\n      touches: days.go\n      scope: run it the way a person does\n      as a user: open the terminal, run it, read the days\n      check: go run . | grep -c Monday\n"
 	if got := callTool(t, plan, map[string]string{"plan": whole}); got.IsError {

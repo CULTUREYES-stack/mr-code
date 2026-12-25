@@ -1,0 +1,166 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+)
+
+const serviceDesign = `# Default language
+## The way through
+A request comes in; the user's own choice, then the default, answers it.
+## When something fails
+- **F1** the file is missing: callers get en. test: start it without the file
+## What may change
+locale.json and nothing else.
+## What must stay true
+- **K1** whoever chose a language keeps it. test: a user with a choice asks again
+## What was decided
+- **D1** the default is read at each request, as api/users.py does. instead of: writing it to every account. wrong if: a caller keeps its own copy
+## How you will see it running
+Ask the service for a page.
+## Live test as a user
+Sign up, read the first page and the first mail.`
+
+// Nothing about screens is asked of a project without them, at any point on
+// the way; one with both is held to both.
+func TestADesignIsShapedByWhatIsMade(t *testing.T) {
+	for _, kind := range projectKinds {
+		m, _ := workerModel(t, "")
+		m.setProjectKind(kind, "owner", "")
+		if err := writeState(m.beginPath("study.md"), []byte(sampleStudy), false); err != nil {
+			t.Fatal(err)
+		}
+		rule := m.beginRule()
+		if start := strings.Index(rule, "How new work starts"); start >= 0 {
+			rule, _, _ = strings.Cut(rule[start:], "When none of this is needed")
+		}
+		screens := strings.Contains(rule, "S1") && strings.Contains(rule, "## Look") && strings.Contains(rule, "text size")
+		talk := strings.Contains(strings.ToLower(rule), "screen") || strings.Contains(rule, "Colours")
+		if screens != visualKind(kind) || talk != visualKind(kind) {
+			t.Fatalf("%s: screens %t, talk of them %t\n%s", kind, screens, talk, rule)
+		}
+		for _, want := range []string{"## What must stay true", "## What was decided", "wrong if:", staysFor[kind]} {
+			if !strings.Contains(rule, want) {
+				t.Fatalf("%s: the design is not asked for %q", kind, want)
+			}
+		}
+		design := beginParts["design"]
+		if err := design.complete(serviceDesign, kind); (err == nil) == visualKind(kind) {
+			t.Fatalf("%s: a design without screens: %v", kind, err)
+		}
+	}
+	for name, cut := range map[string][2]string{
+		"K1 does not say \"test:\"":     {" test: a user with a choice asks again", ""},
+		"F1 does not say \"test:\"":     {" test: start it without the file", ""},
+		"D1 does not say \"wrong if:\"": {" wrong if: a caller keeps its own copy", ""},
+		"D1 does not say \"instead of:": {" instead of: writing it to every account.", ""},
+		"\"What must stay true\" lists": {"- **K1** ", "- "},
+	} {
+		if err := beginParts["design"].complete(strings.Replace(serviceDesign, cut[0], cut[1], 1), "service"); err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("want %q, got %v", name, err)
+		}
+	}
+}
+
+// What must stay true and what may fail each need a task that tests them;
+// saying one is left out is not enough.
+func TestThePlanTestsWhatTheDesignPromised(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.setProjectKind("service", "owner", "")
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"study.md": sampleStudy, "design.md": serviceDesign} {
+		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := func(scope, left string) string {
+		text := fullPlan("- [ ] **1** Change it\n      needs: —\n      touches: locale.json\n      scope: " + scope + "\n      check: git hash-object locale.json\n      as a user: sign up and read the first page")
+		return strings.Replace(text, "## Tasks", "### Not in this plan\n- "+left+"\n\n## Tasks", 1)
+	}
+	send := func(text string) agent.ToolResult {
+		return callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": text, "unknown": []string{}, "can_undo": true, "undo": "edit it back"})
+	}
+	if got := send(plan("Arabic by default", "K1 and F1 wait")); !got.IsError || !strings.Contains(got.Content, "no task tests F1, K1") {
+		t.Fatalf("a promise was dropped: %+v", got)
+	}
+	if got := send(plan("Arabic by default; K1 and F1 are shown by the check", "nothing")); got.IsError {
+		t.Fatal(got.Content)
+	}
+}
+
+// A decision the work shows wrong opens the design, not only another try: the
+// work stops, the owner reads which decision fell and why, and the revised
+// plan is held to the design that replaces it.
+func TestAWrongDecisionOpensTheDesign(t *testing.T) {
+	m, root := workerModel(t, fullPlan("- [ ] **1** Change it\n  touches: locale.json\n  scope: K1, F1\n  check: git hash-object locale.json\n"))
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	m.width, m.height = 110, 60
+	m.project.ApproveCommand = approveAll
+	m.setProjectKind("service", "owner", "")
+	for name, text := range map[string]string{"study.md": sampleStudy, "design.md": serviceDesign} {
+		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registry, err := agent.NewToolRegistry(m.workToolset()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	design := registry.Lookup("propose_design")
+	if design == nil {
+		t.Fatal("the work cannot send a corrected design")
+	}
+	redone := strings.Replace(serviceDesign, "**D1** the default is read at each request, as api/users.py does. instead of: writing it to every account. wrong if: a caller keeps its own copy", "**D1** the default is sent to every caller. instead of: reading it at each request. wrong if: a caller does not listen", 1)
+	for _, tc := range []struct{ text, why, want string }{
+		{redone, "", "say in \"why\""},
+		{serviceDesign, "D1: jobs/mail.py keeps its own copy", "still says the same"},
+		{redone, "D7: jobs/mail.py keeps its own copy", "has no D7"},
+	} {
+		if got := callTool(t, design, map[string]string{"text": tc.text, "why": tc.why}); !got.IsError || !strings.Contains(got.Content, tc.want) {
+			t.Fatalf("want %q, got %+v", tc.want, got)
+		}
+	}
+	args, _ := json.Marshal(map[string]string{"text": redone, "why": "D1: jobs/mail.py keeps its own copy, so it still sends en."})
+	built := false
+	p := &scriptProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{ID: "d", Name: "propose_design", Arguments: args}}}},
+		{{ToolCalls: []provider.ToolCall{{ID: "w", Name: "write_file", Arguments: []byte(`{"path":"locale.json","content":"{}"}`)}}}},
+		{{TextDelta: "NEEDS_OWNER: a decision fell."}},
+	}}
+	work := agent.Agent{Provider: p, Tools: registry}
+	m.drivePlan(&work, m.readSpec())
+	turn, runErr := work.RunTurn(context.Background(), nil, "go on")
+	_, err = os.Stat(filepath.Join(root, "locale.json"))
+	built = err == nil
+	if built || !m.revisedPlanWaits() || runErr != nil && !errors.Is(runErr, errRevisedPlan) {
+		t.Fatalf("the work went on under a design that fell: built %t, %v", built, runErr)
+	}
+	m.working = true
+	next, _ := m.Update(turnDoneMsg{turn: turn, err: errRevisedPlan})
+	after := next.(*model)
+	if after.specCard == nil || after.specCard.Kind != "design" {
+		t.Fatalf("the design's card did not open: %+v", after.specCard)
+	}
+	after.height = 0
+	view := strings.Join(strings.Fields(strings.Join(after.specCardView(*after.specCard, 160), " ")), " ")
+	_, ask := after.remoteScreen()
+	for _, want := range []string{"What changed, and why", "jobs/mail.py keeps its own copy"} {
+		if !strings.Contains(view, want) || ask == nil || !strings.Contains(ask.Text, want) {
+			t.Fatalf("a card lacks %q:\n%s", want, view)
+		}
+	}
+	after.approveBegin(false)
+	if !strings.Contains(after.beginText("design.md"), "sent to every caller") || after.revisedPlanWaits() {
+		t.Fatal("the corrected design was not taken")
+	}
+}

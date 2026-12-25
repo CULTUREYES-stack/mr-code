@@ -1668,7 +1668,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			if msg.board.SpecID != "" && !msg.board.Pending {
 				m.addBlock("notice", "One more step before it is finished", "Every check passed, and looking at the whole found something to mend. The plan card says what; approving it keeps all that is built. To leave it as it is, type /close.")
 			} else {
-				m.addBlock("notice", "Work paused", "Mr. Code revised the plan. Read it in the plan card; approving it continues the work under it.")
+				said := "Mr. Code revised the plan. Read it in the plan card; approving it continues the work under it."
+				if card, waiting := m.waitingBegin(); waiting {
+					said = card.waits() + " no longer holds. Its card says what fell and what stands there now; after your yes comes the revised plan. What is built stays."
+				}
+				m.addBlock("notice", "Work paused", said)
 			}
 		} else if m.working && errors.Is(msg.err, errNotLookedAt) {
 			_, why, _ := strings.Cut(friendlyError(msg.err), ": ")
