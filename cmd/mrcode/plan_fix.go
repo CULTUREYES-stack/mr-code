@@ -203,6 +203,10 @@ func (m *model) carryProof(old, plan spec.Spec) {
 		return
 	}
 	m.carryStarts(old, plan)
+	// A plan's limit covers the job, however often its plan is revised.
+	if spent, to := readSpend(m.planSpendPath(old.ID)), m.planSpendPath(plan.ID); spent > readSpend(to) {
+		addSpend(to, spent-readSpend(to))
+	}
 	for _, task := range plan.Tasks {
 		for _, was := range old.Tasks {
 			if !staysFinished(task, was) {
