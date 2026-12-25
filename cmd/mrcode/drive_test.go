@@ -1142,3 +1142,17 @@ func TestALiveTestThatBuildsNeedsItsWork(t *testing.T) {
 		})
 	}
 }
+
+// A file the live test made for itself and took away again is not missing.
+func TestATemporaryFileIsNotMissingWork(t *testing.T) {
+	step := func(command string) []provider.Event {
+		args, _ := json.Marshal(map[string]string{"command": command})
+		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: command, Name: "run_command", Arguments: args}}}}
+	}
+	m, _ := workerModel(t, "- [ ] **1** Live test\n  touches: a.txt, probe.sh\n  as a user: open it and look\n  check: git hash-object a.txt")
+	m.project.ApproveCommand = approveAll
+	_, why, _ := workToTheEnd(t, m, step("echo look > probe.sh"), step("rm probe.sh"), says("Done."), says("Done."), says("Done."), says("Done."))
+	if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err != nil || board.Built != 1 {
+		t.Fatalf("built %d: %v %s", board.Built, err, why)
+	}
+}

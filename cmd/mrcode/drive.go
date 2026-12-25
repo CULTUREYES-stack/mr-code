@@ -232,6 +232,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				return fmt.Errorf("could not read the project files after the command: %w", err)
 			}
 			after = sums
+			m.noteScratch(plan.ID, task, before, after)
 			// A file counts against the task only while it differs from how
 			// it was before the first command that changed it; putting it
 			// back is never reported as a change.

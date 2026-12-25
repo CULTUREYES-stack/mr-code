@@ -148,6 +148,42 @@ func (m *model) carryFilesAtStart(oldPlan, oldTask, plan, task string) {
 	}
 }
 
+func (m *model) scratchPath(planID, taskID string) string {
+	return filepath.Join(m.stateDir, "jobs", planID, "scratch-"+taskID+".json")
+}
+
+func (m *model) scratchFiles(planID, taskID string) (names []string) {
+	if data, err := os.ReadFile(m.scratchPath(planID, taskID)); err == nil {
+		_ = json.Unmarshal(data, &names)
+	}
+	return names
+}
+
+// noteScratch keeps the names of files a task made and then took away: they
+// served it, and nothing is missing without them.
+func (m *model) noteScratch(planID string, task spec.Task, before, after map[string]string) {
+	var start filesAtStart
+	data, err := os.ReadFile(m.filesAtStartPath(planID, task.ID))
+	if err != nil || json.Unmarshal(data, &start) != nil || start.Late {
+		return
+	}
+	names := m.scratchFiles(planID, task.ID)
+	had := len(names)
+	for name := range before {
+		_, stays := after[name]
+		_, there := start.Files[name]
+		if !stays && !there && task.AllowsPath(name) && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == had {
+		return
+	}
+	if data, err := json.Marshal(names); err == nil {
+		_ = writeState(m.scratchPath(planID, task.ID), data, false)
+	}
+}
+
 // workMissing says why a passing check does not prove its task yet, or "".
 func (m *model) workMissing(ctx context.Context, plan spec.Spec, task spec.Task) string {
 	if !redFirstApplies(task) && task.AsUser == "" || m.project == nil {
@@ -175,7 +211,11 @@ func (m *model) workMissing(ctx context.Context, plan spec.Spec, task spec.Task)
 	if task.AsUser != "" {
 		// A live test may have nothing to change. One that lists a file nobody
 		// made also builds something, and that is not there yet.
+		scratch := m.scratchFiles(plan.ID, task.ID)
 		missing := slices.IndexFunc(task.Touches, func(path string) bool {
+			if slices.Contains(scratch, filepath.ToSlash(filepath.Clean(path))) {
+				return false
+			}
 			_, err := os.Lstat(filepath.Join(m.root, filepath.FromSlash(path)))
 			return errors.Is(err, os.ErrNotExist)
 		})
