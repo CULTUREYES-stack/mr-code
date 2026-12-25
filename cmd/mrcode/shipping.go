@@ -25,6 +25,9 @@ const shipPrivateAction = "Let something private ship"
 // several times to look inside, and a build can act on a live account.
 const buildKeysAction = "Build what ships with your real keys"
 
+// notDelivered starts the finding on a release whoever gets it could not use.
+const notDelivered = "who gets this does not get it whole: "
+
 // needsRealKeys starts the finding on a release that did not build with
 // stand-ins: the owner is asked about their keys, not about what ships.
 const needsRealKeys = "the release may need a real key"
@@ -52,7 +55,9 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 		if len(b.NeverShips) > 0 {
 			m.say("The plan keeps " + strings.Join(b.NeverShips, ", ") + " out of what ships. No such file is in the project now, so there was nothing to look for.")
 		}
-		return nil, nil
+		if b.ShipsBy == "" || len(b.Ships) == 0 {
+			return nil, nil
+		}
 	}
 	builders := m.releaseFiles(ctx, plan, b.ShipsBy)
 	doubtful := func(rel string) bool { return testFile(rel) || slices.Contains(builders, rel) }
@@ -64,7 +69,11 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 		return nil, err
 	}
 	defer done()
-	m.say("Building what ships in a copy, to look for what must stay private.")
+	if len(private) > 0 {
+		m.say("Building what ships in a copy, to look for what must stay private.")
+	} else {
+		m.say("Building what ships in a clean copy, the way who gets it would.")
+	}
 	ran, out, err := m.release(ctx, dir, b.ShipsBy)
 	if err != nil {
 		return nil, err
@@ -83,11 +92,15 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 		return []string{fmt.Sprintf(needsRealKeys+": what ships could not be built in a clean copy with `%s`, so nobody can say what is in it. The copy holds stand-ins for the owner's keys, never the real ones: when that is why it failed, send the plan again with a 'made by' command that builds without them, such as one against a local stand-in for the service; its finished tasks stay finished:\n%s", b.ShipsBy, tail(out, 4<<10))}, nil
 	}
 	if !ran {
-		return []string{fmt.Sprintf("what ships could not be built in a clean copy with `%s`, so nobody can say what is in it:\n%s", b.ShipsBy, tail(out, 4<<10))}, nil
+		return []string{fmt.Sprintf(notDelivered+"what ships could not be built in a clean copy with `%s`, so nobody can say what is in it:\n%s", b.ShipsBy, tail(out, 4<<10))}, nil
 	}
 	for _, name := range b.Ships {
+		if len(private) == 0 && (strings.Contains(name, " ") || filepath.IsAbs(name)) {
+			// Words, or the whole project: no file to miss.
+			continue
+		}
 		if !tools.Holds(dir, name) {
-			return []string{fmt.Sprintf("the plan says %s ships, and `%s` made no such file in a clean copy, so nothing was searched: send the plan again with the right Ships line or command, its finished tasks stay finished", name, b.ShipsBy)}, nil
+			return []string{fmt.Sprintf(notDelivered+"the plan says %s ships, and `%s` made no such file in a clean copy: send the plan again with the right Ships line or command, its finished tasks stay finished", name, b.ShipsBy)}, nil
 		}
 	}
 	leaks := m.project.Leaks(ctx, dir, b.Ships, private, nil, doubtful)
