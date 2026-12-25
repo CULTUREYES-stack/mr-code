@@ -678,6 +678,10 @@ func run(args []string) error {
 				os.Exit(4)
 			}
 			fmt.Fprintf(os.Stderr, "mrcode: %s\n", friendlyError(err))
+			if errors.Is(err, errNotLookedAt) || errors.Is(err, errOpenCheck) {
+				// Not finished and nothing failed: the same run again goes on.
+				os.Exit(5)
+			}
 			os.Exit(1)
 		}
 		if turn.NeedsOwner {

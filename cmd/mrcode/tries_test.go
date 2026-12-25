@@ -217,7 +217,7 @@ func TestAnUnwatchedRunIsHeldToTheSame(t *testing.T) {
 			return saysText("Done.")
 		}), nil, "--trusted", "-c", "run", "go on")
 	}
-	if out := run(); out.code == 0 || !strings.Contains(out.stderr, "nobody has tried to break it. running it again with -c") {
+	if out := run(); out.code != 5 || !strings.Contains(out.stderr, "nobody has tried to break it. running it again with -c") {
 		t.Fatalf("closed with no try: %+v", out)
 	}
 	if out := run(frame{"mistake": "The file is empty.", "command": "git grep --no-index -q . a.txt"}); out.code != 0 || !strings.Contains(out.stderr, "closed") {
