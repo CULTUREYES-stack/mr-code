@@ -190,6 +190,16 @@ func (m *model) workMissing(ctx context.Context, plan spec.Spec, task spec.Task)
 	return fmt.Sprintf("Task %s's check passed, but none of the task's own files (%s) changed since the task opened, so it does not prove this task: it passed on what was already there. A check fails until its task's work exists. Build the task; or, when the check itself cannot tell, send the plan again with only this check corrected so it fails now and passes once the work is done; the owner approves it. If the task truly needs no change to its files, tell the owner with NEEDS_OWNER.", task.ID, strings.Join(task.Touches, ", "))
 }
 
+// withoutWork is what a task's check said in a copy without the task's work.
+type withoutWork struct {
+	Workspace, Check string
+	Passes           bool
+}
+
+func (m *model) withoutWorkPath(planID, taskID string) string {
+	return filepath.Join(m.stateDir, "jobs", planID, "without-work-"+taskID+".json")
+}
+
 // passesWithoutWork runs a task's check in a copy of the project where the
 // task's work is taken away, its new tests left in, and says so when the
 // check passes there too. A copy where nothing could be run says nothing.
@@ -198,13 +208,9 @@ func (m *model) passesWithoutWork(ctx context.Context, plan spec.Spec, task spec
 	if kept == "" || len(work) == 0 {
 		return ""
 	}
-	told := filepath.Join(m.stateDir, "jobs", plan.ID, "without-work-"+task.ID+".json")
-	type answer struct {
-		Workspace, Check string
-		Passes           bool
-	}
-	now := answer{Workspace: m.project.Workspace(ctx), Check: task.Check}
-	var last answer
+	told := m.withoutWorkPath(plan.ID, task.ID)
+	now := withoutWork{Workspace: m.project.Workspace(ctx), Check: task.Check}
+	var last withoutWork
 	if data, err := os.ReadFile(told); err == nil && json.Unmarshal(data, &last) == nil && last.Workspace == now.Workspace && last.Check == now.Check {
 		now.Passes = last.Passes
 	} else {

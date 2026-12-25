@@ -67,6 +67,9 @@ type taskBoard struct {
 	Aside   []string
 	Judged  []string
 	Details string
+	// Open is what still lacks proof after every check passed together: until
+	// it is empty nothing reads as proven.
+	Open string
 }
 
 type taskRow struct {
@@ -101,6 +104,8 @@ func (b taskBoard) Summary() string {
 		line = fmt.Sprintf("%d/%d proven · closed", b.Proven, checked)
 	case b.Proven > 0 && b.Proven == checked:
 		line = fmt.Sprintf("%d/%d proven", b.Proven, checked)
+	case b.Open != "":
+		line = fmt.Sprintf("%d/%d built · last look next", b.Built, checked)
 	case b.FinalDue:
 		line = fmt.Sprintf("%d/%d built · final proof next", b.Built, checked)
 	default:
@@ -269,7 +274,9 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		board.Reopened = reopened[task.ID]
 	}
 	if finalHolds {
-		board.Proven = checked
+		if board.Open = m.notLookedAt(ctx, s.ID); board.Open == "" {
+			board.Proven = checked
+		}
 	}
 	board.Pending = checked > 0 && !finalHolds
 	board.FinalDue = board.Pending && board.NextID == "" && board.Built+len(board.Aside) == checked
@@ -278,7 +285,7 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		switch {
 		case judged[task.ID]:
 			row.State = "judged"
-		case finalHolds:
+		case finalHolds && board.Open == "":
 			row.State, row.Passed = "proven", true
 		case built[task.ID]:
 			row.State, row.Passed = "built", true
@@ -293,6 +300,9 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		}
 		board.Rows = append(board.Rows, row)
 		board.Details += rowLine(row) + "\n"
+	}
+	if finalHolds {
+		board.Details += m.requirementLines(ctx, s)
 	}
 	return board, nil
 }

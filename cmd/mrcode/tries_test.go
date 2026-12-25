@@ -333,3 +333,34 @@ func TestAnAdvisorsOpenPointNeedsProof(t *testing.T) {
 		})
 	}
 }
+
+// Until the last look is done, no screen says proven, and each requirement
+// says what shows it is true and what is missing.
+func TestNothingReadsAsProvenBeforeTheLastLook(t *testing.T) {
+	ownSettings(t)
+	m, root := projectWithPlan(t, "# One\n\n## Requirements\n- **R1** The word is there.\n  - WHEN it ends THEN a.txt says corrected\n\n## Design\nOne file.\n\n## Tasks\n- [ ] **1** Fix it\n  serves: R1\n  touches: a.txt\n  scope: one file\n  check: git grep --no-index -q corrected a.txt\n")
+	m.mustTry = true
+	m.project.ApproveCommand = approveAll
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("corrected\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, plan := context.Background(), m.readSpec()
+	if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode"); err != nil || !passed {
+		t.Fatal(out, err)
+	}
+	if out, err := m.finalProof(ctx, plan); err != nil {
+		t.Fatal(out, err)
+	}
+	board, err := m.evaluateSpec(ctx, plan)
+	if err != nil || board.Pending || board.Proven != 0 || board.Summary() != "1/1 built · last look next" || !strings.Contains(board.Details, "never seen to fail without the work · not tried yet") {
+		t.Fatalf("%v %q\n%s", err, board.Summary(), board.Details)
+	}
+	result, err := m.tryToBreakTool().Call(ctx, json.RawMessage(`{"mistake":"Another word.","requirement":"R1","command":"git grep --no-index -q corr a.txt"}`))
+	if err != nil || result.IsError {
+		t.Fatal(result.Content, err)
+	}
+	board, _ = m.evaluateSpec(ctx, plan)
+	if board.Proven != 1 || !strings.Contains(board.Details, "held: Another word.") {
+		t.Fatalf("%q\n%s", board.Summary(), board.Details)
+	}
+}

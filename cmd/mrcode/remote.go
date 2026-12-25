@@ -646,7 +646,7 @@ func (m *model) remoteTask() remoteTask {
 		return remoteTask{N: 1, Title: b.NextName, Total: b.Total}
 	}
 	checked := b.Total - len(b.Judged)
-	if checked > 0 && b.Proven == checked && len(b.Rows) > 0 {
+	if checked > 0 && b.Built == checked && !b.Pending && len(b.Rows) > 0 {
 		return remoteTask{N: checked, Title: b.Rows[len(b.Rows)-1].Name, Total: b.Total}
 	}
 	return remoteTask{}

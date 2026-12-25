@@ -794,8 +794,8 @@ func (m *model) welcome() string {
 		plan := record.Name
 		var done, total int
 		if _, err := fmt.Sscanf(s.Proven, "%d/%d", &done, &total); err == nil && total > 0 {
-			count := fmt.Sprintf("%d of %d proven", done, total)
-			if done == total {
+			count := s.Proven
+			if done == total && strings.HasSuffix(count, "proven") {
 				plan += dimStyle.Render(" · ") + ok(count)
 			} else {
 				plan += dimStyle.Render(" · ") + warn(count)

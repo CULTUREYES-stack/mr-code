@@ -440,6 +440,7 @@ func run(args []string) error {
 	if m.client != nil {
 		m.agent.Provider = m.provider()
 	}
+	m.mustTry = true
 	project.ApproveCommand = m.approver(m.askOnScreen, func(string, string) {})
 	project.BeforeHook = func(ctx context.Context, command string) (bool, string) {
 		return m.runHook("before", "run command", command, "")

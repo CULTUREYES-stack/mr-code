@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
@@ -224,6 +225,64 @@ func (m *model) requirements() []string {
 		ids = append(ids, r.ID)
 	}
 	return ids
+}
+
+// requirementLines say, for each requirement, what shows it is true on the
+// files as they are now, and what is still missing.
+func (m *model) requirementLines(ctx context.Context, plan spec.Spec) string {
+	text, _, _, _ := m.openPlan()
+	now, tried := m.project.Workspace(ctx), map[string][]string{}
+	for _, try := range m.readTries(plan.ID) {
+		if try.Workspace != now {
+			continue
+		}
+		said := "held: "
+		if !try.Held {
+			said = "broke: "
+		}
+		tried[try.For] = append(tried[try.For], said+try.What)
+	}
+	var out strings.Builder
+	line := func(id, what string, shown []string) {
+		if len(tried[id]) == 0 {
+			shown = append(shown, "not tried yet")
+		}
+		fmt.Fprintf(&out, "%s %s · %s\n", id, what, strings.Join(append(shown, tried[id]...), " · "))
+	}
+	for _, r := range spec.ReadBlueprint(text).Requirements {
+		var shown []string
+		for _, task := range plan.Tasks {
+			switch {
+			case !slices.Contains(task.Serves, r.ID):
+			case task.Unproved:
+				shown = append(shown, "task "+task.ID+": you judge")
+			case m.failedWithoutWork(plan.ID, task):
+				shown = append(shown, "task "+task.ID+"'s check passed")
+			default:
+				shown = append(shown, "task "+task.ID+"'s check passed, never seen to fail without the work")
+			}
+		}
+		line(r.ID, r.Text, shown)
+	}
+	ids, points := m.advisorPoints(plan.ID)
+	for _, id := range ids {
+		line(id, points[id], nil)
+	}
+	return out.String()
+}
+
+// failedWithoutWork reports a check seen to fail while its task's work was not
+// there: before it was built, or in a copy with it taken away.
+func (m *model) failedWithoutWork(planID string, task spec.Task) bool {
+	runs, _ := m.taskReceipts(planID, task.ID)
+	if slices.ContainsFunc(runs, func(run provider.Execution) bool {
+		return strings.TrimSpace(run.Command) == strings.TrimSpace(task.Check) && (run.Status == "failed" || run.Status == unprovenStatus)
+	}) {
+		return true
+	}
+	var last withoutWork
+	data, err := os.ReadFile(m.withoutWorkPath(planID, task.ID))
+	return err == nil && json.Unmarshal(data, &last) == nil && last.Check == task.Check && !last.Passes
 }
 
 // triedFor says which requirement a try goes against, or why it is no try.
