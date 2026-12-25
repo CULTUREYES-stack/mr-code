@@ -496,7 +496,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			return agent.ToolResult{Content: report + "\nMain's check: " + result.Content, IsError: result.IsError}, nil
 		}
-		mainTools = append(mainTools, orchestraTool("delegate_task", "Give a Coder instructions for the current locked task. Leave model_id blank: the owner's Coder builds it (Main when none is set). Only with no Coder set may another catalog model be named, with owner approval. Mr. Code runs the exact check after the report.", []string{"task_id", "instructions", "model_id"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("delegate_task", "Give a Coder instructions for the current locked task, or for another open one the owner wants first. Leave model_id blank: the owner's Coder builds it (Main when none is set). Only with no Coder set may another catalog model be named, with owner approval. Mr. Code runs the exact check after the report.", []string{"task_id", "instructions", "model_id"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {
 				ID           string `json:"task_id"`
 				Instructions string
@@ -518,8 +518,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			plan := m.readSpec()
 			progress := "Recorded proof:\n" + board.Summary() + "\n" + board.Details
-			task, found := plan.Task(board.NextID)
-			if !work.Drive || !board.Pending || !found || task.ID != args.ID {
+			task, found := plan.Task(args.ID)
+			// The owner can want another open task first. It builds alone, held
+			// to its own files and check; what broke is always mended first.
+			first := found && args.ID != board.NextID && !board.Reopened && task.Check != "" && slices.Contains(board.Ready, args.ID)
+			if !work.Drive || !board.Pending || !found || args.ID != board.NextID && !first {
 				return agent.ToolResult{Content: "Hand off only the current open task from the locked blueprint: task " + board.NextID + ".", IsError: true}, nil
 			}
 			coderID, err := coderFor(ctx, args.ModelID)
@@ -541,7 +544,13 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				return checkTask(ctx, task, done.report, prefix)
 			}
-			l := m.openLane(context.WithoutCancel(ctx), "Coder", task.ID, true, play)
+			coderCtx := context.WithoutCancel(ctx)
+			if first {
+				coderCtx = context.WithValue(coderCtx, parallelBatchKey{}, []string{task.ID})
+				m.rememberTestsAtStart(ctx, plan.ID, task.ID)
+				m.rememberFilesAtStart(ctx, plan, task)
+			}
+			l := m.openLane(coderCtx, "Coder", task.ID, true, play)
 			done, words := m.awaitLane(ctx, l, role.Steer)
 			if done {
 				// A failed Coder stops the turn with its reason.
