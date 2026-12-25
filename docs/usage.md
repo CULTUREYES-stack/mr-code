@@ -372,6 +372,10 @@ Mr. Code waits for his own checks as long as they work: printing, using the proc
 
 While a plan's work runs, Mr. Code tells the model when you have not heard from it for `update_minutes` (10 at first; 0 = never). The model then says in a sentence or two where the work is and what comes next, and goes on. The Coder on a team is told the same.
 
+## Name shown to providers
+
+Every request to a model provider says it comes from `Mr. Code`, so your provider's logs show the name instead of an unknown app. OpenRouter also gets the app's web address and its category (terminal coding agent), and counts the use in its public app rankings. Nothing about you or your project is added.
+
 ## Daily usage note
 
 Once a day, Mr. Code sends one small note so installs can be counted:

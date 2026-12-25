@@ -207,6 +207,7 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 		if err != nil {
 			return nil, err
 		}
+		c.sign(req)
 		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 		check, err := c.cfg.Client.Do(req)
 		if err != nil {

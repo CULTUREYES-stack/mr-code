@@ -11,7 +11,19 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
+// sign names Mr. Code to the provider: the name only, nothing about the owner
+// or the project. OpenRouter knows an app by its address.
+func (c *Client) sign(req *http.Request) {
+	req.Header.Set("User-Agent", "Mr. Code")
+	if c.cfg.BaseURL == openRouter {
+		req.Header.Set("HTTP-Referer", "https://www.cultureyes.ae/mr-code.html")
+		req.Header.Set("X-OpenRouter-Title", "Mr. Code")
+		req.Header.Set("X-OpenRouter-Categories", "cli-agent")
+	}
+}
+
 func (c *Client) authorize(req *http.Request) {
+	c.sign(req)
 	if c.cfg.Protocol == Messages {
 		req.Header.Set("anthropic-version", "2023-06-01")
 		if c.cfg.APIKey != "" {
