@@ -35,8 +35,7 @@ type bgLane struct {
 	err     error
 	sent    bool
 	claimed bool
-	queue   chan tea.Msg
-	steer   chan string
+	set     *laneSet
 	doneCh  chan struct{}
 }
 
@@ -50,6 +49,7 @@ type laneDoneMsg struct {
 	result  agent.ToolResult
 	err     error
 	stopped bool
+	told    bool // Main's open turn has it already; the screen only shows it
 }
 
 // laneSet is the project's background lanes. It lives behind a pointer, so
@@ -59,6 +59,120 @@ type laneSet struct {
 	mu    sync.Mutex
 	lanes map[string]*bgLane
 	seq   int
+	turn  *laneTurn
+	kept  []laneDoneMsg // ended between two turns of a run with no screen
+	// unread counts the notes on their way to Main in this turn.
+	unread atomic.Int32
+}
+
+// laneTurn is Main's open turn: what ends in the background goes to it.
+type laneTurn struct {
+	ctx   context.Context
+	fail  context.CancelCauseFunc
+	steer chan string
+}
+
+// laneNews begins the note Main reads when background work ends.
+const laneNews = "Background work "
+
+// listen makes this turn the one background work reports to, until the
+// returned function is called.
+func (s *laneSet) listen(turn *laneTurn) func() {
+	s.unread.Store(0)
+	s.mu.Lock()
+	s.turn = turn
+	kept := s.kept
+	s.kept = nil
+	s.mu.Unlock()
+	for _, msg := range kept {
+		s.tell(turn, msg)
+	}
+	return func() {
+		s.mu.Lock()
+		s.turn = nil
+		s.mu.Unlock()
+	}
+}
+
+// tell gives Main's open turn what ended. A real failure stops the turn with
+// its reason; anything else is a note Main reads at its next step.
+func (s *laneSet) tell(turn *laneTurn, msg laneDoneMsg) bool {
+	if turn.ctx.Err() != nil {
+		return false
+	}
+	if msg.err != nil && !msg.stopped {
+		turn.fail(msg.err)
+		return true
+	}
+	s.unread.Add(1)
+	select {
+	case turn.steer <- agent.NotePrefix + msg.note():
+		return true
+	case <-turn.ctx.Done():
+		s.unread.Add(-1)
+		return false
+	}
+}
+
+// read counts a note Main has now read.
+func (s *laneSet) read(text string) {
+	if strings.HasPrefix(text, agent.NotePrefix+laneNews) && s.unread.Load() > 0 {
+		s.unread.Add(-1)
+	}
+}
+
+// report carries a result nobody waited for: to Main's open turn, and to the
+// screen, which starts a turn with it when none is open.
+func (s *laneSet) report(l *bgLane, queue chan tea.Msg) {
+	l.mu.Lock()
+	msg := laneDoneMsg{id: l.id, label: l.label, task: l.task, result: l.result, err: l.err, stopped: l.stopped}
+	l.mu.Unlock()
+	s.mu.Lock()
+	turn := s.turn
+	s.mu.Unlock()
+	msg.told = turn != nil && s.tell(turn, msg)
+	if queue != nil {
+		queue <- msg
+	} else if !msg.told {
+		s.mu.Lock()
+		s.kept = append(s.kept, msg)
+		s.mu.Unlock()
+	}
+	s.drop(l.id)
+}
+
+// working reports whether anything still runs, or ended and is not yet read.
+func (s *laneSet) working() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range s.lanes {
+		if l == nil {
+			return true
+		}
+		l.mu.Lock()
+		open := !l.done || l.sent
+		l.mu.Unlock()
+		if open {
+			return true
+		}
+	}
+	return s.unread.Load() > 0
+}
+
+// next waits, as long as it takes, while background work runs: until the owner
+// writes or something ends. It reports whether there is something to read.
+func (s *laneSet) next(ctx context.Context, steer <-chan string) bool {
+	for s.working() {
+		if len(steer) > 0 {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+	return false
 }
 
 func (m *model) laneInit() {
@@ -99,26 +213,16 @@ func (l *bgLane) claim() {
 
 // release gives back a claim when the waiting tool returned on the owner's
 // words. If the lane finished in that window, nobody else will carry its
-// result: it goes to Main now, once.
-// release gives back a claim when the waiting tool returned on the owner's
-// words. If the lane finished in that window, nobody else will carry its
 // result: it goes to Main now, once, on the queue the model runs on.
 func (l *bgLane) release(queue chan tea.Msg) {
 	l.mu.Lock()
 	l.claimed = false
-	done, sent := l.done, l.sent
-	result, err, stopped := l.result, l.err, l.stopped
+	report := l.done && !l.sent
+	l.sent = l.sent || report
 	l.mu.Unlock()
-	if !done || sent {
-		return
+	if report {
+		l.set.report(l, queue)
 	}
-	l.mu.Lock()
-	l.sent = true
-	l.mu.Unlock()
-	if queue == nil {
-		return
-	}
-	queue <- laneDoneMsg{id: l.id, label: l.label, task: l.task, result: result, err: err, stopped: stopped}
 }
 
 // stoppedOnPurpose says whether the owner stopped this lane, read under its
@@ -130,29 +234,33 @@ func (l *bgLane) stoppedOnPurpose() bool {
 }
 
 func (m *model) startLane(ctx context.Context, label, task string, fn func(context.Context) (agent.ToolResult, error)) *bgLane {
+	return m.openLane(ctx, label, task, false, fn)
+}
+
+// openLane starts a lane. claimed says the tool that starts it waits for it,
+// from before its first step, so a quick one is never also sent as a note.
+func (m *model) openLane(ctx context.Context, label, task string, claimed bool, fn func(context.Context) (agent.ToolResult, error)) *bgLane {
 	m.laneInit()
 	ctx, cancel := context.WithCancel(ctx)
 	id := m.lanes.nextID(task, label)
 	queue := m.streamQueue
-	l := &bgLane{id: id, label: label, task: task, started: time.Now(), cancel: cancel, queue: queue, steer: m.steer, doneCh: make(chan struct{})}
+	if m.headless {
+		queue = nil // no screen reads it
+	}
+	l := &bgLane{id: id, label: label, task: task, started: time.Now(), cancel: cancel, claimed: claimed, set: m.lanes, doneCh: make(chan struct{})}
 	m.lanes.add(l)
 	ctx = context.WithValue(ctx, laneKey{}, l)
 	go func() {
 		res, err := fn(ctx)
 		l.mu.Lock()
 		l.done, l.result, l.err = true, res, err
-		claimed, stopped := l.claimed, l.stopped
+		// When a tool waits, it returns this result; a note would repeat it.
+		report := !l.claimed
+		l.sent = report
 		l.mu.Unlock()
 		close(l.doneCh)
-		if claimed {
-			// The waiting tool returns this result; a note would repeat it.
-			return
-		}
-		l.mu.Lock()
-		l.sent = true
-		l.mu.Unlock()
-		if queue != nil {
-			queue <- laneDoneMsg{id: id, label: label, task: task, result: res, err: err, stopped: stopped}
+		if report {
+			l.set.report(l, queue)
 		}
 	}()
 	return l
@@ -250,6 +358,7 @@ func (m *model) awaitLane(ctx context.Context, l *bgLane, steer <-chan string) (
 	case <-l.doneCh:
 		return true, ""
 	case text := <-steer:
+		l.set.read(text)
 		if !strings.HasPrefix(text, agent.NotePrefix) {
 			// The words are read: the Update loop takes them off the waiting
 			// list, so takeWaiting does not send them to Main again.
@@ -276,6 +385,15 @@ func (l *bgLane) finish() (agent.ToolResult, error) {
 		return agent.ToolResult{}, nil
 	}
 	return l.result, l.err
+}
+
+// endLanes stops every lane and waits until none runs, a moment at most: a
+// turn that failed leaves nobody to lead them, or to hold the project for them.
+func (m *model) endLanes() {
+	m.stopLanes()
+	for deadline := time.Now().Add(5 * time.Second); len(m.lanesActive()) > 0 && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // stopLanes cancels every lane, called when the owner stops or closes.
@@ -312,14 +430,18 @@ func (l *bgLane) stop() {
 func (m *model) laneNote(msg laneDoneMsg) string {
 	m.laneInit()
 	m.lanes.drop(msg.id)
+	return msg.note()
+}
+
+func (msg laneDoneMsg) note() string {
 	text := msg.label
 	if msg.task != "" {
 		text = "Task " + msg.task + " (" + msg.label + ")"
 	}
 	if msg.err != nil {
-		return "Background work ended: " + text + " stopped: " + msg.err.Error() + "\n" + msg.result.Content
+		return laneNews + "ended: " + text + " stopped: " + msg.err.Error() + "\n" + msg.result.Content
 	}
-	return "Background work finished: " + text + "\n" + msg.result.Content
+	return laneNews + "finished: " + text + "\n" + msg.result.Content
 }
 
 var _ tea.Msg = laneDoneMsg{}

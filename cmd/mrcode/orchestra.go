@@ -34,6 +34,23 @@ var errOrchestraTaskChanged = errors.New("the next open task changed")
 func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []provider.Message, text string, events func(agent.JudgeEvent)) (agent.Turn, error) {
 	// A lane reports from its own goroutine while Main goes on, so the events
 	// are kept under one lock: two lanes never write one list together.
+	m.laneInit()
+	if m.headless && work.Steer == nil {
+		m.steer = make(chan string, 16)
+		work.Steer = m.steer
+	}
+	ctx, fail := context.WithCancelCause(ctx)
+	defer fail(nil)
+	if work.Steer != nil && m.steer != nil {
+		defer m.lanes.listen(&laneTurn{ctx: ctx, fail: fail, steer: m.steer})()
+		onSteer := work.OnSteer
+		work.OnSteer = func(text string) {
+			m.lanes.read(text)
+			if onSteer != nil {
+				onSteer(text)
+			}
+		}
+	}
 	var eventsMu sync.Mutex
 	emitRole := func(role, model, kind, text string) {
 		if events == nil {
@@ -218,11 +235,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			consultations++
 			// The advisors work in a lane: Main stays free while they read, and
 			// the owner's words reach Main while they do.
-			l := m.startLane(context.WithoutCancel(ctx), label, "", func(ctx context.Context) (agent.ToolResult, error) {
+			l := m.openLane(context.WithoutCancel(ctx), label, "", true, func(ctx context.Context) (agent.ToolResult, error) {
 				reading := m.consult(ctx, &role, label, ids, question, fmt.Sprintf("specialist-%d-", consultations), false, nil, emitRole)
 				return agent.ToolResult{Content: reading.Said}, nil
 			})
-			l.claim()
 			done, words := m.awaitLane(ctx, l, role.Steer)
 			if done {
 				if result, err := l.finish(); err != nil {
@@ -428,6 +444,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			taskCtx := context.WithValue(ctx, orchestraTaskKey{}, task.ID)
 			command, _ := json.Marshal(map[string]string{"command": task.Check})
 			emitRole("Mr. Code", "", "verify", checkingLine(task.ID, task.Check))
+			var fatal error
 			verifier := gate
 			verifier.AfterTool = func(ctx context.Context, call provider.ToolCall, result *agent.ToolResult) error {
 				fatal = gate.AfterTool(ctx, call, result)
@@ -458,6 +475,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return agent.ToolResult{}, err
+			}
+			if m.coderLaneActive() {
+				return agent.ToolResult{Content: coderBusy, IsError: true}, nil
 			}
 			if delegating || strings.TrimSpace(args.Instructions) == "" {
 				return agent.ToolResult{Content: "Hand off one task at a time, with your instructions.", IsError: true}, nil
@@ -492,11 +512,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				return checkTask(ctx, task, done.report, prefix)
 			}
-			if m.coderLaneActive() {
-				return agent.ToolResult{Content: "A Coder is already working in this project. Wait for its report, or pause or stop it first.", IsError: true}, nil
-			}
-			l := m.startLane(context.Background(), "Coder", task.ID, play)
-			l.claim()
+			l := m.openLane(context.WithoutCancel(ctx), "Coder", task.ID, true, play)
 			done, words := m.awaitLane(ctx, l, role.Steer)
 			if done {
 				// A failed Coder stops the turn with its reason.
@@ -526,6 +542,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				if err := json.Unmarshal(raw, &args); err != nil {
 					return agent.ToolResult{}, err
+				}
+				if m.coderLaneActive() {
+					return agent.ToolResult{Content: coderBusy, IsError: true}, nil
 				}
 				if delegating {
 					return agent.ToolResult{Content: "A handoff is already running.", IsError: true}, nil
@@ -563,11 +582,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					m.rememberTestsAtStart(ctx, plan.ID, id)
 					m.rememberFilesAtStart(ctx, plan, task)
 				}
-				if m.coderLaneActive() {
-					return agent.ToolResult{Content: "A Coder is already working in this project. Wait for its report, or pause or stop it first.", IsError: true}, nil
-				}
-				batchCtx, stop := context.WithCancel(context.WithValue(ctx, parallelBatchKey{}, ids))
-				l := m.startLane(batchCtx, "Coder", ids[0], func(ctx context.Context) (agent.ToolResult, error) {
+				// The batch outlives this call when the owner writes meanwhile.
+				batchCtx, stop := context.WithCancel(context.WithValue(context.WithoutCancel(ctx), parallelBatchKey{}, ids))
+				l := m.openLane(batchCtx, "Coder", ids[0], true, func(ctx context.Context) (agent.ToolResult, error) {
+					defer stop()
 					var step sync.Mutex
 					lanes := make([]lane, len(ids))
 					prefixes := make([]string, len(ids))
@@ -596,8 +614,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					emitRole("Coder", coderID, "end", "")
 					for _, l := range lanes {
 						if l.err != nil {
-							fatal = l.err
-							return agent.ToolResult{}, fatal
+							return agent.ToolResult{}, l.err
 						}
 					}
 					// Each check is its own task's, whichever task is next.
@@ -628,8 +645,6 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					}
 					return agent.ToolResult{Content: strings.Join(out, "\n\n"), IsError: isError}, nil
 				})
-				l.claim()
-				defer stop()
 				done, words := m.awaitLane(ctx, l, role.Steer)
 				if done {
 					if result, err := l.finish(); err != nil {
@@ -672,7 +687,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				l := m.laneByID(args.Lane)
 				if l == nil {
-					return agent.ToolResult{Content: "No such lane: " + args.Lane, IsError: true}, nil
+					return agent.ToolResult{Content: "No such lane now: " + args.Lane + ". One that ended has given its result above.", IsError: true}, nil
 				}
 				l.claim()
 				done, words := m.awaitLane(ctx, l, role.Steer)
@@ -712,7 +727,15 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if l == nil {
 					return agent.ToolResult{Content: "No such lane: " + args.Lane, IsError: true}, nil
 				}
+				l.claim()
 				l.stop()
+				select {
+				case <-l.doneCh:
+				case <-ctx.Done():
+				case <-time.After(10 * time.Second):
+					l.release(m.streamQueue)
+					return agent.ToolResult{Content: "Stopping " + l.id + "; its last step is still ending. The task is not proven."}, nil
+				}
 				return agent.ToolResult{Content: "Stopped " + l.id + ". The task is not proven."}, nil
 			}),
 		)
@@ -777,10 +800,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if command == "" {
 					return tool.Call(ctx, raw)
 				}
-				l := m.startLane(context.WithoutCancel(ctx), "Command", "", func(ctx context.Context) (agent.ToolResult, error) {
+				l := m.openLane(context.WithoutCancel(ctx), "Command", "", true, func(ctx context.Context) (agent.ToolResult, error) {
 					return tool.Call(ctx, raw)
 				})
-				l.claim()
 				done, words := m.awaitLane(ctx, l, role.Steer)
 				if done {
 					return l.finish()
@@ -805,8 +827,50 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			return m.consult(ctx, &role, "Advisor", []string{author}, question, fmt.Sprintf("test-%d-", consultations), true, nil, emitRole)
 		})
 	}
-	return work.RunTurn(ctx, history, text)
+	// Main's words do not end the turn while its work runs, and no check looks
+	// at files a Coder is still changing: the owner's next words or the next
+	// result continue it.
+	if ready := work.Ready; ready != nil {
+		work.Ready = func(ctx context.Context) (string, bool, error) {
+			if m.lanes.next(ctx, work.Steer) {
+				return "", true, nil
+			}
+			if err := ctx.Err(); err != nil {
+				return "", false, err
+			}
+			return ready(ctx)
+		}
+	}
+	turn, err := work.RunTurn(ctx, history, text)
+	// A turn a step ended, to start the work or open a project, has no words:
+	// the next turn takes over.
+	for err == nil && turn.AssistantText != "" && m.lanes.next(ctx, work.Steer) {
+		select {
+		case text = <-work.Steer:
+			if work.OnSteer != nil {
+				work.OnSteer(text)
+			}
+		default:
+			continue // the owner took it back
+		}
+		work.Images = nil
+		calls := turn.ToolCalls
+		turn, err = work.RunTurn(ctx, turn.Messages, text)
+		turn.ToolCalls += calls
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if cause := context.Cause(ctx); err != nil && cause != nil {
+		err = cause
+	}
+	if err != nil {
+		m.endLanes()
+	}
+	return turn, err
 }
+
+const coderBusy = "A Coder is already working in this project. Wait for its report, or pause or stop it first."
 
 // advisorsRule is when the owner's advisors are asked: about the whole, at the
 // start and at the end, and in between only when the work needs them.

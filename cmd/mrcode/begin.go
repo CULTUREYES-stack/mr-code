@@ -576,12 +576,17 @@ func (m *model) skipBegin(why string) error {
 
 // goOn runs the next step of the start with Mr. Code's own note.
 func (m *model) goOn(note string) tea.Cmd {
+	if _, _, _, open := m.openPlan(); open {
+		note += "\n\nThe open plan was made for the earlier idea. Leave its work until the owner approves the revised plan."
+	}
+	return m.goOnFrom(note)
+}
+
+// goOnFrom starts a turn with Mr. Code's own note, as it is.
+func (m *model) goOnFrom(note string) tea.Cmd {
 	if m.client == nil || m.modelName == "" {
 		m.addBlock("notice", "Connect a model first", "Then just write, and Mr. Code goes on from here.")
 		return nil
-	}
-	if _, _, _, open := m.openPlan(); open {
-		note += "\n\nThe open plan was made for the earlier idea. Leave its work until the owner approves the revised plan."
 	}
 	m.busy = true
 	m.status = "Waiting for model · Esc cancels"

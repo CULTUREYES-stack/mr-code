@@ -1486,6 +1486,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case laneDoneMsg:
 		note := m.laneNote(msg)
 		m.addBlock("notice", "Background work", note)
+		if msg.told {
+			return m, nil
+		}
 		if m.busy {
 			// A lane the owner stopped on purpose is told, not a failure: Main
 			// goes on with its turn. Only a real failure stops it.
@@ -1501,6 +1504,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				select {
 				case m.steer <- agent.NotePrefix + note:
 				default:
+					m.shellNotes = append(m.shellNotes, agent.NotePrefix+note)
 				}
 			}
 			return m, nil
@@ -1514,7 +1518,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			// The owner stopped it on purpose: no turn was running to stop.
 			return m, nil
 		}
-		return m, m.goOn(note)
+		return m, m.goOnFrom(note)
 	case turnDoneMsg:
 		m.refreshBranch()
 		// A tip belongs to the turn it came in; the next turn finds its own.

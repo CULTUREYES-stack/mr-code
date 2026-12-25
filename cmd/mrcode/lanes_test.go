@@ -1049,3 +1049,254 @@ func laneIDOf(said string) string {
 	}
 	return ""
 }
+
+// pumpScreen runs the screen's side of a turn: it takes what the turn and the
+// background work send, as the open window does.
+func pumpScreen(t *testing.T, m *model) (notes func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	quit, over := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(over)
+		for {
+			select {
+			case msg := <-m.streamQueue:
+				if done, ok := msg.(laneDoneMsg); ok {
+					mu.Lock()
+					seen = append(seen, done.result.Content)
+					mu.Unlock()
+					m.Update(done)
+				}
+			case <-quit:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { close(quit); <-over })
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), seen...)
+	}
+}
+
+func requestText(request provider.Request) string {
+	var text strings.Builder
+	for _, message := range request.Messages {
+		text.WriteString(message.Content + "\n")
+	}
+	return text.String()
+}
+
+// Main answers the owner in words while a Coder still builds: the turn stays
+// open, no check runs on half-done files, and the Coder's result continues it.
+func TestTurnStaysOpenWhileWorkRuns(t *testing.T) {
+	for _, together := range []bool{false, true} {
+		blueprint, call := laneBlueprint, provider.ToolCall{ID: "a", Name: "delegate_task", Arguments: json.RawMessage(`{"task_id":"1","model_id":"","instructions":"Write corrected in a.txt."}`)}
+		if together {
+			blueprint, call = laneTwoTaskBlueprint(), provider.ToolCall{ID: "a", Name: "delegate_tasks", Arguments: json.RawMessage(`{"handoffs":[{"task_id":"1","instructions":"Write corrected in a.txt."},{"task_id":"2","instructions":"Write done in b.txt."}]}`)}
+		}
+		m, _ := workerModel(t, blueprint)
+		m.project.ApproveCommand = approveAll
+		m.coderModel, m.busy = "coder", true
+		projectTools, err := agent.NewToolRegistry(m.project.Tools()...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.reviewTools, _ = agent.NewToolRegistry(projectTools.Lookup("read_file"))
+		m.streamQueue, m.steer = make(chan tea.Msg, 64), make(chan string, 16)
+		steer := m.steer
+		notes := pumpScreen(t, m)
+		build, answered := make(chan struct{}), make(chan struct{})
+		var once, answer sync.Once
+		var checks, mainAsked atomic.Int32
+		var last atomic.Value
+		work := agent.Agent{Model: "main", Tools: projectTools, Steer: steer, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+			said := requestText(request)
+			if request.Model == "coder" {
+				once.Do(func() { steer <- laneOwnerWords })
+				<-build
+				file, content := "a.txt", `corrected\n`
+				if strings.Contains(said, "Write done in b.txt.") {
+					file, content = "b.txt", `done\n`
+				}
+				if strings.Contains(said, "Wrote "+file) {
+					return &scriptStream{events: []provider.Event{{TextDelta: "READY: " + file + " is written."}, {FinishReason: "stop"}}}, nil
+				}
+				return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "w-" + file, Name: "write_file", Arguments: json.RawMessage(`{"path":"` + file + `","content":"` + content + `"}`)}}}}}, nil
+			}
+			last.Store(said)
+			if mainAsked.Add(1) == 1 {
+				return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{call}}}}, nil
+			}
+			answer.Do(func() { close(answered) })
+			return &scriptStream{events: []provider.Event{{TextDelta: "I heard you; the work goes on."}}}, nil
+		})}
+		work.OnToolCall = func(call provider.ToolCall) {
+			if call.Name == "run_command" {
+				checks.Add(1)
+			}
+		}
+		job, err := m.loadJob()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, lock, err := m.prepareProjectFlow(&work, job, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ended := make(chan error, 1)
+		go func() {
+			_, err := m.runOrchestra(context.Background(), &work, nil, "Finish the task.", nil)
+			ended <- err
+		}()
+		<-answered
+		select {
+		case err := <-ended:
+			t.Fatalf("together=%v: the turn ended while the Coder works: %v", together, err)
+		case <-time.After(300 * time.Millisecond):
+		}
+		if asked, ran := mainAsked.Load(), checks.Load(); asked != 2 || ran != 0 {
+			t.Fatalf("together=%v: while the Coder works Main was asked %d times, want 2, and %d checks ran", together, asked, ran)
+		}
+		if _, ran, _ := m.lastCheck(m.readSpec().ID, "1"); ran {
+			t.Fatalf("together=%v: a check looked at files the Coder is still changing", together)
+		}
+		close(build)
+		select {
+		case err = <-ended:
+		case <-time.After(60 * time.Second):
+			m.stopLanes()
+			t.Fatalf("together=%v: the turn never went on", together)
+		}
+		lock.Close()
+		if err != nil {
+			t.Fatalf("together=%v: %v", together, err)
+		}
+		if got := notes(); len(got) != 1 || !strings.Contains(got[0], "READY: a.txt is written.") {
+			t.Fatalf("together=%v: the Coder's result came %d times: %q", together, len(got), got)
+		}
+		said, _ := last.Load().(string)
+		if strings.Count(said, "Background work finished") != 1 || strings.Contains(said, "not proven yet") {
+			t.Fatalf("together=%v: Main's last request:\n%s", together, said)
+		}
+		board, err := m.evaluateSpec(context.Background(), m.readSpec())
+		if err != nil || board.Built != len(m.readSpec().Tasks) {
+			t.Fatalf("together=%v: %d built, %v", together, board.Built, err)
+		}
+	}
+}
+
+// A run nobody watches has no screen to read its results: Main gets each one
+// itself, however long the work takes, and stopping the run stops the work.
+func TestHeadlessWaitsForLane(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		m, _ := workerModel(t, laneBlueprint)
+		m.headless = true
+		m.streamQueue = make(chan tea.Msg) // nobody reads it
+		gate, answered := make(chan struct{}), make(chan struct{})
+		var asked atomic.Int32
+		var last atomic.Value
+		var l *bgLane
+		work := agent.Agent{Model: "main", Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+			last.Store(requestText(request))
+			if asked.Add(1) == 1 {
+				l = m.startLane(context.Background(), "Command", "", func(ctx context.Context) (agent.ToolResult, error) {
+					select {
+					case <-gate:
+						return agent.ToolResult{Content: "the build is ready"}, nil
+					case <-ctx.Done():
+						return agent.ToolResult{}, ctx.Err()
+					}
+				})
+				close(answered)
+			}
+			return &scriptStream{events: []provider.Event{{TextDelta: "It runs."}}}, nil
+		})}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		ended := make(chan error, 1)
+		go func() {
+			_, err := m.runOrchestra(ctx, &work, nil, "Build it.", nil)
+			ended <- err
+		}()
+		<-answered
+		select {
+		case <-ended:
+			t.Fatal("the run ended before its work")
+		case <-time.After(300 * time.Millisecond):
+		}
+		if stop {
+			cancel()
+		} else {
+			close(gate)
+		}
+		var err error
+		select {
+		case err = <-ended:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("stop=%v: the run never ended", stop)
+		}
+		if len(m.lanesActive()) != 0 {
+			t.Fatalf("stop=%v: work was left running", stop)
+		}
+		said, _ := last.Load().(string)
+		if stop {
+			if !errors.Is(err, context.Canceled) || !l.stoppedOnPurpose() {
+				t.Fatalf("the stopped run said %v", err)
+			}
+		} else if err != nil || asked.Load() != 2 || strings.Count(said, "the build is ready") != 1 {
+			t.Fatalf("Main was asked %d times, %v:\n%s", asked.Load(), err, said)
+		}
+	}
+}
+
+// A result from the background never tells Main to leave the open plan; a
+// study approved over that plan still does.
+func TestGoOnKeepsOpenPlan(t *testing.T) {
+	m, _ := workerModel(t, laneBlueprint)
+	for _, fromWork := range []bool{true, false} {
+		var said atomic.Value
+		client, err := openai.New(openai.Config{BaseURL: "http://127.0.0.1:1/v1", APIKey: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.client, m.modelName, m.busy = client, "main", false
+		m.streamQueue = make(chan tea.Msg, 64)
+		m.agent = &agent.Agent{Model: "main", Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+			said.Store(requestText(request))
+			return &scriptStream{events: []provider.Event{{TextDelta: "Understood."}}}, nil
+		})}
+		m.agent.Tools, _ = agent.NewToolRegistry()
+		var cmd tea.Cmd
+		if fromWork {
+			_, cmd = m.Update(laneDoneMsg{id: "x", label: "Command", result: agent.ToolResult{Content: "the build is ready"}})
+		} else {
+			cmd = m.goOn("The owner approved the study.")
+		}
+		if cmd == nil {
+			t.Fatalf("fromWork=%v: Main was not continued", fromWork)
+		}
+		run := []tea.Cmd{cmd}
+		for len(run) > 0 {
+			next := run[0]
+			run = run[1:]
+			if next == nil {
+				continue
+			}
+			if batch, ok := next().(tea.BatchMsg); ok {
+				run = append(run, batch...)
+			}
+		}
+		for len(m.streamQueue) > 0 {
+			if done, ok := (<-m.streamQueue).(turnDoneMsg); ok && done.err != nil {
+				t.Fatalf("fromWork=%v: %v", fromWork, done.err)
+			}
+		}
+		text, _ := said.Load().(string)
+		if text == "" || strings.Contains(text, "Leave its work until the owner approves") == fromWork {
+			t.Fatalf("fromWork=%v: Main was told:\n%s", fromWork, text)
+		}
+	}
+}
