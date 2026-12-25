@@ -292,7 +292,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				reminded = true
 				return errors.New("report READY: with the changes made, or NEEDS_MAIN: with the obstacle")
 			}
-			observeOrchestraAgent(&coder, work, prefix)
+			observeOrchestraAgent(&coder, work, "Coder", prefix)
 			// The Coder's words show live under its own name; Coders side by
 			// side show their steps, as their words would run together.
 			coder.Yield = func() bool { return atomic.LoadInt32(&m.hurry) == 1 }
@@ -390,7 +390,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				fatal = errors.Join(fatal, role.RecordExecution(run))
 				return fatal
 			}
-			result, err := verifier.RunTool(taskCtx, provider.ToolCall{ID: prefix + "proof", Name: "run_command", Arguments: command})
+			result, err := verifier.RunTool(taskCtx, provider.ToolCall{ID: prefix + "proof", Name: "run_command", Arguments: command, Role: "Mr. Code"})
 			if err != nil {
 				if fatal == nil && (errors.Is(err, errOrchestraTaskChanged) || result.Execution != nil && result.Execution.Status == "failed" && result.Execution.ExitCode != nil) {
 					return agent.ToolResult{Content: report + "\nMain's check: " + err.Error() + "\n" + result.Content, IsError: true}, nil
@@ -724,21 +724,24 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 				"\n- Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts." +
 				"\n- Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed." +
 				"\n- When you would change nothing, say so in one sentence and name the biggest risk left."}
-		observeOrchestraAgent(advisor, main, fmt.Sprintf("%s%d-", prefix, i+1))
+		observeOrchestraAgent(advisor, main, label, fmt.Sprintf("%s%d-", prefix, i+1))
 		team.Judges = append(team.Judges, advisor)
 	}
 	return team.Consult(ctx, nil, question)
 }
 
-func observeOrchestraAgent(child, main *agent.Agent, prefix string) {
+func observeOrchestraAgent(child, main *agent.Agent, label, prefix string) {
 	child.OnResponse, child.OnRecovery, child.OnRetry, child.OnUsage, child.SpendOK, child.TextOnly = main.OnResponse, main.OnRecovery, main.OnRetry, main.OnUsage, main.SpendOK, main.TextOnly
 	child.OnHeard, child.OnReply, child.RetryNow = main.OnHeard, main.OnReply, main.RetryNow
 	if main.OnToolCall != nil {
-		child.OnToolCall = func(c provider.ToolCall) { c.ID = prefix + c.ID; main.OnToolCall(c) }
+		child.OnToolCall = func(c provider.ToolCall) {
+			c.ID, c.Role, c.Model = prefix+c.ID, label, child.Model
+			main.OnToolCall(c)
+		}
 	}
 	if main.OnToolResult != nil {
 		child.OnToolResult = func(c provider.ToolCall, result agent.ToolResult, err error) {
-			c.ID = prefix + c.ID
+			c.ID, c.Role, c.Model = prefix+c.ID, label, child.Model
 			main.OnToolResult(c, result, err)
 		}
 	}

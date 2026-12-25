@@ -98,6 +98,9 @@ type ToolCall struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
+	// Role and Model say which member of the team made the call; empty for Main.
+	Role  string `json:"-"`
+	Model string `json:"-"`
 }
 
 type ToolSpec struct {

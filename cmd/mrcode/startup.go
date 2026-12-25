@@ -529,7 +529,13 @@ func run(args []string) error {
 			// Every check may pass while the look at the whole is still to come.
 			drafting = !board.Pending && len(board.Judged) > 0
 		}
-		activeRole, activeModel := "Main", "Main"
+		// who names the member a step belongs to.
+		who := func(a *agent.Agent, c provider.ToolCall) map[string]interface{} {
+			if c.Role == "" {
+				c.Role, c.Model = "Main", a.Model
+			}
+			return map[string]interface{}{"id": c.ID, "name": c.Name, "role": c.Role, "model": c.Model, "folder": m.root}
+		}
 		wire := func(a *agent.Agent) {
 			a.Checkpoint = func(messages []provider.Message) error { return m.saveSession(messages) }
 			a.ContextBytes = m.contextBytes(a.Model)
@@ -556,10 +562,13 @@ func run(args []string) error {
 				// A headless run must leave the same record as an interactive one,
 				// or nobody can say afterwards what actually ran.
 				logEvent("tool", "start "+c.Name, nil)
-				emit(map[string]interface{}{"type": "tool_call", "name": c.Name, "role": activeRole, "model": activeModel, "folder": m.root})
+				ev := who(a, c)
+				ev["type"], ev["arguments"] = "tool_call", project.Hide(string(c.Arguments))
+				emit(ev)
 			}
 			a.OnToolResult = func(c provider.ToolCall, r agent.ToolResult, e error) {
-				ev := map[string]interface{}{"type": "tool_result", "name": c.Name, "role": activeRole, "model": activeModel, "folder": m.root}
+				ev := who(a, c)
+				ev["type"] = "tool_result"
 				switch {
 				case e != nil:
 					ev["error"] = e.Error()
@@ -574,25 +583,19 @@ func run(args []string) error {
 				emit(ev)
 			}
 		}
-		events := func(a *agent.Agent) func(agent.JudgeEvent) {
-			return func(event agent.JudgeEvent) {
-				activeRole, activeModel = "Main", a.Model
-				if event.Role != "" && (event.Kind == "start" || event.Kind == "verify") {
-					activeRole, activeModel = event.Role, event.Model
+		events := func(event agent.JudgeEvent) {
+			if jsonOut {
+				kind := "advisor"
+				if event.Role != "" {
+					kind = "role"
 				}
-				if jsonOut {
-					kind := "advisor"
-					if event.Role != "" {
-						kind = "role"
-					}
-					emit(map[string]interface{}{"type": kind, "role": event.Role, "model": event.Model, "folder": m.root, "state": event.Kind, "text": event.Text})
-				} else {
-					role := event.Role
-					if role == "" {
-						role = "Advisor"
-					}
-					fmt.Fprintf(os.Stderr, "%s %s · %s\n", role, event.Model, event.Text)
+				emit(map[string]interface{}{"type": kind, "role": event.Role, "model": event.Model, "folder": m.root, "state": event.Kind, "text": event.Text})
+			} else {
+				role := event.Role
+				if role == "" {
+					role = "Advisor"
 				}
+				fmt.Fprintf(os.Stderr, "%s %s · %s\n", role, event.Model, event.Text)
 			}
 		}
 		work := *m.agent
@@ -606,7 +609,6 @@ func run(args []string) error {
 		if work.Images = m.imagesIn(execTask); len(work.Images) > 0 && !m.modelReadsImages() {
 			return fmt.Errorf("%s cannot read images; set MR_CODE_MODEL to a model that can", m.modelName)
 		}
-		activeModel = work.Model
 		work.Instructions = instructions + readingRule
 		proposed, began, startWork, state := 0, "", false, "Plan drafted"
 		tools := []agent.Tool{m.proposePlanTool(func(tasks int) { proposed = tasks }), m.startWorkTool(func() { startWork = true }, func() {
@@ -633,11 +635,10 @@ func run(args []string) error {
 		if work.Tools, err = agent.NewToolRegistry(tools...); err != nil {
 			return err
 		}
-		turn, err := m.runOrchestra(ctx, &work, m.messages, execTask, events(&work))
+		turn, err := m.runOrchestra(ctx, &work, m.messages, execTask, events)
 		if err == nil && startWork {
 			flow := *m.agent
 			wire(&flow)
-			activeModel = flow.Model
 			flow.Instructions = instructions + wrongPlan + planFormat
 			// The same tools as work in an open window.
 			if flow.Tools, err = agent.NewToolRegistry(m.workToolset()...); err != nil {
@@ -648,7 +649,7 @@ func run(args []string) error {
 				return flowErr
 			}
 			defer guard.Close()
-			turn, err = m.runOrchestra(ctx, &flow, history, agent.NotePrefix+"The owner asked for the work on the approved plan. Continue from the proof board.", events(&flow))
+			turn, err = m.runOrchestra(ctx, &flow, history, agent.NotePrefix+"The owner asked for the work on the approved plan. Continue from the proof board.", events)
 			work = flow
 		}
 		if work.Drive {

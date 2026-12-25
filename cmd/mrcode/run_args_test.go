@@ -226,7 +226,7 @@ func TestHeadlessStreamsFinish(t *testing.T) {
 	a := agent.Agent{OnThinking: func(string) { block() }, OnSummary: func(int) { block() }, OnReset: block, OnResponse: block}
 	offScreen(&a)
 	var child agent.Agent
-	observeOrchestraAgent(&child, &a, "c-")
+	observeOrchestraAgent(&child, &a, "Coder", "c-")
 	for _, one := range []agent.Agent{a, child} {
 		if one.OnThinking != nil || one.OnSummary != nil || one.OnReset != nil || one.OnResponse != nil {
 			t.Fatal("a run without a screen still reports to it")
