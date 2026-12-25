@@ -38,6 +38,8 @@ type specCard struct {
 	Kind string
 	// Straight says why this plan came without a study and a design.
 	Straight string
+	// Size is how big the change is, small, new or large, and SizeFacts why.
+	Size, SizeFacts string
 	// Unread names the advisors who could not read this, and why.
 	Unread string
 }
@@ -74,6 +76,7 @@ func (m *model) buildPlanCard() (specCard, error) {
 	if straight, err := os.ReadFile(m.beginPath("straight")); err == nil {
 		card.Straight = strings.TrimSpace(string(straight))
 	}
+	card.Size, card.SizeFacts, _ = strings.Cut(m.beginText("size"), "\n")
 	card.Unread = m.beginText("unread.plan")
 	if current, old, record, ok := m.openPlan(); ok && current != text {
 		card.Changes = m.planChanges(old, parsed) + planDetails(old, parsed) + shipsChange(current, text)
@@ -275,7 +278,7 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 // studyFirst sets a plan aside that came without a study: the owner wants the
 // work understood and designed before it is planned.
 func (m *model) studyFirst() tea.Cmd {
-	for _, path := range []string{m.sessionPath + ".draft.md", m.beginPath("straight"), m.beginPath("skipped")} {
+	for _, path := range []string{m.sessionPath + ".draft.md", m.sizePath(), m.beginPath("straight"), m.beginPath("skipped")} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			m.addBlock("notice", "Plan", err.Error())
 			return nil
@@ -348,6 +351,15 @@ func (m *model) specCardView(card specCard, width int) []string {
 		lines = append(lines, "  "+warningStyle.Bold(true).Render("No study, no design"))
 		for _, line := range wrapText("Mr. Code goes straight to the plan: "+plainMarks(card.Straight), inner) {
 			lines = append(lines, "   "+line)
+		}
+		lines = append(lines, "")
+	}
+	if card.Size != "" {
+		lines = append(lines, "  "+accentBold.Render("This change is "+card.Size))
+		for _, fact := range strings.Split(card.SizeFacts, "\n") {
+			for _, line := range wrapText(plainMarks(fact), inner) {
+				lines = append(lines, "   "+line)
+			}
 		}
 		lines = append(lines, "")
 	}
@@ -548,6 +560,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 	// The next plan, or a change to this one, is read by the advisors anew.
 	_ = os.Remove(m.advisedPath())
 	_ = os.Remove(m.whyPath())
+	_ = os.Remove(m.sizePath())
 	_ = os.Remove(m.beginPath("straight"))
 	_ = os.Remove(m.beginPath("skipped"))
 	m.carryProof(old, m.readSpec())

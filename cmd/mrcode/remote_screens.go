@@ -79,6 +79,9 @@ func (m *model) remoteScreen() (any, *remoteAsk) {
 		if card.Straight != "" {
 			text = append(text, "**No study, no design:** Mr. Code goes straight to the plan: "+card.Straight)
 		}
+		if card.Size != "" {
+			text = append(text, "**This change is "+card.Size+"**\n\n"+strings.ReplaceAll(card.SizeFacts, "\n", "\n\n"))
+		}
 		ask.Text = remoteScreenText(strings.Join(append(text, strings.TrimSpace(string(card.blueprint))), "\n\n"))
 		for i, choice := range m.planChoices() {
 			ask.Rows = append(ask.Rows, remoteRow{Label: labels[choice], Current: i == min(m.specChoice, len(m.planChoices())-1)})

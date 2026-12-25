@@ -19,7 +19,7 @@ You can do everything in plain words. These are the places to look when you want
 
 ### Mode and permissions are two different choices
 
-**As light or as strict as you want.** A small order is done right away, a fix gets a short plan of one to three tasks, and only something new gets the study, design and plan. To go lighter: run one model alone (no advisors, and `/orchestra` set so Main makes the edits), answer **Go straight to the plan** when the study is offered, or use `/discuss` to only talk. To go stricter: add advisors and a Coder in `/team`, and choose **Guided** in `/mode`. One thing does not change: once a plan runs, a task is done only when its check passes.
+**As light or as strict as you want.** A small order is done right away, a small fix gets a short plan, and new or large work gets the study, design and plan. To go lighter: run one model alone (no advisors, and `/orchestra` set so Main makes the edits), answer **Go straight to the plan** when the study is offered, or use `/discuss` to only talk. To go stricter: add advisors and a Coder in `/team`, and choose **Guided** in `/mode`. One thing does not change: once a plan runs, a task is done only when its check passes.
 
 `/mode` is how you talk to Mr. Code: **Guided** talks an idea through first; **Developer** (the default) does small orders right away and makes a plan first for something to build.
 
@@ -61,7 +61,7 @@ Before anything is planned, Mr. Code makes sure it understood you:
 
 What you approve stays with every step until the work closes. `/plan study` and `/plan design` show it again. The next piece of work begins from it and corrects what changed.
 
-A fix or an edit to something that already works goes straight to a plan. Mr. Code finds the cause first (it reproduces the bug, reads the error or the log), then sends a plan of one to three tasks that touch only those files. Each check proves the fix and that the project's own tests still pass, and when you meet the change, the last task walks only that part as a user. The card says **No study, no design** with the reason; you can answer **No, study and design it with me first**. For something new, or more than three tasks, Mr. Code asks you before it skips them. To skip them yourself, say so or type `/plan skip`.
+A fix or an edit to something that already works goes straight to a plan. Mr. Code finds the cause first (it reproduces the bug, reads the error or the log), then sends a short plan that touches only those files. Each check proves the fix and that the project's own tests still pass, and when you meet the change, the last task walks only that part as a user. The card says **No study, no design** with the reason; you can answer **No, study and design it with me first**. Every plan card says how big the change is and why: **small**, **new** or **large**. Mr. Code reads the project for who uses the files that change; the model says what is still unknown and whether it can be undone. The number of tasks does not count. For new or large work, Mr. Code asks you, with those facts, before it skips the study and the design. To skip them yourself, say so or type `/plan skip`.
 
 `/plan cancel` throws away what is not approved yet: the drafted plan, a study or design waiting for your yes, and the study and design approved for a plan that never came. Mr. Code is told, so it does not go back to them. A plan already open stays; `/unlock` files it unfinished.
 

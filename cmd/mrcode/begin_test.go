@@ -256,8 +256,13 @@ func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range []string{"days.go", "main.go"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("package main\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	plan := m.proposePlanTool(func(int) {})
-	args := map[string]string{"plan": sampleDraft, "straight": "two small tasks"}
+	args := map[string]string{"plan": sampleDraft, "straight": "two small tasks", "unknown": "none", "undo": "undo the edit"}
 	if got := callTool(t, plan, args); got.IsError {
 		t.Fatal(got.Content)
 	}
@@ -271,9 +276,11 @@ func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 		t.Fatal("the plan was not set aside")
 	}
 
-	// In an empty folder it is something new, so the owner is asked.
-	if err := os.Remove(filepath.Join(root, "a.txt")); err != nil {
-		t.Fatal(err)
+	// Files that are not there yet are something new, so the owner is asked.
+	for _, name := range []string{"days.go", "main.go"} {
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	answer, asked := false, 0
 	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) {

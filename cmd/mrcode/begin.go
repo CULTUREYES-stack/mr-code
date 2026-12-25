@@ -205,7 +205,7 @@ func (m *model) beginRule() string {
 // only smaller and aimed at one thing.
 const fixWay = "\n\nA fix or an edit to what already works" +
 	"\n- Find it first: reproduce the bug, or find the exact place of the edit. Read the error, the log or the screen, and name the cause and the files it lives in." +
-	"\n- Then send its plan with propose_plan, saying in \"straight\" that it is a fix or an edit: one to three tasks, each touching only those files." +
+	"\n- Then send its plan with propose_plan, saying in \"straight\" that it is a fix or an edit, each task touching only those files." +
 	"\n- Each check proves the bug is gone or the edit is there, and that the project's own tests still pass." +
 	"\n- When a person meets the change, the last task walks only the part it changed, as a user."
 
@@ -384,13 +384,9 @@ func (m *model) missingScreens(plan string) []string {
 // straightAction asks the owner whether new work may go without a study.
 const straightAction = "Skip the study"
 
-// straightTasks is the most tasks a change can have and still call itself
-// small enough to need no study.
-const straightTasks = 3
-
 // wayToPlan reports why a plan cannot be sent yet, or "" when it can. straight
 // is the model's one-line reason for going without a study and a design.
-func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, body string) (string, error) {
+func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, body, size, facts string) (string, error) {
 	if _, waiting := m.waitingBegin(); waiting {
 		return "the owner has not answered what you already sent them. End your reply and let them read it in its card", nil
 	}
@@ -412,13 +408,15 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 	if straight == "" {
 		return "the owner has not approved a " + m.beginStage() + " yet. Say back what you understood, study it and talk it through first (propose_study, then propose_design). Only a small change to something that exists, or the owner's own word to go straight to the plan, goes without: then say which in \"straight\"", nil
 	}
-	if m.headless || len(plan.Tasks) <= straightTasks && !m.emptyProject() {
+	// Nobody can answer a study in a run without a screen, so its plan goes on
+	// with the facts on it.
+	if m.headless || size == smallChange {
 		return "", nil
 	}
 	if m.project == nil || m.project.ApproveCommand == nil {
 		return "only the owner can skip the study, and there is no one to ask here", nil
 	}
-	ok, err := m.project.ApproveCommand(ctx, straightAction, "Mr. Code wants to go straight to a plan with "+tasksWord(len(plan.Tasks))+":\n"+straight+"\n\nWithout a study and a design it builds from what you said so far. Nobody has looked at the people who will use it, at similar products or at the screens.")
+	ok, err := m.project.ApproveCommand(ctx, straightAction, "Mr. Code wants to go straight to a plan with "+tasksWord(len(plan.Tasks))+":\n"+straight+"\n\nThis change is "+size+":\n"+facts+"\n\nWithout a study and a design it builds from what you said so far. Nobody has looked at the people who will use it, at similar products or at the screens.")
 	if err != nil {
 		return "", err
 	}
@@ -426,20 +424,6 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 		return "the owner wants it studied and designed first. Begin with the study: say back what you understood and ask what you need to know", nil
 	}
 	return "", writeState(m.beginPath("skipped"), []byte(straight), false)
-}
-
-// emptyProject reports a folder with nothing of its own in it yet.
-func (m *model) emptyProject() bool {
-	entries, err := os.ReadDir(m.root)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), ".") {
-			return false
-		}
-	}
-	return true
 }
 
 // approveBegin records the owner's yes to the study or the design on the card
@@ -507,7 +491,7 @@ const changedIdea = "\n- But when what they say changes who this is for, how peo
 
 // setAside is the owner's order to leave what waits and keep the open plan.
 func (m *model) setAside() error {
-	for _, path := range []string{m.beginPath("study.draft.md"), m.beginPath("design.draft.md"), m.sessionPath + ".draft.md", m.whyPath(), m.beginPath("straight")} {
+	for _, path := range []string{m.beginPath("study.draft.md"), m.beginPath("design.draft.md"), m.sessionPath + ".draft.md", m.whyPath(), m.sizePath(), m.beginPath("straight")} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
