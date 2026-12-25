@@ -78,6 +78,7 @@ func TestAPlanClosesOnlyAfterTriesThatHeld(t *testing.T) {
 		"never tried":       {[][]provider.Event{report, report, report}, false, "nobody has tried to break it"},
 		"it broke":          {[][]provider.Event{tryCall("It is not in Arabic.", "git grep --no-index -q marhaba a.txt"), report, report, report}, false, "It is not in Arabic."},
 		"mended command":    {[][]provider.Event{tryCall("Wrong word.", "git grep --no-index -q x a.txt"), tryCall("Wrong word.", "git grep --no-index -q corr a.txt"), report}, true, ""},
+		"no report":         {[][]provider.Event{tryCall("The word is missing.", "git grep --no-index -q corrected a.txt")}, false, "nobody has looked at the finished work yet. /work goes on from there"},
 		"command not there": {[][]provider.Event{tryCall("Anything.", "no-such-program-here"), report, report, report}, false, "nobody has tried to break it"},
 	} {
 		t.Run(name, func(t *testing.T) {

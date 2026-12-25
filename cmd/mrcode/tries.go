@@ -226,13 +226,18 @@ func (m *model) triedFor(plan spec.Spec, named, command string) (against, refuse
 	return against, ""
 }
 
+// goesOnWith is how the owner goes on with a plan that stays open.
+func (m *model) goesOnWith() string {
+	if m.headless {
+		return "running it again with -c"
+	}
+	return "/work"
+}
+
 // notLookedAt says why a plan whose checks all pass is not proven yet: the
 // advisors the owner set have not read it, or nobody tried to break it.
 func (m *model) notLookedAt(ctx context.Context, planID string) string {
-	again := "/work"
-	if m.headless {
-		again = "running it again with -c"
-	}
+	again := m.goesOnWith()
 	dir := filepath.Join(m.stateDir, "jobs", planID)
 	if review, _ := os.ReadFile(filepath.Join(dir, "review")); len(review) == 0 && len(m.judgeModels) > 0 {
 		if unread, _ := os.ReadFile(filepath.Join(dir, "unread")); len(unread) > 0 {

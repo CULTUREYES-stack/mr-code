@@ -896,18 +896,18 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 			*runErr = errors.Join(*runErr, fmt.Errorf("%w: %s", errNotLookedAt, gap), m.saveJobStep(j))
 			return board.Summary(), j.roadLabel()
 		}
-	}
-	if !board.Pending && !turn.Reported && !turn.NeedsOwner {
-		// A proven plan stays proven when its closing report could not be
-		// written; the owner is told so, never left with silence.
-		why := ""
-		if *runErr != nil {
-			why = " (" + friendlyError(*runErr) + ")"
+		if !turn.Reported {
+			// No closing report: nobody has looked at the whole, so it is
+			// not proven and the plan stays open.
+			why := ""
+			if *runErr != nil {
+				why = " (" + friendlyError(*runErr) + ")"
+			}
+			logEvent("plan", "no closing report", *runErr)
+			j.step, j.board = "close", board
+			*runErr = errors.Join(fmt.Errorf("%w: the closing report could not be written%s, so nobody has looked at the finished work yet. %s goes on from there", errNotLookedAt, why, m.goesOnWith()), m.saveJobStep(j))
+			return board.Summary(), j.roadLabel()
 		}
-		logEvent("plan", "no closing report", *runErr)
-		*runErr = nil
-		turn.AssistantText = strings.TrimSpace(turn.AssistantText + "\n\nEvery check passed, but the closing report could not be written" + why + ". Nobody has looked at the finished work yet: ask me to review it before you rely on it.")
-		m.say("The closing report could not be written" + why + ". Nobody has looked at the finished work yet.")
 	}
 	switch {
 	case m.revisedPlanWaits() && (!board.Pending || *runErr == nil):
