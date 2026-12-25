@@ -1509,3 +1509,36 @@ func TestRemoteCardWords(t *testing.T) {
 		t.Fatal("the plan did not start with the owner's words")
 	}
 }
+
+// Main can wait for, pause, resume and stop background work at any time: they
+// change no file, so a proven plan does not refuse them.
+func TestLaneControlsWorkOnAProvenPlan(t *testing.T) {
+	m, work, lock, _, _, _, _ := laneTestSetup(t, "")
+	if err := runLaneTurn(t, m, work, lock); err != nil {
+		t.Fatal(err)
+	}
+	if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err != nil || board.Built != 1 {
+		t.Fatalf("the plan should be built: %d, %v", board.Built, err)
+	}
+	if err := work.BeforeTool(context.Background(), provider.ToolCall{Name: "write_file", Arguments: json.RawMessage(`{"path":"a.txt"}`)}); err == nil {
+		t.Fatal("a file change passed on a proven plan")
+	}
+	for _, name := range []string{"wait_lane", "pause_lane", "resume_lane", "stop_lane"} {
+		if err := work.BeforeTool(context.Background(), provider.ToolCall{Name: name, Arguments: json.RawMessage(`{"lane":"lane-1"}`)}); err != nil {
+			t.Errorf("%s was refused: %v", name, err)
+		}
+	}
+}
+
+// stoppedOnPurpose says whether the owner stopped this lane, read under its
+// lock.
+func (l *bgLane) stoppedOnPurpose() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.stopped
+}
+
+// startLane starts a lane no tool waits for.
+func (m *model) startLane(ctx context.Context, label, task string, fn func(context.Context) (agent.ToolResult, error)) *bgLane {
+	return m.openLane(ctx, label, task, false, fn)
+}

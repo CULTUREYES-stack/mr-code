@@ -232,18 +232,6 @@ func (l *bgLane) waitedFor() bool {
 	return l.claimed
 }
 
-// stoppedOnPurpose says whether the owner stopped this lane, read under its
-// lock.
-func (l *bgLane) stoppedOnPurpose() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.stopped
-}
-
-func (m *model) startLane(ctx context.Context, label, task string, fn func(context.Context) (agent.ToolResult, error)) *bgLane {
-	return m.openLane(ctx, label, task, false, fn)
-}
-
 // openLane starts a lane. claimed says the tool that starts it waits for it,
 // from before its first step, so a quick one is never also sent as a note.
 func (m *model) openLane(ctx context.Context, label, task string, claimed bool, fn func(context.Context) (agent.ToolResult, error)) *bgLane {
