@@ -304,33 +304,59 @@ func TestEveryRequirementIsTried(t *testing.T) {
 	}
 }
 
-// What an advisor leaves open is answered with a try that held, or the plan
-// stays open and names it.
-func TestAnAdvisorsOpenPointNeedsProof(t *testing.T) {
-	held := tryCall("The word is missing.", "git grep --no-index -q corrected a.txt")
-	answer := func(command string) []provider.Event {
-		args, _ := json.Marshal(map[string]string{"mistake": "It ends without a line end.", "requirement": "A1", "command": command})
-		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "answer", Name: tryTool, Arguments: args}}}}
+// An advisor's test of the finished work is run as the advisor wrote it. Main
+// can object, never change it; its author keeps, rewrites or withdraws it.
+func TestAnAdvisorsTestIsNotMainsToChange(t *testing.T) {
+	send := func(args map[string]string) []provider.Event {
+		data, _ := json.Marshal(args)
+		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "answer", Name: tryTool, Arguments: data}}}}
 	}
-	done := says("It is finished.")
+	own := send(map[string]string{"mistake": "It is not in Arabic.", "requirement": "A1", "command": "git grep --no-index -q corrected a.txt"})
+	object := send(map[string]string{"mistake": "It is not in Arabic.", "requirement": "A1", "objection": "Nobody asked for Arabic."})
+	broken, done := "git grep --no-index -q marhaba a.txt", says("It is finished.")
+	open := func(test string) []provider.Event {
+		return says("- **OPEN:** The word may be missing.\n  TEST: `" + test + "`\nSuggestion: a title.")
+	}
 	for name, c := range map[string]struct {
+		test    string
 		replies [][]provider.Event
 		closed  bool
+		why     string
 	}{
-		"ignored":  {[][]provider.Event{held, done, done, done}, false},
-		"broke":    {[][]provider.Event{held, answer("git grep --no-index -q marhaba a.txt"), done, done, done}, false},
-		"answered": {[][]provider.Event{held, answer("git grep --no-index -q ted a.txt"), done}, true},
+		"it holds, and Main sends nothing": {"git grep --no-index -q corrected a.txt", [][]provider.Event{done}, true, ""},
+		"Main sends a softer one":          {broken, [][]provider.Event{own, done, done, done}, false, "The word may be missing."},
+		"its author keeps it":              {broken, [][]provider.Event{object, reads("a.txt"), says("KEEP: they did."), object, done, done, done}, false, "The word may be missing."},
+		"its author rewrites it":           {broken, [][]provider.Event{object, reads("a.txt"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
+		"its author withdraws it":          {broken, [][]provider.Event{object, reads("a.txt"), says("WITHDRAWN: right as it is."), tryCall("Wrong word.", "git grep --no-index -q corr a.txt"), done}, true, ""},
+		"its author opens no file":         {broken, [][]provider.Event{object, says("WITHDRAWN"), says("WITHDRAWN"), done, done, done}, false, "The word may be missing."},
+		"it cannot run":                    {"no-such-program-here", [][]provider.Event{done, done, done}, false, "nobody has tried to break it"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, _, _ := noteDone(t)
 			m.judgeModels = []string{"advisor"}
 			m.reviewTools, _ = agent.NewToolRegistry(m.project.Tools()...)
-			reading := [][]provider.Event{reads("a.txt"), says("The word is there."), says("- **OPEN:** a.txt may end without a line end.\nSuggestion: a title.")}
-			closed, why, _ := workToTheEnd(t, m, append(reading, c.replies...)...)
-			if closed != c.closed || !closed && !strings.Contains(why, "line end") {
-				t.Fatalf("closed %t, %q", closed, why)
+			reading := [][]provider.Event{reads("a.txt"), says("The word is there."), open(c.test)}
+			closed, why, p := workToTheEnd(t, m, append(reading, c.replies...)...)
+			if closed != c.closed || !strings.Contains(why, c.why) {
+				t.Fatalf("closed %t, %q after %d replies", closed, why, p.i)
 			}
 		})
+	}
+}
+
+// A reading of the finished work names every requirement and tests it.
+func TestAReadingWithoutTestsIsSentBack(t *testing.T) {
+	for reply, want := range map[string]string{
+		"All good.": "R1, R2",
+		"OPEN: R1 may fail twice.\nTEST: go test ./...":                        "R2",
+		"OPEN: R1 and R2 may fail twice.":                                      "TEST:",
+		"m: OPEN: R1, R2 may fail twice.\n\n**TEST:** `go test ./...`":         "",
+		"1. OPEN: R1 may fail.\n   TEST: a\n2. OPEN: R2 may fail.\n   TEST: b": "",
+	} {
+		err := lacksTests(reply, []string{"R1", "R2"})
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%q: %v, want %q", reply, err, want)
+		}
 	}
 }
 

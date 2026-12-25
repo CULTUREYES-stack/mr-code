@@ -988,15 +988,15 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	}
 	if len(review) > 0 {
 		note += "\n\nWhat the advisors said about the whole finished work\n- Verify what they say before you repeat it.\n\n" + string(review)
-		if ids, points := m.advisorPoints(plan.ID); len(ids) > 0 {
-			note += "\n\nWhat they left open\n- Answer each with proof: a try_to_break with its number as the requirement that looks for exactly what it says, or the mending plan. Where an advisor is wrong, that try shows it."
-			for _, id := range ids {
-				note += "\n- " + id + ": " + points[id]
-			}
+		if ran := m.runAdvisorTests(ctx, plan); ran != "" {
+			note += "\n\nTheir tests, as Mr. Code ran them\n- What broke goes in the mending plan. Where the test itself is wrong or cannot run, send try_to_break with its number and your objection; its author answers." + ran
+		}
+		if ctx.Err() != nil {
+			return ""
 		}
 	}
 	return note + "\n\nTry to break it, before you report" +
-		"\n- A passing check shows only what it looks for. Run try_to_break at least once for each requirement of the plan, for every way it can still be wrong that no check covers: what the owner said must never happen, wrong or empty input, the second use, and what the advisors say nobody tried." +
+		"\n- A passing check shows only what it looks for. Run try_to_break at least once for each requirement no test of the advisors names, and for every way it can still be wrong that no check covers: what the owner said must never happen, wrong or empty input, the second use, and what the advisors say nobody tried." +
 		"\n- For anything that must never appear or never leave, make a new example the code was not written around, in a copy under the temp folder, run the real build or release there, and look for it in everything that ships, not only where you expect it." +
 		"\n- What breaks goes into the mending plan below. The plan closes only when tries were made on these files and every one held." +
 		"\n\nLook at it as a person" +

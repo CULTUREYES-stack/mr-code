@@ -208,7 +208,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			question += "\n\n" + askedLine + args.Question
 			consultations++
-			return agent.ToolResult{Content: m.consult(ctx, &role, label, ids, question, fmt.Sprintf("specialist-%d-", consultations), false, emitRole).Said}, nil
+			return agent.ToolResult{Content: m.consult(ctx, &role, label, ids, question, fmt.Sprintf("specialist-%d-", consultations), false, nil, emitRole).Said}, nil
 		}))
 	}
 	plan := m.readSpec()
@@ -594,7 +594,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	if len(m.judgeModels) > 0 && m.reviewTools != nil {
 		ctx = context.WithValue(ctx, wholeReviewKey{}, func(ctx context.Context, what, body string) agent.Reading {
 			consultations++
-			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), wholeReview(what, body, ownerWords(history, text)), fmt.Sprintf("whole-%d-", consultations), what == finishedWork, emitRole)
+			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), wholeReview(what, body, ownerWords(history, text)), fmt.Sprintf("whole-%d-", consultations), what == finishedWork, m.lacksOnFinished(what), emitRole)
+		})
+		ctx = context.WithValue(ctx, authorKey{}, func(ctx context.Context, author, question string) agent.Reading {
+			consultations++
+			return m.consult(ctx, &role, "Advisor", []string{author}, question, fmt.Sprintf("test-%d-", consultations), true, nil, emitRole)
 		})
 	}
 	return work.RunTurn(ctx, history, text)
@@ -669,6 +673,15 @@ func (m *model) forgetAdvised(what string) {
 // askedLine stands before the question itself, after its background.
 const askedLine = "The question to answer:\n"
 
+// lacksOnFinished holds a reading of the finished work to its tests.
+func (m *model) lacksOnFinished(what string) func(string) error {
+	if what != finishedWork {
+		return nil
+	}
+	required := m.requirements()
+	return func(reply string) error { return lacksTests(reply, required) }
+}
+
 // wholeReview asks for a reading of the whole piece, not of one step.
 func wholeReview(what, body, words string) string {
 	question := "What the owner asked for, in their own words:\n" + words + "\n\nThe whole " + what + ":\n" + body + "\n\n" + askedLine
@@ -686,11 +699,11 @@ func wholeReview(what, body, words string) string {
 			"\n- When something must never happen or never be shown, say whether a check looks for it everywhere it could end up, everything that is built or shipped included, with an example the code was not written around."
 	}
 	return question + "The checks all passed. Compare the finished work with what the owner asked for, and with the approved study, design and plan." +
-		"\n- Read the files. Write each thing that is missing, wrong or not tested as one line of its own that begins with OPEN: and names the file or screen. The work stays open until every such line is answered with proof, so write only what is real." +
+		"\n- Read the files. Write one line that begins with OPEN: for each thing that is missing, wrong or not tested, and at least one for each requirement, with its number and the likeliest way it could still be wrong." +
+		"\n- Under each, one line that begins with TEST: and is a command you write. Mr. Code runs it as it is, from the project's root: it fails while that is wrong, passes when it is right, and leaves the project's files as they are." +
 		"\n- First, everything the owner asked for or the approved plan holds that is missing or different in the files, however small, its exact words and texts included: quote the plan's words beside what the file has, and do not take a passing test for it, since a test can be written to match the code." +
 		"\n- Then the inputs, files and states the request allows and this project does not hold now: one line for each that could give a wrong result and that no check covers." +
-		"\n- Last, shortly and without OPEN:, suggested fixes for what is not in the plan, what would stop, mislead or cost someone using it first." +
-		"\n- With nothing open, write NOTHING OPEN."
+		"\n- Last, shortly and without OPEN:, suggested fixes for what is not in the plan, what would stop, mislead or cost someone using it first."
 }
 
 // ownerWords are the owner's own messages so far, the newest kept whole first.
@@ -715,7 +728,7 @@ func ownerWords(history []provider.Message, text string) string {
 
 // consult asks the named models at once, each read-only and on its own, and
 // returns every answer, a failed one included.
-func (m *model) consult(ctx context.Context, main *agent.Agent, label string, ids []string, question, prefix string, mustOpen bool, emitRole func(role, model, kind, text string)) agent.Reading {
+func (m *model) consult(ctx context.Context, main *agent.Agent, label string, ids []string, question, prefix string, mustOpen bool, lacks func(string) error, emitRole func(role, model, kind, text string)) agent.Reading {
 	team := agent.Team{MustOpen: mustOpen, OnJudgeEvent: func(event agent.JudgeEvent) {
 		emitRole(label, event.Model, event.Kind, event.Text)
 	}}
@@ -725,15 +738,16 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 				"\n- Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts." +
 				"\n- Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed." +
 				"\n- When you would change nothing, say so in one sentence and name the biggest risk left."}
-		if mustOpen {
+		if lacks != nil {
 			reminded := false
 			advisor.CheckResponse = func(reply string) error {
-				if reminded || len(openPoints(reply)) > 0 || strings.Contains(strings.ToUpper(reply), "NOTHING OPEN") {
+				if reminded {
 					return nil
 				}
 				// One reminder; then its words go to Main as they are.
-				reminded = true
-				return errors.New("write what is open as lines that begin with OPEN:, or NOTHING OPEN")
+				err := lacks(reply)
+				reminded = err != nil
+				return err
 			}
 		}
 		observeOrchestraAgent(advisor, main, label, fmt.Sprintf("%s%d-", prefix, i+1))
