@@ -399,6 +399,7 @@ type sseStream struct {
 	finished                bool
 	protocol, scope, finish string
 	model                   string
+	reported                string // the model the reply names
 	client                  *Client
 	usage                   provider.Usage
 	toolInput               map[int]json.RawMessage
@@ -409,6 +410,7 @@ type sseStream struct {
 	hear  func(model string, usage provider.Usage)
 }
 type chunk struct {
+	Model    string          `json:"model"`
 	Provider json.RawMessage `json:"provider"`
 	Error    *struct {
 		Code    json.RawMessage `json:"code"`
@@ -515,6 +517,7 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 		}
 		if s.protocol != "" {
 			event, err := s.nativeEvent([]byte(data))
+			event.Model = s.reported
 			if err != nil || event.TextDelta != "" || event.ThinkingDelta != "" || len(event.ToolCalls) != 0 || event.FinishReason != "" || event.Usage != nil {
 				return event, err
 			}
@@ -549,7 +552,7 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 			s.total = &provider.Usage{PromptTokens: ch.Usage.PromptTokens, CompletionTokens: ch.Usage.CompletionTokens, Cost: ch.Usage.Cost,
 				CachedTokens: ch.Usage.Details.CachedTokens, CacheWriteTokens: ch.Usage.Details.CacheWriteTokens}
 		}
-		event := provider.Event{ServedBy: strings.Trim(string(ch.Provider), `"`)}
+		event := provider.Event{ServedBy: strings.Trim(string(ch.Provider), `"`), Model: ch.Model}
 		if len(ch.Choices) > 0 {
 			d := ch.Choices[0].Delta
 			if text, ok := d.Content.(string); ok {

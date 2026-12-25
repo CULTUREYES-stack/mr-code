@@ -370,6 +370,15 @@ func (m *model) specCardView(card specCard, width int) []string {
 		lines = append(lines, "")
 	}
 	lines = append(lines, sizeLines(card, inner)...)
+	if team := m.teamShown(); len(team) > 0 {
+		lines = append(lines, "  "+accentBold.Render("The team"))
+		for _, member := range team {
+			for _, line := range wrapText(member, inner) {
+				lines = append(lines, "   "+line)
+			}
+		}
+		lines = append(lines, "")
+	}
 	if m.root != "" {
 		lines = append(lines, "  "+accentBold.Render("Built in")+"  "+m.shortPaths(m.root), "")
 	}

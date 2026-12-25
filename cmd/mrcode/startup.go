@@ -401,7 +401,8 @@ func run(args []string) error {
 		return err
 	}
 	m.retryNow = make(chan struct{}, 1)
-	m.agent = &agent.Agent{RetryNow: m.retryNow, Connected: m.connectedTools, OnHeard: func() { atomic.StoreInt64(&m.heardAt, time.Now().UnixNano()) }, OnReply: logReply, Model: m.modelName, TextOnly: m.textOnly, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnThinking: func(s string) { m.streamQueue <- streamMsg{kind: "thinking", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnSummary: func(covered int) {
+	m.seen = openModelRecords()
+	m.agent = &agent.Agent{RetryNow: m.retryNow, Connected: m.connectedTools, OnHeard: func() { atomic.StoreInt64(&m.heardAt, time.Now().UnixNano()) }, OnReply: m.heardReply, Model: m.modelName, TextOnly: m.textOnly, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnThinking: func(s string) { m.streamQueue <- streamMsg{kind: "thinking", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnSummary: func(covered int) {
 		m.runHook("summary", "summarize conversation", strconv.Itoa(covered)+" earlier messages became one summary", "")
 		m.streamQueue <- streamMsg{kind: "summary", text: strconv.Itoa(covered)}
 	}, OnResponse: func() {

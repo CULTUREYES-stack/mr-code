@@ -182,8 +182,12 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 		Delta       json.RawMessage
 		Arguments   string
 		Usage       usage
-		Message     struct{ Usage usage }
-		Response    struct {
+		Message     struct {
+			Model string
+			Usage usage
+		}
+		Response struct {
+			Model      string
 			Usage      usage
 			Error      *streamError
 			Output     []json.RawMessage
@@ -192,6 +196,9 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 	}
 	if err := json.Unmarshal(data, &frame); err != nil {
 		return provider.Event{}, fmt.Errorf("decode provider stream event: %w", err)
+	}
+	if named := frame.Message.Model + frame.Response.Model; named != "" {
+		s.reported = named
 	}
 	var event provider.Event
 	switch frame.Type {

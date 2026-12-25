@@ -459,11 +459,13 @@ type model struct {
 	phoneBack          remoteBack
 	transcriptScrolled bool
 	contextLimits      map[string]int
-	lastPromptTokens   int
-	agent              *agent.Agent
-	project            *tools.Project
-	reviewTools        *agent.ToolRegistry
-	reviewing          bool
+	// seen is what each model has shown at work, one record for every window.
+	seen             *modelRecords
+	lastPromptTokens int
+	agent            *agent.Agent
+	project          *tools.Project
+	reviewTools      *agent.ToolRegistry
+	reviewing        bool
 	// initing is a /init turn: its list is kept in MRCODE.md when it ends.
 	initing  bool
 	initFrom int

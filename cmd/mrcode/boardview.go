@@ -127,6 +127,9 @@ func (m *model) taskLines(b taskBoard, width, limit int) []string {
 		if (row.State == "open" || row.State == "reopened") && row.Tries > 0 {
 			line += dimStyle.Render(fmt.Sprintf(" · try %d of %d", row.Tries+1, maxTries))
 		}
+		if served := m.builderServed(); served != "" && m.busy && row.ID == b.NextID {
+			line += dimStyle.Render(" · " + served)
+		}
 		lines = append(lines, ansi.Truncate(line, width, "…"))
 	}
 	return append([]string{head}, lines...)
@@ -147,6 +150,9 @@ func (m *model) cardDetails(row taskRow, width int, lines []string) []string {
 		}
 		if m.busy {
 			lines = append(lines, dimStyle.Render("    status: running"))
+		}
+		if served := m.builderServed(); served != "" {
+			lines = append(lines, dimStyle.Render("    "+wrapOne(served, width-6)))
 		}
 	case "aside":
 		lines = append(lines, warningStyle.Render(fmt.Sprintf("    ⚠ set aside after %d tries; back in the final proof", row.Tries)))

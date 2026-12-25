@@ -311,6 +311,15 @@ type ReplyEnd struct {
 	Usage                   provider.Usage
 	Took                    time.Duration
 	Err                     error
+	// Role is the member of the team that answered; empty for Main.
+	Role string
+	// Reported is the model the reply itself names, and StoodIn the owner's
+	// backup that answered in place of Model.
+	Reported string
+	StoodIn  *provider.Backup
+	// Lost: the reply's step could not be used, as it came broken, as words,
+	// or not at all.
+	Lost bool
 }
 
 // repeatWindow is how much of the newest thinking is looked at for a loop.
@@ -534,6 +543,12 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		if event.ServedBy != "" {
 			end.ServedBy = event.ServedBy
 		}
+		if event.Model != "" {
+			end.Reported = event.Model
+		}
+		if event.StoodIn != nil {
+			end.StoodIn = event.StoodIn
+		}
 		if event.ThinkingDelta != "" {
 			if a.OnThinking != nil {
 				a.OnThinking(event.ThinkingDelta)
@@ -633,6 +648,7 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		if end.Finish == "" {
 			end.Finish = res.finish
 		}
+		end.Lost = end.Err == nil && (res.thinkingFault != "" || a.lostStep(res.text, order, calls))
 		a.OnReply(end)
 	}
 	return res, nil
@@ -693,6 +709,20 @@ func (a *Agent) detectFault(text string, order []int, servedBy string) (owner, f
 		}
 	}
 	return "", ""
+}
+
+// lostStep reports a reply whose step cannot be used: empty, a call written
+// as words, or a call whose input is not whole.
+func (a *Agent) lostStep(text string, order []int, calls map[int]*provider.ToolCall) bool {
+	if len(order) == 0 {
+		_, written := writtenToolCall(text)
+		_, marked := markedToolCall(text, a.Tools)
+		return written || marked || strings.TrimSpace(text) == ""
+	}
+	return slices.ContainsFunc(order, func(i int) bool {
+		input := strings.TrimSpace(string(calls[i].Arguments))
+		return calls[i].Name == "" || input != "" && !json.Valid([]byte(input))
+	})
 }
 
 // callMarkup finds the tool name in the call formats models write when a

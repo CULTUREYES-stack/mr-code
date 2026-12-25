@@ -82,6 +82,9 @@ func (m *model) remoteScreen() (any, *remoteAsk) {
 		if card.Size != "" {
 			text = append(text, "**This change is "+card.Size+"**\n\n"+strings.ReplaceAll(card.SizeFacts, "\n", "\n\n"))
 		}
+		if team := m.teamShown(); card.Kind == "" && len(team) > 0 {
+			text = append(text, "**The team**\n\n"+strings.Join(team, "\n\n"))
+		}
 		ask.Text = remoteScreenText(strings.Join(append(text, strings.TrimSpace(string(card.blueprint))), "\n\n"))
 		for i, choice := range m.planChoices() {
 			ask.Rows = append(ask.Rows, remoteRow{Label: labels[choice], Current: i == min(m.specChoice, len(m.planChoices())-1)})
@@ -132,10 +135,7 @@ func (m *model) remoteScreen() (any, *remoteAsk) {
 			if label == "" {
 				label = item.ID
 			}
-			detail := priceOf(item.Pricing.Prompt, item.Pricing.Completion, item.Pricing.Request)
-			if item.ContextLength > 0 {
-				detail += fmt.Sprintf(" · %d context", item.ContextLength)
-			}
+			detail := m.pickerDetail(item)
 			ask.Rows = append(ask.Rows, remoteRow{Label: ansi.Strip(label), Detail: strings.TrimSpace(item.ID + " · " + detail), Group: heads[i], Current: item.ID == m.modelName})
 		}
 		ask.Index = m.modelPickerIndex

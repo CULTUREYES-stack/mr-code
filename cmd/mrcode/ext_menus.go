@@ -358,6 +358,10 @@ func (m *model) teamMenu() {
 			return nil
 		}})
 	}
+	items = append(items, menuItem{label: "What each has shown", detail: "what its provider says, what was seen at work, what is not known", pick: func(m *model) tea.Cmd {
+		m.addBlock("notice", "The team", m.teamRecord())
+		return nil
+	}})
 	items = append(items, menuItem{label: "Add an advisor", detail: "reads the whole at the start and at the end, changes nothing", pick: choose("/advisor")})
 	for _, name := range slices.Sorted(maps.Keys(m.specialists)) {
 		items = append(items, menuItem{label: "Specialist " + name, detail: m.memberLabel(m.specialists[name]), pick: choose("/specialist " + name)})

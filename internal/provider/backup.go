@@ -308,6 +308,8 @@ func (s *relayed) Next(ctx context.Context) (Event, error) {
 	case err == nil:
 		if s.asked.key() != s.own.key() {
 			event.ServedBy = strings.TrimSpace(s.asked.Model + " " + event.ServedBy)
+			asked := s.asked
+			event.StoodIn = &asked
 		}
 	case errors.Is(err, io.EOF):
 		s.shared.answered(s.asked)

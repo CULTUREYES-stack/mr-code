@@ -130,6 +130,10 @@ type Event struct {
 	Replay        *Replay
 	// ServedBy is the company that ran the model, when a router says so.
 	ServedBy string
+	// Model is the model or revision the reply itself names.
+	Model string
+	// StoodIn is the owner's backup that answered in place of the model asked.
+	StoodIn *Backup
 }
 
 type Usage struct {

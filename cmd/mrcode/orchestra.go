@@ -128,6 +128,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	if len(m.judgeModels) > 0 {
 		work.Instructions += advisorsRule
 	}
+	work.Instructions += m.teamMethod()
 	available := slices.Clone(m.modelCatalog)
 	loadModels := func(ctx context.Context) ([]openai.Model, error) {
 		if len(available) == 0 && m.client != nil {
@@ -342,7 +343,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				Instructions: role.Instructions + "\n\nYou are the Coder" +
 					"\n- Apply Main's instructions only within the current task. Use file tools for changes." +
 					"\n- Begin your final reply with READY: when Main can run the acceptance check, or NEEDS_MAIN: followed by a specific obstacle, a file you need opened or a question for the owner: Main decides, and asks the owner when it must." +
-					"\n- Main runs the locked check."}
+					"\n- Main runs the locked check." + m.coderMethod(coderID)}
 			if step != nil {
 				coder.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
 					step.Lock()
@@ -469,7 +470,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			return lane{task: task, report: report, check: true}
 		}
 		// checkTask runs the task's exact check after its Coder reported.
-		checkTask := func(ctx context.Context, task spec.Task, report, prefix string) (agent.ToolResult, error) {
+		checkTask := func(ctx context.Context, task spec.Task, coderID, report, prefix string) (agent.ToolResult, error) {
 			taskCtx := context.WithValue(ctx, orchestraTaskKey{}, task.ID)
 			command, _ := json.Marshal(map[string]string{"command": task.Check})
 			emitRole("Mr. Code", "", "verify", checkingLine(task.ID, task.Check))
@@ -487,6 +488,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			atomic.AddInt32(&m.ownChecks, 1)
 			result, err := verifier.RunTool(taskCtx, provider.ToolCall{ID: prefix + "proof", Name: "run_command", Arguments: command, Role: "Mr. Code"})
 			atomic.AddInt32(&m.ownChecks, -1)
+			if run := result.Execution; run != nil && run.ExitCode != nil {
+				m.sawHandoff(coderID, err == nil && !result.IsError)
+			}
 			if err != nil {
 				if fatal == nil && (errors.Is(err, errOrchestraTaskChanged) || result.Execution != nil && result.Execution.Status == "failed" && result.Execution.ExitCode != nil) {
 					return agent.ToolResult{Content: report + "\nMain's check: " + err.Error() + "\n" + result.Content, IsError: true}, nil
@@ -526,6 +530,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				return agent.ToolResult{Content: "Hand off only the current open task from the locked blueprint: task " + board.NextID + ".", IsError: true}, nil
 			}
 			coderID, err := coderFor(ctx, args.ModelID)
+			if err == nil {
+				err = m.canBuild(coderID)
+			}
 			if err != nil {
 				return agent.ToolResult{Content: err.Error(), IsError: true}, nil
 			}
@@ -542,7 +549,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if !done.check {
 					return done.result, nil
 				}
-				return checkTask(ctx, task, done.report, prefix)
+				return checkTask(ctx, task, coderID, done.report, prefix)
 			}
 			coderCtx := context.WithoutCancel(ctx)
 			if first {
@@ -607,6 +614,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					return agent.ToolResult{Content: "These tasks cannot be built at once: " + why + ". Hand over the current task " + board.NextID + " with delegate_task, or a set that fits.", IsError: true}, nil
 				}
 				coderID, err := coderFor(ctx, args.ModelID)
+				if err == nil {
+					err = m.canBuild(coderID)
+				}
 				if err != nil {
 					return agent.ToolResult{Content: err.Error(), IsError: true}, nil
 				}
@@ -671,7 +681,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 							result = agent.ToolResult{Content: l.report + "\nIts check was not run yet: task " + held + "'s check failed first. Hand it over again once task " + held + " passes.", IsError: true}
 						default:
 							var err error
-							if result, err = checkTask(checkCtx, l.task, l.report, prefixes[i]); err != nil {
+							if result, err = checkTask(checkCtx, l.task, coderID, l.report, prefixes[i]); err != nil {
 								return result, err
 							}
 							if result.IsError {
@@ -1064,7 +1074,13 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 
 func observeOrchestraAgent(child, main *agent.Agent, label, prefix string) {
 	child.OnResponse, child.OnRecovery, child.OnRetry, child.OnUsage, child.SpendOK, child.TextOnly = main.OnResponse, main.OnRecovery, main.OnRetry, main.OnUsage, main.SpendOK, main.TextOnly
-	child.OnHeard, child.OnReply, child.RetryNow = main.OnHeard, main.OnReply, main.RetryNow
+	child.OnHeard, child.RetryNow = main.OnHeard, main.RetryNow
+	if main.OnReply != nil {
+		child.OnReply = func(r agent.ReplyEnd) {
+			r.Role = label
+			main.OnReply(r)
+		}
+	}
 	if main.OnToolCall != nil {
 		child.OnToolCall = func(c provider.ToolCall) {
 			c.ID, c.Role, c.Model = prefix+c.ID, label, child.Model

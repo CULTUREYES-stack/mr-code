@@ -74,7 +74,7 @@ func (m *model) placeMember(id, place, protocol string, entry openai.Model) {
 	}
 	delete(places, id)
 	if place != m.baseURL || protocol != m.protocol {
-		places[id] = backupModel{BaseURL: place, Protocol: protocol, Model: id, Context: entry.ContextLength, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion}
+		places[id] = backupModel{BaseURL: place, Protocol: protocol, Model: id, Context: entry.ContextLength, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion, Supports: entry.Supports, Inputs: entry.Architecture.InputModalities}
 	}
 	m.teamPlaces = places
 }
@@ -96,7 +96,8 @@ func (m *model) keepTeamWhere(place, protocol string) {
 		if !ok {
 			at = backupModel{BaseURL: m.baseURL, Protocol: m.protocol, Model: id}
 			if i := slices.IndexFunc(m.modelCatalog, func(entry openai.Model) bool { return entry.ID == id }); i >= 0 {
-				at.Context, at.In, at.Out = m.modelCatalog[i].ContextLength, m.modelCatalog[i].Pricing.Prompt, m.modelCatalog[i].Pricing.Completion
+				entry := m.modelCatalog[i]
+				at.Context, at.In, at.Out, at.Supports, at.Inputs = entry.ContextLength, entry.Pricing.Prompt, entry.Pricing.Completion, entry.Supports, entry.Architecture.InputModalities
 			}
 		}
 		if at.BaseURL != place || at.Protocol != protocol {
