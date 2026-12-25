@@ -335,7 +335,7 @@ func run(args []string) error {
 	project.CheckEdits = editErrors
 	project.OnCheckStuck = func(command string, quiet time.Duration) {
 		if m.notify != nil {
-			m.notify(fmt.Sprintf("The check `%s` has printed nothing and used no processor for %d minutes: it looks stuck. It keeps running; Esc stops it.", command, int(quiet.Minutes())))
+			m.notify(fmt.Sprintf("The check `%s` has printed nothing and used no processor for %d minutes. It may be stuck, or working where Mr. Code cannot see it, such as on a graphics card. It keeps running; Esc stops it.", command, int(quiet.Minutes())))
 		}
 	}
 	project.OnServerStart = func(program string) {

@@ -362,7 +362,7 @@ Two windows on one project can work at once without changing the same files: `/w
 
 ## A check that looks stuck
 
-Mr. Code waits for his own checks as long as they work: printing, or using the processor. When one has done neither for `stuck_check_minutes` (3 at first; 0 = never tell), you are told once that it looks stuck. It keeps running; Esc stops it. A check inside a container is judged by its output alone.
+Mr. Code waits for his own checks as long as they work: printing, or using the processor. When one has done neither for `stuck_check_minutes` (3 at first; 0 = never tell), you are told once. It may be stuck, or working where he cannot see it, such as on a graphics card. It keeps running; Esc stops it. A check inside a container is judged by its output alone.
 
 ## Updates during work
 
