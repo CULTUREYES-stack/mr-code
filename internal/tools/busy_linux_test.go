@@ -11,7 +11,7 @@ func TestParseStat(t *testing.T) {
 	if !ok || id != 4242 || parent != 17 || cpu != 2800*time.Millisecond {
 		t.Fatalf("%d %d %v %v", id, parent, cpu, ok)
 	}
-	if _, ok := treeCPU(os.Getpid()); !ok {
+	if _, _, ok := treeCPU(os.Getpid()); !ok {
 		t.Fatal("this test's own processor time was not read")
 	}
 }

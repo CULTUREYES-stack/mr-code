@@ -63,7 +63,7 @@ type Project struct {
 	OnServerStart func(program string)
 	// OnCheckStuck is told once when a check Mr. Code runs to its end has
 	// printed nothing and used no processor for stuck_check_minutes.
-	OnCheckStuck func(command string, quiet time.Duration)
+	OnCheckStuck func(command string, quiet time.Duration, cardSeen bool)
 	shells       shells
 	added        atomic.Pointer[[]string]
 	// KeepPicture saves a picture a step brought back and returns its file.

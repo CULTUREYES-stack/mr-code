@@ -11,10 +11,10 @@ import (
 // treeCPU is the processor time used so far by a command and every program
 // it started, followed by parent: a sandbox may start its own group. Linux's
 // own count is read, since ps there gives only whole seconds.
-func treeCPU(pid int) (time.Duration, bool) {
+func treeCPU(pid int) (time.Duration, map[int]bool, bool) {
 	stats, err := filepath.Glob("/proc/[0-9]*/stat")
 	if err != nil || len(stats) == 0 {
-		return 0, false
+		return 0, nil, false
 	}
 	children := map[int][]int{}
 	used := map[int]time.Duration{}
@@ -37,7 +37,7 @@ func treeCPU(pid int) (time.Duration, bool) {
 			queue = append(queue, children[id]...)
 		}
 	}
-	return total, true
+	return total, seen, true
 }
 
 // parseStat reads a /proc/<pid>/stat line: the program's id, its parent's,

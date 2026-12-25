@@ -333,9 +333,9 @@ func run(args []string) error {
 	// A long command frees the conversation by itself; he is told when it ends.
 	project.AutoBackground = time.Minute
 	project.CheckEdits = editErrors
-	project.OnCheckStuck = func(command string, quiet time.Duration) {
+	project.OnCheckStuck = func(command string, quiet time.Duration, cardSeen bool) {
 		if m.notify != nil {
-			m.notify(fmt.Sprintf("The check `%s` has printed nothing and used no processor for %d minutes. It may be stuck, or working where Mr. Code cannot see it, such as on a graphics card. It keeps running; Esc stops it.", command, int(quiet.Minutes())))
+			m.notify(quietCheck(command, quiet, cardSeen))
 		}
 	}
 	project.OnServerStart = func(program string) {
@@ -894,4 +894,13 @@ func carriedLevel(launch bool, level string) string {
 		return level
 	}
 	return ""
+}
+
+// quietCheck tells the owner about a check that shows no work.
+func quietCheck(command string, quiet time.Duration, cardSeen bool) string {
+	where := "used no processor for %d minutes. Mr. Code cannot see its use of a graphics card, so it may be working there, or be stuck."
+	if cardSeen {
+		where = "used no processor and no graphics card for %d minutes: it looks stuck."
+	}
+	return fmt.Sprintf("The check `%s` has printed nothing and "+where+" It keeps running; Esc stops it.", command, int(quiet.Minutes()))
 }

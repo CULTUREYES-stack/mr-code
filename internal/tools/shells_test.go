@@ -471,7 +471,7 @@ func TestAQuietCheckIsToldNeverStopped(t *testing.T) {
 	defer p.CloseShells()
 	var mu sync.Mutex
 	var told []string
-	p.OnCheckStuck = func(command string, _ time.Duration) { mu.Lock(); told = append(told, command); mu.Unlock() }
+	p.OnCheckStuck = func(command string, _ time.Duration, _ bool) { mu.Lock(); told = append(told, command); mu.Unlock() }
 	for _, c := range []struct {
 		command string
 		stuck   bool
@@ -507,5 +507,50 @@ func TestNoShellsSaysWhatRunsACommand(t *testing.T) {
 		if err != nil || !strings.Contains(result.Content, "never starts one") || !strings.Contains(result.Content, "the Coder runs it") {
 			t.Fatalf("%s: %+v %v", args, result, err)
 		}
+	}
+}
+
+// A check that only works on the graphics card is working. A stand-in for
+// NVIDIA's own program answers here; its table is as pmon prints it.
+func TestACheckWorkingOnTheCardIsNotQuiet(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	defer func(look, unit time.Duration, n int) { checkLook, stuckUnit, Limits.StuckMinutes = look, unit, n }(checkLook, stuckUnit, Limits.StuckMinutes)
+	checkLook, stuckUnit, Limits.StuckMinutes = 100*time.Millisecond, 700*time.Millisecond, 1
+	path := os.Getenv("PATH")
+	for name, c := range map[string]struct {
+		row        string
+		told, seen bool
+	}{
+		"working":          {"0 $p C 87 40 - - - - python", false, false},
+		"idle":             {"0 $p C 0 0 - - - - python", true, true},
+		"another's job":    {"0 1 C 99 40 - - - - python", true, false},
+		"it gives nothing": {"0 $p C - - - - - - python", true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bin := t.TempDir()
+			script := "#!/bin/sh\necho '# gpu pid type sm mem enc dec jpg ofa command'\necho '# Idx # C/G % % % % % % name'\nfor p in $(pgrep -f 'sleep 2.417'); do echo \"" + c.row + "\"; done\n"
+			if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
+			p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.CloseShells()
+			var mu sync.Mutex
+			told, seen := 0, false
+			p.OnCheckStuck = func(_ string, _ time.Duration, card bool) { mu.Lock(); told++; seen = card; mu.Unlock() }
+			if _, err := p.runCommand(PlanCheck(context.Background()), json.RawMessage(`{"command":"sleep 2.417"}`)); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if (told > 0) != c.told || seen != c.seen {
+				t.Fatalf("told %d times, card seen %t", told, seen)
+			}
+		})
 	}
 }
