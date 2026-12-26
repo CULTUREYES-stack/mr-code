@@ -52,6 +52,8 @@ type Message struct {
 	Summary bool `json:"summary,omitempty"`
 	// Part names the task the work was on from this note on.
 	Part string `json:"part,omitempty"`
+	// Owner marks a step's result that carries the owner's own words.
+	Owner bool `json:"owner,omitempty"`
 	// Images are files the owner attached to this message; saved chats keep
 	// the paths, and each request reads the bytes.
 	Images []string `json:"images,omitempty"`

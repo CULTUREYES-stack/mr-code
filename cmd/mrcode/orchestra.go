@@ -270,7 +270,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			// finishes, so the claim is released. A result that arrived while
 			// Main was reading the owner's words goes out now.
 			l.release(m.streamQueue)
-			return agent.ToolResult{Content: laneWords(words) + "\nThe " + label + " " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its answer."}, nil
+			return agent.ToolResult{Content: laneWords(words) + "\nThe " + label + " " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its answer.", Owner: !strings.HasPrefix(words, agent.NotePrefix)}, nil
 		}))
 	}
 	plan := m.readSpec()
@@ -419,7 +419,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			coder.Progress = func(_ context.Context, messages []provider.Message) (string, bool, error) {
 				return heard.note(messages), true, nil
 			}
-			memory := strings.Join([]string{coderID, plan.ID, m.sessionPath, task.ID}, "\x00")
+			memory := coderMemory(coderID, plan.ID, m.sessionPath, task.ID)
 			var changes []string
 			showResult := coder.OnToolResult
 			coder.OnToolResult = func(call provider.ToolCall, result agent.ToolResult, err error) {
@@ -509,6 +509,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			atomic.AddInt32(&m.ownChecks, 1)
 			result, err := verifier.RunTool(taskCtx, provider.ToolCall{ID: prefix + "proof", Name: "run_command", Arguments: command, Role: "Mr. Code"})
 			atomic.AddInt32(&m.ownChecks, -1)
+			if err == nil && !result.IsError {
+				// Done: nothing of it is carried any further.
+				delete(m.coderHistory, coderMemory(coderID, plan.ID, m.sessionPath, task.ID))
+			}
 			if run := result.Execution; run != nil && run.ExitCode != nil {
 				m.sawHandoff(task.ID, coderID, err == nil && !result.IsError)
 			}
@@ -592,7 +596,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			// finishes, so the claim is released. A result that arrived while
 			// Main was reading the owner's words goes out now.
 			l.release(m.streamQueue)
-			return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its report."}, nil
+			return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its report.", Owner: !strings.HasPrefix(words, agent.NotePrefix)}, nil
 		}))
 		if parallelTasks > 1 {
 			// The batch is one lane: Main stays free while the Coders build,
@@ -725,7 +729,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				// it finishes, so the claim is released. A result that arrived
 				// while Main was reading the owner's words goes out now.
 				l.release(m.streamQueue)
-				return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its report."}, nil
+				return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its report.", Owner: !strings.HasPrefix(words, agent.NotePrefix)}, nil
 			}).(agent.ToolFunc)
 			// Each handoff is a task and its instructions.
 			together.ToolSpec.Parameters.(map[string]any)["properties"].(map[string]any)["handoffs"] = map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{
@@ -764,7 +768,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					// that arrived while Main was reading the owner's words
 					// goes out now.
 					l.release(m.streamQueue)
-					return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working."}, nil
+					return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working.", Owner: !strings.HasPrefix(words, agent.NotePrefix)}, nil
 				}
 				if result, err := l.finish(); err != nil {
 					fatal = err
@@ -875,7 +879,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					return l.finish()
 				}
 				l.release(m.streamQueue)
-				return agent.ToolResult{Content: laneWords(words) + "\nThe command " + l.id + " is still running. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its result."}, nil
+				return agent.ToolResult{Content: laneWords(words) + "\nThe command " + l.id + " is still running. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its result.", Owner: !strings.HasPrefix(words, agent.NotePrefix)}, nil
 			},
 		})
 	}
@@ -1089,6 +1093,11 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 		team.Judges = append(team.Judges, advisor)
 	}
 	return team.Consult(ctx, nil, question)
+}
+
+// coderMemory names what one Coder did for one task of a plan, in one chat.
+func coderMemory(coder, plan, chat, task string) string {
+	return strings.Join([]string{coder, plan, chat, task}, "\x00")
 }
 
 func observeOrchestraAgent(child, main *agent.Agent, label, prefix string) {

@@ -146,6 +146,9 @@ type ToolResult struct {
 	// NotRun says Mr. Code refused the step before it ran (it waits for
 	// something first), so trying it again later is not a repeat.
 	NotRun bool
+	// Owner says the result carries the owner's own words, which stay with
+	// the model whatever task comes next.
+	Owner bool
 	// AwaitOwner says the owner was asked and has not answered. The model
 	// says what it needs, and nothing runs until the owner writes.
 	AwaitOwner bool
@@ -815,7 +818,7 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 		}
 		messages[resultsStart+i].Content = a.capResult(content)
 		fmt.Fprintf(&outcomes, "%s: %s\n", call.Name, strings.TrimSpace(content[:min(len(content), 360)]))
-		messages[resultsStart+i].Execution = tr.Execution
+		messages[resultsStart+i].Execution, messages[resultsStart+i].Owner = tr.Execution, tr.Owner
 		*pictures = append(*pictures, tr.Images...)
 		ended = ended || tr.EndTurn
 		waits = waits || tr.AwaitOwner
@@ -1081,10 +1084,14 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	managed := a.Drive || a.CheckResponse != nil
 	var lastProblem, rejectedFile string
 	recoveryAttempt := 0
+	learned := false
 	if room, ok := learnedRoom.Load(a.Model); ok && a.ContextBytes <= 0 {
-		a.ContextBytes = room.(int)
+		a.ContextBytes, learned = room.(int), true
 	}
 	budgetBytes, ownRoom := a.ContextBytes, a.ContextBytes
+	if learned {
+		ownRoom = 0
+	}
 	defer func() { a.ContextBytes = ownRoom }()
 	correctionNote := ""
 	var networkRetries int
@@ -1187,7 +1194,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				return result, err
 			}
 		}
-		if err := a.lockFits(budgetBytes); err != nil {
+		declared := 0
+		if ownRoom > 0 {
+			declared = a.ContextBytes
+		}
+		if err := a.lockFits(declared); err != nil {
 			result.Messages = messages
 			return result, err
 		}
@@ -1235,7 +1246,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		} else {
 			sent := len(a.Instructions) + requestBytes(messages[lastSummary(messages):])
 			newBudget, retry := a.handleContextLimit(budgetBytes, sent, finish, readErr)
-			if retry {
+			// With the plan alone past what is left, shortening the rest again
+			// changes nothing.
+			if retry && (a.Lock == "" || budgetBytes <= 0 || budgetBytes > len(a.Instructions)) {
 				budgetBytes = newBudget
 				if ownRoom <= 0 {
 					// No limit was declared: the model's own answer is the limit.
@@ -1249,6 +1262,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			if finish == "context_limit" || modelContextError(readErr) {
 				result.Messages = messages
+				if a.Lock != "" {
+					return result, &LockRoom{Model: a.Model, Size: len(a.Instructions), Refused: true}
+				}
 				return result, ErrModelContext
 			}
 			if readErr != nil {

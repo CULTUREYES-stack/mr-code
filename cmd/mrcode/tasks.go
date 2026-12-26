@@ -19,9 +19,9 @@ func (m *model) recordExecution(run provider.Execution) error {
 	if run.At == "" {
 		run.At = time.Now().UTC().Format(time.RFC3339Nano)
 	}
-	if run.Status == "passed" {
+	if run.Status == "passed" || m.project == nil {
 		run.Said = ""
-	} else if m.project != nil {
+	} else {
 		run.Said = strings.ToValidUTF8(tail(strings.TrimSpace(m.project.Hide(run.Said)), saidMax), "")
 	}
 	data, err := json.Marshal(run)

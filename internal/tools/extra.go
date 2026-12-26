@@ -260,7 +260,7 @@ func (p *Project) askOwnerTool() agent.Tool {
 			if answer == "" {
 				return agent.ToolResult{Content: "The owner closed the question without answering. Everything waits for them: end your reply now and say in one or two plain sentences what you need, what it is for, and what they can choose.", AwaitOwner: true}, nil
 			}
-			return agent.ToolResult{Content: "Owner answer: " + answer}, nil
+			return agent.ToolResult{Content: "Owner answer: " + answer, Owner: true}, nil
 		},
 	}
 }

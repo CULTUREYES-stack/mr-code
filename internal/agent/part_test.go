@@ -28,7 +28,11 @@ func TestARequestHoldsOnlyTheTaskAtHand(t *testing.T) {
 	}
 	all = append(append(all, note("1")), step("one")...)
 	all = append(all, provider.Message{Role: "user", Content: "keep it blue"})
-	all = append(append(all, note("2")), step("two")...)
+	asked := step("asked")
+	asked[0].ToolCalls[0].Name = "ask_owner"
+	told := step("told")
+	told[1].Owner = true
+	all = append(append(append(append(all, asked...), told...), note("2")), step("two")...)
 	saved, _ := json.Marshal(all)
 
 	read := func(messages []provider.Message) string {
@@ -46,7 +50,7 @@ func TestARequestHoldsOnlyTheTaskAtHand(t *testing.T) {
 		return strings.Join(out, " | ")
 	}
 	left := strings.TrimPrefix(otherParts, NotePrefix)
-	if got, want := read(onlyThisPart(all)), "build it | "+left+" | Here is the plan. | keep it blue | board 2 | looking two | result two"; got != want {
+	if got, want := read(onlyThisPart(all)), "build it | "+left+" | Here is the plan. | keep it blue | looking asked | result asked | looking told | result told | board 2 | looking two | result two"; got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
 	// More steps of the same task only add to the end, so the cache holds.
@@ -66,7 +70,7 @@ func TestARequestHoldsOnlyTheTaskAtHand(t *testing.T) {
 func TestAPlanThatDoesNotFitIsNeverSent(t *testing.T) {
 	plan := strings.Repeat("a locked line\n", 1000)
 	for name, a := range map[string]*Agent{
-		"small model": {Instructions: "rules\n" + plan, ContextBytes: 16 << 10},
+		"small model": {Instructions: "rules\n" + plan, ContextBytes: 13 << 10},
 		"plan cut":    {Instructions: "rules\n" + plan[:9000], ContextBytes: 1 << 20},
 	} {
 		p := &eventProvider{responses: [][]provider.Event{{{TextDelta: "ok"}}}}
@@ -77,13 +81,19 @@ func TestAPlanThatDoesNotFitIsNeverSent(t *testing.T) {
 			t.Fatalf("%s: %v, %d requests", name, err, len(p.requests))
 		}
 	}
-	// Room nobody declared: the provider's own no ends in the same question.
-	p := &eventProvider{responses: [][]provider.Event{{{FinishReason: "context_limit"}}, {{FinishReason: "context_limit"}}, {{FinishReason: "context_limit"}}}}
+	// Room nobody declared: the provider's own no ends in the same question,
+	// and what it was is a guess that never refuses the next try.
+	t.Cleanup(func() { learnedRoom.Delete("undeclared-room") })
+	full := []provider.Event{{FinishReason: "context_limit"}}
+	p := &eventProvider{responses: [][]provider.Event{full, full, full}}
 	a := &Agent{Provider: p, Model: "undeclared-room", Lock: plan, Instructions: plan, Tools: &ToolRegistry{tools: map[string]Tool{}}}
 	_, err := a.RunTurn(context.Background(), nil, "work")
 	var room *LockRoom
-	if !errors.As(err, &room) || !strings.Contains(err.Error(), "Which model with more room") {
+	if !errors.As(err, &room) || !room.Refused || strings.Contains(err.Error(), "has room for") || !strings.Contains(err.Error(), "Which model with more room") {
 		t.Fatalf("%v after %d requests", err, len(p.requests))
+	}
+	if turn, err := (&Agent{Provider: &eventProvider{responses: [][]provider.Event{{{TextDelta: "ok"}}}}, Model: "undeclared-room", Lock: plan, Instructions: plan, Tools: &ToolRegistry{tools: map[string]Tool{}}}).RunTurn(context.Background(), nil, "again"); err != nil || turn.AssistantText != "ok" {
+		t.Fatalf("a guess refused the model: %v", err)
 	}
 	for _, r := range p.requests {
 		if !strings.Contains(r.Messages[0].Content, plan) {

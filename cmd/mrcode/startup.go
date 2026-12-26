@@ -628,7 +628,7 @@ func run(args []string) error {
 				"\n- Read the project with the read-only tools and answer." +
 				"\n- When the owner's request needs changes, they are planned first." + m.beginRule() + m.planShape()
 		} else {
-			work.Instructions += "\n\nWhere the open plan stands, from its recorded checks: " + board.Count() + ". " + m.progressWords(j.Spec, board) +
+			work.Instructions += "\n\nWhere the open plan stands, from its recorded checks: " + board.Count() + ". " + m.progressWords(j.Spec, board, false) + "\n" + board.Review +
 				"\n\nThe open plan" +
 				"\n- Files change only in work on that plan." +
 				"\n- When the owner asks, in any words, for its work to start or continue, call start_work. Otherwise read the project with the read-only tools and answer." +

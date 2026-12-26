@@ -32,7 +32,7 @@ func (m *model) noteProgress() {
 	if err != nil {
 		return
 	}
-	text := m.progressWords(plan, board)
+	text := m.progressWords(plan, board, true)
 	if old, err := os.ReadFile(m.progressPath(plan.ID)); err == nil && string(old) == text {
 		return
 	}
@@ -42,8 +42,9 @@ func (m *model) noteProgress() {
 }
 
 // progressWords says in a few plain sentences what is done, what failed and
-// why, what is proven, what is open and what comes next.
-func (m *model) progressWords(plan spec.Spec, board taskBoard) string {
+// why, what is proven, what is open and what comes next. quote adds what a
+// failed check printed, which never goes into a model's instructions.
+func (m *model) progressWords(plan spec.Spec, board taskBoard, quote bool) string {
 	var done, open, aside, judged []string
 	var failed strings.Builder
 	for i, row := range board.Rows {
@@ -56,13 +57,16 @@ func (m *model) progressWords(plan spec.Spec, board taskBoard) string {
 			judged = append(judged, task)
 			continue
 		case "aside":
-			aside = append(aside, task)
+			aside = append(aside, fmt.Sprintf("%s after %d tries", task, row.Tries))
 		default:
 			open = append(open, task)
 		}
 		if i < len(plan.Tasks) {
 			if run, why := m.lastFailure(plan.ID, plan.Tasks[i]); why != "" {
-				fmt.Fprintf(&failed, " Task %s did not pass its check%s. It said: %s.", row.ID, whenRun(run), strings.TrimRight(why, ". "))
+				fmt.Fprintf(&failed, " Task %s did not pass its check%s.", row.ID, whenRun(run))
+				if quote {
+					failed.WriteString(" It said: " + strings.TrimRight(why, ". ") + ".")
+				}
 			}
 		}
 	}
@@ -92,13 +96,13 @@ func (m *model) progressWords(plan spec.Spec, board taskBoard) string {
 		out.WriteString(" Still to do: " + strings.Join(open, ", ") + ".")
 	}
 	if len(judged) > 0 {
-		out.WriteString(" You judge: " + strings.Join(judged, ", ") + ".")
+		out.WriteString(" You judge: " + strings.Join(judged, ", ") + ", with /close when satisfied.")
 	}
 	switch {
 	case board.NextID != "":
 		out.WriteString(" Next: task " + board.NextID + " (" + board.NextName + ").")
 	case board.FinalDue:
-		out.WriteString(" Next: every check once more, together.")
+		out.WriteString(" Next: the final proof, every check once more and together.")
 	}
 	return out.String()
 }

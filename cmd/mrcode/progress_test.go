@@ -11,6 +11,7 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -52,6 +53,7 @@ Plain files.
 func TestEachTaskGetsWhatItNeedsAndNoMore(t *testing.T) {
 	m, _ := workerModel(t, threeTasks)
 	m.project.ApproveCommand = approveAll
+	m.project.AskOwner = func(context.Context, string, []string) (string, error) { return "the blue one", nil }
 	m.coderModel = "coder"
 	registry, err := agent.NewToolRegistry(m.project.Tools()...)
 	if err != nil {
@@ -99,6 +101,11 @@ func TestEachTaskGetsWhatItNeedsAndNoMore(t *testing.T) {
 			all := current.FindAllStringSubmatch(body, -1)
 			task := all[len(all)-1][1]
 			none("Main", task, body)
+			if told := strings.Contains(body, "Owner answer: the blue one"); !told && task == "1" {
+				return &scriptStream{events: []provider.Event{call("ask_owner", `{"question":"Which one?"}`)}}, nil
+			} else if !told {
+				t.Errorf("Main on task %s lost the owner's answer", task)
+			}
 			handoffs[task]++
 			event = call("delegate_task", `{"task_id":"`+task+`","model_id":"","instructions":"main-mark-`+task+` go"}`)
 			return &scriptStream{events: []provider.Event{event}}, nil
@@ -150,6 +157,9 @@ func TestEachTaskGetsWhatItNeedsAndNoMore(t *testing.T) {
 	if handoffs["1"] != 1 || handoffs["2"] != 1 || handoffs["3"] != 2 {
 		t.Fatalf("handoffs %v", handoffs)
 	}
+	if len(m.coderHistory) != 0 {
+		t.Fatalf("%d finished tasks are still carried", len(m.coderHistory))
+	}
 	var saved strings.Builder
 	for _, message := range turn.Messages {
 		saved.WriteString(message.Content)
@@ -183,18 +193,34 @@ func TestANewChatReadsWhereTheWorkStands(t *testing.T) {
 	fresh := testModel()
 	fresh.root, fresh.stateDir, fresh.project, fresh.blueprintLocked = m.root, m.stateDir, m.project, true
 	fresh.width, fresh.height = 100, 60
+	fresh.client, fresh.modelName = &openai.Client{}, "another"
 	board, err := fresh.evaluateSpec(context.Background(), fresh.readSpec())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, got := range map[string]string{
-		"words":      fresh.progressWords(plan, board),
+		"words":      fresh.progressWords(plan, board, true),
 		"task list":  ansi.Strip(strings.Join(fresh.boardView(board, 100), " ")),
 		"the record": string(record),
 	} {
 		got = strings.Join(strings.Fields(got), " ")
 		if !strings.Contains(got, "the disk is full") || !strings.Contains(got, "Next: task 1 (Make the first)") || len(got) > 2500 {
 			t.Errorf("%s: %s", name, got)
+		}
+	}
+	if got := fresh.progressWords(plan, board, false); strings.Contains(got, "disk") || !strings.Contains(got, "Task 1 did not pass its check") {
+		t.Fatalf("what a command printed is in the instructions: %s", got)
+	}
+	// The phone and the terminal say it, asked for and when the work goes on.
+	for _, show := range []func(){func() { fresh.runCommand("/todo") }, func() { fresh.startWork("") }} {
+		fresh.blocks, fresh.busy, fresh.working = nil, false, false
+		show()
+		phone := ""
+		for _, b := range fresh.remoteBlocksPayload().Blocks {
+			phone += b.Title + " " + b.Body
+		}
+		if !strings.Contains(strings.Join(strings.Fields(phone), " "), "Next: task 1 (Make the first)") {
+			t.Fatalf("the phone does not say where the work stands: %s", phone)
 		}
 	}
 	var work agent.Agent
@@ -217,11 +243,24 @@ func TestTheWorkStopsWhenTheCoderCannotHoldThePlan(t *testing.T) {
 	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
 	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
 	m.teamPlaces = map[string]backupModel{"tiny": {BaseURL: "http://elsewhere.invalid", Context: 300}}
+	advised := false
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	m.judgeModels = []string{"tiny"}
 	asked := 0
 	work := agent.Agent{Model: "main", Tools: registry, Instructions: strings.Repeat("a rule ", 1200), Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
 		asked++
-		if asked > 1 {
-			t.Fatalf("%s was asked", request.Model)
+		if asked > 2 || request.Model != "main" {
+			t.Errorf("%s was asked", request.Model)
+			stop()
+			return nil, ctx.Err()
+		}
+		if asked == 1 {
+			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "q", Name: "consult_specialist", Arguments: []byte(`{"role":"advisors","question":"Is it right?"}`)}}}}}, nil
+		}
+		// An advisor that cannot hold the plan is one failed answer.
+		for _, message := range request.Messages {
+			advised = advised || message.Role == "tool" && strings.Contains(message.Content, "does not fit tiny")
 		}
 		return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "a", Name: "delegate_task", Arguments: []byte(`{"task_id":"1","model_id":"","instructions":"go"}`)}}}}}, nil
 	})}
@@ -231,9 +270,53 @@ func TestTheWorkStopsWhenTheCoderCannotHoldThePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	_, err = m.runOrchestra(context.Background(), &work, history, "Finish it.", func(agent.JudgeEvent) {})
+	_, err = m.runOrchestra(ctx, &work, history, "Finish it.", func(agent.JudgeEvent) {})
 	var room *agent.LockRoom
-	if !errors.As(err, &room) || room.Model != "tiny" {
-		t.Fatalf("%v", err)
+	if !errors.As(err, &room) || room.Model != "tiny" || !advised {
+		t.Fatalf("advised=%t %v", advised, err)
+	}
+}
+
+// The real program: a talk reads where the plan stands, the work's requests
+// carry nothing of Mr. Code's own marks, and an unwatched run whose model has
+// no room for the plan says so and ends.
+func TestTheProgramSendsThePlanWholeOrStops(t *testing.T) {
+	for _, small := range []bool{false, true} {
+		home := t.TempDir()
+		useHome(t.Setenv, home)
+		if small {
+			if err := errors.Join(setSetting("context_tokens", 2000), saveSettings()); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { contextTokensUnknown = 0 })
+		}
+		_, root := projectWithPlan(t, fullPlan("- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"))
+		var talk, work string
+		out := runProgram(t, root, localModel(t, func(n int, sent string) []frame {
+			switch {
+			case n == 1:
+				talk = sent
+				return callsTool("s", "start_work", frame{})
+			case strings.Contains(sent, "write the closing report"):
+				return saysText("The file is there.")
+			case strings.Contains(sent, "Wrote a.txt"):
+				work = sent
+				return saysText("Done.")
+			}
+			work = sent
+			return callsTool("w", "write_file", frame{"path": "a.txt", "content": "made"})
+		}), nil, "--trusted", "-c", "run", "go on")
+		if !strings.Contains(talk, "Where the open plan stands, from its recorded checks: 0/1 built. Nothing is built yet.") {
+			t.Fatalf("the talk does not say where the plan stands: %.300s", talk)
+		}
+		if small {
+			if out.code == 0 || out.timedOut || work != "" || !strings.Contains(out.stderr+out.stdout, "does not fit") {
+				t.Fatalf("the small model: %+v, work sent: %t", out, work != "")
+			}
+			continue
+		}
+		if !strings.Contains(out.stderr, "Final proof passed") || !strings.Contains(work, "Current task 1") || strings.Contains(work, `"part"`) || strings.Contains(work, `"owner":`) {
+			t.Fatalf("%+v\n%.300s", out, work)
+		}
 	}
 }

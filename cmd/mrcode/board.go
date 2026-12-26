@@ -70,6 +70,8 @@ type taskBoard struct {
 	// Open is what still lacks proof after every check passed together: until
 	// it is empty nothing reads as proven.
 	Open string
+	// Review is what the last look tried and found, one line each.
+	Review string
 }
 
 type taskRow struct {
@@ -307,6 +309,7 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		board.Rows = append(board.Rows, row)
 		board.Details += rowLine(row) + "\n"
 	}
+	board.Review = evidence
 	board.Details += evidence
 	if board.Open != "" {
 		board.Details += "Still open: " + board.Open + "\n"

@@ -251,7 +251,7 @@ var slashCommands = []slashCommand{
 	{"stop", "Stop the work or the turn that is running"},
 	{"open", "Show a long paste that was folded into one line"},
 	{"help", "Show commands and keyboard shortcuts"},
-	{"todo", "Show the current task list"},
+	{"todo", "Say where the work stands, and show the task list"},
 	{"clear", "Start a new conversation"},
 	{"new", "Start a fresh session here, or a new project: /new <folder>"},
 	{"compact", "Summarize the conversation now; add words to say what to keep"},
