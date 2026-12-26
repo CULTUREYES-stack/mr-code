@@ -69,13 +69,19 @@ func (s *laneScreen) close() {
 // step by step. The owner writes while the first long command runs.
 func laneStory(t *testing.T, plan, coder string, main func(step int, said string) (provider.Stream, error), build func(step int) (provider.Stream, error)) (asked []string) {
 	t.Helper()
+	return laneStoryAt(t, 1, 1, plan, coder, main, build)
+}
+
+// laneStoryAt is that story with this many tasks at once, where Main reads the
+// owner's words at the given step.
+func laneStoryAt(t *testing.T, most, at int, plan, coder string, main func(step int, said string) (provider.Stream, error), build func(step int) (provider.Stream, error)) (asked []string) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("sleep is not a Windows command")
 	}
-	// One task at a time, so Main waits for the Coder it handed the work to.
-	most := parallelTasks
-	parallelTasks = 1
-	t.Cleanup(func() { parallelTasks = most })
+	before := parallelTasks
+	parallelTasks = most
+	t.Cleanup(func() { parallelTasks = before })
 	m, root := workerModel(t, plan)
 	m.project.ApproveCommand = approveAll
 	projectTools, err := agent.NewToolRegistry(m.project.Tools()...)
@@ -133,8 +139,8 @@ func laneStory(t *testing.T, plan, coder string, main func(step int, said string
 		t.Fatalf("the turn failed after %d steps: %v\n%s", len(asked), err, asked[len(asked)-1])
 	}
 	last := asked[len(asked)-1]
-	if !strings.Contains(asked[1], ownerRedirect) || strings.Count(last, ownerRedirect) != 1 {
-		t.Fatalf("Main read the owner's words %d times, and at the first chance: %v", strings.Count(last, ownerRedirect), strings.Contains(asked[1], ownerRedirect))
+	if !strings.Contains(asked[at], ownerRedirect) || strings.Count(last, ownerRedirect) != 1 {
+		t.Fatalf("Main read the owner's words %d times, and at the first chance: %v", strings.Count(last, ownerRedirect), strings.Contains(asked[at], ownerRedirect))
 	}
 	if left := m.takeWaiting(); len(left) != 0 || len(m.queued) != 0 {
 		t.Fatalf("the words would be sent again: %q %q", left, m.queued)
@@ -142,8 +148,8 @@ func laneStory(t *testing.T, plan, coder string, main func(step int, said string
 	if len(m.lanesActive()) != 0 || project.CommandRunning() {
 		t.Fatal("something Mr. Code started is still running")
 	}
-	if !strings.Contains(asked[2], "Stopped ") || !strings.Contains(asked[2], "The task is not proven") {
-		t.Fatalf("after the stop Main was told:\n%s", asked[2])
+	if !strings.Contains(asked[at+1], "Stopped ") || !strings.Contains(asked[at+1], "The task is not proven") {
+		t.Fatalf("after the stop Main was told:\n%s", asked[at+1])
 	}
 	for file, want := range map[string]string{"color.txt": "blue", "a.txt": "corrected"} {
 		if got, _ := os.ReadFile(filepath.Join(root, file)); strings.TrimSpace(string(got)) != want {

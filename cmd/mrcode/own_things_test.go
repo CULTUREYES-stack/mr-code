@@ -175,6 +175,9 @@ func TestAnotherAgentsSkillWorks(t *testing.T) {
 	if strings.Contains(text, "CLAUDE_") {
 		t.Fatalf("a name only the other agent knows is left:\n%s", text)
 	}
+	if said, err := m.skills([]string{"/skills", "use", "count-rows"}); err != nil || len(m.activeSkills) != 1 || !strings.Contains(m.activeSkills[0], "Bash is run_command") || !strings.Contains(m.activeSkills[0], "Its folder") {
+		t.Fatalf("turned on by the owner it is not in his words: %s %v %v", said, err, m.activeSkills)
+	}
 	if got := call(`{"name":"count-rows","file":"references/how.md"}`); !strings.Contains(got, "slowly") {
 		t.Fatal(got)
 	}
@@ -190,6 +193,30 @@ func TestAnotherAgentsSkillWorks(t *testing.T) {
 		if tool.Spec().Name == "run_command" {
 			if got, err := tool.Call(t.Context(), args); err != nil || !strings.Contains(got.Content, "COUNTED 2.0") {
 				t.Fatalf("its script does not run: %v\n%s", err, got.Content)
+			}
+		}
+	}
+}
+
+// Every name a skill's words are turned into is a tool Mr. Code really has.
+func TestTheNamesInASkillAreRealTools(t *testing.T) {
+	source := ""
+	for _, pattern := range []string{"*.go", "../../internal/*/*.go"} {
+		files, _ := filepath.Glob(pattern)
+		for _, f := range files {
+			if !strings.HasSuffix(f, "_test.go") {
+				data, _ := os.ReadFile(f)
+				source += string(data)
+			}
+		}
+	}
+	for _, n := range otherNames {
+		for _, name := range regexp.MustCompile(`\b[a-z]+_[a-z_]+\b`).FindAllString(n.mine, -1) {
+			if name == "mcp__server__tool" || name == "mcp_server_tool" {
+				continue
+			}
+			if !regexp.MustCompile(`(Name: *|orchestraTool\(|toolSpec\(|tool\(|ToolSpec\{)"` + name + `"`).MatchString(source) {
+				t.Errorf("no tool is named %s", name)
 			}
 		}
 	}

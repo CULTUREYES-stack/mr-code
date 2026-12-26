@@ -14,22 +14,27 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 )
 
 // togetherStory runs a two-task plan (a.txt, b.txt) with a scripted Main and
 // Coder, and returns the project folder once the turn ends.
-func togetherStory(t *testing.T, main, coder func(n int, said string) provider.Event) (*model, string) {
+func togetherStory(t *testing.T, owner func(action string) bool, main, coder func(n int, said string) provider.Event) (*model, string) {
 	t.Helper()
 	m, root := workerModel(t, laneTwoTaskBlueprint())
-	m.project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
-	m.coderModel, m.busy = "coder", true
+	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) { return owner(action), nil }
+	m.coderModel, m.busy, m.steer = "coder", true, make(chan string, 16)
 	projectTools, err := agent.NewToolRegistry(m.project.Tools()...)
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.judgeModels, m.modelCatalog = []string{"advisor"}, []openai.Model{{ID: "advisor"}}
+	if m.reviewTools, err = agent.NewToolRegistry(projectTools.Lookup("read_file")); err != nil {
+		t.Fatal(err)
+	}
 	var mu sync.Mutex
 	asked := map[string]int{}
-	work := agent.Agent{Model: "main", Tools: projectTools, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+	work := agent.Agent{Model: "main", Tools: projectTools, Steer: m.steer, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
 		said := requestText(request)
 		who, script := "main", main
 		if request.Model == "coder" {
@@ -37,6 +42,9 @@ func togetherStory(t *testing.T, main, coder func(n int, said string) provider.E
 			if strings.Contains(said, "Write done in b.txt.") {
 				who = "b"
 			}
+		}
+		if request.Model == "advisor" {
+			who, script = "advisor", coder
 		}
 		mu.Lock()
 		asked[who]++
@@ -59,6 +67,9 @@ func togetherStory(t *testing.T, main, coder func(n int, said string) provider.E
 		t.Fatal(err)
 	}
 	for _, id := range []string{"1", "2"} {
+		if !owner(scopeAction) {
+			break
+		}
 		if runs, _ := m.taskReceipts(job.ID, id); len(runs) == 0 || runs[0].Status != "passed" {
 			t.Errorf("task %s's check did not pass: %+v", id, runs)
 		}
@@ -79,36 +90,55 @@ func TestCodersRunTheirCommandsAtTheSameTime(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the commands are sh")
 	}
-	var mu sync.Mutex
-	var heard strings.Builder
-	m, _ := togetherStory(t, func(n int, said string) provider.Event {
-		if n == 1 {
-			return asks("delegate_tasks", bothTasks)
+	for _, yes := range []bool{true, false} {
+		var mu sync.Mutex
+		var heard strings.Builder
+		cards, last := 0, ""
+		m, _ := togetherStory(t, func(action string) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			if action == scopeAction {
+				cards++
+			}
+			return yes || action != scopeAction
+		}, func(n int, said string) provider.Event {
+			last = said
+			if n == 1 {
+				return asks("delegate_tasks", bothTasks)
+			}
+			return provider.Event{TextDelta: "That is where it stands."}
+		}, func(n int, said string) provider.Event {
+			mine, word, other := "a.txt", "corrected", "b.txt"
+			extra := "echo 1 > shared.lock; "
+			if strings.Contains(said, "Write done in b.txt.") {
+				mine, word, other, extra = "b.txt", "done", "a.txt", ""
+			}
+			if n == 1 {
+				args, _ := json.Marshal(map[string]any{"command": extra + "echo " + word + " > " + mine + "; i=0; while ! grep -qE 'corrected|done' " + other + " 2>/dev/null; do i=$((i+1)); [ $i -gt 150 ] && echo ALONE && exit 1; sleep 0.1; done; sleep 0.3; echo MET", "timeout_seconds": 40})
+				return asks("run_command", string(args))
+			}
+			mu.Lock()
+			heard.WriteString(said)
+			mu.Unlock()
+			return provider.Event{TextDelta: "READY: written."}
+		})
+		got := heard.String()
+		if strings.Contains(got, "\nALONE") || strings.Count(got, "\nMET") < 2 {
+			t.Errorf("owner says %t: the two commands did not run at the same time", yes)
 		}
-		return provider.Event{TextDelta: "Both are built."}
-	}, func(n int, said string) provider.Event {
-		mine, word, other := "a.txt", "corrected", "b.txt"
-		extra := "echo 1 > shared.lock; "
-		if strings.Contains(said, "Write done in b.txt.") {
-			mine, word, other, extra = "b.txt", "done", "a.txt", ""
+		if strings.Contains(got, "Restore them.") {
+			t.Errorf("owner says %t: a Coder was blamed for a file changed while both worked:\n%s", yes, got)
 		}
-		if n == 1 {
-			args, _ := json.Marshal(map[string]any{"command": extra + "echo " + word + " > " + mine + "; i=0; while ! grep -qE 'corrected|done' " + other + " 2>/dev/null; do i=$((i+1)); [ $i -gt 60 ] && echo ALONE && exit 1; sleep 0.1; done; sleep 0.3; echo MET", "timeout_seconds": 20})
-			return asks("run_command", string(args))
+		left, err := m.stillOutside(context.Background(), m.readSpec().ID, nil)
+		if err != nil || (len(left) == 0) != yes {
+			t.Errorf("owner says %t: left outside the plan: %v %v", yes, left, err)
 		}
-		mu.Lock()
-		heard.WriteString(said)
-		mu.Unlock()
-		return provider.Event{TextDelta: "READY: written."}
-	})
-	if got := heard.String(); strings.Contains(got, "\nALONE") || strings.Count(got, "\nMET") < 2 {
-		t.Errorf("the two commands did not run at the same time")
-	}
-	if got := heard.String(); strings.Contains(got, "Restore them.") {
-		t.Errorf("a Coder was blamed for a file changed while both worked:\n%s", got)
-	}
-	if left, err := m.stillOutside(context.Background(), m.readSpec().ID, nil); err != nil || len(left) != 0 {
-		t.Errorf("the shared file was not settled: %v %v", left, err)
+		if !yes && !strings.Contains(last, "shared.lock") {
+			t.Errorf("after a no, Main was not told which file stands outside:\n%s", last)
+		}
+		if cards == 0 {
+			t.Error("the owner was never asked")
+		}
 	}
 }
 
@@ -118,7 +148,7 @@ func TestACheckRunsOnStillFilesWhileAnotherCoderBuilds(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the commands are sh")
 	}
-	_, root := togetherStory(t, func(n int, said string) provider.Event {
+	_, root := togetherStory(t, func(string) bool { return true }, func(n int, said string) provider.Event {
 		switch n {
 		case 1:
 			return asks("delegate_task", `{"task_id":"1","instructions":"Write corrected in a.txt."}`)
@@ -149,5 +179,149 @@ func TestACheckRunsOnStillFilesWhileAnotherCoderBuilds(t *testing.T) {
 	})
 	if b, _ := os.ReadFile(filepath.Join(root, "b.txt")); string(b) != "done\n" {
 		t.Errorf("b.txt: %q", b)
+	}
+}
+
+// The advisors read while a Coder builds: each waits for the other to have
+// started, and the answer reaches Main.
+func TestAdvisorsReadWhileACoderBuilds(t *testing.T) {
+	var once, twice sync.Once
+	reading, building := make(chan struct{}), make(chan struct{})
+	meet := func(mine *sync.Once, me, other chan struct{}) {
+		mine.Do(func() { close(me) })
+		select {
+		case <-other:
+		case <-time.After(20 * time.Second):
+			t.Error("the advisor and the Coder did not work at the same time")
+		}
+	}
+	heard, last := false, ""
+	togetherStory(t, func(string) bool { return true }, func(n int, said string) provider.Event {
+		last = fmt.Sprint(last, "\n#### ", n, "\n", said[max(0, len(said)-500):])
+		heard = heard || strings.Contains(said, "Mind the newline.")
+		switch n {
+		case 1:
+			return asks("delegate_task", `{"task_id":"1","instructions":"Write corrected in a.txt."}`)
+		case 2:
+			return asks("consult_specialist", `{"role":"advisors","question":"What can go wrong in b.txt?"}`)
+		case 3:
+			return asks("delegate_task", `{"task_id":"2","instructions":"Write done in b.txt."}`)
+		}
+		return provider.Event{TextDelta: "Noted."}
+	}, func(n int, said string) provider.Event {
+		if strings.Contains(said, "You are a read-only advisor to Main") {
+			meet(&once, reading, building)
+			return provider.Event{TextDelta: "Mind the newline."}
+		}
+		file, args := "a.txt", `{"path":"a.txt","content":"corrected\n"}`
+		if strings.Contains(said, "Write done in b.txt.") {
+			file, args = "b.txt", `{"path":"b.txt","content":"done\n"}`
+		}
+		if n > 1 {
+			return provider.Event{TextDelta: "READY: " + file + " is written."}
+		}
+		// The advisor answers only once Main has handed over the second task.
+		if file == "b.txt" {
+			meet(&twice, building, reading)
+		} else {
+			// Its report would let a waiting Main go on.
+			select {
+			case <-building:
+			case <-time.After(20 * time.Second):
+			}
+		}
+		return asks("write_file", args)
+	})
+	if !heard {
+		t.Errorf("the advisor's answer never reached Main:\n%s", last)
+	}
+}
+
+// With several tasks at once Main goes on after a handoff, and the owner's
+// words, a stop and the rule on Main's own commands hold as they do alone.
+func TestTheOwnerStopsACoderWhileMainGoesOn(t *testing.T) {
+	laneNow := func(said string) string {
+		return laneIDOf(said[strings.LastIndex(said, "call wait_lane with"):])
+	}
+	first := ""
+	asked := laneStoryAt(t, 3, 2, laneBlueprint+"\n"+colorTask("2"), "coder", func(step int, said string) (provider.Stream, error) {
+		switch step {
+		case 1:
+			return toolStep("delegate_task", `{"task_id":"1","model_id":"","instructions":"Write corrected in a.txt."}`)
+		case 2:
+			first = laneNow(said)
+			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{
+				{ID: "r", Name: "run_command", Arguments: []byte(`{"command":"echo MAIN > main.txt","timeout_seconds":20}`)},
+				{ID: "w", Name: "wait_lane", Arguments: []byte(`{"lane":"` + first + `"}`)},
+			}}}}, nil
+		case 3:
+			return toolStep("stop_lane", `{"lane":"`+first+`"}`)
+		case 4:
+			return toolStep("delegate_task", `{"task_id":"2","model_id":"","instructions":"Write blue in color.txt."}`)
+		case 5:
+			return toolStep("wait_lane", `{"lane":"`+laneNow(said)+`"}`)
+		case 6:
+			return toolStep("delegate_task", `{"task_id":"1","model_id":"","instructions":"Write corrected in a.txt."}`)
+		}
+		return sayStep("Both are done.")
+	}, func(step int) (provider.Stream, error) {
+		switch step {
+		case 1:
+			return toolStep("run_command", `{"command":"`+longCommand+`","timeout_seconds":90}`)
+		case 2:
+			return toolStep("write_file", writeColor)
+		case 4:
+			return toolStep("write_file", writeContent)
+		}
+		return sayStep("READY: it is written.")
+	})
+	if !strings.Contains(asked[2], "the Coder is changing the project's files") {
+		t.Fatalf("Main's command was not refused:\n%s", asked[2])
+	}
+}
+
+// Steps go on at once; a check waits for those at work, goes before any that
+// asks after it, and no step starts until it lets the files go.
+func TestStepsAndChecksNeverMeet(t *testing.T) {
+	g := &together{}
+	soon := func() (context.Context, context.CancelFunc) { return context.WithTimeout(t.Context(), 5*stepWait) }
+	_, end1, err1 := g.change(t.Context(), "1", true)
+	_, end2, err2 := g.change(t.Context(), "2", false)
+	if err1 != nil || err2 != nil {
+		t.Fatal(err1, err2)
+	}
+	held := make(chan func(), 1)
+	go func() {
+		release, _ := g.hold(t.Context())
+		held <- release
+	}()
+	for waits := false; !waits; time.Sleep(time.Millisecond) {
+		g.mu.Lock()
+		waits = g.waiting > 0
+		g.mu.Unlock()
+	}
+	ctx, cancel := soon()
+	defer cancel()
+	if _, _, err := g.change(ctx, "3", true); err == nil {
+		t.Fatal("a step went before the check that was waiting")
+	}
+	end1()
+	select {
+	case <-held:
+		t.Fatal("the check began while a step was at work")
+	case <-time.After(5 * stepWait):
+	}
+	end2()
+	release := <-held
+	ctx, cancel = soon()
+	defer cancel()
+	if _, _, err := g.change(ctx, "3", true); err == nil {
+		t.Fatal("a step began while the check held the files")
+	}
+	release()
+	if _, end, err := g.change(t.Context(), "3", true); err != nil {
+		t.Fatal(err)
+	} else {
+		end()
 	}
 }

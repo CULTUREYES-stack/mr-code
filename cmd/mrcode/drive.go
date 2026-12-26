@@ -329,7 +329,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 					return err
 				}
 				m.lanes.together.notSure(unsure)
-				result.Content += "\nOutside the tasks, changed while this command and another Coder's ran: " + strings.Join(wholeFolders(unsure, before, after), ", ") + ". Leave them: they are settled before the check."
+				result.Content += "\nOutside the tasks, changed while this command and another Coder's ran: " + strings.Join(wholeFolders(unsure, before, after), ", ") + ". Put back what your command made and does not need; the owner is asked for the rest before the check."
 			}
 			if len(outside) > 0 {
 				// Recorded before the card, so a stop there loses nothing; a

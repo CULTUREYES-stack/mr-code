@@ -149,7 +149,7 @@ func (m *model) settleShared(ctx context.Context, task spec.Task) error {
 	if len(left) == 0 {
 		return nil
 	}
-	_, err = m.openForTask(ctx, plan, task, wholeFolders(left, nil, after))
+	_, err = m.openForTask(ctx, plan, task, wholeFolders(left, nil, after), " It changed while several tasks were built at the same time, by a command of one of them.")
 	return err
 }
 

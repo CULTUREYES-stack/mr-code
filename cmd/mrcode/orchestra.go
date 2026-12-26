@@ -258,10 +258,16 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			consultations++
 			// The advisors work in a lane: Main stays free while they read, and
 			// the owner's words reach Main while they do.
+			prefix := fmt.Sprintf("specialist-%d-", consultations)
 			l := m.openLane(context.WithoutCancel(ctx), label, "", true, func(ctx context.Context) (agent.ToolResult, error) {
-				reading := m.consult(ctx, &role, label, ids, question, fmt.Sprintf("specialist-%d-", consultations), false, nil, emitRole)
+				reading := m.consult(ctx, &role, label, ids, question, prefix, false, nil, emitRole)
 				return agent.ToolResult{Content: reading.Said}, nil
 			})
+			// Beside a Coder at work they read while Main goes on.
+			if m.coderLaneActive() {
+				l.release(m.streamQueue)
+				return agent.ToolResult{Content: "The " + label + " " + l.id + " is reading while the Coder builds; the answer comes to you when it is ready. Go on, or call wait_lane with \"" + l.id + "\"."}, nil
+			}
 			done, words := m.awaitLane(ctx, l, role.Steer)
 			if done {
 				if result, err := l.finish(); err != nil {
@@ -538,7 +544,6 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		checkTask := func(ctx context.Context, task spec.Task, coderID, report, prefix string) (agent.ToolResult, error) {
 			taskCtx := context.WithValue(ctx, orchestraTaskKey{}, task.ID)
 			command, _ := json.Marshal(map[string]string{"command": task.Check})
-			emitRole("Mr. Code", "", "verify", checkingLine(task.ID, task.Check))
 			var fatal error
 			gate := gateOf(task.ID)
 			verifier := *gate
@@ -550,6 +555,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if err != nil {
 				return agent.ToolResult{Content: report}, err
 			}
+			emitRole("Mr. Code", "", "verify", checkingLine(task.ID, task.Check))
 			verifier.AfterTool = func(ctx context.Context, call provider.ToolCall, result *agent.ToolResult) error {
 				shared.gate.Lock()
 				defer shared.gate.Unlock()
@@ -1030,7 +1036,7 @@ const coderBusy = "A Coder is already working in this project. Wait for its repo
 // advisorsRule is when the owner's advisors are asked: about the whole, at the
 // start and at the end, and in between only when the work needs them.
 const advisorsRule = "\n- The owner set advisors. Mr. Code itself asks them about the whole study, the whole design and the whole plan before the owner sees each one, and about the finished work before it is called finished." +
-	"\n- In between, ask them (consult_specialist role=advisors) only when you are stuck, such as a check that failed again after a fix, or when the work has to leave what the owner approved." +
+	"\n- In between, ask them (consult_specialist role=advisors) only when you are stuck, such as a check that failed again after a fix, when the work has to leave what the owner approved, or, while a Coder builds, to look ahead at a hard task no one has started." +
 	"\n- Never ask them about a task that already passed, and never only to confirm."
 
 // wholeReviewKey carries the advisors' whole review to the tools that put a

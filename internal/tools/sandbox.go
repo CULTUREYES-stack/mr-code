@@ -89,7 +89,7 @@ var secretPlaces = append([]string{".ssh", ".gnupg", ".aws", ".azure", ".kube", 
 	"Library/Application Support/Google/Chrome", "Library/Application Support/Microsoft Edge", "Library/Application Support/BraveSoftware", "Library/Application Support/Chromium", "Library/Application Support/Arc", "Library/Safari",
 	// Other agents' sign-ins, model and vault tokens, password managers, and
 	// the shell files where keys are often exported.
-	".codex/auth.json", ".claude/.credentials.json", ".config/github-copilot", ".cache/huggingface/token", ".huggingface/token", ".vault-token", ".config/op",
+	".codex/auth.json", ".claude/.credentials.json", ".hermes/auth.json", ".hermes/.env", ".config/github-copilot", ".cache/huggingface/token", ".huggingface/token", ".vault-token", ".config/op",
 	".zshrc", ".zshenv", ".zprofile", ".bashrc", ".bash_profile"}, browserPlace()...)
 
 // browserHome holds the profiles of Mr. Code's own browser: the sites the

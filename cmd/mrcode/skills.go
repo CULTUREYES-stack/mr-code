@@ -137,6 +137,13 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 	return paths, done, nil
 }
 
+// dir is the skill's own folder, and told is its text as Mr. Code reads it.
+func (l skillLocation) dir() string { return filepath.Dir(filepath.Join(l.root.Name(), l.path)) }
+
+func (l skillLocation) told(body string) string {
+	return "Its folder, for the scripts and files it names: " + l.dir() + "\n" + ownWords(body, l.dir())
+}
+
 // otherNames are what other agents' skills call things, in Mr. Code's words.
 var otherNames = []struct {
 	seen *regexp.Regexp
@@ -147,7 +154,7 @@ var otherNames = []struct {
 	{regexp.MustCompile(`\b(Glob|Grep)\b`), "Glob and Grep are find_files and search_files"},
 	{regexp.MustCompile(`\bWebFetch\b`), "WebFetch is web_fetch"},
 	{regexp.MustCompile(`\bWebSearch\b`), "WebSearch is web_search"},
-	{regexp.MustCompile(`\bAskUserQuestion\b`), "AskUserQuestion is ask_owner"},
+	{regexp.MustCompile(`\bAskUserQuestion\b`), "AskUserQuestion is ask_owner (a Coder tells Main instead)"},
 	{regexp.MustCompile(`\bTodo(Write|Read)\b`), "TodoWrite is todo_list"},
 	{regexp.MustCompile(`\b(Task|Agent) tool\b|\bsub-?agents?\b`), "a subagent is consult_specialist, or the Coder"},
 	{regexp.MustCompile(`\bSkill tool\b|\bToolSearch\b`), "the Skill tool and ToolSearch are use_skill"},
@@ -428,6 +435,10 @@ func (m *model) skills(parts []string) (string, error) {
 			return "", err
 		}
 		if parts[1] == "use" {
+			if location.plugin != "" {
+				body = expandPluginRoot(body, location.plugin)
+			}
+			body = "Skill " + parts[2] + " (" + location.source + ")\n" + location.told(body)
 			// Avoid activating the same skill twice.
 			for _, s := range m.activeSkills {
 				if s == body {
@@ -502,10 +513,12 @@ func (m *model) skillTool() agent.Tool {
 				body = expandPluginRoot(body, location.plugin)
 			}
 			if a.File != "" {
+				if strings.HasSuffix(strings.ToLower(a.File), ".md") {
+					body = ownWords(body, location.dir())
+				}
 				return agent.ToolResult{Content: "Skill " + a.Name + " · " + a.File + "\n\n" + body}, nil
 			}
-			dir := filepath.Dir(filepath.Join(location.root.Name(), location.path))
-			return agent.ToolResult{Content: "Skill " + a.Name + " (" + location.source + ")\nIts folder, for the scripts and files it names: " + dir + "\n" + ownWords(body, dir)}, nil
+			return agent.ToolResult{Content: "Skill " + a.Name + " (" + location.source + ")\n" + location.told(body)}, nil
 		},
 	}
 }

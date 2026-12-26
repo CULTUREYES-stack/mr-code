@@ -78,7 +78,7 @@ func TestSandboxHidesKeysAndQuotesPaths(t *testing.T) {
 	}
 	// The browsers' own profiles on a Mac hold their cookies and sign-ins.
 	// Other agents' sign-ins and the shell files where keys are exported.
-	for _, name := range []string{".codex/auth.json", ".claude/.credentials.json", ".vault-token", ".zshrc", ".bashrc"} {
+	for _, name := range []string{".codex/auth.json", ".claude/.credentials.json", ".hermes/auth.json", ".hermes/.env", ".vault-token", ".zshrc", ".bashrc"} {
 		file := filepath.Join(home, filepath.FromSlash(name))
 		_ = os.MkdirAll(filepath.Dir(file), 0700)
 		_ = os.WriteFile(file, []byte("export KEY=PRIVATE"), 0600)

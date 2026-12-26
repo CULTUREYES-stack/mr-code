@@ -163,7 +163,7 @@ const anyProjectFile = "any project file a task does not list"
 
 // openForTask asks the owner to let the task change these files, and adds
 // them to the task in the open plan. It reports whether they are open now.
-func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task, files []string) (bool, error) {
+func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task, files []string, why ...string) (bool, error) {
 	for _, file := range files {
 		if pathFault(file) != "" || strings.Contains(file, ",") {
 			return false, nil
@@ -173,7 +173,7 @@ func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task,
 		return false, nil
 	}
 	names := strings.Join(files, ", ")
-	detail := "Path: " + names + "\nTask " + task.ID + " (" + task.Name + ") does not list this in the approved plan. A yes adds it to the task."
+	detail := "Path: " + names + "\nTask " + task.ID + " (" + task.Name + ") does not list this in the approved plan. A yes adds it to the task." + strings.Join(why, "")
 	if m.headless && m.decide(scopeAction, detail) != "allow" {
 		return false, nil
 	}
