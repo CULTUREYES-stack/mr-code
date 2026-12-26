@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -212,23 +213,27 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	}
 	after := before
 	if args.Old != nil && *args.Old != "" && args.New != nil && args.Content == nil {
-		count := 0
+		count, held := 0, string(before.Contents)
 		if before.Exists {
-			count = strings.Count(string(before.Contents), *args.Old)
+			count = strings.Count(held, *args.Old)
 			// A file with Windows line ends is read without them, so the
 			// passage comes back without them too.
-			if count == 0 && bytes.Contains(before.Contents, []byte("\r\n")) {
-				windows := func(text string) *string {
-					text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n")
-					return &text
+			if bytes.Contains(before.Contents, []byte("\r\n")) {
+				plain := func(text string) string { return strings.ReplaceAll(text, "\r\n", "\n") }
+				passage := regexp.MustCompile(strings.ReplaceAll(regexp.QuoteMeta(plain(*args.Old)), "\n", "\r?\n"))
+				if places := passage.FindAllIndex(before.Contents, -1); len(places) > 0 {
+					old, now := string(before.Contents[places[0][0]:places[0][1]]), strings.ReplaceAll(plain(*args.New), "\n", "\r\n")
+					count = len(places)
+					if args.All {
+						held = passage.ReplaceAllLiteralString(held, old)
+					}
+					args.Old, args.New = &old, &now
 				}
-				args.Old, args.New = windows(*args.Old), windows(*args.New)
-				count = strings.Count(string(before.Contents), *args.Old)
 			}
 		}
 		switch {
 		case args.All && count > 0:
-			after.Contents = []byte(strings.ReplaceAll(string(before.Contents), *args.Old, *args.New))
+			after.Contents = []byte(strings.ReplaceAll(held, *args.Old, *args.New))
 		case !before.Exists:
 			return agent.ToolResult{}, fmt.Errorf("there is no file %s; write_file makes a new one", args.Path)
 		case count == 0:
@@ -236,7 +241,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		case count > 1:
 			return agent.ToolResult{}, fmt.Errorf("old text must match exactly once (it matches %d times); choose a longer passage, or set all true to replace every one", count)
 		default:
-			after.Contents = []byte(strings.Replace(string(before.Contents), *args.Old, *args.New, 1))
+			after.Contents = []byte(strings.Replace(held, *args.Old, *args.New, 1))
 		}
 	} else if args.Content != nil && args.Old == nil && args.New == nil && !args.All {
 		after.Contents = []byte(*args.Content)

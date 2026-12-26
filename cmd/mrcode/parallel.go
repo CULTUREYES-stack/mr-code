@@ -72,7 +72,7 @@ func sideBySide(plan spec.Spec, board taskBoard, ids []string, most atOnce) stri
 	case len(ids) > limit:
 		return fmt.Sprintf("at most %d tasks at once (parallel_tasks in /settings)", limit)
 	case board.Reopened:
-		return "task " + board.NextID + " passed before and broke: it is mended alone first"
+		return "task " + board.NextID + " passed before and broke: it is fixed alone first"
 	case ids[0] != board.NextID:
 		return "start with the current task, " + board.NextID
 	}

@@ -180,6 +180,21 @@ func (m *model) beginRule() string {
 	return rule + fixWay
 }
 
+// waitingShape is the shape of the study or design that waits, for sending it
+// again corrected, also in a chat that never held it.
+func (m *model) waitingShape() string {
+	card, waits := m.waitingBegin()
+	switch {
+	case waits && card.Kind == "study":
+		return "\n\nIts shape\n" + studyShape
+	case waits:
+		return "\n\nIts shape\n" + designShape(m.projectKind())
+	case m.beginText("study.md") == "":
+		return shortStudy
+	}
+	return ""
+}
+
 // fixWay is a fix or an edit: the same blueprint, card, proof and live test,
 // only smaller and aimed at one thing.
 const fixWay = "\n\nWhen it goes straight to a short plan" +

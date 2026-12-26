@@ -129,7 +129,7 @@ func (m *model) taskLines(b taskBoard, width, limit int) []string {
 		case "aside":
 			line += dimStyle.Render(" · " + openAfter(row))
 		case "reopened":
-			line += dimStyle.Render(" · mending")
+			line += dimStyle.Render(" · fixing")
 		case "judged":
 			line += dimStyle.Render(" · you judge")
 		}
@@ -149,7 +149,7 @@ func (m *model) cardDetails(row taskRow, width int, lines []string) []string {
 	switch row.State {
 	case "open", "reopened":
 		if row.State == "reopened" {
-			lines = append(lines, warningStyle.Render("    ⚠ passed before and broke; mending it"))
+			lines = append(lines, warningStyle.Render("    ⚠ passed before and broke; fixing it"))
 		}
 		if row.Note != "" {
 			lines = append(lines, dimStyle.Render("    ▸ "+wrapOne(row.Note, width-6)))

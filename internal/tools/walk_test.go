@@ -269,6 +269,25 @@ func TestAWindowsFileIsEditedAcrossLines(t *testing.T) {
 	if got, _ := os.ReadFile(name); string(got) != "1\r\n2\r\nthree\r\n" {
 		t.Fatalf("%q", got)
 	}
+	for _, step := range []struct{ held, call, want string }{
+		{"one\r\ntwo\r\n", `{"path":"a.txt","old":"two","new":"2\n2b"}`, "one\r\n2\r\n2b\r\n"},
+		{"a\r\nb\nc\n", `{"path":"a.txt","old":"a\nb\nc","new":"x"}`, "x\n"},
+		{"a\r\nb\r\na\nb\n", `{"path":"a.txt","old":"a\nb","new":"x","all":true}`, "x\r\nx\n"},
+	} {
+		_ = os.WriteFile(name, []byte(step.held), 0o600)
+		if _, err := p.edit(t.Context(), json.RawMessage(step.call)); err != nil {
+			t.Fatalf("%q: %v", step.held, err)
+		}
+		if got, _ := os.ReadFile(name); string(got) != step.want {
+			t.Errorf("%q became %q, want %q", step.held, got, step.want)
+		}
+	}
+	for pattern, found := range map[string]bool{"a.t": true, "A.TX": true, "b.t": false} {
+		got, err := p.findFilesTool().Call(t.Context(), json.RawMessage(`{"pattern":"`+pattern+`"}`))
+		if err != nil || strings.Contains(got.Content, "a.txt") != found {
+			t.Errorf("find %s: %v %+v", pattern, err, got)
+		}
+	}
 	if got, err := p.read(t.Context(), json.RawMessage(`{"path":"."}`)); err != nil || !strings.Contains(got.Content, "a.txt") {
 		t.Fatalf("a folder is listed: %v %+v", err, got)
 	}

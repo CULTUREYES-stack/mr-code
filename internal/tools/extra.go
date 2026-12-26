@@ -77,6 +77,11 @@ func (p *Project) findFilesTool() agent.Tool {
 			var result []string
 			matched := 0
 			like := p.filesLike(pattern)
+			if !strings.ContainsAny(pattern, "*?[{,") {
+				// Plain words are any part of the path.
+				whole, part := like, strings.ToLower(filepath.ToSlash(pattern))
+				like = func(name string) bool { return whole(name) || strings.Contains(strings.ToLower(name), part) }
+			}
 			for _, rel := range files {
 				if !like(rel) && (under == "" || !like(strings.TrimPrefix(rel, under+"/"))) {
 					continue

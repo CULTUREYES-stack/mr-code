@@ -680,7 +680,7 @@ func (m *model) oneWriter(ctx context.Context, call provider.ToolCall) error {
 			continue
 		}
 		if beside {
-			return fmt.Errorf("the Coder is mending task %s (%s), which it does alone, so this was not run. Wait for its report with wait_lane, or pause_lane first; a pause counts once its current step has ended", l.task, l.id)
+			return fmt.Errorf("the Coder is fixing task %s (%s), which it does alone, so this was not run. Wait for its report with wait_lane, or pause_lane first; a pause counts once its current step has ended", l.task, l.id)
 		}
 		if call.Name == "run_command" {
 			return fmt.Errorf("the Coder is building (%s, task %s), so this was not run: a task's check runs by itself when its Coder reports. Any other command runs beside the Coder", l.id, l.task)
@@ -710,7 +710,7 @@ func (m *model) besideCommand(ctx context.Context, call provider.ToolCall) bool 
 func (m *model) mendWaits() string {
 	for _, l := range m.lanesActive() {
 		if l.label == "Command" {
-			return "This task is mended alone, and your command " + l.id + " is still running. Wait for it with wait_lane, or stop it with stop_lane, first."
+			return "This task is fixed alone, and your command " + l.id + " is still running. Wait for it with wait_lane, or stop it with stop_lane, first."
 		}
 	}
 	return ""

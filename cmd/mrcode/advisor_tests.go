@@ -296,7 +296,7 @@ func (m *model) objectTo(ctx context.Context, plan spec.Spec, point advisorPoint
 	now := m.project.Workspace(ctx)
 	answers := readAnswers(m.reviewPath(plan.ID, now) + ".answers")
 	if fault == nil && point.Test != "" && answers[point.ID].Kept == now {
-		return refuse(point.Author + " already answered: the test for " + point.ID + " stands on these files. Mend the work with a plan.")
+		return refuse(point.Author + " already answered: the test for " + point.ID + " stands on these files. Fix the work with a plan.")
 	}
 	for _, try := range m.readTries(plan.ID) {
 		if try.For == point.ID && try.Workspace == now && try.Held && m.ranAs(try, point) {

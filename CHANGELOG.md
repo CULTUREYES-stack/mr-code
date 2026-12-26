@@ -23,10 +23,14 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Finished work is not checked again when nothing in it changed. The final proof still checks everything.
 - A server with many tools is searched when needed, not sent whole with every message.
 - Messages say what is true: running and for how long, stopped and why, waiting for you.
+- His tools take a request the way each model writes it: other names for a field, other kinds of search pattern, other languages.
+- The main model, the Coder and the advisors each get their own instructions, with one next step at a time.
 
 **Fixed**
 - `/loop` started in a new chat goes on, and says so when it ends.
 - A new chat no longer shows the task list of an older one.
+- A search for Arabic letters, or with a pattern he could not read, no longer fails.
+- Finding files by name in a folder no longer says there are none when they are there.
 
 **Safer**
 - Moving a conversation to another project asks you first.

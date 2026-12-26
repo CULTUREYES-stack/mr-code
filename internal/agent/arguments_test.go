@@ -26,6 +26,7 @@ func TestWholeNumbersAreReadAsWhole(t *testing.T) {
 func TestACallIsReadAsItsToolDeclaresIt(t *testing.T) {
 	takes := provider.ToolSpec{Name: "x", Parameters: map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 		"path": map[string]any{"type": "string"}, "offset": map[string]any{"type": "integer"}, "all": map[string]any{"type": "boolean"},
+		"pattern": map[string]any{"type": "boolean"}, "cursor": map[string]any{"type": []string{"string", "null"}},
 		"paths": map[string]any{"type": "array"}, "args": map[string]any{"type": "array"}}}}
 	for in, want := range map[string]string{
 		`{"file_path":"a.go","offset":"2"}`:    `{"offset":2,"path":"a.go"}`,
@@ -35,6 +36,8 @@ func TestACallIsReadAsItsToolDeclaresIt(t *testing.T) {
 		`{"args":"-n 5"}`:                      `{"args":"-n 5"}`,
 		`{"path":7,"all":null}`:                `{"path":"7"}`,
 		`{"path":"a.go","file":"b.go"}`:        `{"path":"a.go","file":"b.go"}`,
+		`{"cursor":null,"offset":"007"}`:       `{"cursor":null,"offset":7}`,
+		`{"all":"yes","glob":"*.go"}`:          `{"all":true,"glob":"*.go"}`,
 		`{"offset":"soon"}`:                    `{"offset":"soon"}`,
 	} {
 		if got := string(asDeclared(takes, json.RawMessage(in))); got != want {
@@ -43,6 +46,9 @@ func TestACallIsReadAsItsToolDeclaresIt(t *testing.T) {
 	}
 	if said := notTaken(takes, json.RawMessage(`{"path":"a","cwd":"b"}`)); !strings.Contains(said, "Not used: cwd") {
 		t.Errorf("an unused field was not named: %q", said)
+	}
+	if said := notTaken(takes, json.RawMessage(`{"path":"a","Path":"b"}`)); !strings.Contains(said, "Sent twice") {
+		t.Errorf("one field sent twice was not named: %q", said)
 	}
 	for _, in := range []string{`{"path":"a","content":"b","append":true}`, `{"path":"a"}`} {
 		if ValidateFileCall("write_file", json.RawMessage(in)) == nil {

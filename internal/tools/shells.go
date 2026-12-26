@@ -345,7 +345,7 @@ func (p *Project) shellOutput(ctx context.Context, b json.RawMessage) (agent.Too
 			lines = append(lines, fmt.Sprintf("Shell %d · %s · %s", v.ID, v.Ending(), v.Command))
 		}
 		if len(p.Shells()) == 0 {
-			return agent.ToolResult{Content: "No command runs in the background."}, nil
+			lines = append(lines, "No command runs in the background.")
 		}
 		return agent.ToolResult{Content: strings.Join(lines, "\n")}, nil
 	}

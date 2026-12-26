@@ -175,7 +175,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			}
 			justRan = ""
 			if reopened {
-				report += "This task passed before and broke. Its upstream and downstream tasks' files may be changed to mend it.\n"
+				report += "This task passed before and broke. Its upstream and downstream tasks' files may be changed to fix it.\n"
 			}
 			if work.Tools != nil && work.Tools.Lookup(causeTool) != nil {
 				due, err := m.causeDue(plan, []string{task.ID}, began)
@@ -469,7 +469,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			return "", false, err
 		}
 		if ran && last.Status == reopenedStatus && last.Workspace != "" && last.Workspace == m.project.Workspace(ctx) {
-			return fmt.Sprintf("Task %s's own check passes. The final proof opened it again for what it found, and nothing has changed since: mend that first.", task.ID), false, nil
+			return fmt.Sprintf("Task %s's own check passes. The final proof opened it again for what it found, and nothing has changed since: fix that first.", task.ID), false, nil
 		}
 		if ran && strings.TrimSpace(last.Command) == task.Check && last.Status != "passed" && last.Workspace != "" && last.Workspace == m.project.Workspace(ctx) {
 			if work.Tools != nil && work.Tools.Lookup(causeTool) != nil {
@@ -537,7 +537,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			return ""
 		}
 		reminded++
-		return "Not taken as the closing report yet: " + strings.TrimSuffix(gap, ". "+m.goesOnWith()+" goes on from there") + ". Use try_to_break, or send the plan that mends what broke; then report."
+		return "Not taken as the closing report yet: " + strings.TrimSuffix(gap, ". "+m.goesOnWith()+" goes on from there") + ". Use try_to_break, or send the plan that fixes what broke; then report."
 	}
 	work.RecordExecution = func(run provider.Execution) error {
 		if !work.Drive || task.ID == "" || run.Task != task.ID || strings.TrimSpace(run.Command) != task.Check {
@@ -705,7 +705,7 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 		} else if leaks = m.letStay(ctx, leaks, "leaks-left", shipPrivateAction, m.leaksWhy+"Ships: ", &m.leaksTold); len(leaks) > 0 {
 			failed = append(failed, "something private in what ships")
 			found = "\n" + strings.SplitN(strings.SplitN(leaks[0], "\n", 2)[0], ". ", 2)[0] + "\n" + strings.TrimSuffix(m.leaksWhy, "\n")
-			fmt.Fprintf(&report, "\nFinal proof: what ships holds what never ships, or a way for it:\n- %s%s\n- Mend what makes the release, for every private file, not only these. It goes on without them.\n- One of them is meant for the people who get this: send the plan again with just that name off the 'Never ships' line.", strings.Join(leaks, "\n- "), "\n"+strings.TrimSuffix(m.leaksWhy, "\n")+m.leaksSaid)
+			fmt.Fprintf(&report, "\nFinal proof: what ships holds what never ships, or a way for it:\n- %s%s\n- Fix what makes the release, for every private file, not only these. It goes on without them.\n- One of them is meant for the people who get this: send the plan again with just that name off the 'Never ships' line.", strings.Join(leaks, "\n- "), "\n"+strings.TrimSuffix(m.leaksWhy, "\n")+m.leaksSaid)
 		}
 	}
 	// The checks and the build above ran since the data was read.
@@ -1224,7 +1224,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	if len(review) > 0 {
 		note += "\n\nWhat the advisors said about the whole finished work\n- Verify what they say before you repeat it.\n\n" + string(review)
 		if ran := m.runAdvisorTests(ctx, plan); ran != "" {
-			note += "\n\nTheir tests, as Mr. Code ran them\n- What broke goes in the mending plan. Where the test itself is wrong, send try_to_break with its number and your objection." + ran
+			note += "\n\nTheir tests, as Mr. Code ran them\n- What broke goes in the plan that fixes it. Where the test itself is wrong, send try_to_break with its number and your objection." + ran
 		}
 		if ctx.Err() != nil {
 			return ""
@@ -1239,7 +1239,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		"\n- See it live, the way a person gets it." +
 		"\n\nSomething is missing, broken or different" +
 		"\n- Measure by the owner's words and the approved plan, its exact words and texts included." +
-		"\n- One plan mends all of it, however small (propose_plan), each task with its check. It is mended, not reported." +
+		"\n- One plan fixes all of it, however small (propose_plan), each task with its check. It is fixed, not only reported." +
 		"\n- What the owner agreed to leave out (\"Not in this plan\") is not missing. A choice of yours there that breaks one of their wishes is: ask them." +
 		"\n- What would stop, mislead or cost someone, or keep it from being published, goes in the same plan as its own tasks. Say which tasks go beyond the approved plan." +
 		"\n\nNothing is missing: the closing report" +

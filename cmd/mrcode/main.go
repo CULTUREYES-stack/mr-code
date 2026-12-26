@@ -1688,7 +1688,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case !waiting && !planWaits && m.planOutdated():
 				m.addBlock("notice", "Stopped", "The design changed and the plan does not follow it yet · say continue, and the plan is revised")
 			case msg.board.SpecID != "" && !msg.board.Pending:
-				m.addBlock("notice", "One more step before it is finished", "Every check passed, and looking at the whole found something to mend. The plan card says what; approving it keeps all that is built. To leave it as it is, type /close.")
+				m.addBlock("notice", "One more step before it is finished", "Every check passed, and looking at the whole found something to fix. The plan card says what; approving it keeps all that is built. To leave it as it is, type /close.")
 			default:
 				m.addBlock("notice", "Waiting for you", "The plan is revised. Your yes in its card goes on with the work.")
 			}

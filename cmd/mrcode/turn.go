@@ -273,7 +273,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				}
 				if draftWaiting {
 					work.Here += "\n- A yes, start or go on from the owner: start_work, first and alone. It opens the card." +
-						"\n- A change from them: send it again, corrected."
+						"\n- A change from them: send it again, corrected." + m.waitingShape()
 				}
 				if openPlan {
 					// The conversation answers from the current proof, not

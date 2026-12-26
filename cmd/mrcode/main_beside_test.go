@@ -272,7 +272,7 @@ func TestAMendIsDoneAlone(t *testing.T) {
 	}
 	building.pause()
 	m.openLane(t.Context(), "Coder", "2", true, wait)
-	if err := m.oneWriter(t.Context(), command); err == nil || !strings.Contains(err.Error(), "mending task 2") {
+	if err := m.oneWriter(t.Context(), command); err == nil || !strings.Contains(err.Error(), "fixing task 2") {
 		t.Fatalf("beside a mend: %v", err)
 	}
 	if m.mendWaits() != "" {

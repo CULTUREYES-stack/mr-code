@@ -141,7 +141,7 @@ func rulesFault(paths ...string) error {
 			err = json.Unmarshal(data, &list)
 		}
 		if err != nil {
-			return fmt.Errorf("the rules in %s hold nothing until the file is mended (%w); it is left as it is", path, err)
+			return fmt.Errorf("the rules in %s hold nothing until the file is fixed (%w); it is left as it is", path, err)
 		}
 	}
 	return nil

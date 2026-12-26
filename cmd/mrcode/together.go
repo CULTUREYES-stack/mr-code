@@ -237,7 +237,7 @@ func (m *model) joins(plan spec.Spec, board taskBoard, id string) string {
 	}
 	for _, l := range m.lanesActive() {
 		if l.label == "Coder" && len(l.tasks) == 0 {
-			return "the task being mended is built alone"
+			return "the task being fixed is built alone"
 		}
 	}
 	if len(set) == 1 {

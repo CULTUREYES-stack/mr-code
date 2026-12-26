@@ -808,7 +808,7 @@ func (a *Agent) recoverWork(owner, problem string, lastProblem *string, recovery
 		return "\n\n" + problem
 	}
 	if *recoveryAttempt == 1 {
-		return fmt.Sprintf("\n\nNot done yet: %s\n- Mend that, from the output above.%s", problem, a.whenStuck())
+		return fmt.Sprintf("\n\nNot done yet: %s\n- Next: correct that; the output above shows where.%s", problem, a.whenStuck())
 	}
 	// The same gap again: say so, and ask for a different step rather than
 	// repeating the first correction word for word.
@@ -821,7 +821,7 @@ func (a *Agent) whenStuck() string {
 	if a.Drive {
 		return "\n- The plan is wrong, or only the owner can decide: begin your reply with NEEDS_OWNER: and the question."
 	}
-	return "\n- It cannot be mended here: say what stops you."
+	return "\n- It cannot be done here: say what stops you."
 }
 
 // executeCalls runs every tool call, recording results into messages. It returns

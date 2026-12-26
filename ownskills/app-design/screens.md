@@ -18,5 +18,5 @@ Open the running product and take a picture of each screen: phone and computer, 
 
 ## Then
 1. Write up to three weak things you see, the weakest first.
-2. Mend them, take the pictures again and compare.
+2. Fix them, take the pictures again and compare.
 3. Show the owner the pictures, say what you changed and what you are still not happy with. They decide when it is right.

@@ -66,7 +66,7 @@ var restrictions = []restriction{
 		kind := normalizeTool(action)
 		return (kind == "open project" || kind == "create folder") && !homeRoot(m.root)
 	}},
-	{name: shipsRow, about: "after Mr. Code tried to mend it himself", start: "ask", covers: func(_ *model, action, _ string) bool {
+	{name: shipsRow, about: "after Mr. Code tried to fix it himself", start: "ask", covers: func(_ *model, action, _ string) bool {
 		return action == shipPrivateAction
 	}},
 	{name: changedDataRow, about: "data your plan reads is not as you approved it", start: "ask", covers: func(_ *model, action, _ string) bool {

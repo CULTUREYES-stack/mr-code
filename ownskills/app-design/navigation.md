@@ -3,7 +3,7 @@
 ## Make the map first
 1. List the three to five things a person comes to do, the most frequent first.
 2. List every screen. For each: what it is for in one sentence, how a person reaches it, where each action leads, and where Back goes.
-3. A screen no path reaches, or with no way back, is a fault in the map. Mend it there, before building.
+3. A screen no path reaches, or with no way back, is a fault in the map. Fix it there, before building.
 
 ## What is always in reach
 - **Phone app:** a bar at the bottom with three to five places, each an icon with its word. The place you are in is marked.

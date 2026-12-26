@@ -107,8 +107,8 @@ func asDeclared(spec provider.ToolSpec, raw json.RawMessage) json.RawMessage {
 		}
 		stands := append([]string{strings.ToLower(key)}, otherNames[strings.ToLower(key)]...)
 		for _, name := range stands {
-			_, known := takes.Properties[name]
-			if _, sent := args[name]; known && !sent {
+			field, known := takes.Properties[name]
+			if _, sent := args[name]; known && !sent && fits(name, field.Type, args[key]) {
 				args[name] = args[key]
 				delete(args, key)
 				changed = true
@@ -120,6 +120,9 @@ func asDeclared(spec provider.ToolSpec, raw json.RawMessage) json.RawMessage {
 		field, known := takes.Properties[key]
 		if !known {
 			continue
+		}
+		if _, plain := field.Type.(string); value == nil && !plain {
+			continue // a null this field may allow is part of the call
 		}
 		if value == nil {
 			delete(args, key)
@@ -140,21 +143,38 @@ func asDeclared(spec provider.ToolSpec, raw json.RawMessage) json.RawMessage {
 	return fixed
 }
 
+// fits says whether a value sent under another name can be this field: a file
+// filter is not a yes or a no.
+func fits(key string, kind, value any) bool {
+	if kind != "boolean" {
+		return true
+	}
+	if _, yes := value.(bool); yes {
+		return true
+	}
+	_, moved := asType(key, kind, value)
+	return moved
+}
+
 func asType(key string, kind, value any) (any, bool) {
 	text, isText := value.(string)
 	text = strings.TrimSpace(text)
 	switch kind {
 	case "integer", "number":
 		if number := json.Number(text); isText {
-			if _, err := number.Int64(); err == nil {
-				return number, true
+			if whole, err := number.Int64(); err == nil {
+				return json.Number(strconv.FormatInt(whole, 10)), true
 			}
 			if _, err := number.Float64(); err == nil && kind == "number" && json.Valid([]byte(text)) {
 				return number, true
 			}
 		}
 	case "boolean":
-		if on, err := strconv.ParseBool(strings.ToLower(text)); isText && err == nil {
+		text = strings.ToLower(text)
+		if isText && (text == "yes" || text == "no") {
+			return text == "yes", true
+		}
+		if on, err := strconv.ParseBool(text); isText && err == nil {
 			return on, true
 		}
 	case "string":
@@ -185,11 +205,18 @@ func notTaken(spec provider.ToolSpec, raw json.RawMessage) string {
 	if takes.Additional != false || json.Unmarshal(raw, &args) != nil {
 		return ""
 	}
-	var extra []string
+	var extra, twice []string
 	for _, key := range slices.Sorted(maps.Keys(args)) {
 		if _, known := takes.Properties[key]; !known {
+			if _, known := takes.Properties[strings.ToLower(key)]; known {
+				twice = append(twice, key)
+				continue
+			}
 			extra = append(extra, key)
 		}
+	}
+	if len(twice) > 0 {
+		return "\n[Sent twice, in other capitals: " + strings.Join(twice, ", ") + ". Send it once.]"
 	}
 	if len(extra) == 0 {
 		return ""
