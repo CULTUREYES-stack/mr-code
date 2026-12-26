@@ -65,6 +65,7 @@ const sampleDraft = `# Days of the week
 
 ### Not in this plan
 - Time zones and localisation.
+- Not observed: it only prints fixed words.
 
 ## Tasks
 - [ ] **1** print the days
@@ -90,7 +91,7 @@ func fullPlan(tasks string) string {
 	for _, id := range regexp.MustCompile(`(?m)^- \[[ x]\] \*\*([0-9.]+)\*\*`).FindAllStringSubmatch(tasks, -1) {
 		proof = append(proof, id[1])
 	}
-	return "# Test plan\n\n" + shortStudyText + "## Requirements\n- **R1** The work is done as asked.\n  - **C1** WHEN the work ends THEN every task's check passes. because: you asked for it. proof: " + strings.Join(proof, ", ") + "\n\n## Design\n- Plain files, nothing else changes.\n\n## Tasks\n" + tasks
+	return "# Test plan\n\n" + shortStudyText + "## Requirements\n- **R1** The work is done as asked.\n  - **C1** WHEN the work ends THEN every task's check passes. because: you asked for it. proof: " + strings.Join(proof, ", ") + "\n\n## Design\n- Plain files, nothing else changes.\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n" + tasks
 }
 
 // TestSpecCard: the owner sees the whole blueprint: requirements with their
@@ -109,7 +110,7 @@ func TestSpecCard(t *testing.T) {
 	if len(card.Tasks) != 2 {
 		t.Fatalf("card has %d tasks, want 2", len(card.Tasks))
 	}
-	if len(card.Parts.Requirements) != 2 || len(card.Parts.Design) != 2 || len(card.Parts.NotInPlan) != 1 {
+	if len(card.Parts.Requirements) != 2 || len(card.Parts.Design) != 2 || len(card.Parts.NotInPlan) != 2 {
 		t.Fatalf("parts = %+v", card.Parts)
 	}
 	view := strings.Join(m.specCardView(card, 96), "\n")

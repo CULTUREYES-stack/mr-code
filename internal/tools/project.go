@@ -1161,7 +1161,15 @@ fi`
 		return err
 	}
 	var lost error
+	began := time.Now()
 	runErr := run()
+	if seen, _ := ctx.Value(watchKey{}).(*Watch); seen != nil {
+		seen.Took = time.Since(began)
+		output.mu.Lock()
+		text, cut := output.b.String(), output.truncated
+		output.mu.Unlock()
+		seen.Output, seen.Cut = p.secrets.hideOutput(text), cut
+	}
 	var tookBack, ignored []string
 	if start != nil && !errors.Is(runErr, errDetached) {
 		lost = p.keepStep(context.WithoutCancel(ctx), label, start.before, start.modes, start.unheld)

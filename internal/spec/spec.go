@@ -24,6 +24,10 @@ type Task struct {
 	Check      string   // the command that proves it
 	Judge      string   // a check written in words: the owner judges it
 	AsUser     string   // the live test: the way a person goes through the finished product
+	Runs       string   // the command that starts it, to be seen running
+	Answers    []string // an address and the words it must answer with, while it runs
+	Measure    string   // the command whose output and time are compared
+	Result     string   // what that comparison must show
 	Unproved   bool     // a decision that cannot become a command
 	Done       bool     // its box is ticked: written as finished already
 }
@@ -40,7 +44,7 @@ var (
 	draftFence = regexp.MustCompile("(?m)^[ \\t]*`{3}([^`\\r\\n]*)\\r?$")
 	// A field is written as "check: ..." or "needs 1.2", because the owner
 	// writes the blueprint by hand and should not have to remember punctuation.
-	fieldLine = regexp.MustCompile(`^(serves|needs|touches|scope|check|judge|as a user|takes(?:\s*:))\s*:?\s*(.*)$`)
+	fieldLine = regexp.MustCompile(`^(serves|needs|touches|scope|check|judge|as a user|(?:takes|runs|answers|measure|result)(?:\s*:))\s*:?\s*(.*)$`)
 )
 
 // Draft accepts a plain spec or one wrapped in a Markdown text block by the
@@ -221,6 +225,14 @@ func Parse(text string) Spec {
 				if openQuote(current.Check) {
 					current.Check, quoted = value, current
 				}
+			case "runs":
+				current.Runs = cleanCheck(value)
+			case "answers":
+				current.Answers = append(current.Answers, value)
+			case "measure":
+				current.Measure = cleanCheck(value)
+			case "result":
+				current.Result = value
 			case "judge":
 				current.Judge = value
 			case "as a user":
@@ -276,6 +288,14 @@ func (t *Task) has(field string) bool {
 		return len(t.Serves) > 0
 	case "as a user":
 		return t.AsUser != ""
+	case "runs":
+		return t.Runs != ""
+	case "answers":
+		return len(t.Answers) > 0
+	case "measure":
+		return t.Measure != ""
+	case "result":
+		return t.Result != ""
 	}
 	return false
 }
@@ -496,6 +516,9 @@ func (s Spec) Validate() error {
 		}
 		if openQuote(task.Check) {
 			return fmt.Errorf("task %s's check opens a quote that never closes; close it, or write the script in a ``` block", task.ID)
+		}
+		if err := task.observedFault(); err != nil {
+			return fmt.Errorf("task %s's %w", task.ID, err)
 		}
 		for _, need := range task.Needs {
 			if !ids[need] {

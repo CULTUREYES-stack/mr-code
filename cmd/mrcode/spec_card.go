@@ -557,6 +557,9 @@ func (m *model) specCardView(card specCard, width int) []string {
 		} else if t.Judge != "" {
 			under = "check  you judge: " + t.Judge
 		}
+		if t.Observed() != "" {
+			under += "\nand seen working, " + t.Observed()
+		}
 		// A script keeps its own lines, as it runs.
 		for i, part := range strings.Split(under, "\n") {
 			if i > 0 {

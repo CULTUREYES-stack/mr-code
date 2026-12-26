@@ -91,7 +91,7 @@ func sideBySide(plan spec.Spec, board taskBoard, ids []string, most atOnce) stri
 			}
 		}
 		t, _ := plan.Task(id)
-		if t.AsUser != "" || t.Unproved || strings.TrimSpace(t.Check) == "" {
+		if t.AsUser != "" || t.Unproved || strings.TrimSpace(t.Check) == "" || t.Observed() != "" {
 			return "task " + id + " is checked alone"
 		}
 		if len(t.Touches) == 0 {

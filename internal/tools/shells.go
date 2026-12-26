@@ -108,7 +108,15 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 	strict, _ := ctx.Value(proofCommandKey{}).(bool)
 	check, _ := ctx.Value(planCheckKey{}).(bool)
 	if strict || check {
-		// A check runs to its end in the turn: nobody moves it.
+		// A check runs to its end in the turn: nobody moves it. It ends with
+		// the turn that is stopped.
+		defer context.AfterFunc(ctx, stop)()
+		if seen, _ := ctx.Value(watchKey{}).(*Watch); seen != nil && seen.Card {
+			ended := make(chan struct{})
+			watched := make(chan struct{})
+			go func() { defer close(watched); seen.watchCard(cmd.Process.Pid, ended) }()
+			defer func() { close(ended); <-watched }()
+		}
 		return 0, p.waitCheck(cmd, command, output, finished)
 	}
 	moved := errDetached

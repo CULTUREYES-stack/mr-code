@@ -231,25 +231,13 @@ func (m *model) beforeTheWork(ctx context.Context, plan spec.Spec, command strin
 	if elsewhere.MatchString(command) || strings.Contains(command, m.root) {
 		return ""
 	}
-	sums, err := m.project.FileSums(ctx)
-	if err != nil {
-		return ""
-	}
-	work := map[string]string{} // each changed file, and where its first content is kept
+	var all []string
 	for _, task := range plan.Tasks {
-		if len(task.Touches) == 0 {
-			continue
-		}
-		var start filesAtStart
-		data, err := os.ReadFile(m.filesAtStartPath(plan.ID, task.ID))
-		if err != nil || json.Unmarshal(data, &start) != nil || start.Late || start.Kept == "" {
-			return ""
-		}
-		for _, name := range tools.ChangedFiles(start.Files, ownSums(task, sums)) {
-			if work[name] == "" {
-				work[name] = start.Kept
-			}
-		}
+		all = append(all, task.ID)
+	}
+	work, kept := m.startingFiles(ctx, plan, all)
+	if !kept {
+		return ""
 	}
 	if len(work) == 0 {
 		return ""
@@ -259,8 +247,8 @@ func (m *model) beforeTheWork(ctx context.Context, plan spec.Spec, command strin
 		return ""
 	}
 	defer done()
-	for name, kept := range work {
-		if m.project.PutBack(ctx, dir, kept, []string{name}) != nil {
+	for name, was := range work {
+		if m.project.PutBack(ctx, dir, was.kept, []string{name}) != nil {
 			return ""
 		}
 	}

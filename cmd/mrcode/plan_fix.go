@@ -33,6 +33,29 @@ func (m *model) planFault(plan spec.Spec) error {
 				return fmt.Errorf("task %s's check can never run: the owner's rules never allow that command", task.ID)
 			}
 		}
+		for name, command := range map[string]string{"runs": task.Runs, "measure": task.Measure} {
+			if ref, blocked := tools.BlockedCommand(m.root, command); blocked {
+				return fmt.Errorf("task %s's %s: can never run: Mr. Code refuses a command that names a protected file, and %q could be one", task.ID, name, ref)
+			}
+			if m.stateDir != "" && command != "" {
+				if rule, found := m.checkRule("run command", fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, command)); found && rule == "deny" {
+					return fmt.Errorf("task %s's %s: can never run: the owner's rules never allow that command", task.ID, name)
+				}
+			}
+		}
+		for _, line := range task.Answers {
+			if address, _, err := spec.ReadAnswer(line); err == nil && !tools.OnThisComputer(address) {
+				return fmt.Errorf("task %s's answers: %s is not on this computer. Mr. Code starts the program here and asks it here", task.ID, address)
+			}
+		}
+		if want, err := spec.ReadResult(task.Result); err == nil && want.Of != "" {
+			if why := pathFault(want.Of); why != "" {
+				return fmt.Errorf("task %s's reference %q %s", task.ID, want.Of, why)
+			}
+			if _, err := os.Stat(filepath.Join(m.root, filepath.FromSlash(want.Of))); err != nil && !slices.ContainsFunc(plan.Standing(task.ID), func(id string) bool { t, _ := plan.Task(id); return t.AllowsPath(want.Of) }) {
+				return fmt.Errorf("task %s's reference %s is not there, and no task before it makes it", task.ID, want.Of)
+			}
+		}
 		for _, path := range task.Touches {
 			if why := pathFault(path); why != "" {
 				return fmt.Errorf("task %s's touches: %q %s. Write project paths, separated by commas, and nothing else on the line", task.ID, path, why)
@@ -229,7 +252,7 @@ func (m *model) carryProof(old, plan spec.Spec) {
 // its check and its words are as they were. A task with a new scope or a new
 // file is work to do again, whatever its box says.
 func staysFinished(task, was spec.Task) bool {
-	if task.ID != was.ID || task.Check == "" || task.Check != was.Check || task.Obligation != was.Obligation || task.AsUser != was.AsUser || !sameFiles(task.Needs, was.Needs) || !sameFiles(task.Serves, was.Serves) {
+	if task.ID != was.ID || task.Check == "" || task.Check != was.Check || task.Obligation != was.Obligation || task.AsUser != was.AsUser || task.Observed() != was.Observed() || !sameFiles(task.Needs, was.Needs) || !sameFiles(task.Serves, was.Serves) {
 		return false
 	}
 	gained := slices.ContainsFunc(task.Touches, func(path string) bool { return !slices.Contains(was.Touches, path) })
@@ -276,6 +299,8 @@ func (m *model) tickedWrongly(old, plan spec.Spec) map[string]string {
 		switch {
 		case was.Check != task.Check:
 			wrong[task.ID] = "its check is not the one it passed"
+		case was.Observed() != task.Observed():
+			wrong[task.ID] = "how it is seen working is not what it passed"
 		case !revisionKeeps(old, plan, task):
 			wrong[task.ID] = "its scope or its files are not the ones it was built to"
 		case !ran || !completedCheck(&run) || run.Status != "passed" || run.ProofVersion != currentProofVersion:
@@ -357,6 +382,9 @@ func planDetails(old, plan spec.Spec) string {
 		}
 		if was.Check != task.Check {
 			fmt.Fprintf(&out, "\nTask %s's check was: %s\nand would be: %s", task.ID, was.Check, task.Check)
+		}
+		if was.Observed() != task.Observed() {
+			fmt.Fprintf(&out, "\nTask %s was seen working by:\n%s\nand would be by:\n%s", task.ID, cmp.Or(was.Observed(), "its check alone"), cmp.Or(task.Observed(), "its check alone"))
 		}
 	}
 	return out.String()

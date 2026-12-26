@@ -419,9 +419,9 @@ func (m *model) planShape() string {
 	names, _ := designLines(m.heldDesign())
 	names = slices.DeleteFunc(names, func(name string) bool { return name[0] != 'K' && name[0] != 'F' })
 	if len(names) == 0 {
-		return planFormat
+		return planFormat + m.observedShape()
 	}
-	return planFormat + "\n- The approved design's " + strings.Join(names, ", ") + " are conditions too, each under the requirement it belongs to, only its name and proof: \"- **" + names[0] + "** proof: 1\". Mr. Code writes in the approved words."
+	return planFormat + m.observedShape() + "\n- The approved design's " + strings.Join(names, ", ") + " are conditions too, each under the requirement it belongs to, only its name and proof: \"- **" + names[0] + "** proof: 1\". Mr. Code writes in the approved words."
 }
 
 // planGap holds a drafted plan to the one the owner has open and to the one

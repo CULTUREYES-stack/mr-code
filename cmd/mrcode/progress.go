@@ -131,8 +131,8 @@ func (m *model) lastFailure(planID string, task spec.Task) (provider.Execution, 
 // recorded checks: the plan itself rides whole in its instructions.
 func (m *model) taskBrief(plan spec.Spec, board taskBoard, task spec.Task) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Your task now, from the locked plan\nTask %s: %s\nScope: %s\nFiles: %s\nExact check: %s\n",
-		task.ID, task.Name, task.Scope, strings.Join(allowedFiles(plan, task, board.Reopened && task.ID == board.NextID), ", "), task.Check)
+	fmt.Fprintf(&b, "Your task now, from the locked plan\nTask %s: %s\nScope: %s\nFiles: %s\nExact check: %s\n%s",
+		task.ID, task.Name, task.Scope, strings.Join(allowedFiles(plan, task, board.Reopened && task.ID == board.NextID), ", "), task.Check, seenBeside(task))
 	blueprint, _, _, _ := m.openPlan()
 	for _, c := range spec.ReadBlueprint(blueprint).Conditions() {
 		if slices.Contains(c.Proof, task.ID) {

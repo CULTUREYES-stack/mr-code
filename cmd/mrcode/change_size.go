@@ -47,9 +47,10 @@ type saidOfChange struct {
 	Unknown answers `json:"unknown"`
 	CanUndo *bool   `json:"can_undo"`
 	Undo    string  `json:"undo"`
+	Faster  bool    `json:"faster"`
 }
 
-const saidFields = `"unknown":{"type":"array","items":{"type":"string"},"description":"What you still do not know that could change this; empty if nothing"},"can_undo":{"type":"boolean","description":"All of it, data included, can be put back"},"undo":{"type":"string","description":"How, or why not"}`
+const saidFields = `"unknown":{"type":"array","items":{"type":"string"},"description":"What you still do not know that could change this; empty if nothing"},"can_undo":{"type":"boolean","description":"All of it, data included, can be put back"},"undo":{"type":"string","description":"How, or why not"},"faster":{"type":"boolean","description":"It is asked for to make something faster"}`
 
 // changeSize is the judgement of one change: the word, the facts behind it,
 // one to a line, and whether they call for a study. Who uses a change makes it
@@ -61,7 +62,9 @@ type changeSize struct {
 	// exist change, new ones are made, something is unknown, it cannot be
 	// undone; who uses it; and what was tried in a copy.
 	Changes, Makes, Unknown, Lasting bool
-	Uses, Tried                      []string
+	// Faster is work asked for to gain speed: it is measured.
+	Faster      bool `json:",omitempty"`
+	Uses, Tried []string
 	// Reach names every user found and how it was found, for the model.
 	Reach string `json:"-"`
 }
@@ -163,7 +166,7 @@ func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChan
 		facts = append(facts, strings.TrimSuffix("Can be undone, says Mr. Code: "+undo, ": "))
 	}
 	judged.Size, judged.Study = smallChange, len(why)+len(made) > 0
-	judged.Changes, judged.Makes = len(changed) > 0, len(made) > 0
+	judged.Changes, judged.Makes, judged.Faster = len(changed) > 0, len(made) > 0, said.Faster
 	if len(made) > 0 {
 		judged.Size = newWork
 		facts = append([]string{"Makes new files: " + someOf(made) + "."}, facts...)

@@ -82,6 +82,7 @@ type taskRow struct {
 	Note   string // scope note, shown on the active card
 	Passed bool
 	Tries  int
+	Seen   []string // what Mr. Code saw of it beside its check
 }
 
 // Count is the short count every screen shows: built while the work runs,
@@ -306,6 +307,9 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		default:
 			row.State = "waiting"
 		}
+		if seen, found := m.lastSighting(s.ID, task); found && row.Passed {
+			row.Seen = seen.Facts
+		}
 		board.Rows = append(board.Rows, row)
 		board.Details += rowLine(row) + "\n"
 	}
@@ -368,6 +372,9 @@ func rowLine(row taskRow) string {
 	line := fmt.Sprintf("%s %s %s · %s", symbol, row.ID, row.Name, state)
 	if row.Check != "" {
 		line += "  " + ansi.Strip(row.Check)
+	}
+	for _, fact := range row.Seen {
+		line += "\n    seen: " + ansi.Strip(fact)
 	}
 	return line
 }

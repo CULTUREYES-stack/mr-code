@@ -142,41 +142,16 @@ func (p *Project) look(ctx context.Context, raw json.RawMessage) (agent.ToolResu
 			return refuse("Something already answers at " + a.Address + ". If that is this app, look again without start; if it is another program, start the app on a free port.")
 		}
 		before, _ := p.FileSums(ctx)
-		running, stop := context.WithCancel(context.WithValue(context.WithValue(ctx, networkKey{}, true), waitsKey{}, true))
-		// The command asks the owner first; the wait counts from its start.
-		begun := make(chan struct{})
-		running = context.WithValue(running, begunKey{}, func() { close(begun) })
-		done := make(chan struct{})
-		var said agent.ToolResult
-		var failed error
-		go func() {
-			defer close(done)
-			said, failed = p.RunCommand(running, p.PlainCommand(a.Start), 0)
-		}()
-		finish := func() { stop(); <-done }
-		defer finish()
-		var late <-chan time.Time
-		for up := false; !up; {
-			select {
-			case <-done:
-				if ctx.Err() != nil {
-					return agent.ToolResult{}, ctx.Err()
-				}
-				if said.Content == "" && failed != nil {
-					return said, failed
-				}
-				return refuse("The app did not stay up, so there was nothing to see. What its command said:\n" + said.Content)
-			case <-begun:
-				begun, late = nil, time.After(lookStart)
-			case <-late:
-				finish()
-				return refuse(fmt.Sprintf("The app started, but nothing answered at %s within %s. What its command said:\n%s", a.Address, lookStart, said.Content))
-			case <-time.After(300 * time.Millisecond):
-				up = begun == nil && answers(ctx, address)
-			}
+		app, refused, err := p.startApp(ctx, p.PlainCommand(a.Start), address, a.Address)
+		if err != nil {
+			return agent.ToolResult{}, err
 		}
+		if refused != "" {
+			return refuse(refused)
+		}
+		defer app.stop()
 		seen, err := p.see(ctx, browser, address, a.Size == "phone", a.Steps)
-		finish()
+		app.stop()
 		if after, sumErr := p.FileSums(context.WithoutCancel(ctx)); err == nil && sumErr == nil && before != nil {
 			if files := ChangedFiles(before, after); len(files) > 0 {
 				seen.Content += "\nStarting the app changed project files: " + strings.Join(files, ", ") + "."

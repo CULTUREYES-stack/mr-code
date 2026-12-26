@@ -122,8 +122,8 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		m.weighRest(plan, board)
 		if board.Pending {
-			report += fmt.Sprintf("\nCurrent task %s: %s\nScope: %s\nAllowed files: %s\nUpstream tasks: %s\nDownstream tasks: %s\nExact check: %s\n",
-				task.ID, task.Name, task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "), strings.Join(plan.Standing(task.ID), ", "), strings.Join(plan.Depending(task.ID), ", "), task.Check)
+			report += fmt.Sprintf("\nCurrent task %s: %s\nScope: %s\nAllowed files: %s\nUpstream tasks: %s\nDownstream tasks: %s\nExact check: %s\n%s",
+				task.ID, task.Name, task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "), strings.Join(plan.Standing(task.ID), ", "), strings.Join(plan.Depending(task.ID), ", "), task.Check, seenBeside(task))
 			if !looked {
 				looked, failedTask = true, task.ID
 				if _, why := m.lastFailure(plan.ID, task); why != "" {
@@ -685,6 +685,19 @@ func (m *model) assessCheck(ctx context.Context, plan spec.Spec, task spec.Task,
 			return err
 		}
 	}
+	// A neighbour is only looked over for breaks; the final proof sees it again.
+	if own, _ := ctx.Value(coderRunKey{}).(bool); !own && reason == "" && run.By != "neighbour" {
+		seen, err := m.observe(ctx, plan, task)
+		if err != nil {
+			return err
+		}
+		if len(seen.Facts) > 0 {
+			result.Content += "\nSeen by Mr. Code:\n- " + strings.Join(seen.Facts, "\n- ")
+		}
+		if reason = seen.Why; seen.Unseen {
+			reason, status = "This task is unproven: "+reason+onlyOwnerSettles, unprovenStatus
+		}
+	}
 	if reason != "" {
 		run.Status = status
 		result.IsError = true
@@ -743,6 +756,9 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 	}
 	if run.Status == unprovenStatus {
 		verdict = "passed on what was already there, so it does not prove the task yet"
+		if seen, found := m.lastSighting(plan.ID, t); found && seen.Unseen && seen.Workspace == before {
+			verdict = "passed, but the work could not be seen here, so the task is unproven"
+		}
 	}
 	m.say(fmt.Sprintf("Task %s's check %s.", t.ID, verdict))
 	// What the check printed reaches the model: keys in it go by name.

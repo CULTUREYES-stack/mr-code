@@ -153,6 +153,12 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			} else if fault != "" {
 				return agent.ToolResult{Content: "The plan was not saved: " + fault + ".", IsError: true}, nil
 			}
+			if before, found := m.judgedChange(); found {
+				judged.Tried, judged.Faster = before.Tried, judged.Faster || before.Faster
+			}
+			if fault := m.observedFault(body, spec.Parse(body), judged); fault != "" {
+				return agent.ToolResult{Content: "The plan was not saved: " + fault + ".", IsError: true}, nil
+			}
 			if fault := m.planGap(body); fault != "" {
 				return agent.ToolResult{Content: "The plan was not saved: " + fault + ".", IsError: true}, nil
 			}
@@ -178,9 +184,6 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			}
 			if err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
-			}
-			if before, found := m.judgedChange(); found {
-				judged.Tried = before.Tried
 			}
 			change, err := json.Marshal(judged)
 			if err == nil {

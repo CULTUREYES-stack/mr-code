@@ -215,7 +215,7 @@ func TestThePlanTestsWhatTheDesignPromised(t *testing.T) {
 	}
 	plan := func(scope, left string) string {
 		text := fullPlan("- [ ] **1** Change it\n      needs: —\n      touches: locale.json\n      scope: " + scope + "\n      check: git hash-object locale.json\n      as a user: sign up and read the first page")
-		return strings.Replace(text, "## Tasks", "### Not in this plan\n- "+left+"\n\n## Tasks", 1)
+		return strings.Replace(text, "### Not in this plan\n", "### Not in this plan\n- "+left+"\n", 1)
 	}
 	send := func(text string) agent.ToolResult {
 		return callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": text, "unknown": []string{}, "can_undo": true, "undo": "edit it back"})
