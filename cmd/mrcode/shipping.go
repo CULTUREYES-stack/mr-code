@@ -282,7 +282,11 @@ func (m *model) sayWhatStaysOut(ctx context.Context, b spec.Blueprint, leaks, sp
 		why, isNeeded := needed[rel]
 		switch {
 		case slices.Contains(spared, rel):
-			m.leaksWhy += "Without " + rel + ", what ships still builds and `" + b.UsedBy + "` ends without an error.\n"
+			m.leaksWhy += "Without " + rel + ", what ships still builds"
+			if b.UsedBy != "" {
+				m.leaksWhy += " and `" + b.UsedBy + "` ends without an error"
+			}
+			m.leaksWhy += ".\n"
 		case !isNeeded:
 			m.leaksWhy += "Whether what ships works without " + rel + " was not tried.\n"
 		default:

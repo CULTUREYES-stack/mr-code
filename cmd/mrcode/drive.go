@@ -86,6 +86,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		return board, err
 	}
 	began := time.Now()
+	users, usersFor := "", ""
 	heard := newOwnerHeard()
 	dataRead := false
 	work.Part = func() string { return task.ID }
@@ -135,6 +136,13 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if board.Pending {
 			report += fmt.Sprintf("\nCurrent task %s: %s\nScope: %s\nAllowed files: %s\nUpstream tasks: %s\nDownstream tasks: %s\nExact check: %s\n%s",
 				task.ID, task.Name, task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "), strings.Join(plan.Standing(task.ID), ", "), strings.Join(plan.Depending(task.ID), ", "), task.Check, seenBeside(task))
+			if m.coderModel == "" {
+				// Main builds it: told once a task, as a Coder is.
+				if usersFor != task.ID {
+					users, usersFor = m.usersOf(ctx, task), task.ID
+				}
+				report += users
+			}
 			if !looked {
 				looked, failedTask = true, task.ID
 				if _, why := m.lastFailure(plan.ID, task); why != "" {
@@ -570,7 +578,7 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 	}
 	// The checks and the build above ran since the data was read.
 	if len(failed) == 0 {
-		if err := m.dataHeld(ctx, plan, true); err != nil {
+		if err := m.dataHeld(ctx, plan, true, true); err != nil {
 			return report.String(), err
 		}
 	}
@@ -1003,7 +1011,10 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 		j.step = "close"
 	case !board.Pending && len(board.Judged) == 0:
 		j.step = "close"
-		if err := m.closePlanFiles("proven"); err != nil {
+		// The look at the end ran more on it, and closing drops the copy.
+		if err := m.dataHeld(ctx, j.Spec, true, true); err != nil {
+			*runErr = errors.Join(*runErr, err)
+		} else if err := m.closePlanFiles("proven"); err != nil {
 			*runErr = errors.Join(*runErr, err)
 		} else {
 			board.Closed = true

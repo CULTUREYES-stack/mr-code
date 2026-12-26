@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,6 +81,14 @@ func TestOnlyOneSideWritesAtATime(t *testing.T) {
 	}
 	if refused("write_file") || m.commandBusy() != "" {
 		t.Fatal("the Coder rests, and Main is still held")
+	}
+	coder.building(2)
+	if !refused("write_file") {
+		t.Fatal("one of two Coders rests, the other may still write")
+	}
+	coder.builtOne()
+	if refused("write_file") {
+		t.Fatal("the only Coder left rests, and Main is still held")
 	}
 	open("Command")
 	if m.commandBusy() == "" {
@@ -178,7 +187,60 @@ func TestRouteIsKeptPerProject(t *testing.T) {
 	if said := m.setRoute("cheapest"); !strings.Contains(said, "Only OpenRouter") {
 		t.Fatalf("said to work where it does not: %s", said)
 	}
-	if m.handleRoute(""); m.menu == nil {
-		t.Fatal("no list to choose from")
+	m.handleRoute("")
+	if _, ask := m.remoteScreen(); m.menu == nil || ask == nil || !strings.Contains(fmt.Sprintf("%+v", ask), "fastest") {
+		t.Fatalf("no list to choose from, here and on the phone: %+v", ask)
+	}
+}
+
+// With no Coder, Main is told who uses the files of the task he builds.
+func TestMainIsToldWhoUsesTheFilesHeBuilds(t *testing.T) {
+	m, root := workerModel(t, laneBlueprint)
+	putFile(t, root, "reads_it.py", "open('a.txt')\n")
+	registry, err := agent.NewToolRegistry(m.workToolset()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := agent.Agent{Provider: &scriptProvider{}, Tools: registry}
+	m.drivePlan(&work, m.readSpec())
+	if report, _, err := work.Progress(t.Context(), nil); err != nil || !strings.Contains(report, "reads_it.py (by name)") {
+		t.Fatalf("not told: %v\n%s", err, report)
+	}
+}
+
+// Data changed after the final proof, while the end was looked at, keeps the
+// plan and its safety copy open.
+func TestClosingReadsTheDataAgain(t *testing.T) {
+	m, root := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "s.json")
+	putFile(t, root, "rows/one.csv", "1,2\n")
+	putFile(t, root, "a.txt", "x\n")
+	putFile(t, root, ".gitignore", "rows/\n")
+	if err := m.approveSpec([]byte(dataPlan("rows/"))); err != nil {
+		t.Fatal(err)
+	}
+	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) {
+		return action != changedDataAction && action != putDataBackAction, nil
+	}
+	if said, err := m.finalProof(t.Context(), m.readSpec()); err != nil || !strings.Contains(said, "Final proof passed") {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	finish := func() (error, bool) {
+		j, err := m.loadJob()
+		if err != nil || j == nil {
+			t.Fatalf("no job: %v", err)
+		}
+		var runErr error
+		m.finishPlan(t.Context(), j, &agent.Turn{Reported: true}, &runErr)
+		_, _, _, open := m.openPlan()
+		return runErr, open
+	}
+	putFile(t, root, "rows/one.csv", "9\n")
+	if err, open := finish(); !errors.Is(err, errDataChanged) || !open {
+		t.Fatalf("closed over changed data: open %t, %v", open, err)
+	}
+	putFile(t, root, "rows/one.csv", "1,2\n")
+	if err, open := finish(); err != nil || open {
+		t.Fatalf("with the data as approved it must close: open %t, %v", open, err)
 	}
 }

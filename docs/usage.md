@@ -643,7 +643,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/recap` | A few lines on this chat: asked, decided, done, still open (in a side card) |
 | `/init` | Read the project and keep how to install, build, test and run it in MRCODE.md |
 | `/effort` | How hard the models think in this project. After you pick a model, its own levels are offered, as its provider lists them; /effort <level> or /effort default also sets it |
-| `/route` | Which company answers when several serve the same model: /route fastest, cheapest, quickest (to start) or balanced. OpenRouter only |
+| `/route` | Which company serves the model on OpenRouter: /route fastest, cheapest, quickest or balanced |
 | `/loop` | Send a message again and again while Mr. Code is open: /loop 10m <message>, /loop stop |
 | `/add-dir` | Let Mr. Code read another folder without asking: /add-dir <folder>, /add-dir remove <folder> |
 | `/changelog` | What is new in the latest releases |

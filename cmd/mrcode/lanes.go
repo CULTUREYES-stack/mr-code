@@ -29,7 +29,8 @@ type bgLane struct {
 	cancel  context.CancelFunc
 	mu      sync.Mutex
 	paused  bool
-	resting bool // paused, and its last step has ended
+	coders  int // in this lane still building; one when it is not said
+	rests   int // of them, paused with their last step ended
 	stopped bool
 	done    bool
 	result  agent.ToolResult
@@ -189,19 +190,43 @@ type laneKey struct{}
 // held reports whether this lane is paused; while paused it waits here between
 // steps, and stops as soon as its context is cancelled.
 func (l *bgLane) held(ctx context.Context) bool {
+	resting := false
 	for {
 		l.mu.Lock()
-		paused := l.paused
-		l.resting = paused
-		l.mu.Unlock()
-		if !paused {
+		if !l.paused {
+			if resting {
+				l.rests--
+			}
+			l.mu.Unlock()
 			return false
 		}
+		if !resting {
+			resting = true
+			l.rests++
+		}
+		l.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return true
 		case <-time.After(30 * time.Millisecond):
 		}
+	}
+}
+
+// building says how many Coders work in this lane, and builtOne that one ended.
+func (l *bgLane) building(coders int) {
+	if l != nil {
+		l.mu.Lock()
+		l.coders = coders
+		l.mu.Unlock()
+	}
+}
+
+func (l *bgLane) builtOne() {
+	if l != nil {
+		l.mu.Lock()
+		l.coders--
+		l.mu.Unlock()
 	}
 }
 
@@ -408,7 +433,7 @@ func (l *bgLane) pause() {
 
 func (l *bgLane) resume() {
 	l.mu.Lock()
-	l.paused, l.resting = false, false
+	l.paused = false
 	l.mu.Unlock()
 }
 
@@ -482,7 +507,7 @@ func (m *model) oneWriter(ctx context.Context, call provider.ToolCall) error {
 	}
 	for _, l := range m.lanesActive() {
 		l.mu.Lock()
-		working := l.label == "Coder" && !l.resting
+		working := l.label == "Coder" && !(l.paused && l.rests > 0 && l.rests >= l.coders)
 		l.mu.Unlock()
 		if working {
 			return fmt.Errorf("the Coder is changing the project's files (%s, task %s), so nothing was run: only one side changes them at a time. Read with your other tools meanwhile, wait for its report with wait_lane, or pause_lane first; a pause counts once its current step has ended", l.id, l.task)

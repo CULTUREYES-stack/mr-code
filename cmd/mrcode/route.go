@@ -37,6 +37,16 @@ func (m *model) loadRoute() {
 	}
 }
 
+// routeName is the choice in the owner's words.
+func routeName() string {
+	for _, r := range routes {
+		if r.by == openai.CurrentRoute() {
+			return r.name
+		}
+	}
+	return routes[0].name
+}
+
 // setRoute keeps the choice for this project and uses it from the next request.
 func (m *model) setRoute(name string) string {
 	at := slices.IndexFunc(routes, func(r struct{ name, by, detail string }) bool { return r.name == name })

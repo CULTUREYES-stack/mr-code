@@ -674,6 +674,8 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					lanes := make([]lane, len(ids))
 					prefixes := make([]string, len(ids))
 					var wg sync.WaitGroup
+					own, _ := ctx.Value(laneKey{}).(*bgLane)
+					own.building(len(ids))
 					for i, h := range args.Handoffs {
 						task, _ := plan.Task(h.ID)
 						handoffs++
@@ -683,6 +685,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 						wg.Add(1)
 						go func(i int, task spec.Task, instructions string) {
 							defer wg.Done()
+							defer own.builtOne()
 							lanes[i] = runCoder(ctx, task, instructions, coderID, m.taskBrief(plan, board, task), prefixes[i], &step)
 							if lanes[i].err != nil {
 								stop() // the owner's stop or no ends every Coder

@@ -249,7 +249,7 @@ func (m *model) approveData(plan spec.Spec, body string) error {
 
 // dataHeld stops the work when the approved data changed and the owner does not
 // let it go on. whole reads every file again, whatever its date says.
-func (m *model) dataHeld(ctx context.Context, plan spec.Spec, whole bool) error {
+func (m *model) dataHeld(ctx context.Context, plan spec.Spec, whole bool, again ...bool) error {
 	dataMu.Lock()
 	defer dataMu.Unlock()
 	path := m.approvedDataPath(plan.ID)
@@ -283,7 +283,7 @@ func (m *model) dataHeld(ctx context.Context, plan spec.Spec, whole bool) error 
 	}
 	changes := dataChanges(approved.Files, now)
 	if len(changes) == 0 {
-		if whole {
+		if whole && len(again) == 0 {
 			m.say("Approved data: " + approved.size() + ", the same as you approved.")
 		}
 		if maps.Equal(approved.Files, now) {
