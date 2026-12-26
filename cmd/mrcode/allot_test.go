@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -199,8 +200,6 @@ func TestTheAllotmentIsShownAndKeptWithThePlan(t *testing.T) {
 func TestTasksAtOnceFollowTheChangeAndTheOwner(t *testing.T) {
 	defer func(n int) { parallelTasks = n }(parallelTasks)
 	ownSettings(t)
-	defer delete(chosen, "parallel_tasks")
-	delete(chosen, "parallel_tasks")
 	weak := "the Coder"
 	for _, tc := range []struct {
 		set    int
@@ -346,6 +345,7 @@ func TestAnUnchangedChangeKeepsTheInstructions(t *testing.T) {
 // What the card says of the team is what Main is told, line for line, also
 // when Main's own model builds.
 func TestTheCardSaysWhatMainIsTold(t *testing.T) {
+	ownSettings(t)
 	for _, coder := range []string{"coder", ""} {
 		m, _ := workerModel(t, workerBlueprint)
 		m.seen, m.modelName, m.coderModel = ownRecords(t), "main", coder
@@ -364,7 +364,7 @@ func TestTheCardSaysWhatMainIsTold(t *testing.T) {
 // The whole way with the real program: the plan it proposes, the owner's
 // approval, and the level then sent, taken from the list the provider gives.
 func TestAnUnwatchedRunFollowsTheApprovedChange(t *testing.T) {
-	for _, tc := range []struct{ file, owner, want string }{{"a.txt", "", "low"}, {"a.txt", "medium", "medium"}, {"b.txt", "", ""}} {
+	for _, tc := range []struct{ file, owner, want string }{{"a.txt", "", "low"}, {"a.txt", "medium", "medium"}, {"a.txt", "own", ""}, {"b.txt", "", ""}} {
 		ownSettings(t)
 		m, root := projectWithPlan(t, "")
 		writeFiles(t, root, "a.txt")
@@ -423,5 +423,37 @@ func TestAnUnwatchedRunFollowsTheApprovedChange(t *testing.T) {
 			t.Errorf("%+v: the work was asked for %q: %+v", tc, work, out)
 		}
 		mu.Unlock()
+	}
+}
+
+// Handing over several tasks at once is offered only when more than one may
+// be built at once, and says how many.
+func TestSeveralTasksAreOfferedOnlyWhenAllowed(t *testing.T) {
+	ownSettings(t)
+	defer func(was int) { parallelTasks = was }(parallelTasks)
+	for _, most := range []int{0, 2, 3} {
+		parallelTasks = most
+		m, _ := workerModel(t, workerBlueprint)
+		m.coderModel = "coder"
+		tools, err := agent.NewToolRegistry(m.project.Tools()...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.reviewTools = tools
+		var offered string
+		work := agent.Agent{Model: "main", Tools: tools, PlanID: m.readSpec().ID, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+			for _, tool := range request.Tools {
+				if tool.Name == "delegate_tasks" {
+					offered = tool.Description
+				}
+			}
+			return &scriptStream{events: says("Done.")}, nil
+		})}
+		if _, err := m.runOrchestra(context.Background(), &work, nil, "go", nil); err != nil {
+			t.Fatal(err)
+		}
+		if most < 2 && offered != "" || most > 1 && !strings.Contains(offered, strconv.Itoa(most)) {
+			t.Errorf("%d at once: offered %q", most, offered)
+		}
 	}
 }

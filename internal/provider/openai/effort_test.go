@@ -25,6 +25,8 @@ func TestEffortIsSentInEachProvidersOwnWay(t *testing.T) {
 		{"", "low", Responses, "reasoning", "low"},
 		{"", "low", Messages, "output_config", "low"},
 		{"", "low", Converse, "outputConfig", "low"},
+		{"", "low", "openrouter", "reasoning", "low"},
+		{"high", "low", "openrouter", "reasoning", "high"},
 		{OwnEffort, "low", "", "", ""},
 		{"", "", "", "", ""},
 	} {
@@ -37,7 +39,11 @@ func TestEffortIsSentInEachProvidersOwnWay(t *testing.T) {
 			body <- decoded
 			w.WriteHeader(500)
 		}))
-		client, err := New(Config{BaseURL: server.URL, APIKey: "k", Model: "m", Protocol: tc.protocol})
+		cfg := Config{BaseURL: server.URL, APIKey: "k", Model: "m", Protocol: tc.protocol}
+		if tc.protocol == "openrouter" { // known by its address
+			cfg = Config{BaseURL: "https://openrouter.ai/api/v1", Model: "m", Client: &http.Client{Transport: providerFixtureTransport{server.URL, server.Client().Transport}}}
+		}
+		client, err := New(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}

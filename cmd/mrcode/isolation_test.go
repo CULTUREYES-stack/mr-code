@@ -92,4 +92,6 @@ func TestMain(m *testing.M) {
 // project never reach another test.
 func ownSettings(t *testing.T) {
 	useHome(t.Setenv, t.TempDir())
+	clear(chosen)
+	t.Cleanup(func() { clear(chosen) })
 }
