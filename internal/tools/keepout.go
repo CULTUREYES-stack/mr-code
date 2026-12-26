@@ -93,5 +93,5 @@ func keptOutWords(output string, files []string) string {
 	if !named {
 		return ""
 	}
-	return "A Coder holds " + strings.Join(files, ", ") + " until its task ends. Reading is fine.\nSomething there must change: tell Main or that Coder."
+	return "A Coder holds " + strings.Join(files, ", ") + " until its task ends. Reading is fine.\nSomething there must change: tell Main."
 }

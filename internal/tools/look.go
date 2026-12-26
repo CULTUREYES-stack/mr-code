@@ -96,6 +96,10 @@ func (p *Project) look(ctx context.Context, raw json.RawMessage) (agent.ToolResu
 	if browser == "" {
 		return refuse("Not seen: there is no Chrome, Chromium, Edge or Brave on this computer, and Mr. Code looks through one of them. Tell the owner that nobody has seen the app on a screen.")
 	}
+	a.Address = strings.TrimSpace(a.Address)
+	if host, _, _ := strings.Cut(strings.SplitN(a.Address, "/", 2)[0], ":"); !strings.Contains(a.Address, "://") && onThisComputer(host) {
+		a.Address = "http://" + a.Address
+	}
 	address, where := a.Address, ""
 	if target, err := url.Parse(a.Address); err == nil && (target.Scheme == "http" || target.Scheme == "https") {
 		if !onThisComputer(target.Hostname()) || target.User != nil {

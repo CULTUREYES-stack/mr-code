@@ -338,10 +338,13 @@ func (p *Project) shellOutput(ctx context.Context, b json.RawMessage) (agent.Too
 	}
 	if a.ID == 0 {
 		var lines []string
+		if a.Input != nil {
+			lines = append(lines, "Nothing was typed: give the id of the command it is for.")
+		}
 		for _, v := range p.Shells() {
 			lines = append(lines, fmt.Sprintf("Shell %d · %s · %s", v.ID, v.Ending(), v.Command))
 		}
-		if len(lines) == 0 {
+		if len(p.Shells()) == 0 {
 			return agent.ToolResult{Content: "No command runs in the background."}, nil
 		}
 		return agent.ToolResult{Content: strings.Join(lines, "\n")}, nil
@@ -442,7 +445,7 @@ func (p *Project) stopShell(_ context.Context, b json.RawMessage) (agent.ToolRes
 		return agent.ToolResult{}, err
 	}
 	if !p.StopShell(a.ID) {
-		return agent.ToolResult{Content: fmt.Sprintf("There is no shell %d.", a.ID), IsError: true}, nil
+		return agent.ToolResult{Content: fmt.Sprintf("There is no shell %d. shell_output without id lists them.", a.ID), IsError: true}, nil
 	}
 	return agent.ToolResult{Content: fmt.Sprintf("Shell %d is stopped.", a.ID)}, nil
 }

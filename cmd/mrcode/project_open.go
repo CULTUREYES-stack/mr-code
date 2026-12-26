@@ -28,6 +28,9 @@ import (
 // folder, a folder that holds it, or the top of the disk.
 func homeRoot(root string) bool { return tools.LaunchFolder(root) }
 
+// noFolderYet refuses what belongs to a project while none is open.
+const noFolderYet = "no project is open. Open the folder the work will be made in with open_project first"
+
 const launchNote = "No project is open yet. This is the owner's home folder, only a launch place: nothing is planned, changed or proven here." +
 	"\n- Find the folder the owner means. list_files lists one level and marks projects; search_files needs a folder in path here." +
 	"\n- A folder to read or learn from is read from here, by its path." +

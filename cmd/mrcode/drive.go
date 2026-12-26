@@ -101,6 +101,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	var ending *bgLane
 	endNote := ""
 	users, usersFor := "", ""
+	justRan := "" // the task whose check the same note already reports
 	heard := newOwnerHeard()
 	dataRead := false
 	work.Part = func() string { return task.ID }
@@ -169,9 +170,10 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				}
 				report += users
 			}
-			if run, why := m.lastFailure(plan.ID, task); why != "" && run.Status != reopenedStatus {
-				report += "Its last check did not pass. It said: " + why + "\n"
+			if run, why := m.lastFailure(plan.ID, task); why != "" && run.Status != reopenedStatus && justRan != task.ID {
+				report += "Its last check did not prove it. It said: " + why + "\n"
 			}
+			justRan = ""
 			if reopened {
 				report += "This task passed before and broke. Its upstream and downstream tasks' files may be changed to mend it.\n"
 			}
@@ -196,7 +198,6 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if m.coderModel != "" {
 				report += "- The Coder builds it: delegate_task.\n"
 			}
-			report += "- Already done: say so, and the check runs.\n" + wrongPlan + m.wrongDesign() + "- A short choice for the owner: ask_owner. Anything else only they can decide, two of their wishes that cannot both hold included: begin your reply with NEEDS_OWNER: and the question.\n"
 			if still, err := stillOutside(ctx, nil); err != nil {
 				return report, true, err
 			} else if len(still) > 0 {
@@ -280,7 +281,11 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				}
 				if !opened {
 					keptOut[no] = true
-					return fmt.Errorf("task %s cannot edit %s: it is not in the task's files. It stays closed for this task: finish with the task's own files. The work cannot do without it: a Coder reports NEEDS_MAIN: and the file; Main revises the plan", task.ID, path)
+					wayIn := "propose_plan, with the file added"
+					if own, _ := ctx.Value(coderRunKey{}).(bool); own {
+						wayIn = "end with NEEDS_MAIN: and the file"
+					}
+					return fmt.Errorf("task %s cannot edit %s: it is not in the task's files. It stays closed for this task: finish with the task's own files. The work cannot do without it: %s", task.ID, path, wayIn)
 				}
 				if _, err := refresh(ctx); err != nil {
 					return err
@@ -467,6 +472,12 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			return fmt.Sprintf("Task %s's own check passes. The final proof opened it again for what it found, and nothing has changed since: mend that first.", task.ID), false, nil
 		}
 		if ran && strings.TrimSpace(last.Command) == task.Check && last.Status != "passed" && last.Workspace != "" && last.Workspace == m.project.Workspace(ctx) {
+			if work.Tools != nil && work.Tools.Lookup(causeTool) != nil {
+				// Nothing can change until the cause is named, so that is the step.
+				if due, err := m.causeDue(plan, []string{task.ID}, began); err != nil || due != "" {
+					return due, false, err
+				}
+			}
 			return fmt.Sprintf("Task %s's check already failed on these same files; it runs again once something changes.", task.ID), false, nil
 		}
 		plan, task, reopened, passed := plan, task, reopened, false
@@ -487,6 +498,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if last, ran, _ := m.lastCheck(plan.ID, task.ID); ran && last.Status == unprovenStatus {
 				verdict = "it does not prove the task yet"
 			}
+			justRan = task.ID
 			return fmt.Sprintf("Mr. Code ran task %s's check: %s.\n%s", task.ID, verdict, tail(output, checkOutputKB<<10)), nil
 		})
 		if !ended {
@@ -525,7 +537,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			return ""
 		}
 		reminded++
-		return "Not taken as the closing report yet: " + gap + ". Use try_to_break, or send the plan that mends what broke; then report."
+		return "Not taken as the closing report yet: " + strings.TrimSuffix(gap, ". "+m.goesOnWith()+" goes on from there") + ". Use try_to_break, or send the plan that mends what broke; then report."
 	}
 	work.RecordExecution = func(run provider.Execution) error {
 		if !work.Drive || task.ID == "" || run.Task != task.ID || strings.TrimSpace(run.Command) != task.Check {
@@ -880,6 +892,9 @@ func (m *model) assessCheck(ctx context.Context, plan spec.Spec, task spec.Task,
 	if reason != "" {
 		run.Status = status
 		result.IsError = true
+		if own, _ := ctx.Value(coderRunKey{}).(bool); own {
+			reason = forTheCoder.Replace(reason)
+		}
 		result.Content += "\n" + reason
 	} else {
 		run.ProofVersion = currentProofVersion
@@ -1221,7 +1236,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		"\n- The plan closes when tries were made on these files and every one held." +
 		"\n\nUse it as the owner will" +
 		"\n- A screen: look_at_app. Walk the design's live test as a user, at the size they will use." +
-		"\n- Proven is live, the way a person gets it." +
+		"\n- See it live, the way a person gets it." +
 		"\n\nSomething is missing, broken or different" +
 		"\n- Measure by the owner's words and the approved plan, its exact words and texts included." +
 		"\n- One plan mends all of it, however small (propose_plan), each task with its check. It is mended, not reported." +

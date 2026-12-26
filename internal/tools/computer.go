@@ -75,7 +75,7 @@ func (s screenStep) String() string {
 func (p *Project) computerTool() agent.Tool {
 	words := func(text string) map[string]any { return map[string]any{"type": "string", "description": text} }
 	at := func(text string) map[string]any { return map[string]any{"type": "number", "description": text} }
-	return tool("computer", "Use this computer's screen and its apps, with the mouse and keyboard. No steps: only look.\n- Name a button or field in on, or point with x and y in the last picture.\n- For what needs an app's window. Files, commands and websites have their own tools.\n- Terminal windows, passwords and the system's own permission questions are the owner's.\n- Ask in words before a step that sends, pays, publishes or deletes.", map[string]any{
+	return tool("computer", "Use this computer's screen and its apps, with the mouse and keyboard. No steps: only look.\n- Name a button or field in on, or point with x and y in the last picture.\n- For what needs an app's window. Files, commands and websites have their own tools.\n- Terminal windows, passwords and the system's own permission questions are the owner's.\n- A step that sends, pays, publishes or deletes needs the owner's yes in words first. No way to ask here: leave it and say so.", map[string]any{
 		"type": "object", "additionalProperties": false,
 		"properties": map[string]any{
 			"screen": map[string]any{"type": "integer", "minimum": 1, "description": "Which screen to look at when there are more: 1 is the main one. Empty keeps the last one"},
@@ -147,7 +147,7 @@ func (p *Project) computer(ctx context.Context, raw json.RawMessage) (agent.Tool
 			return err
 		}
 		if p.kept(program) {
-			return fmt.Errorf("the owner keeps %s from you; do without it, or tell them why it is needed", program)
+			return fmt.Errorf("the owner keeps %s from you; go on without it, or say why it is needed", program)
 		}
 		return nil
 	}
@@ -382,7 +382,7 @@ func (s screenStep) problem(seen bool) string {
 			return "wait needs the seconds in text, up to 60."
 		}
 	default:
-		return fmt.Sprintf("there is no step %q.", s.Do)
+		return fmt.Sprintf("there is no step %q. The steps: open, click, double_click, right_click, move, drag, type, press, scroll, wait.", s.Do)
 	}
 	if (s.ToX != nil || s.ToY != nil) && s.Do != "drag" {
 		return "to_x and to_y belong to drag."
@@ -428,7 +428,7 @@ func offLimits(program string, host bool) error {
 	case host || terminalName(program):
 		return fmt.Errorf("%s is where the owner types and answers you; that window is theirs. Bring another app to the front with open", program)
 	case oneOf(program, systemAsks):
-		return fmt.Errorf("%s is the system asking the owner for a password or a permission; ask them to answer it", program)
+		return fmt.Errorf("%s is the system asking the owner for a password or a permission; only they answer it. Say that it waits for them", program)
 	}
 	return nil
 }

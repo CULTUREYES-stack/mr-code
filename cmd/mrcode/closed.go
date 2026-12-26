@@ -48,6 +48,8 @@ func (m *model) whyClosed(name string, working bool) string {
 		return name + " is for the talk with the owner, not for the work on the plan."
 	case name == "start_work":
 		return "The work starts when the owner asks for it."
+	case changeTools[name] && !m.launch && !m.guided:
+		return name + " is closed while a plan is drafted. It opens with the work on an approved plan."
 	case m.launch && changeTools[name]:
 		return "No project is open.\n- open_project opens the one this belongs in."
 	case m.guided && changeTools[name]:

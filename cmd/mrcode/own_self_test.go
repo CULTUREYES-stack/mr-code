@@ -227,7 +227,7 @@ func TestAnAdvisorKnowsItsLimits(t *testing.T) {
 		return sayStep("Fine.")
 	})}
 	m.consult(context.Background(), main, "advisor", []string{"judge"}, "Is it right?", "x", false, nil, func(string, string, string, string) {})
-	if !strings.Contains(seen, "Your tools, all there are: read_file, search_files.") || !strings.Contains(seen, "change nothing") {
+	if !strings.Contains(seen, "Your tools: read_file, search_files.") || !strings.Contains(seen, "change nothing") {
 		t.Fatalf("not told its limits:\n%.900s", seen)
 	}
 	if strings.Contains(seen, "use_skill search finds") {
@@ -260,5 +260,27 @@ func TestSkillsAreShownBySubject(t *testing.T) {
 	at := slices.Index(heads, ownSource)
 	if at < 0 || len(heads) < at+len(want) || !slices.Equal(heads[at:at+len(want)], want) {
 		t.Fatalf("shown: %v", heads)
+	}
+}
+
+// The Coder and the advisors hear who leads them, in one account of
+// themselves, and get no duty or verdict that is Main's.
+func TestTheTeamHearsItsOwnWords(t *testing.T) {
+	said := forTheTeam.Replace("rules" + ownerOrders + sayFirst + "\n- " + toOwner + rulesInPlan)
+	for _, not := range []string{"Only the owner gives orders", "Before a group", "goes to the owner", "With each plan"} {
+		if strings.Contains(said, not) {
+			t.Errorf("%q reached the team: %s", not, said)
+		}
+	}
+	m := testModel()
+	once := m.asRole("start"+m.aboutMrCode()+"\n\nRules\n- one", "- You talk.", nil)
+	twice := m.asRole(once, "- You advise.", nil)
+	if strings.Count(twice, "Who you are") != 1 || strings.Contains(twice, "You talk") || !strings.Contains(twice, "Rules\n- one") {
+		t.Errorf("one account of itself: %s", twice)
+	}
+	for _, verdict := range []string{checkCannotTell, checkTooWeak, askFirst, onlyOwnerSettles} {
+		if got := forTheCoder.Replace("x" + verdict); strings.Contains(got, "NEEDS_OWNER") || strings.Contains(got, "send the plan again") || strings.Contains(got, "Ask the owner") {
+			t.Errorf("Main's verdict reached the Coder: %s", got)
+		}
 	}
 }

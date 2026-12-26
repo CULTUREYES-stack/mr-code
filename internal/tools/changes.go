@@ -215,12 +215,26 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		count := 0
 		if before.Exists {
 			count = strings.Count(string(before.Contents), *args.Old)
+			// A file with Windows line ends is read without them, so the
+			// passage comes back without them too.
+			if count == 0 && bytes.Contains(before.Contents, []byte("\r\n")) {
+				windows := func(text string) *string {
+					text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n")
+					return &text
+				}
+				args.Old, args.New = windows(*args.Old), windows(*args.New)
+				count = strings.Count(string(before.Contents), *args.Old)
+			}
 		}
 		switch {
 		case args.All && count > 0:
 			after.Contents = []byte(strings.ReplaceAll(string(before.Contents), *args.Old, *args.New))
-		case count != 1:
-			return agent.ToolResult{}, fmt.Errorf("old text must match exactly once (it matches %d times); read the current file and choose a unique passage, or set all true to replace every one", count)
+		case !before.Exists:
+			return agent.ToolResult{}, fmt.Errorf("there is no file %s; write_file makes a new one", args.Path)
+		case count == 0:
+			return agent.ToolResult{}, errors.New("the old text is not in the file as it is now; read it again and send the passage as it stands")
+		case count > 1:
+			return agent.ToolResult{}, fmt.Errorf("old text must match exactly once (it matches %d times); choose a longer passage, or set all true to replace every one", count)
 		default:
 			after.Contents = []byte(strings.Replace(string(before.Contents), *args.Old, *args.New, 1))
 		}

@@ -216,6 +216,9 @@ func TestASearchTakesAnyStyle(t *testing.T) {
 		`{"query":"showTour("}`:                                       "app.js:1:",
 		`{"query":"UI_LANGS|invalid_language"}`:                       "server.mjs:1:",
 		`{"query":"(?=show)Tour","pattern":true}`:                     "Look-ahead, look-behind and back-references are not taken",
+		`{"query":"alpha\\|showTour"}`:                                "app.js:1:",
+		`{"query":"/showtour/i","pattern":true}`:                      "app.js:1:",
+		`{"query":"\\<showTour\\>","pattern":true}`:                   "app.js:1:",
 		`{"query":"nowhere|absent"}`:                                  "No matches",
 		`{"pattern":false,"path":"public/app.js"}`:                    "function showTour",
 		`{"path":"public"}`:                                           "app.js",
@@ -225,5 +228,80 @@ func TestASearchTakesAnyStyle(t *testing.T) {
 		if err != nil || got.IsError || !strings.Contains(got.Content, want) {
 			t.Errorf("%s: %v %+v", args, err, got)
 		}
+	}
+}
+
+// A file filter means what a person reads in it, wherever it is written.
+func TestFileFiltersInEveryStyle(t *testing.T) {
+	p := &Project{Root: "/work/app"}
+	names := []string{"a.ts", "src/b.ts", "src/deep/c.go", "app/[id]/page.tsx", "README.md"}
+	for filter, want := range map[string]string{
+		"*.ts": "a.ts src/b.ts", "*.{ts,go}": "a.ts src/b.ts src/deep/c.go", "*.ts,*.md": "a.ts src/b.ts README.md",
+		"./src/**/*.ts": "src/b.ts", "src/": "src/b.ts src/deep/c.go", "src": "src/b.ts src/deep/c.go",
+		"/work/app/src/*.ts": "src/b.ts", "app/[id]/page.tsx": "app/[id]/page.tsx", "src/{b.ts,deep/*.{go,rs}}": "src/b.ts src/deep/c.go", "*.py": "",
+	} {
+		like, got := p.filesLike(filter), []string{}
+		for _, name := range names {
+			if like(name) {
+				got = append(got, name)
+			}
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%s: %q, want %q", filter, got, want)
+		}
+	}
+	if got := splitWords(`--format="%h %s" -n 1 -m ''`); strings.Join(got, "|") != "--format=%h %s|-n|1|-m|" {
+		t.Errorf("words: %q", got)
+	}
+}
+
+func TestAWindowsFileIsEditedAcrossLines(t *testing.T) {
+	root := t.TempDir()
+	name := filepath.Join(root, "a.txt")
+	_ = os.WriteFile(name, []byte("one\r\ntwo\r\nthree\r\n"), 0o600)
+	p, err := NewProject(root, func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.edit(t.Context(), json.RawMessage(`{"path":"a.txt","old":"one\ntwo","new":"1\n2"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(name); string(got) != "1\r\n2\r\nthree\r\n" {
+		t.Fatalf("%q", got)
+	}
+	if got, err := p.read(t.Context(), json.RawMessage(`{"path":"."}`)); err != nil || !strings.Contains(got.Content, "a.txt") {
+		t.Fatalf("a folder is listed: %v %+v", err, got)
+	}
+}
+
+// Words that are not there stay not there: a line is never given as if it
+// held them.
+func TestAMissStaysAMiss(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.js"), []byte("const domain = 1\ntotal = x\ni = 1\nprice\n\nsmile 😀\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewProject(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search := func(query string, pattern bool) string {
+		raw, _ := json.Marshal(map[string]any{"query": query, "pattern": pattern})
+		got, err := p.search(t.Context(), raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Content
+	}
+	for _, query := range []string{"main()", "i += 1", "total += x", "price*", "a || b", "zzz||", "prices?|$"} {
+		if got := search(query, false); !strings.HasPrefix(got, "No matches") {
+			t.Errorf("%s: %s", query, got)
+		}
+	}
+	if got := search("nothing|total", false); !strings.HasPrefix(got, "[The exact words are nowhere.") || !strings.Contains(got, "a.js:2:") {
+		t.Errorf("said plainly: %s", got)
+	}
+	if got := search(`\uD83D\uDE00`, true); !strings.Contains(got, "a.js:6:") {
+		t.Errorf("a sign in two halves: %s", got)
 	}
 }

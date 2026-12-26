@@ -423,7 +423,7 @@ func (m *model) skillTool() agent.Tool {
 			if a.Name == "" {
 				found := rankThings(m.ownThings(paths), a.Search)
 				if len(found) == 0 {
-					return agent.ToolResult{Content: "Nothing you have matches " + a.Search + ". Try other English words for the same thing, or mcp_servers list for a server to connect."}, nil
+					return agent.ToolResult{Content: "Nothing you have matches " + a.Search + ". Try other English words for the same thing, or a server Main can connect (mcp_servers list)."}, nil
 				}
 				return agent.ToolResult{Content: foundText(found, 8)}, nil
 			}

@@ -138,6 +138,11 @@ func (m *model) beginNote() string {
 
 // beginRule tells the model where the start stands and what comes next.
 func (m *model) beginRule() string {
+	shape := "in this shape:\n" + studyShape
+	if m.beginText("study.before.md") != "" {
+		// One was written here before; the names of its parts are enough.
+		shape = "with its parts: " + strings.Join(beginParts["study"].sections, ", ") + "."
+	}
 	stage := m.beginStage()
 	if stage == "" {
 		if m.launch {
@@ -162,9 +167,9 @@ func (m *model) beginRule() string {
 			"\n- judge_change says what to find out. What would cost most if wrong comes first." +
 			"\n- See it for yourself: read it, try_in_copy, open the page." +
 			"\n- Say what you found and what is still open. Talk as often as it takes." +
-			"\n- Next: propose_study, once the owner is satisfied, in this shape:\n" + studyShape
+			"\n- Next: propose_study, once the owner is satisfied, " + shape
 	} else {
-		rule += "\n\nThe map and design, with the owner\n- The study is approved."
+		rule += "\n\nThe map and design, with the owner"
 		if visualKind(m.projectKind()) {
 			rule += "\n- People meet screens here: the skill " + appDesign + ", and the owner's own design skills. Theirs win."
 		}
@@ -179,7 +184,7 @@ func (m *model) beginRule() string {
 // only smaller and aimed at one thing.
 const fixWay = "\n\nWhen it goes straight to a short plan" +
 	"\n- The plan names the cause and its files." +
-	"\n- Next: propose_plan with \"straight\", each task touching only those files." + shortStudy +
+	"\n- Then propose_plan with \"straight\", each task touching only those files." + shortStudy +
 	"\n- The check shows the fault is gone, and the project's own tests still pass." +
 	"\n- When a person meets it, the last task walks only the part it changed."
 
@@ -210,7 +215,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 					return refuse("send it whole as {\"text\": \"...\"}")
 				}
 				if m.launch {
-					return refuse("no project is open. Open the folder the work will be made in with open_project first")
+					return refuse(noFolderYet)
 				}
 				text := strings.TrimSpace(args.Text)
 				if kind == "study" {
@@ -271,6 +276,9 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string"},"why":{"type":"string","description":"One sentence naming the facts it rests on"}},"required":["kind"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			if m.launch {
+				return agent.ToolResult{Content: "The kind was not saved: " + noFolderYet, IsError: true}, nil
+			}
 			var args struct{ Kind, Why string }
 			if err := json.Unmarshal(raw, &args); err != nil || !validKind(strings.TrimSpace(args.Kind)) {
 				return agent.ToolResult{Content: "The kind was not saved. Give one of: " + strings.Join(projectKinds, ", "), IsError: true}, nil

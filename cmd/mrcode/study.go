@@ -43,7 +43,7 @@ const studyShape = "# Short name\n" +
 
 // shortStudy is the same study inside the plan of a change that has no study
 // of its own.
-const shortStudy = "\n- A plan without an approved study begins with \"## Study\": the seven, one short line each as \"- **What you want:** ...\", and one for each thing it must find out."
+const shortStudy = "\n- A plan without an approved study begins with \"## Study\": its seven headings, one short line each as \"- **What you want:** ...\", and one for each thing it must find out."
 
 // studyNeed is one thing a study must find out. A sourced one names the
 // command, file or address it came from.

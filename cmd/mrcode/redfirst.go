@@ -254,8 +254,24 @@ func (m *model) workMissing(ctx context.Context, plan spec.Spec, task spec.Task)
 		}
 		return m.passesWithoutWork(ctx, plan, task, start.Kept, work, joined...)
 	}
-	return fmt.Sprintf("Task %s is not proven: its check passed, and none of its own files (%s) changed.\n- Build it.\n- The check cannot tell: send the plan again with only this check corrected.\n- No file needs a change: begin your reply with NEEDS_OWNER: and why.", task.ID, strings.Join(task.Touches, ", "))
+	return fmt.Sprintf("Task %s is not proven: its check passed, and none of its own files (%s) changed.\n- Build it."+checkCannotTell, task.ID, strings.Join(task.Touches, ", "))
 }
+
+// What Main does about a check that proves nothing.
+const (
+	checkCannotTell = "\n- The check cannot tell: send the plan again with only this check corrected.\n- No file needs a change: begin your reply with NEEDS_OWNER: and why."
+	checkTooWeak    = "\n- Send the plan again with only this check corrected, so it fails without the work.\n- Nothing can tell the difference: begin your reply with NEEDS_OWNER: and why."
+	askFirst        = "Ask the owner before relying on this check."
+)
+
+// forTheCoder is the same verdict for a Coder, who has no plan to send and no
+// owner to ask.
+var forTheCoder = strings.NewReplacer(
+	checkCannotTell, "\n- The check cannot tell, or no file needs a change: end with NEEDS_MAIN: and why.",
+	checkTooWeak, "\n- The check is too weak, not the work: end with NEEDS_MAIN: and this reason.",
+	askFirst, "Tell Main.",
+	onlyOwnerSettles, " Nothing here proves it, and nothing says it is wrong. Do not work around it: end with NEEDS_MAIN: and what would let it be seen.",
+)
 
 // withoutWork is what a task's check said in a copy without the task's work.
 type withoutWork struct {
@@ -279,7 +295,7 @@ func (m *model) passesWithoutWork(ctx context.Context, plan spec.Spec, task spec
 	}
 	missing := "Task " + task.ID + " is unverified: "
 	if kept == "" {
-		return missing + "no baseline was saved for comparison. Ask the owner before relying on this check."
+		return missing + "no baseline was saved for comparison. " + askFirst
 	}
 	told := m.withoutWorkPath(plan.ID, task.ID)
 	now := withoutWork{Workspace: m.project.Workspace(ctx), Check: task.Check, Baseline: kept, Joined: joined}
@@ -316,5 +332,5 @@ func (m *model) passesWithoutWork(ctx context.Context, plan spec.Spec, task spec
 	if !now.Passes {
 		return ""
 	}
-	return fmt.Sprintf("Task %s is not proven: its check passes without its work too (%s).\n- Send the plan again with only this check corrected, so it fails without the work.\n- Nothing can tell the difference: begin your reply with NEEDS_OWNER: and why.", task.ID, strings.Join(work, ", "))
+	return fmt.Sprintf("Task %s is not proven: its check passes without its work too (%s)."+checkTooWeak, task.ID, strings.Join(work, ", "))
 }

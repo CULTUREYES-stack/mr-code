@@ -80,7 +80,15 @@ func (a *Agent) serverCall(call provider.ToolCall) (provider.ToolCall, error) {
 	if err := json.Unmarshal(call.Arguments, &args); err != nil {
 		return call, err
 	}
-	if a.Connected == nil || !slices.ContainsFunc(a.Connected(), func(t Tool) bool { return t.Spec().Name == args.Name }) {
+	var found Tool
+	if a.Connected != nil {
+		for _, tool := range a.Connected() {
+			if tool.Spec().Name == args.Name {
+				found = tool
+			}
+		}
+	}
+	if found == nil {
 		return call, fmt.Errorf("no connected server has %q\n- %s finds the names", args.Name, findServerTools)
 	}
 	// Some models write the object as text.
@@ -91,7 +99,7 @@ func (a *Agent) serverCall(call provider.ToolCall) (provider.ToolCall, error) {
 	if len(args.Arguments) == 0 || string(args.Arguments) == "null" {
 		args.Arguments = json.RawMessage(`{}`)
 	}
-	call.Name, call.Arguments = args.Name, args.Arguments
+	call.Name, call.Arguments = args.Name, asDeclared(found.Spec(), args.Arguments)
 	return call, nil
 }
 

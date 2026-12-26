@@ -56,7 +56,7 @@ func logEvent(kind, details string, err error) {
 // failedRead is the reason a read or a search failed, for the log. What a
 // command printed stays out of it.
 func failedRead(name string, r agent.ToolResult) error {
-	if !readTools[name] {
+	if !readTools[name] || name == "shell_output" {
 		return nil
 	}
 	return errors.New(cutWords(firstLineOf(r.Content)))

@@ -174,7 +174,7 @@ func (m *model) taskBrief(plan spec.Spec, board taskBoard, task spec.Task) strin
 		b.WriteString("It passed before and broke. The files of the tasks before and after it may be changed to mend it.\n")
 	}
 	if run, _, _ := m.lastCheck(plan.ID, task.ID); run.Said != "" && run.Status != "passed" {
-		b.WriteString("Its last check did not pass. The end of what it printed:\n" + run.Said + "\n")
+		b.WriteString("Its last check did not pass. The end of what it printed:\n" + forTheCoder.Replace(run.Said) + "\n")
 	}
 	b.WriteString(m.learnedFor(task.Touches, false))
 	return b.String()

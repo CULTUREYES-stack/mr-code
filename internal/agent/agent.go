@@ -804,12 +804,15 @@ func (a *Agent) recoverWork(owner, problem string, lastProblem *string, recovery
 		*lastProblem, *recoveryAttempt = problem, 0
 	}
 	*recoveryAttempt++
+	if *recoveryAttempt == 1 && !a.Drive {
+		return "\n\n" + problem
+	}
 	if *recoveryAttempt == 1 {
-		return fmt.Sprintf("\n\nNot done yet: %s\n- Mend that, from what the tools really printed. What is recorded stays.%s", problem, a.whenStuck())
+		return fmt.Sprintf("\n\nNot done yet: %s\n- Mend that, from the output above.%s", problem, a.whenStuck())
 	}
 	// The same gap again: say so, and ask for a different step rather than
 	// repeating the first correction word for word.
-	return fmt.Sprintf("\n\nTry %d. The same is still open after %d tries: %s\n- Read the latest output again, and take a different step.%s", *recoveryAttempt, *recoveryAttempt-1, problem, a.whenStuck())
+	return fmt.Sprintf("\n\nTry %d. Still open: %s\n- Read the latest output again, and take a different step.%s", *recoveryAttempt, problem, a.whenStuck())
 }
 
 // whenStuck is who hears that a step cannot be mended here: only the model
@@ -1385,7 +1388,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				correctionNote = "Your reply was cut off at your output limit. Continue exactly where it stopped, without repeating what you already wrote."
 			} else {
 				messages = withRejected(messages, text)
-				correctionNote = a.recoverWork("The reply was cut off at the model's output limit; asking for a shorter step.", "The provider cut off the response at its output limit. Send a single short tool call or a brief owner question.", &lastProblem, &recoveryAttempt)
+				correctionNote = a.recoverWork("The reply was cut off at the model's output limit; asking for a shorter step.", "The provider cut off the response at its output limit. Send one short tool call, or a short answer.", &lastProblem, &recoveryAttempt)
 			}
 			continue
 		}
@@ -1473,7 +1476,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 						result.Messages, result.NeedsOwner, result.AssistantText = messages, true, answer
 						return result, nil
 					}
-					correctionNote = a.recoverWork("The plan is not proven yet; continuing.", "The task is not proven yet.\n- A question for the owner: send only that, after NEEDS_OWNER:\n"+report, &lastProblem, &recoveryAttempt)
+					correctionNote = a.recoverWork("The plan is not proven yet; continuing.", "The task is not proven yet.\n"+report, &lastProblem, &recoveryAttempt)
 					continue
 				}
 				if a.Closing != nil {
@@ -1506,7 +1509,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			if len(bytes.TrimSpace(c.Arguments)) == 0 {
 				c.Arguments = json.RawMessage("{}")
 			}
-			c.Arguments = wholeNumbers(c.Arguments)
+			if tool := a.toolsNow().Lookup(c.Name); tool != nil {
+				c.Arguments = asDeclared(tool.Spec(), c.Arguments)
+			}
 			if c.ID == "" || c.Name == "" || !json.Valid(c.Arguments) {
 				// Asked again, in chat as in work.
 				correctionNote = a.recoverWork("A step arrived incomplete; asking again.", fmt.Sprintf("The call at position %d was incomplete. Use a declared tool and send a complete JSON object.", idx+1), &lastProblem, &recoveryAttempt)
@@ -1612,6 +1617,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 // RunTool executes an owner-selected action through the same guard and receipt
 // path as a model tool call. The caller chooses how to display the result.
 func (a *Agent) RunTool(ctx context.Context, call provider.ToolCall) (ToolResult, error) {
+	if tool := a.toolsNow().Lookup(call.Name); tool != nil {
+		call.Arguments = asDeclared(tool.Spec(), call.Arguments)
+	}
 	if err := ValidateFileCall(call.Name, call.Arguments); err != nil {
 		return ToolResult{}, err
 	}
@@ -1653,6 +1661,7 @@ func (a *Agent) executeTool(ctx context.Context, call provider.ToolCall) (ToolRe
 				ctx = a.ToolContext(ctx, call)
 			}
 			result, toolErr = tool.Call(ctx, call.Arguments)
+			result.Content += notTaken(tool.Spec(), call.Arguments)
 			if a.AfterTool != nil {
 				stopErr = a.AfterTool(ctx, call, &result)
 				if stopErr != nil {

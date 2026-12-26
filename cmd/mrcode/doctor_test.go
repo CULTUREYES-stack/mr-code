@@ -694,7 +694,9 @@ func TestAFailedReadLeavesItsReason(t *testing.T) {
 	if err := failedRead("read_file", said); err == nil || !strings.Contains(err.Error(), "blocked: protected file") {
 		t.Fatalf("no reason: %v", err)
 	}
-	if err := failedRead("run_command", said); err != nil {
-		t.Fatalf("a command's words went to the log: %v", err)
+	for _, name := range []string{"run_command", "shell_output"} {
+		if err := failedRead(name, said); err != nil {
+			t.Fatalf("a command's words went to the log: %s: %v", name, err)
+		}
 	}
 }

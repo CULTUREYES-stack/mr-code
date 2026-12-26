@@ -139,12 +139,12 @@ func (p *Project) Tools() []agent.Tool {
 	result := []agent.Tool{
 		tool("list_files", "List the project's own files under a folder.\n- A full path looks outside the project, with the owner's yes.", map[string]any{"path": strSchema()}, p.list),
 		tool("read_file", "Read a file, or see a picture.\n- At most "+kbText(Limits.ReadKB)+" at a time; the result says how to go on.\n- A full path reads outside the project, with the owner's yes.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
-		tool("search_files", "Search for words in the project's own files.\n- pattern true: a regular expression. files: only these names, such as src/**/*.ts. path: one folder.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": map[string]any{"type": "string", "description": "Optional folder to search in"}, "pattern": map[string]any{"type": "boolean", "description": "The query is a regular expression"}, "files": map[string]any{"type": "string", "description": "Only files whose path matches this, such as *.go or src/**/*.ts"}}, "required": []string{"query"}, "additionalProperties": false}, p.search),
+		tool("search_files", "Search for words in the project's own files.\n- pattern true: a regular expression.\n- files: only these names, such as src/**/*.ts. path: one folder or file.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": strSchema(), "pattern": map[string]any{"type": "boolean"}, "files": strSchema()}, "required": []string{"query"}, "additionalProperties": false}, p.search),
 		tool("write_file", "Make a new file, or replace a whole one. For a part of a file: edit_file.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
-		tool("edit_file", "Replace one passage of a file, found by its exact text.\n- all true: every place it appears.", map[string]any{"type": "object", "required": []string{"path", "old", "new"}, "additionalProperties": false, "properties": map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema(), "all": map[string]any{"type": "boolean", "description": "Replace every place the old text appears"}}}, p.edit),
+		tool("edit_file", "Replace one passage of a file, found by its exact text.\n- all true: every place it appears.", map[string]any{"type": "object", "required": []string{"path", "old", "new"}, "additionalProperties": false, "properties": map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema(), "all": map[string]any{"type": "boolean"}}}, p.edit),
 		tool("project_map", "What is declared where, with line numbers.\n- filter: a name to look for; empty shows the whole map.", map[string]any{"filter": strSchema()}, p.projectMap),
-		tool("run_command", "Run a command in the project.\n"+sandboxTold(p.SandboxImage)+"- network true: installs, a dev server, tests with a server or a browser.\n- background true: servers, watchers, long builds.\n- outside_sandbox true, with reason: when the sandbox refused what the work needs.\n- folders: each folder outside the project it changes, as a full path. Undo does not cover them.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema(), "description": "Folders outside the project that this command changes, as full paths"}, "network": map[string]any{"type": "boolean", "description": "Open the network for this command only"}, "outside_sandbox": map[string]any{"type": "boolean", "description": "Run this command outside the sandbox, with the owner's yes. Only when the sandbox refused what it needs"}, "reason": map[string]any{"type": "string", "description": "With outside_sandbox: why, in one plain sentence for the owner"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Stop it after this long. Set it to wait in the turn for a long command"}, "background": map[string]any{"type": "boolean", "description": "Run on while the conversation goes on: servers, watchers, deploys, long builds. It can be sent input"}}}, p.runCommand),
-		tool("shell_output", "Read a command in the background.\n- Without id: list them.\n- input: a line to type into it.\n- wait_seconds: wait up to this long, then read.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}, "input": map[string]any{"type": "string", "description": "A line to type into the shell; Enter is added"}, "wait_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 600, "description": "Wait up to this long for it to end"}}}, p.shellOutput),
+		tool("run_command", "Run a command in the project.\n"+sandboxTold(p.SandboxImage)+"- network true: installs, a dev server, tests with a server or a browser.\n- background true: servers, watchers, long builds. It goes on while you do.\n- outside_sandbox true, with reason (one plain sentence for the owner): when the sandbox refused what the work needs.\n- folders: each folder outside the project it changes, as a full path. Undo does not cover them.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema()}, "network": map[string]any{"type": "boolean"}, "outside_sandbox": map[string]any{"type": "boolean"}, "reason": strSchema(), "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Stop it after this long. Set it to wait in the turn for a long command"}, "background": map[string]any{"type": "boolean"}}}, p.runCommand),
+		tool("shell_output", "Read a command in the background.\n- Without id: list them.\n- input, with id: a line to type into it; Enter is added.\n- wait_seconds: wait up to this long, then read.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}, "input": strSchema(), "wait_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 600}}}, p.shellOutput),
 		tool("stop_shell", "Stop a command in the background, and everything it started.", map[string]any{"type": "object", "required": []string{"id"}, "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}}}, p.stopShell),
 	}
 	// Offered only when a language server is installed on this computer.
@@ -201,14 +201,23 @@ func (p *Project) projectMap(ctx context.Context, b json.RawMessage) (agent.Tool
 	if err := json.Unmarshal(b, &args); err != nil {
 		return agent.ToolResult{}, err
 	}
-	pattern := `^[[:space:]]*(export[[:space:]]+|pub[[:space:]]+|async[[:space:]]+|public[[:space:]]+)*(func|fn|function|def|class|struct|interface|type|trait|enum)[[:space:]]+`
-	if filter := strings.TrimSpace(args.Filter); filter != "" {
+	words := `func|fn|function|def|class|struct|interface|type|trait|enum`
+	filter := strings.TrimSpace(args.Filter)
+	if filter != "" {
+		// A named search may look at values too; the whole map would drown in them.
+		words += `|const|let|var|val|static`
+	}
+	pattern := `^[[:space:]]*(export[[:space:]]+|default[[:space:]]+|pub[[:space:]]+|async[[:space:]]+|public[[:space:]]+)*(` + words + `)[[:space:]]+`
+	if filter != "" {
 		pattern += ".*" + regexp.QuoteMeta(filter)
 	}
 	// The same file list every other tool reads.
 	result, err := p.mapFiles(ctx, pattern)
 	if errors.Is(err, ErrNoProject) {
 		return agent.ToolResult{Content: err.Error(), IsError: true}, nil
+	}
+	if err == nil && result.Content == "" {
+		result.Content = "No declaration found. search_files finds any words."
 	}
 	return result, err
 }
@@ -542,6 +551,11 @@ func (p *Project) read(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	}
 	if result, there, err := p.readThere(ctx, a.Path, b, func(other *Project, raw json.RawMessage) (agent.ToolResult, error) { return other.read(ctx, raw) }); there {
 		return result, err
+	}
+	if full, err := p.resolve(a.Path, false); err == nil {
+		if info, err := os.Stat(full); err == nil && info.IsDir() {
+			return p.list(ctx, b)
+		}
 	}
 	// One result holds at most Limits.ReadKB: a long file is read in parts
 	// with offset, so a single read can never flood the conversation.
@@ -982,7 +996,7 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	} else if p.SandboxImage != "" {
 		// A container the owner named has no network, a plan's check included.
 		if network {
-			return agent.ToolResult{Content: "Not run: commands run in the Docker image " + p.SandboxImage + " (--sandbox-image), which has no network. Find a way without the network, or ask the owner to start Mr. Code without --sandbox-image.", IsError: true, Execution: &provider.Execution{Command: command, Status: "not run"}}, nil
+			return agent.ToolResult{Content: "Not run: commands run in the Docker image " + p.SandboxImage + " (--sandbox-image), which has no network. Find a way without the network, or say that the owner would have to start Mr. Code without --sandbox-image.", IsError: true, Execution: &provider.Execution{Command: command, Status: "not run"}}, nil
 		}
 	} else {
 		network = network || planCheck && !said

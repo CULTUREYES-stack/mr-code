@@ -258,10 +258,12 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			}
 			switch {
 			case discuss:
-				work.Here += readingRule + "\n- Talk only: read and answer. Nothing changes here."
+				work.Here += "\n- Talk only: read and answer. Nothing changes here."
 			case canPropose:
-				if draft {
-					work.Here += readingRule + "\n- The owner wants a plan. What only they can decide, ask, and end there." +
+				if m.launch {
+					work.Here += readingRule // launchNote says the rest
+				} else if draft {
+					work.Here += readingRule + "\n- What only the owner can decide, ask, and end there." +
 						"\n- Their answers are theirs: none is written down before they give it."
 				} else {
 					work.Here += talkWords + ways(work.Tools != nil && work.Tools.Lookup("edit_file") != nil)
@@ -282,7 +284,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 						work.Here += "\n\nThe open plan's proof could not be read: " + err.Error()
 					}
 					work.Here += openPlanWords
-				} else {
+				} else if !draftWaiting {
 					work.Here += m.beginRule()
 				}
 			}
@@ -487,8 +489,7 @@ const readingRule = "\n- A change is asked for: open with one line, Understandin
 
 // talkWords is what a message in conversation can be.
 const talkWords = readingRule +
-	"\n- A new product gets a folder of its own: open_project, before its plan." +
-	"\n- A study, a design and a plan are read in their cards. Your reply: two or three sentences."
+	"\n- A new product gets a folder of its own: open_project, before its plan."
 
 // ways is the one place that says how a message is handled: the same path,
 // as long as the work needs. edits is whether this talk can change files.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -392,6 +393,15 @@ func (s *laneSet) all() []*bgLane {
 func (m *model) laneByID(id string) *bgLane {
 	m.laneInit()
 	return m.lanes.get(id)
+}
+
+// lanesNow names the work in the background, for a call that missed it.
+func (m *model) lanesNow() string {
+	var names []string
+	for _, l := range m.lanesActive() {
+		names = append(names, l.id)
+	}
+	return cmp.Or(strings.Join(names, ", "), "none")
 }
 
 func (m *model) lanesActive() []*bgLane {
