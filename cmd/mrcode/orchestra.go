@@ -991,6 +991,9 @@ func (m *model) noteUnread(path string, unread []string) {
 	}
 }
 
+// ownView names their own answer, asked for before the design is shown.
+const ownView = "approved study"
+
 // finishedWork names the advisors' last reading, of what was built.
 const finishedWork = "finished work"
 
@@ -1029,6 +1032,10 @@ func (m *model) lacksOnFinished(what string) func(string) error {
 func wholeReview(what, body, words string) string {
 	question := "What the owner asked for, in their own words:\n" + words + "\n\nThe whole " + what + ":\n" + body + "\n\n" + askedLine
 	switch what {
+	case ownView:
+		return question + "What would you do, and how would you know it is right? No design is shown to you, so that this is your own." +
+			"\n- In a few sentences: the explanation or the way you would choose, the strongest other one, and what would show you are wrong." +
+			"\n- Then up to three lines that begin with OPEN:, each one thing that must be true of any right result, with one line under it that begins with TEST: and says how to see it fail when it is not."
 	case "study":
 		return question + "Is this the right understanding of the owner, and of who and what will use it?" +
 			"\n- Say which finding is wrong, old or not shown by its source, what was not looked into, what exists already and would be built again, and what must be asked of the owner before anything is designed."

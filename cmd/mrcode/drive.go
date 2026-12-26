@@ -987,7 +987,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	if ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading); ok && len(review) == 0 {
 		text, _, _, _ := m.openPlan()
 		m.say("Every check passed. The advisors now read the finished work as a whole.")
-		reading := ask(ctx, finishedWork, "The approved plan:\n"+text)
+		reading := ask(ctx, finishedWork, "The approved plan:\n"+text+viewsText(m.viewPoints()))
 		if ctx.Err() != nil {
 			return ""
 		}
@@ -999,7 +999,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 			// The plan stays open: see notLookedAt.
 			return ""
 		}
-		review = []byte(reading.Said)
+		review = []byte(withViews(reading.Said, m.viewPoints()))
 		if err := writeState(reviewed, review, false); err != nil {
 			m.say("Could not save the final review: " + err.Error())
 			return ""
@@ -1008,7 +1008,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	if len(review) > 0 {
 		note += "\n\nWhat the advisors said about the whole finished work\n- Verify what they say before you repeat it.\n\n" + string(review)
 		if ran := m.runAdvisorTests(ctx, plan); ran != "" {
-			note += "\n\nTheir tests, as Mr. Code ran them\n- What broke goes in the mending plan. Where the test itself is wrong or cannot run, send try_to_break with its number and your objection; its author answers." + ran
+			note += "\n\nTheir tests, as Mr. Code ran them\n- What broke goes in the mending plan. Where the test itself is wrong, send try_to_break with its number and your objection." + ran
 		}
 		if ctx.Err() != nil {
 			return ""

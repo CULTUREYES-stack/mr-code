@@ -85,7 +85,7 @@ func studyNeeds(judged changeSize, kind string) []studyNeed {
 	if judged.Changes {
 		// What others use, nobody knows or cannot be undone is seen happening first.
 		today := studyNeed{"How it is today", "read the place, or see it with try_in_copy", true, false}
-		if judged.Unknown || judged.Lasting || len(judged.Uses) > 0 {
+		if judged.Consequential() {
 			today = studyNeed{"How it is today", "reproduce or measure it with try_in_copy, or begin with None and why it cannot be tried", true, len(judged.Tried) == 0}
 		}
 		needs = append(needs, today)

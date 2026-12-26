@@ -35,6 +35,9 @@ type breakTry struct {
 	// For is the requirement the try goes against.
 	For  string `json:",omitempty"`
 	Held bool
+	// Before is what an advisor's test that held says of the files as they
+	// were before the work: "failed", "passed", or "" when not compared.
+	Before string `json:",omitempty"`
 }
 
 func (m *model) triesPath(planID string) string {
@@ -50,7 +53,7 @@ func (m *model) readTries(planID string) []breakTry {
 }
 
 func (m *model) tryToBreakTool() agent.Tool {
-	return orchestraTool(tryTool, "Once every check has passed, try to show that the finished work is still wrong.\n- mistake: the one way it could be wrong, in plain words the owner reads.\n- requirement: the one this try goes against, such as R2, or an advisor's test to run again, such as A1. Each needs one that held.\n- objection: only for an advisor's test that is itself wrong or cannot run: why. The advisor who wrote it answers.\n- command: not for an advisor's test, which runs as they wrote it. It looks for that mistake and exits with an error when it is there, or when the work is not there at all. Leave the project's files as they are: try in a copy under the temp folder. Never a task's own check: that one passed already.\n- The same mistake tried again replaces the earlier try.", []string{"mistake", "requirement"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	return orchestraTool(tryTool, "Once every check has passed, try to show that the finished work is still wrong.\n- mistake: the one way it could be wrong, in plain words the owner reads.\n- requirement: the one this try goes against, such as R2, or an advisor's test to run again, such as A1. Each needs one that held.\n- objection: only for an advisor's test that is itself wrong: why. The advisor who wrote it answers.\n- command: not for an advisor's test, which runs as they wrote it. It looks for that mistake and exits with an error when it is there, or when the work is not there at all. Leave the project's files as they are: try in a copy under the temp folder. Never a task's own check: that one passed already.\n- The same mistake tried again replaces the earlier try.", []string{"mistake", "requirement"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		refuse := func(why string) (agent.ToolResult, error) { return agent.ToolResult{Content: why, IsError: true}, nil }
 		var args struct{ Mistake, Requirement, Command, Objection string }
 		err := json.Unmarshal(raw, &args)
@@ -79,13 +82,13 @@ func (m *model) tryToBreakTool() agent.Tool {
 			return refuse("Every check passes first; then try to break the whole.")
 		}
 		if theirs && len(left) == 0 {
+			if own := strings.TrimSpace(args.Command); own != "" && own != point.Test {
+				return refuse(point.ID + " is " + point.Author + "'s test, and only they change it. Nothing was run. Send it without a command to run it as they wrote it, or with an objection.")
+			}
 			if strings.TrimSpace(args.Objection) != "" {
-				return m.objectTo(ctx, plan, point, args.Objection)
+				return m.returnTest(ctx, plan, point, args.Objection, nil)
 			}
-			if point.Test == "" {
-				return refuse(point.Author + " wrote no test for " + point.ID + ". Send it again with an objection that says so, and they write one.")
-			}
-			return m.runTry(ctx, plan, breakTry{What: point.Text, For: point.ID}, point.Test, nil)
+			return m.runPoint(ctx, plan, point)
 		}
 		if strings.TrimSpace(args.Command) == "" {
 			return refuse(putBack)
@@ -95,16 +98,39 @@ func (m *model) tryToBreakTool() agent.Tool {
 	})
 }
 
+// testFault is why a command could not serve as a test. A sure one is the
+// command's own; any other can also be the work that is not there.
+type testFault struct {
+	why  string
+	sure bool
+}
+
 // runTry runs one try and records what it showed. left names the files an
 // earlier try left changed: then this run only puts them back.
 func (m *model) runTry(ctx context.Context, plan spec.Spec, try breakTry, command string, left []string) (agent.ToolResult, error) {
-	refuse := func(why string) (agent.ToolResult, error) { return agent.ToolResult{Content: why, IsError: true}, nil }
-	if m.headless && m.decide("Run command", "Working directory: "+m.root+"\nCommand: "+command) != "allow" {
+	result, _, err := m.tryCommand(ctx, plan, try, command, left)
+	return result, err
+}
+
+// nobodyAllows reports a command that needs the owner's yes in a run nobody
+// watches.
+func (m *model) nobodyAllows(command string) bool {
+	return m.headless && m.decide("Run command", "Working directory: "+m.root+"\nCommand: "+command) != "allow"
+}
+
+func (m *model) tryCommand(ctx context.Context, plan spec.Spec, try breakTry, command string, left []string) (agent.ToolResult, *testFault, error) {
+	refuse := func(why string) (agent.ToolResult, *testFault, error) {
+		return agent.ToolResult{Content: why, IsError: true}, nil, nil
+	}
+	unfit := func(why, told string) (agent.ToolResult, *testFault, error) {
+		return agent.ToolResult{Content: told, IsError: true}, &testFault{why: why, sure: true}, nil
+	}
+	if m.nobodyAllows(command) {
 		return refuse("Nobody is here to allow this command, so nothing was tried.")
 	}
 	before, err := m.project.FileSums(ctx)
 	if err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, nil, err
 	}
 	try.Command, try.Workspace = m.project.Hide(command), m.project.Workspace(ctx)
 	if try.Workspace == "" {
@@ -113,23 +139,27 @@ func (m *model) runTry(ctx context.Context, plan spec.Spec, try breakTry, comman
 	if len(left) == 0 {
 		id, why := m.triedFor(plan, try.For, command, try.Workspace)
 		if why != "" {
-			return refuse(why)
+			return unfit(why, why)
 		}
 		try.For = id
+		if why := m.project.Unreadable(ctx, command); why != "" {
+			why = "the shell cannot read it: " + m.project.Hide(tail(why, 400))
+			return unfit(why, "Nothing was run: "+why)
+		}
 	}
 	result, runErr := m.project.RunCommand(tools.ProofCommand(ctx), command, 0)
 	if ctx.Err() != nil {
-		return result, ctx.Err()
+		return result, nil, ctx.Err()
 	}
 	if runErr != nil {
 		result.Content += "\n" + runErr.Error()
 	}
 	result.Content = m.project.Hide(result.Content)
 	if after, err := m.project.FileSums(ctx); err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, nil, err
 	} else if changed := tools.ChangedFiles(before, after); len(changed) > 0 {
 		if err := m.noteOutside(m.outsidePath(plan.ID), before, changed); err != nil {
-			return agent.ToolResult{}, err
+			return agent.ToolResult{}, nil, err
 		}
 		if len(left) == 0 {
 			result.Content += "\nThis try changed files of the project: " + strings.Join(wholeFolders(changed, before, after), ", ") + ". " + putBack
@@ -137,41 +167,105 @@ func (m *model) runTry(ctx context.Context, plan spec.Spec, try breakTry, comman
 	}
 	if len(left) > 0 {
 		if left, err = m.stillOutside(ctx, plan.ID, nil); err != nil {
-			return agent.ToolResult{}, err
+			return agent.ToolResult{}, nil, err
 		}
 		if len(left) > 0 {
 			return refuse(result.Content + "\nNothing was tried. Not as they were when every check passed: " + strings.Join(left, ", ") + ". " + putBack)
 		}
 		result.Content += "\nThe files are as they were when every check passed. This run put them back and is no try: go on with the tries."
-		return result, nil
+		return result, nil, nil
 	}
 	run := result.Execution
 	if !completedCheck(run) {
 		result.IsError = true
+		why := "it did not run to its end: " + tail(strings.TrimSpace(result.Content), 400)
 		result.Content += "\nThis command did not run to its end, so nothing was tried."
-		return result, nil
+		return result, &testFault{why: why}, nil
 	}
 	try.Held = run.Status == "passed"
 	if try.Held && m.looksAtNothing(ctx, command) {
-		return refuse("Nothing was tried: this command also passes in an empty folder, so it cannot tell a right work from a wrong one. Make it read or run the finished work, and fail when that is not there.")
+		return unfit("it also passes in an empty folder", "Nothing was tried: this command also passes in an empty folder, so it cannot tell a right work from a wrong one. Make it read or run the finished work, and fail when that is not there.")
 	}
-	tries := append(slices.DeleteFunc(m.readTries(plan.ID), func(t breakTry) bool {
-		return t.What == try.What && t.For == try.For && t.Workspace == try.Workspace
-	}), try)
-	data, err := json.Marshal(tries)
-	if err != nil {
-		return agent.ToolResult{}, err
+	if try.Held && advisorID.MatchString(try.For) {
+		if try.Before = m.beforeTheWork(ctx, plan, command); ctx.Err() != nil {
+			return result, nil, ctx.Err()
+		}
 	}
-	if err := writeState(m.triesPath(plan.ID), data, false); err != nil {
-		return agent.ToolResult{}, err
+	if err := m.recordTry(plan.ID, try); err != nil {
+		return agent.ToolResult{}, nil, err
 	}
-	said := "It held."
-	if !try.Held {
-		said = "It broke."
-	}
+	said := "It " + try.verdict() + "."
 	m.say("Tried to break it: " + try.What + " " + said)
 	result.Content += "\n" + said
-	return result, nil
+	return result, nil, nil
+}
+
+func (t breakTry) verdict() string {
+	switch {
+	case !t.Held:
+		return "broke"
+	case t.Before == "failed":
+		return "held, and it fails on the files as they were before the work"
+	case t.Before == "passed":
+		return "held, but it passes on the files before the work too, so it shows only that this still works"
+	}
+	return "held"
+}
+
+func (m *model) recordTry(planID string, try breakTry) error {
+	data, err := json.Marshal(append(slices.DeleteFunc(m.readTries(planID), func(t breakTry) bool {
+		return t.What == try.What && t.For == try.For && t.Workspace == try.Workspace
+	}), try))
+	if err != nil {
+		return err
+	}
+	return writeState(m.triesPath(planID), data, false)
+}
+
+// beforeTheWork runs a test that held in a copy with every task's files as
+// they were when it opened. "" says it could not be compared.
+func (m *model) beforeTheWork(ctx context.Context, plan spec.Spec, command string) string {
+	if elsewhere.MatchString(command) || strings.Contains(command, m.root) {
+		return ""
+	}
+	sums, err := m.project.FileSums(ctx)
+	if err != nil {
+		return ""
+	}
+	work := map[string]string{} // each changed file, and where its first content is kept
+	for _, task := range plan.Tasks {
+		if len(task.Touches) == 0 {
+			continue
+		}
+		var start filesAtStart
+		data, err := os.ReadFile(m.filesAtStartPath(plan.ID, task.ID))
+		if err != nil || json.Unmarshal(data, &start) != nil || start.Late || start.Kept == "" {
+			return ""
+		}
+		for _, name := range tools.ChangedFiles(start.Files, ownSums(task, sums)) {
+			if work[name] == "" {
+				work[name] = start.Kept
+			}
+		}
+	}
+	if len(work) == 0 {
+		return ""
+	}
+	dir, done, err := m.project.Copy(ctx)
+	if err != nil {
+		return ""
+	}
+	defer done()
+	for name, kept := range work {
+		if m.project.PutBack(ctx, dir, kept, []string{name}) != nil {
+			return ""
+		}
+	}
+	result, _ := m.project.RunInCopy(ctx, dir, command)
+	if ctx.Err() != nil || !completedCheck(result.Execution) {
+		return ""
+	}
+	return result.Execution.Status
 }
 
 // elsewhere names what a command can look at from any folder: an address, or a
@@ -225,9 +319,8 @@ func (m *model) reviewEvidence(plan spec.Spec, now string) (gap, details string)
 		if advisorID.MatchString(try.For) && (i < 0 || !m.ranAs(try, points[i])) {
 			continue
 		}
-		verdict := "held"
+		verdict := try.verdict()
 		if !try.Held {
-			verdict = "broke"
 			broke = append(broke, try.What)
 		} else {
 			held[try.For] = true
@@ -270,9 +363,17 @@ func (m *model) reviewEvidence(plan spec.Spec, now string) (gap, details string)
 		line(r.ID, r.Text, shown)
 	}
 	for _, point := range points {
-		line(point.ID, point.Text, nil)
+		if point.Decided != "" {
+			fmt.Fprintf(&out, "%s %s · %s\n", point.ID, point.Text, point.Decided)
+			continue
+		}
+		var state []string
+		if len(tried[point.ID]) == 0 && point.Unfit != "" {
+			state = []string{"their test cannot be used: " + point.Unfit}
+		}
+		line(point.ID, point.Text, state)
 		if !held[point.ID] {
-			open = append(open, point.ID+" ("+point.Text+")")
+			open = append(open, point.ID+" ("+strings.Join(append([]string{point.Text}, state...), "; ")+")")
 		}
 	}
 	details = out.String()
@@ -303,12 +404,12 @@ func (m *model) reviewEvidence(plan spec.Spec, now string) (gap, details string)
 	switch {
 	case len(broke) > 0:
 		gap = "a try to break it did: " + strings.Join(broke, "; ")
+	case len(open) > 0:
+		gap = "the advisors' tests have not all held: " + strings.Join(open, "; ")
 	case len(held) == 0:
 		gap = "nobody has tried to break it"
 	case len(missing) > 0:
 		gap = "nobody has tried to break " + strings.Join(missing, ", ")
-	case len(open) > 0:
-		gap = "the advisors' tests have not all held: " + strings.Join(open, "; ")
 	}
 	if gap != "" {
 		gap += ". " + m.goesOnWith() + " goes on from there"
@@ -353,6 +454,9 @@ func (m *model) triedFor(plan spec.Spec, named, command, workspace string) (agai
 		}
 		if try.For == against {
 			return "", "This command was already tried on these files. Use a different observation or mend the work."
+		}
+		if advisorID.MatchString(against) && advisorID.MatchString(try.For) {
+			continue // two advisors may write the same test
 		}
 		return "", "The same command was tried for " + try.For + ". What could still be wrong with " + against + " needs a try of its own."
 	}

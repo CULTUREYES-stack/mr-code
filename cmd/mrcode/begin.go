@@ -111,7 +111,7 @@ func (m *model) clearBegin() {
 		}
 		_ = os.Remove(m.beginPath(kind + ".md"))
 	}
-	for _, name := range []string{"skipped", "reopened", "judged.json", "rests.json", "redesigned", "design.kept.md"} {
+	for _, name := range []string{"skipped", "reopened", "judged.json", "rests.json", "redesigned", "design.kept.md", "views.md"} {
 		_ = os.Remove(m.beginPath(name))
 	}
 	_ = os.Remove(m.advisedPath())
@@ -236,7 +236,11 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 						return refuse(err.Error())
 					}
 				}
-				if said := m.adviseOnce(ctx, kind, text); said != "" {
+				own := ""
+				if kind == "design" {
+					own = m.ownViews(ctx)
+				}
+				if said := own + m.adviseOnce(ctx, kind, text); said != "" {
 					return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read the whole " + kind + " first:\n" + said + "\n\n- Verify what they say, look up what is missing, then send the whole " + kind + " again with propose_" + kind + ".\n- The owner reads that version.", NotRun: true}, nil
 				}
 				if err := writeState(m.beginPath(kind+".draft.md"), []byte(text), false); err != nil {
@@ -439,6 +443,7 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 	was := ""
 	if card.Kind == "study" {
 		_ = os.Remove(m.beginPath("reopened"))
+		_ = os.Remove(m.beginPath("views.md")) // said of the study before this one
 		// The facts the owner approved it on; judging again never moves them.
 		if err := writeState(m.beginPath("rests.json"), []byte(m.beginText("judged.json")), false); err != nil {
 			return fail(err)

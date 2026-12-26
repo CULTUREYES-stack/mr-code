@@ -22,34 +22,84 @@ import (
 var (
 	// An answer's first line has the advisor's name before it.
 	openLine      = regexp.MustCompile(`(?i)^(?:\S+: )?[\s>*_#\d.)-]*OPEN:[\s*_]*(\S.*)$`)
-	testLine      = regexp.MustCompile(`(?i)^(?:\S+: )?[\s>*_#\d.)-]*TEST:[\s*_]*(\S.*)$`)
+	testLine      = regexp.MustCompile(`(?i)^(?:\S+: )?[\s>*_#\d.)-]*TEST:[\s*_]*(.*)$`)
 	dropLine      = regexp.MustCompile(`(?im)^(?:\S+: )?[\s>*_#-]*WITHDRAWN\b`)
 	advisorID     = regexp.MustCompile(`^A\d+$`)
 	requirementIn = regexp.MustCompile(`\bR\d+\b`)
+	viewIn        = regexp.MustCompile(`\bE\d+\b`)
 )
 
-type advisorPoint struct{ ID, Text, Test, Author string }
+// advisorPoint is one thing an advisor left open. Unfit says why its test
+// cannot be used, and Decided what the owner decided instead.
+type advisorPoint struct{ ID, Text, Test, Author, Unfit, Decided string }
 
 // pointAnswer is what an advisor said to an objection.
 type pointAnswer struct {
 	Test    string
 	Dropped bool
 	// Kept is the files on which the author let the test stand.
-	Kept string
+	Kept           string
+	Unfit, Decided string `json:",omitempty"`
+}
+
+// saidLine is one line of an answer, with the block of code right under it.
+type saidLine struct{ text, block string }
+
+// saidLines reads an answer; what stands in a block of code is only code.
+func saidLines(answer string) (lines []saidLine) {
+	var block []string
+	fence, indent := "", ""
+	under := false // nothing but blank lines since the last line of text
+	for _, line := range strings.Split(answer, "\n") {
+		bare := strings.TrimSpace(line)
+		switch {
+		case fence != "" && strings.HasPrefix(bare, fence) && strings.Trim(bare, fence[:1]) == "":
+			if under {
+				lines[len(lines)-1].block = strings.Join(block, "\n")
+			}
+			fence, under = "", false
+		case fence != "":
+			block = append(block, strings.TrimPrefix(line, indent))
+		case strings.HasPrefix(bare, "```") && !strings.Contains(bare[3:], "`") || strings.HasPrefix(bare, "~~~"):
+			fence, block = bare[:3], nil
+			indent = line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+		case bare != "":
+			lines, under = append(lines, saidLine{text: line}), true
+			// The block can begin on the line itself.
+			if found := testLine.FindStringSubmatch(line); found != nil && strings.HasPrefix(found[1], "```") && !strings.Contains(found[1][3:], "`") {
+				fence, block, indent = "```", nil, ""
+			}
+		}
+	}
+	return lines
+}
+
+// test is the command of a TEST: line. A block of code right under it is the
+// command, unless the line itself holds one marked as code.
+func (l saidLine) test() (command string, found bool) {
+	line := testLine.FindStringSubmatch(l.text)
+	if line == nil {
+		return "", false
+	}
+	command = strings.TrimSpace(line[1])
+	if l.block != "" && !(strings.HasPrefix(command, "`") && !strings.HasPrefix(command, "```")) {
+		return strings.TrimSpace(l.block), true
+	}
+	return bare(command), true
 }
 
 func openPoints(review string, advisors []string) (points []advisorPoint) {
 	author := ""
-	for _, line := range strings.Split(review, "\n") {
+	for _, line := range saidLines(review) {
 		for _, id := range advisors {
-			if strings.HasPrefix(line, id+": ") {
+			if strings.HasPrefix(line.text, id+": ") {
 				author = id
 			}
 		}
-		if found := openLine.FindStringSubmatch(line); found != nil {
+		if found := openLine.FindStringSubmatch(line.text); found != nil {
 			points = append(points, advisorPoint{ID: fmt.Sprintf("A%d", len(points)+1), Text: strings.TrimSpace(found[1]), Author: author})
-		} else if found := testLine.FindStringSubmatch(line); found != nil && len(points) > 0 && points[len(points)-1].Test == "" {
-			points[len(points)-1].Test = bare(found[1])
+		} else if test, found := line.test(); found && len(points) > 0 && points[len(points)-1].Test == "" {
+			points[len(points)-1].Test = test
 		}
 	}
 	return points
@@ -87,16 +137,16 @@ func (m *model) advisorPoints(planID, workspace string) []advisorPoint {
 		if test := answers[points[i].ID].Test; test != "" {
 			points[i].Test = test
 		}
+		points[i].Unfit, points[i].Decided = answers[points[i].ID].Unfit, answers[points[i].ID].Decided
 	}
 	return slices.DeleteFunc(points, func(p advisorPoint) bool { return answers[p.ID].Dropped })
 }
 
-// advisorTest finds the test a try names. One whose author the owner took off
-// the team is nobody's: Main tries it with a command of its own.
+// advisorTest finds the test a try names.
 func (m *model) advisorTest(planID, workspace, named string) (advisorPoint, bool) {
 	points := m.advisorPoints(planID, workspace)
 	i := slices.IndexFunc(points, func(p advisorPoint) bool { return strings.EqualFold(p.ID, strings.TrimSpace(named)) })
-	if i < 0 || points[i].Author == "" {
+	if i < 0 {
 		return advisorPoint{}, false
 	}
 	return points[i], true
@@ -104,7 +154,7 @@ func (m *model) advisorTest(planID, workspace, named string) (advisorPoint, bool
 
 // ranAs reports a try that ran a point's test as it stands now.
 func (m *model) ranAs(try breakTry, point advisorPoint) bool {
-	return point.Author == "" || point.Test != "" && try.Command == m.project.Hide(point.Test)
+	return point.Test != "" && try.Command == m.project.Hide(point.Test)
 }
 
 // lacksTests says what an advisor's reading of the finished work still lacks.
@@ -135,25 +185,17 @@ func (m *model) runAdvisorTests(ctx context.Context, plan spec.Spec) string {
 	var out strings.Builder
 	now, tries := m.project.Workspace(ctx), m.readTries(plan.ID)
 	for _, point := range m.advisorPoints(plan.ID, now) {
-		if point.Author == "" {
-			fmt.Fprintf(&out, "\n- %s: %s: not run, its author is unknown; try it with a command of your own", point.ID, point.Text)
+		if point.Decided != "" || slices.ContainsFunc(tries, func(t breakTry) bool { return t.For == point.ID && t.Workspace == now && m.ranAs(t, point) }) {
 			continue
 		}
-		if point.Test == "" {
-			fmt.Fprintf(&out, "\n- %s: %s: no test was written; object, and %s writes one", point.ID, point.Text, point.Author)
-			continue
-		}
-		if i := slices.IndexFunc(tries, func(t breakTry) bool { return t.For == point.ID && t.Workspace == now && m.ranAs(t, point) }); i >= 0 {
-			continue
-		}
-		result, err := m.runTry(ctx, plan, breakTry{What: point.Text, For: point.ID}, point.Test, nil)
+		result, err := m.runPoint(ctx, plan, point)
 		if ctx.Err() != nil {
 			return ""
 		}
 		if err != nil {
 			result.Content += "\n" + err.Error()
 		}
-		fmt.Fprintf(&out, "\n- %s: %s\n  test: %s\n  %s", point.ID, point.Text, m.project.Hide(point.Test), strings.ReplaceAll(tail(strings.TrimSpace(result.Content), 2<<10), "\n", "\n  "))
+		fmt.Fprintf(&out, "\n- %s: %s\n  %s", point.ID, point.Text, strings.ReplaceAll(tail(strings.TrimSpace(result.Content), 2<<10), "\n", "\n  "))
 		if m.project.Workspace(ctx) != now {
 			break
 		}
@@ -161,16 +203,99 @@ func (m *model) runAdvisorTests(ctx context.Context, plan spec.Spec) string {
 	return out.String()
 }
 
+// runPoint runs an advisor's test as they wrote it. One that cannot serve as
+// a test goes back to them.
+func (m *model) runPoint(ctx context.Context, plan spec.Spec, point advisorPoint) (agent.ToolResult, error) {
+	result, fault, err := agent.ToolResult{}, &testFault{why: "no test was written", sure: true}, error(nil)
+	if point.Test != "" {
+		result, fault, err = m.tryCommand(ctx, plan, breakTry{What: point.Text, For: point.ID}, point.Test, nil)
+		result.Content = "test: " + m.project.Hide(point.Test) + "\n" + result.Content
+	}
+	if fault == nil && err == nil && m.nobodyAllows(point.Test) {
+		now := m.project.Workspace(ctx)
+		answer := readAnswers(m.reviewPath(plan.ID, now) + ".answers")[point.ID]
+		answer.Unfit = "it needs the owner's yes to run, and nobody is here"
+		return result, m.keepAnswer(plan.ID, now, point.ID, answer)
+	}
+	if fault == nil || err != nil || ctx.Err() != nil {
+		return result, err
+	}
+	back, err := m.returnTest(ctx, plan, point, "Mr. Code could not use this test: "+fault.why, fault)
+	back.Content = result.Content + "\n" + back.Content
+	return back, err
+}
+
+// returnTest sends a test back to its author. When what comes back cannot be
+// used either, the owner decides; until then its point stays open.
+func (m *model) returnTest(ctx context.Context, plan spec.Spec, point advisorPoint, objection string, fault *testFault) (agent.ToolResult, error) {
+	for {
+		if fault != nil {
+			m.say(point.ID + " returned to the advisor (" + orNone(point.Author) + "): " + fault.why)
+		}
+		result, left, err := m.objectTo(ctx, plan, point, objection, fault)
+		if left == nil || err != nil || ctx.Err() != nil {
+			return result, err
+		}
+		fault = left
+		now := m.project.Workspace(ctx)
+		if i := slices.IndexFunc(m.advisorPoints(plan.ID, now), func(p advisorPoint) bool { return p.ID == point.ID }); i >= 0 {
+			point = m.advisorPoints(plan.ID, now)[i]
+		}
+		answer := readAnswers(m.reviewPath(plan.ID, now) + ".answers")[point.ID]
+		answer.Unfit = fault.why
+		if err := m.keepAnswer(plan.ID, now, point.ID, answer); err != nil {
+			return result, err
+		}
+		if m.headless || m.project.AskOwner == nil {
+			result.Content += "\n" + point.ID + " stays open: its test cannot be used, and only its author or the owner settles it."
+			result.IsError = true
+			return result, nil
+		}
+		const again, decide, leave = "Ask the advisor again", "Close it without a test, I decide", "Leave the plan open"
+		said, err := m.project.AskOwner(ctx, "An advisor's test of the finished work cannot be used, also after it went back to them."+
+			"\n\nWhat they left open: "+point.Text+"\nTheir test: "+orNone(m.project.Hide(point.Test))+"\nWhy it cannot be used: "+fault.why, []string{again, decide, leave})
+		switch {
+		case err != nil:
+			return result, err
+		case said == decide:
+			answer.Decided = "closed by the owner without a test"
+			result.Content += "\nThe owner closed " + point.ID + " without a test."
+			return result, m.keepAnswer(plan.ID, now, point.ID, answer)
+		case said == "" || said == leave:
+			result.Content += "\nThe owner left " + point.ID + " open."
+			return result, nil
+		case said == again:
+			objection = "Mr. Code could not use this test: " + fault.why
+		default:
+			objection = "The owner says: " + said
+		}
+	}
+}
+
+func (m *model) keepAnswer(planID, workspace, id string, answer pointAnswer) error {
+	path := m.reviewPath(planID, workspace) + ".answers"
+	answers := readAnswers(path)
+	answers[id] = answer
+	data, err := json.Marshal(answers)
+	if err != nil {
+		return err
+	}
+	return writeState(path, data, false)
+}
+
 // authorKey carries the way to ask one advisor about its own test.
 type authorKey struct{}
 
-// objectTo puts Main's objection to the test's author, whose answer stands.
-func (m *model) objectTo(ctx context.Context, plan spec.Spec, point advisorPoint, objection string) (agent.ToolResult, error) {
-	refuse := func(why string) (agent.ToolResult, error) { return agent.ToolResult{Content: why, IsError: true}, nil }
+// objectTo puts an objection to the test's author, whose answer stands. fault
+// is why the test could not be used, if that is the objection; it comes back
+// when there is still no test that can.
+func (m *model) objectTo(ctx context.Context, plan spec.Spec, point advisorPoint, objection string, fault *testFault) (agent.ToolResult, *testFault, error) {
+	refuse := func(why string) (agent.ToolResult, *testFault, error) {
+		return agent.ToolResult{Content: why, IsError: true}, fault, nil
+	}
 	now := m.project.Workspace(ctx)
-	path := m.reviewPath(plan.ID, now) + ".answers"
-	answers := readAnswers(path)
-	if point.Test != "" && answers[point.ID].Kept == now {
+	answers := readAnswers(m.reviewPath(plan.ID, now) + ".answers")
+	if fault == nil && point.Test != "" && answers[point.ID].Kept == now {
 		return refuse(point.Author + " already answered: the test for " + point.ID + " stands on these files. Mend the work with a plan.")
 	}
 	for _, try := range m.readTries(plan.ID) {
@@ -179,26 +304,25 @@ func (m *model) objectTo(ctx context.Context, plan spec.Spec, point advisorPoint
 		}
 	}
 	ask, ok := ctx.Value(authorKey{}).(func(context.Context, string, string) agent.Reading)
-	if !ok {
+	if !ok || point.Author == "" {
 		return refuse("No advisor can be asked here.")
 	}
-	reading := ask(ctx, point.Author, "You wrote a test of the finished work, and Main objects to it."+
-		"\n\nWhat you left open: "+point.Text+"\nYour test: "+orNone(point.Test)+"\nMain's objection: "+objection+
+	reading := ask(ctx, point.Author, "You wrote a test of the finished work, and there is an objection to it."+
+		"\n\nWhat you left open: "+point.Text+"\nYour test: "+orNone(point.Test)+"\nThe objection: "+objection+
 		"\n\nRead the files it is about, then answer with one of these at the start of a line, and why:"+
 		"\n- TEST: and a new command, when yours was wrong, could not run, or was never written. It is run from the project's root as you write it, and is as strict as before."+
 		"\n- KEEP, when your test is right and the work is not."+
 		"\n- WITHDRAWN, only when the files show the work is right in this and no test is needed.")
 	if ctx.Err() != nil {
-		return agent.ToolResult{}, ctx.Err()
+		return agent.ToolResult{}, nil, ctx.Err()
 	}
 	if reading.Read == 0 {
 		return refuse(point.ID + " stays open, its author did not answer: " + strings.Join(reading.Unread, "; "))
 	}
 	answer, said := answers[point.ID], ""
 	test := ""
-	for _, line := range strings.Split(reading.Said, "\n") {
-		if found := testLine.FindStringSubmatch(line); found != nil {
-			test = bare(found[1])
+	for _, line := range saidLines(reading.Said) {
+		if test, _ = line.test(); test != "" {
 			break
 		}
 	}
@@ -210,28 +334,90 @@ func (m *model) objectTo(ctx context.Context, plan spec.Spec, point advisorPoint
 	default:
 		answer.Kept, said = now, "stands"
 	}
-	answers[point.ID] = answer
-	data, err := json.Marshal(answers)
-	if err != nil {
-		return agent.ToolResult{}, err
+	if err := m.keepAnswer(plan.ID, now, point.ID, answer); err != nil {
+		return agent.ToolResult{}, nil, err
 	}
-	if err := writeState(path, data, false); err != nil {
-		return agent.ToolResult{}, err
-	}
-	m.say("Main objected to an advisor's test: " + point.Text + " " + point.Author + " answered, and it " + said + ".")
+	m.say("An advisor's test was objected to: " + point.Text + " " + point.Author + " answered, and it " + said + ".")
 	result := agent.ToolResult{Content: reading.Said}
-	if answer.Test != "" && test == answer.Test {
-		point.Test = test
-		run, err := m.runTry(ctx, plan, breakTry{What: point.Text, For: point.ID}, test, nil)
+	switch {
+	case test != "" && answer.Test == test:
+		run, fault, err := m.tryCommand(ctx, plan, breakTry{What: point.Text, For: point.ID}, test, nil)
 		run.Content = result.Content + "\n\nThe new test was run:\n" + run.Content
-		return run, err
+		return run, fault, err
+	case answer.Dropped || fault == nil:
+		return result, nil, nil
+	case fault.sure:
+		return result, fault, nil
 	}
-	return result, nil
+	// Its author stands by it: what it needs is what the work lacks.
+	try := breakTry{What: point.Text + " (" + fault.why + ")", For: point.ID, Command: m.project.Hide(point.Test), Workspace: now}
+	result.Content += "\nIt " + try.verdict() + "."
+	return result, nil, m.recordTry(plan.ID, try)
 }
 
 func orNone(test string) string {
 	if test == "" {
-		return "none was written"
+		return "none"
 	}
 	return test
+}
+
+// ownViews asks the advisors for their own answer before they see Main's, for
+// a change whose study had to see it happen first.
+func (m *model) ownViews(ctx context.Context) string {
+	judged, _ := m.judgedChange()
+	ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading)
+	if !ok || !judged.Consequential() || m.beginText("views.md") != "" {
+		return ""
+	}
+	m.say("Before they see the design, the advisors give their own answer and how they would test it.")
+	reading := ask(ctx, ownView, m.beginText("study.md"))
+	if ctx.Err() != nil || reading.Read == 0 {
+		return ""
+	}
+	if err := writeState(m.beginPath("views.md"), []byte(reading.Said), false); err != nil {
+		logEvent("advisors", "cannot keep their own answers", err)
+	}
+	return "What each of them would do, said before seeing your design:\n" + reading.Said + "\n\n"
+}
+
+// viewPoints are what the advisors said, before any design, would have to be
+// shown of the work.
+func (m *model) viewPoints() []advisorPoint {
+	points := slices.DeleteFunc(openPoints(m.beginText("views.md"), m.judgeModels), func(p advisorPoint) bool { return p.Author == "" })
+	for i := range points {
+		points[i].ID = fmt.Sprintf("E%d", i+1)
+	}
+	return points
+}
+
+func viewsText(points []advisorPoint) string {
+	if len(points) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\nWhat you said before there was a design\n- Answer each of your own again as an OPEN: line with its number and a TEST: for the files as they are now, or with WITHDRAWN, its number and why.")
+	for _, p := range points {
+		fmt.Fprintf(&b, "\n- %s (%s): %s\n  Your test then: %s", p.ID, p.Author, p.Text, orNone(p.Test))
+	}
+	return b.String()
+}
+
+// withViews adds to a reading of the finished work each of those it left out.
+// It has no test for these files yet, so it goes back to its author.
+func withViews(reading string, points []advisorPoint) string {
+	answered := map[string]bool{}
+	for _, line := range saidLines(reading) {
+		if openLine.MatchString(line.text) || dropLine.MatchString(line.text) {
+			for _, id := range viewIn.FindAllString(line.text, -1) {
+				answered[id] = true
+			}
+		}
+	}
+	for _, p := range points {
+		if !answered[p.ID] {
+			reading += "\n" + p.Author + ": OPEN: " + p.ID + " " + p.Text
+		}
+	}
+	return reading
 }

@@ -338,7 +338,12 @@ func TestAnAdvisorsTestIsNotMainsToChange(t *testing.T) {
 		"its author rewrites it":           {broken, [][]provider.Event{object, reads("a.txt"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
 		"its author withdraws it":          {broken, [][]provider.Event{object, reads("a.txt"), says("WITHDRAWN: right as it is."), tryCall("Wrong word.", "git grep --no-index -q corr a.txt"), done}, true, ""},
 		"its author opens no file":         {broken, [][]provider.Event{object, says("WITHDRAWN"), says("WITHDRAWN"), done, done, done}, false, "The word may be missing."},
-		"it cannot run":                    {"no-such-program-here", [][]provider.Event{done, done, done}, false, "nobody has tried to break it"},
+		"it cannot run, then it can":       {"no-such-program-here", [][]provider.Event{reads("a.txt"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
+		"it cannot run, and is withdrawn":  {"no-such-program-here", [][]provider.Event{reads("a.txt"), says("WITHDRAWN: right as it is."), tryCall("Wrong word.", "git grep --no-index -q corr a.txt"), done}, true, ""},
+		"it still cannot run":              {"no-such-program-here", [][]provider.Event{reads("a.txt"), says("TEST: no-such-program-either"), done, done, done}, false, "their test cannot be used: it did not run to its end"},
+		"what it runs is not there":        {"no-such-program-here", [][]provider.Event{reads("a.txt"), says("KEEP: it was asked for."), done, done, done}, false, "a try to break it did: The word may be missing."},
+		"the shell cannot read it":         {"git grep 'corrected a.txt", [][]provider.Event{reads("a.txt"), says("KEEP: it is right."), done, done, done}, false, "their test cannot be used: the shell cannot read it"},
+		"it looks at nothing":              {"git --version", [][]provider.Event{reads("a.txt"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, _, _ := noteDone(t)

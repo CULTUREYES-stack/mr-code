@@ -66,6 +66,10 @@ type changeSize struct {
 	Reach string `json:"-"`
 }
 
+// Consequential is a change others rely on, nobody knows yet or that cannot be
+// taken back.
+func (c changeSize) Consequential() bool { return c.Unknown || c.Lasting || len(c.Uses) > 0 }
+
 // card is the judgement as the owner reads it: the word, then its facts.
 func (c changeSize) card() string {
 	return strings.Join(append([]string{c.Size, c.Facts}, c.Tried...), "\n")
