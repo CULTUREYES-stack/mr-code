@@ -277,7 +277,7 @@ func TestScreensCopyIsInTheEmbeddedAssets(t *testing.T) {
 		},
 		"S5 secret": {
 			"A key is needed",
-			"Only dots show. It goes straight to Mr. Code on your computer and is used in this session, by the commands that run there. It is never saved, shown or sent to the model.",
+			"Only dots show. It goes straight to Mr. Code on your computer and the commands that run there use it. It is never shown or sent to the model, and is kept only in the project's .env, if the app needs it.",
 			"Paste the key here",
 			"Use this key",
 			"You can also type it in your terminal.",
@@ -692,7 +692,7 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 	}
 
 	// --- Approve card order: body, where, tag, irreversible note, expired note, options, caption ---
-	order := []string{`data-body`, `data-where`, `data-tag`, `data-irreversible-note`, `data-expired-note`, `data-options`, `class="sheet__caption"`, `data-status`, `data-terminal`}
+	order := []string{`data-body`, `data-where`, `data-tag`, `data-irreversible-note`, `data-expired-note`, `data-words`, `data-options`, `class="sheet__caption"`, `data-status`, `data-terminal`}
 	last := -1
 	for _, k := range order {
 		i := strings.Index(approve, k)
@@ -729,6 +729,22 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 	tagAt := strings.Index(approve, `data-tag`)
 	if bodyAt < 0 || whereAt < 0 || tagAt < 0 || bodyAt > whereAt || whereAt > tagAt {
 		t.Errorf("approve sheet does not put the where line under the body block and above the tag")
+	}
+
+	// The owner's words go with the choice, on the approval and the plan
+	// card; a key card takes the key alone.
+	if strings.Contains(secret, "data-words") {
+		t.Errorf("the key sheet takes words")
+	}
+	for _, want := range []string{
+		"answerBody(ask, value, wordsEl && wordsEl.value)",
+		"answerBody(ask, value, words)",
+		"if (words) body.text = words;",
+		"ask.kind === 'plan' && field ? field.value : ''",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
 	}
 
 	// --- Question sheet: the "?" glyph before "Mr. Code asks" ---
@@ -829,7 +845,6 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		".sheet__status--red { color: #CF222E; }",
 		".sheet__status--ok { color: #1A7F37; }",
 		".sheet__expired {",
-		".btn--quiet {",
 		// S4: the "?" glyph and the numbered options.
 		".qmark {",
 		"color: #4161FB;",
@@ -847,7 +862,6 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		".secret-note {",
 		"font-size: 0.875rem;",
 		"line-height: 1.5;",
-		".secret-type {",
 		"font-size: 0.95rem;",
 		"font-weight: 600;",
 		".sheet--notice {",
@@ -897,7 +911,7 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		// the heading, the why text, the terminal's note and the phone line.
 		"data-secret-name",
 		"secretTitlePrefix",
-		"Only dots show. It goes straight to Mr. Code on your computer and is used in this session, by the commands that run there. It is never saved, shown or sent to the model.",
+		"Only dots show. It goes straight to Mr. Code on your computer and the commands that run there use it. It is never shown or sent to the model, and is kept only in the project\\'s .env, if the app needs it.",
 		"secretNote",
 		"You can also type it in your terminal.",
 		"secretType",
@@ -1116,7 +1130,7 @@ func TestServerServesShellWithoutCookieAndProtectsSession(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
 		t.Fatalf("session snapshot is not JSON: %v", err)
 	}
-	for _, field := range []string{"paired", "project", "status", "pill", "busy", "task", "board", "blocks", "ask", "linkAlive"} {
+	for _, field := range []string{"paired", "project", "status", "pill", "busy", "task", "blocks", "ask", "linkAlive"} {
 		if _, ok := snap[field]; !ok {
 			t.Errorf("snapshot lacks %q", field)
 		}

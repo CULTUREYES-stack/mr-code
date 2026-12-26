@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,12 +25,8 @@ func TestATypedMessageWaitsInSight(t *testing.T) {
 	m.queueEnter("and a bigger one")
 	m.refreshTranscript()
 	view := ansi.Strip(m.View())
-	if !strings.Contains(view, waitingTitle) || !strings.Contains(view, "2 messages wait · read after the Coder's task · Tab") {
+	if !strings.Contains(view, waitingTitle) || !strings.Contains(view, "2 messages wait · read after this step, nothing is stopped") {
 		t.Fatal(view)
-	}
-	m.Update(tea.KeyMsg{Type: tea.KeyTab})
-	if atomic.LoadInt32(&m.hurry) != 1 || !strings.Contains(ansi.Strip(m.View()), "as soon as the Coder's step ends") {
-		t.Fatal("Tab did not let the message in sooner")
 	}
 	m.handleEvent(uiEvent{kind: "read"})
 	if m.blocks[0].title != "You" || m.blocks[1].title != waitingTitle || len(m.waiting) != 1 {

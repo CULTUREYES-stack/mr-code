@@ -253,7 +253,7 @@ func TestAKeyIsTypedUnseen(t *testing.T) {
 	m.Update(approvalMsg{prompt: "Connects your shop.", reply: reply, secret: "SHOP_API_KEY"})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("sk-live-99"), Paste: true})
 	view := m.View()
-	if strings.Contains(view, "sk-live-99") || !strings.Contains(view, "SHOP_API_KEY") || !strings.Contains(view, "Connects your shop.") || !strings.Contains(view, "never saved") {
+	if strings.Contains(view, "sk-live-99") || !strings.Contains(view, "SHOP_API_KEY") || !strings.Contains(view, "Connects your shop.") || !strings.Contains(view, "kept only in this project's .env") {
 		t.Fatal(view)
 	}
 	m.pending.opened = time.Time{}

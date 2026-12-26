@@ -69,7 +69,7 @@ func (p *Project) shadowGit(ctx context.Context, stdin []byte, args ...string) (
 func (p *Project) shadowGitIndex(ctx context.Context, index string, stdin []byte, args ...string) ([]byte, error) {
 	store := p.checkpointDir()
 	base := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.autocrlf=false", "-c", "core.excludesFile=", "-c", "gc.auto=0",
-		"-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "core.safecrlf=false", "-c", "core.symlinks=true"}
+		"-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "core.safecrlf=false", "-c", "core.symlinks=true", "-c", "core.longpaths=true"}
 	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
 	cmd.Dir = p.Root
 	env := []string{"GIT_DIR=" + store, "GIT_WORK_TREE=" + p.Root, "GIT_INDEX_FILE=" + index,
@@ -354,9 +354,17 @@ func (p *Project) changedNames(ctx context.Context, a, b string) ([]string, erro
 	return slices.DeleteFunc(strings.Split(string(out), "\x00"), func(s string) bool { return s == "" }), nil
 }
 
-// keepLateStep records a command that ended in the background, after other
-// steps may have run. Its step holds only the files no other step changed
-// meanwhile, so undoing it never takes back another step's work.
+type notMineKey struct{}
+
+// NotMine marks a command that runs beside others' work: the files it names
+// are theirs, and undoing the command leaves them as they are.
+func NotMine(ctx context.Context, theirs func(file string) bool) context.Context {
+	return context.WithValue(ctx, notMineKey{}, theirs)
+}
+
+// keepLateStep records a command other steps may have run beside. Its step
+// holds only the files no other step changed meanwhile, so undoing it never
+// takes back another step's work.
 func (p *Project) keepLateStep(ctx context.Context, label string, start *stepStart) error {
 	checkpointLock.Lock()
 	defer checkpointLock.Unlock()
@@ -386,6 +394,14 @@ func (p *Project) keepLateStep(ctx context.Context, label string, start *stepSta
 				others[name] = true
 			}
 		}
+	}
+	if theirs, _ := ctx.Value(notMineKey{}).(func(string) bool); theirs != nil {
+		for _, name := range changed {
+			others[name] = others[name] || theirs(name)
+		}
+	}
+	if !slices.ContainsFunc(changed, func(name string) bool { return others[name] }) {
+		return p.saveStep(ctx, label, start.before, after, skipped, start.modes, start.unheld)
 	}
 	var info bytes.Buffer
 	for _, name := range changed {

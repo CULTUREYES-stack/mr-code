@@ -242,7 +242,7 @@ func TestABackgroundCommandAsks(t *testing.T) {
 
 // Bedrock's own way names five levels of effort; its older address three.
 func TestBedrockEffortLevels(t *testing.T) {
-	for base, want := range map[string]int{"https://bedrock-runtime.eu-west-1.amazonaws.com": 6, "https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1": 4} {
+	for base, want := range map[string]int{"https://bedrock-runtime.eu-west-1.amazonaws.com": 7, "https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1": 5} {
 		made := testModel()
 		m := &made
 		m.stateDir, m.baseURL = t.TempDir(), base

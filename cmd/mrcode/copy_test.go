@@ -67,7 +67,7 @@ func TestNoColor(t *testing.T) {
 	}
 	for state, mark := range map[string]string{"proven": "✓", "built": "✓", "aside": "!", "open": "▸"} {
 		line := rowLine(taskRow{ID: "1", State: state})
-		if !strings.Contains(line, mark) || !strings.Contains(line, state) && state != "open" {
+		if !strings.Contains(line, mark) || !strings.Contains(line, state) && state != "open" && state != "aside" || strings.Contains(line, "0 times") {
 			t.Errorf("%s reads %q", state, line)
 		}
 	}

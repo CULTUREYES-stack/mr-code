@@ -106,7 +106,7 @@ func TestSteeringSkipsRemainingToolsAndKeepsCompletedResult(t *testing.T) {
 		t.Fatalf("unexpected result: %+v, %v", turn, err)
 	}
 	messages := p.requests[1].Messages
-	if messages[2].Content != "check passed" || !strings.Contains(messages[3].Content, "Skipped") || messages[4].Content != "Change direction" {
+	if messages[2].Content != "check passed" || !strings.Contains(messages[3].Content, "Not run") || messages[4].Content != "Change direction" {
 		t.Fatalf("steered request missing context: %+v", messages)
 	}
 }

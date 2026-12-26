@@ -12,6 +12,12 @@ import (
 // of a provider as one group that takes turns.
 const freeModels = "free"
 
+// listedWithoutTools: the provider lists what the model takes, and tools are
+// not in it. A list that says nothing is not a no.
+func listedWithoutTools(supports []string) bool {
+	return supports != nil && !slices.Contains(supports, "tools")
+}
+
 // freeIn lists a provider's free models that can do the work (they call
 // tools), the ones that hold the longest conversation first. A model whose
 // price the provider does not say is not called free.
@@ -19,7 +25,7 @@ func freeIn(models []openai.Model) []openai.Model {
 	var free []openai.Model
 	for _, entry := range models {
 		if strings.HasPrefix(entry.ID, "~") || priceOf(entry.Pricing.Prompt, entry.Pricing.Completion, entry.Pricing.Request) != "Free" ||
-			entry.Supports != nil && !slices.Contains(entry.Supports, "tools") {
+			listedWithoutTools(entry.Supports) {
 			continue
 		}
 		free = append(free, entry)

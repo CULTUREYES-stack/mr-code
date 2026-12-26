@@ -82,6 +82,10 @@ func TestMain(m *testing.M) {
 	if os.Getenv("MRCODE_STAND_IN_LSP") == "" {
 		os.Exit(m.Run())
 	}
+	if os.Getenv("MRCODE_STAND_IN_LSP") == "slow" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}
 	in := bufio.NewReader(os.Stdin)
 	send := func(v any) {
 		data, _ := json.Marshal(v)
@@ -106,7 +110,8 @@ func TestMain(m *testing.M) {
 			Method string          `json:"method"`
 			Params struct {
 				TextDocument   struct{ URI, Text string } `json:"textDocument"`
-				ContentChanges []struct{ Text string }    `json:"contentChanges"`
+				Position       struct{ Line, Character int }
+				ContentChanges []struct{ Text string } `json:"contentChanges"`
 			} `json:"params"`
 		}
 		_ = json.Unmarshal(body, &msg)
@@ -125,6 +130,10 @@ func TestMain(m *testing.M) {
 				}
 			}
 			send(map[string]any{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": map[string]any{"uri": msg.Params.TextDocument.URI, "diagnostics": problems}})
+		case "textDocument/documentSymbol":
+			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": standInSymbols(msg.Params.TextDocument.URI)})
+		case "textDocument/references":
+			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": standInReferences(msg.Params.TextDocument.URI, msg.Params.Position.Line)})
 		case "textDocument/definition":
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": []any{map[string]any{"uri": msg.Params.TextDocument.URI, "range": map[string]any{"start": map[string]any{"line": 0, "character": 4}}}}})
 		default:

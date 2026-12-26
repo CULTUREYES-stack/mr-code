@@ -12,29 +12,24 @@ import (
 // furthest point reached, not a gate: the spec decides what must be proven.
 var roadOrder = [...]string{"understand", "investigate", "agree", "build", "verify", "close"}
 
-// job is the loaded spec plus what the owner has decided about it. It holds no
+// job is the loaded spec plus where it has got. It holds no
 // evidence: that lives in one place, the evaluator.
 type job struct {
 	spec.Spec
 	blueprint string
-	name      string
 	step      string
 	board     taskBoard
-	decisions string
 }
 
-// loadJob reads the locked blueprint and the owner's decisions for it. It returns
+// loadJob reads the locked blueprint and how far it has got. It returns
 // nil when no blueprint is locked, which is not an error.
 func (m *model) loadJob() (*job, error) {
-	snapshot, parsed, record, ok := m.openPlan()
+	snapshot, parsed, _, ok := m.openPlan()
 	if !ok {
 		return nil, nil
 	}
-	j := &job{Spec: parsed, blueprint: snapshot, name: record.Name, step: "agree"}
+	j := &job{Spec: parsed, blueprint: snapshot, step: "agree"}
 	dir := filepath.Join(m.stateDir, "jobs", j.ID)
-	if body, err := os.ReadFile(filepath.Join(dir, "decisions")); err == nil {
-		j.decisions = string(body)
-	}
 	if body, err := os.ReadFile(filepath.Join(dir, "step")); err == nil {
 		step := strings.TrimSpace(string(body))
 		for _, known := range roadOrder {

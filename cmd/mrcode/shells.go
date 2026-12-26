@@ -18,11 +18,7 @@ type shellEndMsg struct{ view tools.ShellView }
 // step, or in a turn of its own when nothing else runs.
 func (m *model) shellEnded(v tools.ShellView) tea.Cmd {
 	m.addBlock("notice", fmt.Sprintf("Shell %d %s", v.ID, v.Ending()), v.Command)
-	output := v.Output
-	if len(output) > 2000 {
-		output = "…" + output[len(output)-2000:]
-	}
-	note := agent.NotePrefix + fmt.Sprintf("Shell %d (%s) %s. Its last output:\n%s\nshell_output reads all of it.", v.ID, v.Command, v.Ending(), strings.ToValidUTF8(output, ""))
+	note := shellNews(v)
 	if v.Origin != "" && v.Origin != m.sessionPath {
 		// Another conversation started it: that one reads it at its next turn.
 		if m.chatNotes == nil {
@@ -31,6 +27,9 @@ func (m *model) shellEnded(v tools.ShellView) tea.Cmd {
 		m.chatNotes[v.Origin] = append(m.chatNotes[v.Origin], note)
 		m.blocks[len(m.blocks)-1].body += "\nStarted in another chat of this project: that chat reads it at its next turn."
 		return nil
+	}
+	if m.lanes.tellCoder(v.Task, note) {
+		return nil // the Coder that started it reads it
 	}
 	if m.busy && m.steer != nil {
 		select {
@@ -49,6 +48,15 @@ func (m *model) shellEnded(v tools.ShellView) tea.Cmd {
 	m.busy = true
 	m.status = "Waiting for model · Esc cancels"
 	return m.runTurn(note)
+}
+
+// shellNews is what the model that started a shell reads when it ends.
+func shellNews(v tools.ShellView) string {
+	output := v.Output
+	if len(output) > 2000 {
+		output = "…" + output[len(output)-2000:]
+	}
+	return agent.NotePrefix + fmt.Sprintf("Shell %d (%s) %s. Its last output:\n%s\nshell_output reads all of it.", v.ID, v.Command, v.Ending(), strings.ToValidUTF8(output, ""))
 }
 
 // maxSelfTurns is how many turns in a row Mr. Code starts for ended shells

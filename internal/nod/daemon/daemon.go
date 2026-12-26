@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -22,7 +21,7 @@ import (
 
 const (
 	// Version is the nod daemon version.
-	Version = "0.2.7"
+	Version = "0.2.8"
 	// Proto is the bridge protocol a daemon speaks, sent in its pong. 2 is
 	// the first with several sessions and phones; a daemon that answers
 	// without it (older) is replaced by a newer Mr. Code.
@@ -96,7 +95,6 @@ type Ask struct {
 	Lasting      bool       `json:"lasting,omitempty"`
 	Highlighted  string     `json:"highlighted"`
 	Irreversible bool       `json:"irreversible"`
-	Scope        string     `json:"scope"`
 	Tag          string     `json:"tag"`
 	Tool         string     `json:"tool"`
 
@@ -142,7 +140,6 @@ type Snapshot struct {
 	Pill      string          `json:"pill"`
 	Busy      bool            `json:"busy"`
 	Task      Task            `json:"task"`
-	Board     string          `json:"board"`
 	Back      Back            `json:"back"`
 	Commands  []Command       `json:"commands,omitempty"`
 	Facts     json.RawMessage `json:"facts,omitempty"`
@@ -206,10 +203,7 @@ type Options struct {
 	Port      int
 	Now       func() time.Time
 	Heartbeat time.Duration
-	DeadAfter time.Duration
 	AskTTL    time.Duration
-	// WebFS is the phone app files; nil uses the embedded web app.
-	WebFS fs.FS
 }
 
 // Daemon is the Nod companion daemon.
@@ -233,7 +227,6 @@ type Daemon struct {
 	bridgeLn net.Listener
 	bridgeT  bridgeTransport
 	unixPath string
-	httpLn   net.Listener
 	httpSrv  *http.Server
 	port     int
 
@@ -275,9 +268,6 @@ func Start(opt Options) (*Daemon, error) {
 	if opt.Heartbeat > 0 {
 		d.hub.heartbeat = opt.Heartbeat
 	}
-	if opt.DeadAfter > 0 {
-		d.hub.deadAfter = opt.DeadAfter
-	}
 
 	// The loopback port first: only one daemon can hold it, so when several
 	// Mr. Code windows start the link at the same moment the others stop
@@ -301,10 +291,9 @@ func Start(opt Options) (*Daemon, error) {
 	// SocketPath keeps reporting the nod.sock path on every system; on
 	// Windows with the TCP fallback it is not a file on disk (bridge.json is).
 	d.unixPath = store.SocketPath()
-	d.httpLn = httpLn
 	d.port = httpLn.Addr().(*net.TCPAddr).Port
 	d.httpSrv = &http.Server{
-		Handler:           d.Handler(opt.WebFS),
+		Handler:           d.Handler(nil),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -435,7 +424,6 @@ func (d *Daemon) snapshotForLocked(sel string) Snapshot {
 	snap.Pill = Pill(s.status, s.busy, true)
 	snap.Busy = s.busy
 	snap.Task = s.task
-	snap.Board = s.board
 	snap.Back = s.back
 	snap.Commands = s.commands
 	snap.Facts = s.facts
@@ -461,7 +449,7 @@ func (e AnswerError) Error() string { return string(e) }
 // pending ask is cleared before the answer is sent, so a second answer gets
 // AnswerAlreadyAnswered. An ask older than askTTL is expired (cleared and
 // broadcast) and treated as already answered. Secret asks accept no answer.
-func (d *Daemon) SubmitAnswer(sid, id, value string) error {
+func (d *Daemon) SubmitAnswer(sid, id, value, text string) error {
 	if value == "" {
 		return AnswerAlreadyAnswered
 	}
@@ -491,13 +479,17 @@ func (d *Daemon) SubmitAnswer(sid, id, value string) error {
 		return AnswerAlreadyAnswered
 	}
 	b := s.bridge
+	line := map[string]any{"type": "answer", "id": id, "value": value}
+	if text = strings.TrimSpace(text); text != "" && s.ask.Kind != "secret" {
+		line["text"] = text
+	}
 	if !s.ask.Lasting {
 		s.ask = nil
 		s.stopAskTimer()
 	}
 	d.mu.Unlock()
 
-	err := b.write(map[string]any{"type": "answer", "id": id, "value": value})
+	err := b.write(line)
 	d.hub.notify()
 	if err != nil {
 		// The window dropped between check and write; dropBridge clears it.
@@ -533,8 +525,8 @@ func (d *Daemon) SendMessage(sid, text, image, name string) error {
 //
 // When the daemon listens on the port config.json names and the Tailscale
 // CLI is found, it turns Funnel on for that port and saves the resulting
-// https address in config.json. Otherwise it keeps a saved public address
-// when one is known (an earlier setup).
+// https address in config.json. Without the CLI it keeps a saved public
+// address (an earlier setup); when Funnel fails it returns none.
 //
 // Funnel is run only for the configured port: a daemon bound to another port
 // (a test's ephemeral port, say) never publishes that random port. The
@@ -556,7 +548,7 @@ func (d *Daemon) linkAddress() (url string, mode string, reason string) {
 			_ = d.store.SetPublicURL(u)
 			return u, "ready", ""
 		}
-		return "", "funnel_failed", oneLine(err.Error())
+		return "", "funnel_failed", tailscale.OneLine(err.Error())
 	}
 	if saved := d.store.PublicURL(); saved != "" {
 		return saved, "ready", ""
@@ -565,21 +557,6 @@ func (d *Daemon) linkAddress() (url string, mode string, reason string) {
 		return "", "funnel_failed", "the daemon is not listening on its configured port"
 	}
 	return "", "missing", ""
-}
-
-// oneLine collapses whitespace and caps a command's message so it reads
-// plainly in the terminal and the T1 card.
-func oneLine(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	const limit = 240
-	if len(s) > limit {
-		cut := limit
-		for cut > 0 && s[cut]&0xC0 == 0x80 {
-			cut--
-		}
-		s = s[:cut] + "…"
-	}
-	return s
 }
 
 // unlink forgets every paired phone: clears the device tokens in

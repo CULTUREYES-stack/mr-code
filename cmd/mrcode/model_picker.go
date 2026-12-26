@@ -391,10 +391,7 @@ func (m *model) modelPickerView(width int) string {
 			label = item.ID
 		}
 		lines = append(lines, ansi.Truncate(cursor+ansi.Strip(label), width, "…"))
-		detail := priceOf(item.Pricing.Prompt, item.Pricing.Completion, item.Pricing.Request)
-		if item.ContextLength > 0 {
-			detail += fmt.Sprintf(" · %d context", item.ContextLength)
-		}
+		detail := m.pickerDetail(item)
 		lines = append(lines, ansi.Truncate("  "+detail, width, "…"))
 	}
 	if len(rows) == 0 {
@@ -404,6 +401,31 @@ func (m *model) modelPickerView(width int) string {
 		lines = append(lines, "Ctrl+B get an API key · Ctrl+K enter a key")
 	}
 	return strings.Join(append(lines, "↑↓ / PgUp PgDn · Enter selects · "+back), "\n")
+}
+
+// pickerDetail is what a row says of its model: the price, the memory, and
+// what it has shown in the role it is being chosen for.
+func (m *model) pickerDetail(item openai.Model) string {
+	detail := priceOf(item.Pricing.Prompt, item.Pricing.Completion, item.Pricing.Request)
+	if item.ContextLength > 0 {
+		detail += fmt.Sprintf(" · %d context", item.ContextLength)
+	}
+	role, place := "Main", m.baseURL
+	switch name, special := strings.CutPrefix(m.pickerAssignment, "/specialist "); {
+	case special:
+		role = "Specialist · " + name
+	case m.pickerAssignment == "/orchestra":
+		role = "Coder"
+	case strings.HasPrefix(m.pickerAssignment, "/advisor"):
+		role = "Advisor"
+	}
+	if m.backupFrom != nil {
+		place = m.backupFrom.BaseURL
+	}
+	if seen := m.seen.of(role, place, item.ID); seen.Answers > 0 || seen.Handoffs != "" {
+		detail += " · " + capability{seen: seen}.shown()
+	}
+	return detail
 }
 
 // priceOf says a price as the provider reports it: for a million tokens, and

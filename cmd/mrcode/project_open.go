@@ -28,11 +28,11 @@ import (
 // folder, a folder that holds it, or the top of the disk.
 func homeRoot(root string) bool { return tools.LaunchFolder(root) }
 
-const launchNote = "No project is open yet. Mr. Code was started in the owner's home folder, which is only a launch place: nothing is planned, changed or proven here." +
-	"\n- Find the folder the owner means from the conversation. list_files lists one level at a time and marks folders that are projects; search_files needs a folder in path here." +
-	"\n- A folder the owner only wants you to read, look at or learn from is read from here, by its path; it is not opened. Open the one folder where the work itself will be made." +
-	"\n- When the project is clear, call open_project with its folder. The conversation then continues inside that project, with its own plan and tools; when the owner means to pick up earlier work there, set continue to true and the project's latest conversation goes on." +
-	"\n- If two folders could be meant, ask the owner which one. If the owner wants a new project, ask for its name, then call open_project with create set to true."
+const launchNote = "No project is open yet. This is the owner's home folder, only a launch place: nothing is planned, changed or proven here." +
+	"\n- Find the folder the owner means. list_files lists one level and marks projects; search_files needs a folder in path here." +
+	"\n- A folder to read or learn from is read from here, by its path." +
+	"\n- Work: open_project with the folder it is made in; continue goes on with the latest talk there; create makes a new one, once you know its name." +
+	"\n- Two folders could be meant: ask which one."
 
 // openProjectTool opens the project folder and hands the conversation to it.
 // It ends the turn: the next step runs inside the project. opened receives the
@@ -42,7 +42,7 @@ func openProjectTool(home, from string, approve func(context.Context, string, st
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "open_project",
-			Description: "Make a folder the open project and move this whole conversation, with a plan still waiting, into it.\n- Use it when the work will be made in that folder, or when the owner asks to open, switch to or create a project.\n- Never use it for a folder the owner only wants you to read or look at: read that by its full path, without opening it.\n- Ask the owner if two folders could be meant.\n- Set continue to true when the owner means to pick up earlier work in that project: its latest conversation goes on, with this one added.\n- Set create to true only when the owner asked for a new project folder.",
+			Description: "Open the folder the work is made in. This conversation moves there, with a plan that waits.\n- A folder only to read: read it by its full path, from here.\n- continue true: its latest talk goes on. create true: the owner asked for a new project.\n- Two folders could be meant: ask which.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -81,7 +81,7 @@ func openProjectTool(home, from string, approve func(context.Context, string, st
 					return agent.ToolResult{}, err
 				}
 				if !ok {
-					return agent.ToolResult{Content: "The owner keeps working in " + from + ".", IsError: true}, nil
+					return agent.ToolResult{Content: "The owner keeps working in " + from + ". Go on with their request from here; read " + path + " by its full path.", IsError: true}, nil
 				}
 			}
 			if opened != nil {
@@ -222,9 +222,6 @@ func (m *model) carryToProject(project string, continueLast bool) (string, error
 	return name, nil
 }
 
-// knownProjects lists the projects the owner has worked in, newest first, from
-// Mr. Code's own records: each project's box holds its folder. A folder that
-// is gone is left out.
 // knownProject is a project folder the owner has worked on with Mr. Code.
 type knownProject struct {
 	folder, chat string

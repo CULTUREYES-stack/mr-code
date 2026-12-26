@@ -29,10 +29,9 @@ func batchTask(ctx context.Context, plan spec.Spec) (spec.Task, bool) {
 }
 
 // besideOwns names the task built beside this one that may change path, or
-// "": a file of a neighbour's is never opened to this task mid-batch.
-func besideOwns(ctx context.Context, plan spec.Spec, task spec.Task, path string) string {
-	batch, _ := ctx.Value(parallelBatchKey{}).([]string)
-	for _, id := range batch {
+// "": a file of a neighbour's is never opened to this task meanwhile.
+func (m *model) besideOwns(plan spec.Spec, task spec.Task, path string) string {
+	for _, id := range m.buildingNow() {
 		if other, ok := plan.Task(id); ok && id != task.ID && other.AllowsPath(path) {
 			return id
 		}
@@ -41,17 +40,17 @@ func besideOwns(ctx context.Context, plan spec.Spec, task spec.Task, path string
 }
 
 // besideNow names the open tasks that can be built beside the current one, in
-// plan order, as many as parallel_tasks allows; none when there are none.
-func besideNow(plan spec.Spec, board taskBoard) []string {
-	if parallelTasks < 2 || len(board.Ready) < 2 {
+// plan order, as many as may be built at once; none when there are none.
+func besideNow(plan spec.Spec, board taskBoard, most atOnce) []string {
+	if most.most < 2 || len(board.Ready) < 2 {
 		return nil
 	}
 	batch := []string{board.NextID}
 	for _, id := range board.Ready[1:] {
-		if len(batch) == parallelTasks {
+		if len(batch) == most.most {
 			break
 		}
-		if sideBySide(plan, board, append(slices.Clone(batch), id)) == "" {
+		if sideBySide(plan, board, append(slices.Clone(batch), id), most) == "" {
 			batch = append(batch, id)
 		}
 	}
@@ -61,9 +60,11 @@ func besideNow(plan spec.Spec, board taskBoard) []string {
 // sideBySide says why these tasks cannot be built at once, or "" when they
 // can: the current task first, each open with its upstream tasks done, each
 // with files of its own that no other one shares.
-func sideBySide(plan spec.Spec, board taskBoard, ids []string) string {
-	limit := max(1, parallelTasks)
+func sideBySide(plan spec.Spec, board taskBoard, ids []string, most atOnce) string {
+	limit := most.most
 	switch {
+	case most.why != "":
+		return most.why + ", so tasks are built one at a time; hand over one task with delegate_task"
 	case limit < 2:
 		return "building tasks at once is off (parallel_tasks in /settings); hand over one task with delegate_task"
 	case len(ids) < 2:
@@ -83,8 +84,13 @@ func sideBySide(plan spec.Spec, board taskBoard, ids []string) string {
 		if !slices.Contains(board.Ready, id) {
 			return "task " + id + " is not open with its upstream tasks done"
 		}
+		for _, need := range plan.Standing(id) {
+			if !slices.ContainsFunc(board.Rows, func(r taskRow) bool { return r.ID == need && r.Passed }) {
+				return "task " + id + " waits for upstream task " + need
+			}
+		}
 		t, _ := plan.Task(id)
-		if t.AsUser != "" || t.Unproved || strings.TrimSpace(t.Check) == "" {
+		if t.AsUser != "" || t.Unproved || strings.TrimSpace(t.Check) == "" || t.Observed() != "" {
 			return "task " + id + " is checked alone"
 		}
 		if len(t.Touches) == 0 {

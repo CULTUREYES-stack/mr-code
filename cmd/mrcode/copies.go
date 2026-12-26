@@ -36,7 +36,7 @@ func gitVerb(args []string) string {
 	return ""
 }
 
-// runGit runs git in dir, apart from the terminal, for at most a minute.
+// gitIn runs git in dir, apart from the terminal, for at most a minute.
 func gitIn(ctx context.Context, dir string, stdin []byte, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()

@@ -250,13 +250,13 @@ func TestTasksThatShareFilesOrNeedEachOtherAreBuiltOneAtATime(t *testing.T) {
 		"1,4":   "",
 		"1,4,2": "change the same files",
 	} {
-		if got := sideBySide(plan, board, strings.Split(ids, ",")); want == "" && got != "" || want != "" && !strings.Contains(got, want) {
+		if got := sideBySide(plan, board, strings.Split(ids, ","), ownersAtOnce()); want == "" && got != "" || want != "" && !strings.Contains(got, want) {
 			t.Errorf("%s: got %q, want %q", ids, got, want)
 		}
 	}
 	defer func(n int) { parallelTasks = n }(parallelTasks)
 	parallelTasks = 1
-	if got := sideBySide(plan, board, []string{"1", "4"}); !strings.Contains(got, "off") {
+	if got := sideBySide(plan, board, []string{"1", "4"}, ownersAtOnce()); !strings.Contains(got, "off") {
 		t.Errorf("with parallel_tasks at 1 the tasks were built at once: %q", got)
 	}
 }

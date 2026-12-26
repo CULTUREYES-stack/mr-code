@@ -88,8 +88,6 @@ func thousands(n int) string {
 	return text
 }
 
-// stateText is the State tab: the project's git and plan, coloured by how
-// they stand.
 // stateRows are the rows of that card: the terminal and the phone draw them.
 func (m *model) stateRows() [][2]string {
 	s := m.readState()

@@ -168,7 +168,7 @@ func checkJourney(exe, parent string) (results []verifyResult) {
 	if runtime.GOOS == "windows" {
 		check = "Get-Item b.txt"
 	}
-	plan := "# One file\n\n## Requirements\n\n- **R1** The file is there\n  - WHEN the work ends THEN b.txt exists\n\n## Design\n\nOne plain file.\n\n## Tasks\n\n- [ ] **1** Write b.txt\n  serves: R1\n  needs: —\n  touches: b.txt\n  scope: one file\n  check: " + check + "\n"
+	plan := "# One file\n\n## Study\n\n- **What you want:** b.txt is there\n- **What it is made of:** one file\n- **What matters most:** that it holds the text\n- **How it was looked into:** `ls`\n- **What was found:** no b.txt\n- **What already exists:** None, looked with `ls`\n- **Versions today:** None, a plain file\n- **The data itself:** None yet, looked with `ls`\n- **Who reads the result:** this check\n- **What follows:** go on\n- **Still open for you:** None\n\n## Requirements\n\n- **R1** The file is there\n  - **C1** WHEN the work ends THEN b.txt exists because: you asked for it proof: 1\n\n## Design\n\nOne plain file.\n- Approved data: —\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n\n- [ ] **1** Write b.txt\n  serves: R1\n  needs: —\n  touches: b.txt\n  scope: one file\n  check: " + check + "\n"
 
 	step := "a draft changes nothing"
 	broke := func(err error) []verifyResult {
@@ -238,7 +238,7 @@ func checkJourney(exe, parent string) (results []verifyResult) {
 		drafts, _ := filepath.Glob(filepath.Join(dir, "*.draft.md"))
 		_, err := os.Stat(file)
 		return len(drafts) == 1 && os.IsNotExist(err)
-	}, []string{callReply("propose_plan", map[string]string{"plan": plan, "straight": "a one-file check of Mr. Code itself"}), textReply("The plan is ready.")}, "run", "plan a file") {
+	}, []string{callReply("set_project_kind", map[string]any{"kind": "data", "why": "one text file"}), callReply("propose_plan", map[string]any{"plan": plan, "straight": "a one-file check of Mr. Code itself", "unknown": []string{}, "can_undo": true, "undo": "delete the file"}), textReply("The plan is ready.")}, "run", "--trusted", "plan a file") {
 		return results
 	}
 

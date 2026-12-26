@@ -21,7 +21,6 @@ type bridgeMsg struct {
 	// hello
 	Project  string    `json:"project"`
 	Window   string    `json:"window"`
-	Version  string    `json:"version"`
 	Commands []Command `json:"commands"`
 
 	// ask
@@ -37,7 +36,6 @@ type bridgeMsg struct {
 	Options      []AskOption `json:"options"`
 	Highlighted  string      `json:"highlighted"`
 	Irreversible bool        `json:"irreversible"`
-	Scope        string      `json:"scope"`
 	Tag          string      `json:"tag"`
 	Tool         string      `json:"tool"`
 	Mono         bool        `json:"mono"`
@@ -47,9 +45,6 @@ type bridgeMsg struct {
 	Index        int         `json:"index"`
 	Lasting      bool        `json:"lasting"`
 
-	// ask_closed / already_answered
-	Why string `json:"why"`
-
 	// blocks
 	Blocks []Block `json:"blocks"`
 
@@ -57,7 +52,6 @@ type bridgeMsg struct {
 	Busy   bool   `json:"busy"`
 	Status string `json:"status"`
 	Task   Task   `json:"task"`
-	Board  string `json:"board"`
 	Back   Back   `json:"back"`
 
 	// facts: what Mr. Code's header and footer say, kept as sent (the
@@ -69,13 +63,8 @@ type bridgeMsg struct {
 	Value string `json:"value"`
 	Text  string `json:"text"`
 	// message to the window: a picture from the phone and its file name
-	Image     string `json:"image"`
-	Name      string `json:"name"`
-	URL       string `json:"url"`
-	Code      string `json:"code"`
-	ExpiresIn int    `json:"expiresIn"`
-	Mode      string `json:"mode"`
-	Reason    string `json:"reason"`
+	Image string `json:"image"`
+	Name  string `json:"name"`
 }
 
 // bridgeConn is one accepted unix socket connection (one Mr. Code window); wmu serialises writes so a ping probe and a broadcast never
@@ -172,7 +161,7 @@ func (d *Daemon) handleBridgeMsg(b *bridgeConn, msg *bridgeMsg) bool {
 
 	case "hello":
 		d.mu.Lock()
-		old := d.joinLocked(b, msg.Project, msg.Window, msg.Version)
+		old := d.joinLocked(b, msg.Project, msg.Window)
 		if b.sess != nil && msg.Commands != nil {
 			b.sess.commands = msg.Commands
 		}
@@ -199,7 +188,6 @@ func (d *Daemon) handleBridgeMsg(b *bridgeConn, msg *bridgeMsg) bool {
 			Options:      msg.Options,
 			Highlighted:  msg.Highlighted,
 			Irreversible: msg.Irreversible,
-			Scope:        msg.Scope,
 			Tag:          msg.Tag,
 			Tool:         msg.Tool,
 			Text:         capScreen(msg.Text),
@@ -282,7 +270,6 @@ func (d *Daemon) handleBridgeMsg(b *bridgeConn, msg *bridgeMsg) bool {
 		s.busy = msg.Busy
 		s.status = msg.Status
 		s.task = msg.Task
-		s.board = msg.Board
 		s.back = msg.Back
 		d.mu.Unlock()
 		if old != nil {
@@ -325,13 +312,13 @@ func (d *Daemon) handleBridgeMsg(b *bridgeConn, msg *bridgeMsg) bool {
 // reconnects, so a phone viewing it stays on it; a second connection for the
 // same window replaces the first, which is returned for the caller to close
 // after unlocking.
-func (d *Daemon) joinLocked(b *bridgeConn, project, window, version string) *bridgeConn {
+func (d *Daemon) joinLocked(b *bridgeConn, project, window string) *bridgeConn {
 	id := ""
 	if window != "" {
 		id = "w" + window
 	}
 	if s := b.sess; s != nil && (id == "" || s.id == id) {
-		s.project, s.window, s.version = project, window, version
+		s.project = project
 		return nil
 	}
 	if b.sess != nil {
@@ -346,7 +333,7 @@ func (d *Daemon) joinLocked(b *bridgeConn, project, window, version string) *bri
 		d.removeLocked(prev)
 	}
 	d.seq++
-	s := &session{id: id, seq: d.seq, bridge: b, project: project, window: window, version: version}
+	s := &session{id: id, seq: d.seq, bridge: b, project: project}
 	d.sessions[id] = s
 	b.sess = s
 	return old
@@ -358,7 +345,7 @@ func (d *Daemon) sessionOfLocked(b *bridgeConn) (*session, *bridgeConn) {
 	if b.sess != nil {
 		return b.sess, nil
 	}
-	old := d.joinLocked(b, "", "", "")
+	old := d.joinLocked(b, "", "")
 	return b.sess, old
 }
 

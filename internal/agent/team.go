@@ -20,6 +20,7 @@ type JudgeEvent struct {
 type Team struct {
 	// MustOpen: an answer counts only from one that opened something.
 	MustOpen     bool
+	Validate     func(string) error // check on an advisor's answer
 	Judges       []*Agent
 	OnJudgeEvent func(JudgeEvent)
 }
@@ -42,7 +43,16 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 			continue
 		}
 		wg.Go(func() {
-			turn, err := judge.RunTurn(ctx, messages, question)
+			reader, opened := *judge, false
+			reader.OnToolResult = func(call provider.ToolCall, result ToolResult, err error) {
+				if err == nil && result.ReadFile && !result.IsError {
+					opened = true
+				}
+				if judge.OnToolResult != nil {
+					judge.OnToolResult(call, result, err)
+				}
+			}
+			turn, err := reader.RunTurn(ctx, messages, question)
 			event := JudgeEvent{Model: judge.Model}
 			text := strings.TrimSpace(turn.AssistantText)
 			switch {
@@ -52,12 +62,17 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 				event.Kind, event.Text = "error", text
 			case text == "":
 				event.Kind, event.Text = "error", "The advisor returned no answer."
-			case t.MustOpen && turn.ToolCalls == 0:
+			case t.MustOpen && !opened:
 				event.Kind, event.Text = "error", "It answered without opening a single file. It said: "+text
 			case strings.EqualFold(text, "OK"):
 				event.Kind, event.Text = "ok", "No issue reported."
 			default:
 				event.Kind, event.Text = "say", text
+			}
+			if t.Validate != nil && event.Kind != "error" {
+				if err := t.Validate(text); err != nil {
+					event.Kind, event.Text = "error", err.Error()
+				}
 			}
 			outcomes[i] = event
 		})

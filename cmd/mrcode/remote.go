@@ -27,14 +27,13 @@ import (
 )
 
 // The bridge between a running Mr. Code session and the nod companion daemon
-// (~/agent-phone). Everything here is off until the owner types
+// (built in; its state is in ~/.agent-phone). Everything here is off until the owner types
 // /remote-control: no socket is dialed, no goroutine runs, nothing is written.
 //
 // Over <state dir>/nod.sock (newline-delimited JSON) the bridge sends hello,
 // ensure-link, ask, ask_closed, already_answered, blocks, status and unlink;
 // the daemon sends link, answer, message and unlinked back.
 const (
-	remoteVersion     = "0.1.0"
 	remoteLocalAddr   = "http://127.0.0.1:8790"
 	remoteDefaultPort = 8790
 	remoteMaxBlocks   = 200
@@ -101,7 +100,7 @@ type remoteLinkMsg struct {
 }
 
 // remoteClosedMsg says the daemon closed the socket while it was in use.
-type remoteClosedMsg struct{ r *remote }
+type remoteClosedMsg struct{}
 
 // remoteUnlinkedMsg says the daemon forgot the paired phone.
 type remoteUnlinkedMsg struct{}
@@ -156,7 +155,6 @@ type remoteAsk struct {
 	Options      []remoteOption   `json:"options"`
 	Highlighted  string           `json:"highlighted"`
 	Irreversible bool             `json:"irreversible"`
-	Scope        string           `json:"scope"`
 	Tag          string           `json:"tag"`
 	Tool         string           `json:"tool"`
 	// A screen (a list, a step, the plan card, a side card) carries these.
@@ -169,6 +167,9 @@ type remoteAsk struct {
 	Index   int             `json:"index,omitempty"`
 	Lasting bool            `json:"lasting,omitempty"`
 }
+
+// cardWordsAsk is the phone's box for words that go with a card's answer.
+const cardWordsAsk = "Add your words (optional), then choose"
 
 // remoteBlock is one transcript block in the phone's mirror.
 type remoteBlock struct {
@@ -201,6 +202,8 @@ type remoteTask struct {
 	N     int    `json:"n"`
 	Title string `json:"title"`
 	Total int    `json:"total"`
+	// Served is who really answered last for the one who builds.
+	Served string `json:"served,omitempty"`
 }
 
 type remoteStatus struct {
@@ -208,7 +211,6 @@ type remoteStatus struct {
 	Busy   bool       `json:"busy"`
 	Status string     `json:"status"`
 	Task   remoteTask `json:"task"`
-	Board  string     `json:"board"`
 	// Back is what the phone wrote and Mr. Code did not take: it goes back
 	// into the phone's own box, once for each N.
 	Back remoteBack `json:"back"`
@@ -355,7 +357,7 @@ func (r *remote) readLoop(c net.Conn) {
 	}
 	r.mu.Unlock()
 	if wasActive {
-		r.deliver(remoteClosedMsg{r: r})
+		r.deliver(remoteClosedMsg{})
 	}
 }
 
@@ -380,7 +382,7 @@ func (m *model) remoteAfterUpdate() {
 	}
 	if key != r.askKey {
 		if r.askKey != nil && r.askID != "" {
-			r.sendJSON(map[string]any{"type": "ask_closed", "id": r.askID, "why": "terminal"})
+			r.sendJSON(map[string]any{"type": "ask_closed", "id": r.askID})
 		}
 		r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, key, ""
 		if key != nil {
@@ -423,15 +425,14 @@ func remoteNewID() string {
 // terminal card's own pieces from approvalCard (cleaned body, where line,
 // every option in the terminal's order, plain tag, highlighted value), so the
 // phone and the terminal can never drift apart. A question carries its
-// prompt and options; a secret carries its key name and why text only, and
-// never an answer channel.
+// prompt and options; a secret carries its key name and why, and the phone
+// may type the key.
 func (m *model) remoteAsk(id string, a *approvalMsg) remoteAsk {
 	ask := remoteAsk{
 		Type:         "ask",
 		ID:           id,
 		Prompt:       ansi.Strip(a.prompt),
 		Irreversible: a.irreversible,
-		Scope:        a.scope,
 		Tool:         a.tool,
 		Options:      []remoteOption{},
 	}
@@ -466,6 +467,7 @@ func (m *model) remoteAsk(id string, a *approvalMsg) remoteAsk {
 			ask.Options = append(ask.Options, remoteOption{Label: opt.Label, Value: opt.Value})
 		}
 		ask.Highlighted = d.Highlighted
+		ask.Field = &remoteField{Placeholder: cardWordsAsk}
 	}
 	return ask
 }
@@ -625,7 +627,6 @@ func (m *model) remoteStatus() remoteStatus {
 		Back:   m.phoneBack,
 	}
 	if m.blueprintLocked && m.board.Total > 0 {
-		st.Board = ansi.Strip(m.board.Summary())
 	}
 	return st
 }
@@ -640,13 +641,13 @@ func (m *model) remoteTask() remoteTask {
 	if b.NextID != "" {
 		for i, row := range b.Rows {
 			if row.ID == b.NextID {
-				return remoteTask{N: i + 1, Title: row.Name, Total: b.Total}
+				return remoteTask{N: i + 1, Title: row.Name, Total: b.Total, Served: m.builderServed()}
 			}
 		}
 		return remoteTask{N: 1, Title: b.NextName, Total: b.Total}
 	}
 	checked := b.Total - len(b.Judged)
-	if checked > 0 && b.Proven == checked && len(b.Rows) > 0 {
+	if checked > 0 && b.Built == checked && !b.Pending && len(b.Rows) > 0 {
 		return remoteTask{N: checked, Title: b.Rows[len(b.Rows)-1].Name, Total: b.Total}
 	}
 	return remoteTask{}
@@ -670,7 +671,7 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 		if key, _ := m.remoteScreen(); key == r.askKey && msg.value != "" {
 			// The card stays: the phone gets it again as it is after the answer.
 			r.askSig = ""
-			return m.remoteAnswerScreen(msg.value)
+			return m.remoteAnswerScreen(msg.value, msg.text)
 		}
 	}
 	if m.pending == nil || r.askID == "" || r.askID != msg.id || r.askFor != m.pending {
@@ -733,8 +734,10 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 			}
 		}
 		r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
-		m.pending = nil
 		m.addBlock("notice", "Answered from your phone", label)
+		m.keepCardWords()
+		said := m.sayWords(msg.text)
+		m.pending = nil
 		if approved {
 			m.status = "Running approved action"
 		} else {
@@ -744,7 +747,7 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 		case a.answer <- approved:
 		default:
 		}
-		return func() tea.Msg { return approvalDoneMsg{approved: approved} }
+		return withWords(func() tea.Msg { return approvalDoneMsg{approved: approved} }, said)
 	case "session", "always":
 		// The same rules, the same saved rule and the same notices the
 		// terminal's s and a keys produce. A card with no rules does not
@@ -764,6 +767,8 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 		}
 		r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
 		m.addBlock("notice", "Answered from your phone", label)
+		m.keepCardWords()
+		said := m.sayWords(msg.text)
 		var cmd tea.Cmd
 		if value == "session" {
 			cmd = m.applySessionAllow()
@@ -771,9 +776,9 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 			cmd = m.applyAlwaysAllow()
 		}
 		if cmd == nil {
-			return func() tea.Msg { return approvalDoneMsg{approved: true} }
+			cmd = func() tea.Msg { return approvalDoneMsg{approved: true} }
 		}
-		return cmd
+		return withWords(cmd, said)
 	default:
 		return refuse()
 	}
@@ -889,7 +894,7 @@ func (m *model) handleRemote(text string) tea.Cmd {
 
 // remoteStart turns Nod on: it dials the daemon's socket, starting
 // `nod --ensure` when it is not listening yet, sends hello and ensure-link,
-// and waits for the link reply that becomes the T1 card.
+// and waits for the link reply that becomes the link card.
 func (m *model) remoteStart() tea.Cmd {
 	dir := nodStateDir()
 	sock := filepath.Join(dir, "nod.sock")
@@ -1013,7 +1018,7 @@ func (m *model) remoteHello() {
 	for _, c := range slashCommands {
 		commands = append(commands, map[string]string{"name": c.Name, "description": c.Description})
 	}
-	hello := map[string]any{"type": "hello", "project": project, "window": strconv.Itoa(os.Getpid()), "version": remoteVersion, "commands": commands}
+	hello := map[string]any{"type": "hello", "project": project, "window": strconv.Itoa(os.Getpid()), "commands": commands}
 	// On a loopback TCP transport (Windows without AF_UNIX) the first line
 	// must carry the token from bridge.json; on the unix socket it is empty
 	// and left out.
@@ -1035,7 +1040,7 @@ func (r *remote) waitLink() tea.Cmd {
 	}
 }
 
-// remoteShowLink prints the T1 card from the daemon's link reply.
+// remoteShowLink prints the link card from the daemon's link reply.
 func (m *model) remoteShowLink(msg remoteLinkMsg) {
 	if msg.err != nil {
 		m.remoteFailed(msg.err.Error())

@@ -84,17 +84,17 @@ const askOutside = " When the work truly needs what was refused, run the command
 // command failed, so nobody looks for the fault in this computer.
 func sandboxBlocked(output string, network bool) string {
 	if needsBrowser.MatchString(output) {
-		say := "Mr. Code's own sandbox stopped the browser this command started. Nothing is missing or broken on this computer: do not search for another browser."
+		say := "The sandbox stopped the browser this command started. Nothing is missing on this computer."
 		if !network {
-			return say + " A browser needs the network open to reach its own parts: run the command again with network true. Chrome started by hand also needs --no-sandbox; Playwright sets it by itself. To see the app yourself use look_at_app, which needs none of this."
+			return say + "\nRun it again with network true: a browser needs it for its own parts. Chrome started by hand also needs --no-sandbox. To see the app: look_at_app."
 		}
 		return say + " Chrome started by hand needs --no-sandbox. To see the app yourself use look_at_app. " + WebsiteBrowser + askOutside
 	}
 	if !network && needsNetwork.MatchString(output) {
-		return "Mr. Code kept the network closed for this command, and the command needed it. Nothing is missing or broken on this computer, and a program running on it cannot be reached from here either: this does not mean it is down. Run it again with network true; the owner sees that on the approval. Never change the code or its tests to get around it."
+		return "The network was closed for this command, for programs on this computer too. Nothing is broken or down.\nRun it again with network true. The code and its tests stay as they are."
 	}
 	if needsWrite.MatchString(output) {
-		return "Mr. Code's own sandbox refused a step of this command, not this computer. The file permissions are fine: never change them, and never ask the owner to. A command writes in the project, the temp folders and the package stores. When a tool keeps its cache in the home folder, point its own setting at a folder under $MRCODE_TOOL_CACHE. The project's rules files, its .env files and git's hooks and settings are not changed by a command, and other agents' chats are read only with the owner's yes." + askOutside
+		return "The sandbox refused a step of this command. This computer and its file permissions are fine; they stay as they are.\n- A command writes in the project, the temp folders and the package stores. A tool's own cache: a folder under $MRCODE_TOOL_CACHE.\n- Rules files, .env files and git's hooks and settings are not changed by a command. Other agents' chats need the owner's yes." + askOutside
 	}
 	return ""
 }

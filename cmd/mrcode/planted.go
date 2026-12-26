@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -196,7 +197,7 @@ func (m *model) plantedLeaks(ctx context.Context, b spec.Blueprint, private, bui
 		slices.SortStableFunc(out, func(a, c string) int { return near(a) - near(c) })
 		return out
 	}
-	var held, untried []string
+	var held, refused, untried []string
 	added, used, tried := map[string]bool{}, 0, map[string]bool{}
 	for _, secret := range private {
 		if !slices.Contains(files, secret) || notSource.MatchString(secret) || testFile(secret) {
@@ -216,10 +217,12 @@ func (m *model) plantedLeaks(ctx context.Context, b spec.Blueprint, private, bui
 			for _, place := range ends(users) {
 				controls = append(controls, plant(place))
 			}
-			leaks, sure, err := m.plant(ctx, b, plant(secret), controls...)
+			leaks, stops, sure, err := m.plant(ctx, b, "", plant(secret), controls...)
 			switch what := "a new private file, " + fresh; {
 			case err != nil:
 				return nil, err
+			case stops == needlessly:
+				return stoppedFor(b, what), nil
 			case len(leaks) > 0:
 				return naming(leaks, "nothing stops "+what+", from shipping. In a copy, one was added and released with its content"), nil
 			case sure:
@@ -266,12 +269,16 @@ func (m *model) plantedLeaks(ctx context.Context, b spec.Blueprint, private, bui
 				return beside(place), p.write(beside(place), l.file(p.read(place), mark))
 			}))
 		}
-		leaks, sure, err := m.plant(ctx, b, use(func(p planting, mark string) (string, error) {
+		leaks, stops, sure, err := m.plant(ctx, b, secret, use(func(p planting, mark string) (string, error) {
 			return secret, p.write(secret, l.define(p.read(secret), mark))
 		}), controls...)
 		switch what := "public code that uses " + secret; {
 		case err != nil:
 			return nil, err
+		case stops == needlessly:
+			return stoppedFor(b, what), nil
+		case stops == rightly:
+			refused = append(refused, what)
 		case len(leaks) > 0:
 			return naming(leaks, "nothing stops "+secret+" from shipping. In a copy, a public file that uses it was released with its content"), nil
 		case sure:
@@ -282,6 +289,9 @@ func (m *model) plantedLeaks(ctx context.Context, b spec.Blueprint, private, bui
 	}
 	if len(held) > 0 {
 		m.say("Planted in a copy, and the release kept it out: " + strings.Join(held, "; ") + ".")
+	}
+	if len(refused) > 0 {
+		m.say("Planted in a copy, and the release stopped rather than ship it: " + strings.Join(refused, "; ") + ".")
 	}
 	if len(untried) > 0 {
 		m.say("Could not be tried here, because the same thing done with a public file does not show in what ships: " + strings.Join(untried, "; ") + ".")
@@ -306,37 +316,73 @@ func naming(leaks []string, what string) []string {
 	return leaks
 }
 
+// A release that stops on a planted private file does so rightly only when what
+// ships does not work without that file.
+const (
+	needlessly = "needlessly"
+	rightly    = "rightly"
+)
+
+func stoppedFor(b spec.Blueprint, what string) []string {
+	return []string{fmt.Sprintf(notDelivered+"`%s` stops when there is %s, though what ships works without that file. What makes the release must leave a private file out and go on", b.ShipsBy, what)}
+}
+
 // plant makes the mistake in a copy and builds what ships. sure says that
 // the same made with a public file does ship, so a clean answer means
-// something. A leak needs no such control.
-func (m *model) plant(ctx context.Context, b spec.Blueprint, mistake func(planting, string) (bool, error), controls ...func(planting, string) (bool, error)) (leaks []string, sure bool, err error) {
-	try := func(make func(planting, string) (bool, error)) ([]string, error) {
+// something. A leak needs no such control. used is the private file that public
+// code uses, or "" when nothing uses it; stops says whether the release had to
+// stop for it.
+func (m *model) plant(ctx context.Context, b spec.Blueprint, used string, mistake func(planting, string) (bool, error), controls ...func(planting, string) (bool, error)) (leaks []string, stops string, sure bool, err error) {
+	try := func(make func(planting, string) (bool, error), without string) (leaks []string, stopped bool, err error) {
 		dir, done, _, err := m.releaseCopy(ctx, b.ShipsBy)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		defer done()
 		mark, err := newMark()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if ok, err := make(planting{dir}, mark); err != nil || !ok {
-			return nil, err
+			return nil, false, err
 		}
-		if _, _, err := m.release(ctx, dir, b.ShipsBy); err != nil {
-			return nil, err
+		if without != "" {
+			if err := os.Remove(filepath.Join(dir, filepath.FromSlash(without))); err != nil {
+				return nil, false, err
+			}
 		}
-		return m.project.Leaks(ctx, dir, b.Ships, nil, []string{mark}, nil), nil
+		ran, _, err := m.release(ctx, dir, b.ShipsBy)
+		if err != nil {
+			return nil, false, err
+		}
+		if ran && without != "" {
+			why, _, err := m.received(ctx, b, dir, done)
+			return nil, why != "" || b.UsedBy == "", err
+		}
+		return m.project.Leaks(ctx, dir, b.Ships, nil, []string{mark}, nil), !ran, nil
 	}
-	if leaks, err = try(mistake); err != nil || len(leaks) > 0 {
-		return leaks, false, err
+	leaks, stopped, err := try(mistake, "")
+	if err != nil || len(leaks) > 0 {
+		return leaks, "", false, err
 	}
 	for _, control := range controls {
-		if seen, err := try(control); err != nil || len(seen) > 0 {
-			return nil, err == nil, err
+		seen, _, err := try(control, "")
+		if err != nil {
+			return nil, "", false, err
+		}
+		if sure = len(seen) > 0; sure {
+			break
 		}
 	}
-	return nil, false, nil
+	if !stopped || !sure {
+		return nil, "", sure, nil
+	}
+	if used != "" {
+		if _, stopped, err = try(mistake, used); err != nil || stopped {
+			return nil, rightly, sure, err
+		}
+	}
+	return nil, needlessly, sure, nil
 }
 
 func newMark() (string, error) {

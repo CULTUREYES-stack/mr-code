@@ -272,6 +272,9 @@ func (r relay) Stream(ctx context.Context, req Request) (Stream, error) {
 				return nil, &Busy{Next: true, Err: errors.New("the conversation is longer than " + next.Model + " can take")}
 			}
 		}
+		if next.key() != own.key() {
+			req.Effort = "" // chosen for the model it stands in for, at its provider
+		}
 		req.Model = next.Model
 		stream, err := client.Stream(ctx, req)
 		if err == nil {
@@ -308,6 +311,8 @@ func (s *relayed) Next(ctx context.Context) (Event, error) {
 	case err == nil:
 		if s.asked.key() != s.own.key() {
 			event.ServedBy = strings.TrimSpace(s.asked.Model + " " + event.ServedBy)
+			asked := s.asked
+			event.StoodIn = &asked
 		}
 	case errors.Is(err, io.EOF):
 		s.shared.answered(s.asked)

@@ -3,11 +3,13 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -257,12 +259,15 @@ func moveToHome() {
 	}
 }
 
-// otherSkillFolders are other agents' own skill folders: their skills come
-// into Mr. Code only when the owner picks them, and are his from then on.
+// otherSkillFolders are where other agents keep skills, their plugins
+// included. Mr. Code reads those skills where they are; the owner can also
+// copy one into his own folder.
 var otherSkillFolders = []struct{ path, agent string }{
 	{".claude/skills", "Claude Code"}, {".codex/skills", "Codex"}, {".cursor/skills", "Cursor"},
 	{".gemini/skills", "Gemini CLI"}, {".config/opencode/skills", "OpenCode"}, {".opencode/skills", "OpenCode"},
 	{".github/skills", "GitHub Copilot"}, {".cline/skills", "Cline"}, {".goose/skills", "Goose"},
+	{".hermes/skills", "Hermes"},
+	{".claude/plugins/synced", "Claude Code"}, {".claude/plugins/cache", "Claude Code"}, {".codex/plugins/cache", "Codex"},
 }
 
 type otherSkill struct {
@@ -270,52 +275,81 @@ type otherSkill struct {
 	inProject        bool
 }
 
-// otherAgentsSkills is every skill in other agents' folders, in this project
-// and on this computer, that Mr. Code does not have by that name.
-func (m *model) otherAgentsSkills() []otherSkill {
-	have := map[string]bool{}
-	if paths, done, err := m.findSkills(); err == nil {
-		for name := range paths {
-			have[name] = true
-		}
-		done()
+// otherSkillsKept keeps what was found for a moment: a search asks again and
+// again, and the folders hold thousands of files.
+var otherSkillsKept struct {
+	sync.Mutex
+	at   time.Time
+	key  string
+	list []otherSkill
+}
+
+const keepOtherSkills = 5 * time.Second
+
+// foreignSkills is every skill in other agents' folders, in this project and
+// on this computer. Of two with one name in one place, the newer stands.
+func (m *model) foreignSkills() []otherSkill {
+	home, _ := os.UserHomeDir()
+	project := m.root
+	if m.launch || project == home {
+		project = ""
 	}
-	var bases []struct {
-		dir       string
-		inProject bool
-	}
-	if !m.launch {
-		bases = append(bases, struct {
-			dir       string
-			inProject bool
-		}{m.root, true})
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != m.root {
-		bases = append(bases, struct {
-			dir       string
-			inProject bool
-		}{home, false})
-	}
-	var out []otherSkill
-	for _, base := range bases {
-		for _, folder := range otherSkillFolders {
-			dir := filepath.Join(base.dir, filepath.FromSlash(folder.path))
-			entries, _ := os.ReadDir(dir)
-			for _, entry := range entries {
-				name := entry.Name()
-				skill := filepath.Join(dir, name)
-				if have[name] || strings.HasPrefix(name, ".") {
-					continue
+	kept := &otherSkillsKept
+	kept.Lock()
+	defer kept.Unlock()
+	if key := project + "\x00" + home; kept.key != key || time.Since(kept.at) > keepOtherSkills {
+		kept.key, kept.at, kept.list = key, time.Now(), nil
+		for _, base := range []string{project, home} {
+			if base == "" {
+				continue
+			}
+			for _, folder := range otherSkillFolders {
+				found := map[string]time.Time{}
+				at := map[string]string{}
+				skillsUnder(filepath.Join(base, filepath.FromSlash(folder.path)), 7, func(dir string, changed time.Time) {
+					name := filepath.Base(dir)
+					if _, known := at[name]; !known || changed.After(found[name]) {
+						at[name], found[name] = dir, changed
+					}
+				})
+				for _, name := range slices.Sorted(maps.Keys(at)) {
+					if !slices.ContainsFunc(kept.list, func(s otherSkill) bool { return s.name == name && s.inProject == (base == project) }) {
+						kept.list = append(kept.list, otherSkill{name, at[name], folder.agent, base == project})
+					}
 				}
-				if info, err := os.Stat(filepath.Join(skill, "SKILL.md")); err != nil || !info.Mode().IsRegular() {
-					continue
-				}
-				have[name] = true
-				out = append(out, otherSkill{name, skill, folder.agent, base.inProject})
 			}
 		}
 	}
-	return out
+	return slices.Clone(kept.list)
+}
+
+// skillsUnder calls found for each skill folder below dir, a linked one too.
+func skillsUnder(dir string, deep int, found func(dir string, changed time.Time)) {
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") || entry.Name() == "node_modules" {
+			continue
+		}
+		at := filepath.Join(dir, entry.Name())
+		if info, err := os.Stat(filepath.Join(at, "SKILL.md")); err == nil && info.Mode().IsRegular() {
+			found(at, info.ModTime())
+		} else if entry.IsDir() && deep > 1 {
+			skillsUnder(at, deep-1, found)
+		}
+	}
+}
+
+// otherAgentsSkills is every skill of other agents that Mr. Code has no copy
+// of in his own folders.
+func (m *model) otherAgentsSkills() []otherSkill {
+	own := map[string]bool{}
+	if paths, done, err := m.findSkills(); err == nil {
+		for name, location := range paths {
+			own[name] = !location.foreign
+		}
+		done()
+	}
+	return slices.DeleteFunc(m.foreignSkills(), func(s otherSkill) bool { return own[s.name] })
 }
 
 // bringSkill copies a skill folder into Mr. Code's own: the project's
@@ -431,12 +465,12 @@ func (m *model) bringServer(name string, server discoveredMCP) tea.Cmd {
 	return m.startMCP(name, own)
 }
 
-// importSkillsMenu lists other agents' skills Mr. Code does not have: a pick
+// importSkillsMenu lists other agents' skills Mr. Code has no copy of: a pick
 // copies one into his own skills folder.
 func (m *model) importSkillsMenu() {
 	found := m.otherAgentsSkills()
 	if len(found) == 0 {
-		m.addBlock("notice", "Skills", "Every skill in other agents' folders is Mr. Code's already.")
+		m.addBlock("notice", "Skills", "Mr. Code has his own copy of every skill in other agents' folders.")
 		return
 	}
 	bring := func(picked []otherSkill) func(m *model) tea.Cmd {

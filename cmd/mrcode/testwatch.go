@@ -529,7 +529,7 @@ func (m *model) watchTests(ctx context.Context, plan spec.Spec, task spec.Task, 
 			m.say("Tests were weakened in task " + task.ID + ". Only you can accept that: open Mr. Code here with mrcode -c.")
 		}
 		m.testsTold = task.ID + list
-		return "The check passed, but the tests got weaker during this task. Put back what was lost, or make the code pass the tests as they were. When a change here is right, say why and run the check again: the owner is asked." + list, nil
+		return "The check passed, but the tests got weaker in this task.\nPut back what was lost. A change is right: say why and run the check again; the owner is asked." + list, nil
 	}
 	m.testsTold = ""
 	accepted, err := m.project.ApproveCommand(ctx, testWatchAction, fmt.Sprintf("Task %s's check passed, but review these changes to the tests:%s", task.ID, list))

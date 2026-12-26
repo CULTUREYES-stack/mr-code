@@ -42,10 +42,8 @@ func sends(command string) bool {
 
 var restrictions = []restriction{
 	{name: "Deleting or overwriting", about: "rm, git reset --hard, a moved-over file and the like", covers: func(_ *model, action, detail string) bool {
-		if command := commandOf(action, detail); command != "" {
-			return !sends(command) && isIrreversible("run command", "Command: "+command)
-		}
-		return normalizeTool(action) == "edit file" && strings.Contains(strings.ToLower(detail), "remove the file")
+		command := commandOf(action, detail)
+		return command != "" && !sends(command) && isIrreversible("run command", "Command: "+command)
 	}},
 	{name: "Pushing, publishing, deploying", about: "what leaves this computer: git push, npm publish, a deploy", covers: func(m *model, action, detail string) bool {
 		command := commandOf(action, detail)
@@ -64,12 +62,22 @@ var restrictions = []restriction{
 	{name: "Connected tools (MCP)", about: "each one acts where Mr. Code cannot see or undo", covers: func(_ *model, action, _ string) bool {
 		return normalizeTool(action) == "mcp"
 	}},
+	{name: movesRow, about: "this conversation leaves your project; reading another folder is not this", start: "ask", covers: func(m *model, action, _ string) bool {
+		kind := normalizeTool(action)
+		return (kind == "open project" || kind == "create folder") && !homeRoot(m.root)
+	}},
 	{name: shipsRow, about: "after Mr. Code tried to mend it himself", start: "ask", covers: func(_ *model, action, _ string) bool {
 		return action == shipPrivateAction
 	}},
+	{name: changedDataRow, about: "data your plan reads is not as you approved it", start: "ask", covers: func(_ *model, action, _ string) bool {
+		return action == changedDataAction || action == putDataBackAction
+	}},
 }
 
-const shipsRow = "Something private in what ships"
+const (
+	shipsRow = "Something private in what ships"
+	movesRow = "Moving to another project"
+)
 
 // restrictionsMu guards model.restrictions: a turn reads it while the screen
 // changes it.
@@ -182,10 +190,17 @@ func (m *model) restrictionMenu(r restriction) {
 		}
 	}
 	on, level := m.restrictionOn(r), "trusted goes ahead; the other levels ask"
+	if r.name == movesRow {
+		level = "trusted and auto go ahead; the other levels ask"
+	}
 	if r.name == shipsRow {
 		level = "trusted lets it stay; the other levels ask"
 	}
 	ask, never := "at every level, trusted too", "refused at every level, without asking"
+	if r.name == changedDataRow {
+		level = "trusted takes the changed data as approved and says which files; the other levels ask"
+		never = "the work stops at every level, without asking"
+	}
 	if r.name == "Leaving the project" {
 		if tools.SandboxAvailable() == tools.SandboxNone {
 			ask += "; this system has no sandbox, so a command that says nothing about another folder is not seen"

@@ -214,7 +214,7 @@ func TestHomeKnowsTheOwnersProjects(t *testing.T) {
 func TestEveryLimitIsASetting(t *testing.T) {
 	m := testModel()
 	defer func() {
-		_ = setSetting("tries_per_task", 2)
+		_ = setSetting("tries_per_task", 0)
 		_ = setSetting("search_matches", 200)
 		_ = os.Remove(settingsPath())
 	}()
@@ -243,7 +243,7 @@ func TestEveryLimitIsASetting(t *testing.T) {
 	for _, item := range m.menu.items {
 		list = append(list, item.label)
 	}
-	if maxTries != 2 || !strings.Contains(strings.Join(list, "\n"), "tries_per_task = 2") || !strings.Contains(strings.Join(list, "\n"), "search_matches = 1000") {
+	if maxTries != 0 || !strings.Contains(strings.Join(list, "\n"), "tries_per_task = never set aside") || !strings.Contains(strings.Join(list, "\n"), "search_matches = 1000") {
 		t.Fatalf("list:\n%s", strings.Join(list, "\n"))
 	}
 }
@@ -252,7 +252,7 @@ func TestEveryLimitIsASetting(t *testing.T) {
 // ones or a typed number. Nothing has to be spelled.
 func TestSettingsArePickedFromLists(t *testing.T) {
 	m := testModel()
-	defer func() { _ = setSetting("tries_per_task", 2); _ = os.Remove(settingsPath()) }()
+	defer func() { _ = setSetting("tries_per_task", 0); _ = os.Remove(settingsPath()) }()
 	press := func(keys ...string) {
 		for _, k := range keys {
 			msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
@@ -615,7 +615,7 @@ func TestDoctorPreservesMissingProjects(t *testing.T) {
 func TestSettingsDuringWork(t *testing.T) {
 	m, _ := workerModel(t, "- [ ] **1** first\n  touches a.txt\n  scope: x\n  check: git hash-object a.txt")
 	plan := m.readSpec()
-	defer func() { _ = setSetting("tries_per_task", 2); _ = os.Remove(settingsPath()) }()
+	defer func() { _ = setSetting("tries_per_task", 0); _ = os.Remove(settingsPath()) }()
 	m.handleSettings(strings.Fields("/settings tries_per_task 3"))
 	saved, err := os.ReadFile(settingsPath())
 	if err != nil || maxTries != 3 {

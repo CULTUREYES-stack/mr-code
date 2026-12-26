@@ -19,7 +19,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 )
 
-// TestPasteFoldsAndReopens covers 5.2: a long paste folds to one row, and the
+// TestPasteFoldsAndReopens covers that a long paste folds to one row, and the
 // text can be opened again, so nothing the owner pasted is lost.
 func TestPasteFoldsAndReopens(t *testing.T) {
 	m := testModel()
@@ -42,7 +42,6 @@ func TestPasteFoldsAndReopens(t *testing.T) {
 	}
 }
 
-// TestShortPasteIsUntouched covers the other side: a short paste is not folded.
 // A paste folds whatever line end the terminal sends, and so does a paragraph
 // that would fill the box; the model gets the text whole.
 func TestAPasteFoldsHoweverTheTerminalSendsIt(t *testing.T) {
@@ -69,6 +68,7 @@ func TestAPasteFoldsHoweverTheTerminalSendsIt(t *testing.T) {
 	}
 }
 
+// TestShortPasteIsUntouched covers the other side: a short paste is not folded.
 func TestShortPasteIsUntouched(t *testing.T) {
 	m := testModel()
 	m.stateDir = t.TempDir()

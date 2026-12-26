@@ -17,8 +17,8 @@ func TestTipsFitTheMomentAndTurnNothingOn(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("APPDATA", home)
-	defer func() { tips.seen, tips.loaded, tipsOn = nil, false, true; shownTip.Store("") }()
-	tips.seen, tips.loaded, tipsOn = nil, false, true
+	defer func() { tips.loaded, tipsOn = false, true; shownTip.Store("") }()
+	tips.loaded, tipsOn = false, true
 	defer func(e, c, v bool) { editErrors, commitTasks, vimTyping = e, c, v }(editErrors, commitTasks, vimTyping)
 	editErrors, commitTasks, vimTyping = false, false, false
 
@@ -50,7 +50,7 @@ func TestTipsFitTheMomentAndTurnNothingOn(t *testing.T) {
 	}
 
 	setTips(false)
-	tips.seen, tips.loaded = nil, false
+	tips.loaded = false
 	if tipFor("draft") != "" || tipsOn {
 		t.Fatal("tips were hidden but showed")
 	}

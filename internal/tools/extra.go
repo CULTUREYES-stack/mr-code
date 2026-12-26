@@ -113,7 +113,7 @@ func matchParts(p, n []string) bool {
 }
 
 func (p *Project) webSearchTool() agent.Tool {
-	return tool("web_search", "Search the web and get the pages that answer the question, with their addresses.\n- Use it whenever you need a company, a product, a price, news or documentation you have no address for; never guess an address.\n- Open a page it finds with web_fetch to read it whole.", map[string]any{"query": strSchema()}, func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
+	return tool("web_search", "Search the web: pages that answer the question, with their addresses. Read one with web_fetch.", map[string]any{"query": strSchema()}, func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
 		var a struct{ Query string }
 		if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Query) == "" {
 			return agent.ToolResult{}, errors.New("query is required")
@@ -165,7 +165,7 @@ func (p *Project) webFetchTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "web_fetch",
-			Description: "Fetch a web page after the owner approves the address, and return its readable text (or the raw body for text, JSON and code). Redirects within the same site are followed; a move to another site is reported so it can be fetched with its own approval.",
+			Description: "Read a web page as text. A move to another site comes back as its address.",
 			Parameters:  obj(map[string]any{"url": strSchema()}),
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
@@ -239,7 +239,7 @@ func (p *Project) askOwnerTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "ask_owner",
-			Description: "Ask the owner a question and wait for their answer.\n- Say in plain words what it is for.\n- Everything waits until they answer.\n- When they choose between answers, send each as an option (2 to 4, short, the one you advise first): they pick one or type their own.\n- Never ask here for permission to edit a file or run a command: do it, and the owner gets a card when their yes is needed.\n- Never ask for a key or a password here: use ask_secret.",
+			Description: "Ask the owner a question the work waits for.\n- options: 2 to 4 short answers, the one you advise first.\n- A yes for a file or a command: take the step; the card asks. A key: ask_secret.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}},"required":["question"]}`),
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
@@ -260,9 +260,18 @@ func (p *Project) askOwnerTool() agent.Tool {
 			if answer == "" {
 				return agent.ToolResult{Content: "The owner closed the question without answering. Everything waits for them: end your reply now and say in one or two plain sentences what you need, what it is for, and what they can choose.", AwaitOwner: true}, nil
 			}
-			return agent.ToolResult{Content: "Owner answer: " + answer}, nil
+			return agent.ToolResult{Content: "Owner answer: " + answer, Owner: true}, nil
 		},
 	}
+}
+
+// TodoText is a task list as the tool answers and /todo shows it.
+func TodoText(items []string) string {
+	var out strings.Builder
+	for i, item := range items {
+		fmt.Fprintf(&out, "- [ ] %d. %s\n", i+1, item)
+	}
+	return out.String()
 }
 
 func (p *Project) todoListTool() agent.Tool {
@@ -277,14 +286,7 @@ func (p *Project) todoListTool() agent.Tool {
 			if err := json.Unmarshal(args, &a); err != nil {
 				return agent.ToolResult{}, err
 			}
-			var out strings.Builder
-			for i, item := range a.Items {
-				fmt.Fprintf(&out, "- [ ] %d. %s\n", i+1, item)
-			}
-			if p.StateDir != "" {
-				os.WriteFile(filepath.Join(p.StateDir, "todo.md"), []byte(out.String()), 0600)
-			}
-			return agent.ToolResult{Content: out.String()}, nil
+			return agent.ToolResult{Content: TodoText(a.Items)}, nil
 		},
 	}
 }
@@ -306,6 +308,7 @@ func (p *Project) batchReadTool() agent.Tool {
 			}
 			var result strings.Builder
 			var pictures []string
+			read := false
 			for _, path := range a.Paths {
 				if err := ctx.Err(); err != nil {
 					return agent.ToolResult{}, err
@@ -319,9 +322,10 @@ func (p *Project) batchReadTool() agent.Tool {
 					continue
 				}
 				fmt.Fprintf(&result, "--- %s ---\n%s\n", path, file.Content)
+				read = read || file.ReadFile
 				pictures = append(pictures, file.Images...)
 			}
-			return agent.ToolResult{Content: result.String(), Images: pictures}, nil
+			return agent.ToolResult{Content: result.String(), Images: pictures, ReadFile: read}, nil
 		},
 	}
 }
@@ -340,7 +344,7 @@ func (p *Project) gitTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "git",
-			Description: "Run a git command. Read-only (status, diff, log, show) run free; anything that changes state (add, commit, push, branch, checkout, reset, clean, etc.) requires owner approval. Pass args as an array, e.g. [\"-m\", \"message\"].",
+			Description: "Run a git command. args is a list, such as [\"-m\", \"message\"]. What changes something asks first.",
 			Parameters: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"action": strSchema(), "args": map[string]any{"type": "array", "items": strSchema()}},
@@ -384,7 +388,7 @@ func (p *Project) gitTool() agent.Tool {
 				display += " " + shellQuote(arg)
 			}
 			if p.Never != nil && p.Never(display) {
-				return agent.ToolResult{Content: "Owner denied " + display, IsError: true}, nil
+				return agent.ToolResult{Content: OwnerDenied + display, IsError: true}, nil
 			}
 			if refused := p.commitRefusal(display); refused != "" {
 				return agent.ToolResult{Content: refused, IsError: true}, nil
@@ -407,7 +411,7 @@ func (p *Project) gitTool() agent.Tool {
 					return agent.ToolResult{}, err
 				}
 				if !ok {
-					return agent.ToolResult{Content: "Owner denied " + display, IsError: true}, nil
+					return agent.ToolResult{Content: p.Denied(display), IsError: true}, nil
 				}
 			}
 			if p.BeforeHook != nil {
@@ -595,7 +599,7 @@ func (p *Project) withIgnoredExcluded(args []string) []string {
 func withSecretsExcluded(action string, args []string) []string {
 	switch action {
 	case "grep", "diff", "show", "diff-tree":
-	case "log", "whatchanged", "reflog":
+	case "log", "whatchanged":
 		// Their own listing stays as it is; when they print file contents
 		// (patches, word diffs, content searches) the protected files go.
 		if !slices.ContainsFunc(args, printsContents) {
@@ -666,7 +670,6 @@ func shellQuote(arg string) string {
 	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 }
 
-// gitDirs is the repository's own folders, when they are outside the project.
 // ProtectGit runs one of Mr. Code's own git calls the way commands run: a
 // program the repository's settings name (a filter, a diff driver, a hook)
 // runs in the sandbox, unless the owner set the project to trusted. Git's
@@ -682,6 +685,7 @@ func ProtectGit(ctx context.Context, p *Project, root string, cmd *exec.Cmd) {
 	sandboxGit(cmd, root, false, p.gitDirs(ctx)...)
 }
 
+// gitDirs is the repository's own folders, when they are outside the project.
 func (p *Project) gitDirs(ctx context.Context) []string {
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
 	cmd.Dir = p.Root

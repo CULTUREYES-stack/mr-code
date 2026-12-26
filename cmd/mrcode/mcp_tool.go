@@ -141,14 +141,8 @@ func (m *model) serverList(filter string) string {
 func (m *model) serversToolOf(approve askFunc) agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
-			Name: "mcp_servers",
-			Description: "Your MCP servers and plugins.\n" +
-				"- list: every server you have, connected or not, and the plugins installed or offered. filter narrows it.\n" +
-				"- connect: start a server from your list by its name.\n" +
-				"- add: a new server from what its page gives: its address, settings block or install line. Read the page first.\n" +
-				"- An install line for another agent (claude mcp add …, codex mcp add …) goes in from as it is: run as a command, it sets up that agent, not you.\n" +
-				"- install_plugin: a plugin from a marketplace, as name@marketplace.\n" +
-				"- Never write a key here: a key a server needs is asked of the owner in a hidden box.",
+			Name:        "mcp_servers",
+			Description: "See, connect or add servers and plugins.\n- list: all of them; filter narrows it.\n- connect: one from the list, by name.\n- add: a new one, from the address, settings block or install line its page gives, another agent's line included.\n- install_plugin: name@marketplace.\n- A key a server needs is asked of the owner. None is written here.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -234,7 +228,7 @@ func (m *model) serversToolOf(approve askFunc) agent.Tool {
 				// A key written here would stay in the conversation: it is
 				// named as ${NAME}, and the owner gives it in the hidden box.
 				if writtenKey(profile) {
-					return refuse("Not added: a key is written in it. Write each key as ${NAME} (for example \"headers\": {\"Authorization\": \"Bearer ${SERVICE_API_KEY}\"}): the owner is asked for it in a hidden box. Never put a key in this step.")
+					return refuse("Not added: a key is written in it.\nWrite it as ${NAME}, such as \"Authorization\": \"Bearer ${SERVICE_API_KEY}\". The owner is asked for it.")
 				}
 				detail := "Server: " + name + "\nIt " + profile.where()
 				if profile.needsTrust() && len(profile.Command) == 0 {

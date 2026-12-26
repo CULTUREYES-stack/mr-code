@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -39,13 +40,15 @@ type Project struct {
 	// trusted too.
 	KeepSandbox    func() bool
 	ApproveCommand func(context.Context, string, string) (bool, error)
-	BeforeHook     func(context.Context, string) (bool, string)
+	// Unanswered is set when a step had to ask and nobody was there: no owner
+	// said no to it.
+	Unanswered atomic.Bool
+	BeforeHook func(context.Context, string) (bool, string)
 	// Never reports a command the owner never allows, for the steps that ask
 	// for no approval: reading with git, and a line typed into a shell.
-	Never          func(command string) bool
-	AfterHook      func(context.Context, string, string)
-	SandboxEnabled bool
-	AskOwner       func(ctx context.Context, question string, options []string) (string, error)
+	Never     func(command string) bool
+	AfterHook func(context.Context, string, string)
+	AskOwner  func(ctx context.Context, question string, options []string) (string, error)
 	// AskSecret asks for a key with hidden typing: its name, and what it is for.
 	AskSecret       func(ctx context.Context, name, why string) (string, error)
 	secrets         heldSecrets
@@ -63,7 +66,7 @@ type Project struct {
 	OnServerStart func(program string)
 	// OnCheckStuck is told once when a check Mr. Code runs to its end has
 	// printed nothing and used no processor for stuck_check_minutes.
-	OnCheckStuck func(command string, quiet time.Duration)
+	OnCheckStuck func(command string, quiet time.Duration, cardSeen bool)
 	shells       shells
 	added        atomic.Pointer[[]string]
 	// KeepPicture saves a picture a step brought back and returns its file.
@@ -123,16 +126,25 @@ func tool(name, description string, props map[string]any, run func(context.Conte
 	}
 	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: name, Description: description, Parameters: schema}, Run: run}
 }
+
+// sandboxTold is what holds a command on this system, for the model.
+func sandboxTold(image string) string {
+	if sandboxHere(image) == SandboxNone {
+		return "- No sandbox on this system: it runs with the owner's whole account.\n"
+	}
+	return "- Sandbox: it writes in the project, temp folders and build caches; keys are unreadable; no network.\n"
+}
+
 func (p *Project) Tools() []agent.Tool {
 	result := []agent.Tool{
-		tool("list_files", "List the project's own files under a folder (ignored and generated folders are left out).\n- A big folder is summarized by sub-folder with file counts; list a sub-folder to see its files.\n- Give a full path to look in a folder outside the project: the owner is asked first.", map[string]any{"path": strSchema()}, p.list),
-		tool("read_file", "Read a UTF-8 text file, or see a picture (PNG, JPEG, GIF or WebP), such as a screenshot a command saved.\n- A full path reads a file outside the open project: the owner is asked first.\n- One result holds at most "+kbText(Limits.ReadKB)+"; a longer file is read in parts with offset and limit, as the result says.\n- If a single line is too long, continue with byte_offset shown in the result.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
-		tool("search_files", "Search text (case-insensitive) in the project's own files.\n- Set pattern true to search with a regular expression (Go syntax), and files to search only names that match, such as *.go or src/**/*.ts.\n- Give path to search one folder; a full path searches a folder outside the project, once the owner allows it.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": map[string]any{"type": "string", "description": "Optional folder to search in"}, "pattern": map[string]any{"type": "boolean", "description": "The query is a regular expression"}, "files": map[string]any{"type": "string", "description": "Only files whose path matches this, such as *.go or src/**/*.ts"}}, "required": []string{"query"}, "additionalProperties": false}, p.search),
-		tool("write_file", "Create a text file or replace the entire file with owner approval. For a small fix or selective undo, read the file and use edit_file on the exact passage. A full path outside the project needs separate approval.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
-		tool("edit_file", "Replace one uniquely matching passage and show the change for approval; set all true to replace every place the passage appears, such as a renamed name. A full path edits outside the open project, with its own approval.", map[string]any{"type": "object", "required": []string{"path", "old", "new"}, "additionalProperties": false, "properties": map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema(), "all": map[string]any{"type": "boolean", "description": "Replace every place the old text appears"}}}, p.edit),
-		tool("project_map", "List declarations in a Git project with paths and line numbers. Use an empty filter for a general map, or a name to focus the results.", map[string]any{"filter": strSchema()}, p.projectMap),
-		tool("run_command", "Run a shell command in the project. The owner sees it on a card first.\n- Sandbox, where this system has one: writes stay in the project, temp folders and build caches; keys and logins are unreadable; the graphics chip is open; no network.\n- network true: the command reaches the internet (installs) or opens a port here (a dev server, tests with a local server or a browser). Chrome started by hand needs --no-sandbox.\n- To see the app use look_at_app; to use a website use browser.\n- outside_sandbox true, with reason: only when the sandbox refused what the work needs. The owner decides; it then runs with their whole account.\n- background true: servers, watchers, deploys, long builds and installs. It returns at once with a shell number; the conversation stays free.\n- On screen, a command still running after a minute goes to the background by itself, unless timeout_seconds is set.\n- A shell in the background: shell_output reads it, stop_shell stops it, and you are told when it ends.\n- A check never runs in the background.\n- folders: each folder outside the project the command moves, deletes or changes, as a full path. Undo does not cover them.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema(), "description": "Folders outside the project that this command changes, as full paths"}, "network": map[string]any{"type": "boolean", "description": "Open the network for this command only"}, "outside_sandbox": map[string]any{"type": "boolean", "description": "Run this command outside the sandbox, with the owner's yes. Only when the sandbox refused what it needs"}, "reason": map[string]any{"type": "string", "description": "With outside_sandbox: why, in one plain sentence for the owner"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Stop it after this long. Set it to wait in the turn for a long command"}, "background": map[string]any{"type": "boolean", "description": "Run on while the conversation goes on: servers, watchers, deploys, long builds. It can be sent input"}}}, p.runCommand),
-		tool("shell_output", "Read a background shell: its output, newest last, and whether it still runs.\n- You are told when a shell ends, with its last output: do not read a shell again and again to see whether it ended.\n- Without id: list the shells.\n- input: a line to type into it, such as y to a question it asks.\n- wait_seconds: to wait for it, wait up to this long once, then read it.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}, "input": map[string]any{"type": "string", "description": "A line to type into the shell; Enter is added"}, "wait_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 600, "description": "Wait up to this long for it to end"}}}, p.shellOutput),
+		tool("list_files", "List the project's own files under a folder.\n- A full path looks outside the project, with the owner's yes.", map[string]any{"path": strSchema()}, p.list),
+		tool("read_file", "Read a file, or see a picture.\n- At most "+kbText(Limits.ReadKB)+" at a time; the result says how to go on.\n- A full path reads outside the project, with the owner's yes.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
+		tool("search_files", "Search for words in the project's own files.\n- pattern true: a regular expression (Go). files: only these names, such as src/**/*.ts. path: one folder.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": map[string]any{"type": "string", "description": "Optional folder to search in"}, "pattern": map[string]any{"type": "boolean", "description": "The query is a regular expression"}, "files": map[string]any{"type": "string", "description": "Only files whose path matches this, such as *.go or src/**/*.ts"}}, "required": []string{"query"}, "additionalProperties": false}, p.search),
+		tool("write_file", "Make a new file, or replace a whole one. For a part of a file: edit_file.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
+		tool("edit_file", "Replace one passage of a file, found by its exact text.\n- all true: every place it appears.", map[string]any{"type": "object", "required": []string{"path", "old", "new"}, "additionalProperties": false, "properties": map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema(), "all": map[string]any{"type": "boolean", "description": "Replace every place the old text appears"}}}, p.edit),
+		tool("project_map", "What is declared where, with line numbers.\n- filter: a name to look for; empty shows the whole map.", map[string]any{"filter": strSchema()}, p.projectMap),
+		tool("run_command", "Run a command in the project.\n"+sandboxTold(p.SandboxImage)+"- network true: installs, a dev server, tests with a server or a browser.\n- background true: servers, watchers, long builds. You are told when it ends.\n- outside_sandbox true, with reason: when the sandbox refused what the work needs.\n- folders: each folder outside the project it changes, as a full path. Undo does not cover them.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema(), "description": "Folders outside the project that this command changes, as full paths"}, "network": map[string]any{"type": "boolean", "description": "Open the network for this command only"}, "outside_sandbox": map[string]any{"type": "boolean", "description": "Run this command outside the sandbox, with the owner's yes. Only when the sandbox refused what it needs"}, "reason": map[string]any{"type": "string", "description": "With outside_sandbox: why, in one plain sentence for the owner"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Stop it after this long. Set it to wait in the turn for a long command"}, "background": map[string]any{"type": "boolean", "description": "Run on while the conversation goes on: servers, watchers, deploys, long builds. It can be sent input"}}}, p.runCommand),
+		tool("shell_output", "Read a command in the background. You are told when one ends.\n- Without id: list them.\n- input: a line to type into it.\n- wait_seconds: wait up to this long, then read.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}, "input": map[string]any{"type": "string", "description": "A line to type into the shell; Enter is added"}, "wait_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 600, "description": "Wait up to this long for it to end"}}}, p.shellOutput),
 		tool("stop_shell", "Stop a command in the background, and everything it started.", map[string]any{"type": "object", "required": []string{"id"}, "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}}}, p.stopShell),
 	}
 	// Offered only when a language server is installed on this computer.
@@ -201,12 +213,10 @@ func (p *Project) projectMap(ctx context.Context, b json.RawMessage) (agent.Tool
 	return result, err
 }
 
+// obj asks for every field, always in the same order: a provider reuses what it
+// already read only when each request starts the same.
 func obj(props map[string]any) map[string]any {
-	required := make([]string, 0, len(props))
-	for k := range props {
-		required = append(required, k)
-	}
-	return map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}
+	return map[string]any{"type": "object", "properties": props, "required": slices.Sorted(maps.Keys(props)), "additionalProperties": false}
 }
 func strSchema() map[string]any { return map[string]any{"type": "string"} }
 
@@ -353,11 +363,44 @@ func BlockedCommand(root, command string) (string, bool) { return commandSecretR
 // ProtectedName reports a file no tool opens, by its name.
 func ProtectedName(path string) bool { return isSecret(path) }
 
+// A bracket-only capture in a regular-expression literal is not a path glob.
+// Discard only that capture from the filename check, never a whole script,
+// command, glob operand or literal name. The executed command is unchanged.
+var patternLiteral = regexp.MustCompile(`\.(?:match(?:All)?|search|replace(?:All)?|split)\(\s*/(?:\\.|[^/\r\n\\])+/[dgimsuvy]*\s*[,)]`)
+var classCapture = regexp.MustCompile(`\((?:\[(?:[a-zA-Z0-9_\^-]|\\[a-zA-Z\]])+\])+[*+?]\??\)`)
+
+// What a search looks for is words, not a file: grep -rn "\.key" src opens no
+// key. Only a quoted pattern right after flags that take no value counts; one
+// in double quotes that runs a command or reads a variable is still looked at.
+var searchedWords = regexp.MustCompile(`(?m)((?:^|[|;&(\n]\s*)(?:git grep|grep|egrep|fgrep|rg)(?:\s+(?:-[nrRiIlLoEFPwvchHsqaz]+|-[ABCm]\s*[0-9]+|-e|--(?:line-number|ignore-case|recursive|no-index|hidden|count|files-with-matches|color=never)))*)\s+(?:'[^'\n]*'|"[^"$` + "`" + `\\\n]*(?:\\[.|()\[\]*+?sdwbSDWB][^"$` + "`" + `\\\n]*)*")`)
+
+// A file a search or a copy is told to leave out is not read.
+var leftOut = regexp.MustCompile(`\s(?:--exclude(?:-dir)?=(?:'[^'\n]*'|"[^"$` + "`" + `\n]*"|[^\s'"$` + "`" + `;|&()<>]+)|(?:-g|--glob)[ =](?:'![^'\n]*'|"![^"$` + "`" + `\n]*"))`)
+
+// Denied says that a step was not allowed, and by whom.
+func (p *Project) Denied(what string) string {
+	if p != nil && p.Unanswered.Load() {
+		return NobodyAllowed + what
+	}
+	return OwnerDenied + what
+}
+
+// OwnerDenied and NobodyAllowed begin what a model reads after a no.
+const (
+	OwnerDenied   = "Owner denied "
+	NobodyAllowed = "Not done, only the owner can allow it and nobody is here to ask: "
+)
+
 // commandSecretRef reports whether a shell command references a protected file.
 // It tokenizes on whitespace/shell operators and checks each token as a path.
 // Best-effort: the sandbox is the real boundary; this catches direct references.
 func commandSecretRef(root, command string) (string, bool) {
 	seps := " \t\n|&;()<>"
+	command = searchedWords.ReplaceAllString(command, "$1 ''")
+	command = leftOut.ReplaceAllString(command, " ")
+	if strings.Contains(command, "[") && strings.Contains(command, "/") {
+		command = patternLiteral.ReplaceAllStringFunc(command, func(literal string) string { return classCapture.ReplaceAllLiteralString(literal, "()") })
+	}
 	fields := strings.FieldsFunc(withoutNamesOnly(root, command), func(r rune) bool { return strings.ContainsRune(seps, r) })
 	moves := slices.Contains(fields, "cd") || slices.Contains(fields, "pushd")
 	for _, f := range fields {
@@ -392,8 +435,6 @@ func commandSecretRef(root, command string) (string, bool) {
 			}
 			continue
 		}
-		// A plain word (grep password src) names no file; a path or a name
-		// with an extension does.
 		// A plain word (grep password src) or a folder (./internal/token)
 		// names no protected file; a known name or a data file does.
 		if filepath.Ext(base) == "" && !secretExact[strings.ToLower(base)] && !strings.HasPrefix(strings.ToLower(base), ".env") {
@@ -508,6 +549,7 @@ func (p *Project) read(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if errors.Is(err, fs.ErrNotExist) {
 		return agent.ToolResult{Content: p.missingPath(a.Path)}, nil
 	}
+	result.ReadFile = err == nil && !result.IsError
 	return result, err
 }
 
@@ -747,7 +789,6 @@ func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (ag
 	return agent.ToolResult{Content: content.String()}, nil
 }
 
-// maxFileBytes is the largest file read_file opens (the file_kb setting).
 // kbText is a limit in KB as a person reads it.
 func kbText(kb int) string {
 	if kb >= 1024 && kb%1024 == 0 {
@@ -756,6 +797,7 @@ func kbText(kb int) string {
 	return fmt.Sprintf("%d KB", kb)
 }
 
+// maxFileBytes is the file_kb setting in bytes.
 func maxFileBytes() int64 { return int64(Limits.FileKB) << 10 }
 
 // junkFile filters OS cruft that shouldn't appear in listings or search.
@@ -826,6 +868,11 @@ func (p *Project) PlainCommand(command string) string {
 
 type networkKey struct{}
 
+// NetworkClosed keeps the network shut even for a check that would have it.
+func NetworkClosed(ctx context.Context) context.Context {
+	return context.WithValue(ctx, networkKey{}, false)
+}
+
 // foldersKey carries the folders outside the project a command may change.
 type foldersKey struct{}
 
@@ -876,6 +923,18 @@ func IsOwnerCommand(ctx context.Context) bool {
 	return owner
 }
 
+// IsProofCommand reports a context carrying the exact check mark.
+func IsProofCommand(ctx context.Context) bool {
+	strict, _ := ctx.Value(proofCommandKey{}).(bool)
+	return strict
+}
+
+// IsPlanCheck reports a context carrying a task's exact check mark.
+func IsPlanCheck(ctx context.Context) bool {
+	check, _ := ctx.Value(planCheckKey{}).(bool)
+	return check
+}
+
 func (p *Project) RunCommand(ctx context.Context, command string, timeout time.Duration) (agent.ToolResult, error) {
 	if strings.TrimSpace(command) == "" {
 		return agent.ToolResult{}, errors.New("command is required")
@@ -901,8 +960,9 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	}
 	// A plan's check was approved with the plan, network included, since a
 	// check may need to fetch what it tests.
-	network, _ := ctx.Value(networkKey{}).(bool)
+	network, said := ctx.Value(networkKey{}).(bool)
 	folders, _ := ctx.Value(foldersKey{}).([]string)
+	trial, _ := ctx.Value(trialKey{}).(string)
 	reason, outside := ctx.Value(outsideKey{}).(string)
 	// Trusted: the owner opened everything, so commands run as their own do.
 	// A container the owner named stays theirs.
@@ -925,7 +985,7 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 			return agent.ToolResult{Content: "Not run: commands run in the Docker image " + p.SandboxImage + " (--sandbox-image), which has no network. Find a way without the network, or ask the owner to start Mr. Code without --sandbox-image.", IsError: true, Execution: &provider.Execution{Command: command, Status: "not run"}}, nil
 		}
 	} else {
-		network = network || planCheck
+		network = network || planCheck && !said
 	}
 	if !IsOwnerCommand(ctx) && !planCheck {
 		if p.ApproveCommand == nil {
@@ -950,6 +1010,9 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 		if len(folders) > 0 {
 			reach = OutsideLine + strings.Join(folders, ", ") + "\n" + reach
 		}
+		if trial != "" {
+			reach += fmt.Sprintf("\nIn a copy of the project that is thrown away, for at most %s. Installed packages and private files are the project's own", timeout)
+		}
 		if background {
 			reach += "\n" + BackgroundLine + "the conversation goes on, and Mr. Code is told when it ends; /undo covers its files once it ends"
 		}
@@ -962,7 +1025,7 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 			return agent.ToolResult{}, err
 		}
 		if !ok {
-			return agent.ToolResult{Content: "Owner denied command", IsError: true, Execution: &provider.Execution{Command: command, Status: "not run"}}, nil
+			return agent.ToolResult{Content: p.Denied("command"), IsError: true, Execution: &provider.Execution{Command: command, Status: "not run"}}, nil
 		}
 	}
 	if p.BeforeHook != nil {
@@ -973,6 +1036,14 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	}
 	if begun, ok := ctx.Value(begunKey{}).(func()); ok {
 		begun()
+	}
+	// The container already shows the copy in the project's place.
+	if trial != "" && p.SandboxImage == "" {
+		if runtime.GOOS == "windows" {
+			command = "Set-Location -LiteralPath " + shellQuote(trial) + " -ErrorAction Stop\n" + command
+		} else {
+			command = "cd " + shellQuote(trial) + " || exit 1\n" + command
+		}
 	}
 	strict, _ := ctx.Value(proofCommandKey{}).(bool)
 	if timeout > 0 {
@@ -998,6 +1069,8 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", command)
 	// A container runs Linux, so its commands are for /bin/sh on every system.
 	posix := runtime.GOOS != "windows" || p.SandboxImage != "" && !free
+	// A try in a copy runs in the same shell as the check it is a try for.
+	strict = strict || trial != "" && posix
 	if strict && posix {
 		// Dash lacks pipefail. Use Bash if present; otherwise allow simple
 		// commands with errexit and fail closed when a pipeline is possible.
@@ -1031,12 +1104,7 @@ fi`
 				"if ($parseErrors.Count -or $ast.EndBlock.Statements.Count -ne 1 -or $ast.EndBlock.Statements[0] -isnot [System.Management.Automation.Language.PipelineAst] -or $ast.EndBlock.Statements[0].PipelineElements.Count -ne 1) { Write-Error 'Use one command or a test script that exits on failure'; exit 1 }; " +
 				"& ([scriptblock]::Create($check)); if (-not $?) { exit 1 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }"
 		}
-		units := utf16.Encode([]rune(script))
-		encoded := make([]byte, 2*len(units))
-		for i, unit := range units {
-			binary.LittleEndian.PutUint16(encoded[2*i:], unit)
-		}
-		cmd = exec.CommandContext(runCtx, shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
+		cmd = exec.CommandContext(runCtx, shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encodedScript(script))
 	}
 	cmd.Dir = p.Root
 	cmd.Env = CommandEnv(os.Environ())
@@ -1066,6 +1134,14 @@ fi`
 	}
 	if p.SandboxImage != "" && mode != SandboxContainer && !free {
 		return agent.ToolResult{}, errors.New("requested container is unavailable; check Docker and the sandbox configuration")
+	}
+	closed := keptOut(ctx)
+	if IsOwnerCommand(ctx) || mode == SandboxNone && sandboxHere("") == SandboxNone || mode == SandboxContainer && trial != "" {
+		closed = nil
+	}
+	note := sandboxNote(mode, network)
+	if keepOut(cmd, mode, p.Root, closed) && mode == SandboxNone {
+		note += ", but for the files a Coder is working on"
 	}
 	if container != "" {
 		// docker run takes a variable by name from its own environment.
@@ -1127,16 +1203,24 @@ fi`
 			removeContainer()
 			stopRun()
 			if start != nil {
-				_ = p.keepLateStep(context.Background(), label, start)
+				_ = p.keepLateStep(context.WithoutCancel(ctx), label, start)
 			}
 		})
 		return err
 	}
 	var lost error
+	began := time.Now()
 	runErr := run()
+	if seen, _ := ctx.Value(watchKey{}).(*Watch); seen != nil {
+		seen.Took = time.Since(began)
+		output.mu.Lock()
+		text, cut := output.b.String(), output.truncated
+		output.mu.Unlock()
+		seen.Output, seen.Cut = p.secrets.hideOutput(text), cut
+	}
 	var tookBack, ignored []string
 	if start != nil && !errors.Is(runErr, errDetached) {
-		lost = p.keepStep(context.WithoutCancel(ctx), label, start.before, start.modes, start.unheld)
+		lost = p.keepLateStep(context.WithoutCancel(ctx), label, start)
 		if lost == nil {
 			tookBack = p.takeBackKeys(context.WithoutCancel(ctx), start, startedAt.Add(-time.Second))
 		}
@@ -1145,7 +1229,7 @@ fi`
 	if errors.Is(runErr, errDetached) {
 		kept = true
 		result := agent.ToolResult{Execution: &provider.Execution{Command: command, Status: "running"}}
-		result.Content = fmt.Sprintf("%s\nShell %d goes on in the background: %s\nThe conversation goes on meanwhile. Read its output with shell_output, stop it with stop_shell; Mr. Code tells you when it ends. When it ends, /undo can take back the files it changed.", sandboxNote(mode, network), shellID, command)
+		result.Content = fmt.Sprintf("%s\nShell %d goes on in the background: %s\nshell_output reads it, stop_shell stops it. You are told when it ends; /undo can then take back the files it changed.", note, shellID, command)
 		if errors.Is(runErr, errMovedLong) {
 			result.Content += "\nMr. Code moved it there because it ran past a minute: it is still running, so do not start it again. To wait for its result, use shell_output with its id and wait_seconds."
 		}
@@ -1187,14 +1271,19 @@ fi`
 		result.Content += "\nGit runs hooks outside the sandbox, so a command adds none. Set aside with the ending " + blockedHook + ": " + strings.Join(blockedHooks, ", ") + ". Tell the owner, who can rename one to use it."
 	}
 	blocked := ""
-	if (runErr != nil || hidBrowser.MatchString(result.Content) || !network && hidNetwork.MatchString(result.Content)) && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
+	if runErr != nil && runCtx.Err() == nil {
+		blocked = keptOutWords(result.Content, closed)
+	}
+	if blocked != "" {
+		result.Content = blocked + "\n" + result.Content
+	} else if (runErr != nil || hidBrowser.MatchString(result.Content) || !network && hidNetwork.MatchString(result.Content)) && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
 		if blocked = sandboxBlocked(result.Content, network); blocked != "" {
 			result.Content = blocked + "\n" + result.Content
 		}
 	}
-	result.Content = sandboxNote(mode, network) + "\n" + result.Content
+	result.Content = note + "\n" + result.Content
 	if IsOwnerCommand(ctx) {
-		result.Content = strings.TrimPrefix(result.Content, sandboxNote(mode, network)+"\n")
+		result.Content = strings.TrimPrefix(result.Content, note+"\n")
 	}
 	if blocked == "" && runErr != nil && !network && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
 		result.Content += "\nThe network was closed for this command, local ports included. If that is why it failed, run it again with network true; never change the code or its tests to get around it."
@@ -1340,4 +1429,14 @@ func WindowsShell() string {
 		return "pwsh"
 	}
 	return "powershell.exe"
+}
+
+// encodedScript is a script as PowerShell's -EncodedCommand takes it.
+func encodedScript(script string) string {
+	units := utf16.Encode([]rune(script))
+	encoded := make([]byte, 2*len(units))
+	for i, unit := range units {
+		binary.LittleEndian.PutUint16(encoded[2*i:], unit)
+	}
+	return base64.StdEncoding.EncodeToString(encoded)
 }

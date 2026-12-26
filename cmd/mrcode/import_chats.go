@@ -399,7 +399,7 @@ func importedChats(stateDir string) []os.FileInfo {
 // importedChatTool lets the model read the chats imported from other agents
 // in full, page by page, the way it reads a file.
 func importedChatTool(stateDir string) agent.Tool {
-	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "read_imported_chat", Description: "Read the chats the owner imported from other coding agents (Claude Code, Codex, OpenCode) for this project, in full. Without an id it lists them; with an id it returns the turns from 'from' on, a page at a time. Read-only.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"id": map[string]string{"type": "string", "description": "The chat's id from the list"}, "from": map[string]string{"type": "integer", "description": "The first turn to read, counted from 0"}}}}, Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "read_imported_chat", Description: "Read the chats from other agents the owner brought in.\n- Without id: list them. With id: its turns, from from on.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"id": map[string]string{"type": "string", "description": "The chat's id from the list"}, "from": map[string]string{"type": "integer", "description": "The first turn to read, counted from 0"}}}}, Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		var args struct {
 			ID   string `json:"id"`
 			From int    `json:"from"`

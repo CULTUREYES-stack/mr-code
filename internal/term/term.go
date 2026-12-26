@@ -14,7 +14,6 @@ func init() {
 	lipgloss.SetHasDarkBackground(true)
 }
 
-// BackgroundIsAnswered reports whether the background colour was decided here
-// rather than queried from the terminal, so a launch cannot block waiting for a
-// reply that may never come.
+// BackgroundIsAnswered reports that the background is dark, as init sets it,
+// so no terminal query can leave a launch waiting.
 func BackgroundIsAnswered() bool { return lipgloss.HasDarkBackground() }

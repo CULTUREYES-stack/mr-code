@@ -37,7 +37,6 @@ func TestProofRecordsTheModelRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project.ApproveCommand = approveAll
 	project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
 	m := testModel()
 	m.root, m.stateDir, m.project = root, t.TempDir(), project
@@ -52,12 +51,10 @@ func TestProofRecordsTheModelRun(t *testing.T) {
 	if len(parsed.Tasks) != 1 || parsed.Tasks[0].Check == "" {
 		t.Fatalf("blueprint has no readable check: %+v", parsed.Tasks)
 	}
-	planID := parsed.ID
 	if err := os.WriteFile(filepath.Join(m.stateDir, "blueprint.md"), []byte(snapshot), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m.blueprintLocked = true
-	_ = planID
 
 	// The gate must be open before any real run.
 	if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err != nil || !board.Pending {

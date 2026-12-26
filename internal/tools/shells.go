@@ -28,7 +28,9 @@ type shell struct {
 	ended   time.Time
 	exit    int
 	failed  string
+	asked   bool // stopped with stop_shell, by the owner or with Mr. Code
 	origin  string
+	task    string
 	// in is the shell's input line, for a command started in the background.
 	in io.WriteCloser
 }
@@ -46,8 +48,9 @@ type ShellView struct {
 	Output string
 	// Input: a line can be typed into it.
 	Input bool
-	// Origin is the conversation that started it.
-	Origin string
+	// Origin is the conversation that started it, and Task the task of the
+	// Coder that did.
+	Origin, Task string
 }
 
 // Ending is the shell's state in a few words.
@@ -83,6 +86,13 @@ type waitsKey struct{}
 
 type originKey struct{}
 
+type shellTaskKey struct{}
+
+// FromCoder names the task whose Coder starts the commands of this run.
+func FromCoder(ctx context.Context, task string) context.Context {
+	return context.WithValue(ctx, shellTaskKey{}, task)
+}
+
 // FromConversation names the conversation a turn's commands belong to.
 func FromConversation(ctx context.Context, conversation string) context.Context {
 	return context.WithValue(ctx, originKey{}, conversation)
@@ -108,7 +118,15 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 	strict, _ := ctx.Value(proofCommandKey{}).(bool)
 	check, _ := ctx.Value(planCheckKey{}).(bool)
 	if strict || check {
-		// A check runs to its end in the turn: nobody moves it.
+		// A check runs to its end in the turn: nobody moves it. It ends with
+		// the turn that is stopped.
+		defer context.AfterFunc(ctx, stop)()
+		if seen, _ := ctx.Value(watchKey{}).(*Watch); seen != nil && seen.Card {
+			ended := make(chan struct{})
+			watched := make(chan struct{})
+			go func() { defer close(watched); seen.watchCard(cmd.Process.Pid, ended) }()
+			defer func() { close(ended); <-watched }()
+		}
 		return 0, p.waitCheck(cmd, command, output, finished)
 	}
 	moved := errDetached
@@ -148,7 +166,8 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 	p.shells.mu.Lock()
 	p.shells.next++
 	origin, _ := ctx.Value(originKey{}).(string)
-	s := &shell{id: p.shells.next, command: command, started: time.Now(), out: tail, stop: stop, origin: origin, in: input}
+	task, _ := ctx.Value(shellTaskKey{}).(string)
+	s := &shell{id: p.shells.next, command: command, started: time.Now(), out: tail, stop: stop, origin: origin, task: task, in: input}
 	p.shells.all = append(p.shells.all, s)
 	p.shells.mu.Unlock()
 	go func() {
@@ -158,8 +177,10 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 		switch {
 		case cmd.ProcessState != nil && cmd.ProcessState.ExitCode() >= 0:
 			s.exit = cmd.ProcessState.ExitCode()
+		case s.asked:
+			s.failed = "stopped, as asked"
 		case err != nil:
-			s.failed = "stopped: " + err.Error()
+			s.failed = "ended: " + err.Error()
 		}
 		s.mu.Unlock()
 		done(err)
@@ -174,7 +195,7 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 func (p *Project) view(s *shell) ShellView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return ShellView{ID: s.id, Command: s.command, Started: s.started, Ended: s.ended, Running: s.ended.IsZero(), Exit: s.exit, Failed: s.failed, Output: p.secrets.hide(s.out.String()), Origin: s.origin, Input: s.in != nil}
+	return ShellView{ID: s.id, Command: s.command, Started: s.started, Ended: s.ended, Running: s.ended.IsZero(), Exit: s.exit, Failed: s.failed, Output: p.secrets.hide(s.out.String()), Origin: s.origin, Task: s.task, Input: s.in != nil}
 }
 
 // Shells lists this project's shells, the newest last.
@@ -199,13 +220,21 @@ func (p *Project) Shell(id int) (ShellView, bool) {
 	return ShellView{}, false
 }
 
+// end stops the shell because someone asked.
+func (s *shell) end() {
+	s.mu.Lock()
+	s.asked = true
+	s.mu.Unlock()
+	s.stop()
+}
+
 // StopShell stops a shell and everything it started.
 func (p *Project) StopShell(id int) bool {
 	p.shells.mu.Lock()
 	defer p.shells.mu.Unlock()
 	for _, s := range p.shells.all {
 		if s.id == id {
-			s.stop()
+			s.end()
 			return true
 		}
 	}
@@ -218,7 +247,7 @@ func (p *Project) CloseShells() {
 	all := append([]*shell(nil), p.shells.all...)
 	p.shells.mu.Unlock()
 	for _, s := range all {
-		s.stop()
+		s.end()
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for _, s := range all {
@@ -313,13 +342,13 @@ func (p *Project) shellOutput(ctx context.Context, b json.RawMessage) (agent.Too
 			lines = append(lines, fmt.Sprintf("Shell %d · %s · %s", v.ID, v.Ending(), v.Command))
 		}
 		if len(lines) == 0 {
-			return agent.ToolResult{Content: "No shells: nothing runs in the background, so there is nothing to read or wait for. shell_output only reads commands started in the background and never starts one: run a command with run_command, and without run_command (Main during the work) the Coder runs it in a task, or the task's check does."}, nil
+			return agent.ToolResult{Content: "No command runs in the background. run_command starts one; in the work, the Coder or the check runs it."}, nil
 		}
 		return agent.ToolResult{Content: strings.Join(lines, "\n")}, nil
 	}
 	v, ok := p.Shell(a.ID)
 	if !ok {
-		return agent.ToolResult{Content: "There is no shell with that id; shell_output without id lists them. shell_output only reads commands started in the background and never starts one: run a command with run_command, and without run_command (Main during the work) the Coder runs it in a task, or the task's check does.", IsError: true}, nil
+		return agent.ToolResult{Content: "No command with that id. shell_output without id lists them. run_command starts one; in the work, the Coder or the check runs it.", IsError: true}, nil
 	}
 	// One read is enough: an ended shell does not change, and a running one
 	// is announced when it ends.
@@ -342,7 +371,7 @@ func (p *Project) typedRefusal(ctx context.Context, id int, text string) (string
 		return "", nil
 	}
 	if p.Never != nil && p.Never(line) {
-		return "Owner denied typing this", nil
+		return OwnerDenied + "typing this", nil
 	}
 	if ref, blocked := commandSecretRef(p.Root, line); blocked {
 		return "blocked: command references protected file (" + ref + ")", nil
@@ -361,7 +390,7 @@ func (p *Project) typedRefusal(ctx context.Context, id int, text string) (string
 	if err != nil || allowed {
 		return "", err
 	}
-	return "Owner denied typing this", nil
+	return p.Denied("typing this"), nil
 }
 
 // SendShell writes a line to a shell's input, as typing it would.
@@ -427,7 +456,7 @@ func Detach(cmd *exec.Cmd) { stopWhole(cmd) }
 var checkLook, stuckUnit = 30 * time.Second, time.Minute
 
 // waitCheck waits for a check to end, however long it works. Working is
-// output or processor use; a check with neither for StuckMinutes is told to
+// output, processor or graphics card use; a check with none of them for StuckMinutes is told to
 // the owner once, and again if it works and goes quiet again. It is never
 // stopped here.
 func (p *Project) waitCheck(cmd *exec.Cmd, command string, output *limitedBuffer, finished <-chan error) error {
@@ -438,27 +467,35 @@ func (p *Project) waitCheck(cmd *exec.Cmd, command string, output *limitedBuffer
 	every := min(checkLook, limit)
 	look := time.NewTicker(every)
 	defer look.Stop()
-	used, _ := treeCPU(cmd.Process.Pid)
-	active, told := time.Now(), false
+	used, _, _ := treeCPU(cmd.Process.Pid)
+	active, told, cardSeen := time.Now(), false, false
 	for {
 		select {
 		case err := <-finished:
 			return err
 		case <-look.C:
 		}
+		looked := time.Now()
 		output.mu.Lock()
 		printed := output.printed
 		output.mu.Unlock()
 		// shortcut: a check inside a container uses the processor out of
 		// sight here, so only its output counts; a quiet one is told.
-		now, ok := treeCPU(cmd.Process.Pid)
-		if printed.After(active) || ok && now-used > every/100 {
+		now, pids, ok := treeCPU(cmd.Process.Pid)
+		if printed.After(active) {
+			active, told = printed, false
+		}
+		working := ok && now-used > every/100
+		if ok && !working && looked.Sub(active) >= every {
+			working, cardSeen = gpuUse(pids)
+		}
+		if working {
 			active, told = time.Now(), false
 		}
 		used = now
-		if quiet := time.Since(active); !told && quiet >= limit {
+		if quiet := looked.Sub(active); !told && quiet >= limit {
 			told = true
-			p.OnCheckStuck(command, quiet)
+			p.OnCheckStuck(command, quiet, cardSeen)
 		}
 	}
 }

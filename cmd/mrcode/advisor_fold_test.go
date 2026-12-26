@@ -26,7 +26,7 @@ func TestLongMessagesToAndFromAnAdvisorFold(t *testing.T) {
 		m.Update(judgeEventMsg{agent.JudgeEvent{Role: role, Model: "provider/advisor", Kind: "start", Text: question}})
 		shown := func() string { return ansi.Strip(m.transcript) }
 		folded := shown()
-		if strings.Contains(folded, "background line") || !strings.Contains(folded, "Will following this plan") || !strings.Contains(folded, "Ctrl+O to open") {
+		if strings.Contains(folded, "background line") || !strings.Contains(folded, "Does it give the owner") || !strings.Contains(folded, "Ctrl+O to open") {
 			t.Fatalf("the question is not folded to what is asked:\n%s", folded)
 		}
 		if lines := strings.Count(folded, "\n") + 1; lines > foldedLines+2 {

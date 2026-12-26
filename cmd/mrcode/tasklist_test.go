@@ -24,7 +24,7 @@ func TestTaskListStaysOnScreen(t *testing.T) {
 	}}
 	view := ansi.Strip(m.View())
 	t.Log("\n" + view)
-	for _, want := range []string{"tasks · 3/6 built", "✓ 3 built", "4. Wire the screen · try 2 of 2", "5. Show the receipt · set aside", "6. Print it", "7. Owner reads the copy · you judge"} {
+	for _, want := range []string{"tasks · 3/6 built", "✓ 3 built", "4. Wire the screen · failed once", "5. Show the receipt · open · failed 2 times", "6. Print it", "7. Owner reads the copy · you judge"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q", want)
 		}

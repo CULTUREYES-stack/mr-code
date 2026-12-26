@@ -38,7 +38,6 @@ type mcpConfigEntry struct {
 	From, Source   string
 	EnvHTTPHeaders map[string]string `toml:"env_http_headers" json:"env_http_headers"`
 	HTTPHeaders    map[string]string `toml:"http_headers" json:"http_headers"`
-	OAuth          any
 }
 
 // profile is the entry as Mr. Code connects it. Values stay as written, keys
@@ -817,7 +816,7 @@ func missingKeys(name string, profile mcpProfile) []string {
 func (m *model) askMissingKeys(name string, profile *mcpProfile) error {
 	for _, key := range missingKeys(name, *profile) {
 		reply := make(chan string, 1)
-		ask := approvalMsg{prompt: name + " needs its key " + key + ". Paste it here: Mr. Code keeps it in this computer's credential store, never in a file or the chat.", reply: reply, secret: key}
+		ask := approvalMsg{ctx: m.mcpContext, prompt: name + " needs its key " + key + ". Paste it here: Mr. Code keeps it in this computer's credential store, never in a file or the chat.", reply: reply, secret: key}
 		select {
 		case m.approvalQueue <- ask:
 		case <-m.mcpContext.Done():
@@ -858,7 +857,7 @@ func (m *model) serversNote(discussing, setUp bool) string {
 				count++
 			}
 		}
-		lines = append(lines, "- "+name+": connected, "+tasksWordAs(count, "tool")+" named mcp_"+name+"_…")
+		lines = append(lines, "- "+name+": connected, "+tasksWordAs(count, "tool")+" named mcp_"+name+"_…"+serverSays(name, m.mcpClients[name]))
 	}
 	// Known servers alone are not worth a note: something of the owner's is.
 	owners := len(lines) > 0
@@ -938,13 +937,21 @@ func (m *model) serversNote(discussing, setUp bool) string {
 	case discussing:
 		note = agent.NotePrefix + "Your MCP servers and plugins, as of now (a discussion does not use them):\n" + strings.Join(lines, "\n")
 	case !setUp:
-		note = agent.NotePrefix + "Your MCP servers and plugins, as of now:\n" + strings.Join(lines, "\n") + "\nA connected server's tools are yours to use. Here you cannot set servers up: the owner does it with /mcp."
+		note = agent.NotePrefix + "Your MCP servers and plugins, as of now:\n" + strings.Join(lines, "\n") + "\n- " + m.useServers() + "\n- Setting one up: the owner, with /mcp."
 	default:
-		note = agent.NotePrefix + "Your MCP servers and plugins, as of now:\n" + strings.Join(lines, "\n") + "\nA connected server's tools are yours to use. When the work needs a server that is not connected, connect it yourself with mcp_servers (connect); a new one from its page with mcp_servers (add); a plugin with mcp_servers (install_plugin). The owner's permission level decides whether a card asks."
+		note = agent.NotePrefix + "Your MCP servers and plugins, as of now:\n" + strings.Join(lines, "\n") + "\n- " + m.useServers() + "\n- Not connected, or new: mcp_servers."
 	}
 	if m.serversSaidIn == m.sessionPath && note == m.serversSaid || note == "" {
 		return ""
 	}
 	m.serversSaid, m.serversSaidIn = note, m.sessionPath
 	return note
+}
+
+// useServers says how the tools of connected servers are reached.
+func (m *model) useServers() string {
+	if agent.InRooms(m.connectedTools()) {
+		return "A connected server's tools come before the shell for the same thing. Find them with find_server_tools."
+	}
+	return "A connected server's tools (mcp_…) come before the shell for the same thing."
 }

@@ -85,7 +85,6 @@ func TestTheAppIsStartedForTheLookAndStopped(t *testing.T) {
 	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
 	listener.Close()
 	p, asked := lookProject(t)
-	p.SandboxEnabled = true
 	_ = os.WriteFile(filepath.Join(p.Root, "index.html"), []byte("<h1>It is up</h1>"), 0o600)
 	address := "http://127.0.0.1:" + port + "/"
 	arguments, _ := json.Marshal(map[string]any{"address": address, "start": "echo hi > made.txt; python3 -m http.server --bind 127.0.0.1 " + port})

@@ -103,11 +103,12 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 		return m, m.startWork(prompt)
 	}
 	if command == "plan" {
-		m.addBlock("notice", "Planning", ""+m.planningLine()+"")
+		m.addBlock("notice", "Planning", m.planningLine())
 	}
 	m.busy = true
 	m.status = "Waiting for model · Esc cancels"
 	// Show what the owner meant, not the command they typed.
 	m.addBlock("user", "You", prompt)
+	m.ownerAnswers()
 	return m, m.runTurn(prompt, command)
 }

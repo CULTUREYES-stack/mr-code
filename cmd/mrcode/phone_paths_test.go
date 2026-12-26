@@ -58,7 +58,7 @@ func TestATapRunsTheRowThatWasShown(t *testing.T) {
 		m := serverModel(t)
 		picked = ""
 		m.menu = &menu{title: "Pick", items: []menuItem{item("keep"), item("remove")}, filter: c.filter}
-		m.remoteAnswerScreen(c.tap)
+		m.remoteAnswerScreen(c.tap, "")
 		if picked != c.want {
 			t.Errorf("%s with the list at %q ran %q, want %q", c.tap, c.filter, picked, c.want)
 		}

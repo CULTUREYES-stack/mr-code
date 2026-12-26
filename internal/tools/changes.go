@@ -241,7 +241,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if IsRecordFile(args.Path) {
 		_, was := SplitRecord(string(before.Contents))
 		if _, now := SplitRecord(string(after.Contents)); was != now {
-			return agent.ToolResult{Content: "The part of MRCODE.md between " + RecordStart + " and " + RecordEnd + " is Mr. Code's record: the approved plan and its log. Mr. Code writes it itself; the plan changes only through a new plan the owner approves. Keep that part exactly as it is and change only the rules around it.", IsError: true}, nil
+			return agent.ToolResult{Content: "Not changed: MRCODE.md between " + RecordStart + " and " + RecordEnd + " is the program's record.\nChange the rules around it. The plan changes through propose_plan.", IsError: true}, nil
 		}
 	}
 	if p.ApproveCommand == nil {
@@ -280,7 +280,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		return agent.ToolResult{}, err
 	}
 	if !ok {
-		return agent.ToolResult{Content: "Owner denied file write", IsError: true}, nil
+		return agent.ToolResult{Content: p.Denied("file write"), IsError: true}, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return agent.ToolResult{}, err

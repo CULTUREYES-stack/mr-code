@@ -144,6 +144,7 @@
       <div class="tag" data-tag hidden></div>
       <div class="sheet__note sheet__note--red" data-irreversible-note hidden>This step cannot be undone.</div>
       <div class="sheet__expired" data-expired-note role="alert" hidden></div>
+      <input class="answer-input" type="text" data-words aria-label="Add your words (optional), then choose" autocomplete="off" hidden>
       <div class="sheet__options" data-options></div>
       <div class="sheet__caption">
         <div class="sheet__status" data-status role="status" aria-live="polite" hidden></div>
@@ -189,7 +190,7 @@
       <div class="secret-prompt" data-prompt hidden></div>
       <input class="answer-input" type="password" data-answer-input placeholder="Paste the key here" aria-label="Paste the key here" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
       <button class="btn btn--primary btn--full" type="button" data-send-answer>Use this key</button>
-      <p class="secret-note">Only dots show. It goes straight to Mr. Code on your computer and is used in this session, by the commands that run there. It is never saved, shown or sent to the model.</p>
+      <p class="secret-note">Only dots show. It goes straight to Mr. Code on your computer and the commands that run there use it. It is never shown or sent to the model, and is kept only in the project's .env, if the app needs it.</p>
       <div class="sheet__caption">
         <div class="sheet__status" data-status role="status" aria-live="polite" hidden></div>
         <div class="sheet__note" data-terminal>You can also type it in your terminal.</div>

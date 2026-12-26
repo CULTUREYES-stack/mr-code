@@ -40,7 +40,7 @@ func TestACheckThatPassesWithoutTheWorkProvesNothing(t *testing.T) {
 			if err != nil || passed != c.proves {
 				t.Fatalf("proved %t: %v\n%s", passed, err, out)
 			}
-			if !c.proves && !strings.Contains(out, "taken away") {
+			if !c.proves && !strings.Contains(out, "passes without its work") {
 				t.Errorf("the model is not told why: %s", out)
 			}
 			for file, text := range c.write {

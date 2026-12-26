@@ -122,9 +122,36 @@ func TestWholePlanIsProvenOnlyByTheFinalProof(t *testing.T) {
 	}
 }
 
+// limitTries sets the owner's limit for one test.
+func limitTries(t *testing.T, n int) {
+	t.Helper()
+	was := maxTries
+	maxTries = n
+	t.Cleanup(func() { maxTries = was })
+}
+
+// With no limit set, a failing task stays the current one.
+func TestATaskIsNotSetAsideWithoutALimit(t *testing.T) {
+	m, root := specModel(t, chainBlueprint)
+	s, code := m.readSpec(), 1
+	for _, content := range []string{"one", "two", "three", "four"} {
+		if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.recordTaskEvidence("1", provider.Execution{Plan: s.ID, Command: "git hash-object a.txt", Status: "failed", ExitCode: &code, Workspace: m.project.Workspace(context.Background())}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	board, err := m.evaluateSpec(context.Background(), s)
+	if err != nil || len(board.Aside) != 0 || board.NextID != "1" || !strings.Contains(board.Details, "failed 4 times") {
+		t.Fatalf("%v %s\n%s", err, board.Summary(), board.Details)
+	}
+}
+
 // Two failed tries on changed files set a task aside; the work moves on to
 // tasks that can go ahead, and the final proof still needs every task.
 func TestATaskIsSetAsideAfterTwoTries(t *testing.T) {
+	limitTries(t, 2)
 	m, root := specModel(t, chainBlueprint)
 	s := m.readSpec()
 	ctx := context.Background()

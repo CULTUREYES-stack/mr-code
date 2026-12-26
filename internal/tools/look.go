@@ -59,7 +59,7 @@ func (s lookStep) String() string {
 // uses it, and brings back what a person would see.
 func (p *Project) lookTool() agent.Tool {
 	words := func(text string) map[string]any { return map[string]any{"type": "string", "description": text} }
-	return tool("look_at_app", "Open the app being built, use it as a person would, and see it: you get a picture of the screen, its words, and the errors the page reported.\n- It runs in a private browser without a window, so the owner's own screen, browser and logins are never touched.\n- Only addresses on this computer and the project's own pages open.\n- "+WebsiteBrowser+"\n- Give start when the app needs a command to run; it is stopped after the look.\n- Each look begins fresh, so put everything to do before the picture in steps.\n- For a phone app, look at its web version when it has one, at phone size, and tell the owner that a real phone was not seen.", map[string]any{
+	return tool("look_at_app", "Open the app being built, use it, and see it: a picture, its words, its errors.\n- A private browser: only this computer's addresses and the project's pages.\n- "+WebsiteBrowser+"\n- start: the command that runs the app. It stops after the look.\n- Each look begins fresh: put every step before the picture in steps.\n- A phone app: its web version at phone size. Say that a real phone was not seen.", map[string]any{
 		"type": "object", "required": []string{"address"}, "additionalProperties": false,
 		"properties": map[string]any{
 			"address": words("The app's address on this computer (http://localhost:5173/settings), or the path of an HTML file in the project"),
@@ -142,41 +142,16 @@ func (p *Project) look(ctx context.Context, raw json.RawMessage) (agent.ToolResu
 			return refuse("Something already answers at " + a.Address + ". If that is this app, look again without start; if it is another program, start the app on a free port.")
 		}
 		before, _ := p.FileSums(ctx)
-		running, stop := context.WithCancel(context.WithValue(context.WithValue(ctx, networkKey{}, true), waitsKey{}, true))
-		// The command asks the owner first; the wait counts from its start.
-		begun := make(chan struct{})
-		running = context.WithValue(running, begunKey{}, func() { close(begun) })
-		done := make(chan struct{})
-		var said agent.ToolResult
-		var failed error
-		go func() {
-			defer close(done)
-			said, failed = p.RunCommand(running, p.PlainCommand(a.Start), 0)
-		}()
-		finish := func() { stop(); <-done }
-		defer finish()
-		var late <-chan time.Time
-		for up := false; !up; {
-			select {
-			case <-done:
-				if ctx.Err() != nil {
-					return agent.ToolResult{}, ctx.Err()
-				}
-				if said.Content == "" && failed != nil {
-					return said, failed
-				}
-				return refuse("The app did not stay up, so there was nothing to see. What its command said:\n" + said.Content)
-			case <-begun:
-				begun, late = nil, time.After(lookStart)
-			case <-late:
-				finish()
-				return refuse(fmt.Sprintf("The app started, but nothing answered at %s within %s. What its command said:\n%s", a.Address, lookStart, said.Content))
-			case <-time.After(300 * time.Millisecond):
-				up = begun == nil && answers(ctx, address)
-			}
+		app, refused, err := p.startApp(ctx, p.PlainCommand(a.Start), address, a.Address)
+		if err != nil {
+			return agent.ToolResult{}, err
 		}
+		if refused != "" {
+			return refuse(refused)
+		}
+		defer app.stop()
 		seen, err := p.see(ctx, browser, address, a.Size == "phone", a.Steps)
-		finish()
+		app.stop()
 		if after, sumErr := p.FileSums(context.WithoutCancel(ctx)); err == nil && sumErr == nil && before != nil {
 			if files := ChangedFiles(before, after); len(files) > 0 {
 				seen.Content += "\nStarting the app changed project files: " + strings.Join(files, ", ") + "."

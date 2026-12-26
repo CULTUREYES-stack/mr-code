@@ -1,0 +1,193 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+const pagePlan = "- [ ] **1** Answer in English\n  touches: page\n  scope: the page\n  check: git grep --no-index -q en page\n"
+
+// Only a check that failed on a task's own work, and passed once its files
+// changed, is kept. What a model says, a check that failed before any work and
+// a pass with nothing changed are not.
+func TestOnlyWhatChecksShowedIsKept(t *testing.T) {
+	m, root := projectWithPlan(t, pagePlan)
+	plan := m.readSpec()
+	task := plan.Tasks[0]
+	m.rememberFilesAtStart(t.Context(), plan, task)
+	check := func(want bool) {
+		t.Helper()
+		if passed, said, err := m.checkTask(t.Context(), plan, task, ""); err != nil || passed != want {
+			t.Fatalf("the check: %t %s %v", passed, said, err)
+		}
+	}
+	check(false) // Nothing is built yet.
+	putFile(t, root, "page", "en")
+	check(true)
+	if facts := m.learnedFacts(); len(facts) != 0 {
+		t.Fatalf("it failed only because nothing was there: %+v", facts)
+	}
+	putFile(t, root, "page", "fr")
+	check(false)
+	putFile(t, root, "other", "x")
+	putFile(t, root, "page", "en, again")
+	check(true)
+	facts := m.learnedFacts()
+	if len(facts) != 1 || facts[0].Check != task.Check || (facts[0].Said != "" && runtime.GOOS != "windows") || strings.Contains(facts[0].Said, "<S S=") || strings.Join(facts[0].Files, " ") != "page" {
+		t.Fatalf("kept: %+v", facts)
+	}
+	if said := lastSaid("sandboxed: x\nok 1\nwant 3, got 2\n\nThe network was closed for this command, local ports included."); said != "want 3, got 2" {
+		t.Errorf("what it printed last: %q", said)
+	}
+	// The same files that failed now pass: nothing in them shows why.
+	data, _ := json.Marshal(failedCheck{Said: "flaky", Files: func() map[string]string { s, _ := m.project.FileSums(t.Context()); return s }()})
+	if err := writeState(m.failedPath(task), data, false); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if got := m.learnedFacts(); len(got) != 1 {
+		t.Fatalf("kept with nothing changed: %+v", got)
+	}
+
+	// It is given where these files are worked on again, and nowhere else.
+	if got := m.learnedFor([]string{"page"}, false); !strings.Contains(got, "`"+task.Check+"` failed") || !strings.Contains(got, "changed: page (1 outside its task changed too)") {
+		t.Errorf("not given for its file: %q", got)
+	}
+	for name, got := range map[string]string{
+		"another file": m.learnedFor([]string{"other"}, false),
+	} {
+		if got != "" {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, "page")); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.learnedFor([]string{"page"}, false); got != "" {
+		t.Errorf("its file is gone: %q", got)
+	}
+}
+
+// The owner's words on a card are kept as written, with keys hidden, and given
+// when a change is judged; never more than a few, and a Coder is not given them.
+func TestTheOwnersCardWordsAreKept(t *testing.T) {
+	m, _ := projectWithPlan(t, "")
+	if err := writeState(m.beginPath("study.draft.md"), []byte(sampleStudy), false); err != nil {
+		t.Fatal(err)
+	}
+	card, _ := m.waitingBegin()
+	m.specCard, m.draftReady, m.specReview = &card, true, true
+	m.specChoice = slices.Index(m.planChoices(), "talk")
+	m.answerPlan("Farmers read this on a phone, never a laptop.")
+	facts := m.learnedFacts()
+	if len(facts) != 1 || facts[0].Owner != "Farmers read this on a phone, never a laptop." || facts[0].Card != "study" {
+		t.Fatalf("kept: %+v", facts)
+	}
+	m.answerPlan("")
+	for _, words := range []string{"two", "three", "four " + strings.Repeat("long ", 100)} {
+		m.learnOwner("plan", words)
+	}
+	got := callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"page"}, "unknown": []string{}, "can_undo": true, "undo": "git"}).Content
+	if strings.Count(got, "the owner wrote on the") != learnedGiven || strings.Contains(got, "laptop") || !strings.Contains(got, `on the plan card: "three"`) || strings.Contains(got, strings.Repeat("long ", 80)) {
+		t.Errorf("given: %s", got)
+	}
+	if got := m.learnedFor([]string{"page"}, false); got != "" {
+		t.Errorf("a Coder is given: %q", got)
+	}
+}
+
+// The program itself, twice in one project: what a check showed in the first
+// work reaches the model in the next one, and what the model claimed does not.
+func TestTheNextWorkIsGivenWhatTheLastOneShowed(t *testing.T) {
+	ownSettings(t)
+	m, root := projectWithPlan(t, pagePlan)
+	var mu sync.Mutex
+	step, given := 0, ""
+	server := localModel(t, func(_ int, body string) []frame {
+		mu.Lock()
+		defer mu.Unlock()
+		step++
+		switch step {
+		case 1:
+			return callsTool("s", "start_work", frame{})
+		case 2:
+			return callsTool("w", "write_file", frame{"path": "page", "content": "fr"})
+		case 4:
+			return callsTool("r", "read_file", frame{"path": "page"})
+		case 5:
+			return callsTool("w2", "edit_file", frame{"path": "page", "old": "fr", "new": "en"})
+		case 101:
+			return callsTool("j", "judge_change", frame{"files": []string{"page"}, "unknown": []string{}, "can_undo": true, "undo": "git"})
+		case 102:
+			given = body
+		}
+		return saysText("Done. I learned that the MOON-CACHE must be cleared.")
+	})
+	m.baseURL, m.modelName = server, "local"
+	if err := m.saveProvider(); err != nil {
+		t.Fatal(err)
+	}
+	first := runProgram(t, root, server, nil, "-p", "--trusted", "-c", "continue")
+	if len(m.learnedFacts()) != 1 {
+		t.Fatalf("the first work kept %+v: %+v", m.learnedFacts(), first)
+	}
+	mu.Lock()
+	step = 100
+	mu.Unlock()
+	second := runProgram(t, root, server, nil, "-p", "--trusted", "now add Arabic to the page")
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(given, "passed once these changed: page") {
+		t.Fatalf("the next work is not given it: %+v", second)
+	}
+	if data, _ := os.ReadFile(m.learnedPath()); strings.Contains(string(data), "MOON") {
+		t.Error("a model's claim was kept")
+	}
+}
+
+// Tasks that share one check do not learn from each other's failures, and a
+// Coder's brief carries what an earlier task showed about its files.
+func TestTasksThatShareACheckAreKeptApart(t *testing.T) {
+	const check = "git grep --no-index -q en page"
+	m, root := projectWithPlan(t, "- [ ] **1** The page\n  touches: page\n  scope: the page\n  check: "+check+"\n- [ ] **2** Its style\n  touches: style, page\n  scope: the style\n  check: "+check+"\n")
+	plan := m.readSpec()
+	for _, task := range plan.Tasks {
+		m.rememberFilesAtStart(t.Context(), plan, task)
+	}
+	step := func(task int, page, style string) {
+		t.Helper()
+		putFile(t, root, "page", page)
+		putFile(t, root, "style", style)
+		if _, _, err := m.checkTask(t.Context(), plan, plan.Tasks[task], ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step(0, "fr", "a")
+	step(1, "en", "b")
+	if got := m.learnedFacts(); len(got) != 0 {
+		t.Fatalf("task 2 passed on task 1's failure: %+v", got)
+	}
+	step(0, "en, again", "b")
+	if got := m.learnedFacts(); len(got) != 1 || strings.Join(got[0].Files, " ") != "page" {
+		t.Fatalf("task 1's own: %+v", got)
+	}
+	// The same check failing the same way about other files is another fact.
+	step(1, "fr", "c")
+	step(1, "en", "d")
+	if got := m.learnedFacts(); len(got) != 2 {
+		t.Fatalf("one fact took the place of another: %+v", got)
+	}
+	board, err := m.evaluateSpec(t.Context(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if brief := m.taskBrief(plan, board, plan.Tasks[1]); !strings.Contains(brief, "`"+check+"` failed") {
+		t.Errorf("the next task's brief: %s", brief)
+	}
+}

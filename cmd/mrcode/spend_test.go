@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"os"
 	"path/filepath"
 	"strings"
@@ -294,5 +295,23 @@ func TestSpendWarnsNearItsLimit(t *testing.T) {
 	}
 	if which, _, _ := m.spend.over(); which != "" {
 		t.Fatal("a warning paused the work")
+	}
+}
+
+// A revised plan goes on from what the job has cost, so its limit still holds;
+// going back to an earlier plan never counts the same money twice.
+func TestAPlansSpendGoesOnThroughARevision(t *testing.T) {
+	m, _ := workerModel(t, "")
+	first := spec.Parse("- [ ] **1** first\n  touches a.txt\n  scope: simple\n  check: git hash-object a.txt\n")
+	second := spec.Parse("- [ ] **1** first\n  touches a.txt\n  scope: simpler\n  check: git hash-object a.txt\n")
+	addSpend(m.planSpendPath(first.ID), 3)
+	m.carryProof(first, second, nil)
+	if got := readSpend(m.planSpendPath(second.ID)); got != 3 {
+		t.Fatalf("the revised plan starts from %v", got)
+	}
+	addSpend(m.planSpendPath(second.ID), 1)
+	m.carryProof(second, first, nil)
+	if got := readSpend(m.planSpendPath(first.ID)); got != 4 {
+		t.Fatalf("back on the first plan it counts %v", got)
 	}
 }

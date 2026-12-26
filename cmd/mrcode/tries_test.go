@@ -78,6 +78,7 @@ func TestAPlanClosesOnlyAfterTriesThatHeld(t *testing.T) {
 		"never tried":       {[][]provider.Event{report, report, report}, false, "nobody has tried to break it"},
 		"it broke":          {[][]provider.Event{tryCall("It is not in Arabic.", "git grep --no-index -q marhaba a.txt"), report, report, report}, false, "It is not in Arabic."},
 		"mended command":    {[][]provider.Event{tryCall("Wrong word.", "git grep --no-index -q x a.txt"), tryCall("Wrong word.", "git grep --no-index -q corr a.txt"), report}, true, ""},
+		"no report":         {[][]provider.Event{tryCall("The word is missing.", "git grep --no-index -q corrected a.txt")}, false, "nobody has looked at the finished work yet. /work goes on from there"},
 		"command not there": {[][]provider.Event{tryCall("Anything.", "no-such-program-here"), report, report, report}, false, "nobody has tried to break it"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -156,7 +157,7 @@ func TestThePlanStaysOpenUntilAnAdvisorReadIt(t *testing.T) {
 	if closed || !strings.Contains(why, "no advisor could read the finished work: advisor (") || !strings.Contains(strings.Join(*said, "\n"), "was not read by advisor") {
 		t.Fatalf("closed %t, %q, said %q", closed, why, *said)
 	}
-	closed, why, p := workToTheEnd(t, m, reads("a.txt"), says("The word is there; nobody tried it in Arabic."), held, says("It is finished."))
+	closed, why, p := workToTheEnd(t, m, reads("a.txt"), says("The word is there.\nNOTHING OPEN"), held, says("It is finished."))
 	if !closed || p.i != 4 {
 		t.Fatalf("closed %t, %q after %d replies", closed, why, p.i)
 	}
@@ -175,6 +176,7 @@ func TestTheCardSaysWhoDidNotReadIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	m.setProjectKind("data", "owner", "")
 	asked, reading := 0, agent.Reading{Said: "advisor could not answer: Paused", Unread: []string{"advisor (Paused: the same thing came back 3 times)"}}
 	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(context.Context, string, string) agent.Reading { asked++; return reading })
 	propose := func() {
@@ -216,7 +218,7 @@ func TestAnUnwatchedRunIsHeldToTheSame(t *testing.T) {
 			return saysText("Done.")
 		}), nil, "--trusted", "-c", "run", "go on")
 	}
-	if out := run(); out.code == 0 || !strings.Contains(out.stderr, "nobody has tried to break it. running it again with -c") {
+	if out := run(); out.code != 5 || !strings.Contains(out.stderr, "nobody has tried to break it. running it again with -c") {
 		t.Fatalf("closed with no try: %+v", out)
 	}
 	if out := run(frame{"mistake": "The file is empty.", "command": "git grep --no-index -q . a.txt"}); out.code != 0 || !strings.Contains(out.stderr, "closed") {
@@ -228,17 +230,25 @@ func TestAnUnwatchedRunIsHeldToTheSame(t *testing.T) {
 // owner's yes, and nothing of it is built.
 func TestAPlanChangedInAnUnwatchedRunWaits(t *testing.T) {
 	ownSettings(t)
-	m, root := projectWithPlan(t, "- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n")
+	m, root := projectWithPlan(t, fullPlan("- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"))
 	was := m.readSpec().ID
-	out := runProgram(t, root, localModel(t, func(n int, _ string) []frame {
+	heard := false
+	out := runProgram(t, root, localModel(t, func(n int, sent string) []frame {
 		switch n {
 		case 1:
 			return callsTool("s", "start_work", frame{})
 		case 2:
-			return callsTool("p", "propose_plan", frame{"plan": "## Requirements\n- **R1** A file is there.\n  - WHEN the work ends THEN a.txt exists\n\n## Design\nOne file, nothing else changes.\n\n## Not in this plan\nAnything else.\n\n## Tasks\n- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  serves: R1\n  check: git --version\n", "why": "The check could not pass."})
+			// One accepted condition is gone: the model hears it, no card waits.
+			return callsTool("l", "propose_plan", frame{"plan": "## Requirements\n- **R1** A file is there.\n  - **C7** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\nOne file.\n\n## Tasks\n- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  serves: R1\n  check: git --version\n", "why": "Less."})
+		case 3:
+			heard = strings.Contains(sent, "it drops C1")
+			return callsTool("p", "propose_plan", frame{"plan": "## Requirements\n- **R1** A file is there.\n  - **C1** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\nOne file, nothing else changes.\n\n## Not in this plan\nAnything else.\n\n## Tasks\n- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  serves: R1\n  check: git --version\n", "why": "The check could not pass."})
 		}
 		return saysText("NEEDS_OWNER: the check changed.")
 	}), nil, "--trusted", "-c", "run", "go on")
+	if !heard {
+		t.Fatal("the model was not told that a condition was lost")
+	}
 	drafts, _ := filepath.Glob(filepath.Join(m.stateDir, "*.draft.md"))
 	if out.code == 0 || out.timedOut || len(drafts) != 1 || m.readSpec().ID != was || !strings.Contains(m.readSpec().Tasks[0].Check, "hash-object") {
 		t.Fatalf("drafts=%d check=%q %+v", len(drafts), m.readSpec().Tasks[0].Check, out)
@@ -264,7 +274,7 @@ func TestAMendingPlanAtTheEndWaitsForTheOwner(t *testing.T) {
 			case 4:
 				return callsTool("t", tryTool, frame{"mistake": "It is empty.", "command": "echo x > exp.txt; git grep --no-index -q . a.txt"})
 			case 5:
-				return callsTool("p", "propose_plan", frame{"plan": "## Requirements\n- **R1** A file is there.\n  - WHEN the work ends THEN a.txt exists\n\n## Design\nOne file, nothing else changes.\n\n## Not in this plan\nAnything else.\n\n## Tasks\n- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  serves: R1\n  check: git hash-object a.txt\n- [ ] **2** Take the stray file away\n  touches: exp.txt\n  scope: one file\n  serves: R1\n  check: test ! -e exp.txt\n", "why": "A stray file is left."})
+				return callsTool("p", "propose_plan", frame{"plan": "## Requirements\n- **R1** A file is there.\n  - **C1** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\nOne file, nothing else changes.\n\n## Not in this plan\nAnything else.\n\n## Tasks\n- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  serves: R1\n  check: git hash-object a.txt\n- [ ] **2** Take the stray file away\n  touches: exp.txt\n  scope: one file\n  serves: R1\n  check: test ! -e exp.txt\n", "why": "A stray file is left."})
 			case 3:
 				return saysText("Done.")
 			}
@@ -300,5 +310,99 @@ func TestEveryRequirementIsTried(t *testing.T) {
 	}
 	if closed, why, _ := workToTheEnd(t, m, try("r2", "git grep --no-index -q -v hello a.txt"), says("Done.")); !closed {
 		t.Fatal(why)
+	}
+}
+
+// An advisor's test of the finished work is run as the advisor wrote it. Main
+// can object, never change it; its author keeps, rewrites or withdraws it.
+func TestAnAdvisorsTestIsNotMainsToChange(t *testing.T) {
+	send := func(args map[string]string) []provider.Event {
+		data, _ := json.Marshal(args)
+		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "answer", Name: tryTool, Arguments: data}}}}
+	}
+	own := send(map[string]string{"mistake": "It is not in Arabic.", "requirement": "A1", "command": "git grep --no-index -q corrected a.txt"})
+	object := send(map[string]string{"mistake": "It is not in Arabic.", "requirement": "A1", "objection": "Nobody asked for Arabic."})
+	again := send(map[string]string{"mistake": "It is not in Arabic.", "requirement": "A1"})
+	broken, done := "git grep --no-index -q marhaba a.txt", says("It is finished.")
+	open := func(test string) []provider.Event {
+		return says("- **OPEN:** The word may be missing.\n  TEST: `" + test + "`\nSuggestion: a title.")
+	}
+	for name, c := range map[string]struct {
+		test    string
+		replies [][]provider.Event
+		closed  bool
+		why     string
+	}{
+		"it holds, and Main sends nothing": {"git grep --no-index -q corrected a.txt", [][]provider.Event{done}, true, ""},
+		"Main sends a softer one":          {broken, [][]provider.Event{own, done, done, done}, false, "The word may be missing."},
+		"Main runs it again":               {broken, [][]provider.Event{again, done, done, done}, false, "The word may be missing."},
+		"its author keeps it":              {broken, [][]provider.Event{object, reads("a.txt"), says("KEEP: they did."), object, done, done, done}, false, "The word may be missing."},
+		"its author rewrites it":           {broken, [][]provider.Event{object, reads("a.txt"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
+		"its author withdraws it":          {broken, [][]provider.Event{object, reads("a.txt"), says("WITHDRAWN: right as it is."), tryCall("Wrong word.", "git grep --no-index -q corr a.txt"), done}, true, ""},
+		"its author opens no file":         {broken, [][]provider.Event{object, says("WITHDRAWN"), says("WITHDRAWN"), done, done, done}, false, "The word may be missing."},
+		"it cannot run, then it can":       {"no-such-program-here", [][]provider.Event{reads("a.txt"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
+		"it cannot run, and is withdrawn":  {"no-such-program-here", [][]provider.Event{reads("a.txt"), says("WITHDRAWN: right as it is."), tryCall("Wrong word.", "git grep --no-index -q corr a.txt"), done}, true, ""},
+		"it still cannot run":              {"no-such-program-here", [][]provider.Event{reads("a.txt"), says("TEST: no-such-program-either"), done, done, done}, false, "their test cannot be used: it did not run to its end"},
+		"what it runs is not there":        {"no-such-program-here", [][]provider.Event{reads("a.txt"), says("KEEP: it was asked for."), done, done, done}, false, "a try to break it did: The word may be missing."},
+		"the shell cannot read it":         {"git grep 'corrected a.txt", [][]provider.Event{reads("a.txt"), says("KEEP: it is right."), done, done, done}, false, "their test cannot be used: the shell cannot read it"},
+		"it looks at nothing":              {"git --version", [][]provider.Event{reads("a.txt"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _, _ := noteDone(t)
+			m.judgeModels = []string{"advisor"}
+			m.reviewTools, _ = agent.NewToolRegistry(m.project.Tools()...)
+			reading := [][]provider.Event{reads("a.txt"), says("The word is there."), open(c.test)}
+			closed, why, p := workToTheEnd(t, m, append(reading, c.replies...)...)
+			if closed != c.closed || !strings.Contains(why, c.why) {
+				t.Fatalf("closed %t, %q after %d replies", closed, why, p.i)
+			}
+		})
+	}
+}
+
+// A reading of the finished work names every requirement and tests it.
+func TestAReadingWithoutTestsIsSentBack(t *testing.T) {
+	for reply, want := range map[string]string{
+		"All good.": "R1, R2",
+		"OPEN: R1 may fail twice.\nTEST: go test ./...":                        "R2",
+		"OPEN: R1 and R2 may fail twice.":                                      "TEST:",
+		"m: OPEN: R1, R2 may fail twice.\n\n**TEST:** `go test ./...`":         "",
+		"1. OPEN: R1 may fail.\n   TEST: a\n2. OPEN: R2 may fail.\n   TEST: b": "",
+	} {
+		err := lacksTests(reply, []string{"R1", "R2"})
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%q: %v, want %q", reply, err, want)
+		}
+	}
+}
+
+// Until the last look is done, no screen says proven, and each requirement
+// says what shows it is true and what is missing.
+func TestNothingReadsAsProvenBeforeTheLastLook(t *testing.T) {
+	ownSettings(t)
+	m, root := projectWithPlan(t, "# One\n\n## Requirements\n- **R1** The word is there.\n  - WHEN it ends THEN a.txt says corrected\n\n## Design\nOne file.\n\n## Tasks\n- [ ] **1** Fix it\n  serves: R1\n  touches: a.txt\n  scope: one file\n  check: git grep --no-index -q corrected a.txt\n")
+	m.mustTry = true
+	m.project.ApproveCommand = approveAll
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("corrected\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, plan := context.Background(), m.readSpec()
+	if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode"); err != nil || !passed {
+		t.Fatal(out, err)
+	}
+	if out, err := m.finalProof(ctx, plan); err != nil {
+		t.Fatal(out, err)
+	}
+	board, err := m.evaluateSpec(ctx, plan)
+	if err != nil || board.Pending || board.Proven != 0 || board.Summary() != "1/1 built · last look next" || !strings.Contains(board.Details, "never seen to fail without the work · not tried yet") {
+		t.Fatalf("%v %q\n%s", err, board.Summary(), board.Details)
+	}
+	result, err := m.tryToBreakTool().Call(ctx, json.RawMessage(`{"mistake":"Another word.","requirement":"R1","command":"git grep --no-index -q corr a.txt"}`))
+	if err != nil || result.IsError {
+		t.Fatal(result.Content, err)
+	}
+	board, _ = m.evaluateSpec(ctx, plan)
+	if board.Proven != 1 || !strings.Contains(board.Details, "held: Another word.") {
+		t.Fatalf("%q\n%s", board.Summary(), board.Details)
 	}
 }

@@ -46,6 +46,9 @@ type spendMeter struct {
 	told int
 	// warned holds the shares of a limit the owner was already told about.
 	warned map[string]bool
+	// short says why what is left of a limit may not do for the open tasks,
+	// and shortOf which limit; the next step asks the owner.
+	short, shortOf string
 }
 
 func newSpendMeter() *spendMeter {
@@ -354,7 +357,16 @@ func (s *spendMeter) over() (string, float64, int) {
 func (m *model) spendOK() error {
 	which, reason := m.spend.reached()
 	if which == "" {
-		return nil
+		if m.spend == nil {
+			return nil
+		}
+		m.spend.mu.Lock()
+		defer m.spend.mu.Unlock()
+		if m.spend.short == "" {
+			return nil
+		}
+		reason, m.spend.hit, m.spend.short = m.spend.short, m.spend.shortOf, ""
+		return errors.New("Paused: " + reason + ". Go on, choose a new limit, or stop here.")
 	}
 	m.spend.mu.Lock()
 	m.spend.hit = which
@@ -433,9 +445,14 @@ func (m *model) spendMenu() {
 		}
 		return m.sendMessage("continue")
 	}
+	limit := *findSetting(key).value
+	within := limit > 0 && spent < float64(limit)
 	var items []menuItem
+	if within {
+		items = append(items, menuItem{label: fmt.Sprintf("Go on within the $%d limit", limit), detail: "the work pauses again if it is reached", pick: goOn})
+	}
 	for _, v := range []int{1, 2, 5, 10, 20, 50, 100, 200} {
-		if float64(v) <= spent {
+		if float64(v) <= spent || within && v <= limit {
 			continue
 		}
 		value := v
@@ -450,7 +467,11 @@ func (m *model) spendMenu() {
 			return goOn(m)
 		}},
 		menuItem{label: "Stop here", detail: "the work waits; /work continues it", pick: func(m *model) tea.Cmd { return nil }})
-	m.openMenu(fmt.Sprintf("This %s reached its spending limit (%s spent)", which, money(spent)), items).number = func(m *model, v int) tea.Cmd {
+	title := fmt.Sprintf("This %s reached its spending limit (%s spent)", which, money(spent))
+	if within {
+		title = fmt.Sprintf("This %s may pass its spending limit (%s of $%d spent)", which, money(spent), limit)
+	}
+	m.openMenu(title, items).number = func(m *model, v int) tea.Cmd {
 		m.handleSettings([]string{"/settings", key, strconv.Itoa(v)})
 		return goOn(m)
 	}

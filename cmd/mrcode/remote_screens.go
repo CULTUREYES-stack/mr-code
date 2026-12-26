@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
@@ -64,23 +65,40 @@ func (m *model) remoteScreen() (any, *remoteAsk) {
 		question, labels := m.planWords(*card)
 		ask.Kind, ask.Title, ask.Question = "plan", card.ready(), question
 		var text []string
+		short, rest := shortFirst(card.Kind, string(card.blueprint))
 		if why := strings.TrimSpace(card.Why + "\n" + card.Changes); why != "" {
 			text = append(text, "**What changed, and why**\n\n"+why)
 		}
 		if card.Unread != "" {
 			text = append(text, "**Not read by**\n\n"+card.Unread)
 		}
+		if short != "" {
+			text = append(text, short)
+		}
+		if card.Kind != "" {
+			text = append(text, "**"+cmp.Or(card.KindLine, m.kindLine())+"**")
+		}
 		if card.Replaces != "" {
 			text = append(text, "**Replaces the open plan:** "+card.Replaces)
 		}
 		if card.Straight != "" {
-			text = append(text, "**No study, no design:** Mr. Code goes straight to the plan: "+card.Straight)
+			text = append(text, "**No study of its own, no design:** Mr. Code goes straight to the plan: "+card.Straight)
 		}
-		ask.Text = remoteScreenText(strings.Join(append(text, strings.TrimSpace(string(card.blueprint))), "\n\n"))
+		if card.Size != "" {
+			text = append(text, "**This change is "+card.Size+"**\n\n"+strings.ReplaceAll(card.SizeFacts, "\n", "\n\n"))
+		}
+		if how := m.cardAllotted(*card); len(how) > 0 {
+			text = append(text, "**How it is worked on**\n\n"+strings.Join(how, "\n\n"))
+		}
+		if team := m.teamShown(); card.Kind == "" && len(team) > 0 {
+			text = append(text, "**The team**\n\n"+strings.Join(team, "\n\n"))
+		}
+		ask.Text = remoteScreenText(strings.Join(append(text, rest), "\n\n"))
 		for i, choice := range m.planChoices() {
 			ask.Rows = append(ask.Rows, remoteRow{Label: labels[choice], Current: i == min(m.specChoice, len(m.planChoices())-1)})
 		}
 		ask.Index = -1
+		ask.Field = &remoteField{Placeholder: cardWordsAsk}
 		return card, ask
 	case "menu":
 		u := m.menu
@@ -125,10 +143,7 @@ func (m *model) remoteScreen() (any, *remoteAsk) {
 			if label == "" {
 				label = item.ID
 			}
-			detail := priceOf(item.Pricing.Prompt, item.Pricing.Completion, item.Pricing.Request)
-			if item.ContextLength > 0 {
-				detail += fmt.Sprintf(" · %d context", item.ContextLength)
-			}
+			detail := m.pickerDetail(item)
 			ask.Rows = append(ask.Rows, remoteRow{Label: ansi.Strip(label), Detail: strings.TrimSpace(item.ID + " · " + detail), Group: heads[i], Current: item.ID == m.modelName})
 		}
 		ask.Index = m.modelPickerIndex
@@ -211,8 +226,8 @@ func (m *model) remoteRowNamed(row, label string) string {
 
 // remoteAnswerScreen applies the phone's answer to the open screen through
 // the terminal's own keys: pick:N chooses row N, text:… is what was typed,
-// key:… a key, tab:N a tab of the info card.
-func (m *model) remoteAnswerScreen(value string) tea.Cmd {
+// key:… a key, tab:N a tab of the info card. words go with a plan's answer.
+func (m *model) remoteAnswerScreen(value, words string) tea.Cmd {
 	kind, arg, _ := strings.Cut(value, ":")
 	if row, label, named := strings.Cut(arg, ":"); kind == "pick" && named {
 		// The list may have moved since the phone drew it: the row tapped is
@@ -234,7 +249,9 @@ func (m *model) remoteAnswerScreen(value string) tea.Cmd {
 			return nil
 		}
 		m.specChoice = n
-		return m.choosePlan()
+		m.keepCardWords()
+		cmd, _ := m.answerPlan(words)
+		return cmd
 	case "menu":
 		switch kind {
 		case "pick":

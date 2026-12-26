@@ -18,18 +18,25 @@ import (
 const sampleStudy = `# Days for my mother
 ## What you want
 A page that says today's day out loud.
-## The people who will use it
-One woman of 80, alone at home.
-## Their pains, and how each is solved
-- She mixes up the days: the day fills the screen and is spoken.
-## Similar products
-- A day clock, https://example.com/clock: silent.
-## What the services already give
-- The browser already speaks text.
-## Versions today
-- None, plain HTML.
+## What it is made of
+One page, met by one woman of 80, and its voice.
+## What matters most
+That she can hear it: a silent page is no use to her.
+## How it was looked into
+- Opened https://example.com/clock.
+## What was found
+- **The people and their pains:** she is alone at home and mixes up the days.
+- **Similar products:** a day clock, https://example.com/clock: silent.
+- **What already exists:** the browser speaks text, https://example.com/speech.
+- **Versions today:** None, plain HTML.
+- **Who calls it:** None, it is new.
+- **When a part fails:** the day still shows.
+- **The data itself:** None yet.
+- **Who reads the result:** she does.
+## What follows
+Go on; if her browser has no voice, look for another.
 ## Still open for you
-- Which voice does she like?`
+None: she likes the slow voice.`
 
 const sampleDesign = `# Days for my mother
 ## People and their way through
@@ -45,12 +52,22 @@ Arabic and English.
 Black on white.
 ## Behind the screens
 Nothing is stored online.
+## The way through
+The day goes in, and is shown and spoken.
+## When something fails
+- **F1** no voice: the day still shows. test: open it with the sound off
+## What may change
+The one page.
+## What must stay true
+- **K1** the day is right at midnight. test: set the clock
+## What was decided
+- **D1** one page, since she opens one thing. instead of: an app. wrong if: her browser cannot speak
 ## How you will see it running
 Open index.html.
 ## Live test as a user
 Open index.html in a browser, write a note, close it, open it again and read the note.`
 
-func callTool(t *testing.T, tool agent.Tool, args map[string]string) agent.ToolResult {
+func callTool(t *testing.T, tool agent.Tool, args any) agent.ToolResult {
 	t.Helper()
 	raw, _ := json.Marshal(args)
 	result, err := tool.Call(context.Background(), raw)
@@ -65,11 +82,13 @@ func callTool(t *testing.T, tool agent.Tool, args map[string]string) agent.ToolR
 // is filed when the work closes.
 func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
+	judged(t, m)
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
-	spoken, sent := 1, ""
-	begin := m.proposeBeginTools(func() int { return spoken }, func(kind string) { sent = kind })
+	heard, sent := false, ""
+	begin := m.proposeBeginTools(func() bool { return heard }, func(kind string) { sent = kind })
 	study, design, plan := begin[0], begin[1], m.proposePlanTool(func(int) {})
 	refused := func(tool agent.Tool, args map[string]string, want string) {
 		t.Helper()
@@ -78,10 +97,10 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 		}
 	}
 	refused(plan, map[string]string{"plan": sampleDraft}, "has not approved a study")
-	refused(study, map[string]string{"text": sampleStudy}, "has not heard you yet")
-	spoken = 2
-	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "## Versions today\n- None, plain HTML.", "", 1)}, "Versions today")
-	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "- None, plain HTML.", "- React 18", 1)}, "names no source")
+	refused(study, map[string]string{"text": sampleStudy}, "has not answered what you found")
+	heard = true
+	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "- **Versions today:** None, plain HTML.", "", 1)}, "Versions today")
+	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "None, plain HTML.", "React 18", 1)}, "names no source")
 	refused(design, map[string]string{"text": sampleDesign}, "has not approved a study")
 
 	if got := callTool(t, study, map[string]string{"text": sampleStudy}); got.IsError || sent != "study" {
@@ -91,7 +110,7 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	m.width, m.height = 100, 60
 	m.Update(turnDoneMsg{taskStatus: "Study ready. " + waitsForYes})
 	view := m.View()
-	for _, want := range []string{"Days for my mother", "She mixes up the days", "Yes, go on to the map and design", "Yes, and go straight to the plan", "Not yet, keep talking"} {
+	for _, want := range []string{"Days for my mother", "a silent page is no use to her", "Yes, go on to the map and design", "Yes, and go straight to the plan", "Not yet, keep talking"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("the study card lacks %q:\n%s", want, view)
 		}
@@ -102,7 +121,7 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 		t.Fatalf("the owner's yes did not move on: %q", m.beginStage())
 	}
 	refused(plan, map[string]string{"plan": sampleDraft}, "has not approved a design")
-	refused(design, map[string]string{"text": strings.Replace(sampleDesign, "  states: first time, saved\n", "", 1)}, "S2 has no")
+	refused(design, map[string]string{"text": strings.Replace(sampleDesign, "  states: first time, saved\n", "", 1)}, "S2 does not say")
 	if got := callTool(t, design, map[string]string{"text": sampleDesign}); got.IsError {
 		t.Fatal(got.Content)
 	}
@@ -114,17 +133,18 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	m.approvePlanCard(false)
 
 	refused(plan, map[string]string{"plan": sampleDraft}, "S1, S2")
-	whole := strings.NewReplacer("print the days", "print the days (S1)", "- Time zones", "- S2 waits for the next plan.\n- Time zones").Replace(sampleDraft)
+	whole := strings.NewReplacer("because: you start from any day. proof: 2\n", "because: you start from any day. proof: 2\n  - **K1** proof: 2\n  - **F1** proof: 2\n", "print the days", "print the days (S1)", "- Time zones", "- S2 waits for the next plan.\n- Time zones").Replace(sampleDraft)
 	refused(plan, map[string]string{"plan": whole}, "as a user")
 	whole += "\n- [ ] **9** live test as a user\n      serves: R1, R2\n      touches: days.go\n      scope: run it the way a person does\n      as a user: open the terminal, run it, read the days\n      check: go run . | grep -c Monday\n"
 	if got := callTool(t, plan, map[string]string{"plan": whole}); got.IsError {
 		t.Fatal(got.Content)
 	}
-	if err := m.approveSpec([]byte(whole)); err != nil {
+	drafted, _ := m.waitingPlan()
+	if err := m.approveSpec(drafted.blueprint); err != nil {
 		t.Fatal(err)
 	}
 	note, _, err := m.turnInstructions(context.Background(), nil, true)
-	if err != nil || !strings.Contains(note, "She mixes up the days") || !strings.Contains(note, "**S2** Setup") {
+	if err != nil || !strings.Contains(note, "mixes up the days") || !strings.Contains(note, "**S2** Setup") {
 		t.Fatalf("work does not carry the study and the design: %v", err)
 	}
 	if err := m.closePlan("test"); err != nil {
@@ -135,23 +155,131 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	}
 }
 
+// The talk comes first: a study waits until the owner answered after the change
+// was judged, holds no question for them, and says at once all it lacks.
+func TestTheStudyIsWrittenAfterTheTalk(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	study := m.proposeBeginTools(m.ownerHeard, func(string) {})[0]
+	send := func(text string) string {
+		t.Helper()
+		if got := callTool(t, study, map[string]string{"text": text}); got.IsError {
+			return got.Content
+		}
+		return ""
+	}
+	says := func(text string) { t.Helper(); m.busy = false; m.queueEnter(text) }
+	says("hi")
+	says("ok, go on")
+	judged(t, m)
+	asks := strings.Replace(sampleStudy, "None: she likes the slow voice.", "- Which voice does she like?", 1)
+	first := send(strings.Replace(asks, "- **Versions today:** None, plain HTML.", "", 1))
+	for _, want := range []string{"has not answered what you found", "Which voice does she like?", "Versions today"} {
+		if !strings.Contains(first, want) {
+			t.Fatalf("the refusal leaves out %q:\n%s", want, first)
+		}
+	}
+	m.runTurn(agent.NotePrefix + "go on")
+	m.runTurn("go on", "work")
+	m.runTurn(initBrief)
+	m.busy = true
+	m.queueEnter("and make it blue") // typed before he told what he found
+	if got := send(sampleStudy); !strings.Contains(got, "has not answered") {
+		t.Fatalf("a step of Mr. Code's own passed for the owner: %q", got)
+	}
+	says("the slow one")
+	judged(t, m) // judging again asks for no second round
+	if got := send(asks); !strings.Contains(got, "Which voice") || strings.Contains(got, "has not answered") {
+		t.Fatalf("a question went out inside the study: %q", got)
+	}
+	was := m.sessionPath
+	m.sessionPath = filepath.Join(m.stateDir, "session-other.json")
+	if got := send(sampleStudy); !strings.Contains(got, "has not answered") {
+		t.Fatalf("an answer in one chat counted in another: %q", got)
+	}
+	says("yes, that one")
+	if got := callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"other/idea.txt"}, "unknown": []string{}, "can_undo": true, "undo": "delete it"}); got.IsError {
+		t.Fatal(got.Content)
+	}
+	if got := send(sampleStudy); !strings.Contains(got, "has not answered") {
+		t.Fatalf("the answer to one idea counted for another: %q", got)
+	}
+	says("yes, that one")
+	if got := send(sampleStudy); got != "" {
+		t.Fatalf("another chat never gets through: %s", got)
+	}
+	m.sessionPath = was
+	card, _ := m.waitingDraft()
+	m.specCard, m.draftReady, m.busy = &card, true, false
+	m.approvePlanCard(false)
+	if m.ownerHeard() {
+		t.Fatal("the next study needs no talk of its own")
+	}
+}
+
+// The card opens with the few lines the owner reads, anything open first, on
+// the terminal and the phone.
+func TestTheCardOpensWithTheShortPart(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
+	judged(t, m)
+	m.width, m.height = 100, 0 // the whole card
+	for kind, c := range map[string]struct {
+		text  string
+		order []string
+	}{
+		"study":          {strings.Replace(sampleStudy, "None: she likes the slow voice.", "- Which voice does she like?", 1), []string{"Still open for you", "Which voice", "What you want", "What matters most", "What follows", "Project kind", "This change is", "What it is made of"}},
+		"study in lines": {"# Days\n- **What it is made of:** one page.\n- **What you want:** a page.\n- **Still open for you:** Which voice?", []string{"Still open for you", "Which voice", "What you want", "Project kind", "What it is made of"}},
+		"design":         {sampleDesign, []string{"What was decided", "How you will see it running", "Project kind", "People and their way through"}},
+	} {
+		kind, _, _ := strings.Cut(kind, " ")
+		if err := writeState(m.beginPath(kind+".draft.md"), []byte(c.text), false); err != nil {
+			t.Fatal(err)
+		}
+		card, _ := m.waitingDraft()
+		m.specCard, m.draftReady, m.specReview = &card, true, true
+		_, ask := m.remoteScreen()
+		for where, shown := range map[string]string{"terminal": strings.Join(m.specCardView(card, 100), "\n"), "phone": ask.Text} {
+			at := 0
+			for _, want := range c.order {
+				next := strings.Index(shown[at:], want)
+				if next < 0 {
+					t.Fatalf("%s, %s: %q is not in its place:\n%s", kind, where, want, shown)
+				}
+				at += next
+			}
+			if strings.Count(shown, c.order[len(c.order)-1]) != 1 {
+				t.Fatalf("%s, %s: a part is shown twice", kind, where)
+			}
+		}
+		if err := os.Remove(m.beginPath(kind + ".draft.md")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // When the idea changes under an open plan, the study and the design are done
 // again with the owner, and the revised plan is held to the new design.
 func TestAChangedIdeaGoesBackToTheStudy(t *testing.T) {
 	m, _ := workerModel(t, fullPlan(twoTasks))
+	m.setProjectKind("app", "owner", "")
+	judged(t, m)
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeState(m.beginPath("design.md"), []byte(strings.Replace(sampleDesign, "S2", "S9", -1)), false); err != nil {
 		t.Fatal(err)
 	}
-	begin := m.proposeBeginTools(func() int { return 2 }, func(string) {})
+	begin := m.proposeBeginTools(nil, func(string) {})
 	plan := m.proposePlanTool(func(int) {})
 	revised := map[string]string{"plan": strings.Replace(fullPlan(twoTasks), "the second note", "a spoken note", 1), "why": "She speaks and does not type."}
 	if _, _, _, open := m.openPlan(); !open || m.beginStage() != "" {
 		t.Fatal("this test needs an open plan")
 	}
-	if got := callTool(t, begin[0], map[string]string{"text": "# Days"}); !got.IsError || !strings.Contains(got.Content, "The people who will use it\nEach kind") {
+	if got := callTool(t, begin[0], map[string]string{"text": "# Days"}); !got.IsError || !strings.Contains(got.Content, "The people and their pains (each kind") {
 		t.Fatalf("the shape was not given: %+v", got)
 	}
 	if got := callTool(t, begin[0], map[string]string{"text": sampleStudy}); got.IsError {
@@ -185,6 +313,8 @@ func TestAChangedIdeaGoesBackToTheStudy(t *testing.T) {
 func TestTheOwnerCanSetAsideWhatWaitsBesideAnOpenPlan(t *testing.T) {
 	for _, way := range []string{"card", "command", "plan"} {
 		m, _ := workerModel(t, fullPlan(twoTasks))
+		m.setProjectKind("app", "owner", "")
+		judged(t, m)
 		if err := m.saveSession(nil); err != nil {
 			t.Fatal(err)
 		}
@@ -195,7 +325,7 @@ func TestTheOwnerCanSetAsideWhatWaitsBesideAnOpenPlan(t *testing.T) {
 			if got := callTool(t, m.proposePlanTool(func(int) {}), revised); got.IsError {
 				t.Fatal(got.Content)
 			}
-		} else if got := callTool(t, m.proposeBeginTools(func() int { return 2 }, func(string) {})[0], map[string]string{"text": sampleStudy}); got.IsError {
+		} else if got := callTool(t, m.proposeBeginTools(nil, func(string) {})[0], map[string]string{"text": sampleStudy}); got.IsError {
 			t.Fatal(got.Content)
 		}
 		card, waiting := m.waitingDraft()
@@ -220,6 +350,8 @@ func TestTheOwnerCanSetAsideWhatWaitsBesideAnOpenPlan(t *testing.T) {
 // The owner's yes to a study never starts the work of the plan made before it.
 func TestApprovingAStudyLeavesTheOpenPlanAlone(t *testing.T) {
 	m, _ := workerModel(t, fullPlan(twoTasks))
+	m.setProjectKind("app", "owner", "")
+	judged(t, m)
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +364,7 @@ func TestApprovingAStudyLeavesTheOpenPlanAlone(t *testing.T) {
 		{{ToolCalls: []provider.ToolCall{{ID: "go", Name: "start_work", Arguments: []byte(`{}`)}}}},
 		{{TextDelta: "Which tablet does she have?"}},
 	}}}
-	if got := callTool(t, m.proposeBeginTools(func() int { return 2 }, func(string) {})[0], map[string]string{"text": sampleStudy}); got.IsError {
+	if got := callTool(t, m.proposeBeginTools(nil, func(string) {})[0], map[string]string{"text": sampleStudy}); got.IsError {
 		t.Fatal(got.Content)
 	}
 	card, _ := m.waitingDraft()
@@ -248,17 +380,24 @@ func TestApprovingAStudyLeavesTheOpenPlanAlone(t *testing.T) {
 // own card that nobody studied it, and the owner can send it back.
 func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 	m, root := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range []string{"days.go", "main.go"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("package main\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	plan := m.proposePlanTool(func(int) {})
-	args := map[string]string{"plan": sampleDraft, "straight": "two small tasks"}
+	args := map[string]any{"plan": sampleDraft, "straight": "two small tasks", "unknown": []string{}, "can_undo": true, "undo": "undo the edit"}
 	if got := callTool(t, plan, args); got.IsError {
 		t.Fatal(got.Content)
 	}
 	card, _ := m.waitingPlan()
 	m.specCard, m.draftReady = &card, true
-	if view := strings.Join(m.specCardView(card, 100), "\n"); !strings.Contains(view, "No study, no design") || !strings.Contains(view, "study and design it with me first") {
+	m.height = 0
+	if view := strings.Join(m.specCardView(card, 100), "\n"); !strings.Contains(view, "No study of its own, no design") || !strings.Contains(view, "The short study") || !strings.Contains(view, "study and design it with me first") {
 		t.Fatal(view)
 	}
 	m.studyFirst()
@@ -266,9 +405,11 @@ func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 		t.Fatal("the plan was not set aside")
 	}
 
-	// In an empty folder it is something new, so the owner is asked.
-	if err := os.Remove(filepath.Join(root, "a.txt")); err != nil {
-		t.Fatal(err)
+	// Files that are not there yet are something new, so the owner is asked.
+	for _, name := range []string{"days.go", "main.go"} {
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	answer, asked := false, 0
 	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) {
@@ -291,19 +432,10 @@ func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 	}
 }
 
-func TestOwnerSpokeCountsOnlyTheOwner(t *testing.T) {
-	history := []provider.Message{{Role: "user", Content: "hi"}, {Role: "assistant", Content: "hello"}, {Role: "user", Note: true, Content: "note"}}
-	if n := ownerSpoke(history, agent.NotePrefix+"go on"); n != 1 {
-		t.Fatal(n)
-	}
-	if n := ownerSpoke(history, "a clock for my mother"); n != 2 {
-		t.Fatal(n)
-	}
-}
-
 // More work on the product just finished keeps its approved study: no new one.
 func TestMoreWorkOnTheSameProductNeedsNoNewStudy(t *testing.T) {
 	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -320,5 +452,13 @@ func TestMoreWorkOnTheSameProductNeedsNoNewStudy(t *testing.T) {
 	}
 	if got := callTool(t, plan, args); got.IsError {
 		t.Fatalf("more work on the same product asked for a new study: %s", got.Content)
+	}
+}
+
+// judged records the facts on a small new page, as Main does before a study.
+func judged(t *testing.T, m *model) {
+	t.Helper()
+	if got := callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"pages/days.html"}, "unknown": []string{}, "can_undo": true, "undo": "delete the page"}); got.IsError {
+		t.Fatal(got.Content)
 	}
 }

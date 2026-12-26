@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,12 +11,11 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// Tips tell the owner, once each, of a helper they can turn on, at the moment
+// Tips tell the owner of a helper they can turn on, at the moment
 // it would help. A tip never turns anything on.
 
 var tips struct {
 	sync.Mutex
-	seen   map[string]bool
 	loaded bool
 }
 
@@ -25,22 +25,16 @@ var tipsOn = true
 func tipsPath() string { return filepath.Join(filepath.Dir(settingsPath()), "tips-seen") }
 
 // takeTip says whether tips show: the owner's choice in /settings, kept across windows.
-func takeTip(name string) bool {
+func takeTip() bool {
 	if !tipsOn {
 		return false
 	}
 	tips.Lock()
 	defer tips.Unlock()
 	if !tips.loaded {
-		tips.seen, tips.loaded = map[string]bool{}, true
+		tips.loaded = true
 		if data, err := os.ReadFile(tipsPath()); err == nil {
-			for _, line := range strings.Fields(string(data)) {
-				tips.seen[line] = true
-			}
-			tipsOn = !tips.seen["off"]
-		}
-		if !tipsOn {
-			return false
+			tipsOn = !slices.Contains(strings.Fields(string(data)), "off")
 		}
 	}
 	return tipsOn
@@ -55,26 +49,21 @@ func currentTip() string {
 	return text
 }
 
-// saveTips keeps what was shown; tips.mu is held.
+// saveTips keeps the owner's choice; tips.mu is held.
 func saveTips() {
-	var names []string
-	for name := range tips.seen {
-		names = append(names, name)
+	var choice string
+	if !tipsOn {
+		choice = "off\n"
 	}
 	_ = os.MkdirAll(filepath.Dir(tipsPath()), 0o700)
-	_ = os.WriteFile(tipsPath(), []byte(strings.Join(names, "\n")+"\n"), 0o600)
+	_ = os.WriteFile(tipsPath(), []byte(choice), 0o600)
 }
 
 func setTips(on bool) {
-	takeTip("") // loads what was shown
+	takeTip() // loads the choice first
 	tips.Lock()
 	defer tips.Unlock()
 	tipsOn = on
-	if on {
-		delete(tips.seen, "off")
-	} else {
-		tips.seen["off"] = true
-	}
 	saveTips()
 }
 
@@ -102,7 +91,7 @@ func tipFor(moment string) string {
 	case "repeat":
 		text = "/shortcut ctrl+t /command gives a command you use often its own key."
 	}
-	if text == "" || !takeTip(moment) {
+	if text == "" || !takeTip() {
 		return ""
 	}
 	return "Tip: " + text
@@ -122,18 +111,8 @@ func (m *model) tipsMenu() {
 	})
 }
 
-// tipNow shows a tip from the screen's own update.
+// tipNow shows a tip, from the screen's update or a turn's work.
 func (m *model) tipNow(moment string) {
-	if m.headless {
-		return
-	}
-	if text := tipFor(moment); text != "" {
-		shownTip.Store(text)
-	}
-}
-
-// tipLater shows a tip from a turn's work, under the step it follows.
-func (m *model) tipLater(moment string) {
 	if m.headless {
 		return
 	}

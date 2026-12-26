@@ -212,3 +212,58 @@ func TestABackupThatCannotOpenIsPassedOver(t *testing.T) {
 		t.Fatal("a backup off the list is still named")
 	}
 }
+
+// A reply says when a backup wrote it, by its own place and name, and says
+// nothing when the model asked for did.
+func TestAReplySaysWhenABackupStoodIn(t *testing.T) {
+	var asked []string
+	day := &Busy{Wait: 5 * time.Hour, Err: errors.New("provider returned HTTP 429: free-models-per-day")}
+	b := &Backups{}
+	b.Set([]Backup{{Place: "b", Model: "spare", Open: func() (Provider, error) { return &script{name: "b", asked: &asked}, nil }}})
+	p := b.Through(&script{name: "a", asked: &asked, fails: []error{nil, day}}, "a")
+	for turn, want := range []*Backup{nil, {Place: "b", Model: "spare"}} {
+		stream, err := p.Stream(context.Background(), Request{Model: "x", Messages: []Message{{Role: "user", Content: "hello"}}})
+		var busy *Busy
+		if errors.As(err, &busy) && busy.Next {
+			stream, err = p.Stream(context.Background(), Request{Model: "x", Messages: []Message{{Role: "user", Content: "hello"}}})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, err := stream.Next(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := event.StoodIn
+		if (got == nil) != (want == nil) || got != nil && (got.Place != want.Place || got.Model != want.Model) {
+			t.Fatalf("answer %d: %+v (asked %v)", turn+1, got, asked)
+		}
+	}
+}
+
+// A level chosen for one model is never asked of the backup in its place.
+func TestABackupIsNotAskedForAnotherModelsLevel(t *testing.T) {
+	for model, want := range map[string]string{"z": "b:z", "x": "b:x"} { // also the same model elsewhere
+		levels := map[string]string{}
+		heard := func(name string, fails ...error) Provider {
+			return streamed(func(req Request) (Stream, error) {
+				levels[name+":"+req.Model] = req.Effort
+				if len(fails) > 0 {
+					return nil, fails[0]
+				}
+				return &reply{}, nil
+			})
+		}
+		b := &Backups{}
+		b.Set([]Backup{{Place: "b", Model: model, Open: func() (Provider, error) { return heard("b"), nil }}})
+		stream, err := b.Through(heard("a", errors.New("provider returned HTTP 402: no credit")), "a").Stream(context.Background(), Request{Model: "x", Effort: "low"})
+		if err != nil || levels["a:x"] != "low" || levels[want] != "" || len(levels) != 2 {
+			t.Fatalf("%v %v", levels, err)
+		}
+		stream.Close()
+	}
+}
+
+type streamed func(Request) (Stream, error)
+
+func (s streamed) Stream(_ context.Context, req Request) (Stream, error) { return s(req) }

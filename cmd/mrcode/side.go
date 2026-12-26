@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync/atomic"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -128,16 +127,10 @@ func (m *model) waitingLine() string {
 	if len(m.waiting) > 1 {
 		line = fmt.Sprintf("  Your %d messages wait", len(m.waiting))
 	}
-	switch {
-	case m.working && m.orchestraRole != "Coder":
+	if m.working || m.orchestraRole == "Coder" {
 		return line + " · read after this step, nothing is stopped · ↑: change it"
-	case m.orchestraRole != "Coder":
-		return line + " · read after this step · Tab: stop the step and send it now · ↑: change it"
-	case atomic.LoadInt32(&m.hurry) == 1:
-		return line + " · read as soon as the Coder's step ends · ↑: change it"
-	default:
-		return line + " · read after the Coder's task · Tab: after this step · ↑: change it"
 	}
+	return line + " · read after this step · Tab: stop the step and send it now · ↑: change it"
 }
 
 // The side chat is a second, read-only conversation beside the work, in its
@@ -162,10 +155,9 @@ type sideMsg struct {
 }
 
 const sideRule = "\n\nThis is a side chat" +
-	"\n- The owner talks with you while the work goes on by itself beside it. The conversation above is the work's, up to this moment." +
-	"\n- Here you only read and talk: you change nothing, start nothing and stop nothing." +
-	"\n- Answer the owner's words directly and briefly. Never say that you did or will do something in the work." +
-	"\n- When what was said here should change the work, say so in one sentence: the owner sends this chat to the work with Ctrl+S."
+	"\n- The work goes on beside it. The conversation above is the work's, up to this moment." +
+	"\n- Read and answer, shortly. Nothing is changed, started or stopped from here." +
+	"\n- Something for the work: the owner sends this chat to it with Ctrl+S."
 
 func waitSide(chat *sideChat) tea.Cmd { return func() tea.Msg { return <-chat.events } }
 
@@ -217,7 +209,7 @@ func (m *model) askSide(text string) tea.Cmd {
 		}
 		instructions, _, err := m.turnInstructions(ctx, skills, false)
 		if err == nil {
-			side.Instructions = instructions + sideRule
+			side.Instructions = m.asRole(instructions, "- You are Mr. Code, talking with the owner beside the work.", side.Tools) + sideRule
 			_, err = side.RunTurn(ctx, history, m.expandFileRefs(ask))
 		}
 		chat.events <- sideMsg{chat: chat, done: true, err: err}

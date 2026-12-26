@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -153,11 +154,11 @@ func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
 			t.Errorf("incorrect instructions: %s", system)
 		}
 		if request.Model == "second" {
-			if len(request.Messages) < 5 || request.Messages[3].Content != "tests passed" {
+			if len(request.Messages) < 5 || !slices.ContainsFunc(request.Messages, func(m provider.Message) bool { return m.Content == "tests passed" }) {
 				t.Errorf("saved result missing: %+v", request.Messages)
 			}
 			fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"Resumed with prior result."}}]}`)
-		} else if len(request.Messages) == 2 {
+		} else if !slices.ContainsFunc(request.Messages, func(m provider.Message) bool { return m.Role == "tool" }) {
 			fmt.Fprintln(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"check-1","function":{"name":"read_file","arguments":"{}"}}]}}]}`)
 		} else {
 			fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"Verified."}}]}`)
@@ -400,7 +401,7 @@ func TestNewChatIsolatedFromProjectAndOtherDrafts(t *testing.T) {
 		t.Fatal("chat triggered work", done.err, string(calls))
 	}
 	a := strings.TrimSuffix(filepath.Base(m.sessionPath), ".json")
-	first := "**1. Requirements**\n- **R1** The orange file exists.\n  - WHEN the work ends THEN orange.txt exists.\n**2. Design**\n- Plain text\n**3. Tasks**\n" + strings.ReplaceAll(workerBlueprint, "      needs", "      serves: R1\n      needs")
+	first := "**1. Requirements**\n- **R1** The orange file exists.\n  - **C1** WHEN the work ends THEN orange.txt exists. because: you asked for it. proof: 1\n**2. Design**\n- Plain text\n**3. Tasks**\n" + strings.ReplaceAll(strings.ReplaceAll(workerBlueprint, "      needs", "      serves: R1\n      needs"), "      needs 1\n", "      needs 1\n      takes: the file it makes\n")
 	if _, n, err := m.proposedBlueprint(first, false); err != nil || n != 2 {
 		t.Fatal("missed live model's bold headings", err)
 	}
@@ -468,10 +469,82 @@ func TestResumeListRemovesAChatAfterAsking(t *testing.T) {
 // tools, without downloading them.
 func TestHeKnowsWhereToLook(t *testing.T) {
 	m := testModel()
-	about := m.aboutMrCode()
+	useHome(t.Setenv, t.TempDir())
+	if err := putOwnSkills(); err != nil {
+		t.Fatal(err)
+	}
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	found, _ := m.skillTool().Call(context.Background(), json.RawMessage(`{"search":"a free public API for weather"}`))
+	page, err := m.skillTool().Call(context.Background(), json.RawMessage(`{"name":"about-mr-code","file":"where-to-look.md"}`))
+	if err != nil || !strings.Contains(found.Content, "where-to-look.md") {
+		t.Errorf("a search does not lead there: %v\n%s", err, found.Content)
+	}
 	for _, want := range []string{"github.com/public-apis/public-apis", "github.com/punkpeye/awesome-mcp-servers", "Nothing is downloaded"} {
-		if !strings.Contains(about, want) {
+		if !strings.Contains(page.Content, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+}
+
+// Another chat's task list, reply figure and refusals are not carried over.
+func TestAnotherChatCarriesNothingOver(t *testing.T) {
+	m := testModel()
+	m.stateDir = t.TempDir()
+	m.messages = []provider.Message{{Role: "assistant", ToolCalls: []provider.ToolCall{{ID: "t", Name: "todo_list", Arguments: json.RawMessage(`{"items":["sweep the floor"]}`)}}}}
+	m.lastCachedPromptTokens, m.buildKeysNo, m.strayTold = 9, "make release", []string{"a"}
+	list := func() string {
+		m.blocks = nil
+		m.handleTodo()
+		return m.blocks[len(m.blocks)-1].body
+	}
+	if got := list(); !strings.Contains(got, "- [ ] 1. sweep the floor") {
+		t.Fatalf("this chat's list: %s", got)
+	}
+	m.runCommand("/clear")
+	if got := list(); strings.Contains(got, "sweep") {
+		t.Fatalf("the old list is shown: %s", got)
+	}
+	if m.lastCachedPromptTokens != 0 || m.buildKeysNo != "" || m.strayTold != nil {
+		t.Fatalf("carried over: %d %q %q", m.lastCachedPromptTokens, m.buildKeysNo, m.strayTold)
+	}
+}
+
+// Files left in a plan's job folder by an older version say nothing to the
+// model, and closing the work drops what was kept for it alone.
+func TestClosedWorkLeavesNothingBehind(t *testing.T) {
+	m, _ := specModel(t, "- [ ] **1** a\n      check: true\n")
+	job := filepath.Join(m.stateDir, "jobs", m.readSpec().ID)
+	failed := filepath.Join(m.stateDir, "failed", "x.json")
+	for _, path := range []string{filepath.Join(job, "decisions"), failed} {
+		if err := writeState(path, []byte("use the old server"), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	note, _, err := m.turnInstructions(context.Background(), nil, true)
+	if err != nil || !strings.Contains(note, "Locked blueprint") || strings.Contains(note, "use the old server") {
+		t.Fatalf("instructions: %v\n%s", err, note)
+	}
+	m.buildKeysNo = "make release"
+	if err := m.closePlan("replaced by a newly approved plan"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(failed); err != nil || m.buildKeysNo == "" {
+		t.Fatalf("a revised plan keeps them: %v %q", err, m.buildKeysNo)
+	}
+	if err := os.WriteFile(filepath.Join(m.stateDir, "blueprint.md"), []byte("- [ ] **1** b\n      check: true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pending := filepath.Join(m.stateDir, "jobs", m.readSpec().ID, "scope-pending")
+	if err := writeState(pending, []byte("x"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.closePlan("unlocked by the owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(pending); !os.IsNotExist(err) {
+		t.Fatalf("an older version's scope-pending stays: %v", err)
+	}
+	if _, err := os.Stat(failed); !os.IsNotExist(err) || m.buildKeysNo != "" {
+		t.Fatalf("left behind: %v %q", err, m.buildKeysNo)
 	}
 }

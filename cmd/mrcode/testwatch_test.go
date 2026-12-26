@@ -466,3 +466,42 @@ func TestATestThatNoLongerProvesIsSeen(t *testing.T) {
 		})
 	}
 }
+
+// A finished task next to the one that just passed is checked again only when
+// a file changed since its own pass; the final proof runs every check anyway.
+func TestAProvenNeighbourIsNotCheckedAgainOnTheSameFiles(t *testing.T) {
+	ctx := context.Background()
+	m, root := workerModel(t, "- [ ] **1** first\n  touches a.txt\n  scope: x\n  check: git hash-object a.txt\n- [ ] **2** second\n  needs: 1\n  touches b.txt\n  scope: x\n  check: git hash-object b.txt")
+	put := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("a.txt", "one\n")
+	put("b.txt", "one\n")
+	plan := m.readSpec()
+	for _, task := range plan.Tasks {
+		m.rememberTestsAtStart(ctx, plan.ID, task.ID)
+		if passed, out, err := m.checkTask(ctx, plan, task, "mrcode"); !passed || err != nil {
+			t.Fatalf("task %s: %v %s", task.ID, err, out)
+		}
+	}
+	ran := func() int {
+		runs, err := m.taskReceipts(plan.ID, "1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(runs)
+	}
+	before := ran()
+	if report, err := m.checkNeighbours(ctx, plan, plan.Tasks[1]); err != nil || report != "" || ran() != before {
+		t.Fatalf("the same files were checked again: %d then %d, %v %s", before, ran(), err, report)
+	}
+	put("b.txt", "two\n")
+	if _, err := m.checkNeighbours(ctx, plan, plan.Tasks[1]); err != nil || ran() != before+1 {
+		t.Fatalf("a changed file was not checked: %d then %d, %v", before, ran(), err)
+	}
+	if _, err := m.finalProof(ctx, plan); err != nil || ran() != before+2 {
+		t.Fatalf("the final proof skipped a check: %d then %d, %v", before, ran(), err)
+	}
+}

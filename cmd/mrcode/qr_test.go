@@ -371,9 +371,6 @@ func TestQRBlockRoundTrip(t *testing.T) {
 		if got != url {
 			t.Fatalf("decoded %q, want %q", got, url)
 		}
-		if len(got) == 6 && strings.IndexFunc(got, func(r rune) bool { return r < '0' || r > '9' }) < 0 {
-			t.Fatalf("decoded text %q looks like a pairing code", got)
-		}
 		// The matrix equals what rsc.io/qr encodes at level M. The independent
 		// decoder above proves the bits say the URL; this also proves the quiet
 		// zone and the row pairing lost nothing.

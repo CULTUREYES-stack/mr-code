@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestRequestStatesReading covers 3.4: the model's first words are its reading
+// TestRequestStatesReading covers that the model's first words are its reading
 // of the request, and they appear in the header before any file changes.
 func TestRequestStatesReading(t *testing.T) {
 	m := testModel()

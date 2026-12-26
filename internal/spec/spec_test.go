@@ -15,7 +15,7 @@ func TestDraftReadsFencedModelReply(t *testing.T) {
 		"      check: go test ./...\n"
 	fenced := "Project is empty. Spec below.\n\n" + "```\n" + body + "```"
 	draft, parsed := Draft(fenced)
-	if draft != body || len(parsed.Tasks) != 1 || parsed.Commands["1"] != "go test ./..." {
+	if draft != body || len(parsed.Tasks) != 1 || parsed.Tasks[0].Check != "go test ./..." {
 		t.Fatalf("draft=%q tasks=%+v", draft, parsed.Tasks)
 	}
 	if len(Parse(fenced).Tasks) != 0 || Parse(draft).ID != parsed.ID {

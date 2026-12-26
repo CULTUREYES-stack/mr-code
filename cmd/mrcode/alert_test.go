@@ -96,7 +96,7 @@ func TestAlertAtTheEndOfATurn(t *testing.T) {
 	}{
 		{"chat reply", func(*model) {}, turnDoneMsg{}, ""},
 		{"stopped by the owner", func(m *model) { m.working = true }, turnDoneMsg{err: context.Canceled}, ""},
-		{"work paused", func(m *model) { m.working = true }, turnDoneMsg{err: errors.New("boom")}, "the work paused"},
+		{"work stopped", func(m *model) { m.working = true }, turnDoneMsg{err: errors.New("boom")}, "the work stopped"},
 		{"question", func(*model) {}, turnDoneMsg{turn: agent.Turn{NeedsOwner: true}}, "your decision is needed"},
 		{"proven", func(m *model) { m.working = true }, turnDoneMsg{board: taskBoard{Closed: true}}, "proven and closed"},
 	} {

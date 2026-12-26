@@ -6,7 +6,8 @@ var Limits = struct {
 	// ReadKB is the most of a file one read_file result holds; a longer file
 	// is read in parts.
 	ReadKB int
-	// FileKB is the largest file read_file opens.
+	// FileKB is the largest picture a read opens and largest file a search
+	// looks in.
 	FileKB int
 	// EditKB is the largest file an edit rewrites.
 	EditKB int

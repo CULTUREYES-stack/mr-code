@@ -204,9 +204,6 @@ func TestModelCommandDoesNotInheritProviderCredentials(t *testing.T) {
 		t.Skip("uses the POSIX command runner")
 	}
 	command := `test -z "$OPENROUTER_API_KEY$MR_CODE_API_KEY" && test "$MRCODE_TEST_BUILD_VALUE" = keep`
-	if runtime.GOOS == "windows" {
-		command = `if ("$env:OPENROUTER_API_KEY$env:MR_CODE_API_KEY" -or $env:MRCODE_TEST_BUILD_VALUE -ne 'keep') { exit 1 }`
-	}
 	result, err := p.RunCommand(context.Background(), command, 0)
 	if err != nil || result.Execution == nil || result.Execution.ExitCode == nil || *result.Execution.ExitCode != 0 {
 		t.Fatalf("command did not preserve the build variable while stripping credentials: %s (%v)", result.Content, err)

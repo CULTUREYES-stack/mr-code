@@ -1,0 +1,271 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writeTree(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, text := range files {
+		full := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func beginTool(t *testing.T, m *model, name string) func(args any) (string, bool) {
+	t.Helper()
+	return func(args any) (string, bool) {
+		for _, tool := range m.proposeBeginTools(nil, func(string) {}) {
+			if tool.Spec().Name == name {
+				got := callTool(t, tool, args)
+				return got.Content, got.IsError
+			}
+		}
+		t.Fatal("no tool " + name)
+		return "", false
+	}
+}
+
+const localeTask = "- [ ] **1** Change the default language\n      needs: —\n      touches: locale.json\n      scope: Arabic by default\n      check: git grep --no-index -q ar locale.json"
+
+// The same request in two projects needs two studies: nothing reads the file
+// of a preview, and three programs read the file of a service. A run without a
+// screen is held to the same as one with the owner there.
+func TestTheSameRequestIsStudiedByWhatTheProjectShows(t *testing.T) {
+	brief := `## Study
+- **What you want:** Arabic by default; every other language stays.
+- **What it is made of:** one file.
+- **What matters most:** that the file is really the one read.
+- **How it was looked into:** read ` + "`locale.json`" + `.
+- **What was found:** the default is en.
+- **How it is today:** en, in ` + "`locale.json`" + `.
+- **What follows:** go on.
+- **Still open for you:** None.
+
+`
+	plan := strings.Replace(fullPlan(localeTask), shortStudyText, brief, 1)
+	for _, tc := range []struct {
+		name, kind string
+		tree       map[string]string
+		can        bool
+		needs      []string
+	}{
+		{"a preview", "app", map[string]string{"locale.json": "{\"default\":\"en\"}\n", "index.html": "<h1>Hello</h1>\n"}, true, nil},
+		{"a shared service", "service", map[string]string{
+			"locale.json": "{\"default\":\"en\"}\n", "api/users.py": "open('locale.json')\n", "jobs/mail.py": "open('locale.json')\n", "bill/print.py": "open('locale.json')\n",
+		}, false, []string{"Who uses it", "If it goes wrong", "Who calls it", "When a part fails"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			said := map[bool]string{}
+			for _, headless := range []bool{false, true} {
+				m, root := workerModel(t, "")
+				writeTree(t, root, tc.tree)
+				m.headless = headless
+				m.setProjectKind(tc.kind, "owner", "")
+				if err := m.saveSession(nil); err != nil {
+					t.Fatal(err)
+				}
+				args := map[string]any{"plan": plan, "straight": "one edit", "unknown": []string{}, "can_undo": tc.can, "undo": "edit it back; mails already sent stay sent"}
+				got := callTool(t, m.proposePlanTool(func(int) {}), args)
+				if got.IsError != (len(tc.needs) > 0) {
+					t.Fatalf("headless %t: %s", headless, got.Content)
+				}
+				for _, need := range tc.needs {
+					if !strings.Contains(got.Content, need) {
+						t.Fatalf("the study is not asked for %q: %s", need, got.Content)
+					}
+				}
+				said[headless] = got.Content
+				answer, _ := beginTool(t, m, "judge_change")(map[string]any{"files": []string{"locale.json"}, "unknown": []string{}, "can_undo": tc.can, "undo": "edit it back; mails already sent stay sent"})
+				for _, need := range append([]string{"How it is today"}, tc.needs...) {
+					if !strings.Contains(answer, "**"+need+":**") {
+						t.Fatalf("judge_change does not say the study must find out %q: %s", need, answer)
+					}
+				}
+				if len(tc.needs) == 0 && strings.Contains(answer, "Similar products") {
+					t.Fatalf("a small edit is sent on a long study: %s", answer)
+				}
+			}
+			if len(tc.needs) > 0 && said[false] != said[true] {
+				t.Fatalf("not held to the same without a screen:\n%s\n%s", said[false], said[true])
+			}
+		})
+	}
+}
+
+// An approved study that rests on nobody using a file is open again once the
+// files show who does; the corrected one carries the plan, and it ends there.
+func TestAStudyOpensAgainWhenItsFactIsWrong(t *testing.T) {
+	for _, skips := range []bool{false, true} {
+		m, root := workerModel(t, "")
+		m.width, m.height = 100, 60
+		m.setProjectKind("service", "owner", "")
+		if err := m.saveSession(nil); err != nil {
+			t.Fatal(err)
+		}
+		writeTree(t, root, map[string]string{"locale.json": "{\"default\":\"en\"}\n"})
+		judge, study := beginTool(t, m, "judge_change"), beginTool(t, m, "propose_study")
+		facts := map[string]any{"files": []string{"locale.json"}, "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
+		full := strings.Replace(sampleStudy, "## What follows", "- **How it is today:** en, `locale.json`.\n## What follows", 1)
+		approve := func(text string) {
+			t.Helper()
+			if got, bad := study(map[string]string{"text": text}); bad {
+				t.Fatal(got)
+			}
+			card, _ := m.waitingBegin()
+			m.specCard, m.draftReady = &card, true
+			m.approveBegin(true)
+			if m.beginText("study.md") == "" {
+				t.Fatal("the study was not approved")
+			}
+		}
+		if got, bad := judge(facts); bad {
+			t.Fatal(got)
+		}
+		approve(full)
+		writeTree(t, root, map[string]string{"api/users.py": "open('locale.json')\n"})
+		// Judging again after the approval never moves what it rests on.
+		if got, bad := judge(facts); bad {
+			t.Fatal(got)
+		}
+		args := map[string]any{"plan": strings.Replace(fullPlan(localeTask), "\n\n## Design", "\n  - **C2** WHEN api/users.py reads it THEN it gets what it gets today. because: `api/users.py` uses it. proof: 1\n\n## Design", 1), "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
+		plan := m.proposePlanTool(func(int) {})
+		got := callTool(t, plan, args)
+		if !got.IsError || !strings.Contains(got.Content, "open again") || !strings.Contains(got.Content, "api/users.py") || !strings.Contains(got.Content, "**Who uses it:**") {
+			t.Fatalf("a wrong fact passed: %+v", got)
+		}
+		if m.beginStage() != "study" || !strings.Contains(m.beginRule()+m.beginNote(), "api/users.py") {
+			t.Fatalf("stage %q; the turn does not say why:\n%s", m.beginStage(), m.beginNote())
+		}
+		if m.beginText("study.md") != "" {
+			t.Fatal("the study still stands")
+		}
+		if got := callTool(t, plan, args); !got.IsError {
+			t.Fatal("the same plan passed the second time")
+		}
+		if skips {
+			if err := m.skipBegin("the owner said so"); err != nil || strings.Contains(m.beginNote(), "open again") {
+				t.Fatalf("skipped, and still said to be open: %v", err)
+			}
+		} else {
+			if got, bad := judge(facts); bad {
+				t.Fatal(got)
+			}
+			if got, bad := study(map[string]string{"text": full}); !bad || !strings.Contains(got, "Who uses it") {
+				t.Fatalf("the corrected study may leave out who uses it: %s", got)
+			}
+			whole := strings.Replace(full, "- **How it is today:**", "- **Who uses it:** `api/users.py` keeps its en.\n- **How it is today:**", 1)
+			if got, bad := study(map[string]string{"text": whole}); !bad || !strings.Contains(got, "nothing was tried") {
+				t.Fatalf("what others use was not tried: %s", got)
+			}
+			if got, bad := beginTool(t, m, tryInCopy)(map[string]any{"command": "git grep --no-index -n en locale.json", "seconds": 30}); bad {
+				t.Fatal(got)
+			}
+			approve(whole)
+		}
+		if got := callTool(t, plan, args); got.IsError {
+			t.Fatalf("skipped %t: the plan is held for nothing: %s", skips, got.Content)
+		}
+	}
+}
+
+// A trial runs in a copy: the project stays as it is, a failure is a finding,
+// it ends when its time is up, the owner's rules decide, and both cards show
+// what was tried.
+func TestATrialRunsInACopy(t *testing.T) {
+	m, root := workerModel(t, "")
+	m.setProjectKind("data", "owner", "")
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	writeTree(t, root, map[string]string{"a.txt": "one\n"})
+	asked, allow := "", true
+	m.project.ApproveCommand = func(_ context.Context, _, detail string) (bool, error) {
+		asked = detail
+		return allow, nil
+	}
+	judge, try := beginTool(t, m, "judge_change"), beginTool(t, m, tryInCopy)
+	facts := map[string]any{"files": []string{"a.txt"}, "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
+	if got, bad := judge(facts); bad {
+		t.Fatal(got)
+	}
+	got, bad := try(map[string]any{"command": "git hash-object missing.txt", "seconds": 30})
+	if bad || !strings.Contains(got, "now thrown away: exit ") || strings.Contains(got, "exit 0") {
+		t.Fatal(got)
+	}
+	if !strings.Contains(asked, "In a copy of the project that is thrown away, for at most 30s") || !strings.HasSuffix(asked, "Command: git hash-object missing.txt") {
+		t.Fatalf("the owner is not told where it runs: %s", asked)
+	}
+	if got, bad = try(map[string]any{"command": "echo two > a.txt", "seconds": 30}); bad || !strings.Contains(got, "exit 0") || strings.Contains(got, "project itself changed") {
+		t.Fatal(got)
+	}
+	if data, _ := os.ReadFile(filepath.Join(root, "a.txt")); string(data) != "one\n" {
+		t.Fatalf("the trial changed the project: %q", data)
+	}
+	if got, _ = try(map[string]any{"command": "sleep 30", "seconds": 1}); !strings.Contains(got, "stopped after its 1 seconds") {
+		t.Fatal(got)
+	}
+	// A command that names the project's own folder can still reach it; then
+	// it is told, never hidden.
+	if got, _ = try(map[string]any{"command": "echo three > '" + filepath.Join(root, "a.txt") + "'", "seconds": 30}); !strings.Contains(got, "project itself changed meanwhile: a.txt") {
+		t.Fatal(got)
+	}
+	allow = false
+	if got, bad = try(map[string]any{"command": "echo no", "seconds": 5}); !bad {
+		t.Fatalf("ran without the owner's yes: %s", got)
+	}
+	if got, bad := judge(facts); bad {
+		t.Fatal(got)
+	}
+	args := map[string]any{"plan": strings.ReplaceAll(fullPlan(localeTask), "locale.json", "a.txt"), "straight": "one edit", "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
+	if got := callTool(t, m.proposePlanTool(func(int) {}), args); got.IsError {
+		t.Fatal(got.Content)
+	}
+	card, _ := m.waitingPlan()
+	m.specCard, m.draftReady, m.height = &card, true, 0
+	_, ask := m.remoteScreen()
+	view := strings.Join(strings.Fields(strings.Join(m.specCardView(card, 160), " ")), " ")
+	for _, want := range []string{"echo two > a.txt", "exit 0", "short study", "The place is known"} {
+		if want != "short study" && (ask == nil || !strings.Contains(strings.ToLower(ask.Text), strings.ToLower(want))) {
+			t.Fatalf("the phone's card lacks %q: %+v", want, ask)
+		}
+		if !strings.Contains(strings.ToLower(view), strings.ToLower(want)) {
+			t.Fatalf("the card lacks %q:\n%s", want, view)
+		}
+	}
+}
+
+// How the study is made follows what Main has shown and takes.
+func TestTheStudyFitsTheModel(t *testing.T) {
+	m, root := workerModel(t, "")
+	writeTree(t, root, map[string]string{"a.txt": "one\n"})
+	m.setProjectKind("app", "owner", "")
+	m.modelName = "blind"
+	m.modelCatalog = nil
+	m.teamPlaces = map[string]backupModel{"blind": {Inputs: []string{"text"}}}
+	facts := map[string]any{"files": []string{"a.txt"}, "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
+	if got, bad := beginTool(t, m, "judge_change")(facts); bad || !strings.Contains(got, "You take no pictures") {
+		t.Fatal(got)
+	}
+	m.teamPlaces["blind"] = backupModel{Inputs: []string{"text", "image"}}
+	if got, _ := beginTool(t, m, "judge_change")(facts); strings.Contains(got, "You take no pictures") {
+		t.Fatal(got)
+	}
+}
+
+// A part written in bold alone is read, and one kind of None counts.
+func TestAStudyLineInBoldIsRead(t *testing.T) {
+	names := beginParts["study"].sections
+	if got := strings.TrimSpace(studyParts("**What you want:** a clock\n- more of it", names)["What you want"]); got != "a clock\n- more of it" {
+		t.Errorf("%q", got)
+	}
+}

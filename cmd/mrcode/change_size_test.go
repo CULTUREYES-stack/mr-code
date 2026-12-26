@@ -1,0 +1,132 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// How big a change is comes from who uses it, what is unknown and whether it
+// can be undone, never from the number of tasks; the card lists the facts.
+func TestAChangeIsJudgedByFactsNotByItsTasks(t *testing.T) {
+	task := func(n int, file string) string {
+		return fmt.Sprintf("- [ ] **%d** Edit part %d\n  serves: R1\n  needs: —\n  touches: %s\n  scope: one edit\n  check: git hash-object a.txt\n", n, n, file)
+	}
+	var twenty string
+	for n := 1; n <= 20; n++ {
+		twenty += task(n, "notes/alone.csv")
+	}
+	yes, no := true, false
+	for _, tc := range []struct {
+		name, tasks string
+		unknown     any
+		can         *bool
+		undo, size  string
+		facts       []string
+		asks        bool
+	}{
+		{"one line in shared data", task(1, "data/languages.json"), []string{}, &yes, "put the old line back", largeChange, []string{"2 files name what changes", "web/a.py", "web/b.py", "Can be undone"}, false},
+		{"the same with its users in the plan", task(1, "data/languages.json, web"), []string{}, &yes, "put the old line back", largeChange, []string{"2 files name what changes"}, false},
+		{"a new page alone", task(1, "pages/about.html"), []string{}, &yes, "delete the page", newWork, []string{"Makes new files: pages/about.html"}, true},
+		{"twenty small edits to a file nobody uses", twenty, []string{}, &yes, "undo the edits", smallChange, []string{"No other file was found", "not proof"}, false},
+		{"something not known", task(1, "notes/alone.csv"), []string{"who reads the export"}, &yes, "undo the edit", largeChange, []string{"Not known yet, says Mr. Code: who reads the export"}, true},
+		{"not known, in one line", task(1, "notes/alone.csv"), "who reads the export", &yes, "undo the edit", largeChange, []string{"Not known yet"}, true},
+		{"cannot be undone, in any words", task(1, "notes/alone.csv"), []string{}, &no, "It drops the old rows", largeChange, []string{"Cannot be undone, says Mr. Code: It drops the old rows"}, true},
+		{"not said", task(1, "notes/alone.csv"), nil, nil, "It cannot be undone", largeChange, []string{"did not say what is still unknown", "did not say whether it can be undone"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, root := workerModel(t, "")
+			for name, text := range map[string]string{
+				"data/languages.json": "{}\n", "web/a.py": "open('data/languages.json')\n", "web/b.py": "open('data/languages.json')\n", "notes/alone.csv": "1,2\n",
+			} {
+				full := filepath.Join(root, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full, []byte(text), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m.setProjectKind("app", "owner", "")
+			if err := m.saveSession(nil); err != nil {
+				t.Fatal(err)
+			}
+			asked := ""
+			m.project.ApproveCommand = func(_ context.Context, action, detail string) (bool, error) {
+				if action == straightAction {
+					asked = detail
+				}
+				return true, nil
+			}
+			body := fullPlan(tc.tasks)
+			if strings.Contains(tc.facts[0], "name what changes") {
+				if got := callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": body, "straight": "a small edit", "unknown": tc.unknown, "can_undo": tc.can, "undo": tc.undo}); !got.IsError || !strings.Contains(got.Content, "keep getting (web/a.py, web/b.py)") {
+					t.Fatalf("a plan that forgets who uses it passed: %+v", got)
+				}
+				body = strings.Replace(body, "\n\n## Design", "\n  - **C2** WHEN web/a.py reads it THEN it gets what it gets today. because: `web/a.py` uses it. proof: 1\n\n## Design", 1)
+			}
+			args := map[string]any{"plan": body, "straight": "a small edit", "unknown": tc.unknown, "can_undo": tc.can, "undo": tc.undo}
+			if got := callTool(t, m.proposePlanTool(func(int) {}), args); got.IsError {
+				t.Fatal(got.Content)
+			}
+			if (asked != "") != tc.asks {
+				t.Fatalf("asked the owner: %q", asked)
+			}
+			card, waiting := m.waitingPlan()
+			if !waiting || card.Size != tc.size {
+				t.Fatalf("waiting %t, size %q: %s", waiting, card.Size, card.SizeFacts)
+			}
+			m.specCard, m.draftReady, m.height = &card, true, 0
+			view := strings.Join(strings.Fields(strings.Join(m.specCardView(card, 160), " ")), " ")
+			_, ask := m.remoteScreen()
+			for _, want := range append([]string{"This change is " + tc.size}, tc.facts...) {
+				if !strings.Contains(view, want) {
+					t.Fatalf("the card does not say %q:\n%s", want, view)
+				}
+				if ask == nil || !strings.Contains(ask.Text, want) {
+					t.Fatalf("the phone does not say %q", want)
+				}
+			}
+			if tc.asks && !strings.Contains(asked, tc.facts[0]) {
+				t.Fatalf("the question leaves out the facts: %s", asked)
+			}
+			if err := m.approveSpec(card.blueprint); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, record, open := m.openPlan(); !open || record.Size != tc.size || !strings.Contains(record.SizeFacts, tc.facts[0]) {
+				t.Fatalf("the approved plan lost why it is %s: %+v", tc.size, record)
+			}
+		})
+	}
+}
+
+// Naming more files never makes a change smaller.
+func TestALongerListIsNeverJudgedSmaller(t *testing.T) {
+	m, root := workerModel(t, "")
+	writeFiles(t, root, "alone.csv", "shared.json", "web/a.py")
+	if err := os.WriteFile(filepath.Join(root, "web", "a.py"), []byte("open('shared.json')\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	said := saidOfChange{Unknown: answers{}, CanUndo: &yes, Undo: "undo it"}
+	rank := map[string]int{smallChange: 0, newWork: 1, largeChange: 2}
+	all := []string{"alone.csv", "new.html", "shared.json", "web", "."}
+	for set := 1; set < 1<<len(all); set++ {
+		var areas []string
+		for i, area := range all {
+			if set&(1<<i) != 0 {
+				areas = append(areas, area)
+			}
+		}
+		was := m.judgeChange(context.Background(), areas, said)
+		for _, area := range all {
+			now := m.judgeChange(context.Background(), append(areas[:len(areas):len(areas)], area), said)
+			if rank[now.Size] < rank[was.Size] || was.Study && !now.Study {
+				t.Fatalf("%v is %s, and with %s it is %s", areas, was.Size, area, now.Size)
+			}
+		}
+	}
+}

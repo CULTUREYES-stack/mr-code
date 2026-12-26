@@ -20,7 +20,7 @@ func TestRepositoryHoldsOnlyTheProduct(t *testing.T) {
 	if err != nil {
 		t.Skip("not a git checkout")
 	}
-	allowed := map[string]bool{".gitignore": true, ".goreleaser.yaml": true, "LICENSE": true, "Makefile": true, "README.md": true, "CONTRIBUTING.md": true, "THIRD_PARTY_NOTICES.txt": true, "docs/usage.md": true, "Formula/mrcode.rb": true,
+	allowed := map[string]bool{".gitignore": true, ".goreleaser.yaml": true, "LICENSE": true, "Makefile": true, "README.md": true, "CONTRIBUTING.md": true, "CHANGELOG.md": true, "THIRD_PARTY_NOTICES.txt": true, "docs/usage.md": true, "Formula/mrcode.rb": true,
 		// Built into the program: how it uses the screen on macOS and Windows.
 		"internal/tools/computer_darwin.js": true, "internal/tools/computer_windows.ps1": true}
 	for _, name := range strings.Fields(string(out)) {
@@ -29,6 +29,8 @@ func TestRepositoryHoldsOnlyTheProduct(t *testing.T) {
 			strings.HasPrefix(name, ".github/workflows/"), strings.HasPrefix(name, ".github/ISSUE_TEMPLATE/"), strings.HasPrefix(name, "scripts/"), strings.HasPrefix(name, "npm/"), strings.HasPrefix(name, "extension/"),
 			// The embedded phone remote app (Nod): HTML, CSS, JS, manifest, icons and fonts.
 			strings.HasPrefix(name, "internal/nod/web/"),
+			// His own skills, built into the program.
+			strings.HasPrefix(name, "ownskills/"),
 			// The animated README demos: light and dark SVG, and the live player page.
 			strings.HasPrefix(name, "docs/demos/"),
 			// The README's brand lockups, hero and real screen captures.

@@ -34,6 +34,9 @@ var stepIcons = map[string]string{
 
 // stepNames are the steps that carry no file or command, in plain words.
 var stepNames = map[string]string{
+	"set_project_kind":    "☰ Project kind noted",
+	"judge_change":        "☰ How big the change is",
+	tryInCopy:             "⚒ Tried in a copy",
 	"propose_study":       "☰ Study written",
 	"propose_design":      "☰ Map and design drawn",
 	"propose_plan":        "☰ Plan drafted",
@@ -48,11 +51,18 @@ var stepNames = map[string]string{
 	"save_key":            "⚿ Keep a key in .env",
 	"find_team_models":    "⌕ Look for team models",
 	"keep_note":           "✎ Kept for the end",
+	causeTool:             "⚑ Found where the fault is",
 	tryTool:               "⚒ Try to break it",
 	"save_general_rule":   "✎ Rule for every project",
 	"shell_output":        "$ Read a shell in the background",
 	"stop_shell":          "■ Stop a shell in the background",
 	"mcp_servers":         "⚙ Servers and plugins",
+	"find_server_tools":   "⌕ Tools of the servers",
+	"tell_coder":          "✎ Told the Coder",
+	"wait_lane":           "◷ Wait for the work in the background",
+	"pause_lane":          "‖ Pause the work in the background",
+	"resume_lane":         "▶ Resume the work in the background",
+	"stop_lane":           "■ Stop the work in the background",
 }
 
 // stepTitle names a step the way a person reads it: the command they would type,

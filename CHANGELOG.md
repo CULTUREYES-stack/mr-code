@@ -1,0 +1,39 @@
+# What changed
+
+Every version of Mr. Code, newest first. Earlier versions are on the [releases page](https://github.com/CULTUREYES-stack/mr-code/releases).
+
+## 1.6.0
+
+**New**
+- Talk while he works. The main model stays free while the Coder, the advisors, commands and checks run.
+- He talks with you first. A study sums up what you settled together, what he looked into and what he found.
+- He says which way he takes, and your choice wins: answer, do it now, fix it, try it in a copy, or study, design and plan.
+- Several Coders can build at once, each on its own files. A file in work is closed to the others.
+- He sees the work running: he starts it, opens its address, and measures speed and results before a task counts as done.
+- When a check keeps failing, he looks for the cause and opens again the step that was wrong.
+- The data you approve for a plan is watched. If it changes, the work stops and you decide.
+- What is handed out is built in a clean copy and tried the way people will get it.
+- `/route` picks the company that serves your model on OpenRouter: fastest, cheapest, quickest or balanced.
+- `/skills` lists his own skills, yours and the ones other agents keep, by subject, with one search.
+- Your own words can go with any answer on a card, on the terminal and the phone.
+
+**Better**
+- Much shorter instructions to the models, and old notes are no longer sent again.
+- Each Coder gets the whole plan and only its own task.
+- Finished work is not checked again when nothing in it changed. The final proof still checks everything.
+- A server with many tools is searched when needed, not sent whole with every message.
+- Messages say what is true: running and for how long, stopped and why, waiting for you.
+
+**Fixed**
+- `/loop` started in a new chat goes on, and says so when it ends.
+- A new chat no longer shows the task list of an older one.
+
+**Safer**
+- Moving a conversation to another project asks you first.
+- A private file or a key is looked for in what is handed out, not only in the code.
+- A test that was made weaker is put back, and the advisors write their own tests of the finished work.
+
+**To know**
+- He can keep a rule for all your projects from a normal talk. It asks first, except at Trusted.
+- An advisor's test of the finished work can change a file of your project. He names the file and stops until it is back, and `/undo` brings it back too.
+- Every request tells your provider it comes from Mr. Code. Nothing about you or your project is added.

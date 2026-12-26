@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
@@ -20,23 +21,42 @@ import (
 // A plan is tried against the rules its work runs under before the owner
 // sees it, and a plan that only needs mending is mended without them.
 
-// planFault is the first thing in a plan's tasks that the work could never
-// do: a check the command rules refuse, or a file list that names no path or
-// a protected one.
-func (m *model) planFault(plan spec.Spec) error {
-	for _, task := range plan.Tasks {
-		if ref, blocked := tools.BlockedCommand(m.root, task.Check); blocked {
-			return fmt.Errorf("task %s's check can never run: Mr. Code refuses a command that names a protected file, and %q could be one. Write the check without it, for example as a small test script, or with full names instead of a pattern", task.ID, ref)
+// taskFault says why a task as written can never run or be proven.
+func (m *model) taskFault(plan spec.Spec, task spec.Task) error {
+	if ref, blocked := tools.BlockedCommand(m.root, task.Check); blocked {
+		return fmt.Errorf("task %s's check names %q, which could be a protected file, so it can never run. Use full names, or a small test script", task.ID, ref)
+	}
+	if m.stateDir != "" {
+		if rule, found := m.checkRule("run command", fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, task.Check)); found && rule == "deny" {
+			return fmt.Errorf("task %s's check can never run: the owner's rules never allow that command", task.ID)
 		}
-		if m.stateDir != "" {
-			if rule, found := m.checkRule("run command", fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, task.Check)); found && rule == "deny" {
-				return fmt.Errorf("task %s's check can never run: the owner's rules never allow that command", task.ID)
+	}
+	for name, command := range map[string]string{"runs": task.Runs, "measure": task.Measure} {
+		if ref, blocked := tools.BlockedCommand(m.root, command); blocked {
+			return fmt.Errorf("task %s's %s: can never run: Mr. Code refuses a command that names a protected file, and %q could be one", task.ID, name, ref)
+		}
+		if m.stateDir != "" && command != "" {
+			if rule, found := m.checkRule("run command", fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, command)); found && rule == "deny" {
+				return fmt.Errorf("task %s's %s: can never run: the owner's rules never allow that command", task.ID, name)
 			}
 		}
-		for _, path := range task.Touches {
-			if why := pathFault(path); why != "" {
-				return fmt.Errorf("task %s's touches: %q %s. Write project paths, separated by commas, and nothing else on the line", task.ID, path, why)
-			}
+	}
+	for _, line := range task.Answers {
+		if address, _, err := spec.ReadAnswer(line); err == nil && !tools.OnThisComputer(address) {
+			return fmt.Errorf("task %s's answers: %s is not on this computer. Mr. Code starts the program here and asks it here", task.ID, address)
+		}
+	}
+	if want, err := spec.ReadResult(task.Result); err == nil && want.Of != "" {
+		if why := pathFault(want.Of); why != "" {
+			return fmt.Errorf("task %s's reference %q %s", task.ID, want.Of, why)
+		}
+		if _, err := os.Stat(filepath.Join(m.root, filepath.FromSlash(want.Of))); err != nil && !slices.ContainsFunc(plan.Standing(task.ID), func(id string) bool { t, _ := plan.Task(id); return t.AllowsPath(want.Of) }) {
+			return fmt.Errorf("task %s's reference %s is not there, and no task before it makes it", task.ID, want.Of)
+		}
+	}
+	for _, path := range task.Touches {
+		if why := pathFault(path); why != "" {
+			return fmt.Errorf("task %s's touches: %q %s. Write project paths, separated by commas, and nothing else on the line", task.ID, path, why)
 		}
 	}
 	return nil
@@ -130,7 +150,7 @@ func namedFiles(text string) []string {
 }
 
 // scopeAction is a change to a project file the current task does not list.
-// Only the owner opens it below trusted: their yes adds the file
+// Below trusted, only the owner's yes opens it: their yes adds the file
 // to the task, so the lock holds the model and never the owner's own answer.
 const scopeAction = "Change a file outside the task"
 
@@ -139,7 +159,7 @@ const anyProjectFile = "any project file a task does not list"
 
 // openForTask asks the owner to let the task change these files, and adds
 // them to the task in the open plan. It reports whether they are open now.
-func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task, files []string) (bool, error) {
+func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task, files []string, why ...string) (bool, error) {
 	for _, file := range files {
 		if pathFault(file) != "" || strings.Contains(file, ",") {
 			return false, nil
@@ -149,11 +169,13 @@ func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task,
 		return false, nil
 	}
 	names := strings.Join(files, ", ")
-	detail := "Path: " + names + "\nTask " + task.ID + " (" + task.Name + ") does not list this in the approved plan. A yes adds it to the task."
+	detail := "Path: " + names + "\nTask " + task.ID + " (" + task.Name + ") does not list this in the approved plan. A yes adds it to the task." + strings.Join(why, "")
 	if m.headless && m.decide(scopeAction, detail) != "allow" {
 		return false, nil
 	}
+	answered := asking(ctx)
 	ok, err := m.project.ApproveCommand(ctx, scopeAction, detail)
+	answered()
 	if err != nil || !ok {
 		return false, err
 	}
@@ -198,25 +220,40 @@ func (m *model) rewritePlan(revised, said, note string) error {
 // carryProof keeps finished tasks finished under a newly approved plan: a
 // task as it was, or one left ticked with the same check in other words,
 // brings its receipt. The final proof still runs every check again.
-func (m *model) carryProof(old, plan spec.Spec) {
-	if old.ID == "" || old.ID == plan.ID {
+func (m *model) carryProof(old, plan spec.Spec, fallen map[string]string) {
+	if old.ID == "" {
+		return
+	}
+	if err := m.settleCauses(old.ID, plan.ID); err != nil {
+		logEvent("plan", "named faults not carried", err)
+	}
+	if old.ID == plan.ID {
+		// The same words under a changed design: what rests on it is proven again.
+		for _, task := range plan.Tasks {
+			if run, ran, _ := m.lastCheck(plan.ID, task.ID); ran && run.Status == "passed" && whyAgain(old, plan, task, fallen) != "" {
+				if err := m.recordExecution(provider.Execution{Plan: plan.ID, Task: task.ID, Command: task.Check, Status: reopenedStatus, By: "design", ProofVersion: currentProofVersion}); err != nil {
+					logEvent("plan", "task not opened again", err)
+				}
+			}
+		}
 		return
 	}
 	m.carryStarts(old, plan)
+	// A plan's limit covers the job, however often its plan is revised.
+	if spent, to := readSpend(m.planSpendPath(old.ID)), m.planSpendPath(plan.ID); spent > readSpend(to) {
+		addSpend(to, spent-readSpend(to))
+	}
 	for _, task := range plan.Tasks {
-		for _, was := range old.Tasks {
-			if !staysFinished(task, was) {
-				continue
-			}
-			run, ran, err := m.lastCheck(old.ID, was.ID)
-			if err != nil || !ran || run.Status != "passed" || run.ProofVersion != currentProofVersion {
-				continue
-			}
-			run.Plan, run.Task = plan.ID, task.ID
-			if err := m.recordExecution(run); err != nil {
-				logEvent("plan", "proof not carried", err)
-			}
-			break
+		if whyAgain(old, plan, task, fallen) != "" {
+			continue
+		}
+		run, ran, err := m.lastCheck(old.ID, task.ID)
+		if err != nil || !ran || run.Status != "passed" || run.ProofVersion != currentProofVersion || run.ExitCode == nil || *run.ExitCode != 0 {
+			continue
+		}
+		run.Plan = plan.ID
+		if err := m.recordExecution(run); err != nil {
+			logEvent("plan", "proof not carried", err)
 		}
 	}
 	if notes, err := os.ReadFile(filepath.Join(m.stateDir, "jobs", old.ID, "notes")); err == nil {
@@ -228,11 +265,39 @@ func (m *model) carryProof(old, plan spec.Spec) {
 // its check and its words are as they were. A task with a new scope or a new
 // file is work to do again, whatever its box says.
 func staysFinished(task, was spec.Task) bool {
-	if task.Check == "" || task.Check != was.Check {
+	if task.ID != was.ID || task.Check == "" || task.Check != was.Check || task.Obligation != was.Obligation || task.AsUser != was.AsUser || task.Observed() != was.Observed() || !sameWords(task.Takes, was.Takes) || !sameFiles(task.Needs, was.Needs) || !sameFiles(task.Serves, was.Serves) {
 		return false
 	}
 	gained := slices.ContainsFunc(task.Touches, func(path string) bool { return !slices.Contains(was.Touches, path) })
-	return sameTask(task, was) || task.Done && task.ID == was.ID && !gained && sameWords(task.Scope, was.Scope)
+	return sameTask(task, was) || task.Done && !gained && sameWords(task.Scope, was.Scope)
+}
+
+// whyAgain says why a task does not stay finished under a new plan, or "". The
+// approval card and the evidence transfer use the same transitive boundary.
+// fallen are the tasks that rest on a changed line of the design.
+func whyAgain(old, plan spec.Spec, task spec.Task, fallen map[string]string) string {
+	for _, id := range append([]string{task.ID}, plan.Standing(task.ID)...) {
+		was, found := old.Task(id)
+		current, ok := plan.Task(id)
+		why := ""
+		switch {
+		case !ok || !found:
+			why = "is new"
+		case !sameWords(current.Takes, was.Takes):
+			why = "takes something else from the tasks before it"
+		case !staysFinished(current, was):
+			why = "changed"
+		case fallen[id] != "":
+			why = "rests on " + fallen[id] + ", which changed"
+		default:
+			continue
+		}
+		if id != task.ID {
+			return "stands on " + id + ", which " + why
+		}
+		return why
+	}
+	return ""
 }
 
 // sameWords compares two texts by their words alone.
@@ -247,23 +312,30 @@ func sameWords(a, b string) bool {
 // did not finish as they stand, with what is different.
 func (m *model) tickedWrongly(old, plan spec.Spec) map[string]string {
 	wrong := map[string]string{}
-	if old.ID == "" || old.ID == plan.ID {
+	if old.ID == plan.ID {
 		return wrong
 	}
+	fallen, _ := m.fallenDesign()
 	for _, task := range plan.Tasks {
 		if !task.Done || task.Check == "" {
 			continue
 		}
 		was, found := old.Task(task.ID)
+		if old.ID == "" || !found {
+			wrong[task.ID] = "there is no approved earlier task with this number"
+			continue
+		}
 		run, ran, _ := m.lastCheck(old.ID, was.ID)
 		switch {
-		case !found:
-			wrong[task.ID] = "the open plan has no task of that number"
 		case was.Check != task.Check:
 			wrong[task.ID] = "its check is not the one it passed"
-		case !staysFinished(task, was):
-			wrong[task.ID] = "its scope or its files are not the ones it was built to"
-		case !was.Done && (!ran || run.Status != "passed"):
+		case was.Observed() != task.Observed():
+			wrong[task.ID] = "how it is seen working is not what it passed"
+		case whyAgain(old, plan, task, fallen) != "" && staysFinished(task, was):
+			wrong[task.ID] = "it " + whyAgain(old, plan, task, fallen)
+		case whyAgain(old, plan, task, fallen) != "":
+			wrong[task.ID] = "its scope or its files, or what it takes, needs, serves or must do, are not the ones it was built to"
+		case !ran || !completedCheck(&run) || run.Status != "passed" || run.ProofVersion != currentProofVersion:
 			wrong[task.ID] = "its check has not passed"
 		}
 	}
@@ -299,7 +371,8 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 	for _, row := range board.Rows {
 		built[row.ID] = row.Passed
 	}
-	var added, changed, kept []string
+	fallen, unnamed := m.fallenDesign()
+	var added, changed, again, kept []string
 	seen := map[string]bool{}
 	for _, task := range plan.Tasks {
 		was, found := old.Task(task.ID)
@@ -307,9 +380,11 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 		switch {
 		case !found:
 			added = append(added, task.ID)
-		case built[task.ID] && staysFinished(task, was):
+		case built[task.ID] && whyAgain(old, plan, task, fallen) == "":
 			kept = append(kept, task.ID)
-		case !sameTask(task, was):
+		case built[task.ID] && staysFinished(task, was):
+			again = append(again, task.ID+" ("+whyAgain(old, plan, task, fallen)+")")
+		case !sameTask(task, was) || whyAgain(old, plan, task, fallen) != "":
 			changed = append(changed, task.ID)
 		}
 	}
@@ -323,10 +398,13 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 	for _, part := range []struct {
 		word string
 		ids  []string
-	}{{"new", added}, {"changed", changed}, {"removed", gone}, {"stay finished", kept}} {
+	}{{"new", added}, {"changed", changed}, {"proven again", again}, {"removed", gone}, {"stay finished", kept}} {
 		if len(part.ids) > 0 {
 			parts = append(parts, part.word+": "+strings.Join(part.ids, ", "))
 		}
+	}
+	if len(unnamed) > 0 {
+		parts = append(parts, "no task says it rests on "+strings.Join(unnamed, ", ")+", which changed, so nothing finished was opened for it")
 	}
 	return strings.Join(parts, " · ")
 }
@@ -343,6 +421,12 @@ func planDetails(old, plan spec.Spec) string {
 		if was.Check != task.Check {
 			fmt.Fprintf(&out, "\nTask %s's check was: %s\nand would be: %s", task.ID, was.Check, task.Check)
 		}
+		if !sameWords(was.Takes, task.Takes) {
+			fmt.Fprintf(&out, "\nTask %s took: %s\nand would take: %s", task.ID, cmp.Or(was.Takes, "nothing said"), cmp.Or(task.Takes, "nothing said"))
+		}
+		if was.Observed() != task.Observed() {
+			fmt.Fprintf(&out, "\nTask %s was seen working by:\n%s\nand would be by:\n%s", task.ID, cmp.Or(was.Observed(), "its check alone"), cmp.Or(task.Observed(), "its check alone"))
+		}
 	}
 	return out.String()
 }
@@ -355,6 +439,7 @@ func shipsChange(old, body string) string {
 	for _, part := range []struct{ what, was, now string }{
 		{"What ships", strings.Join(was.Ships, ", "), strings.Join(now.Ships, ", ")},
 		{"The command that makes it", was.ShipsBy, now.ShipsBy},
+		{"What who gets it runs", was.UsedBy, now.UsedBy},
 		{"What never ships", strings.Join(was.NeverShips, ", "), strings.Join(now.NeverShips, ", ")},
 	} {
 		if part.was != part.now {

@@ -67,7 +67,7 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 		{"main", "exit status 1", call("d", "delegate_task", `{"task_id":"1","model_id":"coder","instructions":"The content check failed. Update a.txt to the required line."}`)},
 		{"coder", "The content check failed.", call("e", "write_file", `{"path":"a.txt","content":"corrected\n"}`)},
 		{"coder", "Wrote a.txt", provider.Event{TextDelta: "READY: The scoped edit is in place."}},
-		{"main", "write the closing report", provider.Event{TextDelta: "The line is corrected."}},
+		{"main", "Nothing is missing: the closing report", provider.Event{TextDelta: "The line is corrected."}},
 	}
 	var requests, checks int
 	work := agent.Agent{Model: "main", Tools: projectTools, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
@@ -313,7 +313,7 @@ func TestOnlyMainAsksTheOwner(t *testing.T) {
 	if !strings.Contains(told, "may I change c.txt?") {
 		t.Errorf("Main did not get the Coder's question: %q", told)
 	}
-	m.consult(context.Background(), &work, "Advisor", []string{"advisor"}, "Is it right?", "a-", false, func(_, _, _, _ string) {})
+	m.consult(context.Background(), &work, "Advisor", []string{"advisor"}, "Is it right?", "a-", false, nil, func(_, _, _, _ string) {})
 	if got := tools["advisor"]; !slices.Contains(got, "read_file") || slices.Contains(got, "ask_owner") || slices.Contains(got, "ask_secret") {
 		t.Errorf("an advisor reads and never asks the owner: %v", got)
 	}
@@ -425,6 +425,7 @@ func TestHandingOffADraftOpensThePlanCard(t *testing.T) {
 	m, _ := workerModel(t, "")
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.coderModel = "coder"
+	m.setProjectKind("data", "owner", "")
 	started, reviewed := false, false
 	registry, err := agent.NewToolRegistry(m.proposePlanTool(func(int) {}), m.startWorkTool(func() { started = true }, func() { reviewed = true }))
 	if err != nil {

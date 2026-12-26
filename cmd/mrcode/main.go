@@ -89,6 +89,7 @@ type judgeEventMsg struct{ event agent.JudgeEvent }
 const cardGrace = 700 * time.Millisecond
 
 type approvalMsg struct {
+	ctx    context.Context // done once whoever asked no longer waits
 	prompt string
 	answer chan bool
 	reply  chan string
@@ -102,8 +103,6 @@ type approvalMsg struct {
 	rules []string
 	rule  string
 	tool  string
-	// global marks an [A] Always allow rule as covering every project.
-	global bool
 	// scope names what this step may touch, so the card can say what will
 	// change and what will not.
 	scope string
@@ -184,6 +183,9 @@ func (a *approvalMsg) highlighted() string {
 	return choices[min(a.choice, len(choices)-1)]
 }
 
+// gone says whoever asked no longer waits for the answer.
+func (a *approvalMsg) gone() bool { return a.ctx == nil || a.ctx.Err() != nil }
+
 type approvalDoneMsg struct{ approved bool }
 type orchestraProofMsg struct {
 	board taskBoard
@@ -251,7 +253,7 @@ var slashCommands = []slashCommand{
 	{"stop", "Stop the work or the turn that is running"},
 	{"open", "Show a long paste that was folded into one line"},
 	{"help", "Show commands and keyboard shortcuts"},
-	{"todo", "Show the current task list"},
+	{"todo", "Say where the work stands, and show the task list"},
 	{"clear", "Start a new conversation"},
 	{"new", "Start a fresh session here, or a new project: /new <folder>"},
 	{"compact", "Summarize the conversation now; add words to say what to keep"},
@@ -262,15 +264,15 @@ var slashCommands = []slashCommand{
 	{"usage", "Card: what each model cost and the tokens used"},
 	{"context", "The workspace, the model, and what each MCP server and skill takes"},
 	{"project", "Open another project you worked on, or any folder"},
-	{"permissions", "Choose what Mr. Code may do without asking in this session"},
+	{"permissions", "Choose what Mr. Code may do without asking in this project"},
 	{"trust", "Trust this project or not: its instruction files, hooks and skills"},
 	{"model", "Browse provider models or set a review model"},
 	{"update", "Check for an update and install it while you work"},
 	{"restart", "Open Mr. Code again, on the installed version, with this chat"},
 	{"lock", "Lock the project blueprint"},
 	{"unlock", "Unlock the project blueprint"},
-	{"close", "Close the plan once you judged the tasks Mr. Code cannot check"},
-	{"diff", "Show the current tracked changes"},
+	{"close", "Close a plan whose checks all passed: once you judged what Mr. Code cannot check, or to leave an agreed change out"},
+	{"diff", "Show the current changes, new files too"},
 	{"undo", "See the latest step that changed files and undo it"},
 	{"redo", "See the latest undone step and redo it"},
 	{"rewind", "Rewind the chat, undo the last step, or clear the undo history"},
@@ -293,7 +295,7 @@ var slashCommands = []slashCommand{
 	{"hooks", "This project's hooks: each moment, whether it is set, and how to add one"},
 	{"fresh", "Start a fresh context with your note and recent command evidence"},
 	{"handoff", "Export a portable session with its blueprint and command evidence"},
-	{"import", "What other agents left here; /import chats brings their chats in"},
+	{"import", "What other agents left here; /import chats brings their chats in, /import <file> a handoff"},
 	{"skills", "See the skills, read one, turn one on, or bring in other agents'"},
 	{"mcp", "Your MCP servers: add one from its page, connect, see tools, bring in other agents'"},
 	{"shells", "Commands in the background: read one, type a line into it, or stop it"},
@@ -319,6 +321,7 @@ var slashCommands = []slashCommand{
 	{"recap", "A few lines on this chat: asked, decided, done, still open (in a side card)"},
 	{"init", "Read the project and keep how to install, build, test and run it in MRCODE.md"},
 	{"effort", "How hard the models think in this project. After you pick a model, its own levels are offered, as its provider lists them; /effort <level> or /effort default also sets it"},
+	{"route", "Which company serves the model on OpenRouter: /route fastest, cheapest, quickest or balanced"},
 	{"loop", "Send a message again and again while Mr. Code is open: /loop 10m <message>, /loop stop"},
 	{"add-dir", "Let Mr. Code read another folder without asking: /add-dir <folder>, /add-dir remove <folder>"},
 	{"changelog", "What is new in the latest releases"},
@@ -335,6 +338,10 @@ type model struct {
 	historyFrom string
 	// specChoice is the highlighted answer on the plan card.
 	specChoice int
+	// lanes holds background Coder/advisor/check work while Main stays free,
+	// under its own lock: the main loop and the tool goroutines both touch
+	// them, and the model itself is copied by value.
+	lanes *laneSet
 	// menu is the open list of choices, if any.
 	menu        *menu
 	nextProject string
@@ -378,6 +385,7 @@ type model struct {
 	mcpClients     map[string]mcpConnection
 	mcpDisabled    map[string]bool
 	connected      *atomic.Pointer[[]agent.Tool]
+	connectedSays  *atomic.Pointer[string]
 	mcpLabels      map[string]string
 	mcpPending     int
 	// mcpFailed is each server that did not connect, and why, in words.
@@ -434,6 +442,8 @@ type model struct {
 	knownKeys       map[string]string
 	connectionInput textinput.Model
 	questionInput   textinput.Model
+	// cardWriting is on while the owner writes words to go with their answer.
+	cardWriting     bool
 	connectionDraft openai.Config
 	// connectionKind is the provider being connected, for one that asks for
 	// the owner's own address first.
@@ -453,11 +463,13 @@ type model struct {
 	phoneBack          remoteBack
 	transcriptScrolled bool
 	contextLimits      map[string]int
-	lastPromptTokens   int
-	agent              *agent.Agent
-	project            *tools.Project
-	reviewTools        *agent.ToolRegistry
-	reviewing          bool
+	// seen is what each model has shown at work, one record for every window.
+	seen             *modelRecords
+	lastPromptTokens int
+	agent            *agent.Agent
+	project          *tools.Project
+	reviewTools      *agent.ToolRegistry
+	reviewing        bool
 	// initing is a /init turn: its list is kept in MRCODE.md when it ends.
 	initing  bool
 	initFrom int
@@ -468,7 +480,6 @@ type model struct {
 	loopChat        string
 	guided          bool
 	inline          bool
-	jobStep         string
 	board           taskBoard
 	frame           int
 	sel             selection
@@ -486,16 +497,17 @@ type model struct {
 	projectTrusted  bool
 	draftReady      bool
 	specCard        *specCard
-	// answers counts the questions the owner answered in their card.
-	answers int32
 	// headless is a run with no screen: nobody is there to answer a card.
-	headless       bool
+	headless bool
+	// allottedLast is how the plan was last logged as worked on.
+	allottedLast   string
 	mouseOn        bool
 	themeName      string
 	clipboardWrite func(string) error
 	screen         string
 	// permissionMode is this session's: "" asks, "edits" lets file changes
-	// go ahead, "auto" lets all that can be undone go ahead.
+	// go ahead, "auto" lets all that can be undone go ahead, "trusted" lets
+	// every step go ahead.
 	permissionMode string
 	// sessionRules are what the owner allowed "for this session".
 	sessionRules []approvalRule
@@ -509,18 +521,26 @@ type model struct {
 	buildKeysTold []string
 	// buildKeysNo is the release command the owner refused their keys.
 	buildKeysNo string
+	// leaksWhy says of each private file in what ships whether it could be left
+	// out; leaksSaid is what went wrong without the others.
+	leaksWhy, leaksSaid string
+	// dataNo is the change to approved data the owner said no to in this work.
+	dataNo string
 	// testsTold is the last loss in the tests the model was sent to put back.
 	testsTold string
 	// mustTry: the open plan closes only after tries to break it.
 	mustTry     bool
 	judgeModels []string
 	coderModel  string
-	// coderHistory is what each Coder did in earlier handoffs of a plan.
+	// coderHistory is what each Coder did in earlier handoffs of one task.
 	coderHistory map[string][]provider.Message
-	specialists  map[string]string
-	tabs         []tabContext
-	tabIndex     int
-	queued       []string
+	// toolsSeen are the tools Main had so far in the conversation toolsSeenIn.
+	toolsSeen   map[string]provider.ToolSpec
+	toolsSeenIn string
+	specialists map[string]string
+	tabs        []tabContext
+	tabIndex    int
+	queued      []string
 	// sendNow is set when the owner stopped a step so their message goes now.
 	sendNow bool
 	// shellNotes wait for the model: a command in the background ended.
@@ -532,10 +552,8 @@ type model struct {
 	chatNotes map[string][]string
 	// recordWarned is the plan text in MRCODE.md the owner was last told about.
 	recordWarned string
-	// waiting holds the messages of this turn the model has not read yet;
-	// hurry is 1 when the owner wants them read before the Coder's task ends.
+	// waiting holds the messages of this turn the model has not read yet.
 	waiting                                                      []string
-	hurry                                                        int32
 	side                                                         *sideChat
 	history                                                      []string
 	historyPos                                                   int
@@ -567,10 +585,6 @@ type model struct {
 	lastPhase string
 	// ownChecks counts Mr. Code's own checks running now.
 	ownChecks int32
-	// ownCheckAt is when the newest of them began.
-	ownCheckAt int64
-	// slowTold is the start of the last long step the owner was told about.
-	slowTold time.Time
 	// heardAt is when the model last sent anything (Unix nanoseconds).
 	heardAt    int64
 	modelRetry string
@@ -716,8 +730,6 @@ var openedWaits bool
 // to a project: the conversation goes on with the same model and key.
 var carriedProvider *providerProfile
 
-// launchFlags keeps the choices that hold for the whole launch, such as the
-// sandbox, when Mr. Code moves into the project folder.
 // lastProjectFile records the project the home folder last handed over to,
 // so "mrcode -c" from home finds that conversation again.
 func lastProjectFile() string {
@@ -728,6 +740,8 @@ func lastProjectFile() string {
 	return filepath.Join(config, "mrcode", "last-project")
 }
 
+// launchFlags keeps the choices that hold for the whole launch, such as the
+// sandbox, when Mr. Code moves into the project folder.
 func launchFlags(args []string) []string {
 	var kept []string
 	for _, arg := range args {
@@ -748,6 +762,45 @@ func firstEnv(names ...string) string {
 }
 func (m *model) waitStream() tea.Cmd {
 	return func() tea.Msg { return <-m.streamQueue }
+}
+
+// laneEnded shows background work that ended, and goes on from it.
+func (m *model) laneEnded(msg laneDoneMsg) tea.Cmd {
+	note := m.laneNote(msg)
+	m.addBlock("notice", "Background work", note)
+	if msg.told {
+		return nil
+	}
+	if m.busy {
+		// A lane the owner stopped on purpose is told, not a failure: Main
+		// goes on with its turn. Only a real failure stops it.
+		if msg.err != nil && !msg.stopped {
+			if m.cancelTurn != nil {
+				m.cancelTurn()
+			}
+			m.addBlock("notice", "Stopped", friendlyError(msg.err)+" · /work goes on")
+			m.turnStopped = true
+			return nil
+		}
+		if m.steer != nil {
+			select {
+			case m.steer <- agent.NotePrefix + note:
+			default:
+				m.shellNotes = append(m.shellNotes, agent.NotePrefix+note)
+			}
+		}
+		return nil
+	}
+	if msg.err != nil && !msg.stopped {
+		// Nothing was running: the reason shows, and the work does not go on.
+		m.status = "Stopped: " + friendlyError(msg.err)
+		return nil
+	}
+	if msg.stopped {
+		// The owner stopped it on purpose: no turn was running to stop.
+		return nil
+	}
+	return m.goOnFrom(note)
 }
 func waitApproval(ch <-chan approvalMsg) tea.Cmd { return func() tea.Msg { return <-ch } }
 func (m *model) welcome() string {
@@ -794,8 +847,8 @@ func (m *model) welcome() string {
 		plan := record.Name
 		var done, total int
 		if _, err := fmt.Sscanf(s.Proven, "%d/%d", &done, &total); err == nil && total > 0 {
-			count := fmt.Sprintf("%d of %d proven", done, total)
-			if done == total {
+			count := s.Proven
+			if done == total && strings.HasSuffix(count, "proven") {
 				plan += dimStyle.Render(" · ") + ok(count)
 			} else {
 				plan += dimStyle.Render(" · ") + warn(count)
@@ -1100,6 +1153,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, nil
 		}
 		m.messages = msg.messages
+		m.serversSaid = "" // It may be in what was summarized.
 		if err := m.saveSession(m.messages); err != nil {
 			m.addBlock("notice", "Not saved", err.Error())
 		}
@@ -1443,6 +1497,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case remoteRejoinMsg:
 		return m, m.remoteRejoined(msg)
 	case approvalMsg:
+		m.keepCardWords()
 		msg.opened = time.Now()
 		m.pending = &msg
 		m.alert(msg.title() + " waits for your answer")
@@ -1467,7 +1522,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if !m.busy && !m.working && m.pending == nil && !m.planReviewOpen() {
 			// With no turn to end, what waited for the card goes now.
 			if cmd := m.sendQueued(); cmd != nil {
-				return m, tea.Batch(m.waitStream(), waitApproval(m.approvalQueue), cmd)
+				return m, tea.Batch(waitApproval(m.approvalQueue), cmd)
 			}
 		}
 		if !m.busy {
@@ -1479,6 +1534,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.status = "Action denied"
 		}
 		return m, waitApproval(m.approvalQueue)
+	case laneDoneMsg:
+		return m, tea.Batch(m.waitStream(), m.laneEnded(msg))
 	case turnDoneMsg:
 		m.refreshBranch()
 		// A tip belongs to the turn it came in; the next turn finds its own.
@@ -1502,7 +1559,13 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.cancelRequested = false
 		m.turnStarted = time.Time{}
 		m.streamBlock = 0
-		m.pending = nil
+		next := m.waitStream()
+		if m.pending != nil && m.pending.gone() {
+			// Nobody waits for this card now; the next one can still open.
+			m.pending = nil
+			m.questionInput.Reset()
+			next = tea.Batch(next, waitApproval(m.approvalQueue))
+		}
 		for i := range m.blocks {
 			if m.blocks[i].toolState == "Running" {
 				m.blocks[i].toolState = "Interrupted"
@@ -1534,11 +1597,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.addBlock("notice", "Mr. Code", "Cancelled.")
 				m.status = "Cancelled"
 				if m.working {
-					m.addBlock("notice", "Work stopped", "What was proven stays proven; nothing was undone. /work (or asking) continues from the next open task.")
+					m.addBlock("notice", "Stopped", "You stopped it. Nothing was undone · /work goes on")
 				}
 			} else if m.working {
 				// The work's own pause notice below says it once, in plain words.
-				m.status = "Work paused"
+				m.status = "Stopped"
 			} else {
 				m.addBlock("notice", "Mr. Code", errorStyle.Render("Stopped: "+friendlyError(msg.err)))
 				m.status = "Error"
@@ -1551,9 +1614,6 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			if !msg.shell {
 				m.apiStatus = "Connected"
 			}
-		}
-		if msg.jobStep != "" {
-			m.jobStep = msg.jobStep
 		}
 		if msg.taskStatus != "" {
 			m.status = msg.taskStatus
@@ -1576,7 +1636,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.addBlock("notice", title, msg.taskStatus)
 			}
 		}
-		sendNow := m.sendNow
+		// After a No, what the owner wrote instead goes now.
+		sendNow := m.sendNow || errors.Is(msg.err, errDeclined)
 		m.sendNow = false
 		if drafts := m.takeWaiting(); len(drafts) > 0 && (msg.err == nil || sendNow) && !m.planReviewOpen() {
 			// The turn ended before they were read: they are sent next.
@@ -1614,27 +1675,34 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case msg.board.SpecID != "" && !msg.board.Pending:
 				m.addBlock("notice", "Your judgment", "Every check passed. "+m.board.Summary())
 			case msg.turn.NeedsOwner:
-				m.addBlock("notice", "Work paused", "Your decision is needed. See the message above.")
+				m.addBlock("notice", "Waiting for you", "Your decision, in the message above.")
 			default:
-				m.addBlock("notice", "Work paused", "A check is still open. /work (or asking) continues.")
+				m.addBlock("notice", "Stopped", "A check is still open · /work goes on")
 			}
 		} else if m.working && errors.Is(msg.err, errRevisedPlan) {
-			if msg.board.SpecID != "" && !msg.board.Pending {
+			card, waiting := m.waitingBegin()
+			_, planWaits := m.waitingPlan()
+			switch {
+			case waiting && card.Kind == "design":
+				m.addBlock("notice", "Waiting for you", "The design changes: its card says what and why. What is built stays.")
+			case !waiting && !planWaits && m.planOutdated():
+				m.addBlock("notice", "Stopped", "The design changed and the plan does not follow it yet · say continue, and the plan is revised")
+			case msg.board.SpecID != "" && !msg.board.Pending:
 				m.addBlock("notice", "One more step before it is finished", "Every check passed, and looking at the whole found something to mend. The plan card says what; approving it keeps all that is built. To leave it as it is, type /close.")
-			} else {
-				m.addBlock("notice", "Work paused", "Mr. Code revised the plan. Read it in the plan card; approving it continues the work under it.")
+			default:
+				m.addBlock("notice", "Waiting for you", "The plan is revised. Your yes in its card goes on with the work.")
 			}
 		} else if m.working && errors.Is(msg.err, errNotLookedAt) {
 			_, why, _ := strings.Cut(friendlyError(msg.err), ": ")
 			m.addBlock("notice", "Not finished yet", "Every check passed, and "+why+".")
 		} else if m.working && errors.Is(msg.err, errDeclined) {
-			m.addBlock("notice", "Work paused", "You declined a step ("+msg.err.Error()+"). Nothing is lost. Tell Mr. Code what to do instead, or /work to go on.")
+			m.addBlock("notice", "Stopped", "You said no to a step ("+msg.err.Error()+") · say what to do instead, or /work goes on")
 		} else if m.working && errors.Is(msg.err, errOpenCheck) {
-			m.addBlock("notice", "Work not finished yet", "Nothing failed. "+m.board.Summary()+" /work (or saying continue) goes on from there.")
+			m.addBlock("notice", "Stopped", "Nothing failed. "+m.board.Summary()+" · /work goes on")
 		} else if m.working && errors.Is(msg.err, errNoProgress) {
-			m.addBlock("notice", "Work paused", "Nothing moved since the last final proof: the same checks failed on the same files. Here is the gap; tell Mr. Code how to go on, or /work to try again.\n"+msg.err.Error())
+			m.addBlock("notice", "Stopped", "The same checks failed on the same files · say how to go on, or /work tries again\n"+msg.err.Error())
 		} else if m.working && !errors.Is(msg.err, context.Canceled) {
-			m.addBlock("notice", "Work paused", "The step failed: "+friendlyError(msg.err)+"\nNothing is lost. /work continues from the next open task once the cause is fixed.")
+			m.addBlock("notice", "Stopped", friendlyError(msg.err)+" · /work goes on")
 		}
 		// A revised plan the model sent opens the plan card, in work as in talk.
 		if msg.err == nil || errors.Is(msg.err, errRevisedPlan) {
@@ -1672,7 +1740,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		case msg.board.Closed:
 			m.alert("the plan is proven and closed")
 		default:
-			m.alert("the work paused")
+			m.alert("the work stopped")
 		}
 		if m.workAfterTurn {
 			m.workAfterTurn = false
@@ -1685,23 +1753,23 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					for _, text := range queued {
 						m.queueEnter(text)
 					}
-					return m, tea.Batch(m.waitStream(), cmd)
+					return m, tea.Batch(next, cmd)
 				}
 			}
 		}
 		if (msg.err == nil || sendNow) && !m.planReviewOpen() {
 			if cmd := m.sendQueued(); cmd != nil {
-				return m, tea.Batch(m.waitStream(), cmd)
+				return m, tea.Batch(next, cmd)
 			}
 		}
-		return m, m.waitStream()
+		return m, next
 
 	case tea.KeyMsg:
 		m.focused = true
 		m.initTabs()
 		// A ready spec card answers before anything else, so a stray key cannot
 		// slip past the one decision the owner has to make.
-		if m.planReviewOpen() && !m.specSelfOpened.IsZero() && msg.Type == tea.KeyRunes {
+		if m.planReviewOpen() && !m.cardWriting && !m.specSelfOpened.IsZero() && msg.Type == tea.KeyRunes {
 			if answer := len(msg.Runes) == 1 && msg.Runes[0] >= '1' && int(msg.Runes[0]-'1') < len(m.planChoices()); !answer {
 				m.leaveCard()
 			}
@@ -1709,6 +1777,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if m.planReviewOpen() {
 			if !m.specSelfOpened.IsZero() && time.Since(m.specSelfOpened) < cardGrace {
 				return m, nil
+			}
+			if cmd, taken := m.cardWordsKey(msg); taken {
+				return m, cmd
 			}
 			switch msg.String() {
 			case "pgup", "pgdown":
@@ -1734,7 +1805,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case "y", "Y":
 				return m, m.approvePlanCard(false)
 			case "enter":
-				return m, m.choosePlan()
+				cmd, open := m.answerPlan(m.cardWords())
+				if !open {
+					m.closeCardWords()
+				}
+				return m, cmd
 			case "n", "N", "esc":
 				m.leaveCard()
 				return m, nil
@@ -1827,10 +1902,6 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.updateCommandPicker()
 			return m, nil
 		}
-		if msg.Type == tea.KeyTab && m.busy && len(m.waiting) > 0 && m.orchestraRole == "Coder" && !m.showCommands {
-			atomic.StoreInt32(&m.hurry, 1)
-			return m, nil
-		}
 		if msg.Type == tea.KeyTab && m.busy && !m.working && len(m.waiting) > 0 && m.orchestraRole != "Coder" && !m.showCommands && m.pending == nil && m.cancelTurn != nil {
 			// The owner wants it read now: the step stops, the message goes.
 			m.sendNow = true
@@ -1869,12 +1940,19 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, nil
 		}
 		if msg.Type == tea.KeyCtrlC && m.cancelRequested {
+			m.stopLanes()
 			return m, tea.Quit
+		}
+		if !m.busy && m.laneWait() && (msg.Type == tea.KeyEsc || msg.Type == tea.KeyCtrlC) {
+			m.stopLanes()
+			m.addBlock("notice", "Stopped", "The background work was stopped. Its task is not proven.")
+			return m, nil
 		}
 		if msg.Type == tea.KeyCtrlC && m.busy && m.cancelTurn != nil {
 			m.cancelTurn()
 			m.cancelRequested = true
 			m.status = "Cancelling · Ctrl+C exits"
+			m.keepCardWords()
 			if m.pending != nil {
 				// A question or a key waits on reply, a step on answer.
 				if m.pending.reply != nil {
@@ -1998,6 +2076,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					return m, cmd
 				}
 			}
+			if cmd, taken := m.cardWordsKey(msg); taken {
+				return m, cmd
+			}
 			switch msg.String() {
 			case "pgup":
 				m.approvalOffset = max(0, m.approvalOffset-max(1, m.height/2-2))
@@ -2029,22 +2110,24 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			if m.pending.tool == "read folder" && (key == "y" || key == "Y") {
 				key = "s"
 			}
+			var said tea.Cmd
+			if msg.Type == tea.KeyEnter {
+				// The words go first, so Main has them when the answer lets it on.
+				words := m.cardWords()
+				m.closeCardWords()
+				said = m.sayWords(words)
+			}
 			switch key {
 			case "y", "Y":
 				m.pending.answer <- true
 				m.pending = nil
-				return m, func() tea.Msg { return approvalDoneMsg{approved: true} }
+				return m, withWords(func() tea.Msg { return approvalDoneMsg{approved: true} }, said)
 			case "s", "S":
-				if cmd := m.applySessionAllow(); cmd != nil {
-					return m, cmd
-				}
-				return m, nil
+				return m, withWords(m.applySessionAllow(), said)
 			case "a", "A":
-				if cmd := m.applyAlwaysAllow(); cmd != nil {
-					return m, cmd
-				}
-				return m, nil
+				return m, withWords(m.applyAlwaysAllow(), said)
 			case "n", "N", "esc", "ctrl+c":
+				m.keepCardWords()
 				if (msg.String() == "esc" || msg.String() == "ctrl+c") && m.cancelTurn != nil {
 					m.cancelTurn()
 					m.cancelRequested = true
@@ -2052,7 +2135,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.pending.answer <- false
 				m.pending = nil
 				m.status = "Denied"
-				return m, func() tea.Msg { return approvalDoneMsg{} }
+				return m, withWords(func() tea.Msg { return approvalDoneMsg{} }, said)
 			}
 			return m, nil
 		}
@@ -2297,7 +2380,7 @@ func (m *model) handleEvent(e uiEvent) {
 		// after one plain line saying why Mr. Code asked again.
 		m.streamBlock = 0
 		if e.text != "" {
-			m.addBlock("notice", "Mr. Code sent it back", e.text)
+			m.addBlock("notice", "Asked again", e.text)
 		}
 		m.status = "Continuing · Esc stops"
 	case "thinking":
@@ -2315,6 +2398,15 @@ func (m *model) handleEvent(e uiEvent) {
 		m.streamBlock = 0
 		// The servers note may be in what was summarized: it is given again.
 		m.serversSaid = ""
+		if m.busy && !m.reviewing && m.steer != nil {
+			if note := m.serversNote(false, !m.headless); note != "" {
+				select {
+				case m.steer <- note:
+				default:
+					m.serversSaid = "" // The next turn gives it.
+				}
+			}
+		}
 		m.addBlock("notice", "Mr. Code summarized", "The earlier conversation ("+e.text+" messages) no longer fits "+m.modelName+", so it is now carried as a summary of your requests, decisions and findings. The blueprint is always sent whole, and every message is still saved: ask about anything earlier and it is searched.")
 	case "reset":
 		// The connection dropped mid-reply: the retry replaces the partial

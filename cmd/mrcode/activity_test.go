@@ -243,7 +243,19 @@ func footerTop(view string) string {
 	return ansi.Strip(lines[len(lines)-footerRows])
 }
 
-func lastLine(view string) string {
-	lines := strings.Split(view, "\n")
-	return ansi.Strip(lines[len(lines)-1])
+// A plan its model has no room for stops the work with the question, whole, on
+// the screen and on the phone.
+func TestAPlanWithoutRoomAsksOnTheScreen(t *testing.T) {
+	m := testModel()
+	m.busy, m.width, m.height = true, 100, 40
+	m.Update(turnDoneMsg{err: &agent.LockRoom{Model: "tiny", Size: 90 << 10, Room: 32 << 10}, taskStatus: "0/1 proven · Open"})
+	phone := ""
+	for _, b := range m.remoteBlocksPayload().Blocks {
+		phone += b.Title + " " + b.Body
+	}
+	for place, text := range map[string]string{"screen": m.transcript, "phone": phone} {
+		if text = strings.Join(strings.Fields(text), " "); !strings.Contains(text, "does not fit tiny") || !strings.Contains(text, "Which model with more room should do this?") {
+			t.Errorf("the %s does not ask: %s", place, text)
+		}
+	}
 }

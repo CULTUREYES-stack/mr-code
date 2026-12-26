@@ -217,6 +217,7 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.setProjectKind("data", "owner", "")
 	plan, _ := json.Marshal(map[string]string{"plan": fullPlan("- [ ] **1** Write the note\n  touches: note.txt\n  scope: Create the note.\n  check: git hash-object note.txt\n"), "straight": "a one-line note"})
 	script := &scriptProvider{responses: [][]provider.Event{
 		{{TextDelta: "Would you like me to draft a blueprint?"}},
@@ -276,7 +277,8 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 			t.Fatal("the work never finished")
 		}
 	}
-	if m.board.Proven != 1 || m.board.Pending || m.working || script.i != 5 {
+	// Nobody tried to break it here, so it is built and not yet proven.
+	if m.board.Built != 1 || m.board.Proven != 0 || m.board.Open == "" || m.board.Pending || m.working || script.i != 5 {
 		t.Fatalf("automatic work did not finish with recorded proof: %+v", m.board)
 	}
 }
@@ -303,32 +305,6 @@ func TestCheckThatEditsItsInputsDoesNotEarnProof(t *testing.T) {
 	if err != nil || !board.Pending || board.Proven != 0 {
 		t.Fatalf("source-changing check earned proof: %+v, %v", board, err)
 	}
-}
-
-// runBatch runs what Update returned, the way the screen would, and gives
-// back the first message any of it produced.
-func runBatch(t *testing.T, cmd tea.Cmd) tea.Msg {
-	t.Helper()
-	if cmd == nil {
-		t.Fatal("nothing was started")
-	}
-	out := make(chan tea.Msg, 8)
-	cmds := []tea.Cmd{cmd}
-	if batch, ok := cmd().(tea.BatchMsg); ok {
-		cmds = batch
-	} else {
-		return nil
-	}
-	for _, c := range cmds {
-		go func(c tea.Cmd) {
-			if c != nil {
-				if msg := c(); msg != nil {
-					out <- msg
-				}
-			}
-		}(c)
-	}
-	return <-out
 }
 
 // pumpUntil runs the app's loop the way Bubble Tea does: each message goes
@@ -510,7 +486,7 @@ func TestAdvisorsReadTheWholeAtTheEndAndNeverEachTask(t *testing.T) {
 	}
 	// What differs from the approved plan is mended, never reported as a gap;
 	// what was never in it is only suggested.
-	for _, want := range []string{"nothing opens the file", "The name is English only.", "however small, is never left in the report as a gap: send one plan with propose_plan", "is prepared, never only described", "live test as a user"} {
+	for _, want := range []string{"nothing opens the file", "The name is English only.", "One plan mends all of it, however small (propose_plan)", "goes in the same plan as its own tasks", "live test as a user"} {
 		if !strings.Contains(sent.String(), want) {
 			t.Fatalf("the closing report was asked for without %q", want)
 		}
@@ -529,6 +505,7 @@ func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	m.setProjectKind("data", "owner", "")
 	asked := 0
 	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(_ context.Context, what, body string) agent.Reading {
 		asked++
@@ -731,6 +708,7 @@ func TestMrCodeRunsTheCheckWhenTheModelSaysDone(t *testing.T) {
 // hostage: after two tries the task is set aside, the work goes on, and the
 // final proof proves every task on the same files.
 func TestALaterTaskCanMendAnEarlierCheck(t *testing.T) {
+	limitTries(t, 2)
 	m, root := workerModel(t, `- [ ] **1** First
   touches a.txt
   scope: the first part
@@ -779,6 +757,7 @@ func TestALaterTaskCanMendAnEarlierCheck(t *testing.T) {
 // one, so such a task is set aside and the work moves on; a re-check that
 // finds a break does not spend the task's tries.
 func TestStuckChecksAreTriesButRechecksAreNot(t *testing.T) {
+	limitTries(t, 2)
 	m, root := workerModel(t, "- [ ] **1** One\n  touches a.txt\n  check: git hash-object a.txt\n- [ ] **2** Two\n  touches b.txt\n  check: git hash-object b.txt")
 	s := m.readSpec()
 	ctx := context.Background()
@@ -976,7 +955,7 @@ func TestACheckThatPassesBeforeTheWorkDoesNotProveItsTask(t *testing.T) {
 	task := plan.Tasks[0]
 	m.rememberFilesAtStart(ctx, plan, task)
 	passed, out, err := m.checkTask(ctx, plan, task, "mrcode")
-	if err != nil || passed || !strings.Contains(out, "does not prove this task") {
+	if err != nil || passed || !strings.Contains(out, "Task 1 is not proven") {
 		t.Fatalf("a check that passed on what was already there proved its task: %v %v\n%s", passed, err, out)
 	}
 	board, err := m.evaluateSpec(ctx, plan)
@@ -987,7 +966,7 @@ func TestACheckThatPassesBeforeTheWorkDoesNotProveItsTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	// With the work there too: this check passes with or without it.
-	if passed, out, err := m.checkTask(ctx, plan, task, "mrcode"); err != nil || passed || !strings.Contains(out, "taken away") {
+	if passed, out, err := m.checkTask(ctx, plan, task, "mrcode"); err != nil || passed || !strings.Contains(out, "passes without its work") {
 		t.Fatalf("a check that cannot tell proved its task: %v\n%s", err, out)
 	}
 	if board, _ := m.evaluateSpec(ctx, plan); board.Built != 0 || board.Rows[0].Tries != 0 {
@@ -1043,7 +1022,7 @@ func TestRedFirstKeepsEarlierWorkAcrossPlans(t *testing.T) {
 	if revised.ID == old.ID {
 		t.Fatal("the revised plan has the same id")
 	}
-	m.carryProof(old, revised)
+	m.carryProof(old, revised, nil)
 	m.rememberFilesAtStart(ctx, revised, revised.Tasks[0])
 	if passed, out, err := m.checkTask(ctx, revised, revised.Tasks[0], "mrcode"); err != nil || !passed {
 		t.Fatalf("the work done under the earlier plan no longer counted: %v\n%s", err, out)
@@ -1082,7 +1061,7 @@ func TestAFileTakenAwayAndMadeAgainIsWork(t *testing.T) {
 				}
 			}
 			revised := spec.Parse(plan("git grep --no-index -q same made.txt"))
-			m.carryProof(old, revised)
+			m.carryProof(old, revised, nil)
 			m.carryTestsAtStart(old.ID, "1", revised.ID, "1")
 			m.rememberFilesAtStart(ctx, revised, revised.Tasks[0])
 			write()
@@ -1139,5 +1118,19 @@ func TestALiveTestThatBuildsNeedsItsWork(t *testing.T) {
 				t.Errorf("built %d, want %d: %v\n%s", board.Built, c.built, err, out)
 			}
 		})
+	}
+}
+
+// A file the live test made for itself and took away again is not missing.
+func TestATemporaryFileIsNotMissingWork(t *testing.T) {
+	step := func(command string) []provider.Event {
+		args, _ := json.Marshal(map[string]string{"command": command})
+		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: command, Name: "run_command", Arguments: args}}}}
+	}
+	m, _ := workerModel(t, "- [ ] **1** Live test\n  touches: a.txt, probe.sh\n  as a user: open it and look\n  check: git hash-object a.txt")
+	m.project.ApproveCommand = approveAll
+	_, why, _ := workToTheEnd(t, m, step("echo look > probe.sh"), step("rm probe.sh"), says("Done."), says("Done."), says("Done."), says("Done."))
+	if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err != nil || board.Built != 1 {
+		t.Fatalf("built %d: %v %s", board.Built, err, why)
 	}
 }

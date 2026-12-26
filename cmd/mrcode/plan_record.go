@@ -19,13 +19,19 @@ import (
 //
 // One project has at most one open plan. Approving a new one files the open
 // plan with its proof; finishing or unlocking a plan files it the same way.
-// Nothing else writes the locked plan.
+// rewritePlan and openForTask also write the locked plan.
 
 type planRecord struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Project  string `json:"project"`
 	Approved string `json:"approved"`
+	// Size is how big the change was judged, and SizeFacts why.
+	Size      string `json:"size,omitempty"`
+	SizeFacts string `json:"size_facts,omitempty"`
+	// Change is the judgement itself, and Allotted how it is worked on.
+	Change   *changeSize `json:"change,omitempty"`
+	Allotted []string    `json:"allotted,omitempty"`
 	// Closed and Reason are set when the plan is filed.
 	Closed string `json:"closed,omitempty"`
 	Reason string `json:"reason,omitempty"`
@@ -81,6 +87,10 @@ func (m *model) lockPlan(blueprint []byte) (planRecord, error) {
 		}
 	}
 	record := planRecord{ID: plan.ID, Name: planName(string(blueprint), plan), Project: m.root, Approved: time.Now().UTC().Format(time.RFC3339)}
+	record.Size, record.SizeFacts, _ = strings.Cut(m.beginText("size"), "\n")
+	if change, found := m.plannedChange(); found {
+		record.Change, record.Allotted = &change, m.allotted(change)
+	}
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return planRecord{}, err
@@ -93,6 +103,7 @@ func (m *model) lockPlan(blueprint []byte) (planRecord, error) {
 	}
 	m.nameFromPlan(blueprint)
 	m.writeRecord(fmt.Sprintf("Plan approved: %s (%s)", record.Name, tasksWord(len(plan.Tasks))), "")
+	m.noteProgress()
 	return record, nil
 }
 
@@ -108,8 +119,8 @@ func (m *model) closePlan(reason string) error {
 	return nil
 }
 
-// closePlanFiles files the open plan on disk only; the screen's state is the
-// screen's to change. Work running off the screen's thread closes with it.
+// closePlanFiles files the open plan and drops what was kept for its work; the
+// screen's state is the screen's to change. Work running off the screen's thread closes with it.
 func (m *model) closePlanFiles(reason string) error {
 	text, plan, record, ok := m.openPlan()
 	if !ok {
@@ -133,12 +144,16 @@ func (m *model) closePlanFiles(reason string) error {
 		m.clearBegin()
 		// Its name tells a later plan for the same product from new work.
 		_ = writeState(m.beginPath("plan.before"), []byte(record.Name), false)
+		// Failed checks and the owner's answers were for this work only.
+		_ = os.RemoveAll(filepath.Join(m.stateDir, "failed"))
+		m.forgetTold()
 	}
 	for _, path := range []string{m.blueprintPath(), m.planPath(), filepath.Join(m.stateDir, "jobs", plan.ID, "scope-pending")} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
+	m.dropDataCopies()
 	m.writeRecord(fmt.Sprintf("Plan closed: %s (%s)", record.Name, reason), "")
 	return nil
 }

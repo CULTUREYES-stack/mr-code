@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,7 +20,7 @@ import (
 const otherChatsAction = "Search your other projects' chats"
 
 func conversationSearchTool(messages func() []provider.Message, stateDir string, currentPath func() string, ask func(context.Context, string, string) (bool, error)) agent.Tool {
-	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "search_conversation", Description: "Search earlier messages in this conversation and other saved conversations for this open project.\n- Use when a request refers to earlier discussion or asks what was agreed.\n- Results name their source session; this does not merge or change conversations.\n- Set everywhere to true to search the owner's Mr.\n- Code conversations in their other projects too, when the work was moved here from another folder or the owner points to a talk you cannot find here.\n- Read-only.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"query": map[string]string{"type": "string", "description": "Words or phrase to find in earlier conversation messages"}, "everywhere": map[string]string{"type": "boolean", "description": "Also search the conversations of the owner's other projects"}}, "required": []string{"query"}}}, Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "search_conversation", Description: "Search earlier talks of this project.\n- everywhere true: the owner's other projects too, when the work or the owner points there.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"query": map[string]string{"type": "string", "description": "Words or phrase to find in earlier conversation messages"}, "everywhere": map[string]string{"type": "boolean", "description": "Also search the conversations of the owner's other projects"}}, "required": []string{"query"}}}, Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		var args struct {
 			Query      string `json:"query"`
 			Everywhere bool   `json:"everywhere"`
@@ -159,9 +158,6 @@ func searchSavedSessions(ctx context.Context, dir, currentPath, query string) st
 		file.Close()
 		if count >= tools.Limits.SearchMatches {
 			break
-		}
-		if err != nil && !errors.Is(err, io.EOF) {
-			continue
 		}
 	}
 	if count == 0 {

@@ -4,11 +4,9 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/charmbracelet/x/ansi"
 )
 
-// TestOnlyChangedLinesRedraw covers 7.4: a long transcript does not re-render
+// TestOnlyChangedLinesRedraw covers that a long transcript does not re-render
 // when nothing changes, and one new line costs one line of work. The build
 // caches each block's rendered body, so repeated frames reuse it.
 func TestOnlyChangedLinesRedraw(t *testing.T) {
@@ -54,5 +52,4 @@ func TestOnlyChangedLinesRedraw(t *testing.T) {
 	if changed > 2 {
 		t.Fatalf("adding one line changed %d earlier lines", changed)
 	}
-	_ = ansi.Strip
 }

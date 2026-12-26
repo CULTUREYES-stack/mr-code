@@ -17,8 +17,9 @@ import (
 
 // maxTries is how many times a task's check may fail, each time on changed
 // files, before the task is set aside for this round and the work moves on.
+// 0, as it comes, sets none aside: the work stays until the cause is mended.
 // The whole plan is still proven only at 100%.
-var maxTries = 2
+var maxTries = 0
 
 // withTries keeps the tries setting as it is now for a board read that may
 // still run when the owner changes it.
@@ -33,6 +34,25 @@ func triesAllowed(ctx context.Context) int {
 		return tries
 	}
 	return maxTries
+}
+
+// failedTimes counts tries, beside the owner's limit when there is one.
+func failedTimes(tries int) string {
+	switch {
+	case maxTries > 0:
+		return fmt.Sprintf("failed %d of %d tries", tries, maxTries)
+	case tries == 1:
+		return "failed once"
+	}
+	return fmt.Sprintf("failed %d times", tries)
+}
+
+// openAfter is the state of a task the work went past.
+func openAfter(row taskRow) string {
+	if row.Tries == 0 {
+		return "open"
+	}
+	return "open · " + failedTimes(row.Tries)
 }
 
 // taskBoard is what the owner sees: every task, its state, and what still blocks
@@ -67,6 +87,11 @@ type taskBoard struct {
 	Aside   []string
 	Judged  []string
 	Details string
+	// Open is what still lacks proof after every check passed together: until
+	// it is empty nothing reads as proven.
+	Open string
+	// Review is what the last look tried and found, one line each.
+	Review string
 }
 
 type taskRow struct {
@@ -77,6 +102,8 @@ type taskRow struct {
 	Note   string // scope note, shown on the active card
 	Passed bool
 	Tries  int
+	Why    string   // what the last failed check said
+	Seen   []string // what Mr. Code saw of it beside its check
 }
 
 // Count is the short count every screen shows: built while the work runs,
@@ -101,6 +128,8 @@ func (b taskBoard) Summary() string {
 		line = fmt.Sprintf("%d/%d proven · closed", b.Proven, checked)
 	case b.Proven > 0 && b.Proven == checked:
 		line = fmt.Sprintf("%d/%d proven", b.Proven, checked)
+	case b.Open != "":
+		line = fmt.Sprintf("%d/%d built · last look next", b.Built, checked)
 	case b.FinalDue:
 		line = fmt.Sprintf("%d/%d built · final proof next", b.Built, checked)
 	default:
@@ -110,7 +139,7 @@ func (b taskBoard) Summary() string {
 		}
 	}
 	if len(b.Aside) > 0 && !b.FinalDue {
-		line += " · set aside: " + strings.Join(b.Aside, ", ")
+		line += " · left open: " + strings.Join(b.Aside, ", ")
 	}
 	if len(b.Judged) > 0 && !b.Pending {
 		line += " · you judge: " + strings.Join(b.Judged, ", ") + " (/close when satisfied)"
@@ -156,7 +185,11 @@ func (m *model) savePass(planID string, state passState) error {
 	if err != nil {
 		return err
 	}
-	return writeState(m.passPath(planID), data, false)
+	if err := writeState(m.passPath(planID), data, false); err != nil {
+		return err
+	}
+	m.noteProgress()
+	return nil
 }
 
 // evaluateSpec is the one evaluator. From the recorded checks it answers what
@@ -219,6 +252,11 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		// final proof only find breaks; they never spend a task's tries.
 		seen := map[string]bool{}
 		for _, run := range runs {
+			// Opened again because the design changed, not because it broke: it
+			// has only its own files, and its tries begin here.
+			if run.By == "design" {
+				break
+			}
 			if passed(run) {
 				reopened[task.ID] = true
 				break
@@ -268,8 +306,12 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		board.Next = strings.TrimSpace(task.ID + " " + task.Name)
 		board.Reopened = reopened[task.ID]
 	}
+	var evidence string
 	if finalHolds {
-		board.Proven = checked
+		board.Open, evidence = m.reviewEvidence(s, board.WorkspaceID)
+		if board.Open == "" {
+			board.Proven = checked
+		}
 	}
 	board.Pending = checked > 0 && !finalHolds
 	board.FinalDue = board.Pending && board.NextID == "" && board.Built+len(board.Aside) == checked
@@ -278,7 +320,7 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		switch {
 		case judged[task.ID]:
 			row.State = "judged"
-		case finalHolds:
+		case finalHolds && board.Open == "":
 			row.State, row.Passed = "proven", true
 		case built[task.ID]:
 			row.State, row.Passed = "built", true
@@ -291,8 +333,22 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		default:
 			row.State = "waiting"
 		}
+		if seen, found := m.lastSighting(s.ID, task); found && row.Passed {
+			row.Seen = seen.Facts
+		}
+		if !row.Passed && row.Tries > 0 {
+			_, row.Why = m.lastFailure(s.ID, task)
+		}
 		board.Rows = append(board.Rows, row)
 		board.Details += rowLine(row) + "\n"
+	}
+	board.Review = evidence
+	board.Details += evidence
+	if board.Open != "" {
+		board.Details += "Still open: " + board.Open + "\n"
+	}
+	for _, cause := range m.causes(s.ID) {
+		board.Details += "Task " + cause.Task + " · the fault was in " + strings.TrimSpace(faultPlaces[cause.Where].named+" "+cause.Line) + ": " + ansi.Strip(sentence(cause.Shown)) + "\n"
 	}
 	return board, nil
 }
@@ -321,6 +377,18 @@ func (m *model) refreshBoard(ctx context.Context) {
 // Receipts written before these checks were unified cannot establish proof.
 const currentProofVersion = 2
 
+// brief is the board a model works from: number, name and state of each task.
+// The check of the task at hand is told beside it.
+func (b taskBoard) brief() string {
+	details := b.Details
+	for _, row := range b.Rows {
+		short := row
+		short.Check, short.Seen = "", nil
+		details = strings.Replace(details, rowLine(row)+"\n", rowLine(short)+"\n", 1)
+	}
+	return details
+}
+
 // rowLine is how one task reads on the board and in /proof.
 func rowLine(row taskRow) string {
 	symbol := "·"
@@ -339,15 +407,18 @@ func rowLine(row taskRow) string {
 	state := row.State
 	switch {
 	case row.State == "aside":
-		state = fmt.Sprintf("set aside after %d tries", row.Tries)
+		state = openAfter(row)
 	case row.State == "judged":
 		state = "you judge"
 	case row.Tries > 0:
-		state += fmt.Sprintf(" · %d of %d tries", row.Tries, maxTries)
+		state += " · " + failedTimes(row.Tries)
 	}
 	line := fmt.Sprintf("%s %s %s · %s", symbol, row.ID, row.Name, state)
 	if row.Check != "" {
 		line += "  " + ansi.Strip(row.Check)
+	}
+	for _, fact := range row.Seen {
+		line += "\n    seen: " + ansi.Strip(fact)
 	}
 	return line
 }

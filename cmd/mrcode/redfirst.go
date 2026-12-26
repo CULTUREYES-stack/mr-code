@@ -148,6 +148,42 @@ func (m *model) carryFilesAtStart(oldPlan, oldTask, plan, task string) {
 	}
 }
 
+func (m *model) scratchPath(planID, taskID string) string {
+	return filepath.Join(m.stateDir, "jobs", planID, "scratch-"+taskID+".json")
+}
+
+func (m *model) scratchFiles(planID, taskID string) (names []string) {
+	if data, err := os.ReadFile(m.scratchPath(planID, taskID)); err == nil {
+		_ = json.Unmarshal(data, &names)
+	}
+	return names
+}
+
+// noteScratch keeps the names of files a task made and then took away: they
+// served it, and nothing is missing without them.
+func (m *model) noteScratch(planID string, task spec.Task, before, after map[string]string) {
+	var start filesAtStart
+	data, err := os.ReadFile(m.filesAtStartPath(planID, task.ID))
+	if err != nil || json.Unmarshal(data, &start) != nil || start.Late {
+		return
+	}
+	names := m.scratchFiles(planID, task.ID)
+	had := len(names)
+	for name := range before {
+		_, stays := after[name]
+		_, there := start.Files[name]
+		if !stays && !there && task.AllowsPath(name) && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == had {
+		return
+	}
+	if data, err := json.Marshal(names); err == nil {
+		_ = writeState(m.scratchPath(planID, task.ID), data, false)
+	}
+}
+
 // workMissing says why a passing check does not prove its task yet, or "".
 func (m *model) workMissing(ctx context.Context, plan spec.Spec, task spec.Task) string {
 	if !redFirstApplies(task) && task.AsUser == "" || m.project == nil {
@@ -161,75 +197,124 @@ func (m *model) workMissing(ctx context.Context, plan spec.Spec, task spec.Task)
 	if json.Unmarshal(data, &start) != nil || start.Late {
 		return ""
 	}
-	runs, _ := m.taskReceipts(plan.ID, task.ID)
-	for _, run := range runs {
-		if strings.TrimSpace(run.Command) == strings.TrimSpace(task.Check) && run.Status == "failed" {
-			return "" // it was red for this task before
-		}
-	}
+
 	sums, err := m.project.FileSums(ctx)
 	if err != nil {
-		return ""
+		return "Cannot compare the task's files with their starting state: " + err.Error()
 	}
 	work := tools.ChangedFiles(start.Files, ownSums(task, sums))
 	if task.AsUser != "" {
 		// A live test may have nothing to change. One that lists a file nobody
 		// made also builds something, and that is not there yet.
+		scratch := m.scratchFiles(plan.ID, task.ID)
 		missing := slices.IndexFunc(task.Touches, func(path string) bool {
+			if slices.Contains(scratch, filepath.ToSlash(filepath.Clean(path))) {
+				return false
+			}
 			_, err := os.Lstat(filepath.Join(m.root, filepath.FromSlash(path)))
 			return errors.Is(err, os.ErrNotExist)
 		})
 		if len(work) > 0 || missing < 0 {
 			return ""
 		}
-		return fmt.Sprintf("Task %s's check passed, but %s, which the task lists, does not exist, and none of its other files changed since the task opened: the check passed on what earlier tasks built. Build what this task's scope asks for, with tests in its check that fail without it.", task.ID, task.Touches[missing])
+		return fmt.Sprintf("Task %s is not proven: %s, which it lists, does not exist, and none of its other files changed.\nBuild it, with a check that fails without it.", task.ID, task.Touches[missing])
 	}
 	if len(work) > 0 {
-		return m.passesWithoutWork(ctx, plan, task, start.Kept, work)
+		// The command actually passed. Preserve the receipt, but the shared
+		// board holds the plan open until there is a usable comparison.
+		if start.Kept == "" {
+			return ""
+		}
+		// A check deferred until a later consumer exists can cover the join.
+		// Only consider exact output operands of a built, declared descendant,
+		// and never count this as evidence of an isolated contribution.
+		var joined []string
+		if prior, ran, _ := m.lastCheck(plan.ID, task.ID); ran && prior.Status == "failed" && completedCheck(&prior) && strings.TrimSpace(prior.Command) == task.Check {
+			for _, id := range plan.Depending(task.ID) {
+				consumer, _ := plan.Task(id)
+				check, ok, _ := m.lastCheck(plan.ID, id)
+				if !ok || check.Status != "passed" || check.ProofVersion != currentProofVersion || !completedCheck(&check) {
+					continue
+				}
+				for _, word := range strings.Fields(task.Check) {
+					name := strings.TrimPrefix(filepath.ToSlash(strings.Trim(word, "\"'")), "./")
+					if !filepath.IsLocal(name) || !slices.Contains(consumer.Touches, name) || task.AllowsPath(name) || testFile(name) || sums[name] == "" || slices.Contains(joined, name) {
+						continue
+					}
+					var before filesAtStart
+					data, err := os.ReadFile(m.filesAtStartPath(plan.ID, id))
+					if err == nil && json.Unmarshal(data, &before) == nil && !before.Late && before.Files != nil && before.Files[name] != sums[name] {
+						joined = append(joined, name)
+					}
+				}
+			}
+		}
+		if len(joined) > 0 {
+			m.say("Task " + task.ID + " checks a join with " + strings.Join(joined, ", ") + ", not that task alone.")
+		}
+		return m.passesWithoutWork(ctx, plan, task, start.Kept, work, joined...)
 	}
-	return fmt.Sprintf("Task %s's check passed, but none of the task's own files (%s) changed since the task opened, so it does not prove this task: it passed on what was already there. A check fails until its task's work exists. Build the task; or, when the check itself cannot tell, send the plan again with only this check corrected so it fails now and passes once the work is done; the owner approves it. If the task truly needs no change to its files, tell the owner with NEEDS_OWNER.", task.ID, strings.Join(task.Touches, ", "))
+	return fmt.Sprintf("Task %s is not proven: its check passed, and none of its own files (%s) changed.\n- Build it.\n- The check cannot tell: send the plan again with only this check corrected.\n- No file needs a change: NEEDS_OWNER: and why.", task.ID, strings.Join(task.Touches, ", "))
+}
+
+// withoutWork is what a task's check said in a copy without the task's work.
+type withoutWork struct {
+	Workspace, Check, Baseline string
+	Joined                     []string `json:",omitempty"`
+	Passes                     bool
+	ExitCode                   *int
+}
+
+func (m *model) withoutWorkPath(planID, taskID string) string {
+	return filepath.Join(m.stateDir, "jobs", planID, "without-work-"+taskID+".json")
 }
 
 // passesWithoutWork runs a task's check in a copy of the project where the
 // task's work is taken away, its new tests left in, and says so when the
 // check passes there too. A copy where nothing could be run says nothing.
-func (m *model) passesWithoutWork(ctx context.Context, plan spec.Spec, task spec.Task, kept string, work []string) string {
+func (m *model) passesWithoutWork(ctx context.Context, plan spec.Spec, task spec.Task, kept string, work []string, joined ...string) string {
 	work = slices.DeleteFunc(work, testFile)
-	if kept == "" || len(work) == 0 {
+	if len(work) == 0 {
 		return ""
 	}
-	told := filepath.Join(m.stateDir, "jobs", plan.ID, "without-work-"+task.ID+".json")
-	type answer struct {
-		Workspace, Check string
-		Passes           bool
+	missing := "Task " + task.ID + " is unverified: "
+	if kept == "" {
+		return missing + "no baseline was saved for comparison. Ask the owner before relying on this check."
 	}
-	now := answer{Workspace: m.project.Workspace(ctx), Check: task.Check}
-	var last answer
-	if data, err := os.ReadFile(told); err == nil && json.Unmarshal(data, &last) == nil && last.Workspace == now.Workspace && last.Check == now.Check {
+	told := m.withoutWorkPath(plan.ID, task.ID)
+	now := withoutWork{Workspace: m.project.Workspace(ctx), Check: task.Check, Baseline: kept, Joined: joined}
+	if now.Workspace == "" {
+		return missing + "cannot identify the workspace."
+	}
+	var last withoutWork
+	if data, err := os.ReadFile(told); err == nil && json.Unmarshal(data, &last) == nil && last.Workspace == now.Workspace && last.Check == now.Check && last.Baseline == kept && slices.Equal(last.Joined, joined) && last.ExitCode != nil {
 		now.Passes = last.Passes
 	} else {
 		dir, done, err := m.project.Copy(ctx)
 		if err != nil {
-			logEvent("proof", "no copy to take the work away in", err)
-			return ""
+			return missing + "cannot make a comparison copy: " + err.Error()
 		}
 		defer done()
-		if err := m.project.PutBack(ctx, dir, kept, work); err != nil {
-			logEvent("proof", "the files a task began with are not kept", err)
-			return ""
+		if err := m.project.PutBack(ctx, dir, kept, append(work, joined...)); err != nil {
+			return missing + "cannot restore the starting files in a copy: " + err.Error()
 		}
 		m.say(fmt.Sprintf("Task %s's check passed. Running it in a copy without the task's work: it must fail there.", task.ID))
 		result, _ := m.project.RunInCopy(ctx, dir, task.Check)
-		if ctx.Err() != nil {
-			return ""
+		run := result.Execution
+		if ctx.Err() != nil || !completedCheck(run) {
+			return missing + "the comparison did not execute to completion. " + tail(result.Content, 400)
 		}
-		now.Passes = result.Execution != nil && result.Execution.Status == "passed"
-		if data, err := json.Marshal(now); err == nil {
-			_ = writeState(told, data, false)
+		now.Passes, now.ExitCode = run.Status == "passed", run.ExitCode
+		data, err := json.Marshal(now)
+		if err == nil {
+			err = writeState(told, data, false)
+		}
+		if err != nil {
+			return missing + "cannot preserve comparison evidence: " + err.Error()
 		}
 	}
 	if !now.Passes {
 		return ""
 	}
-	return fmt.Sprintf("Task %s's check also passes with the task's work taken away (%s), so it cannot tell whether the work is right and does not prove this task. Send the plan again with only this check corrected, so it looks for what the scope asks and fails without it; the owner approves it. If nothing can tell the difference, tell the owner with NEEDS_OWNER.", task.ID, strings.Join(work, ", "))
+	return fmt.Sprintf("Task %s is not proven: its check passes without its work too (%s).\n- Send the plan again with only this check corrected, so it fails without the work.\n- Nothing can tell the difference: NEEDS_OWNER: and why.", task.ID, strings.Join(work, ", "))
 }

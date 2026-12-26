@@ -27,20 +27,46 @@ func draftFor(t *testing.T, m *model, body string) {
 	}
 }
 
+// shortStudyText is a study inside a plan that answers whatever it must find out.
+const shortStudyText = `## Study
+- **What you want:** the work done as asked, the rest unchanged.
+- **What it is made of:** the files it names.
+- **What matters most:** that it does what was asked.
+- **How it was looked into:** ran ` + "`" + `ls` + "`" + `.
+- **What was found:** the place is known.
+- **How it is today:** None could be tried here; read with ` + "`" + `ls` + "`" + `.
+- **Who uses it:** the files ` + "`" + `git grep` + "`" + ` named.
+- **What was not known:** nothing is left open.
+- **If it goes wrong:** the old file is kept first.
+- **What already exists:** None, looked with ` + "`" + `ls` + "`" + `.
+- **Versions today:** None, plain files.
+- **The people and their pains:** the owner, who does this by hand.
+- **Similar products:** None, it is for one person.
+- **Who calls it:** None, found with ` + "`" + `git grep` + "`" + `.
+- **When a part fails:** the old answer stays.
+- **The data itself:** None yet, looked with ` + "`" + `ls` + "`" + `.
+- **Who reads the result:** the owner.
+- **What follows:** go on.
+- **Still open for you:** None.
+
+`
+
 const sampleDraft = `# Days of the week
 
-## Requirements
+` + shortStudyText + `## Requirements
 - **R1** A program prints the days of the week, in order.
-  - WHEN it runs with no argument THEN it prints Monday to Sunday, one per line.
+  - **C1** WHEN it runs with no argument THEN it prints Monday to Sunday, one per line. because: you asked for the week. proof: 1
 - **R2** It can start from a given day.
-  - WHEN it runs with "monday" THEN its first line is Tuesday.
+  - **C2** WHEN it runs with "monday" THEN its first line is Tuesday. because: you start from any day. proof: 2
 
 ## Design
 - One file, no dependency.
 - A slice of strings, printed in order.
+- Approved data: —
 
 ### Not in this plan
 - Time zones and localisation.
+- Not observed: it only prints fixed words.
 
 ## Tasks
 - [ ] **1** print the days
@@ -52,6 +78,7 @@ const sampleDraft = `# Days of the week
 - [ ] **2** accept a start day
       serves: R2
       needs 1
+      takes: the list of days, Monday first
       touches days.go, main.go
       scope: one printed line
       check: go run . monday | head -1 | grep Tuesday
@@ -60,7 +87,12 @@ const sampleDraft = `# Days of the week
 // fullPlan wraps tasks in the parts every drafted blueprint has.
 func fullPlan(tasks string) string {
 	tasks = regexp.MustCompile(`(?m)^(- \[ \] \*\*[0-9.]+\*\*.*)$`).ReplaceAllString(tasks, "$1\n      serves: R1")
-	return "# Test plan\n\n## Requirements\n- **R1** The work is done as asked.\n  - WHEN the work ends THEN every task's check passes.\n\n## Design\n- Plain files, nothing else changes.\n\n## Tasks\n" + tasks
+	tasks = regexp.MustCompile(`(?m)^(\s*needs:? *[0-9][0-9., ]*)$`).ReplaceAllString(tasks, "$1\n      takes: its file as it is")
+	var proof []string
+	for _, id := range regexp.MustCompile(`(?m)^- \[[ x]\] \*\*([0-9.]+)\*\*`).FindAllStringSubmatch(tasks, -1) {
+		proof = append(proof, id[1])
+	}
+	return "# Test plan\n\n" + shortStudyText + "## Requirements\n- **R1** The work is done as asked.\n  - **C1** WHEN the work ends THEN every task's check passes. because: you asked for it. proof: " + strings.Join(proof, ", ") + "\n\n## Design\n- Plain files, nothing else changes.\n- **Approved data:** —\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n" + tasks
 }
 
 // TestSpecCard: the owner sees the whole blueprint: requirements with their
@@ -79,11 +111,11 @@ func TestSpecCard(t *testing.T) {
 	if len(card.Tasks) != 2 {
 		t.Fatalf("card has %d tasks, want 2", len(card.Tasks))
 	}
-	if len(card.Parts.Requirements) != 2 || len(card.Parts.Design) != 2 || len(card.Parts.NotInPlan) != 1 {
+	if len(card.Parts.Requirements) != 2 || len(card.Parts.Design) != 3 || len(card.Parts.NotInPlan) != 2 {
 		t.Fatalf("parts = %+v", card.Parts)
 	}
 	view := strings.Join(m.specCardView(card, 96), "\n")
-	for _, want := range []string{"Approve this plan?", "Requirements", "R1", "WHEN it runs with no argument", "Design", "A slice of strings", "Not in this plan", "serves R2 · needs 1", "scope keep the list in order", "go run . | grep -c Monday", "2 tasks"} {
+	for _, want := range []string{"Approve this plan?", "Requirements", "R1", "WHEN it runs with no argument", "Design", "A slice of strings", "Not in this plan", "serves R2 · needs 1 · takes the list of days", "C2 WHEN it runs", "because you start from any day", "proof: task 2: go run . monday", "scope keep the list in order", "go run . | grep -c Monday", "2 tasks"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("card missing %q:\n%s", want, view)
 		}
@@ -192,7 +224,7 @@ func TestRevisedPlanDuringWorkOpensTheCard(t *testing.T) {
 	if !m.specReview || m.specCard == nil {
 		t.Fatal("the revised plan did not open in the plan card")
 	}
-	if !strings.Contains(m.transcript, "Mr. Code revised the plan") || strings.Contains(m.transcript, "The step failed") {
+	if !strings.Contains(m.transcript, "The plan is revised") || strings.Contains(m.transcript, "The step failed") {
 		t.Fatalf("the pause did not say why:\n%s", m.transcript)
 	}
 	m.specReview = false

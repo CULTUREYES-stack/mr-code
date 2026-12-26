@@ -139,11 +139,10 @@ func (t *tab) send(method string, params any) (int, error) {
 
 func (t *tab) hear(message devtools) error {
 	var event struct {
-		Type, Message, ErrorText string
-		Canceled                 bool
-		BackendNodeID            int
-		Data                     json.RawMessage
-		Args                     []struct {
+		Type, Message string
+		BackendNodeID int
+		Data          json.RawMessage
+		Args          []struct {
 			Value       any
 			Description string
 		}
