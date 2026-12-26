@@ -32,10 +32,11 @@ func keptOut(ctx context.Context) []string {
 }
 
 // keepOut closes the files to a command that is ready to start, inside the
-// sandbox it has or, for one that runs as the owner's own do, by itself.
-func keepOut(cmd *exec.Cmd, mode SandboxMode, root string, files []string) {
+// sandbox it has or, for one that runs as the owner's own do, by itself. It
+// reports whether it could.
+func keepOut(cmd *exec.Cmd, mode SandboxMode, root string, files []string) bool {
 	if len(files) == 0 {
-		return
+		return false
 	}
 	if mode == SandboxContainer {
 		for _, file := range files {
@@ -44,7 +45,7 @@ func keepOut(cmd *exec.Cmd, mode SandboxMode, root string, files []string) {
 				cmd.Args = slices.Insert(cmd.Args, 2, readOnlyMount(source, path.Join("/workspace", filepath.ToSlash(file)))...)
 			}
 		}
-		return
+		return true
 	}
 	var places []string
 	for _, file := range files {
@@ -56,15 +57,19 @@ func keepOut(cmd *exec.Cmd, mode SandboxMode, root string, files []string) {
 			}
 		}
 	}
-	keepOutNative(cmd, mode, resolvedPath(root), places)
+	return keepOutNative(cmd, mode, resolvedPath(root), places)
 }
 
-// keptOutWords says why a command could not change a file, when that is why.
-func keptOutWords(output string, free bool, files []string) string {
-	if len(files) == 0 || !needsWrite.MatchString(output) {
-		return ""
+// keptOutWords says why a command could not change a file, when that is why: a
+// refusal that names one of them, or a folder above it.
+func keptOutWords(output string, files []string) string {
+	named := false
+	for line := range strings.Lines(strings.ToLower(output)) {
+		named = named || needsWrite.MatchString(line) && slices.ContainsFunc(files, func(file string) bool {
+			return slices.ContainsFunc(strings.Split(strings.ToLower(filepath.ToSlash(file)), "/"), func(name string) bool { return strings.Contains(line, name) })
+		})
 	}
-	if !free && !slices.ContainsFunc(files, func(file string) bool { return strings.Contains(output, filepath.Base(file)) }) {
+	if !named {
 		return ""
 	}
 	return "A Coder is working on " + strings.Join(files, ", ") + ": until its task ends no other command changes them, outside the sandbox either. Reading them is fine. Do not try another way; if a change is needed there, tell Main or that Coder which one."

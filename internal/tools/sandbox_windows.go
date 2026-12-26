@@ -18,4 +18,4 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 
 // keepOutNative does nothing here, for the same reason: a change to a file in
 // work is noticed after the command.
-func keepOutNative(*exec.Cmd, SandboxMode, string, []string) {}
+func keepOutNative(*exec.Cmd, SandboxMode, string, []string) bool { return false }

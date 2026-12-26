@@ -307,6 +307,7 @@ func TestUnattendedCodersLeavingStrayFilesFinish(t *testing.T) {
 		return asks("run_command", `{"command":"mkdir -p cache1; echo 1 > cache1/x; echo corrected > a.txt; sleep 1"}`)
 	}, func(m *model) {
 		m.headless, m.permissionMode = true, "trusted"
+		m.project.Trusted = func() bool { return true }
 		m.project.ApproveCommand = m.approver(func(_ context.Context, action, detail string) (bool, error) {
 			t.Errorf("a card waits for the owner: %s\n%s", action, detail)
 			return false, nil
@@ -374,12 +375,13 @@ func TestAFileInWorkIsClosedToOtherCommands(t *testing.T) {
 		return provider.Event{TextDelta: "READY: written."}
 	}, func(m *model) {
 		m.headless, m.permissionMode = true, "trusted"
+		m.project.Trusted = func() bool { return true }
 		m.project.ApproveCommand = m.approver(func(_ context.Context, action, detail string) (bool, error) {
 			t.Errorf("a card waits for the owner: %s\n%s", action, detail)
 			return false, nil
 		}, func(string, string) {})
 	})
-	if !strings.Contains(told, "A Coder is working on a.txt") {
+	if !strings.Contains(told, "A Coder is working on a.txt") || !strings.Contains(told, "full access, but for the files a Coder is working on") {
 		t.Errorf("the other command was not refused:\n%s", told)
 	}
 	if got, err := os.ReadFile(filepath.Join(m.project.Root, "a.txt")); err != nil || string(got) != "corrected\n" {

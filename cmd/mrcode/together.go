@@ -186,7 +186,8 @@ func (m *model) isCheckOf(task spec.Task, call provider.ToolCall) bool {
 }
 
 // filesInWork are the files and folders of the tasks being built, but for this
-// one: no command of another's changes them.
+// one: no command of another's changes them. A task that names no files closes
+// none; what changes beside it is noticed after the command.
 func (m *model) filesInWork(own string) []string {
 	var files []string
 	plan := m.readSpec()

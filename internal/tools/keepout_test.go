@@ -36,9 +36,9 @@ func TestFilesOthersWorkOnAreClosedToACommand(t *testing.T) {
 			base = context.WithValue(base, outsideKey{}, "a test")
 		}
 		ctx := KeepOut(base, []string{"a.txt", "deep/in/b.txt", "area/", "new.txt", ".", "../x"})
-		tries := []string{"echo x > a.txt", "rm a.txt", "echo x > t && mv -f t a.txt", "mv deep/in deep/out", "mv deep gone", "echo x > area/c.txt", "echo x > area/n.txt", "rm -rf area"}
+		tries := []string{"echo x > a.txt", "rm a.txt", "echo x > t && mv -f t a.txt", "echo x > area/c.txt", "echo x > area/n.txt", "rm -rf area"}
 		if runtime.GOOS == "darwin" {
-			tries = append(tries, "echo x > new.txt", "echo x > A.TXT")
+			tries = append(tries, "mv deep/in deep/out", "mv deep gone", "echo x > new.txt", "echo x > A.TXT")
 		}
 		for _, command := range tries {
 			got, err := p.RunCommand(ctx, command, 20*time.Second)
@@ -66,5 +66,25 @@ func TestFilesOthersWorkOnAreClosedToACommand(t *testing.T) {
 		if got, err := p.RunCommand(OwnerCommand(ctx), "echo mine > a.txt", 20*time.Second); err != nil || got.Execution.Status != "passed" {
 			t.Errorf("the owner's own command: %v\n%s", err, got.Content)
 		}
+	}
+}
+
+// Only a refusal that names a closed file is blamed on the lock.
+func TestOnlyAClosedFileIsBlamedOnTheLock(t *testing.T) {
+	files := []string{"src/a.txt"}
+	for output, want := range map[string]bool{
+		"sh: src/a.txt: Operation not permitted":               true,
+		"mv: rename src to gone: Operation not permitted":      true,
+		"touch: a.txt: Read-only file system":                  true,
+		"ls: /Users/me/Desktop: Operation not permitted":       false,
+		"src/a.txt is odd\nls: /Desk: Operation not permitted": false,
+		"src/a.txt: no such file or directory":                 false,
+	} {
+		if got := keptOutWords(output, files) != ""; got != want {
+			t.Errorf("%q: %t", output, got)
+		}
+	}
+	if keptOutWords("sh: a.txt: Operation not permitted", nil) != "" {
+		t.Error("nothing was closed")
 	}
 }

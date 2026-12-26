@@ -3,10 +3,13 @@
 package tools
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync"
+	"time"
 )
 
 // wrapNative applies Linux's own sandbox. The project is writable, everything
@@ -154,9 +157,10 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 }
 
 // keepOutNative closes places to a command.
-// shortcut: only a place that exists is closed; one made later is noticed
-// after the command, as on a system without a sandbox.
-func keepOutNative(cmd *exec.Cmd, mode SandboxMode, _ string, places []string) {
+// shortcut: only a place that exists is closed, and a folder above one can
+// still be moved; both are noticed after the command, as on a system without a
+// sandbox. Mounting the folders above again would show what is hidden in them.
+func keepOutNative(cmd *exec.Cmd, mode SandboxMode, _ string, places []string) bool {
 	var binds []string
 	for _, place := range places {
 		if _, err := os.Stat(place); err == nil {
@@ -164,17 +168,26 @@ func keepOutNative(cmd *exec.Cmd, mode SandboxMode, _ string, places []string) {
 		}
 	}
 	if len(binds) == 0 {
-		return
+		return false
 	}
 	if mode == SandboxBubblewrap {
 		cmd.Args = slices.Insert(cmd.Args, slices.Index(cmd.Args, "--"), binds...)
-		return
+		return true
 	}
 	bwrap, err := exec.LookPath("bwrap")
-	if err != nil {
-		return
+	if err != nil || !boxStarts() {
+		return false
 	}
 	args := append(append([]string{bwrap, "--dev-bind", "/", "/"}, binds...), "--", cmd.Path)
 	cmd.Args = append(args, cmd.Args[1:]...)
 	cmd.Path = bwrap
+	return true
 }
+
+// boxStarts tries once whether this system lets the box start: one that is
+// installed may still be refused, inside a container for example.
+var boxStarts = sync.OnceValue(func() bool {
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	return exec.CommandContext(ctx, "bwrap", "--dev-bind", "/", "/", "--", "/bin/sh", "-c", "true").Run() == nil
+})

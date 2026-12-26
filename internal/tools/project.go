@@ -1099,7 +1099,10 @@ fi`
 	if IsOwnerCommand(ctx) || mode == SandboxNone && sandboxHere("") == SandboxNone || mode == SandboxContainer && trial != "" {
 		closed = nil
 	}
-	keepOut(cmd, mode, p.Root, closed)
+	note := sandboxNote(mode, network)
+	if keepOut(cmd, mode, p.Root, closed) && mode == SandboxNone {
+		note += ", but for the files a Coder is working on"
+	}
 	if container != "" {
 		// docker run takes a variable by name from its own environment.
 		for _, entry := range held {
@@ -1186,7 +1189,7 @@ fi`
 	if errors.Is(runErr, errDetached) {
 		kept = true
 		result := agent.ToolResult{Execution: &provider.Execution{Command: command, Status: "running"}}
-		result.Content = fmt.Sprintf("%s\nShell %d goes on in the background: %s\nThe conversation goes on meanwhile. Read its output with shell_output, stop it with stop_shell; Mr. Code tells you when it ends. When it ends, /undo can take back the files it changed.", sandboxNote(mode, network), shellID, command)
+		result.Content = fmt.Sprintf("%s\nShell %d goes on in the background: %s\nThe conversation goes on meanwhile. Read its output with shell_output, stop it with stop_shell; Mr. Code tells you when it ends. When it ends, /undo can take back the files it changed.", note, shellID, command)
 		if errors.Is(runErr, errMovedLong) {
 			result.Content += "\nMr. Code moved it there because it ran past a minute: it is still running, so do not start it again. To wait for its result, use shell_output with its id and wait_seconds."
 		}
@@ -1229,7 +1232,7 @@ fi`
 	}
 	blocked := ""
 	if runErr != nil && runCtx.Err() == nil {
-		blocked = keptOutWords(result.Content, free, closed)
+		blocked = keptOutWords(result.Content, closed)
 	}
 	if blocked != "" {
 		result.Content = blocked + "\n" + result.Content
@@ -1238,9 +1241,9 @@ fi`
 			result.Content = blocked + "\n" + result.Content
 		}
 	}
-	result.Content = sandboxNote(mode, network) + "\n" + result.Content
+	result.Content = note + "\n" + result.Content
 	if IsOwnerCommand(ctx) {
-		result.Content = strings.TrimPrefix(result.Content, sandboxNote(mode, network)+"\n")
+		result.Content = strings.TrimPrefix(result.Content, note+"\n")
 	}
 	if blocked == "" && runErr != nil && !network && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
 		result.Content += "\nThe network was closed for this command, local ports included. If that is why it failed, run it again with network true; never change the code or its tests to get around it."
