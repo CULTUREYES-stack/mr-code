@@ -307,3 +307,14 @@ func TestTheirAnswerComesBeforeTheDesignIsRead(t *testing.T) {
 		t.Errorf("asked %q", asked)
 	}
 }
+
+// A test that already ran on these files is not sent back to its author for
+// that, and one that Main or another advisor also tried still runs.
+func TestATestThatRanStaysWhereItIs(t *testing.T) {
+	m, said, replies := advisedWork(t, "TEST: git grep --no-index -q marhaba a.txt\nOPEN: again.\nTEST: git grep --no-index -q marhaba a.txt")
+	again := []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "r", Name: tryTool, Arguments: []byte(`{"mistake":"x","requirement":"A1"}`)}}}}
+	_, why, p := workToTheEnd(t, m, append(replies, again, says("Done."), says("Done."), says("Done."))...)
+	if all := strings.Join(*said, "\n"); strings.Contains(all, "returned") || p.i != 6 || len(m.readTries(m.readSpec().ID)) != 2 {
+		t.Fatalf("%q after %d replies, %+v\n%s", why, p.i, m.readTries(m.readSpec().ID), all)
+	}
+}

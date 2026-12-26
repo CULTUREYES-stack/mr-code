@@ -322,6 +322,7 @@ func TestAnAdvisorsTestIsNotMainsToChange(t *testing.T) {
 	}
 	own := send(map[string]string{"mistake": "It is not in Arabic.", "requirement": "A1", "command": "git grep --no-index -q corrected a.txt"})
 	object := send(map[string]string{"mistake": "It is not in Arabic.", "requirement": "A1", "objection": "Nobody asked for Arabic."})
+	again := send(map[string]string{"mistake": "It is not in Arabic.", "requirement": "A1"})
 	broken, done := "git grep --no-index -q marhaba a.txt", says("It is finished.")
 	open := func(test string) []provider.Event {
 		return says("- **OPEN:** The word may be missing.\n  TEST: `" + test + "`\nSuggestion: a title.")
@@ -334,6 +335,7 @@ func TestAnAdvisorsTestIsNotMainsToChange(t *testing.T) {
 	}{
 		"it holds, and Main sends nothing": {"git grep --no-index -q corrected a.txt", [][]provider.Event{done}, true, ""},
 		"Main sends a softer one":          {broken, [][]provider.Event{own, done, done, done}, false, "The word may be missing."},
+		"Main runs it again":               {broken, [][]provider.Event{again, done, done, done}, false, "The word may be missing."},
 		"its author keeps it":              {broken, [][]provider.Event{object, reads("a.txt"), says("KEEP: they did."), object, done, done, done}, false, "The word may be missing."},
 		"its author rewrites it":           {broken, [][]provider.Event{object, reads("a.txt"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
 		"its author withdraws it":          {broken, [][]provider.Event{object, reads("a.txt"), says("WITHDRAWN: right as it is."), tryCall("Wrong word.", "git grep --no-index -q corr a.txt"), done}, true, ""},

@@ -88,6 +88,9 @@ func (m *model) tryToBreakTool() agent.Tool {
 			if strings.TrimSpace(args.Objection) != "" {
 				return m.returnTest(ctx, plan, point, args.Objection, nil)
 			}
+			if now := m.project.Workspace(ctx); slices.ContainsFunc(m.readTries(plan.ID), func(t breakTry) bool { return t.For == point.ID && t.Workspace == now && m.ranAs(t, point) }) {
+				return refuse(point.ID + " already ran on these files. Mend the work, or send it with an objection.")
+			}
 			return m.runPoint(ctx, plan, point)
 		}
 		if strings.TrimSpace(args.Command) == "" {
@@ -455,8 +458,8 @@ func (m *model) triedFor(plan spec.Spec, named, command, workspace string) (agai
 		if try.For == against {
 			return "", "This command was already tried on these files. Use a different observation or mend the work."
 		}
-		if advisorID.MatchString(against) && advisorID.MatchString(try.For) {
-			continue // two advisors may write the same test
+		if advisorID.MatchString(against) {
+			continue // an advisor may write what another or Main tried
 		}
 		return "", "The same command was tried for " + try.For + ". What could still be wrong with " + against + " needs a try of its own."
 	}
