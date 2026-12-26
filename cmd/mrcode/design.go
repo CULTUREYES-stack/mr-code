@@ -188,6 +188,7 @@ func (m *model) leftOutOfPlan(body string, plan spec.Spec) string {
 // redesignFault holds a design that replaces an approved one, while its plan
 // is open, to its reason: which decision fell, and what stands there now.
 func (m *model) redesignFault(text, why string) error {
+	// After a corrected study there is none: the study is the reason.
 	old := m.beginText("design.md")
 	if _, _, _, open := m.openPlan(); !open || old == "" {
 		return nil
@@ -242,6 +243,15 @@ func namesToPlan(design string) string {
 	return " Name each of " + strings.Join(names, ", ") + " in the task that makes or tests it."
 }
 
+// designOfPlan is the design the owner approved last, also after a corrected
+// study took it away from an open plan.
+func (m *model) designOfPlan() string {
+	if text := m.beginText("design.md"); text != "" {
+		return text
+	}
+	return m.beginText("design.kept.md")
+}
+
 // holdForDesign holds the open plan while the owner's new design has no plan
 // of its own yet, and keeps the design that plan was made for.
 func (m *model) holdForDesign() error {
@@ -249,11 +259,7 @@ func (m *model) holdForDesign() error {
 	if !open || m.planOutdated() {
 		return nil
 	}
-	old := m.beginText("design.md")
-	if old == "" {
-		old = m.beginText("design.before.md")
-	}
-	if err := writeState(m.beginPath("design.kept.md"), []byte(old), false); err != nil {
+	if err := writeState(m.beginPath("design.kept.md"), []byte(m.designOfPlan()), false); err != nil {
 		return err
 	}
 	return writeState(m.beginPath("redesigned"), []byte(plan.ID), false)

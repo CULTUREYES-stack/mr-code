@@ -220,3 +220,49 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 		t.Fatal("the revised plan is held too")
 	}
 }
+
+// A corrected study takes the design away from an open plan: the next design
+// is still read against the one the plan was made for, and cancelling brings
+// that one back. A plan made without a design goes on without one.
+func TestTheDesignOfAnOpenPlanIsNeverLost(t *testing.T) {
+	for _, first := range []string{serviceDesign, ""} {
+		m, _ := workerModel(t, fullPlan("- [ ] **1** Change it\n  touches: locale.json\n  scope: K1, F1\n  check: git hash-object locale.json\n"))
+		m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+		m.setProjectKind("service", "owner", "")
+		put := func(name, text string) {
+			t.Helper()
+			if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Left by an earlier plan; it is not this plan's.
+		put("design.before.md", "- **K9** another plan's")
+		if first != "" {
+			put("study.md", sampleStudy)
+			put("design.md", first)
+		}
+		approve := func() {
+			t.Helper()
+			card, waiting := m.waitingBegin()
+			if !waiting {
+				t.Fatal("no card waits")
+			}
+			if strings.Contains(card.Changes, "K9") || card.Kind == "design" && (first != "") != strings.Contains(card.Changes, "Gone: F1") {
+				t.Fatalf("the card compares with the wrong design: %q", card.Changes)
+			}
+			m.specCard, m.draftReady = &card, true
+			m.approveBegin(false)
+		}
+		put("study.draft.md", sampleStudy)
+		approve()
+		put("design.draft.md", strings.Replace(serviceDesign, "**F1**", "**F2**", 1))
+		approve()
+		if !m.planOutdated() {
+			t.Fatal("the plan is not held")
+		}
+		m.cancelStart()
+		if m.planOutdated() || m.beginText("design.md") != strings.TrimSpace(first) {
+			t.Fatalf("the plan goes on with another design: %q", m.beginText("design.md"))
+		}
+	}
+}

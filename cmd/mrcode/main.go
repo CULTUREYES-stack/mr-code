@@ -1666,9 +1666,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 		} else if m.working && errors.Is(msg.err, errRevisedPlan) {
 			card, waiting := m.waitingBegin()
+			_, planWaits := m.waitingPlan()
 			switch {
 			case waiting && card.Kind == "design":
 				m.addBlock("notice", "Work paused", "The design changes. Its card says what and why; after your yes comes the revised plan. What is built stays.")
+			case !waiting && !planWaits && m.planOutdated():
+				m.addBlock("notice", "Work paused", "The design changed, and the plan does not follow it yet. Say continue, and Mr. Code writes the revised plan. What is built stays.")
 			case msg.board.SpecID != "" && !msg.board.Pending:
 				m.addBlock("notice", "One more step before it is finished", "Every check passed, and looking at the whole found something to mend. The plan card says what; approving it keeps all that is built. To leave it as it is, type /close.")
 			default:

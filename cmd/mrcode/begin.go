@@ -77,7 +77,7 @@ func (m *model) waitingBegin() (specCard, bool) {
 			card := specCard{Kind: kind, blueprint: []byte(text)}
 			card.Size, card.SizeFacts, _ = strings.Cut(m.beginText("size"), "\n")
 			card.Why = m.beginText(kind + ".why")
-			if old := m.beginText("design.md"); kind == "design" && old != "" {
+			if old := m.designOfPlan(); kind == "design" && old != "" {
 				card.Changes = designChanges(old, text)
 			}
 			if _, _, record, open := m.openPlan(); open {
@@ -446,6 +446,11 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 		}
 		// A design drawn for an earlier study no longer holds.
 		if was = m.beginText("design.md"); was != "" {
+			if _, _, _, open := m.openPlan(); open && !m.planOutdated() {
+				if err := writeState(m.beginPath("design.kept.md"), []byte(was), false); err != nil {
+					return fail(err)
+				}
+			}
 			if err := os.Rename(m.beginPath("design.md"), m.beginPath("design.before.md")); err != nil {
 				return fail(err)
 			}
@@ -472,9 +477,13 @@ const changedIdea = "\n- But when what they say changes who this is for, how peo
 
 // setAside is the owner's order to leave what waits and keep the open plan.
 func (m *model) setAside() error {
-	if kept := m.beginText("design.kept.md"); kept != "" && m.planOutdated() {
-		// The plan that stays was made for this design.
+	// The plan that stays goes on with the design it was made for, or none.
+	if kept := m.beginText("design.kept.md"); kept != "" {
 		if err := writeState(m.beginPath("design.md"), []byte(kept), false); err != nil {
+			return err
+		}
+	} else if m.planOutdated() {
+		if err := os.Remove(m.beginPath("design.md")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}

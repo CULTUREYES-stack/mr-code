@@ -715,11 +715,15 @@ func (m *model) choosePlan() tea.Cmd {
 		}
 		return nil
 	case "back":
+		said := "The open plan goes on as it was."
+		if m.planOutdated() {
+			said = "The open plan goes on as it was, with the design it was made for."
+		}
 		if err := m.setAside(); err != nil {
 			m.addBlock("notice", "Plan", err.Error())
 			return nil
 		}
-		m.addBlock("notice", "Set aside", "The open plan goes on as it was.")
+		m.addBlock("notice", "Set aside", said)
 		return m.startWork("")
 	}
 	m.leaveCard()
