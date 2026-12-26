@@ -74,7 +74,7 @@ func approvalScope(action, detail string) string {
 // isIrreversible reports whether a step cannot be taken back. Deleting is the
 // clear case; a plain edit can be undone, so it is not.
 func isIrreversible(action, detail string) bool {
-	if outsideFolder(detail) != "" || normalizeTool(action) == outsideSandbox || action == buildKeysAction || action == shipPrivateAction || action == changedDataAction || strings.Contains(detail, "\n"+tools.UncoveredEdit) {
+	if outsideFolder(detail) != "" || normalizeTool(action) == outsideSandbox || action == buildKeysAction || action == shipPrivateAction || strings.Contains(detail, "\n"+tools.UncoveredEdit) {
 		// Undo covers the open project only.
 		return true
 	}

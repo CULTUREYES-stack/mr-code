@@ -519,6 +519,14 @@ func TestRemoteApprovalAskSpecialTools(t *testing.T) {
 			highlight: "allow",
 		},
 		{
+			name:      "approved data",
+			msg:       approvalMsg{prompt: "rows/a.csv: its content", answer: make(chan bool, 1), tool: normalizeTool(changedDataAction)},
+			title:     "The data changed after you approved it",
+			question:  "Go on with the data as it is now?",
+			options:   [][2]string{{"Yes, this is the approved data from now on", "allow"}, {"No, stop here", "decline"}},
+			highlight: "allow",
+		},
+		{
 			name:      "planned file",
 			msg:       approvalMsg{prompt: "change planned file", answer: make(chan bool, 1), tool: normalizeTool(plannedFileAction)},
 			title:     "Change a file the plan builds",

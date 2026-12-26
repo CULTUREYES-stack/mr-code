@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -45,7 +46,7 @@ func TestOnlyWhatChecksShowedIsKept(t *testing.T) {
 	}
 	// The same files that failed now pass: nothing in them shows why.
 	data, _ := json.Marshal(failedCheck{Said: "flaky", Files: func() map[string]string { s, _ := m.project.FileSums(t.Context()); return s }()})
-	if err := writeState(m.failedPath(task.Check), data, false); err != nil {
+	if err := writeState(m.failedPath(task), data, false); err != nil {
 		t.Fatal(err)
 	}
 	check(true)
@@ -54,12 +55,11 @@ func TestOnlyWhatChecksShowedIsKept(t *testing.T) {
 	}
 
 	// It is given where these files are worked on again, and nowhere else.
-	if got := m.learnedFor([]string{"page"}, "", false); !strings.Contains(got, "`"+task.Check+"` failed") || !strings.Contains(got, "changed: page") {
+	if got := m.learnedFor([]string{"page"}, false); !strings.Contains(got, "`"+task.Check+"` failed") || !strings.Contains(got, "changed: page (1 outside its task changed too)") {
 		t.Errorf("not given for its file: %q", got)
 	}
 	for name, got := range map[string]string{
-		"another file": m.learnedFor([]string{"other"}, "", false),
-		"the same check, which the task's brief already tells": m.learnedFor([]string{"page"}, task.Check, false),
+		"another file": m.learnedFor([]string{"other"}, false),
 	} {
 		if got != "" {
 			t.Errorf("%s: %q", name, got)
@@ -68,7 +68,7 @@ func TestOnlyWhatChecksShowedIsKept(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "page")); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.learnedFor([]string{"page"}, "", false); got != "" {
+	if got := m.learnedFor([]string{"page"}, false); got != "" {
 		t.Errorf("its file is gone: %q", got)
 	}
 }
@@ -96,7 +96,7 @@ func TestTheOwnersCardWordsAreKept(t *testing.T) {
 	if strings.Count(got, "the owner wrote on the") != learnedGiven || strings.Contains(got, "laptop") || !strings.Contains(got, `on the plan card: "three"`) || strings.Contains(got, strings.Repeat("long ", 80)) {
 		t.Errorf("given: %s", got)
 	}
-	if got := m.learnedFor([]string{"page"}, "", false); got != "" {
+	if got := m.learnedFor([]string{"page"}, false); got != "" {
 		t.Errorf("a Coder is given: %q", got)
 	}
 }
@@ -106,8 +106,11 @@ func TestTheOwnersCardWordsAreKept(t *testing.T) {
 func TestTheNextWorkIsGivenWhatTheLastOneShowed(t *testing.T) {
 	ownSettings(t)
 	m, root := projectWithPlan(t, pagePlan)
+	var mu sync.Mutex
 	step, given := 0, ""
 	server := localModel(t, func(_ int, body string) []frame {
+		mu.Lock()
+		defer mu.Unlock()
 		step++
 		switch step {
 		case 1:
@@ -133,12 +136,51 @@ func TestTheNextWorkIsGivenWhatTheLastOneShowed(t *testing.T) {
 	if len(m.learnedFacts()) != 1 {
 		t.Fatalf("the first work kept %+v: %+v", m.learnedFacts(), first)
 	}
+	mu.Lock()
 	step = 100
+	mu.Unlock()
 	second := runProgram(t, root, server, nil, "-p", "--trusted", "now add Arabic to the page")
+	mu.Lock()
+	defer mu.Unlock()
 	if !strings.Contains(given, "passed once these changed: page") {
 		t.Fatalf("the next work is not given it: %+v", second)
 	}
 	if data, _ := os.ReadFile(m.learnedPath()); strings.Contains(string(data), "MOON") {
 		t.Error("a model's claim was kept")
+	}
+}
+
+// Tasks that share one check do not learn from each other's failures, and a
+// Coder's brief carries what an earlier task showed about its files.
+func TestTasksThatShareACheckAreKeptApart(t *testing.T) {
+	const check = "git grep --no-index -q en page"
+	m, root := projectWithPlan(t, "- [ ] **1** The page\n  touches: page\n  scope: the page\n  check: "+check+"\n- [ ] **2** Its style\n  touches: style, page\n  scope: the style\n  check: "+check+"\n")
+	plan := m.readSpec()
+	for _, task := range plan.Tasks {
+		m.rememberFilesAtStart(t.Context(), plan, task)
+	}
+	step := func(task int, page, style string) {
+		t.Helper()
+		putFile(t, root, "page", page)
+		putFile(t, root, "style", style)
+		if _, _, err := m.checkTask(t.Context(), plan, plan.Tasks[task], ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step(0, "fr", "a")
+	step(1, "en", "b")
+	if got := m.learnedFacts(); len(got) != 0 {
+		t.Fatalf("task 2 passed on task 1's failure: %+v", got)
+	}
+	step(0, "en, again", "b")
+	if got := m.learnedFacts(); len(got) != 1 || strings.Join(got[0].Files, " ") != "page" {
+		t.Fatalf("task 1's own: %+v", got)
+	}
+	board, err := m.evaluateSpec(t.Context(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if brief := m.taskBrief(plan, board, plan.Tasks[1]); !strings.Contains(brief, "`"+check+"` failed") {
+		t.Errorf("the next task's brief: %s", brief)
 	}
 }

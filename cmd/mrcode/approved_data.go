@@ -51,8 +51,8 @@ func readApprovedData(path string) (approvedData, bool) {
 	return kept, err == nil && json.Unmarshal(data, &kept) == nil && len(kept.Names) > 0
 }
 
-func (m *model) recordData(ctx context.Context, path string, names []string) (approvedData, error) {
-	files, err := m.project.Inputs(ctx, names, nil)
+func (m *model) recordData(ctx context.Context, path string, names []string, known map[string]tools.Input) (approvedData, error) {
+	files, err := m.project.Inputs(ctx, names, known)
 	if err != nil {
 		return approvedData{}, err
 	}
@@ -109,33 +109,41 @@ func dataChanges(was, now map[string]tools.Input) []string {
 
 // dataFault refuses a plan that does not say which data it reads, names data
 // that is not there, or lets a task change it.
-func (m *model) dataFault(ctx context.Context, body string, plan spec.Spec, judged changeSize) (string, error) {
+func (m *model) dataFault(ctx context.Context, body string, plan spec.Spec, judged changeSize) (map[string]tools.Input, string, error) {
 	b := spec.ReadBlueprint(body)
 	if kind := observedKinds[m.projectKind()]; judged.Study && !b.SaysData && (kind == "measure" || kind == "either") {
-		return "the Design does not say which data this work reads and never changes. Give it a line of its own" + dataLine, nil
+		return nil, "the Design does not say which data this work reads and never changes. Give it a line of its own" + dataLine, nil
 	}
+	var all map[string]tools.Input
 	for _, name := range b.Data {
 		for _, task := range plan.Tasks {
 			if task.AllowsPath(name) || slices.ContainsFunc(task.Touches, func(p string) bool { return tools.NamedBy([]string{name}, p) }) {
-				return fmt.Sprintf("task %s may change %s, which is approved data. A new version of it goes in a file of its own, and the first stays as it is", task.ID, name), nil
+				return nil, fmt.Sprintf("task %s may change %s, which is approved data. A new version of it goes in a file of its own, and the first stays as it is", task.ID, name), nil
 			}
 		}
 		if m.project == nil {
 			continue
 		}
-		if files, err := m.project.Inputs(ctx, []string{name}, nil); err != nil {
-			return "", err
-		} else if len(files) == 0 {
-			return "'Approved data' names " + name + ", and no file is there", nil
+		files, err := m.project.Inputs(ctx, []string{name}, all)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(files) == 0 {
+			return nil, "'Approved data' names " + name + ", and no file is there", nil
+		}
+		if all == nil {
+			all = files
+		} else {
+			maps.Copy(all, files)
 		}
 	}
-	return "", nil
+	return all, "", nil
 }
 
 const dataLine = ": \"- Approved data: `files, folders or patterns`\", or — when it reads none. Mr. Code stops the work when it changes"
 
 // showData records the data for the plan's card and says what the card shows.
-func (m *model) showData(ctx context.Context, body, oldPlan string) (string, error) {
+func (m *model) showData(ctx context.Context, body, oldPlan string, known map[string]tools.Input) (string, error) {
 	names := spec.ReadBlueprint(body).Data
 	if len(names) == 0 || m.project == nil {
 		if err := os.Remove(m.waitingDataPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -143,7 +151,7 @@ func (m *model) showData(ctx context.Context, body, oldPlan string) (string, err
 		}
 		return "", nil
 	}
-	kept, err := m.recordData(ctx, m.waitingDataPath(), names)
+	kept, err := m.recordData(ctx, m.waitingDataPath(), names, known)
 	if err != nil {
 		return "", err
 	}
@@ -173,7 +181,7 @@ func (m *model) approveData(plan spec.Spec, body string) error {
 	case m.project == nil:
 		return nil
 	}
-	_, err := m.recordData(context.Background(), path, names)
+	_, err := m.recordData(context.Background(), path, names, nil)
 	return err
 }
 
@@ -184,8 +192,21 @@ func (m *model) dataHeld(ctx context.Context, plan spec.Spec, whole bool) error 
 	defer dataMu.Unlock()
 	path := m.approvedDataPath(plan.ID)
 	approved, found := readApprovedData(path)
-	if !found || m.project == nil {
+	if m.project == nil {
 		return nil
+	}
+	if !found {
+		// A plan approved before its data was recorded is recorded as it starts.
+		blueprint, _, _, _ := m.openPlan()
+		names := spec.ReadBlueprint(blueprint).Data
+		if !whole || len(names) == 0 {
+			return nil
+		}
+		kept, err := m.recordData(ctx, path, names, nil)
+		if err == nil {
+			m.say("Approved data: " + kept.size() + ", recorded now, as it was not when you approved the plan.")
+		}
+		return err
 	}
 	known := approved.Files
 	if whole {
@@ -211,6 +232,9 @@ func (m *model) dataHeld(ctx context.Context, plan spec.Spec, whole bool) error 
 	}
 	detail := strings.Join(changes, "\n")
 	if m.dataNo != detail && m.project.ApproveCommand != nil {
+		if m.headless {
+			m.say("The approved data changed: " + someOf(changes))
+		}
 		ok, err := m.project.ApproveCommand(ctx, changedDataAction, detail)
 		if err == nil && ok {
 			approved.Files, approved.At = now, time.Now().UTC().Format(time.RFC3339)

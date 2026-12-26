@@ -87,9 +87,6 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	}
 	began := time.Now()
 	heard := newOwnerHeard()
-	dataMu.Lock()
-	m.dataNo = ""
-	dataMu.Unlock()
 	dataRead := false
 	work.Part = func() string { return task.ID }
 	// Why the first task's last check failed, for a chat that did not see it.
@@ -105,6 +102,11 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		// nothing is built on what the owner is about to replace.
 		if m.revisedPlanWaits() {
 			return "", true, errRevisedPlan
+		}
+		if !dataRead {
+			dataMu.Lock()
+			m.dataNo = ""
+			dataMu.Unlock()
 		}
 		if err := m.dataHeld(ctx, plan, !dataRead); err != nil {
 			return "", true, err

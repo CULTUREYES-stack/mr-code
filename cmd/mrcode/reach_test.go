@@ -59,14 +59,14 @@ func TestReachingPastTheBoxWaitsForTheOwner(t *testing.T) {
 			t.Errorf("%s: the card says %s, %s", action, card.title(), card.scope)
 		}
 	}
-	for _, action := range []string{buildKeysAction, shipPrivateAction, strayKeyAction} {
+	for _, action := range []string{buildKeysAction, shipPrivateAction, strayKeyAction, changedDataAction} {
 		card := &approvalMsg{prompt: action, tool: normalizeTool(action), scope: approvalScope(action, "")}
 		_, question := approvalCardText(card, 80)
 		if card.title() == "Approve a step" || question == "Go ahead?" || card.scope == "nothing outside this project" {
 			t.Errorf("%s has no card of its own: %s, %s, %s", action, card.title(), question, card.scope)
 		}
-		if isIrreversible(action, "") != (action != strayKeyAction) {
-			t.Errorf("%s: what is out cannot be taken back, a key in a file can", action)
+		if isIrreversible(action, "") != (action != strayKeyAction && action != changedDataAction) {
+			t.Errorf("%s: what is out cannot be taken back, a key in a file and a yes to data can", action)
 		}
 	}
 	m := testModel()

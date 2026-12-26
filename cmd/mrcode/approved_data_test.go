@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -17,7 +18,7 @@ import (
 
 func dataPlan(names string) string {
 	return strings.Replace(fullPlan("- [ ] **1** Count them\n  touches: a.txt\n  scope: count the rows\n  check: git hash-object a.txt\n"),
-		"- Plain files, nothing else changes.", "- Plain files, nothing else changes.\n- **Approved data:** "+names, 1)
+		"- **Approved data:** —", "- **Approved data:** "+names, 1)
 }
 
 func putFile(t *testing.T, root, rel, text string) {
@@ -31,9 +32,10 @@ func putFile(t *testing.T, root, rel, text string) {
 	}
 }
 
-// The program itself: a shard changed after the yes stops the work before a
-// model is asked for anything. Put back, the same work goes on, and stops again
-// at the next start when it changes once more.
+// The program itself: a shard changed after the yes stops the work as it
+// starts, after the one request that reads the owner's words, and stops it
+// again before the next request when it changes on the way. Put back, the same
+// work goes on.
 func TestChangedDataStopsTheWorkBeforeItCosts(t *testing.T) {
 	ownSettings(t)
 	m, root := projectWithPlan(t, "")
@@ -44,8 +46,11 @@ func TestChangedDataStopsTheWorkBeforeItCosts(t *testing.T) {
 	if err := m.approveSpec([]byte(dataPlan("`rows/`"))); err != nil {
 		t.Fatal(err)
 	}
+	var mu sync.Mutex
 	asked, change := 0, ""
 	server := localModel(t, func(int, string) []frame {
+		mu.Lock()
+		defer mu.Unlock()
 		asked++
 		switch asked {
 		case 1:
@@ -64,10 +69,17 @@ func TestChangedDataStopsTheWorkBeforeItCosts(t *testing.T) {
 	if err := m.saveProvider(); err != nil {
 		t.Fatal(err)
 	}
+	set := func(n int, to string) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked, change = n, to
+	}
 	stopped := func(when string, most int) {
 		t.Helper()
 		out := runProgram(t, root, server, nil, "-p", "--trusted", "-c", "continue")
-		if out.code != 2 || asked > most || !strings.Contains(out.stderr, "approved it") {
+		mu.Lock()
+		defer mu.Unlock()
+		if out.code != 2 || asked > most || !strings.Contains(out.stderr, "The approved data changed: rows/two.csv: its content") {
 			t.Fatalf("%s: asked %d times: %+v", when, asked, out)
 		}
 		if data, err := os.ReadFile(filepath.Join(root, "rows", "one.csv")); err != nil || string(data) != "1,2\n" {
@@ -80,10 +92,10 @@ func TestChangedDataStopsTheWorkBeforeItCosts(t *testing.T) {
 		t.Fatal("it was built on data nobody approved")
 	}
 	putFile(t, root, "rows/two.csv", "3,4\n")
-	asked, change = 0, "7,7\n"
+	set(0, "7,7\n")
 	stopped("changed while it worked", 2)
 	putFile(t, root, "rows/two.csv", "3,4\n")
-	asked, change = 0, ""
+	set(0, "")
 	if out := runProgram(t, root, server, nil, "-p", "--trusted", "-c", "continue"); out.code != 0 || !strings.Contains(out.stderr, "the same as you approved") {
 		t.Fatalf("put back: %+v", out)
 	}
@@ -140,7 +152,7 @@ func TestTheOwnerAnswersForChangedData(t *testing.T) {
 	// what it shows.
 	putFile(t, root, "rows/one.csv", "8,8\n")
 	revised := strings.Replace(dataPlan("rows/*.csv"), "count the rows", "count all the rows", 1)
-	text, err := m.showData(t.Context(), revised, plan.ID)
+	text, err := m.showData(t.Context(), revised, plan.ID, nil)
 	if err != nil || !strings.Contains(text, "2 files") || !strings.Contains(text, "Changed since you last approved it: rows/one.csv: its content") {
 		t.Fatalf("the card says %q %v", text, err)
 	}
@@ -210,14 +222,14 @@ func TestAPlanSaysWhichDataItReads(t *testing.T) {
 	}{
 		"said":            {"data", dataPlan("`rows/one.csv`"), "", false},
 		"said none":       {"ML", dataPlan("—"), "", false},
-		"not said":        {"calculation", strings.Replace(dataPlan("x"), "- **Approved data:** x", "", 1), "does not say which data", false},
-		"not said, small": {"data", strings.Replace(dataPlan("x"), "- **Approved data:** x", "", 1), "", true},
-		"an app":          {"app", strings.Replace(dataPlan("x"), "- **Approved data:** x", "", 1), "", false},
+		"not said":        {"calculation", strings.Replace(dataPlan("x"), "- **Approved data:** x\n", "", 1), "does not say which data", false},
+		"not said, small": {"data", strings.Replace(dataPlan("x"), "- **Approved data:** x\n", "", 1), "", true},
+		"an app":          {"app", strings.Replace(dataPlan("x"), "- **Approved data:** x\n", "", 1), "", false},
 		"not there":       {"data", dataPlan("rows/two.csv"), "no file is there", false},
 		"a task's file":   {"data", strings.Replace(dataPlan("rows/one.csv"), "touches: a.txt", "touches: rows/", 1), "task 1 may change rows/one.csv", false},
 	} {
 		m.setProjectKind(c.kind, "owner", "")
-		if got, err := m.dataFault(t.Context(), c.body, spec.Parse(c.body), changeSize{Study: !c.small}); err != nil || (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
+		if _, got, err := m.dataFault(t.Context(), c.body, spec.Parse(c.body), changeSize{Study: !c.small}); err != nil || (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q %v", name, got, err)
 		}
 	}
@@ -270,5 +282,71 @@ func TestTheStartAndTheEndReadTheDataAgain(t *testing.T) {
 	m.drivePlan(&work, plan)
 	if _, err := work.RunTurn(context.Background(), nil, "go on"); !errors.Is(err, errDataChanged) || p.i != 0 {
 		t.Fatalf("the start: a model was asked %d times: %v", p.i, err)
+	}
+}
+
+// The whole way for data: with an approved study and design, a plan that does
+// not name its data is sent back once, and with its lines it reaches the owner.
+func TestAStudiedDataPlanCarriesItsLines(t *testing.T) {
+	ownSettings(t)
+	m, root := projectWithPlan(t, "")
+	putFile(t, root, "rows/one.csv", "1,2\n")
+	m.setProjectKind("data", "owner", "")
+	design, _, _ := strings.Cut(serviceDesign, "\n## Live test")
+	for file, text := range map[string]string{"study.md": sampleStudy, "design.md": design} {
+		if err := writeState(m.beginPath(file), []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.keepJudged(changeSize{Size: "large", Facts: "It reads every row.", Study: true}); err != nil {
+		t.Fatal(err)
+	}
+	whole := carry(dataPlan("`rows/`\n- **Ships:** a.txt, never `rows/`, made by `git hash-object -w a.txt`, used by `git hash-object a.txt`"), "K1", "F1")
+	var mu sync.Mutex
+	told, sent := false, 0
+	server := localModel(t, func(_ int, body string) []frame {
+		mu.Lock()
+		defer mu.Unlock()
+		told = told || sent == 0 && strings.Contains(body, "- Approved data: `files, folders or patterns`")
+		if strings.Contains(body, "Plan saved with") {
+			return saysText("The plan is ready.")
+		}
+		if sent++; sent == 1 {
+			return callsTool("p", "propose_plan", frame{"plan": strings.Replace(whole, "- **Approved data:** `rows/`\n", "", 1)})
+		}
+		return callsTool("p2", "propose_plan", frame{"plan": whole})
+	})
+	m.baseURL, m.modelName = server, "local"
+	if err := m.saveProvider(); err != nil {
+		t.Fatal(err)
+	}
+	out := runProgram(t, root, server, nil, "-p", "--trusted", "send the plan")
+	mu.Lock()
+	defer mu.Unlock()
+	if out.code != 4 || !told || sent != 2 || !strings.Contains(out.stdout, "**Approved data:** `rows/`") || !strings.Contains(out.stdout, "used by `git hash-object a.txt`") {
+		t.Fatalf("told %t, sent %d: %+v", told, sent, out)
+	}
+	if kept, found := readApprovedData(m.waitingDataPath()); !found || len(kept.Files) != 1 {
+		t.Errorf("the card's data: %+v", kept)
+	}
+}
+
+// A plan approved before its data was recorded has it recorded as work starts.
+func TestDataNotRecordedIsRecordedAtTheStart(t *testing.T) {
+	m, root := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "s.json")
+	putFile(t, root, "rows/one.csv", "1,2\n")
+	if err := m.approveSpec([]byte(dataPlan("rows/"))); err != nil {
+		t.Fatal(err)
+	}
+	plan := m.readSpec()
+	if err := os.Remove(m.approvedDataPath(plan.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.dataHeld(t.Context(), plan, true); err != nil {
+		t.Fatal(err)
+	}
+	if kept, found := readApprovedData(m.approvedDataPath(plan.ID)); !found || len(kept.Files) != 1 {
+		t.Fatalf("%+v", kept)
 	}
 }

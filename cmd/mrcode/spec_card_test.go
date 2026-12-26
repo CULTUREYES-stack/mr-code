@@ -92,7 +92,7 @@ func fullPlan(tasks string) string {
 	for _, id := range regexp.MustCompile(`(?m)^- \[[ x]\] \*\*([0-9.]+)\*\*`).FindAllStringSubmatch(tasks, -1) {
 		proof = append(proof, id[1])
 	}
-	return "# Test plan\n\n" + shortStudyText + "## Requirements\n- **R1** The work is done as asked.\n  - **C1** WHEN the work ends THEN every task's check passes. because: you asked for it. proof: " + strings.Join(proof, ", ") + "\n\n## Design\n- Plain files, nothing else changes.\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n" + tasks
+	return "# Test plan\n\n" + shortStudyText + "## Requirements\n- **R1** The work is done as asked.\n  - **C1** WHEN the work ends THEN every task's check passes. because: you asked for it. proof: " + strings.Join(proof, ", ") + "\n\n## Design\n- Plain files, nothing else changes.\n- **Approved data:** —\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n" + tasks
 }
 
 // TestSpecCard: the owner sees the whole blueprint: requirements with their

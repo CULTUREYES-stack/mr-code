@@ -26,6 +26,7 @@ type learnedFact struct {
 	Check string   `json:"check,omitempty"`
 	Said  string   `json:"said,omitempty"`
 	Files []string `json:"files,omitempty"`
+	Other int      `json:"other,omitempty"` // how many files outside the task changed too
 	Owner string   `json:"owner,omitempty"`
 	Card  string   `json:"card,omitempty"`
 }
@@ -46,8 +47,11 @@ var learnedMu sync.Mutex
 
 func (m *model) learnedPath() string { return filepath.Join(m.stateDir, "learned.json") }
 
-func (m *model) failedPath(check string) string {
-	return filepath.Join(m.stateDir, "failed", fmt.Sprintf("%x.json", sha256.Sum256([]byte(strings.TrimSpace(check)))))
+// failedPath is the same for a task a revised plan keeps, and another for each
+// task that shares its check.
+func (m *model) failedPath(task spec.Task) string {
+	key := strings.Join(append([]string{task.ID, task.Name, strings.TrimSpace(task.Check)}, task.Touches...), "\x00")
+	return filepath.Join(m.stateDir, "failed", fmt.Sprintf("%x.json", sha256.Sum256([]byte(key))))
 }
 
 func (m *model) learnedFacts() []learnedFact {
@@ -83,7 +87,7 @@ func (m *model) learnFrom(run provider.Execution) {
 	}
 	learnedMu.Lock()
 	defer learnedMu.Unlock()
-	path := m.failedPath(run.Command)
+	path := m.failedPath(task)
 	switch {
 	case run.Status == "failed":
 		sums, err := m.project.FileSums(context.Background())
@@ -105,11 +109,12 @@ func (m *model) learnFrom(run provider.Execution) {
 		if err != nil {
 			return
 		}
-		files := slices.DeleteFunc(tools.ChangedFiles(was.Files, sums), func(rel string) bool { return !task.AllowsPath(rel) })
+		changed := tools.ChangedFiles(was.Files, sums)
+		files := slices.DeleteFunc(slices.Clone(changed), func(rel string) bool { return !task.AllowsPath(rel) })
 		if len(files) == 0 {
 			return // It passed with none of the task's files changed: nothing shows why.
 		}
-		fact := learnedFact{Check: strings.TrimSpace(run.Command), Said: was.Said, Files: files}
+		fact := learnedFact{Check: strings.TrimSpace(run.Command), Said: was.Said, Files: files, Other: len(changed) - len(files)}
 		if err := m.keepLearned(fact); err != nil {
 			logEvent("learned", "not saved", err)
 			return
@@ -152,7 +157,11 @@ func (f learnedFact) words() string {
 	if f.Said != "" {
 		text += fmt.Sprintf(" with %q", f.Said)
 	}
-	return text + " and passed once these changed: " + someOf(f.Files)
+	text += " and passed once these changed: " + someOf(f.Files)
+	if f.Other > 0 {
+		text += fmt.Sprintf(" (%d outside its task changed too)", f.Other)
+	}
+	return text
 }
 
 // learnOwner keeps the owner's words from a card, as they wrote them.
@@ -169,7 +178,7 @@ func (m *model) learnOwner(card, words string) {
 
 // learnedFor gives the newest facts about these files, and the owner's newest
 // words when owner is set. A fact about files that are gone is not given.
-func (m *model) learnedFor(areas []string, notCheck string, owner bool) string {
+func (m *model) learnedFor(areas []string, owner bool) string {
 	var about, words []string
 	all := m.learnedFacts()
 	for i := len(all) - 1; i >= 0; i-- {
@@ -179,7 +188,7 @@ func (m *model) learnedFor(areas []string, notCheck string, owner bool) string {
 			if owner && len(words) < learnedGiven {
 				words = append(words, "- "+fact.words())
 			}
-		case len(about) < learnedGiven && fact.Check != strings.TrimSpace(notCheck) && slices.ContainsFunc(fact.Files, func(rel string) bool {
+		case len(about) < learnedGiven && slices.ContainsFunc(fact.Files, func(rel string) bool {
 			_, err := os.Lstat(filepath.Join(m.root, filepath.FromSlash(rel)))
 			return err == nil && tools.NamedBy(areas, rel)
 		}):

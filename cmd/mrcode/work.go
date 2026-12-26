@@ -159,7 +159,8 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if fault := m.observedFault(body, spec.Parse(body), judged); fault != "" {
 				return agent.ToolResult{Content: "The plan was not saved: " + fault + ".", IsError: true}, nil
 			}
-			if fault, err := m.dataFault(ctx, body, spec.Parse(body), judged); err != nil {
+			data, fault, err := m.dataFault(ctx, body, spec.Parse(body), judged)
+			if err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: its approved data could not be read: " + err.Error(), IsError: true}, nil
 			} else if fault != "" {
 				return agent.ToolResult{Content: "The plan was not saved: " + fault + ".", IsError: true}, nil
@@ -190,13 +191,13 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
-			data, err := m.showData(ctx, body, old.ID)
+			dataLines, err := m.showData(ctx, body, old.ID, data)
 			if err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
 			change, err := json.Marshal(judged)
 			if err == nil {
-				err = errors.Join(writeState(m.sizePath(), []byte(judged.card()+data), false), writeState(m.planChangePath(), change, false))
+				err = errors.Join(writeState(m.sizePath(), []byte(judged.card()+dataLines), false), writeState(m.planChangePath(), change, false))
 			}
 			if err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil

@@ -218,7 +218,7 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.setProjectKind("data", "owner", "")
-	plan, _ := json.Marshal(map[string]string{"plan": strings.Replace(fullPlan("- [ ] **1** Write the note\n  touches: note.txt\n  scope: Create the note.\n  check: git hash-object note.txt\n"), "## Design\n", "## Design\n- Approved data: —\n", 1), "straight": "a one-line note"})
+	plan, _ := json.Marshal(map[string]string{"plan": fullPlan("- [ ] **1** Write the note\n  touches: note.txt\n  scope: Create the note.\n  check: git hash-object note.txt\n"), "straight": "a one-line note"})
 	script := &scriptProvider{responses: [][]provider.Event{
 		{{TextDelta: "Would you like me to draft a blueprint?"}},
 		{{ToolCalls: []provider.ToolCall{{ID: "plan", Name: "propose_plan", Arguments: plan}}}},
