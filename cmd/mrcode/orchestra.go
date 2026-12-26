@@ -362,6 +362,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			who.ToolContext = func(ctx context.Context, call provider.ToolCall) context.Context {
 				ctx = context.WithValue(ctx, coderStepKey{}, now)
 				step := ctx
+				// Its own check runs on still files, in no box of this kind.
+				if task == nil || !m.isCheckOf(own, call) {
+					ctx = tools.KeepOut(ctx, m.filesInWork(own.ID))
+				}
 				return tools.NotMine(gate.ToolContext(ctx, call), func(file string) bool {
 					owner := m.besideOwns(m.readSpec(), own, file)
 					its, _ := shared.ranBeside(step, owner)

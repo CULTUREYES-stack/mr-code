@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 )
 
 // wrapNative applies Linux's own sandbox. The project is writable, everything
@@ -150,4 +151,30 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 	cmd.Path = bwrap
 	cmd.Args = append([]string{bwrap}, args...)
 	return SandboxBubblewrap
+}
+
+// keepOutNative closes places to a command.
+// shortcut: only a place that exists is closed; one made later is noticed
+// after the command, as on a system without a sandbox.
+func keepOutNative(cmd *exec.Cmd, mode SandboxMode, _ string, places []string) {
+	var binds []string
+	for _, place := range places {
+		if _, err := os.Stat(place); err == nil {
+			binds = append(binds, "--ro-bind", place, place)
+		}
+	}
+	if len(binds) == 0 {
+		return
+	}
+	if mode == SandboxBubblewrap {
+		cmd.Args = slices.Insert(cmd.Args, slices.Index(cmd.Args, "--"), binds...)
+		return
+	}
+	bwrap, err := exec.LookPath("bwrap")
+	if err != nil {
+		return
+	}
+	args := append(append([]string{bwrap, "--dev-bind", "/", "/"}, binds...), "--", cmd.Path)
+	cmd.Args = append(args, cmd.Args[1:]...)
+	cmd.Path = bwrap
 }

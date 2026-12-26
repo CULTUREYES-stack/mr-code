@@ -1095,6 +1095,11 @@ fi`
 	if p.SandboxImage != "" && mode != SandboxContainer && !free {
 		return agent.ToolResult{}, errors.New("requested container is unavailable; check Docker and the sandbox configuration")
 	}
+	closed := keptOut(ctx)
+	if IsOwnerCommand(ctx) || mode == SandboxNone && sandboxHere("") == SandboxNone || mode == SandboxContainer && trial != "" {
+		closed = nil
+	}
+	keepOut(cmd, mode, p.Root, closed)
 	if container != "" {
 		// docker run takes a variable by name from its own environment.
 		for _, entry := range held {
@@ -1223,7 +1228,12 @@ fi`
 		result.Content += "\nGit runs hooks outside the sandbox, so a command adds none. Set aside with the ending " + blockedHook + ": " + strings.Join(blockedHooks, ", ") + ". Tell the owner, who can rename one to use it."
 	}
 	blocked := ""
-	if (runErr != nil || hidBrowser.MatchString(result.Content) || !network && hidNetwork.MatchString(result.Content)) && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
+	if runErr != nil && runCtx.Err() == nil {
+		blocked = keptOutWords(result.Content, free, closed)
+	}
+	if blocked != "" {
+		result.Content = blocked + "\n" + result.Content
+	} else if (runErr != nil || hidBrowser.MatchString(result.Content) || !network && hidNetwork.MatchString(result.Content)) && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
 		if blocked = sandboxBlocked(result.Content, network); blocked != "" {
 			result.Content = blocked + "\n" + result.Content
 		}

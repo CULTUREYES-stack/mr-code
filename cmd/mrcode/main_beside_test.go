@@ -41,6 +41,8 @@ func writes(n int, said string) provider.Event {
 // the Coder's file is told to put it back, and the Coder is not blamed: what it
 // then writes there is its work.
 func TestMainsCommandRunsBesideTheCoder(t *testing.T) {
+	// Where no sandbox closes the file, the change is noticed afterwards.
+	t.Setenv("MRCODE_SANDBOX", "off")
 	if runtime.GOOS == "windows" {
 		t.Skip("the commands are sh")
 	}
@@ -336,5 +338,51 @@ func TestACheckOverChangingFilesDoesNotCount(t *testing.T) {
 	}
 	if err != nil || passed || !strings.Contains(output, "the project changed while it ran") {
 		t.Fatalf("passed %t, %v\n%s", passed, err, output)
+	}
+}
+
+// A file of a task being built is closed to another Coder's command, trusted
+// and unattended too: nothing waits, and each file holds its own Coder's work.
+func TestAFileInWorkIsClosedToOtherCommands(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("closing a file that a command may write otherwise needs the system's sandbox")
+	}
+	tried := make(chan struct{})
+	var once sync.Once
+	told := ""
+	m, _ := togetherStory(t, func(string) bool { return true }, func(n int, said string) provider.Event {
+		if n == 1 {
+			return asks("delegate_tasks", bothTasks)
+		}
+		return provider.Event{TextDelta: "Both are built."}
+	}, func(n int, said string) provider.Event {
+		if strings.Contains(said, "Write done in b.txt.") {
+			switch n {
+			case 1:
+				return asks("run_command", `{"command":"echo theirs > a.txt"}`)
+			case 2:
+				told = said
+				once.Do(func() { close(tried) })
+				return asks("run_command", `{"command":"cat a.txt && echo done > b.txt"}`)
+			}
+			return provider.Event{TextDelta: "READY: written."}
+		}
+		waitTold(tried)
+		if n == 1 {
+			return asks("run_command", `{"command":"echo corrected > a.txt"}`)
+		}
+		return provider.Event{TextDelta: "READY: written."}
+	}, func(m *model) {
+		m.headless, m.permissionMode = true, "trusted"
+		m.project.ApproveCommand = m.approver(func(_ context.Context, action, detail string) (bool, error) {
+			t.Errorf("a card waits for the owner: %s\n%s", action, detail)
+			return false, nil
+		}, func(string, string) {})
+	})
+	if !strings.Contains(told, "A Coder is working on a.txt") {
+		t.Errorf("the other command was not refused:\n%s", told)
+	}
+	if got, err := os.ReadFile(filepath.Join(m.project.Root, "a.txt")); err != nil || string(got) != "corrected\n" {
+		t.Errorf("%q, %v", got, err)
 	}
 }

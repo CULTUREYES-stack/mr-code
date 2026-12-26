@@ -185,6 +185,19 @@ func (m *model) isCheckOf(task spec.Task, call provider.ToolCall) bool {
 	return call.Name == "run_command" && ok && m.project != nil && strings.TrimSpace(m.project.PlainCommand(command)) == task.Check
 }
 
+// filesInWork are the files and folders of the tasks being built, but for this
+// one: no command of another's changes them.
+func (m *model) filesInWork(own string) []string {
+	var files []string
+	plan := m.readSpec()
+	for _, id := range m.buildingNow() {
+		if task, ok := plan.Task(id); ok && id != own {
+			files = append(files, task.Touches...)
+		}
+	}
+	return files
+}
+
 // buildingNow names the tasks Coders are at work on.
 func (m *model) buildingNow() []string {
 	var ids []string

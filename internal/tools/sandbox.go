@@ -179,13 +179,7 @@ func containerGuards(root string) []string {
 	}
 	var args []string
 	inside := func(rel string) string { return path.Join("/workspace", filepath.ToSlash(rel)) }
-	bind := func(source, target string) {
-		var spec strings.Builder
-		fields := csv.NewWriter(&spec)
-		_ = fields.Write([]string{"type=bind", "source=" + source, "target=" + target, "readonly"})
-		fields.Flush()
-		args = append(args, "--mount", strings.TrimSpace(spec.String()))
-	}
+	bind := func(source, target string) { args = append(args, readOnlyMount(source, target)...) }
 	kept := closedToCommands(root)
 	for _, place := range append(gitHookFolders(root), gitSettingsFiles(root)...) {
 		if rel, err := filepath.Rel(root, place); err == nil {
@@ -206,6 +200,15 @@ func containerGuards(root string) []string {
 		}
 	}
 	return args
+}
+
+// readOnlyMount shows a container one place that it cannot change.
+func readOnlyMount(source, target string) []string {
+	var spec strings.Builder
+	fields := csv.NewWriter(&spec)
+	_ = fields.Write([]string{"type=bind", "source=" + source, "target=" + target, "readonly"})
+	fields.Flush()
+	return []string{"--mount", strings.TrimSpace(spec.String())}
 }
 
 func mountMode(root string) string {

@@ -336,6 +336,8 @@ func TestStepsAndChecksNeverMeet(t *testing.T) {
 // Another Coder's file is that Coder's work only while it is changing files:
 // a command that writes over it at any other time is told to put it back.
 func TestACommandOverAnIdleNeighboursFileIsTold(t *testing.T) {
+	// Where no sandbox closes the file, the change is noticed afterwards.
+	t.Setenv("MRCODE_SANDBOX", "off")
 	if runtime.GOOS == "windows" {
 		t.Skip("the commands are sh")
 	}
