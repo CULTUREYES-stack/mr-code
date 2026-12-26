@@ -19,7 +19,7 @@ import (
 
 // togetherStory runs a two-task plan (a.txt, b.txt) with a scripted Main and
 // Coder, and returns the project folder once the turn ends.
-func togetherStory(t *testing.T, owner func(action string) bool, main, coder func(n int, said string) provider.Event) (*model, string) {
+func togetherStory(t *testing.T, owner func(action string) bool, main, coder func(n int, said string) provider.Event, set ...func(*model)) (*model, string) {
 	t.Helper()
 	m, root := workerModel(t, laneTwoTaskBlueprint())
 	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) { return owner(action), nil }
@@ -31,6 +31,9 @@ func togetherStory(t *testing.T, owner func(action string) bool, main, coder fun
 	m.judgeModels, m.modelCatalog = []string{"advisor"}, []openai.Model{{ID: "advisor"}}
 	if m.reviewTools, err = agent.NewToolRegistry(projectTools.Lookup("read_file")); err != nil {
 		t.Fatal(err)
+	}
+	for _, change := range set {
+		change(m)
 	}
 	var mu sync.Mutex
 	asked := map[string]int{}
@@ -239,7 +242,7 @@ func TestAdvisorsReadWhileACoderBuilds(t *testing.T) {
 }
 
 // With several tasks at once Main goes on after a handoff, and the owner's
-// words, a stop and the rule on Main's own commands hold as they do alone.
+// words and a stop hold as they do alone, and Main's own command runs.
 func TestTheOwnerStopsACoderWhileMainGoesOn(t *testing.T) {
 	laneNow := func(said string) string {
 		return laneIDOf(said[strings.LastIndex(said, "call wait_lane with"):])
@@ -252,7 +255,7 @@ func TestTheOwnerStopsACoderWhileMainGoesOn(t *testing.T) {
 		case 2:
 			first = laneNow(said)
 			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{
-				{ID: "r", Name: "run_command", Arguments: []byte(`{"command":"echo MAIN > main.txt","timeout_seconds":20}`)},
+				{ID: "r", Name: "run_command", Arguments: []byte(`{"command":"echo MA\"\"IN","timeout_seconds":20}`)},
 				{ID: "w", Name: "wait_lane", Arguments: []byte(`{"lane":"` + first + `"}`)},
 			}}}}, nil
 		case 3:
@@ -276,8 +279,8 @@ func TestTheOwnerStopsACoderWhileMainGoesOn(t *testing.T) {
 		}
 		return sayStep("READY: it is written.")
 	})
-	if !strings.Contains(asked[2], "the Coder is changing the project's files") {
-		t.Fatalf("Main's command was not refused:\n%s", asked[2])
+	if !strings.Contains(asked[2], "\nMAIN\n") {
+		t.Fatalf("Main's command did not run:\n%s", asked[2])
 	}
 }
 

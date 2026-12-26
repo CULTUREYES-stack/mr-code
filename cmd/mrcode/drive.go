@@ -282,12 +282,23 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		return ctx
 	}
-	work.AfterTool = func(ctx context.Context, _ provider.ToolCall, result *agent.ToolResult) error {
+	work.AfterTool = func(ctx context.Context, call provider.ToolCall, result *agent.ToolResult) error {
 		if !work.Drive {
 			return nil
 		}
 		before := sumsBefore
 		sumsBefore = nil
+		// What a Coder writes in its own task's file is its work from then on,
+		// whoever had written over it before.
+		if own, _ := ctx.Value(coderRunKey{}).(bool); own && !result.IsError && (call.Name == "write_file" || call.Name == "edit_file") {
+			var a struct{ Path string }
+			if json.Unmarshal(call.Arguments, &a) == nil && m.project != nil {
+				path := filepath.ToSlash(filepath.Clean(m.project.ProjectPath(a.Path)))
+				if err := forgetOutside(outsidePath, func(name string) bool { return name == path && task.AllowsPath(name) }); err != nil {
+					return err
+				}
+			}
+		}
 		var after map[string]string
 		if before != nil {
 			sums, err := m.project.FileSums(ctx)
@@ -304,17 +315,22 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				_ = json.Unmarshal(data, &recorded)
 			}
 			var outside, unsure []string
+			// Main's own command: every task being built is someone else's.
+			mine := task
+			if ctx.Value(orchestraTaskKey{}) == nil && !tools.IsOwnerCommand(ctx) {
+				mine = spec.Task{}
+			}
 			for _, name := range tools.ChangedFiles(before, after) {
 				original, known := recorded[name]
 				if !known {
 					original = before[name]
 				}
-				if allowedNow(plan, task, reopened)(name) || after[name] == original {
-					continue
-				}
 				// Beside another Coder, its own files are its work, and a file
 				// of no task may be either one's.
-				owner := m.besideOwns(plan, task, name)
+				owner := m.besideOwns(plan, mine, name)
+				if allowedNow(plan, task, reopened)(name) && (mine.ID != "" || owner == "") || after[name] == original {
+					continue
+				}
 				its, command := m.lanes.together.ranBeside(ctx, owner)
 				switch {
 				case owner != "" && its:
@@ -341,7 +357,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				// A neighbour's file is never opened to this task.
 				opened := false
 				declined := func(name string) bool { return keptOut[task.ID+"\x00"+name] }
-				if !slices.ContainsFunc(outside, func(name string) bool { return m.besideOwns(plan, task, name) != "" }) && slices.ContainsFunc(outside, func(name string) bool { return !declined(name) }) {
+				if !slices.ContainsFunc(outside, func(name string) bool { return m.besideOwns(plan, mine, name) != "" }) && slices.ContainsFunc(outside, func(name string) bool { return !declined(name) }) {
 					if opened, err = m.openForTask(ctx, plan, task, outside); err != nil {
 						return err
 					}

@@ -84,7 +84,6 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		}
 	}
 	m.shellNotes = nil
-	atomic.StoreInt32(&m.hurry, 0)
 	history, steer, review := m.messages, m.steer, m.reviewing
 	activeSkills := m.activeSkills
 	// A plain request is the normal path. The model reads the whole message and
@@ -123,7 +122,6 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			if strings.HasPrefix(text, agent.NotePrefix) {
 				return
 			}
-			atomic.StoreInt32(&m.hurry, 0)
 			m.streamQueue <- streamMsg{kind: "read"}
 		}
 		work.OnUsage = func(usage provider.Usage) { m.streamQueue <- usage }

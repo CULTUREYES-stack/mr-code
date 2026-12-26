@@ -177,7 +177,9 @@ func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task,
 	if m.headless && m.decide(scopeAction, detail) != "allow" {
 		return false, nil
 	}
+	answered := asking(ctx)
 	ok, err := m.project.ApproveCommand(ctx, scopeAction, detail)
+	answered()
 	if err != nil || !ok {
 		return false, err
 	}

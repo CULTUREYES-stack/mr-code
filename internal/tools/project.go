@@ -1155,7 +1155,7 @@ fi`
 			removeContainer()
 			stopRun()
 			if start != nil {
-				_ = p.keepLateStep(context.Background(), label, start)
+				_ = p.keepLateStep(context.WithoutCancel(ctx), label, start)
 			}
 		})
 		return err
@@ -1172,7 +1172,7 @@ fi`
 	}
 	var tookBack, ignored []string
 	if start != nil && !errors.Is(runErr, errDetached) {
-		lost = p.keepStep(context.WithoutCancel(ctx), label, start.before, start.modes, start.unheld)
+		lost = p.keepLateStep(context.WithoutCancel(ctx), label, start)
 		if lost == nil {
 			tookBack = p.takeBackKeys(context.WithoutCancel(ctx), start, startedAt.Add(-time.Second))
 		}

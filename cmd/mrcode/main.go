@@ -549,10 +549,8 @@ type model struct {
 	chatNotes map[string][]string
 	// recordWarned is the plan text in MRCODE.md the owner was last told about.
 	recordWarned string
-	// waiting holds the messages of this turn the model has not read yet;
-	// hurry is 1 when the owner wants them read before the Coder's task ends.
+	// waiting holds the messages of this turn the model has not read yet.
 	waiting                                                      []string
-	hurry                                                        int32
 	side                                                         *sideChat
 	history                                                      []string
 	historyPos                                                   int
@@ -1895,10 +1893,6 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			m.input.CursorEnd()
 			m.updateCommandPicker()
-			return m, nil
-		}
-		if msg.Type == tea.KeyTab && m.busy && len(m.waiting) > 0 && m.orchestraRole == "Coder" && !m.showCommands {
-			atomic.StoreInt32(&m.hurry, 1)
 			return m, nil
 		}
 		if msg.Type == tea.KeyTab && m.busy && !m.working && len(m.waiting) > 0 && m.orchestraRole != "Coder" && !m.showCommands && m.pending == nil && m.cancelTurn != nil {

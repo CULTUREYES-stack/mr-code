@@ -16,7 +16,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 )
 
-// While a Coder changes files, neither a command nor an edit of Main's runs.
+// With a Coder set, Main has no way to edit a file itself.
 func TestMainLeavesTheFilesToTheCoderAtWork(t *testing.T) {
 	asked := laneStory(t, laneBlueprint+"\n"+colorTask("2"), "coder", func(step int, said string) (provider.Stream, error) {
 		switch step {
@@ -24,7 +24,7 @@ func TestMainLeavesTheFilesToTheCoderAtWork(t *testing.T) {
 			return toolStep("delegate_task", `{"task_id":"1","model_id":"","instructions":"Write corrected in a.txt."}`)
 		case 2:
 			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{
-				{ID: "r", Name: "run_command", Arguments: []byte(`{"command":"echo MAIN > main.txt","timeout_seconds":20}`)},
+				{ID: "r", Name: "write_file", Arguments: []byte(`{"path":"main.txt","content":"MAIN\n"}`)},
 				{ID: "s", Name: "stop_lane", Arguments: []byte(`{"lane":"` + laneIDOf(said) + `"}`)},
 			}}}}, nil
 		case 3:
@@ -46,16 +46,15 @@ func TestMainLeavesTheFilesToTheCoderAtWork(t *testing.T) {
 		}
 		return sayStep("READY: it is written.")
 	})
-	if !strings.Contains(asked[2], "the Coder is changing the project's files") {
-		t.Fatalf("Main's command was not refused:\n%s", asked[2])
+	if !strings.Contains(asked[2], "unknown tool \"write_file\"") {
+		t.Fatalf("Main's edit was not refused:\n%s", asked[2])
 	}
 	if !strings.Contains(asked[3], "UNTOUCHED\n") {
 		t.Fatalf("with the Coder stopped, Main's command must run, and find nothing written:\n%s", asked[3])
 	}
 }
 
-// Main may write once a paused Coder's step has ended, not before, and no
-// Coder starts or goes on over a command of Main's.
+// Main may write once a paused Coder's step has ended, not before.
 func TestOnlyOneSideWritesAtATime(t *testing.T) {
 	m, _ := workerModel(t, laneBlueprint)
 	end := make(chan struct{})
@@ -79,7 +78,7 @@ func TestOnlyOneSideWritesAtATime(t *testing.T) {
 	for end := time.Now().Add(5 * time.Second); refused("write_file") && time.Now().Before(end); {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if refused("write_file") || m.commandBusy() != "" {
+	if refused("write_file") {
 		t.Fatal("the Coder rests, and Main is still held")
 	}
 	coder.building(2)
@@ -89,10 +88,6 @@ func TestOnlyOneSideWritesAtATime(t *testing.T) {
 	coder.builtOne()
 	if refused("write_file") {
 		t.Fatal("the only Coder left rests, and Main is still held")
-	}
-	open("Command")
-	if m.commandBusy() == "" {
-		t.Fatal("a Coder could go on over Main's command")
 	}
 	coder.resume()
 	if !refused("write_file") {

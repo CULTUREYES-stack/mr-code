@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,6 +13,7 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -67,7 +71,8 @@ type laneSet struct {
 	// unread counts the notes on their way to Main in this turn.
 	unread   atomic.Int32
 	together together
-	about    map[string][]string // the notes on their way, and their tasks
+	about    map[string][]string    // the notes on their way, and their tasks
+	coders   map[string]chan string // Main's line to each Coder at work, by task
 }
 
 // laneTurn is Main's open turn: what ends in the background goes to it.
@@ -410,10 +415,17 @@ func laneWords(words string) string {
 // awaitLane waits for the lane to finish or for the owner to write. When the
 // owner writes first, it returns the words so Main can answer while the lane
 // keeps working, and marks them read so the turn does not send them again.
-func (m *model) awaitLane(ctx context.Context, l *bgLane, steer <-chan string) (done bool, words string) {
+// With most it waits no longer than that.
+func (m *model) awaitLane(ctx context.Context, l *bgLane, steer <-chan string, most ...time.Duration) (done bool, words string) {
+	var enough <-chan time.Time
+	if len(most) > 0 {
+		enough = time.After(most[0])
+	}
 	select {
 	case <-l.doneCh:
 		return true, ""
+	case <-enough:
+		return false, ""
 	case text := <-steer:
 		l.set.read(text)
 		if !strings.HasPrefix(text, agent.NotePrefix) {
@@ -534,32 +546,93 @@ func (m *model) coderLaneActive() bool {
 	return false
 }
 
-// oneWriter keeps Main off the files while a Coder changes them, until that
-// Coder rests, stops or is done. A check's own command and the owner's go on.
+// besideWait is how long Main waits for its own command while a Coder works,
+// before it goes on and the result follows.
+var besideWait = 10 * time.Second
+
+// oneWriter keeps Main's edits off the files while a Coder changes them, until
+// that Coder rests, stops or is done. Its commands run beside the Coder's; a
+// task's check and a command left in the background wait.
 func (m *model) oneWriter(ctx context.Context, call provider.ToolCall) error {
-	if !changeTools[call.Name] || strings.HasPrefix(call.Name, "delegate_task") || tools.IsOwnerCommand(ctx) || markedForCheck(ctx) {
+	if !changeTools[call.Name] || strings.HasPrefix(call.Name, "delegate_task") || tools.IsOwnerCommand(ctx) || markedForCheck(ctx) || m.besideCommand(ctx, call) {
 		return nil
 	}
 	for _, l := range m.lanesActive() {
 		l.mu.Lock()
 		working := l.label == "Coder" && !(l.paused && l.rests > 0 && l.rests >= l.coders)
 		l.mu.Unlock()
-		if working {
-			return fmt.Errorf("the Coder is changing the project's files (%s, task %s), so nothing was run: only one side changes them at a time. Read with your other tools meanwhile, wait for its report with wait_lane, or pause_lane first; a pause counts once its current step has ended", l.id, l.task)
+		if !working {
+			continue
 		}
+		if call.Name == "run_command" {
+			return fmt.Errorf("the Coder is building (%s, task %s), so this was not run: a task's check runs by itself when its Coder reports, and any other command runs beside the Coder when background is not set", l.id, l.task)
+		}
+		return fmt.Errorf("the Coder is changing the project's files (%s, task %s), so nothing was changed. Commands and reading go on beside it. Wait for its report with wait_lane, or pause_lane first; a pause counts once its current step has ended", l.id, l.task)
 	}
 	return nil
 }
 
-// commandBusy says which command of Main's still runs: a Coder starts, or goes
-// on, only after it.
-func (m *model) commandBusy() string {
-	for _, l := range m.lanesActive() {
-		if l.label == "Command" {
-			return "Your command " + l.id + " is still running and may change files. Wait for it with wait_lane, or stop it with stop_lane, first."
-		}
+// besideCommand says whether this step is a command of Main's own that runs
+// in a lane beside the Coders: not the owner's, not one left in the
+// background, and not a check of the plan.
+func (m *model) besideCommand(ctx context.Context, call provider.ToolCall) bool {
+	if call.Name != "run_command" || m.project == nil || tools.IsOwnerCommand(ctx) || markedForCheck(ctx) {
+		return false
 	}
-	return ""
+	var args struct {
+		Command    string
+		Background bool
+	}
+	if json.Unmarshal(call.Arguments, &args) != nil || args.Background {
+		return false
+	}
+	command := strings.TrimSpace(m.project.PlainCommand(args.Command))
+	plan := m.readSpec()
+	return command != "" && !slices.ContainsFunc(plan.Tasks, func(t spec.Task) bool { return t.Check == command })
+}
+
+// tellCoder passes Main's words to the Coder at work on a task, which reads
+// them before its next step.
+func (s *laneSet) tellCoder(task, words string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case s.coders[task] <- agent.NotePrefix + "Main says, while you work: " + words:
+		return true
+	default:
+		return false
+	}
+}
+
+// hearing names the tasks whose Coder can be told something now.
+func (s *laneSet) hearing() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Sorted(maps.Keys(s.coders))
+}
+
+// hears gives a Coder its line from Main; the returned function closes it and
+// gives back what the Coder did not read.
+func (s *laneSet) hears(task string) (chan string, func() string) {
+	line := make(chan string, 16)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.coders == nil {
+		s.coders = map[string]chan string{}
+	}
+	s.coders[task] = line
+	return line, func() string {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.coders[task] == line {
+			delete(s.coders, task)
+		}
+		left := ""
+		for len(line) > 0 {
+			left += "\nIt ended before it read this from you: " + strings.TrimPrefix(<-line, agent.NotePrefix)
+		}
+		return left
+	}
 }
 
 // registry0 finds a tool by name in a list.

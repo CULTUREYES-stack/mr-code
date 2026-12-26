@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync/atomic"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -128,16 +127,10 @@ func (m *model) waitingLine() string {
 	if len(m.waiting) > 1 {
 		line = fmt.Sprintf("  Your %d messages wait", len(m.waiting))
 	}
-	switch {
-	case m.working && m.orchestraRole != "Coder":
+	if m.working || m.orchestraRole == "Coder" {
 		return line + " · read after this step, nothing is stopped · ↑: change it"
-	case m.orchestraRole != "Coder":
-		return line + " · read after this step · Tab: stop the step and send it now · ↑: change it"
-	case atomic.LoadInt32(&m.hurry) == 1:
-		return line + " · read as soon as the Coder's step ends · ↑: change it"
-	default:
-		return line + " · read after the Coder's task · Tab: after this step · ↑: change it"
 	}
+	return line + " · read after this step · Tab: stop the step and send it now · ↑: change it"
 }
 
 // The side chat is a second, read-only conversation beside the work, in its

@@ -57,6 +57,7 @@ var stepNames = map[string]string{
 	"shell_output":        "$ Read a shell in the background",
 	"stop_shell":          "■ Stop a shell in the background",
 	"mcp_servers":         "⚙ Servers and plugins",
+	"tell_coder":          "✎ Told the Coder",
 	"wait_lane":           "◷ Wait for the work in the background",
 	"pause_lane":          "‖ Pause the work in the background",
 	"resume_lane":         "▶ Resume the work in the background",

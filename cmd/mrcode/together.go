@@ -30,11 +30,36 @@ type coderStep struct {
 	task    string
 	command bool
 	beside  map[string]bool // task, and whether a command of its ran
+	began   time.Time
 }
 
 type coderStepKey struct{}
 
+type judgingKey struct{}
+
+// judge takes the gate while a step is judged, and marks the context with it.
+func (g *together) judge(ctx context.Context) (context.Context, func()) {
+	g.gate.Lock()
+	return context.WithValue(ctx, judgingKey{}, g), g.gate.Unlock
+}
+
+// asking gives the gate back while the owner reads a card, so the others'
+// steps go on; the returned function takes it again.
+func asking(ctx context.Context) func() {
+	g, _ := ctx.Value(judgingKey{}).(*together)
+	if g == nil {
+		return func() {}
+	}
+	g.gate.Unlock()
+	return g.gate.Lock
+}
+
 const stepWait = 15 * time.Millisecond
+
+// mainStepMost is how long a check waits for a command of Main's own. One that
+// runs on, a server for example, holds no check: files changed under a check
+// make it run again.
+var mainStepMost = time.Minute
 
 func (g *together) wait(ctx context.Context, free func() bool) error {
 	for {
@@ -64,6 +89,7 @@ func (g *together) change(ctx context.Context, task string, command bool) (*code
 			s.beside[other.task] = s.beside[other.task] || other.command
 			other.beside[task] = other.beside[task] || command
 		}
+		s.began = time.Now()
 		g.steps = append(g.steps, s)
 		return true
 	})
@@ -80,7 +106,7 @@ func (g *together) hold(ctx context.Context) (func(), error) {
 	g.waiting++
 	g.mu.Unlock()
 	err := g.wait(ctx, func() bool {
-		if g.still || len(g.steps) > 0 {
+		if g.still || slices.ContainsFunc(g.steps, func(s *coderStep) bool { return s.task != "" || time.Since(s.began) < mainStepMost }) {
 			return false
 		}
 		g.still = true
@@ -134,8 +160,8 @@ func (m *model) settleShared(ctx context.Context, task spec.Task) error {
 	if len(files) == 0 || m.project == nil {
 		return nil
 	}
-	g.gate.Lock()
-	defer g.gate.Unlock()
+	ctx, judged := g.judge(ctx)
+	defer judged()
 	plan := m.readSpec()
 	after, err := m.project.FileSums(ctx)
 	if err != nil {
