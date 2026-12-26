@@ -2517,9 +2517,9 @@ func (m *model) handleEvent(e uiEvent) {
 				block.toolState = "Failed"
 				block.open = true
 			}
-			if e.call.Name == "fresh_start" && strings.HasPrefix(e.text, "FRESH_START:") {
-				note := strings.TrimPrefix(e.text, "FRESH_START:")
-				m.addBlock("notice", "Fresh context requested", "Mr. Code wants to start fresh with this note:\n"+note+"\n\nUse /fresh <note> to confirm. The current session stays on disk.")
+			var fresh struct{ Note string }
+			if e.call.Name == "fresh_start" && !e.failed && json.Unmarshal(e.call.Arguments, &fresh) == nil {
+				m.addBlock("notice", "Fresh context requested", "Mr. Code wants to start fresh with this note:\n"+fresh.Note+"\n\nUse /fresh <note> to confirm. The current session stays on disk.")
 			}
 			m.status = "Waiting for model · Esc cancels"
 		}

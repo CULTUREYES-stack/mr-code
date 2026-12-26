@@ -273,7 +273,12 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			if canPropose || build {
 				work.Instructions += m.planShape()
 			} else {
-				work.Instructions = m.asRole(work.Instructions, "- You are Mr. Code, talking with the owner.", work.Tools, m.asksOthers()...)
+				// A review reads alone: nobody else is asked there.
+				others := m.asksOthers()
+				if review {
+					others = nil
+				}
+				work.Instructions = m.asRole(work.Instructions, "- You are Mr. Code, talking with the owner.", work.Tools, others...)
 			}
 			if !review {
 				work.Here = m.setNow()

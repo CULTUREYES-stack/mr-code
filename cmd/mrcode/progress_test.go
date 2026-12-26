@@ -130,7 +130,7 @@ func TestEachTaskGetsWhatItNeedsAndNoMore(t *testing.T) {
 				t.Errorf("the Coder on task %s lacks %q", task, want)
 			}
 		}
-		if task == "2" && (!strings.Contains(body, "It takes: the first file as it is") || !strings.Contains(body, "Task 1 (Make the first) before it is built: a1.txt")) {
+		if task == "2" && (!strings.Contains(body, "It takes: the first file as it is") || !strings.Contains(body, "It builds on task 1 (Make the first), which is built: a1.txt")) {
 			t.Error("the Coder does not know what it builds on")
 		}
 		coderSteps[task]++

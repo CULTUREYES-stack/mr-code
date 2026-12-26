@@ -813,26 +813,8 @@ func (m *model) handleTodo() (*model, tea.Cmd) {
 			return m, nil
 		}
 	}
-	if list := lastTodo(m.messages); list != "" {
-		m.addBlock("notice", "Task list", list)
-	} else {
-		m.addBlock("notice", "Task list", "No task list yet. Say what you want. Once you approve a plan, its tasks are the list.")
-	}
+	m.addBlock("notice", "Task list", "No task list yet. Say what you want. Once you approve a plan, its tasks are the list.")
 	return m, nil
-}
-
-// lastTodo is the newest task list saved in this conversation; another chat's
-// list is never carried into it.
-func lastTodo(messages []provider.Message) string {
-	for _, message := range slices.Backward(messages) {
-		for _, call := range slices.Backward(message.ToolCalls) {
-			var saved struct{ Items []string }
-			if call.Name == "todo_list" && json.Unmarshal(call.Arguments, &saved) == nil {
-				return tools.TodoText(saved.Items)
-			}
-		}
-	}
-	return ""
 }
 
 // handleMemory handles /memory.
@@ -1254,7 +1236,15 @@ func (m *model) handleReview() (*model, tea.Cmd) {
 		reviewModel = m.modelName
 	}
 	m.status = "Waiting for review · " + reviewModel
-	return m, m.runTurn("Review the current diff against the locked blueprint and project instructions. Report concrete findings with paths and line numbers. Cite recorded command outcomes as evidence. Distinguish what passed from what has not been verified.")
+	return m, m.runTurn("Review the current changes against " + m.reviewedAgainst() + ".\n- Each finding: the path and line, and what goes wrong.\n- What passed, from the recorded results. What nobody checked, said as that.")
+}
+
+// reviewedAgainst is what a review holds the changes to.
+func (m *model) reviewedAgainst() string {
+	if m.blueprintLocked {
+		return "the approved plan and the project's instructions"
+	}
+	return "the owner's words here and the project's instructions"
 }
 
 // handleLock handles /lock and /unlock.

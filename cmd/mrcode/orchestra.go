@@ -99,9 +99,6 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	if m.coderModel == "" && work.Tools != nil {
 		mainTools = mainTools[:0]
 		for _, spec := range work.Tools.Specs() {
-			if work.PlanID != "" && spec.Name == "todo_list" {
-				continue
-			}
 			mainTools = append(mainTools, work.Tools.Lookup(spec.Name))
 		}
 	} else {
@@ -116,7 +113,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		if work.Tools != nil {
 			for _, spec := range work.Tools.Specs() {
 				// In conversation Main carries out the owner's direct orders.
-				if (readTools[spec.Name] || workTools[spec.Name] || work.PlanID == "") && !(work.PlanID != "" && spec.Name == "todo_list") {
+				if readTools[spec.Name] || workTools[spec.Name] || work.PlanID == "" {
 					mainTools = append(mainTools, work.Tools.Lookup(spec.Name))
 				}
 			}

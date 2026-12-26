@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -828,7 +829,7 @@ func (a *Agent) recoverWork(owner, problem string, lastProblem *string, recovery
 // that leads speaks to the owner.
 func (a *Agent) whenStuck() string {
 	if a.Drive {
-		return "\n- The plan is wrong, or only the owner can decide: begin your reply with NEEDS_OWNER: and the question."
+		return "\n- Only the owner can decide: begin your reply with NEEDS_OWNER: and the question."
 	}
 	return "\n- It cannot be done here: say what stops you."
 }
@@ -1488,16 +1489,13 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 							continue
 						}
 					}
-					if a.Ready == nil {
-						report = "Use a standalone run_command with its exact check once the work is ready."
-					}
 					// It was asked twice for a step or a plain question and
 					// still only talks: that is for the owner, so the work waits.
 					if stopped++; stopped > 2 {
 						result.Messages, result.NeedsOwner, result.AssistantText = messages, true, answer
 						return result, nil
 					}
-					correctionNote = a.recoverWork("The plan is not proven yet; continuing.", "The task is not proven yet.\n"+report, &lastProblem, &recoveryAttempt)
+					correctionNote = a.recoverWork("The plan is not proven yet; continuing.", cmp.Or(report, "The task is not proven yet."), &lastProblem, &recoveryAttempt)
 					continue
 				}
 				if a.Closing != nil {

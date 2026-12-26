@@ -18,7 +18,13 @@ import (
 )
 
 // securityBrief is /security-review's ask: the same review, for security only.
-const securityBrief = "Review the current changes for security problems only, against the locked blueprint and the project's instructions. Look for: keys, tokens or passwords in code, logs or files that are sent or committed; input that reaches a shell, SQL, a file path, HTML or a template without being checked; sign-in, sessions and who may do what; data that can be read by someone it does not belong to; unsafe defaults, open ports and outdated or risky packages. For each finding give the path and line, how it could be used, and the fix. Leave out style and other bugs. If you find none, say so and what you checked."
+const securityBrief = `Review the current changes for security problems only, against %s.
+- Keys, tokens or passwords in code, logs or files that are sent or committed.
+- Input that reaches a shell, SQL, a file path, HTML or a template unchecked.
+- Sign-in, sessions, and who may do what.
+- Data that can be read by someone it does not belong to.
+- Unsafe defaults, open ports, outdated or risky packages.
+Each finding: the path and line, how it could be used, and the fix. No style, no other bugs. None found: say so, and what you checked.`
 
 func (m *model) handleSecurityReview() (*model, tea.Cmd) {
 	if m.busy || m.working {
@@ -35,7 +41,7 @@ func (m *model) handleSecurityReview() (*model, tea.Cmd) {
 	}
 	m.busy, m.reviewing = true, true
 	m.status = "Waiting for security review · " + reviewModel
-	return m, m.runTurn(securityBrief)
+	return m, m.runTurn(fmt.Sprintf(securityBrief, m.reviewedAgainst()))
 }
 
 // hookMoments are the moments a project hook can run at, in the guide's words.

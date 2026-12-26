@@ -68,7 +68,7 @@ var otherNames = map[string][]string{
 	"glob": {"files", "pattern"}, "include": {"files"}, "regex": {"pattern"}, "is_regex": {"pattern"},
 	"cmd": {"command"}, "command": {"action"}, "run_in_background": {"background"},
 	"uri": {"url", "address"}, "link": {"url", "address"}, "url": {"address"},
-	"todos": {"items"}, "shell_id": {"id"}, "bash_id": {"id"}, "start_line": {"offset"},
+	"shell_id": {"id"}, "bash_id": {"id"}, "start_line": {"offset"},
 }
 
 type declared struct {

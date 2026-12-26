@@ -157,7 +157,6 @@ func (p *Project) Tools() []agent.Tool {
 		p.webSearchTool(),
 		p.webFetchTool(),
 		p.askOwnerTool(),
-		p.todoListTool(),
 		p.batchReadTool(),
 		p.gitTool(),
 		agent.Tool(p.freshStartTool()),

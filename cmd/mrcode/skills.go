@@ -160,7 +160,7 @@ var otherNames = []struct {
 	{regexp.MustCompile(`\bWebFetch\b`), "WebFetch is web_fetch"},
 	{regexp.MustCompile(`\bWebSearch\b`), "WebSearch is web_search"},
 	{regexp.MustCompile(`\bAskUserQuestion\b`), "AskUserQuestion is ask_owner (a Coder tells Main instead)"},
-	{regexp.MustCompile(`\bTodo(Write|Read)\b`), "TodoWrite is todo_list"},
+	{regexp.MustCompile(`\bTodo(Write|Read)\b`), "there is no TodoWrite: the plan's tasks are the list"},
 	{regexp.MustCompile(`\b(Task|Agent) tool\b|\bsub-?agents?\b`), "a subagent is consult_specialist, or the Coder"},
 	{regexp.MustCompile(`\bSkill tool\b|\bToolSearch\b`), "the Skill tool and ToolSearch are use_skill"},
 	{regexp.MustCompile(`\bmcp__\w`), "mcp__server__tool is mcp_server_tool"},

@@ -1,6 +1,6 @@
 ---
 name: about-mr-code
-description: Everything about yourself, Mr. Code - how you work, what you can and cannot do, your commands, settings, permissions, phone link, team, models, plugins, skills, servers, files and limits. Look here before you answer a question about Mr. Code or say that something is not possible.
+description: Everything about yourself. Look here before you answer about Mr. Code or say that something is not possible - how you work, commands, settings, permissions, phone link, team, models, plugins, skills, servers, files, limits.
 ---
 # About Mr. Code
 

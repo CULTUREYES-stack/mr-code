@@ -101,13 +101,20 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	var ending *bgLane
 	endNote := ""
 	users, usersFor := "", ""
-	justRan := "" // the task whose check the same note already reports
+	// justRan is the task whose check the next note already reports; ranAt is
+	// how long the conversation was then.
+	justRan, ranAt := "", 0
 	heard := newOwnerHeard()
 	dataRead := false
 	work.Part = func() string { return task.ID }
 	work.Progress = func(ctx context.Context, messages []provider.Message) (string, bool, error) {
 		if !work.Drive {
 			return "", false, nil
+		}
+		if ranAt == 0 {
+			ranAt = len(messages)
+		} else if ranAt != len(messages) {
+			justRan = ""
 		}
 		if len(plan.Tasks) == 0 {
 			return "", true, errors.New("the locked plan has no tasks; add tasks with acceptance checks and lock the revised plan")
@@ -173,7 +180,6 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if run, why := m.lastFailure(plan.ID, task); why != "" && run.Status != reopenedStatus && justRan != task.ID {
 				report += "Its last check did not prove it. It said: " + why + "\n"
 			}
-			justRan = ""
 			if reopened {
 				report += "This task passed before and broke. Its upstream and downstream tasks' files may be changed to fix it.\n"
 			}
@@ -498,7 +504,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if last, ran, _ := m.lastCheck(plan.ID, task.ID); ran && last.Status == unprovenStatus {
 				verdict = "it does not prove the task yet"
 			}
-			justRan = task.ID
+			justRan, ranAt = task.ID, 0
 			return fmt.Sprintf("Mr. Code ran task %s's check: %s.\n%s", task.ID, verdict, tail(output, checkOutputKB<<10)), nil
 		})
 		if !ended {
@@ -1234,12 +1240,19 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 			return ""
 		}
 	}
+	leftOut, live := "", ""
+	if len(m.judgeModels) > 0 {
+		leftOut = " the advisors' tests leave out"
+	}
+	if m.beginText("design.md") != "" {
+		live = ", through the design's live test as a user"
+	}
 	return note + "\n\nTry to break it (try_to_break)" +
-		"\n- One try for each requirement the advisors' tests leave out, and for each way it can be wrong that no check covers: what must never happen, wrong or empty input, the second use." +
+		"\n- One try for each requirement" + leftOut + ", and for each way it can be wrong that no check covers: what must never happen, wrong or empty input, the second use." +
 		"\n- What must never appear or leave: a new example, through the real build, in everything that ships." +
 		"\n- The plan closes when tries were made on these files and every one held." +
 		"\n\nSee it as the owner will" +
-		"\n- Live, the way a person gets it, through the design's live test as a user. Screens: look_at_app, at the size they use." +
+		"\n- Live, the way a person gets it" + live + ". Screens: look_at_app, at the size they use." +
 		"\n\nMissing, broken or different from the owner's words or the approved plan" +
 		"\n- One plan fixes all of it (propose_plan), each task with its check. It is fixed, not only reported." +
 		"\n- What would stop, mislead or cost someone, or keep it from being published, belongs in it too. Say which tasks go beyond the approved plan." +

@@ -164,7 +164,7 @@ func (m *model) taskBrief(plan spec.Spec, board taskBoard, task spec.Task) strin
 		if !slices.Contains(task.Needs, row.ID) {
 			continue
 		}
-		fmt.Fprintf(&b, "Task %s (%s) before it is %s", row.ID, row.Name, row.State)
+		fmt.Fprintf(&b, "It builds on task %s (%s), which is %s", row.ID, row.Name, row.State)
 		if made := m.madeFiles(plan.ID, row.ID); len(made) > 0 {
 			b.WriteString(": " + strings.Join(made[:min(len(made), 20)], ", "))
 			if len(made) > 20 {

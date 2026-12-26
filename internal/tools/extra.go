@@ -354,32 +354,6 @@ func (p *Project) askOwnerTool() agent.Tool {
 	}
 }
 
-// TodoText is a task list as the tool answers and /todo shows it.
-func TodoText(items []string) string {
-	var out strings.Builder
-	for i, item := range items {
-		fmt.Fprintf(&out, "- [ ] %d. %s\n", i+1, item)
-	}
-	return out.String()
-}
-
-func (p *Project) todoListTool() agent.Tool {
-	return agent.ToolFunc{
-		ToolSpec: provider.ToolSpec{
-			Name:        "todo_list",
-			Description: "Save a task list for the current session",
-			Parameters:  obj(map[string]any{"items": map[string]any{"type": "array", "items": strSchema()}}),
-		},
-		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
-			var a struct{ Items []string }
-			if err := json.Unmarshal(args, &a); err != nil {
-				return agent.ToolResult{}, err
-			}
-			return agent.ToolResult{Content: TodoText(a.Items)}, nil
-		},
-	}
-}
-
 func (p *Project) batchReadTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
@@ -867,7 +841,7 @@ func (p *Project) freshStartTool() agent.ToolFunc {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "fresh_start",
-			Description: "Request a fresh context. The owner will be asked to confirm. Current session is preserved.",
+			Description: "Ask for a fresh context when this one is too full. The owner sees your note and decides with /fresh.",
 			Parameters:  obj(map[string]any{"note": strSchema()}),
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
@@ -875,7 +849,7 @@ func (p *Project) freshStartTool() agent.ToolFunc {
 			if err := json.Unmarshal(args, &a); err != nil {
 				return agent.ToolResult{}, err
 			}
-			return agent.ToolResult{Content: "FRESH_START:" + a.Note}, nil
+			return agent.ToolResult{Content: "The owner sees your note. The work goes on here until they decide."}, nil
 		},
 	}
 }

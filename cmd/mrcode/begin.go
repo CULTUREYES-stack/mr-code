@@ -459,7 +459,7 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 	if card.Kind == "design" && m.projectKind() == "" {
 		m.specReview = false
 		m.addBlock("notice", beginParts[card.Kind].title, "This design is not approved because no project kind is recorded. Mr. Code will fix it.")
-		return m.goOn("The owner tried to approve the design, and it was refused: no project kind is recorded, so nobody knows whether screens are needed. Record the kind from the facts with set_project_kind, then send the design again with propose_design.")
+		return m.goOn("The owner said yes to the design, and it could not be approved: no project kind is recorded (set_project_kind). With the kind, the design goes to them again (propose_design).")
 	}
 	if err := m.beginFault(beginParts[card.Kind], string(card.blueprint)); err != nil {
 		m.specReview = false
@@ -505,7 +505,7 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 		}
 	}
 	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
-	said, next := "Saved. It stays with every step from here. Next: the map and design, with you.", "The owner approved the study. Now the map and design: begin with what you need from them for it."
+	said, next := "Saved. It stays with every step from here. Next: the map and design, with you.", "The owner approved the study. The map and design comes next, with them."
 	switch {
 	case straight:
 		if err := m.skipBegin("The owner chose to go straight to the plan after the study."); err != nil {
@@ -513,7 +513,7 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 		}
 		said, next = "Saved. It stays with every step from here. Next: the plan.", "The owner approved the study and wants the plan now, without a separate design. Ask only what would change the plan, then send it with propose_plan."
 	case card.Kind == "design":
-		said, next = "Saved. It stays with every step from here. Next: the plan.", "The owner approved the map and design. Now write the plan that builds all of it and send it with propose_plan."+namesToPlan(string(card.blueprint))
+		said, next = "Saved. It stays with every step from here. Next: the plan.", "The owner approved the map and design. The plan that builds all of it comes next (propose_plan)."+namesToPlan(string(card.blueprint))
 	}
 	m.addBlock("notice", beginParts[card.Kind].title+" approved", said)
 	return m.goOn(next + was)

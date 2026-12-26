@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -68,7 +69,9 @@ func (m *model) projectLine() string {
 		parts = append(parts, kind)
 	}
 	for _, fact := range readProjectFacts(m.root) {
-		parts = append(parts, fact.What)
+		if slices.Contains(factOrder, fact.What) {
+			parts = append(parts, fact.What)
+		}
 	}
 	if len(parts) == 0 {
 		return ""

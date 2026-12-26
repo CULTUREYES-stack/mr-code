@@ -1,6 +1,6 @@
 ---
 name: app-design
-description: Design the look and feel of an app or website - frontend, UI and UX, visual design system, brand and logo, colors, typography, navigation, layout, Arabic and right-to-left, motion. Use when building or changing screens, and when the owner says it looks plain, generic, old or ugly, or asks to make it beautiful, modern or professional.
+description: The look and feel of an app or website. Use when building or changing screens, or when the owner says it looks plain, old or ugly, or wants it beautiful, modern or professional - frontend, UI and UX, visual design system, brand and logo, colors, typography, navigation, layout, Arabic and right-to-left, motion.
 ---
 # App design
 

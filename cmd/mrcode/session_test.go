@@ -487,24 +487,12 @@ func TestHeKnowsWhereToLook(t *testing.T) {
 	}
 }
 
-// Another chat's task list, reply figure and refusals are not carried over.
+// Another chat's reply figure and refusals are not carried over.
 func TestAnotherChatCarriesNothingOver(t *testing.T) {
 	m := testModel()
 	m.stateDir = t.TempDir()
-	m.messages = []provider.Message{{Role: "assistant", ToolCalls: []provider.ToolCall{{ID: "t", Name: "todo_list", Arguments: json.RawMessage(`{"items":["sweep the floor"]}`)}}}}
 	m.lastCachedPromptTokens, m.buildKeysNo, m.strayTold = 9, "make release", []string{"a"}
-	list := func() string {
-		m.blocks = nil
-		m.handleTodo()
-		return m.blocks[len(m.blocks)-1].body
-	}
-	if got := list(); !strings.Contains(got, "- [ ] 1. sweep the floor") {
-		t.Fatalf("this chat's list: %s", got)
-	}
 	m.runCommand("/clear")
-	if got := list(); strings.Contains(got, "sweep") {
-		t.Fatalf("the old list is shown: %s", got)
-	}
 	if m.lastCachedPromptTokens != 0 || m.buildKeysNo != "" || m.strayTold != nil {
 		t.Fatalf("carried over: %d %q %q", m.lastCachedPromptTokens, m.buildKeysNo, m.strayTold)
 	}
