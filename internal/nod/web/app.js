@@ -49,6 +49,7 @@
   var composerSend = $('composer-send');
   var commandList = $('command-list');
   var pictureBtn = $('composer-picture');
+  var micBtn = $('composer-mic');
   var pictureInput = $('picture-input');
   var pictureChip = $('picture-chip');
 
@@ -103,6 +104,8 @@
     notSent: 'Not sent. Check your connection and tap again.',
     closedThere: 'This closed in your terminal.',
     nothingMatches: 'Nothing matches.',
+    micFailed: 'The mic could not start here. The mic on your keyboard works in this box too.',
+    listening: 'Listening… tap the mic to stop',
     pictureTooBig: 'That picture is too big to send.',
     show: 'Show',
     defaultWord: 'default',
@@ -599,9 +602,11 @@
 
     var canType = state.wsOpen && !lost && !!currentSession();
     composerInput.disabled = !canType;
-    composerInput.placeholder = lost ? COPY.reconnecting : (choosing(snap) ? COPY.choose : COPY.composer);
+    composerInput.placeholder = lost ? COPY.reconnecting : (listening ? COPY.listening : choosing(snap) ? COPY.choose : COPY.composer);
     composerSend.disabled = !canType || (composerInput.value.trim().length === 0 && !picture);
     pictureBtn.disabled = !canType;
+    micBtn.disabled = !canType;
+    if (!canType) stopMic();
 
     busyHelper.hidden = !(snap && snap.busy && canType);
     busyHelper.textContent = COPY.busyHelper;
@@ -1012,6 +1017,60 @@
     });
   }
 
+  // The phone's own speech service writes what is said into the box; nothing is
+  // sent until Send is tapped.
+  var Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var listening = null;
+  micBtn.hidden = !Speech;
+
+  function micShows(on) {
+    micBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    refreshSessionUI();
+  }
+
+  function stopMic() {
+    if (!listening) return;
+    var was = listening;
+    listening = null;
+    was.stop();
+    micShows(false);
+  }
+
+  function startMic() {
+    var hear = new Speech();
+    var before = composerInput.value.replace(/\s+$/, '');
+    hear.lang = navigator.language || 'en-US';
+    hear.continuous = true;
+    hear.interimResults = true;
+    hear.onresult = function (e) {
+      if (listening !== hear) return;
+      var said = '';
+      for (var i = 0; i < e.results.length; i++) said += e.results[i][0].transcript;
+      composerInput.value = before + (before && said ? ' ' : '') + said.replace(/^\s+/, '');
+      autoGrow();
+      refreshSessionUI();
+    };
+    hear.onerror = function (e) {
+      if (e.error === 'no-speech' || e.error === 'aborted') return;
+      state.localNotes = state.localNotes.filter(function (n) { return n.key !== 'mic'; });
+      state.localNotes.push({ key: 'mic', text: COPY.micFailed });
+    };
+    hear.onend = function () {
+      if (listening !== hear) return;
+      listening = null;
+      micShows(false);
+    };
+    listening = hear;
+    try { hear.start(); } catch (e) { hear.onerror(e); listening = null; }
+    micShows(!!listening);
+  }
+
+  micBtn.addEventListener('click', function () {
+    if (listening) stopMic(); else startMic();
+  });
+  // Typing takes the box back from the mic.
+  composerInput.addEventListener('input', stopMic);
+
   composerSend.addEventListener('click', function () { sendMessage(); });
 
   // The "New message ↓" pill sits above the composer while the reader is
@@ -1048,6 +1107,7 @@
     var text = composerInput.value.trim();
     var pic = picture;
     if ((!text && !pic) || composerInput.disabled) return;
+    stopMic();
     picture = null;
     pictureChip.hidden = true;
     commandList.hidden = true;

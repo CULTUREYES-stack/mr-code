@@ -91,8 +91,8 @@ func pathFault(path string) string {
 
 // planHints names what looks forgotten in a plan. They are only hints: the
 // model knows why a file is named.
-func (m *model) planHints(plan spec.Spec) string {
-	var hints []string
+func (m *model) planHints(plan spec.Spec, body string) string {
+	hints := m.unlistedData(plan, body)
 	made := func(path string) bool {
 		return slices.ContainsFunc(plan.Tasks, func(t spec.Task) bool { return t.AllowsPath(path) })
 	}
@@ -134,6 +134,44 @@ func (m *model) planHints(plan spec.Spec) string {
 	return "\nLook again at these, and send the plan once more if one is a mistake:\n- " + strings.Join(hints, "\n- ")
 }
 
+// dataNames finds the names of files that hold data, not work.
+var dataNames = regexp.MustCompile(`(?i)[\w./-]*\w\.(?:csv|tsv|jsonl?|parquet|feather|arrow|xlsx?|sqlite3?|db|npy|npz|h5|hdf5|pkl|pt|safetensors)\b`)
+
+// unlistedData names the data files a plan's commands read, themselves or in
+// a script of the project they start, that "Approved data" leaves out.
+func (m *model) unlistedData(plan spec.Spec, body string) []string {
+	b := spec.ReadBlueprint(body)
+	if kind := observedKinds[m.projectKind()]; !b.SaysData && kind != "measure" && kind != "either" {
+		return nil
+	}
+	var hints, seen []string
+	made := func(path string) bool {
+		return slices.ContainsFunc(plan.Tasks, func(t spec.Task) bool { return t.AllowsPath(path) })
+	}
+	for _, task := range plan.Tasks {
+		text := task.Check + "\n" + task.Runs + "\n" + task.Measure
+		for _, word := range strings.Fields(text) {
+			script := filepath.Join(m.root, filepath.FromSlash(strings.Trim(word, "\"'`;")))
+			if info, err := os.Stat(script); err == nil && info.Mode().IsRegular() && info.Size() < 256<<10 && !dataNames.MatchString(script) && inside(m.root, script) {
+				if data, err := os.ReadFile(script); err == nil {
+					text += "\n" + string(data)
+				}
+			}
+		}
+		for _, path := range dataNames.FindAllString(text, -1) {
+			path = pathpkg.Clean(path)
+			info, err := os.Stat(filepath.Join(m.root, filepath.FromSlash(path)))
+			if err != nil || !info.Mode().IsRegular() || !inside(m.root, filepath.Join(m.root, filepath.FromSlash(path))) || made(path) || slices.Contains(seen, path) || tools.ProtectedName(path) ||
+				buildNames[strings.ToLower(filepath.Base(path))] != "" || tools.NamedBy(b.Data, path) {
+				continue
+			}
+			seen = append(seen, path)
+			hints = append(hints, fmt.Sprintf("task %s reads %s, which Approved data does not name: a change in it would not be noticed", task.ID, path))
+		}
+	}
+	return hints
+}
+
 // namedFiles are the words in a text that read as a file in a folder.
 func namedFiles(text string) []string {
 	var files []string
@@ -170,6 +208,12 @@ func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task,
 	}
 	names := strings.Join(files, ", ")
 	detail := "Path: " + names + "\nTask " + task.ID + " (" + task.Name + ") does not list this in the approved plan. A yes adds it to the task." + strings.Join(why, "")
+	looking, stop := context.WithTimeout(ctx, usersWait)
+	reach, _, _ := strings.Cut(strings.TrimSpace(m.usersOf(looking, spec.Task{Touches: files})), "\nEach of them")
+	stop()
+	if reach != "" {
+		detail += "\n" + reach
+	}
 	if m.headless && m.decide(scopeAction, detail) != "allow" {
 		return false, nil
 	}
@@ -259,6 +303,14 @@ func (m *model) carryProof(old, plan spec.Spec, fallen map[string]string) {
 	if notes, err := os.ReadFile(filepath.Join(m.stateDir, "jobs", old.ID, "notes")); err == nil {
 		_ = writeState(filepath.Join(m.stateDir, "jobs", plan.ID, "notes"), notes, false)
 	}
+	// What the owner already answered, about a limit or an advisor's point, is
+	// not asked again.
+	for _, name := range []string{"weighed", "decided"} {
+		if said, err := os.ReadFile(filepath.Join(m.stateDir, "jobs", old.ID, name)); err == nil {
+			_ = writeState(filepath.Join(m.stateDir, "jobs", plan.ID, name), said, false)
+		}
+	}
+	m.learnedMoves(old.ID, plan.ID)
 }
 
 // staysFinished reports a finished task the new plan asks no more work of:

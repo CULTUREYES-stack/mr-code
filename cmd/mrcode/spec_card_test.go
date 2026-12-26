@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"github.com/charmbracelet/x/ansi"
 	"os"
 	"path/filepath"
@@ -341,5 +342,19 @@ func TestAClosedPlanCardStaysClosed(t *testing.T) {
 				t.Fatal("a changed plan did not open")
 			}
 		})
+	}
+}
+
+// Every card that waits for a yes says who works on it, and says it when
+// nobody but Main read it.
+func TestEveryCardNamesTheTeamAndWhoReadIt(t *testing.T) {
+	m, _ := workerModel(t, oneNote)
+	m.height = 80
+	m.adviseOnce(context.Background(), "study", "x")
+	for _, kind := range []string{"study", "design", ""} {
+		card := specCard{Kind: kind, blueprint: []byte("# X\n"), Unread: m.beginText("unread.study")}
+		if view := strings.Join(m.specCardView(card, 96), "\n"); !strings.Contains(view, "The team") || !strings.Contains(view, "no advisor is set") {
+			t.Errorf("%q card:\n%s", kind, view)
+		}
 	}
 }

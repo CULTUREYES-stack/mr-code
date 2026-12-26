@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -145,6 +146,11 @@ func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChan
 			study("Too large to read for who uses this: " + someOf(found.Unread) + ".")
 		}
 	}
+	for _, f := range changed {
+		if what := buildNames[strings.ToLower(filepath.Base(f))]; what != "" {
+			study(f + " names what the whole project stands on, so everything built from it can change.")
+		}
+	}
 	// The model's own answers, marked as its own.
 	if said.Unknown == nil {
 		study("Mr. Code did not say what is still unknown.")
@@ -262,17 +268,20 @@ func (m *model) usersOf(ctx context.Context, task spec.Task) string {
 	return ""
 }
 
+// namesUser reports whether a text names a file that uses what changes.
+func namesUser(judged changeSize, text string) bool {
+	return slices.ContainsFunc(judged.Uses, func(file string) bool { return strings.Contains(text, file) })
+}
+
 // usersFault holds a plan that changes what others use to saying what they
-// keep getting: in what must stay the same, or in a condition that names one.
+// keep getting: in a condition that names one, or under what is left out.
 func usersFault(b spec.Blueprint, judged changeSize) string {
 	if len(judged.Uses) == 0 {
 		return ""
 	}
-	names := func(text string) bool {
-		return slices.ContainsFunc(judged.Uses, func(file string) bool { return strings.Contains(text, file) })
-	}
+	names := func(text string) bool { return namesUser(judged, text) }
 	for _, c := range b.Conditions() {
-		if c.ID[0] == 'K' || names(c.Text+" "+c.Because) {
+		if names(c.Text + " " + c.Because) {
 			return ""
 		}
 	}
@@ -333,7 +342,11 @@ func (m *model) judgeChangeTool() agent.Tool {
 			if err := errors.Join(m.keepJudged(judged), m.awaitOwner(args.Files)); err != nil {
 				return agent.ToolResult{Content: "Not saved: " + err.Error(), IsError: true}, nil
 			}
-			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + judged.Reach + kindFirst(m.projectKind()) + m.needsNow() + m.studyMethod() + "\n" + m.knowHow(args.KnowHow) + m.learnedFor(args.Files, true) + "Judge it again when these facts change."}, nil
+			near := ""
+			if judged.Makes && m.project != nil {
+				near = m.project.Closest(ctx, args.KnowHow+" "+strings.Join(args.Files, " "))
+			}
+			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + judged.Reach + near + kindFirst(m.projectKind()) + m.needsNow() + m.studyMethod() + "\n" + m.knowHow(args.KnowHow) + m.learnedFor(args.Files, true)}, nil
 		},
 	}
 }

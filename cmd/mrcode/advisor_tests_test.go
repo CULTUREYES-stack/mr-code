@@ -296,7 +296,7 @@ func TestTheirAnswerComesBeforeTheDesignIsRead(t *testing.T) {
 			continue
 		}
 		args, _ := json.Marshal(map[string]string{"text": sampleDesign})
-		first, err := tool.Call(ctx, args)
+		first, err := readBeside(t, m, tool, ctx, args)
 		if err != nil || saved != "" || !strings.Contains(first.Content, "about the "+ownView) || !strings.Contains(first.Content, "about the design") {
 			t.Fatalf("saved %q, %+v %v", saved, first, err)
 		}

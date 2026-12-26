@@ -120,7 +120,8 @@ func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.input.SetValue("/lock DESIGN.md")
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_, judge := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(judge())
 	if !m.planReviewOpen() {
 		t.Fatalf("a plan from files should open the plan card: %s", m.transcript)
 	}

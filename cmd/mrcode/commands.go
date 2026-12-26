@@ -1321,7 +1321,7 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 					err = writeState(m.sessionPath+".draft.md", []byte(draft), false)
 				}
 				if err == nil {
-					return m.runTaskCommand("plan", "/plan review")
+					return m, m.judgePlanFile(draft)
 				}
 			}
 		}

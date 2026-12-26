@@ -508,6 +508,9 @@ func (m *model) teamMethod() string {
 	return "\n\nWhat this team has shown\n- " + strings.Join(lines, "\n- ") + "\n- The requirements and the checks stay exactly the same."
 }
 
+// smallRoom is the room, in tokens, under which a few whole files fill a model.
+const smallRoom = 64000
+
 // teamWay is one way the work is fitted to the team: what Main is told, and
 // the same for the owner's card.
 type teamWay struct{ told, shown string }
@@ -516,6 +519,12 @@ func (m *model) teamWays() (ways []teamWay) {
 	main := m.capabilityOf("Main", m.modelName)
 	if main.seen.losesSteps() {
 		ways = append(ways, teamWay{"Some of your own steps were lost lately: send one whole tool call at a time.", "Main sends one tool call at a time: it lost steps lately."})
+	}
+	if len(main.says.Inputs) > 0 && !slices.Contains(main.says.Inputs, "image") {
+		ways = append(ways, teamWay{"You take no pictures: read what a screen shows as text, and ask the owner what only a look can tell.", "Main takes no pictures: it reads what a screen shows as text."})
+	}
+	if main.says.Context > 0 && main.says.Context < smallRoom {
+		ways = append(ways, teamWay{"You hold little at once: read the part of a file you need, not the whole.", "Main reads files in parts: it holds little at once."})
 	}
 	coder := m.builder()
 	if coder.struggles() {

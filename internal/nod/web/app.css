@@ -736,6 +736,8 @@ button:disabled { cursor: not-allowed; }
 
 .composer__input:disabled { opacity: 0.55; }
 
+#composer-mic[aria-pressed="true"] { background: #8531FC; color: #FFFFFF; }
+
 .send-btn {
   flex: 0 0 auto;
   width: 48px;

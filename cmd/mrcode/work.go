@@ -13,6 +13,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -115,6 +116,10 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 	}
 }
 
+// asReadField sends again what the advisors read, with not a word changed, so
+// a long piece is not written twice.
+const asReadField = `"as_read":{"type":"boolean","description":"In place of the text: what the advisors just read, unchanged"}`
+
 // proposePlanTool is how the model hands the owner a plan: explicitly, never
 // read out of an ordinary reply. A plan that cannot be followed comes back to
 // the model with the reason; a good one is saved for the owner's card.
@@ -123,7 +128,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 		ToolSpec: provider.ToolSpec{
 			Name:        "propose_plan",
 			Description: "Send the whole plan, new or revised, for the owner's yes.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"plan":{"type":"string","description":"The whole plan, in the plan format"},"why":{"type":"string","description":"For a changed plan: at most two plain lines for the owner, why, and what is different for them"},"straight":{"type":"string","description":"Only without an approved study and design: one plain line, which it is: a small change to something that exists, or the owner told you to go straight to the plan"},` + saidFields + `},"required":["plan","unknown","can_undo","undo"]}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"plan":{"type":"string","description":"The whole plan, in the plan format"},` + asReadField + `,"why":{"type":"string","description":"For a changed plan: at most two plain lines for the owner, why, and what is different for them"},"straight":{"type":"string","description":"Only without an approved study and design: one plain line, which it is: a small change to something that exists, or the owner told you to go straight to the plan"},` + saidFields + `},"required":["unknown","can_undo","undo"]}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			if m.launch {
@@ -131,10 +136,17 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			}
 			var args struct {
 				Plan, Why, Straight string
+				AsRead              bool `json:"as_read"`
 				saidOfChange
 			}
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return agent.ToolResult{Content: "Send the plan as {\"plan\": \"...\", \"unknown\": [], \"can_undo\": true, \"undo\": \"...\"}.", IsError: true}, nil
+			}
+			if args.AsRead && strings.TrimSpace(args.Plan) == "" {
+				args.Plan = m.beginText("read.plan")
+			}
+			if strings.TrimSpace(args.Plan) == "" {
+				return agent.ToolResult{Content: "The plan was not saved: it is empty.", IsError: true}, nil
 			}
 			unsaved := func(why string) (agent.ToolResult, error) {
 				return agent.ToolResult{Content: "The plan was not saved: " + why, IsError: true}, nil
@@ -192,8 +204,8 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				m.forgetAdvised("plan")
 				m.markAdvised("plan-changed")
 			}
-			if said := m.adviseOnce(ctx, "plan", body); said != "" {
-				return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read it first:\n" + said + "\n\n- Check what they say, then send the whole plan again with propose_plan.\n- Advice you leave out goes under \"Not in this plan\", with why.\n- It shows two of the owner's wishes that cannot both hold: ask them first.", NotRun: true}, nil
+			if result, waits := m.advisorsFirst(ctx, "plan", body, "- What they say is advice: check it, and you decide.\n- propose_plan sends it again: corrected, or as_read.\n- Advice you leave out goes under \"Not in this plan\", with why."); waits {
+				return result, nil
 			}
 			if err := writeState(m.sessionPath+".draft.md", []byte(body), false); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
@@ -209,15 +221,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
-			dataLines, err := m.showData(ctx, body, old.ID, data)
-			if err != nil {
-				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
-			}
-			change, err := json.Marshal(judged)
-			if err == nil {
-				err = errors.Join(writeState(m.sizePath(), []byte(judged.card()+dataLines), false), writeState(m.planChangePath(), change, false))
-			}
-			if err != nil {
+			if err := m.showJudged(ctx, body, old.ID, judged, data); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
 			if err := writeState(m.whyPath(), []byte(strings.TrimSpace(args.Why)), false); err != nil {
@@ -225,12 +229,44 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			}
 			m.forgetAdvised("plan-changed")
 			proposed(tasks)
-			hints := m.planHints(spec.Parse(body))
+			hints := m.planHints(spec.Parse(body), body)
 			if revising {
 				return agent.ToolResult{Content: fmt.Sprintf("Revised plan saved with %s (%s). Its card opens for the owner, with your reason.\nSay what changed in two or three plain sentences; in the work, begin with NEEDS_OWNER:", tasksWord(tasks), m.planChanges(old, spec.Parse(body))) + planDetails(old, spec.Parse(body)) + hints}, nil
 			}
 			return agent.ToolResult{Content: fmt.Sprintf("Plan saved with %s. Its card waits for the owner; the work starts at their yes.\nEnd your reply now with two or three plain sentences: what it does.", tasksWord(tasks)) + hints}, nil
 		},
+	}
+}
+
+// showJudged records what the plan's card shows beside it: how large the change
+// is, who uses it, and the data as it is now.
+func (m *model) showJudged(ctx context.Context, body, oldPlan string, judged changeSize, data map[string]tools.Input) error {
+	dataLines, err := m.showData(ctx, body, oldPlan, data)
+	if err != nil {
+		return err
+	}
+	change, err := json.Marshal(judged)
+	if err != nil {
+		return err
+	}
+	return errors.Join(writeState(m.sizePath(), []byte(judged.card()+dataLines), false), writeState(m.planChangePath(), change, false))
+}
+
+// planFileMsg is a plan the owner wrote by hand, judged for its card.
+type planFileMsg struct {
+	about string
+	err   error
+}
+
+// judgePlanFile judges the owner's own plan as a drafted one is. What it finds
+// stands on the card and stops nothing: they wrote it.
+func (m *model) judgePlanFile(body string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, plan := context.Background(), spec.Parse(body)
+		judged := m.judgeChange(ctx, planAreas(plan), saidOfChange{})
+		data, why, err := m.dataFault(ctx, body, plan, judged)
+		_, old, _, _ := m.openPlan()
+		return planFileMsg{why, errors.Join(err, m.showJudged(ctx, body, old.ID, judged, data))}
 	}
 }
 

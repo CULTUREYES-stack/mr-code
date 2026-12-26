@@ -29,6 +29,9 @@ type learnedFact struct {
 	Other int      `json:"other,omitempty"` // how many files outside the task changed too
 	Owner string   `json:"owner,omitempty"`
 	Card  string   `json:"card,omitempty"`
+	// Plan is the open plan it was seen in. It is empty once that plan was
+	// proven whole: until then only that plan's own work hears it.
+	Plan string `json:"plan,omitempty"`
 }
 
 // failedCheck is a check as it failed, with the files it failed on.
@@ -54,7 +57,36 @@ func (m *model) failedPath(task spec.Task) string {
 	return filepath.Join(m.stateDir, "failed", fmt.Sprintf("%x.json", sha256.Sum256([]byte(key))))
 }
 
+// learnedFacts leaves out what a plan showed that never was proven whole.
 func (m *model) learnedFacts() []learnedFact {
+	open := m.readSpec().ID
+	return slices.DeleteFunc(m.learnedAll(), func(fact learnedFact) bool { return fact.Plan != "" && fact.Plan != open })
+}
+
+// learnedMoves hands what one plan showed to the plan that goes on from it, or
+// with "" to every later work.
+func (m *model) learnedMoves(from, to string) {
+	learnedMu.Lock()
+	defer learnedMu.Unlock()
+	all, moved := m.learnedAll(), false
+	for i := range all {
+		if from != "" && all[i].Plan == from {
+			all[i].Plan, moved = to, true
+		}
+	}
+	if !moved {
+		return
+	}
+	data, err := json.Marshal(all)
+	if err == nil {
+		err = writeState(m.learnedPath(), data, false)
+	}
+	if err != nil {
+		logEvent("learned", "not saved", err)
+	}
+}
+
+func (m *model) learnedAll() []learnedFact {
 	var all []learnedFact
 	if data, err := os.ReadFile(m.learnedPath()); err != nil || json.Unmarshal(data, &all) != nil {
 		return nil
@@ -63,7 +95,7 @@ func (m *model) learnedFacts() []learnedFact {
 }
 
 func (m *model) keepLearned(fact learnedFact) error {
-	all := slices.DeleteFunc(m.learnedFacts(), func(old learnedFact) bool {
+	all := slices.DeleteFunc(m.learnedAll(), func(old learnedFact) bool {
 		return old.Check == fact.Check && old.Said == fact.Said && old.Owner == fact.Owner && slices.Equal(old.Files, fact.Files)
 	})
 	fact.At = time.Now().UTC().Format(time.RFC3339)
@@ -114,7 +146,7 @@ func (m *model) learnFrom(run provider.Execution) {
 		if len(files) == 0 {
 			return // It passed with none of the task's files changed: nothing shows why.
 		}
-		fact := learnedFact{Check: strings.TrimSpace(run.Command), Said: was.Said, Files: files, Other: len(changed) - len(files)}
+		fact := learnedFact{Check: strings.TrimSpace(run.Command), Said: was.Said, Files: files, Other: len(changed) - len(files), Plan: plan.ID}
 		if err := m.keepLearned(fact); err != nil {
 			logEvent("learned", "not saved", err)
 			return

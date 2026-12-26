@@ -191,3 +191,28 @@ func TestTasksThatShareACheckAreKeptApart(t *testing.T) {
 		t.Errorf("the next task's brief: %s", brief)
 	}
 }
+
+// What a plan showed is for later work only once the plan was proven whole.
+func TestWhatAPlanShowedWaitsForItsProof(t *testing.T) {
+	m, _ := workerModel(t, oneNote)
+	open := m.readSpec().ID
+	keep := func() {
+		if err := m.keepLearned(learnedFact{Check: "c", Files: []string{"a.txt"}, Plan: open}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep()
+	if len(m.learnedFacts()) != 1 {
+		t.Fatal("its own plan does not hear it")
+	}
+	if err := m.closePlan("closed by the owner"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.learnedFacts(); len(got) != 0 {
+		t.Fatalf("an unproven plan taught %+v", got)
+	}
+	m.learnedMoves(open, "")
+	if len(m.learnedFacts()) != 1 {
+		t.Fatal("a proven plan taught nothing")
+	}
+}

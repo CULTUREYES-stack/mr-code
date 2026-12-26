@@ -94,6 +94,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			talkTools = append(talkTools, m.reviewTools.Lookup(spec.Name))
 		}
 	}
+	var teamSession func() string
 	mainTools := slices.Clone(talkTools)
 	if m.coderModel == "" && work.Tools != nil {
 		mainTools = mainTools[:0]
@@ -121,7 +122,20 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 		}
 	}
+	if name := work.SessionID; name != nil {
+		// A new chat is named as Main saves it, while the team reads beside it:
+		// Main alone asks for the name, and the others take the last one.
+		var named atomic.Value
+		named.Store(name())
+		work.SessionID = func() string {
+			id := name()
+			named.Store(id)
+			return id
+		}
+		teamSession = func() string { return named.Load().(string) }
+	}
 	role := *work
+	role.SessionID = teamSession
 	// How a plan is written and revised is Main's alone.
 	role.Instructions = forTheTeam.Replace(strings.Replace(role.Instructions, m.planShape(), "", 1))
 	// The verifier holds the original tools and callbacks from the shared driver.
@@ -131,7 +145,13 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	var mainCommand func(json.RawMessage) func(context.Context) (agent.ToolResult, error)
 	var fatal error
 	handoffs := 0
-	consultations := 0
+	var consultations atomic.Int64
+	// What the owner said last, also read by advisors at work beside this turn.
+	var said atomic.Value
+	said.Store(text)
+	// The questions the advisors have, so none is read twice on the same files.
+	var askedMu sync.Mutex
+	asked := map[string]*bgLane{}
 	delegating := false
 	work.Instructions += "\n\nThe team\n- You are Main. You lead, you see the whole, and you decide."
 	switch {
@@ -275,32 +295,27 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				question += "\n\nBackground, the plan's board now:\n" + board.Summary() + "\n" + board.brief()
 			}
 			question += "\n\n" + askedLine + args.Question
-			consultations++
 			// The advisors work in a lane: Main stays free while they read, and
 			// the owner's words reach Main while they do.
-			prefix := fmt.Sprintf("specialist-%d-", consultations)
-			l := m.openLane(context.WithoutCancel(ctx), label, "", true, func(ctx context.Context) (agent.ToolResult, error) {
+			prefix := fmt.Sprintf("specialist-%d-", consultations.Add(1))
+			same := strings.Join(append(ids, strings.TrimSpace(args.Question), m.project.Workspace(ctx)), "\x00")
+			askedMu.Lock()
+			l := asked[same]
+			if l != nil {
+				askedMu.Unlock()
+				return m.readingOf(ctx, l, role.Steer, "The "+label+" is still reading it."), nil
+			}
+			l = m.openLane(context.WithoutCancel(ctx), label, "", false, func(ctx context.Context) (agent.ToolResult, error) {
 				reading := m.consult(ctx, &role, label, ids, question, prefix, false, nil, emitRole)
 				return agent.ToolResult{Content: reading.Said}, nil
 			})
-			// Beside a Coder at work they read while Main goes on.
-			if m.coderLaneActive() {
-				l.release(m.streamQueue)
-				return agent.ToolResult{Content: "The " + label + " " + l.id + " is reading while the Coder builds; the answer comes to you when it is ready. Go on, or call wait_lane with \"" + l.id + "\"."}, nil
+			asked[same] = l
+			askedMu.Unlock()
+			waits := ""
+			if work.Tools != nil && work.Tools.Lookup("wait_lane") != nil {
+				waits = " wait_lane with \"" + l.id + "\" waits for it."
 			}
-			done, words := m.awaitLane(ctx, l, role.Steer)
-			if done {
-				if result, err := l.finish(); err != nil {
-					return agent.ToolResult{}, err
-				} else {
-					return result, nil
-				}
-			}
-			// The lane keeps working; its answer comes back as a note when it
-			// finishes, so the claim is released. A result that arrived while
-			// Main was reading the owner's words goes out now.
-			l.release(m.streamQueue)
-			return agent.ToolResult{Content: laneWords(words) + "\nThe " + label + " " + l.id + " is still working." + answerNow(work, l.id, "answer"), Owner: !strings.HasPrefix(words, agent.NotePrefix), About: m.lanes.aboutNote(words)}, nil
+			return agent.ToolResult{Content: "The " + label + " " + l.id + " is reading beside you; the answer comes to you by itself." + waits}, nil
 		}))
 	}
 	plan := m.readSpec()
@@ -437,7 +452,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		coderTools := slices.DeleteFunc(slices.Clone(talkTools), func(t agent.Tool) bool {
 			return t.Spec().Name == "ask_owner" || t.Spec().Name == "ask_secret"
 		})
-		for _, name := range []string{"write_file", "edit_file", "run_command", "look_at_app", "browser", "computer"} {
+		building := []string{"write_file", "edit_file", "run_command"}
+		if kind := m.projectKind(); kind == "" || visualKind(kind) {
+			building = append(building, "look_at_app", "browser", "computer")
+		}
+		for _, name := range building {
 			if tool := role.Tools.Lookup(name); tool != nil && !slices.ContainsFunc(coderTools, func(t agent.Tool) bool { return t.Spec().Name == name }) {
 				coderTools = append(coderTools, tool)
 			}
@@ -509,12 +528,12 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if len(m.connectedTools()) > 0 {
 				servers = []string{"and those of the connected servers"}
 			}
-			coder := agent.Agent{Effort: m.effortOf("Coder", coderID, work.Drive), Provider: m.memberProvider(coderID, work.Provider), Model: coderID, Tools: coderRegistry, Connected: role.Connected, ContextBytes: m.orchestraBudget(coderID), SessionID: work.SessionID, Lock: role.Lock,
+			coder := agent.Agent{Effort: m.effortOf("Coder", coderID, work.Drive), Provider: m.memberProvider(coderID, work.Provider), Model: coderID, Tools: coderRegistry, Connected: role.Connected, ContextBytes: m.orchestraBudget(coderID), SessionID: role.SessionID, Lock: role.Lock,
 				// The same steps as Main's tools: the plan's own check runs as
 				// approved with the plan, and a large result is saved, not sent.
 				Spill: role.Spill,
 				Instructions: m.asRole(role.Instructions, "- You are Mr. Code's Coder. Main leads and talks with the owner. You build one task."+screens, coderRegistry, servers...) + "\n\nYou are the Coder" +
-					"\n- Do what Main asks, in the files your task lists. Main speaks for the owner, also in a note while you work.\n- Change files with write_file and edit_file." +
+					"\n- Do what Main asks, in the files your task lists. Main speaks for the owner, also in a note while you work." +
 					"\n- End with READY: and what you changed, or NEEDS_MAIN: and what stops you, a file you need or a question." +
 					"\n- The check runs after READY." + m.coderServers() + m.coderMethod(coderID)}
 			besideOthers(&coder, gate, &task)
@@ -687,8 +706,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return agent.ToolResult{}, err
 			}
-			if delegating || strings.TrimSpace(args.Instructions) == "" {
-				return agent.ToolResult{Content: "Hand off one task at a time, with your instructions.", IsError: true}, nil
+			if delegating {
+				return agent.ToolResult{Content: "Not handed over: another handoff is being made.", IsError: true}, nil
+			}
+			if strings.TrimSpace(args.Instructions) == "" {
+				return agent.ToolResult{Content: "Not handed over: it has no instructions.", IsError: true}, nil
 			}
 			board, err := m.evaluateSpec(ctx, m.readSpec())
 			if err != nil {
@@ -709,7 +731,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				return agent.ToolResult{Content: "Not handed over: no task is open. More work is a revised plan: propose_plan.", IsError: true}, nil
 			}
 			if !found || args.ID != board.NextID && !first {
-				return agent.ToolResult{Content: "Hand off only the current open task from the locked blueprint: task " + board.NextID + ".", IsError: true}, nil
+				return agent.ToolResult{Content: "Not handed over: task " + args.ID + " is not ready. Ready now: " + strings.Join(slices.Compact(append([]string{board.NextID}, board.Ready...)), ", ") + ".", IsError: true}, nil
 			}
 			coderID, err := coderFor(ctx, args.ModelID)
 			if err == nil {
@@ -1131,12 +1153,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	work.Closed = m.closedTools(work)
 	if len(m.judgeModels) > 0 && m.reviewTools != nil {
 		ctx = context.WithValue(ctx, wholeReviewKey{}, func(ctx context.Context, what, body string) agent.Reading {
-			consultations++
-			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), wholeReview(what, body, ownerWords(history, text)), fmt.Sprintf("whole-%d-", consultations), what == finishedWork, m.lacksOnFinished(what), emitRole)
+			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), wholeReview(what, body, ownerWords(history, said.Load().(string))), fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork, m.lacksOnFinished(what), emitRole)
 		})
 		ctx = context.WithValue(ctx, authorKey{}, func(ctx context.Context, author, question string) agent.Reading {
-			consultations++
-			return m.consult(ctx, &role, "Advisor", []string{author}, question, fmt.Sprintf("test-%d-", consultations), true, nil, emitRole)
+			return m.consult(ctx, &role, "Advisor", []string{author}, question, fmt.Sprintf("test-%d-", consultations.Add(1)), true, nil, emitRole)
 		})
 	}
 	// Main's words do not end the turn while its work runs, and no check looks
@@ -1159,6 +1179,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	for err == nil && turn.AssistantText != "" && m.nextNews(ctx, work.Steer) {
 		select {
 		case text = <-work.Steer:
+			said.Store(text)
 			if work.OnSteer != nil {
 				work.OnSteer(text)
 			}
@@ -1212,7 +1233,11 @@ type wholeReviewKey struct{}
 func (m *model) adviseOnce(ctx context.Context, what, body string) string {
 	ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading)
 	if !ok {
-		m.noteUnread(m.beginPath("unread."+what), nil)
+		var unread []string
+		if len(m.judgeModels) == 0 {
+			unread = []string{"anyone but Main: no advisor is set"}
+		}
+		m.noteUnread(m.beginPath("unread."+what), unread)
 		return ""
 	}
 	if m.advised(what) {
@@ -1228,6 +1253,69 @@ func (m *model) adviseOnce(ctx context.Context, what, body string) string {
 	}
 	m.markAdvised(what)
 	return reading.Said
+}
+
+// readingOf is what a reading already asked for says: asked again before it
+// ended, this call waits for it, so nothing spins or is paid for twice. The
+// owner's words come first even then.
+func (m *model) readingOf(ctx context.Context, l *bgLane, steer <-chan string, still string) agent.ToolResult {
+	l.claim()
+	if done, words := m.awaitLane(ctx, l, steer); !done {
+		l.release(m.streamQueue)
+		if words == "" {
+			return agent.ToolResult{Content: "The reading was stopped.", IsError: true}
+		}
+		return agent.ToolResult{Content: laneWords(words) + "\n" + still, NotRun: true, Owner: !strings.HasPrefix(words, agent.NotePrefix), About: m.lanes.aboutNote(words)}
+	}
+	result, err := l.finish()
+	m.lanes.drop(l.id)
+	if err != nil {
+		return agent.ToolResult{Content: err.Error(), IsError: true}
+	}
+	return result
+}
+
+// advisorsFirst has the advisors read a whole piece once before the owner sees
+// it, in the background: Main stays free for the owner meanwhile. It reports
+// whether the piece still waits for them. then is what Main does with it.
+func (m *model) advisorsFirst(ctx context.Context, what, body, then string) (agent.ToolResult, bool) {
+	const notYet = "Not shown to the owner yet"
+	label := "Advisors on the " + what
+	for _, l := range m.lanesActive() {
+		if l.label != label {
+			continue
+		}
+		return m.readingOf(ctx, l, m.steer, notYet+": the advisors are still reading it."), true
+	}
+	if m.advised(what + "-unread") {
+		// None of them could read it: the owner's card says so.
+		m.forgetAdvised(what + "-unread")
+		return agent.ToolResult{}, false
+	}
+	_, ask := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading)
+	if !ask {
+		m.adviseOnce(ctx, what, body) // notes that nobody read it
+		return agent.ToolResult{}, false
+	}
+	if m.advised(what) && (what != "design" || !m.viewsDue()) {
+		return agent.ToolResult{}, false
+	}
+	if err := writeState(m.beginPath("read."+what), []byte(body), false); err != nil {
+		logEvent("advisors", "what they read could not be kept", err)
+	}
+	m.openLane(context.WithoutCancel(ctx), label, "", false, func(ctx context.Context) (agent.ToolResult, error) {
+		read := ""
+		if what == "design" {
+			read = m.ownViews(ctx)
+		}
+		read += m.adviseOnce(ctx, what, body)
+		if read == "" && ctx.Err() == nil {
+			m.markAdvised(what + "-unread")
+			return agent.ToolResult{Content: notYet + ": no advisor could read the " + what + ". Sent again, its card opens and says so."}, nil
+		}
+		return agent.ToolResult{Content: notYet + ". Their advisors read it first:\n" + read + "\n\n" + then, NotRun: true}, nil
+	})
+	return agent.ToolResult{Content: notYet + ": their advisors are reading it beside you. What they say comes to you by itself.", NotRun: true}, true
 }
 
 // noteUnread keeps who could not read a piece, and why, beside it.
@@ -1254,13 +1342,20 @@ func (m *model) advised(what string) bool {
 	return slices.Contains(strings.Fields(string(data)), what)
 }
 
+// advisedMu: Main and the advisors beside it both write the one note.
+var advisedMu sync.Mutex
+
 func (m *model) markAdvised(what string) {
+	advisedMu.Lock()
+	defer advisedMu.Unlock()
 	data, _ := os.ReadFile(m.advisedPath())
 	_ = writeState(m.advisedPath(), append(data, []byte(what+"\n")...), false)
 }
 
 // forgetAdvised lets the advisors be asked about this again.
 func (m *model) forgetAdvised(what string) {
+	advisedMu.Lock()
+	defer advisedMu.Unlock()
 	data, _ := os.ReadFile(m.advisedPath())
 	kept := slices.DeleteFunc(strings.Fields(string(data)), func(s string) bool { return s == what })
 	_ = writeState(m.advisedPath(), []byte(strings.Join(append(kept, ""), "\n")), false)
@@ -1324,7 +1419,10 @@ func ownerWords(history []provider.Message, text string) string {
 		if message.Role != "user" || message.Note || strings.TrimSpace(message.Content) == "" {
 			continue
 		}
-		said := capText(message.Content, 4<<10)
+		said := message.Content
+		if len(said) > 4<<10 {
+			said = strings.ToValidUTF8(said[:2<<10], "") + " … " + strings.ToValidUTF8(said[len(said)-2<<10:], "")
+		}
 		room -= len(said)
 		words = append(words, said)
 	}
@@ -1348,7 +1446,7 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 			Instructions: m.asRole(main.Instructions, "- You advise Mr. Code's Main ("+label+"). You read, and change nothing. A closed file stays closed: name it and go on."+
 				"\n- What you want run or tried goes in your answer.", reads) + "\n\nHow you advise" +
 				"\n- Answer the question at the end: what goes wrong, what you would do, why." +
-				"\n- Name files and facts. The plan and the board are known: no status report." +
+				"\n- Name files and facts. No status report." +
 				right}
 		if lacks != nil {
 			reminded := false

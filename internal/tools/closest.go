@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // largeProject is how many files make a project one where a search by words
@@ -17,6 +18,24 @@ import (
 var largeProject = 400
 
 var queryWord = regexp.MustCompile(`[A-Z]?[a-z]+|[A-Z]+|[0-9]+|[^\x00-\x7F]+`)
+
+// Closest names the project's own files that hold most of these words, so new
+// work in a large project begins from what is there. It gives up after a few
+// seconds: it is a help, never a wait.
+func (p *Project) Closest(ctx context.Context, words string) string {
+	ctx, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	files, err := p.Files(ctx)
+	if err != nil || len(files) <= largeProject {
+		return ""
+	}
+	root, err := os.OpenRoot(p.Root)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	return p.closest(ctx, root, files, words)
+}
 
 // closest names the files that hold most of a query's words, the rare ones
 // counting more, for a large project where the exact text is nowhere. It

@@ -212,6 +212,7 @@ A phone keeps the Home Screen app's sign-in apart from the browser's, so pair fr
 - Type `/remote-control` in every Mr. Code window you want on the phone. Each one shows as its own session.
 - On the phone, tap the project name at the top to see the sessions and switch. A dot there means another session is waiting for you.
 - Messages and answers go only to the session on screen. A message Mr. Code could not take, such as with no model connected, comes back into the phone's box; what is half typed at the computer stays as it is.
+- The mic beside the box writes what you say, in your phone's language. Nothing goes until you tap Send. The phone's own speech service does the writing, so your voice goes to it (Apple or Google), not through Mr. Code. A browser without one shows no mic; the keyboard's own mic works too.
 - Once a phone is paired, `/remote-control` in another window joins it quietly: one line in the footer, no card and no code. The phone link's own cards never show in the phone's chat.
 - To pair another phone, `/remote-control unlink`, then `/remote-control` shows a new code.
 
@@ -333,7 +334,7 @@ measure: python bench/score.py
 result: within 0.5%, 20% faster, on the GPU
 ```
 
-- **`runs:` and `answers:`** Mr. Code starts the program here, asks each address for its page, looks for those words, shows you what it answered, and stops it. Something else already answering at that address is never taken for your work.
+- **`runs:` and `answers:`** Mr. Code starts the program here, asks each address for its page, looks for those words, shows you what it answered, and stops it. Something else already answering at that address is never taken for your work. For a program that ends by itself, `answers: prints` and the words it must show: he runs it in a copy and reads what it prints.
 - **`measure:` and `result:`** Mr. Code runs the command in two copies, with the files as they were before the work and as they are now. Every word it prints must be the same and every number within what the plan says (`exactly`, or `within 0.5%`). For something new, name a reference: `within 0.5% of ref.txt`, a file that task may not change.
 - **`20% faster`** Each side runs three times, in turns, and you see both times. A line such as `time loading: 700 ms` gives the time of one part, so you see where it goes. When the work is not faster, Mr. Code is told which part takes longest, to look there and not go on with the same idea.
 - **`on the GPU`** An NVIDIA card has to be seen working for it. Where there is none, the task stays unproven and you are told, whatever the check says.
@@ -661,7 +662,7 @@ Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`,
 | Setting | Starts at | What it sets |
 |---|---|---|
 | `tries_per_task` | 0 (never set aside) | times a task's check may fail before the work moves on to the other tasks; the final proof opens it again |
-| `context_tokens` | 0 (the model says when it is full) | conversation room for a model whose provider does not report its limit (a reported limit is always used); set it for a server that cuts a long conversation without saying so, such as Ollama |
+| `context_tokens` | 128000; 0 = the model says when it is full | conversation room for a model whose provider does not report its limit (a reported limit is always used); set it for a server that cuts a long conversation without saying so, such as Ollama |
 | `max_output_tokens` | 64000 | room asked for one reply until the provider names the model's own limit |
 | `parallel_tasks` | 3; 0 = one at a time | tasks Coders may build at once, when they need nothing from each other and change different files; each is still checked alone, one after another |
 | `same_step_pause` | 3; 0 = never pause | times the same failing step or the same problem may come back in a row, with nothing changing, before the work pauses and asks you |

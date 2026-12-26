@@ -75,8 +75,9 @@ func (a *Agent) withHere(messages []provider.Message) []provider.Message {
 }
 
 // stillTrue leaves out what no longer holds: the boards and corrections of
-// earlier turns, every list of servers but the newest, and a refused step that
-// went through later in an earlier turn. All of it stays saved. What it leaves out changes only
+// earlier turns, every list of servers but the newest, a refused step that
+// went through later in an earlier turn, and the older copies of a file read
+// again. All of it stays saved. What it leaves out changes only
 // between turns, so a provider can reuse what it has read.
 func stillTrue(messages []provider.Message, earlier int) []provider.Message {
 	earlier = min(earlier, len(messages))
@@ -88,6 +89,7 @@ func stillTrue(messages []provider.Message, earlier int) []provider.Message {
 	}
 	newest := 0
 	done, results := map[string]int{}, map[string]provider.Message{}
+	read := map[string]int{} // where each file, or part of one, was read last
 	refused := func(m provider.Message) bool { return strings.HasPrefix(m.Content, "Tool error: ") }
 	for _, m := range messages {
 		if m.Role == "tool" {
@@ -101,10 +103,13 @@ func stillTrue(messages []provider.Message, earlier int) []provider.Message {
 		for _, call := range m.ToolCalls {
 			if result, ran := results[call.ID]; ran && i < earlier && !refused(result) {
 				done[stepKey(call)] = i
+				if key := readKey(call); key != "" {
+					read[key] = i
+				}
 			}
 		}
 	}
-	gone := map[string]bool{}
+	gone, again := map[string]bool{}, map[string]bool{}
 	var kept []provider.Message
 	part := "" // a note left out still says which task the steps after it are of
 	for i, m := range messages {
@@ -117,7 +122,7 @@ func stillTrue(messages []provider.Message, earlier int) []provider.Message {
 				continue
 			}
 		case i >= earlier:
-		case m.Passing || m.Rejected || starts(m, "Recorded proof:", "Recovery attempt", "Every check passed, together"):
+		case m.Passing || m.Rejected || starts(m, "Recorded proof:", "Every check passed, together"):
 			continue
 		case m.Role == "tool" && gone[m.ToolCallID]:
 			continue
@@ -129,6 +134,12 @@ func stillTrue(messages []provider.Message, earlier int) []provider.Message {
 				gone[call.ID] = true
 			}
 			continue
+		case m.Role == "tool" && again[m.ToolCallID] && !m.Owner && !refused(m) && len(m.Content) > len(readAgain):
+			m.Content, m.Images = readAgain, nil
+		}
+		for _, call := range m.ToolCalls {
+			key := readKey(call)
+			again[call.ID] = key != "" && read[key] > i
 		}
 		if part != "" {
 			m.Part, part = part, ""
@@ -136,6 +147,24 @@ func stillTrue(messages []provider.Message, earlier int) []provider.Message {
 		kept = append(kept, m)
 	}
 	return kept
+}
+
+const readAgain = "[Read again later; the newer copy is below.]"
+
+// readKey names what a call read: a file, or one part of it.
+func readKey(call provider.ToolCall) string {
+	if call.Name != "read_file" {
+		return ""
+	}
+	var on struct {
+		Path          string
+		Offset, Limit int
+		Byte          int `json:"byte_offset"`
+	}
+	if json.Unmarshal(call.Arguments, &on) != nil || on.Path == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s:%d:%d:%d", on.Path, on.Offset, on.Limit, on.Byte)
 }
 
 // stepKey names a step: a file's by its path, a study, design or plan by its

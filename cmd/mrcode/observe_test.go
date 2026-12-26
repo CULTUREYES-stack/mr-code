@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 func needsShell(t *testing.T) {
@@ -400,5 +401,37 @@ func TestAServiceIsSeenAsPartOfItsProof(t *testing.T) {
 	}
 	if passed, out, err := m.checkTask(context.Background(), m.readSpec(), m.readSpec().Tasks[0], "mrcode"); err != nil || !passed {
 		t.Errorf("an open plan is held: %s %v", out, err)
+	}
+}
+
+// A program that ends by itself is seen by what it prints.
+func TestAProgramThatEndsIsSeenByWhatItPrints(t *testing.T) {
+	m, _, _ := noteDone(t)
+	for says, right := range map[string]bool{"corrected": true, "another word": false} {
+		seen, err := m.seePrinting(context.Background(), "git grep --no-index -h corrected a.txt", []tools.Ask{{Says: says}})
+		if err != nil || (seen.Why == "") != right {
+			t.Errorf("%q: %+v %v", says, seen, err)
+		}
+	}
+	plan := func(answers string) string {
+		return "# X\n## Tasks\n- [ ] **1** A\n  touches: a.txt\n  scope: s\n  check: c\n  runs: ./tool\n" + answers
+	}
+	if got := spec.Parse(plan("  answers: prints \"ok\"\n")).Tasks; len(got) != 1 || len(got[0].Answers) != 1 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// An app whose design has a live test is walked as a user instead.
+func TestAnAppWithALiveTestIsNotAskedToRunTwice(t *testing.T) {
+	m, _ := workerModel(t, oneNote)
+	m.setProjectKind("app", "owner", "")
+	if m.seenBy(changeSize{}) != "runs" || m.observedShape() == "" {
+		t.Fatal("an app with no live test is seen by nobody")
+	}
+	if err := writeState(m.beginPath("design.md"), []byte("# X\n## Live test as a user\nOpen it."), false); err != nil {
+		t.Fatal(err)
+	}
+	if m.seenBy(changeSize{}) != "" || m.observedShape() != "" {
+		t.Fatal("asked twice")
 	}
 }

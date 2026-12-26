@@ -272,3 +272,17 @@ func TestTheRecordIsShownWhereModelsAreChosenAndUsed(t *testing.T) {
 		t.Fatal("/team does not offer the record")
 	}
 }
+
+// Main hears once what it cannot do itself: no pictures, little room.
+func TestMainHearsWhatItCannotDo(t *testing.T) {
+	m := testModel()
+	m.modelName = "small"
+	m.teamPlaces = map[string]backupModel{"small": {Context: 32000, Inputs: []string{"text"}}}
+	if got := m.teamMethod(); !strings.Contains(got, "no pictures") || !strings.Contains(got, "hold little") {
+		t.Fatal(got)
+	}
+	m.teamPlaces["small"] = backupModel{Context: 200000, Inputs: []string{"text", "image"}}
+	if got := m.teamMethod(); got != "" {
+		t.Fatal(got)
+	}
+}

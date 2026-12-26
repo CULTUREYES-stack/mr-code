@@ -365,13 +365,13 @@ func TestPlanHintsLookInsideTheAppTheCheckRunsIn(t *testing.T) {
 		"pnpm --filter @demo/shop exec tsx test/gone.test.ts": "test/gone.test.ts, which is not in the project root",
 	} {
 		task.Check = check
-		got := m.planHints(spec.Spec{Tasks: []spec.Task{task}})
+		got := m.planHints(spec.Spec{Tasks: []spec.Task{task}}, "")
 		if want == "" && got != "" || !strings.Contains(got, want) {
 			t.Errorf("%s\ngot %q, want %q", check, got, want)
 		}
 	}
 	task.Check, task.Scope = "", "change `src/price.ts`"
-	if got := m.planHints(spec.Spec{Tasks: []spec.Task{task}}); !strings.Contains(got, "src/price.ts, which its touches leave out") {
+	if got := m.planHints(spec.Spec{Tasks: []spec.Task{task}}, ""); !strings.Contains(got, "src/price.ts, which its touches leave out") {
 		t.Errorf("a file the task may not touch was not named: %q", got)
 	}
 }
@@ -428,5 +428,37 @@ func TestAPlanHearsEveryFaultAtOnce(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("not told of %q:\n%s", want, got)
 		}
+	}
+}
+
+// A plan's command that reads data nobody approved is pointed at, also when a
+// script it starts reads it.
+func TestDataAPlanReadsAndDoesNotNameIsPointedAt(t *testing.T) {
+	m, root := workerModel(t, oneNote)
+	m.setProjectKind("data", "owner", "")
+	for name, text := range map[string]string{"sales.csv": "a,b\n", "read.py": "open('sales.csv')\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := spec.Spec{Tasks: []spec.Task{{ID: "1", Check: "python3 read.py", Touches: []string{"a.txt"}}}}
+	if got := m.unlistedData(plan, ""); len(got) != 1 || !strings.Contains(got[0], "sales.csv") {
+		t.Fatalf("%q", got)
+	}
+	if got := m.unlistedData(plan, "# X\n## Design\n- Approved data: `sales.csv`\n"); len(got) != 0 {
+		t.Fatalf("named, and still pointed at: %q", got)
+	}
+}
+
+// What the owner decided themself goes on to the plan that replaces this one.
+func TestWhatTheOwnerClosedStaysClosed(t *testing.T) {
+	m, _ := workerModel(t, oneNote)
+	old := m.readSpec()
+	if err := writeState(m.decidedPath(old.ID), []byte("- the wide logo\n"), false); err != nil {
+		t.Fatal(err)
+	}
+	m.carryProof(old, spec.Spec{ID: "next"}, nil)
+	if got := m.ownerDecided("next"); !strings.Contains(got, "the wide logo") {
+		t.Fatalf("%q", got)
 	}
 }

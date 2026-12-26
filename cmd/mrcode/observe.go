@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -54,6 +55,34 @@ func seenBeside(task spec.Task) string {
 // onlyOwnerSettles ends the reason of what cannot be seen here.
 const onlyOwnerSettles = " Nothing here proves it, and nothing says it is wrong. Do not work around it: begin your reply with NEEDS_OWNER: and what would let it be seen."
 
+// seePrinting runs a program that ends by itself in a copy, and reads what it
+// prints.
+func (m *model) seePrinting(ctx context.Context, command string, asks []tools.Ask) (tools.Seen, error) {
+	dir, done, err := m.project.Copy(ctx)
+	if err != nil {
+		return tools.Seen{Why: "No copy could be made to run it in: " + err.Error(), Unseen: true}, nil
+	}
+	defer done()
+	result, err := m.project.RunInCopy(ctx, dir, command)
+	if err != nil || ctx.Err() != nil {
+		return tools.Seen{}, errors.Join(err, ctx.Err())
+	}
+	said := strings.TrimSpace(result.Content)
+	seen := tools.Seen{Facts: []string{"`" + command + "` printed " + tail(said, 400)}}
+	if result.Execution == nil || result.Execution.Status != "passed" {
+		seen.Why = "It did not end well. It said:\n" + tail(said, 1500)
+		return seen, nil
+	}
+	flat := strings.Join(strings.Fields(said), " ")
+	for _, ask := range asks {
+		if !strings.Contains(flat, strings.Join(strings.Fields(ask.Says), " ")) {
+			seen.Why = fmt.Sprintf("It did not print %q. It said:\n%s", ask.Says, tail(said, 1500))
+			break
+		}
+	}
+	return seen, nil
+}
+
 // observe looks at a task whose check passed, or gives the last look at the
 // same files.
 func (m *model) observe(ctx context.Context, plan spec.Spec, task spec.Task) (sighting, error) {
@@ -82,7 +111,11 @@ func (m *model) observe(ctx context.Context, plan spec.Spec, task spec.Task) (si
 			}
 			asks = append(asks, tools.Ask{Address: address, Says: says})
 		}
-		seen, err := m.project.SeeRunning(ctx, task.Runs, asks)
+		look := m.project.SeeRunning
+		if asks[0].Address == "" {
+			look = m.seePrinting
+		}
+		seen, err := look(ctx, task.Runs, asks)
 		if err != nil {
 			if ctx.Err() != nil {
 				return now, ctx.Err()
@@ -456,6 +489,7 @@ func change(old, new float64) string {
 // observedKinds are the kinds of project whose work is not proven by an exit
 // code: what a plan for them must say, and how.
 var observedKinds = map[string]string{
+	"app":         "runs",
 	"service":     "runs",
 	"data":        "measure",
 	"calculation": "measure",
@@ -463,15 +497,25 @@ var observedKinds = map[string]string{
 	"mixed":       "either",
 }
 
+// seenBy is how finished work of this project is seen beside its check. An app
+// with a live test in its design is walked as a user instead.
+func (m *model) seenBy(judged changeSize) string {
+	kind := m.projectKind()
+	switch {
+	case judged.Faster:
+		return "measure"
+	case kind == "app" && strings.Contains(strings.ToLower(m.beginText("design.md")), "## live test as a user"):
+		return ""
+	}
+	return observedKinds[kind]
+}
+
 var notObserved = regexp.MustCompile(`(?i)^not observed:\s*\S`)
 
 // observedFault holds a plan to seeing the work itself where an exit code does
 // not show it. Only a plan being drafted is held to it.
 func (m *model) observedFault(body string, plan spec.Spec, judged changeSize) string {
-	needs := observedKinds[m.projectKind()]
-	if judged.Faster {
-		needs = "measure"
-	}
+	needs := m.seenBy(judged)
 	if needs == "" || !judged.Study && !judged.Consequential() && !judged.Faster || slices.ContainsFunc(spec.ReadBlueprint(body).NotInPlan, notObserved.MatchString) {
 		return ""
 	}
@@ -482,7 +526,7 @@ func (m *model) observedFault(body string, plan spec.Spec, judged changeSize) st
 		}
 	}
 	missing := map[string]string{
-		"runs":    "nobody sees this service run: a check that ends well does not show that it answers. Give the task that finishes it" + runsLines,
+		"runs":    "nobody sees this run: a check that ends well does not show that it answers. Give the task that finishes it" + runsLines,
 		"measure": "nothing compares what this work gives with what is right: a check that ends well does not show it. Give the task that finishes it" + measureLines,
 		"either":  "nobody sees the finished work run or compares what it gives: a check that ends well does not show it. Give the task that finishes it, for what people start and ask," + runsLines + "\nor, for what gives a result," + measureLines,
 	}[needs]
@@ -494,20 +538,18 @@ func (m *model) observedFault(body string, plan spec.Spec, judged changeSize) st
 
 const (
 	runsLines = "\n      runs: the command that starts it, here\n" +
-		"      answers: http://localhost:8080/health the words it must answer with (one line for each address that matters)"
+		"      answers: http://localhost:8080/health the words it must answer with (one line for each address that matters)\n" +
+		"      or, for what ends by itself, answers: prints the words it must show"
 	measureLines = "\n      measure: a command that prints its result, and each part of its time as \"time <part>: <n> ms\"\n" +
 		"      result: exactly, or within 0.5%, of what it printed before this work (or \"within 0.5% of ref.txt\", a reference this task may not change); then, when claimed, \"20% faster\" and \"on the GPU\", with commas between"
 )
 
 // observedShape is what the plan's format adds for this kind of project.
 func (m *model) observedShape() string {
-	needs := observedKinds[m.projectKind()]
-	if judged, found := m.judgedChange(); found && judged.Faster {
-		needs = "measure"
-	}
-	switch needs {
+	judged, _ := m.judgedChange()
+	switch m.seenBy(judged) {
 	case "runs":
-		return "\n- Beside its check, the task that finishes the service says how Mr. Code sees it run; he starts it, asks and stops it himself:" + runsLines
+		return "\n- Beside its check, the task that finishes the work says how Mr. Code sees it run; he starts it, asks and stops it himself:" + runsLines
 	case "measure":
 		return "\n- Beside its check, the task that finishes the work says how Mr. Code compares it; he runs it before and after himself:" + measureLines + "\n- The Design says on a line of its own which data the work reads and never changes" + dataLine
 	case "either":

@@ -44,3 +44,21 @@ func TestCompact(t *testing.T) {
 		t.Fatal("nothing to summarize was not said")
 	}
 }
+
+// The summary is written from the owner's whole words, however long the
+// message; the rest is shortened first.
+func TestTheSummaryReadsTheOwnersWholeMessage(t *testing.T) {
+	wish := strings.Repeat("a ", 4000) + "never show prices" + strings.Repeat(" b", 4000)
+	messages := []provider.Message{{Role: "user", Content: wish}, {Role: "assistant", Content: strings.Repeat("c ", 4000) + "mine" + strings.Repeat(" d", 4000)}, {Role: "user", Content: "go on"}}
+	for room, want := range map[int]bool{40 << 10: true, 6 << 10: false} {
+		p := &eventProvider{responses: [][]provider.Event{{{TextDelta: "A summary."}}}}
+		a := Agent{Model: "m", Provider: p}
+		if _, err := a.fold(context.Background(), messages, 0, 2, "keep the wishes", room); err != nil {
+			t.Fatal(err)
+		}
+		read := p.requests[0].Messages[1].Content
+		if strings.Contains(read, "never show prices") != want || strings.Contains(read, "mine") || len(read) > room {
+			t.Errorf("room %d: %d bytes, the wish is there: %t", room, len(read), !want)
+		}
+	}
+}

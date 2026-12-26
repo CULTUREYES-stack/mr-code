@@ -28,10 +28,10 @@ var fileRefRe = regexp.MustCompile(`(^|[\s("'\[])@([^\s#]+)(?:#(\d+)(?:-(\d+))?)
 var imageRefRe = regexp.MustCompile(`@(?:image\s+)?([^\s@]+\.(?i:png|jpe?g|gif|webp))\b`)
 
 // contextTokensUnknown is the conversation room for a model whose limit the
-// provider does not report (the context_tokens setting). Zero leaves it to the
-// model: a request it finds too long is sent again with half, and that room
-// is kept for the model.
-var contextTokensUnknown = 0
+// provider does not report (the context_tokens setting). A smaller model says
+// when it is full: the request is sent again with half, and that room is kept
+// for it. Zero leaves all of it to the model.
+var contextTokensUnknown = 128000
 
 // contextBytes is how much of the conversation one request to a model can
 // carry: its real limit, less room for its answer, at about three bytes a
@@ -161,6 +161,10 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			}
 			work.Tools = registry
 		}
+		if m.capabilityOf("Main", work.Model).noTools && m.toldNoTools != work.Model {
+			m.toldNoTools = work.Model
+			m.say(work.Model + " takes no tools, as its provider lists it: it can talk, and may not be able to read or change files. /model chooses another.")
+		}
 		did := &stepsTaken{}
 		work.OnToolResult = did.follow(work.OnToolResult)
 		var turn agent.Turn
@@ -206,6 +210,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				if openPlan {
 					m.askForPlanned(&work, j.Spec)
 				}
+				m.tellUsers(&work)
 				release := m.holdWhileChanging(&work)
 				defer release()
 			}
@@ -232,6 +237,21 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				work.Tools = registry
 			}
 		}
+		if draft && work.Tools != nil && work.Tools.Lookup("propose_plan") != nil {
+			// A plan has one way to its card, where it is checked: written as
+			// plain words it goes back once. Any other reply is talk.
+			told := false
+			work.CheckResponse = func(reply string) error {
+				if told || proposed > 0 || began != "" || m.beginStage() != "" {
+					return nil
+				}
+				if _, tasks, fault := m.proposedBlueprint(reply, false); fault != nil || tasks == 0 {
+					return nil
+				}
+				told = true
+				return errors.New("The owner has no card for this plan yet: a plan is sent with propose_plan, which checks it.")
+			}
+		}
 		var taskStatus, step string
 		var board taskBoard
 		work.Instructions = instructions
@@ -251,7 +271,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			if canPropose || build {
 				work.Instructions += m.planShape()
 			} else {
-				work.Instructions = m.asRole(work.Instructions, "- You are Mr. Code, talking with the owner.", work.Tools)
+				work.Instructions = m.asRole(work.Instructions, "- You are Mr. Code, talking with the owner.", work.Tools, m.asksOthers()...)
 			}
 			if !review {
 				work.Here = m.setNow()
@@ -288,6 +308,9 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 					work.Here += m.beginRule()
 				}
 			}
+			if !review && !strings.Contains(work.Here, "\n\nProject facts\n") {
+				work.Here += m.projectLine()
+			}
 			if review && j != nil && len(j.Tasks) > 0 {
 				work.Progress = func(ctx context.Context, _ []provider.Message) (string, bool, error) {
 					board, err := m.evaluateSpec(ctx, j.Spec)
@@ -308,17 +331,6 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			}
 			if err == nil && canPropose && began != "" {
 				taskStatus = beginParts[began].title + " ready. " + waitsForYes
-			}
-			if err == nil && draft && proposed == 0 && began == "" && m.beginStage() == "" {
-				body, tasks, validationErr := m.proposedBlueprint(turn.AssistantText, false)
-				// A reply that is not a whole plan is talk, and waits for the
-				// owner; a plan goes through propose_plan, which checks it.
-				if validationErr == nil && tasks > 0 {
-					err = writeState(m.sessionPath+".draft.md", []byte(body), false)
-					if err == nil {
-						taskStatus = fmt.Sprintf("Plan drafted · %s. "+waitsForYes, tasksWord(tasks))
-					}
-				}
 			}
 			if work.Drive {
 				taskStatus, step = m.finishPlan(ctx, j, &turn, &err)

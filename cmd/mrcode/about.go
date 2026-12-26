@@ -56,3 +56,22 @@ func (m *model) setNow() string {
 	}
 	return now + "."
 }
+
+// projectLine is what kind of project this is and what it is made of, in one
+// line, for every turn and every Coder.
+func (m *model) projectLine() string {
+	if m.launch || m.root == "" {
+		return ""
+	}
+	var parts []string
+	if kind := m.projectKind(); kind != "" {
+		parts = append(parts, kind)
+	}
+	for _, fact := range readProjectFacts(m.root) {
+		parts = append(parts, fact.What)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "\n- The project: " + strings.Join(parts, "; ") + "."
+}

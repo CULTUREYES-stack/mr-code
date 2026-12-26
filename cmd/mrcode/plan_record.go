@@ -139,6 +139,9 @@ func (m *model) closePlanFiles(reason string) error {
 	if err := writeState(filepath.Join(dir, "plan.json"), data, true); err != nil {
 		return err
 	}
+	if reason == "proven" {
+		m.learnedMoves(plan.ID, "")
+	}
 	// The study and design belong to the work, and outlive a revised plan.
 	if !strings.HasPrefix(reason, "replaced") {
 		m.clearBegin()

@@ -114,7 +114,7 @@ func (m *model) clearBegin() {
 		}
 		_ = os.Remove(m.beginPath(kind + ".md"))
 	}
-	for _, name := range []string{"skipped", "reopened", "talk", "judged.json", "rests.json", "redesigned", "design.kept.md", "views.md"} {
+	for _, name := range []string{"skipped", "reopened", "talk", "judged.json", "rests.json", "redesigned", "design.kept.md", "views.md", "read.study", "read.design", "read.plan"} {
 		_ = os.Remove(m.beginPath(name))
 	}
 	_ = os.Remove(m.advisedPath())
@@ -148,7 +148,7 @@ func (m *model) beginRule() string {
 		if m.launch {
 			return "" // launchNote says it
 		}
-		rule := "\n- Next: propose_plan, when the goal is clear."
+		rule := "\n- The goal is clear: propose_plan."
 		if m.beginText("study.md") == "" {
 			rule += "\n- Nobody studied it yet: judge_change says what to find out." + shortStudy +
 				"\n- The seven: " + strings.Join(beginParts["study"].sections, ", ") + "."
@@ -167,7 +167,7 @@ func (m *model) beginRule() string {
 			"\n- judge_change says what to find out. What would cost most if wrong comes first." +
 			"\n- See it for yourself: read it, try_in_copy, open the page." +
 			"\n- Say what you found and what is still open. Talk as often as it takes." +
-			"\n- Next: propose_study, once the owner is satisfied, " + shape
+			"\n- The owner is satisfied: propose_study, " + shape
 	} else {
 		rule += "\n\nThe map and design, with the owner"
 		if visualKind(m.projectKind()) {
@@ -175,7 +175,7 @@ func (m *model) beginRule() string {
 		}
 		rule += "\n- Ask what the map needs from them, a few questions at a time, and end there." +
 			"\n- The whole way through comes before any task: what may change, what stays, what each decision rests on." +
-			"\n- Next: propose_design, in this shape:\n" + designShape(m.projectKind())
+			"\n- It is settled: propose_design, in this shape:\n" + designShape(m.projectKind())
 	}
 	return rule + fixWay
 }
@@ -199,7 +199,7 @@ func (m *model) waitingShape() string {
 // only smaller and aimed at one thing.
 const fixWay = "\n\nWhen it goes straight to a short plan" +
 	"\n- The plan names the cause and its files." +
-	"\n- Then propose_plan with \"straight\", each task touching only those files." + shortStudy +
+	"\n- propose_plan with \"straight\", each task touching only those files." + shortStudy +
 	"\n- The check shows the fault is gone, and the project's own tests still pass." +
 	"\n- When a person meets it, the last task walks only the part it changed."
 
@@ -219,14 +219,21 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 			ToolSpec: provider.ToolSpec{
 				Name:        "propose_" + kind,
 				Description: about[kind],
-				Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","description":"The whole ` + kind + `, in the shape from the instructions"}` + more[kind] + `},"required":["text"],"additionalProperties":false}`),
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","description":"The whole ` + kind + `, in the shape from the instructions"},` + asReadField + more[kind] + `},"required":[],"additionalProperties":false}`),
 			},
 			Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 				refuse := func(why string) (agent.ToolResult, error) {
 					return agent.ToolResult{Content: "The " + kind + " was not saved: " + why, IsError: true}, nil
 				}
-				var args struct{ Text, Why string }
-				if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Text) == "" {
+				var args struct {
+					Text, Why string
+					AsRead    bool `json:"as_read"`
+				}
+				err := json.Unmarshal(raw, &args)
+				if args.AsRead && strings.TrimSpace(args.Text) == "" {
+					args.Text = m.beginText("read." + kind)
+				}
+				if err != nil || strings.TrimSpace(args.Text) == "" {
 					return refuse("send it whole as {\"text\": \"...\"}")
 				}
 				if m.launch {
@@ -262,16 +269,15 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 						return refuse(strings.Join(lacks, ".\n- And "))
 					}
 				}
-				own := ""
+				ask, apart := "", ""
 				if kind == "design" {
-					own = m.ownViews(ctx)
+					apart = apartFromStudy(m.beginText("study.md"), text)
 				}
-				if said := own + m.adviseOnce(ctx, kind, text); said != "" {
-					ask := ""
-					if heard != nil {
-						ask = "\n- What only the owner can settle, ask in the chat and end your reply there; send it after they answer."
-					}
-					return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read it first:\n" + said + "\n\n- Check what they say, then send the whole " + kind + " again with propose_" + kind + "." + ask, NotRun: true}, nil
+				if heard != nil {
+					ask = "\n- What only the owner can settle, ask in the chat and end your reply there; send it after they answer."
+				}
+				if result, waits := m.advisorsFirst(ctx, kind, text, "- What they say is advice: check it, and you decide.\n- propose_"+kind+" sends it again: corrected, or as_read."+ask+apart); waits {
+					return result, nil
 				}
 				if err := writeState(m.beginPath(kind+".draft.md"), []byte(text), false); err != nil {
 					return refuse(err.Error())
@@ -280,14 +286,14 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 					return refuse(err.Error())
 				}
 				saved(kind)
-				return agent.ToolResult{Content: part.title + " saved. Its card opens under your reply, where the owner approves it or keeps talking. End your reply now with two or three plain sentences: what matters most in it."}, nil
+				return agent.ToolResult{Content: part.title + " saved. Its card opens under your reply, where the owner approves it or keeps talking. End your reply now with two or three plain sentences: what matters most in it." + apart}, nil
 			},
 		})
 	}
 	out = append(out, m.judgeChangeTool(), m.tryInCopyTool(), agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "set_project_kind",
-			Description: "Record what kind of project this is, one of: " + strings.Join(projectKinds, ", ") + ".",
+			Description: "Record what kind of project this is, one of: " + strings.Join(projectKinds, ", ") + ".\n- app: people meet screens. mixed: screens and a part behind them. A command-line tool is the kind of what it does.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string"},"why":{"type":"string","description":"One sentence naming the facts it rests on"}},"required":["kind"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
@@ -423,7 +429,7 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 	if m.project == nil || m.project.ApproveCommand == nil {
 		return "only the owner can skip the study, and there is no one to ask here", nil
 	}
-	ok, err := m.project.ApproveCommand(ctx, straightAction, "Mr. Code wants to go straight to a plan with "+tasksWord(len(plan.Tasks))+":\n"+straight+"\n\nThis change is "+judged.Size+":\n"+judged.Facts+"\n\nWithout a study and a design it builds from what you said so far. Nobody has looked at the people who will use it, at similar products or at the screens.")
+	ok, err := m.project.ApproveCommand(ctx, straightAction, "Mr. Code wants to go straight to a plan with "+tasksWord(len(plan.Tasks))+":\n"+straight+"\n\nThis change is "+judged.Size+":\n"+judged.Facts+"\n\nWithout a study and a design it builds from what you said so far. "+notLookedInto(judged, m.projectKind()))
 	if err != nil {
 		return "", err
 	}

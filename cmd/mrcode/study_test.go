@@ -269,3 +269,44 @@ func TestAStudyLineInBoldIsRead(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// Other products are looked at for something new, not for a change to what is
+// there, and the owner is told what this change skips, not what others do.
+func TestTheStudyAsksOnlyWhatThisChangeNeeds(t *testing.T) {
+	names := func(judged changeSize) string { return needsText(studyNeeds(judged, "app")) }
+	if edit := names(changeSize{Study: true, Changes: true}); strings.Contains(edit, "Similar products") || !strings.Contains(edit, "The people and their pains") {
+		t.Fatal(edit)
+	}
+	if made := names(changeSize{Study: true, Makes: true}); !strings.Contains(made, "Similar products") {
+		t.Fatal(made)
+	}
+	if said := notLookedInto(changeSize{Study: true, Changes: true}, "data"); strings.Contains(said, "people") || !strings.Contains(said, "The data itself") {
+		t.Fatal(said)
+	}
+}
+
+// Beside an open plan only what is new to it is studied: something unknown, or
+// not to be undone.
+func TestARevisedPlanIsStudiedOnlyForWhatIsNew(t *testing.T) {
+	m, _ := workerModel(t, oneNote)
+	for _, c := range []struct {
+		judged changeSize
+		held   bool
+	}{{changeSize{Study: true, Changes: true}, false}, {changeSize{Study: true, Unknown: true}, true}, {changeSize{Study: true, Lasting: true}, true}} {
+		if why, err := m.studyHolds("# X\n", c.judged); err != nil || (why != "") != c.held {
+			t.Errorf("%+v: %q %v", c.judged, why, err)
+		}
+	}
+}
+
+// A design and its study are set beside each other, both ways, and it is told.
+func TestADesignIsSetBesideItsStudy(t *testing.T) {
+	study := "# X\n## What was found\n- **Who calls it:** the shop, `shop.go`\n- **Versions today:** None, plain text\n"
+	if said := apartFromStudy(study, "- **D1** one table, from Who calls it. instead of: two."); said != "" {
+		t.Fatal(said)
+	}
+	said := apartFromStudy(study, "- **D1** one table, it is simpler. instead of: two.")
+	if !strings.Contains(said, "Who calls it") || !strings.Contains(said, "D1 names no finding") || strings.Contains(said, "Versions") {
+		t.Fatal(said)
+	}
+}

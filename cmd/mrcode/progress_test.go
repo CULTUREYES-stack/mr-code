@@ -252,6 +252,7 @@ func TestANewChatReadsWhereTheWorkStands(t *testing.T) {
 func TestTheWorkStopsWhenTheCoderCannotHoldThePlan(t *testing.T) {
 	m, _ := workerModel(t, threeTasks)
 	m.project.ApproveCommand = approveAll
+	m.headless = true
 	m.coderModel = "tiny"
 	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
 	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
@@ -263,7 +264,7 @@ func TestTheWorkStopsWhenTheCoderCannotHoldThePlan(t *testing.T) {
 	asked := 0
 	work := agent.Agent{Model: "main", Tools: registry, Instructions: strings.Repeat("a rule ", 1200), Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
 		asked++
-		if asked > 2 || request.Model != "main" {
+		if asked > 4 || request.Model != "main" {
 			t.Errorf("%s was asked", request.Model)
 			stop()
 			return nil, ctx.Err()
@@ -273,7 +274,10 @@ func TestTheWorkStopsWhenTheCoderCannotHoldThePlan(t *testing.T) {
 		}
 		// An advisor that cannot hold the plan is one failed answer.
 		for _, message := range request.Messages {
-			advised = advised || message.Role == "tool" && strings.Contains(message.Content, "does not fit tiny")
+			advised = advised || message.Note && strings.Contains(message.Content, "does not fit tiny")
+		}
+		if !advised {
+			return sayStep("They are still reading.") // their answer comes by itself
 		}
 		return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "a", Name: "delegate_task", Arguments: []byte(`{"task_id":"1","model_id":"","instructions":"go"}`)}}}}}, nil
 	})}
@@ -301,7 +305,7 @@ func TestTheProgramSendsThePlanWholeOrStops(t *testing.T) {
 			if err := errors.Join(setSetting("context_tokens", 2000), saveSettings()); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { contextTokensUnknown = 0 })
+			t.Cleanup(func() { contextTokensUnknown = 128000 })
 		}
 		scope := "one file"
 		if small {

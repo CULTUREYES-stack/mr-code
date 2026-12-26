@@ -498,6 +498,28 @@ func TestAdvisorsReadTheWholeAtTheEndAndNeverEachTask(t *testing.T) {
 	}
 }
 
+// readBeside sends a piece the advisors read first: the call returns at once,
+// and what they said comes when they end.
+func readBeside(t *testing.T, m *model, tool agent.Tool, ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
+	t.Helper()
+	m.streamQueue = nil
+	at, err := tool.Call(ctx, args)
+	if err != nil || !at.NotRun || !strings.Contains(at.Content, "reading it beside you") {
+		t.Fatalf("Main waited for the advisors: %+v %v", at, err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		m.lanes.mu.Lock()
+		kept := m.lanes.kept
+		m.lanes.kept = nil
+		m.lanes.mu.Unlock()
+		if len(kept) == 1 {
+			return kept[0].result, kept[0].err
+		}
+	}
+	t.Fatal("what the advisors said never came")
+	return agent.ToolResult{}, nil
+}
+
 // The advisors read the whole plan once, before the owner sees it.
 func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
 	m, _ := workerModel(t, workerBlueprint)
@@ -513,7 +535,7 @@ func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
 	})
 	tool := m.proposePlanTool(func(int) {})
 	args, _ := json.Marshal(map[string]string{"plan": sampleDraft, "straight": "a small change"})
-	first, err := tool.Call(ctx, args)
+	first, err := readBeside(t, m, tool, ctx, args)
 	if err != nil || !strings.Contains(first.Content, "cannot be seen by the owner") {
 		t.Fatalf("%+v %v", first, err)
 	}
@@ -536,7 +558,7 @@ func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
 		t.Fatalf("an unchanged plan was read again: asked=%d %v", asked, err)
 	}
 	args, _ = json.Marshal(map[string]string{"plan": sampleDraft + "\n- [ ] **9** One more thing\n  serves: R1\n  needs: —\n  touches: nine.txt\n  scope: add it\n  check: `test -f nine.txt`\n", "straight": "a small change"})
-	changed, err := tool.Call(ctx, args)
+	changed, err := readBeside(t, m, tool, ctx, args)
 	if err != nil || asked != 2 || !strings.Contains(changed.Content, "cannot be seen by the owner") {
 		t.Fatalf("a changed plan reached the owner unread: asked=%d %+v %v", asked, changed, err)
 	}
@@ -1132,5 +1154,31 @@ func TestATemporaryFileIsNotMissingWork(t *testing.T) {
 	_, why, _ := workToTheEnd(t, m, step("echo look > probe.sh"), step("rm probe.sh"), says("Done."), says("Done."), says("Done."), says("Done."))
 	if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err != nil || board.Built != 1 {
 		t.Fatalf("built %d: %v %s", board.Built, err, why)
+	}
+}
+
+// Sent again while they still read, a plan waits for them; the owner's words
+// come first even then.
+func TestMainStaysFreeWhileTheAdvisorsRead(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.sessionPath, m.steer = filepath.Join(m.stateDir, "session-a.json"), make(chan string, 1)
+	open := make(chan struct{})
+	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(context.Context, string, string) agent.Reading {
+		<-open
+		return agent.Reading{Said: "one thing is missing", Read: 1}
+	})
+	if got, waits := m.advisorsFirst(ctx, "study", "x", "- Send it again."); !waits || !strings.Contains(got.Content, "reading it beside you") {
+		t.Fatalf("%+v", got)
+	}
+	m.steer <- "Is it going well?"
+	if got, waits := m.advisorsFirst(ctx, "study", "x", ""); !waits || !got.Owner || !strings.Contains(got.Content, "Is it going well?") {
+		t.Fatalf("the owner waited for the advisors: %+v", got)
+	}
+	time.AfterFunc(20*time.Millisecond, func() { close(open) })
+	if got, waits := m.advisorsFirst(ctx, "study", "x", ""); !waits || !strings.Contains(got.Content, "one thing is missing") || !strings.Contains(got.Content, "Send it again") {
+		t.Fatalf("%+v", got)
+	}
+	if got, waits := m.advisorsFirst(ctx, "study", "x", ""); waits {
+		t.Fatalf("read twice: %+v", got)
 	}
 }

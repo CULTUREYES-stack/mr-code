@@ -56,14 +56,21 @@ func ReadResult(line string) (Result, error) {
 }
 
 // ReadAnswer splits an answers line into its address and the words it must
-// answer with.
+// answer with. A program that ends by itself has no address: its line says
+// what it prints.
 func ReadAnswer(line string) (address, says string, err error) {
+	if words, ok := strings.CutPrefix(strings.TrimSpace(strings.ReplaceAll(line, "`", "")), "prints "); ok {
+		if says = strings.Trim(strings.TrimSpace(words), "\""); says == "" {
+			return "", "", fmt.Errorf("%q does not say which words it must print", line)
+		}
+		return "", says, nil
+	}
 	address, says, _ = strings.Cut(strings.TrimSpace(strings.ReplaceAll(line, "`", "")), " ")
 	says = strings.Trim(strings.TrimSpace(says), "\"")
 	target, bad := url.Parse(address)
 	switch {
 	case bad != nil || target.Scheme != "http" && target.Scheme != "https" || target.Host == "":
-		return "", "", fmt.Errorf("%q does not begin with an address such as http://localhost:8080/health", line)
+		return "", "", fmt.Errorf("%q does not begin with an address such as http://localhost:8080/health, or with \"prints\"", line)
 	case says == "":
 		return "", "", fmt.Errorf("%q does not say which words the address must answer with", line)
 	}
@@ -79,16 +86,24 @@ func (t Task) observedFault() error {
 	case openQuote(t.Measure) || strings.Contains(t.Measure, "```"):
 		return errors.New("measure: is not one whole command")
 	case (t.Runs == "") != (len(t.Answers) == 0):
-		return errors.New("runs: and answers: go together: the command that starts it, and an address with the words it must answer with")
+		return errors.New("runs: and answers: go together: the command that starts it, and an address with the words it must answer with, or \"prints\" and the words")
 	case (t.Measure == "") != (t.Result == ""):
 		return errors.New("measure: and result: go together: the command, and what its comparison must show")
 	case (t.Runs != "" || t.Measure != "") && t.Check == "":
 		return errors.New("runs: and measure: come beside a check:, never instead of it")
 	}
+	prints := 0
 	for _, line := range t.Answers {
-		if _, _, err := ReadAnswer(line); err != nil {
+		address, _, err := ReadAnswer(line)
+		if err != nil {
 			return fmt.Errorf("answers: %w", err)
 		}
+		if address == "" {
+			prints++
+		}
+	}
+	if prints > 0 && prints < len(t.Answers) {
+		return errors.New("answers: is either addresses, of what stays running, or \"prints\", of what ends by itself; give the other a task of its own")
 	}
 	if t.Result == "" {
 		return nil

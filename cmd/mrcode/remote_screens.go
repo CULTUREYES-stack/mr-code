@@ -90,7 +90,7 @@ func (m *model) remoteScreen() (any, *remoteAsk) {
 		if how := m.cardAllotted(*card); len(how) > 0 {
 			text = append(text, "**How it is worked on**\n\n"+strings.Join(how, "\n\n"))
 		}
-		if team := m.teamShown(); card.Kind == "" && len(team) > 0 {
+		if team := m.teamShown(); len(team) > 0 {
 			text = append(text, "**The team**\n\n"+strings.Join(team, "\n\n"))
 		}
 		ask.Text = remoteScreenText(strings.Join(append(text, rest), "\n\n"))

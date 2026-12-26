@@ -179,22 +179,31 @@ func TestTheCardSaysWhoDidNotReadIt(t *testing.T) {
 	m.setProjectKind("data", "owner", "")
 	asked, reading := 0, agent.Reading{Said: "advisor could not answer: Paused", Unread: []string{"advisor (Paused: the same thing came back 3 times)"}}
 	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(context.Context, string, string) agent.Reading { asked++; return reading })
+	args, _ := json.Marshal(map[string]string{"plan": sampleDraft, "straight": "a small change"})
 	propose := func() {
-		args, _ := json.Marshal(map[string]string{"plan": sampleDraft, "straight": "a small change"})
 		if got, err := m.proposePlanTool(func(int) {}).Call(ctx, args); err != nil || got.IsError {
 			t.Fatalf("%+v %v", got, err)
 		}
 	}
+	read := func() {
+		if _, err := readBeside(t, m, m.proposePlanTool(func(int) {}), ctx, args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
 	propose()
 	card, waiting := m.waitingDraft()
 	if view := strings.Join(m.specCardView(card, 96), "\n"); !waiting || !strings.Contains(view, "Not read by") || !strings.Contains(view, "Paused: the same thing") {
 		t.Fatalf("waiting %t\n%s", waiting, view)
 	}
 	reading = agent.Reading{Said: "task 1 is too big", Read: 1}
+	read()
+	// Nothing to correct: the same plan goes on without being written again.
+	was := string(card.blueprint)
+	args, _ = json.Marshal(map[string]any{"as_read": true, "straight": "a small change"})
 	propose()
-	propose()
-	if card, _ = m.waitingDraft(); asked != 2 || card.Unread != "" {
-		t.Fatalf("asked %d times, card says %q", asked, card.Unread)
+	if card, _ = m.waitingDraft(); asked != 2 || card.Unread != "" || strings.TrimSpace(string(card.blueprint)) != strings.TrimSpace(was) {
+		t.Fatalf("asked %d times, card says %q:\n%s", asked, card.Unread, card.blueprint)
 	}
 }
 

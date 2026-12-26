@@ -113,9 +113,26 @@ func studyNeeds(judged changeSize, kind string) []studyNeed {
 			studyNeed{"Versions today", "of what it stands on, looked up now", true, false})
 	}
 	if judged.Study {
-		needs = append(needs, kindNeeds[kind]...)
+		for _, need := range kindNeeds[kind] {
+			// A change to what is there is not compared with other products.
+			if need.name != "Similar products" || judged.Makes {
+				needs = append(needs, need)
+			}
+		}
 	}
 	return needs
+}
+
+// notLookedInto says to the owner what this change skips with its study.
+func notLookedInto(judged changeSize, kind string) string {
+	var names []string
+	for _, need := range studyNeeds(judged, kind) {
+		names = append(names, need.name)
+	}
+	if len(names) == 0 {
+		return "Nobody has looked into it."
+	}
+	return "Nobody has looked into: " + strings.Join(names, ", ") + "."
 }
 
 // needsText lists what has to be found out, for the model.
@@ -261,8 +278,10 @@ func (m *model) reopenStudy(why string, now changeSize) error {
 // approved one rests on a fact that is not so, or, when nobody approved one,
 // the plan's own short study lacks something.
 func (m *model) studyHolds(body string, judged changeSize) (string, error) {
-	// With no project open there is nothing to study yet.
-	if _, _, _, open := m.openPlan(); open || m.launch {
+	// With no project open there is nothing to study yet. Beside an open plan
+	// only what is new to it is: something unknown, or not to be undone.
+	_, _, _, open := m.openPlan()
+	if m.launch || open && (m.beginText("study.md") != "" || !judged.Unknown && !judged.Lasting) {
 		return "", nil
 	}
 	latest, _ := m.judgedChange()

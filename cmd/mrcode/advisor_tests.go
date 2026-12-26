@@ -259,6 +259,10 @@ func (m *model) returnTest(ctx context.Context, plan spec.Spec, point advisorPoi
 			return result, err
 		case said == decide:
 			answer.Decided = "closed by the owner without a test"
+			kept, _ := os.ReadFile(m.decidedPath(plan.ID))
+			if err := writeState(m.decidedPath(plan.ID), append(kept, []byte("- "+strings.Join(strings.Fields(point.Text), " ")+"\n")...), false); err != nil {
+				return result, err
+			}
 			result.Content += "\nThe owner closed " + point.ID + " without a test."
 			return result, m.keepAnswer(plan.ID, now, point.ID, answer)
 		case said == "" || said == leave:
@@ -270,6 +274,20 @@ func (m *model) returnTest(ctx context.Context, plan spec.Spec, point advisorPoi
 			objection = "The owner says: " + said
 		}
 	}
+}
+
+// decidedPath keeps what the owner closed themself, through every revision of
+// the plan, so a later reading does not open it again.
+func (m *model) decidedPath(planID string) string {
+	return filepath.Join(m.stateDir, "jobs", planID, "decided")
+}
+
+func (m *model) ownerDecided(planID string) string {
+	kept, _ := os.ReadFile(m.decidedPath(planID))
+	if len(kept) == 0 {
+		return ""
+	}
+	return "\n\nThe owner already closed these themself:\n" + string(kept)
 }
 
 func (m *model) keepAnswer(planID, workspace, id string, answer pointAnswer) error {
@@ -365,9 +383,8 @@ func orNone(test string) string {
 // ownViews asks the advisors for their own answer before they see Main's, for
 // a change whose study had to see it happen first.
 func (m *model) ownViews(ctx context.Context) string {
-	judged, _ := m.judgedChange()
 	ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading)
-	if !ok || !judged.Consequential() || m.beginText("views.md") != "" {
+	if !ok || !m.viewsDue() {
 		return ""
 	}
 	m.say("Before they see the design, the advisors give their own answer and how they would test it.")
@@ -379,6 +396,12 @@ func (m *model) ownViews(ctx context.Context) string {
 		logEvent("advisors", "cannot keep their own answers", err)
 	}
 	return "What each of them would do, said before seeing your design:\n" + reading.Said + "\n\n"
+}
+
+// viewsDue says whether their own answers are still to be asked for.
+func (m *model) viewsDue() bool {
+	judged, _ := m.judgedChange()
+	return judged.Consequential() && m.beginText("views.md") == ""
 }
 
 // viewPoints are what the advisors said, before any design, would have to be

@@ -182,6 +182,14 @@ func filesUnder(dir string) map[string]string {
 	return files
 }
 
+// asksOthers names the tool that joins every talk when others can read.
+func (m *model) asksOthers() []string {
+	if m.reviewTools == nil {
+		return nil
+	}
+	return []string{"consult_specialist"}
+}
+
 // asRole gives the Coder or an advisor its own account of itself in place of
 // Main's: the tools really handed to it, and what goes back to Main.
 func (m *model) asRole(instructions, who string, tools *agent.ToolRegistry, also ...string) string {

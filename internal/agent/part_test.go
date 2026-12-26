@@ -250,3 +250,33 @@ func TestTheCardIsSentAndNeverSaved(t *testing.T) {
 		t.Fatalf("after a summary: %+v", summed)
 	}
 }
+
+// A file read again is sent once: its older copies are a line from the next
+// turn on, and a part no later read covers stays.
+func TestAFileReadAgainIsSentOnce(t *testing.T) {
+	long := strings.Repeat("x", 500)
+	step := func(id, args string) []provider.Message {
+		return []provider.Message{
+			{Role: "assistant", ToolCalls: []provider.ToolCall{{ID: id, Name: "read_file", Arguments: []byte(args)}}},
+			{Role: "tool", ToolCallID: id, Content: id + long},
+		}
+	}
+	var history []provider.Message
+	for _, m := range [][]provider.Message{step("whole1", `{"path":"a.go"}`), step("part", `{"path":"a.go","offset":3}`), step("tail", `{"path":"b.go","offset":9}`), step("whole2", `{"path":"a.go"}`), step("b", `{"path":"b.go","offset":1}`)} {
+		history = append(history, m...)
+	}
+	for earlier, want := range map[int]string{len(history): "part tail whole2 b", 0: "whole1 part tail whole2 b"} {
+		var got []string
+		for _, m := range stillTrue(history, earlier) {
+			if m.Role == "tool" && strings.Contains(m.Content, long) {
+				got = append(got, m.ToolCallID)
+			}
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("earlier %d: whole copies of %v, want %s", earlier, got, want)
+		}
+	}
+	if !strings.Contains(history[1].Content, long) {
+		t.Error("the saved chat was changed")
+	}
+}

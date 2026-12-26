@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -124,6 +125,61 @@ func (m *model) askForPlanned(work *agent.Agent, plan spec.Spec) {
 			}
 			accepted[path] = true
 			return nil
+		}
+		return nil
+	}
+}
+
+// usersWait is the longest a step or a card waits to hear who uses a file.
+const usersWait = 3 * time.Second
+
+// tellUsers says who else uses a file a direct order changes, with the result
+// of the change, once a turn for a file. It is read while the change is made.
+func (m *model) tellUsers(work *agent.Agent) {
+	var mu sync.Mutex
+	found := map[string]chan string{}
+	changed := func(call provider.ToolCall) string {
+		var a struct{ Path string }
+		if call.Name != "write_file" && call.Name != "edit_file" || json.Unmarshal(call.Arguments, &a) != nil || m.project.Outside(a.Path) {
+			return ""
+		}
+		if rel, err := filepath.Rel(m.root, a.Path); err == nil && filepath.IsAbs(a.Path) {
+			a.Path = rel
+		}
+		return filepath.ToSlash(filepath.Clean(a.Path))
+	}
+	before, after := work.BeforeTool, work.AfterTool
+	work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
+		if path := changed(call); path != "" {
+			mu.Lock()
+			if found[path] == nil {
+				users := make(chan string, 1)
+				found[path] = users
+				go func() { users <- strings.TrimSpace(m.usersOf(ctx, spec.Task{Touches: []string{path}})) }()
+			}
+			mu.Unlock()
+		}
+		if before != nil {
+			return before(ctx, call)
+		}
+		return nil
+	}
+	work.AfterTool = func(ctx context.Context, call provider.ToolCall, result *agent.ToolResult) error {
+		if path := changed(call); path != "" && !result.IsError {
+			mu.Lock()
+			users := found[path]
+			mu.Unlock()
+			select {
+			case said := <-users:
+				if said != "" {
+					result.Content += "\n" + said
+				}
+			case <-time.After(usersWait):
+			case <-ctx.Done():
+			}
+		}
+		if after != nil {
+			return after(ctx, call, result)
 		}
 		return nil
 	}

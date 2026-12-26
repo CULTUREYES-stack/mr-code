@@ -2,11 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
 // How big a change is comes from who uses it, what is unknown and whether it
@@ -127,6 +132,44 @@ func TestALongerListIsNeverJudgedSmaller(t *testing.T) {
 			if rank[now.Size] < rank[was.Size] || was.Study && !now.Study {
 				t.Fatalf("%v is %s, and with %s it is %s", areas, was.Size, area, now.Size)
 			}
+		}
+	}
+}
+
+// A file that names what the project stands on is never a small change, and a
+// condition counts as looking after the users only when it names one of them.
+func TestWhatTheProjectStandsOnIsNeverSmall(t *testing.T) {
+	m, root := workerModel(t, oneNote)
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module x\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if judged := m.judgeChange(context.Background(), []string{"go.mod"}, saidOfChange{}); !judged.Study {
+		t.Fatalf("%+v", judged)
+	}
+	judged := changeSize{Uses: []string{"shop.go"}}
+	if namesUser(judged, "the colour stays") || !namesUser(judged, "shop.go still gets its price") {
+		t.Fatal("a condition that names no user was taken for one")
+	}
+}
+
+// A direct order on a file others use hears who, with the change itself.
+func TestADirectOrderHearsWhoUsesTheFile(t *testing.T) {
+	m, root := workerModel(t, oneNote)
+	for name, text := range map[string]string{"price.py": "def price():\n    return 1\n", "shop.py": "from price import price\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	work := agent.Agent{}
+	m.tellUsers(&work)
+	call := provider.ToolCall{Name: "edit_file", Arguments: json.RawMessage(`{"path":"price.py"}`)}
+	for i, want := range []bool{true, false} {
+		result := agent.ToolResult{Content: "Edited."}
+		if err := errors.Join(work.BeforeTool(context.Background(), call), func() error { return work.AfterTool(context.Background(), call, &result) }()); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(result.Content, "shop.py") != want {
+			t.Errorf("change %d: %q", i+1, result.Content)
 		}
 	}
 }

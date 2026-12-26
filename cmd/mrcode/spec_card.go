@@ -378,6 +378,21 @@ func unreadLines(unread string, inner int) []string {
 	return append(lines, "")
 }
 
+// teamLines is who works on it, on every card that waits for a yes.
+func (m *model) teamLines(inner int) []string {
+	team := m.teamShown()
+	if len(team) == 0 {
+		return nil
+	}
+	lines := []string{"  " + accentBold.Render("The team")}
+	for _, member := range team {
+		for _, line := range wrapText(member, inner) {
+			lines = append(lines, "   "+line)
+		}
+	}
+	return append(lines, "")
+}
+
 // specCardView draws the card, so the owner sees exactly what they approve.
 func (m *model) specCardView(card specCard, width int) []string {
 	// Text is wrapped once, with its indent counted, so no line spills past
@@ -406,7 +421,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 			lines = append(lines, "  "+line)
 		}
 		lines = append(lines, "")
-		lines = append(lines, m.sizeLines(card, inner)...)
+		lines = append(append(lines, m.sizeLines(card, inner)...), m.teamLines(inner)...)
 		return m.cardWithChoices(append(lines, beginCardLines(rest, inner)...), width, card)
 	}
 	count := tasksWord(len(card.Tasks))
@@ -427,16 +442,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 		}
 		lines = append(lines, "")
 	}
-	lines = append(lines, m.sizeLines(card, inner)...)
-	if team := m.teamShown(); len(team) > 0 {
-		lines = append(lines, "  "+accentBold.Render("The team"))
-		for _, member := range team {
-			for _, line := range wrapText(member, inner) {
-				lines = append(lines, "   "+line)
-			}
-		}
-		lines = append(lines, "")
-	}
+	lines = append(append(lines, m.sizeLines(card, inner)...), m.teamLines(inner)...)
 	if m.root != "" {
 		lines = append(lines, "  "+accentBold.Render("Built in")+"  "+m.shortPaths(m.root), "")
 	}

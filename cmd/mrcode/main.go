@@ -534,6 +534,8 @@ type model struct {
 	coderModel  string
 	// coderHistory is what each Coder did in earlier handoffs of one task.
 	coderHistory map[string][]provider.Message
+	// toldNoTools is the Main model the owner was told takes no tools.
+	toldNoTools string
 	// toolsSeen are the tools Main had so far in the conversation toolsSeenIn.
 	toolsSeen   map[string]provider.ToolSpec
 	toolsSeenIn string
@@ -1146,6 +1148,15 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, nil
 	case shellEndMsg:
 		return m, tea.Batch(m.waitStream(), m.shellEnded(msg.view))
+	case planFileMsg:
+		if msg.err != nil {
+			m.addBlock("notice", "Blueprint", msg.err.Error())
+			return m, nil
+		}
+		if msg.about != "" {
+			m.addBlock("notice", "Your plan", "What it lacks: "+msg.about+".")
+		}
+		return m.runTaskCommand("plan", "/plan review")
 	case compactMsg:
 		m.busy, m.cancelTurn, m.status = false, nil, "Ready"
 		if msg.err != nil {

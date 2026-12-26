@@ -16,6 +16,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - `/route` picks the company that serves your model on OpenRouter: fastest, cheapest, quickest or balanced.
 - `/skills` lists his own skills, yours and the ones other agents keep, by subject, with one search.
 - Your own words can go with any answer on a card, on the terminal and the phone.
+- Your phone has a microphone button: speak, and your words are written in the box.
 
 **Better**
 - Much shorter instructions to the models, and old notes are no longer sent again.
@@ -24,7 +25,13 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - A server with many tools is searched when needed, not sent whole with every message.
 - Messages say what is true: running and for how long, stopped and why, waiting for you.
 - His tools take a request the way each model writes it: other names for a field, other kinds of search pattern, other languages.
-- The main model, the Coder and the advisors each get their own instructions, with one next step at a time.
+- The main model, the Coder and the advisors each get their own short instructions.
+- The advisors read in the background, so you can keep talking while they do.
+- A summary of a long talk reads your messages in full, and older copies of a file are not sent again.
+- A model that does not say how much it can hold gets a summary at 128,000 tokens. The `context_tokens` setting can be more, or 0 for none.
+- Every card shows the team, and says it when nobody but the main model read it.
+- An app, and a program that ends by itself, are seen running too, not only a service.
+- A change to one file says who else uses it.
 
 **Fixed**
 - `/loop` started in a new chat goes on, and says so when it ends.
@@ -36,6 +43,8 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Moving a conversation to another project asks you first.
 - A private file or a key is looked for in what is handed out, not only in the code.
 - A test that was made weaker is put back, and the advisors write their own tests of the finished work.
+- A plan that reads data you did not approve is pointed out before the work starts.
+- What one plan taught him is used later only when that whole plan was proven.
 
 **To know**
 - He can keep a rule for all your projects from a normal talk. It asks first, except at Trusted.

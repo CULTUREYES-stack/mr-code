@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -29,6 +30,7 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
   check: ` + check
 	m, root := workerModel(t, blueprint)
 	m.project.ApproveCommand = approveAll
+	m.headless = true
 	projectTools, err := agent.NewToolRegistry(m.project.Tools()...)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +72,13 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 		{"main", "Nothing is missing: the closing report", provider.Event{TextDelta: "The line is corrected."}},
 	}
 	var requests, checks int
+	var one sync.Mutex
 	work := agent.Agent{Model: "main", Tools: projectTools, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+		one.Lock()
+		defer one.Unlock()
+		if request.Model == "main" && (requests == 1 || requests == 2) && !strings.Contains(requestText(request), "Use the exact word corrected.") {
+			return sayStep("The specialist is still reading.") // the answer comes by itself
+		}
 		if requests >= len(steps) {
 			t.Fatalf("unexpected extra request to %s", request.Model)
 		}

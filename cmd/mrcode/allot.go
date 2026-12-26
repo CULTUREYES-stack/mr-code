@@ -233,7 +233,9 @@ func (m *model) weighRest(plan spec.Spec, board taskBoard) {
 		}
 		why := fmt.Sprintf("the %s left would cost about %s, going by the %d done, and %s of this %s's %s limit is left", tasksWord(open), money(rest), done, money(float64(l.limit)-l.spent), l.which, money(float64(l.limit)))
 		logEvent("spend", why, nil)
-		if !m.headless {
+		if m.headless {
+			m.say("The spending limit may stop this: " + why + ".")
+		} else {
 			s.short, s.shortOf = why, l.which
 		}
 		return

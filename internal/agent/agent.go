@@ -401,7 +401,7 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		messages = onlyThisPart(messages)
 	}
 	if budgetBytes > 0 {
-		budget := max(1, budgetBytes-len(instructions))
+		budget := max(1, a.room(budgetBytes)-len(instructions))
 		size, start := 0, len(messages)
 		for i := len(messages) - 1; i >= 0; i-- {
 			message := messages[i]
@@ -452,7 +452,7 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 				}
 			}
 			if earlier.Len() > 0 {
-				available := max(0, budgetBytes-len(instructions)-requestBytes(request)-64)
+				available := max(0, a.room(budgetBytes)-len(instructions)-requestBytes(request)-64)
 				if earlier.Len() > available {
 					text := strings.ToValidUTF8(earlier.String()[:available], "")
 					earlier.Reset()
@@ -481,6 +481,9 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		request = append([]provider.Message{{Role: "system", Content: instructions}}, request...)
 	}
 	requestAgent := *a
+	if budgetBytes > 0 {
+		budgetBytes = a.room(budgetBytes)
+	}
 	requestAgent.ContextBytes = budgetBytes
 	request = requestAgent.offloadOversized(request)
 	if budgetBytes > 0 && requestBytes(request) > budgetBytes {
@@ -743,7 +746,7 @@ func (a *Agent) detectFault(text string, order []int, servedBy string) (owner, f
 	}
 	if len(order) == 0 && a.CheckResponse != nil {
 		if err := a.CheckResponse(text); err != nil {
-			return a.Model + ": its report left out what was asked for.", err.Error()
+			return a.Model + ": its reply went back once more, for what it lacks.", err.Error()
 		}
 	}
 	return "", ""
@@ -808,11 +811,10 @@ func (a *Agent) recoverWork(owner, problem string, lastProblem *string, recovery
 		return "\n\n" + problem
 	}
 	if *recoveryAttempt == 1 {
-		return fmt.Sprintf("\n\nNot done yet: %s\n- Next: correct that; the output above shows where.%s", problem, a.whenStuck())
+		return fmt.Sprintf("\n\nNot done yet: %s%s", problem, a.whenStuck())
 	}
-	// The same gap again: say so, and ask for a different step rather than
-	// repeating the first correction word for word.
-	return fmt.Sprintf("\n\nTry %d. Still open: %s\n- Read the latest output again, and take a different step.%s", *recoveryAttempt, problem, a.whenStuck())
+	// The same gap again: how often is the fact that helps.
+	return fmt.Sprintf("\n\nTry %d. Still open after your last step: %s%s", *recoveryAttempt, problem, a.whenStuck())
 }
 
 // whenStuck is who hears that a step cannot be mended here: only the model
@@ -907,8 +909,11 @@ func (a *Agent) summarize(ctx context.Context, messages []provider.Message) []pr
 		return nil
 	}
 	from := lastSummary(messages)
-	conversation := requestBytes(messages[from:])
-	if len(a.Instructions)+conversation <= a.ContextBytes*3/4 || conversation < a.ContextBytes/2 {
+	whole := a.room(a.ContextBytes)
+	// Copies that are no longer sent do not count.
+	sent := stillTrue(messages, a.earlier)
+	conversation := requestBytes(sent[lastSummary(sent):])
+	if len(a.Instructions)+conversation <= whole*3/4 || conversation < whole/2 {
 		return nil
 	}
 	// Keep about a third of the room verbatim, cut where no tool result is
@@ -916,7 +921,7 @@ func (a *Agent) summarize(ctx context.Context, messages []provider.Message) []pr
 	cut, size := -1, 0
 	for i := len(messages) - 1; i > from+1; i-- {
 		size += requestBytes(messages[i : i+1])
-		if size > a.ContextBytes/3 && messages[i].Role != "tool" {
+		if size > whole/3 && messages[i].Role != "tool" {
 			cut = i
 			break
 		}
@@ -924,7 +929,7 @@ func (a *Agent) summarize(ctx context.Context, messages []provider.Message) []pr
 	if cut < 0 {
 		return nil
 	}
-	out, _ := a.fold(ctx, messages, from, cut, "", a.ContextBytes/2)
+	out, _ := a.fold(ctx, messages, from, cut, "", whole/2)
 	return out
 }
 
@@ -953,9 +958,14 @@ func (a *Agent) Compact(ctx context.Context, messages []provider.Message, words 
 // fold writes the summary of messages[from:cut] and places it before cut.
 func (a *Agent) fold(ctx context.Context, messages []provider.Message, from, cut int, words string, room int) ([]provider.Message, error) {
 	// The part to fold in, each item shortened until the whole fits the
-	// room; the summary model needs the gist, and the files hold the rest.
+	// room. The owner's own words go in whole, and are shortened last: a wish
+	// in the middle of a long message is a wish.
 	var text string
-	for item := 4096; item >= 128; item /= 2 {
+	for step := 0; step < 11; step++ {
+		item, whole := 4096>>step, true
+		if step >= 5 {
+			item, whole = 4096>>(step-5), false
+		}
 		var b strings.Builder
 		for _, m := range messages[from:cut] {
 			who := m.Role
@@ -968,7 +978,7 @@ func (a *Agent) fold(ctx context.Context, messages []provider.Message, from, cut
 				who = "owner"
 			}
 			content := m.Content
-			if len(content) > item && !m.Summary {
+			if len(content) > item && !m.Summary && !(whole && who == "owner") {
 				content = content[:item/2] + " … " + content[len(content)-item/2:]
 			}
 			fmt.Fprintf(&b, "[%s] %s\n", who, strings.ToValidUTF8(content, ""))
@@ -1016,7 +1026,11 @@ func (a *Agent) fold(ctx context.Context, messages []provider.Message, from, cut
 	if strings.TrimSpace(summary.String()) == "" {
 		return nil, errors.New("the model sent no summary")
 	}
-	note := provider.Message{Role: "user", Note: true, Summary: true, Content: NotePrefix + "Summary of the conversation before this point. Every earlier message is saved; search_conversation finds the exact words.\n\n" + strings.TrimSpace(summary.String())}
+	saved := ""
+	if a.Checkpoint != nil { // only the main talk is saved and searched
+		saved = " Every earlier message is saved; search_conversation finds the exact words."
+	}
+	note := provider.Message{Role: "user", Note: true, Summary: true, Content: NotePrefix + "Summary of the conversation before this point." + saved + "\n\n" + strings.TrimSpace(summary.String())}
 	out := append(append(append([]provider.Message(nil), messages[:cut]...), note), messages[cut:]...)
 	if a.OnSummary != nil {
 		a.OnSummary(cut - from)
@@ -1296,7 +1310,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			readErr = ErrEmptyModelReply
 		}
 		if readErr != nil || finish == "context_limit" {
-			sent := len(a.Instructions) + requestBytes(messages[lastSummary(messages):])
+			sent := len(a.Instructions) + a.toolBytes() + requestBytes(messages[lastSummary(messages):])
 			newBudget, retry := a.handleContextLimit(budgetBytes, sent, finish, readErr)
 			// With the plan alone past what is left, shortening the rest again
 			// changes nothing.
@@ -1775,6 +1789,21 @@ func writtenToolCall(text string) (string, bool) {
 	}
 	return "", false
 }
+
+// toolBytes is what the tools' own descriptions take of every request.
+func (a *Agent) toolBytes() int {
+	size := 0
+	if a.Tools != nil {
+		for _, spec := range a.toolsSent() {
+			size += specSize(spec)
+		}
+	}
+	return size
+}
+
+// room is what the tools leave of the model's room. In a small model they
+// never take more than half.
+func (a *Agent) room(bytes int) int { return max(bytes-a.toolBytes(), bytes/2) }
 
 // requestBytes is the size of the message text actually sent to the model.
 func requestBytes(messages []provider.Message) int {

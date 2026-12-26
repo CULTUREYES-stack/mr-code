@@ -43,7 +43,7 @@ var (
 	everyPart = []designPart{
 		{"What may change", "The files and behavior this may touch, and nothing else."},
 		{mustStay, "- **K1** what is true before and after. test: how that is shown"},
-		{decided, "- **D1** the choice, and the finding it rests on. instead of: what was turned down, and why. wrong if: what would show it is wrong"},
+		{decided, "- **D1** the choice, and the finding of the study it rests on, by its name. instead of: what was turned down, and why. wrong if: what would show it is wrong"},
 		{"How you will see it running", "The exact way the owner opens it and tries it, and when during the work they first can."},
 		{"Live test as a user", "The finished product as a real person gets it: how they get it, the way to the main thing they came for, what each step must show, and what they meet when something fails.\nWhat publishing needs, and what only the owner can do. This becomes the plan's last task."},
 	}
@@ -110,6 +110,39 @@ func designLines(text string) (names []string, body map[string]string) {
 		body[name] += strings.Join(strings.Fields(said), " ")
 	}
 	return names, body
+}
+
+// apartFromStudy says where a design and its study do not name each other: a
+// finding nothing in the design rests on, and a decision that rests on none.
+func apartFromStudy(study, design string) string {
+	var findings []string
+	for _, line := range strings.Split(studyParts(study, beginParts["study"].sections)["What was found"], "\n") {
+		if m := studyLine.FindStringSubmatch(line); m != nil && !saysNone(m[2]) {
+			findings = append(findings, strings.TrimSpace(m[1]))
+		}
+	}
+	if len(findings) == 0 {
+		return ""
+	}
+	lower := strings.ToLower(design)
+	var apart []string
+	for _, name := range findings {
+		if !strings.Contains(lower, strings.ToLower(name)) {
+			apart = append(apart, "nothing in the design names what the study found on \""+name+"\"")
+		}
+	}
+	names, body := designLines(design)
+	for _, name := range names {
+		if name[0] == 'D' && !slices.ContainsFunc(findings, func(found string) bool {
+			return strings.Contains(strings.ToLower(body[name]), strings.ToLower(found))
+		}) {
+			apart = append(apart, name+" names no finding of the study")
+		}
+	}
+	if len(apart) == 0 {
+		return ""
+	}
+	return "\n- Beside the study: " + strings.Join(apart, "; ") + ". Right only where it changes nothing."
 }
 
 // numbered holds the lines of one part to what each must say.

@@ -1191,6 +1191,11 @@ func (m *model) revisedPlanWaits() bool {
 func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	dir := filepath.Join(m.stateDir, "jobs", plan.ID)
 	note := "Every check passed, together, on the same files.\n- Before this is called finished, go over the whole as the owner would, against everything they asked for."
+	if text, _, _, _ := m.openPlan(); len(spec.ReadBlueprint(text).Ships) == 0 {
+		untried := "Not tried: how someone else gets it. The plan names nothing that ships."
+		note += "\n- " + untried
+		m.say(untried)
+	}
 	if kept, _ := os.ReadFile(filepath.Join(dir, "notes")); len(kept) > 0 {
 		note += "\n\nNotes kept for the end:\n" + string(kept)
 	}
@@ -1201,9 +1206,8 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	reviewed := m.reviewPath(plan.ID, workspace)
 	review, _ := os.ReadFile(reviewed)
 	if ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading); ok && len(review) == 0 {
-		text, _, _, _ := m.openPlan()
 		m.say("Every check passed. The advisors now read the finished work as a whole.")
-		reading := ask(ctx, finishedWork, "The approved plan:\n"+text+viewsText(m.viewPoints()))
+		reading := ask(ctx, finishedWork, "The approved plan is in your instructions."+m.ownerDecided(plan.ID)+viewsText(m.viewPoints()))
 		if ctx.Err() != nil {
 			return ""
 		}
@@ -1230,20 +1234,18 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 			return ""
 		}
 	}
-	return note + "\n\nTry to break it" +
-		"\n- One try for each requirement the advisors' tests do not name (try_to_break), and for each way it can still be wrong that no check covers: what must never happen, wrong or empty input, the second use." +
-		"\n- Something that must never appear or leave: a new example, in a copy under the temp folder, through the real build. Look in everything that ships." +
+	return note + "\n\nTry to break it (try_to_break)" +
+		"\n- One try for each requirement the advisors' tests leave out, and for each way it can be wrong that no check covers: what must never happen, wrong or empty input, the second use." +
+		"\n- What must never appear or leave: a new example, through the real build, in everything that ships." +
 		"\n- The plan closes when tries were made on these files and every one held." +
-		"\n\nUse it as the owner will" +
-		"\n- A screen: look_at_app. Walk the design's live test as a user, at the size they will use." +
-		"\n- See it live, the way a person gets it." +
-		"\n\nSomething is missing, broken or different" +
-		"\n- Measure by the owner's words and the approved plan, its exact words and texts included." +
-		"\n- One plan fixes all of it, however small (propose_plan), each task with its check. It is fixed, not only reported." +
-		"\n- What the owner agreed to leave out (\"Not in this plan\") is not missing. A choice of yours there that breaks one of their wishes is: ask them." +
-		"\n- What would stop, mislead or cost someone, or keep it from being published, goes in the same plan as its own tasks. Say which tasks go beyond the approved plan." +
-		"\n\nNothing is missing: the closing report" +
-		"\n- In the owner's language, short: what they have and how to open it, what you saw yourself, what nobody tried, what waits for them (an account, a key, a listing), the one next step." +
+		"\n\nSee it as the owner will" +
+		"\n- Live, the way a person gets it, through the design's live test. Screens: look_at_app, at the size they use." +
+		"\n\nMissing, broken or different from the owner's words or the approved plan" +
+		"\n- One plan fixes all of it (propose_plan), each task with its check. It is fixed, not only reported." +
+		"\n- What would stop, mislead or cost someone, or keep it from being published, belongs in it too. Say which tasks go beyond the approved plan." +
+		"\n- \"Not in this plan\" is agreed. A choice of yours there that breaks one of their wishes is theirs to settle." +
+		"\n\nNothing missing: the closing report, short, in the owner's language" +
+		"\n- What they have and how to open it, what you saw yourself, what nobody tried, what waits for them, and one next step." +
 		"\n- A push, a deploy or a store is that next step: suggested, not done." +
 		"\n- No file changes now."
 }
@@ -1303,5 +1305,5 @@ func (h *ownerHeard) note(messages []provider.Message) string {
 		gone = fmt.Sprintf("%dh %dm", minutes/60, minutes%60)
 	}
 	h.spoke = time.Now()
-	return "\nThe owner last heard from you " + gone + " ago. In one or two plain sentences, tell them where the work is and what comes next, then go on."
+	return "\nThe owner last heard from you " + gone + " ago."
 }
