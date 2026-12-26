@@ -324,6 +324,7 @@ func (m *model) capabilityOf(role, id string) capability {
 		if i := slices.IndexFunc(m.modelCatalog, func(entry openai.Model) bool { return entry.ID == id }); i >= 0 {
 			entry := m.modelCatalog[i]
 			c.says = backupModel{In: entry.Pricing.Prompt, MaxOutput: entry.MaxOutput, Context: entry.ContextLength, Supports: entry.Supports, Inputs: entry.Architecture.InputModalities}
+			c.says.Efforts, c.says.Thinks = ownThinking(entry)
 		}
 	}
 	// What was seen working outweighs a list that leaves it out.
@@ -500,7 +501,7 @@ func (m *model) teamMethod() string {
 	}
 	if m.coderModel != "" {
 		coder := m.capabilityOf("Coder", m.coderModel)
-		if coder.seen.losesSteps() || coder.seen.failsChecks() {
+		if coder.struggles() {
 			lines = append(lines, "The Coder lost steps or failed checks lately: hand over one small step at a time with the exact files and lines, and look at the result before the next.")
 		}
 		if coder.says.Context > 0 && main.says.Context > coder.says.Context {

@@ -3,6 +3,7 @@ package openai
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -324,7 +325,7 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 		// Claude reuses what it already read only when asked to.
 		body["cache_control"] = map[string]string{"type": "ephemeral"}
 	}
-	if level := CurrentEffort(); level != "" {
+	if level := cmp.Or(CurrentEffort(), req.Effort); level != "" {
 		// Each kind of endpoint names it its own way.
 		switch {
 		case c.cfg.Protocol == Converse:

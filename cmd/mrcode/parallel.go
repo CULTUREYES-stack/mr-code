@@ -41,17 +41,17 @@ func besideOwns(ctx context.Context, plan spec.Spec, task spec.Task, path string
 }
 
 // besideNow names the open tasks that can be built beside the current one, in
-// plan order, as many as parallel_tasks allows; none when there are none.
-func besideNow(plan spec.Spec, board taskBoard) []string {
-	if parallelTasks < 2 || len(board.Ready) < 2 {
+// plan order, as many as may be built at once; none when there are none.
+func besideNow(plan spec.Spec, board taskBoard, most atOnce) []string {
+	if most.most < 2 || len(board.Ready) < 2 {
 		return nil
 	}
 	batch := []string{board.NextID}
 	for _, id := range board.Ready[1:] {
-		if len(batch) == parallelTasks {
+		if len(batch) == most.most {
 			break
 		}
-		if sideBySide(plan, board, append(slices.Clone(batch), id)) == "" {
+		if sideBySide(plan, board, append(slices.Clone(batch), id), most) == "" {
 			batch = append(batch, id)
 		}
 	}
@@ -61,9 +61,11 @@ func besideNow(plan spec.Spec, board taskBoard) []string {
 // sideBySide says why these tasks cannot be built at once, or "" when they
 // can: the current task first, each open with its upstream tasks done, each
 // with files of its own that no other one shares.
-func sideBySide(plan spec.Spec, board taskBoard, ids []string) string {
-	limit := max(1, parallelTasks)
+func sideBySide(plan spec.Spec, board taskBoard, ids []string, most atOnce) string {
+	limit := most.most
 	switch {
+	case most.why != "":
+		return most.why + ", so tasks are built one at a time; hand over one task with delegate_task"
 	case limit < 2:
 		return "building tasks at once is off (parallel_tasks in /settings); hand over one task with delegate_task"
 	case len(ids) < 2:

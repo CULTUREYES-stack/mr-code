@@ -203,10 +203,10 @@ func TestRecoveryParallelCannotUseUnbuiltAncestor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := sideBySide(s, board, []string{"1", "3"}); got == "" {
+	if got := sideBySide(s, board, []string{"1", "3"}, ownersAtOnce()); got == "" {
 		t.Fatal("permitted the third task in parallel with its unbuilt ancestor")
 	}
-	if why := sideBySide(s, board, []string{"1", "4"}); why != "" {
+	if why := sideBySide(s, board, []string{"1", "4"}, ownersAtOnce()); why != "" {
 		t.Fatal(why)
 	}
 }

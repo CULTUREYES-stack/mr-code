@@ -294,7 +294,9 @@ For delegated work, the Coder edits through the existing project tools and repor
 
 Where the work stands is kept in plain words beside its proof: what is done, what failed and why, what is proven, what is open and what comes next. `/todo` shows it above the task list, the work shows it when it goes on, and a new chat or another model reads it. `/team status` prints the assignments, and `/orchestra off` returns editing to Main by default.
 
-Tasks that need nothing from each other and change different files can be built at once: Main hands them over together, each to its own Coder. The Coders think at the same time and take their steps one at a time, so a long command of one holds the others' next step. When all have reported, each task's check runs alone, in plan order; after one fails, the next waits. `parallel_tasks` in `/settings` sets how many at once (3 at first; 0 or 1 = one at a time). The Coders share the project folder, so give each its own files.
+Tasks that need nothing from each other and change different files can be built at once: Main hands them over together, each to its own Coder. The Coders think at the same time and take their steps one at a time, so a long command of one holds the others' next step. When all have reported, each task's check runs alone, in plan order; after one fails, the next waits. `parallel_tasks` in `/settings` sets how many at once (3 at first; 0 or 1 = one at a time). The Coders share the project folder, so give each its own files. A change that cannot be undone, or a builder that lately lost steps or failed checks, is built one task at a time, unless you set `parallel_tasks` to another number yourself.
+
+How hard the models think follows the change too. A level you set with `/effort` is used for every model, always. With none set, a small change asks Main and the Coder for low, and a large one asks for high from a model that thinks less by itself, only where its provider lists that level; every other model keeps its own. The card says which and why, and the checks stay the same.
 
 During a team run, the terminal shows the current role, tool activity, handoffs, and verification results. Model waits and locked checks continue until they finish, return an error, or you stop the run with `Esc`. A provider disconnection is reported with the retry reason. Recovery uses the actual error and current proof.
 
@@ -415,7 +417,7 @@ When the work finishes or pauses, or something waits for you (an approval, a pla
 
 ## Spending
 
-The footer shows what this chat has spent on models: the cost the provider reports, or an estimate from the model's listed price, marked "est". Every call is counted: the main model, the Coder, the advisor, chat naming and summaries. `/settings` offers `spend_limit_chat` and `spend_limit_plan` in dollars (0 is no limit, the default). `/status`, `/usage` and `/state` open one card above the input, a tab each (←/→ switch, Esc closes), never in the chat. Usage shows what each model cost in this chat and how full the context is, as meters.
+The footer shows what this chat has spent on models: the cost the provider reports, or an estimate from the model's listed price, marked "est". Every call is counted: the main model, the Coder, the advisor, chat naming and summaries. `/settings` offers `spend_limit_chat` and `spend_limit_plan` in dollars (0 is no limit, the default). `/status`, `/usage` and `/state` open one card above the input, a tab each (←/→ switch, Esc closes), never in the chat. Usage shows what each model cost in this chat and how full the context is, as meters. When a limit is set and the tasks left would not fit it, going by what the finished ones cost, the work pauses once and asks before it goes on; an unattended run goes on until the limit itself.
 
 `spend_notice` ($10 unless you change it) tells you each time a chat passes another such amount. It is only a message: the work goes on. 0 turns it off.
 

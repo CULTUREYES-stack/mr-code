@@ -249,7 +249,9 @@ type Agent struct {
 	Lock string
 	// Part names the task the work is on. With it set, a request leaves out
 	// the steps taken for other tasks; the saved conversation keeps them.
-	Part     func() string
+	Part func() string
+	// Effort is how hard the model is asked to think in the next request.
+	Effort   func() string
 	Progress func(context.Context, []provider.Message) (string, bool, error)
 	// Closing runs once, when nothing is open any more: what it returns asks
 	// the model to look at the whole and report to the owner, and the model's
@@ -516,7 +518,11 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		}
 		return err
 	}
-	stream, serr := a.Provider.Stream(streamCtx, provider.Request{Model: a.Model, SessionID: sessionID, Messages: request, Tools: a.toolsNow().Specs()})
+	asked := provider.Request{Model: a.Model, SessionID: sessionID, Messages: request, Tools: a.toolsNow().Specs()}
+	if a.Effort != nil {
+		asked.Effort = a.Effort()
+	}
+	stream, serr := a.Provider.Stream(streamCtx, asked)
 	if serr != nil {
 		res.readErr = quiet(serr)
 		return res, nil

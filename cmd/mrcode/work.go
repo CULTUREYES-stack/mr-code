@@ -182,7 +182,11 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if before, found := m.judgedChange(); found {
 				judged.Tried = before.Tried
 			}
-			if err := writeState(m.sizePath(), []byte(judged.card()), false); err != nil {
+			change, err := json.Marshal(judged)
+			if err == nil {
+				err = errors.Join(writeState(m.sizePath(), []byte(judged.card()), false), writeState(m.planChangePath(), change, false))
+			}
+			if err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
 			if err := writeState(m.whyPath(), []byte(strings.TrimSpace(args.Why)), false); err != nil {

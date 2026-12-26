@@ -121,7 +121,7 @@ func TestEffortComesWithTheModel(t *testing.T) {
 	for _, item := range m.menu.items {
 		labels = append(labels, item.label)
 	}
-	if strings.Join(strings.Fields(strings.Join(labels, " ")), ",") != "default,low,high,max" || m.menu.items[0].detail != "the model's own: max" {
+	if strings.Join(strings.Fields(strings.Join(labels, " ")), ",") != "default,low,high,max" || m.menu.items[0].detail != "follows the change, else the model's own: max" {
 		t.Fatalf("not the model's own levels: %v %q", labels, m.menu.items[0].detail)
 	}
 	m.menu.items[3].pick(&m)

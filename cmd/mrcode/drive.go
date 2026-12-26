@@ -120,6 +120,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if board.Pending && task.ID == "" {
 			return report, true, fmt.Errorf("the plan needs your decision before work can continue. %s", board.Summary())
 		}
+		m.weighRest(plan, board)
 		if board.Pending {
 			report += fmt.Sprintf("\nCurrent task %s: %s\nScope: %s\nAllowed files: %s\nUpstream tasks: %s\nDownstream tasks: %s\nExact check: %s\n",
 				task.ID, task.Name, task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "), strings.Join(plan.Standing(task.ID), ", "), strings.Join(plan.Depending(task.ID), ", "), task.Check)
@@ -135,7 +136,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if reopened {
 				report += "This task passed before and broke. Its upstream and downstream tasks' files may be changed to mend it.\n"
 			}
-			if beside := besideNow(plan, board); len(beside) > 0 {
+			if beside := besideNow(plan, board, tasksAtOnce(m.workedChange(), m.builder())); len(beside) > 0 {
 				report += "Can be built beside it now, each by its own Coder (delegate_tasks): " + strings.Join(beside, ", ") + "\n"
 			}
 			if still, err := stillOutside(ctx, nil); err != nil {

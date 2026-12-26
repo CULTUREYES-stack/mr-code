@@ -207,9 +207,9 @@ func (m *model) setEffort(level string) string {
 	case level == "":
 		now := openai.CurrentEffort()
 		if now == "" {
-			now = "each model's own"
+			now = "not set, so it follows the change"
 		}
-		return "Effort in this project: " + now + ".\n/effort low, medium or high sets it for this project; /effort default gives it back to each model."
+		return "Effort in this project: " + now + ".\n/effort low, medium or high sets it for this project; /effort default lets it follow the change again."
 	case level == "default":
 		openai.SetEffort("")
 		if path != "" {
@@ -217,7 +217,7 @@ func (m *model) setEffort(level string) string {
 				return "Not saved: " + err.Error()
 			}
 		}
-		return "Each model thinks as it does by itself."
+		return "Not set: each model keeps its own level, or gets the one the change calls for, as the card says."
 	case slices.Contains(effortLevels, level):
 		if path == "" {
 			return "No project is open: effort is kept per project."
@@ -407,7 +407,7 @@ func (m *model) effortMenu(entry openai.Model) tea.Cmd {
 	if m.stateDir == "" || m.launch {
 		return nil
 	}
-	own := "the model's own"
+	own := "follows the change, else the model's own"
 	if entry.Reasoning != nil && entry.Reasoning.Default != "" {
 		own += ": " + entry.Reasoning.Default
 	}

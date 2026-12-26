@@ -272,6 +272,9 @@ func (r relay) Stream(ctx context.Context, req Request) (Stream, error) {
 				return nil, &Busy{Next: true, Err: errors.New("the conversation is longer than " + next.Model + " can take")}
 			}
 		}
+		if next.Model != req.Model {
+			req.Effort = "" // chosen for the model it stands in for
+		}
 		req.Model = next.Model
 		stream, err := client.Stream(ctx, req)
 		if err == nil {

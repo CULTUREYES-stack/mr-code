@@ -120,6 +120,9 @@ type Request struct {
 	SessionID string
 	Messages  []Message
 	Tools     []ToolSpec
+	// Effort is how hard this model is asked to think, one of the levels its
+	// provider lists. The owner's own level goes before it; empty sends none.
+	Effort string
 }
 
 // DeepSeekTrailer starts an internal classification suffix occasionally sent as text.

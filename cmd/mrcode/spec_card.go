@@ -335,14 +335,26 @@ func whyLines(card specCard, inner int) []string {
 	return append(lines, "")
 }
 
-// sizeLines say how big the change is and the facts behind it.
-func sizeLines(card specCard, inner int) []string {
+// sizeLines say how big the change is, the facts behind it, and how it is
+// worked on.
+func (m *model) sizeLines(card specCard, inner int) []string {
 	if card.Size == "" {
 		return nil
 	}
 	lines := []string{"  " + accentBold.Render("This change is "+card.Size)}
 	for _, fact := range strings.Split(card.SizeFacts, "\n") {
 		for _, line := range wrapText(plainMarks(fact), inner) {
+			lines = append(lines, "   "+line)
+		}
+	}
+	lines = append(lines, "")
+	how := m.cardAllotted(card)
+	if len(how) == 0 {
+		return lines
+	}
+	lines = append(lines, "  "+accentBold.Render("How it is worked on"))
+	for _, one := range how {
+		for _, line := range wrapText(one, inner) {
 			lines = append(lines, "   "+line)
 		}
 	}
@@ -386,7 +398,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 		}
 		lines = append(lines, "")
 		lines = append(lines, whyLines(card, inner)...)
-		lines = append(lines, sizeLines(card, inner)...)
+		lines = append(lines, m.sizeLines(card, inner)...)
 		lines = append(lines, unreadLines(card.Unread, inner)...)
 		return m.cardWithChoices(append(lines, beginCardLines(string(card.blueprint), inner)...), width, card)
 	}
@@ -408,7 +420,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 		}
 		lines = append(lines, "")
 	}
-	lines = append(lines, sizeLines(card, inner)...)
+	lines = append(lines, m.sizeLines(card, inner)...)
 	if team := m.teamShown(); len(team) > 0 {
 		lines = append(lines, "  "+accentBold.Render("The team"))
 		for _, member := range team {
@@ -635,6 +647,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 	_ = os.Remove(m.advisedPath())
 	_ = os.Remove(m.whyPath())
 	_ = os.Remove(m.sizePath())
+	_ = os.Remove(m.planChangePath())
 	_ = os.Remove(m.beginPath("straight"))
 	_ = os.Remove(m.beginPath("skipped"))
 	_ = os.Remove(m.beginPath("redesigned"))

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -201,12 +202,10 @@ func (p *Project) projectMap(ctx context.Context, b json.RawMessage) (agent.Tool
 	return result, err
 }
 
+// obj asks for every field, always in the same order: a provider reuses what it
+// already read only when each request starts the same.
 func obj(props map[string]any) map[string]any {
-	required := make([]string, 0, len(props))
-	for k := range props {
-		required = append(required, k)
-	}
-	return map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}
+	return map[string]any{"type": "object", "properties": props, "required": slices.Sorted(maps.Keys(props)), "additionalProperties": false}
 }
 func strSchema() map[string]any { return map[string]any{"type": "string"} }
 

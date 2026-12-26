@@ -497,7 +497,9 @@ type model struct {
 	// answers counts the questions the owner answered in their card.
 	answers int32
 	// headless is a run with no screen: nobody is there to answer a card.
-	headless       bool
+	headless bool
+	// allottedLast is how the plan was last logged as worked on.
+	allottedLast   string
 	mouseOn        bool
 	themeName      string
 	clipboardWrite func(string) error

@@ -28,6 +28,9 @@ type backupModel struct {
 	// Supports and Inputs are what its provider's list says the model takes.
 	Supports, Inputs []string `json:",omitempty"`
 	MaxOutput        int      `json:",omitempty"`
+	// Efforts are the levels of thinking its list offers, Thinks its own.
+	Efforts []string `json:",omitempty"`
+	Thinks  string   `json:",omitempty"`
 	// Group is every free model of the provider as one line of the list;
 	// Without names the ones the owner left out.
 	Group   []backupModel `json:",omitempty"`

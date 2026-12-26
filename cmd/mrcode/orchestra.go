@@ -131,6 +131,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		work.Instructions += advisorsRule
 	}
 	work.Instructions += m.teamMethod()
+	work.Effort = m.effortOf("Main", work.Model, work.Drive)
+	if work.Drive {
+		m.keepAllotted()
+	}
 	available := slices.Clone(m.modelCatalog)
 	loadModels := func(ctx context.Context) ([]openai.Model, error) {
 		if len(available) == 0 && m.client != nil {
@@ -358,7 +362,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		// of its steps: Coders building side by side think at once and take
 		// their steps one at a time, so every gate sees one step.
 		runCoder := func(ctx context.Context, task spec.Task, instructions, coderID, brief, prefix string, step *sync.Mutex) lane {
-			coder := agent.Agent{Provider: m.memberProvider(coderID, work.Provider), Model: coderID, Tools: coderRegistry, Connected: role.Connected, ContextBytes: m.orchestraBudget(coderID), SessionID: work.SessionID, Lock: role.Lock,
+			coder := agent.Agent{Effort: m.effortOf("Coder", coderID, work.Drive), Provider: m.memberProvider(coderID, work.Provider), Model: coderID, Tools: coderRegistry, Connected: role.Connected, ContextBytes: m.orchestraBudget(coderID), SessionID: work.SessionID, Lock: role.Lock,
 				// The same steps as Main's tools: the plan's own check runs as
 				// approved with the plan, and a large result is saved, not sent.
 				BeforeTool: gate.BeforeTool, AfterTool: gate.AfterTool, ToolContext: gate.ToolContext, Spill: role.Spill,
@@ -634,7 +638,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if !work.Drive || !board.Pending {
 					return agent.ToolResult{Content: "Hand off tasks only while the plan's work runs.", IsError: true}, nil
 				}
-				if why := sideBySide(plan, board, ids); why != "" {
+				if why := sideBySide(plan, board, ids, tasksAtOnce(m.workedChange(), m.builder())); why != "" {
 					return agent.ToolResult{Content: "These tasks cannot be built at once: " + why + ". Hand over the current task " + board.NextID + " with delegate_task, or a set that fits.", IsError: true}, nil
 				}
 				coderID, err := coderFor(ctx, args.ModelID)
@@ -1072,7 +1076,7 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 		emitRole(label, event.Model, event.Kind, event.Text)
 	}}
 	for i, id := range ids {
-		advisor := &agent.Agent{Provider: m.memberProvider(id, main.Provider), Model: id, Tools: withoutTools(m.reviewTools, "ask_owner", "ask_secret", "shell_output"), ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID, Lock: main.Lock,
+		advisor := &agent.Agent{Effort: m.effortOf("Advisor", id, main.Drive), Provider: m.memberProvider(id, main.Provider), Model: id, Tools: withoutTools(m.reviewTools, "ask_owner", "ask_secret", "shell_output"), ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID, Lock: main.Lock,
 			Instructions: main.Instructions + "\n\nYou are a read-only advisor to Main (" + label + "), not Main" +
 				"\n- Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts." +
 				"\n- Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed." +

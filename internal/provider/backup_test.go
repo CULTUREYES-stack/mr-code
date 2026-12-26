@@ -240,3 +240,28 @@ func TestAReplySaysWhenABackupStoodIn(t *testing.T) {
 		}
 	}
 }
+
+// A level chosen for one model is never asked of the backup in its place.
+func TestABackupIsNotAskedForAnotherModelsLevel(t *testing.T) {
+	levels := map[string]string{}
+	heard := func(name string, fails ...error) Provider {
+		return streamed(func(req Request) (Stream, error) {
+			levels[name+":"+req.Model] = req.Effort
+			if len(fails) > 0 {
+				return nil, fails[0]
+			}
+			return &reply{}, nil
+		})
+	}
+	b := &Backups{}
+	b.Set([]Backup{{Place: "b", Model: "z", Open: func() (Provider, error) { return heard("b"), nil }}})
+	stream, err := b.Through(heard("a", errors.New("provider returned HTTP 402: no credit")), "a").Stream(context.Background(), Request{Model: "x", Effort: "low"})
+	if err != nil || levels["a:x"] != "low" || levels["b:z"] != "" || len(levels) != 2 {
+		t.Fatalf("%v %v", levels, err)
+	}
+	stream.Close()
+}
+
+type streamed func(Request) (Stream, error)
+
+func (s streamed) Stream(_ context.Context, req Request) (Stream, error) { return s(req) }

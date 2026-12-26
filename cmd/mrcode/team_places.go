@@ -74,7 +74,8 @@ func (m *model) placeMember(id, place, protocol string, entry openai.Model) {
 	}
 	delete(places, id)
 	if place != m.baseURL || protocol != m.protocol {
-		places[id] = backupModel{BaseURL: place, Protocol: protocol, Model: id, Context: entry.ContextLength, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion, Supports: entry.Supports, Inputs: entry.Architecture.InputModalities, MaxOutput: entry.MaxOutput}
+		levels, own := ownThinking(entry)
+		places[id] = backupModel{Efforts: levels, Thinks: own, BaseURL: place, Protocol: protocol, Model: id, Context: entry.ContextLength, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion, Supports: entry.Supports, Inputs: entry.Architecture.InputModalities, MaxOutput: entry.MaxOutput}
 	}
 	m.teamPlaces = places
 }
@@ -99,6 +100,7 @@ func (m *model) keepTeamWhere(place, protocol string) {
 				entry := m.modelCatalog[i]
 				at.Context, at.In, at.Out, at.MaxOutput = entry.ContextLength, entry.Pricing.Prompt, entry.Pricing.Completion, entry.MaxOutput
 				at.Supports, at.Inputs = entry.Supports, entry.Architecture.InputModalities
+				at.Efforts, at.Thinks = ownThinking(entry)
 			}
 		}
 		if at.BaseURL != place || at.Protocol != protocol {
