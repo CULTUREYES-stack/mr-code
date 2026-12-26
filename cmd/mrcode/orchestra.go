@@ -43,6 +43,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	defer fail(nil)
 	if work.Steer != nil && m.steer != nil {
 		defer m.lanes.listen(&laneTurn{ctx: ctx, fail: fail, steer: m.steer})()
+		work.About = m.lanes.aboutNote
 		onSteer := work.OnSteer
 		work.OnSteer = func(text string) {
 			m.lanes.read(text)
@@ -280,7 +281,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			// finishes, so the claim is released. A result that arrived while
 			// Main was reading the owner's words goes out now.
 			l.release(m.streamQueue)
-			return agent.ToolResult{Content: laneWords(words) + "\nThe " + label + " " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its answer.", Owner: !strings.HasPrefix(words, agent.NotePrefix)}, nil
+			return agent.ToolResult{Content: laneWords(words) + "\nThe " + label + " " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its answer.", Owner: !strings.HasPrefix(words, agent.NotePrefix), About: m.lanes.aboutNote(words)}, nil
 		}))
 	}
 	plan := m.readSpec()
@@ -654,7 +655,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			// Main does not wait while there is other work it can start.
 			if more := m.canJoin(plan, board); !board.Reopened && len(more) > 0 {
 				l.release(m.streamQueue)
-				return agent.ToolResult{Content: "The Coder " + l.id + " is building task " + task.ID + ". Task " + strings.Join(more, ", ") + " can be built beside it: hand one over with delegate_task, or call wait_lane with \"" + l.id + "\". Its report and check come to you when it is done."}, nil
+				return agent.ToolResult{Content: "The Coder " + l.id + " is building task " + task.ID + ". Task " + strings.Join(more, ", ") + " can be built beside it: hand one over with delegate_task, or call wait_lane with \"" + l.id + "\". Its report and check come to you when it is done.", About: []string{task.ID}}, nil
 			}
 			done, words := m.awaitLane(ctx, l, role.Steer)
 			if done {
@@ -670,7 +671,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			// finishes, so the claim is released. A result that arrived while
 			// Main was reading the owner's words goes out now.
 			l.release(m.streamQueue)
-			return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its report.", Owner: !strings.HasPrefix(words, agent.NotePrefix)}, nil
+			return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its report.", Owner: !strings.HasPrefix(words, agent.NotePrefix), About: m.lanes.aboutNote(words)}, nil
 		}))
 		if most := m.besideNowMost().most; most > 1 {
 			// The batch is one lane: Main stays free while the Coders build,
@@ -810,7 +811,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				// it finishes, so the claim is released. A result that arrived
 				// while Main was reading the owner's words goes out now.
 				l.release(m.streamQueue)
-				return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its report.", Owner: !strings.HasPrefix(words, agent.NotePrefix)}, nil
+				return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its report.", Owner: !strings.HasPrefix(words, agent.NotePrefix), About: m.lanes.aboutNote(words)}, nil
 			}).(agent.ToolFunc)
 			// Each handoff is a task and its instructions.
 			together.ToolSpec.Parameters.(map[string]any)["properties"].(map[string]any)["handoffs"] = map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{
@@ -849,7 +850,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					// that arrived while Main was reading the owner's words
 					// goes out now.
 					l.release(m.streamQueue)
-					return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working.", Owner: !strings.HasPrefix(words, agent.NotePrefix)}, nil
+					return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working.", Owner: !strings.HasPrefix(words, agent.NotePrefix), About: m.lanes.aboutNote(words)}, nil
 				}
 				if result, err := l.finish(); err != nil {
 					fatal = err
@@ -969,7 +970,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					return l.finish()
 				}
 				l.release(m.streamQueue)
-				return agent.ToolResult{Content: laneWords(words) + "\nThe command " + l.id + " is still running. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its result.", Owner: !strings.HasPrefix(words, agent.NotePrefix)}, nil
+				return agent.ToolResult{Content: laneWords(words) + "\nThe command " + l.id + " is still running. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its result.", Owner: !strings.HasPrefix(words, agent.NotePrefix), About: m.lanes.aboutNote(words)}, nil
 			},
 		})
 	}

@@ -358,6 +358,9 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 					outside = nil
 				}
 			}
+			if _, err := stillOutside(ctx, after); err != nil {
+				return err
+			}
 			if len(outside) > 0 {
 				result.IsError = true
 				result.Content += fmt.Sprintf("\nThis command changed files outside task %s: %s. Restore them.", task.ID, strings.Join(outside, ", "))
@@ -722,6 +725,10 @@ func (m *model) stillOutside(ctx context.Context, planID string, sums map[string
 	sort.Strings(still)
 	if len(still) == 0 {
 		return nil, os.Remove(path)
+	}
+	if len(still) < len(before) {
+		// What was put back is done with: its own task may change it later.
+		return still, forgetOutside(path, func(name string) bool { return !slices.Contains(still, name) })
 	}
 	return still, nil
 }

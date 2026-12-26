@@ -198,7 +198,8 @@ func TestAdvisorsReadWhileACoderBuilds(t *testing.T) {
 	heard, last := false, ""
 	togetherStory(t, func(string) bool { return true }, func(n int, said string) provider.Event {
 		last = fmt.Sprint(last, "\n#### ", n, "\n", said[max(0, len(said)-500):])
-		heard = heard || strings.Contains(said, "Mind the newline.")
+		// It stays with Main while the tasks change.
+		heard = strings.Contains(said, "Mind the newline.")
 		switch n {
 		case 1:
 			return asks("delegate_task", `{"task_id":"1","instructions":"Write corrected in a.txt."}`)
@@ -295,7 +296,10 @@ func TestStepsAndChecksNeverMeet(t *testing.T) {
 		release, _ := g.hold(t.Context())
 		held <- release
 	}()
-	for waits := false; !waits; time.Sleep(time.Millisecond) {
+	for waits, until := false, time.Now().Add(5*time.Second); !waits; time.Sleep(time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("the check did not wait for the steps at work")
+		}
 		g.mu.Lock()
 		waits = g.waiting > 0
 		g.mu.Unlock()
@@ -323,5 +327,49 @@ func TestStepsAndChecksNeverMeet(t *testing.T) {
 		t.Fatal(err)
 	} else {
 		end()
+	}
+}
+
+// Another Coder's file is that Coder's work only while it is changing files:
+// a command that writes over it at any other time is told to put it back.
+func TestACommandOverAnIdleNeighboursFileIsTold(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands are sh")
+	}
+	var once sync.Once
+	over, told := make(chan struct{}), false
+	togetherStory(t, func(string) bool { return true }, func(n int, said string) provider.Event {
+		if n == 1 {
+			return asks("delegate_tasks", bothTasks)
+		}
+		return provider.Event{TextDelta: "Both are built."}
+	}, func(n int, said string) provider.Event {
+		if strings.Contains(said, "Write done in b.txt.") {
+			if n == 1 {
+				// Thinking, not writing, while the other command runs.
+				select {
+				case <-over:
+				case <-time.After(20 * time.Second):
+				}
+				return asks("write_file", `{"path":"b.txt","content":"done\n"}`)
+			}
+			return provider.Event{TextDelta: "READY: b.txt is written."}
+		}
+		if n == 1 {
+			return asks("run_command", `{"command":"echo corrected > a.txt; echo stray > b.txt; echo stray > extra.txt","timeout_seconds":20}`)
+		}
+		told = told || strings.Contains(said, "changed files outside task 1: b.txt, extra.txt. Restore them.")
+		if n == 2 {
+			return asks("run_command", `{"command":"rm b.txt","timeout_seconds":20}`)
+		}
+		// One is put back, the other still stands outside while b.txt is built.
+		once.Do(func() { close(over) })
+		if n == 3 {
+			return asks("run_command", `{"command":"i=0; while ! grep -qx done b.txt 2>/dev/null; do i=$((i+1)); [ $i -gt 150 ] && exit 1; sleep 0.1; done; rm extra.txt","timeout_seconds":30}`)
+		}
+		return provider.Event{TextDelta: "READY: a.txt is written."}
+	})
+	if !told {
+		t.Error("the command over the other Coder's file was not told")
 	}
 }

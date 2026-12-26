@@ -62,6 +62,16 @@ func TestARequestHoldsOnlyTheTaskAtHand(t *testing.T) {
 	if got := read(onlyThisPart(append(append([]provider.Message(nil), all...), note("1")))); !strings.Contains(got, "result one") || strings.Contains(got, "result two") {
 		t.Fatal(got)
 	}
+	// An answer that came during task 1 is there when its own task is at hand.
+	for about, want := range map[string]bool{"2": true, provider.AboutAll: true, "3": false} {
+		early := append(append([]provider.Message(nil), all[:3]...), note("1"))
+		answer := step("advice")
+		answer[1].About = []string{about}
+		early = append(append(early, answer...), provider.Message{Role: "user", Note: true, Content: NotePrefix + "report", About: []string{about}}, note("2"))
+		if got := read(onlyThisPart(early)); strings.Contains(got, "result advice") != want || strings.Contains(got, "report") != want {
+			t.Fatalf("about %s, on task 2: %s", about, got)
+		}
+	}
 	if now, _ := json.Marshal(all); string(now) != string(saved) {
 		t.Fatal("the saved conversation changed")
 	}

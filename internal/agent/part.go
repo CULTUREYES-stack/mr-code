@@ -59,10 +59,14 @@ func onlyThisPart(messages []provider.Message) []provider.Message {
 	if now == "" {
 		return messages
 	}
-	// A step in which the owner answered or wrote stays with its call.
+	// A step in which the owner answered or wrote stays with its call, and so
+	// does an answer about this task that came during another.
+	about := func(m provider.Message) bool {
+		return slices.Contains(m.About, now) || slices.Contains(m.About, provider.AboutAll)
+	}
 	answered := map[string]bool{}
 	for _, message := range messages {
-		if message.Owner {
+		if message.Owner || about(message) {
 			answered[message.ToolCallID] = true
 		}
 	}
@@ -80,7 +84,7 @@ func onlyThisPart(messages []provider.Message) []provider.Message {
 			stays = owners(message.ToolCalls)
 		}
 		words := stays && message.Role != "user" || message.Role == "user" && !message.Note || message.Role == "assistant" && len(message.ToolCalls) == 0 && !message.Rejected
-		if part == now || message.Summary || words {
+		if part == now || message.Summary || words || message.Role == "user" && about(message) {
 			kept = append(kept, message)
 		} else if !told {
 			told = true

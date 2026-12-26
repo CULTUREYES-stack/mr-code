@@ -54,6 +54,9 @@ type Message struct {
 	Part string `json:"part,omitempty"`
 	// Owner marks a step's result that carries the owner's own words.
 	Owner bool `json:"owner,omitempty"`
+	// About names the tasks this answer is about when it is not the task at
+	// hand, AboutAll when it serves every one: it is there when its task is.
+	About []string `json:"about,omitempty"`
 	// Images are files the owner attached to this message; saved chats keep
 	// the paths, and each request reads the bytes.
 	Images []string `json:"images,omitempty"`
@@ -174,3 +177,6 @@ type Stream interface {
 type Provider interface {
 	Stream(context.Context, Request) (Stream, error)
 }
+
+// AboutAll marks an answer that serves whatever task is at hand.
+const AboutAll = "*"

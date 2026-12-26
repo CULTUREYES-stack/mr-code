@@ -67,6 +67,7 @@ type laneSet struct {
 	// unread counts the notes on their way to Main in this turn.
 	unread   atomic.Int32
 	together together
+	about    map[string][]string // the notes on their way, and their tasks
 }
 
 // laneTurn is Main's open turn: what ends in the background goes to it.
@@ -109,13 +110,29 @@ func (s *laneSet) tell(turn *laneTurn, msg laneDoneMsg) bool {
 		return true
 	}
 	s.unread.Add(1)
+	note := agent.NotePrefix + msg.note()
+	s.mu.Lock()
+	if s.about == nil {
+		s.about = map[string][]string{}
+	}
+	s.about[note] = msg.result.About
+	s.mu.Unlock()
 	select {
-	case turn.steer <- agent.NotePrefix + msg.note():
+	case turn.steer <- note:
 		return true
 	case <-turn.ctx.Done():
 		s.unread.Add(-1)
 		return false
 	}
+}
+
+// aboutNote names the tasks a note is about, once.
+func (s *laneSet) aboutNote(text string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	about := s.about[text]
+	delete(s.about, text)
+	return about
 }
 
 // read counts a note Main has now read.
@@ -278,6 +295,7 @@ func (m *model) openLane(ctx context.Context, label, task string, claimed bool, 
 	go func() {
 		res, err := fn(ctx)
 		l.mu.Lock()
+		res.About = l.about()
 		l.done, l.result, l.err = true, res, err
 		// When a tool waits, it returns this result; a note would repeat it.
 		report := !l.claimed
@@ -289,6 +307,20 @@ func (m *model) openLane(ctx context.Context, label, task string, claimed bool, 
 		}
 	}()
 	return l
+}
+
+// about names the tasks this lane's result is about: a Coder's are its own,
+// an advisor's answer serves any, and a command's belongs where it ran.
+func (l *bgLane) about() []string {
+	switch {
+	case len(l.tasks) > 0:
+		return l.tasks
+	case l.task != "":
+		return []string{l.task}
+	case l.label == "Command":
+		return nil
+	}
+	return []string{provider.AboutAll}
 }
 
 // nextID takes the next free lane key, and reserves it so two lanes started at

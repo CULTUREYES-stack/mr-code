@@ -149,6 +149,8 @@ type ToolResult struct {
 	// Owner says the result carries the owner's own words, which stay with
 	// the model whatever task comes next.
 	Owner bool
+	// About names the tasks the result is about, see provider.Message.
+	About []string
 	// AwaitOwner says the owner was asked and has not answered. The model
 	// says what it needs, and nothing runs until the owner writes.
 	AwaitOwner bool
@@ -284,8 +286,10 @@ type Agent struct {
 	AllowEmptyReply bool
 	// Ready runs when the model replies in words while work is open: Mr. Code
 	// checks the current task itself. moved reports that the board moved.
-	Ready         func(ctx context.Context) (report string, moved bool, err error)
-	ToolContext   func(context.Context, provider.ToolCall) context.Context
+	Ready       func(ctx context.Context) (report string, moved bool, err error)
+	ToolContext func(context.Context, provider.ToolCall) context.Context
+	// About names the tasks a note that came in is about.
+	About         func(note string) []string
 	BeforeTool    func(context.Context, provider.ToolCall) error
 	AfterTool     func(context.Context, provider.ToolCall, *ToolResult) error
 	CheckResponse func(string) error
@@ -824,7 +828,7 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 		}
 		messages[resultsStart+i].Content = a.capResult(content)
 		fmt.Fprintf(&outcomes, "%s: %s\n", call.Name, strings.TrimSpace(content[:min(len(content), 360)]))
-		messages[resultsStart+i].Execution, messages[resultsStart+i].Owner = tr.Execution, tr.Owner
+		messages[resultsStart+i].Execution, messages[resultsStart+i].Owner, messages[resultsStart+i].About = tr.Execution, tr.Owner, tr.About
 		*pictures = append(*pictures, tr.Images...)
 		ended = ended || tr.EndTurn
 		waits = waits || tr.AwaitOwner
@@ -1131,7 +1135,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			for taking := true; taking; {
 				select {
 				case text := <-a.Steer:
-					messages = append(messages, provider.Message{Role: "user", Content: text, Note: strings.HasPrefix(text, NotePrefix)})
+					var about []string
+					if a.About != nil {
+						about = a.About(text)
+					}
+					messages = append(messages, provider.Message{Role: "user", Content: text, Note: strings.HasPrefix(text, NotePrefix), About: about})
 					if a.OnSteer != nil {
 						a.OnSteer(text)
 					}
