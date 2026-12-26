@@ -230,17 +230,25 @@ func TestAnUnwatchedRunIsHeldToTheSame(t *testing.T) {
 // owner's yes, and nothing of it is built.
 func TestAPlanChangedInAnUnwatchedRunWaits(t *testing.T) {
 	ownSettings(t)
-	m, root := projectWithPlan(t, "- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n")
+	m, root := projectWithPlan(t, fullPlan("- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"))
 	was := m.readSpec().ID
-	out := runProgram(t, root, localModel(t, func(n int, _ string) []frame {
+	heard := false
+	out := runProgram(t, root, localModel(t, func(n int, sent string) []frame {
 		switch n {
 		case 1:
 			return callsTool("s", "start_work", frame{})
 		case 2:
+			// One accepted condition is gone: the model hears it, no card waits.
+			return callsTool("l", "propose_plan", frame{"plan": "## Requirements\n- **R1** A file is there.\n  - **C7** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\nOne file.\n\n## Tasks\n- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  serves: R1\n  check: git --version\n", "why": "Less."})
+		case 3:
+			heard = strings.Contains(sent, "it drops C1")
 			return callsTool("p", "propose_plan", frame{"plan": "## Requirements\n- **R1** A file is there.\n  - **C1** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\nOne file, nothing else changes.\n\n## Not in this plan\nAnything else.\n\n## Tasks\n- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  serves: R1\n  check: git --version\n", "why": "The check could not pass."})
 		}
 		return saysText("NEEDS_OWNER: the check changed.")
 	}), nil, "--trusted", "-c", "run", "go on")
+	if !heard {
+		t.Fatal("the model was not told that a condition was lost")
+	}
 	drafts, _ := filepath.Glob(filepath.Join(m.stateDir, "*.draft.md"))
 	if out.code == 0 || out.timedOut || len(drafts) != 1 || m.readSpec().ID != was || !strings.Contains(m.readSpec().Tasks[0].Check, "hash-object") {
 		t.Fatalf("drafts=%d check=%q %+v", len(drafts), m.readSpec().Tasks[0].Check, out)

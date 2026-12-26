@@ -169,14 +169,24 @@ func ReadCondition(line string) (Condition, bool) {
 		return Condition{}, false
 	}
 	c, text := Condition{ID: m[1]}, m[2]
-	if at := proofField.FindStringIndex(text); at != nil {
-		tasks, _, _ := strings.Cut(text[at[1]:], "(")
-		c.Proof, text = taskNumber.FindAllString(tasks, -1), text[:at[0]]
+	because, proof := becauseField.FindStringIndex(text), proofField.FindStringIndex(text)
+	end := len(text)
+	if because != nil {
+		stop := len(text)
+		if proof != nil && proof[0] > because[0] {
+			stop = proof[0]
+		}
+		c.Because, end = strings.TrimSpace(text[because[1]:stop]), because[0]
 	}
-	if at := becauseField.FindStringIndex(text); at != nil {
-		c.Because, text = strings.TrimSpace(text[at[1]:]), text[:at[0]]
+	if proof != nil {
+		stop := len(text)
+		if because != nil && because[0] > proof[0] {
+			stop = because[0]
+		}
+		tasks, _, _ := strings.Cut(text[proof[1]:stop], "(")
+		c.Proof, end = taskNumber.FindAllString(tasks, -1), min(end, proof[0])
 	}
-	c.Text = strings.TrimSpace(text)
+	c.Text = strings.TrimSpace(text[:end])
 	return c, true
 }
 
@@ -302,7 +312,7 @@ func Complete(text string) error {
 	for _, r := range b.Requirements {
 		known[r.ID] = true
 		if len(r.Criteria) == 0 || len(r.Criteria) > len(r.Conditions) {
-			gaps = append(gaps, fmt.Sprintf("numbered conditions for %s (each '- **C1** WHEN … THEN … because: … proof: 1')", r.ID))
+			gaps = append(gaps, fmt.Sprintf("numbered conditions for %s (each '- **C1** WHEN … THEN … because: … proof: 1', with one count through the whole plan)", r.ID))
 		}
 	}
 	gaps = append(gaps, Unproven(b, s)...)

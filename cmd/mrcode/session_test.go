@@ -400,7 +400,7 @@ func TestNewChatIsolatedFromProjectAndOtherDrafts(t *testing.T) {
 		t.Fatal("chat triggered work", done.err, string(calls))
 	}
 	a := strings.TrimSuffix(filepath.Base(m.sessionPath), ".json")
-	first := "**1. Requirements**\n- **R1** The orange file exists.\n  - WHEN the work ends THEN orange.txt exists.\n**2. Design**\n- Plain text\n**3. Tasks**\n" + strings.ReplaceAll(workerBlueprint, "      needs", "      serves: R1\n      needs")
+	first := "**1. Requirements**\n- **R1** The orange file exists.\n  - **C1** WHEN the work ends THEN orange.txt exists. because: you asked for it. proof: 1\n**2. Design**\n- Plain text\n**3. Tasks**\n" + strings.ReplaceAll(strings.ReplaceAll(workerBlueprint, "      needs", "      serves: R1\n      needs"), "      needs 1\n", "      needs 1\n      takes: the file it makes\n")
 	if _, n, err := m.proposedBlueprint(first, false); err != nil || n != 2 {
 		t.Fatal("missed live model's bold headings", err)
 	}

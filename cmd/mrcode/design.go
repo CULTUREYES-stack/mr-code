@@ -120,8 +120,8 @@ func numbered(part, letter, text string, says ...string) error {
 	}
 	for _, name := range names {
 		for _, word := range says {
-			_, after, found := strings.Cut(strings.ToLower(body[name]), word+":")
-			if !found || strings.TrimSpace(after) == "" {
+			at := regexp.MustCompile(`(?i)\b` + word + `:`).FindStringIndex(body[name])
+			if at == nil || strings.TrimSpace(body[name][at[1]:]) == "" {
 				return fmt.Errorf("%s does not say \"%s:\"", name, word)
 			}
 		}
@@ -157,12 +157,17 @@ func (p beginPart) complete(text, kind string) error {
 	return nil
 }
 
+var (
+	testField  = regexp.MustCompile(`(?i)\btest:`)
+	fieldUnder = regexp.MustCompile(`(?i)^(because|proof):`)
+)
+
 // designSays is a K or F line as the plan carries it: the approved words, and
 // how the design says it is shown.
 func designSays(line string) (text, shown string) {
 	line = strings.TrimSpace(designLine.ReplaceAllString(line, ""))
-	if at := strings.Index(strings.ToLower(line), "test:"); at >= 0 {
-		line, shown = line[:at], strings.TrimSpace(line[at+len("test:"):])
+	if at := testField.FindStringIndex(line); at != nil {
+		line, shown = line[:at[0]], strings.TrimSpace(line[at[1]:])
 	}
 	return strings.TrimRight(strings.TrimSpace(line), ". "), shown
 }
@@ -187,11 +192,12 @@ func (m *model) fromDesign(plan string) string {
 			out = append(out, lines[i])
 			continue
 		}
-		// What the model wrote on the lines under it is part of the same one.
+		// Its fact or proof may stand on a line of its own; any other line is
+		// not part of it, and stays.
 		whole := strings.TrimSpace(lines[i])
 		for i+1 < len(lines) {
 			next := strings.TrimSpace(lines[i+1])
-			if next == "" || strings.ContainsAny(next[:1], "-*#") {
+			if !fieldUnder.MatchString(next) {
 				break
 			}
 			whole, i = whole+" "+next, i+1
@@ -252,10 +258,17 @@ func (m *model) lockFault(body, before string) string {
 		}
 	}
 	left := strings.Join(b.NotInPlan, "\n")
+	accepted := spec.ReadBlueprint(before).Conditions()
+	for _, c := range b.Conditions() {
+		known := func(was spec.Condition) bool { return was.ID == c.ID }
+		if c.ID[0] != 'C' && c.Text != "" && !slices.Contains(names, c.ID) && (design != "" || !slices.ContainsFunc(accepted, known)) {
+			gaps = append(gaps, c.ID+" is not in an approved design. A condition of the plan's own is named C, with WHEN … THEN …")
+		}
+	}
 	var dropped []string
-	for _, c := range spec.ReadBlueprint(before).Conditions() {
+	for _, c := range accepted {
 		// A line of the design goes only with the design.
-		if c.ID[0] == 'C' && !has[c.ID] && !regexp.MustCompile(`\b`+c.ID+`\b`).MatchString(left) {
+		if (c.ID[0] == 'C' || design == "") && !has[c.ID] && !regexp.MustCompile(`\b`+c.ID+`\b`).MatchString(left) {
 			dropped = append(dropped, c.ID+" ("+c.Text+")")
 		}
 	}
@@ -356,7 +369,7 @@ func namesToPlan(design string) string {
 		said += " Name each of " + strings.Join(screens, ", ") + " in the task that makes it."
 	}
 	if len(promised) > 0 {
-		said += " Carry each of " + strings.Join(promised, ", ") + " as a condition: only its name and its proof."
+		said += " Carry each of " + strings.Join(promised, ", ") + " as a condition under the requirement it belongs to, only its name and proof, such as \"- **" + promised[0] + "** proof: 1\"; Mr. Code writes in the approved words."
 	}
 	return said
 }
@@ -408,7 +421,9 @@ func (m *model) planGap(body string) string {
 	if fault := m.lockFault(body, open); fault != "" {
 		return fault
 	}
-	if seen, waiting := m.waitingPlan(); waiting {
+	// A plan by another name is another idea, not a new version of this one.
+	name := func(text string) string { return planName(text, spec.Parse(text)) }
+	if seen, waiting := m.waitingPlan(); waiting && name(string(seen.blueprint)) == name(body) {
 		return m.lockFault(body, string(seen.blueprint))
 	}
 	return ""

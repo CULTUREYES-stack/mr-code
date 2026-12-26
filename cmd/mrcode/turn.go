@@ -493,9 +493,8 @@ const planFormat = "\n\nThe blueprint\n- For a blueprint, read the project with 
 	"# Short name of the plan\n" +
 	"## Requirements\n" +
 	"- **R1** What must be true, in one line.\n" +
-	"  - **C1** WHEN <situation> THEN <what the person sees, reads and gets, and what the program does> because: <the finding, design line or owner's word it rests on> proof: <the task whose check shows it>\n" +
-	"  - **K1** proof: <task> (each K and F line of an approved design; Mr. Code writes in its words)\n" +
-	"  (cover every part of the owner's request, and what each person meets, not only the code)\n" +
+	"  - **C1** WHEN <situation> THEN <what the person sees, reads and gets, and what the program does> because: <the fact it rests on> proof: <task number>\n" +
+	"  (cover every part of the owner's request, and what each person meets: the screen, its words and states, and how it feels to use, not only the code)\n" +
 	"## Design\n" +
 	"- Each decision taken: what, why, and where it lives in the code (files, functions).\n" +
 	"- What stays unchanged.\n" +
@@ -533,7 +532,7 @@ const planFormat = "\n\nThe blueprint\n- For a blueprint, read the project with 
 	"\nThe end of the work\n" +
 	"- When the work is finished and proven it leaves nothing of its own behind: the last task removes the scratch files and scripts, test data and temporary folders the work made, and stops the servers and shells it started, so only what the plan delivers stays.\n" +
 	"\nDrafting\n" +
-	"- A revised plan keeps every condition and its number, or names it under Not in this plan with the reason.\n" +
+	"- A revised plan keeps every condition, or names it under Not in this plan with the reason.\n" +
 	"- In a revised plan, write a finished task that needs no more work as `- [x]` with its check exactly as it was, and it stays finished; with `- [ ]` and a new scope it is done again. A live test from the plan before is not kept as a task of its own: the new last task walks the whole way again from the first screen."
 
 // wrongPlan is how a work turn changes the plan it works on.

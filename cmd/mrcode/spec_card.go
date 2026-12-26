@@ -468,8 +468,10 @@ func (m *model) specCardView(card specCard, width int) []string {
 					}
 					lines = append(lines, "   "+dimStyle.Render(lead+line))
 				}
-				for _, line := range wrapText(plainMarks(rests), inner-11) {
-					lines = append(lines, "            "+dimStyle.Render(line))
+				if rests != "" {
+					for _, line := range wrapText(plainMarks(rests), inner-11) {
+						lines = append(lines, "            "+dimStyle.Render(line))
+					}
 				}
 			}
 		}

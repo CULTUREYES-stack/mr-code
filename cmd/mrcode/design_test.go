@@ -13,6 +13,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const serviceDesign = `# Default language
@@ -80,9 +81,63 @@ func TestAConditionNeverLeavesInSilence(t *testing.T) {
 		if !strings.Contains(view, "Gone: C2 WHEN it is read THEN it is plain text.") {
 			t.Fatalf("the card does not show it go:\n%s", view)
 		}
+		m.specCard, m.draftReady, m.specReview = &card, true, true
+		_, ask := m.remoteScreen()
+		for _, want := range []string{"Gone: C2 WHEN it is read", "**C1** WHEN the work ends", "because: you asked for it", "proof: 1"} {
+			if ask == nil || !strings.Contains(ask.Text, want) {
+				t.Fatalf("the phone lacks %q: %+v", want, ask)
+			}
+		}
 		if err := m.approveSpec(card.blueprint); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	// Another idea in place of a draft nobody approved owes it nothing.
+	m, _ := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	m.setProjectKind("service", "owner", "")
+	for path, text := range map[string]string{m.beginPath("skipped"): "the owner said so", m.sessionPath + ".draft.md": two} {
+		if err := writeState(path, []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := proposeFor(t, m, strings.Replace(one, "# Test plan", "# Something else", 1), ""); got.IsError {
+		t.Fatal(got.Content)
+	}
+}
+
+// Writing in the approved words touches that one line, whatever follows it.
+func TestTheApprovedWordsTakeNothingWithThem(t *testing.T) {
+	m, _ := workerModel(t, "")
+	if err := writeState(m.beginPath("design.md"), []byte(strings.Replace(serviceDesign, "keeps it. test:", "keeps the latest: theirs. test:", 1)), false); err != nil {
+		t.Fatal(err)
+	}
+	const want = "  - **K1** whoever chose a language keeps the latest: theirs. because: the approved design. proof: 1 (a user with a choice asks again)"
+	for _, next := range []string{"2. **C2** WHEN a THEN b", "R2. More", "Design:", "WHEN a THEN b", "## Design", "", "- **R2** More", "plain words"} {
+		for _, sent := range []string{"- **K1** proof: 1", "- **K1**\n  proof: 1", "1. **K1** other words because: x\nproof: 1"} {
+			if got := m.fromDesign(sent + "\n" + next); got != want+"\n"+next {
+				t.Fatalf("%q then %q became %q", sent, next, got)
+			}
+		}
+	}
+}
+
+// A plan from before conditions had numbers reads on the card as it did.
+func TestAPlanFromBeforeReadsTheSame(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	if err := writeState(m.sessionPath+".draft.md", []byte("# Old\n\n## Requirements\n- **R1** One\n  - WHEN a THEN b\n  - WHEN c THEN d\n\n## Design\n- d\n\n## Tasks\n- [ ] **1** x\n  serves: R1\n  touches: a.txt\n  scope: s\n  check: git --version\n"), false); err != nil {
+		t.Fatal(err)
+	}
+	card, _ := m.waitingPlan()
+	m.width, m.height = 100, 200
+	view := ansi.Strip(strings.Join(m.specCardView(card, 100), "\n"))
+	if !regexp.MustCompile(`· WHEN a THEN b\s*│?\n[│ ]*· WHEN c THEN d`).MatchString(view) {
+		t.Fatalf("the card changed:\n%s", view)
+	}
+	if err := m.approveSpec(card.blueprint); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -171,12 +226,13 @@ func TestThePlanTestsWhatTheDesignPromised(t *testing.T) {
 	// Nothing accepted is missing at the lock, whatever road the text took.
 	whole := string(card.blueprint)
 	for want, broken := range map[string]string{
-		"no condition for K1":    regexp.MustCompile(`(?m)^.*\*\*K1\*\*.*\n`).ReplaceAllString(whole, ""),
-		"words a line":           strings.Replace(whole, "keeps it.", "may keep it.", 1),
-		"'proof:' and the task":  strings.Replace(whole, "proof: 1 (a user", "(a user", 1),
-		"rests on D9":            strings.Replace(whole, "because: you asked for it", "because: D9", 1),
-		"task 4, which K1 names": strings.Replace(whole, "proof: 1 (a user", "proof: 4 (a user", 1),
-		"because:' and the fact": strings.Replace(whole, "because: you asked for it.", "", 1),
+		"no condition for K1":      regexp.MustCompile(`(?m)^.*\*\*K1\*\*.*\n`).ReplaceAllString(whole, ""),
+		"words a line":             strings.Replace(whole, "keeps it.", "may keep it.", 1),
+		"'proof:' and the task":    strings.Replace(whole, "proof: 1 (a user", "(a user", 1),
+		"K9 is not in an approved": strings.Replace(whole, "- **K1**", "- **K9** nobody approved this because: x proof: 1\n  - **K1**", 1),
+		"rests on D9":              strings.Replace(whole, "because: you asked for it", "because: D9", 1),
+		"task 4, which K1 names":   strings.Replace(whole, "proof: 1 (a user", "proof: 4 (a user", 1),
+		"because:' and the fact":   strings.Replace(whole, "because: you asked for it.", "", 1),
 	} {
 		if broken == whole {
 			t.Fatalf("%s: nothing was taken away", want)

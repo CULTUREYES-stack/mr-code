@@ -69,6 +69,18 @@ func TestTheFullBlueprintIsRead(t *testing.T) {
 	}
 }
 
+func TestAConditionIsReadInEitherOrder(t *testing.T) {
+	for _, line := range []string{
+		"- **C1** WHEN a THEN b because: 3 users asked proof: 1, 2.1 (seen in 9)",
+		"1. **C1** WHEN a THEN b proof: tasks 1 and 2.1 because: 3 users asked",
+	} {
+		c, ok := ReadCondition(line)
+		if !ok || c.Text != "WHEN a THEN b" || c.Because != "3 users asked" || strings.Join(c.Proof, ",") != "1,2.1" {
+			t.Fatalf("%q read as %+v", line, c)
+		}
+	}
+}
+
 // Every condition has a fact under it and a task that shows it, and a task
 // that builds on another says what it takes from it. All that is missing is
 // said at once.
