@@ -196,6 +196,25 @@ func TestDraftRecoveryAndPersistence(t *testing.T) {
 	}
 }
 
+// A plan written as plain words is never saved unchecked: it goes back once,
+// and reaches its card the one way every plan does.
+func TestAPlanWrittenAsWordsIsSentTheOneWay(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	args, _ := json.Marshal(map[string]string{"plan": sampleDraft, "why": "The first plan was too small."})
+	p := &scriptProvider{responses: [][]provider.Event{
+		{{TextDelta: sampleDraft}},
+		{{ToolCalls: []provider.ToolCall{{ID: "a", Name: "propose_plan", Arguments: args}}}},
+		{{TextDelta: "The plan is in the card."}},
+	}}
+	registry, _ := agent.NewToolRegistry()
+	m.agent, m.reviewTools = &agent.Agent{Provider: p, Tools: registry}, registry
+	m.runTurn("Plan the entire change", "plan")()
+	result := (<-m.streamQueue).(turnDoneMsg)
+	if result.err != nil || p.i != 3 || !strings.Contains(result.taskStatus, "Plan drafted") {
+		t.Fatalf("calls=%d, status=%q, err=%v", p.i, result.taskStatus, result.err)
+	}
+}
+
 func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 	m := testModel()
 	m.root, m.stateDir = t.TempDir(), t.TempDir()

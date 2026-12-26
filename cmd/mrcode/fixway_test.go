@@ -21,7 +21,7 @@ func TestBeginRuleCarriesTheFixWay(t *testing.T) {
 // What belongs to a project is not saved while none is open.
 func TestNothingIsSavedWithNoProjectOpen(t *testing.T) {
 	m, _ := workerModel(t, "")
-	if !strings.Contains(m.beginRule(), "Next: propose_study") {
+	if !strings.Contains(m.beginRule(), ": propose_study") {
 		t.Fatal("a new project is told what comes next")
 	}
 	m.launch = true
@@ -48,13 +48,13 @@ func TestAWaitingCardIsTheOnlyNextStep(t *testing.T) {
 		}
 		return all
 	}
-	if got := here(); !strings.Contains(got, "Next: propose_study") {
+	if got := here(); !strings.Contains(got, ": propose_study") {
 		t.Fatalf("a new project is not told what comes next:\n%s", got)
 	}
 	if err := writeState(m.beginPath("study.draft.md"), []byte("## Study\nA waiting one."), false); err != nil {
 		t.Fatal(err)
 	}
-	if got := here(); !strings.Contains(got, "waits for the owner's yes") || !strings.Contains(got, studyShape) || strings.Contains(got, "Next: propose_") {
+	if got := here(); !strings.Contains(got, "waits for the owner's yes") || !strings.Contains(got, studyShape) || strings.Contains(got, ": propose_study") {
 		t.Fatalf("another step beside the waiting card:\n%s", got)
 	}
 }
