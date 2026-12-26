@@ -543,3 +543,11 @@ func (m *model) coderMethod(id string) string {
 	}
 	return "\n- Send one whole tool call in each reply, with a small change in it."
 }
+
+// sayNoTools tells the owner once when Main's model is listed without tools.
+func (m *model) sayNoTools(model string) {
+	if m.capabilityOf("Main", model).noTools && m.toldNoTools != model {
+		m.toldNoTools = model
+		m.say(model + " takes no tools, as its provider lists it: it can talk, and may not be able to read or change files. /model chooses another.")
+	}
+}

@@ -116,8 +116,15 @@ func retryableStreamErr(err error) bool {
 }
 
 // learnedRoom is the room a model showed by saying the conversation was too
-// long, for a model whose provider declares no limit.
+// long. It counts for a model whose provider declares no limit.
 var learnedRoom sync.Map
+
+// LearnedRoom is that room, or 0 when the model never said so.
+func LearnedRoom(model string) int {
+	room, _ := learnedRoom.Load(model)
+	size, _ := room.(int)
+	return size
+}
 
 func modelContextError(err error) bool {
 	if err == nil {
@@ -1316,9 +1323,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			// changes nothing.
 			if retry && (a.Lock == "" || budgetBytes <= 0 || budgetBytes > len(a.Instructions)) {
 				budgetBytes = newBudget
+				learnedRoom.Store(a.Model, budgetBytes)
 				if ownRoom <= 0 {
 					// No limit was declared: the model's own answer is the limit.
-					learnedRoom.Store(a.Model, budgetBytes)
 					a.ContextBytes = budgetBytes
 				}
 				if a.OnReset != nil {

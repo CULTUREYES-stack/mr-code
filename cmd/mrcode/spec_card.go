@@ -41,6 +41,8 @@ type specCard struct {
 	Straight string
 	// Size is how big the change is, small, new or large, and SizeFacts why.
 	Size, SizeFacts string
+	// Apart is where a design and its study do not name each other.
+	Apart string
 	// Unread names the advisors who could not read this, and why.
 	Unread string
 	// KindLine is the project's kind and its facts, read once for the card.
@@ -49,12 +51,27 @@ type specCard struct {
 
 // buildSpecCard reads the draft the planner wrote and turns it into the card.
 func (m *model) buildSpecCard() (specCard, error) {
-	if card, waiting := m.waitingBegin(); waiting {
-		card.Unread = m.beginText("unread." + card.Kind)
-		card.KindLine = m.kindLine()
-		return card, nil
+	card, waiting := m.waitingBegin()
+	if !waiting {
+		var err error
+		if card, err = m.buildPlanCard(); err != nil {
+			return card, err
+		}
 	}
-	return m.buildPlanCard()
+	return m.filledCard(card), nil
+}
+
+// filledCard adds what stands beside a study, a design or a plan. It is read
+// once, as the card is made, and not on every draw.
+func (m *model) filledCard(card specCard) specCard {
+	card.Unread = m.beginText("unread." + cmp.Or(card.Kind, "plan"))
+	if card.Kind == "design" {
+		card.Apart = m.beginText("apart.design")
+	}
+	if card.Kind != "" || m.projectKind() != "" {
+		card.KindLine = m.kindLine()
+	}
+	return card
 }
 
 func (m *model) buildPlanCard() (specCard, error) {
@@ -81,7 +98,6 @@ func (m *model) buildPlanCard() (specCard, error) {
 		card.Straight = strings.TrimSpace(string(straight))
 	}
 	card.Size, card.SizeFacts, _ = strings.Cut(m.beginText("size"), "\n")
-	card.Unread = m.beginText("unread.plan")
 	if current, old, record, ok := m.openPlan(); ok && current != text {
 		card.Changes = m.planChanges(old, parsed) + planDetails(old, parsed) + shipsChange(current, text)
 		if gone := conditionChanges(current, text); gone != "" {
@@ -95,10 +111,13 @@ func (m *model) buildPlanCard() (specCard, error) {
 // waitingDraft is what waits for the owner's answer: a study, a design or a
 // drafted plan.
 func (m *model) waitingDraft() (specCard, bool) {
-	if card, waiting := m.waitingBegin(); waiting {
-		return card, true
+	card, waiting := m.waitingBegin()
+	if !waiting {
+		if card, waiting = m.waitingPlan(); !waiting {
+			return specCard{}, false
+		}
 	}
-	return m.waitingPlan()
+	return m.filledCard(card), true
 }
 
 // waitingPlan is a drafted plan in this conversation that the owner has not
@@ -378,6 +397,18 @@ func unreadLines(unread string, inner int) []string {
 	return append(lines, "")
 }
 
+// kindLines is the project's kind and its facts, on every card.
+func kindLines(card specCard, inner int) []string {
+	if card.KindLine == "" {
+		return nil
+	}
+	var lines []string
+	for _, line := range wrapText(plainMarks(card.KindLine), inner) {
+		lines = append(lines, "  "+line)
+	}
+	return append(lines, "")
+}
+
 // teamLines is who works on it, on every card that waits for a yes.
 func (m *model) teamLines(inner int) []string {
 	team := m.teamShown()
@@ -417,10 +448,14 @@ func (m *model) specCardView(card specCard, width int) []string {
 		if short != "" {
 			lines = append(append(lines, beginCardLines(short, inner)...), "")
 		}
-		for _, line := range wrapText(plainMarks(cmp.Or(card.KindLine, m.kindLine())), inner) {
-			lines = append(lines, "  "+line)
+		if card.Apart != "" {
+			lines = append(lines, "  "+warningStyle.Bold(true).Render("Beside its study"))
+			for _, line := range wrapText(plainMarks(card.Apart), inner) {
+				lines = append(lines, "   "+line)
+			}
+			lines = append(lines, "")
 		}
-		lines = append(lines, "")
+		lines = append(lines, kindLines(card, inner)...)
 		lines = append(append(lines, m.sizeLines(card, inner)...), m.teamLines(inner)...)
 		return m.cardWithChoices(append(lines, beginCardLines(rest, inner)...), width, card)
 	}
@@ -442,6 +477,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 		}
 		lines = append(lines, "")
 	}
+	lines = append(lines, kindLines(card, inner)...)
 	lines = append(append(lines, m.sizeLines(card, inner)...), m.teamLines(inner)...)
 	if m.root != "" {
 		lines = append(lines, "  "+accentBold.Render("Built in")+"  "+m.shortPaths(m.root), "")

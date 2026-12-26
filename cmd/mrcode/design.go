@@ -142,7 +142,7 @@ func apartFromStudy(study, design string) string {
 	if len(apart) == 0 {
 		return ""
 	}
-	return "\n- Beside the study: " + strings.Join(apart, "; ") + ". Right only where it changes nothing."
+	return strings.Join(apart, "; ")
 }
 
 // numbered holds the lines of one part to what each must say.

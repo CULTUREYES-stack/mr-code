@@ -37,7 +37,12 @@ var contextTokensUnknown = 128000
 // carry: its real limit, less room for its answer, at about three bytes a
 // token. Every role and path asks here.
 func (m *model) contextBytes(model string) int {
-	return roomFor(m.contextLimits[model])
+	limit := m.contextLimits[model]
+	room := roomFor(limit)
+	if learned := agent.LearnedRoom(model); limit <= 0 && learned > 0 && (room <= 0 || learned < room) {
+		return learned
+	}
+	return room
 }
 
 func roomFor(limit int) int {
@@ -161,10 +166,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			}
 			work.Tools = registry
 		}
-		if m.capabilityOf("Main", work.Model).noTools && m.toldNoTools != work.Model {
-			m.toldNoTools = work.Model
-			m.say(work.Model + " takes no tools, as its provider lists it: it can talk, and may not be able to read or change files. /model chooses another.")
-		}
+		m.sayNoTools(work.Model)
 		did := &stepsTaken{}
 		work.OnToolResult = did.follow(work.OnToolResult)
 		var turn agent.Turn

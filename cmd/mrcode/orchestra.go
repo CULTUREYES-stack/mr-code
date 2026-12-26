@@ -602,8 +602,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			shared.gate.Lock()
 			earlier := m.coderHistory[memory]
 			shared.gate.Unlock()
+			if len(earlier) == 0 { // Told once a task; it stays in the Coder's own messages.
+				brief += m.usersOf(ctx, task)
+			}
 			taskCtx := context.WithValue(ctx, orchestraTaskKey{}, task.ID)
-			turn, err := coder.RunTurn(tools.FromCoder(context.WithValue(taskCtx, coderRunKey{}, true), task.ID), earlier, instructions+"\n\n"+brief+m.usersOf(ctx, task))
+			turn, err := coder.RunTurn(tools.FromCoder(context.WithValue(taskCtx, coderRunKey{}, true), task.ID), earlier, instructions+"\n\n"+brief)
 			missed := unread()
 			if len(turn.Messages) > 0 {
 				shared.gate.Lock()

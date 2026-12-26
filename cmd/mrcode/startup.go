@@ -641,6 +641,10 @@ func run(args []string) error {
 			work.Here += "\n\nThe open plan: " + board.Count() + ". " + m.progressWords(j.Spec, board, false) + "\n" + board.Review +
 				"\n- Files change only in its work. A question: read and answer." + openPlanWords
 		}
+		if !strings.Contains(work.Here, "\n\nProject facts\n") {
+			work.Here += m.projectLine()
+		}
+		m.sayNoTools(work.Model)
 		if work.Tools, err = agent.NewToolRegistry(tools...); err != nil {
 			return err
 		}
@@ -648,7 +652,7 @@ func run(args []string) error {
 		if err == nil && startWork {
 			flow := *m.agent
 			wire(&flow)
-			flow.Instructions = instructions + m.planShape()
+			flow.Instructions, flow.Here = instructions+m.planShape(), m.setNow()+m.projectLine()
 			// The same tools as work in an open window.
 			if flow.Tools, err = agent.NewToolRegistry(m.workToolset()...); err != nil {
 				return err

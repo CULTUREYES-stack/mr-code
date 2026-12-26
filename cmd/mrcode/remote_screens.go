@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
@@ -75,8 +74,11 @@ func (m *model) remoteScreen() (any, *remoteAsk) {
 		if short != "" {
 			text = append(text, short)
 		}
-		if card.Kind != "" {
-			text = append(text, "**"+cmp.Or(card.KindLine, m.kindLine())+"**")
+		if card.Apart != "" {
+			text = append(text, "**Beside its study**\n\n"+card.Apart)
+		}
+		if card.KindLine != "" {
+			text = append(text, "**"+card.KindLine+"**")
 		}
 		if card.Replaces != "" {
 			text = append(text, "**Replaces the open plan:** "+card.Replaces)

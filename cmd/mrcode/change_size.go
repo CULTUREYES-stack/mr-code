@@ -49,6 +49,8 @@ type saidOfChange struct {
 	CanUndo *bool   `json:"can_undo"`
 	Undo    string  `json:"undo"`
 	Faster  bool    `json:"faster"`
+	// owner marks a plan the owner wrote: nobody was asked these.
+	owner bool
 }
 
 const saidFields = `"unknown":{"type":"array","items":{"type":"string"},"description":"What you still do not know that could change this; empty if nothing"},"can_undo":{"type":"boolean","description":"All of it, data included, can be put back"},"undo":{"type":"string","description":"How, or why not"},"faster":{"type":"boolean","description":"It is asked for to make something faster"}`
@@ -152,7 +154,7 @@ func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChan
 		}
 	}
 	// The model's own answers, marked as its own.
-	if said.Unknown == nil {
+	if said.Unknown == nil && !said.owner {
 		study("Mr. Code did not say what is still unknown.")
 	}
 	for _, unknown := range said.Unknown {
@@ -163,6 +165,7 @@ func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChan
 	}
 	undo := strings.Join(strings.Fields(said.Undo), " ")
 	switch {
+	case said.CanUndo == nil && said.owner:
 	case said.CanUndo == nil:
 		study("Mr. Code did not say whether it can be undone.")
 	case !*said.CanUndo:

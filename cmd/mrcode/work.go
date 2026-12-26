@@ -263,7 +263,7 @@ type planFileMsg struct {
 func (m *model) judgePlanFile(body string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, plan := context.Background(), spec.Parse(body)
-		judged := m.judgeChange(ctx, planAreas(plan), saidOfChange{})
+		judged := m.judgeChange(ctx, planAreas(plan), saidOfChange{owner: true})
 		data, why, err := m.dataFault(ctx, body, plan, judged)
 		_, old, _, _ := m.openPlan()
 		return planFileMsg{why, errors.Join(err, m.showJudged(ctx, body, old.ID, judged, data))}

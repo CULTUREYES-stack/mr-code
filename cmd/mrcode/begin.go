@@ -114,7 +114,7 @@ func (m *model) clearBegin() {
 		}
 		_ = os.Remove(m.beginPath(kind + ".md"))
 	}
-	for _, name := range []string{"skipped", "reopened", "talk", "judged.json", "rests.json", "redesigned", "design.kept.md", "views.md", "read.study", "read.design", "read.plan"} {
+	for _, name := range []string{"skipped", "reopened", "talk", "judged.json", "rests.json", "redesigned", "design.kept.md", "views.md", "read.study", "read.design", "read.plan", "apart.design"} {
 		_ = os.Remove(m.beginPath(name))
 	}
 	_ = os.Remove(m.advisedPath())
@@ -271,7 +271,13 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 				}
 				ask, apart := "", ""
 				if kind == "design" {
-					apart = apartFromStudy(m.beginText("study.md"), text)
+					beside := apartFromStudy(m.beginText("study.md"), text)
+					if err := writeState(m.beginPath("apart.design"), []byte(beside), false); err != nil {
+						return refuse(err.Error())
+					}
+					if beside != "" {
+						apart = "\n- Beside the study: " + beside + ". The card says so. Right only where it changes nothing."
+					}
 				}
 				if heard != nil {
 					ask = "\n- What only the owner can settle, ask in the chat and end your reply there; send it after they answer."
