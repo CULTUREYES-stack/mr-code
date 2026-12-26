@@ -72,6 +72,7 @@ var settings = func() []setting {
 		{"edit_check_seconds", "after an edit, wait for the language server's errors in the file", &tools.Limits.EditCheckSeconds, 0, "do not ask"},
 		{"checkpoint_days", "days undo keeps a step that changed files", &tools.Limits.CheckpointDays, 0, "keep every step"},
 		{"checkpoint_file_mb", "largest file undo keeps; a bigger one is named in the undo preview", &tools.Limits.CheckpointFileMB, 0, "no limit"},
+		{"data_copy_mb", "most a copy of a plan's approved data may take where the disk cannot share it with the data itself; a shared copy takes no room", &dataCopyMB, 0, "keep no copy"},
 		{"mcp_connect_seconds", "wait for an MCP server to connect", &mcpConnectSeconds, 0, "no limit"},
 		{"mcp_tool_seconds", "wait for one MCP tool call", &mcpToolSeconds, 0, "no limit"},
 		{"mcp_result_kb", "most of one MCP result kept", &mcpResultKB, 0, ""},

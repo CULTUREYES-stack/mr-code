@@ -68,7 +68,7 @@ var restrictions = []restriction{
 		return action == shipPrivateAction
 	}},
 	{name: changedDataRow, about: "data your plan reads is not as you approved it", start: "ask", covers: func(_ *model, action, _ string) bool {
-		return action == changedDataAction
+		return action == changedDataAction || action == putDataBackAction
 	}},
 }
 

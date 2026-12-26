@@ -502,6 +502,7 @@ func (m *model) setAside() error {
 			return err
 		}
 	}
+	m.dropDataCopies()
 	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
 	return nil
 }

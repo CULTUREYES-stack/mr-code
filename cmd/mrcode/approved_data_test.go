@@ -113,7 +113,7 @@ func TestTheOwnerAnswersForChangedData(t *testing.T) {
 	plan, answer, cards := m.readSpec(), false, []string{}
 	m.project.ApproveCommand = func(_ context.Context, action, detail string) (bool, error) {
 		if action != changedDataAction {
-			return true, nil
+			return action != putDataBackAction, nil
 		}
 		cards = append(cards, detail)
 		return answer, nil
@@ -171,6 +171,101 @@ func TestTheOwnerAnswersForChangedData(t *testing.T) {
 	}
 }
 
+// A no to the change offers the kept copy; what it replaces is kept to one
+// side, the work goes on, and the copy goes with the plan.
+func TestApprovedDataIsPutBack(t *testing.T) {
+	m, root := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "s.json")
+	for name, text := range map[string]string{"one": "1,2\n", "two": "3,4\n", "same": "3,4\n"} {
+		putFile(t, root, "rows/"+name+".csv", text)
+	}
+	text, err := m.showData(t.Context(), dataPlan("rows/*.csv"), "", nil)
+	if err != nil || !strings.Contains(text, "A copy is kept until the plan closes.") {
+		t.Fatalf("the card says %q %v", text, err)
+	}
+	if err := m.approveSpec([]byte(dataPlan("rows/*.csv"))); err != nil {
+		t.Fatal(err)
+	}
+	copies := func() int { list, _ := os.ReadDir(m.dataCopies()); return len(list) }
+	if copies() != 2 {
+		t.Fatalf("%d copies of two contents", copies())
+	}
+	plan, putBack, asked := m.readSpec(), true, []string{}
+	m.project.ApproveCommand = func(_ context.Context, action, detail string) (bool, error) {
+		asked = append(asked, action)
+		if action == putDataBackAction && !strings.Contains(detail, m.dataAside()) {
+			t.Errorf("the card does not say where what is there goes: %q", detail)
+		}
+		return action == putDataBackAction && putBack, nil
+	}
+	spoil := func() {
+		putFile(t, root, "rows/one.csv", "9,9\n")
+		putFile(t, root, "rows/new.csv", "7,7\n")
+		if err := os.Remove(filepath.Join(root, "rows", "two.csv")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spoil()
+	if err := m.dataHeld(t.Context(), plan, false); err != nil || !slices.Equal(asked, []string{changedDataAction, putDataBackAction}) {
+		t.Fatalf("%v, asked %q", err, asked)
+	}
+	for name, want := range map[string]string{"one": "1,2\n", "two": "3,4\n", "new": ""} {
+		if got, _ := os.ReadFile(filepath.Join(root, "rows", name+".csv")); string(got) != want {
+			t.Errorf("%s is %q", name, got)
+		}
+	}
+	for name, want := range map[string]string{"one": "9,9\n", "new": "7,7\n"} {
+		found, _ := filepath.Glob(filepath.Join(m.dataAside(), "*", "rows", name+".csv"))
+		if len(found) != 1 {
+			t.Fatalf("%s was not kept to one side", name)
+		}
+		if got, _ := os.ReadFile(found[0]); string(got) != want {
+			t.Errorf("%s to one side is %q", name, got)
+		}
+	}
+	// A run nobody watches, and a no, leave the data as it is.
+	spoil()
+	for _, m.headless = range []bool{true, false} {
+		asked, putBack, m.dataNo = nil, m.headless, ""
+		if err := m.dataHeld(t.Context(), plan, false); !errors.Is(err, errDataChanged) || slices.Contains(asked, putDataBackAction) == m.headless {
+			t.Fatalf("unwatched %v: %v, asked %q", m.headless, err, asked)
+		}
+		if got, _ := os.ReadFile(filepath.Join(root, "rows", "one.csv")); string(got) != "9,9\n" {
+			t.Fatalf("unwatched %v: it was put back: %q", m.headless, got)
+		}
+	}
+	// A yes to the data as it is now makes that the copy.
+	m.project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
+	m.dataNo = ""
+	if err := m.dataHeld(t.Context(), plan, false); err != nil {
+		t.Fatal(err)
+	}
+	kept, _ := readApprovedData(m.approvedDataPath(plan.ID))
+	for name, file := range kept.Files {
+		if _, err := os.Stat(filepath.Join(m.dataCopies(), file.Sum)); err != nil {
+			t.Errorf("%s has no copy: %v", name, err)
+		}
+	}
+	if copies() != 3 {
+		t.Errorf("%d copies of three contents", copies())
+	}
+	if err := m.closePlan("closed by a test"); err != nil {
+		t.Fatal(err)
+	}
+	if copies() != 0 {
+		t.Errorf("%d copies outlive the plan", copies())
+	}
+	if _, err := os.Stat(m.dataAside()); err != nil {
+		t.Errorf("what was replaced went with the plan: %v", err)
+	}
+	old := dataCopyMB
+	t.Cleanup(func() { dataCopyMB = old })
+	dataCopyMB = 0
+	if text, err := m.showData(t.Context(), dataPlan("rows/*.csv"), "", nil); err != nil || !strings.Contains(text, "No copy of it is kept: data_copy_mb") || copies() != 0 {
+		t.Errorf("no copy was wanted: %q %v, %d copies", text, err, copies())
+	}
+}
+
 // Nobody on the team edits approved data, a handoff waits for it, and a Coder
 // ends its turn when it changes.
 func TestTheTeamLeavesApprovedDataAlone(t *testing.T) {
@@ -180,7 +275,7 @@ func TestTheTeamLeavesApprovedDataAlone(t *testing.T) {
 	if err := m.approveSpec([]byte(dataPlan("rows/"))); err != nil {
 		t.Fatal(err)
 	}
-	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) { return action != changedDataAction, nil }
+	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) { return action != changedDataAction && action != putDataBackAction, nil }
 	registry, err := agent.NewToolRegistry(m.workToolset()...)
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +366,7 @@ func TestTheStartAndTheEndReadTheDataAgain(t *testing.T) {
 	if err := keepData(m.approvedDataPath(plan.ID), kept); err != nil {
 		t.Fatal(err)
 	}
-	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) { return action != changedDataAction, nil }
+	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) { return action != changedDataAction && action != putDataBackAction, nil }
 	if err := m.dataHeld(t.Context(), plan, false); err != nil {
 		t.Fatalf("the quick look: %v", err)
 	}

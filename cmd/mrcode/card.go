@@ -59,7 +59,7 @@ func approvalScope(action, detail string) string {
 		return "your accounts, with your real keys"
 	case normalizeTool(shipPrivateAction):
 		return "everyone who gets what you ship"
-	case normalizeTool(changedDataAction):
+	case normalizeTool(changedDataAction), normalizeTool(putDataBackAction):
 		return "what this work reads and gives"
 	case normalizeTool(strayKeyAction):
 		return "everyone who gets this project or its build"

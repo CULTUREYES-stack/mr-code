@@ -25,6 +25,13 @@ import (
 // changedDataAction is the owner's to answer at every permission level.
 const changedDataAction = "Use data that changed after you approved it"
 
+// putDataBackAction offers the kept copy when the owner says no to the change.
+const putDataBackAction = "Put the approved data back from its copy"
+
+// dataCopyMB is the most a copy of approved data may take where the disk
+// cannot share it with the data itself; 0 keeps no copy.
+var dataCopyMB = 1024
+
 const changedDataRow = "Approved data that changed"
 
 // dataMu guards the record and model.dataNo: Coders work side by side.
@@ -36,6 +43,54 @@ type approvedData struct {
 	At    string
 	Names []string
 	Files map[string]tools.Input
+	// NoCopy says why no copy is kept, when none is.
+	NoCopy string
+}
+
+// dataCopies holds the copies by the sum of their content, for the plan that
+// is open and the one that waits.
+func (m *model) dataCopies() string { return filepath.Join(m.stateDir, "data-copies") }
+
+// dataAside holds what was replaced when the owner had the data put back.
+func (m *model) dataAside() string { return filepath.Join(m.stateDir, "data-set-aside") }
+
+func (m *model) copyData(ctx context.Context, kept *approvedData) {
+	kept.NoCopy = ""
+	if dataCopyMB <= 0 {
+		kept.NoCopy = "data_copy_mb in /settings is 0"
+	} else if err := m.project.KeepInputs(ctx, m.dataCopies(), kept.Files, int64(dataCopyMB)<<20); err != nil {
+		kept.NoCopy = err.Error()
+	}
+}
+
+// dropDataCopies removes the copies no record needs any more.
+func (m *model) dropDataCopies() {
+	needed := map[string]bool{}
+	records := []string{m.waitingDataPath()}
+	if _, plan, _, open := m.openPlan(); open {
+		records = append(records, m.approvedDataPath(plan.ID))
+	}
+	for _, path := range records {
+		if kept, _ := readApprovedData(path); kept.NoCopy == "" {
+			for _, file := range kept.Files {
+				needed[file.Sum] = true
+			}
+		}
+	}
+	copies, _ := os.ReadDir(m.dataCopies())
+	for _, file := range copies {
+		if !needed[file.Name()] {
+			_ = os.Remove(filepath.Join(m.dataCopies(), file.Name()))
+		}
+	}
+	_ = os.Remove(m.dataCopies()) // Only when it is empty.
+}
+
+func (d approvedData) copied() string {
+	if d.NoCopy != "" {
+		return " No copy of it is kept: " + d.NoCopy + "."
+	}
+	return " A copy is kept until the plan closes."
 }
 
 func (m *model) approvedDataPath(planID string) string {
@@ -57,6 +112,7 @@ func (m *model) recordData(ctx context.Context, path string, names []string, kno
 		return approvedData{}, err
 	}
 	kept := approvedData{At: time.Now().UTC().Format(time.RFC3339), Names: names, Files: files}
+	m.copyData(ctx, &kept)
 	return kept, keepData(path, kept)
 }
 
@@ -144,6 +200,7 @@ const dataLine = ": \"- Approved data: `files, folders or patterns`\", or — wh
 
 // showData records the data for the plan's card and says what the card shows.
 func (m *model) showData(ctx context.Context, body, oldPlan string, known map[string]tools.Input) (string, error) {
+	defer m.dropDataCopies()
 	names := spec.ReadBlueprint(body).Data
 	if len(names) == 0 || m.project == nil {
 		if err := os.Remove(m.waitingDataPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -155,7 +212,7 @@ func (m *model) showData(ctx context.Context, body, oldPlan string, known map[st
 	if err != nil {
 		return "", err
 	}
-	text := "\nApproved data: " + kept.size() + ", as it is now."
+	text := "\nApproved data: " + kept.size() + ", as it is now." + kept.copied()
 	if was, found := readApprovedData(m.approvedDataPath(oldPlan)); found {
 		if changes := dataChanges(was.Files, kept.Files); len(changes) > 0 {
 			text += "\nChanged since you last approved it: " + someOf(changes) + "."
@@ -169,7 +226,10 @@ func (m *model) approveData(plan spec.Spec, body string) error {
 	names := spec.ReadBlueprint(body).Data
 	path := m.approvedDataPath(plan.ID)
 	shown, found := readApprovedData(m.waitingDataPath())
-	defer os.Remove(m.waitingDataPath())
+	defer func() {
+		_ = os.Remove(m.waitingDataPath())
+		m.dropDataCopies()
+	}()
 	switch {
 	case len(names) == 0:
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -204,7 +264,7 @@ func (m *model) dataHeld(ctx context.Context, plan spec.Spec, whole bool) error 
 		}
 		kept, err := m.recordData(ctx, path, names, nil)
 		if err == nil {
-			m.say("Approved data: " + kept.size() + ", recorded now, as it was not when you approved the plan.")
+			m.say("Approved data: " + kept.size() + ", recorded now, as it was not when you approved the plan." + kept.copied())
 		}
 		return err
 	}
@@ -239,11 +299,40 @@ func (m *model) dataHeld(ctx context.Context, plan spec.Spec, whole bool) error 
 		if err == nil && ok {
 			m.say("Taken as the approved data from now on: " + someOf(changes))
 			approved.Files, approved.At = now, time.Now().UTC().Format(time.RFC3339)
-			return keepData(path, approved)
+			m.copyData(ctx, &approved)
+			err := keepData(path, approved)
+			m.dropDataCopies()
+			return err
+		}
+		if err == nil && ctx.Err() == nil && !m.headless && approved.NoCopy == "" {
+			aside := filepath.Join(m.dataAside(), time.Now().UTC().Format("20060102T150405.000"))
+			if ok, err = m.project.ApproveCommand(ctx, putDataBackAction, detail+"\nWhat is there now is kept in "+aside); err == nil && ok {
+				return m.putDataBack(ctx, path, aside, approved, now)
+			}
 		}
 		m.dataNo = detail
 	}
 	return fmt.Errorf("%w, and nothing more was run: %s. Put it back as it was, or go on with /work and say yes to it as it is now", errDataChanged, someOf(changes))
+}
+
+func (m *model) putDataBack(ctx context.Context, path, aside string, approved approvedData, now map[string]tools.Input) error {
+	if err := m.project.PutBackInputs(ctx, m.dataCopies(), aside, approved.Files, now); err != nil {
+		return fmt.Errorf("%w, and it could not all be put back: %v. What was replaced is in %s", errDataChanged, err, aside)
+	}
+	back, err := m.project.Inputs(ctx, approved.Names, nil)
+	if err != nil {
+		return err
+	}
+	if left := dataChanges(approved.Files, back); len(left) > 0 {
+		return fmt.Errorf("%w after it was put back: %s", errDataChanged, someOf(left))
+	}
+	approved.Files = back
+	said := "The approved data is back as you approved it."
+	if _, err := os.Stat(aside); err == nil {
+		said += " What was there is kept in " + aside
+	}
+	m.say(said)
+	return keepData(path, approved)
 }
 
 // keptData reports a path that is approved data, which nobody edits.

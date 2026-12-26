@@ -150,6 +150,7 @@ func (m *model) closePlanFiles(reason string) error {
 			return err
 		}
 	}
+	m.dropDataCopies()
 	m.writeRecord(fmt.Sprintf("Plan closed: %s (%s)", record.Name, reason), "")
 	return nil
 }
