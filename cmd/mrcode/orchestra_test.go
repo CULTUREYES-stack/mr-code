@@ -69,7 +69,7 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 		{"main", "exit status 1", call("d", "delegate_task", `{"task_id":"1","model_id":"coder","instructions":"The content check failed. Update a.txt to the required line."}`)},
 		{"coder", "The content check failed.", call("e", "write_file", `{"path":"a.txt","content":"corrected\n"}`)},
 		{"coder", "Wrote a.txt", provider.Event{TextDelta: "READY: The scoped edit is in place."}},
-		{"main", "Nothing is missing: the closing report", provider.Event{TextDelta: "The line is corrected."}},
+		{"main", "Nothing missing: the closing report", provider.Event{TextDelta: "The line is corrected."}},
 	}
 	var requests, checks int
 	var one sync.Mutex

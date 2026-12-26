@@ -1239,7 +1239,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		"\n- What must never appear or leave: a new example, through the real build, in everything that ships." +
 		"\n- The plan closes when tries were made on these files and every one held." +
 		"\n\nSee it as the owner will" +
-		"\n- Live, the way a person gets it, through the design's live test. Screens: look_at_app, at the size they use." +
+		"\n- Live, the way a person gets it, through the design's live test as a user. Screens: look_at_app, at the size they use." +
 		"\n\nMissing, broken or different from the owner's words or the approved plan" +
 		"\n- One plan fixes all of it (propose_plan), each task with its check. It is fixed, not only reported." +
 		"\n- What would stop, mislead or cost someone, or keep it from being published, belongs in it too. Say which tasks go beyond the approved plan." +

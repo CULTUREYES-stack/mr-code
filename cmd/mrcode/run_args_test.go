@@ -549,7 +549,7 @@ func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 				switch {
 				case strings.Contains(body, "Study saved") || strings.Contains(body, "Plan saved with"):
 					return saysText("It waits for you.")
-				case strings.Contains(body, "Judge it again when these facts change"):
+				case refused: // it was judged
 					return callsTool("s", "propose_study", frame{"text": sampleStudy})
 				case strings.Contains(body, "nobody is here to say"):
 					refused = true

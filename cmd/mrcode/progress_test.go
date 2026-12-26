@@ -97,7 +97,7 @@ func TestEachTaskGetsWhatItNeedsAndNoMore(t *testing.T) {
 			if !strings.Contains(body, "Finish it, and keep it plain.") {
 				t.Error("Main lost the owner's words")
 			}
-			if strings.Contains(body, "Nothing is missing: the closing report") {
+			if strings.Contains(body, "Nothing missing: the closing report") {
 				// The report rests on the plan, the owner's words and the last
 				// task's steps; what the others did is in the plan's proof.
 				for want, there := range map[string]bool{"Make the first": true, "Owner answer: the blue one": true, "coder-mark-3": true, "coder-mark-1": false, "coder-mark-2": false} {
@@ -318,7 +318,7 @@ func TestTheProgramSendsThePlanWholeOrStops(t *testing.T) {
 			case n == 1:
 				talk = sent
 				return callsTool("s", "start_work", frame{})
-			case strings.Contains(sent, "Nothing is missing: the closing report"):
+			case strings.Contains(sent, "Nothing missing: the closing report"):
 				return saysText("The file is there.")
 			case strings.Contains(sent, "Wrote a.txt"):
 				work = sent
