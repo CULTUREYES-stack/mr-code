@@ -59,6 +59,8 @@ func approvalScope(action, detail string) string {
 		return "your accounts, with your real keys"
 	case normalizeTool(shipPrivateAction):
 		return "everyone who gets what you ship"
+	case normalizeTool(changedDataAction):
+		return "what this work reads and gives"
 	case normalizeTool(strayKeyAction):
 		return "everyone who gets this project or its build"
 	case "read folder":
@@ -72,7 +74,7 @@ func approvalScope(action, detail string) string {
 // isIrreversible reports whether a step cannot be taken back. Deleting is the
 // clear case; a plain edit can be undone, so it is not.
 func isIrreversible(action, detail string) bool {
-	if outsideFolder(detail) != "" || normalizeTool(action) == outsideSandbox || action == buildKeysAction || action == shipPrivateAction || strings.Contains(detail, "\n"+tools.UncoveredEdit) {
+	if outsideFolder(detail) != "" || normalizeTool(action) == outsideSandbox || action == buildKeysAction || action == shipPrivateAction || action == changedDataAction || strings.Contains(detail, "\n"+tools.UncoveredEdit) {
 		// Undo covers the open project only.
 		return true
 	}

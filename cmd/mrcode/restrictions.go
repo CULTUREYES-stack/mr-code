@@ -67,6 +67,9 @@ var restrictions = []restriction{
 	{name: shipsRow, about: "after Mr. Code tried to mend it himself", start: "ask", covers: func(_ *model, action, _ string) bool {
 		return action == shipPrivateAction
 	}},
+	{name: changedDataRow, about: "data your plan reads is not as you approved it", start: "ask", covers: func(_ *model, action, _ string) bool {
+		return action == changedDataAction
+	}},
 }
 
 const shipsRow = "Something private in what ships"

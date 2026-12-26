@@ -87,6 +87,10 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	}
 	began := time.Now()
 	heard := newOwnerHeard()
+	dataMu.Lock()
+	m.dataNo = ""
+	dataMu.Unlock()
+	dataRead := false
 	work.Part = func() string { return task.ID }
 	// Why the first task's last check failed, for a chat that did not see it.
 	failedTask, failedWhy, looked := "", "", false
@@ -102,6 +106,10 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if m.revisedPlanWaits() {
 			return "", true, errRevisedPlan
 		}
+		if err := m.dataHeld(ctx, plan, !dataRead); err != nil {
+			return "", true, err
+		}
+		dataRead = true
 		board, err := refresh(ctx)
 		if err != nil {
 			return "", true, err
@@ -176,6 +184,9 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			// The owner's own command is theirs: no gate, no scope.
 			return nil
 		}
+		if err := m.dataHeld(ctx, plan, false); err != nil {
+			return err
+		}
 		if (!board.Pending || task.ID == "") && startsApp(call) {
 			return nil
 		}
@@ -211,6 +222,9 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			path := filepath.ToSlash(filepath.Clean(a.Path))
 			if path == ".mrcode" || strings.HasPrefix(path, ".mrcode/") {
 				return fmt.Errorf("task %s cannot edit %s: Mr. Code keeps that folder", task.ID, path)
+			}
+			if m.keptData(plan.ID, path) {
+				return fmt.Errorf("task %s cannot edit %s: it is approved data, and stays as it is. A new version goes in a file of its own", task.ID, path)
 			}
 			if !allowedNow(plan, task, reopened)(path) {
 				if other := besideOwns(ctx, plan, task, path); other != "" {
@@ -504,6 +518,9 @@ func (m *model) checkNeighbours(ctx context.Context, plan spec.Spec, task spec.T
 // starts. The same failures on the same files as the last final proof mean
 // nothing moved: the work pauses and shows the gap; it is never called done.
 func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) {
+	if err := m.dataHeld(ctx, plan, true); err != nil {
+		return "", err
+	}
 	m.say("Final proof: every task's check on the current files.")
 	before := m.project.Workspace(ctx)
 	var failed []string
@@ -734,6 +751,9 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 	detail := fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, t.Check)
 	if rule, found := m.checkRule("run command", detail); found && rule != "allow" {
 		return false, "The owner's rules stop this check from running (" + rule + "). Ask the owner.", nil
+	}
+	if err := m.dataHeld(ctx, plan, false); err != nil {
+		return false, "", err
 	}
 	atomic.StoreInt64(&m.ownCheckAt, time.Now().UnixNano())
 	atomic.AddInt32(&m.ownChecks, 1)

@@ -509,9 +509,9 @@ func (m *model) observedShape() string {
 	case "runs":
 		return "\n- Beside its check, the task that finishes the service says how Mr. Code sees it run; he starts it, asks and stops it himself:" + runsLines
 	case "measure":
-		return "\n- Beside its check, the task that finishes the work says how Mr. Code compares it; he runs it before and after himself:" + measureLines
+		return "\n- Beside its check, the task that finishes the work says how Mr. Code compares it; he runs it before and after himself:" + measureLines + "\n- The Design says on a line of its own which data the work reads and never changes" + dataLine
 	case "either":
-		return "\n- Beside its check, the task that finishes the work says how Mr. Code sees it himself. What people start and ask:" + runsLines + "\n  What gives a result, run before and after:" + measureLines
+		return "\n- Beside its check, the task that finishes the work says how Mr. Code sees it himself. What people start and ask:" + runsLines + "\n  What gives a result, run before and after:" + measureLines + "\n- The Design says on a line of its own which data the work reads and never changes" + dataLine
 	}
 	return ""
 }

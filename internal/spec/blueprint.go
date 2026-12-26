@@ -46,6 +46,9 @@ type Blueprint struct {
 	NeverShips []string
 	// UsedBy is how who gets it uses it, with only what ships there.
 	UsedBy string
+	// Data is what the work reads and never changes, approved with the plan.
+	Data     []string
+	SaysData bool
 	// ShipsUnread is a command on the Ships line that nothing says makes it.
 	ShipsUnread string
 	SaysShips   bool
@@ -241,6 +244,7 @@ func Unproven(b Blueprint, s Spec) []string {
 
 var (
 	shipsLine = regexp.MustCompile(`(?i)^\**(never ships|ships)\s*:?\**\s*:?\s*(.*)$`)
+	dataNames = regexp.MustCompile(`(?i)^\**approved data\s*:?\**\s*:?\s*(.*)$`)
 	madeBy    = regexp.MustCompile("(?i)[,;]?\\s*\\(?(?:is |are )?(?:made|built|created|produced|generated|packed|written)\\b[^`]*\\b(?:by|with|using)\\b[^`]*`([^`]+)`.*$")
 	usedBy    = regexp.MustCompile("(?i)[,;]?\\s*(?:and\\s+)?\\bused\\s+(?:by|with)\\b[^`]*`([^`]+)`")
 	// aCommand is a program with something after it, in code marks.
@@ -251,22 +255,9 @@ var (
 	handsOver = regexp.MustCompile(`(?i)\b(release|publish|deploy|bundle|run build)\b|(^|[\s/"'=(])(dist|\.next|\.output)(/|["'\s)]|$)`)
 )
 
-// readShips reads the Design's lines on what is handed over.
-func (b *Blueprint) readShips(item string) {
-	m := shipsLine.FindStringSubmatch(item)
-	if m == nil {
-		return
-	}
-	value, never := m[2], strings.EqualFold(m[1], "never ships")
-	if by := usedBy.FindStringSubmatch(value); by != nil && !never {
-		b.UsedBy, value = strings.TrimSpace(by[1]), usedBy.ReplaceAllString(value, "")
-	}
-	if by := madeBy.FindStringSubmatch(value); by != nil && !never {
-		b.ShipsBy, value = strings.TrimSpace(by[1]), madeBy.ReplaceAllString(value, "")
-	}
-	if cmd := aCommand.FindStringSubmatch(value); cmd != nil && !never && b.ShipsBy == "" {
-		b.ShipsUnread = cmd[1]
-	}
+// namedPaths are the paths a Design line names. every keeps words that are no
+// path too, for the plan to be refused over.
+func namedPaths(value string, every bool) []string {
 	var paths []string
 	// What stands in code marks is the path; the words around it explain it.
 	var parts []string
@@ -281,7 +272,7 @@ func (b *Blueprint) readShips(item string) {
 		part, _, _ = strings.Cut(strings.TrimSpace(part), " — ")
 		// Words after what ships are no file of it. What never ships stays, for
 		// the plan to be refused over: nothing private is dropped in silence.
-		if never || !marked || !strings.Contains(part, " ") {
+		if every || !marked || !strings.Contains(part, " ") {
 			parts = append(parts, part)
 		}
 	}
@@ -290,6 +281,31 @@ func (b *Blueprint) readShips(item string) {
 			paths = append(paths, path)
 		}
 	}
+	return paths
+}
+
+// readShips reads the Design's lines on what is handed over and what data it
+// reads.
+func (b *Blueprint) readShips(item string) {
+	if m := dataNames.FindStringSubmatch(item); m != nil {
+		b.Data, b.SaysData = append(b.Data, namedPaths(m[1], true)...), true
+		return
+	}
+	m := shipsLine.FindStringSubmatch(item)
+	if m == nil {
+		return
+	}
+	value, never := m[2], strings.EqualFold(m[1], "never ships")
+	if by := usedBy.FindStringSubmatch(value); by != nil && !never {
+		b.UsedBy, value = strings.TrimSpace(by[1]), usedBy.ReplaceAllString(value, "")
+	}
+	if by := madeBy.FindStringSubmatch(value); by != nil && !never {
+		b.ShipsBy, value = strings.TrimSpace(by[1]), madeBy.ReplaceAllString(value, "")
+	}
+	if cmd := aCommand.FindStringSubmatch(value); cmd != nil && !never && b.ShipsBy == "" {
+		b.ShipsUnread = cmd[1]
+	}
+	paths := namedPaths(value, never)
 	if never {
 		b.NeverShips, b.SaysShips = append(b.NeverShips, paths...), true
 	} else {

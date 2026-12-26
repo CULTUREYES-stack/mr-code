@@ -277,6 +277,11 @@ func approvalCardText(a *approvalMsg, width int) (map[string]string, string) {
 		labels["allow"] = "Yes, ship it as it is"
 		labels["decline"] = "No, take it out first"
 	}
+	if a.tool == normalizeTool(changedDataAction) {
+		question = "Go on with the data as it is now?"
+		labels["allow"] = "Yes, this is the approved data from now on"
+		labels["decline"] = "No, stop here"
+	}
 	if a.tool == normalizeTool(strayKeyAction) {
 		question = "Let it stay there?"
 		labels["allow"] = "Yes, it may stay"
@@ -337,6 +342,8 @@ func (a *approvalMsg) title() string {
 		return "Building what ships needs your real keys"
 	case normalizeTool(shipPrivateAction):
 		return "Something private could be in what ships"
+	case normalizeTool(changedDataAction):
+		return "The data changed after you approved it"
 	case normalizeTool(strayKeyAction):
 		return "A key is in a file that is not for keys"
 	case normalizeTool(tools.ReadChatsAction):

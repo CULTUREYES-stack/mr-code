@@ -497,7 +497,7 @@ func (m *model) setAside() error {
 			return err
 		}
 	}
-	for _, path := range []string{m.beginPath("study.draft.md"), m.beginPath("design.draft.md"), m.sessionPath + ".draft.md", m.whyPath(), m.sizePath(), m.planChangePath(), m.beginPath("straight"), m.beginPath("redesigned"), m.beginPath("design.kept.md")} {
+	for _, path := range []string{m.beginPath("study.draft.md"), m.beginPath("design.draft.md"), m.sessionPath + ".draft.md", m.whyPath(), m.sizePath(), m.planChangePath(), m.waitingDataPath(), m.beginPath("straight"), m.beginPath("redesigned"), m.beginPath("design.kept.md")} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

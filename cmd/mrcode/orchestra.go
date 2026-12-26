@@ -420,7 +420,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			// A long build keeps the owner told, as Main does.
 			heard := newOwnerHeard()
-			coder.Progress = func(_ context.Context, messages []provider.Message) (string, bool, error) {
+			coder.Progress = func(ctx context.Context, messages []provider.Message) (string, bool, error) {
+				if err := m.dataHeld(ctx, plan, false); err != nil {
+					return "", true, err
+				}
 				return heard.note(messages), true, nil
 			}
 			memory := coderMemory(coderID, plan.ID, m.sessionPath, task.ID)
@@ -470,7 +473,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				// Coder failure goes back to Main to decide.
 				// So does a plan its model has no room for.
 				var room *agent.LockRoom
-				if ctx.Err() != nil || errors.Is(err, errDeclined) || errors.As(err, &room) {
+				if ctx.Err() != nil || errors.Is(err, errDeclined) || errors.Is(err, errDataChanged) || errors.As(err, &room) {
 					return lane{task: task, err: fmt.Errorf("Coder %s: %w", coderID, err)}
 				}
 				return lane{task: task, said: friendlyError(err), result: agent.ToolResult{Content: fmt.Sprintf("Coder %s did not finish the handoff of task %s: %s%s\nInspect the saved files. If another handoff is needed, write a focused next instruction for this same task based on what remains.", coderID, task.ID, friendlyError(err), editReport), IsError: true}}
@@ -819,6 +822,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		began := time.Now()
 		work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
 			if call.Name == "delegate_task" || call.Name == "delegate_tasks" {
+				if err := m.dataHeld(ctx, m.readSpec(), false); err != nil {
+					return err
+				}
 				return m.heldForCause(work.Tools, m.readSpec(), call, "", began)
 			}
 			return role.BeforeTool(ctx, call)
