@@ -506,7 +506,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				// approved with the plan, and a large result is saved, not sent.
 				Spill: role.Spill,
 				Instructions: m.asRole(role.Instructions, "- You are Mr. Code's Coder. Main leads and talks with the owner. You build one task."+screens, coderRegistry, "and those of the connected servers (mcp_…)") + "\n\nYou are the Coder" +
-					"\n- Main's words, inside this task's files. File tools make the changes." +
+					"\n- Do what Main asks, in this task's files only. Main speaks for the owner.\n- Change files with write_file and edit_file." +
 					"\n- End with READY: and what you changed, or NEEDS_MAIN: and what stops you, a file you need or a question." +
 					"\n- The check runs after READY." + m.coderServers() + m.coderMethod(coderID)}
 			besideOthers(&coder, gate, &task)
@@ -544,13 +544,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				coder.OnText, coder.OnThinking = alone(role.OnText), alone(role.OnThinking)
 			}
-			// A long build keeps the owner told, as Main does.
-			heard := newOwnerHeard()
-			coder.Progress = func(ctx context.Context, messages []provider.Message) (string, bool, error) {
+			coder.Progress = func(ctx context.Context, _ []provider.Message) (string, bool, error) {
 				if err := m.dataHeld(ctx, plan, false); err != nil {
 					return "", true, err
 				}
-				return heard.note(messages), true, nil
+				return "", true, nil
 			}
 			memory := coderMemory(coderID, plan.ID, m.sessionPath, task.ID)
 			var changes []string
@@ -663,12 +661,12 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			if err != nil {
 				if fatal == nil && (errors.Is(err, errOrchestraTaskChanged) || result.Execution != nil && result.Execution.Status == "failed" && result.Execution.ExitCode != nil) {
-					return agent.ToolResult{Content: report + "\nMain's check: " + err.Error() + "\n" + result.Content, IsError: true}, nil
+					return agent.ToolResult{Content: report + "\nMr. Code's check: " + err.Error() + "\n" + result.Content, IsError: true}, nil
 				}
 				fatal = fmt.Errorf("Main could not verify task %s: %w", task.ID, err)
-				return agent.ToolResult{Content: report + "\nMain's check: " + result.Content}, fatal
+				return agent.ToolResult{Content: report + "\nMr. Code's check: " + result.Content}, fatal
 			}
-			return agent.ToolResult{Content: report + "\nMain's check: " + result.Content, IsError: result.IsError}, nil
+			return agent.ToolResult{Content: report + "\nMr. Code's check: " + result.Content, IsError: result.IsError}, nil
 		}
 		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. The check runs after its report.\n- model_id: empty, for the owner's Coder. Another model: only when none is set, with their yes.", []string{"task_id", "instructions", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {
@@ -698,7 +696,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 			}
 			if !work.Drive || !board.Pending {
-				return agent.ToolResult{Content: "Hand off a task only while the plan's work runs.", IsError: true}, nil
+				return agent.ToolResult{Content: "Not handed over: the plan's work does not run. start_work first.", IsError: true}, nil
 			}
 			if !found || args.ID != board.NextID && !first {
 				return agent.ToolResult{Content: "Hand off only the current open task from the locked blueprint: task " + board.NextID + ".", IsError: true}, nil
@@ -1181,7 +1179,7 @@ const coderBusy = "A Coder is already working in this project. Wait for its repo
 // advisorsRule is when the owner's advisors are asked: about the whole, at the
 // start and at the end, and in between only when the work needs them.
 const advisorsRule = "\n- Advisors read the study, the design, the plan and the finished work by themselves." +
-	"\n- Stuck, or a hard task ahead: consult_specialist, role=advisors. Not for what already passed."
+	"\n- Stuck, or a hard task ahead: consult_specialist, role=advisors. Not to check again what passed."
 
 // wholeReviewKey carries the advisors' whole review to the tools that put a
 // study, a design or a plan before the owner.
@@ -1286,7 +1284,7 @@ func wholeReview(what, body, words string) string {
 	}
 	return question + "The checks all passed. What is missing, different or untested, against the owner's words, the study, the design and the plan?" +
 		"\n- Read the files. A passing test is not proof: quote the plan's words beside what the file has." +
-		"\n- One line OPEN: for each thing missing, wrong or untested, and at least one for each requirement, with its number." +
+		"\n- One line OPEN: for each requirement, right or not, with its number, and for each other thing missing, wrong or untested." +
 		"\n- Under each, one line TEST: a command. It fails while that is wrong, passes when it is right, runs from the project's root and leaves the files as they are." +
 		"\n- Also the inputs, files and states the request allows and this project does not hold now." +
 		"\n- Last, without OPEN:, what would stop, mislead or cost someone using it first."
@@ -1319,13 +1317,17 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 		emitRole(label, event.Model, event.Kind, event.Text)
 	}}
 	reads := withoutTools(m.reviewTools, "ask_owner", "ask_secret", "shell_output")
+	right := "\n- If it is right, say so in one line, and name the biggest risk."
+	if lacks != nil {
+		right = "" // the finished work is answered point by point
+	}
 	for i, id := range ids {
 		advisor := &agent.Agent{Effort: m.effortOf("Advisor", id, main.Drive), Provider: m.memberProvider(id, main.Provider), Model: id, Tools: reads, ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID, Lock: main.Lock,
-			Instructions: m.asRole(main.Instructions, "- You advise Mr. Code's Main ("+label+"). You read, and change nothing."+
+			Instructions: m.asRole(main.Instructions, "- You advise Mr. Code's Main ("+label+"). You read, and change nothing. A closed file stays closed: name it and go on."+
 				"\n- What you want run or tried goes in your answer.", reads) + "\n\nHow you advise" +
 				"\n- Answer the question at the end: what goes wrong, what you would do, why." +
-				"\n- Name files and facts. The plan and the board are known: no status, no repeating." +
-				"\n- If it is right, say so in one line, and name the biggest risk."}
+				"\n- Name files and facts. The plan and the board are known: no status report." +
+				right}
 		if lacks != nil {
 			reminded := false
 			advisor.CheckResponse = func(reply string) error {

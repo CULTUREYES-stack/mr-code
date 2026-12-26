@@ -254,7 +254,7 @@ func (m *model) workMissing(ctx context.Context, plan spec.Spec, task spec.Task)
 		}
 		return m.passesWithoutWork(ctx, plan, task, start.Kept, work, joined...)
 	}
-	return fmt.Sprintf("Task %s is not proven: its check passed, and none of its own files (%s) changed.\n- Build it.\n- The check cannot tell: send the plan again with only this check corrected.\n- No file needs a change: NEEDS_OWNER: and why.", task.ID, strings.Join(task.Touches, ", "))
+	return fmt.Sprintf("Task %s is not proven: its check passed, and none of its own files (%s) changed.\n- Build it.\n- The check cannot tell: send the plan again with only this check corrected.\n- No file needs a change: begin your reply with NEEDS_OWNER: and why.", task.ID, strings.Join(task.Touches, ", "))
 }
 
 // withoutWork is what a task's check said in a copy without the task's work.
@@ -316,5 +316,5 @@ func (m *model) passesWithoutWork(ctx context.Context, plan spec.Spec, task spec
 	if !now.Passes {
 		return ""
 	}
-	return fmt.Sprintf("Task %s is not proven: its check passes without its work too (%s).\n- Send the plan again with only this check corrected, so it fails without the work.\n- Nothing can tell the difference: NEEDS_OWNER: and why.", task.ID, strings.Join(work, ", "))
+	return fmt.Sprintf("Task %s is not proven: its check passes without its work too (%s).\n- Send the plan again with only this check corrected, so it fails without the work.\n- Nothing can tell the difference: begin your reply with NEEDS_OWNER: and why.", task.ID, strings.Join(work, ", "))
 }

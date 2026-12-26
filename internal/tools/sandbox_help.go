@@ -77,6 +77,9 @@ var (
 // WebsiteBrowser says what opens a website that is not on this computer.
 const WebsiteBrowser = "A website is opened and used with your own tool browser; never hand the owner a script or a setup to run instead."
 
+// staysClosed is what to do with a file that is not opened.
+const staysClosed = "It stays closed, outside the sandbox too. Go on without it, or say why it is needed."
+
 // askOutside is the way past the sandbox: the owner's yes.
 const askOutside = " When the work truly needs what was refused, run the command again with outside_sandbox true and the reason; the owner decides on the card."
 

@@ -141,9 +141,9 @@ func (m *model) beginRule() string {
 	stage := m.beginStage()
 	if stage == "" {
 		if m.launch {
-			return "\n- New work starts in its own folder: open_project first."
+			return "" // launchNote says it
 		}
-		rule := "\n- Door: propose_plan, when the goal is clear."
+		rule := "\n- Next: propose_plan, when the goal is clear."
 		if m.beginText("study.md") == "" {
 			rule += "\n- Nobody studied it yet: judge_change says what to find out." + shortStudy +
 				"\n- The seven: " + strings.Join(beginParts["study"].sections, ", ") + "."
@@ -162,7 +162,7 @@ func (m *model) beginRule() string {
 			"\n- judge_change says what to find out. What would cost most if wrong comes first." +
 			"\n- See it for yourself: read it, try_in_copy, open the page." +
 			"\n- Say what you found and what is still open. Talk as often as it takes." +
-			"\n- Door: propose_study, once the owner is satisfied, in this shape:\n" + studyShape
+			"\n- Next: propose_study, once the owner is satisfied, in this shape:\n" + studyShape
 	} else {
 		rule += "\n\nThe map and design, with the owner\n- The study is approved."
 		if visualKind(m.projectKind()) {
@@ -170,7 +170,7 @@ func (m *model) beginRule() string {
 		}
 		rule += "\n- Ask what the map needs from them, a few questions at a time, and end there." +
 			"\n- The whole way through comes before any task: what may change, what stays, what each decision rests on." +
-			"\n- Door: propose_design, in this shape:\n" + designShape(m.projectKind())
+			"\n- Next: propose_design, in this shape:\n" + designShape(m.projectKind())
 	}
 	return rule + fixWay
 }
@@ -178,8 +178,8 @@ func (m *model) beginRule() string {
 // fixWay is a fix or an edit: the same blueprint, card, proof and live test,
 // only smaller and aimed at one thing.
 const fixWay = "\n\nWhen it goes straight to a short plan" +
-	"\n- See the fault happen first, and name its cause and its files." +
-	"\n- Door: propose_plan with \"straight\", each task touching only those files." + shortStudy +
+	"\n- The plan names the cause and its files." +
+	"\n- Next: propose_plan with \"straight\", each task touching only those files." + shortStudy +
 	"\n- The check shows the fault is gone, and the project's own tests still pass." +
 	"\n- When a person meets it, the last task walks only the part it changed."
 

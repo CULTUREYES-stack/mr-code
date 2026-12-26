@@ -242,7 +242,7 @@ func (m *model) lockFault(body, before string) string {
 			}
 		}
 		if len(unnamed) > 0 {
-			gaps = append(gaps, "it never names "+strings.Join(unnamed, ", ")+" from the approved design. Name each one in the requirement or task that makes it, or under \"Not in this plan\" with the reason")
+			gaps = append(gaps, "it never names "+strings.Join(unnamed, ", ")+" from the approved design. Name each one in the requirement or task that makes it, or, when the owner agreed to leave it out, under \"Not in this plan\" with the reason")
 		}
 		if len(lost) > 0 {
 			gaps = append(gaps, "no condition for "+strings.Join(lost, ", ")+" of the design. Write each under its requirement, such as \"- **"+lost[0]+"** proof: 1\"; the approved words are filled in")
@@ -274,7 +274,7 @@ func (m *model) lockFault(body, before string) string {
 		}
 	}
 	if len(dropped) > 0 {
-		gaps = append(gaps, "it drops "+strings.Join(dropped, "; ")+". Keep each one, or name it under \"Not in this plan\" with the reason, so the owner sees it go")
+		gaps = append(gaps, "it drops "+strings.Join(dropped, "; ")+". Keep each one. One the owner agreed to drop goes under \"Not in this plan\" with the reason")
 	}
 	if unproven := spec.Unproven(b, plan); len(unproven) > 0 {
 		gaps = append(gaps, "it is missing "+strings.Join(unproven, "; "))

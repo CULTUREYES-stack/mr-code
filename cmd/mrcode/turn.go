@@ -483,7 +483,7 @@ func (m *model) expandFileRefs(text string) string {
 
 // readingRule asks for the model's reading of a request in one line, which
 // the screen pins in the header.
-const readingRule = "\n- A change is asked for: open with one line, Understanding: and the outcome they want.\n- Two meanings that lead to different work: ask which one."
+const readingRule = "\n- A change is asked for: open with one line, Understanding: what they want, and which way.\n- Two meanings that lead to different work, or two of their wishes that cannot both hold: ask which one. It is never settled inside the plan."
 
 // talkWords is what a message in conversation can be.
 const talkWords = readingRule +
@@ -496,20 +496,19 @@ func ways(edits bool) string {
 	order, fault := "", "a short plan."
 	if edits {
 		order = "\n- An order, the change itself named: do it, then say what changed. edit_file changes only that passage."
-		fault = "one small spot is fixed now and shown to be gone; more than that is a short plan."
+		fault = "one place in one file is fixed now and shown to be gone; more than that is a short plan."
 	}
 	return "\n\nWhich way, chosen with the owner" +
-		"\n- Say which one and why, in a line. Choose again when what you find changes it. The owner's choice wins." +
+		"\n- Choose again when what you find changes it. The owner's choice wins." +
 		"\n- A question: answer it." + order +
 		"\n- A fault: see it happen, find its cause. Then " + fault +
 		"\n- An experiment: try_in_copy, and say what it showed. Nothing is kept until the owner says." +
-		"\n- New, not known enough, or cannot be undone: talk, study, design, plan." +
-		"\n- Not clear which: ask."
+		"\n- New, not known enough, or cannot be undone: talk, study, design, plan."
 }
 
 // openPlanWords is what can happen with a plan that is open.
 const openPlanWords = "\n- The owner asks for its work: start_work." +
-	"\n- Something it does not cover: propose_plan, the whole plan revised. A yes files this one with its proof." + changedIdea
+	"\n- Something it does not cover: propose_plan, the whole plan revised. On their yes it replaces this one, which is kept with its proof." + changedIdea
 
 // waitsForYes ends the status of a turn that left something for the owner.
 const waitsForYes = "Review and approve to go on."
@@ -529,7 +528,7 @@ const planFormat = "\n\nThe shape of a plan\n" +
 	"- \"the rule's exact words\" — FILE:LINE · why it applies, or what is wrong with it\n" +
 	"- N lines of these files are not used in this plan.\n" +
 	"### Not in this plan\n" +
-	"- What is left out, and why\n" +
+	"- What the owner did not ask for, or agreed to leave out, and why\n" +
 	"## Tasks\n" +
 	"- [ ] **1** short name\n" +
 	"      serves: R1\n" +
@@ -547,10 +546,10 @@ const planFormat = "\n\nThe shape of a plan\n" +
 	"- A check starts in the project's root, names no protected file (.env, keys) and leaves the files as they were.\n" +
 	"- What a person meets is checked by what they meet, not only by the logic.\n" +
 	"- The last task runs the finished product as a person would, and serves every requirement. It also removes what the work made for itself.\n" +
-	"- A revised plan keeps every condition, or names it under Not in this plan. A finished task keeps its words and its [x]; the last task walks the whole way again."
+	"- A revised plan keeps every condition. One the owner agreed to drop stands under Not in this plan. A finished task keeps its words and its [x]; the last task walks the whole way again."
 
 // wrongPlan is how a work turn changes the plan it works on.
-const wrongPlan = "- The plan is wrong, or the owner adds something: propose_plan, the whole plan corrected, and why. Then NEEDS_OWNER: and what changed.\n"
+const wrongPlan = "- The plan is wrong, or the owner adds something: propose_plan, the whole plan corrected, and why. Then begin your reply with NEEDS_OWNER: and what changed.\n"
 
 // workToolset is every tool a work turn gets of its own, propose_plan among
 // them: the one way to revise the plan.

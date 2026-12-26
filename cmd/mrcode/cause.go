@@ -41,7 +41,7 @@ var faultPlaces = map[string]struct{ named, next string }{
 	"plan":   {"the plan", "Send the corrected plan with propose_plan."},
 	"design": {"the design", "Send the corrected design with propose_design; the revised plan follows the owner's yes."},
 	"study":  {"the study", "Send the corrected study with propose_study; the design and the plan follow the owner's yes."},
-	"owner":  {"a decision only you can make", "End your reply with NEEDS_OWNER: and that one question."},
+	"owner":  {"a decision only you can make", "Begin your reply with NEEDS_OWNER: and that one question."},
 }
 
 func (m *model) causesPath(planID string) string {

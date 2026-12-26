@@ -428,7 +428,7 @@ func run(args []string) error {
 			logEvent("tool", fmt.Sprintf("fail %s", c.Name), e)
 		} else if r.IsError {
 			text = displayToolResult(text)
-			logEvent("tool", fmt.Sprintf("fail %s", c.Name), nil)
+			logEvent("tool", "fail "+c.Name, failedRead(c.Name, r))
 		} else {
 			logEvent("tool", fmt.Sprintf("done %s", c.Name), nil)
 		}
@@ -589,7 +589,7 @@ func run(args []string) error {
 					logEvent("tool", "fail "+c.Name, e)
 				case r.IsError:
 					ev["error"] = r.Content
-					logEvent("tool", "fail "+c.Name, nil)
+					logEvent("tool", "fail "+c.Name, failedRead(c.Name, r))
 				default:
 					ev["result"] = r.Content
 					logEvent("tool", "done "+c.Name, nil)

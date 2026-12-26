@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 	"io"
@@ -683,5 +684,17 @@ func TestSettingsDuringWork(t *testing.T) {
 	maxTries = 2
 	if note := loadSettings(); note != "" || maxTries != 5 {
 		t.Fatalf("idle change not kept: %q %d", note, maxTries)
+	}
+}
+
+// A read that failed leaves its reason in the log; what a command printed
+// never goes there.
+func TestAFailedReadLeavesItsReason(t *testing.T) {
+	said := agent.ToolResult{Content: "blocked: protected file.\nmore", IsError: true}
+	if err := failedRead("read_file", said); err == nil || !strings.Contains(err.Error(), "blocked: protected file") {
+		t.Fatalf("no reason: %v", err)
+	}
+	if err := failedRead("run_command", said); err != nil {
+		t.Fatalf("a command's words went to the log: %v", err)
 	}
 }

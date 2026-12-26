@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"os"
@@ -50,6 +51,15 @@ func logEvent(kind, details string, err error) {
 	}
 	defer f.Close()
 	f.Write(data)
+}
+
+// failedRead is the reason a read or a search failed, for the log. What a
+// command printed stays out of it.
+func failedRead(name string, r agent.ToolResult) error {
+	if !readTools[name] {
+		return nil
+	}
+	return errors.New(cutWords(firstLineOf(r.Content)))
 }
 
 // logReply records how a model's reply ended, so a long or empty one can be

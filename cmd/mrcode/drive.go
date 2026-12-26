@@ -196,7 +196,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if m.coderModel != "" {
 				report += "- The Coder builds it: delegate_task.\n"
 			}
-			report += "- Done: say so, and the check runs.\n" + wrongPlan + m.wrongDesign() + "- What only the owner can decide: NEEDS_OWNER: and the question.\n"
+			report += "- Already done: say so, and the check runs.\n" + wrongPlan + m.wrongDesign() + "- A short choice for the owner: ask_owner. Anything else only they can decide, two of their wishes that cannot both hold included: begin your reply with NEEDS_OWNER: and the question.\n"
 			if still, err := stillOutside(ctx, nil); err != nil {
 				return report, true, err
 			} else if len(still) > 0 {
@@ -280,7 +280,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				}
 				if !opened {
 					keptOut[no] = true
-					return fmt.Errorf("task %s cannot edit %s: it is not in the task's files. Asking again does not open it; finish the task with its own files, or report what stops you", task.ID, path)
+					return fmt.Errorf("task %s cannot edit %s: it is not in the task's files. It stays closed for this task: finish with the task's own files. The work cannot do without it: a Coder reports NEEDS_MAIN: and the file; Main revises the plan", task.ID, path)
 				}
 				if _, err := refresh(ctx); err != nil {
 					return err
@@ -1225,7 +1225,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		"\n\nSomething is missing, broken or different" +
 		"\n- Measure by the owner's words and the approved plan, its exact words and texts included." +
 		"\n- One plan mends all of it, however small (propose_plan), each task with its check. It is mended, not reported." +
-		"\n- What the plan lists under \"Not in this plan\" is not missing." +
+		"\n- What the owner agreed to leave out (\"Not in this plan\") is not missing. A choice of yours there that breaks one of their wishes is: ask them." +
 		"\n- What would stop, mislead or cost someone, or keep it from being published, goes in the same plan as its own tasks. Say which tasks go beyond the approved plan." +
 		"\n\nNothing is missing: the closing report" +
 		"\n- In the owner's language, short: what they have and how to open it, what you saw yourself, what nobody tried, what waits for them (an account, a key, a listing), the one next step." +

@@ -52,7 +52,7 @@ func seenBeside(task spec.Task) string {
 }
 
 // onlyOwnerSettles ends the reason of what cannot be seen here.
-const onlyOwnerSettles = " Nothing here proves it, and nothing says it is wrong. Do not work around it: tell the owner with NEEDS_OWNER what would let it be seen."
+const onlyOwnerSettles = " Nothing here proves it, and nothing says it is wrong. Do not work around it: begin your reply with NEEDS_OWNER: and what would let it be seen."
 
 // observe looks at a task whose check passed, or gives the last look at the
 // same files.

@@ -342,13 +342,13 @@ func (p *Project) shellOutput(ctx context.Context, b json.RawMessage) (agent.Too
 			lines = append(lines, fmt.Sprintf("Shell %d · %s · %s", v.ID, v.Ending(), v.Command))
 		}
 		if len(lines) == 0 {
-			return agent.ToolResult{Content: "No command runs in the background. run_command starts one; in the work, the Coder or the check runs it."}, nil
+			return agent.ToolResult{Content: "No command runs in the background."}, nil
 		}
 		return agent.ToolResult{Content: strings.Join(lines, "\n")}, nil
 	}
 	v, ok := p.Shell(a.ID)
 	if !ok {
-		return agent.ToolResult{Content: "No command with that id. shell_output without id lists them. run_command starts one; in the work, the Coder or the check runs it.", IsError: true}, nil
+		return agent.ToolResult{Content: "No command with that id. shell_output without id lists them.", IsError: true}, nil
 	}
 	// One read is enough: an ended shell does not change, and a running one
 	// is announced when it ends.

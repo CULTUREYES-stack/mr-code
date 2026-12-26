@@ -73,7 +73,7 @@ func ValidateFileCall(name string, raw json.RawMessage) error {
 	_, replacement := args["new"].(string)
 	_, all := args["all"].(bool)
 	if old == "" || !replacement || len(args) != 3 && !(len(args) == 4 && all) {
-		return errors.New("edit_file requires path, a unique nonempty old passage and an explicit new string. Only all (boolean) is optional")
+		return errors.New("edit_file needs path, old (the passage as it stands, found once unless all is true) and new. Only all (boolean) is optional")
 	}
 	return nil
 }

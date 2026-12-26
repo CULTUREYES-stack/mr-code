@@ -46,7 +46,7 @@ func (m *model) idleWatch(ctx context.Context, who string, about ...string) func
 				return
 			}
 		}
-		m.lanes.say(agent.NotePrefix+fmt.Sprintf("%s: %d steps in a row changed no file. The last ones: %s.\n- Go on, take another way, or stop: Main decides.", who, since, strings.Join(last[max(0, len(last)-5):], ", ")), about...)
+		m.lanes.say(agent.NotePrefix+fmt.Sprintf("%s: %d steps in a row changed no file. The last ones: %s.\n- Go on, take another way, or stop.", who, since, strings.Join(last[max(0, len(last)-5):], ", ")), about...)
 	}
 }
 

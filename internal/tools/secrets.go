@@ -348,7 +348,7 @@ func (p *Project) guardTool(inner agent.Tool) agent.Tool {
 			p.secrets.sawInFiles(before)
 		}
 		if p.secrets.told() {
-			result.Content += "\n\n[Mr. Code] Keys here are shown by name, such as [FOUND_KEY_0A1B2C3D4E5F].\n- A command reads one as $FOUND_KEY_0A1B2C3D4E5F.\n- Written back in its own file, the name becomes the key. For the app: save_key."
+			result.Content += "\n\n[Mr. Code] Keys here are shown by name, such as [FOUND_KEY_0A1B2C3D4E5F].\n- A command reads one as $FOUND_KEY_0A1B2C3D4E5F.\n- Written back in its own file, the name becomes the key. For the app: save_key (a Coder tells Main)."
 		}
 		if err != nil {
 			if text := err.Error(); p.secrets.hide(text) != text {

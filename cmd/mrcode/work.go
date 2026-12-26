@@ -190,7 +190,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				m.markAdvised("plan-changed")
 			}
 			if said := m.adviseOnce(ctx, "plan", body); said != "" {
-				return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read it first:\n" + said + "\n\n- Check what they say, then send the whole plan again with propose_plan.\n- Advice you leave out goes under \"Not in this plan\", with why.", NotRun: true}, nil
+				return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read it first:\n" + said + "\n\n- Check what they say, then send the whole plan again with propose_plan.\n- Advice you leave out goes under \"Not in this plan\", with why.\n- It shows two of the owner's wishes that cannot both hold: ask them first.", NotRun: true}, nil
 			}
 			if err := writeState(m.sessionPath+".draft.md", []byte(body), false); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
@@ -224,9 +224,9 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			proposed(tasks)
 			hints := m.planHints(spec.Parse(body))
 			if revising {
-				return agent.ToolResult{Content: fmt.Sprintf("Revised plan saved with %s (%s). Its card opens for the owner, with your reason.\nSay in a sentence or two what changed; in the work, after NEEDS_OWNER:", tasksWord(tasks), m.planChanges(old, spec.Parse(body))) + planDetails(old, spec.Parse(body)) + hints}, nil
+				return agent.ToolResult{Content: fmt.Sprintf("Revised plan saved with %s (%s). Its card opens for the owner, with your reason.\nSay what changed in two or three plain sentences; in the work, begin with NEEDS_OWNER:", tasksWord(tasks), m.planChanges(old, spec.Parse(body))) + planDetails(old, spec.Parse(body)) + hints}, nil
 			}
-			return agent.ToolResult{Content: fmt.Sprintf("Plan saved with %s. Its card waits for the owner; the work starts at their yes.\nEnd here, with a sentence or two on what it does.", tasksWord(tasks)) + hints}, nil
+			return agent.ToolResult{Content: fmt.Sprintf("Plan saved with %s. Its card waits for the owner; the work starts at their yes.\nEnd your reply now with two or three plain sentences: what it does.", tasksWord(tasks)) + hints}, nil
 		},
 	}
 }

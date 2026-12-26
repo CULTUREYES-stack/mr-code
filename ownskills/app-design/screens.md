@@ -1,6 +1,6 @@
 # Look at the screens before saying they are done
 
-Open the running product and take a picture of each screen: a small phone (360 wide), a large phone (430), a tablet (820) and a desktop (1440), or the sizes this product serves; in each language, light and dark when both exist. Look at the pictures, not at the code.
+Open the running product and take a picture of each screen: phone and computer, in each language, light and dark when both exist. Look at the pictures, not at the code.
 
 ## In five seconds
 - What is this, whose is it, and what can I do here? Answer from the picture alone. If you cannot, the screen is not ready.
@@ -17,6 +17,6 @@ Open the running product and take a picture of each screen: a small phone (360 w
 - Motion shows what changed, takes less than a third of a second, and stops for a person who asked for less motion.
 
 ## Then
-1. Write the three weakest things you see, the weakest first. There are always three.
+1. Write up to three weak things you see, the weakest first.
 2. Mend them, take the pictures again and compare.
 3. Show the owner the pictures, say what you changed and what you are still not happy with. They decide when it is right.

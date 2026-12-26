@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -189,5 +190,40 @@ func TestFingerprintIsNotFooledOrBlocked(t *testing.T) {
 	defer os.Chmod(locked, 0o600)
 	if p.Workspace(ctx) == "" {
 		t.Fatal("one unreadable file stopped the fingerprint")
+	}
+}
+
+// A search takes the words as a model writes them, in any style, and never
+// says "no matches" for words that are there.
+func TestASearchTakesAnyStyle(t *testing.T) {
+	root := t.TempDir()
+	putText := func(name, text string) {
+		full := filepath.Join(root, filepath.FromSlash(name))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(full), 0o700), os.WriteFile(full, []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putText("public/app.js", "function showTour() {}\nconst greeting = 'مرحبا'\n")
+	putText("server.mjs", "const UI_LANGS = 1\n")
+	p, err := NewProject(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for args, want := range map[string]string{
+		`{"query":"[\\u0600-\\u06FF]+","pattern":true}`:               "app.js:2:",
+		`{"query":"[\\u{0600}-\\u{06FF}]+","pattern":true}`:           "app.js:2:",
+		`{"query":"showTour(","pattern":true,"path":"public/app.js"}`: "app.js:1:",
+		`{"query":"showTour("}`:                                       "app.js:1:",
+		`{"query":"UI_LANGS|invalid_language"}`:                       "server.mjs:1:",
+		`{"query":"(?=show)Tour","pattern":true}`:                     "Look-ahead, look-behind and back-references are not taken",
+		`{"query":"nowhere|absent"}`:                                  "No matches",
+		`{"pattern":false,"path":"public/app.js"}`:                    "function showTour",
+		`{"path":"public"}`:                                           "app.js",
+		`{"path":"public","query":"gone|showTour","files":"*.js"}`:    "app.js:1:",
+	} {
+		got, err := p.search(t.Context(), json.RawMessage(args))
+		if err != nil || got.IsError || !strings.Contains(got.Content, want) {
+			t.Errorf("%s: %v %+v", args, err, got)
+		}
 	}
 }

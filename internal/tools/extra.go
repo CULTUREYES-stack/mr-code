@@ -239,7 +239,7 @@ func (p *Project) askOwnerTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "ask_owner",
-			Description: "Ask the owner a question the work waits for.\n- options: 2 to 4 short answers, the one you advise first.\n- A yes for a file or a command: take the step; the card asks. A key: ask_secret.",
+			Description: "Ask the owner a question the work waits for.\n- options: 2 to 4 short answers, the one you advise first.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}},"required":["question"]}`),
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {

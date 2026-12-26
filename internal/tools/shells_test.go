@@ -237,8 +237,8 @@ func TestSearchTakesAPatternAndFiles(t *testing.T) {
 	if !strings.Contains(got.Content, "web/b.ts") || strings.Contains(got.Content, "a.go") || strings.Contains(got.Content, "notes.md") {
 		t.Fatalf("files: %s", got.Content)
 	}
-	if bad, _ := p.search(context.Background(), json.RawMessage(`{"query":"(","pattern":true}`)); !bad.IsError {
-		t.Fatal("a broken pattern was not said")
+	if bad, _ := p.search(context.Background(), json.RawMessage(`{"query":"(","pattern":true}`)); bad.IsError || !strings.Contains(bad.Content, "a.go:1") || !strings.Contains(bad.Content, "Searched as plain words") {
+		t.Fatalf("a broken pattern is searched as plain words, and said: %+v", bad)
 	}
 }
 
@@ -497,14 +497,14 @@ func TestAQuietCheckIsToldNeverStopped(t *testing.T) {
 
 // A model with no shells is told that shell_output never starts a command
 // and what runs one instead, so it does not ask again and again.
-func TestNoShellsSaysWhatRunsACommand(t *testing.T) {
+func TestNoShellsSaysSo(t *testing.T) {
 	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range []string{`{}`, `{"id":7}`} {
 		result, err := p.shellOutput(context.Background(), json.RawMessage(args))
-		if err != nil || !strings.Contains(result.Content, "No command") || !strings.Contains(result.Content, "run_command starts one; in the work, the Coder or the check runs it") {
+		if err != nil || !strings.Contains(result.Content, "No command") {
 			t.Fatalf("%s: %+v %v", args, result, err)
 		}
 	}

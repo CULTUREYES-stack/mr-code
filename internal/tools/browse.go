@@ -568,5 +568,5 @@ func (p *Project) reachOwnerBrowser(ctx context.Context) (*wire, string, error) 
 	}
 	b := browsers[0]
 	openInBrowser(b, inspectPage)
-	return nil, b.name + " lets a program in only after its owner allows it, once. Its page " + inspectPage + " was opened; if not, the owner types it.\nWith ask_owner, in their language: tick \"Allow remote debugging for this browser instance\", then call browser again and they press Allow. It needs version 144 or newer.\nThey would rather not: use your own browser (whose mine).", nil
+	return nil, b.name + " lets a program in only after its owner allows it, once. Its page " + inspectPage + " was opened; if not, the owner types it.\nWith ask_owner (a Coder tells Main), in their language: tick \"Allow remote debugging for this browser instance\", then call browser again and they press Allow. It needs version 144 or newer.\nThey would rather not: use your own browser (whose mine).", nil
 }

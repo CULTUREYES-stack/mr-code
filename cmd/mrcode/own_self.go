@@ -193,7 +193,7 @@ func (m *model) asRole(instructions, who string, tools *agent.ToolRegistry, also
 	}
 	slices.Sort(names)
 	card := "\n\nWho you are\n" + who +
-		"\n- Your tools, all there are: " + strings.Join(append(names, also...), ", ") + ". What needs another is said, not promised."
+		"\n- Your tools, all there are: " + strings.Join(append(names, also...), ", ") + ". A step needs another one: say so."
 	if slices.Contains(names, "use_skill") {
 		card += "\n- Your guide is the skill " + aboutSelf + ". use_skill search finds the skills and tools you have."
 	}

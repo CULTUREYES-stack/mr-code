@@ -408,15 +408,15 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		}
 	}
 	if a.Query == "" {
-		return agent.ToolResult{}, errors.New("query is required: the text to search for. Set pattern true when it is a regular expression")
+		return p.searchNothing(ctx, a.Path)
 	}
-	matches := func(line string) bool { return strings.Contains(strings.ToLower(line), strings.ToLower(a.Query)) }
+	matches, note := func(line string) bool { return strings.Contains(strings.ToLower(line), strings.ToLower(a.Query)) }, ""
 	if expression {
-		re, err := regexp.Compile("(?i)" + a.Query)
-		if err != nil {
-			return agent.ToolResult{Content: "The pattern is not a valid regular expression: " + err.Error(), IsError: true}, nil
+		if re, err := readExpression(a.Query); err == nil {
+			matches = re.MatchString
+		} else {
+			note = "\n[Searched as plain words: it cannot be read as an expression (" + strings.TrimPrefix(err.Error(), "error parsing regexp: ") + "). Look-ahead, look-behind and back-references are not taken.]"
 		}
-		matches = re.MatchString
 	}
 	under := ""
 	if a.Path != "" && a.Path != "." {
@@ -494,12 +494,23 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 			filesWith++
 		}
 	}
+	if found == 0 && !expression && strings.ContainsAny(a.Query, `|\*+[(^$`) {
+		// An expression sent as plain words finds nothing, which reads as if
+		// the words were not there.
+		if _, err := readExpression(a.Query); err == nil {
+			again, _ := json.Marshal(map[string]any{"query": a.Query, "path": under, "pattern": true, "files": a.Files})
+			if result, err := p.search(ctx, again); err == nil && !strings.HasPrefix(result.Content, "No matches for ") {
+				result.Content += "\n[Read as a regular expression.]"
+				return result, nil
+			}
+		}
+	}
 	if found == 0 {
 		said := fmt.Sprintf("No matches for %q in %d files.", a.Query, len(files))
 		if !expression && len(files) > largeProject {
 			said += p.closest(ctx, root, slices.DeleteFunc(files, func(name string) bool { return !wanted(name) }), a.Query)
 		}
-		return agent.ToolResult{Content: said}, nil
+		return agent.ToolResult{Content: said + note}, nil
 	}
 	content := strings.Join(out, "\n")
 	if more {
@@ -507,15 +518,50 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	} else if found > len(out) {
 		content += fmt.Sprintf("\n[%d matches in %d files; %d shown. Narrow the query, or give a folder in path.]", found, filesWith, len(out))
 	}
-	return agent.ToolResult{Content: content}, nil
+	return agent.ToolResult{Content: content + note}, nil
+}
+
+var codePoint = regexp.MustCompile(`\\u(?:\{([0-9A-Fa-f]{1,6})\}|([0-9A-Fa-f]{4}))`)
+
+// readExpression reads an expression as models write it for any language:
+// \u0600 is \x{0600} here.
+func readExpression(text string) (*regexp.Regexp, error) {
+	re, err := regexp.Compile("(?i)" + text)
+	if err != nil {
+		if other, again := regexp.Compile("(?i)" + codePoint.ReplaceAllString(text, `\x{$1$2}`)); again == nil {
+			return other, nil
+		}
+	}
+	return re, err
+}
+
+// searchNothing answers a search that names a place and no words with the place.
+func (p *Project) searchNothing(ctx context.Context, place string) (agent.ToolResult, error) {
+	if place == "" {
+		return agent.ToolResult{}, errors.New("query is missing: the words to look for")
+	}
+	full := place
+	if !filepath.IsAbs(full) {
+		full = filepath.Join(p.Root, filepath.FromSlash(place))
+	}
+	show := p.read
+	if info, err := os.Stat(full); err == nil && info.IsDir() {
+		show = p.list
+	}
+	raw, _ := json.Marshal(map[string]string{"path": place})
+	result, err := show(ctx, raw)
+	if err == nil && !result.IsError {
+		result.Content = "[No words were given to look for. This is " + place + ".]\n" + result.Content
+	}
+	return result, err
 }
 
 // mapFiles is the project map: it reads
 // the project's own source files and reports declarations.
 func (p *Project) mapFiles(ctx context.Context, pattern string) (agent.ToolResult, error) {
-	re, err := regexp.Compile("(?i)" + pattern)
+	re, err := readExpression(pattern)
 	if err != nil {
-		return agent.ToolResult{}, err
+		re = regexp.MustCompile("(?i)" + regexp.QuoteMeta(pattern))
 	}
 	files, err := p.projectFiles(ctx, "")
 	if err != nil {

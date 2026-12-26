@@ -4,8 +4,6 @@ description: Design the look and feel of an app or website - frontend, UI and UX
 ---
 # App design
 
-People judge a product by its screens before they learn what it does. A screen that works and looks like nobody's is not finished. Design before building: changing the look of a finished app costs the work twice.
-
 ## 1. Know whose product it is
 - Read what the owner has: a logo, colors, a site, photos, the words they use. What exists is kept unless they want it changed.
 - Know who uses it, where, on what device and in which language first.
@@ -19,7 +17,7 @@ Open brand.md in this skill, and arabic.md when any user reads Arabic or another
 - **Space and shape:** one spacing step, one or two corner sizes, how depth is shown.
 - **Pictures:** where they come from, what they show, how they are treated.
 - **The one memorable thing.** Everything around it stays quiet.
-Show the owner one real screen in that direction first. The rest is built after their yes.
+In the design, show the owner one real screen in that direction.
 
 ## 3. Settle the way through
 Open navigation.md. Name every screen, how a person gets to it and back, and what is always in reach. Screens stitched together with links are not navigation.

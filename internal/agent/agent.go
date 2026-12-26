@@ -805,11 +805,20 @@ func (a *Agent) recoverWork(owner, problem string, lastProblem *string, recovery
 	}
 	*recoveryAttempt++
 	if *recoveryAttempt == 1 {
-		return fmt.Sprintf("\n\nNot done yet: %s\n- Mend that, from what the tools really printed. What is recorded stays.\n- Only the owner can decide it: NEEDS_OWNER: and the question.", problem)
+		return fmt.Sprintf("\n\nNot done yet: %s\n- Mend that, from what the tools really printed. What is recorded stays.%s", problem, a.whenStuck())
 	}
 	// The same gap again: say so, and ask for a different step rather than
 	// repeating the first correction word for word.
-	return fmt.Sprintf("\n\nTry %d. The same is still open after %d tries: %s\n- Read the latest output again, and take a different step.\n- The plan is wrong, or the owner must choose: NEEDS_OWNER:", *recoveryAttempt, *recoveryAttempt-1, problem)
+	return fmt.Sprintf("\n\nTry %d. The same is still open after %d tries: %s\n- Read the latest output again, and take a different step.%s", *recoveryAttempt, *recoveryAttempt-1, problem, a.whenStuck())
+}
+
+// whenStuck is who hears that a step cannot be mended here: only the model
+// that leads speaks to the owner.
+func (a *Agent) whenStuck() string {
+	if a.Drive {
+		return "\n- The plan is wrong, or only the owner can decide: begin your reply with NEEDS_OWNER: and the question."
+	}
+	return "\n- It cannot be mended here: say what stops you."
 }
 
 // executeCalls runs every tool call, recording results into messages. It returns
@@ -1314,7 +1323,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				if emptyReply && managed && ctx.Err() == nil {
 					// During work an empty reply is a step to ask for again,
 					// in every role, never the end of the work.
-					correctionNote = a.recoverWork("The model sent an empty reply; asking again.", "Your last reply was empty. Continue with the next step: a tool call, or a short message to the owner.", &lastProblem, &recoveryAttempt)
+					correctionNote = a.recoverWork("The model sent an empty reply; asking again.", "Your last reply was empty. Continue with the next step: a tool call, or your answer.", &lastProblem, &recoveryAttempt)
 					continue
 				}
 				// A busy provider or a dropped connection is waited for and
