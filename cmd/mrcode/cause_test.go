@@ -143,8 +143,8 @@ func TestAFaultOpensItsOwnStep(t *testing.T) {
 			if built || !strings.Contains(said, next) {
 				t.Fatalf("built %t: %s", built, said)
 			}
-			if err := m.setAside(); err != nil {
-				t.Fatal(err)
+			if title, text := m.cancelStart(); title != "Cancelled" || !strings.Contains(text, "The open plan stays as it was") {
+				t.Fatalf("%s: %s", title, text)
 			}
 			if said, built := tryWrite(t, m, root); !built {
 				t.Fatalf("the owner kept the plan and the work is still held: %s", said)
@@ -508,6 +508,14 @@ func TestOnlyTheFailingTaskWaitsForItsCause(t *testing.T) {
 	if err != nil || !strings.Contains(report, "Current task 2") || !strings.Contains(report, "Set aside after failing: 1.") {
 		t.Fatalf("%v\n%s", err, report)
 	}
+	if got := callTool(t, m.nameCauseTool(), map[string]string{"task_id": "1", "fault": "code", "shown": "It was not written."}); got.IsError {
+		t.Fatal(got.Content)
+	}
+	if report, _, err := work.Progress(t.Context(), nil); err != nil || strings.Contains(report, "Set aside after failing") {
+		t.Fatalf("the question comes again after its answer: %v\n%s", err, report)
+	}
+	failTask(t, m, plan.Tasks[0], "three")
+	failTask(t, m, plan.Tasks[0], "four")
 	for args, held := range map[string]bool{
 		`{"task_id":"2","instructions":"x"}`:                                false,
 		`{"task_id":"1","instructions":"x"}`:                                true,
@@ -524,5 +532,47 @@ func TestOnlyTheFailingTaskWaitsForItsCause(t *testing.T) {
 	}
 	if err := work.BeforeTool(t.Context(), provider.ToolCall{ID: "w", Name: "write_file", Arguments: []byte(`{"path":"b.txt","content":"x"}`)}); err != nil {
 		t.Errorf("the task beside it is held: %v", err)
+	}
+}
+
+// With a Coder set, Main's handoff of a task that keeps failing comes back
+// refused before the Coder is asked, and goes through once the fault is named.
+func TestTheCoderWaitsForTheCause(t *testing.T) {
+	m, root := workerModel(t, "- [ ] **1** Make b\n  touches b.txt\n  scope: create b\n  check: git hash-object b.txt")
+	m.project.ApproveCommand = approveAll
+	m.coderModel = "coder"
+	task := m.readSpec().Tasks[0]
+	failTask(t, m, task, "one")
+	failTask(t, m, task, "two")
+	registry, err := agent.NewToolRegistry(m.workToolset()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.reviewTools, err = agent.NewToolRegistry(registry.Lookup("read_file")); err != nil {
+		t.Fatal(err)
+	}
+	call := func(id, name, args string) []provider.Event {
+		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: id, Name: name, Arguments: []byte(args)}}}}
+	}
+	hand := `{"task_id":"1","model_id":"","instructions":"Create b.txt."}`
+	p := &scriptProvider{responses: [][]provider.Event{
+		call("d1", "delegate_task", hand),
+		call("n", causeTool, `{"task_id":"1","fault":"code","shown":"It was never written."}`),
+		call("d2", "delegate_task", hand),
+		call("w", "write_file", `{"path":"b.txt","content":"b"}`),
+		{{TextDelta: "READY: b.txt exists."}},
+		{{TextDelta: "NEEDS_OWNER: anything else?"}},
+	}}
+	work := agent.Agent{Provider: p, Model: "main", Tools: registry}
+	m.drivePlan(&work, m.readSpec())
+	turn, _ := m.runOrchestra(context.Background(), &work, nil, "finish the job", nil)
+	refused := false
+	for _, message := range turn.Messages {
+		if message.ToolCallID == "d1" {
+			refused = strings.Contains(message.Content, "Task 1 failed its proof") && strings.Contains(message.Content, causeTool)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "b.txt")); err != nil || !refused {
+		t.Fatalf("refused %t, built %v, %+v", refused, err, turn.Messages)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -521,6 +522,9 @@ func (m *model) cancelStart() (string, string) {
 	}
 	if m.planOutdated() {
 		gone = append(gone, "the corrected design")
+	}
+	if cause, held := m.openCause(m.readSpec().ID, time.Time{}); open && held {
+		gone = append(gone, "the fault Mr. Code named in "+faultPlaces[cause.Where].named)
 	}
 	if !open {
 		for _, kind := range []string{"study", "design"} {

@@ -816,9 +816,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		)
 		// The handoff itself has no file effects. Its nested writes and check
 		// each enter the original tool guard under the same project lock.
+		began := time.Now()
 		work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
 			if call.Name == "delegate_task" || call.Name == "delegate_tasks" {
-				return nil
+				return m.heldForCause(work.Tools, m.readSpec(), call, "", began)
 			}
 			return role.BeforeTool(ctx, call)
 		}

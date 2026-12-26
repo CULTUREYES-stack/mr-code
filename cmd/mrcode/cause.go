@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -120,6 +121,15 @@ func (m *model) failuresOf(planID string, task spec.Task) (int, error) {
 	return len(on), nil
 }
 
+// withoutCause are the tasks that keep failing and have no fault named yet.
+func (m *model) withoutCause(plan spec.Spec, ids []string) []string {
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		task, _ := plan.Task(id)
+		times, err := m.failuresOf(plan.ID, task)
+		return err != nil || times < failsBeforeCause
+	})
+}
+
 var wrongIf = regexp.MustCompile(`(?i)\bwrong if:\s*(.+)$`)
 
 // causeDue is what has to be settled before these tasks are built further, or
@@ -186,6 +196,20 @@ func builtBy(call provider.ToolCall, current string) []string {
 		return ids
 	}
 	return nil
+}
+
+// heldForCause refuses a call that would build further on a fault nobody named
+// or answered. Without the tool to name it, nothing is held.
+func (m *model) heldForCause(offered *agent.ToolRegistry, plan spec.Spec, call provider.ToolCall, current string, turnBegan time.Time) error {
+	ids := builtBy(call, current)
+	if len(ids) == 0 || offered == nil || offered.Lookup(causeTool) == nil {
+		return nil
+	}
+	due, err := m.causeDue(plan, ids, turnBegan)
+	if err == nil && due != "" {
+		err = errors.New(due)
+	}
+	return err
 }
 
 // studyCorrected reports a study the owner approved after the fault was found in it.
@@ -365,6 +389,9 @@ func (m *model) staysAfter(ctx context.Context, plan spec.Spec, cause faultCause
 		}
 	}
 	said := map[string]string{"check": "The plan is opened again.", "plan": "The plan is opened again.", "design": "The design is opened again.", "study": "The study is opened again.", "owner": "The work waits for you."}[cause.Where]
+	if cause.Where != "owner" {
+		said += " /plan cancel goes on with the plan as it is."
+	}
 	if len(stay) > 0 {
 		said += " Not touched by it: " + strings.Join(stay, ", ") + "."
 	}
