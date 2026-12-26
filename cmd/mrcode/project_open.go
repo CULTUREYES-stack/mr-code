@@ -81,7 +81,7 @@ func openProjectTool(home, from string, approve func(context.Context, string, st
 					return agent.ToolResult{}, err
 				}
 				if !ok {
-					return agent.ToolResult{Content: "The owner keeps working in " + from + ".", IsError: true}, nil
+					return agent.ToolResult{Content: "The owner keeps working in " + from + ". Go on with their request from here; read " + path + " by its full path.", IsError: true}, nil
 				}
 			}
 			if opened != nil {

@@ -154,7 +154,7 @@ func TestMovingBetweenProjectsAsksAndOffersTheChat(t *testing.T) {
 		return answer, nil
 	}, func(path string, _ bool) { opened = path })
 	args, _ := json.Marshal(map[string]string{"path": to})
-	if r, err := tool.Call(context.Background(), args); err != nil || !r.IsError || opened != "" {
+	if r, err := tool.Call(context.Background(), args); err != nil || !r.IsError || opened != "" || !strings.Contains(r.Content, "by its full path") {
 		t.Fatalf("a no still moved the conversation: %+v %v %q", r, err, opened)
 	}
 	answer = true

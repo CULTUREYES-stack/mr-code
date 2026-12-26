@@ -64,6 +64,10 @@ var restrictions = []restriction{
 	{name: "Connected tools (MCP)", about: "each one acts where Mr. Code cannot see or undo", covers: func(_ *model, action, _ string) bool {
 		return normalizeTool(action) == "mcp"
 	}},
+	{name: movesRow, about: "this conversation leaves your project; reading another folder is not this", start: "ask", covers: func(m *model, action, _ string) bool {
+		kind := normalizeTool(action)
+		return (kind == "open project" || kind == "create folder") && !homeRoot(m.root)
+	}},
 	{name: shipsRow, about: "after Mr. Code tried to mend it himself", start: "ask", covers: func(_ *model, action, _ string) bool {
 		return action == shipPrivateAction
 	}},
@@ -72,7 +76,10 @@ var restrictions = []restriction{
 	}},
 }
 
-const shipsRow = "Something private in what ships"
+const (
+	shipsRow = "Something private in what ships"
+	movesRow = "Moving to another project"
+)
 
 // restrictionsMu guards model.restrictions: a turn reads it while the screen
 // changes it.
@@ -185,6 +192,9 @@ func (m *model) restrictionMenu(r restriction) {
 		}
 	}
 	on, level := m.restrictionOn(r), "trusted goes ahead; the other levels ask"
+	if r.name == movesRow {
+		level = "trusted and auto go ahead; the other levels ask"
+	}
 	if r.name == shipsRow {
 		level = "trusted lets it stay; the other levels ask"
 	}

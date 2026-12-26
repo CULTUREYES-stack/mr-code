@@ -30,7 +30,7 @@ You can do everything in plain words. These are the places to look when you want
 | Ask each time (the default) | reading the project | file changes, commands, the web, other folders |
 | Allow file changes | file changes in the project | commands, the web, other folders |
 | Allow everything that can be undone | file changes in the project, the web, reading another folder, most commands | a push, a deletion, a publish, a change in another folder, using a website, a file the open plan has not finished, connected tools (MCP) |
-| Trusted | every step, and commands run with your whole account, outside the sandbox | only what a proof stands on: tests that got weaker and could not be put back, a key left in a file, something private in what ships, approved data that changed, and a release that only builds with your real keys; and every restriction you set |
+| Trusted | every step, and commands run with your whole account, outside the sandbox | only what a proof stands on: tests that got weaker and could not be put back, a key left in a file, something private in what ships, approved data that changed, and a release that only builds with your real keys; moving this conversation to another project; and every restriction you set |
 
 Below Trusted, a change to a rules file, weaker tests, a file the current task does not list, skipping the study of something new, reading another agent's private chats or those of your other projects, your own browser, this computer's screen and mouse, and a command outside the sandbox ask you, until you allow them for the session or always. Your "never allow" rules refuse at every level. Shift+Tab steps through the levels. Any level other than the first shows beside the name at the top: **EDITS**, **AUTO** (everything that can be undone) or **TRUSTED**.
 
@@ -44,6 +44,7 @@ Below Trusted, a change to a rules file, weaker tests, a file the current task d
 | Using a key he found: a command given a key or password that is in your files, or a release that only builds with your real keys | as the level says |
 | Your browser, screen and websites | as the level says |
 | Connected tools (MCP) | as the level says |
+| Moving to another project: this conversation leaves the one you opened | asks you |
 | Something private in what ships | asks you |
 | Approved data that changed | asks you |
 | Keys and passwords | hidden, and kept out of files, builds and commits |
