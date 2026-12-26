@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -51,6 +52,7 @@ Plain files.
 // Each member of the team gets the whole plan, its own task and nothing of
 // the tasks before it, and the record of the work says where it stands.
 func TestEachTaskGetsWhatItNeedsAndNoMore(t *testing.T) {
+	closed := false
 	m, _ := workerModel(t, threeTasks)
 	m.project.ApproveCommand = approveAll
 	m.project.AskOwner = func(context.Context, string, []string) (string, error) { return "the blue one", nil }
@@ -96,6 +98,14 @@ func TestEachTaskGetsWhatItNeedsAndNoMore(t *testing.T) {
 				t.Error("Main lost the owner's words")
 			}
 			if strings.Contains(body, "write the closing report") {
+				// The report rests on the plan, the owner's words and the last
+				// task's steps; what the others did is in the plan's proof.
+				for want, there := range map[string]bool{"Make the first": true, "Owner answer: the blue one": true, "coder-mark-3": true, "coder-mark-1": false, "coder-mark-2": false} {
+					if strings.Contains(body, want) != there {
+						t.Errorf("the closing report's request: %q there = %t", want, !there)
+					}
+				}
+				closed = true
 				return &scriptStream{events: []provider.Event{event}}, nil
 			}
 			all := current.FindAllStringSubmatch(body, -1)
@@ -156,6 +166,9 @@ func TestEachTaskGetsWhatItNeedsAndNoMore(t *testing.T) {
 	}
 	if handoffs["1"] != 1 || handoffs["2"] != 1 || handoffs["3"] != 2 {
 		t.Fatalf("handoffs %v", handoffs)
+	}
+	if !closed {
+		t.Fatal("no closing report was asked for")
 	}
 	if len(m.coderHistory) != 0 {
 		t.Fatalf("%d finished tasks are still carried", len(m.coderHistory))
@@ -244,7 +257,7 @@ func TestTheWorkStopsWhenTheCoderCannotHoldThePlan(t *testing.T) {
 	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
 	m.teamPlaces = map[string]backupModel{"tiny": {BaseURL: "http://elsewhere.invalid", Context: 300}}
 	advised := false
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
 	defer stop()
 	m.judgeModels = []string{"tiny"}
 	asked := 0

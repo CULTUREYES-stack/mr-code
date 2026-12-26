@@ -509,11 +509,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			atomic.AddInt32(&m.ownChecks, 1)
 			result, err := verifier.RunTool(taskCtx, provider.ToolCall{ID: prefix + "proof", Name: "run_command", Arguments: command, Role: "Mr. Code"})
 			atomic.AddInt32(&m.ownChecks, -1)
-			if err == nil && !result.IsError {
-				// Done: nothing of it is carried any further.
-				delete(m.coderHistory, coderMemory(coderID, plan.ID, m.sessionPath, task.ID))
-			}
 			if run := result.Execution; run != nil && run.ExitCode != nil {
+				if err == nil && !result.IsError && *run.ExitCode == 0 {
+					// Its check passed: nothing of it is carried any further.
+					delete(m.coderHistory, coderMemory(coderID, plan.ID, m.sessionPath, task.ID))
+				}
 				m.sawHandoff(task.ID, coderID, err == nil && !result.IsError)
 			}
 			if err != nil {
