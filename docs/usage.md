@@ -180,6 +180,8 @@ Mr. Code searches the web through your model provider when it is OpenRouter, Ope
 - When a conversation outgrows the model's room, Mr. Code writes a running summary of your requests, decisions and findings; `/compact` writes it now, and words after it say what to keep (`/compact keep the API decisions`). Every message stays saved and searchable, and the blueprint is always sent whole.
 - Use `/context` for the model, workspace, and context summary, `/permissions` to choose what may go ahead without asking, and `/model` to choose a provider and model.
 - The project map lists declarations from Git-tracked sources. When a language server is installed (gopls, pyright, typescript-language-server or rust-analyzer), the model can also find definitions and references with code navigation. With **Errors after edits** on in /settings (off at first), after each edit it also gets the errors the server finds in that file (`edit_check_seconds`). Mr. Code says each time it starts a server, and the server stops when Mr. Code closes.
+- Before a study, Mr. Code reads who uses what would change, and who uses those. He finds them by name in the project's text and, where a language server for the file is installed, in the code itself; the card says which. The two are joined, so a server that finds nobody takes nobody away. Where there is no server, or it could not answer or finish within 20 seconds, the card says so. Finding nobody is never told as nobody.
+- In a project of more than 400 files (`list_shown`), a text search that finds nothing names the files that hold most of its words. It compares words, not meaning, reads the files as they are now, and sends nothing outside this computer.
 
 ## Install options
 

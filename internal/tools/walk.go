@@ -492,7 +492,11 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		}
 	}
 	if found == 0 {
-		return agent.ToolResult{Content: fmt.Sprintf("No matches for %q in %d files.", a.Query, len(files))}, nil
+		said := fmt.Sprintf("No matches for %q in %d files.", a.Query, len(files))
+		if !expression && len(files) > Limits.ListShown {
+			said += p.closest(ctx, root, files, a.Query)
+		}
+		return agent.ToolResult{Content: said}, nil
 	}
 	content := strings.Join(out, "\n")
 	if more {

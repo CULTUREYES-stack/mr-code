@@ -12,6 +12,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 // How big a change is comes from facts, never from how many tasks it has: who
@@ -61,6 +62,8 @@ type changeSize struct {
 	// undone; who uses it; and what was tried in a copy.
 	Changes, Makes, Unknown, Lasting bool
 	Uses, Tried                      []string
+	// Reach names every user found and how it was found, for the model.
+	Reach string `json:"-"`
 }
 
 // card is the judgement as the owner reads it: the word, then its facts.
@@ -113,12 +116,24 @@ func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChan
 			judged.Uses = found.Direct
 			uses = usersWord(len(found.Direct)) + ": " + someOf(found.Direct)
 			if len(found.Further) > 0 {
-				uses += fmt.Sprintf(", and %d more through them", len(found.Further))
+				uses += fmt.Sprintf(", and %d more through them: %s", len(found.Further), someOf(found.Further))
 			}
 			uses += "."
+			if len(found.Callers) > 0 {
+				var seen []string
+				for _, c := range found.Callers {
+					seen = append(seen, c.String())
+				}
+				uses += "\nSeen in the code by its language server: " + someOf(seen) + "."
+			}
 		case len(changed) > 0:
 			facts = append(facts, "No other file was found that uses what changes. It is searched by name, so that is not proof.")
 		}
+		if len(found.Stands) > 0 {
+			facts = append(facts, "What changes uses: "+someOf(found.Stands)+".")
+		}
+		facts = append(facts, found.Notes...)
+		judged.Reach = reachText(found)
 		if len(found.Unread) > 0 {
 			study("Too large to read for who uses this: " + someOf(found.Unread) + ".")
 		}
@@ -185,6 +200,36 @@ func someOf(files []string) string {
 	return strings.Join(files, ", ")
 }
 
+// reachShown is how many users the model reads by name; the rest are counted.
+const reachShown = 40
+
+// reachText is every user found, the surest first, each with how it was found.
+func reachText(found tools.Uses) string {
+	var lines []string
+	seen := map[string]bool{}
+	for _, c := range found.Callers {
+		seen[c.File] = true
+		lines = append(lines, c.String()+" (language server)")
+	}
+	for _, group := range []struct {
+		files []string
+		how   string
+	}{{found.Direct, " (by name)"}, {found.Further, " (through those, by name)"}} {
+		for _, f := range group.files {
+			if !seen[f] {
+				lines = append(lines, f+group.how)
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	if more := len(lines) - reachShown; more > 0 {
+		lines = append(lines[:reachShown], fmt.Sprintf("and %d more", more))
+	}
+	return "\nWho it reaches:\n- " + strings.Join(lines, "\n- ")
+}
+
 // planAreas are the files and folders a plan changes; "" for a task that
 // names none.
 func planAreas(plan spec.Spec) []string {
@@ -235,7 +280,7 @@ func (m *model) judgeChangeTool() agent.Tool {
 			if err := m.keepJudged(judged); err != nil {
 				return agent.ToolResult{Content: "Not saved: " + err.Error(), IsError: true}, nil
 			}
-			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + kindFirst(m.projectKind()) + m.needsNow() + m.studyMethod() + "\nJudge it again when these facts change."}, nil
+			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + judged.Reach + kindFirst(m.projectKind()) + m.needsNow() + m.studyMethod() + "\nJudge it again when these facts change."}, nil
 		},
 	}
 }
