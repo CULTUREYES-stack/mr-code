@@ -12,6 +12,10 @@ import (
 	"strings"
 )
 
+// largeProject is how many files make a project one where a search by words
+// helps when the exact text is nowhere.
+var largeProject = 400
+
 var queryWord = regexp.MustCompile(`[A-Z]?[a-z]+|[A-Z]+|[0-9]+|[^\x00-\x7F]+`)
 
 // closest names the files that hold most of a query's words, the rare ones
@@ -35,10 +39,9 @@ func (p *Project) closest(ctx context.Context, root *os.Root, files []string, qu
 		return ""
 	}
 	type place struct {
-		name, text string
-		times      []float64
-		size       float64
-		score      float64
+		name        string
+		times       []float64
+		size, score float64
 	}
 	var places []place
 	in, all := make([]float64, len(words)), 0.0
@@ -57,8 +60,8 @@ func (p *Project) closest(ctx context.Context, root *os.Root, files []string, qu
 		if err != nil || bytes.IndexByte(data, 0) >= 0 {
 			continue
 		}
-		at := place{name: name, text: string(data), times: make([]float64, len(words)), size: float64(len(data))}
-		lower, path, holds := strings.ToLower(at.text), strings.ToLower(name), false
+		at := place{name: name, times: make([]float64, len(words)), size: float64(len(data))}
+		lower, path, holds := strings.ToLower(string(data)), strings.ToLower(name), false
 		for i, word := range words {
 			// A word in the file's own name says what the file is about.
 			if at.times[i] = float64(strings.Count(lower, word) + 5*strings.Count(path, word)); at.times[i] > 0 {
@@ -86,8 +89,9 @@ func (p *Project) closest(ctx context.Context, root *os.Root, files []string, qu
 	slices.SortStableFunc(places, func(a, b place) int { return cmp.Compare(b.score, a.score) })
 	var out strings.Builder
 	for _, at := range places[:min(len(places), 8)] {
+		data, _ := root.ReadFile(at.name)
 		number, best, most := 1, "", 0.0
-		for i, line := range strings.Split(at.text, "\n") {
+		for i, line := range strings.Split(string(data), "\n") {
 			held, low := 0.0, strings.ToLower(line)
 			for w, word := range words {
 				if strings.Contains(low, word) {

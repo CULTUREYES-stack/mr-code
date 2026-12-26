@@ -51,6 +51,15 @@ type lspSymbol struct {
 // package, class, enum, interface, object and struct.
 var holdsOthers = []int{2, 3, 4, 5, 10, 11, 19, 23}
 
+// openedFirst is how many files found by name a server is shown at once.
+const openedFirst = 400
+
+// followed is how many callers are followed to their own callers in the code;
+// past them the reading by name goes on alone.
+var followed = 100
+
+var errFollowedEnough = errors.New("followed enough")
+
 // declarations are the names of a file others can use: those at its top and
 // the members of its types, not what a function keeps for itself.
 func declarations(symbols []lspSymbol) []lspSymbol {
@@ -113,6 +122,8 @@ func (p *Project) callers(ctx context.Context, changed, near, files []string, te
 		found = append(found, seen...)
 		program := filepath.Base(name)
 		switch {
+		case errors.Is(err, errFollowedEnough):
+			notes = append(notes, fmt.Sprintf("%s followed the first %d callers; who uses the others is found by name.", program, followed))
 		case errors.Is(err, context.DeadlineExceeded):
 			notes = append(notes, program+" did not finish in time, so there can be more users than these.")
 		case err != nil:
@@ -153,7 +164,7 @@ func (p *Project) callersFrom(ctx context.Context, args, changed, near, files []
 		lines[name] = strings.Split(string(data), "\n")
 		return true
 	}
-	for _, name := range near[:min(len(near), Limits.ListShown)] {
+	for _, name := range near[:min(len(near), openedFirst)] {
 		open(name)
 	}
 	kept := map[string][]lspSymbol{}
@@ -194,7 +205,11 @@ func (p *Project) callersFrom(ctx context.Context, args, changed, near, files []
 	}
 	var found []Caller
 	told := map[string]bool{}
+	declares := len(next)
 	for i := 0; i < len(next); i++ {
+		if i >= declares+followed {
+			return withoutImports(found), errFollowedEnough
+		}
 		at := next[i]
 		line, column := namePlace(lines[at.file], at.symbol)
 		raw, err := client.ask(ctx, "textDocument/references", map[string]any{
@@ -202,7 +217,7 @@ func (p *Project) callersFrom(ctx context.Context, args, changed, near, files []
 			"position":     map[string]any{"line": line, "character": column},
 			"context":      map[string]any{"includeDeclaration": false}})
 		if err != nil {
-			return found, err
+			return withoutImports(found), err
 		}
 		for _, place := range parseLocations(raw) {
 			user := p.locationFile(place)
@@ -211,7 +226,7 @@ func (p *Project) callersFrom(ctx context.Context, args, changed, near, files []
 			}
 			around, err := symbols(user)
 			if err != nil {
-				return found, err
+				return withoutImports(found), err
 			}
 			caller := Caller{File: user, Line: place.Range.Start.Line + 1, Uses: at.symbol.Name, Of: at.file}
 			// The smallest declaration the use stands in is what uses it.
@@ -236,7 +251,19 @@ func (p *Project) callersFrom(ctx context.Context, args, changed, near, files []
 			}
 		}
 	}
-	return found, nil
+	return withoutImports(found), nil
+}
+
+// withoutImports drops a use at the top of a file where a declaration of that
+// file uses the same name: that line only brings the name in.
+func withoutImports(found []Caller) []Caller {
+	inside := map[string]bool{}
+	for _, c := range found {
+		if c.In != "" {
+			inside[c.File+"\x00"+c.Of+"\x00"+c.Uses] = true
+		}
+	}
+	return slices.DeleteFunc(found, func(c Caller) bool { return c.In == "" && inside[c.File+"\x00"+c.Of+"\x00"+c.Uses] })
 }
 
 // namePlace is where the declaration's name stands, counted as the protocol

@@ -446,6 +446,9 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	}
 	defer root.Close()
 	limit := maxFileBytes()
+	wanted := func(name string) bool {
+		return a.Files == "" || globMatch(a.Files, name) || !strings.Contains(a.Files, "/") && globMatch(a.Files, path.Base(name))
+	}
 	var out []string
 	size, found, filesWith := 0, 0, 0
 	more := false
@@ -459,7 +462,7 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 			more = true
 			break
 		}
-		if isSecret(name) || p.linksToPrivate(name) || a.Files != "" && !(globMatch(a.Files, name) || !strings.Contains(a.Files, "/") && globMatch(a.Files, path.Base(name))) {
+		if isSecret(name) || p.linksToPrivate(name) || !wanted(name) {
 			continue
 		}
 		info, err := root.Stat(name)
@@ -493,8 +496,8 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	}
 	if found == 0 {
 		said := fmt.Sprintf("No matches for %q in %d files.", a.Query, len(files))
-		if !expression && len(files) > Limits.ListShown {
-			said += p.closest(ctx, root, files, a.Query)
+		if !expression && len(files) > largeProject {
+			said += p.closest(ctx, root, slices.DeleteFunc(files, func(name string) bool { return !wanted(name) }), a.Query)
 		}
 		return agent.ToolResult{Content: said}, nil
 	}

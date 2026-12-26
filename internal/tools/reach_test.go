@@ -43,7 +43,7 @@ func standInReferences(uri string, line int) []any {
 		return out // as a server that is still reading the project
 	}
 	_, lines := standInText(uri)
-	name := regexp.MustCompile(`\b` + standInFunction.FindStringSubmatch(lines[line])[1] + `\(`)
+	name := regexp.MustCompile(`\b` + standInFunction.FindStringSubmatch(lines[line])[1] + `\b`)
 	root, _ := os.Getwd()
 	_ = filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -51,7 +51,7 @@ func standInReferences(uri string, line int) []any {
 		}
 		data, _ := os.ReadFile(file)
 		for i, text := range strings.Split(string(data), "\n") {
-			if at := name.FindStringIndex(text); at != nil && !strings.HasPrefix(text, "function "+text[at[0]:at[1]]) {
+			if at := name.FindStringIndex(text); at != nil && !strings.HasPrefix(text, "function "+text[at[0]:max(at[0], at[1]-1)]) {
 				out = append(out, map[string]any{"uri": fileURI(file), "range": map[string]any{"start": map[string]any{"line": i, "character": at[0]}}})
 			}
 		}
@@ -94,7 +94,7 @@ func standInProject(t *testing.T, mode string, files map[string]string) *Project
 func TestASharedHelperNamesItsCallers(t *testing.T) {
 	files := map[string]string{
 		"src/colors.js": "function red() { return base() }\n", "src/base.js": "function base() { return 1 }\n",
-		"src/page.js": "import './colors.js'\nfunction show() { return red() }\n", "src/app.js": "import './page.js'\nfunction start() { return show() }\n",
+		"src/page.js": "import { red } from './colors.js'\nfunction show() { return red() }\n", "src/app.js": "import { show } from './page.js'\nfunction start() { return show() }\n",
 		// No import names it, so only the server sees this one.
 		"other/late.js": "function late() { return red() }\n", "other/alone.js": "function alone() { return 2 }\n", ".env": "red()\n",
 	}
@@ -156,6 +156,20 @@ func TestTheReachIsOfTheFilesAsTheyAreNow(t *testing.T) {
 	}
 }
 
+// Past the callers that are followed, the reading by name goes on and says so.
+func TestManyCallersAreFollowedByNameAfterTheFirst(t *testing.T) {
+	was := followed
+	defer func() { followed = was }()
+	followed = 1
+	p := standInProject(t, "1", map[string]string{
+		"a.js": "function red() {}\n", "b.js": "import './a.js'\nfunction one() { red() }\n", "c.js": "import './a.js'\nfunction two() { red() }\n",
+		"d.js": "import './c.js'\nfunction last() { two() }\n"})
+	got, err := p.UsedBy(context.Background(), []string{"a.js"}, func(string) bool { return false })
+	if err != nil || fmt.Sprint(got.Callers) != "[b.js:2 one uses red c.js:2 two uses red]" || !slices.Equal(got.Further, []string{"d.js"}) || !strings.Contains(strings.Join(got.Notes, " "), "followed the first 1 callers") {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
 // A slow server never holds the study or hides who was found by name.
 func TestASlowServerLeavesTheNamesFound(t *testing.T) {
 	p := standInProject(t, "slow", map[string]string{"a.js": "function red() {}\n", "b.js": "import './a.js'\n"})
@@ -170,8 +184,8 @@ func TestASlowServerLeavesTheNamesFound(t *testing.T) {
 // Only in a large project, and only when the exact text is nowhere, the files
 // that hold most of its words are named; private ones never.
 func TestWordsFindAFileWhenTheTextDoesNot(t *testing.T) {
-	was := Limits.ListShown
-	defer func() { Limits.ListShown = was }()
+	was := largeProject
+	defer func() { largeProject = was }()
 	p := standInProject(t, "", map[string]string{
 		"pay/retry.py": "x = 1\ndef retry_failed_payment(order):\n    pass\n", "pay/list.py": "# payment list\n", "web/a.py": "y = 2\n", ".env": "retry failed payments\n",
 	})
@@ -186,10 +200,14 @@ func TestWordsFindAFileWhenTheTextDoesNot(t *testing.T) {
 	if got := ask("retrying failed payments"); strings.Contains(got, "retry.py") {
 		t.Fatalf("a small project was guessed at: %s", got)
 	}
-	Limits.ListShown = 2
+	largeProject = 2
 	got := ask("retrying failed payments")
 	if !strings.Contains(got, "No matches") || !strings.Contains(got, "not checked for meaning:\npay/retry.py:2:def retry_failed_payment(order):") || strings.Contains(got, ".env") {
 		t.Fatal(got)
+	}
+	raw, _ := json.Marshal(map[string]string{"query": "retrying failed payments", "files": "web/*"})
+	if got, _ := p.search(context.Background(), raw); strings.Contains(got.Content, "pay/") {
+		t.Fatalf("files outside the ones asked for: %s", got.Content)
 	}
 	if got := ask("payment list"); strings.Contains(got, "not checked") {
 		t.Fatalf("the exact text was there: %s", got)

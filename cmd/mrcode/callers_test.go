@@ -83,7 +83,7 @@ while True:
     elif msg["method"] == "textDocument/references":
         line = open(path(p["textDocument"]["uri"])).readlines()[p["position"]["line"]]
         name = re.match(r"\w+", line[p["position"]["character"]:])[0]
-        send(msg["id"], [{"uri": "file://" + os.path.abspath(f), "range": at(i, 0, 1)} for f in sorted(glob.glob("src/*.js")) for i, l in enumerate(open(f)) if "return " + name + "(" in l])
+        send(msg["id"], [{"uri": "file://" + os.path.abspath(f), "range": at(i, 0, 1)} for f in sorted(glob.glob("**/*.js", recursive=True)) for i, l in enumerate(open(f)) if re.search(r"\b" + name + r"\b", l) and "function " + name not in l])
     else: send(msg["id"], {"capabilities": {}})
 `
 
@@ -115,5 +115,31 @@ func TestAnInstalledLanguageServerInformsTheStudy(t *testing.T) {
 	}
 	if !there || !readTools["code_navigation"] {
 		t.Fatal("the study cannot follow a name itself")
+	}
+}
+
+// A user only the server sees, found once it had read the project, opens a
+// study that rested on nobody using the change; it never does the opposite.
+func TestAUserFoundLaterReopensTheStudy(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("no python3 to stand in for a language server")
+	}
+	m := reachProject(t)
+	m.project.Trusted = func() bool { return true }
+	if err := os.WriteFile(filepath.Join(m.root, "late.js"), []byte("function late() { return start() }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	said, path := saidOfChange{Unknown: answers{}, CanUndo: &yes, Undo: "git"}, os.Getenv("PATH")
+	t.Setenv("PATH", t.TempDir())
+	before := m.judgeChange(context.Background(), []string{"src/app.js"}, said)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "typescript-language-server"), []byte(languageServerScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
+	after := m.judgeChange(context.Background(), []string{"src/app.js"}, said)
+	if before.Size != smallChange || after.Size != largeChange || contradicted(before, after) == "" || contradicted(after, before) != "" {
+		t.Fatalf("before %s %v, after %s %v", before.Size, before.Uses, after.Size, after.Uses)
 	}
 }
