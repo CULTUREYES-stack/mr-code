@@ -626,13 +626,13 @@ func run(args []string) error {
 			work.Instructions += "\n\nNo approved plan has open work" +
 				"\n- Files change only in work on an approved plan." +
 				"\n- Read the project with the read-only tools and answer." +
-				"\n- When the owner's request needs changes, they are planned first." + m.beginRule() + planFormat
+				"\n- When the owner's request needs changes, they are planned first." + m.beginRule() + m.planShape()
 		} else {
 			work.Instructions += "\n\nThe open plan's proof now: " + board.Summary() + "\n" + board.Details +
 				"\n\nThe open plan" +
 				"\n- Files change only in work on that plan." +
 				"\n- When the owner asks, in any words, for its work to start or continue, call start_work. Otherwise read the project with the read-only tools and answer." +
-				"\n- When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below." + changedIdea + planFormat
+				"\n- When the owner wants something the plan does not cover, send a revised plan with propose_plan, written in the format below." + changedIdea + m.planShape()
 		}
 		if work.Tools, err = agent.NewToolRegistry(tools...); err != nil {
 			return err
@@ -641,7 +641,7 @@ func run(args []string) error {
 		if err == nil && startWork {
 			flow := *m.agent
 			wire(&flow)
-			flow.Instructions = instructions + wrongPlan + m.wrongDesign() + planFormat
+			flow.Instructions = instructions + wrongPlan + m.wrongDesign() + m.planShape()
 			// The same tools as work in an open window.
 			if flow.Tools, err = agent.NewToolRegistry(m.workToolset()...); err != nil {
 				return err

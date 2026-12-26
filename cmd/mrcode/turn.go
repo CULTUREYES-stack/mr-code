@@ -261,7 +261,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				work.Instructions += "\n\nThe owner wants something built\n- When only they can decide what would change it (which folder it is built in, who provides a service, what is left out), ask it in a few short questions and end your reply there: the owner answers, and you go on.\n- Never answer your own question or write it down as if it were settled."
 			}
 			if build && !review {
-				work.Instructions += wrongPlan + m.wrongDesign() + planFormat
+				work.Instructions += wrongPlan + m.wrongDesign() + m.planShape()
 			}
 			if draft || canPropose {
 				if canPropose {
@@ -295,7 +295,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 						work.Instructions += m.beginRule()
 					}
 				}
-				work.Instructions += planFormat
+				work.Instructions += m.planShape()
 			}
 			if review && j != nil && len(j.Tasks) > 0 {
 				work.Progress = func(ctx context.Context, _ []provider.Message) (string, bool, error) {

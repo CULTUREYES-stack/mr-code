@@ -414,6 +414,16 @@ func (m *model) wrongDesign() string {
 	return "\n- When the work shows a decision of the approved design wrong, correct the design first with propose_design, naming the decision and what showed it in why; the revised plan follows the owner's yes."
 }
 
+// planShape is the plan's format, with the lines the approved design adds.
+func (m *model) planShape() string {
+	names, _ := designLines(m.heldDesign())
+	names = slices.DeleteFunc(names, func(name string) bool { return name[0] != 'K' && name[0] != 'F' })
+	if len(names) == 0 {
+		return planFormat
+	}
+	return planFormat + "\n- The approved design's " + strings.Join(names, ", ") + " are conditions too, each under the requirement it belongs to, only its name and proof: \"- **" + names[0] + "** proof: 1\". Mr. Code writes in the approved words."
+}
+
 // planGap holds a drafted plan to the one the owner has open and to the one
 // waiting in front of them.
 func (m *model) planGap(body string) string {

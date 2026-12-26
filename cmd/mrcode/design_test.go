@@ -107,6 +107,24 @@ func TestAConditionNeverLeavesInSilence(t *testing.T) {
 	}
 }
 
+// The lines a plan must carry are shown while it is written, not only when it
+// is sent back.
+func TestThePlansShapeNamesTheDesignsLines(t *testing.T) {
+	m, _ := workerModel(t, "")
+	if m.planShape() != planFormat {
+		t.Fatal("a plan without a design got more to read")
+	}
+	if err := writeState(m.beginPath("design.md"), []byte(serviceDesign), false); err != nil {
+		t.Fatal(err)
+	}
+	names, _ := designLines(serviceDesign)
+	for _, name := range names {
+		if held := name[0] == 'K' || name[0] == 'F'; held != regexp.MustCompile(`\b`+name+`\b`).MatchString(strings.TrimPrefix(m.planShape(), planFormat)) {
+			t.Fatalf("%s: %s", name, m.planShape())
+		}
+	}
+}
+
 // Writing in the approved words touches that one line, whatever follows it.
 func TestTheApprovedWordsTakeNothingWithThem(t *testing.T) {
 	m, _ := workerModel(t, "")
