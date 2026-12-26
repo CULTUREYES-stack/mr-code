@@ -519,6 +519,9 @@ type model struct {
 	buildKeysTold []string
 	// buildKeysNo is the release command the owner refused their keys.
 	buildKeysNo string
+	// leaksWhy says of each private file in what ships whether it could be left
+	// out; leaksSaid is what went wrong without the others.
+	leaksWhy, leaksSaid string
 	// testsTold is the last loss in the tests the model was sent to put back.
 	testsTold string
 	// mustTry: the open plan closes only after tries to break it.

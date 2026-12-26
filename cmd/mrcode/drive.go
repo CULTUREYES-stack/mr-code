@@ -539,14 +539,14 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 			failed = append(failed, "a release that does not build without your keys")
 			found = "\n" + strings.SplitN(strings.SplitN(leaks[0], "\n", 2)[0], ". ", 2)[0]
 			fmt.Fprintf(&report, "\nFinal proof: %s", leaks[0])
-		} else if leaks = m.letStay(ctx, leaks, "leaks-left", shipPrivateAction, "Ships: ", &m.leaksTold); len(leaks) > 0 && strings.HasPrefix(leaks[0], notDelivered) {
+		} else if len(leaks) == 1 && strings.HasPrefix(leaks[0], notDelivered) {
 			failed = append(failed, "what ships, built in a clean copy")
 			found = "\n" + strings.SplitN(leaks[0], "\n", 2)[0]
 			fmt.Fprintf(&report, "\nFinal proof: %s", leaks[0])
-		} else if len(leaks) > 0 {
+		} else if leaks = m.letStay(ctx, leaks, "leaks-left", shipPrivateAction, m.leaksWhy+"Ships: ", &m.leaksTold); len(leaks) > 0 {
 			failed = append(failed, "something private in what ships")
-			found = "\n" + strings.SplitN(strings.SplitN(leaks[0], "\n", 2)[0], ". ", 2)[0]
-			fmt.Fprintf(&report, "\nFinal proof: the plan says what never ships, and Mr. Code found it, or a way for it, in what does:\n- %s\nMend what makes the release, so it holds for any private file and not only for these. Only when a file named there is one whose words are meant for the people who get this, or the script that makes it, is the plan wrong instead: send it again now, with propose_plan and just that name off the 'Never ships' line. The owner reads the change and decides; finished tasks stay finished.", strings.Join(leaks, "\n- "))
+			found = "\n" + strings.SplitN(strings.SplitN(leaks[0], "\n", 2)[0], ". ", 2)[0] + "\n" + strings.TrimSuffix(m.leaksWhy, "\n")
+			fmt.Fprintf(&report, "\nFinal proof: the plan says what never ships, and Mr. Code found it, or a way for it, in what does:\n- %s%s\nMend what makes the release, so it leaves out any private file, not only these, and goes on: it never stops for one that what ships works without. Only when a file named there is one whose words are meant for the people who get this, or the script that makes it, is the plan wrong instead: send it again now, with propose_plan and just that name off the 'Never ships' line. The owner reads the change and decides; finished tasks stay finished.", strings.Join(leaks, "\n- "), "\n"+strings.TrimSuffix(m.leaksWhy, "\n")+m.leaksSaid)
 		}
 	}
 	state, err := m.readPass(plan.ID)

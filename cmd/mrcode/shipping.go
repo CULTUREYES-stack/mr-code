@@ -78,6 +78,17 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	if err != nil {
 		return nil, err
 	}
+	m.leaksWhy, m.leaksSaid = "", ""
+	spare := m.spareable(b, private, builders)
+	if !ran && len(spare) > 0 {
+		stops, _, err := m.canSpare(ctx, b, spare)
+		if err != nil {
+			return nil, err
+		}
+		if len(stops) > 0 {
+			return []string{fmt.Sprintf(notDelivered+"`%s` stops because of %s, and what ships can be built and used without it. What makes the release must leave a private file out and go on:\n%s", b.ShipsBy, strings.Join(stops, ", "), tail(out, 4<<10))}, nil
+		}
+	}
 	if !ran && len(standIns) > 0 {
 		asked := slices.Equal(m.buildKeysTold, []string{b.ShipsBy}) && !m.headless
 		if m.buildKeysNo != b.ShipsBy && len(m.letStay(ctx, []string{b.ShipsBy}, "keys-in-builds", buildKeysAction, "Mr. Code builds it a few times in a copy, to look for private things in it. What it does with your keys is real: it can change things or spend money in your accounts.\nCommand: ", &m.buildKeysTold)) == 0 {
@@ -111,10 +122,179 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 		}
 		leaks = append(leaks, naming(m.project.Leaks(ctx, dir, b.Ships, nil, []string{standIn}, nil), "the key in "+files[0])...)
 	}
-	if len(leaks) > 0 || len(builders) == 0 {
-		return leaks, nil
+	if len(leaks) > 0 {
+		return m.sayWhatStaysOut(ctx, b, leaks, spare)
+	}
+	why, note, err := m.received(ctx, b, dir, done)
+	if err != nil {
+		return nil, err
+	}
+	if note != "" {
+		m.say(note)
+	}
+	if why != "" {
+		return []string{notDelivered + why}, nil
+	}
+	if b.UsedBy != "" {
+		text := "Used the way who gets it would, with only what ships there: `" + b.UsedBy + "` works."
+		if len(private) > 0 {
+			text += " Left out: " + someOf(private) + "."
+		}
+		m.say(text)
+	}
+	if len(builders) == 0 {
+		return nil, nil
 	}
 	return m.plantedLeaks(ctx, b, private, builders)
+}
+
+// spareMost is how many private files are left out one at a time, each with a
+// build of its own, to find the ones what ships cannot do without.
+const spareMost = 8
+
+// spareable are the private files a release could be made without: not those
+// that make it.
+func (m *model) spareable(b spec.Blueprint, private, builders []string) []string {
+	runs := m.scriptText(b.ShipsBy)
+	return slices.DeleteFunc(slices.Clone(private), func(rel string) bool {
+		return slices.Contains(builders, rel) || strings.Contains(runs, rel)
+	})
+}
+
+// canSpare says which of these files what ships can be built and used without,
+// and what went wrong without each other one, by its name. A file in neither
+// was not tried.
+func (m *model) canSpare(ctx context.Context, b spec.Blueprint, files []string) ([]string, map[string]string, error) {
+	needed := map[string]string{}
+	if len(files) == 0 {
+		return nil, needed, nil
+	}
+	why, err := m.without(ctx, b, files)
+	if err != nil || why == "" {
+		return files, needed, err
+	}
+	if len(files) == 1 {
+		needed[files[0]] = why
+		return nil, needed, nil
+	}
+	var spared []string
+	for _, rel := range files[:min(len(files), spareMost)] {
+		if why, err = m.without(ctx, b, []string{rel}); err != nil {
+			return nil, nil, err
+		}
+		if why == "" {
+			spared = append(spared, rel)
+		} else {
+			needed[rel] = why
+		}
+	}
+	return spared, needed, nil
+}
+
+// without builds what ships in a copy that does not have these files and uses
+// it. It returns what went wrong, or "".
+func (m *model) without(ctx context.Context, b spec.Blueprint, files []string) (string, error) {
+	dir, done, _, err := m.releaseCopy(ctx, b.ShipsBy)
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	for _, rel := range files {
+		if err := os.Remove(filepath.Join(dir, filepath.FromSlash(rel))); err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	ran, out, err := m.release(ctx, dir, b.ShipsBy)
+	if err != nil {
+		return "", err
+	}
+	if !ran {
+		return tail(out, 2<<10), nil
+	}
+	for _, name := range b.Ships {
+		if !tools.Holds(dir, name) {
+			return "it made no " + name, nil
+		}
+	}
+	why, _, err := m.received(ctx, b, dir, done)
+	return why, err
+}
+
+// received uses what ships the way who gets it would: in a new folder with
+// nothing else, once the copy it was built in is gone, and with the rights any
+// other account has. why is what stops them; note is what could not be tried.
+func (m *model) received(ctx context.Context, b spec.Blueprint, from string, gone func()) (why, note string, err error) {
+	if b.UsedBy == "" {
+		return "", "What ships was built, and not used the way who gets it would: the plan's Ships line has no 'used by' command.", nil
+	}
+	dir, done, locked, rights, err := m.project.Received(from, b.Ships)
+	if err != nil {
+		return "", "", err
+	}
+	defer done()
+	gone()
+	worked, out, err := m.release(ctx, dir, b.UsedBy)
+	switch {
+	case err != nil:
+		return "", "", err
+	case worked && len(locked) > 0:
+		return "", "Only the account that builds it can read " + someOf(locked) + "; `" + b.UsedBy + "` works without.", nil
+	case worked && !rights:
+		return "", "Whether another account could read what ships cannot be tried on this computer.", nil
+	case worked:
+		return "", "", nil
+	}
+	if len(locked) > 0 {
+		tools.Unlock(dir)
+		again, _, err := m.release(ctx, dir, b.UsedBy)
+		if err != nil {
+			return "", "", err
+		}
+		if again {
+			return "only the account that builds it can read " + someOf(locked) + ", so `" + b.UsedBy + "` fails for anyone else. Give the files that ship the rights others need where they are made", "", nil
+		}
+	}
+	return fmt.Sprintf("with only what ships there, `%s` does not work:\n%s", b.UsedBy, tail(out, 4<<10)), "", nil
+}
+
+var leakedFile = regexp.MustCompile(`: the (?:text of|name of|key in) (.+)$`)
+
+// sayWhatStaysOut notes whether what ships works without each private file found
+// in it, and who uses the ones it cannot do without.
+func (m *model) sayWhatStaysOut(ctx context.Context, b spec.Blueprint, leaks, spare []string) ([]string, error) {
+	fileOf := func(leak string) string {
+		if at := leakedFile.FindStringSubmatch(leak); at != nil && slices.Contains(spare, at[1]) {
+			return at[1]
+		}
+		return ""
+	}
+	var files []string
+	for _, leak := range leaks {
+		if rel := fileOf(leak); rel != "" && !slices.Contains(files, rel) {
+			files = append(files, rel)
+		}
+	}
+	spared, needed, err := m.canSpare(ctx, b, files)
+	if err != nil {
+		return nil, err
+	}
+	for _, rel := range files {
+		why, isNeeded := needed[rel]
+		switch {
+		case slices.Contains(spared, rel):
+			m.leaksWhy += "What ships works without " + rel + ".\n"
+		case !isNeeded:
+			m.leaksWhy += "Whether what ships works without " + rel + " was not tried.\n"
+		default:
+			m.leaksWhy += rel + " cannot be left out"
+			if uses, err := m.project.UsedBy(ctx, []string{rel}, testFile); err == nil && len(uses.Direct) > 0 {
+				m.leaksWhy += ": " + someOf(uses.Direct) + " uses it"
+			}
+			m.leaksWhy += ".\n"
+			m.leaksSaid += "\nWithout " + rel + ": " + why
+		}
+	}
+	return leaks, nil
 }
 
 // sendsOut is a command that hands the release to the world.
@@ -143,6 +323,15 @@ func (m *model) shipsFault(body string, plan spec.Spec) error {
 	}
 	if runs := m.scriptText(b.ShipsBy); isIrreversible("run command", "Command: "+runs) || sendsOut.MatchString(runs) {
 		return fmt.Errorf("'made by' names `%s`, which does more than build: Mr. Code runs it in a copy to look inside, so name the command that only builds what ships", b.ShipsBy)
+	}
+	if runs := m.scriptText(b.UsedBy); isIrreversible("run command", "Command: "+runs) || sendsOut.MatchString(runs) {
+		return fmt.Errorf("'used by' names `%s`, which does more than use it: Mr. Code runs it in a folder of its own, so name a command that only uses what ships", b.UsedBy)
+	}
+	if b.ShipsBy != "" && len(b.Ships) > 0 && !slices.ContainsFunc(b.Ships, func(name string) bool {
+		name, _, _ = strings.Cut(strings.TrimPrefix(name, "./"), "*")
+		return strings.Contains(b.UsedBy, strings.TrimSuffix(name, "/")) && b.UsedBy != ""
+	}) {
+		return fmt.Errorf("the Ships line does not say how who gets it uses it: end it with ', used by `<command>`', one that uses %s in a folder that has nothing else, ends by itself, and fails when it does not work", strings.Join(b.Ships, ", "))
 	}
 	if m.launch || m.project == nil {
 		return nil

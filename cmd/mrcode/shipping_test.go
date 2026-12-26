@@ -49,7 +49,7 @@ func main() {
 
 func shippingPlan(never string) string {
 	return strings.Replace(fullPlan("- [ ] **1** Release\n  touches: release.go\n  scope: only public code ships\n  check: go run release.go\n"),
-		"- Plain files, nothing else changes.", "- Plain files, nothing else changes.\n- **Ships:** `dist`, made by `go run release.go`\n- **Never ships:** "+never, 1)
+		"- Plain files, nothing else changes.", "- Plain files, nothing else changes.\n- **Ships:** `dist`, made by `go run release.go`, used by `git hash-object dist/app.js`\n- **Never ships:** "+never, 1)
 }
 
 // The mistake of the release that passed its own check: nothing leaked from
@@ -278,7 +278,7 @@ func main() {
 					t.Fatal(err)
 				}
 			}
-			plan := shippingPlan("notes.txt")
+			plan := strings.Replace(shippingPlan("notes.txt"), "dist/app.js", "dist/page.html", 1)
 			if name == "it makes something else" {
 				plan = strings.Replace(plan, "`dist`", "`out/site.zip`", 1)
 			}

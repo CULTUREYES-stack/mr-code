@@ -441,6 +441,7 @@ func shipsChange(old, body string) string {
 	for _, part := range []struct{ what, was, now string }{
 		{"What ships", strings.Join(was.Ships, ", "), strings.Join(now.Ships, ", ")},
 		{"The command that makes it", was.ShipsBy, now.ShipsBy},
+		{"What who gets it runs", was.UsedBy, now.UsedBy},
 		{"What never ships", strings.Join(was.NeverShips, ", "), strings.Join(now.NeverShips, ", ")},
 	} {
 		if part.was != part.now {

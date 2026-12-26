@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -67,7 +68,11 @@ func (p *Project) Copy(ctx context.Context) (dir string, done func(), err error)
 			case skippedDir(d.Name()) && !ownDirs[slash]:
 				return filepath.SkipDir
 			}
-			return os.MkdirAll(to, 0o700)
+			mode := os.FileMode(0o700)
+			if info, err := d.Info(); err == nil {
+				mode |= info.Mode().Perm()
+			}
+			return os.MkdirAll(to, mode)
 		}
 		if p.Private(slash) {
 			_ = os.Symlink(full, to)
@@ -127,6 +132,107 @@ func (p *Project) TryInCopy(ctx context.Context, dir, command string, network bo
 	}
 	defer p.clearPlace(dir)
 	return p.RunCommand(context.WithValue(context.WithValue(ctx, copyKey{}, dir), trialKey{}, dir), command, limit)
+}
+
+// Received puts only what ships from a copy in a new folder, where the account
+// that made it has no more rights than any other: what others cannot read there
+// cannot be read. locked are those files. rights is false where this system
+// cannot show that.
+func (p *Project) Received(from string, ships []string) (dir string, done func(), locked []string, rights bool, err error) {
+	if dir, err = os.MkdirTemp("", copyPrefix); err != nil {
+		return "", nil, nil, false, err
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return "", nil, nil, false, err
+	}
+	done = func() { Unlock(dir); _ = os.RemoveAll(dir) }
+	rights = p.othersRights()
+	folders := map[string]os.FileMode{}
+	err = filepath.WalkDir(from, func(full string, d os.DirEntry, err error) error {
+		if err != nil || full == from {
+			return err
+		}
+		rel, _ := filepath.Rel(from, full)
+		slash, to := filepath.ToSlash(rel), filepath.Join(dir, rel)
+		if d.IsDir() || !NamedBy(ships, slash) {
+			return nil
+		}
+		for up := filepath.Dir(rel); up != "."; up = filepath.Dir(up) {
+			if info, err := os.Stat(filepath.Join(from, up)); err == nil {
+				folders[up] = info.Mode().Perm()
+			}
+		}
+		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			// A link to a place on this computer leads nowhere for who gets it.
+			if target, err := os.Readlink(full); err == nil && !filepath.IsAbs(target) {
+				return os.Symlink(target, to)
+			}
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return err
+		}
+		if err := copyFile(full, to, 0o600); err != nil || !rights {
+			return err
+		}
+		if info.Mode().Perm()&0o004 == 0 {
+			locked = append(locked, slash)
+		}
+		return os.Chmod(to, info.Mode().Perm()&0o007<<6)
+	})
+	if err != nil {
+		done()
+		return "", nil, nil, false, err
+	}
+	if rights {
+		// The deepest first: a closed folder hides what is under it.
+		names := slices.Sorted(maps.Keys(folders))
+		slices.Reverse(names)
+		for _, rel := range names {
+			if mode := folders[rel]; mode&0o005 != 0o005 {
+				locked = append(locked, filepath.ToSlash(rel)+"/")
+				if err := os.Chmod(filepath.Join(dir, rel), mode&0o007<<6); err != nil {
+					done()
+					return "", nil, nil, false, err
+				}
+			}
+		}
+	}
+	return dir, done, locked, rights, nil
+}
+
+// Unlock gives the account back its rights over a received folder.
+func Unlock(dir string) {
+	_ = filepath.WalkDir(dir, func(full string, d os.DirEntry, _ error) error {
+		if d != nil && d.Type()&os.ModeSymlink == 0 {
+			_ = os.Chmod(full, 0o700)
+		}
+		return nil
+	})
+}
+
+// othersRights reports whether what a file lets others do can be tried here:
+// not on Windows, as root or in a container, nor where every new file is closed
+// to others.
+func (p *Project) othersRights() bool {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 || p.SandboxImage != "" {
+		return false
+	}
+	dir, err := os.MkdirTemp("", copyPrefix)
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(dir)
+	name := filepath.Join(dir, "new")
+	if os.WriteFile(name, nil, 0o666) != nil {
+		return false
+	}
+	info, err := os.Stat(name)
+	return err == nil && info.Mode().Perm()&0o004 != 0
 }
 
 // clearPlace removes the empty folder Linux's sandbox leaves where it showed

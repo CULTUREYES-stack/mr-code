@@ -498,10 +498,10 @@ const planFormat = "\n\nThe blueprint\n- For a blueprint, read the project with 
 	"## Design\n" +
 	"- Each decision taken: what, why, and where it lives in the code (files, functions).\n" +
 	"- What stays unchanged.\n" +
-	"- Ships: the folders people are handed, made by `the command that only builds them, needs no real key or login, and never publishes`\n" +
+	"- Ships: the folders people are handed, made by `the command that only builds them, needs no real key or login, and never publishes`, used by `what who gets them runs, with nothing else there`\n" +
 	"- Never ships: the secret files, folders or patterns, separated by commas and nothing else, or — when nothing is secret\n" +
 	"  (secret means no word of it may reach the people who get this; a file whose words it shows, and the script that makes it, are not secret even though they are not handed over themselves)\n" +
-	"  (both lines only when the plan builds, packs or releases something; Mr. Code builds it in a copy and looks for the private content himself)\n" +
+	"  (both lines only when the plan builds, packs or releases something; Mr. Code builds and uses it in a copy himself)\n" +
 	"### Project rules for this plan\n" +
 	"- \"exact words of the rule\" — FILE:LINE · why it applies, or a mark if it contradicts another rule, only makes sense for another agent, or does not read like the owner\n" +
 	"- N lines of these files are not used in this plan.\n" +

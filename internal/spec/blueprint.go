@@ -44,6 +44,8 @@ type Blueprint struct {
 	Ships      []string
 	ShipsBy    string
 	NeverShips []string
+	// UsedBy is how who gets it uses it, with only what ships there.
+	UsedBy string
 	// ShipsUnread is a command on the Ships line that nothing says makes it.
 	ShipsUnread string
 	SaysShips   bool
@@ -240,6 +242,7 @@ func Unproven(b Blueprint, s Spec) []string {
 var (
 	shipsLine = regexp.MustCompile(`(?i)^\**(never ships|ships)\s*:?\**\s*:?\s*(.*)$`)
 	madeBy    = regexp.MustCompile("(?i)[,;]?\\s*\\(?(?:is |are )?(?:made|built|created|produced|generated|packed|written)\\b[^`]*\\b(?:by|with|using)\\b[^`]*`([^`]+)`.*$")
+	usedBy    = regexp.MustCompile("(?i)[,;]?\\s*(?:and\\s+)?\\bused\\s+(?:by|with)\\b[^`]*`([^`]+)`")
 	// aCommand is a program with something after it, in code marks.
 	aCommand  = regexp.MustCompile("`([\\w./-]+ [^`]+)`")
 	inMarks   = regexp.MustCompile("`([^`]+)`")
@@ -255,6 +258,9 @@ func (b *Blueprint) readShips(item string) {
 		return
 	}
 	value, never := m[2], strings.EqualFold(m[1], "never ships")
+	if by := usedBy.FindStringSubmatch(value); by != nil && !never {
+		b.UsedBy, value = strings.TrimSpace(by[1]), usedBy.ReplaceAllString(value, "")
+	}
 	if by := madeBy.FindStringSubmatch(value); by != nil && !never {
 		b.ShipsBy, value = strings.TrimSpace(by[1]), madeBy.ReplaceAllString(value, "")
 	}
@@ -306,7 +312,7 @@ func Complete(text string) error {
 		gaps = append(gaps, "a Tasks part")
 	}
 	if !b.SaysShips && slices.ContainsFunc(s.Tasks, func(t Task) bool { return handsOver.MatchString(strings.Join(t.Touches, "\n") + "\n" + t.Check) }) {
-		gaps = append(gaps, "what never ships: this plan makes something people are handed, so the Design says it on one line, '- Never ships: ' and the files, folders or patterns that are secret from the people who get it, no word of which may be in it (not the files whose words it shows, nor the script that makes it), or — when nothing is secret; with '- Ships: <folder>, made by `<the command that only builds it>`' above it")
+		gaps = append(gaps, "what never ships: this plan makes something people are handed, so the Design says it on one line, '- Never ships: ' and the files, folders or patterns that are secret from the people who get it, no word of which may be in it (not the files whose words it shows, nor the script that makes it), or — when nothing is secret; with '- Ships: <folder>, made by `<the command that only builds it>`, used by `<what who gets it runs>`' above it")
 	}
 	known := map[string]bool{}
 	for _, r := range b.Requirements {
