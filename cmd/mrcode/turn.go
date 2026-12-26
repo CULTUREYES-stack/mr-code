@@ -544,10 +544,12 @@ const wrongPlan = "\n\nWhen the locked plan itself is wrong" +
 // workToolset is every tool a work turn gets of its own: the project's tools, skills, the conversation search and, to revise the plan the one
 // way it is made, propose_plan.
 func (m *model) workToolset() []agent.Tool {
-	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool(), m.tryToBreakTool(), m.generalRuleTool()}
-	if m.beginText("design.md") != "" {
-		// A decision the work shows wrong goes back to the design; the study
-		// and its card belong to the talk.
+	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool(), m.nameCauseTool(), m.tryToBreakTool(), m.generalRuleTool()}
+	if m.beginText("study.md") != "" {
+		tools = append(tools, m.restudyTool())
+	}
+	if m.beginText("design.md") != "" || m.beginText("design.kept.md") != "" {
+		// A decision the work shows wrong goes back to the design.
 		tools = append(tools, m.proposeBeginTools(func() int { return 2 }, func(string) {})[1])
 	}
 	if m.project != nil {

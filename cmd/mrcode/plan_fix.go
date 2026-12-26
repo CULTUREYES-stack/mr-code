@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
@@ -221,8 +222,22 @@ func (m *model) rewritePlan(revised, said, note string) error {
 // carryProof keeps finished tasks finished under a newly approved plan: a
 // task as it was, or one left ticked with the same check in other words,
 // brings its receipt. The final proof still runs every check again.
-func (m *model) carryProof(old, plan spec.Spec) {
-	if old.ID == "" || old.ID == plan.ID {
+func (m *model) carryProof(old, plan spec.Spec, fallen map[string]string) {
+	if old.ID == "" {
+		return
+	}
+	if err := m.settleCauses(old.ID, plan.ID); err != nil {
+		logEvent("plan", "named faults not carried", err)
+	}
+	if old.ID == plan.ID {
+		// The same words under a changed design: what rests on it is proven again.
+		for _, task := range plan.Tasks {
+			if run, ran, _ := m.lastCheck(plan.ID, task.ID); ran && run.Status == "passed" && whyAgain(old, plan, task, fallen) != "" {
+				if err := m.recordExecution(provider.Execution{Plan: plan.ID, Task: task.ID, Command: task.Check, Status: reopenedStatus, By: "design", ProofVersion: currentProofVersion}); err != nil {
+					logEvent("plan", "task not opened again", err)
+				}
+			}
+		}
 		return
 	}
 	m.carryStarts(old, plan)
@@ -231,7 +246,7 @@ func (m *model) carryProof(old, plan spec.Spec) {
 		addSpend(to, spent-readSpend(to))
 	}
 	for _, task := range plan.Tasks {
-		if !revisionKeeps(old, plan, task) {
+		if whyAgain(old, plan, task, fallen) != "" {
 			continue
 		}
 		run, ran, err := m.lastCheck(old.ID, task.ID)
@@ -252,23 +267,39 @@ func (m *model) carryProof(old, plan spec.Spec) {
 // its check and its words are as they were. A task with a new scope or a new
 // file is work to do again, whatever its box says.
 func staysFinished(task, was spec.Task) bool {
-	if task.ID != was.ID || task.Check == "" || task.Check != was.Check || task.Obligation != was.Obligation || task.AsUser != was.AsUser || task.Observed() != was.Observed() || !sameFiles(task.Needs, was.Needs) || !sameFiles(task.Serves, was.Serves) {
+	if task.ID != was.ID || task.Check == "" || task.Check != was.Check || task.Obligation != was.Obligation || task.AsUser != was.AsUser || task.Observed() != was.Observed() || !sameWords(task.Takes, was.Takes) || !sameFiles(task.Needs, was.Needs) || !sameFiles(task.Serves, was.Serves) {
 		return false
 	}
 	gained := slices.ContainsFunc(task.Touches, func(path string) bool { return !slices.Contains(was.Touches, path) })
 	return sameTask(task, was) || task.Done && task.ID == was.ID && !gained && sameWords(task.Scope, was.Scope)
 }
 
-// The approval card and the evidence transfer use the same transitive boundary.
-func revisionKeeps(old, plan spec.Spec, task spec.Task) bool {
-	for _, id := range append(plan.Standing(task.ID), task.ID) {
+// whyAgain says why a task does not stay finished under a new plan, or "". The
+// approval card and the evidence transfer use the same transitive boundary.
+// fallen are the tasks that rest on a changed line of the design.
+func whyAgain(old, plan spec.Spec, task spec.Task, fallen map[string]string) string {
+	for _, id := range append([]string{task.ID}, plan.Standing(task.ID)...) {
 		was, found := old.Task(id)
 		current, ok := plan.Task(id)
-		if !ok || !found || !staysFinished(current, was) {
-			return false
+		why := ""
+		switch {
+		case !ok || !found:
+			why = "is new"
+		case !sameWords(current.Takes, was.Takes):
+			why = "takes something else from the tasks before it"
+		case !staysFinished(current, was):
+			why = "changed"
+		case fallen[id] != "":
+			why = "rests on " + fallen[id] + ", which changed"
+		default:
+			continue
 		}
+		if id != task.ID {
+			return "stands on " + id + ", which " + why
+		}
+		return why
 	}
-	return true
+	return ""
 }
 
 // sameWords compares two texts by their words alone.
@@ -286,6 +317,7 @@ func (m *model) tickedWrongly(old, plan spec.Spec) map[string]string {
 	if old.ID == plan.ID {
 		return wrong
 	}
+	fallen, _ := m.fallenDesign()
 	for _, task := range plan.Tasks {
 		if !task.Done || task.Check == "" {
 			continue
@@ -301,7 +333,9 @@ func (m *model) tickedWrongly(old, plan spec.Spec) map[string]string {
 			wrong[task.ID] = "its check is not the one it passed"
 		case was.Observed() != task.Observed():
 			wrong[task.ID] = "how it is seen working is not what it passed"
-		case !revisionKeeps(old, plan, task):
+		case whyAgain(old, plan, task, fallen) != "" && staysFinished(task, was):
+			wrong[task.ID] = "it " + whyAgain(old, plan, task, fallen)
+		case whyAgain(old, plan, task, fallen) != "":
 			wrong[task.ID] = "its scope or its files are not the ones it was built to"
 		case !ran || !completedCheck(&run) || run.Status != "passed" || run.ProofVersion != currentProofVersion:
 			wrong[task.ID] = "its check has not passed"
@@ -339,7 +373,8 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 	for _, row := range board.Rows {
 		built[row.ID] = row.Passed
 	}
-	var added, changed, kept []string
+	fallen, unnamed := m.fallenDesign()
+	var added, changed, again, kept []string
 	seen := map[string]bool{}
 	for _, task := range plan.Tasks {
 		was, found := old.Task(task.ID)
@@ -347,9 +382,11 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 		switch {
 		case !found:
 			added = append(added, task.ID)
-		case built[task.ID] && revisionKeeps(old, plan, task):
+		case built[task.ID] && whyAgain(old, plan, task, fallen) == "":
 			kept = append(kept, task.ID)
-		case !sameTask(task, was) || !revisionKeeps(old, plan, task):
+		case built[task.ID] && staysFinished(task, was):
+			again = append(again, task.ID+" ("+whyAgain(old, plan, task, fallen)+")")
+		case !sameTask(task, was) || whyAgain(old, plan, task, fallen) != "":
 			changed = append(changed, task.ID)
 		}
 	}
@@ -363,10 +400,13 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 	for _, part := range []struct {
 		word string
 		ids  []string
-	}{{"new", added}, {"changed", changed}, {"removed", gone}, {"stay finished", kept}} {
+	}{{"new", added}, {"changed", changed}, {"proven again", again}, {"removed", gone}, {"stay finished", kept}} {
 		if len(part.ids) > 0 {
 			parts = append(parts, part.word+": "+strings.Join(part.ids, ", "))
 		}
+	}
+	if len(unnamed) > 0 {
+		parts = append(parts, "no task says it rests on "+strings.Join(unnamed, ", ")+", which changed, so nothing finished was opened for it")
 	}
 	return strings.Join(parts, " · ")
 }
@@ -382,6 +422,9 @@ func planDetails(old, plan spec.Spec) string {
 		}
 		if was.Check != task.Check {
 			fmt.Fprintf(&out, "\nTask %s's check was: %s\nand would be: %s", task.ID, was.Check, task.Check)
+		}
+		if !sameWords(was.Takes, task.Takes) {
+			fmt.Fprintf(&out, "\nTask %s took: %s\nand would take: %s", task.ID, cmp.Or(was.Takes, "nothing said"), cmp.Or(task.Takes, "nothing said"))
 		}
 		if was.Observed() != task.Observed() {
 			fmt.Fprintf(&out, "\nTask %s was seen working by:\n%s\nand would be by:\n%s", task.ID, cmp.Or(was.Observed(), "its check alone"), cmp.Or(task.Observed(), "its check alone"))

@@ -296,7 +296,7 @@ func TestHowATaskIsSeenIsPartOfThePlan(t *testing.T) {
 		t.Error(err)
 	}
 	old, now := task("  measure: ./sum\n  result: within 1%\n"), task("  measure: ./sum\n  result: within 90%\n")
-	if revisionKeeps(old, now, now.Tasks[0]) || !revisionKeeps(old, old, old.Tasks[0]) {
+	if whyAgain(old, now, now.Tasks[0], nil) == "" || whyAgain(old, old, old.Tasks[0], nil) != "" {
 		t.Error("a looser result keeps the old proof")
 	}
 	if said := planDetails(old, now); !strings.Contains(said, "within 1%") || !strings.Contains(said, "within 90%") {

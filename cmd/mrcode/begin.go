@@ -481,6 +481,11 @@ const changedIdea = "\n- But when what they say changes who this is for, how peo
 
 // setAside is the owner's order to leave what waits and keep the open plan.
 func (m *model) setAside() error {
+	if plan := m.readSpec(); plan.ID != "" {
+		if err := m.settleCauses(plan.ID, plan.ID); err != nil {
+			return err
+		}
+	}
 	// The plan that stays goes on with the design it was made for, or none.
 	if kept := m.beginText("design.kept.md"); kept != "" {
 		if err := writeState(m.beginPath("design.md"), []byte(kept), false); err != nil {

@@ -85,6 +85,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		return board, err
 	}
+	began := time.Now()
 	heard := newOwnerHeard()
 	work.Part = func() string { return task.ID }
 	// Why the first task's last check failed, for a chat that did not see it.
@@ -136,6 +137,11 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if reopened {
 				report += "This task passed before and broke. Its upstream and downstream tasks' files may be changed to mend it.\n"
 			}
+			if due, err := m.causeDue(plan, began); err != nil {
+				return report, true, err
+			} else if due != "" {
+				report += due + "\n"
+			}
 			if beside := besideNow(plan, board, m.besideNowMost()); len(beside) > 0 {
 				report += "Can be built beside it now, each by its own Coder (delegate_tasks): " + strings.Join(beside, ", ") + "\n"
 			}
@@ -171,6 +177,15 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			return errors.New("the plan is already proven; agree on a revised plan before changing more files")
 		} else if task.ID == "" {
 			return errors.New("every task is built or set aside; the final proof runs next, before anything else changes")
+		}
+		// More is built only once a check that keeps failing has a cause. A
+		// command may still run, to find it.
+		if own, _ := ctx.Value(coderRunKey{}).(bool); !own && slices.Contains([]string{"delegate_task", "delegate_tasks", "write_file", "edit_file"}, call.Name) {
+			if due, err := m.causeDue(plan, began); err != nil {
+				return err
+			} else if due != "" {
+				return errors.New(due)
+			}
 		}
 		if assigned, _ := ctx.Value(orchestraTaskKey{}).(string); assigned != "" && assigned != task.ID {
 			return fmt.Errorf("%w: task %s must be checked before continuing task %s", errOrchestraTaskChanged, task.ID, assigned)
@@ -982,7 +997,8 @@ func (m *model) revisedPlanWaits() bool {
 		return true
 	}
 	card, waiting := m.waitingBegin()
-	return waiting && card.Kind == "design"
+	open, _ := m.openCause(m.readSpec().ID, time.Time{})
+	return waiting && (card.Kind == "design" || open.Where == "study")
 }
 
 // closing is what the model gets once every check passed together: the

@@ -1046,7 +1046,7 @@ func TestRedFirstKeepsEarlierWorkAcrossPlans(t *testing.T) {
 	if revised.ID == old.ID {
 		t.Fatal("the revised plan has the same id")
 	}
-	m.carryProof(old, revised)
+	m.carryProof(old, revised, nil)
 	m.rememberFilesAtStart(ctx, revised, revised.Tasks[0])
 	if passed, out, err := m.checkTask(ctx, revised, revised.Tasks[0], "mrcode"); err != nil || !passed {
 		t.Fatalf("the work done under the earlier plan no longer counted: %v\n%s", err, out)
@@ -1085,7 +1085,7 @@ func TestAFileTakenAwayAndMadeAgainIsWork(t *testing.T) {
 				}
 			}
 			revised := spec.Parse(plan("git grep --no-index -q same made.txt"))
-			m.carryProof(old, revised)
+			m.carryProof(old, revised, nil)
 			m.carryTestsAtStart(old.ID, "1", revised.ID, "1")
 			m.rememberFilesAtStart(ctx, revised, revised.Tasks[0])
 			write()

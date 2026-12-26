@@ -112,7 +112,7 @@ func TestRecoveryRevisionKeepsOnlyUnaffectedReceipts(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := m.readSpec()
-	m.carryProof(old, now)
+	m.carryProof(old, now, nil)
 	board, err := m.evaluateSpec(t.Context(), now)
 	if err != nil || board.Built != 1 || !board.Rows[3].Passed || board.NextID != "1" {
 		t.Fatalf("the old upstream evidence reached the new chain: %s %v", board.Summary(), err)
@@ -162,7 +162,7 @@ func TestRecoveryRevisionRespectsChangedCriterionAndDependencies(t *testing.T) {
 			t.Fatal(err)
 		}
 		now := m.readSpec()
-		m.carryProof(old, now)
+		m.carryProof(old, now, nil)
 		b, err := m.evaluateSpec(t.Context(), now)
 		if err != nil || b.Rows[1].Passed {
 			t.Errorf("%s carried old proof: %s / %v", change.to, b.Summary(), err)

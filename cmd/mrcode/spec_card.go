@@ -631,6 +631,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 		}
 	}
 	_, old, _, _ := m.openPlan()
+	fallen, _ := m.fallenDesign()
 	blueprint = []byte(openTicked(string(blueprint), m.tickedWrongly(old, spec.Parse(string(blueprint)))))
 	openPlan, openTask := m.sessionPlan, ""
 	if openPlan != "" {
@@ -655,7 +656,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 	_ = os.Remove(m.beginPath("skipped"))
 	_ = os.Remove(m.beginPath("redesigned"))
 	_ = os.Remove(m.beginPath("design.kept.md"))
-	m.carryProof(old, m.readSpec())
+	m.carryProof(old, m.readSpec(), fallen)
 	m.rememberAgreedRules()
 	m.blueprintLocked = true
 	m.specCard, m.draftReady = nil, false

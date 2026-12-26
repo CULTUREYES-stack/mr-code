@@ -318,6 +318,9 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 	if board.Open != "" {
 		board.Details += "Still open: " + board.Open + "\n"
 	}
+	for _, cause := range m.causes(s.ID) {
+		board.Details += "Task " + cause.Task + " · the fault was in " + strings.TrimSpace(faultPlaces[cause.Where].named+" "+cause.Line) + ": " + ansi.Strip(sentence(cause.Shown)) + "\n"
+	}
 	return board, nil
 }
 

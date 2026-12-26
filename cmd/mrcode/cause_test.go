@@ -1,0 +1,390 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+)
+
+// failTask records a failed check of a task on files of its own.
+func failTask(t *testing.T, m *model, task spec.Task, workspace string) {
+	t.Helper()
+	code := 1
+	if err := m.recordExecution(provider.Execution{Plan: m.readSpec().ID, Task: task.ID, Command: task.Check, Status: "failed", Said: "want en, got fr", ExitCode: &code, Workspace: workspace, ProofVersion: currentProofVersion}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// causeModel is an open plan of one task that rests on D1, with its approved
+// study and design.
+func causeModel(t *testing.T) (*model, string) {
+	t.Helper()
+	m, root := workerModel(t, fullPlan("- [ ] **1** Change it\n  touches: locale.json\n  scope: D1, K1\n  check: git hash-object locale.json\n"))
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	m.project.StateDir = m.stateDir
+	m.project.ApproveCommand = approveAll
+	m.setProjectKind("service", "owner", "")
+	for name, text := range map[string]string{"study.md": sampleStudy, "design.md": serviceDesign} {
+		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return m, root
+}
+
+// tryWrite lets a model at work send one write, and reports what came back and
+// whether the file is there.
+func tryWrite(t *testing.T, m *model, root string) (string, bool) {
+	t.Helper()
+	registry, err := agent.NewToolRegistry(m.workToolset()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &scriptProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{ID: "w", Name: "write_file", Arguments: []byte(`{"path":"locale.json","content":"{}"}`)}}}},
+		{{TextDelta: "NEEDS_OWNER: which one?"}},
+	}}
+	work := agent.Agent{Provider: p, Tools: registry}
+	m.drivePlan(&work, m.readSpec())
+	turn, _ := work.RunTurn(context.Background(), nil, "go on")
+	said := ""
+	for _, message := range turn.Messages {
+		said += message.Content + "\n"
+	}
+	_, err = os.Stat(filepath.Join(root, "locale.json"))
+	_ = os.Remove(filepath.Join(root, "locale.json"))
+	return said, err == nil
+}
+
+// A check that failed twice on changed files is not simply built again: Main
+// first says where the fault is, with the design's own words in front of it.
+func TestAFailingCheckIsGivenACause(t *testing.T) {
+	m, root := causeModel(t)
+	task := m.readSpec().Tasks[0]
+	name := m.nameCauseTool()
+	failTask(t, m, task, "one")
+	failTask(t, m, task, "one")
+	if said, built := tryWrite(t, m, root); !built {
+		t.Fatalf("two failures on the same files are one: %s", said)
+	}
+	failTask(t, m, task, "two")
+	said, built := tryWrite(t, m, root)
+	if built {
+		t.Fatal("it was built again without a cause")
+	}
+	for _, want := range []string{"check failed 3 times", causeTool, "could not open 'locale.json'", "D1 is wrong if a caller keeps its own copy"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("the model is not told %q:\n%s", want, said)
+		}
+	}
+	for _, tc := range []struct{ id, fault, line, shown, want string }{
+		{"9", "code", "", "x", "no task 9"},
+		{"1", "luck", "", "x", "one of"},
+		{"1", "code", "", " ", "what showed it"},
+		{"1", "design", "D7", "x", "which line"},
+	} {
+		if got := callTool(t, name, map[string]string{"task_id": tc.id, "fault": tc.fault, "line": tc.line, "shown": tc.shown}); !got.IsError || !strings.Contains(got.Content, tc.want) {
+			t.Errorf("want %q, got %+v", tc.want, got)
+		}
+	}
+	if got := callTool(t, name, map[string]string{"task_id": "1", "fault": "code", "shown": "The default is read too late."}); got.IsError {
+		t.Fatal(got.Content)
+	}
+	if said, built := tryWrite(t, m, root); !built {
+		t.Fatalf("the code was named and the work did not go on: %s", said)
+	}
+	failTask(t, m, task, "three")
+	if _, built := tryWrite(t, m, root); !built {
+		t.Fatal("the count did not start again after the cause")
+	}
+	failTask(t, m, task, "four")
+	if _, built := tryWrite(t, m, root); built {
+		t.Fatal("two more failures asked for nothing")
+	}
+	board, err := m.evaluateSpec(t.Context(), m.readSpec())
+	if err != nil || !strings.Contains(board.Details, "the fault was in the code: The default is read too late.") {
+		t.Fatalf("/proof does not say it: %v\n%s", err, board.Details)
+	}
+}
+
+// Each fault opens its own step, holds the building, and is let go when the
+// owner answers.
+func TestAFaultOpensItsOwnStep(t *testing.T) {
+	for fault, next := range map[string]string{"check": "propose_plan", "plan": "propose_plan", "design": "propose_design", "study": "propose_study", "owner": "NEEDS_OWNER"} {
+		t.Run(fault, func(t *testing.T) {
+			m, root := causeModel(t)
+			got := callTool(t, m.nameCauseTool(), map[string]string{"task_id": "1", "fault": fault, "line": "D1", "shown": "jobs/mail.py keeps its own copy"})
+			if got.IsError || !strings.Contains(got.Content, next) {
+				t.Fatalf("%+v", got)
+			}
+			shown := ""
+			for _, b := range m.blocks {
+				shown += b.body
+			}
+			if text := shown; text != "" && !strings.Contains(text, "jobs/mail.py keeps its own copy.") {
+				t.Fatalf("the owner is not told: %s", text)
+			}
+			said, built := tryWrite(t, m, root)
+			if fault == "owner" {
+				if !built {
+					t.Fatalf("the owner's next words did not let the work go on: %s", said)
+				}
+				return
+			}
+			if built || !strings.Contains(said, next) {
+				t.Fatalf("built %t: %s", built, said)
+			}
+			if err := m.setAside(); err != nil {
+				t.Fatal(err)
+			}
+			if said, built := tryWrite(t, m, root); !built {
+				t.Fatalf("the owner kept the plan and the work is still held: %s", said)
+			}
+		})
+	}
+	m, _ := workerModel(t, fullPlan("- [ ] **1** Change it\n  touches: locale.json\n  scope: more\n  check: git hash-object locale.json\n"))
+	for _, fault := range []string{"design", "study"} {
+		if got := callTool(t, m.nameCauseTool(), map[string]string{"task_id": "1", "fault": fault, "line": "D1", "shown": "x"}); !got.IsError || !strings.Contains(got.Content, "Name the plan") {
+			t.Fatalf("a plan without a %s was sent to it: %+v", fault, got)
+		}
+	}
+}
+
+// In the work the study is corrected only when the fault is in it. Its card
+// pauses the work, and after the yes the design comes next, then the plan.
+func TestAWrongStudyIsOpenedFromTheWork(t *testing.T) {
+	m, root := causeModel(t)
+	study := m.restudyTool()
+	if got := callTool(t, study, map[string]string{"text": sampleStudy}); !got.IsError || !strings.Contains(got.Content, causeTool) {
+		t.Fatalf("a study was opened without a reason: %+v", got)
+	}
+	if err := m.keepJudged(changeSize{Size: "large", Facts: "Used by jobs/mail.py."}); err != nil {
+		t.Fatal(err)
+	}
+	if got := callTool(t, m.nameCauseTool(), map[string]string{"task_id": "1", "fault": "study", "shown": "The mail job has its own readers."}); got.IsError {
+		t.Fatal(got.Content)
+	}
+	if err := writeState(m.beginPath("study.draft.md"), []byte(sampleStudy), false); err != nil {
+		t.Fatal(err)
+	}
+	if !m.revisedPlanWaits() {
+		t.Fatal("the work goes on while the corrected study waits")
+	}
+	card, _ := m.waitingBegin()
+	m.specCard, m.draftReady = &card, true
+	m.approveBegin(false)
+	if !strings.HasPrefix(card.waits(), "The study") || m.beginText("design.kept.md") == "" {
+		t.Fatal("the design the plan was made for was not kept")
+	}
+	if said, built := tryWrite(t, m, root); built || !strings.Contains(said, "approved the corrected study. Send the corrected design") {
+		t.Fatalf("built %t: %s", built, said)
+	}
+}
+
+// A changed contract takes away the proof of what stands on it and nothing
+// else, and the card says why in the same words the board acts on.
+func TestAChangedContractDropsOnlyWhatStoodOnIt(t *testing.T) {
+	original := strings.Replace(chainBlueprint, "      needs 1\n", "      needs 1\n      takes: a list of names\n", 1) + "- [ ] **4** independent\n      needs 1\n      takes: a list of names\n      touches d.txt\n      check: git hash-object a.txt\n"
+	m, _ := specModel(t, original)
+	old := m.readSpec()
+	for _, id := range []string{"1", "2", "3", "4"} {
+		passTask(t, m, old.ID, id)
+	}
+	if err := os.WriteFile(m.blueprintPath(), []byte(strings.Replace(original, "takes: a list of names", "takes: names with their language", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := m.readSpec()
+	if now.ID == old.ID || now.Tasks[1].Takes == old.Tasks[1].Takes {
+		t.Fatal("the plan did not change")
+	}
+	changes := m.planChanges(old, now) + planDetails(old, now)
+	m.carryProof(old, now, nil)
+	board, err := m.evaluateSpec(t.Context(), now)
+	if err != nil || !board.Rows[0].Passed || board.Rows[1].Passed || board.Rows[2].Passed || !board.Rows[3].Passed {
+		t.Fatalf("%v\n%s", err, board.Details)
+	}
+	for _, want := range []string{"changed: 2", "3 (stands on 2, which takes something else from the tasks before it)", "stay finished: 1, 4", "names with their language"} {
+		if !strings.Contains(changes, want) {
+			t.Errorf("the card lacks %q: %s", want, changes)
+		}
+	}
+}
+
+// A changed decision opens the finished tasks that rest on it, also when the
+// plan's own words stay as they were; one no task names is said on the card.
+func TestAChangedDecisionOpensWhatRestedOnIt(t *testing.T) {
+	plan := fullPlan("- [ ] **1** Read it\n  touches: a.txt\n  scope: D1\n  check: git hash-object a.txt\n- [ ] **2** Beside it\n  touches: b.txt\n  scope: more\n  check: git hash-object a.txt\n")
+	m, _ := specModel(t, plan)
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	old := m.readSpec()
+	passTask(t, m, old.ID, "1")
+	passTask(t, m, old.ID, "2")
+	if err := m.keepCause(old.ID, faultCause{Task: "1", Where: "design", Line: "D1", Shown: "It is copied."}); err != nil {
+		t.Fatal(err)
+	}
+	before := serviceDesign + "\n## What was decided\n- **D2** one file. instead of: two. wrong if: it grows"
+	after := strings.Replace(strings.Replace(before, "is read at each request", "is sent to callers", 1), "one file", "two files", 1)
+	for name, text := range map[string]string{"design.kept.md": before, "design.md": after, "redesigned": old.ID} {
+		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changes := m.planChanges(old, old)
+	for _, want := range []string{"proven again: 1 (rests on D1, which changed)", "stay finished: 2", "rests on D2, which changed"} {
+		if !strings.Contains(changes, want) {
+			t.Errorf("the card lacks %q: %s", want, changes)
+		}
+	}
+	fallen, _ := m.fallenDesign()
+	m.carryProof(old, old, fallen)
+	board, err := m.evaluateSpec(t.Context(), old)
+	if err != nil || board.Rows[0].Passed || !board.Rows[1].Passed {
+		t.Fatalf("%v\n%s", err, board.Details)
+	}
+	if _, held := m.openCause(old.ID, time.Time{}); held {
+		t.Fatal("the same plan approved again is still held by the fault it answered")
+	}
+	if !strings.Contains(board.Details, "the fault was in the design D1: It is copied.") {
+		t.Fatalf("the record lost the fault:\n%s", board.Details)
+	}
+}
+
+// With nobody watching, a fault in the plan ends the run waiting for a yes, and
+// nothing is built past it.
+func TestAnUnwatchedRunStopsAtTheFault(t *testing.T) {
+	m, root := causeModel(t)
+	m.headless = true
+	registry, err := agent.NewToolRegistry(m.workToolset()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named, _ := json.Marshal(map[string]string{"task_id": "1", "fault": "plan", "shown": "The file is made elsewhere."})
+	p := &scriptProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{ID: "n", Name: causeTool, Arguments: named}}}},
+		{{ToolCalls: []provider.ToolCall{{ID: "w", Name: "write_file", Arguments: []byte(`{"path":"locale.json","content":"{}"}`)}}}},
+		{{TextDelta: "NEEDS_OWNER: the plan is wrong."}},
+	}}
+	work := agent.Agent{Provider: p, Tools: registry}
+	m.drivePlan(&work, m.readSpec())
+	if _, err := work.RunTurn(context.Background(), nil, "go on"); err != nil && !errors.Is(err, errRevisedPlan) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "locale.json")); err == nil {
+		t.Fatal("it was built past the fault")
+	}
+}
+
+// The program itself: two failed attempts, then a third is refused until the
+// fault is named; the corrected design waits for the owner and the run ends.
+// A model that names the fault and sends nothing does not run for ever.
+func TestAnUnwatchedRunNamesTheFault(t *testing.T) {
+	redone := strings.Replace(serviceDesign, "is read at each request, as api/users.py does", "is sent to every caller", 1)
+	for name, c := range map[string]struct {
+		sends bool
+		code  int
+		said  string
+	}{"sent": {true, 4, "a corrected design waits for your approval"}, "never sent": {false, 1, ""}} {
+		t.Run(name, func(t *testing.T) {
+			ownSettings(t)
+			m, root := projectWithPlan(t, "- [ ] **1** Answer in their language\n  touches: page\n  scope: D1\n  check: git grep --no-index -q en page\n")
+			m.setProjectKind("service", "owner", "")
+			for file, text := range map[string]string{"study.md": sampleStudy, "design.md": serviceDesign} {
+				if err := writeState(m.beginPath(file), []byte(text), false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			refused, step := false, 0
+			server := localModel(t, func(n int, body string) []frame {
+				refused = refused || strings.Contains(body, "Tool error: Task 1's check failed")
+				if n > 60 {
+					t.Error("it runs on and on")
+				}
+				step++
+				switch step {
+				case 1:
+					return callsTool("s", "start_work", frame{})
+				case 2:
+					return callsTool("w", "write_file", frame{"path": "page", "content": "fr one"})
+				case 4:
+					return callsTool("w2", "write_file", frame{"path": "page", "content": "fr two"})
+				case 6:
+					return callsTool("w3", "write_file", frame{"path": "page", "content": "fr three"})
+				case 7:
+					return callsTool("n", causeTool, frame{"task_id": "1", "fault": "design", "line": "D1", "shown": "jobs/mail.py keeps its own copy."})
+				case 8:
+					if c.sends {
+						return callsTool("d", "propose_design", frame{"text": redone, "why": "D1: jobs/mail.py keeps its own copy."})
+					}
+				}
+				return saysText("Done.")
+			})
+			m.baseURL, m.modelName = server, "local"
+			if err := m.saveProvider(); err != nil {
+				t.Fatal(err)
+			}
+			out := runProgram(t, root, server, nil, "--trusted", "-c", "run", "go on")
+			page, _ := os.ReadFile(filepath.Join(root, "page"))
+			if out.code != c.code || out.timedOut || !strings.Contains(out.stderr, c.said) || !refused || string(page) != "fr two" {
+				t.Fatalf("refused %t, page %q: %+v", refused, page, out)
+			}
+			if !strings.Contains(out.stdout+out.stderr, "the fault is in the design, D1: jobs/mail.py keeps its own copy.") {
+				t.Errorf("the owner is not told: %+v", out)
+			}
+		})
+	}
+}
+
+// Naming a line of the design tells the owner which finished tasks it does not
+// touch, shows only the decisions the task rests on, and holds the corrected
+// design to that line.
+func TestAFaultReachesOnlyWhatRestsOnIt(t *testing.T) {
+	plan := carry(fullPlan("- [ ] **1** Keep the choice\n  touches: a.txt\n  scope: the first\n  check: git hash-object a.txt\n- [ ] **2** Beside it\n  touches: b.txt\n  scope: D1\n  check: git hash-object a.txt\n- [ ] **3** On its own\n  touches: c.txt\n  scope: more\n  check: git hash-object a.txt\n"), "K1")
+	m, _ := specModel(t, plan)
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	m.project.StateDir = m.stateDir
+	m.setProjectKind("service", "owner", "")
+	design := strings.Replace(serviceDesign, "\n## How you will", "\n- **D2** one file. instead of: two. wrong if: it grows\n## How you will", 1)
+	for name, text := range map[string]string{"study.md": sampleStudy, "design.md": design} {
+		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"1", "2", "3"} {
+		passTask(t, m, m.readSpec().ID, id)
+	}
+	if mine, all := m.wrongIfs("2"), m.wrongIfs("3"); len(mine) != 1 || !strings.HasPrefix(mine[0], "D1 ") || len(all) != 2 {
+		t.Fatalf("task 2 rests on D1, task 3 names none: %q, %q", mine, all)
+	}
+	for line, stay := range map[string]string{"K1": "Not touched by it: 2, 3.", "D1": "Not touched by it: 1, 3."} {
+		at := "1"
+		if line == "D1" {
+			at = "2"
+		}
+		if said := m.staysAfter(t.Context(), m.readSpec(), faultCause{Task: at, Where: "design", Line: line}); !strings.Contains(said, stay) {
+			t.Errorf("%s: %q", line, said)
+		}
+	}
+	// The line reaches a finished task the failed one does not stand on.
+	if said := m.staysAfter(t.Context(), m.readSpec(), faultCause{Task: "3", Where: "design", Line: "K1"}); !strings.Contains(said, "Not touched by it: 2.") {
+		t.Errorf("what proves K1 is called untouched: %q", said)
+	}
+	if got := callTool(t, m.nameCauseTool(), map[string]string{"task_id": "1", "fault": "design", "line": "D2", "shown": "It grew."}); got.IsError {
+		t.Fatal(got.Content)
+	}
+	if got := callTool(t, m.restudyTool(), map[string]string{"text": sampleStudy}); !got.IsError || !strings.Contains(got.Content, causeTool) {
+		t.Fatalf("the study was opened for a fault in the design: %+v", got)
+	}
+	other := strings.Replace(design, "is read at each request", "is sent to every caller", 1)
+	if err := m.redesignFault(other, "D1: it is copied."); err == nil || !strings.Contains(err.Error(), "D2") {
+		t.Fatalf("a design that leaves the named line as it was is taken: %v", err)
+	}
+}

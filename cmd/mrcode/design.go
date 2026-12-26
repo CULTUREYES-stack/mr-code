@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 )
@@ -312,7 +313,11 @@ func (m *model) redesignFault(text, why string) error {
 	}
 	_, was := designLines(old)
 	_, now := designLines(text)
-	for _, name := range regexp.MustCompile(`\bD\d+\b`).FindAllString(why, -1) {
+	names := regexp.MustCompile(`\bD\d+\b`).FindAllString(why, -1)
+	if open, found := m.openCause(m.readSpec().ID, time.Time{}); found && open.Line != "" {
+		names = append(names, open.Line)
+	}
+	for _, name := range names {
 		if was[name] == "" {
 			return fmt.Errorf("the approved design has no %s", name)
 		}

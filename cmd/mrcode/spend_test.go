@@ -305,12 +305,12 @@ func TestAPlansSpendGoesOnThroughARevision(t *testing.T) {
 	first := spec.Parse("- [ ] **1** first\n  touches a.txt\n  scope: simple\n  check: git hash-object a.txt\n")
 	second := spec.Parse("- [ ] **1** first\n  touches a.txt\n  scope: simpler\n  check: git hash-object a.txt\n")
 	addSpend(m.planSpendPath(first.ID), 3)
-	m.carryProof(first, second)
+	m.carryProof(first, second, nil)
 	if got := readSpend(m.planSpendPath(second.ID)); got != 3 {
 		t.Fatalf("the revised plan starts from %v", got)
 	}
 	addSpend(m.planSpendPath(second.ID), 1)
-	m.carryProof(second, first)
+	m.carryProof(second, first, nil)
 	if got := readSpend(m.planSpendPath(first.ID)); got != 4 {
 		t.Fatalf("back on the first plan it counts %v", got)
 	}
