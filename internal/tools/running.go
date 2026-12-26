@@ -157,7 +157,7 @@ func (p *Project) SeeRunning(ctx context.Context, command string, asks []Ask) (S
 			case <-time.After(300 * time.Millisecond):
 			}
 		}
-		seen.Facts = append(seen.Facts, p.Hide(ask.Address+" answered "+said))
+		seen.Facts = append(seen.Facts, ask.Address+" answered "+said)
 		if !ok {
 			seen.Why = fmt.Sprintf("While it ran, %s did not answer with %q.", ask.Address, ask.Says)
 			break

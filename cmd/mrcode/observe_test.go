@@ -1,9 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,6 +64,7 @@ func TestWorkIsMeasuredBesideItsCheck(t *testing.T) {
 		"not faster":          {old, "#now\necho sum 100.0\necho time load: 690 ms\necho time adding: 10 ms\nsleep 0.7\n", "exactly, 40% faster", false, "unverified", "Most of it is in load (690 ms). Look there first"},
 		"it fails":            {old, "#now\necho no input; exit 4\n", "exactly", false, "unverified", "does not run on the finished work. It said: "},
 		"nothing before":      {"exit 1\n", "#now\necho sum 100.0\n", "exactly", false, unprovenStatus, "name a reference"},
+		"too much to compare": {old, "#now\nyes 'sum 100.0' | head -c 9000000\n", "within 0.5%", false, "unverified", "more than can be compared whole"},
 		"nothing printed":     {"true\n", "#now\n", "exactly", false, unprovenStatus, "no output"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -121,10 +125,12 @@ func TestWorkThatCannotBeComparedIsNotProven(t *testing.T) {
 func TestAClaimOnTheGPUIsSeenOrUnproven(t *testing.T) {
 	needsShell(t)
 	path := os.Getenv("PATH")
-	for card, want := range map[string]string{"": "No graphics card", "0 0": "was not seen working", "87 40": ""} {
+	for card, want := range map[string]string{"": "No graphics card", "?": "No graphics card", "0 0": "was not seen working", "87 40": ""} {
 		bin := t.TempDir()
 		script := "#!/bin/sh\nexit 9\n"
-		if card != "" {
+		if card == "?" {
+			script = "#!/bin/sh\necho 'another table'; echo '1 2 3 4 5 6'\n"
+		} else if card != "" {
 			script = "#!/bin/sh\necho '# gpu pid type sm mem command'\nfor p in $(pgrep -f 'sleep 1.713'); do echo \"0 $p C " + card + " python\"; done\n"
 		}
 		if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte(script), 0o755); err != nil {
@@ -314,5 +320,64 @@ func TestAPlanForSpeedIsNotSavedUnmeasured(t *testing.T) {
 	}
 	if got := send("  measure: cat a.txt\n  result: exactly, 10% faster\n"); !strings.Contains(got, "saved with") {
 		t.Fatal(got)
+	}
+}
+
+// A service is started, asked and stopped as part of its task's proof, and
+// what could not be seen is told apart from what is wrong.
+func TestAServiceIsSeenAsPartOfItsProof(t *testing.T) {
+	needsShell(t)
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("uses python3")
+	}
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("all is well")) }))
+	defer busy.Close()
+	key := "sk-" + strings.Repeat("a1", 12)
+	for name, c := range map[string]struct {
+		page, before, at, status, said string
+	}{
+		"answers":            {"all is well " + key, "", "", "passed", "answered 200: all is well"},
+		"answers wrong":      {"all is lost " + key, "", "", "unverified", "did not answer with"},
+		"something is there": {"all is well", "", busy.Listener.Addr().String(), unprovenStatus, "Something else already answers"},
+		"it changes files":   {"all is well", "date > made.txt; ", "", "unverified", "changed the project's own files"},
+		"it ends":            {"all is well", "exit 3; ", "", "unverified", "did not stay up"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			at := cmp.Or(c.at, openPort(t))
+			host, port, _ := net.SplitHostPort(at)
+			m, root := workerModel(t, "- [ ] **1** Serve\n  touches: page\n  scope: it answers\n  check: grep -q all page\n  runs: "+c.before+"python3 -m http.server --bind "+host+" "+port+"\n  answers: http://"+at+"/page all is well\n")
+			m.project.ApproveCommand = approveAll
+			if err := os.WriteFile(filepath.Join(root, "page"), []byte(c.page), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var said []string
+			m.notify = func(text string) { said = append(said, text) }
+			plan := m.readSpec()
+			passed, out, err := m.checkTask(context.Background(), plan, plan.Tasks[0], "mrcode")
+			run, _, _ := m.lastCheck(plan.ID, "1")
+			if err != nil || passed != (c.status == "passed") || run.Status != c.status || !strings.Contains(out, c.said) {
+				t.Fatalf("passed %t as %q, %v\n%s", passed, run.Status, err, out)
+			}
+			kept, _ := os.ReadFile(m.sightingPath(plan.ID, "1"))
+			if all := out + string(kept) + run.Said + strings.Join(said, "\n"); strings.Contains(all, key) {
+				t.Errorf("a key is shown or kept: %s", all)
+			}
+			if c.at == "" {
+				if conn, err := net.Dial("tcp", at); err == nil {
+					conn.Close()
+					t.Error("it still runs")
+				}
+			}
+		})
+	}
+	// A plan approved without these lines goes on as it was.
+	m, _ := workerModel(t, oneNote)
+	m.setProjectKind("service", "owner", "")
+	m.project.ApproveCommand = approveAll
+	if err := os.WriteFile(filepath.Join(m.root, "a.txt"), []byte("corrected\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if passed, out, err := m.checkTask(context.Background(), m.readSpec(), m.readSpec().Tasks[0], "mrcode"); err != nil || !passed {
+		t.Errorf("an open plan is held: %s %v", out, err)
 	}
 }

@@ -102,6 +102,11 @@ func (m *model) observe(ctx context.Context, plan spec.Spec, task spec.Task) (si
 	if now.Why == "" && (now.Workspace == "" || m.project.Workspace(ctx) != now.Workspace) {
 		now.Why = "Running it changed the project's own files, so what was seen is not of these files. Make it write only to ignored or temporary folders."
 	}
+	// What it answered and printed is kept, shown and sent on: keys go by name.
+	now.Why = m.project.Hide(now.Why)
+	for i, fact := range now.Facts {
+		now.Facts[i] = m.project.Hide(fact)
+	}
 	data, err := json.Marshal(now)
 	if err == nil {
 		err = writeState(m.sightingPath(plan.ID, task.ID), data, false)
@@ -110,7 +115,7 @@ func (m *model) observe(ctx context.Context, plan spec.Spec, task spec.Task) (si
 		m.say("Task " + task.ID + ": " + fact)
 	}
 	if why, _, _ := strings.Cut(now.Why, "\n"); why != "" {
-		m.say("Task " + task.ID + ": " + m.project.Hide(why))
+		m.say("Task " + task.ID + ": " + why)
 	}
 	return now, err
 }

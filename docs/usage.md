@@ -391,7 +391,7 @@ Two windows on one project can work at once without changing the same files: `/w
 
 ## A check that looks stuck
 
-Mr. Code waits for his own checks as long as they work: printing, using the processor, or using an NVIDIA graphics card. When one has done none of these for `stuck_check_minutes` (3 at first; 0 = never tell), you are told once. The message says when he could not see the graphics card: another maker's card, or a job inside a container. It keeps running; Esc stops it. A check inside a container is judged by its output alone.
+Esc stops a running check, and stops its program too; a check you stopped is no result and no try. Otherwise Mr. Code waits for his own checks as long as they work: printing, using the processor, or using an NVIDIA graphics card. When one has done none of these for `stuck_check_minutes` (3 at first; 0 = never tell), you are told once. The message says when he could not see the graphics card: another maker's card, or a job inside a container. It keeps running; Esc stops it. A check inside a container is judged by its output alone.
 
 ## Updates during work
 
