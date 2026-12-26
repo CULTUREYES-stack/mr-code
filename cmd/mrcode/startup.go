@@ -165,6 +165,9 @@ func run(args []string) error {
 		return fmt.Errorf("usage: mrcode %s \"task\"", headless)
 	}
 	moveToHome()
+	if err := putOwnSkills(); err != nil {
+		fmt.Fprintln(os.Stderr, "Mr. Code's own skills could not be written:", err)
+	}
 	if !doctor && execTask == "" && (!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd()))) {
 		return errors.New("mrcode needs an interactive terminal; run it directly in your terminal, or use --exec=\"task\" for headless mode")
 	}

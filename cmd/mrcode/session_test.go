@@ -468,9 +468,21 @@ func TestResumeListRemovesAChatAfterAsking(t *testing.T) {
 // tools, without downloading them.
 func TestHeKnowsWhereToLook(t *testing.T) {
 	m := testModel()
-	about := m.aboutMrCode()
+	useHome(t.Setenv, t.TempDir())
+	if err := putOwnSkills(); err != nil {
+		t.Fatal(err)
+	}
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	if !strings.Contains(m.aboutMrCode(), "where-to-look.md") {
+		t.Error("he is not told where the lists are")
+	}
+	found, _ := m.skillTool().Call(context.Background(), json.RawMessage(`{"search":"a free public API for weather"}`))
+	page, err := m.skillTool().Call(context.Background(), json.RawMessage(`{"name":"about-mr-code","file":"where-to-look.md"}`))
+	if err != nil || !strings.Contains(found.Content, "where-to-look.md") {
+		t.Errorf("a search does not lead there: %v\n%s", err, found.Content)
+	}
 	for _, want := range []string{"github.com/public-apis/public-apis", "github.com/punkpeye/awesome-mcp-servers", "Nothing is downloaded"} {
-		if !strings.Contains(about, want) {
+		if !strings.Contains(page.Content, want) {
 			t.Errorf("missing %q", want)
 		}
 	}

@@ -486,11 +486,15 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		// one end line comes when all are done.
 		runCoder := func(ctx context.Context, task spec.Task, instructions, coderID, brief, prefix string, batch bool) lane {
 			gate := gateOf(task.ID)
+			screens := ""
+			if visualKind(m.projectKind()) {
+				screens = "\n- Screens are built the way the skill " + appDesign + " and the owner's own design skills say (the owner's win), within the approved design."
+			}
 			coder := agent.Agent{Effort: m.effortOf("Coder", coderID, work.Drive), Provider: m.memberProvider(coderID, work.Provider), Model: coderID, Tools: coderRegistry, Connected: role.Connected, ContextBytes: m.orchestraBudget(coderID), SessionID: work.SessionID, Lock: role.Lock,
 				// The same steps as Main's tools: the plan's own check runs as
 				// approved with the plan, and a large result is saved, not sent.
 				Spill: role.Spill,
-				Instructions: role.Instructions + "\n\nYou are the Coder" +
+				Instructions: m.asRole(role.Instructions, "- You are Mr. Code's Coder. Main leads and talks with the owner; you build the one task Main hands you."+screens, coderRegistry, "and those of the connected servers (mcp_…)") + "\n\nYou are the Coder" +
 					"\n- Apply Main's instructions only within the current task. Use file tools for changes." +
 					"\n- Begin your final reply with READY: when Main can run the acceptance check, or NEEDS_MAIN: followed by a specific obstacle, a file you need opened or a question for the owner: Main decides, and asks the owner when it must." +
 					"\n- Main runs the locked check." + m.coderServers() + m.coderMethod(coderID)}
@@ -1271,9 +1275,11 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 	team := agent.Team{MustOpen: mustOpen, Validate: lacks, OnJudgeEvent: func(event agent.JudgeEvent) {
 		emitRole(label, event.Model, event.Kind, event.Text)
 	}}
+	reads := withoutTools(m.reviewTools, "ask_owner", "ask_secret", "shell_output")
 	for i, id := range ids {
-		advisor := &agent.Agent{Effort: m.effortOf("Advisor", id, main.Drive), Provider: m.memberProvider(id, main.Provider), Model: id, Tools: withoutTools(m.reviewTools, "ask_owner", "ask_secret", "shell_output"), ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID, Lock: main.Lock,
-			Instructions: main.Instructions + "\n\nYou are a read-only advisor to Main (" + label + "), not Main" +
+		advisor := &agent.Agent{Effort: m.effortOf("Advisor", id, main.Drive), Provider: m.memberProvider(id, main.Provider), Model: id, Tools: reads, ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID, Lock: main.Lock,
+			Instructions: m.asRole(main.Instructions, "- You advise Mr. Code's Main ("+label+"). You read and judge; you change nothing and run no command."+
+				"\n- What you would want run or tried, write in your answer.", reads) + "\n\nYou are a read-only advisor to Main (" + label + "), not Main" +
 				"\n- Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts." +
 				"\n- Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed." +
 				"\n- When you would change nothing, say so in one sentence and name the biggest risk left."}

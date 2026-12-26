@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -27,10 +30,12 @@ type skillLocation struct {
 	plugin string
 	// foreign is one read where another agent keeps it.
 	foreign bool
+	// changed is when its SKILL.md was last written, where that is known.
+	changed time.Time
 }
 
-// findSkills lists Mr. Code's skills, by name: his own folders
-// (~/.mrcode/skills, the project's .mrcode/skills), the shared .agents/skills
+// findSkills lists Mr. Code's skills, by name: the project's, the owner's
+// (~/.mrcode/skills), those that ship with him, the shared .agents/skills
 // that agents read in common, a root skills.md, his plugins', and last those
 // other agents keep, read where they are.
 // The caller closes the returned roots with done.
@@ -69,7 +74,7 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 	if home, err := os.UserHomeDir(); err == nil {
 		if device, err := os.OpenRoot(home); err == nil {
 			roots = append(roots, device)
-			catalogs = append(catalogs, catalog{device, ".mrcode/skills", "device"}, catalog{device, ".agents/skills", "device .agents (shared by agents)"})
+			catalogs = append(catalogs, catalog{device, ".mrcode/skills", "device"}, catalog{device, ".mrcode/skills/" + ownFolder, ownSource}, catalog{device, ".agents/skills", "device .agents (shared by agents)"})
 		}
 	}
 	// Installed plugins' skills, after the project's and this computer's own.
@@ -117,7 +122,7 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 			}
 			path := filepath.Join(source.path, name, "SKILL.md")
 			if file, err := source.root.Stat(path); err == nil && file.Mode().IsRegular() {
-				paths[name] = skillLocation{root: source.root, path: path, source: source.source, plugin: pluginRoot[source.root]}
+				paths[name] = skillLocation{root: source.root, path: path, source: source.source, plugin: pluginRoot[source.root], changed: file.ModTime()}
 			}
 		}
 	}
@@ -187,15 +192,41 @@ func ownWords(body, dir string) string {
 
 var blockMark = regexp.MustCompile(`^[>|][-+0-9]*$`)
 
-// skillDescription is the description line of a SKILL.md front matter.
-func skillDescription(location skillLocation) string {
-	body, err := projectText(location.root, []string{location.path}, false)
+// skillAboutKept keeps what was read of each SKILL.md until it changes: there
+// are thousands, and the list is made every turn.
+var skillAboutKept sync.Map
+
+type aboutKept struct {
+	changed time.Time
+	text    string
+}
+
+// skillAbout is the description in a SKILL.md's front matter.
+func skillAbout(location skillLocation) string {
+	path, changed := filepath.Join(location.root.Name(), location.path), location.changed
+	if changed.IsZero() {
+		if info, err := location.root.Stat(location.path); err == nil {
+			changed = info.ModTime()
+		}
+	}
+	if kept, ok := skillAboutKept.Load(path); ok && kept.(aboutKept).changed.Equal(changed) {
+		return kept.(aboutKept).text
+	}
+	file, err := location.root.Open(location.path)
 	if err != nil {
 		return ""
 	}
-	if len(body) > 4096 {
-		body = body[:4096]
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 8<<10))
+	if err != nil {
+		return ""
 	}
+	text := clipRunes(descriptionIn(string(data)), 1024)
+	skillAboutKept.Store(path, aboutKept{changed, text})
+	return text
+}
+
+func descriptionIn(body string) string {
 	lines := strings.Split(body, "\n")
 	for i, line := range lines {
 		value, ok := strings.CutPrefix(strings.TrimSpace(line), "description:")
@@ -214,10 +245,13 @@ func skillDescription(location skillLocation) string {
 			}
 			value = strings.Join(words, " ")
 		}
-		return clipRunes(strings.Trim(value, "\"'"), 300)
+		return strings.Trim(value, "\"'")
 	}
 	return ""
 }
+
+// mostFitting is how many skills are listed for what the project is made of.
+const mostFitting = 8
 
 // skillCatalog tells the model which skills exist, so it can load the one a
 // task calls for, as other agents do. A project's own skills count only once
@@ -228,53 +262,56 @@ func (m *model) skillCatalog() string {
 	if err != nil || len(paths) == 0 {
 		return ""
 	}
-	// Skills are listed one line each, the project's first, then this
-	// computer's, then the plugins', up to skills_kb. The rest are named by
-	// where they come from, with how many each, and use_skill search finds
-	// them: thousands of skills never fill the model's context.
+	// One line each: his own, the project's and the owner's, then those named
+	// after what the project is made of, up to skills_kb. The rest are counted by
+	// where they come from, and use_skill search finds them. A list that
+	// fits is given whole.
+	var fits []string
+	const others = 4
+	rank := func(name string) int {
+		l := paths[name]
+		switch {
+		case l.source == ownSource:
+			return 0
+		case strings.HasPrefix(l.source, "project") && !l.foreign:
+			return 1
+		case l.source == "device":
+			return 2
+		case slices.Contains(fits, name):
+			return 3
+		}
+		return others
+	}
 	var names []string
+	whole := 0
+	line := func(name string) string { return "- " + name + ": " + clipRunes(skillAbout(paths[name]), 200) }
 	for name, location := range paths {
 		if strings.HasPrefix(location.source, "project") && !m.projectTrusted {
 			continue
 		}
 		names = append(names, name)
+		whole += len(line(name)) + 1
 	}
-	rank := func(l skillLocation) int {
-		switch {
-		case strings.HasPrefix(l.source, "project"):
-			return 0
-		case l.foreign:
-			return 3
-		case l.plugin == "":
-			return 1
-		}
-		return 2
-	}
-	sort.Slice(names, func(i, j int) bool {
-		a, b := paths[names[i]], paths[names[j]]
-		if rank(a) != rank(b) {
-			return rank(a) < rank(b)
-		}
-		return names[i] < names[j]
+	fits = fitting(names, m.madeOf(), mostFitting)
+	slices.SortFunc(names, func(a, b string) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), strings.Compare(a, b))
 	})
+	all := skillsKB <= 0 || whole <= skillsKB<<10
 	var lines []string
 	rest, size, total := map[string]int{}, 0, 0
 	for _, name := range names {
-		line := "- " + name
-		if d := skillDescription(paths[name]); d != "" {
-			line += ": " + d
-		}
-		if skillsKB > 0 && size+len(line) > skillsKB<<10 {
-			from := paths[name].source
+		text := strings.TrimSuffix(line(name), ": ")
+		if !all && (rank(name) == others || size+len(text) > skillsKB<<10) {
+			from := strings.TrimPrefix(paths[name].source, "device ")
 			if paths[name].plugin != "" {
-				from = "plugin " + pluginLabel(from)
+				from = "your plugins"
 			}
 			rest[from]++
 			total++
 			continue
 		}
-		size += len(line) + 1
-		lines = append(lines, line)
+		size += len(text) + 1
+		lines = append(lines, text)
 	}
 	if total > 0 {
 		var labels []string
@@ -282,12 +319,12 @@ func (m *model) skillCatalog() string {
 			labels = append(labels, fmt.Sprintf("%s (%d)", from, n))
 		}
 		sort.Strings(labels)
-		lines = append(lines, fmt.Sprintf("\n%d more skills, by where they come from: %s.\nFind one with use_skill {\"search\": \"what the task needs\"}: it lists the matching skills and what each does; then load one by name.", total, strings.Join(labels, ", ")))
+		lines = append(lines, fmt.Sprintf("\n%d more, from %s.\nBefore work that needs know-how, find what fits with use_skill {\"search\": \"what the work needs, in English\"}, then load one by name.", total, strings.Join(labels, ", ")))
 	}
 	if len(lines) == 0 {
 		return ""
 	}
-	return "Skills on this computer. When a task matches one, load it with use_skill and follow it.\n" + strings.Join(lines, "\n")
+	return "Your skills. When a task matches one, load it with use_skill and follow it.\n" + strings.Join(lines, "\n")
 }
 
 // pluginLabel is the plugin's name in a source like "plugin pdf@market".
@@ -295,99 +332,6 @@ func pluginLabel(source string) string {
 	name := strings.TrimPrefix(source, "plugin ")
 	name, _, _ = strings.Cut(name, "@")
 	return name
-}
-
-// matchWords counts how many words of a search begin a word of the text.
-func matchWords(words []*regexp.Regexp, text string) int {
-	n := 0
-	for _, word := range words {
-		if word.MatchString(text) {
-			n++
-		}
-	}
-	return n
-}
-
-func searchWords(query string) (words []*regexp.Regexp) {
-	for _, word := range strings.Fields(query) {
-		if len(word) > 3 {
-			word = strings.TrimSuffix(word, "s")
-		}
-		words = append(words, regexp.MustCompile(`(?i)(^|[^\pL\pN])`+regexp.QuoteMeta(word)))
-	}
-	return words
-}
-
-type foundThing struct {
-	line  string
-	score int
-}
-
-// bestFirst keeps what matches at least half as well as the best does.
-func bestFirst(found []foundThing) []string {
-	slices.SortFunc(found, func(a, b foundThing) int {
-		return cmp.Or(cmp.Compare(b.score, a.score), strings.Compare(a.line, b.line))
-	})
-	var lines []string
-	for _, f := range found {
-		if 2*f.score < found[0].score {
-			break
-		}
-		lines = append(lines, f.line)
-	}
-	return lines
-}
-
-// searchSkills lists the skills whose name, description or plugin hold the
-// words of the query, those with most of them first.
-func searchSkills(paths map[string]skillLocation, query string, trusted bool) []string {
-	words := searchWords(query)
-	var found []foundThing
-	for name, location := range paths {
-		if strings.HasPrefix(location.source, "project") && !trusted {
-			continue
-		}
-		description := skillDescription(location)
-		// A name says what a skill is for: a word in it counts twice.
-		if n := matchWords(words, name) + matchWords(words, name+" "+description+" "+location.source); n > 0 {
-			found = append(found, foundThing{"- " + name + " (" + location.source + "): " + description, n})
-		}
-	}
-	return bestFirst(found)
-}
-
-// searchTools lists the connected servers' tools and the owner's commands
-// that hold the words of the query.
-func (m *model) searchTools(query string) []string {
-	words := searchWords(query)
-	var found []foundThing
-	add := func(line, text string) {
-		if n := matchWords(words, text); n > 0 {
-			found = append(found, foundThing{line, n})
-		}
-	}
-	for _, tool := range m.connectedTools() {
-		spec := tool.Spec()
-		about := oneLine(spec.Description)
-		add("- "+spec.Name+" (connected tool, yours to call): "+clipRunes(about, 160), strings.ReplaceAll(spec.Name, "_", " ")+" "+about)
-	}
-	for _, c := range slashCommands {
-		add("- /"+c.Name+" (the owner types it): "+c.Description, c.Name+" "+c.Description)
-	}
-	return bestFirst(found)
-}
-
-// searchOthers names the MCP servers that fit in other agents' settings: they
-// carry keys, so they are not Mr. Code's until the owner brings one in.
-func (m *model) searchOthers(query string) []string {
-	words := searchWords(query)
-	var found []foundThing
-	for name, server := range discoverMCPHere(m) {
-		if n := matchWords(words, name); n > 0 && server.foreign && (!server.inProject || m.projectTrusted) {
-			found = append(found, foundThing{"- " + name + " (MCP server, " + agentOf(server.source) + ")", n})
-		}
-	}
-	return bestFirst(found)
 }
 
 func (m *model) skills(parts []string) (string, error) {
@@ -460,7 +404,7 @@ func (m *model) skills(parts []string) (string, error) {
 // skillTool lets the model load a skill from the list it was given.
 func (m *model) skillTool() agent.Tool {
 	return agent.ToolFunc{
-		ToolSpec: provider.ToolSpec{Name: "use_skill", Description: "Load a skill by its name from the skills list, and follow it for the task at hand.\n- A skill may name other files in its folder (scripts, references); read one with file, a path relative to the skill's folder.\n- To find what you have for a job (skills, connected tools, commands), send search instead of name.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}, "file": map[string]any{"type": "string", "description": "Optional: a file in the skill's folder, such as reference.md or scripts/run.py"}, "search": map[string]any{"type": "string", "description": "Words for what the task needs; the best matches come first"}}}},
+		ToolSpec: provider.ToolSpec{Name: "use_skill", Description: "Load a skill by its name from the skills list, and follow it for the task at hand.\n- A skill may name other files in its folder (scripts, references); read one with file, a path relative to the skill's folder.\n- To find what you have for a job (skills, tools, servers, commands, your own guide), send search instead of name.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}, "file": map[string]any{"type": "string", "description": "Optional: a file in the skill's folder, such as reference.md or scripts/run.py"}, "search": map[string]any{"type": "string", "description": "What the task needs, in English words; the best matches come first"}}}},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
 			var a struct{ Name, File, Search string }
 			if json.Unmarshal(args, &a) != nil || (a.Name == "" && a.Search == "") {
@@ -472,25 +416,11 @@ func (m *model) skillTool() agent.Tool {
 				return agent.ToolResult{}, err
 			}
 			if a.Name == "" {
-				const most = 25
-				var said []string
-				list := func(title string, found []string) {
-					if len(found) == 0 {
-						return
-					}
-					if len(found) > most {
-						title += fmt.Sprintf(" (the best %d of %d; more words narrow it)", most, len(found))
-						found = found[:most]
-					}
-					said = append(said, title+":\n"+strings.Join(found, "\n"))
+				found := rankThings(m.ownThings(paths), a.Search)
+				if len(found) == 0 {
+					return agent.ToolResult{Content: "Nothing you have matches " + a.Search + ". Try other English words for the same thing, or mcp_servers list for a server to connect."}, nil
 				}
-				list("Connected tools and commands", m.searchTools(a.Search))
-				list("Skills, to load with use_skill {\"name\": ...}", searchSkills(paths, a.Search, m.projectTrusted))
-				list("MCP servers in other agents' settings, not yours yet: the owner brings one in from /mcp, Bring in from other agents. Tell them when one fits", m.searchOthers(a.Search))
-				if len(said) == 0 {
-					return agent.ToolResult{Content: "Nothing you have matches " + a.Search + ". Try other words, or mcp_servers list for a server to connect."}, nil
-				}
-				return agent.ToolResult{Content: strings.Join(said, "\n\n")}, nil
+				return agent.ToolResult{Content: foundText(found, 8)}, nil
 			}
 			location, ok := paths[a.Name]
 			if !ok || (strings.HasPrefix(location.source, "project") && !m.projectTrusted) {

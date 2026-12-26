@@ -60,7 +60,7 @@ func TestAServersOwnWordsReachMainAndTheCoder(t *testing.T) {
 	m.coderModel = "coder"
 	seen := ""
 	main := 0
-	work := agent.Agent{Model: "main", Tools: projectTools, Connected: m.connectedTools, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+	work := agent.Agent{Model: "main", Instructions: m.aboutMrCode(), Tools: projectTools, Connected: m.connectedTools, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
 		if r.Model == "coder" {
 			seen = requestText(r)
 			return sayStep("NEEDS_MAIN: nothing")
@@ -82,6 +82,12 @@ func TestAServersOwnWordsReachMainAndTheCoder(t *testing.T) {
 	_, _ = m.runOrchestra(tools.FromConversation(context.Background(), ""), &work, nil, "Go on.", nil)
 	if !strings.Contains(seen, words) {
 		t.Fatalf("the Coder is not told:\n%.600s", seen)
+	}
+	// The Coder is told of itself, with the tools it really has, not of Main.
+	_, self, _ := strings.Cut(seen, "About yourself\n")
+	self, _, _ = strings.Cut(self, "\n\n")
+	if !strings.Contains(self, "You are Mr. Code's Coder") || !strings.Contains(self, "read_file") || strings.Contains(self, "delegate_task") || strings.Contains(seen, "What the owner can type") {
+		t.Fatalf("the Coder is told it is Main:\n%s", self)
 	}
 	if !strings.Contains(seen, "reads_it.py (by name)") {
 		t.Fatal("the Coder is not told who else uses the file")

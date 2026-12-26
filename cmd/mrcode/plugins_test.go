@@ -171,7 +171,7 @@ func TestInstallAllTakesEveryPluginAndOnlyItsFolder(t *testing.T) {
 	}
 }
 
-// The skills list stays within skills_kb: past it, skills are named by where
+// The skills list stays within skills_kb: past it, skills are counted by where
 // they come from, and use_skill search finds them by what they do.
 func TestPluginSkillsAreNamedByPluginAndSearchable(t *testing.T) {
 	market := gitRepo(t, map[string]string{
@@ -182,6 +182,7 @@ func TestPluginSkillsAreNamedByPluginAndSearchable(t *testing.T) {
 		"plugins/office/skills/zz2/SKILL.md":  "---\nname: zz2\ndescription: " + strings.Repeat("long ", 80) + "\n---\nx",
 		"plugins/office/skills/zz3/SKILL.md":  "---\nname: zz3\ndescription: " + strings.Repeat("long ", 80) + "\n---\nx",
 		"plugins/office/skills/zz4/SKILL.md":  "---\nname: zz4\ndescription: " + strings.Repeat("long ", 80) + "\n---\nx",
+		"plugins/office/skills/zz5/SKILL.md":  "---\nname: zz5\ndescription: " + strings.Repeat("long ", 80) + "\n---\nx",
 	})
 	config := pluginConfigDir()
 	t.Cleanup(func() { os.RemoveAll(pluginsDir(config)) })
@@ -203,10 +204,10 @@ func TestPluginSkillsAreNamedByPluginAndSearchable(t *testing.T) {
 	if catalog := m.skillCatalog(); !strings.Contains(catalog, "pptx: Build slide decks") {
 		t.Fatalf("0 lists every skill:\n%s", catalog)
 	}
-	skillsKB = 1 // the six lines are larger than 1 KB
+	skillsKB = 1 // the seven lines are larger than 1 KB
 	catalog := m.skillCatalog()
-	if !strings.Contains(catalog, "pptx: Build slide decks") || strings.Contains(catalog, "zz4: long") || !strings.Contains(catalog, "more skills, by where they come from: plugin office (") || !strings.Contains(catalog, `"search"`) {
-		t.Fatalf("past the budget, skills are named by where they come from, with the way to search:\n%s", catalog)
+	if strings.Contains(catalog, "zz4: long") || !strings.Contains(catalog, "7 more, from your plugins (7)") || !strings.Contains(catalog, "use_skill {\"search\"") {
+		t.Fatalf("past the budget, skills are counted by where they come from, with the way to search:\n%s", catalog)
 	}
 	result, err := m.skillTool().Call(context.Background(), json.RawMessage(`{"search":"spreadsheet"}`))
 	if err != nil || !strings.Contains(result.Content, "xlsx") || strings.Contains(result.Content, "pptx") {

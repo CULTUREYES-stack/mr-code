@@ -631,10 +631,17 @@ func (m *model) handleHandoffImport(command, text string) (*model, tea.Cmd) {
 			if len(paths) > 0 {
 				from := map[string]int{}
 				for _, location := range paths {
-					if location.plugin != "" {
+					switch where, _ := strings.CutPrefix(location.source, "device "); {
+					case location.plugin != "":
 						from["from the plugins you installed"]++
-					} else {
-						from["· "+strings.ToLower(skillGroup(location, nil)[:1])+skillGroup(location, nil)[1:]]++
+					case location.source == ownSource:
+						from["that come with Mr. Code"]++
+					case where == "device":
+						from["you added"]++
+					case strings.HasPrefix(where, "project"):
+						from["in this project"]++
+					default:
+						from["from "+where]++
 					}
 				}
 				found = append(found, "Skills · "+countsLine(from)+". The model loads one when a task calls for it")

@@ -169,8 +169,11 @@ func (m *model) beginRule() string {
 			"3. Tell the owner in the chat what you found and what is still open, ask, and end your reply there. Talk as often as it takes.\n" +
 			"4. Once they are satisfied, in any words, sum it up with propose_study, in this shape:\n" + studyShape
 	} else {
-		rule += "The study is approved (above). Now the map and design, with the owner.\n" +
-			"1. Ask what the map needs from them, a few short questions at a time, and end your reply there.\n" +
+		rule += "The study is approved (above). Now the map and design, with the owner.\n"
+		if visualKind(m.projectKind()) {
+			rule += "- People meet screens here: load the skill " + appDesign + " first, and any design skill the owner gave you: theirs wins where the two differ. Its direction and its way through the screens are part of this design.\n"
+		}
+		rule += "1. Ask what the map needs from them, a few short questions at a time, and end your reply there.\n" +
 			"2. Work out the whole way through before any task: what may change, what must not, and what each decision rests on.\n" +
 			"3. Send it with propose_design, in this shape:\n" + designShape(m.projectKind())
 	}

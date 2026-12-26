@@ -32,7 +32,7 @@ var (
 	instructionsKB    = 128
 	diffKB            = 256
 	logMB             = 4
-	skillsKB          = 16
+	skillsKB          = 8
 )
 
 type setting struct {
@@ -86,7 +86,7 @@ var settings = func() []setting {
 		{"spend_notice", "dollars: each time a chat passes another such amount Mr. Code tells you, and the work goes on", &spendNotice, 0, "never tell me"},
 		{"spend_limit_chat", "dollars one chat may spend on models (every call: main model, Coder, advisor, naming, summaries) before the work pauses and asks", &spendLimitChat, 0, "no limit"},
 		{"spend_limit_plan", "dollars one plan's work may spend on models before it pauses and asks", &spendLimitPlan, 0, "no limit"},
-		{"skills_kb", "most of the skills list sent each turn, one line a skill; the rest are named by where they come from and found with search", &skillsKB, 0, "list every skill"},
+		{"skills_kb", "most of the skills list sent each turn, one line a skill: his own, the project's, yours and those that fit it; the rest are counted and found with search", &skillsKB, 0, "list every skill"},
 	}
 	for i := range list {
 		list[i].start = *list[i].value

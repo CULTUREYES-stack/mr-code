@@ -313,11 +313,12 @@ func (m *model) judgeChangeTool() agent.Tool {
 		ToolSpec: provider.ToolSpec{
 			Name:        "judge_change",
 			Description: "Before the study: name what the work would change. Mr. Code reads the project for who uses it and gives the facts, which the owner also sees.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"files":{"type":"array","items":{"type":"string"},"description":"Files or folders it changes or makes"},` + saidFields + `},"required":["files","unknown","can_undo","undo"],"additionalProperties":false}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"files":{"type":"array","items":{"type":"string"},"description":"Files or folders it changes or makes"},"know_how":{"type":"string","description":"The know-how it needs, in English words: finds what you have for it"},` + saidFields + `},"required":["files","unknown","can_undo","undo"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {
-				Files answers
+				Files   answers
+				KnowHow string `json:"know_how"`
 				saidOfChange
 			}
 			if err := json.Unmarshal(raw, &args); err != nil {
@@ -332,7 +333,7 @@ func (m *model) judgeChangeTool() agent.Tool {
 			if err := errors.Join(m.keepJudged(judged), m.awaitOwner(args.Files)); err != nil {
 				return agent.ToolResult{Content: "Not saved: " + err.Error(), IsError: true}, nil
 			}
-			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + judged.Reach + kindFirst(m.projectKind()) + m.needsNow() + m.studyMethod() + "\n" + m.learnedFor(args.Files, true) + "Judge it again when these facts change."}, nil
+			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + judged.Reach + kindFirst(m.projectKind()) + m.needsNow() + m.studyMethod() + "\n" + m.knowHow(args.KnowHow) + m.learnedFor(args.Files, true) + "Judge it again when these facts change."}, nil
 		},
 	}
 }
