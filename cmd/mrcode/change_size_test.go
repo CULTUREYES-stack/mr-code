@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -164,12 +165,39 @@ func TestADirectOrderHearsWhoUsesTheFile(t *testing.T) {
 	m.tellUsers(&work)
 	call := provider.ToolCall{Name: "edit_file", Arguments: json.RawMessage(`{"path":"price.py"}`)}
 	for i, want := range []bool{true, false} {
+		began := time.Now()
 		result := agent.ToolResult{Content: "Edited."}
 		if err := errors.Join(work.BeforeTool(context.Background(), call), func() error { return work.AfterTool(context.Background(), call, &result) }()); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(result.Content, "shop.py") != want {
 			t.Errorf("change %d: %q", i+1, result.Content)
+		}
+		if i == 1 && time.Since(began) >= usersWait {
+			t.Error("the second change to the file waited again")
+		}
+	}
+}
+
+// What an order without a plan did is there for the next conversation, and is
+// not repeated in its own.
+func TestTheNextConversationKnowsTheLastOrder(t *testing.T) {
+	m, _ := workerModel(t, "")
+	did := &stepsTaken{}
+	m.keepLastWork("what is this?", did, nil)
+	if m.sessionPath += ".next"; m.lastWorkWords() != "" {
+		t.Fatal("a question was kept as work")
+	}
+	did.wrote, did.ran = []string{"price.py"}, []string{"pytest (failed)"}
+	m.keepLastWork("Fix the price\nplease", did, errors.New("the provider went away"))
+	if got := m.lastWorkWords(); got != "" {
+		t.Fatalf("its own conversation hears it again: %q", got)
+	}
+	m.sessionPath += ".new"
+	got := m.lastWorkWords()
+	for _, want := range []string{"Fix the price", "price.py", "pytest (failed)", "the provider went away"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("without %q: %q", want, got)
 		}
 	}
 }

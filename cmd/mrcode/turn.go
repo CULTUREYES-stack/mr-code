@@ -305,7 +305,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 					}
 					work.Here += openPlanWords
 				} else if !draftWaiting {
-					work.Here += m.beginRule()
+					work.Here += m.lastWorkWords() + m.beginRule()
 				}
 			}
 			if !review && !strings.Contains(work.Here, "\n\nProject facts\n") {
@@ -346,6 +346,9 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 					logEvent("session", "stop note not saved", saveErr)
 				}
 			}
+		}
+		if !openPlan && !review {
+			m.keepLastWork(text, did, err)
 		}
 		if draft && taskStatus != "" {
 			logEvent("plan", taskStatus, nil)

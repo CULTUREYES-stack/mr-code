@@ -63,6 +63,17 @@ func (m *model) tryToBreakTool() agent.Tool {
 		if advisorID.MatchString(strings.ToUpper(strings.TrimSpace(args.Requirement))) {
 			point, theirs = m.advisorTest(plan.ID, m.project.Workspace(ctx), args.Requirement)
 		}
+		if err == nil && !theirs && advisorID.MatchString(strings.ToUpper(strings.TrimSpace(args.Requirement))) {
+			known := "the advisors left no test on these files"
+			var ids []string
+			for _, p := range m.advisorPoints(plan.ID, m.project.Workspace(ctx)) {
+				ids = append(ids, p.ID)
+			}
+			if len(ids) > 0 {
+				known = "the advisors' points on these files: " + strings.Join(ids, ", ")
+			}
+			return refuse(args.Requirement + " has no test to run; " + known + ".")
+		}
 		if err != nil || !theirs && (strings.TrimSpace(args.Mistake) == "" || strings.TrimSpace(args.Command) == "") {
 			return refuse("Send the mistake to look for and the command that finds it.")
 		}

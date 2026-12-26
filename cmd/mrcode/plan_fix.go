@@ -310,7 +310,7 @@ func (m *model) carryProof(old, plan spec.Spec, fallen map[string]string) {
 			_ = writeState(filepath.Join(m.stateDir, "jobs", plan.ID, name), said, false)
 		}
 	}
-	m.learnedMoves(old.ID, plan.ID)
+	m.learnedMoves(old.ID, plan)
 }
 
 // staysFinished reports a finished task the new plan asks no more work of:

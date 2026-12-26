@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 )
 
 const pagePlan = "- [ ] **1** Answer in English\n  touches: page\n  scope: the page\n  check: git grep --no-index -q en page\n"
@@ -211,8 +213,21 @@ func TestWhatAPlanShowedWaitsForItsProof(t *testing.T) {
 	if got := m.learnedFacts(); len(got) != 0 {
 		t.Fatalf("an unproven plan taught %+v", got)
 	}
-	m.learnedMoves(open, "")
+	was := m.learnedAll()[0]
+	m.learnedMoves(open, spec.Spec{ID: "other", Tasks: []spec.Task{{ID: "1", Check: "another check"}}})
+	if m.learnedAll()[0].Plan != open {
+		t.Fatal("a plan with another check took it over")
+	}
+	m.learnedMoves(open, spec.Spec{ID: "next", Tasks: []spec.Task{{ID: "1", Check: was.Check}}})
+	if m.learnedAll()[0].Plan != "next" {
+		t.Fatal("the plan that goes on did not get it")
+	}
+	m.learnedMoves("next", spec.Spec{})
 	if len(m.learnedFacts()) != 1 {
 		t.Fatal("a proven plan taught nothing")
+	}
+	was.Plan = "a later plan"
+	if err := m.keepLearned(was); err != nil || len(m.learnedFacts()) != 1 {
+		t.Fatalf("seen again in an open plan, the proven lesson was lost: %v", err)
 	}
 }

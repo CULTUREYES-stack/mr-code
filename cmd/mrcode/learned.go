@@ -63,15 +63,16 @@ func (m *model) learnedFacts() []learnedFact {
 	return slices.DeleteFunc(m.learnedAll(), func(fact learnedFact) bool { return fact.Plan != "" && fact.Plan != open })
 }
 
-// learnedMoves hands what one plan showed to the plan that goes on from it, or
-// with "" to every later work.
-func (m *model) learnedMoves(from, to string) {
+// learnedMoves hands what one plan showed to the plan that goes on from it,
+// where that plan still runs the same check, or with none to every later work.
+func (m *model) learnedMoves(from string, to spec.Spec) {
 	learnedMu.Lock()
 	defer learnedMu.Unlock()
 	all, moved := m.learnedAll(), false
 	for i := range all {
-		if from != "" && all[i].Plan == from {
-			all[i].Plan, moved = to, true
+		goesOn := to.ID == "" || slices.ContainsFunc(to.Tasks, func(task spec.Task) bool { return strings.TrimSpace(task.Check) == all[i].Check })
+		if from != "" && all[i].Plan == from && goesOn {
+			all[i].Plan, moved = to.ID, true
 		}
 	}
 	if !moved {
@@ -96,7 +97,11 @@ func (m *model) learnedAll() []learnedFact {
 
 func (m *model) keepLearned(fact learnedFact) error {
 	all := slices.DeleteFunc(m.learnedAll(), func(old learnedFact) bool {
-		return old.Check == fact.Check && old.Said == fact.Said && old.Owner == fact.Owner && slices.Equal(old.Files, fact.Files)
+		same := old.Check == fact.Check && old.Said == fact.Said && old.Owner == fact.Owner && slices.Equal(old.Files, fact.Files)
+		if same && old.Plan == "" {
+			fact.Plan = "" // An earlier plan proved it already.
+		}
+		return same
 	})
 	fact.At = time.Now().UTC().Format(time.RFC3339)
 	all = append(all, fact)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -130,6 +131,48 @@ func (m *model) askForPlanned(work *agent.Agent, plan spec.Spec) {
 	}
 }
 
+// lastWork is what the last order without a plan did, for a new conversation or
+// another model. A plan keeps its own progress record.
+type lastWork struct{ Session, At, Text string }
+
+func (m *model) lastWorkPath() string { return filepath.Join(m.stateDir, "last-work.json") }
+
+// keepLastWork records an order that changed files, in plain words.
+func (m *model) keepLastWork(asked string, did *stepsTaken, stopped error) {
+	did.mu.Lock()
+	wrote, ran := slices.Clone(did.wrote), slices.Clone(did.ran)
+	did.mu.Unlock()
+	if len(wrote) == 0 || m.stateDir == "" {
+		return
+	}
+	text := "- Asked: " + cutWords(m.project.Hide(firstLineOf(strings.TrimSpace(asked)))) + "\n- Files changed: " + strings.Join(wrote, ", ")
+	if len(ran) > 0 {
+		text += "\n- Commands, the last ones: " + m.project.Hide(strings.Join(ran[max(0, len(ran)-6):], "; "))
+	}
+	if stopped != nil {
+		text += "\n- It stopped before it was finished: " + cutWords(m.project.Hide(stopped.Error()))
+	} else {
+		text += "\n- The turn ended by itself."
+	}
+	data, err := json.Marshal(lastWork{m.sessionPath, time.Now().Format("2006-01-02 15:04"), text})
+	if err == nil {
+		err = writeState(m.lastWorkPath(), data, false)
+	}
+	if err != nil {
+		logEvent("progress", "last work not saved", err)
+	}
+}
+
+// lastWorkWords is that record for another conversation than the one it is of.
+func (m *model) lastWorkWords() string {
+	var last lastWork
+	data, err := os.ReadFile(m.lastWorkPath())
+	if err != nil || json.Unmarshal(data, &last) != nil || last.Session == m.sessionPath {
+		return ""
+	}
+	return "\n\nThe last order here, in another conversation (" + last.At + ")\n" + last.Text
+}
+
 // usersWait is the longest a step or a card waits to hear who uses a file.
 const usersWait = 3 * time.Second
 
@@ -155,7 +198,10 @@ func (m *model) tellUsers(work *agent.Agent) {
 			if found[path] == nil {
 				users := make(chan string, 1)
 				found[path] = users
-				go func() { users <- strings.TrimSpace(m.usersOf(ctx, spec.Task{Touches: []string{path}})) }()
+				go func() {
+					defer close(users)
+					users <- strings.TrimSpace(m.usersOf(ctx, spec.Task{Touches: []string{path}}))
+				}()
 			}
 			mu.Unlock()
 		}

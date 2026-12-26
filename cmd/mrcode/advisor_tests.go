@@ -389,7 +389,11 @@ func (m *model) ownViews(ctx context.Context) string {
 	}
 	m.say("Before they see the design, the advisors give their own answer and how they would test it.")
 	reading := ask(ctx, ownView, m.beginText("study.md"))
-	if ctx.Err() != nil || reading.Read == 0 {
+	if ctx.Err() != nil {
+		return ""
+	}
+	if reading.Read == 0 {
+		m.say("No advisor gave an answer of its own before seeing the design.")
 		return ""
 	}
 	if err := writeState(m.beginPath("views.md"), []byte(reading.Said), false); err != nil {

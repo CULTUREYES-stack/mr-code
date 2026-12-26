@@ -140,7 +140,7 @@ func (m *model) closePlanFiles(reason string) error {
 		return err
 	}
 	if reason == "proven" {
-		m.learnedMoves(plan.ID, "")
+		m.learnedMoves(plan.ID, spec.Spec{})
 	}
 	// The study and design belong to the work, and outlive a revised plan.
 	if !strings.HasPrefix(reason, "replaced") {

@@ -616,8 +616,8 @@ func remoteCapBody(s string) string {
 	return s[:cut]
 }
 
-// remoteStatus is the status line: busy, status words, the plan's current
-// task and the board summary.
+// remoteStatus is the status line: busy, status words and the plan's current
+// task.
 func (m *model) remoteStatus() remoteStatus {
 	st := remoteStatus{
 		Type:   "status",
@@ -625,8 +625,6 @@ func (m *model) remoteStatus() remoteStatus {
 		Status: ansi.Strip(m.status),
 		Task:   m.remoteTask(),
 		Back:   m.phoneBack,
-	}
-	if m.blueprintLocked && m.board.Total > 0 {
 	}
 	return st
 }
