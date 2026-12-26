@@ -1193,6 +1193,12 @@ func (m *model) handleProof(command, text string) (*model, tea.Cmd) {
 		body += "\n\nKept for the end:\n" + strings.TrimSpace(string(notes))
 	}
 	if command != "fresh" {
+		if facts := m.learnedFacts(); len(facts) > 0 {
+			body += "\n\nKept for next time:"
+			for _, fact := range facts[max(0, len(facts)-5):] {
+				body += "\n- " + fact.words()
+			}
+		}
 		m.addBlock("notice", "Proof", body)
 		return m, nil
 	}

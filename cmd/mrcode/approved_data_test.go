@@ -231,3 +231,44 @@ func TestAPlanSaysWhichDataItReads(t *testing.T) {
 		t.Errorf("read as %q", b.Data)
 	}
 }
+
+// Where a date and size say nothing, the start of the work and the final proof
+// read every file again. With the owner at the screen, no model is asked first.
+func TestTheStartAndTheEndReadTheDataAgain(t *testing.T) {
+	m, root := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "s.json")
+	putFile(t, root, "rows/one.csv", "1,2\n")
+	if err := m.approveSpec([]byte(dataPlan("rows/"))); err != nil {
+		t.Fatal(err)
+	}
+	plan := m.readSpec()
+	putFile(t, root, "rows/one.csv", "2,1\n")
+	now, err := m.project.Inputs(t.Context(), []string{"rows/"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, _ := readApprovedData(m.approvedDataPath(plan.ID))
+	file := kept.Files["rows/one.csv"]
+	file.Stamp = now["rows/one.csv"].Stamp
+	kept.Files["rows/one.csv"] = file
+	if err := keepData(m.approvedDataPath(plan.ID), kept); err != nil {
+		t.Fatal(err)
+	}
+	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) { return action != changedDataAction, nil }
+	if err := m.dataHeld(t.Context(), plan, false); err != nil {
+		t.Fatalf("the quick look: %v", err)
+	}
+	if _, err := m.finalProof(t.Context(), plan); !errors.Is(err, errDataChanged) {
+		t.Fatalf("the final proof: %v", err)
+	}
+	registry, err := agent.NewToolRegistry(m.workToolset()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &scriptProvider{responses: [][]provider.Event{{{TextDelta: "Done."}}}}
+	work := agent.Agent{Provider: p, Tools: registry}
+	m.drivePlan(&work, plan)
+	if _, err := work.RunTurn(context.Background(), nil, "go on"); !errors.Is(err, errDataChanged) || p.i != 0 {
+		t.Fatalf("the start: a model was asked %d times: %v", p.i, err)
+	}
+}

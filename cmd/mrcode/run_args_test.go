@@ -280,7 +280,7 @@ func TestHeadlessContinuedAnswer(t *testing.T) {
 // Asked to start a plan that still waits for approval, a run without a screen
 // says so the way it does for a new draft, and changes nothing.
 func TestHeadlessPendingDraft(t *testing.T) {
-	const plan = "# One file\n\n" + shortStudyText + "## Requirements\n\n- **R1** The file is there\n  - **C1** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\n\nOne plain file.\n\n### Not in this plan\n- Not observed: there is nothing to measure.\n\n## Tasks\n\n- [ ] **1** Make a file\n  serves: R1\n  needs: —\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"
+	const plan = "# One file\n\n" + shortStudyText + "## Requirements\n\n- **R1** The file is there\n  - **C1** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\n\nOne plain file.\n- Approved data: —\n\n### Not in this plan\n- Not observed: there is nothing to measure.\n\n## Tasks\n\n- [ ] **1** Make a file\n  serves: R1\n  needs: —\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"
 	for _, starts := range []string{"start_work", "delegate_task"} {
 		model := localModel(t, func(_ int, body string) []frame {
 			switch {

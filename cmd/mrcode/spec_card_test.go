@@ -62,6 +62,7 @@ const sampleDraft = `# Days of the week
 ## Design
 - One file, no dependency.
 - A slice of strings, printed in order.
+- Approved data: —
 
 ### Not in this plan
 - Time zones and localisation.
@@ -110,7 +111,7 @@ func TestSpecCard(t *testing.T) {
 	if len(card.Tasks) != 2 {
 		t.Fatalf("card has %d tasks, want 2", len(card.Tasks))
 	}
-	if len(card.Parts.Requirements) != 2 || len(card.Parts.Design) != 2 || len(card.Parts.NotInPlan) != 2 {
+	if len(card.Parts.Requirements) != 2 || len(card.Parts.Design) != 3 || len(card.Parts.NotInPlan) != 2 {
 		t.Fatalf("parts = %+v", card.Parts)
 	}
 	view := strings.Join(m.specCardView(card, 96), "\n")

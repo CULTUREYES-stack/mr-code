@@ -41,6 +41,7 @@ func (m *model) recordExecution(run provider.Execution) error {
 	if run.Status == "passed" && run.Task != "" {
 		m.noteMade(run.Plan, run.Task)
 	}
+	m.learnFrom(run)
 	if proven {
 		line := "Task " + run.Task + " proven"
 		if task, ok := m.readSpec().Task(run.Task); ok && task.Name != "" {

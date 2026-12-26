@@ -755,6 +755,10 @@ func (m *model) answerPlan(words string) (cmd tea.Cmd, open bool) {
 		// Its words are sent, not put back in the box.
 		m.closeCardWords()
 	}
+	card := "plan"
+	if m.specCard != nil && m.specCard.Kind != "" {
+		card = m.specCard.Kind
+	}
 	cmd = m.choosePlan()
 	if m.planReviewOpen() {
 		return cmd, true
@@ -764,6 +768,7 @@ func (m *model) answerPlan(words string) (cmd tea.Cmd, open bool) {
 		m.backToBox(words)
 		return cmd, false
 	}
+	m.learnOwner(card, words)
 	return withWords(cmd, m.sayWords(words)), false
 }
 

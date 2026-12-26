@@ -473,7 +473,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				// Coder failure goes back to Main to decide.
 				// So does a plan its model has no room for.
 				var room *agent.LockRoom
-				if ctx.Err() != nil || errors.Is(err, errDeclined) || errors.Is(err, errDataChanged) || errors.As(err, &room) {
+				if ctx.Err() != nil || errors.Is(err, errDeclined) || errors.As(err, &room) {
 					return lane{task: task, err: fmt.Errorf("Coder %s: %w", coderID, err)}
 				}
 				return lane{task: task, said: friendlyError(err), result: agent.ToolResult{Content: fmt.Sprintf("Coder %s did not finish the handoff of task %s: %s%s\nInspect the saved files. If another handoff is needed, write a focused next instruction for this same task based on what remains.", coderID, task.ID, friendlyError(err), editReport), IsError: true}}

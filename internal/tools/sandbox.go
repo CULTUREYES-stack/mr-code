@@ -233,6 +233,14 @@ func sandboxNote(mode SandboxMode, network bool) string {
 	return "not sandboxed: this ran with your account's full access"
 }
 
+// OwnNote reports a line of a command's result that Mr. Code added, not one
+// the command printed.
+func OwnNote(line string) bool {
+	return slices.ContainsFunc([]string{"sandboxed: ", "not sandboxed: ", "in a container: ", "The network was closed for this command", "This command could also change "}, func(start string) bool {
+		return strings.HasPrefix(line, start)
+	})
+}
+
 // LaunchFolder reports a folder that is only a place to start, never a
 // project: the home folder, any folder that holds it (such as /Users), and the
 // top of the disk.
