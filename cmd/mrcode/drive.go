@@ -288,9 +288,9 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		before := sumsBefore
 		sumsBefore = nil
-		// What a Coder writes in its own task's file is its work from then on,
+		// A file of its own task a Coder writes whole is its work from then on,
 		// whoever had written over it before.
-		if own, _ := ctx.Value(coderRunKey{}).(bool); own && !result.IsError && (call.Name == "write_file" || call.Name == "edit_file") {
+		if own, _ := ctx.Value(coderRunKey{}).(bool); own && !result.IsError && call.Name == "write_file" {
 			var a struct{ Path string }
 			if json.Unmarshal(call.Arguments, &a) == nil && m.project != nil {
 				path := filepath.ToSlash(filepath.Clean(m.project.ProjectPath(a.Path)))

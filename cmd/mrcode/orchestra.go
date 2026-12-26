@@ -684,6 +684,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if err != nil {
 				return agent.ToolResult{Content: err.Error(), IsError: true}, nil
 			}
+			if why := m.mendWaits(); board.Reopened && why != "" {
+				return agent.ToolResult{Content: why, IsError: true}, nil
+			}
 			delegating = true
 			defer func() { delegating = false }()
 			handoffs++
@@ -940,6 +943,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if l == nil {
 					return agent.ToolResult{Content: "No such lane: " + args.Lane, IsError: true}, nil
 				}
+				if why := m.mendWaits(); l.label == "Coder" && len(l.tasks) == 0 && why != "" {
+					return agent.ToolResult{Content: why, IsError: true}, nil
+				}
 				l.resume()
 				return agent.ToolResult{Content: "Resumed " + l.id + "."}, nil
 			}),
@@ -1008,7 +1014,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	// through unchanged, so timeout_seconds, network, outside_sandbox, folders
 	// and reason all reach the project's run_command. A proof-marked command
 	// runs inline, so a locked check never becomes a nested lane; one the
-	// owner asked to go to the background returns at once, as before.
+	// owner asked to go to the background returns at once.
 	tool := registry0(mainTools, "run_command")
 	if tool == nil && m.coderModel != "" && work.Tools != nil {
 		tool = work.Tools.Lookup("run_command")
@@ -1021,6 +1027,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				var args struct {
 					Command    string
 					Background bool
+					Timeout    int `json:"timeout_seconds"`
 				}
 				if err := json.Unmarshal(raw, &args); err != nil {
 					return agent.ToolResult{}, err
@@ -1028,7 +1035,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				// A proof-marked command, the owner's own, or one that goes to
 				// the background runs inline: only a command in the turn is a
 				// lane, one with its own time limit included.
-				if markedForCheck(ctx) || tools.IsOwnerCommand(ctx) || args.Background {
+				if markedForCheck(ctx) || tools.IsOwnerCommand(ctx) || args.Background && mainCommand == nil {
 					return tool.Call(ctx, raw)
 				}
 				command := strings.TrimSpace(m.project.PlainCommand(args.Command))
@@ -1045,6 +1052,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					}
 				}
 				l := m.openLane(context.WithoutCancel(ctx), "Command", "", true, play)
+				l.mu.Lock()
+				l.open = mainCommand != nil && args.Timeout <= 0
+				l.mu.Unlock()
 				done, words := m.awaitLane(ctx, l, role.Steer, most...)
 				if done {
 					result, err := l.finish()
@@ -1055,7 +1065,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				l.release(m.streamQueue)
 				if words == "" {
-					return agent.ToolResult{Content: "The command " + l.id + " is still running beside the Coder; its result comes to you when it ends. Go on, or call wait_lane with \"" + l.id + "\"."}, nil
+					return agent.ToolResult{Content: "The command " + l.id + " is still running beside the Coder; its result comes to you when it ends. Go on, or call wait_lane with \"" + l.id + "\".", About: []string{provider.AboutAll}}, nil
 				}
 				return agent.ToolResult{Content: laneWords(words) + "\nThe command " + l.id + " is still running. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its result.", Owner: !strings.HasPrefix(words, agent.NotePrefix), About: m.lanes.aboutNote(words)}, nil
 			},
@@ -1113,7 +1123,8 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	if cause := context.Cause(ctx); err != nil && cause != nil {
 		err = cause
 	}
-	if err != nil {
+	if err != nil || m.headless {
+		// Nobody is there to read what still runs after an unattended run.
 		m.endLanes()
 	}
 	return turn, err

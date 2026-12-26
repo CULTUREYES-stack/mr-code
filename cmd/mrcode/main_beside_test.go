@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
@@ -199,8 +200,9 @@ func TestAnOpenCardHoldsNobodyElse(t *testing.T) {
 	}
 }
 
-// A command of Main's that never ends, a server for example, holds no check.
-func TestMainsEndlessCommandHoldsNoCheck(t *testing.T) {
+// A command of Main's that never ends, a server for example, holds no check
+// and does not keep an unattended run open.
+func TestMainsEndlessCommandHoldsNothing(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the commands are sh")
 	}
@@ -208,27 +210,78 @@ func TestMainsEndlessCommandHoldsNoCheck(t *testing.T) {
 	besideWait, mainStepMost = 50*time.Millisecond, 200*time.Millisecond
 	began := time.Now()
 	started := make(chan struct{})
-	togetherStory(t, func(string) bool { return true }, func(n int, said string) provider.Event {
+	known, seen := false, make(chan struct{})
+	var once sync.Once
+	m, _ := togetherStory(t, func(string) bool { return true }, func(n int, said string) provider.Event {
 		switch n {
 		case 1:
 			return asks("delegate_task", firstTask)
 		case 2:
-			return asks("run_command", `{"command":"sleep 25"}`)
+			return asks("run_command", `{"command":"sleep 40"}`)
 		case 3:
 			close(started)
 			return asks("delegate_task", secondTask)
 		}
-		if strings.Contains(said, "2/2 built") {
-			return asks("stop_lane", `{"lane":"`+said[strings.LastIndex(said, "lane--Command"):][:len("lane--Command-000000.000-a")]+`"}`)
+		if strings.Contains(said, "1/2 built") {
+			// The task changed: what Main started before is still known.
+			once.Do(func() { known = strings.Contains(said, "lane--Command"); close(seen) })
 		}
 		return provider.Event{TextDelta: "They are being built."}
 	}, func(n int, said string) provider.Event {
 		waitTold(started)
+		if strings.Contains(said, "Write done in b.txt.") {
+			waitTold(seen)
+		}
 		return writes(n, said)
-	})
-	if took := time.Since(began); took > 20*time.Second {
-		t.Errorf("the checks waited for it: %s", took)
+	}, func(m *model) { m.headless = true })
+	if took := time.Since(began); took > 30*time.Second || !known || len(m.lanesActive()) != 0 {
+		t.Errorf("took %s, Main still knows of it: %t, running: %d", took, known, len(m.lanesActive()))
 	}
+	// One with a time limit is waited for; one without is, for a while only.
+	m.lanes = nil
+	end := make(chan struct{})
+	l := m.openLane(t.Context(), "Command", "", false, func(context.Context) (agent.ToolResult, error) { <-end; return agent.ToolResult{}, nil })
+	l.started = l.started.Add(-time.Minute)
+	if !m.lanes.working() {
+		t.Error("a command with a time limit was not waited for")
+	}
+	l.open = true
+	if m.lanes.working() {
+		t.Error("a command with no end in sight keeps the turn open")
+	}
+	close(end)
+	m.endLanes()
+}
+
+// A mend is done alone: no command of Main's runs beside it, and it does not
+// start or go on over one.
+func TestAMendIsDoneAlone(t *testing.T) {
+	m, _ := workerModel(t, laneTwoTaskBlueprint())
+	end := make(chan struct{})
+	wait := func(context.Context) (agent.ToolResult, error) { <-end; return agent.ToolResult{}, nil }
+	command := provider.ToolCall{Name: "run_command", Arguments: []byte(`{"command":"echo x > a.txt"}`)}
+	building := m.openLane(context.WithValue(t.Context(), parallelBatchKey{}, []string{"1"}), "Coder", "1", true, wait)
+	if err := m.oneWriter(t.Context(), command); err != nil {
+		t.Fatalf("beside a Coder on its own files: %v", err)
+	}
+	check := provider.ToolCall{Name: "run_command", Arguments: []byte(`{"command":"grep -qx corrected a.txt"}`)}
+	if m.oneWriter(t.Context(), check) == nil {
+		t.Fatal("a task's check ran in the middle of its building")
+	}
+	building.pause()
+	m.openLane(t.Context(), "Coder", "2", true, wait)
+	if err := m.oneWriter(t.Context(), command); err == nil || !strings.Contains(err.Error(), "mending task 2") {
+		t.Fatalf("beside a mend: %v", err)
+	}
+	if m.mendWaits() != "" {
+		t.Fatal("nothing of Main's runs")
+	}
+	m.openLane(t.Context(), "Command", "", true, wait)
+	if m.mendWaits() == "" {
+		t.Fatal("a mend could start over Main's command")
+	}
+	close(end)
+	m.endLanes()
 }
 
 // With nobody there and everything trusted, files of no task left by two
@@ -257,4 +310,31 @@ func TestUnattendedCodersLeavingStrayFilesFinish(t *testing.T) {
 			return false, nil
 		}, func(string, string) {})
 	})
+}
+
+// A check does not count when files change while it runs, whoever changes them.
+func TestACheckOverChangingFilesDoesNotCount(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the check is sh")
+	}
+	m, root := workerModel(t, "- [ ] **1** Fix content\n  touches: a.txt\n  check: sleep 1 && grep -qx corrected a.txt\n")
+	path := filepath.Join(root, "a.txt")
+	plan := m.readSpec()
+	task, _ := plan.Task("1")
+	m.rememberFilesAtStart(t.Context(), plan, task)
+	if err := os.WriteFile(path, []byte("corrected\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed := make(chan error, 1)
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		changed <- os.WriteFile(path, []byte("corrected\nmore\n"), 0o644)
+	}()
+	passed, output, err := m.checkTask(t.Context(), plan, task, "mrcode")
+	if err := <-changed; err != nil {
+		t.Fatal(err)
+	}
+	if err != nil || passed || !strings.Contains(output, "the project changed while it ran") {
+		t.Fatalf("passed %t, %v\n%s", passed, err, output)
+	}
 }

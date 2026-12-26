@@ -42,6 +42,7 @@ type bgLane struct {
 	err     error
 	sent    bool
 	claimed bool
+	open    bool // a command of Main's with no time limit, which may never end
 	set     *laneSet
 	doneCh  chan struct{}
 }
@@ -167,7 +168,8 @@ func (s *laneSet) report(l *bgLane, queue chan tea.Msg) {
 	s.drop(l.id)
 }
 
-// working reports whether anything still runs, or ended and is not yet read.
+// working reports whether anything still runs, or ended and is not yet read. A
+// command of Main's with no end in sight holds no turn open.
 func (s *laneSet) working() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -176,7 +178,7 @@ func (s *laneSet) working() bool {
 			return true
 		}
 		l.mu.Lock()
-		open := !l.done || l.sent
+		open := l.sent || !l.done && !(l.open && time.Since(l.started) > mainStepMost)
 		l.mu.Unlock()
 		if open {
 			return true
@@ -551,21 +553,25 @@ func (m *model) coderLaneActive() bool {
 var besideWait = 10 * time.Second
 
 // oneWriter keeps Main's edits off the files while a Coder changes them, until
-// that Coder rests, stops or is done. Its commands run beside the Coder's; a
-// task's check and a command left in the background wait.
+// that Coder rests, stops or is done. Its commands run beside the Coder's, but
+// for a task's check, and none runs beside a mend.
 func (m *model) oneWriter(ctx context.Context, call provider.ToolCall) error {
-	if !changeTools[call.Name] || strings.HasPrefix(call.Name, "delegate_task") || tools.IsOwnerCommand(ctx) || markedForCheck(ctx) || m.besideCommand(ctx, call) {
+	if !changeTools[call.Name] || strings.HasPrefix(call.Name, "delegate_task") || tools.IsOwnerCommand(ctx) || markedForCheck(ctx) {
 		return nil
 	}
+	beside := m.besideCommand(ctx, call)
 	for _, l := range m.lanesActive() {
 		l.mu.Lock()
 		working := l.label == "Coder" && !(l.paused && l.rests > 0 && l.rests >= l.coders)
 		l.mu.Unlock()
-		if !working {
+		if !working || beside && len(l.tasks) > 0 {
 			continue
 		}
+		if beside {
+			return fmt.Errorf("the Coder is mending task %s (%s), which it does alone, so this was not run. Wait for its report with wait_lane, or pause_lane first; a pause counts once its current step has ended", l.task, l.id)
+		}
 		if call.Name == "run_command" {
-			return fmt.Errorf("the Coder is building (%s, task %s), so this was not run: a task's check runs by itself when its Coder reports, and any other command runs beside the Coder when background is not set", l.id, l.task)
+			return fmt.Errorf("the Coder is building (%s, task %s), so this was not run: a task's check runs by itself when its Coder reports. Any other command runs beside the Coder", l.id, l.task)
 		}
 		return fmt.Errorf("the Coder is changing the project's files (%s, task %s), so nothing was changed. Commands and reading go on beside it. Wait for its report with wait_lane, or pause_lane first; a pause counts once its current step has ended", l.id, l.task)
 	}
@@ -573,22 +579,29 @@ func (m *model) oneWriter(ctx context.Context, call provider.ToolCall) error {
 }
 
 // besideCommand says whether this step is a command of Main's own that runs
-// in a lane beside the Coders: not the owner's, not one left in the
-// background, and not a check of the plan.
+// in a lane beside the Coders: not the owner's, and not a check of the plan.
 func (m *model) besideCommand(ctx context.Context, call provider.ToolCall) bool {
 	if call.Name != "run_command" || m.project == nil || tools.IsOwnerCommand(ctx) || markedForCheck(ctx) {
 		return false
 	}
-	var args struct {
-		Command    string
-		Background bool
-	}
-	if json.Unmarshal(call.Arguments, &args) != nil || args.Background {
+	var args struct{ Command string }
+	if json.Unmarshal(call.Arguments, &args) != nil {
 		return false
 	}
 	command := strings.TrimSpace(m.project.PlainCommand(args.Command))
 	plan := m.readSpec()
 	return command != "" && !slices.ContainsFunc(plan.Tasks, func(t spec.Task) bool { return t.Check == command })
+}
+
+// mendWaits says which command of Main's still runs: a mend starts, or goes
+// on, only after it.
+func (m *model) mendWaits() string {
+	for _, l := range m.lanesActive() {
+		if l.label == "Command" {
+			return "This task is mended alone, and your command " + l.id + " is still running. Wait for it with wait_lane, or stop it with stop_lane, first."
+		}
+	}
+	return ""
 }
 
 // tellCoder passes Main's words to the Coder at work on a task, which reads
