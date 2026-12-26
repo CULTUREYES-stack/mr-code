@@ -114,6 +114,21 @@ func TestWorkThatCannotBeComparedIsNotProven(t *testing.T) {
 	if seen, _ := m.observe(context.Background(), plan, task); !seen.Unseen || !strings.Contains(seen.Why, "whole path") {
 		t.Errorf("%+v", seen)
 	}
+	// A key in a reference goes by name on both sides, and nowhere else.
+	key := "sk-" + strings.Repeat("a1", 12)
+	if err := os.WriteFile(filepath.Join(m.root, "ref.txt"), []byte("id "+key+"\nsum 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, sum := range []string{"1", "2"} {
+		task.Measure, task.Result = "sh other.sh", "exactly ref.txt"
+		if err := os.WriteFile(filepath.Join(m.root, "other.sh"), []byte("echo id "+key+"\necho sum "+sum+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		seen, _ := m.observe(context.Background(), plan, task)
+		if (seen.Why == "") != (sum == "1") || strings.Contains(seen.Why+strings.Join(seen.Facts, ""), key) {
+			t.Errorf("sum %s: %+v", sum, seen)
+		}
+	}
 	m.sessionRules = append(m.sessionRules, approvalRule{Tool: "run command", Pattern: "sh calc.sh", Action: "deny"})
 	if seen, _ := m.observe(context.Background(), plan, plan.Tasks[0]); !seen.Unseen || !strings.Contains(seen.Why, "rules stop") {
 		t.Errorf("%+v", seen)
@@ -234,6 +249,10 @@ func TestAPlanSaysHowTheWorkIsSeen(t *testing.T) {
 		"ML":                {"ML", plan("", ""), "measure: a command", large},
 		"data measured":     {"data", plan(compares, ""), "", large},
 		"library":           {"library", plan("", ""), "", large},
+		"mixed":             {"mixed", plan("", ""), "nobody sees the finished work", large},
+		"mixed seen":        {"mixed", plan(serves, ""), "", large},
+		"mixed measured":    {"mixed", plan(compares, ""), "", large},
+		"mixed for speed":   {"mixed", plan(serves, ""), "by how much", changeSize{Faster: true}},
 		"for speed":         {"library", plan("", ""), "by how much", changeSize{Faster: true}},
 		"speed not claimed": {"app", plan(compares, ""), "by how much", changeSize{Faster: true}},
 		"speed claimed":     {"app", plan("  measure: ./sum\n  result: within 1%, 10% faster\n", ""), "", changeSize{Faster: true}},
@@ -337,7 +356,7 @@ func TestAServiceIsSeenAsPartOfItsProof(t *testing.T) {
 		page, before, at, status, said string
 	}{
 		"answers":            {"all is well " + key, "", "", "passed", "answered 200: all is well"},
-		"answers wrong":      {"all is lost " + key, "", "", "unverified", "did not answer with"},
+		"answers wrong":      {"all is lost " + key, "cat page >&2; ", "", "unverified", "did not answer with"},
 		"something is there": {"all is well", "", busy.Listener.Addr().String(), unprovenStatus, "Something else already answers"},
 		"it changes files":   {"all is well", "date > made.txt; ", "", "unverified", "changed the project's own files"},
 		"it ends":            {"all is well", "exit 3; ", "", "unverified", "did not stay up"},

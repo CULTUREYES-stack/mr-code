@@ -102,8 +102,8 @@ func (m *model) observe(ctx context.Context, plan spec.Spec, task spec.Task) (si
 	if now.Why == "" && (now.Workspace == "" || m.project.Workspace(ctx) != now.Workspace) {
 		now.Why = "Running it changed the project's own files, so what was seen is not of these files. Make it write only to ignored or temporary folders."
 	}
-	// What it answered and printed is kept, shown and sent on: keys go by name.
-	now.Why = m.project.Hide(now.Why)
+	// What it answered is kept, shown and sent on: keys go by name, as they
+	// already do in what a command prints.
 	for i, fact := range now.Facts {
 		now.Facts[i] = m.project.Hide(fact)
 	}
@@ -222,7 +222,7 @@ func (m *model) measure(ctx context.Context, plan spec.Spec, task spec.Task, now
 		if err != nil {
 			return unseen("The reference cannot be read: " + err.Error())
 		}
-		reference = readMeasured(string(data), 0)
+		reference = readMeasured(m.project.Hide(string(data)), 0)
 	} else {
 		reference = was[0]
 	}
@@ -460,6 +460,7 @@ var observedKinds = map[string]string{
 	"data":        "measure",
 	"calculation": "measure",
 	"ML":          "measure",
+	"mixed":       "either",
 }
 
 var notObserved = regexp.MustCompile(`(?i)^not observed:\s*\S`)
@@ -476,13 +477,14 @@ func (m *model) observedFault(body string, plan spec.Spec, judged changeSize) st
 	}
 	for _, task := range plan.Tasks {
 		want, _ := spec.ReadResult(task.Result)
-		if needs == "runs" && task.Runs != "" || needs == "measure" && task.Measure != "" && (!judged.Faster || want.Faster > 0) {
+		if needs != "measure" && task.Runs != "" || needs != "runs" && task.Measure != "" && (!judged.Faster || want.Faster > 0) {
 			return ""
 		}
 	}
 	missing := map[string]string{
 		"runs":    "nobody sees this service run: a check that ends well does not show that it answers. Give the task that finishes it" + runsLines,
 		"measure": "nothing compares what this work gives with what is right: a check that ends well does not show it. Give the task that finishes it" + measureLines,
+		"either":  "nobody sees the finished work run or compares what it gives: a check that ends well does not show it. Give the task that finishes it, for what people start and ask," + runsLines + "\nor, for what gives a result," + measureLines,
 	}[needs]
 	if judged.Faster {
 		missing += "\nIt is asked for to be faster, so its result says by how much."
@@ -508,6 +510,8 @@ func (m *model) observedShape() string {
 		return "\n- Beside its check, the task that finishes the service says how Mr. Code sees it run; he starts it, asks and stops it himself:" + runsLines
 	case "measure":
 		return "\n- Beside its check, the task that finishes the work says how Mr. Code compares it; he runs it before and after himself:" + measureLines
+	case "either":
+		return "\n- Beside its check, the task that finishes the work says how Mr. Code sees it himself. What people start and ask:" + runsLines + "\n  What gives a result, run before and after:" + measureLines
 	}
 	return ""
 }
