@@ -1104,7 +1104,7 @@ fi`
 				"if ($parseErrors.Count -or $ast.EndBlock.Statements.Count -ne 1 -or $ast.EndBlock.Statements[0] -isnot [System.Management.Automation.Language.PipelineAst] -or $ast.EndBlock.Statements[0].PipelineElements.Count -ne 1) { Write-Error 'Use one command or a test script that exits on failure'; exit 1 }; " +
 				"& ([scriptblock]::Create($check)); if (-not $?) { exit 1 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }"
 		}
-		cmd = exec.CommandContext(runCtx, shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodedScript(script))
+		cmd = exec.CommandContext(runCtx, shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encodedScript(script))
 	}
 	cmd.Dir = p.Root
 	cmd.Env = CommandEnv(os.Environ())

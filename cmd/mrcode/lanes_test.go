@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -841,7 +842,7 @@ func TestLaneLongCommand(t *testing.T) {
 	m.steer = steer
 	// The command Main runs: its own time limit, network and a folder outside
 	// the project, none of which may be lost on the way to the real tool.
-	commandArgs := `{"command":"sleep 3","timeout_seconds":30,"network":true,"folders":["` + laneOtherFolder(t) + `"],"reason":"waiting for the build"}`
+	commandArgs := `{"command":"sleep 3","timeout_seconds":30,"network":true,"folders":["` + filepath.ToSlash(laneOtherFolder(t)) + `"],"reason":"waiting for the build"}`
 	var words atomic.Bool
 	var callArgs atomic.Value
 	var mainStep int

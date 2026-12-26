@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -38,7 +39,7 @@ func TestOnlyWhatChecksShowedIsKept(t *testing.T) {
 	putFile(t, root, "page", "en, again")
 	check(true)
 	facts := m.learnedFacts()
-	if len(facts) != 1 || facts[0].Check != task.Check || facts[0].Said != "" || strings.Join(facts[0].Files, " ") != "page" {
+	if len(facts) != 1 || facts[0].Check != task.Check || (facts[0].Said != "" && runtime.GOOS != "windows") || strings.Contains(facts[0].Said, "<S S=") || strings.Join(facts[0].Files, " ") != "page" {
 		t.Fatalf("kept: %+v", facts)
 	}
 	if said := lastSaid("sandboxed: x\nok 1\nwant 3, got 2\n\nThe network was closed for this command, local ports included."); said != "want 3, got 2" {

@@ -69,7 +69,7 @@ func (p *Project) shadowGit(ctx context.Context, stdin []byte, args ...string) (
 func (p *Project) shadowGitIndex(ctx context.Context, index string, stdin []byte, args ...string) ([]byte, error) {
 	store := p.checkpointDir()
 	base := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.autocrlf=false", "-c", "core.excludesFile=", "-c", "gc.auto=0",
-		"-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "core.safecrlf=false", "-c", "core.symlinks=true"}
+		"-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "core.safecrlf=false", "-c", "core.symlinks=true", "-c", "core.longpaths=true"}
 	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
 	cmd.Dir = p.Root
 	env := []string{"GIT_DIR=" + store, "GIT_WORK_TREE=" + p.Root, "GIT_INDEX_FILE=" + index,

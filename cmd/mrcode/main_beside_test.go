@@ -266,7 +266,7 @@ func TestAMendIsDoneAlone(t *testing.T) {
 	if err := m.oneWriter(t.Context(), command); err != nil {
 		t.Fatalf("beside a Coder on its own files: %v", err)
 	}
-	check := provider.ToolCall{Name: "run_command", Arguments: []byte(`{"command":"grep -qx corrected a.txt"}`)}
+	check := provider.ToolCall{Name: "run_command", Arguments: []byte(`{"command":"` + holdsCorrected + `"}`)}
 	if m.oneWriter(t.Context(), check) == nil {
 		t.Fatal("a task's check ran in the middle of its building")
 	}

@@ -70,8 +70,9 @@ func standInProject(t *testing.T, mode string, files map[string]string) *Project
 		}
 		return []string{os.Args[0]}, "text", ext == ".js"
 	}
-	t.Cleanup(func() { stopLanguageServers(); lspServerFor = was })
 	root := t.TempDir()
+	// After the folder, so the servers are gone before it is removed.
+	t.Cleanup(func() { stopLanguageServers(); lspServerFor = was })
 	for name, text := range files {
 		full := filepath.Join(root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {

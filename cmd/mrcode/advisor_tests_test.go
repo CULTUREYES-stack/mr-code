@@ -137,10 +137,11 @@ func TestMainHasNoTestInTheirPlace(t *testing.T) {
 // that failed there shows the work did it.
 func TestATestIsComparedWithTheFilesBefore(t *testing.T) {
 	for test, want := range map[string]string{
-		"git grep --no-index -q corrected a.txt":                           "failed",
-		"git grep --no-index -q -e corrected -e teh -e original a.txt":     "passed",
-		"git grep --no-index -q corrected a.txt # http://localhost":        "",
-		"git grep --no-index -q no-such-word a.txt || no-such-program-too": "",
+		"git grep --no-index -q corrected a.txt":                       "failed",
+		"git grep --no-index -q -e corrected -e teh -e original a.txt": "passed",
+		"git grep --no-index -q corrected a.txt # http://localhost":    "",
+		// PowerShell ends a check at the first program that fails.
+		byShell("git grep --no-index -q no-such-word a.txt || no-such-program-too", "no-such-program-too"): "",
 	} {
 		m, root := workerModel(t, oneNote)
 		m.project.ApproveCommand, m.mustTry = approveAll, true

@@ -174,7 +174,7 @@ func TestAnotherAgentsSkillWorks(t *testing.T) {
 	}
 	text := call(`{"name":"count-rows"}`)
 	for _, want := range []string{"Bash is run_command", "AskUserQuestion is ask_owner", "$ARGUMENTS is what the owner asked", filepath.Join("maker", "2.0", "shared.md")} {
-		if !strings.Contains(text, want) {
+		if !strings.Contains(filepath.ToSlash(text), filepath.ToSlash(want)) {
 			t.Fatalf("does not say %q:\n%s", want, text)
 		}
 	}
