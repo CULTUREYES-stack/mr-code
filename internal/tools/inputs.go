@@ -62,6 +62,9 @@ func (p *Project) Inputs(ctx context.Context, names []string, known map[string]I
 			if err != nil {
 				return err
 			}
+			if info.IsDir() {
+				return fmt.Errorf("%s is a link to another folder: name that folder itself", shown)
+			}
 			if !info.Mode().IsRegular() {
 				return nil
 			}

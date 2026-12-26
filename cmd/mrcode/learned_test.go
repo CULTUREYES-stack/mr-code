@@ -176,6 +176,12 @@ func TestTasksThatShareACheckAreKeptApart(t *testing.T) {
 	if got := m.learnedFacts(); len(got) != 1 || strings.Join(got[0].Files, " ") != "page" {
 		t.Fatalf("task 1's own: %+v", got)
 	}
+	// The same check failing the same way about other files is another fact.
+	step(1, "fr", "c")
+	step(1, "en", "d")
+	if got := m.learnedFacts(); len(got) != 2 {
+		t.Fatalf("one fact took the place of another: %+v", got)
+	}
 	board, err := m.evaluateSpec(t.Context(), plan)
 	if err != nil {
 		t.Fatal(err)

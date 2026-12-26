@@ -135,10 +135,15 @@ func TestTheOwnerAnswersForChangedData(t *testing.T) {
 		t.Fatalf("the final proof ran on it: %v", err)
 	}
 	m.dataNo, answer = "", true
+	var said []string
+	m.notify = func(text string) { said = append(said, text) }
 	for range 2 {
 		if err := m.dataHeld(t.Context(), plan, false); err != nil || len(cards) != 2 {
 			t.Fatalf("after the yes: %v %q", err, cards)
 		}
+	}
+	if got := strings.Join(said, "\n"); !strings.Contains(got, "Taken as the approved data from now on: rows/one.csv: its content") {
+		t.Errorf("new data was taken in silence: %q", got)
 	}
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(filepath.Join(root, "rows", "one.csv"), 0o600); err != nil {

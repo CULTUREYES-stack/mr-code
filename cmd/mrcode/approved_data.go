@@ -237,6 +237,7 @@ func (m *model) dataHeld(ctx context.Context, plan spec.Spec, whole bool) error 
 		}
 		ok, err := m.project.ApproveCommand(ctx, changedDataAction, detail)
 		if err == nil && ok {
+			m.say("Taken as the approved data from now on: " + someOf(changes))
 			approved.Files, approved.At = now, time.Now().UTC().Format(time.RFC3339)
 			return keepData(path, approved)
 		}

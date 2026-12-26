@@ -189,6 +189,10 @@ func (m *model) restrictionMenu(r restriction) {
 		level = "trusted lets it stay; the other levels ask"
 	}
 	ask, never := "at every level, trusted too", "refused at every level, without asking"
+	if r.name == changedDataRow {
+		level = "trusted takes the changed data as approved and says which files; the other levels ask"
+		never = "the work stops at every level, without asking"
+	}
 	if r.name == "Leaving the project" {
 		if tools.SandboxAvailable() == tools.SandboxNone {
 			ask += "; this system has no sandbox, so a command that says nothing about another folder is not seen"

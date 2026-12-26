@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -33,6 +34,11 @@ func TestInputsNoticeEveryChange(t *testing.T) {
 		got, err := p.Inputs(context.Background(), names, nil)
 		if err != nil || len(got) != want {
 			t.Errorf("%q: %v %v", names, got, err)
+		}
+	}
+	if link := filepath.Join(root, "linked", "more"); os.MkdirAll(filepath.Dir(link), 0o755) == nil && os.Symlink(outside, link) == nil {
+		if got, err := p.Inputs(context.Background(), []string{"linked"}, nil); err == nil || !strings.Contains(err.Error(), "linked/more is a link to another folder") {
+			t.Errorf("a linked folder is left out in silence: %v %v", got, err)
 		}
 	}
 	was, err := p.Inputs(context.Background(), []string{"rows"}, nil)
