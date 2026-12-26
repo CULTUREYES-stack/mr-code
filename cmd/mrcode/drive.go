@@ -86,6 +86,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		return board, err
 	}
 	began := time.Now()
+	namesCause := func() bool { return work.Tools != nil && work.Tools.Lookup(causeTool) != nil }
 	heard := newOwnerHeard()
 	work.Part = func() string { return task.ID }
 	// Why the first task's last check failed, for a chat that did not see it.
@@ -137,10 +138,16 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if reopened {
 				report += "This task passed before and broke. Its upstream and downstream tasks' files may be changed to mend it.\n"
 			}
-			if due, err := m.causeDue(plan, began); err != nil {
-				return report, true, err
-			} else if due != "" {
-				report += due + "\n"
+			if namesCause() {
+				due, err := m.causeDue(plan, []string{task.ID}, began)
+				if err != nil {
+					return report, true, err
+				}
+				if due != "" {
+					report += due + "\n"
+				} else if len(board.Aside) > 0 {
+					report += "Set aside after failing: " + strings.Join(board.Aside, ", ") + ". If the fault there is not in the code, say so now with " + causeTool + "; otherwise go on.\n"
+				}
 			}
 			if beside := besideNow(plan, board, m.besideNowMost()); len(beside) > 0 {
 				report += "Can be built beside it now, each by its own Coder (delegate_tasks): " + strings.Join(beside, ", ") + "\n"
@@ -178,10 +185,10 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		} else if task.ID == "" {
 			return errors.New("every task is built or set aside; the final proof runs next, before anything else changes")
 		}
-		// More is built only once a check that keeps failing has a cause. A
+		// A task is built further only once a check that keeps failing has a cause. A
 		// command may still run, to find it.
-		if own, _ := ctx.Value(coderRunKey{}).(bool); !own && slices.Contains([]string{"delegate_task", "delegate_tasks", "write_file", "edit_file"}, call.Name) {
-			if due, err := m.causeDue(plan, began); err != nil {
+		if own, _ := ctx.Value(coderRunKey{}).(bool); !own && namesCause() && len(builtBy(call, task.ID)) > 0 {
+			if due, err := m.causeDue(plan, builtBy(call, task.ID), began); err != nil {
 				return err
 			} else if due != "" {
 				return errors.New(due)

@@ -81,7 +81,7 @@ func TestAFailingCheckIsGivenACause(t *testing.T) {
 	if built {
 		t.Fatal("it was built again without a cause")
 	}
-	for _, want := range []string{"check failed 3 times", causeTool, "could not open 'locale.json'", "D1 is wrong if a caller keeps its own copy"} {
+	for _, want := range []string{"failed its proof 3 times", causeTool, "could not open 'locale.json'", "D1 is wrong if a caller keeps its own copy"} {
 		if !strings.Contains(said, want) {
 			t.Errorf("the model is not told %q:\n%s", want, said)
 		}
@@ -173,14 +173,21 @@ func TestAWrongStudyIsOpenedFromTheWork(t *testing.T) {
 	if got := callTool(t, m.nameCauseTool(), map[string]string{"task_id": "1", "fault": "study", "shown": "The mail job has its own readers."}); got.IsError {
 		t.Fatal(got.Content)
 	}
-	if err := writeState(m.beginPath("study.draft.md"), []byte(sampleStudy), false); err != nil {
-		t.Fatal(err)
+	_ = os.Remove(m.sizePath())
+	if got := callTool(t, study, map[string]string{"text": sampleStudy}); got.IsError {
+		t.Fatal(got.Content)
 	}
 	if !m.revisedPlanWaits() {
 		t.Fatal("the work goes on while the corrected study waits")
 	}
 	card, _ := m.waitingBegin()
 	m.specCard, m.draftReady = &card, true
+	m.width, m.height = 110, 0
+	view := strings.Join(strings.Fields(strings.Join(m.specCardView(card, 160), " ")), " ")
+	_, ask := m.remoteScreen()
+	if want := "Task 1 showed it: The mail job has its own readers."; !strings.Contains(view, want) || ask == nil || !strings.Contains(ask.Text, want) {
+		t.Fatalf("a card does not say why the study is open again:\n%s", view)
+	}
 	m.approveBegin(false)
 	if !strings.HasPrefix(card.waits(), "The study") || m.beginText("design.kept.md") == "" {
 		t.Fatal("the design the plan was made for was not kept")
@@ -250,6 +257,9 @@ func TestAChangedDecisionOpensWhatRestedOnIt(t *testing.T) {
 	if err != nil || board.Rows[0].Passed || !board.Rows[1].Passed {
 		t.Fatalf("%v\n%s", err, board.Details)
 	}
+	if board.Reopened || board.Rows[0].Tries != 0 {
+		t.Fatalf("a changed decision opened the files of other tasks: %+v", board.Rows[0])
+	}
 	if _, held := m.openCause(old.ID, time.Time{}); held {
 		t.Fatal("the same plan approved again is still held by the fault it answered")
 	}
@@ -289,10 +299,14 @@ func TestAnUnwatchedRunStopsAtTheFault(t *testing.T) {
 func TestAnUnwatchedRunNamesTheFault(t *testing.T) {
 	redone := strings.Replace(serviceDesign, "is read at each request, as api/users.py does", "is sent to every caller", 1)
 	for name, c := range map[string]struct {
-		sends bool
-		code  int
-		said  string
-	}{"sent": {true, 4, "a corrected design waits for your approval"}, "never sent": {false, 1, ""}} {
+		fault, sends string
+		code         int
+		said         string
+	}{
+		"design":     {"design", "propose_design", 4, "a corrected design waits for your approval"},
+		"study":      {"study", "propose_study", 4, "a corrected study waits for your approval"},
+		"never sent": {"design", "", 1, ""},
+	} {
 		t.Run(name, func(t *testing.T) {
 			ownSettings(t)
 			m, root := projectWithPlan(t, "- [ ] **1** Answer in their language\n  touches: page\n  scope: D1\n  check: git grep --no-index -q en page\n")
@@ -302,9 +316,12 @@ func TestAnUnwatchedRunNamesTheFault(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if err := m.keepJudged(changeSize{Size: "large", Facts: "Used by jobs/mail.py."}); err != nil {
+				t.Fatal(err)
+			}
 			refused, step := false, 0
 			server := localModel(t, func(n int, body string) []frame {
-				refused = refused || strings.Contains(body, "Tool error: Task 1's check failed")
+				refused = refused || strings.Contains(body, "Tool error: Task 1 failed its proof")
 				if n > 60 {
 					t.Error("it runs on and on")
 				}
@@ -319,10 +336,13 @@ func TestAnUnwatchedRunNamesTheFault(t *testing.T) {
 				case 6:
 					return callsTool("w3", "write_file", frame{"path": "page", "content": "fr three"})
 				case 7:
-					return callsTool("n", causeTool, frame{"task_id": "1", "fault": "design", "line": "D1", "shown": "jobs/mail.py keeps its own copy."})
+					return callsTool("n", causeTool, frame{"task_id": "1", "fault": c.fault, "line": "D1", "shown": "jobs/mail.py keeps its own copy."})
 				case 8:
-					if c.sends {
-						return callsTool("d", "propose_design", frame{"text": redone, "why": "D1: jobs/mail.py keeps its own copy."})
+					switch c.sends {
+					case "propose_design":
+						return callsTool("d", c.sends, frame{"text": redone, "why": "D1: jobs/mail.py keeps its own copy."})
+					case "propose_study":
+						return callsTool("d", c.sends, frame{"text": sampleStudy})
 					}
 				}
 				return saysText("Done.")
@@ -336,7 +356,7 @@ func TestAnUnwatchedRunNamesTheFault(t *testing.T) {
 			if out.code != c.code || out.timedOut || !strings.Contains(out.stderr, c.said) || !refused || string(page) != "fr two" {
 				t.Fatalf("refused %t, page %q: %+v", refused, page, out)
 			}
-			if !strings.Contains(out.stdout+out.stderr, "the fault is in the design, D1: jobs/mail.py keeps its own copy.") {
+			if !strings.Contains(out.stdout+out.stderr, map[string]string{"design": "the fault is in the design, D1: jobs/mail.py", "study": "the fault is in the study: jobs/mail.py"}[c.fault]) {
 				t.Errorf("the owner is not told: %+v", out)
 			}
 		})
@@ -386,5 +406,123 @@ func TestAFaultReachesOnlyWhatRestsOnIt(t *testing.T) {
 	other := strings.Replace(design, "is read at each request", "is sent to every caller", 1)
 	if err := m.redesignFault(other, "D1: it is copied."); err == nil || !strings.Contains(err.Error(), "D2") {
 		t.Fatalf("a design that leaves the named line as it was is taken: %v", err)
+	}
+}
+
+// Approving the revised plan on its card takes the tick from what rested on
+// the changed decision, and the card said so, on the phone as here.
+func TestTheApprovedPlanDropsWhatTheDecisionHeld(t *testing.T) {
+	tasks := "- [ ] **1** Read it\n  touches: a.txt\n  scope: D1\n  check: git hash-object a.txt\n- [ ] **2** Beside it\n  touches: b.txt\n  scope: the second\n  check: git hash-object a.txt\n- [ ] **3** Last\n  touches: c.txt\n  scope: the third\n  check: git hash-object a.txt\n"
+	m, _ := specModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	m.project.StateDir = m.stateDir
+	m.setProjectKind("service", "owner", "")
+	if err := writeState(m.beginPath("design.md"), []byte(serviceDesign), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.blueprintPath(), []byte(m.fromDesign(carry(fullPlan(tasks), "K1", "F1"))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := m.readSpec()
+	for _, id := range []string{"1", "2"} {
+		passTask(t, m, old.ID, id)
+	}
+	after := strings.Replace(serviceDesign, "is read at each request", "is sent to callers", 1)
+	for name, text := range map[string]string{m.beginPath("design.kept.md"): serviceDesign, m.beginPath("design.md"): after, m.beginPath("redesigned"): old.ID} {
+		if err := writeState(name, []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revised := m.fromDesign(carry(fullPlan(strings.Replace(tasks, "the third", "the third, for callers", 1)), "K1", "F1"))
+	if err := writeState(m.sessionPath+".draft.md", []byte(revised), false); err != nil {
+		t.Fatal(err)
+	}
+	card, waiting := m.waitingPlan()
+	if !waiting {
+		t.Fatal("no plan waits")
+	}
+	m.specCard, m.draftReady, m.width, m.height = &card, true, 110, 0
+	view := strings.Join(strings.Fields(strings.Join(m.specCardView(card, 160), " ")), " ")
+	_, ask := m.remoteScreen()
+	for _, want := range []string{"rests on D1, which changed"} {
+		if !strings.Contains(view, want) || ask == nil || !strings.Contains(ask.Text, want) {
+			t.Errorf("a card lacks %q:\n%s", want, view)
+		}
+	}
+	if err := m.approveSpec(card.blueprint); err != nil {
+		t.Fatal(err)
+	}
+	board, err := m.evaluateSpec(t.Context(), m.readSpec())
+	if err != nil || m.readSpec().ID == old.ID || board.Rows[0].Passed || !board.Rows[1].Passed {
+		t.Fatalf("%v\n%s", err, board.Details)
+	}
+}
+
+// Work that could not be shown twice, on changed files, asks for a cause too.
+func TestWorkNeverShownAsksForACause(t *testing.T) {
+	m, _ := causeModel(t)
+	plan := m.readSpec()
+	for _, files := range []string{"one", "two"} {
+		if err := m.recordExecution(provider.Execution{Plan: plan.ID, Task: "1", Command: plan.Tasks[0].Check, Status: unprovenStatus, Said: "no card could be seen", Workspace: files, ProofVersion: currentProofVersion}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if due, err := m.causeDue(plan, []string{"1"}, time.Now()); err != nil || !strings.Contains(due, "no card could be seen") {
+		t.Fatalf("%v %q", err, due)
+	}
+}
+
+// A project studied before changes were judged can still correct its study.
+func TestAnOldStudyCanBeCorrected(t *testing.T) {
+	m, _ := causeModel(t)
+	offered := func() bool {
+		registry, err := agent.NewToolRegistry(m.workToolset()...)
+		return err == nil && registry.Lookup("judge_change") != nil
+	}
+	if !offered() {
+		t.Fatal("the study asks for a tool the work does not have")
+	}
+	if err := m.keepJudged(changeSize{Size: "large", Facts: "Used."}); err != nil {
+		t.Fatal(err)
+	}
+	if offered() {
+		t.Fatal("a judged change carries the tool for nothing")
+	}
+}
+
+// A task set aside holds nobody else: the others are built, and only the task
+// that keeps failing waits for its cause, by whichever way it is handed over.
+func TestOnlyTheFailingTaskWaitsForItsCause(t *testing.T) {
+	m, _ := workerModel(t, "- [ ] **1** First\n  touches a.txt\n  scope: one\n  check: git hash-object a.txt\n- [ ] **2** Second\n  touches b.txt\n  scope: two\n  check: git hash-object b.txt\n")
+	m.project.ApproveCommand = approveAll
+	plan := m.readSpec()
+	failTask(t, m, plan.Tasks[0], "one")
+	failTask(t, m, plan.Tasks[0], "two")
+	registry, err := agent.NewToolRegistry(m.workToolset()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := agent.Agent{Provider: &scriptProvider{}, Tools: registry}
+	m.drivePlan(&work, plan)
+	report, _, err := work.Progress(t.Context(), nil)
+	if err != nil || !strings.Contains(report, "Current task 2") || !strings.Contains(report, "Set aside after failing: 1.") {
+		t.Fatalf("%v\n%s", err, report)
+	}
+	for args, held := range map[string]bool{
+		`{"task_id":"2","instructions":"x"}`:                                false,
+		`{"task_id":"1","instructions":"x"}`:                                true,
+		`{"handoffs":[{"task_id":"2","instructions":"x"},{"task_id":"1"}]}`: true,
+	} {
+		name := "delegate_task"
+		if strings.Contains(args, "handoffs") {
+			name = "delegate_tasks"
+		}
+		err := work.BeforeTool(t.Context(), provider.ToolCall{ID: "d", Name: name, Arguments: []byte(args)})
+		if got := err != nil && strings.Contains(err.Error(), causeTool); got != held {
+			t.Errorf("%s: held %t, want %t: %v", args, got, held, err)
+		}
+	}
+	if err := work.BeforeTool(t.Context(), provider.ToolCall{ID: "w", Name: "write_file", Arguments: []byte(`{"path":"b.txt","content":"x"}`)}); err != nil {
+		t.Errorf("the task beside it is held: %v", err)
 	}
 }

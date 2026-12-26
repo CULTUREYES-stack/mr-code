@@ -94,8 +94,8 @@ func (m *model) openCause(planID string, turnBegan time.Time) (faultCause, bool)
 	return last, !last.Settled && last.Where != "code" && (last.Where != "owner" || at.After(turnBegan))
 }
 
-// failuresOf counts a task's failed checks, each on other files, since it last
-// passed or its fault was last named.
+// failuresOf counts how often a task was not proven, each time on other files,
+// since it last passed or its fault was last named.
 func (m *model) failuresOf(planID string, task spec.Task) (int, error) {
 	runs, err := m.taskReceipts(planID, task.ID)
 	if err != nil {
@@ -113,7 +113,7 @@ func (m *model) failuresOf(planID string, task spec.Task) (int, error) {
 		if run.Status == "passed" || at.Before(since) {
 			break
 		}
-		if run.By != "owner" && (run.Status == "failed" || run.Status == "interrupted" || run.Status == "unverified") {
+		if run.By != "owner" && (run.Status == "failed" || run.Status == "interrupted" || run.Status == "unverified" || run.Status == unprovenStatus) {
 			on[run.Workspace] = true
 		}
 	}
@@ -122,8 +122,10 @@ func (m *model) failuresOf(planID string, task spec.Task) (int, error) {
 
 var wrongIf = regexp.MustCompile(`(?i)\bwrong if:\s*(.+)$`)
 
-// causeDue is what has to be settled before more is built, or "".
-func (m *model) causeDue(plan spec.Spec, turnBegan time.Time) (string, error) {
+// causeDue is what has to be settled before these tasks are built further, or
+// "". A fault named outside the code holds every task; a check that keeps
+// failing holds its own.
+func (m *model) causeDue(plan spec.Spec, tasks []string, turnBegan time.Time) (string, error) {
 	if open, found := m.openCause(plan.ID, turnBegan); found {
 		next := faultPlaces[open.Where].next
 		if m.studyCorrected(open) {
@@ -135,7 +137,11 @@ func (m *model) causeDue(plan spec.Spec, turnBegan time.Time) (string, error) {
 		}
 		return fmt.Sprintf("Task %s showed that the fault is in %s: %s Nothing more is built on it. %s", open.Task, strings.Replace(faultPlaces[open.Where].named, "you can", "the owner can", 1), sentence(open.Shown), next), nil
 	}
-	for _, task := range plan.Tasks {
+	for _, id := range tasks {
+		task, found := plan.Task(id)
+		if !found {
+			continue
+		}
 		times, err := m.failuresOf(plan.ID, task)
 		if err != nil {
 			return "", err
@@ -144,7 +150,7 @@ func (m *model) causeDue(plan spec.Spec, turnBegan time.Time) (string, error) {
 			continue
 		}
 		var out strings.Builder
-		fmt.Fprintf(&out, "Task %s's check failed %d times, each time on changed files. Before more is built, find where the fault is and say it with %s: code, check, plan, design, study or owner. What is on record:", task.ID, times, causeTool)
+		fmt.Fprintf(&out, "Task %s failed its proof %d times, each time on changed files. Before it is built again, find where the fault is and say it with %s: code, check, plan, design, study or owner. What is on record:", task.ID, times, causeTool)
 		run, why := m.lastFailure(plan.ID, task)
 		if why != "" {
 			out.WriteString("\n- It last said: " + tail(why, 600))
@@ -158,6 +164,28 @@ func (m *model) causeDue(plan spec.Spec, turnBegan time.Time) (string, error) {
 		return out.String(), nil
 	}
 	return "", nil
+}
+
+// builtBy are the tasks a call builds: those it hands over, or the current one.
+func builtBy(call provider.ToolCall, current string) []string {
+	var args struct {
+		ID       string `json:"task_id"`
+		Handoffs []struct {
+			ID string `json:"task_id"`
+		}
+	}
+	switch call.Name {
+	case "write_file", "edit_file":
+		return []string{current}
+	case "delegate_task", "delegate_tasks":
+		_ = json.Unmarshal(call.Arguments, &args)
+		ids := []string{args.ID}
+		for _, handoff := range args.Handoffs {
+			ids = append(ids, handoff.ID)
+		}
+		return ids
+	}
+	return nil
 }
 
 // studyCorrected reports a study the owner approved after the fault was found in it.
@@ -291,7 +319,7 @@ func (m *model) nameCauseTool() agent.Tool {
 			}
 			said := "Task " + task.ID
 			if times > 0 {
-				said += fmt.Sprintf("'s check failed %d×", times)
+				said += fmt.Sprintf(" failed its proof %d×", times)
 			}
 			said += " · the fault is in " + place.named
 			if cause.Line != "" {
@@ -348,7 +376,8 @@ func (m *model) staysAfter(ctx context.Context, plan spec.Spec, cause faultCause
 func (m *model) restudyTool() agent.Tool {
 	send := m.proposeBeginTools(func() int { return 2 }, func(string) {})[0]
 	return agent.ToolFunc{ToolSpec: send.Spec(), Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
-		if open, found := m.openCause(m.readSpec().ID, time.Time{}); !found || open.Where != "study" {
+		open, found := m.openCause(m.readSpec().ID, time.Time{})
+		if !found || open.Where != "study" {
 			return agent.ToolResult{Content: "The study was not saved: in the work it is corrected only when the fault is in it. Say so first with " + causeTool + ".", IsError: true}, nil
 		}
 		if m.beginText("size") == "" {
@@ -359,6 +388,10 @@ func (m *model) restudyTool() agent.Tool {
 				}
 			}
 		}
-		return send.Call(ctx, raw)
+		result, err := send.Call(ctx, raw)
+		if err == nil && !result.IsError && !result.NotRun {
+			err = writeState(m.beginPath("study.why"), []byte("Task "+open.Task+" showed it: "+open.Shown), false)
+		}
+		return result, err
 	}}
 }

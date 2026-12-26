@@ -547,6 +547,10 @@ func (m *model) workToolset() []agent.Tool {
 	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool(), m.nameCauseTool(), m.tryToBreakTool(), m.generalRuleTool()}
 	if m.beginText("study.md") != "" {
 		tools = append(tools, m.restudyTool())
+		if _, judged := m.judgedChange(); !judged {
+			// Studied before changes were judged; a corrected study needs it.
+			tools = append(tools, m.judgeChangeTool())
+		}
 	}
 	if m.beginText("design.md") != "" || m.beginText("design.kept.md") != "" {
 		// A decision the work shows wrong goes back to the design.
