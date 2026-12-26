@@ -25,12 +25,14 @@ type skillLocation struct {
 	path, source string
 	// plugin is the plugin folder, for ${CLAUDE_PLUGIN_ROOT}.
 	plugin string
+	// foreign is one read where another agent keeps it.
+	foreign bool
 }
 
 // findSkills lists Mr. Code's skills, by name: his own folders
 // (~/.mrcode/skills, the project's .mrcode/skills), the shared .agents/skills
-// that agents read in common, a root skills.md, and his plugins'. Other
-// agents' own folders come in only when the owner picks them (/import).
+// that agents read in common, a root skills.md, his plugins', and last those
+// other agents keep, read where they are.
 // The caller closes the returned roots with done.
 func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 	paths := make(map[string]skillLocation)
@@ -54,7 +56,7 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 		if entries, err := fs.ReadDir(root.FS(), "."); err == nil {
 			for _, entry := range entries {
 				if entry.Type().IsRegular() && strings.EqualFold(entry.Name(), "skills.md") {
-					paths["project"] = skillLocation{root, entry.Name(), "project", ""}
+					paths["project"] = skillLocation{root: root, path: entry.Name(), source: "project"}
 					break
 				}
 			}
@@ -89,7 +91,7 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 	for _, p := range plugins {
 		if p.path == "" {
 			if _, exists := paths[p.name]; !exists {
-				paths[p.name] = skillLocation{p.root, "SKILL.md", p.source, p.dir}
+				paths[p.name] = skillLocation{root: p.root, path: "SKILL.md", source: p.source, plugin: p.dir}
 			}
 			continue
 		}
@@ -115,11 +117,65 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 			}
 			path := filepath.Join(source.path, name, "SKILL.md")
 			if file, err := source.root.Stat(path); err == nil && file.Mode().IsRegular() {
-				paths[name] = skillLocation{source.root, path, source.source, pluginRoot[source.root]}
+				paths[name] = skillLocation{root: source.root, path: path, source: source.source, plugin: pluginRoot[source.root]}
 			}
 		}
 	}
+	for _, s := range m.foreignSkills() {
+		if _, exists := paths[s.name]; exists {
+			continue
+		}
+		if root, err := os.OpenRoot(s.dir); err == nil {
+			roots = append(roots, root)
+			where := "device "
+			if s.inProject {
+				where = "project "
+			}
+			paths[s.name] = skillLocation{root: root, path: "SKILL.md", source: where + s.agent, foreign: true}
+		}
+	}
 	return paths, done, nil
+}
+
+// otherNames are what other agents' skills call things, in Mr. Code's words.
+var otherNames = []struct {
+	seen *regexp.Regexp
+	mine string
+}{
+	{regexp.MustCompile(`\bBash( tool\b|\()`), "Bash is run_command"},
+	{regexp.MustCompile(`\b(Read|Write|Edit|MultiEdit) tool\b`), "Read, Write and Edit are read_file, write_file and edit_file"},
+	{regexp.MustCompile(`\b(Glob|Grep)\b`), "Glob and Grep are find_files and search_files"},
+	{regexp.MustCompile(`\bWebFetch\b`), "WebFetch is web_fetch"},
+	{regexp.MustCompile(`\bWebSearch\b`), "WebSearch is web_search"},
+	{regexp.MustCompile(`\bAskUserQuestion\b`), "AskUserQuestion is ask_owner"},
+	{regexp.MustCompile(`\bTodo(Write|Read)\b`), "TodoWrite is todo_list"},
+	{regexp.MustCompile(`\b(Task|Agent) tool\b|\bsub-?agents?\b`), "a subagent is consult_specialist, or the Coder"},
+	{regexp.MustCompile(`\bSkill tool\b|\bToolSearch\b`), "the Skill tool and ToolSearch are use_skill"},
+	{regexp.MustCompile(`\bmcp__\w`), "mcp__server__tool is mcp_server_tool"},
+	{regexp.MustCompile(`\$ARGUMENTS\b`), "$ARGUMENTS is what the owner asked"},
+	{regexp.MustCompile("(?m)(^|\\s)!`[^`\n]+`"), "!`command` is a command whose output belongs there: run it yourself"},
+}
+
+// ownWords gives a skill written for another agent its real folder, and says
+// what the names it uses are called here. The file itself is never changed.
+func ownWords(body, dir string) string {
+	plugin := dir
+	if up := filepath.Dir(dir); filepath.Base(up) == "skills" {
+		plugin = filepath.Dir(up)
+	}
+	for name, to := range map[string]string{"CLAUDE_SKILL_DIR": dir, "CLAUDE_PLUGIN_ROOT": plugin} {
+		body = strings.ReplaceAll(strings.ReplaceAll(body, "${"+name+"}", to), "$"+name, to)
+	}
+	var names []string
+	for _, n := range otherNames {
+		if n.seen.MatchString(body) {
+			names = append(names, n.mine)
+		}
+	}
+	if len(names) > 0 {
+		body = "Names in it, in yours: " + strings.Join(names, "; ") + ".\n\n" + body
+	}
+	return body
 }
 
 var blockMark = regexp.MustCompile(`^[>|][-+0-9]*$`)
@@ -180,6 +236,8 @@ func (m *model) skillCatalog() string {
 		switch {
 		case strings.HasPrefix(l.source, "project"):
 			return 0
+		case l.foreign:
+			return 3
 		case l.plugin == "":
 			return 1
 		}
@@ -312,16 +370,11 @@ func (m *model) searchTools(query string) []string {
 	return bestFirst(found)
 }
 
-// searchOthers names what fits in other agents' setup on this computer, which
-// is not Mr. Code's until the owner brings it in.
+// searchOthers names the MCP servers that fit in other agents' settings: they
+// carry keys, so they are not Mr. Code's until the owner brings one in.
 func (m *model) searchOthers(query string) []string {
 	words := searchWords(query)
 	var found []foundThing
-	for _, s := range m.otherAgentsSkills() {
-		if n := matchWords(words, s.name); n > 0 && (!s.inProject || m.projectTrusted) {
-			found = append(found, foundThing{"- " + s.name + " (skill, " + s.agent + ")", n})
-		}
-	}
 	for name, server := range discoverMCPHere(m) {
 		if n := matchWords(words, name); n > 0 && server.foreign && (!server.inProject || m.projectTrusted) {
 			found = append(found, foundThing{"- " + name + " (MCP server, " + agentOf(server.source) + ")", n})
@@ -422,7 +475,7 @@ func (m *model) skillTool() agent.Tool {
 				}
 				list("Connected tools and commands", m.searchTools(a.Search))
 				list("Skills, to load with use_skill {\"name\": ...}", searchSkills(paths, a.Search, m.projectTrusted))
-				list("In other agents' setup on this computer, not yours yet: the owner brings one in from /skills or /mcp, Bring in from other agents. Tell them when one fits", m.searchOthers(a.Search))
+				list("MCP servers in other agents' settings, not yours yet: the owner brings one in from /mcp, Bring in from other agents. Tell them when one fits", m.searchOthers(a.Search))
 				if len(said) == 0 {
 					return agent.ToolResult{Content: "Nothing you have matches " + a.Search + ". Try other words, or mcp_servers list for a server to connect."}, nil
 				}
@@ -451,7 +504,8 @@ func (m *model) skillTool() agent.Tool {
 			if a.File != "" {
 				return agent.ToolResult{Content: "Skill " + a.Name + " · " + a.File + "\n\n" + body}, nil
 			}
-			return agent.ToolResult{Content: "Skill " + a.Name + " (" + location.source + ")\n\n" + body}, nil
+			dir := filepath.Dir(filepath.Join(location.root.Name(), location.path))
+			return agent.ToolResult{Content: "Skill " + a.Name + " (" + location.source + ")\nIts folder, for the scripts and files it names: " + dir + "\n" + ownWords(body, dir)}, nil
 		},
 	}
 }

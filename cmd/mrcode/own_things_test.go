@@ -7,8 +7,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -128,11 +131,66 @@ func TestSearchFindsWhatFitsTheJob(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(theirs, "SKILL.md"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	otherSkillsKept.at = time.Time{}
 	for _, trusted := range []bool{true, false} {
 		m.projectTrusted = trusted
 		got, _ = m.skillTool().Call(context.Background(), json.RawMessage(`{"search":"kubernetes"}`))
-		if strings.Contains(got.Content, "- kubernetes-help (skill, Claude Code)") != trusted {
+		if strings.Contains(got.Content, "- kubernetes-help (project Claude Code)") != trusted {
 			t.Fatalf("trusted %t, another agent's skill:\n%s", trusted, got.Content)
+		}
+	}
+}
+
+// A skill kept by another agent's plugin is loaded where it is: its folder is
+// real, the file it names opens, its script runs in the sandbox by the path
+// given, and the names it uses are said in Mr. Code's own.
+func TestAnotherAgentsSkillWorks(t *testing.T) {
+	ownSettings(t)
+	home := os.Getenv("HOME")
+	m, _ := workerModel(t, "")
+	m.project.ApproveCommand = approveAll
+	for _, version := range []string{"1.0", "2.0"} {
+		dir := filepath.Join(home, ".claude", "plugins", "cache", "shop", "maker", version, "skills", "count-rows")
+		putFile(t, dir, "SKILL.md", "---\ndescription: Count rows "+version+"\n---\nUse the Bash tool: `sh ${CLAUDE_SKILL_DIR}/scripts/count.sh`. See ${CLAUDE_PLUGIN_ROOT}/shared.md and references/how.md. Ask with AskUserQuestion about $ARGUMENTS.\n")
+		putFile(t, dir, "scripts/count.sh", "echo COUNTED "+version+"\n")
+		putFile(t, dir, "references/how.md", "slowly")
+		at, _ := time.Parse("2006", "200"+version[:1])
+		if err := os.Chtimes(filepath.Join(dir, "SKILL.md"), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := func(args string) string {
+		got, err := m.skillTool().Call(context.Background(), json.RawMessage(args))
+		if err != nil || got.IsError {
+			t.Fatalf("%s: %v %s", args, err, got.Content)
+		}
+		return got.Content
+	}
+	text := call(`{"name":"count-rows"}`)
+	for _, want := range []string{"Bash is run_command", "AskUserQuestion is ask_owner", "$ARGUMENTS is what the owner asked", filepath.Join("maker", "2.0", "shared.md")} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("does not say %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "CLAUDE_") {
+		t.Fatalf("a name only the other agent knows is left:\n%s", text)
+	}
+	if got := call(`{"name":"count-rows","file":"references/how.md"}`); !strings.Contains(got, "slowly") {
+		t.Fatal(got)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	command := regexp.MustCompile("`(sh [^`]+)`").FindStringSubmatch(text)
+	if command == nil {
+		t.Fatalf("no command to run:\n%s", text)
+	}
+	args, _ := json.Marshal(map[string]any{"command": command[1], "timeout_seconds": 20})
+	for _, tool := range m.project.Tools() {
+		if tool.Spec().Name == "run_command" {
+			if got, err := tool.Call(t.Context(), args); err != nil || !strings.Contains(got.Content, "COUNTED 2.0") {
+				t.Fatalf("its script does not run: %v\n%s", err, got.Content)
+			}
 		}
 	}
 }

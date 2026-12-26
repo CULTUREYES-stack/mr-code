@@ -646,7 +646,7 @@ func (m *model) handleHandoffImport(command, text string) (*model, tea.Cmd) {
 			for _, s := range others {
 				from["in "+s.agent+"'s folders"]++
 			}
-			found = append(found, "More skills · "+countsLine(from)+". They come in when you pick them: /skills, then Bring in from other agents")
+			found = append(found, "Other agents' skills · "+countsLine(from)+". Mr. Code reads them there; /skills can copy them into his own folder")
 		}
 		if !m.launch {
 			from := map[string]int{}

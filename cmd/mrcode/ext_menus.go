@@ -298,7 +298,7 @@ func (m *model) skillsMenu() {
 	}
 	sortGroups(all)
 	if n := len(m.otherAgentsSkills()); n > 0 {
-		items = append(items, menuItem{label: "Bring in from other agents…", detail: tasksWordAs(n, "skill") + " in Claude Code, Codex, Cursor and others' folders · pick the ones Mr. Code should have", pick: func(m *model) tea.Cmd { m.importSkillsMenu(); return nil }})
+		items = append(items, menuItem{label: "Copy in from other agents…", detail: tasksWordAs(n, "skill") + " read where Claude Code, Codex and others keep them · a copy stays when they go", pick: func(m *model) tea.Cmd { m.importSkillsMenu(); return nil }})
 	}
 	items = append(items, menuItem{label: "Get more skills…", detail: "install plugins from a marketplace", pick: func(m *model) tea.Cmd { m.pluginsMenu(); return nil }})
 	m.byGroup("Skills", items, all, "skill")

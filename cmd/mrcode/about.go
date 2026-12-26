@@ -33,7 +33,7 @@ func (m *model) aboutMrCode() string {
 		"\n- The owner's permission level decides whether a card asks first." +
 		"\n- A key a server needs is asked of the owner in a hidden box and kept in the computer's credential store: never ask the owner to paste a key into the chat." +
 		"\n- Your own setup is in ~/.mrcode, in the shapes other agents use: mcp.json ({\"mcpServers\": …}) for servers, skills/ (SKILL.md folders) and plugins/; a project may have its own .mrcode/mcp.json and .mrcode/skills." +
-		"\n- Other agents' servers and skills are theirs until the owner brings them in from /mcp or /skills.")
+		"\n- Other agents' skills on this computer are yours to load; their servers are theirs until the owner brings them in from /mcp.")
 	b.WriteString("\n\nWhere to look when the work needs something that already exists" +
 		"\n- Nothing is downloaded: open a list with web_fetch when a task calls for it, and pick from what it says today." +
 		"\n- Free public APIs (weather, currency, maps, data and more): https://github.com/public-apis/public-apis" +
