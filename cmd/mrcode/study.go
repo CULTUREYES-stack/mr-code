@@ -131,7 +131,7 @@ func needsText(needs []studyNeed) string {
 	return b.String()
 }
 
-var studyLine = regexp.MustCompile(`^\s*(?:#{2,}\s+|[-*•]\s+\*\*)([^:*#]+?)\s*:?\s*(?:\*\*\s*:?\s*(.*))?$`)
+var studyLine = regexp.MustCompile(`^\s*(?:#{2,}\s+|(?:[-*•]\s+)?\*\*)([^:*#]+?)\s*:?\s*(?:\*\*\s*:?\s*(.*))?$`)
 
 // studyParts reads a study in either shape: headings, or one line for each.
 func studyParts(text string, names []string) map[string]string {
@@ -170,8 +170,7 @@ func studyFault(text string, needs []studyNeed) error {
 	parts := studyParts(text, names)
 	// None counts with its reason.
 	none := func(body string) bool {
-		said := strings.Fields(strings.ToLower(strings.TrimLeft(body, "-* \n")))
-		return len(said) > 1 && strings.HasPrefix(said[0], "none")
+		return saysNone(body) && len(strings.Fields(strings.TrimLeft(body, "-*_ \n"))) > 1
 	}
 	var missing, unsourced, untried []string
 	for _, name := range beginParts["study"].sections {
@@ -313,7 +312,7 @@ func (m *model) tryInCopyTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        tryInCopy,
-			Description: "For the study: run a command in a copy of the project that is thrown away, to see how it is today, reproduce a fault or measure.",
+			Description: "Run a command in a copy that is thrown away: how it is today, a fault, a measure.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"seconds":{"type":"integer","description":"The longest it may take"},"network":{"type":"boolean"}},"required":["command","seconds"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
@@ -356,7 +355,7 @@ func (m *model) tryInCopyTool() agent.Tool {
 			}
 			result.Content = m.project.Hide(result.Content) + "\nIn a copy, now thrown away: " + ended + "."
 			if after, err := m.project.FileSums(ctx); err != nil {
-				return agent.ToolResult{}, err
+				result.Content += "\nWhether files of the project itself changed is not known: " + err.Error()
 			} else if changed := tools.ChangedFiles(before, after); len(changed) > 0 {
 				ended += "; files of the project itself changed meanwhile: " + someOf(changed)
 				result.Content += "\nFiles of the project itself changed meanwhile: " + strings.Join(changed, ", ") + ". If the command did it, tell the owner and put them back; /undo can."

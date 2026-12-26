@@ -127,7 +127,7 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 		}
 	}
 	for _, s := range m.foreignSkills() {
-		if _, exists := paths[s.name]; exists {
+		if have, exists := paths[s.name]; exists && (s.inProject || m.projectTrusted || !have.foreign || !strings.HasPrefix(have.source, "project ")) {
 			continue
 		}
 		if root, err := os.OpenRoot(s.dir); err == nil {
@@ -228,6 +228,11 @@ func skillAbout(location skillLocation) string {
 
 func descriptionIn(body string) string {
 	lines := strings.Split(body, "\n")
+	if strings.TrimSpace(lines[0]) == "---" {
+		if end := slices.IndexFunc(lines[1:], func(line string) bool { return strings.TrimSpace(line) == "---" }); end >= 0 {
+			lines = lines[:end+1]
+		}
+	}
 	for i, line := range lines {
 		value, ok := strings.CutPrefix(strings.TrimSpace(line), "description:")
 		if !ok {
@@ -404,7 +409,7 @@ func (m *model) skills(parts []string) (string, error) {
 // skillTool lets the model load a skill from the list it was given.
 func (m *model) skillTool() agent.Tool {
 	return agent.ToolFunc{
-		ToolSpec: provider.ToolSpec{Name: "use_skill", Description: "Load a skill by its name from the skills list, and follow it for the task at hand.\n- A skill may name other files in its folder (scripts, references); read one with file, a path relative to the skill's folder.\n- To find what you have for a job (skills, tools, servers, commands, your own guide), send search instead of name.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}, "file": map[string]any{"type": "string", "description": "Optional: a file in the skill's folder, such as reference.md or scripts/run.py"}, "search": map[string]any{"type": "string", "description": "What the task needs, in English words; the best matches come first"}}}},
+		ToolSpec: provider.ToolSpec{Name: "use_skill", Description: "Load a skill by name, and work by it.\n- file: another file in the skill's folder.\n- search: find a skill, tool, server, command or a page of your guide.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}, "file": map[string]any{"type": "string", "description": "Optional: a file in the skill's folder, such as reference.md or scripts/run.py"}, "search": map[string]any{"type": "string", "description": "What the task needs, in English words; the best matches come first"}}}},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
 			var a struct{ Name, File, Search string }
 			if json.Unmarshal(args, &a) != nil || (a.Name == "" && a.Search == "") {

@@ -20,7 +20,7 @@ type JudgeEvent struct {
 type Team struct {
 	// MustOpen: an answer counts only from one that opened something.
 	MustOpen     bool
-	Validate     func(string) error // final check after retries
+	Validate     func(string) error // check on an advisor's answer
 	Judges       []*Agent
 	OnJudgeEvent func(JudgeEvent)
 }

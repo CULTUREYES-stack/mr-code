@@ -207,7 +207,7 @@ func TestTheWorkLeadsToWhatHeHas(t *testing.T) {
 		if err := m.setProjectKind(kind, "main", "x"); err != nil {
 			t.Fatal(err)
 		}
-		if rule := m.beginRule(); strings.Contains(rule, "load the skill app-design first") != want {
+		if rule := m.beginRule(); strings.Contains(rule, "the skill app-design") != want {
 			t.Errorf("%s: %s", kind, rule)
 		}
 	}
@@ -227,16 +227,16 @@ func TestAnAdvisorKnowsItsLimits(t *testing.T) {
 		return sayStep("Fine.")
 	})}
 	m.consult(context.Background(), main, "advisor", []string{"judge"}, "Is it right?", "x", false, nil, func(string, string, string, string) {})
-	if !strings.Contains(seen, "Your tools, all there are: read_file, search_files.") || !strings.Contains(seen, "run no command") {
+	if !strings.Contains(seen, "Your tools, all there are: read_file, search_files.") || !strings.Contains(seen, "change nothing") {
 		t.Fatalf("not told its limits:\n%.900s", seen)
 	}
-	if strings.Contains(seen, "use_skill search looks") {
+	if strings.Contains(seen, "use_skill search finds") {
 		t.Fatal("sent to a tool it does not have")
 	}
 	if got := m.asRole("OTHER WORDS", "- You are x.", m.reviewTools); !strings.Contains(got, "OTHER WORDS") || !strings.Contains(got, "You are x.") {
 		t.Fatalf("the card is lost: %s", got)
 	}
-	if strings.Contains(seen, "What the owner can type") || strings.Contains(seen, "run commands and git") || !strings.Contains(seen, "BLUEPRINT") {
+	if strings.Contains(seen, "You do it with your tools") || strings.Contains(seen, "You read and change files") || !strings.Contains(seen, "BLUEPRINT") {
 		t.Fatalf("told it is Main, or lost the plan:\n%.900s", seen)
 	}
 }

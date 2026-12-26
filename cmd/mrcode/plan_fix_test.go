@@ -415,3 +415,18 @@ func TestACheckTheOwnerNeverSawGoesByTheirLevel(t *testing.T) {
 		}
 	}
 }
+
+// A plan with several faults hears them all in one answer, so one new version
+// can mend them.
+func TestAPlanHearsEveryFaultAtOnce(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "session-1.json")
+	plan := fullPlan(strings.NewReplacer("git hash-object a.txt", "cat .e* | grep -q .", "touches: b.txt", "touches: ../b.txt", "scope: the second note\n", "").Replace(twoTasks))
+	plan = strings.Replace(plan, "## Design\n- Plain files, nothing else changes.\n- **Approved data:** —\n", "## Design\n", 1)
+	got := callTool(t, m.proposePlanTool(func(int) { t.Error("saved") }), map[string]any{"plan": plan, "straight": "two small notes", "unknown": []string{}, "can_undo": true, "undo": "git"}).Content
+	for _, want := range []string{"a Design part", "can never run", "task 2 is missing a 'scope:' line", "outside the project"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("not told of %q:\n%s", want, got)
+		}
+	}
+}

@@ -51,7 +51,7 @@ type mcpEntry struct {
 	needs string
 }
 
-// The headings of the server list, in order; plugin servers follow "found".
+// The headings of the server list; plugin servers sort after the known ones.
 const (
 	groupConnected = "Connected"
 	groupSaved     = "Saved · one pick connects it"

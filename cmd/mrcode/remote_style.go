@@ -82,7 +82,7 @@ func toneOf(share float64) string {
 	return "ok"
 }
 
-// remoteFacts follows View's header and footer rule for rule.
+// remoteFacts gathers what View's header and footer show, for the phone.
 func (m *model) remoteFacts() remoteFacts {
 	f := remoteFacts{Type: "facts"}
 	apiStatus := m.apiStatus

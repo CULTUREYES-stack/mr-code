@@ -48,6 +48,7 @@ func (m *model) releaseCopy(ctx context.Context, command string) (dir string, do
 
 // privateShipped says what private content ships, or could.
 func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, error) {
+	m.leaksWhy, m.leaksSaid = "", ""
 	text, _, _, _ := m.openPlan()
 	b := spec.ReadBlueprint(text)
 	private := m.project.PrivateFiles(b.NeverShips)
@@ -78,7 +79,6 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	if err != nil {
 		return nil, err
 	}
-	m.leaksWhy, m.leaksSaid = "", ""
 	spare := m.spareable(b, private, builders)
 	if !ran && len(spare) > 0 {
 		stops, _, err := m.canSpare(ctx, b, spare)
@@ -98,9 +98,9 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 			m.buildKeysNo = b.ShipsBy
 		}
 		if m.buildKeysNo == b.ShipsBy {
-			return []string{fmt.Sprintf("%s: `%s` works only with the owner's real keys, and the owner said no to that. Send the plan again now, with propose_plan and only the 'made by' command changed to one that builds the same thing without them, such as against a local stand-in for the service; its finished tasks stay finished:\n%s", needsRealKeys, b.ShipsBy, tail(out, 4<<10))}, nil
+			return []string{fmt.Sprintf("%s: `%s` needs the owner's real keys, and they said no.\nSend the plan again with only the 'made by' command changed, to one that builds without them:\n%s", needsRealKeys, b.ShipsBy, tail(out, 4<<10))}, nil
 		}
-		return []string{fmt.Sprintf(needsRealKeys+": what ships could not be built in a clean copy with `%s`, so nobody can say what is in it. The copy holds stand-ins for the owner's keys, never the real ones: when that is why it failed, send the plan again with a 'made by' command that builds without them, such as one against a local stand-in for the service; its finished tasks stay finished:\n%s", b.ShipsBy, tail(out, 4<<10))}, nil
+		return []string{fmt.Sprintf(needsRealKeys+": what ships could not be built in a clean copy with `%s`. The copy holds stand-ins, never the real keys.\nWhen that is why, send the plan again with a 'made by' command that builds without them:\n%s", b.ShipsBy, tail(out, 4<<10))}, nil
 	}
 	if !ran {
 		return []string{fmt.Sprintf(notDelivered+"what ships could not be built in a clean copy with `%s`, so nobody can say what is in it:\n%s", b.ShipsBy, tail(out, 4<<10))}, nil
@@ -388,7 +388,7 @@ func (m *model) letStay(ctx context.Context, found []string, keptIn, action, lab
 	if !m.headless && m.project.ApproveCommand != nil && slices.Equal(found, *told) {
 		if ok, err := m.project.ApproveCommand(ctx, action, label+strings.Join(found, ", ")); err == nil && ok {
 			if err := writeState(kept, []byte(strings.Join(append(left, found...), "\n")), false); err != nil {
-				logEvent("keys", "cannot keep what the owner let stay", err)
+				logEvent(keptIn, "cannot keep what the owner let stay", err)
 			}
 			*told = nil
 			return nil

@@ -50,6 +50,8 @@ func everyToolName(t *testing.T) []string {
 	}
 	// Offered only where a language server is installed.
 	add("code_navigation")
+	// The engine's own, offered when many servers' tools are connected.
+	add("find_server_tools")
 	files, _ := filepath.Glob("*.go")
 	for _, file := range files {
 		if strings.HasSuffix(file, "_test.go") {
@@ -358,8 +360,8 @@ func TestWorkTurnsGetEveryToolTheyNeed(t *testing.T) {
 	}
 	for _, kind := range []map[string]bool{readTools, changeTools} {
 		for name := range kind {
-			if name == "code_navigation" || name == "delegate_task" || name == "delegate_tasks" {
-				continue // offered only with a language server, or by the team
+			if name == "code_navigation" || name == "find_server_tools" || name == "delegate_task" || name == "delegate_tasks" {
+				continue // offered only with a language server, by the engine, or by the team
 			}
 			if !have[name] {
 				t.Errorf("work turns lack %s", name)

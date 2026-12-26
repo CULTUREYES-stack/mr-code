@@ -510,7 +510,7 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	return agent.ToolResult{Content: content}, nil
 }
 
-// mapFiles is the project map for a folder that is not a Git tree: it reads
+// mapFiles is the project map: it reads
 // the project's own source files and reports declarations.
 func (p *Project) mapFiles(ctx context.Context, pattern string) (agent.ToolResult, error) {
 	re, err := regexp.Compile("(?i)" + pattern)

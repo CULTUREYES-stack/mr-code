@@ -280,20 +280,21 @@ func TestHowATaskIsSeenIsPartOfThePlan(t *testing.T) {
 	task := func(lines string) spec.Spec {
 		return spec.Parse("- [ ] **1** Do it\n  touches: a.txt\n  scope: it\n  check: true\n" + lines)
 	}
+	fault := func(plan spec.Spec) error { return m.taskFault(plan, plan.Tasks[0]) }
 	for lines, why := range map[string]string{
 		"  runs: cat .env\n  answers: http://localhost:1/ ok\n": "protected file",
 		"  runs: ./serve\n  answers: http://example.com/ ok\n":  "not on this computer",
 		"  measure: ./sum\n  result: exactly ref.txt\n":         "is not there",
 		"  measure: ./sum\n  result: exactly ../ref.txt\n":      "outside the project",
 	} {
-		if err := m.planFault(task(lines)); err == nil || !strings.Contains(err.Error(), why) {
+		if err := fault(task(lines)); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("%q: %v", lines, err)
 		}
 	}
 	if err := os.WriteFile(filepath.Join(root, "ref.txt"), []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.planFault(task("  measure: ./sum\n  result: exactly ref.txt\n")); err != nil {
+	if err := fault(task("  measure: ./sum\n  result: exactly ref.txt\n")); err != nil {
 		t.Error(err)
 	}
 	old, now := task("  measure: ./sum\n  result: within 1%\n"), task("  measure: ./sum\n  result: within 90%\n")

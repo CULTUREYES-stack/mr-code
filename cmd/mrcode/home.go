@@ -313,7 +313,7 @@ func (m *model) foreignSkills() []otherSkill {
 					}
 				})
 				for _, name := range slices.Sorted(maps.Keys(at)) {
-					if !slices.ContainsFunc(kept.list, func(s otherSkill) bool { return s.name == name }) {
+					if !slices.ContainsFunc(kept.list, func(s otherSkill) bool { return s.name == name && s.inProject == (base == project) }) {
 						kept.list = append(kept.list, otherSkill{name, at[name], folder.agent, base == project})
 					}
 				}

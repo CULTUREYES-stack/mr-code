@@ -276,6 +276,7 @@ func (m *model) loopTick(msg loopTickMsg) tea.Cmd {
 	}
 	if m.sessionPath != m.loopChat {
 		// Another chat is open now: the loop was that chat's, and ends.
+		m.addBlock("notice", "Loop", "Ended, as another chat is open now: "+m.loopPrompt)
 		m.loopPrompt, m.loopEvery = "", 0
 		return nil
 	}

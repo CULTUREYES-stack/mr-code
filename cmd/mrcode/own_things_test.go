@@ -84,9 +84,9 @@ func TestAServersOwnWordsReachMainAndTheCoder(t *testing.T) {
 		t.Fatalf("the Coder is not told:\n%.600s", seen)
 	}
 	// The Coder is told of itself, with the tools it really has, not of Main.
-	_, self, _ := strings.Cut(seen, "About yourself\n")
+	_, self, _ := strings.Cut(seen, "Who you are\n")
 	self, _, _ = strings.Cut(self, "\n\n")
-	if !strings.Contains(self, "You are Mr. Code's Coder") || !strings.Contains(self, "read_file") || strings.Contains(self, "delegate_task") || strings.Contains(seen, "What the owner can type") {
+	if !strings.Contains(self, "You are Mr. Code's Coder") || !strings.Contains(self, "read_file") || strings.Contains(self, "delegate_task") || strings.Contains(seen, "You are Main") {
 		t.Fatalf("the Coder is told it is Main:\n%s", self)
 	}
 	if !strings.Contains(seen, "reads_it.py (by name)") {

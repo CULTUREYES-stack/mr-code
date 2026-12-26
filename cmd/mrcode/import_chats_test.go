@@ -93,7 +93,7 @@ func TestChatsFromOtherAgentsComeInWhole(t *testing.T) {
 		data, _ := os.ReadFile(importedFile(m.stateDir, c))
 		kept := string(data)
 		for _, w := range want[c.Agent] {
-			if !strings.Contains(kept, strings.ReplaceAll(strings.ReplaceAll(w, "\n", `\n`), "→", "→")) {
+			if !strings.Contains(kept, strings.ReplaceAll(w, "\n", `\n`)) {
 				t.Errorf("%s: missing %q in %s", c.Agent, w, kept)
 			}
 		}

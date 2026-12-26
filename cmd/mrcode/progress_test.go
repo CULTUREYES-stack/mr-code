@@ -87,7 +87,7 @@ func TestEachTaskGetsWhatItNeedsAndNoMore(t *testing.T) {
 			}
 		}
 	}
-	work := agent.Agent{Model: "main", Tools: registry, Instructions: "The rules." + wrongPlan + m.wrongDesign() + m.planShape(), Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+	work := agent.Agent{Model: "main", Tools: registry, Instructions: "The rules." + m.planShape(), Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
 		body := text(request)
 		if !strings.Contains(request.Messages[0].Content, threeTasks) {
 			t.Errorf("%s got a plan that is not whole", request.Model)
@@ -97,7 +97,7 @@ func TestEachTaskGetsWhatItNeedsAndNoMore(t *testing.T) {
 			if !strings.Contains(body, "Finish it, and keep it plain.") {
 				t.Error("Main lost the owner's words")
 			}
-			if strings.Contains(body, "write the closing report") {
+			if strings.Contains(body, "Nothing is missing: the closing report") {
 				// The report rests on the plan, the owner's words and the last
 				// task's steps; what the others did is in the plan's proof.
 				for want, there := range map[string]bool{"Make the first": true, "Owner answer: the blue one": true, "coder-mark-3": true, "coder-mark-1": false, "coder-mark-2": false} {
@@ -303,14 +303,18 @@ func TestTheProgramSendsThePlanWholeOrStops(t *testing.T) {
 			}
 			t.Cleanup(func() { contextTokensUnknown = 0 })
 		}
-		_, root := projectWithPlan(t, fullPlan("- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"))
+		scope := "one file"
+		if small {
+			scope += strings.Repeat(", as the owner asked for it", 400)
+		}
+		_, root := projectWithPlan(t, fullPlan("- [ ] **1** Make a file\n  touches: a.txt\n  scope: "+scope+"\n  check: git hash-object a.txt\n"))
 		var talk, work string
 		out := runProgram(t, root, localModel(t, func(n int, sent string) []frame {
 			switch {
 			case n == 1:
 				talk = sent
 				return callsTool("s", "start_work", frame{})
-			case strings.Contains(sent, "write the closing report"):
+			case strings.Contains(sent, "Nothing is missing: the closing report"):
 				return saysText("The file is there.")
 			case strings.Contains(sent, "Wrote a.txt"):
 				work = sent
@@ -319,7 +323,7 @@ func TestTheProgramSendsThePlanWholeOrStops(t *testing.T) {
 			work = sent
 			return callsTool("w", "write_file", frame{"path": "a.txt", "content": "made"})
 		}), nil, "--trusted", "-c", "run", "go on")
-		if !strings.Contains(talk, "Where the open plan stands, from its recorded checks: 0/1 built. Nothing is built yet.") {
+		if !strings.Contains(talk, "The open plan: 0/1 built. Nothing is built yet.") {
 			t.Fatalf("the talk does not say where the plan stands: %.300s", talk)
 		}
 		if small {
@@ -331,5 +335,21 @@ func TestTheProgramSendsThePlanWholeOrStops(t *testing.T) {
 		if !strings.Contains(out.stderr, "Final proof passed") || !strings.Contains(work, "Current task 1") || strings.Contains(work, `"part"`) || strings.Contains(work, `"owner":`) {
 			t.Fatalf("%+v\n%.300s", out, work)
 		}
+	}
+}
+
+// A task opened again never ran since: no check of its is said to have failed.
+func TestATaskOpenedAgainIsNotAFailedCheck(t *testing.T) {
+	m, _ := workerModel(t, threeTasks)
+	plan := m.readSpec()
+	if err := m.recordExecution(provider.Execution{Plan: plan.ID, Task: "1", Command: "git hash-object a1.txt", Status: reopenedStatus, ProofVersion: currentProofVersion}); err != nil {
+		t.Fatal(err)
+	}
+	board, err := m.evaluateSpec(context.Background(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.progressWords(plan, board, true); !strings.Contains(got, "Task 1 was opened again") || strings.Contains(got, "did not pass") || strings.Contains(got, "It said") {
+		t.Error(got)
 	}
 }

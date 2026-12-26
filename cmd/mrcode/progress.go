@@ -63,8 +63,12 @@ func (m *model) progressWords(plan spec.Spec, board taskBoard, quote bool) strin
 		}
 		if i < len(plan.Tasks) {
 			if run, why := m.lastFailure(plan.ID, plan.Tasks[i]); why != "" {
+				if run.Status == reopenedStatus {
+					fmt.Fprintf(&failed, " Task %s was opened again%s.", row.ID, whenRun(run))
+					continue
+				}
 				fmt.Fprintf(&failed, " Task %s did not pass its check%s.", row.ID, whenRun(run))
-				if quote {
+				if quote && strings.TrimSpace(run.Said) != "" {
 					failed.WriteString(" It said: " + strings.TrimRight(why, ". ") + ".")
 				}
 			}
@@ -96,7 +100,11 @@ func (m *model) progressWords(plan spec.Spec, board taskBoard, quote bool) strin
 		out.WriteString(" Still to do: " + strings.Join(open, ", ") + ".")
 	}
 	if len(judged) > 0 {
-		out.WriteString(" You judge: " + strings.Join(judged, ", ") + ", with /close when satisfied.")
+		who := "The owner judges"
+		if quote {
+			who = "You judge"
+		}
+		out.WriteString(" " + who + ": " + strings.Join(judged, ", ") + ", with /close when satisfied.")
 	}
 	switch {
 	case board.NextID != "":
@@ -124,7 +132,10 @@ func (m *model) lastFailure(planID string, task spec.Task) (provider.Execution, 
 	if said := strings.Join(strings.Fields(run.Said), " "); said != "" {
 		return run, said
 	}
-	return run, run.Status
+	if run.Status == reopenedStatus {
+		return run, "opened again, not run since"
+	}
+	return run, "nothing (" + run.Status + ")"
 }
 
 // taskBrief is what one Coder needs for one task, from the plan and its

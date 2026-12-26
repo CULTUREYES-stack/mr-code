@@ -14,7 +14,7 @@ import (
 )
 
 // bridgeTransport says how Mr. Code's bridge reaches the daemon for one
-// state folder: the unix socket the state folder's nod.sock where Windows supports
+// state folder: the unix socket nod.sock in the state folder where Windows supports
 // AF_UNIX (Windows 10 1803+), else a loopback TCP port guarded by a
 // per-user random token kept in the state folder's bridge.json (mode 0600).
 type bridgeTransport struct {
@@ -29,7 +29,7 @@ const bridgeFileName = "bridge.json"
 
 // bridgeAddr is the transport the bridge uses for the state folder dir:
 // bridge.json when the daemon fell back to loopback TCP, else the unix
-// socket the state folder's nod.sock.
+// socket nod.sock in the state folder.
 func bridgeAddr(dir string) bridgeTransport {
 	if t, ok := readBridgeFile(dir); ok {
 		return t

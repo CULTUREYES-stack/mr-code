@@ -27,14 +27,13 @@ import (
 )
 
 // The bridge between a running Mr. Code session and the nod companion daemon
-// (~/agent-phone). Everything here is off until the owner types
+// (built in; its state is in ~/.agent-phone). Everything here is off until the owner types
 // /remote-control: no socket is dialed, no goroutine runs, nothing is written.
 //
 // Over <state dir>/nod.sock (newline-delimited JSON) the bridge sends hello,
 // ensure-link, ask, ask_closed, already_answered, blocks, status and unlink;
 // the daemon sends link, answer, message and unlinked back.
 const (
-	remoteVersion     = "0.1.0"
 	remoteLocalAddr   = "http://127.0.0.1:8790"
 	remoteDefaultPort = 8790
 	remoteMaxBlocks   = 200
@@ -101,7 +100,7 @@ type remoteLinkMsg struct {
 }
 
 // remoteClosedMsg says the daemon closed the socket while it was in use.
-type remoteClosedMsg struct{ r *remote }
+type remoteClosedMsg struct{}
 
 // remoteUnlinkedMsg says the daemon forgot the paired phone.
 type remoteUnlinkedMsg struct{}
@@ -156,7 +155,6 @@ type remoteAsk struct {
 	Options      []remoteOption   `json:"options"`
 	Highlighted  string           `json:"highlighted"`
 	Irreversible bool             `json:"irreversible"`
-	Scope        string           `json:"scope"`
 	Tag          string           `json:"tag"`
 	Tool         string           `json:"tool"`
 	// A screen (a list, a step, the plan card, a side card) carries these.
@@ -213,7 +211,6 @@ type remoteStatus struct {
 	Busy   bool       `json:"busy"`
 	Status string     `json:"status"`
 	Task   remoteTask `json:"task"`
-	Board  string     `json:"board"`
 	// Back is what the phone wrote and Mr. Code did not take: it goes back
 	// into the phone's own box, once for each N.
 	Back remoteBack `json:"back"`
@@ -360,7 +357,7 @@ func (r *remote) readLoop(c net.Conn) {
 	}
 	r.mu.Unlock()
 	if wasActive {
-		r.deliver(remoteClosedMsg{r: r})
+		r.deliver(remoteClosedMsg{})
 	}
 }
 
@@ -385,7 +382,7 @@ func (m *model) remoteAfterUpdate() {
 	}
 	if key != r.askKey {
 		if r.askKey != nil && r.askID != "" {
-			r.sendJSON(map[string]any{"type": "ask_closed", "id": r.askID, "why": "terminal"})
+			r.sendJSON(map[string]any{"type": "ask_closed", "id": r.askID})
 		}
 		r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, key, ""
 		if key != nil {
@@ -428,15 +425,14 @@ func remoteNewID() string {
 // terminal card's own pieces from approvalCard (cleaned body, where line,
 // every option in the terminal's order, plain tag, highlighted value), so the
 // phone and the terminal can never drift apart. A question carries its
-// prompt and options; a secret carries its key name and why text only, and
-// never an answer channel.
+// prompt and options; a secret carries its key name and why, and the phone
+// may type the key.
 func (m *model) remoteAsk(id string, a *approvalMsg) remoteAsk {
 	ask := remoteAsk{
 		Type:         "ask",
 		ID:           id,
 		Prompt:       ansi.Strip(a.prompt),
 		Irreversible: a.irreversible,
-		Scope:        a.scope,
 		Tool:         a.tool,
 		Options:      []remoteOption{},
 	}
@@ -631,7 +627,6 @@ func (m *model) remoteStatus() remoteStatus {
 		Back:   m.phoneBack,
 	}
 	if m.blueprintLocked && m.board.Total > 0 {
-		st.Board = ansi.Strip(m.board.Summary())
 	}
 	return st
 }
@@ -899,7 +894,7 @@ func (m *model) handleRemote(text string) tea.Cmd {
 
 // remoteStart turns Nod on: it dials the daemon's socket, starting
 // `nod --ensure` when it is not listening yet, sends hello and ensure-link,
-// and waits for the link reply that becomes the T1 card.
+// and waits for the link reply that becomes the link card.
 func (m *model) remoteStart() tea.Cmd {
 	dir := nodStateDir()
 	sock := filepath.Join(dir, "nod.sock")
@@ -1023,7 +1018,7 @@ func (m *model) remoteHello() {
 	for _, c := range slashCommands {
 		commands = append(commands, map[string]string{"name": c.Name, "description": c.Description})
 	}
-	hello := map[string]any{"type": "hello", "project": project, "window": strconv.Itoa(os.Getpid()), "version": remoteVersion, "commands": commands}
+	hello := map[string]any{"type": "hello", "project": project, "window": strconv.Itoa(os.Getpid()), "commands": commands}
 	// On a loopback TCP transport (Windows without AF_UNIX) the first line
 	// must carry the token from bridge.json; on the unix socket it is empty
 	// and left out.
@@ -1045,7 +1040,7 @@ func (r *remote) waitLink() tea.Cmd {
 	}
 }
 
-// remoteShowLink prints the T1 card from the daemon's link reply.
+// remoteShowLink prints the link card from the daemon's link reply.
 func (m *model) remoteShowLink(msg remoteLinkMsg) {
 	if msg.err != nil {
 		m.remoteFailed(msg.err.Error())

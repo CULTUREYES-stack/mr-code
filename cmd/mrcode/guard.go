@@ -803,10 +803,6 @@ var commandWrappers = toolSet("sudo", "env", "xargs", "nohup", "time", "timeout"
 // hasSubcommands are programs whose first word decides what they do.
 var hasSubcommands = toolSet("git", "gh", "docker", "podman", "kubectl", "helm", "npm", "pnpm", "yarn", "bunx", "npx", "cargo", "go", "aws", "gcloud", "az", "terraform", "vercel", "netlify", "wrangler", "firebase", "supabase", "heroku", "fly", "flyctl", "eas", "brew", "systemctl", "launchctl")
 
-// ruleScope is what "allow for this session" or "always allow" covers, and
-// its name on the card. For a command it is each program the command runs,
-// with its subcommand ("git status", "go test", "tail"), as other agents
-// offer it; a command too complex to split is covered only as written.
 // ruleEverywhere reports whether an [A] answer for this kind of step holds in
 // every project: a command, a site, a server's tool or the whole computer
 // mean the same anywhere; a file, a folder or the app of this project do not.
@@ -818,6 +814,10 @@ func ruleEverywhere(tool string) bool {
 	return true
 }
 
+// ruleScope is what "allow for this session" or "always allow" covers, and
+// its name on the card. For a command it is each program the command runs,
+// with its subcommand ("git status", "go test", "tail"), as other agents
+// offer it; a command too complex to split is covered only as written.
 func ruleScope(action, detail string) ([]string, string) {
 	pattern := rulePattern(action, detail)
 	command := normalizeTool(action) == "run command" || normalizeTool(action) == outsideSandbox

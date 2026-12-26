@@ -190,7 +190,7 @@ func (h *heldSecrets) hideOutput(text string) string {
 }
 
 // find holds each key in a text that is not held yet, by a name of its own.
-// s.mu is held.
+// h.mu is held.
 func (h *heldSecrets) find(text string) {
 	for _, value := range keysIn(text) {
 		held := false
@@ -280,7 +280,7 @@ func (h *heldSecrets) told() bool {
 }
 
 func (p *Project) askSecretTool() agent.Tool {
-	return tool("ask_secret", "Ask the owner for a key, a token or a password.\n- They type it in a card that shows only dots; you never see it.\n- It is set as an environment variable for the commands you run in this session, and is kept nowhere else.\n- Use this for every key: never ask for one in the chat, and never give the owner a line to paste with a key in it.\n- Never print it or write it to a file; when the app needs it again later, keep it with save_key.", map[string]any{
+	return tool("ask_secret", "Ask the owner for a key, a token or a password, in a card that shows only dots.\n- The commands of this session get it as an environment variable; you never see it.\n- Never in the chat, never printed or written. The app needs it later: save_key.", map[string]any{
 		"name": map[string]any{"type": "string", "description": "The environment variable the program reads, such as STRIPE_SECRET_KEY"},
 		"why":  map[string]any{"type": "string", "description": "One plain line for the owner: what is being connected, what the key is for, and where they find it"},
 	}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
@@ -302,7 +302,7 @@ func (p *Project) askSecretTool() agent.Tool {
 			return agent.ToolResult{}, err
 		}
 		if value == "" {
-			return agent.ToolResult{Content: "The owner closed the card without typing a key. Everything waits for them: end your reply now and say in one or two plain sentences what it connects, where they find the key, and what can go on without it.", AwaitOwner: true}, nil
+			return agent.ToolResult{Content: "The owner gave no key.\nEnd here: what it connects, where they find it, and what can go on without it.", AwaitOwner: true}, nil
 		}
 		if len(value) < minSecret {
 			return agent.ToolResult{Content: "What the owner typed is too short to be a key. Ask again, and say what the key looks like.", IsError: true}, nil
@@ -348,7 +348,7 @@ func (p *Project) guardTool(inner agent.Tool) agent.Tool {
 			p.secrets.sawInFiles(before)
 		}
 		if p.secrets.told() {
-			result.Content += "\n\n[Mr. Code] Keys found here are shown by name, such as [FOUND_KEY_0A1B2C3D4E5F]: neither you, the screen nor the saved chat sees them. A command reads one as $FOUND_KEY_0A1B2C3D4E5F, and gets only the ones it names. Written back in the file that holds it, the name becomes the key again; it goes into no other file: save_key keeps one for the app."
+			result.Content += "\n\n[Mr. Code] Keys here are shown by name, such as [FOUND_KEY_0A1B2C3D4E5F].\n- A command reads one as $FOUND_KEY_0A1B2C3D4E5F.\n- Written back in its own file, the name becomes the key. For the app: save_key."
 		}
 		if err != nil {
 			if text := err.Error(); p.secrets.hide(text) != text {

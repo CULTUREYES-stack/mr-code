@@ -50,7 +50,7 @@ var DefaultOutputCap = standardOutputCap
 const standardOutputCap = 64000
 
 // effort is how hard the model thinks, as the owner set it with /effort:
-// low, medium or high. Empty sends nothing, so the model uses its own.
+// one of AllEfforts. Empty sends nothing, so the model uses its own.
 var effort atomic.Value
 
 // SetEffort sets the effort every request sends; empty sends none.
@@ -226,13 +226,11 @@ func New(cfg Config) (*Client, error) {
 		(endpoint.Scheme != "https" && (endpoint.Scheme != "http" || (cfg.APIKey != "" && endpoint.Hostname() != "localhost" && endpoint.Hostname() != "127.0.0.1" && endpoint.Hostname() != "::1"))) {
 		return nil, errors.New("enter a valid HTTPS API base URL (HTTP with a key is supported only on localhost)")
 	}
-	// No silence cut: a model may think for minutes. The screen shows the
-	// silence after a minute and the owner stops it with Esc.
 	return &Client{cfg: cfg}, nil
 }
 
 func (c *Client) Models(ctx context.Context) ([]Model, error) {
-	if c.cfg.BaseURL == "https://openrouter.ai/api/v1" && c.cfg.APIKey != "" {
+	if c.cfg.BaseURL == openRouter && c.cfg.APIKey != "" {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.BaseURL+"/key", nil)
 		if err != nil {
 			return nil, err
@@ -342,17 +340,17 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	}
 	if req.SessionID != "" {
 		switch c.cfg.BaseURL {
-		case "https://openrouter.ai/api/v1":
+		case openRouter:
 			body["session_id"] = req.SessionID
 		case "https://api.openai.com/v1":
 			body["prompt_cache_key"] = req.SessionID
 		}
 	}
-	if c.cfg.BaseURL == "https://openrouter.ai/api/v1" && c.cfg.Protocol == "" && strings.HasPrefix(strings.TrimPrefix(model, "~"), "anthropic/") {
+	if c.cfg.BaseURL == openRouter && c.cfg.Protocol == "" && strings.HasPrefix(strings.TrimPrefix(model, "~"), "anthropic/") {
 		// Claude reuses what it already read only when asked to.
 		body["cache_control"] = map[string]string{"type": "ephemeral"}
 	}
-	if by := CurrentRoute(); by != "" && c.cfg.BaseURL == "https://openrouter.ai/api/v1" {
+	if by := CurrentRoute(); by != "" && c.cfg.BaseURL == openRouter {
 		body["provider"] = map[string]string{"sort": by}
 	}
 	if level := effortFor(req); level != "" {
@@ -364,7 +362,7 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 			}
 		case c.cfg.Protocol == Messages:
 			body["output_config"] = map[string]any{"effort": level}
-		case c.cfg.Protocol == Responses || c.cfg.BaseURL == "https://openrouter.ai/api/v1":
+		case c.cfg.Protocol == Responses || c.cfg.BaseURL == openRouter:
 			body["reasoning"] = map[string]any{"effort": level}
 		default:
 			body["reasoning_effort"] = level

@@ -183,7 +183,7 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 		}
 	}
 	judged(t, m)
-	if rule := m.beginRule(); !strings.Contains(rule, "go.mod") || !strings.Contains(rule, "Kind already recorded: service") {
+	if rule := m.beginRule(); !strings.Contains(rule, "go.mod") || !strings.Contains(rule, "Kind: service") {
 		t.Fatalf("the model does not get the facts and the kind:\n%s", rule)
 	}
 	for _, tool := range tools {
@@ -322,11 +322,10 @@ func TestDesignScreensFollowTheKindAtProposalAndAtApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.width, m.height = 120, 60
-	cmd := m.approveBegin(false)
+	m.approveBegin(false)
 	if m.beginText("design.md") != "" || m.beginText("design.draft.md") == "" {
 		t.Fatalf("a design without screens was approved under app (or the draft was lost)")
 	}
-	_ = cmd
 	found := false
 	for _, b := range m.blocks {
 		if strings.Contains(b.body, "is not approved because") && strings.Contains(b.body, "Mr. Code will fix it") {

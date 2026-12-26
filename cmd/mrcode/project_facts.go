@@ -48,7 +48,6 @@ func nextKind(current string) string {
 type projectFact struct {
 	What  string
 	Files []string
-	Note  string
 }
 
 // fact rules: a file name or directory suffix names a build or a language,
@@ -246,20 +245,10 @@ func readProjectFacts(root string) []projectFact {
 		}
 		return nil
 	})
-	if other > 0 {
-		add(fmt.Sprintf("Other files (%d)", other), strings.Join(otherSamples, ", "))
-	}
-	if partial {
-		add(fmt.Sprintf("Read partially (first %d files; more may exist)", seen), "")
-	}
 	var out []projectFact
 	for _, what := range factOrder {
 		files := groups[what]
 		if len(files) == 0 {
-			continue
-		}
-		if len(files) == 0 {
-			out = append(out, projectFact{What: what})
 			continue
 		}
 		sort.Strings(files)
@@ -268,8 +257,8 @@ func readProjectFacts(root string) []projectFact {
 		}
 		out = append(out, projectFact{What: what, Files: files})
 	}
-	if files := groups[fmt.Sprintf("Other files (%d)", other)]; len(files) > 0 {
-		out = append(out, projectFact{What: fmt.Sprintf("Other files (%d)", other), Files: strings.Split(files[0], ", ")})
+	if other > 0 {
+		out = append(out, projectFact{What: fmt.Sprintf("Other files (%d)", other), Files: otherSamples})
 	}
 	if partial {
 		out = append(out, projectFact{What: fmt.Sprintf("Read partially (first %d files; more may exist)", seen)})

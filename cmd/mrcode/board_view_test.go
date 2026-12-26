@@ -52,10 +52,10 @@ func TestBrokenAndSetAsideTasksAreVisible(t *testing.T) {
 	m.width = 80
 	m.board = taskBoard{Total: 2, Built: 0, Rows: []taskRow{
 		{ID: "1", Name: "First", State: "reopened", Check: "test -f a.txt"},
-		{ID: "2", Name: "Second", State: "aside", Tries: 2, Check: "test -f b.txt"},
+		{ID: "2", Name: "Second", State: "aside", Tries: 2, Why: "b.txt is missing", Check: "test -f b.txt"},
 	}}
 	view := strings.Join(m.boardView(m.board, 78), "\n")
-	if !strings.Contains(view, "broke") || !strings.Contains(view, "set aside after 2 tries") {
+	if !strings.Contains(view, "broke") || !strings.Contains(view, "open · failed 2 times") || !strings.Contains(view, "b.txt is missing") {
 		t.Fatalf("a broken or set-aside task must say so:\n%s", view)
 	}
 }

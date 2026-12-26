@@ -381,7 +381,7 @@ func TestAFileInWorkIsClosedToOtherCommands(t *testing.T) {
 			return false, nil
 		}, func(string, string) {})
 	})
-	if !strings.Contains(told, "A Coder is working on a.txt") || !strings.Contains(told, "full access, but for the files a Coder is working on") {
+	if !strings.Contains(told, "A Coder holds a.txt") || !strings.Contains(told, "full access, but for the files a Coder is working on") {
 		t.Errorf("the other command was not refused:\n%s", told)
 	}
 	if got, err := os.ReadFile(filepath.Join(m.project.Root, "a.txt")); err != nil || string(got) != "corrected\n" {

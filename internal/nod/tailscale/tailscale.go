@@ -210,12 +210,12 @@ func run(ctx context.Context, bin string, args ...string) (string, error) {
 	if msg == "" {
 		return stdout.String(), err
 	}
-	return stdout.String(), fmt.Errorf("%v: %s", err, oneLine(msg))
+	return stdout.String(), fmt.Errorf("%v: %s", err, OneLine(msg))
 }
 
-// oneLine collapses whitespace and caps a command's message so it reads
-// plainly in the terminal, the T1 card and the logs.
-func oneLine(s string) string {
+// OneLine collapses whitespace and caps a command's message so it reads
+// plainly in the terminal, the link card and the logs.
+func OneLine(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	const limit = 240
 	if len(s) > limit {

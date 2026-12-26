@@ -111,3 +111,142 @@ func TestAPlanThatDoesNotFitIsNeverSent(t *testing.T) {
 		}
 	}
 }
+
+// Only what is still true is sent: one board, the newest list of servers, and
+// no refusal that was solved later. The saved chat keeps everything.
+func TestOnlyWhatStillHoldsIsSent(t *testing.T) {
+	note := func(text string, passing bool) provider.Message {
+		return provider.Message{Role: "user", Note: true, Passing: passing, Content: NotePrefix + text}
+	}
+	step := func(id, tool, args, result string) []provider.Message {
+		return []provider.Message{
+			{Role: "assistant", ToolCalls: []provider.ToolCall{{ID: id, Name: tool, Arguments: json.RawMessage(args)}}},
+			{Role: "tool", ToolCallID: id, Content: result},
+		}
+	}
+	history := []provider.Message{{Role: "user", Content: "build it"}, note("Your MCP servers and plugins, as of now:\nold list", false), note("Recorded proof:\nold board", false)}
+	history = append(history, step("a", "propose_plan", `{"plan":"x"}`, "Tool error: solved refusal")...)
+	history = append(history, step("b", "propose_plan", `{"plan":"y"}`, "Plan saved.")...)
+	history = append(history, step("c", "edit_file", `{"path":"a"}`, "Tool error: open refusal")...)
+	history = append(history, step("d", "edit_file", `{"path":"b"}`, "Edited b.")...)
+	history = append(history, step("e", "run_command", `{"command":"one"}`, "Tool error: command refused")...)
+	history = append(history, step("f", "run_command", `{"command":"two"}`, "fine")...)
+	history = append(history, step("g", "delegate_task", `{"task_id":"3"}`, "Tool error: task 3 waits")...)
+	history = append(history, step("h", "delegate_task", `{"task_id":"5"}`, "Task 5 is built.")...)
+	history = append(history, step("i", "write_file", `{"path":"c"}`, "Tool error: still refused")...)
+	history = append(history, step("j", "write_file", `{"path":"c"}`, "Tool error: refused again")...)
+	history = append(history, note("board of last turn", true), provider.Message{Role: "assistant", Rejected: true, Content: "turned back"}, note("Shell 1 ended", false), note("Your MCP servers and plugins, as of now:\nnew list", false))
+	asked := &eventProvider{responses: [][]provider.Event{{{TextDelta: "done"}}}}
+	a := &Agent{Provider: asked, Model: "m", Tools: &ToolRegistry{}, Progress: func(context.Context, []provider.Message) (string, bool, error) { return "new board", false, nil }}
+	turn, err := a.RunTurn(t.Context(), history, "go on")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent, saved strings.Builder
+	for _, m := range asked.requests[0].Messages {
+		sent.WriteString(m.Content + "\n")
+	}
+	for _, m := range turn.Messages {
+		saved.WriteString(m.Content + "\n")
+	}
+	for _, gone := range []string{"old list", "old board", "solved refusal", "board of last turn", "turned back"} {
+		if strings.Contains(sent.String(), gone) {
+			t.Errorf("still sent: %s", gone)
+		}
+		if !strings.Contains(saved.String(), gone) {
+			t.Errorf("not saved any more: %s", gone)
+		}
+	}
+	for _, stays := range []string{"build it", "Plan saved.", "open refusal", "command refused", "task 3 waits", "still refused", "refused again", "Shell 1 ended", "new list", "go on"} {
+		if strings.Count(sent.String(), stays) != 1 {
+			t.Errorf("sent %d times: %s", strings.Count(sent.String(), stays), stays)
+		}
+	}
+}
+
+// The same task number in two plans is two tasks.
+func TestATaskIsNamedWithItsPlan(t *testing.T) {
+	a := &Agent{PlanID: "new"}
+	messages := []provider.Message{
+		{Role: "user", Note: true, Part: "old/1", Content: "old board"},
+		{Role: "assistant", ToolCalls: []provider.ToolCall{{ID: "x", Name: "read_file"}}}, {Role: "tool", ToolCallID: "x", Content: "old task one"},
+		{Role: "user", Note: true, Part: a.ofPlan("1")[0], Content: "new board"},
+	}
+	for _, m := range onlyThisPart(messages) {
+		if strings.Contains(m.Content, "old") {
+			t.Fatalf("an old plan's step came back: %q", m.Content)
+		}
+	}
+	if got := a.ofPlan(provider.AboutAll, ""); got[0] != provider.AboutAll || got[1] != "" {
+		t.Fatal(got)
+	}
+}
+
+// Work that goes on in a new turn still sends only the task at hand: a board
+// left out keeps marking where its task's steps begin.
+func TestAResumedTurnHoldsOnlyItsTask(t *testing.T) {
+	task := func(id string) []provider.Message {
+		return []provider.Message{
+			{Role: "user", Note: true, Passing: true, Part: "plan/" + id, Content: NotePrefix + "board " + id},
+			{Role: "assistant", ToolCalls: []provider.ToolCall{{ID: id, Name: "read_file", Arguments: json.RawMessage(`{"path":"` + id + `"}`)}}},
+			{Role: "tool", ToolCallID: id, Content: "steps of task " + id},
+		}
+	}
+	history := append([]provider.Message{{Role: "user", Content: "build it"}}, append(task("1"), task("2")...)...)
+	asked := &eventProvider{responses: [][]provider.Event{{{TextDelta: "done"}}}}
+	a := &Agent{Provider: asked, Model: "m", Tools: &ToolRegistry{}, PlanID: "plan", Part: func() string { return "2" }, Progress: func(context.Context, []provider.Message) (string, bool, error) { return "board now", false, nil }}
+	if _, err := a.RunTurn(t.Context(), history, "go on"); err != nil {
+		t.Fatal(err)
+	}
+	var sent strings.Builder
+	for _, m := range asked.requests[0].Messages {
+		sent.WriteString(m.Content + "\n")
+	}
+	if text := sent.String(); strings.Contains(text, "steps of task 1") || !strings.Contains(text, "steps of task 2") || strings.Contains(text, "board 1") || strings.Contains(text, "board 2") {
+		t.Fatal(text)
+	}
+}
+
+// A refusal answered in this turn stays until the turn ends, so what was sent
+// already does not change under the provider.
+func TestARefusalLeavesOnlyBetweenTurns(t *testing.T) {
+	var history []provider.Message
+	for id, result := range map[string]string{"a": "Tool error: no", "b": "saved"} {
+		at := map[string]int{"a": 0, "b": 2}[id]
+		for len(history) < 4 {
+			history = append(history, provider.Message{})
+		}
+		history[at] = provider.Message{Role: "assistant", ToolCalls: []provider.ToolCall{{ID: id, Name: "propose_plan", Arguments: json.RawMessage(`{"plan":"` + id + `"}`)}}}
+		history[at+1] = provider.Message{Role: "tool", ToolCallID: id, Content: result}
+	}
+	if len(stillTrue(history, 2)) != 4 || len(stillTrue(history, 4)) != 2 {
+		t.Fatalf("mid-turn %d, next turn %d", len(stillTrue(history, 2)), len(stillTrue(history, 4)))
+	}
+}
+
+// The card of where things stand is in every request of its turn, once, before
+// the owner's words, and never in the saved chat.
+func TestTheCardIsSentAndNeverSaved(t *testing.T) {
+	var ran []string
+	tools, _ := NewToolRegistry(roomTool("read_file", "reads", &ran))
+	asked := &eventProvider{responses: [][]provider.Event{{{ToolCalls: []provider.ToolCall{{ID: "a", Name: "read_file", Arguments: json.RawMessage(`{}`)}}, FinishReason: "tool_calls"}}, {{TextDelta: "done"}}}}
+	a := &Agent{Provider: asked, Model: "m", Tools: tools, Here: "Here\n- No plan is open."}
+	turn, err := a.RunTurn(t.Context(), []provider.Message{{Role: "user", Content: "hello"}, {Role: "assistant", Content: "hi"}}, "what now?")
+	if err != nil || len(asked.requests) != 2 {
+		t.Fatalf("%d requests, %v", len(asked.requests), err)
+	}
+	for _, request := range asked.requests {
+		if m := request.Messages; m[2].Content != NotePrefix+"Here\n- No plan is open." || m[3].Content != "what now?" {
+			t.Fatalf("%+v", m)
+		}
+	}
+	for _, m := range turn.Messages {
+		if strings.Contains(m.Content, "No plan is open") {
+			t.Fatal("the card was saved")
+		}
+	}
+	summed := a.withHere([]provider.Message{{Role: "user"}, {Role: "user", Summary: true}, {Role: "assistant"}})
+	if len(summed) != 4 || !strings.HasPrefix(summed[2].Content, NotePrefix) {
+		t.Fatalf("after a summary: %+v", summed)
+	}
+}

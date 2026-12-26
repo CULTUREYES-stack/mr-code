@@ -21,9 +21,6 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
-// startTestDaemon starts a real daemon in a fresh temp folder on a free
-// loopback port. Options passed in are honoured (Dir and Port are always
-// overridden). The daemon is closed when the test ends.
 // shortTempDir makes a temp folder with a short path: macOS caps unix socket
 // paths at about 104 bytes and /var/folders/... is too long for the test
 // names used here. The folder is removed when the test ends.
@@ -46,6 +43,9 @@ func shortTempDir(t *testing.T) string {
 	return dir
 }
 
+// startTestDaemon starts a real daemon in a fresh temp folder on a free
+// loopback port. Options passed in are honoured (Dir and Port are always
+// overridden). The daemon is closed when the test ends.
 func startTestDaemon(t *testing.T, opt *Options) *Daemon {
 	t.Helper()
 	dir := shortTempDir(t)
@@ -115,8 +115,6 @@ func dialBridge(t *testing.T, d *Daemon) *fakeBridge {
 	return fb
 }
 
-// attach turns a line into the map written to conn and adds the transport
-// token on the connection's first line (Windows loopback TCP only).
 // bridgeWriter writes NDJSON lines like cmd/mrcode's bridge does, adding the
 // transport token to the first line when the transport has one (loopback TCP
 // on Windows without AF_UNIX).
@@ -163,23 +161,6 @@ func (fb *fakeBridge) send(v any) {
 		fb.t.Fatalf("marshal %v: %v", v, err)
 	}
 	if _, err := fb.conn.Write(append(data, '\n')); err != nil {
-		fb.t.Fatalf("bridge write: %v", err)
-	}
-}
-
-func (fb *fakeBridge) sendRaw(s string) {
-	fb.t.Helper()
-	if fb.token != "" && !fb.sent {
-		fb.sent = true
-		var m map[string]any
-		if json.Unmarshal([]byte(s), &m) == nil {
-			m["token"] = fb.token
-			if data, err := json.Marshal(m); err == nil {
-				s = string(data)
-			}
-		}
-	}
-	if _, err := fb.conn.Write([]byte(s + "\n")); err != nil {
 		fb.t.Fatalf("bridge write: %v", err)
 	}
 }
@@ -274,7 +255,6 @@ func (p *phoneWS) waitFor(what string, timeout time.Duration, cond func(Snapshot
 	}
 }
 
-// cookieClient returns an HTTP client that sends the given device token.
 // freePort is a loopback port nothing listens on right now.
 func freePort(t *testing.T) int {
 	t.Helper()
@@ -292,6 +272,7 @@ func onlySession(t *testing.T, d *Daemon) string {
 	return d.Snapshot().SessionID
 }
 
+// cookieClient returns an HTTP client that sends the given device token.
 func cookieClient(token string) *http.Client {
 	return &http.Client{Transport: cookieTransport{token: token}}
 }
@@ -385,9 +366,6 @@ func TestWSInitialSnapshotAndBridgeUpdates(t *testing.T) {
 	if snap.Task.N != 3 || snap.Task.Title != "Build pairing" || snap.Task.Total != 7 {
 		t.Fatalf("task = %+v, want 3 Build pairing of 7", snap.Task)
 	}
-	if snap.Board != "2/7" {
-		t.Fatalf("board = %q, want 2/7", snap.Board)
-	}
 
 	// Mr. Code's header and footer facts reach the page as sent; a line
 	// too big is dropped.
@@ -407,7 +385,7 @@ func TestWSInitialSnapshotAndBridgeUpdates(t *testing.T) {
 	if !strings.Contains(string(snap.Facts), `"test-model"`) {
 		t.Fatalf("a line over the cap replaced the facts: %d bytes", len(snap.Facts))
 	}
-	if !snap.Busy || snap.Board != "2/7" {
+	if !snap.Busy || snap.Task.N != 3 {
 		t.Fatal("the facts wiped the status")
 	}
 
@@ -489,7 +467,7 @@ func TestBridgeAskAndPhoneAnswerFirstWins(t *testing.T) {
 	snap := phone.waitFor("ask visible", 3*time.Second, func(s Snapshot) bool { return s.Ask != nil })
 	if snap.Ask.ID != "ask-1" || snap.Ask.Kind != "approve" || snap.Ask.Title != "Run a command" ||
 		snap.Ask.Question != "Go ahead?" || snap.Ask.Prompt != "run command\nCommand: go test ./..." ||
-		snap.Ask.Highlighted != "allow" || snap.Ask.Irreversible || snap.Ask.Scope != "project" ||
+		snap.Ask.Highlighted != "allow" || snap.Ask.Irreversible ||
 		snap.Ask.Tag != "can be undone" || snap.Ask.Tool != "bash" {
 		t.Fatalf("ask in snapshot = %+v", snap.Ask)
 	}

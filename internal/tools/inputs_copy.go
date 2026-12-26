@@ -28,8 +28,9 @@ func (p *Project) KeepInputs(ctx context.Context, dir string, files map[string]I
 	// it is copied.
 	var whole []string
 	var size int64
+	counted := map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		if _, err := os.Stat(filepath.Join(dir, files[name].Sum)); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, files[name].Sum)); err == nil || counted[files[name].Sum] {
 			continue
 		}
 		shared, err := p.keepInput(ctx, dir, name, files[name], shareFile)
@@ -38,6 +39,7 @@ func (p *Project) KeepInputs(ctx context.Context, dir string, files map[string]I
 		}
 		if !shared {
 			whole, size = append(whole, name), size+files[name].Size
+			counted[files[name].Sum] = true
 		}
 	}
 	if size > most {

@@ -19,16 +19,15 @@ func TestReachingPastTheBoxWaitsForTheOwner(t *testing.T) {
 	site := "https://www.shop.example · /cart\n- click \"Pay\""
 	for _, c := range []struct {
 		action, detail, same, other string
-		trusted                     string
 	}{
-		{tools.UseSiteAction, site, "https://pay.shop.example · /", "https://notshop.example · /", "allow"},
-		{tools.OwnerBrowserAction, site, "https://shop.example · /", "https://mail.example · /", "allow"},
-		{tools.ComputerAction, "Look at the screen\n- open \"Calendar\"", "Look at the screen\n- type \"x\"", "", "allow"},
-		{tools.OutsideSandboxAction, outside("docker ps"), outside("docker ps -a"), outside("python3 x.py"), "allow"},
+		{tools.UseSiteAction, site, "https://pay.shop.example · /", "https://notshop.example · /"},
+		{tools.OwnerBrowserAction, site, "https://shop.example · /", "https://mail.example · /"},
+		{tools.ComputerAction, "Look at the screen\n- open \"Calendar\"", "Look at the screen\n- type \"x\"", ""},
+		{tools.OutsideSandboxAction, outside("docker ps"), outside("docker ps -a"), outside("python3 x.py")},
 	} {
 		m := testModel()
 		m.stateDir = t.TempDir()
-		for level, want := range map[string]string{"": "ask", "edits": "ask", "auto": "ask", "trusted": c.trusted} {
+		for level, want := range map[string]string{"": "ask", "edits": "ask", "auto": "ask", "trusted": "allow"} {
 			m.permissionMode = level
 			if got := m.decide(c.action, c.detail); got != want {
 				t.Errorf("%s at %q: %s, want %s", c.action, level, got, want)

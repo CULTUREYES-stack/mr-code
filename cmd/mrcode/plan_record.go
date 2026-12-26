@@ -19,7 +19,7 @@ import (
 //
 // One project has at most one open plan. Approving a new one files the open
 // plan with its proof; finishing or unlocking a plan files it the same way.
-// Nothing else writes the locked plan.
+// rewritePlan and openForTask also write the locked plan.
 
 type planRecord struct {
 	ID       string `json:"id"`
@@ -119,8 +119,8 @@ func (m *model) closePlan(reason string) error {
 	return nil
 }
 
-// closePlanFiles files the open plan on disk only; the screen's state is the
-// screen's to change. Work running off the screen's thread closes with it.
+// closePlanFiles files the open plan and drops what was kept for its work; the
+// screen's state is the screen's to change. Work running off the screen's thread closes with it.
 func (m *model) closePlanFiles(reason string) error {
 	text, plan, record, ok := m.openPlan()
 	if !ok {
@@ -144,6 +144,9 @@ func (m *model) closePlanFiles(reason string) error {
 		m.clearBegin()
 		// Its name tells a later plan for the same product from new work.
 		_ = writeState(m.beginPath("plan.before"), []byte(record.Name), false)
+		// Failed checks and the owner's answers were for this work only.
+		_ = os.RemoveAll(filepath.Join(m.stateDir, "failed"))
+		m.forgetTold()
 	}
 	for _, path := range []string{m.blueprintPath(), m.planPath(), filepath.Join(m.stateDir, "jobs", plan.ID, "scope-pending")} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

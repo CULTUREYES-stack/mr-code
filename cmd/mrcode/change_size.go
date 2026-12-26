@@ -279,7 +279,7 @@ func usersFault(b spec.Blueprint, judged changeSize) string {
 	if slices.ContainsFunc(b.NotInPlan, names) {
 		return ""
 	}
-	return "no condition says what the files that use this keep getting (" + someOf(judged.Uses) + "). Add one that names them, such as \"- **C1** WHEN <they use it> THEN <what they get, as today> because: `" + judged.Uses[0] + "` uses it proof: 1\", or say under \"Not in this plan\" why one needs nothing"
+	return "no condition says what those who use this keep getting (" + someOf(judged.Uses) + "). Add one, such as \"- **C1** WHEN <they use it> THEN <what they get today> because: `" + judged.Uses[0] + "` uses it proof: 1\", or say why not under \"Not in this plan\""
 }
 
 // planAreas are the files and folders a plan changes; "" for a task that
@@ -312,7 +312,7 @@ func (m *model) judgeChangeTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "judge_change",
-			Description: "Before the study: name what the work would change. Mr. Code reads the project for who uses it and gives the facts, which the owner also sees.",
+			Description: "Name what the work would change. You get who uses it and what to find out.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"files":{"type":"array","items":{"type":"string"},"description":"Files or folders it changes or makes"},"know_how":{"type":"string","description":"The know-how it needs, in English words: finds what you have for it"},` + saidFields + `},"required":["files","unknown","can_undo","undo"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {

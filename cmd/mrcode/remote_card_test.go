@@ -130,7 +130,7 @@ func approvalShapes() []approvalShape {
 	}
 }
 
-// buildShape prepares a shape's pending message on m: the root placeholder
+// pending prepares a shape's pending message on m: the root placeholder
 // is filled with the model's real root so "in <project>" is the folder's own
 // name, and the shape's extra setup runs.
 func (s approvalShape) pending(m *model) *approvalMsg {
@@ -140,7 +140,7 @@ func (s approvalShape) pending(m *model) *approvalMsg {
 	return &msg
 }
 
-// TestRemoteAskMatchesApprovalView proves R1: for every card shape, the ask
+// TestRemoteAskMatchesApprovalView proves that for every card shape, the ask
 // line the phone receives carries exactly what the terminal card renders —
 // the title, the question, the plain tag, the cleaned body lines (with their
 // kinds), the where line, every option in the terminal's order with the
@@ -261,7 +261,7 @@ func TestRemoteAskMatchesApprovalView(t *testing.T) {
 	}
 }
 
-// TestTerminalApprovalViewUnchanged proves R6: at width 80 the terminal card
+// TestTerminalApprovalViewUnchanged proves that at width 80 the terminal card
 // is byte-identical to what approvalView drew before the shared card source
 // was extracted (ANSI colours included).
 func TestTerminalApprovalViewUnchanged(t *testing.T) {
@@ -364,7 +364,7 @@ func TestRemoteAskBodyKindsAtWidth100(t *testing.T) {
 	}
 }
 
-// TestRemoteAnswerSessionMatchesSKey proves R2: a "session" answer from the
+// TestRemoteAnswerSessionMatchesSKey proves that a "session" answer from the
 // phone adds the same session rules, writes the same notice and clears the
 // card exactly as the terminal's s key does.
 func TestRemoteAnswerSessionMatchesSKey(t *testing.T) {
@@ -463,7 +463,7 @@ func TestRemoteAnswerSessionMatchesSKey(t *testing.T) {
 	}
 }
 
-// TestRemoteAnswerAlwaysMatchesAKey proves R2: an "always" answer from the
+// TestRemoteAnswerAlwaysMatchesAKey proves that an "always" answer from the
 // phone saves the same rule and writes the same notice as the terminal's a
 // key, in a temp HOME/state dir so the owner's real rules are untouched.
 func TestRemoteAnswerAlwaysMatchesAKey(t *testing.T) {
@@ -629,7 +629,7 @@ func TestRemoteDisallowedSessionRepliesAlreadyAnswered(t *testing.T) {
 	}
 }
 
-// TestRemoteSecretAskCarriesNameOnly proves R4: a secret ask carries the key's
+// TestRemoteSecretAskCarriesNameOnly proves that a secret ask carries the key's
 // name and why text only (never an answer channel or options), and every
 // answer value is refused with already_answered.
 func TestRemoteSecretAskCarriesNameOnly(t *testing.T) {

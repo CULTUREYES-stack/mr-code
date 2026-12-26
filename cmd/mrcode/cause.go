@@ -308,7 +308,7 @@ func (m *model) nameCauseTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        causeTool,
-			Description: "Say where the fault behind a failed check, or a fact that contradicts the plan, is. Name the earliest step that is wrong; it is opened again, and what does not rest on it stays finished.",
+			Description: "Say where the fault is: the earliest step that is wrong. It opens again; what does not rest on it stays finished.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"task_id":{"type":"string"},"fault":{"type":"string","enum":["code","check","plan","design","study","owner"],"description":"owner: only their decision settles it"},"line":{"type":"string","description":"For the design: the line that does not hold, such as D1"},"shown":{"type":"string","description":"What showed it, in one or two plain sentences the owner reads"}},"required":["task_id","fault","shown"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {

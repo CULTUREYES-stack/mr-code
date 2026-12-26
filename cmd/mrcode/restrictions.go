@@ -42,10 +42,8 @@ func sends(command string) bool {
 
 var restrictions = []restriction{
 	{name: "Deleting or overwriting", about: "rm, git reset --hard, a moved-over file and the like", covers: func(_ *model, action, detail string) bool {
-		if command := commandOf(action, detail); command != "" {
-			return !sends(command) && isIrreversible("run command", "Command: "+command)
-		}
-		return normalizeTool(action) == "edit file" && strings.Contains(strings.ToLower(detail), "remove the file")
+		command := commandOf(action, detail)
+		return command != "" && !sends(command) && isIrreversible("run command", "Command: "+command)
 	}},
 	{name: "Pushing, publishing, deploying", about: "what leaves this computer: git push, npm publish, a deploy", covers: func(m *model, action, detail string) bool {
 		command := commandOf(action, detail)

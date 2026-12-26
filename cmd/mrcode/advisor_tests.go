@@ -307,12 +307,12 @@ func (m *model) objectTo(ctx context.Context, plan spec.Spec, point advisorPoint
 	if !ok || point.Author == "" {
 		return refuse("No advisor can be asked here.")
 	}
-	reading := ask(ctx, point.Author, "You wrote a test of the finished work, and there is an objection to it."+
+	reading := ask(ctx, point.Author, "There is an objection to your test."+
 		"\n\nWhat you left open: "+point.Text+"\nYour test: "+orNone(point.Test)+"\nThe objection: "+objection+
-		"\n\nRead the files it is about, then answer with one of these at the start of a line, and why:"+
-		"\n- TEST: and a new command, when yours was wrong, could not run, or was never written. It is run from the project's root as you write it, and is as strict as before."+
-		"\n- KEEP, when your test is right and the work is not."+
-		"\n- WITHDRAWN, only when the files show the work is right in this and no test is needed.")
+		"\n\nRead the files, then begin a line with one of these, and say why:"+
+		"\n- TEST: a new command, as strict as before, run from the project's root."+
+		"\n- KEEP: your test is right and the work is not."+
+		"\n- WITHDRAWN: the files show the work is right, and no test is needed.")
 	if ctx.Err() != nil {
 		return agent.ToolResult{}, nil, ctx.Err()
 	}

@@ -21,46 +21,42 @@ import (
 // A plan is tried against the rules its work runs under before the owner
 // sees it, and a plan that only needs mending is mended without them.
 
-// planFault is the first thing in a plan's tasks that the work could never
-// do: a check the command rules refuse, or a file list that names no path or
-// a protected one.
-func (m *model) planFault(plan spec.Spec) error {
-	for _, task := range plan.Tasks {
-		if ref, blocked := tools.BlockedCommand(m.root, task.Check); blocked {
-			return fmt.Errorf("task %s's check can never run: Mr. Code refuses a command that names a protected file, and %q could be one. Write the check without it, for example as a small test script, or with full names instead of a pattern", task.ID, ref)
+// taskFault says why a task as written can never run or be proven.
+func (m *model) taskFault(plan spec.Spec, task spec.Task) error {
+	if ref, blocked := tools.BlockedCommand(m.root, task.Check); blocked {
+		return fmt.Errorf("task %s's check names %q, which could be a protected file, so it can never run. Use full names, or a small test script", task.ID, ref)
+	}
+	if m.stateDir != "" {
+		if rule, found := m.checkRule("run command", fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, task.Check)); found && rule == "deny" {
+			return fmt.Errorf("task %s's check can never run: the owner's rules never allow that command", task.ID)
 		}
-		if m.stateDir != "" {
-			if rule, found := m.checkRule("run command", fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, task.Check)); found && rule == "deny" {
-				return fmt.Errorf("task %s's check can never run: the owner's rules never allow that command", task.ID)
-			}
+	}
+	for name, command := range map[string]string{"runs": task.Runs, "measure": task.Measure} {
+		if ref, blocked := tools.BlockedCommand(m.root, command); blocked {
+			return fmt.Errorf("task %s's %s: can never run: Mr. Code refuses a command that names a protected file, and %q could be one", task.ID, name, ref)
 		}
-		for name, command := range map[string]string{"runs": task.Runs, "measure": task.Measure} {
-			if ref, blocked := tools.BlockedCommand(m.root, command); blocked {
-				return fmt.Errorf("task %s's %s: can never run: Mr. Code refuses a command that names a protected file, and %q could be one", task.ID, name, ref)
-			}
-			if m.stateDir != "" && command != "" {
-				if rule, found := m.checkRule("run command", fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, command)); found && rule == "deny" {
-					return fmt.Errorf("task %s's %s: can never run: the owner's rules never allow that command", task.ID, name)
-				}
+		if m.stateDir != "" && command != "" {
+			if rule, found := m.checkRule("run command", fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, command)); found && rule == "deny" {
+				return fmt.Errorf("task %s's %s: can never run: the owner's rules never allow that command", task.ID, name)
 			}
 		}
-		for _, line := range task.Answers {
-			if address, _, err := spec.ReadAnswer(line); err == nil && !tools.OnThisComputer(address) {
-				return fmt.Errorf("task %s's answers: %s is not on this computer. Mr. Code starts the program here and asks it here", task.ID, address)
-			}
+	}
+	for _, line := range task.Answers {
+		if address, _, err := spec.ReadAnswer(line); err == nil && !tools.OnThisComputer(address) {
+			return fmt.Errorf("task %s's answers: %s is not on this computer. Mr. Code starts the program here and asks it here", task.ID, address)
 		}
-		if want, err := spec.ReadResult(task.Result); err == nil && want.Of != "" {
-			if why := pathFault(want.Of); why != "" {
-				return fmt.Errorf("task %s's reference %q %s", task.ID, want.Of, why)
-			}
-			if _, err := os.Stat(filepath.Join(m.root, filepath.FromSlash(want.Of))); err != nil && !slices.ContainsFunc(plan.Standing(task.ID), func(id string) bool { t, _ := plan.Task(id); return t.AllowsPath(want.Of) }) {
-				return fmt.Errorf("task %s's reference %s is not there, and no task before it makes it", task.ID, want.Of)
-			}
+	}
+	if want, err := spec.ReadResult(task.Result); err == nil && want.Of != "" {
+		if why := pathFault(want.Of); why != "" {
+			return fmt.Errorf("task %s's reference %q %s", task.ID, want.Of, why)
 		}
-		for _, path := range task.Touches {
-			if why := pathFault(path); why != "" {
-				return fmt.Errorf("task %s's touches: %q %s. Write project paths, separated by commas, and nothing else on the line", task.ID, path, why)
-			}
+		if _, err := os.Stat(filepath.Join(m.root, filepath.FromSlash(want.Of))); err != nil && !slices.ContainsFunc(plan.Standing(task.ID), func(id string) bool { t, _ := plan.Task(id); return t.AllowsPath(want.Of) }) {
+			return fmt.Errorf("task %s's reference %s is not there, and no task before it makes it", task.ID, want.Of)
+		}
+	}
+	for _, path := range task.Touches {
+		if why := pathFault(path); why != "" {
+			return fmt.Errorf("task %s's touches: %q %s. Write project paths, separated by commas, and nothing else on the line", task.ID, path, why)
 		}
 	}
 	return nil
@@ -154,7 +150,7 @@ func namedFiles(text string) []string {
 }
 
 // scopeAction is a change to a project file the current task does not list.
-// Only the owner opens it below trusted: their yes adds the file
+// Below trusted, only the owner's yes opens it: their yes adds the file
 // to the task, so the lock holds the model and never the owner's own answer.
 const scopeAction = "Change a file outside the task"
 
@@ -273,7 +269,7 @@ func staysFinished(task, was spec.Task) bool {
 		return false
 	}
 	gained := slices.ContainsFunc(task.Touches, func(path string) bool { return !slices.Contains(was.Touches, path) })
-	return sameTask(task, was) || task.Done && task.ID == was.ID && !gained && sameWords(task.Scope, was.Scope)
+	return sameTask(task, was) || task.Done && !gained && sameWords(task.Scope, was.Scope)
 }
 
 // whyAgain says why a task does not stay finished under a new plan, or "". The
@@ -338,7 +334,7 @@ func (m *model) tickedWrongly(old, plan spec.Spec) map[string]string {
 		case whyAgain(old, plan, task, fallen) != "" && staysFinished(task, was):
 			wrong[task.ID] = "it " + whyAgain(old, plan, task, fallen)
 		case whyAgain(old, plan, task, fallen) != "":
-			wrong[task.ID] = "its scope or its files are not the ones it was built to"
+			wrong[task.ID] = "its scope or its files, or what it takes, needs, serves or must do, are not the ones it was built to"
 		case !ran || !completedCheck(&run) || run.Status != "passed" || run.ProofVersion != currentProofVersion:
 			wrong[task.ID] = "its check has not passed"
 		}

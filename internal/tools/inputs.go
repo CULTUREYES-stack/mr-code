@@ -13,7 +13,8 @@ import (
 )
 
 // Input is one file of approved data as it was: its content, its rights and
-// its size. Stamp changes with every write, so a file is read again only then.
+// its size. A file is read again only when its Stamp changed; on Windows a write
+// that leaves the size and the date as they were does not change it.
 type Input struct {
 	Sum, Rights, Stamp string
 	Size               int64
@@ -25,7 +26,7 @@ type Input struct {
 func (p *Project) Inputs(ctx context.Context, names []string, known map[string]Input) (map[string]Input, error) {
 	found := map[string]Input{}
 	for _, name := range names {
-		name, start := inputStart(name)
+		name, start := p.inputStart(name)
 		real, err := filepath.EvalSymlinks(p.inputPath(start))
 		if os.IsNotExist(err) {
 			continue
@@ -52,6 +53,9 @@ func (p *Project) Inputs(ctx context.Context, names []string, known map[string]I
 				return nil
 			}
 			info, err := os.Stat(path)
+			if d.Type()&fs.ModeSymlink != 0 && os.IsNotExist(err) {
+				return nil // a link that leads nowhere holds no data
+			}
 			if err != nil {
 				return err
 			}
@@ -84,8 +88,12 @@ func (p *Project) Inputs(ctx context.Context, names []string, known map[string]I
 var browserFiles = []string{".DS_Store", "Thumbs.db", "desktop.ini"}
 
 // inputStart cleans a name and gives the folder or file its reading starts at.
-func inputStart(name string) (clean, start string) {
+func (p *Project) inputStart(name string) (clean, start string) {
 	clean = strings.TrimSuffix(filepath.ToSlash(filepath.Clean(filepath.FromSlash(name))), "/")
+	if _, err := os.Lstat(p.inputPath(clean)); err == nil {
+		// A real name, whatever signs are in it, such as app/[id].
+		return clean, clean
+	}
 	if at := strings.IndexAny(clean, "*?["); at >= 0 {
 		return clean, clean[:strings.LastIndex(clean[:at], "/")+1]
 	}
@@ -97,7 +105,7 @@ func inputStart(name string) (clean, start string) {
 func (p *Project) InputPlaces(names []string) map[string]string {
 	places := map[string]string{}
 	for _, name := range names {
-		_, start := inputStart(name)
+		_, start := p.inputStart(name)
 		if real, err := filepath.EvalSymlinks(p.inputPath(start)); err == nil {
 			places[name] = real
 		}

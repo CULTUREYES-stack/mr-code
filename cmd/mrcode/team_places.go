@@ -74,10 +74,15 @@ func (m *model) placeMember(id, place, protocol string, entry openai.Model) {
 	}
 	delete(places, id)
 	if place != m.baseURL || protocol != m.protocol {
-		levels, own := ownThinking(entry)
-		places[id] = backupModel{Efforts: levels, Thinks: own, BaseURL: place, Protocol: protocol, Model: id, Context: entry.ContextLength, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion, Supports: entry.Supports, Inputs: entry.Architecture.InputModalities, MaxOutput: entry.MaxOutput}
+		places[id] = placedModel(id, place, protocol, entry)
 	}
 	m.teamPlaces = places
+}
+
+// placedModel is a model at a provider, with what that provider's list says.
+func placedModel(id, place, protocol string, entry openai.Model) backupModel {
+	levels, own := ownThinking(entry)
+	return backupModel{Efforts: levels, Thinks: own, BaseURL: place, Protocol: protocol, Model: id, Context: entry.ContextLength, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion, Supports: entry.Supports, Inputs: entry.Architecture.InputModalities, MaxOutput: entry.MaxOutput}
 }
 
 // keepTeamWhere keeps the team when Main moves to another provider: who was
@@ -97,10 +102,7 @@ func (m *model) keepTeamWhere(place, protocol string) {
 		if !ok {
 			at = backupModel{BaseURL: m.baseURL, Protocol: m.protocol, Model: id}
 			if i := slices.IndexFunc(m.modelCatalog, func(entry openai.Model) bool { return entry.ID == id }); i >= 0 {
-				entry := m.modelCatalog[i]
-				at.Context, at.In, at.Out, at.MaxOutput = entry.ContextLength, entry.Pricing.Prompt, entry.Pricing.Completion, entry.MaxOutput
-				at.Supports, at.Inputs = entry.Supports, entry.Architecture.InputModalities
-				at.Efforts, at.Thinks = ownThinking(entry)
+				at = placedModel(id, m.baseURL, m.protocol, m.modelCatalog[i])
 			}
 		}
 		if at.BaseURL != place || at.Protocol != protocol {

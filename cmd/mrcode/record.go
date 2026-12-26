@@ -187,7 +187,7 @@ const generalRuleAction = "Save a rule for every project"
 // generalRuleTool saves a rule meant for every project in the owner's own
 // INSTRUCTIONS.md, on this computer, after their yes.
 func (m *model) generalRuleTool() agent.Tool {
-	return orchestraTool("save_general_rule", "When the owner gives a rule meant for every project, not only this one, offer to keep it in their own instructions for every project (INSTRUCTIONS.md, on this computer, outside every project).\n- Send the rule in their words.\n- The owner sees the exact text and where it goes, and decides.\n- A rule for this project only goes in the rules part of this project's MRCODE.md instead, with edit_file.", []string{"rule"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	return orchestraTool("save_general_rule", "Keep a rule of the owner's for every project, in their words. They see it and decide.\n- A rule for this project only: edit_file, in the rules part of its MRCODE.md.", []string{"rule"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		var args struct{ Rule string }
 		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Rule) == "" {
 			return agent.ToolResult{Content: "Send the rule in the owner's words.", IsError: true}, nil

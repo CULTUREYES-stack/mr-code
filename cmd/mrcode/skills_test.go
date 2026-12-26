@@ -13,9 +13,6 @@ import (
 func TestProjectSkillsAreLoadedOnlyWhenSelected(t *testing.T) {
 	m := testModel()
 	m.root, m.stateDir = t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(m.root, "skills.md"), []byte("project guide"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	folder := filepath.Join(m.root, ".agents", "skills", "review")
 	if err := os.MkdirAll(folder, 0700); err != nil {
 		t.Fatal(err)
@@ -81,5 +78,15 @@ func TestModelSeesSkillsAndLoadsOne(t *testing.T) {
 	got, err := m.skillTool().Call(context.Background(), []byte(`{"name":"review"}`))
 	if err != nil || !strings.Contains(got.Content, "Check untracked files") {
 		t.Fatalf("use_skill: %+v %v", got, err)
+	}
+}
+
+// Only a skill's front matter describes it.
+func TestASkillIsDescribedByItsFrontMatter(t *testing.T) {
+	if got := descriptionIn("---\nname: x\n---\n# Use\ndescription: of an example\n"); got != "" {
+		t.Errorf("read from the text: %q", got)
+	}
+	if got := descriptionIn("---\nname: x\ndescription: Real one\n---\ndescription: no\n"); got != "Real one" {
+		t.Errorf("%q", got)
 	}
 }

@@ -156,10 +156,8 @@ type mcpConnection struct {
 	profile mcpProfile
 	session *mcp.ClientSession
 	tools   []agent.Tool
-	// resources are MCP resources the model can read; prompts are prompt
-	// templates the owner can invoke.
+	// resources are MCP resources the model can read.
 	resources []mcpResource
-	prompts   []mcpPrompt
 	labels    map[string]string
 	// says is how the server says its tools are used, from when it connected.
 	says string
@@ -342,7 +340,7 @@ func (m *model) coderServers() string {
 	if len(names) == 0 {
 		return ""
 	}
-	said := "\n- Tools named mcp_… belong to servers connected now: use them before typing the same thing in the shell."
+	said := "\n- " + m.useServers()
 	if m.connectedSays != nil && m.connectedSays.Load() != nil {
 		said += *m.connectedSays.Load()
 	}
@@ -934,7 +932,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 					return agent.ToolResult{}, err
 				}
 				if !ok {
-					return agent.ToolResult{Content: "Owner denied MCP tool call.", IsError: true}, nil
+					return agent.ToolResult{Content: m.project.Denied("MCP tool call."), IsError: true}, nil
 				}
 				if err := ctx.Err(); err != nil {
 					return agent.ToolResult{}, err
@@ -984,7 +982,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 		_ = session.Close()
 		return result
 	}
-	connection.resources, connection.prompts, _ = loadMCPExtras(session, ctx)
+	connection.resources = loadMCPResources(session, ctx)
 	if len(connection.resources) > 0 {
 		connection.tools = append(connection.tools, m.mcpResourceTool(name, session, connection.resources))
 		connection.labels["mcp_"+mcpToolChar.ReplaceAllString(name, "_")+"_read_resource"] = name + " · read resource"
@@ -993,10 +991,9 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 	return result
 }
 
-// loadMCPExtras reads resources and prompts from a connected MCP server.
-// Servers that don't expose resources or prompts are fine — those features
-// are optional in the MCP spec.
-func loadMCPExtras(session *mcp.ClientSession, ctx context.Context) ([]mcpResource, []mcpPrompt, error) {
+// loadMCPResources reads the resources of a connected MCP server.
+// A server need not expose any.
+func loadMCPResources(session *mcp.ClientSession, ctx context.Context) []mcpResource {
 	var resources []mcpResource
 	for res, err := range session.Resources(ctx, nil) {
 		if err != nil {
@@ -1010,15 +1007,7 @@ func loadMCPExtras(session *mcp.ClientSession, ctx context.Context) ([]mcpResour
 			MimeType:    res.MIMEType,
 		})
 	}
-	var prompts []mcpPrompt
-	for prompt, err := range session.Prompts(ctx, nil) {
-		if err != nil {
-			// The server may not expose prompts; that is optional.
-			break
-		}
-		prompts = append(prompts, mcpPrompt{Name: prompt.Name, Description: prompt.Description})
-	}
-	return resources, prompts, nil
+	return resources
 }
 
 // listMCPResources reads all resources a connected MCP server exposes and
@@ -1075,7 +1064,7 @@ func (m *model) mcpResourceTool(name string, session *mcp.ClientSession, resourc
 				return agent.ToolResult{}, err
 			}
 			if !ok {
-				return agent.ToolResult{Content: "Owner denied the MCP read.", IsError: true}, nil
+				return agent.ToolResult{Content: m.project.Denied("the MCP read."), IsError: true}, nil
 			}
 			text, err := readResource(ctx, session, a.URI)
 			if err != nil {

@@ -77,6 +77,28 @@ func TestWorkerPicksTheNextOpenTask(t *testing.T) {
 	}
 }
 
+// A file a yes added after the approval is named as added: the plan's text in
+// the instructions stays as it was approved.
+func TestAnAddedFileIsNamedInTheCard(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	m.project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
+	var work agent.Agent
+	plan := m.readSpec()
+	m.drivePlan(&work, plan)
+	before, _, err := work.Progress(context.Background(), nil)
+	if err != nil || strings.Contains(before, "Added since") {
+		t.Fatalf("%s, %v", before, err)
+	}
+	task, _ := plan.Task("1")
+	if ok, err := m.openForTask(context.Background(), plan, task, []string{"c.txt"}); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	after, _, err := work.Progress(context.Background(), nil)
+	if err != nil || !strings.Contains(after, "Allowed files: a.txt, c.txt\nAdded since the approval: c.txt\n") {
+		t.Fatalf("%s, %v", after, err)
+	}
+}
+
 // TestWorkerWaitsForTheWire covers order: task 2 cannot be picked before 1 is
 // proven, even when 2 is the only thing left open.
 func TestWorkerWaitsForTheWire(t *testing.T) {
@@ -254,7 +276,7 @@ func TestFailedTurnDoesNotLeaveWorkerRunning(t *testing.T) {
 	if m.working {
 		t.Fatal("a failed turn left the worker marked as running")
 	}
-	if !strings.Contains(m.blocks[len(m.blocks)-1].body, "failed") {
+	if last := m.blocks[len(m.blocks)-1]; last.title != "Stopped" || !strings.Contains(last.body, "HTTP 500") {
 		t.Fatalf("the failure was not reported: %q", m.blocks[len(m.blocks)-1].body)
 	}
 }

@@ -43,6 +43,10 @@ func TestApprovedDataComesBackFromItsCopy(t *testing.T) {
 				t.Fatalf("%d files were copied for nothing", len(left))
 			}
 		}
+		twice := map[string]Input{"a.csv": was["a.csv"], "same.csv": was["a.csv"]}
+		if err := p.KeepInputs(ctx, t.TempDir(), twice, 3); !shared && err != nil {
+			t.Fatalf("the same content was counted twice: %v", err)
+		}
 		if err := p.KeepInputs(ctx, dir, was, 1<<20); err != nil {
 			t.Fatal(err)
 		}

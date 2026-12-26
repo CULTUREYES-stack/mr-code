@@ -123,16 +123,13 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 			m.rewindMenu(command == "redo")
 			return m, nil
 		}
-		confirm := ""
-		if len(parts) > 1 {
-			confirm = parts[1]
-			guard, err := m.lockWork()
-			if err != nil {
-				m.addBlock("notice", "File history", err.Error())
-				return m, nil
-			}
-			defer guard.Close()
+		confirm := parts[1]
+		guard, err := m.lockWork()
+		if err != nil {
+			m.addBlock("notice", "File history", err.Error())
+			return m, nil
 		}
+		defer guard.Close()
 		body, err := m.project.Rewind(command == "redo", confirm)
 		if err != nil {
 			body = err.Error()
@@ -713,7 +710,7 @@ func (m *model) handleAuto(parts []string) (*model, tea.Cmd) {
 	switch arg {
 	case "auto", "on", "yes", "true":
 		m.permissionMode = "auto"
-		m.addBlock("notice", "Permissions", "In this project Mr. Code goes ahead without asking, except for steps that cannot be taken back (a push, a deletion): those still ask. Your deny rules still hold.")
+		m.addBlock("notice", "Permissions", "In this project Mr. Code goes ahead without asking, except for a push, a deletion, a publish, using a website, a change in another folder and connected tools (MCP): those still ask. What you never allow stays so.")
 	case "edits":
 		m.permissionMode = "edits"
 		m.addBlock("notice", "Permissions", "In this project file changes go ahead without asking; commands and everything else still ask. Your deny rules still hold.")
@@ -816,12 +813,26 @@ func (m *model) handleTodo() (*model, tea.Cmd) {
 			return m, nil
 		}
 	}
-	if data, err := os.ReadFile(filepath.Join(m.stateDir, "todo.md")); err == nil && len(data) > 0 {
-		m.addBlock("notice", "Task list", string(data))
+	if list := lastTodo(m.messages); list != "" {
+		m.addBlock("notice", "Task list", list)
 	} else {
-		m.addBlock("notice", "Task list", "No task list yet. Describe what you want built: Mr. Code drafts a plan, and once you approve it, its tasks are the list.")
+		m.addBlock("notice", "Task list", "No task list yet. Say what you want. Once you approve a plan, its tasks are the list.")
 	}
 	return m, nil
+}
+
+// lastTodo is the newest task list saved in this conversation; another chat's
+// list is never carried into it.
+func lastTodo(messages []provider.Message) string {
+	for _, message := range slices.Backward(messages) {
+		for _, call := range slices.Backward(message.ToolCalls) {
+			var saved struct{ Items []string }
+			if call.Name == "todo_list" && json.Unmarshal(call.Arguments, &saved) == nil {
+				return tools.TodoText(saved.Items)
+			}
+		}
+	}
+	return ""
 }
 
 // handleMemory handles /memory.
@@ -985,10 +996,6 @@ func (m *model) handleHelper(parts []string) (*model, tea.Cmd) {
 		return m, nil
 	}
 	modelID := parts[1]
-	if modelID == "" {
-		m.addBlock("notice", "Helper", "Set a helper model ID first.")
-		return m, nil
-	}
 	task := strings.Join(parts[2:], " ")
 	m.addBlock("notice", "Helper started", modelID+" · "+task)
 	return m, m.startHelper(modelID, task)
@@ -1242,7 +1249,6 @@ func (m *model) handleReview() (*model, tea.Cmd) {
 	}
 	m.busy = true
 	m.reviewing = true
-	m.status = "Reviewing"
 	reviewModel := m.reviewModel
 	if reviewModel == "" {
 		reviewModel = m.modelName
@@ -1475,8 +1481,8 @@ func keepProviderKey(saved providerProfile, first bool) tea.Cmd {
 	}
 }
 
-// statusText is the Status tab: what Mr. Code talks to and which release.
-// statusRows are the rows of that card: the terminal and the phone draw them.
+// statusRows is the Status tab: what Mr. Code talks to and which release;
+// the terminal and the phone draw it.
 func (m *model) statusRows() [][2]string {
 	endpoint, _ := url.Parse(m.baseURL)
 	host := ""
@@ -1484,9 +1490,6 @@ func (m *model) statusRows() [][2]string {
 		host = endpoint.Host
 	}
 	release := version
-	if m.updateVersion != "" {
-		release += " · update " + m.updateVersion + " available · type /update"
-	}
 	reviewModel := m.reviewModel
 	if reviewModel == "" {
 		reviewModel = m.modelName
@@ -1518,9 +1521,8 @@ func (m *model) statusRows() [][2]string {
 	return rows
 }
 
-// usageText is the Usage tab: what this chat spent and used, with a meter
-// where there is a limit to measure against.
-// usageRows are the rows of that card: the terminal and the phone draw them.
+// usageRows is the Usage tab: what this chat spent and used, with a meter
+// where there is a limit to measure against; the terminal and the phone draw it.
 func (m *model) usageRows() [][2]string {
 	var rows [][2]string
 	if cost, est := m.spendLine(); cost != "" {

@@ -35,15 +35,15 @@ func laneScript() [][]provider.Event {
 	}
 }
 
+// laneOwnerWords are the owner's words the setup test pushes into the steer
+// stream while the Coder works.
+const laneOwnerWords = "also check the closing report wording"
+
 // laneTestSetup builds a locked one-task job and drives the real
 // delegate_task path: Main (scripted) hands task 1 to the Coder, the Coder
 // writes a.txt and reports, Main verifies the check and reports. owner, when
 // set, is pushed into the steer stream once while the Coder works, as the
 // owner's own message would be.
-// laneOwnerWords are the owner's words the setup test pushes into the steer
-// stream while the Coder works.
-const laneOwnerWords = "also check the closing report wording"
-
 func laneTestSetup(t *testing.T, owner string) (*model, *agent.Agent, io.Closer, *[]string, *atomic.Int32, chan []string, *atomic.Bool) {
 	t.Helper()
 	m, _ := workerModel(t, laneBlueprint)
@@ -360,7 +360,7 @@ func TestLaneCoderFailureStopsWithReason(t *testing.T) {
 	}
 	var reason string
 	for _, block := range lanes.blocks {
-		if block.title == "Work stopped" {
+		if block.title == "Stopped" {
 			reason = block.body
 		}
 	}
@@ -766,7 +766,7 @@ func TestLaneCheck(t *testing.T) {
 	atomic.AddInt32(&m.ownChecks, 1)
 	defer func() { atomic.AddInt32(&m.ownChecks, -1) }()
 	err = checkGate(laneCtx(), m, provider.ToolCall{Name: "write_file", Arguments: json.RawMessage(`{"path":"a.txt","content":"x"}`)})
-	if err == nil || !strings.Contains(err.Error(), "a check is running") {
+	if err == nil || !strings.Contains(err.Error(), "own check is running") {
 		t.Fatalf("a model's write_file was not refused during a check: %v", err)
 	}
 	err = checkGate(laneCtx(), m, provider.ToolCall{Name: "run_command", Arguments: json.RawMessage(`{"command":"echo hi"}`)})
@@ -1268,8 +1268,8 @@ func TestHeadlessWaitsForLane(t *testing.T) {
 // A result from the background never tells Main to leave the open plan; a
 // study approved over that plan still does.
 func TestGoOnKeepsOpenPlan(t *testing.T) {
-	m, _ := workerModel(t, laneBlueprint)
 	for _, fromWork := range []bool{true, false} {
+		m, _ := workerModel(t, laneBlueprint)
 		var said atomic.Value
 		client, err := openai.New(openai.Config{BaseURL: "http://127.0.0.1:1/v1", APIKey: "x"})
 		if err != nil {
@@ -1291,20 +1291,19 @@ func TestGoOnKeepsOpenPlan(t *testing.T) {
 		if cmd == nil {
 			t.Fatalf("fromWork=%v: Main was not continued", fromWork)
 		}
-		run := []tea.Cmd{cmd}
-		for len(run) > 0 {
-			next := run[0]
-			run = run[1:]
-			if next == nil {
-				continue
+		read := screenRuns(cmd)
+		for ended := false; !ended; {
+			var msg tea.Msg
+			select {
+			case msg = <-read:
+			case msg = <-m.streamQueue:
+			case <-time.After(20 * time.Second):
+				t.Fatalf("fromWork=%v: the turn never ended", fromWork)
 			}
-			if batch, ok := next().(tea.BatchMsg); ok {
-				run = append(run, batch...)
-			}
-		}
-		for len(m.streamQueue) > 0 {
-			if done, ok := (<-m.streamQueue).(turnDoneMsg); ok && done.err != nil {
-				t.Fatalf("fromWork=%v: %v", fromWork, done.err)
+			if done, ok := msg.(turnDoneMsg); ok {
+				if ended = true; done.err != nil {
+					t.Fatalf("fromWork=%v: %v", fromWork, done.err)
+				}
 			}
 		}
 		text, _ := said.Load().(string)
@@ -1541,4 +1540,170 @@ func (l *bgLane) stoppedOnPurpose() bool {
 // startLane starts a lane no tool waits for.
 func (m *model) startLane(ctx context.Context, label, task string, fn func(context.Context) (agent.ToolResult, error)) *bgLane {
 	return m.openLane(ctx, label, task, false, fn)
+}
+
+// screenRuns runs a command as the screen does, a batch side by side, and gives
+// every message that comes of it.
+func screenRuns(cmd tea.Cmd) <-chan tea.Msg {
+	out := make(chan tea.Msg, 64)
+	var run func(tea.Cmd)
+	run = func(cmd tea.Cmd) {
+		if cmd == nil {
+			return
+		}
+		go func() {
+			msg := cmd()
+			if batch, ok := msg.(tea.BatchMsg); ok {
+				for _, next := range batch {
+					run(next)
+				}
+				return
+			}
+			out <- msg
+		}()
+	}
+	run(cmd)
+	return out
+}
+
+type markMsg struct{ n int }
+
+// marksRead puts that many messages in the stream and counts those read.
+func marksRead(m *model, cmd tea.Cmd, marks int) int {
+	m.streamQueue = make(chan tea.Msg, marks)
+	for n := range marks {
+		m.streamQueue <- markMsg{n}
+	}
+	read, got := screenRuns(cmd), 0
+	for {
+		select {
+		case msg := <-read:
+			if _, ok := msg.(markMsg); ok {
+				got++
+			}
+		case <-time.After(300 * time.Millisecond):
+			return got
+		}
+	}
+}
+
+// Whatever ends in the background, the screen reads on: exactly one reader.
+func TestTheScreenReadsOnAfterBackgroundWork(t *testing.T) {
+	failed := errors.New("no answer")
+	for name, c := range map[string]struct {
+		busy bool
+		msg  laneDoneMsg
+	}{
+		"told already":            {true, laneDoneMsg{told: true}},
+		"failed in a turn":        {true, laneDoneMsg{err: failed}},
+		"ended in a turn":         {true, laneDoneMsg{}},
+		"stopped in a turn":       {true, laneDoneMsg{err: context.Canceled, stopped: true}},
+		"failed with no turn":     {false, laneDoneMsg{err: failed}},
+		"stopped with no turn":    {false, laneDoneMsg{err: context.Canceled, stopped: true}},
+		"told, and no turn since": {false, laneDoneMsg{told: true}},
+	} {
+		m := laneTestModel(t)
+		m.busy, m.steer = c.busy, make(chan string, 1)
+		c.msg.id, c.msg.label = "lane-1", "Command"
+		// The command reads the queue when it runs, not when it is made.
+		_, cmd := m.Update(c.msg)
+		if got := marksRead(m, cmd, 3); got != 1 {
+			t.Errorf("%s: %d readers", name, got)
+		}
+	}
+}
+
+// A card whose asker is gone makes room for the next one at the end of a turn;
+// one still waited for stays. An answered card starts no second reader.
+func TestCardsAfterATurn(t *testing.T) {
+	over, stop := context.WithCancel(context.Background())
+	stop()
+	for _, gone := range []bool{true, false} {
+		m := laneTestModel(t)
+		m.approvalQueue = make(chan approvalMsg, 1)
+		card := &approvalMsg{ctx: context.Background(), prompt: "first", answer: make(chan bool, 1)}
+		if gone {
+			card.ctx = over
+		}
+		m.pending, m.busy = card, true
+		_, cmd := m.Update(turnDoneMsg{})
+		if (m.pending == nil) != gone {
+			t.Fatalf("gone=%v: the card is %v", gone, m.pending)
+		}
+		m.approvalQueue <- approvalMsg{ctx: context.Background(), prompt: "second"}
+		opened := false
+		for read, waiting := screenRuns(cmd), true; waiting; {
+			select {
+			case msg := <-read:
+				_, card := msg.(approvalMsg)
+				opened = opened || card
+			case <-time.After(300 * time.Millisecond):
+				waiting = false
+			}
+		}
+		if opened != gone {
+			t.Errorf("gone=%v: the next card opened: %v", gone, opened)
+		}
+	}
+	m := laneTestModel(t)
+	m.approvalQueue = make(chan approvalMsg, 1)
+	_, cmd := m.Update(approvalDoneMsg{approved: true})
+	if got := marksRead(m, cmd, 3); got != 0 {
+		t.Errorf("an answered card started %d more readers", got)
+	}
+}
+
+// A lane is stopped only once it ended, and a pause with nobody there ends
+// when Main has nothing left to do.
+func TestStopAndPauseSayWhatIsTrue(t *testing.T) {
+	m := laneTestModel(t)
+	hold := make(chan struct{})
+	l := m.startLane(context.Background(), "Coder", "1", func(context.Context) (agent.ToolResult, error) {
+		<-hold
+		return agent.ToolResult{Content: "half of it"}, context.Canceled
+	})
+	l.claim()
+	l.stop()
+	if l.ends(20 * time.Millisecond) {
+		t.Fatal("it says ended while its last step runs")
+	}
+	if _, err := l.finish(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a lane not ended gave %v", err)
+	}
+	close(hold)
+	if !l.ends(5 * time.Second) {
+		t.Fatal("it never ended")
+	}
+	if result, _ := l.finish(); result.Content != "half of it" {
+		t.Fatalf("what it did is lost: %q", result.Content)
+	}
+	m.lanes.drop(l.id)
+
+	m.headless = true
+	l = m.startLane(context.Background(), "Coder", "2", func(ctx context.Context) (agent.ToolResult, error) {
+		time.Sleep(50 * time.Millisecond)
+		if l, _ := ctx.Value(laneKey{}).(*bgLane); l.held(ctx) {
+			return agent.ToolResult{}, ctx.Err()
+		}
+		return agent.ToolResult{Content: "built"}, nil
+	})
+	l.pause()
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	m.nextNews(ctx, nil)
+	if ctx.Err() != nil || !l.ends(time.Second) {
+		t.Fatal("a paused lane held a run with nobody there")
+	}
+}
+
+// A turn without the tool to wait is never told to use it.
+func TestWaitingIsOfferedWhereItCanBeDone(t *testing.T) {
+	work := &agent.Agent{}
+	if said := answerNow(work, "lane-1", "result"); strings.Contains(said, "wait_lane") || !strings.Contains(said, "when it ends") {
+		t.Errorf("a turn that cannot wait: %s", said)
+	}
+	work.Tools, _ = agent.NewToolRegistry(orchestraTool("wait_lane", "", nil, nil))
+	if said := answerNow(work, "lane-1", "result"); !strings.Contains(said, `wait_lane with "lane-1"`) {
+		t.Errorf("a turn that can wait: %s", said)
+	}
 }

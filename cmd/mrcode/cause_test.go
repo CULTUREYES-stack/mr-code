@@ -81,7 +81,7 @@ func TestAFailingCheckIsGivenACause(t *testing.T) {
 	if built {
 		t.Fatal("it was built again without a cause")
 	}
-	for _, want := range []string{"failed its proof 3 times", causeTool, "could not open 'locale.json'", "D1 is wrong if a caller keeps its own copy"} {
+	for _, want := range []string{"failed its proof 2 times", causeTool, "want en, got fr", "D1 is wrong if a caller keeps its own copy"} {
 		if !strings.Contains(said, want) {
 			t.Errorf("the model is not told %q:\n%s", want, said)
 		}
@@ -493,6 +493,7 @@ func TestAnOldStudyCanBeCorrected(t *testing.T) {
 // A task set aside holds nobody else: the others are built, and only the task
 // that keeps failing waits for its cause, by whichever way it is handed over.
 func TestOnlyTheFailingTaskWaitsForItsCause(t *testing.T) {
+	limitTries(t, 2)
 	m, _ := workerModel(t, "- [ ] **1** First\n  touches a.txt\n  scope: one\n  check: git hash-object a.txt\n- [ ] **2** Second\n  touches b.txt\n  scope: two\n  check: git hash-object b.txt\n")
 	m.project.ApproveCommand = approveAll
 	plan := m.readSpec()

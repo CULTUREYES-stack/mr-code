@@ -117,7 +117,7 @@ func (p *Project) callers(ctx context.Context, changed, near, files []string, te
 		}
 		servers[args[0]].files = append(servers[args[0]].files, f)
 	}
-	for _, why := range sortedKeys(missing) {
+	for _, why := range sortedNames(missing) {
 		notes = append(notes, "Users of "+fewOf(missing[why])+" are found by name only: "+why+".")
 	}
 	for _, name := range order {
@@ -374,15 +374,6 @@ func lspReason(err error) string {
 	}
 	first, _, _ := strings.Cut(strings.Join(strings.Fields(said.Message), " "), ". ")
 	return strings.TrimSuffix(first, ".")
-}
-
-func sortedKeys(m map[string][]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 func fewOf(files []string) string {

@@ -259,7 +259,7 @@ func main() {
 		"it builds without the key": {"false", "", false, ""},
 		"it ships the key":          {"false", "\" + string(notes) + \"", false, "dist/page.html: the key in notes.txt"},
 		"it makes something else":   {"false", "", false, "made no such file"},
-		"it needs the real key":     {"true", "", false, "the owner said no to that"},
+		"it needs the real key":     {"true", "", false, "and they said no"},
 		"the owner lets it":         {"true", "", true, ""},
 	} {
 		t.Run(name, func(t *testing.T) {

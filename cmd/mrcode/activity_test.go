@@ -243,11 +243,6 @@ func footerTop(view string) string {
 	return ansi.Strip(lines[len(lines)-footerRows])
 }
 
-func lastLine(view string) string {
-	lines := strings.Split(view, "\n")
-	return ansi.Strip(lines[len(lines)-1])
-}
-
 // A plan its model has no room for stops the work with the question, whole, on
 // the screen and on the phone.
 func TestAPlanWithoutRoomAsksOnTheScreen(t *testing.T) {

@@ -45,12 +45,12 @@ var (
 		{mustStay, "- **K1** what is true before and after. test: how that is shown"},
 		{decided, "- **D1** the choice, and the finding it rests on. instead of: what was turned down, and why. wrong if: what would show it is wrong"},
 		{"How you will see it running", "The exact way the owner opens it and tries it, and when during the work they first can."},
-		{"Live test as a user", "The finished product the way a real person gets it: how they get it, their whole way to the main thing they came for, what they meet when something fails, and what each step must show. What must be ready to publish it, and what only the owner can do. Then nothing the work made for itself is left. This becomes the plan's last task."},
+		{"Live test as a user", "The finished product as a real person gets it: how they get it, the way to the main thing they came for, what each step must show, and what they meet when something fails.\nWhat publishing needs, and what only the owner can do. This becomes the plan's last task."},
 	}
 )
 
 // seeScreens is how screens are seen while they are built.
-const seeScreens = " You see each screen yourself with look_at_app while it is built. For a phone app, plan a web version of the same screens from the first one on when its framework can make it; when it cannot, say that nobody will have seen a screen before the owner holds it."
+const seeScreens = " See each screen with look_at_app while it is built. A phone app: a web version of the same screens where its framework can make one; where not, say that nobody saw them."
 
 // staysFor is what must stay true most often in each kind of project.
 var staysFor = map[string]string{
@@ -245,7 +245,7 @@ func (m *model) lockFault(body, before string) string {
 			gaps = append(gaps, "it never names "+strings.Join(unnamed, ", ")+" from the approved design. Name each one in the requirement or task that makes it, or under \"Not in this plan\" with the reason")
 		}
 		if len(lost) > 0 {
-			gaps = append(gaps, "it has no condition for "+strings.Join(lost, ", ")+" from the approved design. Under the requirement each belongs to, write its line, such as \"- **"+lost[0]+"** proof: 1\", with the task whose check shows it; Mr. Code writes in the approved words")
+			gaps = append(gaps, "no condition for "+strings.Join(lost, ", ")+" of the design. Write each under its requirement, such as \"- **"+lost[0]+"** proof: 1\"; the approved words are filled in")
 		}
 		if m.fromDesign(body) != body {
 			gaps = append(gaps, "it words a line of the approved design differently. Send it with propose_plan, and Mr. Code writes in the approved words")
@@ -416,7 +416,7 @@ func (m *model) wrongDesign() string {
 	if m.beginText("design.md") == "" {
 		return ""
 	}
-	return "\n- When the work shows a decision of the approved design wrong, correct the design first with propose_design, naming the decision and what showed it in why; the revised plan follows the owner's yes."
+	return "- A decision of the design is wrong: propose_design first, naming it and what showed it.\n"
 }
 
 // planShape is the plan's format, with the lines the approved design adds.

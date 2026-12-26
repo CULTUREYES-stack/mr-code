@@ -91,7 +91,7 @@ https://github.com/user-attachments/assets/f0cb9d50-f2db-4de6-9d32-4f6a18ed498a
 | **Build and prove** | The Coder makes the edits; Mr. Code runs each task's check itself. A failing check opens the task again; a passing one proves it, and finished tasks connected to it are tested again. |
 | **Final proof** | Every task's check runs together on the same files. Only then is the plan proven and closed, with the closing report and the one next step. |
 
-Ask a small thing and it is done right away, with no plan. A fix or edit gets a short plan. Anything that changes what you get waits for your yes. Your advisors' notes come back as tasks to mend, never as a note.
+Ask a small thing and it is done right away, with no plan. A larger fix gets a short plan. Anything that changes what you get waits for your yes. Your advisors' notes come back as tasks to mend, never as a note.
 
 </details>
 
@@ -136,7 +136,7 @@ Mr. Code is free to use for noncommercial work. Model providers bill you separat
 
 ## Also built in
 
-- **As light or as strict as you want.** A small order is done right away, a fix gets a short plan, and only something new gets the full study, design and plan. Run one model alone, skip the study with **Go straight to the plan**, or just talk with `/discuss`. One thing stays: once a plan runs, a task is done only when its check passes. [How](docs/usage.md#mode-and-permissions-are-two-different-choices)
+- **As light or as strict as you want.** An order is done right away, a small fault is fixed once its cause is found, a larger one gets a short plan, and what is new, not known enough or cannot be undone gets the full study, design and plan. Run one model alone, skip the study with **Go straight to the plan**, or just talk with `/discuss`. One thing stays: once a plan runs, a task is done only when its check passes. [How](docs/usage.md#mode-and-permissions-are-two-different-choices)
 - **Your browser, under his own name.** Mr. Code uses websites in his own browser, or in your Chrome, Edge or Brave, where you are already signed in. The first time, he offers his extension: his name on the browser's bar and his own tab group. He still asks you before each site.
 - **Your whole computer, when you allow it.** Mr. Code sees your screen and uses any app with the mouse and keyboard, on macOS, Windows and Linux, with any model. Besides the picture, he reads the app's buttons and fields as words, so even a model that reads no pictures can work your apps. What a password field holds is never read.
 - **Long jobs in the background.** A server, a deploy or a long build runs on its own while you keep talking. When it ends, he follows up.

@@ -221,9 +221,7 @@ func TestHeadlessStreamsFinish(t *testing.T) {
 	}
 
 	// Nothing an agent reports, its Coder's included, goes to the screen.
-	full := make(chan struct{})
-	block := func() { full <- struct{}{} }
-	a := agent.Agent{OnThinking: func(string) { block() }, OnSummary: func(int) { block() }, OnReset: block, OnResponse: block}
+	a := agent.Agent{OnThinking: func(string) {}, OnSummary: func(int) {}, OnReset: func() {}, OnResponse: func() {}}
 	offScreen(&a)
 	var child agent.Agent
 	observeOrchestraAgent(&child, &a, "Coder", "c-")

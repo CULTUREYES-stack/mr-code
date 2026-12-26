@@ -213,7 +213,7 @@ func TestAdvisorsReadWhileACoderBuilds(t *testing.T) {
 		}
 		return provider.Event{TextDelta: "Noted."}
 	}, func(n int, said string) provider.Event {
-		if strings.Contains(said, "You are a read-only advisor to Main") {
+		if strings.Contains(said, "How you advise") {
 			meet(&once, reading, building)
 			return provider.Event{TextDelta: "Mind the newline."}
 		}

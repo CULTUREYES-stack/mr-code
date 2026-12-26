@@ -203,6 +203,17 @@ func (s *laneSet) next(ctx context.Context, steer <-chan string) bool {
 	return false
 }
 
+// nextNews waits for what Main reads next. With nobody there to write, a pause
+// ends when Main stops working, as no one else could end it.
+func (m *model) nextNews(ctx context.Context, steer <-chan string) bool {
+	if m.headless && m.mendWaits() == "" {
+		for _, l := range m.lanesActive() {
+			l.resume()
+		}
+	}
+	return m.lanes.next(ctx, steer)
+}
+
 func (m *model) laneInit() {
 	if m.lanes == nil {
 		m.lanes = &laneSet{lanes: map[string]*bgLane{}}
@@ -414,6 +425,15 @@ func laneWords(words string) string {
 	return "The owner said: " + words
 }
 
+// answerNow is what Main can do while a lane goes on: wait for it only where
+// this turn has the tool to.
+func answerNow(work *agent.Agent, id, what string) string {
+	if work.Tools == nil || work.Tools.Lookup("wait_lane") == nil {
+		return " Answer them; its " + what + " comes to you when it ends."
+	}
+	return " Answer them, or call wait_lane with \"" + id + "\" to wait for its " + what + "."
+}
+
 // awaitLane waits for the lane to finish or for the owner to write. When the
 // owner writes first, it returns the words so Main can answer while the lane
 // keeps working, and marks them read so the turn does not send them again.
@@ -443,17 +463,31 @@ func (m *model) awaitLane(ctx context.Context, l *bgLane, steer <-chan string, m
 		return false, text
 	case <-ctx.Done():
 		l.stop()
+		l.ends(stopWait)
 		return true, ""
 	}
 }
 
+// stopWait is how long a stopped lane gets for its last step.
+const stopWait = 10 * time.Second
+
+// ends waits at most that long for a stopped lane, and says whether it ended.
+func (l *bgLane) ends(most time.Duration) bool {
+	select {
+	case <-l.doneCh:
+		return true
+	case <-time.After(most):
+		return false
+	}
+}
+
 // finish is what the waiting tool returns when the lane is done: its result
-// and its error, never both empty and never silent.
+// and its error.
 func (l *bgLane) finish() (agent.ToolResult, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.done {
-		return agent.ToolResult{}, nil
+		return agent.ToolResult{}, fmt.Errorf("%s was stopped before it ended: %w", l.id, context.Canceled)
 	}
 	return l.result, l.err
 }
@@ -486,6 +520,19 @@ func (l *bgLane) resume() {
 	l.mu.Unlock()
 }
 
+// resting and halted say the lane is paused, or was stopped on purpose.
+func (l *bgLane) resting() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.paused && !l.done
+}
+
+func (l *bgLane) halted() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.stopped
+}
+
 // stop cancels the lane and marks it stopped on purpose: Main is told it
 // stopped, but its own turn goes on. Only a real failure stops the turn.
 func (l *bgLane) stop() {
@@ -515,21 +562,76 @@ func (msg laneDoneMsg) note() string {
 	return laneNews + "finished: " + text + "\n" + msg.result.Content
 }
 
-var _ tea.Msg = laneDoneMsg{}
-
 // checkGate refuses a model's file-changing tool while Mr. Code's own check
 // runs, so the check sees stable files. The check's own command is marked
 // proof or plan check, and the owner's own command is theirs; neither is
 // refused. An owner command that changes files makes the running check not
 // count and it runs again, as assessCheck already records.
 func checkGate(ctx context.Context, m *model, call provider.ToolCall) error {
-	if atomic.LoadInt32(&m.ownChecks) == 0 || !changeTools[call.Name] {
+	if atomic.LoadInt32(&m.ownChecks) == 0 && !m.checkLaneActive() || !changeTools[call.Name] {
 		return nil
 	}
 	if tools.IsOwnerCommand(ctx) || markedForCheck(ctx) || call.Role == "Mr. Code" {
 		return nil
 	}
-	return fmt.Errorf("a check is running; wait for it to finish before %s", call.Name)
+	return fmt.Errorf("Mr. Code's own check is running, so %s waits until it ends. Reading goes on, and its result comes to you", call.Name)
+}
+
+// ownCheckLane labels the lane Mr. Code's own check runs in.
+const ownCheckLane = "Check"
+
+// checkLaneActive says whether one runs now.
+func (m *model) checkLaneActive() bool {
+	return slices.ContainsFunc(m.lanesActive(), func(l *bgLane) bool { return l.label == ownCheckLane })
+}
+
+// ownCheck runs Mr. Code's own check in a lane. Main waits for it, and when
+// the owner writes first Main goes on with them: ended is false then, and the
+// result comes to Main as any background work's does.
+func (m *model) ownCheck(ctx context.Context, task string, steer <-chan string, run func(context.Context) (string, error)) (said string, ended bool, err error) {
+	l := m.openLane(ctx, ownCheckLane, task, true, func(ctx context.Context) (agent.ToolResult, error) {
+		said, err := run(ctx)
+		return agent.ToolResult{Content: strings.TrimSpace(said)}, err
+	})
+	if !l.endsFirst(steer) {
+		queue := m.streamQueue
+		if m.headless {
+			queue = nil
+		}
+		l.release(queue)
+		return "", false, nil
+	}
+	m.lanes.drop(l.id)
+	result, err := l.finish()
+	return result.Content, true, err
+}
+
+// endsFirst waits until the lane ends, or there are words for Main to read. A
+// lane that is cancelled ends too, so nothing runs on after its turn.
+func (l *bgLane) endsFirst(steer <-chan string) bool {
+	for {
+		select {
+		case <-l.doneCh:
+			return true
+		case <-time.After(30 * time.Millisecond):
+			if len(steer) > 0 {
+				return false
+			}
+		}
+	}
+}
+
+// endOwnChecks stops what a turn leaves behind: a check needs the turn that
+// holds the project, and runs again in the next one.
+func (m *model) endOwnChecks() {
+	for _, l := range m.lanesActive() {
+		if l.label == ownCheckLane {
+			l.claim()
+			l.stop()
+			l.ends(stopWait)
+			m.lanes.drop(l.id)
+		}
+	}
 }
 
 // markedForCheck says whether this context carries Mr. Code's own check mark,
@@ -573,7 +675,7 @@ func (m *model) oneWriter(ctx context.Context, call provider.ToolCall) error {
 		if call.Name == "run_command" {
 			return fmt.Errorf("the Coder is building (%s, task %s), so this was not run: a task's check runs by itself when its Coder reports. Any other command runs beside the Coder", l.id, l.task)
 		}
-		return fmt.Errorf("the Coder is changing the project's files (%s, task %s), so nothing was changed. Commands and reading go on beside it. Wait for its report with wait_lane, or pause_lane first; a pause counts once its current step has ended", l.id, l.task)
+		return fmt.Errorf("nothing was changed: the Coder is changing the project's files (%s, task %s). Wait for it with wait_lane, or pause_lane first", l.id, l.task)
 	}
 	return nil
 }
@@ -604,18 +706,24 @@ func (m *model) mendWaits() string {
 	return ""
 }
 
-// tellCoder passes Main's words to the Coder at work on a task, which reads
-// them before its next step.
+// tellCoder passes words to the Coder at work on a task, which reads them
+// before its next step.
 func (s *laneSet) tellCoder(task, words string) bool {
+	if s == nil {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	select {
-	case s.coders[task] <- agent.NotePrefix + "Main says, while you work: " + words:
+	case s.coders[task] <- words:
 		return true
 	default:
 		return false
 	}
 }
+
+// mainSays opens what Main tells a Coder at work.
+const mainSays = "Main says, while you work: "
 
 // hearing names the tasks whose Coder can be told something now.
 func (s *laneSet) hearing() []string {
@@ -642,7 +750,11 @@ func (s *laneSet) hears(task string) (chan string, func() string) {
 		}
 		left := ""
 		for len(line) > 0 {
-			left += "\nIt ended before it read this from you: " + strings.TrimPrefix(<-line, agent.NotePrefix)
+			words, yours := strings.CutPrefix(strings.TrimPrefix(<-line, agent.NotePrefix), mainSays)
+			if yours {
+				words = "It ended before it read this from you: " + words
+			}
+			left += "\n" + words
 		}
 		return left
 	}
@@ -657,8 +769,3 @@ func registry0(tools []agent.Tool, name string) agent.Tool {
 	}
 	return nil
 }
-
-// wait waits for the lane to finish. The owner's words that come in the
-// meantime are taken off the stream, marked read so the turn does not send
-// them again, and held: the waiting tool returns them to Main in the same
-// turn, and the turn ends with them read.

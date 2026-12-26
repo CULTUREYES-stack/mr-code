@@ -45,7 +45,7 @@ func TestFilesOthersWorkOnAreClosedToACommand(t *testing.T) {
 			if err == nil || got.Execution == nil || got.Execution.Status != "failed" {
 				t.Errorf("outside %t, %s: %v\n%s", outside, command, err, got.Content)
 			}
-			if command == "echo x > a.txt" && (!strings.Contains(got.Content, "A Coder is working on a.txt") || strings.Contains(got.Content, "outside_sandbox true")) {
+			if command == "echo x > a.txt" && (!strings.Contains(got.Content, "A Coder holds a.txt") || strings.Contains(got.Content, "outside_sandbox true")) {
 				t.Errorf("outside %t: %s", outside, got.Content)
 			}
 		}
@@ -79,6 +79,9 @@ func TestOnlyAClosedFileIsBlamedOnTheLock(t *testing.T) {
 		"ls: /Users/me/Desktop: Operation not permitted":       false,
 		"src/a.txt is odd\nls: /Desk: Operation not permitted": false,
 		"src/a.txt: no such file or directory":                 false,
+		"sh: src/other.txt: Operation not permitted":           false,
+		"rm: /tmp/p/src/a.txt: Operation not permitted":        true,
+		"mv: rename /tmp/p/src to x: Operation not permitted":  true,
 	} {
 		if got := keptOutWords(output, files) != ""; got != want {
 			t.Errorf("%q: %t", output, got)

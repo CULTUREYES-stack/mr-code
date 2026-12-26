@@ -53,6 +53,7 @@ var settings = func() []setting {
 		{"max_output_tokens", "room asked for one reply until the provider names the model's own limit", &openai.DefaultOutputCap, 0, ""},
 		{"parallel_tasks", "tasks Coders may build at once, when they need nothing from each other and change different files; each is still checked alone, one after another", &parallelTasks, 0, "one at a time"},
 		{"same_step_pause", "times the same failing step or the same problem may come back in a row, with nothing changing, before the work pauses and asks you", &agent.Limits.SameStepPause, 0, "never pause"},
+		{"idle_steps", "steps in a row that change no file before Main is told and decides; nothing is stopped", &idleSteps, 0, "never tell"},
 		{"network_retries", "times a dropped connection, an empty reply or a busy provider is tried again before the turn stops (in mrcode run, 0 means 10)", &agent.Limits.NetworkRetries, 0, "keep trying until Esc"},
 		{"silence_minutes", "minutes a provider may send nothing at all, not even a keep-alive, before the reply is asked for again (in mrcode run, 0 means 10)", &agent.Limits.SilenceMinutes, 0, "wait as long as it takes"},
 		{"tool_result_kb", "most of one tool result kept in the conversation; the whole result is saved to a file the model can read", &agent.Limits.ToolResultKB, 0, ""},
@@ -73,6 +74,7 @@ var settings = func() []setting {
 		{"checkpoint_days", "days undo keeps a step that changed files", &tools.Limits.CheckpointDays, 0, "keep every step"},
 		{"checkpoint_file_mb", "largest file undo keeps; a bigger one is named in the undo preview", &tools.Limits.CheckpointFileMB, 0, "no limit"},
 		{"data_copy_mb", "most a copy of a plan's approved data may take where the disk cannot share it with the data itself; a shared copy takes no room", &dataCopyMB, 0, "keep no copy"},
+		{"server_tools_kb", "most of the connected servers' tools told in full with every message; past it Mr. Code searches them and calls what is found", &agent.Limits.ServerToolsKB, 0, "always search"},
 		{"mcp_connect_seconds", "wait for an MCP server to connect", &mcpConnectSeconds, 0, "no limit"},
 		{"mcp_tool_seconds", "wait for one MCP tool call", &mcpToolSeconds, 0, "no limit"},
 		{"mcp_result_kb", "most of one MCP result kept", &mcpResultKB, 0, ""},
@@ -86,7 +88,7 @@ var settings = func() []setting {
 		{"spend_notice", "dollars: each time a chat passes another such amount Mr. Code tells you, and the work goes on", &spendNotice, 0, "never tell me"},
 		{"spend_limit_chat", "dollars one chat may spend on models (every call: main model, Coder, advisor, naming, summaries) before the work pauses and asks", &spendLimitChat, 0, "no limit"},
 		{"spend_limit_plan", "dollars one plan's work may spend on models before it pauses and asks", &spendLimitPlan, 0, "no limit"},
-		{"skills_kb", "most of the skills list sent each turn, one line a skill: his own, the project's, yours and those that fit it; the rest are counted and found with search", &skillsKB, 0, "list every skill"},
+		{"skills_kb", "most of the skills list sent each turn, one line a skill: Mr. Code's own, the project's, yours and the 8 that fit it best; the rest are counted and found with search", &skillsKB, 0, "list every skill"},
 	}
 	for i := range list {
 		list[i].start = *list[i].value

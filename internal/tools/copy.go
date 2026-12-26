@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -305,6 +306,23 @@ func (p *Project) KeepFiles(ctx context.Context) string {
 	if _, err := p.shadowGit(ctx, nil, "update-ref", startRefs+time.Now().Format("20060102")+"-"+tree, tree); err != nil {
 		return ""
 	}
+	// What the tree could not hold, so PutBack never takes it for absent.
+	unheld, err := p.unheldFiles(ctx)
+	if err != nil {
+		return ""
+	}
+	if len(unheld) > 0 {
+		data, err := json.Marshal(slices.Sorted(maps.Keys(unheld)))
+		if err == nil {
+			err = os.MkdirAll(p.plainDir(), 0o700)
+		}
+		if err == nil {
+			err = os.WriteFile(filepath.Join(p.plainDir(), tree+".left"), data, 0o600)
+		}
+		if err != nil {
+			return ""
+		}
+	}
 	return tree
 }
 
@@ -317,11 +335,20 @@ func (p *Project) PutBack(ctx context.Context, dir, kept string, names []string)
 	if _, err := p.shadowGit(ctx, nil, "cat-file", "-e", kept); err != nil {
 		return err
 	}
+	var left []string
+	if data, err := os.ReadFile(filepath.Join(p.plainDir(), kept+".left")); err == nil {
+		if err := json.Unmarshal(data, &left); err != nil {
+			return err
+		}
+	}
 	for _, name := range names {
 		to := filepath.Join(dir, filepath.FromSlash(name))
-		listed, err := p.shadowGit(ctx, nil, "ls-tree", "--name-only", "-z", kept, "--", name)
+		listed, err := p.shadowGit(ctx, nil, "ls-tree", "-z", kept, "--", name)
 		if err != nil {
 			return err
+		}
+		if len(listed) == 0 && slices.Contains(left, name) {
+			return fmt.Errorf("%s was not kept: it is private, or over checkpoint_file_mb", name)
 		}
 		if len(listed) == 0 {
 			if err := os.Remove(to); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -334,11 +361,29 @@ func (p *Project) PutBack(ctx context.Context, dir, kept string, names []string)
 			return err
 		}
 		mode := os.FileMode(0o600)
-		if info, err := os.Stat(to); err == nil {
-			mode = info.Mode().Perm()
+		if bytes.HasPrefix(listed, []byte("100755")) {
+			mode = 0o700
 		}
 		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 			return err
+		}
+		info, err := os.Lstat(to)
+		if err == nil && info.Mode().IsRegular() {
+			mode = info.Mode().Perm()
+		} else if err == nil {
+			// Never written through a link, which may lead out of the copy.
+			if err := os.Remove(to); err != nil {
+				return err
+			}
+		}
+		if bytes.HasPrefix(listed, []byte("120000")) {
+			if err := os.Remove(to); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			if err := os.Symlink(string(data), to); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := os.WriteFile(to, data, mode); err != nil {
 			return err

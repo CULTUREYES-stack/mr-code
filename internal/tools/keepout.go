@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 type keepOutKey struct{}
@@ -33,7 +34,8 @@ func keptOut(ctx context.Context) []string {
 
 // keepOut closes the files to a command that is ready to start, inside the
 // sandbox it has or, for one that runs as the owner's own do, by itself. It
-// reports whether it could.
+// reports whether it could. On Linux and in a container only a file that is
+// there already can be closed.
 func keepOut(cmd *exec.Cmd, mode SandboxMode, root string, files []string) bool {
 	if len(files) == 0 {
 		return false
@@ -60,17 +62,36 @@ func keepOut(cmd *exec.Cmd, mode SandboxMode, root string, files []string) bool 
 	return keepOutNative(cmd, mode, resolvedPath(root), places)
 }
 
+// namesFile says whether a line names the file, by its path or its own name,
+// or a folder above it.
+func namesFile(line, file string) bool {
+	if strings.Contains(line, file) {
+		return true
+	}
+	return slices.ContainsFunc(strings.FieldsFunc(line, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("'\"`:(),", r) }), func(word string) bool {
+		if word = strings.TrimSuffix(word, "/"); path.Base(word) == path.Base(file) {
+			return true
+		}
+		for dir := path.Dir(file); dir != "."; dir = path.Dir(dir) {
+			if word == dir || strings.HasSuffix(word, "/"+dir) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 // keptOutWords says why a command could not change a file, when that is why: a
 // refusal that names one of them, or a folder above it.
 func keptOutWords(output string, files []string) string {
 	named := false
 	for line := range strings.Lines(strings.ToLower(output)) {
 		named = named || needsWrite.MatchString(line) && slices.ContainsFunc(files, func(file string) bool {
-			return slices.ContainsFunc(strings.Split(strings.ToLower(filepath.ToSlash(file)), "/"), func(name string) bool { return strings.Contains(line, name) })
+			return namesFile(line, strings.ToLower(filepath.ToSlash(file)))
 		})
 	}
 	if !named {
 		return ""
 	}
-	return "A Coder is working on " + strings.Join(files, ", ") + ": until its task ends no other command changes them, outside the sandbox either. Reading them is fine. Do not try another way; if a change is needed there, tell Main or that Coder which one."
+	return "A Coder holds " + strings.Join(files, ", ") + " until its task ends. Reading is fine.\nSomething there must change: tell Main or that Coder."
 }

@@ -70,6 +70,16 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			told(call, result, err)
 		}
 	}
+	// Main's own steps are counted while nobody works beside it.
+	idle, shown := m.idleWatch(ctx, "You"), work.OnToolResult
+	work.OnToolResult = func(call provider.ToolCall, result agent.ToolResult, err error) {
+		if shown != nil {
+			shown(call, result, err)
+		}
+		if work.Drive && call.Role == "" && !m.lanes.working() {
+			idle(call, err)
+		}
+	}
 	emitRole := func(role, model, kind, text string) {
 		if events == nil {
 			return
@@ -113,7 +123,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	}
 	role := *work
 	// How a plan is written and revised is Main's alone.
-	role.Instructions = strings.Replace(role.Instructions, wrongPlan+m.wrongDesign()+m.planShape(), "", 1)
+	role.Instructions = strings.Replace(role.Instructions, m.planShape(), "", 1)
 	// The verifier holds the original tools and callbacks from the shared driver.
 	// Only Main's verification call can run a shell command in an Orchestra turn.
 	// mainCommand readies a command of Main's own to run beside the Coders;
@@ -123,17 +133,18 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	handoffs := 0
 	consultations := 0
 	delegating := false
-	work.Instructions += "\n\nYou are the Main model working inside Mr. Code" +
-		"\n- Mr. Code controls the locked blueprint, permissions, checks, and completion." +
-		"\n- Consult a read-only advisor or hand off the current locked task to a Coder when useful or when the owner asks." +
-		"\n- For a handoff, provide the current task ID and focused instructions. Mr. Code runs the exact locked check when the Coder reports ready." +
-		"\n- Use actual results before deciding what to do next."
-	if m.coderModel != "" {
-		work.Instructions += "\n- Use the configured Coder for edits; it keeps what it did for a task until the task is done, and starts each new task from the plan, the task and your instructions." +
-			"\n- In the work you cannot change or delete files or run commands yourself unless you have a tool for it: never say you are doing it, hand it to the Coder."
+	work.Instructions += "\n\nThe team\n- You are Main. You lead, you see the whole, and you decide."
+	switch {
+	case work.Tools.Lookup("propose_plan") == nil: // a talk that only reads
+	case m.coderModel != "":
+		work.Instructions += "\n- During the work the Coder builds what you hand over. It knows the plan, its task and your words."
+	default:
+		work.Instructions += "\n- You build."
 	}
 	if len(m.judgeModels) > 0 {
 		work.Instructions += advisorsRule
+	} else if m.reviewTools != nil {
+		work.Instructions += "\n- Stuck, or a hard task ahead: consult_specialist."
 	}
 	work.Instructions += m.teamMethod()
 	work.Effort = m.effortOf("Main", work.Model, work.Drive)
@@ -182,7 +193,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		return nil
 	}
 	if m.client != nil || len(available) != 0 {
-		mainTools = append(mainTools, orchestraTool("find_team_models", "Find model IDs from the current provider when the owner wants a different model or Main needs help.", []string{"query"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("find_team_models", "Find models to choose from.", []string{"query"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct{ Query string }
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return agent.ToolResult{}, err
@@ -215,7 +226,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		if len(names) > 0 {
 			work.Instructions += "\nConfigured advisors and specialists: " + strings.Join(names, ", ")
 		}
-		mainTools = append(mainTools, orchestraTool("consult_specialist", "Ask the owner's advisors all at once (role=advisors), a configured specialist, a model ID from the provider catalog, or, when the owner set no advisors, an independent read-only instance of Main (role=main). Every answer comes back, a failed one included.", []string{"role", "question"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("consult_specialist", "Ask for another view. role=advisors: all the owner's advisors at once. role=main: a fresh reader, when none are set. Or a model by its ID.", []string{"role", "question"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct{ Role, Question string }
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return agent.ToolResult{}, err
@@ -257,7 +268,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if err != nil {
 					return agent.ToolResult{}, err
 				}
-				question += "\n\nBackground, the plan's board now:\n" + board.Summary() + "\n" + board.Details
+				question += "\n\nBackground, the plan's board now:\n" + board.Summary() + "\n" + board.brief()
 			}
 			question += "\n\n" + askedLine + args.Question
 			consultations++
@@ -285,7 +296,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			// finishes, so the claim is released. A result that arrived while
 			// Main was reading the owner's words goes out now.
 			l.release(m.streamQueue)
-			return agent.ToolResult{Content: laneWords(words) + "\nThe " + label + " " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its answer.", Owner: !strings.HasPrefix(words, agent.NotePrefix), About: m.lanes.aboutNote(words)}, nil
+			return agent.ToolResult{Content: laneWords(words) + "\nThe " + label + " " + l.id + " is still working." + answerNow(work, l.id, "answer"), Owner: !strings.HasPrefix(words, agent.NotePrefix), About: m.lanes.aboutNote(words)}, nil
 		}))
 	}
 	plan := m.readSpec()
@@ -488,16 +499,16 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			gate := gateOf(task.ID)
 			screens := ""
 			if visualKind(m.projectKind()) {
-				screens = "\n- Screens are built the way the skill " + appDesign + " and the owner's own design skills say (the owner's win), within the approved design."
+				screens = "\n- Screens: the skill " + appDesign + " and the owner's own design skills, within the approved design. The owner's win."
 			}
 			coder := agent.Agent{Effort: m.effortOf("Coder", coderID, work.Drive), Provider: m.memberProvider(coderID, work.Provider), Model: coderID, Tools: coderRegistry, Connected: role.Connected, ContextBytes: m.orchestraBudget(coderID), SessionID: work.SessionID, Lock: role.Lock,
 				// The same steps as Main's tools: the plan's own check runs as
 				// approved with the plan, and a large result is saved, not sent.
 				Spill: role.Spill,
-				Instructions: m.asRole(role.Instructions, "- You are Mr. Code's Coder. Main leads and talks with the owner; you build the one task Main hands you."+screens, coderRegistry, "and those of the connected servers (mcp_…)") + "\n\nYou are the Coder" +
-					"\n- Apply Main's instructions only within the current task. Use file tools for changes." +
-					"\n- Begin your final reply with READY: when Main can run the acceptance check, or NEEDS_MAIN: followed by a specific obstacle, a file you need opened or a question for the owner: Main decides, and asks the owner when it must." +
-					"\n- Main runs the locked check." + m.coderServers() + m.coderMethod(coderID)}
+				Instructions: m.asRole(role.Instructions, "- You are Mr. Code's Coder. Main leads and talks with the owner. You build one task."+screens, coderRegistry, "and those of the connected servers (mcp_…)") + "\n\nYou are the Coder" +
+					"\n- Main's words, inside this task's files. File tools make the changes." +
+					"\n- End with READY: and what you changed, or NEEDS_MAIN: and what stops you, a file you need or a question." +
+					"\n- The check runs after READY." + m.coderServers() + m.coderMethod(coderID)}
 			besideOthers(&coder, gate, &task)
 			reminded := false
 			coder.CheckResponse = func(reply string) error {
@@ -543,24 +554,29 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			memory := coderMemory(coderID, plan.ID, m.sessionPath, task.ID)
 			var changes []string
+			ran := false // a command of its own can change files too
 			showResult := coder.OnToolResult
+			idle := m.idleWatch(ctx, "The Coder of task "+task.ID, task.ID)
 			coder.OnToolResult = func(call provider.ToolCall, result agent.ToolResult, err error) {
 				if showResult != nil {
 					showResult(call, result, err)
 				}
-				if call.Name == "write_file" || call.Name == "edit_file" {
-					line := result.Content
-					if err != nil {
-						line = err.Error()
-					}
-					changes = append(changes, firstLineOf(line))
+				idle(call, err)
+				if err != nil || result.IsError {
+					return
+				}
+				switch call.Name {
+				case "write_file", "edit_file":
+					changes = append(changes, firstLineOf(result.Content))
+				case "run_command", "git":
+					ran = true
 				}
 			}
 			shared.gate.Lock()
 			earlier := m.coderHistory[memory]
 			shared.gate.Unlock()
 			taskCtx := context.WithValue(ctx, orchestraTaskKey{}, task.ID)
-			turn, err := coder.RunTurn(context.WithValue(taskCtx, coderRunKey{}, true), earlier, instructions+"\n\n"+brief+m.usersOf(ctx, task))
+			turn, err := coder.RunTurn(tools.FromCoder(context.WithValue(taskCtx, coderRunKey{}, true), task.ID), earlier, instructions+"\n\n"+brief+m.usersOf(ctx, task))
 			missed := unread()
 			if len(turn.Messages) > 0 {
 				shared.gate.Lock()
@@ -572,7 +588,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			var editReport string
 			if len(changes) > 0 {
-				editReport = "\nRecorded edits:\n" + strings.Join(changes[max(0, len(changes)-8):], "\n")
+				editReport = "\nRecorded edits" + map[bool]string{true: fmt.Sprintf(" (the last 8 of %d)", len(changes))}[len(changes) > 8] + ":\n" + strings.Join(changes[max(0, len(changes)-8):], "\n")
 			}
 			editReport += missed
 			if err != nil {
@@ -583,7 +599,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				// Coder failure goes back to Main to decide.
 				// So does a plan its model has no room for.
 				var room *agent.LockRoom
-				if ctx.Err() != nil || errors.Is(err, errDeclined) || errors.As(err, &room) {
+				if ctx.Err() != nil || errors.Is(err, errDeclined) || errors.Is(err, errNobodyAllows) || errors.As(err, &room) {
 					return lane{task: task, err: fmt.Errorf("Coder %s: %w", coderID, err)}
 				}
 				return lane{task: task, said: friendlyError(err), result: agent.ToolResult{Content: fmt.Sprintf("Coder %s did not finish the handoff of task %s: %s%s\nInspect the saved files. If another handoff is needed, write a focused next instruction for this same task based on what remains.", coderID, task.ID, friendlyError(err), editReport), IsError: true}}
@@ -599,11 +615,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			report := fmt.Sprintf("Coder %s: %s%s", coderID, turn.AssistantText, editReport)
 			// A Coder that asks for Main goes back to Main to decide. One that
 			// paused may have finished the work: the check says.
-			if found := coderReport.FindStringSubmatch(turn.AssistantText); len(found) > 0 && found[1] == "NEEDS_MAIN" || turn.NeedsOwner && len(changes) == 0 {
+			if found := coderReport.FindStringSubmatch(turn.AssistantText); len(found) > 0 && found[1] == "NEEDS_MAIN" || turn.NeedsOwner && len(changes) == 0 && !ran {
 				return lane{task: task, result: agent.ToolResult{Content: report, IsError: true}}
 			}
-			if !coderReport.MatchString(turn.AssistantText) && len(changes) == 0 {
-				return lane{task: task, result: agent.ToolResult{Content: report + "\nThe task's check was not run: the Coder changed no file and did not say READY."}}
+			if !coderReport.MatchString(turn.AssistantText) && len(changes) == 0 && !ran {
+				return lane{task: task, result: agent.ToolResult{Content: report + "\nThe task's check was not run: the Coder changed no file and did not say READY. If the task is done, say so in a reply and Mr. Code runs its check; no new handoff is needed."}}
 			}
 			return lane{task: task, report: report, check: true}
 		}
@@ -633,7 +649,6 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				fatal = errors.Join(fatal, gate.RecordExecution(run))
 				return fatal
 			}
-			atomic.StoreInt64(&m.ownCheckAt, time.Now().UnixNano())
 			atomic.AddInt32(&m.ownChecks, 1)
 			result, err := verifier.RunTool(taskCtx, provider.ToolCall{ID: prefix + "proof", Name: "run_command", Arguments: command, Role: "Mr. Code"})
 			atomic.AddInt32(&m.ownChecks, -1)
@@ -655,7 +670,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			return agent.ToolResult{Content: report + "\nMain's check: " + result.Content, IsError: result.IsError}, nil
 		}
-		mainTools = append(mainTools, orchestraTool("delegate_task", "Give a Coder instructions for the current locked task, or for another open one the owner wants first. Leave model_id blank: the owner's Coder builds it (Main when none is set). Only with no Coder set may another catalog model be named, with owner approval. Mr. Code runs the exact check after the report.", []string{"task_id", "instructions", "model_id"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. The check runs after its report.\n- model_id: empty, for the owner's Coder. Another model: only when none is set, with their yes.", []string{"task_id", "instructions", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {
 				ID           string `json:"task_id"`
 				Instructions string
@@ -682,7 +697,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					return agent.ToolResult{Content: coderBusy + " Task " + args.ID + " cannot start beside it: " + why + ".", IsError: true}, nil
 				}
 			}
-			if !work.Drive || !board.Pending || !found || args.ID != board.NextID && !first {
+			if !work.Drive || !board.Pending {
+				return agent.ToolResult{Content: "Hand off a task only while the plan's work runs.", IsError: true}, nil
+			}
+			if !found || args.ID != board.NextID && !first {
 				return agent.ToolResult{Content: "Hand off only the current open task from the locked blueprint: task " + board.NextID + ".", IsError: true}, nil
 			}
 			coderID, err := coderFor(ctx, args.ModelID)
@@ -742,7 +760,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		if most := m.besideNowMost().most; most > 1 {
 			// The batch is one lane: Main stays free while the Coders build,
 			// and the owner's words reach Main while they work.
-			together := orchestraTool("delegate_tasks", fmt.Sprintf("Only while the plan's work runs: hand over up to %d open tasks at once, starting with the current task, when none needs another and none shares files with another. Each gets its own Coder; they build at the same time. When all have reported, Mr. Code runs each task's exact check, one after another, in plan order. Leave model_id blank: the owner's Coder builds them (Main when none is set). Tell each Coder which tasks build beside it and their files, so it changes only its own.", most), []string{"handoffs", "model_id"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			together := orchestraTool("delegate_tasks", fmt.Sprintf("Hand over up to %d open tasks at once. Each gets its own Coder; their checks run after all have reported.\n- None needs another, and none shares a file with another.\n- Tell each which files the others hold.", most), []string{"handoffs", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 				var args struct {
 					Handoffs []struct {
 						ID           string `json:"task_id"`
@@ -884,7 +902,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			mainTools = append(mainTools, together)
 		}
 		mainTools = append(mainTools,
-			orchestraTool("tell_coder", "Tell the Coder at work on a task something, a correction of the owner's for example. It reads it before its next step and goes on; nothing is stopped.", []string{"task_id", "message"}, func(_ context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			orchestraTool("tell_coder", "Say a word to a Coder at work. It reads it before its next step and goes on.", []string{"task_id", "message"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 				var args struct {
 					Task    string `json:"task_id"`
 					Message string
@@ -894,8 +912,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				told := false
 				// One just handed its task may not be listening yet.
-				for until := time.Now().Add(2 * time.Second); strings.TrimSpace(args.Message) != "" && !told; time.Sleep(stepWait) {
-					if told = m.lanes.tellCoder(args.Task, args.Message); time.Now().After(until) || !slices.Contains(m.buildingNow(), args.Task) {
+				for until := time.Now().Add(2 * time.Second); strings.TrimSpace(args.Message) != "" && ctx.Err() == nil; time.Sleep(stepWait) {
+					told = m.lanes.tellCoder(args.Task, agent.NotePrefix+mainSays+args.Message)
+					if told || time.Now().After(until) || !slices.Contains(m.buildingNow(), args.Task) {
 						break
 					}
 				}
@@ -904,7 +923,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				return agent.ToolResult{Content: "The Coder of task " + args.Task + " reads it before its next step.", About: []string{args.Task}}, nil
 			}),
-			orchestraTool("pause_lane", "Pause a background lane after its current step. It keeps its files; the task is not proven.", []string{"lane"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			orchestraTool("pause_lane", "Pause a Coder after its current step. Its files stay.", []string{"lane"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 				var args struct{ Lane string }
 				if err := json.Unmarshal(raw, &args); err != nil {
 					return agent.ToolResult{}, err
@@ -913,10 +932,13 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if l == nil {
 					return agent.ToolResult{Content: "No such lane: " + args.Lane, IsError: true}, nil
 				}
+				if l.label != "Coder" {
+					return agent.ToolResult{Content: "Only a Coder can be paused. The " + l.label + " " + l.id + " goes on; stop_lane stops it.", IsError: true}, nil
+				}
 				l.pause()
 				return agent.ToolResult{Content: "Paused " + l.id + " after its current step."}, nil
 			}),
-			orchestraTool("wait_lane", "Wait for a background lane to finish, or for the owner to write. Returns the lane's result when it finishes.", []string{"lane"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			orchestraTool("wait_lane", "Wait for work in the background, or for the owner to write.", []string{"lane"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 				var args struct{ Lane string }
 				if err := json.Unmarshal(raw, &args); err != nil {
 					return agent.ToolResult{}, err
@@ -924,6 +946,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				l := m.laneByID(args.Lane)
 				if l == nil {
 					return agent.ToolResult{Content: "No such lane now: " + args.Lane + ". One that ended has given its result above.", IsError: true}, nil
+				}
+				if l.resting() {
+					return agent.ToolResult{Content: l.id + " is paused. Call resume_lane first.", IsError: true}, nil
 				}
 				l.claim()
 				done, words := m.awaitLane(ctx, l, role.Steer)
@@ -935,12 +960,13 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					l.release(m.streamQueue)
 					return agent.ToolResult{Content: laneWords(words) + "\nThe " + l.label + " " + l.id + " is still at work" + map[bool]string{true: "; tell_coder passes a correction on to a Coder and stops nothing"}[l.label == "Coder"] + ".", Owner: !strings.HasPrefix(words, agent.NotePrefix), About: m.lanes.aboutNote(words)}, nil
 				}
-				if result, err := l.finish(); err != nil {
-					fatal = err
-					return agent.ToolResult{}, err
-				} else {
+				result, err := l.finish()
+				if err != nil && l.halted() {
+					result.Content = strings.TrimSpace(l.id + " was stopped.\n" + result.Content)
 					return result, nil
 				}
+				fatal = err
+				return result, err
 			}),
 			orchestraTool("resume_lane", "Resume a paused background lane from its next step.", []string{"lane"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 				var args struct{ Lane string }
@@ -968,21 +994,28 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				l.claim()
 				l.stop()
-				select {
-				case <-l.doneCh:
-				case <-ctx.Done():
-				case <-time.After(10 * time.Second):
+				if !l.ends(stopWait) {
 					l.release(m.streamQueue)
 					return agent.ToolResult{Content: "Stopping " + l.id + "; its last step is still ending. The task is not proven."}, nil
 				}
-				return agent.ToolResult{Content: "Stopped " + l.id + ". The task is not proven."}, nil
+				result, _ := l.finish()
+				return agent.ToolResult{Content: strings.TrimSpace("Stopped " + l.id + ". The task is not proven.\n" + result.Content)}, nil
 			}),
 		)
 		// The handoff itself has no file effects. Its nested writes and check
 		// each enter the original tool guard under the same project lock.
 		began := time.Now()
 		work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
+			if m.checkLaneActive() {
+				if err := checkGate(ctx, m, call); err != nil {
+					return err
+				}
+			}
+			if call.Name == "wait_lane" {
+				fatal = nil
+			}
 			if call.Name == "delegate_task" || call.Name == "delegate_tasks" {
+				fatal = nil
 				if err := m.dataHeld(ctx, m.readSpec(), false); err != nil {
 					return err
 				}
@@ -1002,6 +1035,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if call.Name == "delegate_task" || call.Name == "delegate_tasks" || m.besideCommand(ctx, call) {
 				return fatal
 			}
+			if call.Name == "wait_lane" && fatal != nil {
+				return fatal
+			}
 			return role.AfterTool(ctx, call, result)
 		}
 	}
@@ -1009,7 +1045,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	// as start_work, which opens the plan card when the plan still waits.
 	if start := slices.IndexFunc(mainTools, func(t agent.Tool) bool { return t.Spec().Name == "start_work" }); start >= 0 && work.PlanID == "" {
 		begin := mainTools[start]
-		mainTools = append(mainTools, orchestraTool("delegate_task", "Only while the plan's work runs. From chat it starts (or continues) that work, the same as start_work.", []string{"task_id", "instructions", "model_id"}, func(ctx context.Context, _ json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("delegate_task", "From chat this only starts or continues the plan's work, as start_work does.", []string{"task_id", "instructions", "model_id?"}, func(ctx context.Context, _ json.RawMessage) (agent.ToolResult, error) {
 			result, err := begin.Call(ctx, json.RawMessage("{}"))
 			if err == nil && !result.IsError {
 				result.Content += " These instructions were not passed on and nothing in them ran: hand the task over again once the work runs."
@@ -1075,7 +1111,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if words == "" {
 					return agent.ToolResult{Content: "The command " + l.id + " is still running beside the Coder; its result comes to you when it ends. Go on, or call wait_lane with \"" + l.id + "\".", About: []string{provider.AboutAll}}, nil
 				}
-				return agent.ToolResult{Content: laneWords(words) + "\nThe command " + l.id + " is still running. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its result.", Owner: !strings.HasPrefix(words, agent.NotePrefix), About: m.lanes.aboutNote(words)}, nil
+				return agent.ToolResult{Content: laneWords(words) + "\nThe command " + l.id + " is still running." + answerNow(work, l.id, "result"), Owner: !strings.HasPrefix(words, agent.NotePrefix), About: m.lanes.aboutNote(words)}, nil
 			},
 		})
 	}
@@ -1084,6 +1120,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		return agent.Turn{}, err
 	}
 	work.Tools = registry
+	work.Closed = m.closedTools(work)
 	if len(m.judgeModels) > 0 && m.reviewTools != nil {
 		ctx = context.WithValue(ctx, wholeReviewKey{}, func(ctx context.Context, what, body string) agent.Reading {
 			consultations++
@@ -1099,7 +1136,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	// result continue it.
 	if ready := work.Ready; ready != nil {
 		work.Ready = func(ctx context.Context) (string, bool, error) {
-			if m.lanes.next(ctx, work.Steer) {
+			if m.nextNews(ctx, work.Steer) {
 				return "", true, nil
 			}
 			if err := ctx.Err(); err != nil {
@@ -1111,7 +1148,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	turn, err := work.RunTurn(ctx, history, text)
 	// A turn a step ended, to start the work or open a project, has no words:
 	// the next turn takes over.
-	for err == nil && turn.AssistantText != "" && m.lanes.next(ctx, work.Steer) {
+	for err == nil && turn.AssistantText != "" && m.nextNews(ctx, work.Steer) {
 		select {
 		case text = <-work.Steer:
 			if work.OnSteer != nil {
@@ -1125,6 +1162,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		turn, err = work.RunTurn(ctx, turn.Messages, text)
 		turn.ToolCalls += calls
 	}
+	m.endOwnChecks()
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -1142,9 +1180,8 @@ const coderBusy = "A Coder is already working in this project. Wait for its repo
 
 // advisorsRule is when the owner's advisors are asked: about the whole, at the
 // start and at the end, and in between only when the work needs them.
-const advisorsRule = "\n- The owner set advisors. Mr. Code itself asks them about the whole study, the whole design and the whole plan before the owner sees each one, and about the finished work before it is called finished." +
-	"\n- In between, ask them (consult_specialist role=advisors) only when you are stuck, such as a check that failed again after a fix, when the work has to leave what the owner approved, or, while a Coder builds, to look ahead at a hard task no one has started." +
-	"\n- Never ask them about a task that already passed, and never only to confirm."
+const advisorsRule = "\n- Advisors read the study, the design, the plan and the finished work by themselves." +
+	"\n- Stuck, or a hard task ahead: consult_specialist, role=advisors. Not for what already passed."
 
 // wholeReviewKey carries the advisors' whole review to the tools that put a
 // study, a design or a plan before the owner.
@@ -1226,27 +1263,33 @@ func wholeReview(what, body, words string) string {
 	question := "What the owner asked for, in their own words:\n" + words + "\n\nThe whole " + what + ":\n" + body + "\n\n" + askedLine
 	switch what {
 	case ownView:
-		return question + "What would you do, and how would you know it is right? No design is shown to you, so that this is your own." +
-			"\n- In a few sentences: the explanation or the way you would choose, the strongest other one, and what would show you are wrong." +
-			"\n- Then up to three lines that begin with OPEN:, each one thing that must be true of any right result, with one line under it that begins with TEST: and says how to see it fail when it is not."
+		return question + "What would you do, and how would you know it is right? No design is shown: this is your own." +
+			"\n- The way you would choose, the strongest other one, and what would show you are wrong." +
+			"\n- Then up to three lines OPEN: what must be true of any right result, each with a line TEST: how to see it fail."
 	case "study":
-		return question + "Is this the right understanding of the owner, and of who and what will use it?" +
-			"\n- Say which finding is wrong, old or not shown by its source, what was not looked into, what exists already and would be built again, and what must be asked of the owner before anything is designed."
+		return question + "Is this what the owner means, and who and what will use it?" +
+			"\n- What is wrong, old or without a source." +
+			"\n- What was not looked at, or exists already." +
+			"\n- What must be asked of the owner before a design."
 	case "design":
-		return question + "Would this work for everyone and everything it serves? Say which decision rests on something not shown, which path, state, failure or person is missing, what would break for those who rely on it today, and whether the owner can see it running."
+		return question + "Does it work for everyone and everything it serves?" +
+			"\n- Which decision rests on something not shown." +
+			"\n- Which path, state, failure or person is missing." +
+			"\n- What breaks for those who rely on it today." +
+			"\n- Whether the owner can see it running."
 	case "plan":
-		return question + "Will following this plan give the owner all they asked for?" +
-			"\n- Say what is missing against the request, the study and the design." +
-			"\n- Then read every task: does its file list cover its scope and its check, and can its check pass when run from the project's root folder with only the earlier tasks done?" +
-			"\n- For each task, name a wrong or half-done result its check would still pass, and the check that would catch it." +
-			"\n- When something must never happen or never be shown, say whether a check looks for it everywhere it could end up, everything that is built or shipped included, with an example the code was not written around."
+		return question + "Does it give the owner all they asked for?" +
+			"\n- What is missing against the request, the study and the design." +
+			"\n- For each task: do its files cover its scope and its check? Can the check pass from the project's root with only the earlier tasks done?" +
+			"\n- For each task: a wrong or half-done result its check would still pass, and the check that catches it." +
+			"\n- What must never happen or be shown: is it looked for everywhere it could end up, what ships included?"
 	}
-	return question + "The checks all passed. Compare the finished work with what the owner asked for, and with the approved study, design and plan." +
-		"\n- Read the files. Write one line that begins with OPEN: for each thing that is missing, wrong or not tested, and at least one for each requirement, with its number and the likeliest way it could still be wrong." +
-		"\n- Under each, one line that begins with TEST: and is a command you write. Mr. Code runs it as it is, from the project's root: it fails while that is wrong, passes when it is right, and leaves the project's files as they are." +
-		"\n- First, everything the owner asked for or the approved plan holds that is missing or different in the files, however small, its exact words and texts included: quote the plan's words beside what the file has, and do not take a passing test for it, since a test can be written to match the code." +
-		"\n- Then the inputs, files and states the request allows and this project does not hold now: one line for each that could give a wrong result and that no check covers." +
-		"\n- Last, shortly and without OPEN:, suggested fixes for what is not in the plan, what would stop, mislead or cost someone using it first."
+	return question + "The checks all passed. What is missing, different or untested, against the owner's words, the study, the design and the plan?" +
+		"\n- Read the files. A passing test is not proof: quote the plan's words beside what the file has." +
+		"\n- One line OPEN: for each thing missing, wrong or untested, and at least one for each requirement, with its number." +
+		"\n- Under each, one line TEST: a command. It fails while that is wrong, passes when it is right, runs from the project's root and leaves the files as they are." +
+		"\n- Also the inputs, files and states the request allows and this project does not hold now." +
+		"\n- Last, without OPEN:, what would stop, mislead or cost someone using it first."
 }
 
 // ownerWords are the owner's own messages so far, the newest kept whole first.
@@ -1278,11 +1321,11 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 	reads := withoutTools(m.reviewTools, "ask_owner", "ask_secret", "shell_output")
 	for i, id := range ids {
 		advisor := &agent.Agent{Effort: m.effortOf("Advisor", id, main.Drive), Provider: m.memberProvider(id, main.Provider), Model: id, Tools: reads, ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID, Lock: main.Lock,
-			Instructions: m.asRole(main.Instructions, "- You advise Mr. Code's Main ("+label+"). You read and judge; you change nothing and run no command."+
-				"\n- What you would want run or tried, write in your answer.", reads) + "\n\nYou are a read-only advisor to Main (" + label + "), not Main" +
-				"\n- Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts." +
-				"\n- Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed." +
-				"\n- When you would change nothing, say so in one sentence and name the biggest risk left."}
+			Instructions: m.asRole(main.Instructions, "- You advise Mr. Code's Main ("+label+"). You read, and change nothing."+
+				"\n- What you want run or tried goes in your answer.", reads) + "\n\nHow you advise" +
+				"\n- Answer the question at the end: what goes wrong, what you would do, why." +
+				"\n- Name files and facts. The plan and the board are known: no status, no repeating." +
+				"\n- If it is right, say so in one line, and name the biggest risk."}
 		if lacks != nil {
 			reminded := false
 			advisor.CheckResponse = func(reply string) error {
@@ -1329,13 +1372,20 @@ func observeOrchestraAgent(child, main *agent.Agent, label, prefix string) {
 	}
 }
 
+// orchestraTool offers a tool whose fields are all text. A field that may stay
+// empty ends with "?".
 func orchestraTool(name, description string, fields []string, run func(context.Context, json.RawMessage) (agent.ToolResult, error)) agent.Tool {
 	properties := make(map[string]any, len(fields))
+	required := []string{}
 	for _, field := range fields {
-		properties[field] = map[string]string{"type": "string"}
+		name, optional := strings.CutSuffix(field, "?")
+		properties[name] = map[string]string{"type": "string"}
+		if !optional {
+			required = append(required, name)
+		}
 	}
 	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: name, Description: description, Parameters: map[string]any{
-		"type": "object", "properties": properties, "required": fields,
+		"type": "object", "properties": properties, "required": required,
 	}}, Run: run}
 }
 

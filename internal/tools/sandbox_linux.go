@@ -144,12 +144,10 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 			args = append(args, "--ro-bind", "/dev/null", path)
 		}
 	}
-	// No --share-net: the network stays closed. The old code passed it, which
-	// left the one hole this is meant to close.
 	if !network {
 		args = append(args, "--unshare-net")
 	}
-	args = append(args, "--die-with-parent", "--")
+	args = append(args, "--")
 	args = append(args, cmd.Args...)
 	cmd.Path = bwrap
 	cmd.Args = append([]string{bwrap}, args...)

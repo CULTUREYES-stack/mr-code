@@ -13,13 +13,10 @@ type session struct {
 	seq     int
 	bridge  *bridgeConn
 	project string
-	window  string
-	version string
 
 	status   string
 	busy     bool
 	task     Task
-	board    string
 	back     Back
 	commands []Command
 	// facts: Mr. Code's header and footer as the window last sent them

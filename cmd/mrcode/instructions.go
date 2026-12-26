@@ -92,7 +92,7 @@ func (m *model) instructionReport() string {
 }
 
 // projectNotes are what the owner saved with /memory for this project, kept
-// in the record of its MRCODE.md. The model reads them every turn. The newest 16 KB are kept when there are more.
+// in the record of its MRCODE.md. The model reads them every turn. The newest notes_kb are kept when there are more.
 func (m *model) projectNotes() string {
 	if m.launch || m.stateDir == "" {
 		return ""
@@ -152,5 +152,5 @@ func (m *model) removeInstruction(key string) error {
 }
 
 func (m *model) doctorOrganize() tea.Cmd {
-	return m.runTurn("Review the instruction files actually loaded for this project and the built-in Mr.\n- Code workflow.\n- Propose a shorter, clearer organization that separates shared guidance from project rules.\n- Preserve every distinct requirement, point out conflicts and repeated directions, and identify exact source files.\n- Do not edit or delete anything; show the proposal for the owner to approve.", "discuss")
+	return m.runTurn("Review the instruction files actually loaded for this project and the built-in Mr. Code workflow.\n- Propose a shorter, clearer organization that separates shared guidance from project rules.\n- Preserve every distinct requirement, point out conflicts and repeated directions, and identify exact source files.\n- Do not edit or delete anything; show the proposal for the owner to approve.", "discuss")
 }

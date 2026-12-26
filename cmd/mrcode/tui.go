@@ -70,7 +70,7 @@ func (m *model) approvalView(width int) string {
 			keys = strings.Join(rows, "\n") + "\n\n" + m.questionInput.View() + "\n\n" + dimStyle.Render("  ↑↓ choose, or type your own answer · Enter answers · Esc skips")
 		}
 		if m.pending.secret != "" {
-			keys = m.questionInput.View() + "\n\n" + dimStyle.Render(wrapANSI("  Only dots show. It is used in this session, by the commands that run here. It is never saved, shown or sent to the model.", max(1, width-8))) + "\n\n" + dimStyle.Render("  Enter gives it · Esc skips")
+			keys = m.questionInput.View() + "\n\n" + dimStyle.Render(wrapANSI("  Only dots show. The commands that run here use it. It is never shown or sent to the model, and is kept only in this project's .env, if the app needs it.", max(1, width-8))) + "\n\n" + dimStyle.Render("  Enter gives it · Esc skips")
 			return screenBox(assistantStyle.Render("⚿ A key is needed · "+m.pending.secret)+"\n\n"+body+"\n\n"+keys, width, colAccent)
 		}
 		return screenBox(assistantStyle.Render("? Mr. Code asks")+"\n\n"+body+"\n\n"+keys, width, colAccent)
@@ -158,8 +158,6 @@ type approvalCardData struct {
 	Options      []cardOption
 	Highlighted  string
 	Irreversible bool
-	Labels       map[string]string
-	Scope, Tool  string
 	Prompt       string
 }
 
@@ -176,9 +174,6 @@ func (m *model) approvalCard(a *approvalMsg, width int) approvalCardData {
 		Question:     question,
 		Highlighted:  a.highlighted(),
 		Irreversible: a.irreversible,
-		Labels:       labels,
-		Scope:        a.scope,
-		Tool:         a.tool,
 		Prompt:       ansi.Strip(a.prompt),
 	}
 	prompt := d.Prompt

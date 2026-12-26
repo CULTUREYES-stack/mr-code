@@ -59,7 +59,7 @@ func (s lookStep) String() string {
 // uses it, and brings back what a person would see.
 func (p *Project) lookTool() agent.Tool {
 	words := func(text string) map[string]any { return map[string]any{"type": "string", "description": text} }
-	return tool("look_at_app", "Open the app being built, use it as a person would, and see it: you get a picture of the screen, its words, and the errors the page reported.\n- It runs in a private browser without a window, so the owner's own screen, browser and logins are never touched.\n- Only addresses on this computer and the project's own pages open.\n- "+WebsiteBrowser+"\n- Give start when the app needs a command to run; it is stopped after the look.\n- Each look begins fresh, so put everything to do before the picture in steps.\n- For a phone app, look at its web version when it has one, at phone size, and tell the owner that a real phone was not seen.", map[string]any{
+	return tool("look_at_app", "Open the app being built, use it, and see it: a picture, its words, its errors.\n- A private browser: only this computer's addresses and the project's pages.\n- "+WebsiteBrowser+"\n- start: the command that runs the app. It stops after the look.\n- Each look begins fresh: put every step before the picture in steps.\n- A phone app: its web version at phone size. Say that a real phone was not seen.", map[string]any{
 		"type": "object", "required": []string{"address"}, "additionalProperties": false,
 		"properties": map[string]any{
 			"address": words("The app's address on this computer (http://localhost:5173/settings), or the path of an HTML file in the project"),

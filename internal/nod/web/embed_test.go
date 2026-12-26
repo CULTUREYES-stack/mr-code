@@ -277,7 +277,7 @@ func TestScreensCopyIsInTheEmbeddedAssets(t *testing.T) {
 		},
 		"S5 secret": {
 			"A key is needed",
-			"Only dots show. It goes straight to Mr. Code on your computer and is used in this session, by the commands that run there. It is never saved, shown or sent to the model.",
+			"Only dots show. It goes straight to Mr. Code on your computer and the commands that run there use it. It is never shown or sent to the model, and is kept only in the project's .env, if the app needs it.",
 			"Paste the key here",
 			"Use this key",
 			"You can also type it in your terminal.",
@@ -845,7 +845,6 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		".sheet__status--red { color: #CF222E; }",
 		".sheet__status--ok { color: #1A7F37; }",
 		".sheet__expired {",
-		".btn--quiet {",
 		// S4: the "?" glyph and the numbered options.
 		".qmark {",
 		"color: #4161FB;",
@@ -863,7 +862,6 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		".secret-note {",
 		"font-size: 0.875rem;",
 		"line-height: 1.5;",
-		".secret-type {",
 		"font-size: 0.95rem;",
 		"font-weight: 600;",
 		".sheet--notice {",
@@ -913,7 +911,7 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		// the heading, the why text, the terminal's note and the phone line.
 		"data-secret-name",
 		"secretTitlePrefix",
-		"Only dots show. It goes straight to Mr. Code on your computer and is used in this session, by the commands that run there. It is never saved, shown or sent to the model.",
+		"Only dots show. It goes straight to Mr. Code on your computer and the commands that run there use it. It is never shown or sent to the model, and is kept only in the project\\'s .env, if the app needs it.",
 		"secretNote",
 		"You can also type it in your terminal.",
 		"secretType",
@@ -1132,7 +1130,7 @@ func TestServerServesShellWithoutCookieAndProtectsSession(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
 		t.Fatalf("session snapshot is not JSON: %v", err)
 	}
-	for _, field := range []string{"paired", "project", "status", "pill", "busy", "task", "board", "blocks", "ask", "linkAlive"} {
+	for _, field := range []string{"paired", "project", "status", "pill", "busy", "task", "blocks", "ask", "linkAlive"} {
 		if _, ok := snap[field]; !ok {
 			t.Errorf("snapshot lacks %q", field)
 		}

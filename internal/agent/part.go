@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -44,6 +45,108 @@ func (a *Agent) lockFits(room int) error {
 		return &LockRoom{Model: a.Model, Size: size, Room: room}
 	}
 	return nil
+}
+
+// ofPlan names tasks together with their plan, so task 1 of a new plan never
+// brings back task 1 of an old one.
+func (a *Agent) ofPlan(tasks ...string) []string {
+	var named []string
+	for _, task := range tasks {
+		if task != "" && task != provider.AboutAll && a.PlanID != "" {
+			task = a.PlanID + "/" + task
+		}
+		named = append(named, task)
+	}
+	return named
+}
+
+// withHere places the turn's card before its words, or after a summary that
+// already holds them.
+func (a *Agent) withHere(messages []provider.Message) []provider.Message {
+	if a.Here == "" {
+		return messages
+	}
+	at := min(a.earlier, len(messages))
+	if from := lastSummary(messages); len(messages) > 0 && messages[from].Summary {
+		at = max(at, from+1)
+	}
+	card := provider.Message{Role: "user", Note: true, About: []string{provider.AboutAll}, Content: NotePrefix + a.Here}
+	return slices.Insert(slices.Clone(messages), at, card)
+}
+
+// stillTrue leaves out what no longer holds: the boards and corrections of
+// earlier turns, every list of servers but the newest, and a refused step that
+// went through later in an earlier turn. All of it stays saved. What it leaves out changes only
+// between turns, so a provider can reuse what it has read.
+func stillTrue(messages []provider.Message, earlier int) []provider.Message {
+	earlier = min(earlier, len(messages))
+	starts := func(m provider.Message, words ...string) bool {
+		return m.Note && !m.Summary && slices.ContainsFunc(words, func(w string) bool { return strings.HasPrefix(m.Content, NotePrefix+w) })
+	}
+	servers := func(m provider.Message) bool {
+		return starts(m, "Your MCP servers and plugins", "No MCP server is connected")
+	}
+	newest := 0
+	done, results := map[string]int{}, map[string]provider.Message{}
+	refused := func(m provider.Message) bool { return strings.HasPrefix(m.Content, "Tool error: ") }
+	for _, m := range messages {
+		if m.Role == "tool" {
+			results[m.ToolCallID] = m
+		}
+	}
+	for i, m := range messages {
+		if servers(m) {
+			newest = i
+		}
+		for _, call := range m.ToolCalls {
+			if result, ran := results[call.ID]; ran && i < earlier && !refused(result) {
+				done[stepKey(call)] = i
+			}
+		}
+	}
+	gone := map[string]bool{}
+	var kept []provider.Message
+	part := "" // a note left out still says which task the steps after it are of
+	for i, m := range messages {
+		if m.Part != "" {
+			part = m.Part
+		}
+		switch {
+		case servers(m):
+			if i != newest {
+				continue
+			}
+		case i >= earlier:
+		case m.Passing || m.Rejected || starts(m, "Recorded proof:", "Recovery attempt", "Every check passed, together"):
+			continue
+		case m.Role == "tool" && gone[m.ToolCallID]:
+			continue
+		case len(m.ToolCalls) > 0 && !slices.ContainsFunc(m.ToolCalls, func(call provider.ToolCall) bool {
+			result, ran := results[call.ID]
+			return !ran || result.Owner || result.Execution != nil || !refused(result) || done[stepKey(call)] <= i
+		}):
+			for _, call := range m.ToolCalls {
+				gone[call.ID] = true
+			}
+			continue
+		}
+		if part != "" {
+			m.Part, part = part, ""
+		}
+		kept = append(kept, m)
+	}
+	return kept
+}
+
+// stepKey names a step: a file's by its path, a study, design or plan by its
+// tool, and any other by all it was given.
+func stepKey(call provider.ToolCall) string {
+	var on struct{ Path string }
+	_ = json.Unmarshal(call.Arguments, &on)
+	if on.Path == "" && !strings.HasPrefix(call.Name, "propose_") {
+		on.Path = string(call.Arguments)
+	}
+	return call.Name + " " + on.Path
 }
 
 const otherParts = NotePrefix + "Steps of other tasks and of the planning are left out here. They are saved, and search_conversation finds them."

@@ -122,6 +122,24 @@ func TestProtectedNamesInCommands(t *testing.T) {
 	}
 }
 
+// Looking for words is not opening a file of that name; reading one is.
+func TestASearchForWordsNamesNoFile(t *testing.T) {
+	root := t.TempDir()
+	for _, command := range []string{`grep -rn "\.key" src`, `grep -rnE '\.pem|\.key$' src lib`, `rg -n "secrets.yaml" src`, `cd app && grep -n "credentials.json" a.js`,
+		`grep -rn password src --exclude=.env`, `grep -rn x . --exclude=".env*"`, `rg -n x -g '!.env'`, `cat a.txt | grep -v '.env'`} {
+		if word, blocked := commandSecretRef(root, command); blocked {
+			t.Errorf("%s refused for %s", command, word)
+		}
+	}
+	for _, command := range []string{`grep "" .env`, `grep -rn "x" .env`, `grep '' ".env"`, `grep -f '.env' a.txt`, `grep -e "x" '.env'`, `grep "$(cat .env)" a`, "grep \"`cat .env`\" a",
+		`rg -g '.env' ""`, `rg "" -g '.env'`, `grep -n 'x' a; cat '.env'`, `grep 'a' '.env' 'b'`, `cat '.env'`, `mygrep '.env'`, `echo a | xargs grep x '.env'`,
+		`grep -n "a" b --exclude=x .env`, `grep --exclude=x$(cat .env) a b`, `sh -c "grep x" '.env'`} {
+		if _, blocked := commandSecretRef(root, command); !blocked {
+			t.Errorf("%s went ahead", command)
+		}
+	}
+}
+
 // The template never goes over a key file that is there: its keys would be
 // lost, and /undo keeps no key file.
 func TestTheTemplateNeverReplacesAFilledKeyFile(t *testing.T) {

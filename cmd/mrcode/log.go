@@ -18,9 +18,6 @@ type logEntry struct {
 
 var logPath string
 
-// logMB<<20 is the size at which the log starts over; the previous one is
-// kept as mrcode.log.1, so at most two exist.
-
 func openLog(dir string) error {
 	logPath = filepath.Join(dir, "mrcode.log")
 	if info, err := os.Stat(logPath); err == nil && info.Size() > int64(logMB)<<20 {
@@ -58,6 +55,6 @@ func logEvent(kind, details string, err error) {
 // logReply records how a model's reply ended, so a long or empty one can be
 // explained afterwards. It holds sizes and counts, never the words.
 func logReply(r agent.ReplyEnd) {
-	logEvent("reply", fmt.Sprintf("model=%s served_by=%s finish=%s took=%s tokens_in=%d tokens_out=%d thinking_bytes=%d text_bytes=%d calls=%d",
-		r.Model, r.ServedBy, r.Finish, r.Took.Round(time.Second/10), r.Usage.PromptTokens, r.Usage.CompletionTokens, r.Thinking, r.Text, r.Calls), r.Err)
+	logEvent("reply", fmt.Sprintf("model=%s served_by=%s finish=%s first=%s took=%s tokens_in=%d cached=%d tokens_out=%d thinking_bytes=%d text_bytes=%d calls=%d",
+		r.Model, r.ServedBy, r.Finish, r.First.Round(time.Second/10), r.Took.Round(time.Second/10), r.Usage.PromptTokens, r.Usage.CachedTokens, r.Usage.CompletionTokens, r.Thinking, r.Text, r.Calls), r.Err)
 }

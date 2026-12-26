@@ -191,8 +191,7 @@ func isIrreversible(action, detail string) bool {
 			}
 		}
 	}
-	// Deleting a file through an edit is irreversible too.
-	return normalizeTool(action) == "edit file" && strings.Contains(lower, "remove the file")
+	return false
 }
 
 // What reaches or removes something outside the project's undo, by tool. The

@@ -20,7 +20,7 @@ func TestRepositoryHoldsOnlyTheProduct(t *testing.T) {
 	if err != nil {
 		t.Skip("not a git checkout")
 	}
-	allowed := map[string]bool{".gitignore": true, ".goreleaser.yaml": true, "LICENSE": true, "Makefile": true, "README.md": true, "CONTRIBUTING.md": true, "THIRD_PARTY_NOTICES.txt": true, "docs/usage.md": true, "Formula/mrcode.rb": true,
+	allowed := map[string]bool{".gitignore": true, ".goreleaser.yaml": true, "LICENSE": true, "Makefile": true, "README.md": true, "CONTRIBUTING.md": true, "CHANGELOG.md": true, "THIRD_PARTY_NOTICES.txt": true, "docs/usage.md": true, "Formula/mrcode.rb": true,
 		// Built into the program: how it uses the screen on macOS and Windows.
 		"internal/tools/computer_darwin.js": true, "internal/tools/computer_windows.ps1": true}
 	for _, name := range strings.Fields(string(out)) {

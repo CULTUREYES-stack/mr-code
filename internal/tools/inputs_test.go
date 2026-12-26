@@ -41,6 +41,12 @@ func TestInputsNoticeEveryChange(t *testing.T) {
 			t.Errorf("a linked folder is left out in silence: %v %v", got, err)
 		}
 	}
+	// Signs in a real name are not a pattern, and a link to nowhere is no data.
+	put(filepath.Join(root, "app", "[id]", "one.csv"), "7,8")
+	_ = os.Symlink(filepath.Join(root, "nowhere"), filepath.Join(root, "app", "[id]", "gone.csv"))
+	if got, err := p.Inputs(context.Background(), []string{"app/[id]"}, nil); err != nil || len(got) != 1 {
+		t.Errorf("app/[id]: %v %v", got, err)
+	}
 	put(filepath.Join(root, "rows", ".DS_Store"), "looked at")
 	was, err := p.Inputs(context.Background(), []string{"rows"}, nil)
 	if _, there := was["rows/.DS_Store"]; there {

@@ -37,26 +37,13 @@
   --gradient: linear-gradient(135deg, #1494FA 0%, #4161FB 50%, #8531FC 100%);
   --grad-wash: rgba(65, 97, 251, 0.08);
   --mid-line: rgba(65, 97, 251, 0.28);
-  --violet-wash: #F1E9FE;
-  --violet-text: #6A1FD6;
-  --violet-line: rgba(133, 49, 252, 0.24);
   --green: #1A7F37;
   --green-wash: rgba(26, 127, 55, 0.08);
-  --green-line: rgba(26, 127, 55, 0.28);
-  --red: #CF222E;
-  --red-wash: rgba(207, 34, 46, 0.07);
-  --red-line: rgba(207, 34, 46, 0.30);
-  --amber: #4161FB;
-  --accent: #4161FB;
-  --grab: #E3E1EC;
-  --bubble: #F3F3F6;
-  --shadow: 0 24px 60px -32px rgba(65, 97, 251, 0.35);
 
   --sans: "Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
   --radius-card: 14px;
-  --radius-btn: 12px;
 
   --sat: env(safe-area-inset-top, 0px);
   --sar: env(safe-area-inset-right, 0px);
@@ -172,18 +159,6 @@ button:disabled { cursor: not-allowed; }
   border-color: var(--hairline);
   color: var(--muted);
   opacity: 1;
-}
-
-.btn--secondary {
-  background: var(--card);
-  border-color: var(--hairline);
-  color: var(--ink);
-}
-
-.btn--danger {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: #FFFFFF;
 }
 
 .btn--marked { box-shadow: 0 0 0 2px var(--mid) inset; }
@@ -801,16 +776,9 @@ button:disabled { cursor: not-allowed; }
   -webkit-overflow-scrolling: touch;
 }
 
-.sheet--leaving { animation: sheet-out 150ms ease-out forwards; }
-
 @keyframes sheet-in {
   from { transform: translateY(24px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
-}
-
-@keyframes sheet-out {
-  from { transform: translateY(0); opacity: 1; }
-  to { transform: translateY(24px); opacity: 0; }
 }
 
 .grab {
@@ -867,12 +835,6 @@ button:disabled { cursor: not-allowed; }
   text-overflow: ellipsis;
 }
 
-.sheet__asked {
-  font-family: var(--sans);
-  font-size: 0.8125rem;
-  color: #5F6168;
-}
-
 .sheet__title {
   font-family: var(--sans);
   font-weight: 600;
@@ -897,7 +859,7 @@ button:disabled { cursor: not-allowed; }
 }
 
 /* The "?" glyph in front of "Mr. Code asks", in the brand blue and the
-   heading's own 1.45rem weight; it is a separate aria-hidden span so the
+   heading's own size and weight; it is a separate aria-hidden span so the
    heading's text stays exactly "Mr. Code asks". */
 .qmark {
   color: #4161FB;
@@ -1211,33 +1173,6 @@ button:disabled { cursor: not-allowed; }
   line-height: 1.5;
 }
 
-/* The one short phone line: the key is typed at the terminal, never here. */
-.secret-type {
-  margin: 0;
-  font-family: var(--sans);
-  font-size: 0.95rem;
-  font-weight: 600;
-  color: #0B0C14;
-  line-height: 1.4;
-}
-
-/* Quiet outlined button (S5 OK): white, hairline, ink — never the gradient. */
-.btn--quiet {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  min-height: 52px;
-  padding: 0.75rem 1rem;
-  border-radius: 14px;
-  background: #FFFFFF;
-  border: 1px solid rgba(11, 12, 20, 0.12);
-  color: #0B0C14;
-  font-family: var(--sans);
-  font-weight: 600;
-  font-size: 1rem;
-}
-
 /* ---------- Reduced motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {
@@ -1264,7 +1199,7 @@ button:disabled { cursor: not-allowed; }
   .sheet-host { padding-left: max(1rem, calc((100% - 36rem) / 2)); padding-right: max(1rem, calc((100% - 36rem) / 2)); }
 }
 
-/* Session picker: every Mr. Code window on the link; tap one to view it. */
+/* Session picker, a sidebar: every Mr. Code window on the link. */
 .picker {
   position: fixed;
   inset: 0;

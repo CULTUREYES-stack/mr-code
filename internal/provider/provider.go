@@ -43,6 +43,9 @@ type Message struct {
 	// Note marks Mr. Code's own message to the model (the proof board, the
 	// current task, a correction), sent as a user turn. It is not the owner's.
 	Note bool `json:"note,omitempty"`
+	// Passing marks a note that held for its turn only: the board, a
+	// correction. It stays saved, and later turns do not send it.
+	Passing bool `json:"passing,omitempty"`
 	// Rejected marks a reply Mr. Code turned back. The model sees it; the
 	// owner's transcript does not show it as an answer.
 	Rejected bool `json:"rejected,omitempty"`

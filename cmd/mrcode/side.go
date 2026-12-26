@@ -155,10 +155,9 @@ type sideMsg struct {
 }
 
 const sideRule = "\n\nThis is a side chat" +
-	"\n- The owner talks with you while the work goes on by itself beside it. The conversation above is the work's, up to this moment." +
-	"\n- Here you only read and talk: you change nothing, start nothing and stop nothing." +
-	"\n- Answer the owner's words directly and briefly. Never say that you did or will do something in the work." +
-	"\n- When what was said here should change the work, say so in one sentence: the owner sends this chat to the work with Ctrl+S."
+	"\n- The work goes on beside it. The conversation above is the work's, up to this moment." +
+	"\n- Read and answer, shortly. Nothing is changed, started or stopped from here." +
+	"\n- Something for the work: the owner sends this chat to it with Ctrl+S."
 
 func waitSide(chat *sideChat) tea.Cmd { return func() tea.Msg { return <-chat.events } }
 
@@ -210,7 +209,7 @@ func (m *model) askSide(text string) tea.Cmd {
 		}
 		instructions, _, err := m.turnInstructions(ctx, skills, false)
 		if err == nil {
-			side.Instructions = instructions + sideRule
+			side.Instructions = m.asRole(instructions, "- You are Mr. Code, talking with the owner beside the work.", side.Tools) + sideRule
 			_, err = side.RunTurn(ctx, history, m.expandFileRefs(ask))
 		}
 		chat.events <- sideMsg{chat: chat, done: true, err: err}

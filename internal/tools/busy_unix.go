@@ -3,6 +3,7 @@
 package tools
 
 import (
+	"context"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -13,7 +14,10 @@ import (
 // it started, followed by parent: a sandbox may start its own group. It names
 // those programs too.
 func treeCPU(pid int) (time.Duration, map[int]bool, bool) {
-	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=,time=").Output()
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	// -S adds the time of programs that ended to the one that started them.
+	out, err := exec.CommandContext(ctx, "ps", "-A", "-S", "-o", "pid=,ppid=,time=").Output()
 	if err != nil {
 		return 0, nil, false
 	}

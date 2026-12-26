@@ -192,10 +192,10 @@ func (m *model) asRole(instructions, who string, tools *agent.ToolRegistry, also
 		}
 	}
 	slices.Sort(names)
-	card := "\n\nAbout yourself\n" + who +
-		"\n- Your tools, all there are: " + strings.Join(append(names, also...), ", ") + ". Never call or promise another; what needs one goes back to Main."
+	card := "\n\nWho you are\n" + who +
+		"\n- Your tools, all there are: " + strings.Join(append(names, also...), ", ") + ". What needs another is said, not promised."
 	if slices.Contains(names, "use_skill") {
-		card += "\n- What you know: the skills listed below, and your own guide, " + aboutSelf + ". use_skill search looks through all of it: look there before working out by hand what one of them covers."
+		card += "\n- Your guide is the skill " + aboutSelf + ". use_skill search finds the skills and tools you have."
 	}
 	if about := m.aboutMrCode(); strings.Contains(instructions, about) {
 		return strings.Replace(instructions, about, card, 1)

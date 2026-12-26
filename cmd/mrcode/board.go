@@ -17,8 +17,9 @@ import (
 
 // maxTries is how many times a task's check may fail, each time on changed
 // files, before the task is set aside for this round and the work moves on.
+// 0, as it comes, sets none aside: the work stays until the cause is mended.
 // The whole plan is still proven only at 100%.
-var maxTries = 2
+var maxTries = 0
 
 // withTries keeps the tries setting as it is now for a board read that may
 // still run when the owner changes it.
@@ -33,6 +34,25 @@ func triesAllowed(ctx context.Context) int {
 		return tries
 	}
 	return maxTries
+}
+
+// failedTimes counts tries, beside the owner's limit when there is one.
+func failedTimes(tries int) string {
+	switch {
+	case maxTries > 0:
+		return fmt.Sprintf("failed %d of %d tries", tries, maxTries)
+	case tries == 1:
+		return "failed once"
+	}
+	return fmt.Sprintf("failed %d times", tries)
+}
+
+// openAfter is the state of a task the work went past.
+func openAfter(row taskRow) string {
+	if row.Tries == 0 {
+		return "open"
+	}
+	return "open · " + failedTimes(row.Tries)
 }
 
 // taskBoard is what the owner sees: every task, its state, and what still blocks
@@ -82,6 +102,7 @@ type taskRow struct {
 	Note   string // scope note, shown on the active card
 	Passed bool
 	Tries  int
+	Why    string   // what the last failed check said
 	Seen   []string // what Mr. Code saw of it beside its check
 }
 
@@ -118,7 +139,7 @@ func (b taskBoard) Summary() string {
 		}
 	}
 	if len(b.Aside) > 0 && !b.FinalDue {
-		line += " · set aside: " + strings.Join(b.Aside, ", ")
+		line += " · left open: " + strings.Join(b.Aside, ", ")
 	}
 	if len(b.Judged) > 0 && !b.Pending {
 		line += " · you judge: " + strings.Join(b.Judged, ", ") + " (/close when satisfied)"
@@ -315,6 +336,9 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		if seen, found := m.lastSighting(s.ID, task); found && row.Passed {
 			row.Seen = seen.Facts
 		}
+		if !row.Passed && row.Tries > 0 {
+			_, row.Why = m.lastFailure(s.ID, task)
+		}
 		board.Rows = append(board.Rows, row)
 		board.Details += rowLine(row) + "\n"
 	}
@@ -353,6 +377,18 @@ func (m *model) refreshBoard(ctx context.Context) {
 // Receipts written before these checks were unified cannot establish proof.
 const currentProofVersion = 2
 
+// brief is the board a model works from: number, name and state of each task.
+// The check of the task at hand is told beside it.
+func (b taskBoard) brief() string {
+	details := b.Details
+	for _, row := range b.Rows {
+		short := row
+		short.Check, short.Seen = "", nil
+		details = strings.Replace(details, rowLine(row)+"\n", rowLine(short)+"\n", 1)
+	}
+	return details
+}
+
 // rowLine is how one task reads on the board and in /proof.
 func rowLine(row taskRow) string {
 	symbol := "·"
@@ -371,11 +407,11 @@ func rowLine(row taskRow) string {
 	state := row.State
 	switch {
 	case row.State == "aside":
-		state = fmt.Sprintf("set aside after %d tries", row.Tries)
+		state = openAfter(row)
 	case row.State == "judged":
 		state = "you judge"
 	case row.Tries > 0:
-		state += fmt.Sprintf(" · %d of %d tries", row.Tries, maxTries)
+		state += " · " + failedTimes(row.Tries)
 	}
 	line := fmt.Sprintf("%s %s %s · %s", symbol, row.ID, row.Name, state)
 	if row.Check != "" {

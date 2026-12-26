@@ -154,8 +154,7 @@ func (g *together) notSure(files []string) {
 func (m *model) settleShared(ctx context.Context, task spec.Task) error {
 	g := &m.lanes.together
 	g.mu.Lock()
-	files := g.unsure
-	g.unsure = nil
+	files := slices.Clone(g.unsure)
 	g.mu.Unlock()
 	if len(files) == 0 || m.project == nil {
 		return nil
@@ -172,6 +171,9 @@ func (m *model) settleShared(ctx context.Context, task spec.Task) error {
 		return err
 	}
 	left = slices.DeleteFunc(left, func(f string) bool { return !slices.Contains(files, f) })
+	g.mu.Lock()
+	g.unsure = slices.DeleteFunc(g.unsure, func(f string) bool { return slices.Contains(files, f) })
+	g.mu.Unlock()
 	if len(left) == 0 {
 		return nil
 	}

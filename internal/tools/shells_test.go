@@ -429,7 +429,7 @@ func TestUndoCoversACommandThatEndedInTheBackground(t *testing.T) {
 	p.StateDir = t.TempDir()
 	p.AutoBackground = 200 * time.Millisecond
 	result, err := p.runCommand(context.Background(), json.RawMessage(`{"command":"sleep 1; echo built > out.txt; echo cmd >> b.txt"}`))
-	if err != nil || !strings.Contains(result.Content, "When it ends, /undo can take back") {
+	if err != nil || !strings.Contains(result.Content, "/undo can then take back") {
 		t.Fatalf("not moved: %+v %v", result, err)
 	}
 	if _, err := p.edit(context.Background(), []byte(`{"path":"b.txt","content":"edited\n"}`)); err != nil {
@@ -504,7 +504,7 @@ func TestNoShellsSaysWhatRunsACommand(t *testing.T) {
 	}
 	for _, args := range []string{`{}`, `{"id":7}`} {
 		result, err := p.shellOutput(context.Background(), json.RawMessage(args))
-		if err != nil || !strings.Contains(result.Content, "never starts one") || !strings.Contains(result.Content, "the Coder runs it") {
+		if err != nil || !strings.Contains(result.Content, "No command") || !strings.Contains(result.Content, "run_command starts one; in the work, the Coder or the check runs it") {
 			t.Fatalf("%s: %+v %v", args, result, err)
 		}
 	}

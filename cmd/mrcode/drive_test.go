@@ -307,32 +307,6 @@ func TestCheckThatEditsItsInputsDoesNotEarnProof(t *testing.T) {
 	}
 }
 
-// runBatch runs what Update returned, the way the screen would, and gives
-// back the first message any of it produced.
-func runBatch(t *testing.T, cmd tea.Cmd) tea.Msg {
-	t.Helper()
-	if cmd == nil {
-		t.Fatal("nothing was started")
-	}
-	out := make(chan tea.Msg, 8)
-	cmds := []tea.Cmd{cmd}
-	if batch, ok := cmd().(tea.BatchMsg); ok {
-		cmds = batch
-	} else {
-		return nil
-	}
-	for _, c := range cmds {
-		go func(c tea.Cmd) {
-			if c != nil {
-				if msg := c(); msg != nil {
-					out <- msg
-				}
-			}
-		}(c)
-	}
-	return <-out
-}
-
 // pumpUntil runs the app's loop the way Bubble Tea does: each message goes
 // back through Update and its commands run, until the awaited message comes.
 // The order in which the chat and the work end is never assumed.
@@ -512,7 +486,7 @@ func TestAdvisorsReadTheWholeAtTheEndAndNeverEachTask(t *testing.T) {
 	}
 	// What differs from the approved plan is mended, never reported as a gap;
 	// what was never in it is only suggested.
-	for _, want := range []string{"nothing opens the file", "The name is English only.", "however small, is never left in the report as a gap: send one plan with propose_plan", "is prepared, never only described", "live test as a user"} {
+	for _, want := range []string{"nothing opens the file", "The name is English only.", "One plan mends all of it, however small (propose_plan)", "goes in the same plan as its own tasks", "live test as a user"} {
 		if !strings.Contains(sent.String(), want) {
 			t.Fatalf("the closing report was asked for without %q", want)
 		}
@@ -734,6 +708,7 @@ func TestMrCodeRunsTheCheckWhenTheModelSaysDone(t *testing.T) {
 // hostage: after two tries the task is set aside, the work goes on, and the
 // final proof proves every task on the same files.
 func TestALaterTaskCanMendAnEarlierCheck(t *testing.T) {
+	limitTries(t, 2)
 	m, root := workerModel(t, `- [ ] **1** First
   touches a.txt
   scope: the first part
@@ -782,6 +757,7 @@ func TestALaterTaskCanMendAnEarlierCheck(t *testing.T) {
 // one, so such a task is set aside and the work moves on; a re-check that
 // finds a break does not spend the task's tries.
 func TestStuckChecksAreTriesButRechecksAreNot(t *testing.T) {
+	limitTries(t, 2)
 	m, root := workerModel(t, "- [ ] **1** One\n  touches a.txt\n  check: git hash-object a.txt\n- [ ] **2** Two\n  touches b.txt\n  check: git hash-object b.txt")
 	s := m.readSpec()
 	ctx := context.Background()
@@ -979,7 +955,7 @@ func TestACheckThatPassesBeforeTheWorkDoesNotProveItsTask(t *testing.T) {
 	task := plan.Tasks[0]
 	m.rememberFilesAtStart(ctx, plan, task)
 	passed, out, err := m.checkTask(ctx, plan, task, "mrcode")
-	if err != nil || passed || !strings.Contains(out, "does not prove this task") {
+	if err != nil || passed || !strings.Contains(out, "Task 1 is not proven") {
 		t.Fatalf("a check that passed on what was already there proved its task: %v %v\n%s", passed, err, out)
 	}
 	board, err := m.evaluateSpec(ctx, plan)
@@ -990,7 +966,7 @@ func TestACheckThatPassesBeforeTheWorkDoesNotProveItsTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	// With the work there too: this check passes with or without it.
-	if passed, out, err := m.checkTask(ctx, plan, task, "mrcode"); err != nil || passed || !strings.Contains(out, "taken away") {
+	if passed, out, err := m.checkTask(ctx, plan, task, "mrcode"); err != nil || passed || !strings.Contains(out, "passes without its work") {
 		t.Fatalf("a check that cannot tell proved its task: %v\n%s", err, out)
 	}
 	if board, _ := m.evaluateSpec(ctx, plan); board.Built != 0 || board.Rows[0].Tries != 0 {

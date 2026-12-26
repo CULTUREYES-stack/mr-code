@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -147,7 +148,10 @@ func (r *modelRecords) of(role, place, model string) modelRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if record := r.list[recordKey(role, place, model)]; record != nil {
-		return *record
+		// Its lists go on changing; whoever reads gets their own.
+		own := *record
+		own.Failed, own.ServedBy, own.Reported = maps.Clone(record.Failed), maps.Clone(record.ServedBy), maps.Clone(record.Reported)
+		return own
 	}
 	return modelRecord{}
 }

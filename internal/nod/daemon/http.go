@@ -85,9 +85,8 @@ func (d *Daemon) Handler(fsys fs.FS) http.Handler {
 	})
 }
 
-// isPublicStaticPath lists the app shell, manifest, icons, fonts, service
-// worker and static assets, which anyone may fetch without a cookie. None
-// of them carries session data.
+// isPublicStaticPath lists what anyone may fetch without a cookie; none of it
+// carries session data.
 func isPublicStaticPath(path string) bool {
 	switch path {
 	case "/", "/index.html", "/app.js", "/app.css", "/manifest.webmanifest", "/sw.js":

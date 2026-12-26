@@ -127,14 +127,14 @@ func (m *model) taskLines(b taskBoard, width, limit int) []string {
 		line := "   " + style.Render(symbol) + " " + style.Render(row.ID+". "+name)
 		switch row.State {
 		case "aside":
-			line += dimStyle.Render(" · set aside")
+			line += dimStyle.Render(" · " + openAfter(row))
 		case "reopened":
 			line += dimStyle.Render(" · mending")
 		case "judged":
 			line += dimStyle.Render(" · you judge")
 		}
 		if (row.State == "open" || row.State == "reopened") && row.Tries > 0 {
-			line += dimStyle.Render(fmt.Sprintf(" · try %d of %d", row.Tries+1, maxTries))
+			line += dimStyle.Render(" · " + failedTimes(row.Tries))
 		}
 		if served := m.builderServed(); served != "" && m.busy && row.ID == b.NextID {
 			line += dimStyle.Render(" · " + served)
@@ -155,7 +155,7 @@ func (m *model) cardDetails(row taskRow, width int, lines []string) []string {
 			lines = append(lines, dimStyle.Render("    ▸ "+wrapOne(row.Note, width-6)))
 		}
 		if row.Tries > 0 {
-			lines = append(lines, dimStyle.Render(fmt.Sprintf("    try %d of %d", row.Tries+1, maxTries)))
+			lines = append(lines, dimStyle.Render("    "+failedTimes(row.Tries)+whyFailed(row, width)))
 		}
 		if m.busy {
 			lines = append(lines, dimStyle.Render("    status: running"))
@@ -164,7 +164,7 @@ func (m *model) cardDetails(row taskRow, width int, lines []string) []string {
 			lines = append(lines, dimStyle.Render("    "+wrapOne(served, width-6)))
 		}
 	case "aside":
-		lines = append(lines, warningStyle.Render(fmt.Sprintf("    ⚠ set aside after %d tries; back in the final proof", row.Tries)))
+		lines = append(lines, warningStyle.Render("    ⚠ "+openAfter(row)+whyFailed(row, width)))
 	case "judged":
 		lines = append(lines, dimStyle.Render("    ⚪ no command: the owner judges this one"))
 	}
@@ -181,9 +181,6 @@ func (m *model) cardDetails(row taskRow, width int, lines []string) []string {
 var pulseFrames = []string{"▸", "▹", "▸", "▹"}
 
 func (m *model) pulse() string {
-	if len(pulseFrames) == 0 {
-		return "▸"
-	}
 	return pulseFrames[m.frame%len(pulseFrames)]
 }
 
@@ -203,4 +200,12 @@ func wrapOne(text string, width int) string {
 		return text
 	}
 	return ansi.Truncate(text, width, "…")
+}
+
+// whyFailed is what the last failed check said, on one line of its own.
+func whyFailed(row taskRow, width int) string {
+	if row.Why == "" {
+		return ""
+	}
+	return "\n    " + ansi.Truncate(ansi.Strip(row.Why), max(width-6, 20), "…")
 }

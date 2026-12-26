@@ -217,7 +217,7 @@ func (m *model) workMissing(ctx context.Context, plan spec.Spec, task spec.Task)
 		if len(work) > 0 || missing < 0 {
 			return ""
 		}
-		return fmt.Sprintf("Task %s's check passed, but %s, which the task lists, does not exist, and none of its other files changed since the task opened: the check passed on what earlier tasks built. Build what this task's scope asks for, with tests in its check that fail without it.", task.ID, task.Touches[missing])
+		return fmt.Sprintf("Task %s is not proven: %s, which it lists, does not exist, and none of its other files changed.\nBuild it, with a check that fails without it.", task.ID, task.Touches[missing])
 	}
 	if len(work) > 0 {
 		// The command actually passed. Preserve the receipt, but the shared
@@ -254,7 +254,7 @@ func (m *model) workMissing(ctx context.Context, plan spec.Spec, task spec.Task)
 		}
 		return m.passesWithoutWork(ctx, plan, task, start.Kept, work, joined...)
 	}
-	return fmt.Sprintf("Task %s's check passed, but none of the task's own files (%s) changed since the task opened, so it does not prove this task: it passed on what was already there. A check fails until its task's work exists. Build the task; or, when the check itself cannot tell, send the plan again with only this check corrected so it fails now and passes once the work is done; the owner approves it. If the task truly needs no change to its files, tell the owner with NEEDS_OWNER.", task.ID, strings.Join(task.Touches, ", "))
+	return fmt.Sprintf("Task %s is not proven: its check passed, and none of its own files (%s) changed.\n- Build it.\n- The check cannot tell: send the plan again with only this check corrected.\n- No file needs a change: NEEDS_OWNER: and why.", task.ID, strings.Join(task.Touches, ", "))
 }
 
 // withoutWork is what a task's check said in a copy without the task's work.
@@ -316,5 +316,5 @@ func (m *model) passesWithoutWork(ctx context.Context, plan spec.Spec, task spec
 	if !now.Passes {
 		return ""
 	}
-	return fmt.Sprintf("Task %s's check also passes with the task's work taken away (%s), so it cannot tell whether the work is right and does not prove this task. Send the plan again with only this check corrected, so it looks for what the scope asks and fails without it; the owner approves it. If nothing can tell the difference, tell the owner with NEEDS_OWNER.", task.ID, strings.Join(work, ", "))
+	return fmt.Sprintf("Task %s is not proven: its check passes without its work too (%s).\n- Send the plan again with only this check corrected, so it fails without the work.\n- Nothing can tell the difference: NEEDS_OWNER: and why.", task.ID, strings.Join(work, ", "))
 }

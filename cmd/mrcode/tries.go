@@ -25,7 +25,7 @@ const tryTool = "try_to_break"
 
 // putBack is how the work goes on after a try left files behind. Main puts
 // them back: Mr. Code cannot tell a leftover from what the owner just saved.
-const putBack = "The proof is of the files as they were, permissions included. Put them back first: send try_to_break with only the command that does, such as rm for a file the try made. That run is no try; the tries go on after it."
+const putBack = "The proof is of the files as they were, permissions included.\nSend try_to_break with only the command that puts them back. That run is no try."
 
 // errNotLookedAt keeps a plan open after its checks passed.
 var errNotLookedAt = errors.New("every check passed, but the plan stays open")
@@ -53,7 +53,7 @@ func (m *model) readTries(planID string) []breakTry {
 }
 
 func (m *model) tryToBreakTool() agent.Tool {
-	return orchestraTool(tryTool, "Once every check has passed, try to show that the finished work is still wrong.\n- mistake: the one way it could be wrong, in plain words the owner reads.\n- requirement: the one this try goes against, such as R2, or an advisor's test to run again, such as A1. Each needs one that held.\n- objection: only for an advisor's test that is itself wrong: why. The advisor who wrote it answers.\n- command: not for an advisor's test, which runs as they wrote it. It looks for that mistake and exits with an error when it is there, or when the work is not there at all. Leave the project's files as they are: try in a copy under the temp folder. Never a task's own check: that one passed already.\n- The same mistake tried again replaces the earlier try.", []string{"mistake", "requirement"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	return orchestraTool(tryTool, "Show that the finished work is still wrong.\n- mistake: one way it could be wrong, in plain words.\n- requirement: the one it goes against, such as R2, or an advisor's test, such as A1. Each needs one that held.\n- command: fails when that mistake is there, or when the work is not there. It leaves the project's files as they are, and is no task's own check.\n- objection: why an advisor's test is itself wrong. That advisor answers.", []string{"mistake?", "requirement?", "command?", "objection?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		refuse := func(why string) (agent.ToolResult, error) { return agent.ToolResult{Content: why, IsError: true}, nil }
 		var args struct{ Mistake, Requirement, Command, Objection string }
 		err := json.Unmarshal(raw, &args)
@@ -252,7 +252,7 @@ func (m *model) beforeTheWork(ctx context.Context, plan spec.Spec, command strin
 			return ""
 		}
 	}
-	result, _ := m.project.RunInCopy(ctx, dir, command)
+	result, _ := m.project.RunInCopy(tools.NetworkClosed(ctx), dir, command)
 	if ctx.Err() != nil || !completedCheck(result.Execution) {
 		return ""
 	}
@@ -273,7 +273,7 @@ func (m *model) looksAtNothing(ctx context.Context, command string) bool {
 		return false
 	}
 	defer os.RemoveAll(empty)
-	result, _ := m.project.RunInCopy(ctx, empty, command)
+	result, _ := m.project.RunInCopy(tools.NetworkClosed(ctx), empty, command)
 	return result.Execution != nil && result.Execution.Status == "passed"
 }
 

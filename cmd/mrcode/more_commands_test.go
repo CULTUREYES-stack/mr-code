@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
@@ -145,5 +146,24 @@ func TestEffortComesWithTheModel(t *testing.T) {
 	m.effortMenu(openai.Model{ID: "x/silent"})
 	if m.menu == nil || len(m.menu.items) != 5 || !strings.Contains(m.menu.title, "api.together.ai's docs") {
 		t.Fatalf("a silent provider's levels: %+v", m.menu)
+	}
+}
+
+// A loop begun before the chat's first save goes on in that chat, and says so
+// when another chat ends it.
+func TestALoopStaysWithItsNewChat(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.sessionPath = ""
+	m.handleLoop("5m check the deploy")
+	if err := m.saveSession([]provider.Message{{Role: "user", Content: "hello"}}); err != nil {
+		t.Fatal(err)
+	}
+	m.busy = true
+	if m.loopTick(loopTickMsg{m.loopGen}) == nil || m.loopPrompt == "" {
+		t.Fatal("the loop ended with the chat's first save")
+	}
+	m.sessionPath = "another.json"
+	if m.loopTick(loopTickMsg{m.loopGen}) != nil || !strings.Contains(m.blocks[len(m.blocks)-1].body, "check the deploy") {
+		t.Fatal("it ended in silence")
 	}
 }

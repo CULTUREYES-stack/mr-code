@@ -37,7 +37,7 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 }
 
 // TestNodDaemonVersionLine: `mrcode nod-daemon --version` prints one line,
-// mrcode nod 0.1.0, and returns nil.
+// the daemon's name and version, and returns nil.
 func TestNodDaemonVersionLine(t *testing.T) {
 	out, err := captureStdout(t, func() error {
 		return run([]string{"mrcode", "nod-daemon", "--version"})
@@ -45,8 +45,8 @@ func TestNodDaemonVersionLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run nod-daemon --version: %v", err)
 	}
-	if out != "mrcode nod 0.2.7\n" {
-		t.Fatalf("--version printed %q, want %q", out, "mrcode nod 0.2.7\n")
+	if out != "mrcode nod 0.2.8\n" {
+		t.Fatalf("--version printed %q, want %q", out, "mrcode nod 0.2.8\n")
 	}
 }
 

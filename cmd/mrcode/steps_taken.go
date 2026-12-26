@@ -61,18 +61,21 @@ func (s *stepsTaken) note() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.wrote)+len(s.ran) == 0 {
-		return "That turn stopped before it changed any file."
+		return "That turn ended before it wrote a file or ran a command."
 	}
 	var out strings.Builder
-	out.WriteString("That turn was stopped part-way. What it did before stopping is still there:")
+	out.WriteString("That turn ended before it was finished. What it did is still there:")
 	if len(s.wrote) > 0 {
 		fmt.Fprintf(&out, "\nFiles written (%d): %s", len(s.wrote), strings.Join(s.wrote, ", "))
 	}
 	if len(s.ran) > 0 {
 		last := s.ran[max(0, len(s.ran)-12):]
-		fmt.Fprintf(&out, "\nCommands run (%d): %s", len(s.ran), strings.Join(last, "; "))
+		count := fmt.Sprint(len(s.ran))
+		if len(last) < len(s.ran) {
+			count = fmt.Sprintf("the last %d of %d", len(last), len(s.ran))
+		}
+		fmt.Fprintf(&out, "\nCommands run (%s): %s", count, strings.Join(last, "; "))
 	}
-	out.WriteString("\nNever tell the owner that nothing was written. If they ask, name these.")
 	return out.String()
 }
 

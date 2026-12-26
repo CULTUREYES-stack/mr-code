@@ -49,12 +49,12 @@ func routeName() string {
 
 // setRoute keeps the choice for this project and uses it from the next request.
 func (m *model) setRoute(name string) string {
+	if m.stateDir == "" {
+		return "No project is open: this is kept per project."
+	}
 	at := slices.IndexFunc(routes, func(r struct{ name, by, detail string }) bool { return r.name == name })
 	if at < 0 {
 		return "Choose balanced, fastest, cheapest or quickest."
-	}
-	if m.stateDir == "" {
-		return "No project is open: this is kept per project."
 	}
 	if routes[at].by == "" {
 		if err := os.Remove(m.routePath()); err != nil && !errors.Is(err, os.ErrNotExist) {

@@ -34,9 +34,8 @@ type Task struct {
 
 // Spec is the whole locked blueprint.
 type Spec struct {
-	ID       string // hash of the text, so every turn carries the same one
-	Tasks    []Task
-	Commands map[string]string // task id -> check
+	ID    string // hash of the text, so every turn carries the same one
+	Tasks []Task
 }
 
 var (
@@ -81,7 +80,7 @@ func Draft(reply string) (string, Spec) {
 // without a check is kept and marked unproved, so the owner sees it rather than
 // losing it silently.
 func Parse(text string) Spec {
-	s := Spec{Commands: map[string]string{}}
+	var s Spec
 	if strings.TrimSpace(text) == "" {
 		return s
 	}
@@ -96,9 +95,6 @@ func Parse(text string) Spec {
 			return
 		}
 		s.Tasks = append(s.Tasks, *current)
-		if current.Check != "" {
-			s.Commands[current.ID] = current.Check
-		}
 		current = nil
 	}
 
@@ -426,9 +422,6 @@ func pathMatches(touched, changed string) bool {
 	return strings.HasPrefix(changed, touched+"/")
 }
 
-// cleanCheck turns a written check into a command that can actually run. Models
-// write real prose inside "check:", with backticks and sentences around it. The
-// owner still reads the same line; the engine needs the command in it.
 // openQuote reports a shell command whose quote is not closed yet.
 func openQuote(command string) bool {
 	var quote rune
@@ -457,6 +450,9 @@ func openQuote(command string) bool {
 	return quote != 0
 }
 
+// cleanCheck turns a written check into a command that can actually run. Models
+// write real prose inside "check:", with backticks and sentences around it. The
+// owner still reads the same line; the engine needs the command in it.
 func cleanCheck(value string) string {
 	value = strings.TrimSpace(value)
 	// "Run `go test ./...` and see it pass": the first backticked span is the

@@ -72,9 +72,6 @@
     errExpired: 'That code has expired. Type /remote-control again in your terminal for a new one.',
     errRate: 'Too many tries. Wait 60 seconds and try again.',
     errNoConn: "Can't reach your computer. Check that Mr. Code is still open with /remote-control on and your phone has internet.",
-    unlinked: 'This phone was unlinked from Mr. Code. Type /remote-control in your terminal to pair again.',
-    connecting: 'Connecting to Mr. Code…',
-    empty: 'Nothing here yet. Type a message below to talk to Mr. Code.',
     pillReady: 'Ready',
     pillWorking: 'Working',
     pillWaiting: 'Waiting for you',
@@ -91,15 +88,11 @@
     oldRequest: 'This request is old — answer it in your terminal.',
     couldntSend: "Couldn't send your answer. It is still waiting — check your terminal.",
     sending: 'Sending…',
-    cannotUndo: 'This step cannot be undone.',
     terminalNote: 'You can also answer in your terminal.',
-    askHeader: 'Mr. Code needs your answer',
-    askedLine: 'Asked by Mr. Code · ',
-    asksHeader: 'Mr. Code asks',
     orType: 'Or type another answer…',
     sendAnswer: 'Send answer',
     secretTitlePrefix: 'A key is needed · ',
-    secretNote: 'Only dots show. It goes straight to Mr. Code on your computer and is used in this session, by the commands that run there. It is never saved, shown or sent to the model.',
+    secretNote: 'Only dots show. It goes straight to Mr. Code on your computer and the commands that run there use it. It is never shown or sent to the model, and is kept only in the project\'s .env, if the app needs it.',
     secretType: 'You can also type it in your terminal.',
     useKey: 'Use this key',
     terminalOnly: 'Type it in your terminal.',
@@ -110,17 +103,12 @@
     notSent: 'Not sent. Check your connection and tap again.',
     closedThere: 'This closed in your terminal.',
     nothingMatches: 'Nothing matches.',
-    commandsHint: 'Commands',
-    addPicture: 'Add a picture',
     pictureTooBig: 'That picture is too big to send.',
     show: 'Show',
     defaultWord: 'default',
     summaryWarning: ' Warning: this step cannot be undone.',
     summaryUndo: ' This can be undone with /undo.',
     summaryDefault: 'Default choice: ',
-    ok: 'OK',
-    endedHeading: 'Mr. Code was closed at the terminal.',
-    endedSub: 'Your conversation is saved there. Start Mr. Code again and type /remote-control to pick up where you left off.',
     looking: 'Looking for Mr. Code…',
     stillClosed: 'Still closed. Start Mr. Code and type /remote-control in your project folder.',
     endedNoConn: "Can't reach your computer.",
@@ -663,7 +651,7 @@
     return word ? { title: raw, sep: ' · ', state: word } : { title: raw, sep: '', state: '' };
   }
 
-  // Kept for the plain-text form (title + " · " + state word).
+  // The row's parts joined, for its title.
   function toolRowText(block) {
     var p = toolRowParts(block);
     return p.title + (p.state ? p.sep + p.state : '');
@@ -2213,15 +2201,6 @@
     if (state.screen === 'session' && snap.linkAlive === false && !live) {
       enterEnded();
       return;
-    }
-
-    // The ask vanished while the link is alive and this phone did not answer:
-    // it was answered at the terminal (or expired server-side).
-    if (prev && prev.ask && !snap.ask && snap.linkAlive && state.ask) {
-      var sameKey = state.askKey === askKeyOf(prev.ask);
-      if (sameKey && state.askGoneReason === null && state.askMode !== 'secret') {
-        // Leave the sheet for renderAskSheet to swap to the 1 s notice.
-      }
     }
 
     refreshSessionUI();

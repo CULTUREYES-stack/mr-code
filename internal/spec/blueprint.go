@@ -66,9 +66,9 @@ var (
 	requirementID   = regexp.MustCompile(`R\d+`)
 )
 
-// sectionOf names the part a heading opens, or "".
 var partPrefix = regexp.MustCompile(`^(part\s+\d+\s*[—–:.-]\s*|\d+[.)]\s*)`)
 
+// sectionOf names the part a heading opens, or "".
 func sectionOf(line string) string {
 	marked := strings.HasPrefix(line, "#") || strings.HasSuffix(line, ":") || strings.HasPrefix(strings.ToLower(line), "part ")
 	h := partPrefix.ReplaceAllString(strings.ToLower(strings.Trim(line, "#*: ")), "")
@@ -328,7 +328,7 @@ func Complete(text string) error {
 		gaps = append(gaps, "a Tasks part")
 	}
 	if !b.SaysShips && slices.ContainsFunc(s.Tasks, func(t Task) bool { return handsOver.MatchString(strings.Join(t.Touches, "\n") + "\n" + t.Check) }) {
-		gaps = append(gaps, "what never ships: this plan makes something people are handed, so the Design says it on one line, '- Never ships: ' and the files, folders or patterns that are secret from the people who get it, no word of which may be in it (not the files whose words it shows, nor the script that makes it), or — when nothing is secret; with '- Ships: <folder>, made by `<the command that only builds it>`, used by `<what who gets it runs>`' above it")
+		gaps = append(gaps, "what never ships: people are handed what this plan makes. One line in the Design: '- Never ships: ' and the private files, folders or patterns, or — when nothing is private. Above it: '- Ships: <folder>, made by `<the command that only builds it>`, used by `<what who gets it runs>`'")
 	}
 	known := map[string]bool{}
 	for _, r := range b.Requirements {

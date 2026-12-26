@@ -166,6 +166,10 @@ func (p *Project) takeBackKeys(ctx context.Context, start *stepStart, since time
 			continue
 		}
 		_, _ = p.recordStep(ctx, "took back a key: "+rel, func() error {
+			// One this step holds no copy of could never be undone: it stays.
+			if unheld, err := p.unheldFiles(ctx); err != nil || unheld[rel] {
+				return err
+			}
 			err := p.PutBack(ctx, p.Root, start.before, []string{rel})
 			if err == nil {
 				back = append(back, stray)
@@ -228,7 +232,7 @@ func (h *heldSecrets) sawInFiles(before map[string]bool) {
 	}
 }
 
-const keepKeyAdvice = "Keep it in the project's environment file with save_key and read it from the environment. Only the owner turns this guard off, in /settings under Keys found in files."
+const keepKeyAdvice = "Keep it in the project's .env with save_key (a Coder says NEEDS_MAIN), and read it from the environment. Only the owner turns this guard off, in /settings under Keys found in files."
 
 // keyInText refuses a file's new text that holds a key the file did not
 // already have.
@@ -306,7 +310,7 @@ func (p *Project) StrayKeys(since time.Time) []string {
 	return out
 }
 
-func sortedNames(m map[string]string) []string {
+func sortedNames[V any](m map[string]V) []string {
 	var names []string
 	for name := range m {
 		names = append(names, name)
@@ -386,7 +390,7 @@ func (p *Project) commitRefusal(command string) string {
 
 // saveKeyTool keeps a key where the app reads it and git does not.
 func (p *Project) saveKeyTool() agent.Tool {
-	return tool("save_key", "Keep a key the project needs in its .env file, which git leaves out.\n- key: the name you know it by: what ask_secret set, such as STRIPE_SECRET_KEY, or FOUND_KEY_0A1B2C3D4E5F.\n- name: the environment variable the app reads.\n- The one way to store a key: never write one into code, a log, a page or a commit.", map[string]any{
+	return tool("save_key", "Keep a key in the project's .env, which git leaves out. A key is stored no other way.\n- key: the name you know it by, such as STRIPE_SECRET_KEY or FOUND_KEY_0A1B2C3D4E5F.\n- name: the variable the app reads.", map[string]any{
 		"key":  map[string]any{"type": "string", "description": "The name the key is known by here, never its value"},
 		"name": map[string]any{"type": "string", "description": "The environment variable the app reads, such as STRIPE_SECRET_KEY"},
 	}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
@@ -450,7 +454,7 @@ func (p *Project) saveKeyTool() agent.Tool {
 		if ok, err := p.ApproveCommand(ctx, "Edit file", "Path: .env\n"+said); err != nil {
 			return agent.ToolResult{}, err
 		} else if !ok {
-			return refuse("Owner denied file write")
+			return refuse(p.Denied("file write"))
 		}
 		if inGit && git("check-ignore", "-q", ".env") != nil {
 			ignore, err := os.OpenFile(filepath.Join(p.Root, ".gitignore"), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0644)

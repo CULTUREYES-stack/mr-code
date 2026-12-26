@@ -41,7 +41,7 @@ func treeCPU(pid int) (time.Duration, map[int]bool, bool) {
 }
 
 // parseStat reads a /proc/<pid>/stat line: the program's id, its parent's,
-// and its user and system time.
+// and its user and system time, with that of the programs it started that ended.
 // shortcut: counts 100 ticks a second, Linux's USER_HZ everywhere it runs.
 func parseStat(line string) (id, parent int, cpu time.Duration, ok bool) {
 	head, rest, found := strings.Cut(line, " (")
@@ -50,15 +50,21 @@ func parseStat(line string) (id, parent int, cpu time.Duration, ok bool) {
 		return 0, 0, 0, false
 	}
 	fields := strings.Fields(rest[end+2:])
-	if len(fields) < 13 {
+	if len(fields) < 15 {
 		return 0, 0, 0, false
 	}
 	id, err1 := strconv.Atoi(head)
 	parent, err2 := strconv.Atoi(fields[1])
-	user, err3 := strconv.ParseInt(fields[11], 10, 64)
-	system, err4 := strconv.ParseInt(fields[12], 10, 64)
-	if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+	if err1 != nil || err2 != nil {
 		return 0, 0, 0, false
 	}
-	return id, parent, time.Duration(user+system) * 10 * time.Millisecond, true
+	var ticks int64
+	for _, field := range fields[11:15] {
+		n, err := strconv.ParseInt(field, 10, 64)
+		if err != nil {
+			return 0, 0, 0, false
+		}
+		ticks += n
+	}
+	return id, parent, time.Duration(ticks) * 10 * time.Millisecond, true
 }

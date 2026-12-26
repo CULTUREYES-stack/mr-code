@@ -55,7 +55,7 @@ func TestPlanRulesMustBeQuotedExactly(t *testing.T) {
 }
 
 // Changing a rules file asks the owner below trusted.
-func TestRulesFileEditsAlwaysAsk(t *testing.T) {
+func TestRulesFileEditsAskBelowTrusted(t *testing.T) {
 	m := testModel()
 	for _, mode := range []string{"", "edits", "auto"} {
 		m.permissionMode = mode

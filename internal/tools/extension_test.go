@@ -172,15 +172,6 @@ func TestTheExtensionInARealBrowser(t *testing.T) {
 	}
 }
 
-func containsTarget(open []browserPage, target string) bool {
-	for _, page := range open {
-		if page.TargetID == target {
-			return true
-		}
-	}
-	return false
-}
-
 // Cancel on the browser's bar is the owner's no: Mr. Code lets go, and the
 // next time he is asked again whatever the saved rules say.
 func TestCancelInTheBrowserAsksAgain(t *testing.T) {

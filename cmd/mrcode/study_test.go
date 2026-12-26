@@ -261,3 +261,11 @@ func TestTheStudyFitsTheModel(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A part written in bold alone is read, and one kind of None counts.
+func TestAStudyLineInBoldIsRead(t *testing.T) {
+	names := beginParts["study"].sections
+	if got := strings.TrimSpace(studyParts("**What you want:** a clock\n- more of it", names)["What you want"]); got != "a clock\n- more of it" {
+		t.Errorf("%q", got)
+	}
+}

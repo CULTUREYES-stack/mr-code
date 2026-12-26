@@ -43,12 +43,15 @@ type specCard struct {
 	Size, SizeFacts string
 	// Unread names the advisors who could not read this, and why.
 	Unread string
+	// KindLine is the project's kind and its facts, read once for the card.
+	KindLine string
 }
 
 // buildSpecCard reads the draft the planner wrote and turns it into the card.
 func (m *model) buildSpecCard() (specCard, error) {
 	if card, waiting := m.waitingBegin(); waiting {
 		card.Unread = m.beginText("unread." + card.Kind)
+		card.KindLine = m.kindLine()
 		return card, nil
 	}
 	return m.buildPlanCard()
@@ -57,7 +60,7 @@ func (m *model) buildSpecCard() (specCard, error) {
 func (m *model) buildPlanCard() (specCard, error) {
 	data, err := os.ReadFile(m.sessionPath + ".draft.md")
 	if m.sessionPath == "" || errors.Is(err, os.ErrNotExist) {
-		return specCard{}, fmt.Errorf("no plan is waiting in this conversation; ask for the change and Mr. Code drafts one")
+		return specCard{}, fmt.Errorf("no plan is waiting in this conversation; say what you want")
 	}
 	if err != nil {
 		return specCard{}, fmt.Errorf("the plan could not be read: %w", err)
@@ -109,10 +112,10 @@ func (m *model) waitingPlan() (specCard, bool) {
 	return card, spec.Parse(string(card.blueprint)).ID != string(approved)
 }
 
-// readSpecSections pulls the parts that are not tasks out of the draft, so the
-// card shows them rather than making the owner scroll a transcript.
 var taskBox = regexp.MustCompile(`^- \[[ xX~-]\] `)
 
+// readSpecSections pulls the parts that are not tasks out of the draft, so the
+// card shows them rather than making the owner scroll a transcript.
 func readSpecSections(text string) (objective string, decisions, outOfScope []string) {
 	var section string
 	for _, raw := range strings.Split(text, "\n") {
@@ -399,7 +402,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 		if short != "" {
 			lines = append(append(lines, beginCardLines(short, inner)...), "")
 		}
-		for _, line := range wrapText(plainMarks(m.kindLine()), inner) {
+		for _, line := range wrapText(plainMarks(cmp.Or(card.KindLine, m.kindLine())), inner) {
 			lines = append(lines, "  "+line)
 		}
 		lines = append(lines, "")
@@ -662,7 +665,8 @@ func (m *model) approveSpec(blueprint []byte) error {
 	_ = os.Remove(m.beginPath("design.kept.md"))
 	m.carryProof(old, m.readSpec(), fallen)
 	if err := m.approveData(m.readSpec(), string(blueprint)); err != nil {
-		return err
+		// The plan is locked by now; dataHeld records the data as the work starts.
+		m.addBlock("notice", "Approved data", "The plan is approved. Its data could not be recorded yet: "+err.Error()+"\nMr. Code tries again as the work starts, and stops there if it still cannot.")
 	}
 	m.rememberAgreedRules()
 	m.blueprintLocked = true
@@ -670,9 +674,6 @@ func (m *model) approveSpec(blueprint []byte) error {
 	m.specReview = false
 	m.reviewing = false
 	m.board = taskBoard{}
-	if j, _ := m.loadJob(); j != nil {
-		m.jobStep = j.roadLabel()
-	}
 	// Evaluate once now so the board appears immediately. It is not re-evaluated
 	// on every frame; refreshBoard is called only when proof can change.
 	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
@@ -791,6 +792,9 @@ func (m *model) choosePlan() tea.Cmd {
 	case "kind":
 		if err := m.setProjectKind(nextKind(m.projectKind()), "owner", ""); err != nil {
 			m.addBlock("notice", "Project kind", err.Error())
+		}
+		if m.specCard != nil && m.specCard.Kind != "" {
+			m.specCard.KindLine = m.kindLine()
 		}
 		return nil
 	case "back":
