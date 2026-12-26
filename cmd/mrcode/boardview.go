@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -40,7 +41,15 @@ func (m *model) boardView(b taskBoard, width int) []string {
 		BorderForeground(colFaint).
 		Width(max(12, width-2)).
 		Render(strings.Join(body, "\n"))
-	return append([]string{title, box, hint}, "")
+	// One plain paragraph says where the job stands, above its tasks.
+	var stands []string
+	if words, err := os.ReadFile(m.progressPath(b.SpecID)); err == nil && b.SpecID != "" {
+		for _, line := range wrapText(string(words), inner) {
+			stands = append(stands, "  "+line)
+		}
+		stands = append(stands, "")
+	}
+	return append(append(stands, title, box, hint), "")
 }
 
 // cardRow is one task card. Each state owns its symbol and colour, so the owner

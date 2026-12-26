@@ -97,6 +97,7 @@ func (m *model) lockPlan(blueprint []byte) (planRecord, error) {
 	}
 	m.nameFromPlan(blueprint)
 	m.writeRecord(fmt.Sprintf("Plan approved: %s (%s)", record.Name, tasksWord(len(plan.Tasks))), "")
+	m.noteProgress()
 	return record, nil
 }
 

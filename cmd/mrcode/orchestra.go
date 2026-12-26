@@ -110,6 +110,8 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		}
 	}
 	role := *work
+	// How a plan is written and revised is Main's alone.
+	role.Instructions = strings.Replace(role.Instructions, wrongPlan+m.wrongDesign()+m.planShape(), "", 1)
 	// The verifier holds the original tools and callbacks from the shared driver.
 	// Only Main's verification call can run a shell command in an Orchestra turn.
 	var fatal error
@@ -122,7 +124,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		"\n- For a handoff, provide the current task ID and focused instructions. Mr. Code runs the exact locked check when the Coder reports ready." +
 		"\n- Use actual results before deciding what to do next."
 	if m.coderModel != "" {
-		work.Instructions += "\n- Use the configured Coder for edits; it keeps what it did in earlier handoffs." +
+		work.Instructions += "\n- Use the configured Coder for edits; it keeps what it did for a task until the task is done, and starts each new task from the plan, the task and your instructions." +
 			"\n- In the work you cannot change or delete files or run commands yourself unless you have a tool for it: never say you are doing it, hand it to the Coder."
 	}
 	if len(m.judgeModels) > 0 {
@@ -355,8 +357,8 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		// runCoder hands one task to a Coder. step, when set, is held for each
 		// of its steps: Coders building side by side think at once and take
 		// their steps one at a time, so every gate sees one step.
-		runCoder := func(ctx context.Context, task spec.Task, instructions, coderID, progress, prefix string, step *sync.Mutex) lane {
-			coder := agent.Agent{Provider: m.memberProvider(coderID, work.Provider), Model: coderID, Tools: coderRegistry, Connected: role.Connected, ContextBytes: m.orchestraBudget(coderID), SessionID: work.SessionID,
+		runCoder := func(ctx context.Context, task spec.Task, instructions, coderID, brief, prefix string, step *sync.Mutex) lane {
+			coder := agent.Agent{Provider: m.memberProvider(coderID, work.Provider), Model: coderID, Tools: coderRegistry, Connected: role.Connected, ContextBytes: m.orchestraBudget(coderID), SessionID: work.SessionID, Lock: role.Lock,
 				// The same steps as Main's tools: the plan's own check runs as
 				// approved with the plan, and a large result is saved, not sent.
 				BeforeTool: gate.BeforeTool, AfterTool: gate.AfterTool, ToolContext: gate.ToolContext, Spill: role.Spill,
@@ -417,10 +419,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			coder.Progress = func(_ context.Context, messages []provider.Message) (string, bool, error) {
 				return heard.note(messages), true, nil
 			}
-			memory := coderID + "\x00" + plan.ID + "\x00" + m.sessionPath
-			if step != nil {
-				memory += "\x00" + task.ID
-			}
+			memory := strings.Join([]string{coderID, plan.ID, m.sessionPath, task.ID}, "\x00")
 			var changes []string
 			showResult := coder.OnToolResult
 			coder.OnToolResult = func(call provider.ToolCall, result agent.ToolResult, err error) {
@@ -446,7 +445,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			earlier := m.coderHistory[memory]
 			release()
 			taskCtx := context.WithValue(ctx, orchestraTaskKey{}, task.ID)
-			turn, err := coder.RunTurn(context.WithValue(taskCtx, coderRunKey{}, true), earlier, instructions+"\n\n"+progress)
+			turn, err := coder.RunTurn(context.WithValue(taskCtx, coderRunKey{}, true), earlier, instructions+"\n\n"+brief)
 			if len(turn.Messages) > 0 {
 				release := hold()
 				if m.coderHistory == nil {
@@ -465,7 +464,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				// Stopping and the owner's own no end the turn; every other
 				// Coder failure goes back to Main to decide.
-				if ctx.Err() != nil || errors.Is(err, errDeclined) {
+				// So does a plan its model has no room for.
+				var room *agent.LockRoom
+				if ctx.Err() != nil || errors.Is(err, errDeclined) || errors.As(err, &room) {
 					return lane{task: task, err: fmt.Errorf("Coder %s: %w", coderID, err)}
 				}
 				return lane{task: task, said: friendlyError(err), result: agent.ToolResult{Content: fmt.Sprintf("Coder %s did not finish the handoff of task %s: %s%s\nInspect the saved files. If another handoff is needed, write a focused next instruction for this same task based on what remains.", coderID, task.ID, friendlyError(err), editReport), IsError: true}}
@@ -541,7 +542,6 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				return agent.ToolResult{}, err
 			}
 			plan := m.readSpec()
-			progress := "Recorded proof:\n" + board.Summary() + "\n" + board.Details
 			task, found := plan.Task(args.ID)
 			// The owner can want another open task first. It builds alone, held
 			// to its own files and check; what broke is always mended first.
@@ -562,7 +562,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			prefix := fmt.Sprintf("orchestra-%d-", handoffs)
 			emitRole("Coder", coderID, "start", "Task "+task.ID+": "+task.Name)
 			play := func(ctx context.Context) (agent.ToolResult, error) {
-				done := runCoder(ctx, task, args.Instructions, coderID, progress, prefix, nil)
+				done := runCoder(ctx, task, args.Instructions, coderID, m.taskBrief(plan, board, task), prefix, nil)
 				if done.err != nil {
 					return agent.ToolResult{}, done.err
 				}
@@ -642,7 +642,6 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				delegating = true
 				defer func() { delegating = false }()
-				progress := "Recorded proof:\n" + board.Summary() + "\n" + board.Details
 				// Each task's files are noted before any Coder starts, so a
 				// check that passes on what was already there proves nothing.
 				for _, id := range ids {
@@ -667,7 +666,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 						wg.Add(1)
 						go func(i int, task spec.Task, instructions string) {
 							defer wg.Done()
-							lanes[i] = runCoder(ctx, task, instructions, coderID, progress, prefixes[i], &step)
+							lanes[i] = runCoder(ctx, task, instructions, coderID, m.taskBrief(plan, board, task), prefixes[i], &step)
 							if lanes[i].err != nil {
 								stop() // the owner's stop or no ends every Coder
 							}
@@ -1069,7 +1068,7 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 		emitRole(label, event.Model, event.Kind, event.Text)
 	}}
 	for i, id := range ids {
-		advisor := &agent.Agent{Provider: m.memberProvider(id, main.Provider), Model: id, Tools: withoutTools(m.reviewTools, "ask_owner", "ask_secret", "shell_output"), ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID,
+		advisor := &agent.Agent{Provider: m.memberProvider(id, main.Provider), Model: id, Tools: withoutTools(m.reviewTools, "ask_owner", "ask_secret", "shell_output"), ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID, Lock: main.Lock,
 			Instructions: main.Instructions + "\n\nYou are a read-only advisor to Main (" + label + "), not Main" +
 				"\n- Main asks you one question, at the end of its message. Answer that question, first and directly, from your own knowledge and from what you read in the project: what will go wrong, what you would do, and why, with file names or facts." +
 				"\n- Main already knows the plan, the board and what is done, so never report status, repeat the situation back, or say whether the owner is needed." +

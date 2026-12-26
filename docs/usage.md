@@ -288,7 +288,9 @@ Free models stop at a limit, often in the middle of the work. `/backup` keeps a 
 - A backup its provider refuses, for a wrong key for example, is passed over and one line says why.
 - When the whole list has run out, Mr. Code waits and tries again, as it does without a list.
 
-For delegated work, the Coder edits through the existing project tools and reports when it is ready. Mr. Code runs the exact locked check. A failed check returns to Main for another attempt. The same task list and proof record carry across sessions. `/team status` prints the assignments, and `/orchestra off` returns editing to Main by default.
+For delegated work, the Coder edits through the existing project tools and reports when it is ready. Mr. Code runs the exact locked check. A failed check returns to Main for another attempt. The same task list and proof record carry across sessions. Each new task starts fresh: its Coder gets the whole locked plan, the task with the conditions it must show, what the tasks before it left, and the end of its last failed check, not the steps of finished tasks. Main leaves those steps out of its requests too; your own words always stay, and the saved chat keeps everything. When the plan does not fit a model whole, the work stops and asks for a model with more room; the plan is never cut.
+
+Where the work stands is kept in plain words beside its proof: what is done, what failed and why, what is proven, what is open and what comes next. `/todo` shows it above the task list, the work shows it when it goes on, and a new chat or another model reads it. `/team status` prints the assignments, and `/orchestra off` returns editing to Main by default.
 
 Tasks that need nothing from each other and change different files can be built at once: Main hands them over together, each to its own Coder. The Coders think at the same time and take their steps one at a time, so a long command of one holds the others' next step. When all have reported, each task's check runs alone, in plan order; after one fails, the next waits. `parallel_tasks` in `/settings` sets how many at once (3 at first; 0 or 1 = one at a time). The Coders share the project folder, so give each its own files.
 
@@ -546,7 +548,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/stop` | Stop the work or the turn that is running |
 | `/open` | Show a long paste that was folded into one line |
 | `/help` | Show commands and keyboard shortcuts |
-| `/todo` | Show the current task list |
+| `/todo` | Say where the work stands, and show the task list |
 | `/clear` | Start a new conversation |
 | `/new` | Start a fresh session here, or a new project: /new <folder> |
 | `/compact` | Summarize the conversation now; add words to say what to keep |

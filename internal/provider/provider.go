@@ -50,6 +50,8 @@ type Message struct {
 	// request starts from the newest summary; the messages before it stay
 	// saved and searchable.
 	Summary bool `json:"summary,omitempty"`
+	// Part names the task the work was on from this note on.
+	Part string `json:"part,omitempty"`
 	// Images are files the owner attached to this message; saved chats keep
 	// the paths, and each request reads the bytes.
 	Images []string `json:"images,omitempty"`
@@ -91,6 +93,8 @@ type Execution struct {
 	// model said it was done ("mrcode"), a re-check next to a task that just
 	// passed ("neighbour"), the final proof ("final"), or the owner ("owner").
 	By string `json:"by,omitempty"`
+	// Said is the end of what a check that did not pass printed.
+	Said string `json:"said,omitempty"`
 }
 
 type ToolCall struct {

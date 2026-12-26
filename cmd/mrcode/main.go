@@ -523,7 +523,7 @@ type model struct {
 	mustTry     bool
 	judgeModels []string
 	coderModel  string
-	// coderHistory is what each Coder did in earlier handoffs of a plan.
+	// coderHistory is what each Coder did in earlier handoffs of one task.
 	coderHistory map[string][]provider.Message
 	specialists  map[string]string
 	tabs         []tabContext

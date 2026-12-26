@@ -286,7 +286,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 						// The conversation answers from the current proof, not
 						// from what the plan text or old notes say.
 						if board, err := m.evaluateSpec(ctx, j.Spec); err == nil {
-							work.Instructions += "\n\nThe open plan's proof now: " + board.Summary() + "\n" + board.Details + "\n"
+							work.Instructions += "\n\nWhere the open plan stands, from its recorded checks: " + board.Count() + ". " + m.progressWords(j.Spec, board) + "\n"
 						}
 						work.Instructions += "\n\nThe open plan" +
 							"\n- An approved plan is open (above). When the owner asks, in any words, for its work to start or continue, call start_work." +

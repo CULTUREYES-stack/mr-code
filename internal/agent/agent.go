@@ -241,7 +241,13 @@ type Agent struct {
 	Connected    func() []Tool
 	Instructions string
 	PlanID       string
-	Progress     func(context.Context, []provider.Message) (string, bool, error)
+	// Lock is the approved plan's text. A request goes out only when the
+	// instructions hold it whole and the model has room for it.
+	Lock string
+	// Part names the task the work is on. With it set, a request leaves out
+	// the steps taken for other tasks; the saved conversation keeps them.
+	Part     func() string
+	Progress func(context.Context, []provider.Message) (string, bool, error)
 	// Closing runs once, when nothing is open any more: what it returns asks
 	// the model to look at the whole and report to the owner, and the model's
 	// next words end the turn. An empty note ends it at once.
@@ -368,6 +374,9 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 	var request []provider.Message
 	// What came before the newest summary is in the summary.
 	messages = messages[lastSummary(messages):]
+	if a.Part != nil {
+		messages = onlyThisPart(messages)
+	}
 	if budgetBytes > 0 {
 		budget := max(1, budgetBytes-len(instructions))
 		size, start := 0, len(messages)
@@ -1157,6 +1166,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		if note != "" {
 			messages = withNote(messages, note, progressSent, noteSent)
 			noteSent = messages[len(messages)-1].Content
+			if a.Part != nil {
+				messages[len(messages)-1].Part = a.Part()
+			}
 			if err := save(messages); err != nil {
 				result.Messages = messages
 				return result, err
@@ -1174,6 +1186,10 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				result.Messages = messages
 				return result, err
 			}
+		}
+		if err := a.lockFits(budgetBytes); err != nil {
+			result.Messages = messages
+			return result, err
 		}
 		if a.OnResponse != nil {
 			a.OnResponse()
@@ -1580,7 +1596,11 @@ func (a *Agent) executeTool(ctx context.Context, call provider.ToolCall) (ToolRe
 		result.Execution = &execution
 		// A command the owner stopped is not a result: nothing is recorded.
 		if execution.Plan != "" && a.RecordExecution != nil && ctx.Err() == nil {
-			if err := a.RecordExecution(execution); err != nil {
+			record := execution
+			if record.Status != "passed" {
+				record.Said = result.Content
+			}
+			if err := a.RecordExecution(record); err != nil {
 				stopErr = errors.Join(stopErr, fmt.Errorf("record command evidence: %w", err))
 				toolErr = errors.Join(toolErr, stopErr)
 			}

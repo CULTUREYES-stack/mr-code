@@ -41,6 +41,12 @@ func (m *model) startWork(text string) tea.Cmd {
 	if text == "" {
 		text = agent.NotePrefix + "The owner asked for the work on the approved plan. Continue from the proof board."
 	}
+	plan := m.readSpec()
+	if runs, _ := m.evidenceFiles(plan.ID); len(runs) > 0 {
+		if words, err := os.ReadFile(m.progressPath(plan.ID)); err == nil {
+			m.addBlock("notice", "Where the work stands", string(words))
+		}
+	}
 	m.working, m.workStarted = true, time.Now()
 	m.busy = true
 	m.status = "Working · Esc stops"

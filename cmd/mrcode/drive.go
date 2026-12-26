@@ -36,6 +36,9 @@ func (m *model) prepareProjectFlow(work *agent.Agent, j *job, history []provider
 	}
 	if j != nil {
 		m.drivePlan(work, j.Spec)
+		if work.Lock = j.blueprint; !strings.Contains(work.Instructions, work.Lock) {
+			work.Instructions += "\n\nLocked blueprint\n" + work.Lock
+		}
 	}
 	return history, guard, nil
 }
@@ -83,6 +86,9 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		return board, err
 	}
 	heard := newOwnerHeard()
+	work.Part = func() string { return task.ID }
+	// Why the first task's last check failed, for a chat that did not see it.
+	failedTask, failedWhy, looked := "", "", false
 	work.Progress = func(ctx context.Context, messages []provider.Message) (string, bool, error) {
 		if !work.Drive {
 			return "", false, nil
@@ -117,6 +123,15 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if board.Pending {
 			report += fmt.Sprintf("\nCurrent task %s: %s\nScope: %s\nAllowed files: %s\nUpstream tasks: %s\nDownstream tasks: %s\nExact check: %s\n",
 				task.ID, task.Name, task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "), strings.Join(plan.Standing(task.ID), ", "), strings.Join(plan.Depending(task.ID), ", "), task.Check)
+			if !looked {
+				looked, failedTask = true, task.ID
+				if _, why := m.lastFailure(plan.ID, task); why != "" {
+					failedWhy = "Its last check did not pass. It said: " + why + "\n"
+				}
+			}
+			if task.ID == failedTask {
+				report += failedWhy
+			}
 			if reopened {
 				report += "This task passed before and broke. Its upstream and downstream tasks' files may be changed to mend it.\n"
 			}
@@ -716,6 +731,7 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 	if err := m.assessCheck(ctx, plan, t, &result, before, nil, first, by == "mrcode"); err != nil {
 		return false, "", err
 	}
+	run.Said = result.Content
 	if err := m.recordExecution(*run); err != nil {
 		return false, "", err
 	}

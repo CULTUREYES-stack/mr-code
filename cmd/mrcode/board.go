@@ -161,7 +161,11 @@ func (m *model) savePass(planID string, state passState) error {
 	if err != nil {
 		return err
 	}
-	return writeState(m.passPath(planID), data, false)
+	if err := writeState(m.passPath(planID), data, false); err != nil {
+		return err
+	}
+	m.noteProgress()
+	return nil
 }
 
 // evaluateSpec is the one evaluator. From the recorded checks it answers what
