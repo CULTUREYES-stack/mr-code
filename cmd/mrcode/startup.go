@@ -514,6 +514,13 @@ func run(args []string) error {
 			// with nothing at all from the provider it is tried again.
 			agent.Limits.SilenceMinutes = headlessSilence
 		}
+		// The provider's list, as an open window has it: what each model holds,
+		// costs and can do. A provider that does not answer changes nothing.
+		listing, listed := context.WithTimeout(ctx, 8*time.Second)
+		if models, err := m.client.Models(listing); err == nil {
+			m.useCatalog(models)
+		}
+		listed()
 		instructions, j, err := m.turnInstructions(ctx, nil, true)
 		if err != nil {
 			return err

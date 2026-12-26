@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -21,10 +22,12 @@ import (
 func thinking(size string, c capability) string {
 	has := func(level string) bool { return slices.Contains(c.says.Efforts, level) }
 	at := func(level string) int { return slices.Index(openai.AllEfforts, level) }
+	own := at(c.says.Thinks)
 	switch {
-	case size == largeChange && has("high") && at(c.says.Thinks) < at("high"):
+	case own < 0: // not listed, so more or less than it is not known
+	case size == largeChange && has("high") && own < at("high"):
 		return "high"
-	case size == smallChange && c.role != "Advisor" && has("low") && !c.struggles() && (c.says.Thinks == "" || at(c.says.Thinks) > at("low")):
+	case size == smallChange && c.role != "Advisor" && has("low") && !c.struggles() && own > at("low"):
 		return "low"
 	}
 	return ""
@@ -43,26 +46,38 @@ type atOnce struct {
 // ownersAtOnce is the setting alone.
 func ownersAtOnce() atOnce { return atOnce{most: max(1, parallelTasks)} }
 
-func tasksAtOnce(change changeSize, builder capability) atOnce {
+// tasksAtOnce is the rule's own; struggling names the builder that struggles.
+func tasksAtOnce(change changeSize, struggling string) atOnce {
 	most := ownersAtOnce()
-	if s := findSetting("parallel_tasks"); most.most < 2 || s == nil || *s.value != s.start {
+	if s := findSetting("parallel_tasks"); most.most < 2 || s == nil || chosen[s.key] || *s.value != s.start {
 		return most
 	}
 	switch {
 	case change.Lasting:
 		return atOnce{1, "this change cannot be undone"}
-	case builder.struggles():
-		return atOnce{1, "the " + builder.role + " lost steps or failed checks lately"}
+	case struggling != "":
+		return atOnce{1, struggling + " lost steps or failed checks lately"}
 	}
 	return most
 }
 
-// builder is who builds: the Coder, or Main when none is set.
+// builder is who a task is handed to: the Coder, or Main's model as one when
+// none is set.
 func (m *model) builder() capability {
-	if m.coderModel != "" {
-		return m.capabilityOf("Coder", m.coderModel)
+	return m.capabilityOf("Coder", cmp.Or(m.coderModel, m.modelName))
+}
+
+// besideNowMost is how many tasks may be built at once in the open plan.
+func (m *model) besideNowMost() atOnce { return m.mostFor(m.workedChange()) }
+
+func (m *model) mostFor(change changeSize) atOnce {
+	struggling := ""
+	if m.builder().struggles() {
+		struggling = "the Coder"
+	} else if m.coderModel == "" && m.capabilityOf("Main", m.modelName).seen.losesSteps() {
+		struggling = "Main" // who also builds
 	}
-	return m.capabilityOf("Main", m.modelName)
+	return tasksAtOnce(change, struggling)
 }
 
 func (m *model) planChangePath() string { return m.beginPath("change.json") }
@@ -121,6 +136,8 @@ func (m *model) allotted(change changeSize) []string {
 	}
 	var out []string
 	switch owner := openai.CurrentEffort(); {
+	case owner == openai.OwnEffort:
+		out = append(out, "Thinking: each model at its own level, as you set it.")
 	case owner != "":
 		out = append(out, "Thinking: "+owner+" for every model, as you set it.")
 	case len(levels) == 0:
@@ -132,7 +149,7 @@ func (m *model) allotted(change changeSize) []string {
 		}
 		out = append(out, line+", because "+why+".")
 	}
-	switch beside := tasksAtOnce(change, m.builder()); {
+	switch beside := m.mostFor(change); {
 	case beside.why != "":
 		out = append(out, "Tasks: one at a time, because "+beside.why+".")
 	case beside.most > 1:
@@ -140,8 +157,8 @@ func (m *model) allotted(change changeSize) []string {
 	default:
 		out = append(out, "Tasks: one at a time.")
 	}
-	if m.builder().struggles() {
-		out = append(out, "Steps: one small step at a time. The checks stay the same.")
+	for _, way := range m.teamWays() {
+		out = append(out, way.shown)
 	}
 	if unpriced := m.unpriced(team); len(unpriced) > 0 && (spendLimitChat > 0 || spendLimitPlan > 0) {
 		out = append(out, "No price is listed for "+strings.Join(unpriced, ", ")+": your spending limit counts it only if its provider reports the cost.")

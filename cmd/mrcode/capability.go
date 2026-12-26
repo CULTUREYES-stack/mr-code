@@ -495,23 +495,32 @@ func (m *model) teamRecord() string {
 // model, the checks and the requirements never change with it.
 func (m *model) teamMethod() string {
 	var lines []string
-	main := m.capabilityOf("Main", m.modelName)
-	if main.seen.losesSteps() {
-		lines = append(lines, "Some of your own steps were lost lately: send one whole tool call at a time.")
-	}
-	if m.coderModel != "" {
-		coder := m.capabilityOf("Coder", m.coderModel)
-		if coder.struggles() {
-			lines = append(lines, "The Coder lost steps or failed checks lately: hand over one small step at a time with the exact files and lines, and look at the result before the next.")
-		}
-		if coder.says.Context > 0 && main.says.Context > coder.says.Context {
-			lines = append(lines, "The Coder holds less than you do: give it only the files and lines it needs.")
-		}
+	for _, way := range m.teamWays() {
+		lines = append(lines, way.told)
 	}
 	if len(lines) == 0 {
 		return ""
 	}
 	return "\n\nWhat this team has shown\n- " + strings.Join(lines, "\n- ") + "\n- The requirements and the checks stay exactly the same."
+}
+
+// teamWay is one way the work is fitted to the team: what Main is told, and
+// the same for the owner's card.
+type teamWay struct{ told, shown string }
+
+func (m *model) teamWays() (ways []teamWay) {
+	main := m.capabilityOf("Main", m.modelName)
+	if main.seen.losesSteps() {
+		ways = append(ways, teamWay{"Some of your own steps were lost lately: send one whole tool call at a time.", "Main sends one tool call at a time: it lost steps lately."})
+	}
+	coder := m.builder()
+	if coder.struggles() {
+		ways = append(ways, teamWay{"The Coder lost steps or failed checks lately: hand over one small step at a time with the exact files and lines, and look at the result before the next.", "The Coder gets one small step at a time: it lost steps or failed checks lately. The checks stay the same."})
+	}
+	if coder.says.Context > 0 && main.says.Context > coder.says.Context {
+		ways = append(ways, teamWay{"The Coder holds less than you do: give it only the files and lines it needs.", "The Coder gets only the files and lines it needs: it holds less than Main."})
+	}
+	return ways
 }
 
 // coderMethod is the same for the Coder itself.

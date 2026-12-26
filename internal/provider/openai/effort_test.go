@@ -17,11 +17,16 @@ import (
 // nothing is sent when it is not set.
 func TestEffortIsSentInEachProvidersOwnWay(t *testing.T) {
 	defer SetEffort("")
-	for _, tc := range []struct{ effort, protocol, field string }{
-		{"high", "", "reasoning_effort"},
-		{"high", Responses, "reasoning"},
-		{"high", Messages, "output_config"},
-		{"", "", ""},
+	for _, tc := range []struct{ effort, rule, protocol, field, sent string }{
+		{"high", "", "", "reasoning_effort", "high"},
+		{"high", "low", Responses, "reasoning", "high"},
+		{"high", "low", Messages, "output_config", "high"},
+		{"", "low", "", "reasoning_effort", "low"},
+		{"", "low", Responses, "reasoning", "low"},
+		{"", "low", Messages, "output_config", "low"},
+		{"", "low", Converse, "outputConfig", "low"},
+		{OwnEffort, "low", "", "", ""},
+		{"", "", "", "", ""},
 	} {
 		SetEffort(tc.effort)
 		body := make(chan map[string]any, 1)
@@ -36,14 +41,17 @@ func TestEffortIsSentInEachProvidersOwnWay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if stream, err := client.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: "user", Content: "hi"}}}); err == nil {
+		if stream, err := client.Stream(context.Background(), provider.Request{Effort: tc.rule, Messages: []provider.Message{{Role: "user", Content: "hi"}}}); err == nil {
 			stream.Close()
 		}
 		got := <-body
 		server.Close()
-		for _, name := range []string{"reasoning_effort", "reasoning", "output_config"} {
+		for _, name := range []string{"reasoning_effort", "reasoning", "output_config", "outputConfig"} {
 			if _, sent := got[name]; sent != (name == tc.field) {
 				t.Fatalf("effort %q, protocol %q: %s sent=%v", tc.effort, tc.protocol, name, sent)
+			}
+			if name == tc.field && !strings.Contains(fmt.Sprint(got[name]), tc.sent) {
+				t.Fatalf("%+v: sent %v", tc, got[name])
 			}
 		}
 	}

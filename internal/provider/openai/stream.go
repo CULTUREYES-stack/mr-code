@@ -3,7 +3,6 @@ package openai
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,6 +55,21 @@ var effort atomic.Value
 
 // SetEffort sets the effort every request sends; empty sends none.
 func SetEffort(level string) { effort.Store(level) }
+
+// OwnEffort is the owner's word for: every model at its own level, always.
+const OwnEffort = "own"
+
+// effortFor is the level a request asks for: the owner's before any other.
+func effortFor(req provider.Request) string {
+	switch owner := CurrentEffort(); owner {
+	case "":
+		return req.Effort
+	case OwnEffort:
+		return ""
+	default:
+		return owner
+	}
+}
 
 // CurrentEffort is the effort requests send now.
 func CurrentEffort() string {
@@ -325,7 +339,7 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 		// Claude reuses what it already read only when asked to.
 		body["cache_control"] = map[string]string{"type": "ephemeral"}
 	}
-	if level := cmp.Or(CurrentEffort(), req.Effort); level != "" {
+	if level := effortFor(req); level != "" {
 		// Each kind of endpoint names it its own way.
 		switch {
 		case c.cfg.Protocol == Converse:

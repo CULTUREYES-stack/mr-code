@@ -868,6 +868,9 @@ func (m *model) handleSettings(parts []string) (*model, tea.Cmd) {
 		if err == nil {
 			err = setSetting(parts[1], value)
 		}
+		if err == nil && parts[2] == "default" {
+			delete(chosen, parts[1])
+		}
 		if err == nil {
 			err = saveSettings()
 		}

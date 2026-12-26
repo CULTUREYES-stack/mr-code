@@ -602,10 +602,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			l.release(m.streamQueue)
 			return agent.ToolResult{Content: laneWords(words) + "\nThe Coder " + l.id + " is still working. Answer them, or call wait_lane with \"" + l.id + "\" to wait for its report.", Owner: !strings.HasPrefix(words, agent.NotePrefix)}, nil
 		}))
-		if parallelTasks > 1 {
+		if most := m.besideNowMost().most; most > 1 {
 			// The batch is one lane: Main stays free while the Coders build,
 			// and the owner's words reach Main while they work.
-			together := orchestraTool("delegate_tasks", fmt.Sprintf("Only while the plan's work runs: hand over up to %d open tasks at once, starting with the current task, when none needs another and none shares files with another. Each gets its own Coder; they build at the same time. When all have reported, Mr. Code runs each task's exact check, one after another, in plan order. Leave model_id blank: the owner's Coder builds them (Main when none is set). Tell each Coder which tasks build beside it and their files, so it changes only its own.", max(2, parallelTasks)), []string{"handoffs", "model_id"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			together := orchestraTool("delegate_tasks", fmt.Sprintf("Only while the plan's work runs: hand over up to %d open tasks at once, starting with the current task, when none needs another and none shares files with another. Each gets its own Coder; they build at the same time. When all have reported, Mr. Code runs each task's exact check, one after another, in plan order. Leave model_id blank: the owner's Coder builds them (Main when none is set). Tell each Coder which tasks build beside it and their files, so it changes only its own.", most), []string{"handoffs", "model_id"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 				var args struct {
 					Handoffs []struct {
 						ID           string `json:"task_id"`
@@ -638,7 +638,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if !work.Drive || !board.Pending {
 					return agent.ToolResult{Content: "Hand off tasks only while the plan's work runs.", IsError: true}, nil
 				}
-				if why := sideBySide(plan, board, ids, tasksAtOnce(m.workedChange(), m.builder())); why != "" {
+				if why := sideBySide(plan, board, ids, m.besideNowMost()); why != "" {
 					return agent.ToolResult{Content: "These tasks cannot be built at once: " + why + ". Hand over the current task " + board.NextID + " with delegate_task, or a set that fits.", IsError: true}, nil
 				}
 				coderID, err := coderFor(ctx, args.ModelID)

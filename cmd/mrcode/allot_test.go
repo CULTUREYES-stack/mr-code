@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,6 +55,7 @@ func TestTheLevelSentFollowsTheChangeAndTheOwnerWins(t *testing.T) {
 		"small, weak":       {change: small, weak: true, want: map[string]string{"main": "low", "coder": "", "advisor": ""}},
 		"not judged":        {want: map[string]string{"main": "", "coder": "", "advisor": ""}},
 		"small, owner":      {change: small, owner: "high", want: map[string]string{"main": "high", "coder": "high", "advisor": "high"}},
+		"shared, own level": {change: shared, owner: "own", want: map[string]string{"main": "", "coder": "", "advisor": ""}},
 		"shared, low":       {change: shared, owner: "low", want: map[string]string{"main": "low", "coder": "low", "advisor": "low"}},
 		"shared, at medium": {change: shared, owner: "medium", want: map[string]string{"main": "medium", "coder": "medium", "advisor": "medium"}},
 	} {
@@ -61,7 +66,7 @@ func TestTheLevelSentFollowsTheChangeAndTheOwnerWins(t *testing.T) {
 		m.modelCatalog = []openai.Model{
 			{ID: "main", Reasoning: levelsOf([]string{"low", "medium", "high"}, "medium")},
 			{ID: "coder", Reasoning: levelsOf([]string{"low", "high", "max"}, "max")},
-			{ID: "advisor", Reasoning: levelsOf([]string{"low", "high"}, "")},
+			{ID: "advisor", Reasoning: levelsOf([]string{"low", "high"}, "low")},
 		}
 		if tc.weak {
 			m.seen.change("Coder", m.baseURL, "coder", func(r *modelRecord) { r.Answers, r.Steps, r.Handoffs = 9, "xxxxx", "xx" })
@@ -118,7 +123,7 @@ func TestTheLevelSentFollowsTheChangeAndTheOwnerWins(t *testing.T) {
 			t.Fatal(err)
 		}
 		stream.Close()
-		if got := sent["summary"]; len(got) != 1 || got[0] != tc.owner {
+		if got := sent["summary"]; len(got) != 1 || got[0] != strings.TrimPrefix(tc.owner, "own") {
 			t.Errorf("%s: a summary was asked for %q", name, got)
 		}
 	}
@@ -129,7 +134,7 @@ func TestTheLevelSentFollowsTheChangeAndTheOwnerWins(t *testing.T) {
 func TestAStudyIsNeverThoughtAboutLess(t *testing.T) {
 	m, _ := workerModel(t, workerBlueprint)
 	m.seen, m.modelName = ownRecords(t), "main"
-	m.modelCatalog = []openai.Model{{ID: "main", Reasoning: levelsOf([]string{"low", "high"}, "low")}, {ID: "plain", Supports: []string{"tools"}}}
+	m.modelCatalog = []openai.Model{{ID: "main", Reasoning: levelsOf([]string{"low", "high"}, "low")}, {ID: "plain", Supports: []string{"tools"}}, {ID: "unsaid", Reasoning: levelsOf([]string{"low", "high", "max"}, "")}}
 	level := m.effortOf("Main", "main", false)
 	for size, want := range map[string]string{smallChange: "", newWork: "", largeChange: "high"} {
 		if err := m.keepJudged(changeSize{Size: size}); err != nil {
@@ -138,8 +143,14 @@ func TestAStudyIsNeverThoughtAboutLess(t *testing.T) {
 		if got := level(); got != want {
 			t.Errorf("%s: %q", size, got)
 		}
-		if got := m.effortOf("Main", "plain", false)(); got != "" {
-			t.Errorf("%s: a model with no levels was asked for %q", size, got)
+		for _, id := range []string{"plain", "unsaid"} {
+			if got := m.effortOf("Main", id, false)() + thinking(size, m.capabilityOf("Main", id)); got != "" {
+				t.Errorf("%s: a model whose own level is not known was asked for %q", size, got)
+			}
+		}
+		card := specCard{Kind: "study", Size: size, SizeFacts: "Facts."}
+		if view := strings.Join(m.sizeLines(card, 200), "\n"); !strings.Contains(view, "How it is worked on") || strings.Contains(view, "main at high") != (size == largeChange) {
+			t.Errorf("the study card: %s", view)
 		}
 	}
 }
@@ -187,32 +198,48 @@ func TestTheAllotmentIsShownAndKeptWithThePlan(t *testing.T) {
 // task at a time; the owner's own number stands.
 func TestTasksAtOnceFollowTheChangeAndTheOwner(t *testing.T) {
 	defer func(n int) { parallelTasks = n }(parallelTasks)
-	weak := capability{role: "Coder", seen: modelRecord{Steps: "xxxxx"}}
+	ownSettings(t)
+	defer delete(chosen, "parallel_tasks")
+	delete(chosen, "parallel_tasks")
+	weak := "the Coder"
 	for _, tc := range []struct {
 		set    int
 		change changeSize
-		who    capability
+		who    string
 		want   int
 	}{
-		{3, changeSize{Size: smallChange}, capability{}, 3},
-		{3, changeSize{Lasting: true}, capability{}, 1},
+		{3, changeSize{Size: smallChange}, "", 3},
+		{3, changeSize{Lasting: true}, "", 1},
 		{3, changeSize{}, weak, 1},
 		{5, changeSize{Lasting: true}, weak, 5},
-		{0, changeSize{}, capability{}, 1},
+		{0, changeSize{}, "", 1},
 	} {
 		parallelTasks = tc.set
 		if got := tasksAtOnce(tc.change, tc.who); got.most != tc.want || (got.why != "") != (tc.want == 1 && tc.set > 1) {
 			t.Errorf("%+v: %+v", tc, got)
 		}
 	}
-	parallelTasks = 3
+	// The standard number is the owner's too once they chose it.
+	if err := setSetting("parallel_tasks", 3); err != nil {
+		t.Fatal(err)
+	}
+	if got := tasksAtOnce(changeSize{Lasting: true}, weak); got.most != 3 {
+		t.Errorf("the owner's own 3: %+v", got)
+	}
+	if err := saveSettings(); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := os.ReadFile(settingsPath()); !strings.Contains(string(kept), `"parallel_tasks": 3`) {
+		t.Errorf("the choice is not kept: %s", kept)
+	}
+	delete(chosen, "parallel_tasks")
 	m, _ := workerModel(t, "- [ ] **1** a\n      needs —\n      touches a.txt\n      scope: x\n      check: true\n- [ ] **2** b\n      needs —\n      touches b.txt\n      scope: x\n      check: true\n")
 	plan := m.readSpec()
 	board, err := m.evaluateSpec(context.Background(), plan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lasting := tasksAtOnce(changeSize{Lasting: true}, capability{})
+	lasting := tasksAtOnce(changeSize{Lasting: true}, "")
 	if got := besideNow(plan, board, ownersAtOnce()); !slices.Equal(got, []string{"2"}) || besideNow(plan, board, lasting) != nil {
 		t.Fatalf("%v", got)
 	}
@@ -313,5 +340,88 @@ func TestAnUnchangedChangeKeepsTheInstructions(t *testing.T) {
 			at++
 		}
 		t.Fatalf("%d requests, apart at %q and %q", len(asked), asked[0][max(0, at-200):min(len(asked[0]), at+200)], asked[1][max(0, at-200):min(len(asked[1]), at+200)])
+	}
+}
+
+// What the card says of the team is what Main is told, line for line, also
+// when Main's own model builds.
+func TestTheCardSaysWhatMainIsTold(t *testing.T) {
+	for _, coder := range []string{"coder", ""} {
+		m, _ := workerModel(t, workerBlueprint)
+		m.seen, m.modelName, m.coderModel = ownRecords(t), "main", coder
+		m.modelCatalog = []openai.Model{{ID: "main", ContextLength: 9000}, {ID: "coder", ContextLength: 900}}
+		m.seen.change("Coder", m.baseURL, m.builder().id, func(r *modelRecord) { r.Answers, r.Steps = 9, "xxxxx" })
+		card, told := strings.Join(m.allotted(changeSize{Size: newWork}), "\n"), m.teamMethod()
+		if !strings.Contains(card, "one small step at a time") || !strings.Contains(told, "one small step at a time") || !strings.Contains(card, "one at a time, because the Coder lost steps") || m.besideNowMost().most != 1 {
+			t.Errorf("coder %q: card %s\ntold %s", coder, card, told)
+		}
+		if smaller := coder != ""; strings.Contains(card, "only the files and lines") != smaller || strings.Contains(told, "only the files and lines") != smaller {
+			t.Errorf("coder %q: card %s\ntold %s", coder, card, told)
+		}
+	}
+}
+
+// The whole way with the real program: the plan it proposes, the owner's
+// approval, and the level then sent, taken from the list the provider gives.
+func TestAnUnwatchedRunFollowsTheApprovedChange(t *testing.T) {
+	for _, tc := range []struct{ file, owner, want string }{{"a.txt", "", "low"}, {"a.txt", "medium", "medium"}, {"b.txt", "", ""}} {
+		ownSettings(t)
+		m, root := projectWithPlan(t, "")
+		writeFiles(t, root, "a.txt")
+		if tc.owner != "" {
+			m.setEffort(tc.owner)
+			openai.SetEffort("")
+		}
+		var mu sync.Mutex
+		var work []string
+		replies := localModel(t, func(_ int, body string) []frame {
+			var asked struct {
+				Effort string `json:"reasoning_effort"`
+			}
+			_ = json.Unmarshal([]byte(body), &asked)
+			switch {
+			case strings.Contains(body, "Current task 1"):
+				mu.Lock()
+				work = append(work, asked.Effort)
+				mu.Unlock()
+				return saysText("NEEDS_OWNER: which line?")
+			case strings.Contains(body, "Build the plan now"):
+				return callsTool("w", "start_work", frame{})
+			case strings.Contains(body, "Plan saved with"):
+				return saysText("It waits for you.")
+			case strings.Contains(body, "no project kind is recorded yet") && !strings.Contains(body, "Project kind recorded"):
+				return callsTool("k", "set_project_kind", frame{"kind": "data", "why": "one text file"})
+			}
+			return callsTool("p", "propose_plan", frame{"plan": fullPlan("- [ ] **1** Edit it\n  serves: R1\n  needs: —\n  touches: " + tc.file + "\n  scope: one file\n  check: git grep --no-index -q corrected " + tc.file + "\n"), "straight": "a small change", "unknown": "none", "can_undo": true, "undo": "take it back"})
+		})
+		target, err := url.Parse(replies)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pass := httputil.NewSingleHostReverseProxy(target)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				_, _ = w.Write([]byte(`{"data":[{"id":"local","reasoning":{"supported_efforts":["low","medium","high"],"default_effort":"high"}}]}`))
+				return
+			}
+			pass.ServeHTTP(w, r)
+		}))
+		defer server.Close()
+		out := runProgram(t, root, server.URL+target.Path, nil, "run", "--trusted", "change it")
+		drafts, _ := filepath.Glob(filepath.Join(m.stateDir, "session-*.draft.md"))
+		if out.code != 4 || len(drafts) != 1 {
+			t.Fatalf("no plan was proposed: %+v", out)
+		}
+		plan, _ := os.ReadFile(drafts[0])
+		m.messages = []provider.Message{{Role: "user", Content: "Make it."}, {Role: "assistant", Content: "Here is the plan."}}
+		if err := m.approveSpec(plan); err != nil {
+			t.Fatal(err)
+		}
+		out = runProgram(t, root, server.URL+target.Path, nil, "run", "--trusted", "Build the plan now")
+		mu.Lock()
+		if len(work) == 0 || slices.ContainsFunc(work, func(level string) bool { return level != tc.want }) {
+			t.Errorf("%+v: the work was asked for %q: %+v", tc, work, out)
+		}
+		mu.Unlock()
 	}
 }

@@ -186,7 +186,7 @@ func (m *model) keepInit() {
 }
 
 // effortLevels are every level a provider names; each model takes some.
-var effortLevels = openai.AllEfforts
+var effortLevels = append(slices.Clone(openai.AllEfforts), openai.OwnEffort)
 
 // loadEffort sets this project's effort, or the models' own when it has none.
 func (m *model) loadEffort() {
@@ -208,8 +208,10 @@ func (m *model) setEffort(level string) string {
 		now := openai.CurrentEffort()
 		if now == "" {
 			now = "not set, so it follows the change"
+		} else if now == openai.OwnEffort {
+			now = "each model's own, always"
 		}
-		return "Effort in this project: " + now + ".\n/effort low, medium or high sets it for this project; /effort default lets it follow the change again."
+		return "Effort in this project: " + now + ".\n/effort low, medium or high sets it for this project; /effort own keeps each model at its own level; /effort default lets it follow the change again."
 	case level == "default":
 		openai.SetEffort("")
 		if path != "" {
@@ -226,6 +228,9 @@ func (m *model) setEffort(level string) string {
 			return "Not saved: " + err.Error()
 		}
 		openai.SetEffort(level)
+		if level == openai.OwnEffort {
+			return "Effort: each model at its own level in this project, whatever the change."
+		}
 		return "Effort: " + level + " in this project, from the next message on. A model that does not take it may refuse the request: then /effort default."
 	}
 	return "Choose " + strings.Join(effortLevels, ", ") + " or default."
@@ -395,24 +400,27 @@ func (m *model) effortMenu(entry openai.Model) tea.Cmd {
 	}
 	now := openai.CurrentEffort()
 	if len(levels) == 0 {
-		if now != "" {
+		if now != "" && now != openai.OwnEffort {
 			m.addBlock("notice", "Effort", entry.ID+" offers no choice of effort. "+m.setEffort("default"))
 		}
 		return nil
 	}
-	if now != "" && !slices.Contains(levels, now) {
+	if now != "" && now != openai.OwnEffort && !slices.Contains(levels, now) {
 		m.addBlock("notice", "Effort", entry.ID+" does not take "+now+". "+m.setEffort("default"))
 		now = ""
 	}
 	if m.stateDir == "" || m.launch {
 		return nil
 	}
-	own := "follows the change, else the model's own"
+	own := "the model's own, always"
 	if entry.Reasoning != nil && entry.Reasoning.Default != "" {
 		own += ": " + entry.Reasoning.Default
 	}
-	items := []menuItem{{label: fmt.Sprintf("%-7s", "default"), detail: own, current: now == "", pick: func(m *model) tea.Cmd {
+	items := []menuItem{{label: fmt.Sprintf("%-7s", "default"), detail: "follows the change, else the model's own", current: now == "", pick: func(m *model) tea.Cmd {
 		m.addBlock("notice", "Effort", m.setEffort("default"))
+		return nil
+	}}, {label: fmt.Sprintf("%-7s", openai.OwnEffort), detail: own, current: now == openai.OwnEffort, pick: func(m *model) tea.Cmd {
+		m.addBlock("notice", "Effort", m.setEffort(openai.OwnEffort))
 		return nil
 	}}}
 	for _, level := range levels {

@@ -43,6 +43,9 @@ type setting struct {
 	zero string
 }
 
+// chosen names the settings the owner gave a value, also the standard one.
+var chosen = map[string]bool{}
+
 var settings = func() []setting {
 	list := []setting{
 		{"tries_per_task", "times a task's check may fail before the work moves on to the other tasks; the final proof opens it again", &maxTries, 0, "never set aside"},
@@ -140,7 +143,7 @@ func setSetting(key string, value int) error {
 	case value < 0 || value == 0 && s.zero == "":
 		return fmt.Errorf("%s must be 1 or more", key)
 	}
-	*s.value = value
+	*s.value, chosen[key] = value, true
 	return nil
 }
 
@@ -157,7 +160,7 @@ func saveSettings() error {
 		}
 	}
 	for _, s := range settings {
-		if *s.value != s.start {
+		if chosen[s.key] || *s.value != s.start {
 			changed[s.key] = *s.value
 		}
 	}

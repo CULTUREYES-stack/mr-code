@@ -136,7 +136,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if reopened {
 				report += "This task passed before and broke. Its upstream and downstream tasks' files may be changed to mend it.\n"
 			}
-			if beside := besideNow(plan, board, tasksAtOnce(m.workedChange(), m.builder())); len(beside) > 0 {
+			if beside := besideNow(plan, board, m.besideNowMost()); len(beside) > 0 {
 				report += "Can be built beside it now, each by its own Coder (delegate_tasks): " + strings.Join(beside, ", ") + "\n"
 			}
 			if still, err := stillOutside(ctx, nil); err != nil {
