@@ -318,3 +318,21 @@ func TestATestThatRanStaysWhereItIs(t *testing.T) {
 		t.Fatalf("%q after %d replies, %+v\n%s", why, p.i, m.readTries(m.readSpec().ID), all)
 	}
 }
+
+// An advisor's test may be what Main tried for a requirement: it runs as
+// theirs. Main may not send it again.
+func TestAnAdvisorsTestMayBeWhatMainTried(t *testing.T) {
+	m, _, replies := advisedWork(t, "TEST: git grep --no-index -q marhaba a.txt")
+	workToTheEnd(t, m, append(replies, says("Done."), says("Done."), says("Done."))...)
+	plan, now := m.readSpec(), m.project.Workspace(context.Background())
+	const command = "git grep --no-index -q corr a.txt"
+	if err := m.recordTry(plan.ID, breakTry{What: "x", For: "R1", Command: command, Workspace: now, Held: true}); err != nil {
+		t.Fatal(err)
+	}
+	if against, refused := m.triedFor(plan, "A1", command, now); against != "A1" || refused != "" {
+		t.Errorf("%q, %q", against, refused)
+	}
+	if _, refused := m.triedFor(plan, "", command, now); refused == "" {
+		t.Error("Main may repeat a try")
+	}
+}
