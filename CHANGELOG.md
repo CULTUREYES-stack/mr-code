@@ -2,7 +2,7 @@
 
 Every version of Mr. Code, newest first. Earlier versions are on the [releases page](https://github.com/CULTUREYES-stack/mr-code/releases).
 
-## Next version
+## 1.6.0
 
 **New**
 - Talk while he works. The main model stays free while the Coder, the advisors, commands and checks run.
@@ -35,4 +35,5 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 
 **To know**
 - He can keep a rule for all your projects from a normal talk. It asks first, except at Trusted.
+- An advisor's test of the finished work can change a file of your project. He names the file and stops until it is back, and `/undo` brings it back too.
 - Every request tells your provider it comes from Mr. Code. Nothing about you or your project is added.
