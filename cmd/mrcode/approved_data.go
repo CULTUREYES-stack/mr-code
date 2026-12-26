@@ -45,6 +45,8 @@ type approvedData struct {
 	Files map[string]tools.Input
 	// NoCopy says why no copy is kept, when none is.
 	NoCopy string
+	// Places is where each name really was, so nothing is put back elsewhere.
+	Places map[string]string
 }
 
 // dataCopies holds the copies by the sum of their content, for the plan that
@@ -55,7 +57,7 @@ func (m *model) dataCopies() string { return filepath.Join(m.stateDir, "data-cop
 func (m *model) dataAside() string { return filepath.Join(m.stateDir, "data-set-aside") }
 
 func (m *model) copyData(ctx context.Context, kept *approvedData) {
-	kept.NoCopy = ""
+	kept.NoCopy, kept.Places = "", m.project.InputPlaces(kept.Names)
 	if dataCopyMB <= 0 {
 		kept.NoCopy = "data_copy_mb in /settings is 0"
 	} else if err := m.project.KeepInputs(ctx, m.dataCopies(), kept.Files, int64(dataCopyMB)<<20); err != nil {
@@ -297,14 +299,14 @@ func (m *model) dataHeld(ctx context.Context, plan spec.Spec, whole bool) error 
 		}
 		ok, err := m.project.ApproveCommand(ctx, changedDataAction, detail)
 		if err == nil && ok {
-			m.say("Taken as the approved data from now on: " + someOf(changes))
 			approved.Files, approved.At = now, time.Now().UTC().Format(time.RFC3339)
 			m.copyData(ctx, &approved)
+			m.say("Taken as the approved data from now on: " + someOf(changes) + "." + approved.copied())
 			err := keepData(path, approved)
 			m.dropDataCopies()
 			return err
 		}
-		if err == nil && ctx.Err() == nil && !m.headless && approved.NoCopy == "" {
+		if err == nil && ctx.Err() == nil && !m.headless && m.canPutBack(approved) {
 			aside := filepath.Join(m.dataAside(), time.Now().UTC().Format("20060102T150405.000"))
 			if ok, err = m.project.ApproveCommand(ctx, putDataBackAction, detail+"\nWhat is there now is kept in "+aside); err == nil && ok {
 				return m.putDataBack(ctx, path, aside, approved, now)
@@ -313,6 +315,22 @@ func (m *model) dataHeld(ctx context.Context, plan spec.Spec, whole bool) error 
 		m.dataNo = detail
 	}
 	return fmt.Errorf("%w, and nothing more was run: %s. Put it back as it was, or go on with /work and say yes to it as it is now", errDataChanged, someOf(changes))
+}
+
+// canPutBack is true when every copy is there and each name still leads to the
+// place it did when the data was approved.
+func (m *model) canPutBack(approved approvedData) bool {
+	for name, place := range m.project.InputPlaces(approved.Names) {
+		if approved.Places[name] != place {
+			return false
+		}
+	}
+	for _, file := range approved.Files {
+		if _, err := os.Stat(filepath.Join(m.dataCopies(), file.Sum)); err != nil {
+			return false
+		}
+	}
+	return approved.NoCopy == ""
 }
 
 func (m *model) putDataBack(ctx context.Context, path, aside string, approved approvedData, now map[string]tools.Input) error {

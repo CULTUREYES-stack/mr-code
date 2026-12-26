@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -24,16 +25,8 @@ type Input struct {
 func (p *Project) Inputs(ctx context.Context, names []string, known map[string]Input) (map[string]Input, error) {
 	found := map[string]Input{}
 	for _, name := range names {
-		name = strings.TrimSuffix(filepath.ToSlash(filepath.Clean(filepath.FromSlash(name))), "/")
-		start := name
-		if at := strings.IndexAny(name, "*?["); at >= 0 {
-			start = name[:strings.LastIndex(name[:at], "/")+1]
-		}
-		full := filepath.FromSlash(start)
-		if !filepath.IsAbs(full) {
-			full = filepath.Join(p.Root, full)
-		}
-		real, err := filepath.EvalSymlinks(full)
+		name, start := inputStart(name)
+		real, err := filepath.EvalSymlinks(p.inputPath(start))
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -55,7 +48,7 @@ func (p *Project) Inputs(ctx context.Context, names []string, known map[string]I
 				}
 				return nil
 			}
-			if start != name && !globPath(name, shown) {
+			if start != name && !globPath(name, shown) || rel != "." && slices.Contains(browserFiles, d.Name()) {
 				return nil
 			}
 			info, err := os.Stat(path)
@@ -85,6 +78,31 @@ func (p *Project) Inputs(ctx context.Context, names []string, known map[string]I
 		}
 	}
 	return found, nil
+}
+
+// browserFiles are written into a folder only because someone looked at it.
+var browserFiles = []string{".DS_Store", "Thumbs.db", "desktop.ini"}
+
+// inputStart cleans a name and gives the folder or file its reading starts at.
+func inputStart(name string) (clean, start string) {
+	clean = strings.TrimSuffix(filepath.ToSlash(filepath.Clean(filepath.FromSlash(name))), "/")
+	if at := strings.IndexAny(clean, "*?["); at >= 0 {
+		return clean, clean[:strings.LastIndex(clean[:at], "/")+1]
+	}
+	return clean, clean
+}
+
+// InputPlaces is where each name really is, every link followed; one that is
+// not there is left out.
+func (p *Project) InputPlaces(names []string) map[string]string {
+	places := map[string]string{}
+	for _, name := range names {
+		_, start := inputStart(name)
+		if real, err := filepath.EvalSymlinks(p.inputPath(start)); err == nil {
+			places[name] = real
+		}
+	}
+	return places
 }
 
 func contentSum(ctx context.Context, path string) (string, error) {

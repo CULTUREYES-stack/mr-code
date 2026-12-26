@@ -234,7 +234,37 @@ func TestApprovedDataIsPutBack(t *testing.T) {
 			t.Fatalf("unwatched %v: it was put back: %q", m.headless, got)
 		}
 	}
+	// Nor is it offered without every copy, or when the folder is another one.
+	refused := func(why string) {
+		t.Helper()
+		asked, m.dataNo = nil, ""
+		if err := m.dataHeld(t.Context(), plan, false); !errors.Is(err, errDataChanged) || !slices.Equal(asked, []string{changedDataAction}) {
+			t.Fatalf("%s: %v, asked %q", why, err, asked)
+		}
+	}
+	if err := os.Rename(m.dataCopies(), m.dataCopies()+"-gone"); err != nil {
+		t.Fatal(err)
+	}
+	refused("no copies")
+	if err := os.Rename(m.dataCopies()+"-gone", m.dataCopies()); err != nil {
+		t.Fatal(err)
+	}
+	rows, moved := filepath.Join(root, "rows"), filepath.Join(root, "moved")
+	if err := os.Rename(rows, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, rows); err == nil {
+		refused("another folder")
+		if err := os.Remove(rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(moved, rows); err != nil {
+		t.Fatal(err)
+	}
 	// A yes to the data as it is now makes that the copy.
+	var said []string
+	m.notify = func(text string) { said = append(said, text) }
 	m.project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
 	m.dataNo = ""
 	if err := m.dataHeld(t.Context(), plan, false); err != nil {
@@ -245,6 +275,9 @@ func TestApprovedDataIsPutBack(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(m.dataCopies(), file.Sum)); err != nil {
 			t.Errorf("%s has no copy: %v", name, err)
 		}
+	}
+	if got := strings.Join(said, "\n"); !strings.Contains(got, "it is new. A copy is kept") {
+		t.Errorf("the yes does not say whether a copy is kept: %q", got)
 	}
 	if copies() != 3 {
 		t.Errorf("%d copies of three contents", copies())
@@ -275,7 +308,9 @@ func TestTheTeamLeavesApprovedDataAlone(t *testing.T) {
 	if err := m.approveSpec([]byte(dataPlan("rows/"))); err != nil {
 		t.Fatal(err)
 	}
-	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) { return action != changedDataAction && action != putDataBackAction, nil }
+	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) {
+		return action != changedDataAction && action != putDataBackAction, nil
+	}
 	registry, err := agent.NewToolRegistry(m.workToolset()...)
 	if err != nil {
 		t.Fatal(err)
@@ -366,7 +401,9 @@ func TestTheStartAndTheEndReadTheDataAgain(t *testing.T) {
 	if err := keepData(m.approvedDataPath(plan.ID), kept); err != nil {
 		t.Fatal(err)
 	}
-	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) { return action != changedDataAction && action != putDataBackAction, nil }
+	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) {
+		return action != changedDataAction && action != putDataBackAction, nil
+	}
 	if err := m.dataHeld(t.Context(), plan, false); err != nil {
 		t.Fatalf("the quick look: %v", err)
 	}

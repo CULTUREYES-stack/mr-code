@@ -24,42 +24,61 @@ func (p *Project) KeepInputs(ctx context.Context, dir string, files map[string]I
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	var taken int64
+	// What the disk can share comes first; the rest is added up before any of
+	// it is copied.
+	var whole []string
+	var size int64
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		file := files[name]
-		kept := filepath.Join(dir, file.Sum)
-		if _, err := os.Stat(kept); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, files[name].Sum)); err == nil {
 			continue
 		}
-		from, err := filepath.EvalSymlinks(p.inputPath(name))
+		shared, err := p.keepInput(ctx, dir, name, files[name], shareFile)
 		if err != nil {
 			return err
 		}
-		part := kept + "." + rand.Text()
-		if shareFile(from, part) != nil {
-			if taken += file.Size; taken > most {
-				return fmt.Errorf("this disk cannot share it, and a full copy takes more than %d MB (data_copy_mb in /settings)", most>>20)
-			}
-			if err := copyWhole(ctx, from, part); err != nil {
-				return err
-			}
+		if !shared {
+			whole, size = append(whole, name), size+files[name].Size
 		}
-		err = os.Chmod(part, 0o600)
-		if err == nil {
-			var sum string
-			if sum, err = contentSum(ctx, part); err == nil && sum != file.Sum {
-				err = errors.New(name + " changed while it was being copied")
-			}
-		}
-		if err == nil {
-			err = os.Rename(part, kept)
-		}
-		if err != nil {
-			_ = os.Remove(part)
-			return err
+	}
+	if size > most {
+		return fmt.Errorf("this disk cannot share it, and a full copy takes more than %d MB (data_copy_mb in /settings)", most>>20)
+	}
+	for _, name := range whole {
+		var failed error
+		if _, err := p.keepInput(ctx, dir, name, files[name], func(from, to string) error {
+			failed = copyWhole(ctx, from, to)
+			return failed
+		}); err != nil || failed != nil {
+			return errors.Join(err, failed)
 		}
 	}
 	return nil
+}
+
+// keepInput keeps one file, made is false when copy could not make it.
+func (p *Project) keepInput(ctx context.Context, dir, name string, file Input, copy func(from, to string) error) (made bool, err error) {
+	from, err := filepath.EvalSymlinks(p.inputPath(name))
+	if err != nil {
+		return false, err
+	}
+	part := filepath.Join(dir, file.Sum+"."+rand.Text())
+	if copy(from, part) != nil {
+		return false, nil
+	}
+	err = os.Chmod(part, 0o600)
+	if err == nil {
+		var sum string
+		if sum, err = contentSum(ctx, part); err == nil && sum != file.Sum {
+			err = errors.New(name + " changed while it was being copied")
+		}
+	}
+	if err == nil {
+		err = os.Rename(part, filepath.Join(dir, file.Sum))
+	}
+	if err != nil {
+		_ = os.Remove(part)
+	}
+	return err == nil, err
 }
 
 // PutBackInputs makes the data on disk, now, what it was, from the copies in

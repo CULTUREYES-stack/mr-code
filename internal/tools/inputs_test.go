@@ -41,7 +41,11 @@ func TestInputsNoticeEveryChange(t *testing.T) {
 			t.Errorf("a linked folder is left out in silence: %v %v", got, err)
 		}
 	}
+	put(filepath.Join(root, "rows", ".DS_Store"), "looked at")
 	was, err := p.Inputs(context.Background(), []string{"rows"}, nil)
+	if _, there := was["rows/.DS_Store"]; there {
+		t.Error("looking at the data changes it")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

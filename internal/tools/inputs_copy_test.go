@@ -39,6 +39,9 @@ func TestApprovedDataComesBackFromItsCopy(t *testing.T) {
 			if err := p.KeepInputs(ctx, dir, was, 6); err == nil || !strings.Contains(err.Error(), "data_copy_mb") {
 				t.Fatalf("more was copied than allowed: %v", err)
 			}
+			if left, _ := os.ReadDir(dir); len(left) != 0 {
+				t.Fatalf("%d files were copied for nothing", len(left))
+			}
 		}
 		if err := p.KeepInputs(ctx, dir, was, 1<<20); err != nil {
 			t.Fatal(err)
