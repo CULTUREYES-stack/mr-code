@@ -29,6 +29,7 @@ type bgLane struct {
 	cancel  context.CancelFunc
 	mu      sync.Mutex
 	paused  bool
+	resting bool // paused, and its last step has ended
 	stopped bool
 	done    bool
 	result  agent.ToolResult
@@ -191,6 +192,7 @@ func (l *bgLane) held(ctx context.Context) bool {
 	for {
 		l.mu.Lock()
 		paused := l.paused
+		l.resting = paused
 		l.mu.Unlock()
 		if !paused {
 			return false
@@ -406,7 +408,7 @@ func (l *bgLane) pause() {
 
 func (l *bgLane) resume() {
 	l.mu.Lock()
-	l.paused = false
+	l.paused, l.resting = false, false
 	l.mu.Unlock()
 }
 
@@ -462,8 +464,7 @@ func markedForCheck(ctx context.Context) bool {
 	return tools.IsProofCommand(ctx) || tools.IsPlanCheck(ctx)
 }
 
-// coderLaneActive says whether a Coder is working in a lane now. A long
-// command or an advisor lane does not block a handoff.
+// coderLaneActive says whether a Coder is working in a lane now.
 func (m *model) coderLaneActive() bool {
 	for _, l := range m.lanesActive() {
 		if l.label == "Coder" {
@@ -471,6 +472,34 @@ func (m *model) coderLaneActive() bool {
 		}
 	}
 	return false
+}
+
+// oneWriter keeps Main off the files while a Coder changes them, until that
+// Coder rests, stops or is done. A check's own command and the owner's go on.
+func (m *model) oneWriter(ctx context.Context, call provider.ToolCall) error {
+	if !changeTools[call.Name] || strings.HasPrefix(call.Name, "delegate_task") || tools.IsOwnerCommand(ctx) || markedForCheck(ctx) {
+		return nil
+	}
+	for _, l := range m.lanesActive() {
+		l.mu.Lock()
+		working := l.label == "Coder" && !l.resting
+		l.mu.Unlock()
+		if working {
+			return fmt.Errorf("the Coder is changing the project's files (%s, task %s), so nothing was run: only one side changes them at a time. Read with your other tools meanwhile, wait for its report with wait_lane, or pause_lane first; a pause counts once its current step has ended", l.id, l.task)
+		}
+	}
+	return nil
+}
+
+// commandBusy says which command of Main's still runs: a Coder starts, or goes
+// on, only after it.
+func (m *model) commandBusy() string {
+	for _, l := range m.lanesActive() {
+		if l.label == "Command" {
+			return "Your command " + l.id + " is still running and may change files. Wait for it with wait_lane, or stop it with stop_lane, first."
+		}
+	}
+	return ""
 }
 
 // registry0 finds a tool by name in a list.

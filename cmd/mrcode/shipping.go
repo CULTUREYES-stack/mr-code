@@ -136,7 +136,7 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 		return []string{notDelivered + why}, nil
 	}
 	if b.UsedBy != "" {
-		text := "Used the way who gets it would, with only what ships there: `" + b.UsedBy + "` works."
+		text := "With only what ships there, in a folder of its own, `" + b.UsedBy + "` ran and ended without an error. That shows only what this command tries."
 		if len(private) > 0 {
 			text += " Left out: " + someOf(private) + "."
 		}
@@ -238,7 +238,7 @@ func (m *model) received(ctx context.Context, b spec.Blueprint, from string, gon
 	case err != nil:
 		return "", "", err
 	case worked && len(locked) > 0:
-		return "", "Only the account that builds it can read " + someOf(locked) + "; `" + b.UsedBy + "` works without.", nil
+		return "", "Only the account that builds it can read " + someOf(locked) + "; `" + b.UsedBy + "` ends without an error all the same.", nil
 	case worked && !rights:
 		return "", "Whether another account could read what ships cannot be tried on this computer.", nil
 	case worked:
@@ -282,7 +282,7 @@ func (m *model) sayWhatStaysOut(ctx context.Context, b spec.Blueprint, leaks, sp
 		why, isNeeded := needed[rel]
 		switch {
 		case slices.Contains(spared, rel):
-			m.leaksWhy += "What ships works without " + rel + ".\n"
+			m.leaksWhy += "Without " + rel + ", what ships still builds and `" + b.UsedBy + "` ends without an error.\n"
 		case !isNeeded:
 			m.leaksWhy += "Whether what ships works without " + rel + " was not tried.\n"
 		default:

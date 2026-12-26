@@ -241,6 +241,7 @@ func TestAPlanSaysHowTheWorkIsSeen(t *testing.T) {
 		judged           changeSize
 	}{
 		"service":           {"service", plan("", ""), "runs: the command", large},
+		"used by others":    {"service", plan("", ""), "runs: the command", changeSize{Uses: []string{"api.py"}}},
 		"service seen":      {"service", plan(serves, ""), "", large},
 		"service measured":  {"service", plan(compares, ""), "runs: the command", large},
 		"small fix":         {"service", plan("", ""), "", changeSize{}},

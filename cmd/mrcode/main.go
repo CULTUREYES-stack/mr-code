@@ -319,6 +319,7 @@ var slashCommands = []slashCommand{
 	{"recap", "A few lines on this chat: asked, decided, done, still open (in a side card)"},
 	{"init", "Read the project and keep how to install, build, test and run it in MRCODE.md"},
 	{"effort", "How hard the models think in this project. After you pick a model, its own levels are offered, as its provider lists them; /effort <level> or /effort default also sets it"},
+	{"route", "Which company answers when several serve the same model: /route fastest, cheapest, quickest (to start) or balanced. OpenRouter only"},
 	{"loop", "Send a message again and again while Mr. Code is open: /loop 10m <message>, /loop stop"},
 	{"add-dir", "Let Mr. Code read another folder without asking: /add-dir <folder>, /add-dir remove <folder>"},
 	{"changelog", "What is new in the latest releases"},
@@ -382,6 +383,7 @@ type model struct {
 	mcpClients     map[string]mcpConnection
 	mcpDisabled    map[string]bool
 	connected      *atomic.Pointer[[]agent.Tool]
+	connectedSays  *atomic.Pointer[string]
 	mcpLabels      map[string]string
 	mcpPending     int
 	// mcpFailed is each server that did not connect, and why, in words.
@@ -1115,6 +1117,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, nil
 		}
 		m.messages = msg.messages
+		m.serversSaid = "" // It may be in what was summarized.
 		if err := m.saveSession(m.messages); err != nil {
 			m.addBlock("notice", "Not saved", err.Error())
 		}
@@ -2394,6 +2397,15 @@ func (m *model) handleEvent(e uiEvent) {
 		m.streamBlock = 0
 		// The servers note may be in what was summarized: it is given again.
 		m.serversSaid = ""
+		if m.busy && !m.reviewing && m.steer != nil {
+			if note := m.serversNote(false, !m.headless); note != "" {
+				select {
+				case m.steer <- note:
+				default:
+					m.serversSaid = "" // The next turn gives it.
+				}
+			}
+		}
 		m.addBlock("notice", "Mr. Code summarized", "The earlier conversation ("+e.text+" messages) no longer fits "+m.modelName+", so it is now carried as a summary of your requests, decisions and findings. The blueprint is always sent whole, and every message is still saved: ask about anything earlier and it is searched.")
 	case "reset":
 		// The connection dropped mid-reply: the retry replaces the partial

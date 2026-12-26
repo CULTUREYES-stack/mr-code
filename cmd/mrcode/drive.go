@@ -568,6 +568,12 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 			fmt.Fprintf(&report, "\nFinal proof: the plan says what never ships, and Mr. Code found it, or a way for it, in what does:\n- %s%s\nMend what makes the release, so it leaves out any private file, not only these, and goes on: it never stops for one that what ships works without. Only when a file named there is one whose words are meant for the people who get this, or the script that makes it, is the plan wrong instead: send it again now, with propose_plan and just that name off the 'Never ships' line. The owner reads the change and decides; finished tasks stay finished.", strings.Join(leaks, "\n- "), "\n"+strings.TrimSuffix(m.leaksWhy, "\n")+m.leaksSaid)
 		}
 	}
+	// The checks and the build above ran since the data was read.
+	if len(failed) == 0 {
+		if err := m.dataHeld(ctx, plan, true); err != nil {
+			return report.String(), err
+		}
+	}
 	state, err := m.readPass(plan.ID)
 	if err != nil {
 		return report.String(), err

@@ -101,7 +101,7 @@ func studyNeeds(judged changeSize, kind string) []studyNeed {
 	}
 	if judged.Makes {
 		needs = append(needs,
-			studyNeed{"What already exists", "here and in what it connects to, so nothing is built twice", true, false},
+			studyNeed{"What already exists", "here, in what it connects to, and among your own skills and connected tools (use_skill search), so nothing is built twice", true, false},
 			studyNeed{"Versions today", "of what it stands on, looked up now", true, false})
 	}
 	if judged.Study {
@@ -116,7 +116,7 @@ func needsText(needs []studyNeed) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("\nIts study must find out:")
+	b.WriteString("\nLook first at what you have for it: use_skill with search. Its study must find out:")
 	for _, need := range needs {
 		b.WriteString("\n- **" + need.name + ":** " + need.ask)
 	}

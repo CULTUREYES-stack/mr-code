@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -119,6 +122,8 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 	return paths, done, nil
 }
 
+var blockMark = regexp.MustCompile(`^[>|][-+0-9]*$`)
+
 // skillDescription is the description line of a SKILL.md front matter.
 func skillDescription(location skillLocation) string {
 	body, err := projectText(location.root, []string{location.path}, false)
@@ -128,14 +133,25 @@ func skillDescription(location skillLocation) string {
 	if len(body) > 4096 {
 		body = body[:4096]
 	}
-	for _, line := range strings.Split(body, "\n") {
-		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "description:"); ok {
-			value = strings.Trim(strings.TrimSpace(value), "\"'")
-			if len(value) > 300 {
-				value = value[:300] + "…"
-			}
-			return value
+	lines := strings.Split(body, "\n")
+	for i, line := range lines {
+		value, ok := strings.CutPrefix(strings.TrimSpace(line), "description:")
+		if !ok {
+			continue
 		}
+		value = strings.TrimSpace(value)
+		if value == "" || blockMark.MatchString(value) {
+			// The words are on the indented lines below.
+			var words []string
+			for _, next := range lines[i+1:] {
+				if strings.TrimSpace(next) != "" && next[0] != ' ' && next[0] != '\t' {
+					break
+				}
+				words = append(words, strings.Fields(next)...)
+			}
+			value = strings.Join(words, " ")
+		}
+		return clipRunes(strings.Trim(value, "\"'"), 300)
 	}
 	return ""
 }
@@ -216,30 +232,102 @@ func pluginLabel(source string) string {
 	return name
 }
 
-// searchSkills lists the skills whose name, description or plugin hold every
-// word of the query.
+// matchWords counts how many words of a search begin a word of the text.
+func matchWords(words []*regexp.Regexp, text string) int {
+	n := 0
+	for _, word := range words {
+		if word.MatchString(text) {
+			n++
+		}
+	}
+	return n
+}
+
+func searchWords(query string) (words []*regexp.Regexp) {
+	for _, word := range strings.Fields(query) {
+		if len(word) > 3 {
+			word = strings.TrimSuffix(word, "s")
+		}
+		words = append(words, regexp.MustCompile(`(?i)(^|[^\pL\pN])`+regexp.QuoteMeta(word)))
+	}
+	return words
+}
+
+type foundThing struct {
+	line  string
+	score int
+}
+
+// bestFirst keeps what matches at least half as well as the best does.
+func bestFirst(found []foundThing) []string {
+	slices.SortFunc(found, func(a, b foundThing) int {
+		return cmp.Or(cmp.Compare(b.score, a.score), strings.Compare(a.line, b.line))
+	})
+	var lines []string
+	for _, f := range found {
+		if 2*f.score < found[0].score {
+			break
+		}
+		lines = append(lines, f.line)
+	}
+	return lines
+}
+
+// searchSkills lists the skills whose name, description or plugin hold the
+// words of the query, those with most of them first.
 func searchSkills(paths map[string]skillLocation, query string, trusted bool) []string {
-	words := strings.Fields(strings.ToLower(query))
-	var found []string
+	words := searchWords(query)
+	var found []foundThing
 	for name, location := range paths {
 		if strings.HasPrefix(location.source, "project") && !trusted {
 			continue
 		}
 		description := skillDescription(location)
-		text := strings.ToLower(name + " " + description + " " + location.source)
-		match := len(words) > 0
-		for _, word := range words {
-			if !strings.Contains(text, word) {
-				match = false
-				break
-			}
-		}
-		if match {
-			found = append(found, "- "+name+" ("+location.source+"): "+description)
+		// A name says what a skill is for: a word in it counts twice.
+		if n := matchWords(words, name) + matchWords(words, name+" "+description+" "+location.source); n > 0 {
+			found = append(found, foundThing{"- " + name + " (" + location.source + "): " + description, n})
 		}
 	}
-	sort.Strings(found)
-	return found
+	return bestFirst(found)
+}
+
+// searchTools lists the connected servers' tools and the owner's commands
+// that hold the words of the query.
+func (m *model) searchTools(query string) []string {
+	words := searchWords(query)
+	var found []foundThing
+	add := func(line, text string) {
+		if n := matchWords(words, text); n > 0 {
+			found = append(found, foundThing{line, n})
+		}
+	}
+	for _, tool := range m.connectedTools() {
+		spec := tool.Spec()
+		about := oneLine(spec.Description)
+		add("- "+spec.Name+" (connected tool, yours to call): "+clipRunes(about, 160), strings.ReplaceAll(spec.Name, "_", " ")+" "+about)
+	}
+	for _, c := range slashCommands {
+		add("- /"+c.Name+" (the owner types it): "+c.Description, c.Name+" "+c.Description)
+	}
+	return bestFirst(found)
+}
+
+// searchOthers names what fits in other agents' setup on this computer, which
+// is not Mr. Code's until the owner brings it in.
+func (m *model) searchOthers(query string) []string {
+	words := searchWords(query)
+	var found []foundThing
+	for _, s := range m.otherAgentsSkills() {
+		if n := matchWords(words, s.name); n > 0 && (!s.inProject || m.projectTrusted) {
+			found = append(found, foundThing{"- " + s.name + " (skill, " + s.agent + ")", n})
+		}
+	}
+	for name, server := range discoverMCPHere(m) {
+		if n := matchWords(words, name); n > 0 && server.foreign && (!server.inProject || m.projectTrusted) {
+			found = append(found, foundThing{"- " + name + " (MCP server, " + agentOf(server.source) + ")", n})
+		}
+	}
+	return bestFirst(found)
 }
 
 func (m *model) skills(parts []string) (string, error) {
@@ -308,7 +396,7 @@ func (m *model) skills(parts []string) (string, error) {
 // skillTool lets the model load a skill from the list it was given.
 func (m *model) skillTool() agent.Tool {
 	return agent.ToolFunc{
-		ToolSpec: provider.ToolSpec{Name: "use_skill", Description: "Load a skill by its name from the skills list, and follow it for the task at hand.\n- A skill may name other files in its folder (scripts, references); read one with file, a path relative to the skill's folder.\n- To find a skill that comes with a plugin, send search instead of name.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}, "file": map[string]any{"type": "string", "description": "Optional: a file in the skill's folder, such as reference.md or scripts/run.py"}, "search": map[string]any{"type": "string", "description": "Words for what the task needs; lists the skills whose name, description or plugin hold them all"}}}},
+		ToolSpec: provider.ToolSpec{Name: "use_skill", Description: "Load a skill by its name from the skills list, and follow it for the task at hand.\n- A skill may name other files in its folder (scripts, references); read one with file, a path relative to the skill's folder.\n- To find what you have for a job (skills, connected tools, commands), send search instead of name.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}, "file": map[string]any{"type": "string", "description": "Optional: a file in the skill's folder, such as reference.md or scripts/run.py"}, "search": map[string]any{"type": "string", "description": "Words for what the task needs; the best matches come first"}}}},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
 			var a struct{ Name, File, Search string }
 			if json.Unmarshal(args, &a) != nil || (a.Name == "" && a.Search == "") {
@@ -320,11 +408,25 @@ func (m *model) skillTool() agent.Tool {
 				return agent.ToolResult{}, err
 			}
 			if a.Name == "" {
-				found := searchSkills(paths, a.Search, m.projectTrusted)
-				if len(found) == 0 {
-					return agent.ToolResult{Content: "No skill matches " + a.Search + ". Try other or fewer words."}, nil
+				const most = 25
+				var said []string
+				list := func(title string, found []string) {
+					if len(found) == 0 {
+						return
+					}
+					if len(found) > most {
+						title += fmt.Sprintf(" (the best %d of %d; more words narrow it)", most, len(found))
+						found = found[:most]
+					}
+					said = append(said, title+":\n"+strings.Join(found, "\n"))
 				}
-				return agent.ToolResult{Content: fmt.Sprintf("%d skills match %q; load one with use_skill {\"name\": ...}:\n%s", len(found), a.Search, strings.Join(found, "\n"))}, nil
+				list("Connected tools and commands", m.searchTools(a.Search))
+				list("Skills, to load with use_skill {\"name\": ...}", searchSkills(paths, a.Search, m.projectTrusted))
+				list("In other agents' setup on this computer, not yours yet: the owner brings one in from /skills or /mcp, Bring in from other agents. Tell them when one fits", m.searchOthers(a.Search))
+				if len(said) == 0 {
+					return agent.ToolResult{Content: "Nothing you have matches " + a.Search + ". Try other words, or mcp_servers list for a server to connect."}, nil
+				}
+				return agent.ToolResult{Content: strings.Join(said, "\n\n")}, nil
 			}
 			location, ok := paths[a.Name]
 			if !ok || (strings.HasPrefix(location.source, "project") && !m.projectTrusted) {

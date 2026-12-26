@@ -137,7 +137,7 @@ func TestAStudyOpensAgainWhenItsFactIsWrong(t *testing.T) {
 		if got, bad := judge(facts); bad {
 			t.Fatal(got)
 		}
-		args := map[string]any{"plan": fullPlan(localeTask), "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
+		args := map[string]any{"plan": strings.Replace(fullPlan(localeTask), "\n\n## Design", "\n  - **C2** WHEN api/users.py reads it THEN it gets what it gets today. because: `api/users.py` uses it. proof: 1\n\n## Design", 1), "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
 		plan := m.proposePlanTool(func(int) {})
 		got := callTool(t, plan, args)
 		if !got.IsError || !strings.Contains(got.Content, "open again") || !strings.Contains(got.Content, "api/users.py") || !strings.Contains(got.Content, "**Who uses it:**") {

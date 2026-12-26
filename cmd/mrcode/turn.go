@@ -513,7 +513,7 @@ const planFormat = "\n\nThe blueprint\n- For a blueprint, read the project with 
 	"      needs: — (or comma-separated task numbers)\n" +
 	"      takes: what it uses from those tasks, and the shape both keep to\n" +
 	"      touches: comma-separated project paths, every file the scope and the check need changed, and nothing else on the line\n" +
-	"      scope: what to get right here\n" +
+	"      scope: what to get right here, and the skill or connected tool to do it with when one fits\n" +
 	"      check: the exact command that proves it (or a script in a ``` block right under the check: line)\n" +
 	"      as a user: (only on the last task, when a design was approved) the path from the design's live test this check walks\n" +
 	"\nThe shape ends above. How to write it:\n" +

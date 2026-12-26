@@ -368,6 +368,11 @@ func TestAPlanSaysWhichDataItReads(t *testing.T) {
 			t.Errorf("%s: %q %v", name, got, err)
 		}
 	}
+	m.setProjectKind("data", "owner", "")
+	unsaid := strings.Replace(dataPlan("x"), "- **Approved data:** x\n", "", 1)
+	if _, got, _ := m.dataFault(t.Context(), unsaid, spec.Parse(unsaid), changeSize{Uses: []string{"report.py"}}); !strings.Contains(got, "does not say which data") {
+		t.Errorf("a small change others use may leave its data out: %q", got)
+	}
 	for kind, told := range map[string]bool{"data": true, "mixed": true, "service": false, "app": false} {
 		m.setProjectKind(kind, "owner", "")
 		if got := strings.Contains(m.observedShape(), "Approved data:"); got != told {

@@ -61,7 +61,14 @@ func TestAChangeIsJudgedByFactsNotByItsTasks(t *testing.T) {
 				}
 				return true, nil
 			}
-			args := map[string]any{"plan": fullPlan(tc.tasks), "straight": "a small edit", "unknown": tc.unknown, "can_undo": tc.can, "undo": tc.undo}
+			body := fullPlan(tc.tasks)
+			if strings.Contains(tc.facts[0], "name what changes") {
+				if got := callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": body, "straight": "a small edit", "unknown": tc.unknown, "can_undo": tc.can, "undo": tc.undo}); !got.IsError || !strings.Contains(got.Content, "keep getting (web/a.py, web/b.py)") {
+					t.Fatalf("a plan that forgets who uses it passed: %+v", got)
+				}
+				body = strings.Replace(body, "\n\n## Design", "\n  - **C2** WHEN web/a.py reads it THEN it gets what it gets today. because: `web/a.py` uses it. proof: 1\n\n## Design", 1)
+			}
+			args := map[string]any{"plan": body, "straight": "a small edit", "unknown": tc.unknown, "can_undo": tc.can, "undo": tc.undo}
 			if got := callTool(t, m.proposePlanTool(func(int) {}), args); got.IsError {
 				t.Fatal(got.Content)
 			}

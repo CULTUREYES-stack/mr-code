@@ -472,7 +472,7 @@ func (m *model) observedFault(body string, plan spec.Spec, judged changeSize) st
 	if judged.Faster {
 		needs = "measure"
 	}
-	if needs == "" || !judged.Study && !judged.Faster || slices.ContainsFunc(spec.ReadBlueprint(body).NotInPlan, notObserved.MatchString) {
+	if needs == "" || !judged.Study && !judged.Consequential() && !judged.Faster || slices.ContainsFunc(spec.ReadBlueprint(body).NotInPlan, notObserved.MatchString) {
 		return ""
 	}
 	for _, task := range plan.Tasks {

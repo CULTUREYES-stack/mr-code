@@ -237,6 +237,51 @@ func reachText(found tools.Uses) string {
 	return "\nWho it reaches:\n- " + strings.Join(lines, "\n- ")
 }
 
+// usersOf tells the one who builds a task who else uses the files it changes.
+func (m *model) usersOf(ctx context.Context, task spec.Task) string {
+	if m.project == nil {
+		return ""
+	}
+	files, err := m.project.Files(ctx)
+	if err != nil {
+		return ""
+	}
+	files = slices.DeleteFunc(files, func(f string) bool { return testFile(f) || !task.AllowsPath(f) })
+	if len(files) == 0 {
+		return ""
+	}
+	reading, stop := context.WithTimeout(ctx, readUsesFor)
+	defer stop()
+	found, err := m.project.UsedBy(reading, files, testFile)
+	if err != nil {
+		return "\nWho else uses these files could not be read: look before you change what others may call.\n"
+	}
+	if reach := reachText(found); reach != "" {
+		return reach + "\nEach of them must keep getting what it gets today, unless the task says otherwise.\n"
+	}
+	return ""
+}
+
+// usersFault holds a plan that changes what others use to saying what they
+// keep getting: in what must stay the same, or in a condition that names one.
+func usersFault(b spec.Blueprint, judged changeSize) string {
+	if len(judged.Uses) == 0 {
+		return ""
+	}
+	names := func(text string) bool {
+		return slices.ContainsFunc(judged.Uses, func(file string) bool { return strings.Contains(text, file) })
+	}
+	for _, c := range b.Conditions() {
+		if c.ID[0] == 'K' || names(c.Text+" "+c.Because) {
+			return ""
+		}
+	}
+	if slices.ContainsFunc(b.NotInPlan, names) {
+		return ""
+	}
+	return "no condition says what the files that use this keep getting (" + someOf(judged.Uses) + "). Add one that names them, such as \"- **C1** WHEN <they use it> THEN <what they get, as today> because: `" + judged.Uses[0] + "` uses it proof: 1\", or say under \"Not in this plan\" why one needs nothing"
+}
+
 // planAreas are the files and folders a plan changes; "" for a task that
 // names none.
 func planAreas(plan spec.Spec) []string {

@@ -206,6 +206,8 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 	case "effort":
 		m.addBlock("notice", "Effort", m.setEffort(strings.TrimSpace(strings.TrimPrefix(text, "/effort"))))
 		return m, nil
+	case "route":
+		return m, m.handleRoute(strings.ToLower(strings.TrimSpace(strings.TrimPrefix(text, "/route"))))
 	case "loop":
 		return m, m.handleLoop(strings.TrimSpace(strings.TrimPrefix(text, "/loop")))
 	case "add-dir":

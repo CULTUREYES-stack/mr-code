@@ -96,3 +96,35 @@ func TestOnlyChatModelsAndWhoThinks(t *testing.T) {
 		t.Fatal("the model's own default was lost")
 	}
 }
+
+// The owner's choice of company goes to OpenRouter only, and nothing is sent
+// when none is set.
+func TestTheCompanyChoiceIsSentToOpenRouterOnly(t *testing.T) {
+	defer SetRoute("")
+	for _, tc := range []struct{ route, address, want string }{
+		{"throughput", "https://openrouter.ai/api/v1", "map[sort:throughput]"},
+		{"", "https://openrouter.ai/api/v1", "<nil>"},
+		{"price", "https://api.openai.com/v1", "<nil>"},
+	} {
+		SetRoute(tc.route)
+		body := make(chan map[string]any, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var decoded map[string]any
+			json.NewDecoder(r.Body).Decode(&decoded)
+			body <- decoded
+			w.WriteHeader(500)
+		}))
+		client, err := New(Config{BaseURL: tc.address, Model: "m", Client: &http.Client{Transport: providerFixtureTransport{server.URL, server.Client().Transport}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stream, err := client.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: "user", Content: "hi"}}}); err == nil {
+			stream.Close()
+		}
+		got := <-body
+		server.Close()
+		if fmt.Sprint(got["provider"]) != tc.want {
+			t.Fatalf("%+v: sent %v", tc, got["provider"])
+		}
+	}
+}

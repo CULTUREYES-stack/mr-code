@@ -84,15 +84,25 @@ func (m *model) settleCauses(from, to string) error {
 }
 
 // openCause is the last fault named outside the code, until the owner answers
-// what it opened. A question is answered by their next words, which begin a turn.
+// what it opened or the same task shows another place. A question is answered by their next words, which begin a turn.
 func (m *model) openCause(planID string, turnBegan time.Time) (faultCause, bool) {
 	all := m.causes(planID)
 	if len(all) == 0 {
 		return faultCause{}, false
 	}
-	last := all[len(all)-1]
-	at, _ := time.Parse(time.RFC3339Nano, last.At)
-	return last, !last.Settled && last.Where != "code" && (last.Where != "owner" || at.After(turnBegan))
+	later := map[string]bool{}
+	for i := len(all) - 1; i >= 0; i-- {
+		last := all[i]
+		if later[last.Task] {
+			continue
+		}
+		later[last.Task] = true
+		at, _ := time.Parse(time.RFC3339Nano, last.At)
+		if !last.Settled && last.Where != "code" && (last.Where != "owner" || at.After(turnBegan)) {
+			return last, true
+		}
+	}
+	return faultCause{}, false
 }
 
 // failuresOf counts how often a task was not proven, each time on other files,

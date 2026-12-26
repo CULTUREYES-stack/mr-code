@@ -77,6 +77,19 @@ func CurrentEffort() string {
 	return level
 }
 
+// route is which of the companies serving a model answers, in OpenRouter's own
+// words, as the owner set it. Empty sends nothing: OpenRouter balances.
+var route atomic.Value
+
+// SetRoute sets how OpenRouter picks the company for every request.
+func SetRoute(by string) { route.Store(by) }
+
+// CurrentRoute is how requests ask for it now.
+func CurrentRoute() string {
+	by, _ := route.Load().(string)
+	return by
+}
+
 func (c *Client) outputCap(model string) int {
 	c.capsMu.Lock()
 	defer c.capsMu.Unlock()
@@ -338,6 +351,9 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	if c.cfg.BaseURL == "https://openrouter.ai/api/v1" && c.cfg.Protocol == "" && strings.HasPrefix(strings.TrimPrefix(model, "~"), "anthropic/") {
 		// Claude reuses what it already read only when asked to.
 		body["cache_control"] = map[string]string{"type": "ephemeral"}
+	}
+	if by := CurrentRoute(); by != "" && c.cfg.BaseURL == "https://openrouter.ai/api/v1" {
+		body["provider"] = map[string]string{"sort": by}
 	}
 	if level := effortFor(req); level != "" {
 		// Each kind of endpoint names it its own way.

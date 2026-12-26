@@ -369,7 +369,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				Instructions: role.Instructions + "\n\nYou are the Coder" +
 					"\n- Apply Main's instructions only within the current task. Use file tools for changes." +
 					"\n- Begin your final reply with READY: when Main can run the acceptance check, or NEEDS_MAIN: followed by a specific obstacle, a file you need opened or a question for the owner: Main decides, and asks the owner when it must." +
-					"\n- Main runs the locked check." + m.coderMethod(coderID)}
+					"\n- Main runs the locked check." + m.coderServers() + m.coderMethod(coderID)}
 			if step != nil {
 				coder.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
 					step.Lock()
@@ -452,7 +452,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			earlier := m.coderHistory[memory]
 			release()
 			taskCtx := context.WithValue(ctx, orchestraTaskKey{}, task.ID)
-			turn, err := coder.RunTurn(context.WithValue(taskCtx, coderRunKey{}, true), earlier, instructions+"\n\n"+brief)
+			turn, err := coder.RunTurn(context.WithValue(taskCtx, coderRunKey{}, true), earlier, instructions+"\n\n"+brief+m.usersOf(ctx, task))
 			if len(turn.Messages) > 0 {
 				release := hold()
 				if m.coderHistory == nil {
@@ -544,6 +544,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if m.coderLaneActive() {
 				return agent.ToolResult{Content: coderBusy, IsError: true}, nil
 			}
+			if busy := m.commandBusy(); busy != "" {
+				return agent.ToolResult{Content: busy, IsError: true}, nil
+			}
 			if delegating || strings.TrimSpace(args.Instructions) == "" {
 				return agent.ToolResult{Content: "Hand off one task at a time, with your instructions.", IsError: true}, nil
 			}
@@ -621,6 +624,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				if m.coderLaneActive() {
 					return agent.ToolResult{Content: coderBusy, IsError: true}, nil
+				}
+				if busy := m.commandBusy(); busy != "" {
+					return agent.ToolResult{Content: busy, IsError: true}, nil
 				}
 				if delegating {
 					return agent.ToolResult{Content: "A handoff is already running.", IsError: true}, nil
@@ -793,6 +799,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if l == nil {
 					return agent.ToolResult{Content: "No such lane: " + args.Lane, IsError: true}, nil
 				}
+				if busy := m.commandBusy(); busy != "" {
+					return agent.ToolResult{Content: busy, IsError: true}, nil
+				}
 				l.resume()
 				return agent.ToolResult{Content: "Resumed " + l.id + "."}, nil
 			}),
@@ -827,6 +836,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				return m.heldForCause(work.Tools, m.readSpec(), call, "", began)
 			}
+			if err := m.oneWriter(ctx, call); err != nil {
+				return err
+			}
 			return role.BeforeTool(ctx, call)
 		}
 		work.AfterTool = func(ctx context.Context, call provider.ToolCall, result *agent.ToolResult) error {
@@ -854,8 +866,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	// and reason all reach the project's run_command. A proof-marked command
 	// runs inline, so a locked check never becomes a nested lane; one the
 	// owner asked to go to the background returns at once, as before.
-	// With a Coder set, Main keeps no run_command of its own: the Coder runs
-	// commands. The wrapper is installed on what Main does have.
+	// While a Coder changes files, oneWriter holds it.
 	tool := registry0(mainTools, "run_command")
 	if tool == nil && m.coderModel != "" && work.Tools != nil {
 		tool = work.Tools.Lookup("run_command")

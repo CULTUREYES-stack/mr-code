@@ -165,6 +165,9 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			} else if fault != "" {
 				return agent.ToolResult{Content: "The plan was not saved: " + fault + ".", IsError: true}, nil
 			}
+			if fault := usersFault(spec.ReadBlueprint(body), judged); fault != "" {
+				return agent.ToolResult{Content: "The plan was not saved: " + fault + ".", IsError: true}, nil
+			}
 			if fault := m.planGap(body); fault != "" {
 				return agent.ToolResult{Content: "The plan was not saved: " + fault + ".", IsError: true}, nil
 			}

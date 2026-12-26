@@ -62,7 +62,7 @@ func TestAPrivateFileIsLeftOutWhereItCanBe(t *testing.T) {
 			how, mode, used, want, why, said string
 		}{
 			"it leaves it out":            {how: "leave", said: "Left out: " + client},
-			"it ships it":                 {how: "ships", want: "dist/all." + p.ext + ": the text of " + client, why: "What ships works without " + client + "."},
+			"it ships it":                 {how: "ships", want: "dist/all." + p.ext + ": the text of " + client, why: "Without " + client + ", what ships still builds and"},
 			"it cannot do without":        {how: "needs", want: "dist/all." + p.ext + ": the text of " + client, why: client + " cannot be left out"},
 			"it stops for it":             {how: "stop", want: "stops because of " + client},
 			"it stops for one of its own": {how: "today", want: "stops when there is a new private file, kept/"},

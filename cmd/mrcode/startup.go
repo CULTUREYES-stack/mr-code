@@ -325,6 +325,7 @@ func run(args []string) error {
 	m.project = project
 	project.SetAdded(m.addedFolders())
 	m.loadEffort()
+	m.loadRoute()
 	project.HideBrowser = execTask != ""
 	project.KeepsApp = m.keepsApp
 	defer project.CloseBrowser()
