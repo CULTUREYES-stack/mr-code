@@ -51,14 +51,18 @@ type lspSymbol struct {
 // package, class, enum, interface, object and struct.
 var holdsOthers = []int{2, 3, 4, 5, 10, 11, 19, 23}
 
-// openedFirst is how many files found by name a server is shown at once.
-const openedFirst = 400
+// A server is asked only so much, so a large change is judged in seconds: past
+// these the reading by name goes on alone, and the card says so.
+var (
+	openedFirst   = 100 // files found by name it is shown at once
+	declaredFirst = 200 // names the changed files declare
+	followed      = 100 // callers followed to their own callers
+)
 
-// followed is how many callers are followed to their own callers in the code;
-// past them the reading by name goes on alone.
-var followed = 100
+// bounded is an answer that stopped at one of those.
+type bounded string
 
-var errFollowedEnough = errors.New("followed enough")
+func (b bounded) Error() string { return string(b) }
 
 // declarations are the names of a file others can use: those at its top and
 // the members of its types, not what a function keeps for itself.
@@ -122,8 +126,8 @@ func (p *Project) callers(ctx context.Context, changed, near, files []string, te
 		found = append(found, seen...)
 		program := filepath.Base(name)
 		switch {
-		case errors.Is(err, errFollowedEnough):
-			notes = append(notes, fmt.Sprintf("%s followed the first %d callers; who uses the others is found by name.", program, followed))
+		case errors.As(err, new(bounded)):
+			notes = append(notes, program+" "+err.Error()+".")
 		case errors.Is(err, context.DeadlineExceeded):
 			notes = append(notes, program+" did not finish in time, so there can be more users than these.")
 		case err != nil:
@@ -194,7 +198,12 @@ func (p *Project) callersFrom(ctx context.Context, args, changed, near, files []
 			next = append(next, point{file, s})
 		}
 	}
-	for _, name := range changed {
+	limit := ""
+	for i, name := range changed {
+		if len(next) >= declaredFirst {
+			limit = fmt.Sprintf("was asked about the first %d of the %d files that change; users of the others are found by name", i, len(changed))
+			break
+		}
 		declares, err := symbols(name)
 		if err != nil {
 			return nil, err
@@ -208,7 +217,10 @@ func (p *Project) callersFrom(ctx context.Context, args, changed, near, files []
 	declares := len(next)
 	for i := 0; i < len(next); i++ {
 		if i >= declares+followed {
-			return withoutImports(found), errFollowedEnough
+			if limit == "" {
+				limit = fmt.Sprintf("followed the first %d callers; who uses the others is found by name", followed)
+			}
+			break
 		}
 		at := next[i]
 		line, column := namePlace(lines[at.file], at.symbol)
@@ -250,6 +262,9 @@ func (p *Project) callersFrom(ctx context.Context, args, changed, near, files []
 				found = append(found, caller)
 			}
 		}
+	}
+	if limit != "" {
+		return withoutImports(found), bounded(limit)
 	}
 	return withoutImports(found), nil
 }

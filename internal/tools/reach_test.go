@@ -168,6 +168,13 @@ func TestManyCallersAreFollowedByNameAfterTheFirst(t *testing.T) {
 	if err != nil || fmt.Sprint(got.Callers) != "[b.js:2 one uses red c.js:2 two uses red]" || !slices.Equal(got.Further, []string{"d.js"}) || !strings.Contains(strings.Join(got.Notes, " "), "followed the first 1 callers") {
 		t.Fatalf("%+v %v", got, err)
 	}
+	wasDeclared := declaredFirst
+	defer func() { declaredFirst = wasDeclared }()
+	declaredFirst = 1
+	got, err = p.UsedBy(context.Background(), []string{"a.js", "c.js"}, func(string) bool { return false })
+	if err != nil || !slices.Contains(got.Direct, "d.js") || !strings.Contains(strings.Join(got.Notes, " "), "was asked about the first 1 of the 2 files that change") {
+		t.Fatalf("%+v %v", got, err)
+	}
 }
 
 // A slow server never holds the study or hides who was found by name.
