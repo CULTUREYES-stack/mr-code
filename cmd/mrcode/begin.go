@@ -350,12 +350,11 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 			return why, err
 		}
 		if m.beginText("skipped") == "" && !m.launch {
-			if left := m.leftOutOfPlan(body, plan); left != "" {
-				return left, nil
-			}
+			gap := m.planGap(body)
 			if err := m.liveTestFault(body, plan); err != nil {
-				return err.Error(), nil
+				gap = strings.TrimPrefix(gap+". Also, "+err.Error(), ". Also, ")
 			}
+			return gap, nil
 		}
 		return "", nil
 	}

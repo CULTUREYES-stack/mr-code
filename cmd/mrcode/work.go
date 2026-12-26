@@ -147,6 +147,9 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			} else if fault != "" {
 				return agent.ToolResult{Content: "The plan was not saved: " + fault + ".", IsError: true}, nil
 			}
+			if fault := m.planGap(body); fault != "" {
+				return agent.ToolResult{Content: "The plan was not saved: " + fault + ".", IsError: true}, nil
+			}
 			// Advisors read each plan before the owner does, so one whose tasks
 			// changed since the owner saw it is read again.
 			if seen, waiting := m.waitingPlan(); waiting && !reflect.DeepEqual(spec.Parse(string(seen.blueprint)).Tasks, spec.Parse(body).Tasks) && !m.advised("plan-changed") {

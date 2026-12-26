@@ -237,7 +237,7 @@ func TestAPlanChangedInAnUnwatchedRunWaits(t *testing.T) {
 		case 1:
 			return callsTool("s", "start_work", frame{})
 		case 2:
-			return callsTool("p", "propose_plan", frame{"plan": "## Requirements\n- **R1** A file is there.\n  - WHEN the work ends THEN a.txt exists\n\n## Design\nOne file, nothing else changes.\n\n## Not in this plan\nAnything else.\n\n## Tasks\n- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  serves: R1\n  check: git --version\n", "why": "The check could not pass."})
+			return callsTool("p", "propose_plan", frame{"plan": "## Requirements\n- **R1** A file is there.\n  - **C1** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\nOne file, nothing else changes.\n\n## Not in this plan\nAnything else.\n\n## Tasks\n- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  serves: R1\n  check: git --version\n", "why": "The check could not pass."})
 		}
 		return saysText("NEEDS_OWNER: the check changed.")
 	}), nil, "--trusted", "-c", "run", "go on")
@@ -266,7 +266,7 @@ func TestAMendingPlanAtTheEndWaitsForTheOwner(t *testing.T) {
 			case 4:
 				return callsTool("t", tryTool, frame{"mistake": "It is empty.", "command": "echo x > exp.txt; git grep --no-index -q . a.txt"})
 			case 5:
-				return callsTool("p", "propose_plan", frame{"plan": "## Requirements\n- **R1** A file is there.\n  - WHEN the work ends THEN a.txt exists\n\n## Design\nOne file, nothing else changes.\n\n## Not in this plan\nAnything else.\n\n## Tasks\n- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  serves: R1\n  check: git hash-object a.txt\n- [ ] **2** Take the stray file away\n  touches: exp.txt\n  scope: one file\n  serves: R1\n  check: test ! -e exp.txt\n", "why": "A stray file is left."})
+				return callsTool("p", "propose_plan", frame{"plan": "## Requirements\n- **R1** A file is there.\n  - **C1** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\nOne file, nothing else changes.\n\n## Not in this plan\nAnything else.\n\n## Tasks\n- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  serves: R1\n  check: git hash-object a.txt\n- [ ] **2** Take the stray file away\n  touches: exp.txt\n  scope: one file\n  serves: R1\n  check: test ! -e exp.txt\n", "why": "A stray file is left."})
 			case 3:
 				return saysText("Done.")
 			}

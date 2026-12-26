@@ -157,32 +157,133 @@ func (p beginPart) complete(text, kind string) error {
 	return nil
 }
 
-// leftOutOfPlan says what of the approved design the plan drops: a screen it
-// never names, or something that must stay true or a failure that no task
-// tests.
-func (m *model) leftOutOfPlan(body string, plan spec.Spec) string {
-	var tested strings.Builder
-	for _, task := range plan.Tasks {
-		tested.WriteString(task.Name + "\n" + task.Scope + "\n" + task.Check + "\n" + task.Judge + "\n" + task.AsUser + "\n")
+// designSays is a K or F line as the plan carries it: the approved words, and
+// how the design says it is shown.
+func designSays(line string) (text, shown string) {
+	line = strings.TrimSpace(designLine.ReplaceAllString(line, ""))
+	if at := strings.Index(strings.ToLower(line), "test:"); at >= 0 {
+		line, shown = line[:at], strings.TrimSpace(line[at+len("test:"):])
 	}
-	names, _ := designLines(m.beginText("design.md"))
-	var unnamed, untested []string
-	for _, name := range names {
-		word := regexp.MustCompile(`\b` + name + `\b`)
-		switch {
-		case name[0] == 'S' && !word.MatchString(body):
-			unnamed = append(unnamed, name)
-		case (name[0] == 'K' || name[0] == 'F') && !word.MatchString(tested.String()):
-			untested = append(untested, name)
+	return strings.TrimRight(strings.TrimSpace(line), ". "), shown
+}
+
+// heldDesign is the approved design a plan here is held to, or "".
+func (m *model) heldDesign() string {
+	if m.launch || m.beginText("skipped") != "" {
+		return ""
+	}
+	return m.beginText("design.md")
+}
+
+// fromDesign writes the approved words of the design into the plan: the model
+// names the line and its proof, and the words are never its own.
+func (m *model) fromDesign(plan string) string {
+	_, approved := designLines(m.heldDesign())
+	lines := strings.Split(plan, "\n")
+	var out []string
+	for i := 0; i < len(lines); i++ {
+		c, ok := spec.ReadCondition(lines[i])
+		if !ok || c.ID[0] == 'C' || approved[c.ID] == "" {
+			out = append(out, lines[i])
+			continue
+		}
+		// What the model wrote on the lines under it is part of the same one.
+		whole := strings.TrimSpace(lines[i])
+		for i+1 < len(lines) {
+			next := strings.TrimSpace(lines[i+1])
+			if next == "" || strings.ContainsAny(next[:1], "-*#") {
+				break
+			}
+			whole, i = whole+" "+next, i+1
+		}
+		c, _ = spec.ReadCondition(whole)
+		text, shown := designSays(approved[c.ID])
+		line := "  - **" + c.ID + "** " + text + ". because: the approved design"
+		if len(c.Proof) > 0 {
+			line += ". proof: " + strings.Join(c.Proof, ", ")
+			if shown != "" {
+				line += " (" + shown + ")"
+			}
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+var designName = regexp.MustCompile(`\b[SKFD]\d+\b`)
+
+// lockFault says why a plan cannot be locked: something of the approved
+// design or of the plan before it is gone without a word, or a condition has
+// nothing that shows it.
+func (m *model) lockFault(body, before string) string {
+	b, plan := spec.ReadBlueprint(body), spec.Parse(body)
+	has := map[string]bool{}
+	for _, c := range b.Conditions() {
+		has[c.ID] = true
+	}
+	var gaps []string
+	design := m.heldDesign()
+	names, _ := designLines(design)
+	if design != "" {
+		var lost, unnamed []string
+		for _, name := range names {
+			switch {
+			case name[0] == 'S' && !regexp.MustCompile(`\b`+name+`\b`).MatchString(body):
+				unnamed = append(unnamed, name)
+			case (name[0] == 'K' || name[0] == 'F') && !has[name]:
+				lost = append(lost, name)
+			}
+		}
+		if len(unnamed) > 0 {
+			gaps = append(gaps, "it never names "+strings.Join(unnamed, ", ")+" from the approved design. Name each one in the requirement or task that makes it, or under \"Not in this plan\" with the reason")
+		}
+		if len(lost) > 0 {
+			gaps = append(gaps, "it has no condition for "+strings.Join(lost, ", ")+" from the approved design. Under the requirement each belongs to, write its line, such as \"- **"+lost[0]+"** proof: 1\", with the task whose check shows it; Mr. Code writes in the approved words")
+		}
+		if m.fromDesign(body) != body {
+			gaps = append(gaps, "it words a line of the approved design differently. Send it with propose_plan, and Mr. Code writes in the approved words")
+		}
+		for _, c := range b.Conditions() {
+			for _, name := range designName.FindAllString(c.Because, -1) {
+				if !slices.Contains(names, name) {
+					gaps = append(gaps, c.ID+" rests on "+name+", which the approved design does not have")
+				}
+			}
 		}
 	}
-	if len(unnamed) > 0 {
-		return "it never names " + strings.Join(unnamed, ", ") + " from the approved design. Name each one in the requirement or task that makes it, or under \"Not in this plan\" with the reason"
+	left := strings.Join(b.NotInPlan, "\n")
+	var dropped []string
+	for _, c := range spec.ReadBlueprint(before).Conditions() {
+		// A line of the design goes only with the design.
+		if c.ID[0] == 'C' && !has[c.ID] && !regexp.MustCompile(`\b`+c.ID+`\b`).MatchString(left) {
+			dropped = append(dropped, c.ID+" ("+c.Text+")")
+		}
 	}
-	if len(untested) > 0 {
-		return "no task tests " + strings.Join(untested, ", ") + " from the approved design. Name each one in the scope of the task whose check shows it"
+	if len(dropped) > 0 {
+		gaps = append(gaps, "it drops "+strings.Join(dropped, "; ")+". Keep each one, or name it under \"Not in this plan\" with the reason, so the owner sees it go")
 	}
-	return ""
+	if unproven := spec.Unproven(b, plan); len(unproven) > 0 {
+		gaps = append(gaps, "it is missing "+strings.Join(unproven, "; "))
+	}
+	return strings.Join(gaps, ". Also, ")
+}
+
+// conditionChanges are the conditions a new plan drops or changes.
+func conditionChanges(old, text string) string {
+	read := func(text string) (names []string, said map[string]string) {
+		said = map[string]string{}
+		for _, c := range spec.ReadBlueprint(text).Conditions() {
+			names = append(names, c.ID)
+			said[c.ID] = c.Text
+			if c.Because != "" {
+				said[c.ID] += " because: " + c.Because
+			}
+		}
+		return names, said
+	}
+	names, was := read(old)
+	_, now := read(text)
+	return lineChanges(names, was, nil, now)
 }
 
 // redesignFault holds a design that replaces an approved one, while its plan
@@ -213,6 +314,11 @@ func (m *model) redesignFault(text, why string) error {
 func designChanges(old, text string) string {
 	names, was := designLines(old)
 	added, now := designLines(text)
+	return lineChanges(names, was, added, now)
+}
+
+// lineChanges lists numbered lines that are gone, changed or new.
+func lineChanges(names []string, was map[string]string, added []string, now map[string]string) string {
 	plain := func(line string) string {
 		return strings.TrimSpace(designLine.ReplaceAllString(line, ""))
 	}
@@ -236,11 +342,23 @@ func designChanges(old, text string) string {
 // namesToPlan tells which lines of the design the plan has to carry.
 func namesToPlan(design string) string {
 	names, _ := designLines(design)
-	names = slices.DeleteFunc(names, func(name string) bool { return name[0] == 'D' })
-	if len(names) == 0 {
-		return ""
+	var screens, promised []string
+	for _, name := range names {
+		switch name[0] {
+		case 'S':
+			screens = append(screens, name)
+		case 'K', 'F':
+			promised = append(promised, name)
+		}
 	}
-	return " Name each of " + strings.Join(names, ", ") + " in the task that makes or tests it."
+	said := ""
+	if len(screens) > 0 {
+		said += " Name each of " + strings.Join(screens, ", ") + " in the task that makes it."
+	}
+	if len(promised) > 0 {
+		said += " Carry each of " + strings.Join(promised, ", ") + " as a condition: only its name and its proof."
+	}
+	return said
 }
 
 // designOfPlan is the design the owner approved last, also after a corrected
@@ -281,4 +399,17 @@ func (m *model) wrongDesign() string {
 		return ""
 	}
 	return "\n- When the work shows a decision of the approved design wrong, correct the design first with propose_design, naming the decision and what showed it in why; the revised plan follows the owner's yes."
+}
+
+// planGap holds a drafted plan to the one the owner has open and to the one
+// waiting in front of them.
+func (m *model) planGap(body string) string {
+	open, _, _, _ := m.openPlan()
+	if fault := m.lockFault(body, open); fault != "" {
+		return fault
+	}
+	if seen, waiting := m.waitingPlan(); waiting {
+		return m.lockFault(body, string(seen.blueprint))
+	}
+	return ""
 }

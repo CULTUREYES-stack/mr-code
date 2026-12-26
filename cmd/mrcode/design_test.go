@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -29,6 +30,61 @@ locale.json and nothing else.
 Ask the service for a page.
 ## Live test as a user
 Sign up, read the first page and the first mail.`
+
+// carry adds lines of the approved design to a plan the way a model sends
+// them: the name and the proof.
+func carry(plan string, names ...string) string {
+	for _, name := range names {
+		plan = strings.Replace(plan, "\n\n## Design", "\n  - **"+name+"** proof: 1\n\n## Design", 1)
+	}
+	return plan
+}
+
+// A condition the owner accepted leaves a plan only in their sight: named with
+// the reason, and shown as gone on the card. Without that it is refused, in
+// the open plan's revision and in the draft in front of them alike.
+func TestAConditionNeverLeavesInSilence(t *testing.T) {
+	tasks := "- [ ] **1** Note a\n  touches: a.txt\n  scope: the first note\n  check: git hash-object a.txt\n"
+	one := fullPlan(tasks)
+	two := strings.Replace(one, "\n\n## Design", "\n  - **C2** WHEN it is read THEN it is plain text. because: you print it. proof: 1\n\n## Design", 1)
+	left := strings.Replace(one, "\n## Tasks", "\n### Not in this plan\n- C2: you no longer print it.\n\n## Tasks", 1)
+	for _, open := range []bool{true, false} {
+		m, _ := workerModel(t, "")
+		m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+		m.width, m.height = 110, 60
+		m.setProjectKind("service", "owner", "")
+		if err := writeState(m.beginPath("skipped"), []byte("the owner said so"), false); err != nil {
+			t.Fatal(err)
+		}
+		if open {
+			if err := m.approveSpec([]byte(two)); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := writeState(m.sessionPath+".draft.md", []byte(two), false); err != nil {
+			t.Fatal(err)
+		}
+		if got := proposeFor(t, m, one, "Simpler."); !got.IsError || !strings.Contains(got.Content, "it drops C2 (WHEN it is read") {
+			t.Fatalf("open %t: a condition was lost: %+v", open, got)
+		}
+		if err := m.approveSpec([]byte(one)); open && (err == nil || !strings.Contains(err.Error(), "it drops C2")) {
+			t.Fatalf("a plan without it was locked: %v", err)
+		}
+		if !open {
+			continue
+		}
+		if got := proposeFor(t, m, left, "You no longer print it."); got.IsError {
+			t.Fatal(got.Content)
+		}
+		card, _ := m.waitingPlan()
+		view := strings.Join(strings.Fields(strings.Join(m.specCardView(card, 160), " ")), " ")
+		if !strings.Contains(view, "Gone: C2 WHEN it is read THEN it is plain text.") {
+			t.Fatalf("the card does not show it go:\n%s", view)
+		}
+		if err := m.approveSpec(card.blueprint); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 // Nothing about screens is asked of a project without them, at any point on
 // the way; one with both is held to both.
@@ -91,11 +147,60 @@ func TestThePlanTestsWhatTheDesignPromised(t *testing.T) {
 	send := func(text string) agent.ToolResult {
 		return callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": text, "unknown": []string{}, "can_undo": true, "undo": "edit it back"})
 	}
-	if got := send(plan("Arabic by default", "K1 and F1 wait")); !got.IsError || !strings.Contains(got.Content, "no task tests F1, K1") {
+	if got := send(plan("Arabic by default; K1 and F1", "K1 and F1 wait")); !got.IsError || !strings.Contains(got.Content, "no condition for F1, K1") {
 		t.Fatalf("a promise was dropped: %+v", got)
 	}
-	if got := send(plan("Arabic by default; K1 and F1 are shown by the check", "nothing")); got.IsError {
+	good := carry(plan("Arabic by default", "nothing"), "K1", "F1")
+	if got := send(good); got.IsError {
 		t.Fatal(got.Content)
+	}
+	card, _ := m.waitingPlan()
+	for _, want := range []string{"**K1** whoever chose a language keeps it. because: the approved design. proof: 1 (a user with a choice asks again)", "**F1** the file is missing: callers get en. because"} {
+		if !strings.Contains(string(card.blueprint), want) {
+			t.Fatalf("the approved words are not in the plan: %q\n%s", want, card.blueprint)
+		}
+	}
+	// Reworded by the model, they are the owner's again.
+	if got := send(strings.Replace(good, "**K1** proof: 1", "**K1** most people keep it because: easier proof: 1", 1)); got.IsError {
+		t.Fatal(got.Content)
+	}
+	if card, _ = m.waitingPlan(); strings.Contains(string(card.blueprint), "most people") {
+		t.Fatal("the model's words replaced the owner's")
+	}
+
+	// Nothing accepted is missing at the lock, whatever road the text took.
+	whole := string(card.blueprint)
+	for want, broken := range map[string]string{
+		"no condition for K1":    regexp.MustCompile(`(?m)^.*\*\*K1\*\*.*\n`).ReplaceAllString(whole, ""),
+		"words a line":           strings.Replace(whole, "keeps it.", "may keep it.", 1),
+		"'proof:' and the task":  strings.Replace(whole, "proof: 1 (a user", "(a user", 1),
+		"rests on D9":            strings.Replace(whole, "because: you asked for it", "because: D9", 1),
+		"task 4, which K1 names": strings.Replace(whole, "proof: 1 (a user", "proof: 4 (a user", 1),
+		"because:' and the fact": strings.Replace(whole, "because: you asked for it.", "", 1),
+	} {
+		if broken == whole {
+			t.Fatalf("%s: nothing was taken away", want)
+		}
+		if err := m.approveSpec([]byte(broken)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("want %q, got %v", want, err)
+		}
+		if _, _, _, open := m.openPlan(); open {
+			t.Fatal("it was locked")
+		}
+	}
+	// On the card the owner is told, and Mr. Code mends it.
+	card.blueprint = []byte(strings.Replace(whole, "keeps it.", "may keep it.", 1))
+	m.specCard, m.draftReady = &card, true
+	m.approvePlanCard(false)
+	said := ""
+	for _, b := range m.blocks {
+		said += b.body
+	}
+	if _, _, _, open := m.openPlan(); open || !strings.Contains(said, "This plan is not approved") {
+		t.Fatalf("open=%v %s", open, said)
+	}
+	if err := m.approveSpec([]byte(whole)); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -188,14 +293,14 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "locale.json")); err == nil {
 		t.Fatal("something was built")
 	}
-	revise := func(scope string) agent.ToolResult {
-		text := fullPlan("- [ ] **1** Change it\n  touches: locale.json\n  scope: " + scope + "\n  check: git hash-object locale.json\n  as a user: sign up\n")
+	revise := func(names ...string) agent.ToolResult {
+		text := carry(fullPlan("- [ ] **1** Change it\n  touches: locale.json\n  scope: more\n  check: git hash-object locale.json\n  as a user: sign up\n"), names...)
 		return callTool(t, after.proposePlanTool(func(int) {}), map[string]any{"plan": text, "why": "The design changed.", "unknown": []string{}, "can_undo": true, "undo": "edit it back"})
 	}
-	if got := revise("K1, F1"); !got.IsError || !strings.Contains(got.Content, "no task tests F2") {
+	if got := revise("K1", "F1"); !got.IsError || !strings.Contains(got.Content, "F1 in an approved design: there is none") {
 		t.Fatalf("the plan for the old design passed: %+v", got)
 	}
-	if got := revise("K1, F2"); got.IsError {
+	if got := revise("K1", "F2"); got.IsError {
 		t.Fatal(got.Content)
 	}
 	// Cancelled, the open plan goes on with the design it was made for.

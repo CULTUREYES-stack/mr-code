@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -80,6 +81,9 @@ func (m *model) buildPlanCard() (specCard, error) {
 	card.Unread = m.beginText("unread.plan")
 	if current, old, record, ok := m.openPlan(); ok && current != text {
 		card.Changes = m.planChanges(old, parsed) + planDetails(old, parsed) + shipsChange(current, text)
+		if gone := conditionChanges(current, text); gone != "" {
+			card.Changes += "\n" + gone
+		}
 		card.Replaces = fmt.Sprintf("%q (%s). Approving this files it with its proof.", record.Name, m.board.Count())
 	}
 	return card, nil
@@ -253,10 +257,16 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 	if m.specCard.Kind != "" {
 		return m.approveBegin(false)
 	}
+	open, _, _, _ := m.openPlan()
+	fault := m.lockFault(string(m.specCard.blueprint), open)
 	if err := m.approveSpec(m.specCard.blueprint); err != nil {
 		m.specReview = false
-		m.addBlock("notice", "Plan", err.Error())
-		return nil
+		if fault == "" || m.launch {
+			m.addBlock("notice", "Plan", err.Error())
+			return nil
+		}
+		m.addBlock("notice", "Plan", "This plan is not approved: something you had already accepted is missing from it, or nothing would show it. Mr. Code will fix it.")
+		return m.goOn("The owner tried to approve the plan, and it was refused: " + fault + ". Fix it and send it again with propose_plan.")
 	}
 	m.specCard, m.specChoice = nil, 0
 	m.tipNow("plan")
@@ -287,6 +297,28 @@ func (m *model) studyFirst() tea.Cmd {
 	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
 	m.addBlock("notice", "Study first", "The plan is set aside. Mr. Code starts with you.")
 	return m.goOn("The owner set the plan aside: they want this studied and designed with them first. Begin with the study: say back what you understood and ask what you need to know.")
+}
+
+// provedBy is the fact under a condition and what shows it.
+func provedBy(c spec.Condition, tasks []spec.Task) string {
+	var shown []string
+	for _, id := range c.Proof {
+		for _, task := range tasks {
+			if task.ID != id {
+				continue
+			}
+			by, _, _ := strings.Cut(cmp.Or(task.Check, "you judge: "+task.Judge), "\n")
+			shown = append(shown, "task "+id+": "+by)
+		}
+	}
+	said := ""
+	if c.Because != "" {
+		said = "because " + c.Because
+	}
+	if len(shown) > 0 {
+		said = strings.TrimLeft(said+" · proof: "+strings.Join(shown, "; "), " ·")
+	}
+	return said
 }
 
 // whyLines say what changed since the owner's last yes, and why.
@@ -425,12 +457,19 @@ func (m *model) specCardView(card specCard, width int) []string {
 				lines = append(lines, "   "+lead+line)
 			}
 			for _, c := range r.Criteria {
+				rests := ""
+				if said, ok := spec.ReadCondition(c); ok {
+					c, rests = said.ID+" "+said.Text, provedBy(said, card.Tasks)
+				}
 				for i, line := range wrapText(plainMarks(c), inner-9) {
 					lead := "     · "
 					if i > 0 {
 						lead = "       "
 					}
 					lines = append(lines, "   "+dimStyle.Render(lead+line))
+				}
+				for _, line := range wrapText(plainMarks(rests), inner-11) {
+					lines = append(lines, "            "+dimStyle.Render(line))
 				}
 			}
 		}
@@ -480,8 +519,13 @@ func (m *model) specCardView(card specCard, width int) []string {
 		if len(t.Needs) > 0 {
 			wires = append(wires, "needs "+strings.Join(t.Needs, ", "))
 		}
+		if t.Takes != "" {
+			wires = append(wires, "takes "+t.Takes)
+		}
 		if len(wires) > 0 {
-			lines = append(lines, dimStyle.Render("      "+strings.Join(wires, " · ")))
+			for _, line := range wrapText(strings.Join(wires, " · "), inner-5) {
+				lines = append(lines, dimStyle.Render("      "+line))
+			}
 		}
 		if len(t.Touches) > 0 {
 			for _, line := range wrapText("files  "+strings.Join(t.Touches, ", "), inner-5) {
@@ -554,6 +598,10 @@ func (m *model) approveSpec(blueprint []byte) error {
 	}
 	if err := spec.Parse(string(blueprint)).Validate(); err != nil {
 		return err
+	}
+	open, _, _, _ := m.openPlan()
+	if fault := m.lockFault(string(blueprint), open); fault != "" {
+		return errors.New("This plan cannot be locked: " + fault + ".")
 	}
 	guard, err := m.lockWork()
 	if err != nil {

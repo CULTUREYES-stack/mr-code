@@ -133,13 +133,14 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	m.approvePlanCard(false)
 
 	refused(plan, map[string]string{"plan": sampleDraft}, "S1, S2")
-	whole := strings.NewReplacer("scope: keep the list in order", "scope: keep the list in order, K1, F1", "print the days", "print the days (S1)", "- Time zones", "- S2 waits for the next plan.\n- Time zones").Replace(sampleDraft)
+	whole := strings.NewReplacer("because: you start from any day. proof: 2\n", "because: you start from any day. proof: 2\n  - **K1** proof: 2\n  - **F1** proof: 2\n", "print the days", "print the days (S1)", "- Time zones", "- S2 waits for the next plan.\n- Time zones").Replace(sampleDraft)
 	refused(plan, map[string]string{"plan": whole}, "as a user")
 	whole += "\n- [ ] **9** live test as a user\n      serves: R1, R2\n      touches: days.go\n      scope: run it the way a person does\n      as a user: open the terminal, run it, read the days\n      check: go run . | grep -c Monday\n"
 	if got := callTool(t, plan, map[string]string{"plan": whole}); got.IsError {
 		t.Fatal(got.Content)
 	}
-	if err := m.approveSpec([]byte(whole)); err != nil {
+	drafted, _ := m.waitingPlan()
+	if err := m.approveSpec(drafted.blueprint); err != nil {
 		t.Fatal(err)
 	}
 	note, _, err := m.turnInstructions(context.Background(), nil, true)

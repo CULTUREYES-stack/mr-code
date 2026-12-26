@@ -12,6 +12,16 @@ type Requirement struct {
 	ID       string
 	Text     string
 	Criteria []string
+	// Conditions are the numbered criteria: what each says, the fact it rests
+	// on and the tasks whose checks show it.
+	Conditions []Condition
+}
+
+// Condition is one numbered thing the plan promises. C is the plan's own; K
+// and F come from the approved design, in its words.
+type Condition struct {
+	ID, Text, Because string
+	Proof             []string
 }
 
 // Rule is a project rule the plan follows, quoted from the file it came from.
@@ -42,6 +52,11 @@ type Blueprint struct {
 var (
 	requirementLine = regexp.MustCompile(`^(?:[-*]\s*)?(?:#+\s*)?\**\s*(R\d+)\s*[.:)]?\s*\**\s*[.:—–-]?\s*(.*)$`)
 	criterionLine   = regexp.MustCompile(`(?i)^(?:[-*]\s*|\d+[a-z]?[.)]\s*)?when\b.*\bthen\b`)
+	conditionLine   = regexp.MustCompile(`^(?:[-*]\s*|\d+[a-z]?[.)]\s*)?\*\*([CKF]\d+)\.?\*\*\s*[.:—–-]?\s*(.*)$`)
+	listNumber      = regexp.MustCompile(`^\d+[a-z]?[.)]\s*`)
+	becauseField    = regexp.MustCompile(`(?i)\bbecause:`)
+	proofField      = regexp.MustCompile(`(?i)\bproof:`)
+	taskNumber      = regexp.MustCompile(`\d+(?:\.\d+)*`)
 	ruleQuote       = regexp.MustCompile("^(?:[-*]\\s*)?[\"“`](.+?)[\"”`]\\s*[—–-]+\\s*([^\\s:]+?):(\\d+)\\s*(.*)$")
 	requirementID   = regexp.MustCompile(`R\d+`)
 )
@@ -107,7 +122,9 @@ func ReadBlueprint(text string) Blueprint {
 				continue
 			}
 			r := &b.Requirements[len(b.Requirements)-1]
-			if criterionLine.MatchString(line) {
+			if conditionLine.MatchString(line) {
+				r.Criteria = append(r.Criteria, line)
+			} else if criterionLine.MatchString(line) {
 				r.Criteria = append(r.Criteria, item)
 			} else if len(r.Criteria) > 0 {
 				r.Criteria[len(r.Criteria)-1] += " " + line
@@ -133,7 +150,81 @@ func ReadBlueprint(text string) Blueprint {
 			b.NotInPlan = append(b.NotInPlan, item)
 		}
 	}
+	for i := range b.Requirements {
+		r := &b.Requirements[i]
+		for _, said := range r.Criteria {
+			if c, ok := ReadCondition(said); ok {
+				r.Conditions = append(r.Conditions, c)
+			}
+		}
+	}
 	return b
+}
+
+// ReadCondition reads one numbered condition. Its proof ends at a bracket,
+// where a design's own words on how it is shown may follow.
+func ReadCondition(line string) (Condition, bool) {
+	m := conditionLine.FindStringSubmatch(strings.TrimSpace(line))
+	if m == nil {
+		return Condition{}, false
+	}
+	c, text := Condition{ID: m[1]}, m[2]
+	if at := proofField.FindStringIndex(text); at != nil {
+		tasks, _, _ := strings.Cut(text[at[1]:], "(")
+		c.Proof, text = taskNumber.FindAllString(tasks, -1), text[:at[0]]
+	}
+	if at := becauseField.FindStringIndex(text); at != nil {
+		c.Because, text = strings.TrimSpace(text[at[1]:]), text[:at[0]]
+	}
+	c.Text = strings.TrimSpace(text)
+	return c, true
+}
+
+// Conditions are all numbered conditions of a plan, in its order.
+func (b Blueprint) Conditions() []Condition {
+	var all []Condition
+	for _, r := range b.Requirements {
+		all = append(all, r.Conditions...)
+	}
+	return all
+}
+
+// Unproven says which conditions nothing would show: one with no fact under
+// it, or no task whose check or judgment shows it.
+func Unproven(b Blueprint, s Spec) []string {
+	var gaps []string
+	seen := map[string]bool{}
+	for _, r := range b.Requirements {
+		for _, c := range r.Conditions {
+			if seen[c.ID] {
+				gaps = append(gaps, "a number of its own for the second "+c.ID)
+			}
+			seen[c.ID] = true
+			if c.Text == "" && c.ID[0] != 'C' {
+				gaps = append(gaps, c.ID+" in an approved design: there is none by that name")
+				continue
+			}
+			if c.ID[0] == 'C' && !criterionLine.MatchString(c.Text) {
+				gaps = append(gaps, "WHEN … THEN … in "+c.ID)
+			}
+			if c.Because == "" {
+				gaps = append(gaps, "'because:' and the fact it rests on in "+c.ID)
+			}
+			if len(c.Proof) == 0 {
+				gaps = append(gaps, "'proof:' and the task whose check shows it in "+c.ID)
+			}
+			for _, id := range c.Proof {
+				if t, ok := s.Task(id); !ok {
+					gaps = append(gaps, fmt.Sprintf("task %s, which %s names as its proof", id, c.ID))
+				} else if t.Check == "" && t.Judge == "" {
+					gaps = append(gaps, fmt.Sprintf("a check on task %s, the proof of %s", id, c.ID))
+				} else if !slices.Contains(t.Serves, r.ID) {
+					gaps = append(gaps, fmt.Sprintf("%s on task %s's 'serves:' line, since it proves %s", r.ID, id, c.ID))
+				}
+			}
+		}
+	}
+	return gaps
 }
 
 var (
@@ -196,7 +287,7 @@ func Complete(text string) error {
 	b, s := ReadBlueprint(text), Parse(text)
 	var gaps []string
 	if len(b.Requirements) == 0 {
-		gaps = append(gaps, "a Requirements part (each line '- **R1** what must be true', with 'WHEN … THEN …' criteria under it)")
+		gaps = append(gaps, "a Requirements part (each line '- **R1** what must be true', with numbered conditions under it, each '- **C1** WHEN … THEN … because: … proof: 1')")
 	}
 	if len(b.Design) == 0 {
 		gaps = append(gaps, "a Design part (every decision taken and why, and what stays unchanged)")
@@ -210,10 +301,11 @@ func Complete(text string) error {
 	known := map[string]bool{}
 	for _, r := range b.Requirements {
 		known[r.ID] = true
-		if len(r.Criteria) == 0 {
-			gaps = append(gaps, fmt.Sprintf("criteria for %s ('WHEN … THEN …' lines)", r.ID))
+		if len(r.Criteria) == 0 || len(r.Criteria) > len(r.Conditions) {
+			gaps = append(gaps, fmt.Sprintf("numbered conditions for %s (each '- **C1** WHEN … THEN … because: … proof: 1')", r.ID))
 		}
 	}
+	gaps = append(gaps, Unproven(b, s)...)
 	served := map[string]bool{}
 	for _, t := range s.Tasks {
 		ids := t.Serves
@@ -225,6 +317,10 @@ func Complete(text string) error {
 				gaps = append(gaps, fmt.Sprintf("requirement %s, which task %s serves", id, t.ID))
 			}
 			served[id] = true
+		}
+		// The live test uses the finished whole, so it has no one join to name.
+		if len(t.Needs) > 0 && t.Takes == "" && t.AsUser == "" {
+			gaps = append(gaps, fmt.Sprintf("a 'takes:' line on task %s: what it uses from task %s, and the shape both keep to", t.ID, strings.Join(t.Needs, ", ")))
 		}
 	}
 	for _, r := range b.Requirements {

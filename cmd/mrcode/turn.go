@@ -392,7 +392,9 @@ func (m *model) onlyLooks() agent.Tool {
 }
 
 func (m *model) proposedBlueprint(reply string, required bool) (string, int, error) {
-	body, plan := spec.Draft(reply)
+	body, _ := spec.Draft(reply)
+	body = m.fromDesign(body)
+	plan := spec.Parse(body)
 	if !required && len(plan.Tasks) == 0 {
 		return "", 0, nil
 	}
@@ -491,15 +493,16 @@ const planFormat = "\n\nThe blueprint\n- For a blueprint, read the project with 
 	"# Short name of the plan\n" +
 	"## Requirements\n" +
 	"- **R1** What must be true, in one line.\n" +
-	"  - WHEN <situation> THEN <what the person sees, reads and gets, and what the program does>\n" +
-	"  (every requirement has its WHEN … THEN criteria; cover every part of the owner's request, and what each person meets: the screen, its words and states, and how it feels to use, not only the code)\n" +
+	"  - **C1** WHEN <situation> THEN <what the person sees, reads and gets, and what the program does> because: <the finding, design line or owner's word it rests on> proof: <the task whose check shows it>\n" +
+	"  - **K1** proof: <task> (each K and F line of an approved design; Mr. Code writes in its words)\n" +
+	"  (cover every part of the owner's request, and what each person meets, not only the code)\n" +
 	"## Design\n" +
 	"- Each decision taken: what, why, and where it lives in the code (files, functions).\n" +
 	"- What stays unchanged.\n" +
 	"- Ships: the folders people are handed, made by `the command that only builds them, needs no real key or login, and never publishes`\n" +
 	"- Never ships: the secret files, folders or patterns, separated by commas and nothing else, or — when nothing is secret\n" +
 	"  (secret means no word of it may reach the people who get this; a file whose words it shows, and the script that makes it, are not secret even though they are not handed over themselves)\n" +
-	"  (both lines only when the plan builds, packs or releases something; Mr. Code builds it in a copy, looks for the private content himself, and plants a public file that uses a private one)\n" +
+	"  (both lines only when the plan builds, packs or releases something; Mr. Code builds it in a copy and looks for the private content himself)\n" +
 	"### Project rules for this plan\n" +
 	"- \"exact words of the rule\" — FILE:LINE · why it applies, or a mark if it contradicts another rule, only makes sense for another agent, or does not read like the owner\n" +
 	"- N lines of these files are not used in this plan.\n" +
@@ -507,15 +510,15 @@ const planFormat = "\n\nThe blueprint\n- For a blueprint, read the project with 
 	"- What was asked or considered and left out, so nothing drops unseen.\n" +
 	"## Tasks\n" +
 	"- [ ] **1** short name\n" +
-	"      serves: R1 (the requirements this task is for)\n" +
+	"      serves: R1\n" +
 	"      needs: — (or comma-separated task numbers)\n" +
+	"      takes: what it uses from those tasks, and the shape both keep to\n" +
 	"      touches: comma-separated project paths, every file the scope and the check need changed, and nothing else on the line\n" +
 	"      scope: what to get right here\n" +
 	"      check: the exact command that proves it (or a script in a ``` block right under the check: line)\n" +
 	"      as a user: (only on the last task, when a design was approved) the path from the design's live test this check walks\n" +
 	"\nThe shape ends above. How to write it:\n" +
 	"\nTasks and requirements\n" +
-	"- Every requirement is served by at least one task, and every task serves a requirement.\n" +
 	"- Use one task when implementation and testing belong together.\n" +
 	"- For larger work, end with an integrated acceptance check.\n" +
 	"- A task that builds something a person meets is checked against what they meet: the exact words, the states and the path from the design, not only the logic.\n" +
@@ -530,7 +533,7 @@ const planFormat = "\n\nThe blueprint\n- For a blueprint, read the project with 
 	"\nThe end of the work\n" +
 	"- When the work is finished and proven it leaves nothing of its own behind: the last task removes the scratch files and scripts, test data and temporary folders the work made, and stops the servers and shells it started, so only what the plan delivers stays.\n" +
 	"\nDrafting\n" +
-	"- Drafting uses read-only tools. The owner approves the blueprint in the card.\n" +
+	"- A revised plan keeps every condition and its number, or names it under Not in this plan with the reason.\n" +
 	"- In a revised plan, write a finished task that needs no more work as `- [x]` with its check exactly as it was, and it stays finished; with `- [ ]` and a new scope it is done again. A live test from the plan before is not kept as a task of its own: the new last task walks the whole way again from the first screen."
 
 // wrongPlan is how a work turn changes the plan it works on.

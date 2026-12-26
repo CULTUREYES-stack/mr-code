@@ -18,6 +18,7 @@ type Task struct {
 	Serves     []string // requirements this task is for
 	Obligation string   `json:"-"` // exact requirement text and criteria for proof reuse
 	Needs      []string // tasks that must be proven before this one starts
+	Takes      string   // what it uses from those tasks, and the shape both keep to
 	Touches    []string // areas this task may change
 	Scope      string   // a note on what to get right here
 	Check      string   // the command that proves it
@@ -39,7 +40,7 @@ var (
 	draftFence = regexp.MustCompile("(?m)^[ \\t]*`{3}([^`\\r\\n]*)\\r?$")
 	// A field is written as "check: ..." or "needs 1.2", because the owner
 	// writes the blueprint by hand and should not have to remember punctuation.
-	fieldLine = regexp.MustCompile(`^(serves|needs|touches|scope|check|judge|as a user)\s*:?\s*(.*)$`)
+	fieldLine = regexp.MustCompile(`^(serves|needs|touches|scope|check|judge|as a user|takes(?:\s*:))\s*:?\s*(.*)$`)
 )
 
 // Draft accepts a plain spec or one wrapped in a Markdown text block by the
@@ -174,6 +175,7 @@ func Parse(text string) Spec {
 		}
 		if m := fieldLine.FindStringSubmatch(line); m != nil && !(inScope && current.has(m[1]) && !strings.HasPrefix(line[len(m[1]):], ":")) {
 			value := strings.TrimSpace(m[2])
+			m[1] = strings.TrimRight(m[1], ": \t")
 			inScope = m[1] == "scope"
 			lastField = m[1]
 			switch m[1] {
@@ -200,6 +202,8 @@ func Parse(text string) Spec {
 						current.Touches = append(current.Touches, path)
 					}
 				}
+			case "takes":
+				current.Takes = value
 			case "scope":
 				current.Scope = value
 			case "check":
@@ -240,7 +244,16 @@ func Parse(text string) Spec {
 		task.Unproved = task.Check == ""
 		for _, r := range requirements {
 			if slices.Contains(task.Serves, r.ID) {
-				task.Obligation += fmt.Sprintf("%q:%q:%q;", r.ID, r.Text, r.Criteria)
+				// What must be true, without its number, fact and proof: those
+				// can be put right without the finished work changing.
+				said := slices.Clone(r.Criteria)
+				for i := range said {
+					if c, ok := ReadCondition(said[i]); ok {
+						said[i] = c.Text
+					}
+					said[i] = listNumber.ReplaceAllString(said[i], "")
+				}
+				task.Obligation += fmt.Sprintf("%q:%q:%q;", r.ID, r.Text, said)
 			}
 		}
 	}

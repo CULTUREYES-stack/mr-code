@@ -55,9 +55,9 @@ const sampleDraft = `# Days of the week
 
 ` + shortStudyText + `## Requirements
 - **R1** A program prints the days of the week, in order.
-  - WHEN it runs with no argument THEN it prints Monday to Sunday, one per line.
+  - **C1** WHEN it runs with no argument THEN it prints Monday to Sunday, one per line. because: you asked for the week. proof: 1
 - **R2** It can start from a given day.
-  - WHEN it runs with "monday" THEN its first line is Tuesday.
+  - **C2** WHEN it runs with "monday" THEN its first line is Tuesday. because: you start from any day. proof: 2
 
 ## Design
 - One file, no dependency.
@@ -76,6 +76,7 @@ const sampleDraft = `# Days of the week
 - [ ] **2** accept a start day
       serves: R2
       needs 1
+      takes: the list of days, Monday first
       touches days.go, main.go
       scope: one printed line
       check: go run . monday | head -1 | grep Tuesday
@@ -84,7 +85,12 @@ const sampleDraft = `# Days of the week
 // fullPlan wraps tasks in the parts every drafted blueprint has.
 func fullPlan(tasks string) string {
 	tasks = regexp.MustCompile(`(?m)^(- \[ \] \*\*[0-9.]+\*\*.*)$`).ReplaceAllString(tasks, "$1\n      serves: R1")
-	return "# Test plan\n\n" + shortStudyText + "## Requirements\n- **R1** The work is done as asked.\n  - WHEN the work ends THEN every task's check passes.\n\n## Design\n- Plain files, nothing else changes.\n\n## Tasks\n" + tasks
+	tasks = regexp.MustCompile(`(?m)^(\s*needs:? *[0-9][0-9., ]*)$`).ReplaceAllString(tasks, "$1\n      takes: its file as it is")
+	var proof []string
+	for _, id := range regexp.MustCompile(`(?m)^- \[[ x]\] \*\*([0-9.]+)\*\*`).FindAllStringSubmatch(tasks, -1) {
+		proof = append(proof, id[1])
+	}
+	return "# Test plan\n\n" + shortStudyText + "## Requirements\n- **R1** The work is done as asked.\n  - **C1** WHEN the work ends THEN every task's check passes. because: you asked for it. proof: " + strings.Join(proof, ", ") + "\n\n## Design\n- Plain files, nothing else changes.\n\n## Tasks\n" + tasks
 }
 
 // TestSpecCard: the owner sees the whole blueprint: requirements with their
@@ -107,7 +113,7 @@ func TestSpecCard(t *testing.T) {
 		t.Fatalf("parts = %+v", card.Parts)
 	}
 	view := strings.Join(m.specCardView(card, 96), "\n")
-	for _, want := range []string{"Approve this plan?", "Requirements", "R1", "WHEN it runs with no argument", "Design", "A slice of strings", "Not in this plan", "serves R2 · needs 1", "scope keep the list in order", "go run . | grep -c Monday", "2 tasks"} {
+	for _, want := range []string{"Approve this plan?", "Requirements", "R1", "WHEN it runs with no argument", "Design", "A slice of strings", "Not in this plan", "serves R2 · needs 1 · takes the list of days", "C2 WHEN it runs", "because you start from any day", "proof: task 2: go run . monday", "scope keep the list in order", "go run . | grep -c Monday", "2 tasks"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("card missing %q:\n%s", want, view)
 		}
