@@ -171,7 +171,7 @@ func TestTheStudyIsWrittenAfterTheTalk(t *testing.T) {
 		}
 		return ""
 	}
-	says := func(text string, act ...string) { m.busy = false; m.runTurn(text, act...) }
+	says := func(text string) { t.Helper(); m.busy = false; m.queueEnter(text) }
 	says("hi")
 	says("ok, go on")
 	judged(t, m)
@@ -182,8 +182,11 @@ func TestTheStudyIsWrittenAfterTheTalk(t *testing.T) {
 			t.Fatalf("the refusal leaves out %q:\n%s", want, first)
 		}
 	}
-	says(agent.NotePrefix + "go on")
-	says("go on", "work")
+	m.runTurn(agent.NotePrefix + "go on")
+	m.runTurn("go on", "work")
+	m.runTurn(initBrief)
+	m.busy = true
+	m.queueEnter("and make it blue") // typed before he told what he found
 	if got := send(sampleStudy); !strings.Contains(got, "has not answered") {
 		t.Fatalf("a step of Mr. Code's own passed for the owner: %q", got)
 	}
@@ -196,6 +199,13 @@ func TestTheStudyIsWrittenAfterTheTalk(t *testing.T) {
 	m.sessionPath = filepath.Join(m.stateDir, "session-other.json")
 	if got := send(sampleStudy); !strings.Contains(got, "has not answered") {
 		t.Fatalf("an answer in one chat counted in another: %q", got)
+	}
+	says("yes, that one")
+	if got := callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"other/idea.txt"}, "unknown": []string{}, "can_undo": true, "undo": "delete it"}); got.IsError {
+		t.Fatal(got.Content)
+	}
+	if got := send(sampleStudy); !strings.Contains(got, "has not answered") {
+		t.Fatalf("the answer to one idea counted for another: %q", got)
 	}
 	says("yes, that one")
 	if got := send(sampleStudy); got != "" {
@@ -221,9 +231,11 @@ func TestTheCardOpensWithTheShortPart(t *testing.T) {
 		text  string
 		order []string
 	}{
-		"study":  {strings.Replace(sampleStudy, "None: she likes the slow voice.", "- Which voice does she like?", 1), []string{"Still open for you", "Which voice", "What you want", "What matters most", "What follows", "Project kind", "This change is", "What it is made of"}},
-		"design": {sampleDesign, []string{"What was decided", "How you will see it running", "Project kind", "People and their way through"}},
+		"study":          {strings.Replace(sampleStudy, "None: she likes the slow voice.", "- Which voice does she like?", 1), []string{"Still open for you", "Which voice", "What you want", "What matters most", "What follows", "Project kind", "This change is", "What it is made of"}},
+		"study in lines": {"# Days\n- **What it is made of:** one page.\n- **What you want:** a page.\n- **Still open for you:** Which voice?", []string{"Still open for you", "Which voice", "What you want", "Project kind", "What it is made of"}},
+		"design":         {sampleDesign, []string{"What was decided", "How you will see it running", "Project kind", "People and their way through"}},
 	} {
+		kind, _, _ := strings.Cut(kind, " ")
 		if err := writeState(m.beginPath(kind+".draft.md"), []byte(c.text), false); err != nil {
 			t.Fatal(err)
 		}

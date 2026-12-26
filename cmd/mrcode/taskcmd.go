@@ -109,5 +109,6 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 	m.status = "Waiting for model · Esc cancels"
 	// Show what the owner meant, not the command they typed.
 	m.addBlock("user", "You", prompt)
+	m.ownerAnswers()
 	return m, m.runTurn(prompt, command)
 }

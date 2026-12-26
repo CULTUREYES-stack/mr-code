@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -600,20 +601,55 @@ func (m *model) goOnFrom(note string) tea.Cmd {
 	return m.runTurn(agent.NotePrefix+note, "plan")
 }
 
-// awaitOwner marks that what was found waits for the owner's answer in this
-// conversation. An answer already given stays.
-func (m *model) awaitOwner() error {
-	chat, _, _ := strings.Cut(m.beginText("talk"), "\n")
-	if chat == filepath.Base(m.sessionPath) {
-		return nil
-	}
-	return writeState(m.beginPath("talk"), []byte(filepath.Base(m.sessionPath)), false)
+// talk is where the talk before a study stands: the conversation it is held
+// in, what it is about, and whether the owner has answered what was found.
+type talk struct {
+	Chat  string
+	Files []string
+	Heard bool
 }
 
-// ownerAnswers notes that the owner spoke after that.
+func (m *model) talk() (t talk) {
+	_ = json.Unmarshal([]byte(m.beginText("talk")), &t)
+	return t
+}
+
+func (m *model) keepTalk(t talk) error {
+	data, err := json.Marshal(t)
+	if err != nil {
+		return err
+	}
+	return writeState(m.beginPath("talk"), data, false)
+}
+
+// awaitOwner marks that what was found waits for the owner's answer. One given
+// already stays, unless this is another conversation or about other files.
+func (m *model) awaitOwner(files []string) error {
+	t, chat := m.talk(), filepath.Base(m.sessionPath)
+	same := len(files) == 0 || len(t.Files) == 0
+	for _, now := range files {
+		for _, was := range t.Files {
+			now, was := path.Clean(now)+"/", path.Clean(was)+"/"
+			same = same || strings.HasPrefix(now, was) || strings.HasPrefix(was, now)
+		}
+	}
+	if !same {
+		t.Files = nil
+	}
+	t.Heard = t.Heard && same && t.Chat == chat
+	t.Chat = chat
+	t.Files = append(t.Files, files...)
+	slices.Sort(t.Files)
+	t.Files = slices.Compact(t.Files)
+	return m.keepTalk(t)
+}
+
+// ownerAnswers notes that the owner spoke after that. A message typed while Mr.
+// Code still works is not one: they have not read what he found.
 func (m *model) ownerAnswers() {
-	if chat := filepath.Base(m.sessionPath); m.beginText("talk") == chat {
-		if err := writeState(m.beginPath("talk"), []byte(chat+"\nheard"), false); err != nil {
+	if t := m.talk(); !t.Heard && t.Chat == filepath.Base(m.sessionPath) {
+		t.Heard = true
+		if err := m.keepTalk(t); err != nil {
 			logEvent("study", "cannot keep that the owner answered", err)
 		}
 	}
@@ -621,14 +657,15 @@ func (m *model) ownerAnswers() {
 
 // ownerHeard reports whether they did.
 func (m *model) ownerHeard() bool {
-	return m.beginText("talk") == filepath.Base(m.sessionPath)+"\nheard"
+	t := m.talk()
+	return t.Heard && t.Chat == filepath.Base(m.sessionPath)
 }
 
 // talkLacks says all that keeps a study from the owner, in one answer.
 func (m *model) talkLacks(text string, heard func() bool) (lacks []string, err error) {
 	if heard != nil && !heard() {
 		lacks = append(lacks, "the owner has not answered what you found. Tell them in the chat, in plain words, what you understood, what you found and what is still open, and end your reply there; send the study once they are satisfied")
-		if err := m.awaitOwner(); err != nil {
+		if err := m.awaitOwner(nil); err != nil {
 			return nil, err
 		}
 	}
@@ -660,17 +697,22 @@ var shortParts = map[string][]string{
 // shortFirst splits a study or a design into its short part and the rest. What
 // is still open leads only when something is.
 func shortFirst(kind, text string) (short, rest string) {
-	pieces := strings.Split("\n"+text, "\n## ")
-	lead := make([]string, len(shortParts[kind]))
-	rest = pieces[0]
-	for _, piece := range pieces[1:] {
-		heading, body, _ := strings.Cut(piece, "\n")
-		at := slices.IndexFunc(shortParts[kind], func(name string) bool { return strings.EqualFold(name, strings.Trim(heading, "#*: \t\r")) })
-		if at < 0 || shortParts[kind][at] == stillOpen && saysNone(body) {
-			rest += "\n## " + piece
-			continue
+	names := shortParts[kind]
+	lead, at := make([]string, len(names)), -1
+	for _, line := range strings.Split(text, "\n") {
+		if found := studyLine.FindStringSubmatch(line); found != nil {
+			at = slices.IndexFunc(names, func(name string) bool { return strings.EqualFold(name, strings.TrimSpace(found[1])) })
+		} else if strings.HasPrefix(line, "## ") {
+			at = -1
 		}
-		lead[at] += "\n## " + piece
+		if at < 0 {
+			rest += line + "\n"
+		} else {
+			lead[at] += line + "\n"
+		}
+	}
+	if i := slices.Index(names, stillOpen); i >= 0 && saysNone(studyParts(lead[i], names)[stillOpen]) {
+		rest, lead[i] = rest+lead[i], ""
 	}
 	return strings.TrimSpace(strings.Join(lead, "")), strings.TrimSpace(rest)
 }

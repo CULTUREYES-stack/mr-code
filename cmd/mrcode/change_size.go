@@ -329,7 +329,7 @@ func (m *model) judgeChangeTool() agent.Tool {
 			judged := m.judgeChange(ctx, args.Files, args.saidOfChange)
 			before, _ := m.judgedChange()
 			judged.Tried = before.Tried
-			if err := errors.Join(m.keepJudged(judged), m.awaitOwner()); err != nil {
+			if err := errors.Join(m.keepJudged(judged), m.awaitOwner(args.Files)); err != nil {
 				return agent.ToolResult{Content: "Not saved: " + err.Error(), IsError: true}, nil
 			}
 			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + judged.Reach + kindFirst(m.projectKind()) + m.needsNow() + m.studyMethod() + "\n" + m.learnedFor(args.Files, true) + "Judge it again when these facts change."}, nil

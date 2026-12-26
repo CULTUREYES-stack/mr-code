@@ -39,7 +39,7 @@ const studyShape = "# Short name\n" +
 	"## " + lookedInto + "\n- What you ran, opened or read for it: the `command`, `file` or address.\n" +
 	"## What was found\n- **Name:** a line for each thing judge_change says it must find out, with its source, or None and why.\n" +
 	"## What follows\nGo on, look further into a named thing, or wait for the owner; and what would change this.\n" +
-	"## " + stillOpen + "\nNone, or what they left for later. Questions only when nobody is here to answer."
+	"## " + stillOpen + "\nNone, or what they left for later."
 
 // shortStudy is the same study inside the plan of a change that has no study
 // of its own.

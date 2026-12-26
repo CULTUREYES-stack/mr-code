@@ -59,9 +59,6 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	if len(action) > 0 {
 		act = action[0]
 	}
-	if act != "work" && act != "helper" && !m.reviewing && !strings.HasPrefix(text, agent.NotePrefix) {
-		m.ownerAnswers()
-	}
 	logEvent("turn", fmt.Sprintf("start model=%s action=%s", m.modelName, act), nil)
 	m.loadBackups()
 	m.steer, m.waiting = make(chan string, 16), nil
