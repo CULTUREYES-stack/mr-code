@@ -29,10 +29,9 @@ func batchTask(ctx context.Context, plan spec.Spec) (spec.Task, bool) {
 }
 
 // besideOwns names the task built beside this one that may change path, or
-// "": a file of a neighbour's is never opened to this task mid-batch.
-func besideOwns(ctx context.Context, plan spec.Spec, task spec.Task, path string) string {
-	batch, _ := ctx.Value(parallelBatchKey{}).([]string)
-	for _, id := range batch {
+// "": a file of a neighbour's is never opened to this task meanwhile.
+func (m *model) besideOwns(plan spec.Spec, task spec.Task, path string) string {
+	for _, id := range m.buildingNow() {
 		if other, ok := plan.Task(id); ok && id != task.ID && other.AllowsPath(path) {
 			return id
 		}

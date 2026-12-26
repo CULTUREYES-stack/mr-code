@@ -29,8 +29,9 @@ type bgLane struct {
 	cancel  context.CancelFunc
 	mu      sync.Mutex
 	paused  bool
-	coders  int // in this lane still building; one when it is not said
-	rests   int // of them, paused with their last step ended
+	coders  int      // in this lane still building; one when it is not said
+	tasks   []string // built here, each on its own files; none for one mended alone
+	rests   int      // of them, paused with their last step ended
 	stopped bool
 	done    bool
 	result  agent.ToolResult
@@ -64,7 +65,8 @@ type laneSet struct {
 	turn  *laneTurn
 	kept  []laneDoneMsg // ended between two turns of a run with no screen
 	// unread counts the notes on their way to Main in this turn.
-	unread atomic.Int32
+	unread   atomic.Int32
+	together together
 }
 
 // laneTurn is Main's open turn: what ends in the background goes to it.
@@ -270,6 +272,7 @@ func (m *model) openLane(ctx context.Context, label, task string, claimed bool, 
 		queue = nil // no screen reads it
 	}
 	l := &bgLane{id: id, label: label, task: task, started: time.Now(), cancel: cancel, claimed: claimed, set: m.lanes, doneCh: make(chan struct{})}
+	l.tasks, _ = ctx.Value(parallelBatchKey{}).([]string)
 	m.lanes.add(l)
 	ctx = context.WithValue(ctx, laneKey{}, l)
 	go func() {

@@ -72,6 +72,10 @@ func laneStory(t *testing.T, plan, coder string, main func(step int, said string
 	if runtime.GOOS == "windows" {
 		t.Skip("sleep is not a Windows command")
 	}
+	// One task at a time, so Main waits for the Coder it handed the work to.
+	most := parallelTasks
+	parallelTasks = 1
+	t.Cleanup(func() { parallelTasks = most })
 	m, root := workerModel(t, plan)
 	m.project.ApproveCommand = approveAll
 	projectTools, err := agent.NewToolRegistry(m.project.Tools()...)

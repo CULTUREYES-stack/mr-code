@@ -164,7 +164,7 @@ func ownWords(body, dir string) string {
 		plugin = filepath.Dir(up)
 	}
 	for name, to := range map[string]string{"CLAUDE_SKILL_DIR": dir, "CLAUDE_PLUGIN_ROOT": plugin} {
-		body = strings.ReplaceAll(strings.ReplaceAll(body, "${"+name+"}", to), "$"+name, to)
+		body = regexp.MustCompile(`\$\{`+name+`(:-[^{}]*)?\}|\$`+name+`\b`).ReplaceAllLiteralString(body, to)
 	}
 	var names []string
 	for _, n := range otherNames {

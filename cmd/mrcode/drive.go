@@ -166,7 +166,11 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 					report += "Set aside after failing: " + strings.Join(unnamed, ", ") + ". If the fault there is not in the code, say so now with " + causeTool + "; otherwise go on.\n"
 				}
 			}
-			if beside := besideNow(plan, board, m.besideNowMost()); len(beside) > 0 {
+			if m.coderLaneActive() {
+				if more := m.canJoin(plan, board); len(more) > 0 {
+					report += "Can be built beside the Coder at work (delegate_task): " + strings.Join(more, ", ") + "\n"
+				}
+			} else if beside := besideNow(plan, board, m.besideNowMost()); len(beside) > 0 {
 				report += "Can be built beside it now, each by its own Coder (delegate_tasks): " + strings.Join(beside, ", ") + "\n"
 			}
 			if still, err := stillOutside(ctx, nil); err != nil {
@@ -237,7 +241,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				return fmt.Errorf("task %s cannot edit %s: it is approved data, and stays as it is. A new version goes in a file of its own", task.ID, path)
 			}
 			if !allowedNow(plan, task, reopened)(path) {
-				if other := besideOwns(ctx, plan, task, path); other != "" {
+				if other := m.besideOwns(plan, task, path); other != "" {
 					return fmt.Errorf("task %s cannot edit %s: task %s, built beside it, changes that file. Report it to Main", task.ID, path, other)
 				}
 				no := task.ID + "\x00" + path
@@ -299,15 +303,33 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if data, err := os.ReadFile(outsidePath); err == nil {
 				_ = json.Unmarshal(data, &recorded)
 			}
-			var outside []string
+			var outside, unsure []string
 			for _, name := range tools.ChangedFiles(before, after) {
 				original, known := recorded[name]
 				if !known {
 					original = before[name]
 				}
-				if !allowedNow(plan, task, reopened)(name) && after[name] != original {
+				if allowedNow(plan, task, reopened)(name) || after[name] == original {
+					continue
+				}
+				// Beside another Coder, its own files are its work, and a file
+				// of no task may be either one's.
+				owner := m.besideOwns(plan, task, name)
+				its, command := m.lanes.together.ranBeside(ctx, owner)
+				switch {
+				case owner != "" && its:
+				case owner == "" && command:
+					unsure = append(unsure, name)
+				default:
 					outside = append(outside, name)
 				}
+			}
+			if len(unsure) > 0 {
+				if err := m.noteOutside(outsidePath, before, unsure); err != nil {
+					return err
+				}
+				m.lanes.together.notSure(unsure)
+				result.Content += "\nOutside the tasks, changed while this command and another Coder's ran: " + strings.Join(wholeFolders(unsure, before, after), ", ") + ". Leave them: they are settled before the check."
 			}
 			if len(outside) > 0 {
 				// Recorded before the card, so a stop there loses nothing; a
@@ -319,7 +341,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				// A neighbour's file is never opened to this task.
 				opened := false
 				declined := func(name string) bool { return keptOut[task.ID+"\x00"+name] }
-				if !slices.ContainsFunc(outside, func(name string) bool { return besideOwns(ctx, plan, task, name) != "" }) && slices.ContainsFunc(outside, func(name string) bool { return !declined(name) }) {
+				if !slices.ContainsFunc(outside, func(name string) bool { return m.besideOwns(plan, task, name) != "" }) && slices.ContainsFunc(outside, func(name string) bool { return !declined(name) }) {
 					if opened, err = m.openForTask(ctx, plan, task, outside); err != nil {
 						return err
 					}

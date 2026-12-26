@@ -151,7 +151,7 @@ func TestAnotherAgentsSkillWorks(t *testing.T) {
 	m.project.ApproveCommand = approveAll
 	for _, version := range []string{"1.0", "2.0"} {
 		dir := filepath.Join(home, ".claude", "plugins", "cache", "shop", "maker", version, "skills", "count-rows")
-		putFile(t, dir, "SKILL.md", "---\ndescription: Count rows "+version+"\n---\nUse the Bash tool: `sh ${CLAUDE_SKILL_DIR}/scripts/count.sh`. See ${CLAUDE_PLUGIN_ROOT}/shared.md and references/how.md. Ask with AskUserQuestion about $ARGUMENTS.\n")
+		putFile(t, dir, "SKILL.md", "---\ndescription: Count rows "+version+"\n---\nUse the Bash tool: `sh ${CLAUDE_SKILL_DIR}/scripts/count.sh`. See ${CLAUDE_PLUGIN_ROOT:-.}/shared.md and references/how.md. Ask with AskUserQuestion about $ARGUMENTS.\n")
 		putFile(t, dir, "scripts/count.sh", "echo COUNTED "+version+"\n")
 		putFile(t, dir, "references/how.md", "slowly")
 		at, _ := time.Parse("2006", "200"+version[:1])
