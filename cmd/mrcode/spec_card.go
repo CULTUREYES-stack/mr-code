@@ -393,14 +393,18 @@ func (m *model) specCardView(card specCard, width int) []string {
 		name := beginParts[card.Kind].title
 		gap := max(1, width-6-lipgloss.Width(head)-lipgloss.Width(name))
 		lines := []string{head + strings.Repeat(" ", gap) + dimStyle.Render(name), ""}
+		short, rest := shortFirst(card.Kind, string(card.blueprint))
+		lines = append(lines, unreadLines(card.Unread, inner)...)
+		lines = append(lines, whyLines(card, inner)...)
+		if short != "" {
+			lines = append(append(lines, beginCardLines(short, inner)...), "")
+		}
 		for _, line := range wrapText(plainMarks(m.kindLine()), inner) {
 			lines = append(lines, "  "+line)
 		}
 		lines = append(lines, "")
-		lines = append(lines, whyLines(card, inner)...)
 		lines = append(lines, m.sizeLines(card, inner)...)
-		lines = append(lines, unreadLines(card.Unread, inner)...)
-		return m.cardWithChoices(append(lines, beginCardLines(string(card.blueprint), inner)...), width, card)
+		return m.cardWithChoices(append(lines, beginCardLines(rest, inner)...), width, card)
 	}
 	count := tasksWord(len(card.Tasks))
 	if checks := countChecks(card.Tasks); checks == len(card.Tasks) {

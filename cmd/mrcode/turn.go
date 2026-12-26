@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -59,6 +58,9 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	act := ""
 	if len(action) > 0 {
 		act = action[0]
+	}
+	if act != "work" && act != "helper" && !m.reviewing && !strings.HasPrefix(text, agent.NotePrefix) {
+		m.ownerAnswers()
 	}
 	logEvent("turn", fmt.Sprintf("start model=%s action=%s", m.modelName, act), nil)
 	m.loadBackups()
@@ -173,7 +175,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		waitingCard, draftWaiting := m.waitingDraft()
 		proposed, began := 0, ""
 		if canPropose {
-			tools := append(m.proposeBeginTools(func() int { return ownerSpoke(history, text) + int(atomic.LoadInt32(&m.answers)) }, func(kind string) { began = kind }), m.proposePlanTool(func(tasks int) { proposed = tasks }))
+			tools := append(m.proposeBeginTools(m.ownerHeard, func(kind string) { began = kind }), m.proposePlanTool(func(tasks int) { proposed = tasks }))
 			if m.reviewTools != nil {
 				for _, spec := range m.reviewTools.Specs() {
 					tools = append(tools, m.reviewTools.Lookup(spec.Name))
@@ -552,7 +554,7 @@ func (m *model) workToolset() []agent.Tool {
 	}
 	if m.beginText("design.md") != "" || m.beginText("design.kept.md") != "" {
 		// A decision the work shows wrong goes back to the design.
-		tools = append(tools, m.proposeBeginTools(func() int { return 2 }, func(string) {})[1])
+		tools = append(tools, m.proposeBeginTools(nil, func(string) {})[1])
 	}
 	if m.project != nil {
 		tools = append(tools, m.withoutDenied(m.project.Tools())...)

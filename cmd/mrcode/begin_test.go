@@ -36,7 +36,7 @@ That she can hear it: a silent page is no use to her.
 ## What follows
 Go on; if her browser has no voice, look for another.
 ## Still open for you
-- Which voice does she like?`
+None: she likes the slow voice.`
 
 const sampleDesign = `# Days for my mother
 ## People and their way through
@@ -87,8 +87,8 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
-	spoken, sent := 1, ""
-	begin := m.proposeBeginTools(func() int { return spoken }, func(kind string) { sent = kind })
+	heard, sent := false, ""
+	begin := m.proposeBeginTools(func() bool { return heard }, func(kind string) { sent = kind })
 	study, design, plan := begin[0], begin[1], m.proposePlanTool(func(int) {})
 	refused := func(tool agent.Tool, args map[string]string, want string) {
 		t.Helper()
@@ -97,8 +97,8 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 		}
 	}
 	refused(plan, map[string]string{"plan": sampleDraft}, "has not approved a study")
-	refused(study, map[string]string{"text": sampleStudy}, "has not heard you yet")
-	spoken = 2
+	refused(study, map[string]string{"text": sampleStudy}, "has not answered what you found")
+	heard = true
 	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "- **Versions today:** None, plain HTML.", "", 1)}, "Versions today")
 	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "None, plain HTML.", "React 18", 1)}, "names no source")
 	refused(design, map[string]string{"text": sampleDesign}, "has not approved a study")
@@ -110,7 +110,7 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	m.width, m.height = 100, 60
 	m.Update(turnDoneMsg{taskStatus: "Study ready. " + waitsForYes})
 	view := m.View()
-	for _, want := range []string{"Days for my mother", "mixes up the days", "Yes, go on to the map and design", "Yes, and go straight to the plan", "Not yet, keep talking"} {
+	for _, want := range []string{"Days for my mother", "a silent page is no use to her", "Yes, go on to the map and design", "Yes, and go straight to the plan", "Not yet, keep talking"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("the study card lacks %q:\n%s", want, view)
 		}
@@ -155,6 +155,100 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	}
 }
 
+// The talk comes first: a study waits until the owner answered after the change
+// was judged, holds no question for them, and says at once all it lacks.
+func TestTheStudyIsWrittenAfterTheTalk(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	study := m.proposeBeginTools(m.ownerHeard, func(string) {})[0]
+	send := func(text string) string {
+		t.Helper()
+		if got := callTool(t, study, map[string]string{"text": text}); got.IsError {
+			return got.Content
+		}
+		return ""
+	}
+	says := func(text string, act ...string) { m.busy = false; m.runTurn(text, act...) }
+	says("hi")
+	says("ok, go on")
+	judged(t, m)
+	asks := strings.Replace(sampleStudy, "None: she likes the slow voice.", "- Which voice does she like?", 1)
+	first := send(strings.Replace(asks, "- **Versions today:** None, plain HTML.", "", 1))
+	for _, want := range []string{"has not answered what you found", "Which voice does she like?", "Versions today"} {
+		if !strings.Contains(first, want) {
+			t.Fatalf("the refusal leaves out %q:\n%s", want, first)
+		}
+	}
+	says(agent.NotePrefix + "go on")
+	says("go on", "work")
+	if got := send(sampleStudy); !strings.Contains(got, "has not answered") {
+		t.Fatalf("a step of Mr. Code's own passed for the owner: %q", got)
+	}
+	says("the slow one")
+	judged(t, m) // judging again asks for no second round
+	if got := send(asks); !strings.Contains(got, "Which voice") || strings.Contains(got, "has not answered") {
+		t.Fatalf("a question went out inside the study: %q", got)
+	}
+	was := m.sessionPath
+	m.sessionPath = filepath.Join(m.stateDir, "session-other.json")
+	if got := send(sampleStudy); !strings.Contains(got, "has not answered") {
+		t.Fatalf("an answer in one chat counted in another: %q", got)
+	}
+	says("yes, that one")
+	if got := send(sampleStudy); got != "" {
+		t.Fatalf("another chat never gets through: %s", got)
+	}
+	m.sessionPath = was
+	card, _ := m.waitingDraft()
+	m.specCard, m.draftReady, m.busy = &card, true, false
+	m.approvePlanCard(false)
+	if m.ownerHeard() {
+		t.Fatal("the next study needs no talk of its own")
+	}
+}
+
+// The card opens with the few lines the owner reads, anything open first, on
+// the terminal and the phone.
+func TestTheCardOpensWithTheShortPart(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
+	judged(t, m)
+	m.width, m.height = 100, 0 // the whole card
+	for kind, c := range map[string]struct {
+		text  string
+		order []string
+	}{
+		"study":  {strings.Replace(sampleStudy, "None: she likes the slow voice.", "- Which voice does she like?", 1), []string{"Still open for you", "Which voice", "What you want", "What matters most", "What follows", "Project kind", "This change is", "What it is made of"}},
+		"design": {sampleDesign, []string{"What was decided", "How you will see it running", "Project kind", "People and their way through"}},
+	} {
+		if err := writeState(m.beginPath(kind+".draft.md"), []byte(c.text), false); err != nil {
+			t.Fatal(err)
+		}
+		card, _ := m.waitingDraft()
+		m.specCard, m.draftReady, m.specReview = &card, true, true
+		_, ask := m.remoteScreen()
+		for where, shown := range map[string]string{"terminal": strings.Join(m.specCardView(card, 100), "\n"), "phone": ask.Text} {
+			at := 0
+			for _, want := range c.order {
+				next := strings.Index(shown[at:], want)
+				if next < 0 {
+					t.Fatalf("%s, %s: %q is not in its place:\n%s", kind, where, want, shown)
+				}
+				at += next
+			}
+			if strings.Count(shown, c.order[len(c.order)-1]) != 1 {
+				t.Fatalf("%s, %s: a part is shown twice", kind, where)
+			}
+		}
+		if err := os.Remove(m.beginPath(kind + ".draft.md")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // When the idea changes under an open plan, the study and the design are done
 // again with the owner, and the revised plan is held to the new design.
 func TestAChangedIdeaGoesBackToTheStudy(t *testing.T) {
@@ -167,7 +261,7 @@ func TestAChangedIdeaGoesBackToTheStudy(t *testing.T) {
 	if err := writeState(m.beginPath("design.md"), []byte(strings.Replace(sampleDesign, "S2", "S9", -1)), false); err != nil {
 		t.Fatal(err)
 	}
-	begin := m.proposeBeginTools(func() int { return 2 }, func(string) {})
+	begin := m.proposeBeginTools(nil, func(string) {})
 	plan := m.proposePlanTool(func(int) {})
 	revised := map[string]string{"plan": strings.Replace(fullPlan(twoTasks), "the second note", "a spoken note", 1), "why": "She speaks and does not type."}
 	if _, _, _, open := m.openPlan(); !open || m.beginStage() != "" {
@@ -219,7 +313,7 @@ func TestTheOwnerCanSetAsideWhatWaitsBesideAnOpenPlan(t *testing.T) {
 			if got := callTool(t, m.proposePlanTool(func(int) {}), revised); got.IsError {
 				t.Fatal(got.Content)
 			}
-		} else if got := callTool(t, m.proposeBeginTools(func() int { return 2 }, func(string) {})[0], map[string]string{"text": sampleStudy}); got.IsError {
+		} else if got := callTool(t, m.proposeBeginTools(nil, func(string) {})[0], map[string]string{"text": sampleStudy}); got.IsError {
 			t.Fatal(got.Content)
 		}
 		card, waiting := m.waitingDraft()
@@ -258,7 +352,7 @@ func TestApprovingAStudyLeavesTheOpenPlanAlone(t *testing.T) {
 		{{ToolCalls: []provider.ToolCall{{ID: "go", Name: "start_work", Arguments: []byte(`{}`)}}}},
 		{{TextDelta: "Which tablet does she have?"}},
 	}}}
-	if got := callTool(t, m.proposeBeginTools(func() int { return 2 }, func(string) {})[0], map[string]string{"text": sampleStudy}); got.IsError {
+	if got := callTool(t, m.proposeBeginTools(nil, func(string) {})[0], map[string]string{"text": sampleStudy}); got.IsError {
 		t.Fatal(got.Content)
 	}
 	card, _ := m.waitingDraft()
@@ -323,16 +417,6 @@ func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 	m.permissionMode = "auto"
 	if m.modeAllows(straightAction, "") {
 		t.Fatal("a level below trusted answered for the owner")
-	}
-}
-
-func TestOwnerSpokeCountsOnlyTheOwner(t *testing.T) {
-	history := []provider.Message{{Role: "user", Content: "hi"}, {Role: "assistant", Content: "hello"}, {Role: "user", Note: true, Content: "note"}}
-	if n := ownerSpoke(history, agent.NotePrefix+"go on"); n != 1 {
-		t.Fatal(n)
-	}
-	if n := ownerSpoke(history, "a clock for my mother"); n != 2 {
-		t.Fatal(n)
 	}
 }
 

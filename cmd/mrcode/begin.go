@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,7 +37,7 @@ var beginParts = map[string]beginPart{
 		lookedInto,
 		"What was found",
 		"What follows",
-		"Still open for you",
+		stillOpen,
 	}},
 	"design": {"design", "Map and design", designNames()},
 }
@@ -112,7 +113,7 @@ func (m *model) clearBegin() {
 		}
 		_ = os.Remove(m.beginPath(kind + ".md"))
 	}
-	for _, name := range []string{"skipped", "reopened", "judged.json", "rests.json", "redesigned", "design.kept.md", "views.md"} {
+	for _, name := range []string{"skipped", "reopened", "talk", "judged.json", "rests.json", "redesigned", "design.kept.md", "views.md"} {
 		_ = os.Remove(m.beginPath(name))
 	}
 	_ = os.Remove(m.advisedPath())
@@ -157,18 +158,18 @@ func (m *model) beginRule() string {
 		rule += "- No kind recorded yet.\n"
 	}
 	rule += "\nHow new work starts" +
-		"\n- Understand, say it back, study, talk, map and design, each approved by the owner in its card, and only then the plan.\n"
+		"\n- Talk first. The study sums up what was settled; it, then the map and design, get the owner's yes in a card, and only then the plan.\n"
 	if stage == "study" {
 		rule += "Nothing is agreed yet, so begin with the owner.\n" +
 			"1. Say back in plain words what you understood: what it is, who it is for and what must be true when it is done.\n" +
 			"   - Ask the few questions whose answers would change it, and end your reply there.\n" +
-			"   - Talk as often as it takes: they know these people and you do not.\n" +
 			"2. Name what it would change with judge_change. It answers with what this study must find out: begin with what would cost most if it were wrong.\n" +
 			"   - See it for yourself: read the place, run it with try_in_copy, open the page. A search line or your memory is no source.\n" +
-			"3. Tell the owner what you found that they may not expect, and ask what it opens. Then send the study with propose_study, in this shape:\n" + studyShape
+			"3. Tell the owner in the chat what you found and what is still open, ask, and end your reply there. Talk as often as it takes.\n" +
+			"4. Once they are satisfied, in any words, sum it up with propose_study, in this shape:\n" + studyShape
 	} else {
 		rule += "The study is approved (above). Now the map and design, with the owner.\n" +
-			"1. Ask what the study left open and what the map needs from them, a few short questions at a time, and end your reply there.\n" +
+			"1. Ask what the map needs from them, a few short questions at a time, and end your reply there.\n" +
 			"2. Work out the whole way through before any task: what may change, what must not, and what each decision rests on.\n" +
 			"3. Send it with propose_design, in this shape:\n" + designShape(m.projectKind())
 	}
@@ -186,10 +187,11 @@ const fixWay = "\n\nA fix or an edit to what already works" +
 	"\n- When a person meets the change, the last task walks only the part it changed, as a user."
 
 // proposeBeginTools hand the owner the study and the design, each in its own
-// card. spoken is how many times the owner has answered in this conversation.
-func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []agent.Tool {
+// card. heard says whether the owner has answered since the change was judged; it
+// is nil where nobody can, and the card itself carries what is open to them.
+func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []agent.Tool {
 	about := map[string]string{
-		"study":  "Send the study for the owner to approve in its card. Say back what you understood and hear their answer first.",
+		"study":  "Sum up what you and the owner settled in the chat, for their yes in its card. Never to ask them something.",
 		"design": "Send the map and design for the owner to approve in its card, after the approved study.",
 	}
 	more := map[string]string{"design": `,"why":{"type":"string","description":"For a changed design: which decision no longer holds, and what showed it"}`}
@@ -213,14 +215,15 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 				if m.launch {
 					return refuse("no project is open. Open the folder the work will be made in with open_project first")
 				}
-				if kind == "study" && !m.headless && spoken() < 2 {
-					return refuse("the owner has not heard you yet. Say back in plain words what you understood, ask what you need to know, and end your reply there; send the study after they answer")
-				}
-				if kind == "study" && m.projectKind() == "" {
-					return refuse("no project kind is recorded yet. Read the facts and record it with set_project_kind first; a study does not go out without one")
-				}
-				if kind == "study" && m.beginText("size") == "" {
-					return refuse("nobody has judged this change yet. Name what it would change with judge_change first; the owner sees the facts on the card")
+				text := strings.TrimSpace(args.Text)
+				if kind == "study" {
+					lacks, err := m.talkLacks(text, heard)
+					if err != nil {
+						return agent.ToolResult{}, err
+					}
+					if len(lacks) > 0 {
+						return refuse(strings.Join(lacks, ".\n- And "))
+					}
 				}
 				if kind == "design" && m.beginText("study.md") == "" && m.beginText("skipped") == "" {
 					return refuse("the owner has not approved a study yet. Send it with propose_study first")
@@ -228,7 +231,6 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 				if kind == "design" && m.projectKind() == "" {
 					return refuse("no project kind is recorded yet. Record it with set_project_kind first; a design does not go out without one, so an app cannot pass without screens")
 				}
-				text := strings.TrimSpace(args.Text)
 				if err := m.beginFault(part, text); err != nil {
 					return refuse(err.Error())
 				}
@@ -242,7 +244,11 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 					own = m.ownViews(ctx)
 				}
 				if said := own + m.adviseOnce(ctx, kind, text); said != "" {
-					return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read the whole " + kind + " first:\n" + said + "\n\n- Verify what they say, look up what is missing, then send the whole " + kind + " again with propose_" + kind + ".\n- The owner reads that version.", NotRun: true}, nil
+					ask := ""
+					if heard != nil {
+						ask = "\n- What only the owner can settle, ask in the chat and end your reply there; send it after they answer."
+					}
+					return agent.ToolResult{Content: "Not shown to the owner yet. Their advisors read the whole " + kind + " first:\n" + said + "\n\n- Verify what they say, look up what is missing, then send the whole " + kind + " again with propose_" + kind + ".\n- The owner reads that version." + ask, NotRun: true}, nil
 				}
 				if err := writeState(m.beginPath(kind+".draft.md"), []byte(text), false); err != nil {
 					return refuse(err.Error())
@@ -251,7 +257,7 @@ func (m *model) proposeBeginTools(spoken func() int, saved func(kind string)) []
 					return refuse(err.Error())
 				}
 				saved(kind)
-				return agent.ToolResult{Content: part.title + " saved. Its card opens under your reply, where the owner approves it or keeps talking. End your reply now with two or three plain sentences: what matters most in it, and what you still need from them."}, nil
+				return agent.ToolResult{Content: part.title + " saved. Its card opens under your reply, where the owner approves it or keeps talking. End your reply now with two or three plain sentences: what matters most in it."}, nil
 			},
 		})
 	}
@@ -444,6 +450,7 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 	was := ""
 	if card.Kind == "study" {
 		_ = os.Remove(m.beginPath("reopened"))
+		_ = os.Remove(m.beginPath("talk"))     // the next study has a talk of its own
 		_ = os.Remove(m.beginPath("views.md")) // said of the study before this one
 		// The facts the owner approved it on; judging again never moves them.
 		if err := writeState(m.beginPath("rests.json"), []byte(m.beginText("judged.json")), false); err != nil {
@@ -463,7 +470,7 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 		}
 	}
 	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
-	said, next := "Saved. It stays with every step from here. Next: the map and design, with you.", "The owner approved the study. Now the map and design: begin with what the study left open for them."
+	said, next := "Saved. It stays with every step from here. Next: the map and design, with you.", "The owner approved the study. Now the map and design: begin with what you need from them for it."
 	switch {
 	case straight:
 		if err := m.skipBegin("The owner chose to go straight to the plan after the study."); err != nil {
@@ -544,7 +551,7 @@ func (m *model) cancelStart() (string, string) {
 		return "Plan", err.Error()
 	}
 	if !open {
-		for _, name := range []string{"study.md", "design.md", "skipped", "reopened", "judged.json", "rests.json"} {
+		for _, name := range []string{"study.md", "design.md", "skipped", "reopened", "talk", "judged.json", "rests.json"} {
 			if err := os.Remove(m.beginPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return "Plan", err.Error()
 			}
@@ -593,15 +600,79 @@ func (m *model) goOnFrom(note string) tea.Cmd {
 	return m.runTurn(agent.NotePrefix+note, "plan")
 }
 
-// ownerSpoke counts the owner's messages, this one included.
-func ownerSpoke(history []provider.Message, text string) int {
-	n := 0
-	for _, message := range append(history[:len(history):len(history)], provider.Message{Role: "user", Content: text}) {
-		if message.Role == "user" && !message.Note && !strings.HasPrefix(message.Content, agent.NotePrefix) && strings.TrimSpace(message.Content) != "" {
-			n++
+// awaitOwner marks that what was found waits for the owner's answer in this
+// conversation. An answer already given stays.
+func (m *model) awaitOwner() error {
+	chat, _, _ := strings.Cut(m.beginText("talk"), "\n")
+	if chat == filepath.Base(m.sessionPath) {
+		return nil
+	}
+	return writeState(m.beginPath("talk"), []byte(filepath.Base(m.sessionPath)), false)
+}
+
+// ownerAnswers notes that the owner spoke after that.
+func (m *model) ownerAnswers() {
+	if chat := filepath.Base(m.sessionPath); m.beginText("talk") == chat {
+		if err := writeState(m.beginPath("talk"), []byte(chat+"\nheard"), false); err != nil {
+			logEvent("study", "cannot keep that the owner answered", err)
 		}
 	}
-	return n
+}
+
+// ownerHeard reports whether they did.
+func (m *model) ownerHeard() bool {
+	return m.beginText("talk") == filepath.Base(m.sessionPath)+"\nheard"
+}
+
+// talkLacks says all that keeps a study from the owner, in one answer.
+func (m *model) talkLacks(text string, heard func() bool) (lacks []string, err error) {
+	if heard != nil && !heard() {
+		lacks = append(lacks, "the owner has not answered what you found. Tell them in the chat, in plain words, what you understood, what you found and what is still open, and end your reply there; send the study once they are satisfied")
+		if err := m.awaitOwner(); err != nil {
+			return nil, err
+		}
+	}
+	if open := strings.TrimSpace(studyParts(text, beginParts["study"].sections)[stillOpen]); heard != nil && open != "" && !saysNone(open) {
+		lacks = append(lacks, "it still asks the owner: "+open+"\nAsk that in the chat and end your reply there. In the study write None, with what they decided or left for later")
+	}
+	kind, size := m.projectKind() != "", m.beginText("size") != ""
+	if !kind {
+		lacks = append(lacks, "no project kind is recorded yet. Read the facts and record it with set_project_kind first; a study does not go out without one")
+	}
+	if !size {
+		lacks = append(lacks, "nobody has judged this change yet. Name what it would change with judge_change first; the owner sees the facts on the card")
+	}
+	// What the study must find out follows from both.
+	if kind && size {
+		if fault := m.beginFault(beginParts["study"], text); fault != nil {
+			lacks = append(lacks, fault.Error())
+		}
+	}
+	return lacks, nil
+}
+
+// shortParts are what the owner reads first on the card, in this order.
+var shortParts = map[string][]string{
+	"study":  {stillOpen, "What you want", "What matters most", "What follows"},
+	"design": {"What was decided", "How you will see it running"},
+}
+
+// shortFirst splits a study or a design into its short part and the rest. What
+// is still open leads only when something is.
+func shortFirst(kind, text string) (short, rest string) {
+	pieces := strings.Split("\n"+text, "\n## ")
+	lead := make([]string, len(shortParts[kind]))
+	rest = pieces[0]
+	for _, piece := range pieces[1:] {
+		heading, body, _ := strings.Cut(piece, "\n")
+		at := slices.IndexFunc(shortParts[kind], func(name string) bool { return strings.EqualFold(name, strings.Trim(heading, "#*: \t\r")) })
+		if at < 0 || shortParts[kind][at] == stillOpen && saysNone(body) {
+			rest += "\n## " + piece
+			continue
+		}
+		lead[at] += "\n## " + piece
+	}
+	return strings.TrimSpace(strings.Join(lead, "")), strings.TrimSpace(rest)
 }
 
 // beginCardLines draws the study or the design as the owner wrote and reads

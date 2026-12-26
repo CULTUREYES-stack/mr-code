@@ -21,7 +21,15 @@ import (
 // of project and from the facts of the change, the same with or without the
 // owner at the screen.
 
-const lookedInto = "How it was looked into"
+const (
+	lookedInto = "How it was looked into"
+	stillOpen  = "Still open for you"
+)
+
+// saysNone reads a part that begins with None.
+func saysNone(body string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimLeft(body, "-*_ \n")), "none")
+}
 
 // studyShape is the seven steps, in the words the owner reads.
 const studyShape = "# Short name\n" +
@@ -31,7 +39,7 @@ const studyShape = "# Short name\n" +
 	"## " + lookedInto + "\n- What you ran, opened or read for it: the `command`, `file` or address.\n" +
 	"## What was found\n- **Name:** a line for each thing judge_change says it must find out, with its source, or None and why.\n" +
 	"## What follows\nGo on, look further into a named thing, or wait for the owner; and what would change this.\n" +
-	"## Still open for you\n- Questions only the owner can answer, or None."
+	"## " + stillOpen + "\nNone, or what they left for later. Questions only when nobody is here to answer."
 
 // shortStudy is the same study inside the plan of a change that has no study
 // of its own.
@@ -94,7 +102,7 @@ func studyNeeds(judged changeSize, kind string) []studyNeed {
 		needs = append(needs, studyNeed{"Who uses it", "what each must keep getting", true, false})
 	}
 	if judged.Unknown {
-		needs = append(needs, studyNeed{"What was not known", "the answer and how you got it, or why only the owner can say", false, false})
+		needs = append(needs, studyNeed{"What was not known", "the answer and how you got it, or what the owner said of it", false, false})
 	}
 	if judged.Lasting {
 		needs = append(needs, studyNeed{"If it goes wrong", "what is lost, and what is kept first", false, false})

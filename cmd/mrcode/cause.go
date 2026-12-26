@@ -411,7 +411,7 @@ func (m *model) staysAfter(ctx context.Context, plan spec.Spec, cause faultCause
 // restudyTool lets the work send a corrected study once the fault was found
 // there. Any other study belongs to the talk with the owner.
 func (m *model) restudyTool() agent.Tool {
-	send := m.proposeBeginTools(func() int { return 2 }, func(string) {})[0]
+	send := m.proposeBeginTools(nil, func(string) {})[0]
 	return agent.ToolFunc{ToolSpec: send.Spec(), Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		open, found := m.openCause(m.readSpec().ID, time.Time{})
 		if !found || open.Where != "study" {

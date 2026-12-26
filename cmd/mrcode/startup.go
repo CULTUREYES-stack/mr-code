@@ -628,7 +628,7 @@ func run(args []string) error {
 				proposed, began, state = len(card.Tasks), card.Kind, "Plan not started"
 			}
 		})}
-		tools = append(tools, m.proposeBeginTools(func() int { return ownerSpoke(m.messages, execTask) }, func(kind string) { began = kind })...)
+		tools = append(tools, m.proposeBeginTools(nil, func(kind string) { began = kind })...)
 		for _, spec := range m.reviewTools.Specs() {
 			tools = append(tools, m.reviewTools.Lookup(spec.Name))
 		}
@@ -772,7 +772,7 @@ func run(args []string) error {
 		select {
 		case answer := <-reply:
 			if answer != "" {
-				atomic.AddInt32(&m.answers, 1)
+				m.ownerAnswers()
 			}
 			return answer, nil
 		case <-ctx.Done():

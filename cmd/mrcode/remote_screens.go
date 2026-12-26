@@ -64,14 +64,18 @@ func (m *model) remoteScreen() (any, *remoteAsk) {
 		question, labels := m.planWords(*card)
 		ask.Kind, ask.Title, ask.Question = "plan", card.ready(), question
 		var text []string
-		if card.Kind != "" {
-			text = append(text, "**"+m.kindLine()+"**")
-		}
+		short, rest := shortFirst(card.Kind, string(card.blueprint))
 		if why := strings.TrimSpace(card.Why + "\n" + card.Changes); why != "" {
 			text = append(text, "**What changed, and why**\n\n"+why)
 		}
 		if card.Unread != "" {
 			text = append(text, "**Not read by**\n\n"+card.Unread)
+		}
+		if short != "" {
+			text = append(text, short)
+		}
+		if card.Kind != "" {
+			text = append(text, "**"+m.kindLine()+"**")
 		}
 		if card.Replaces != "" {
 			text = append(text, "**Replaces the open plan:** "+card.Replaces)
@@ -88,7 +92,7 @@ func (m *model) remoteScreen() (any, *remoteAsk) {
 		if team := m.teamShown(); card.Kind == "" && len(team) > 0 {
 			text = append(text, "**The team**\n\n"+strings.Join(team, "\n\n"))
 		}
-		ask.Text = remoteScreenText(strings.Join(append(text, strings.TrimSpace(string(card.blueprint))), "\n\n"))
+		ask.Text = remoteScreenText(strings.Join(append(text, rest), "\n\n"))
 		for i, choice := range m.planChoices() {
 			ask.Rows = append(ask.Rows, remoteRow{Label: labels[choice], Current: i == min(m.specChoice, len(m.planChoices())-1)})
 		}

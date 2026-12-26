@@ -24,7 +24,7 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 func beginTool(t *testing.T, m *model, name string) func(args any) (string, bool) {
 	t.Helper()
 	return func(args any) (string, bool) {
-		for _, tool := range m.proposeBeginTools(func() int { return 2 }, func(string) {}) {
+		for _, tool := range m.proposeBeginTools(nil, func(string) {}) {
 			if tool.Spec().Name == name {
 				got := callTool(t, tool, args)
 				return got.Content, got.IsError

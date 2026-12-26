@@ -152,8 +152,7 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 	if m.projectKind() != "" {
 		t.Fatalf("a kind existed before Main chose one: %q", m.projectKind())
 	}
-	spoken := 2
-	tools := m.proposeBeginTools(func() int { return spoken }, func(string) {})
+	tools := m.proposeBeginTools(nil, func(string) {})
 	var set agent.Tool
 	for _, tool := range tools {
 		if tool.Spec().Name == "set_project_kind" {
@@ -237,8 +236,7 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 // A design never goes out without a kind, whatever path led to it.
 func TestDesignNeedsAKindOnEveryWayIn(t *testing.T) {
 	m, _ := workerModel(t, "")
-	spoken := 2
-	tools := m.proposeBeginTools(func() int { return spoken }, func(string) {})
+	tools := m.proposeBeginTools(nil, func(string) {})
 	var design agent.Tool
 	for _, tool := range tools {
 		if tool.Spec().Name == "propose_design" {
