@@ -129,6 +129,12 @@ func (p *Project) Private(rel string) bool {
 	return isSecret(rel) || ignoredBy(ignoreRules(p.Root), rel)
 }
 
+// privateAt is Private for a full path, however it was written.
+func (p *Project) privateAt(full string) bool {
+	rel, err := filepath.Rel(p.Root, full)
+	return isSecret(full) || err == nil && p.Private(filepath.ToSlash(rel))
+}
+
 // linksToPrivate reports a link in the project that leads to a private file.
 func (p *Project) linksToPrivate(rel string) bool {
 	full := filepath.Join(p.Root, rel)

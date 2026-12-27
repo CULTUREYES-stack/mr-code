@@ -148,6 +148,43 @@ func keyName(name string) string {
 	return name
 }
 
+var (
+	keySetting = regexp.MustCompile(`(?i)^-{0,2}([a-z0-9_-]*(?:key|token|secret|password|passwd)|auth|authorization)$`)
+	keyInLine  = regexp.MustCompile(`(?i)^-{0,2}([a-z0-9_-]*(?:key|token|secret|password|passwd))=(.+)$`)
+)
+
+// lineKey is a key written out in a program's line: --api-key KEY, NAME=KEY,
+// or a word shaped like one.
+func lineKey(before, word string) (name, key string) {
+	plain := func(value string) bool {
+		return len(value) < 12 || strings.Contains(value, "${") || strings.ContainsAny(value[:1], "-/.~") || strings.Contains(value, "://")
+	}
+	if at := keyInLine.FindStringSubmatch(word); at != nil && !plain(at[2]) {
+		return keyName(at[1]), at[2]
+	}
+	if at := keySetting.FindStringSubmatch(before); at != nil && strings.HasPrefix(before, "-") && !plain(word) {
+		return keyName(at[1]), word
+	}
+	if key = secretLike.FindString(word); key != "" {
+		return "SERVER_KEY", key
+	}
+	return "", ""
+}
+
+// addressKey is a key written out in an address: ?api_key=KEY.
+func addressKey(address string) (name, key string) {
+	_, query, _ := strings.Cut(address, "?")
+	for part := range strings.SplitSeq(query, "&") {
+		if name, key = lineKey("", part); key != "" {
+			return name, key
+		}
+	}
+	if key = secretLike.FindString(address); key != "" {
+		return "SERVER_KEY", key
+	}
+	return "", ""
+}
+
 // splitKeys moves every value written out in full to keys, leaving ${NAME}
 // in its place, so the profile can be saved and the keys kept apart.
 func splitKeys(profile mcpProfile) (mcpProfile, map[string]string) {
@@ -173,6 +210,21 @@ func splitKeys(profile mcpProfile) (mcpProfile, map[string]string) {
 			out[key] = "${" + name + "}"
 		}
 		return out
+	}
+	profile.Command = slices.Clone(profile.Command)
+	for i := range profile.Command {
+		before := ""
+		if i > 0 {
+			before = profile.Command[i-1]
+		}
+		if name, key := lineKey(before, profile.Command[i]); key != "" {
+			keys[name] = key
+			profile.Command[i] = strings.Replace(profile.Command[i], key, "${"+name+"}", 1)
+		}
+	}
+	if name, key := addressKey(profile.URL); key != "" {
+		keys[name] = key
+		profile.URL = strings.Replace(profile.URL, key, "${"+name+"}", 1)
 	}
 	profile.Env = move(profile.Env, false)
 	profile.Headers = move(profile.Headers, true)

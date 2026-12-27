@@ -112,10 +112,6 @@ func startBrowser(ctx context.Context, browser, profile string, args ...string) 
 	}
 	cmd := exec.CommandContext(life, browser, append(args, "about:blank")...)
 	cmd.Env = CommandEnv(os.Environ())
-	if pass := os.Getenv("XAUTHORITY"); pass != "" {
-		// The way to an X11 screen. Commands go without: it opens every window.
-		cmd.Env = append(cmd.Env, "XAUTHORITY="+pass)
-	}
 	stopWhole(cmd)
 	cmd.WaitDelay = time.Second
 	var in, out, theirIn, theirOut *os.File

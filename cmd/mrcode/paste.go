@@ -141,7 +141,9 @@ func (m *model) hidePastedKeys(text string) {
 			for _, secret := range secrets {
 				hidden = strings.ReplaceAll(hidden, secret, "[key]")
 			}
-			_ = os.WriteFile(m.foldedPastes[index-1], []byte(hidden), 0600)
+			if err := os.WriteFile(m.foldedPastes[index-1], []byte(hidden), 0600); err != nil {
+				m.addBlock("notice", "Pasted text", "The key is still in the kept copy of what you pasted: "+err.Error()+"\nDelete that file: "+m.foldedPastes[index-1])
+			}
 		}
 	}
 }

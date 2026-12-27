@@ -906,7 +906,14 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 	if err != nil {
 		result.err = mcpError(err, append(slices.Collect(maps.Values(headers)), token)...)
 		if said != "" {
-			result.err = errors.New(result.err.Error() + "\nThe server said: " + said)
+			given := append(slices.Collect(maps.Values(headers)), token)
+			for _, setting := range env {
+				if name, value, _ := strings.Cut(setting, "="); keySetting.MatchString(name) {
+					given = append(given, value)
+				}
+			}
+			given = append(given, slices.Collect(maps.Values(keys))...)
+			result.err = errors.New(result.err.Error() + "\nThe server said: " + mcpError(errors.New(maskSecrets(said)), given...).Error())
 		}
 		return result
 	}

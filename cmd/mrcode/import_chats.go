@@ -219,7 +219,7 @@ func openCodeChats(root, home string) []foreignChat {
 }
 
 func cmpTitle(title, first string) string {
-	title = strings.Join(strings.Fields(cmpOr(title, first)), " ")
+	title = strings.Join(strings.Fields(maskSecrets(cmpOr(title, first))), " ")
 	if title == "" {
 		return "(no title)"
 	}

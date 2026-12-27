@@ -194,8 +194,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		return p.editThere(ctx, other, rel, b)
 	}
 	args.Path = p.ProjectPath(args.Path)
-	first, _, _ := strings.Cut(filepath.ToSlash(filepath.Clean(args.Path)), "/")
-	if strings.EqualFold(first, ".git") {
+	if slices.ContainsFunc(strings.Split(filepath.ToSlash(filepath.Clean(args.Path)), "/"), func(part string) bool { return strings.EqualFold(part, ".git") }) {
 		return agent.ToolResult{}, errors.New("Git metadata cannot be edited with project file tools")
 	}
 	target, err := p.resolve(args.Path, true)
@@ -204,6 +203,10 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	}
 	if target != filepath.Join(p.Root, filepath.Clean(args.Path)) {
 		return agent.ToolResult{}, errors.New("file edits through symlinks are unsupported")
+	}
+	// Before it is read: what an edit answers would tell what is in it.
+	if rel := filepath.Clean(args.Path); !filepath.IsAbs(rel) && p.Private(rel) {
+		return agent.ToolResult{Content: "blocked: the owner keeps this file private", IsError: true}, nil
 	}
 	root, err := os.OpenRoot(p.Root)
 	if err != nil {
@@ -268,9 +271,6 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	}
 	if p.ApproveCommand == nil {
 		return agent.ToolResult{}, errors.New("writes disabled: no owner approval handler configured")
-	}
-	if rel := filepath.Clean(args.Path); !filepath.IsAbs(rel) && p.Private(rel) {
-		return agent.ToolResult{Content: "blocked: the owner keeps this file private", IsError: true}, nil
 	}
 	detail := fmt.Sprintf("Path: %s\nBefore: %d bytes · After: %d bytes", args.Path, len(before.Contents), len(after.Contents))
 	rel := filepath.ToSlash(filepath.Clean(args.Path))

@@ -247,6 +247,14 @@ var webTransport = func() http.RoundTripper {
 	return transport
 }()
 
+// handsOutKeys is cloudKeys for a name, by where it leads now.
+func handsOutKeys(ctx context.Context, host string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	found, _ := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	return slices.ContainsFunc(found, cloudKeys)
+}
+
 func cloudKeys(ip netip.Addr) bool {
 	ip = ip.Unmap().WithZone("")
 	return ip.IsLinkLocalUnicast() || ip == netip.MustParseAddr("fd00:ec2::254") || ip == netip.MustParseAddr("100.100.100.200")
@@ -1666,7 +1674,7 @@ func (p *Project) gitDirs(ctx context.Context) []string {
 		return nil
 	}
 	var dirs []string
-	for _, dir := range strings.Fields(string(out)) {
+	for _, dir := range strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' || r == '\r' }) {
 		if rel, err := filepath.Rel(p.Root, dir); err != nil || !filepath.IsLocal(rel) {
 			dirs = append(dirs, dir)
 		}

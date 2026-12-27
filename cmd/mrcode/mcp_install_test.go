@@ -70,6 +70,28 @@ func TestInstallLinesFromAnyAgentRead(t *testing.T) {
 	}
 }
 
+// A key in a server's line or address is one too; a flag's plain value is not.
+func TestKeysInALineOrAnAddress(t *testing.T) {
+	made := "abc123" + "def456ghi789"
+	for _, c := range []struct {
+		profile mcpProfile
+		want    string
+	}{
+		{mcpProfile{Command: []string{"npx", "x", "--api-key", made}}, "npx x --api-key ${API_KEY}"},
+		{mcpProfile{Command: []string{"npx", "x", "--token=" + made}}, "npx x --token=${TOKEN}"},
+		{mcpProfile{URL: "https://a.example/mcp?v=1&api_key=" + made}, "https://a.example/mcp?v=1&api_key=${API_KEY}"},
+		{mcpProfile{Command: []string{"npx", "x", "--key", "/etc/certs/server.key", "--api-key", "${API_KEY}", "--auth", "oauth"}}, ""},
+	} {
+		own, keys := splitKeys(c.profile)
+		if writtenKey(c.profile) != (c.want != "") || (len(keys) == 1) != (c.want != "") {
+			t.Errorf("%+v: keys %d", c.profile, len(keys))
+		}
+		if got := strings.Join(own.Command, " ") + own.URL; c.want != "" && got != c.want {
+			t.Errorf("saved as %q, want %q", got, c.want)
+		}
+	}
+}
+
 // Keys never reach a file, the history or the screen: they go to the
 // credential store, and the saved server names them.
 func TestKeysStayOutOfFiles(t *testing.T) {

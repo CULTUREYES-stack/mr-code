@@ -249,3 +249,43 @@ func TestAKeyLeftInTheBackgroundIsTold(t *testing.T) {
 		t.Fatal("it never ended")
 	}
 }
+
+// A commit is read for what it takes in: all that changed, or what it names.
+func TestACommitTakesInWhatItNames(t *testing.T) {
+	for command, want := range map[string]string{
+		"git commit -qa -m x": "all", "git commit -am 'a b'": "all", "git commit --all": "all", "git commit -m 'add a'": "",
+		"git commit -m x src/a.js 'b c.js'": "src/a.js,b c.js", "git add a; git commit -qm x && ls b": "", "git commit -maa": "",
+	} {
+		all, named := committedToo(command)
+		if got := strings.Join(named, ","); all != (want == "all") || !all && got != want {
+			t.Errorf("%s: all=%t named=%q", command, all, got)
+		}
+	}
+	if gitAdds.MatchString(quotedWords.ReplaceAllString(`git commit -m "please git add it"`, "''")) {
+		t.Error("words of a message counted as a git add")
+	}
+}
+
+// Keys are found in every environment file of the project, however deep, and a
+// changed one is hidden in what was read before.
+func TestKeysOfDeepAndChangedFiles(t *testing.T) {
+	root := t.TempDir()
+	deep := filepath.Join(root, "apps", "web", "server", "api")
+	for _, dir := range []string{deep, filepath.Join(root, "node_modules", "x")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("SERVICE_TOKEN=q8w7e6r5t4y3u2i1\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := envFiles(root); len(got) != 1 || filepath.Dir(got[0]) != deep {
+		t.Fatalf("environment files: %q", got)
+	}
+	h := &heldSecrets{values: map[string]string{"SERVICE_TOKEN": "q8w7e6r5t4y3u2i1"}}
+	h.hideKept("p0o9i8u7y6t5r4e3")
+	h.values["SERVICE_TOKEN"] = "p0o9i8u7y6t5r4e3"
+	if got := h.hideKept("p0o9i8u7y6t5r4e3"); strings.Contains(got, "p0o9") {
+		t.Errorf("the new key is shown: %q", got)
+	}
+}

@@ -319,6 +319,38 @@ func sortedNames[V any](m map[string]V) []string {
 	return names
 }
 
+var (
+	gitAdds     = regexp.MustCompile(`\bgit\b[^;&|\n]*\badd\b`)
+	quotedWords = regexp.MustCompile(`"[^"]*"|'[^']*'`)
+	shellWords  = regexp.MustCompile(`(?:"[^"]*"|'[^']*'|[^\s"';&|])+|[;&|\n]`)
+	allFlag     = regexp.MustCompile(`^-[^-mFCctuS]*a|^--all$`)
+	takesValue  = regexp.MustCompile(`^-[^-mFCct]*[mFCct]$|^--(message|file|author|date|cleanup|trailer|template|fixup|squash|reuse-message|reedit-message)$`)
+)
+
+// committedToo is what a commit takes in besides what is staged: every changed
+// file, or the ones it names.
+func committedToo(command string) (all bool, named []string) {
+	inCommit, value := false, false
+	for _, word := range shellWords.FindAllString(command, -1) {
+		switch {
+		case strings.ContainsAny(word, ";&|\n") && len(word) == 1:
+			inCommit, value = false, false
+		case value:
+			value = false
+		case !inCommit:
+			inCommit = word == "commit"
+		case takesValue.MatchString(word):
+			all = all || allFlag.MatchString(word)
+			value = true
+		case strings.HasPrefix(word, "-"):
+			all = all || allFlag.MatchString(word)
+		default:
+			named = append(named, strings.Trim(word, `"'`))
+		}
+	}
+	return all, named
+}
+
 var commits = regexp.MustCompile(`\bgit\b[^;&|\n]*\bcommit\b`)
 
 func (p *Project) gitText(args ...string) string {
@@ -342,7 +374,8 @@ func (p *Project) commitRefusal(command string) string {
 	list := func(args ...string) []string {
 		return strings.FieldsFunc(p.gitText(append(args, "-z")...), func(r rune) bool { return r == 0 })
 	}
-	adds := strings.Contains(command, " add ")
+	adds := gitAdds.MatchString(quotedWords.ReplaceAllString(command, "''"))
+	all, named := committedToo(command)
 	added := list("diff", "--cached", "--name-only", "--relative", "--diff-filter=A")
 	// What each file gains, as staged and as the command would stage it.
 	gains := map[string]string{}
@@ -358,8 +391,10 @@ func (p *Project) commitRefusal(command string) string {
 	}
 	diff := []string{"diff", "-U0", "--no-color", "--no-ext-diff", "--no-prefix", "--relative"}
 	read(p.gitText(append(diff, "--cached")...))
-	if adds || strings.Contains(command, " -a") || strings.Contains(command, "--all") {
+	if adds || all {
 		read(p.gitText(diff...))
+	} else if len(named) > 0 {
+		read(p.gitText(append(append(diff, "--"), named...)...))
 	}
 	if adds {
 		for _, rel := range list("ls-files", "-o", "--exclude-standard") {
@@ -451,12 +486,16 @@ func (p *Project) saveKeyTool() agent.Tool {
 		if p.ApproveCommand == nil {
 			return agent.ToolResult{}, errors.New("writes disabled: no owner approval handler configured")
 		}
+		leaveOut := inGit && git("check-ignore", "-q", ".env") != nil
+		if leaveOut {
+			said += "\nAlso adds .env to .gitignore, so git leaves it out"
+		}
 		if ok, err := p.ApproveCommand(ctx, "Edit file", "Path: .env\n"+said); err != nil {
 			return agent.ToolResult{}, err
 		} else if !ok {
 			return refuse(p.Denied("file write"))
 		}
-		if inGit && git("check-ignore", "-q", ".env") != nil {
+		if leaveOut {
 			ignore, err := os.OpenFile(filepath.Join(p.Root, ".gitignore"), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0644)
 			if err != nil {
 				return agent.ToolResult{}, err
@@ -555,5 +594,5 @@ func (h *heldSecrets) hideKept(text string) string {
 
 // count changes with every key learned or setting switched. h.mu is held.
 func (h *heldSecrets) count() string {
-	return fmt.Sprint(len(h.values), sortedNames(h.private), HideFoundKeys)
+	return fmt.Sprint(h.values, h.private, HideFoundKeys)
 }

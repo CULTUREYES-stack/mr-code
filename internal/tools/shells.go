@@ -195,7 +195,7 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 func (p *Project) view(s *shell) ShellView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return ShellView{ID: s.id, Command: s.command, Started: s.started, Ended: s.ended, Running: s.ended.IsZero(), Exit: s.exit, Failed: s.failed, Output: p.secrets.hide(s.out.String()), Origin: s.origin, Task: s.task, Input: s.in != nil}
+	return ShellView{ID: s.id, Command: s.command, Started: s.started, Ended: s.ended, Running: s.ended.IsZero(), Exit: s.exit, Failed: s.failed, Output: p.secrets.hideOutput(s.out.String()), Origin: s.origin, Task: s.task, Input: s.in != nil}
 }
 
 // Shells lists this project's shells, the newest last.

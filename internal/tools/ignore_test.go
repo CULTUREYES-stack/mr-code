@@ -204,3 +204,39 @@ func TestPrivateFilesStayPrivateInTheHistory(t *testing.T) {
 		}
 	}
 }
+
+// A private file stays closed however its path is written, and an edit does
+// not tell what is in it. A repository inside the project keeps its settings.
+func TestPrivateHoweverItIsNamed(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Project{Root: root, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
+	for name, text := range map[string]string{IgnoreFile: "/config/private.txt\n", "config/private.txt": "secret word", "lib/.git/config": "[core]"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"config/private.txt", "./config/private.txt", "lib/../config/private.txt"} {
+		if !p.privateAt(filepath.Join(root, path)) {
+			t.Errorf("%s is open", path)
+		}
+	}
+	for _, old := range []string{"secret word", "no such word"} {
+		raw, _ := json.Marshal(map[string]string{"path": "config/private.txt", "old": old, "new": "x"})
+		if got, err := p.edit(t.Context(), raw); err != nil || !strings.Contains(got.Content, "keeps this file private") {
+			t.Errorf("%q: %q %v", old, got.Content, err)
+		}
+	}
+	raw, _ := json.Marshal(map[string]string{"path": "lib/.git/config", "content": "x"})
+	if _, err := p.edit(t.Context(), raw); err == nil {
+		t.Error("an inner repository's settings were changed")
+	}
+	if !handsOutKeys(t.Context(), "169.254.169.254") || handsOutKeys(t.Context(), "127.0.0.1") {
+		t.Error("the address of a cloud machine's keys")
+	}
+}

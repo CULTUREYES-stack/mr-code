@@ -44,7 +44,10 @@ func (m *model) releaseCopy(ctx context.Context, command string) (dir string, do
 	}
 	allowed, _ := os.ReadFile(filepath.Join(m.stateDir, "keys-in-builds-"+m.madeFrom(ctx, command)))
 	if !slices.Contains(strings.Split(string(allowed), "\n"), command) {
-		standIns = m.project.StandIns(dir)
+		if standIns, err = m.project.StandIns(dir); err != nil {
+			done()
+			return "", nil, nil, fmt.Errorf("a made-up key could not be put in the copy: %w", err)
+		}
 	}
 	return dir, done, standIns, nil
 }

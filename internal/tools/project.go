@@ -418,10 +418,8 @@ func commandSecretRef(root, command string) (string, bool) {
 			continue
 		}
 		if strings.ContainsAny(base, "*?[") {
-			for _, name := range secretSamples {
-				if ok, _ := filepath.Match(base, name); ok {
-					return strings.ToLower(base), true
-				}
+			if name := secretMatch(root, tok, base, moves); name != "" {
+				return name, true
 			}
 			continue
 		}
@@ -444,8 +442,35 @@ func commandSecretRef(root, command string) (string, bool) {
 	return "", false
 }
 
+// secretMatch names a protected file a pattern stands for. A pattern the shell
+// or a program fills in from elsewhere counts by what it could name.
+func secretMatch(root, pattern, base string, moves bool) string {
+	matches := func(name string) bool { ok, _ := filepath.Match(base, name); return ok }
+	if !slices.ContainsFunc(secretSamples, matches) {
+		return ""
+	}
+	if root == "" || moves || strings.ContainsAny(pattern, "$~") || filepath.IsAbs(pattern) || strings.HasPrefix(pattern, "..") {
+		return strings.ToLower(base)
+	}
+	found := ""
+	_ = filepath.WalkDir(root, func(full string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !d.IsDir() && isSecret(d.Name()) && matches(d.Name()) {
+			found = strings.ToLower(d.Name())
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
 // namesOnly are programs that never print what is in a file they are given.
 var namesOnly = map[string]bool{"ls": true, "test": true, "[": true, "[[": true, "stat": true, "touch": true, "echo": true}
+
+// takesNames are programs that act on the names they are handed.
+var takesNames = regexp.MustCompile(`(?m)(^|[\s/])(xargs|parallel|while|sh|bash|zsh|python3?|node|perl|ruby|tar|cpio|rsync)(\s|$)`)
 
 var commandBreak = regexp.MustCompile(`&&|\|\||[;|&\n]`)
 
@@ -471,8 +496,14 @@ func withoutNamesOnly(root, command string) string {
 		return errors.Is(err, fs.ErrNotExist)
 	}
 	var kept []string
-	for _, part := range commandBreak.Split(command, -1) {
+	parts, ends := commandBreak.Split(command, -1), commandBreak.FindAllString(command, -1)
+	for i, part := range parts {
 		words := strings.Fields(part)
+		// ls .env | xargs cat reads what the first part only names.
+		if i < len(ends) && ends[i] == "|" && takesNames.MatchString(strings.Join(parts[i+1:], "\n")) {
+			kept = append(kept, part)
+			continue
+		}
 		if len(words) > 0 && !strings.ContainsAny(part, "\"'`$<>\\(){}") {
 			if namesOnly[words[0]] || len(words) > 2 && words[0] == "git" && words[1] == "check-ignore" {
 				continue
@@ -930,6 +961,14 @@ func IsPlanCheck(ctx context.Context) bool {
 	return check
 }
 
+func ignoredSaid(files []string) string {
+	return fmt.Sprintf("[Mr. Code] This command changed %d file(s) that git ignores: %s. No diff shows them. If the work did not ask for it, put them back; /undo can.", len(files), strings.Join(files[:min(len(files), 5)], ", "))
+}
+
+func hooksAside(hooks []string) string {
+	return "Git runs hooks outside the sandbox, so a command adds none. Set aside with the ending " + blockedHook + ": " + strings.Join(hooks, ", ") + ". Tell the owner, who can rename one to use it."
+}
+
 func (p *Project) RunCommand(ctx context.Context, command string, timeout time.Duration) (agent.ToolResult, error) {
 	if strings.TrimSpace(command) == "" {
 		return agent.ToolResult{}, errors.New("command is required")
@@ -1205,13 +1244,20 @@ fi`
 	}
 	run := func() (err error) {
 		shellID, err = p.follow(ctx, cmd, stopRun, command, &output, tail, input, func(error) {
+			var aside []string
 			for _, guard := range guards {
-				guard.check()
+				aside = append(aside, guard.check()...)
+			}
+			if len(aside) > 0 {
+				fmt.Fprint(tail, "\n"+hooksAside(aside))
 			}
 			removeContainer()
 			stopRun()
 			if start != nil {
 				_ = p.keepLateStep(context.WithoutCancel(ctx), label, start)
+				if ignored := p.ignoredChanged(context.WithoutCancel(ctx), start.before); len(ignored) > 0 {
+					fmt.Fprint(tail, "\n"+ignoredSaid(ignored))
+				}
 				// Files may have changed since by other hands, so none is put back.
 				if stray := p.StrayKeys(startedAt.Add(-time.Second)); len(stray) > 0 {
 					fmt.Fprintf(tail, "\n[Mr. Code] A key is where it does not belong: %s. Take it out now, and change what put it there. %s", strings.Join(stray, ", "), keepKeyAdvice)
@@ -1263,8 +1309,7 @@ fi`
 		result.Content += "\n\n[Mr. Code] This command wrote a key into a file, so each such file is back as it was before the command: " + strings.Join(tookBack, ", ") + ". Whatever else changed there meanwhile is gone too; /undo brings it back. " + keepKeyAdvice
 	}
 	if len(ignored) > 0 {
-		shown := ignored[:min(len(ignored), 5)]
-		result.Content += fmt.Sprintf("\n\n[Mr. Code] This command changed %d file(s) that git ignores: %s. No diff shows them. If the work did not ask for it, put them back; /undo can.", len(ignored), strings.Join(shown, ", "))
+		result.Content += "\n\n" + ignoredSaid(ignored)
 	}
 	if !IsOwnerCommand(ctx) {
 		if stray := p.StrayKeys(startedAt.Add(-time.Second)); len(stray) > 0 {
@@ -1280,7 +1325,7 @@ fi`
 		result.Content += "\nThe sandbox keeps git's settings: a remote, a branch's upstream or a setting changes with the git tool, in the talk, with the owner's yes."
 	}
 	if len(blockedHooks) > 0 {
-		result.Content += "\nGit runs hooks outside the sandbox, so a command adds none. Set aside with the ending " + blockedHook + ": " + strings.Join(blockedHooks, ", ") + ". Tell the owner, who can rename one to use it."
+		result.Content += "\n" + hooksAside(blockedHooks)
 	}
 	blocked := ""
 	if runErr != nil && runCtx.Err() == nil {

@@ -96,7 +96,7 @@ func (p *Project) browse(ctx context.Context, raw json.RawMessage) (agent.ToolRe
 			continue
 		}
 		file, err := p.resolve(step.Text, false)
-		if err != nil || p.Private(filepath.ToSlash(step.Text)) || p.linksToPrivate(step.Text) || !isFile(file) {
+		if err != nil || p.privateAt(file) || p.privateAt(filepath.Join(p.Root, step.Text)) || !isFile(file) {
 			return refuse("Not done: upload gives a file of the open project that is not private, by its path there.")
 		}
 		a.Steps[i].file = file
@@ -116,6 +116,9 @@ func (p *Project) browse(ctx context.Context, raw json.RawMessage) (agent.ToolRe
 		}
 		if !website(site) {
 			return "The open page is " + site.Scheme + "://" + site.Host + ", not a website. Give the address of a website.", nil
+		}
+		if handsOutKeys(ctx, site.Hostname()) {
+			return "Not opened: this address hands out a cloud machine's keys; it is never read.", nil
 		}
 		action, detail := siteStep(site, owner, steps)
 		host := strings.TrimPrefix(site.Host, "www.")

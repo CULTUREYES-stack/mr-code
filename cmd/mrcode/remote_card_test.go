@@ -46,7 +46,7 @@ func approvalShapes() []approvalShape {
 		{
 			name: "run command",
 			msg: approvalMsg{
-				prompt: "run command\nCommand: go test ./...\nWorking directory: ROOT",
+				prompt: "run command\nWorking directory: ROOT\nCommand: go test ./...",
 				tool:   "run command",
 				scope:  "go test ./...",
 				rule:   "go test commands",
@@ -113,7 +113,7 @@ func approvalShapes() []approvalShape {
 		{
 			name: "irreversible command",
 			msg: approvalMsg{
-				prompt:       "run command\nCommand: rm -rf build\nWorking directory: ROOT\nNetwork: example.com",
+				prompt:       "run command\nWorking directory: ROOT\nNetwork: example.com\nCommand: rm -rf build",
 				tool:         "run command",
 				scope:        "rm -rf build",
 				irreversible: true,
@@ -293,7 +293,7 @@ func TestTerminalApprovalViewUnchanged(t *testing.T) {
 	m2.applyTheme("dark")
 	m2.width, m2.height = 80, 24
 	m2.pending = &approvalMsg{
-		prompt:       "run command\nCommand: rm -rf build\nWorking directory: /tmp/project\nNetwork: example.com",
+		prompt:       "run command\nWorking directory: /tmp/project\nNetwork: example.com\nCommand: rm -rf build",
 		answer:       make(chan bool, 1),
 		tool:         "run command",
 		scope:        "rm -rf build",
