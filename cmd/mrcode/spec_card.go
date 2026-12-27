@@ -97,10 +97,15 @@ func (m *model) draftPath() string {
 // dropDraft removes this conversation's draft of a plan already answered, so
 // it never waits again; a draft of anything else stays.
 func (m *model) dropDraft(answered string) {
-	if own := m.sessionPath + ".draft.md"; m.sessionPath != "" && answered != "" {
-		if data, err := os.ReadFile(own); err == nil && spec.Parse(string(data)).ID == answered {
-			_ = os.Remove(own)
-		}
+	if m.sessionPath != "" {
+		removeDraft(m.sessionPath+".draft.md", answered)
+	}
+}
+
+// removeDraft removes the draft at path when it is of this plan.
+func removeDraft(path, plan string) {
+	if data, err := os.ReadFile(path); err == nil && plan != "" && spec.Parse(string(data)).ID == plan {
+		_ = os.Remove(path)
 	}
 }
 
@@ -744,9 +749,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 		return err
 	}
 	m.sessionPlan = record.ID
-	if draft != "" {
-		_ = os.Remove(draft)
-	}
+	removeDraft(draft, record.ID)
 	m.dropDraft(old.ID)
 	// The next plan, or a change to this one, is read by the advisors anew.
 	_ = os.Remove(m.advisedPath())

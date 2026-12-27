@@ -337,6 +337,40 @@ func TestARevisionAnsweredWhereTheOldPlanWas(t *testing.T) {
 	}
 }
 
+// A release before 1.6 left the approved draft in its conversation. Opened
+// again, that conversation follows the revision approved elsewhere since.
+func TestAnApprovedDraftOfAnOlderReleaseNeverWaits(t *testing.T) {
+	one := fullPlan("- [ ] **1** Note a\n  touches: a.txt\n  scope: the first note\n  check: git hash-object a.txt\n")
+	m, _ := projectWithPlan(t, one)
+	first, old := m.sessionPath, m.readSpec().ID
+	m.sessionPath = filepath.Join(m.stateDir, "session-other.json")
+	if err := m.approveSpec([]byte(strings.Replace(one, "the first note", "another note", 1))); err != nil {
+		t.Fatal(err)
+	}
+	for end, text := range map[string]string{".draft.md": one, ".plan": old} {
+		if err := os.WriteFile(first+end, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.Remove(m.beginPath("revision"))
+	m.sessionPath = first
+	m.restoreSessionPlan()
+	// What a work turn does as it links the conversation to the open plan.
+	if err := os.WriteFile(first+".plan", []byte(m.readSpec().ID), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if m.draftReady || m.draftWaits() {
+		t.Fatal("the old plan is offered again")
+	}
+	// Approving something else leaves a draft nobody answered.
+	if err := errors.Join(m.closePlan("done"), m.keepDraft(strings.Replace(one, "the first note", "an unanswered note", 1)), m.approveSpec([]byte(one))); err != nil {
+		t.Fatal(err)
+	}
+	if !fileReadable(first + ".draft.md") {
+		t.Fatal("a draft nobody answered is gone")
+	}
+}
+
 // A check seen to fail without its task's work stays seen, through later tasks
 // and a revised plan.
 func TestACheckSeenFailingStaysSeen(t *testing.T) {

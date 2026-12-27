@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -140,7 +141,8 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			}
 			if attach && work.PlanID != "" {
 				attach = false
-				m.dropDraft(m.sessionPlan)
+				was, _ := os.ReadFile(m.sessionPath + ".plan")
+				m.dropDraft(string(was))
 				return writeState(m.sessionPath+".plan", []byte(work.PlanID), false)
 			}
 			return nil

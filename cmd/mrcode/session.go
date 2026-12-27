@@ -562,6 +562,7 @@ func (m *model) restoreSessionPlan() {
 		return
 	}
 	id, _ := os.ReadFile(m.sessionPath + ".plan")
+	m.dropDraft(string(id)) // Releases before 1.6 left an approved draft behind.
 	if plan := m.readSpec(); plan.ID != "" && string(id) == plan.ID {
 		m.sessionPlan, m.blueprintLocked = plan.ID, true
 	}
