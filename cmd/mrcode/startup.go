@@ -942,5 +942,5 @@ func quietCheck(command string, quiet time.Duration, cardSeen bool) string {
 	if cardSeen {
 		idle = "no output yet, no processor and no graphics card used"
 	}
-	return fmt.Sprintf("The check `%s` is still running · %d min · %s · Esc stops it.", command, int(quiet.Minutes()), idle)
+	return fmt.Sprintf("Still checking: `%s` · %d min · %s.\nYour work is saved, and nothing is needed from you. To stop it: Esc; /work goes on later.", command, int(quiet.Minutes()), idle)
 }

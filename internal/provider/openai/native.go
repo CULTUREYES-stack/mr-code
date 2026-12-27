@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -171,8 +172,23 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 		Input                json.RawMessage
 	}
 	type streamError struct{ Code, Type, Message string }
+	var kind struct{ Type string }
+	if json.Unmarshal(data, &kind) == nil && kind.Type == "error" {
+		// Its message is text, where a message's own event has an object.
+		var frame struct {
+			streamError
+			Error *streamError
+		}
+		if err := json.Unmarshal(data, &frame); err != nil {
+			return provider.Event{}, fmt.Errorf("decode provider stream event: %w", err)
+		}
+		if frame.Error == nil {
+			frame.Type = ""
+			frame.Error = &frame.streamError
+		}
+		return provider.Event{}, s.streamFailure(frame.Error.Code, frame.Error.Type, frame.Error.Message)
+	}
 	var frame struct {
-		streamError
 		Error       *streamError
 		Type        string
 		Index       int
@@ -254,6 +270,7 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 		u := frame.Message.Usage
 		s.usage.PromptTokens = u.Input + u.CacheRead + u.CacheWrite
 		s.usage.CachedTokens, s.usage.CacheWriteTokens = u.CacheRead, u.CacheWrite
+		s.total = &s.usage
 	case "content_block_start":
 		if frame.Block.Type == "text" {
 			event.TextDelta = frame.Block.Text
@@ -294,7 +311,7 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 			delete(s.toolInput, frame.Index)
 		}
 	case "message_stop":
-		s.finished = true
+		s.finished, s.total = true, nil
 		event.Usage, event.FinishReason = &s.usage, "stop"
 		switch s.finish {
 		case "max_tokens":
@@ -304,28 +321,29 @@ func (s *sseStream) nativeEvent(data []byte) (provider.Event, error) {
 		case "refusal":
 			event.FinishReason = "content_filter"
 		}
-	case "response.failed", "error":
-		failure := frame.Error
-		if failure == nil {
-			failure = frame.Response.Error
-		}
-		if failure == nil {
-			failure = &frame.streamError
-		}
-		detail := strings.TrimSpace(failure.Code + " " + failure.Type + " " + failure.Message)
-		if s.apiKey != "" {
-			detail = strings.ReplaceAll(detail, s.apiKey, "[redacted]")
-		}
-		if detail != "" {
-			err := fmt.Errorf("provider reported a stream error: %s", detail)
-			switch failure.Type {
-			case "overloaded_error", "rate_limit_error", "api_error", "server_error":
-				// The provider is busy or failed for a moment: ask again.
-				return event, &provider.Busy{Err: err}
-			}
-			return event, err
-		}
-		return event, errors.New("provider reported a stream error; retry or choose another model with /model")
+	case "response.failed":
+		failure := cmp.Or(frame.Error, frame.Response.Error, &streamError{})
+		return event, s.streamFailure(failure.Code, failure.Type, failure.Message)
 	}
 	return event, nil
+}
+
+// streamFailure is what the provider says went wrong in the middle of a reply.
+func (s *sseStream) streamFailure(code, kind, message string) error {
+	detail := strings.Join(strings.Fields(code+" "+kind+" "+message), " ")
+	if s.apiKey != "" {
+		detail = strings.ReplaceAll(detail, s.apiKey, "[redacted]")
+	}
+	if detail == "" {
+		return errors.New("provider reported a stream error; retry or choose another model with /model")
+	}
+	err := fmt.Errorf("provider reported a stream error: %s", detail)
+	for _, name := range []string{kind, code} {
+		switch name {
+		case "overloaded_error", "rate_limit_error", "api_error", "server_error", "rate_limit_exceeded":
+			// The provider is busy or failed for a moment: ask again.
+			return &provider.Busy{Err: err}
+		}
+	}
+	return err
 }

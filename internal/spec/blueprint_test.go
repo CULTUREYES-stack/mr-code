@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -132,5 +133,27 @@ func TestPartHeadingsAreReadInEveryUsualForm(t *testing.T) {
 	text := "# P\n\nPART 1 — REQUIREMENTS\n\n### R1. One\n2. **C1** WHEN x THEN y because: z proof: 1\n\nPART 2 — DESIGN\n\n- d\n\nPART 3 — TASKS\n\n- [ ] **1** a\n      serves: R1\n      check: true\n"
 	if err := Complete(text); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// What never ships is read whole however the line is written: wrapped, or as a
+// list under it. Named and left empty, it says nothing.
+func TestWhatNeverShipsIsReadWhole(t *testing.T) {
+	for name, c := range map[string]struct {
+		design string
+		never  []string
+		says   bool
+	}{
+		"wrapped":       {"- Never ships: `.env`,\n  `notes/`, `keys/`\n- Storage: one file", []string{".env", "notes/", "keys/"}, true},
+		"list under it": {"- **Never ships:**\n  - `.env` — the keys\n  - `notes/`\n- `src/app.js` draws it", []string{".env", "notes/"}, true},
+		"plain lines":   {"Never ships: `.env`\nShips: dist\nStorage: one file", []string{".env"}, true},
+		"other bullet":  {"- Never ships: `.env`\n- `src/app.js` draws it", []string{".env"}, true},
+		"left empty":    {"- Never ships:\n- Ships: dist", nil, false},
+		"nothing":       {"- Never ships: —\n- Ships: dist", nil, true},
+	} {
+		b := ReadBlueprint("# X\n\n## Design\n" + c.design + "\n\n## Tasks\n- [ ] **1** Make it\n")
+		if !slices.Equal(b.NeverShips, c.never) || b.SaysShips != c.says {
+			t.Errorf("%s: %q, said %t", name, b.NeverShips, b.SaysShips)
+		}
 	}
 }

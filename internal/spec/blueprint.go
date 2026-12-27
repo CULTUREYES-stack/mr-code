@@ -101,10 +101,20 @@ func sectionOf(line string) string {
 func ReadBlueprint(text string) Blueprint {
 	var b Blueprint
 	section := ""
+	// ships is the line in the Design on what is handed over, with the lines
+	// that go on from it; deep is how far in it begins.
+	ships, deep := "", 0
+	closeShips := func() {
+		b.readShips(ships)
+		ships = ""
+	}
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "# ") {
 			continue
+		}
+		if section != "design" || strings.HasPrefix(line, "#") {
+			closeShips()
 		}
 		if s := sectionOf(line); s != "" {
 			section = s
@@ -137,7 +147,19 @@ func ReadBlueprint(text string) Blueprint {
 				r.Text = strings.TrimSpace(r.Text + " " + line)
 			}
 		case "design":
-			b.readShips(item)
+			in := len(raw) - len(strings.TrimLeft(raw, " \t"))
+			bullet := item != line && !strings.HasPrefix(line, "**")
+			switch {
+			case shipsLine.MatchString(item) || dataNames.MatchString(item):
+				closeShips()
+				ships, deep = item, in
+			case ships != "" && bullet && in > deep:
+				ships += ", " + item
+			case ships != "" && !bullet && !namedLine.MatchString(line):
+				ships += " " + item
+			default:
+				closeShips()
+			}
 			if strings.HasPrefix(line, "-") || strings.HasPrefix(line, "*") || strings.HasPrefix(line, "•") || len(b.Design) == 0 {
 				b.Design = append(b.Design, item)
 			} else {
@@ -163,6 +185,7 @@ func ReadBlueprint(text string) Blueprint {
 			}
 		}
 	}
+	closeShips()
 	return b
 }
 
@@ -244,6 +267,8 @@ func Unproven(b Blueprint, s Spec) []string {
 
 var (
 	shipsLine = regexp.MustCompile(`(?i)^\**(never ships|ships)\s*:?\**\s*:?\s*(.*)$`)
+	// namedLine begins a line of its own, such as "Storage: one file".
+	namedLine = regexp.MustCompile(`^\**\p{L}[\p{L} ]{0,40}\**:`)
 	dataNames = regexp.MustCompile(`(?i)^\**approved data\s*:?\**\s*:?\s*(.*)$`)
 	madeBy    = regexp.MustCompile("(?i)[,;]?\\s*\\(?(?:is |are )?(?:made|built|created|produced|generated|packed|written)\\b[^`]*\\b(?:by|with|using)\\b[^`]*`([^`]+)`.*$")
 	usedBy    = regexp.MustCompile("(?i)[,;]?\\s*(?:and\\s+)?\\bused\\s+(?:by|with)\\b[^`]*`([^`]+)`")
@@ -306,6 +331,9 @@ func (b *Blueprint) readShips(item string) {
 		b.ShipsUnread = cmd[1]
 	}
 	paths := namedPaths(value, never)
+	if never && strings.Trim(value, "*: ") == "" {
+		return // Named and left empty says nothing.
+	}
 	if never {
 		b.NeverShips, b.SaysShips = append(b.NeverShips, paths...), true
 	} else {
