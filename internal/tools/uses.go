@@ -53,6 +53,7 @@ type outline struct {
 	stamp    fileStamp
 	Declares []declaration
 	Uses     []usage
+	Spots    map[int]bool        // in Ruby, where in the text a name stands as code; Uses has only the first in each function
 	Brought  map[string][]string // names it brings in, or reaches through what it brings in, each with where from; "*" for all of a place
 	Local    map[string]bool     // names that are only this file's own local ones
 	Plain    bool                // no tree could be read: patterns say what it declares, and any word in it counts as used
@@ -213,7 +214,7 @@ func nearPlace(user, from string) string {
 
 var (
 	// besideLine names a file that is looked for beside the one it stands in.
-	besideLine = regexp.MustCompile(`^\s*(?:#\s*(?:include|import)|@(?:import|use|forward)|(?:import|export|part|include|include_once|require|require_once|require_relative|source|\.)\b?)[^'"\n]*['"]/?([^'"\n]+)['"]|@import\(\s*"([^"\n]+)"|^\s*(?:source|\.)\s+([^\s'";]+)|^\s*@import\s+url\(\s*([^'")\s]+)`)
+	besideLine = regexp.MustCompile(`^\s*(?:#\s*(?:include|import)|@(?:import|use|forward)|(?:import|export|part|include|include_once|require|require_once|require_relative|source|\.)\b?)[^'"\n]*['"]/?([^'"\n]+)['"]|@import\(\s*"([^"\n]+)"|^\s*(?:source|\.)\s+([^\s'";]+)|^\s*@import\s+url\(\s*([^'")\s]+)|^\s*"main"\s*:\s*"([^"]+)"`)
 	byFolder   = regexp.MustCompile(`\.(?:[mc]?[jt]sx?|vue|svelte|pyi?|go|java|kts?|rs)$`)
 )
 
@@ -229,8 +230,8 @@ func besideIt(user, line string, isFile func(string) bool) string {
 	if m == nil {
 		return ""
 	}
-	at := path.Join(path.Dir(user), m[1]+m[2]+m[3]+m[4])
-	for _, file := range []string{at, at + ending, path.Join(path.Dir(at), "_"+path.Base(at)+ending)} {
+	at := path.Join(path.Dir(user), m[1]+m[2]+m[3]+m[4]+m[5])
+	for _, file := range []string{at, at + ending, path.Join(path.Dir(at), "_"+path.Base(at)+ending), at + ".js", path.Join(at, "index.js")} {
 		if isFile(file) {
 			return file
 		}
@@ -951,6 +952,12 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 			continue
 		}
 		real[w.Name] = true
+		if ext == ".rb" {
+			if o.Spots == nil {
+				o.Spots = map[int]bool{}
+			}
+			o.Spots[w.at] = true
+		}
 		w.In = inside(w.Line, w.Name)
 		if at := (usage{Name: w.Name, In: w.In}); !used[at] && !told[fmt.Sprint(w.Line, w.Name)] {
 			used[at] = true
@@ -1313,7 +1320,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		own := map[string]bool{}
 		var ruby *rubyUser
 		if endingOf(user) == ".rb" {
-			ruby = readRuby(o, texts[user])
+			ruby = readRuby(o, texts[user], texts)
 		}
 		for _, d := range o.Declares {
 			own[d.Name] = true
@@ -1323,7 +1330,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			}
 			roof := in.module || len(in.hold) > 1
 			for _, file := range in.hold {
-				if file != user && (roof && ruby.takesFrom(d.Name, in.held[file]) || !roof && slices.Contains(in.open, user)) {
+				if file != user && (roof && ruby.takesFrom(d.Name, in, file) || !roof && slices.Contains(in.open, user)) {
 					link(file, user)
 				}
 			}
@@ -1335,8 +1342,8 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 				continue
 			}
 			if one := split(".rb", pair[1])[pair[0]]; one != nil && len(in) > 1 {
-				for _, file := range one.hold {
-					if file != user && ruby.usesPart(pair[1], one, file) {
+				for _, file := range ruby.partsUsed(pair[1], one) {
+					if file != user {
 						link(file, user)
 					}
 				}
@@ -1351,12 +1358,8 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			}
 			if len(in) > 1 {
 				in = nil
-				for _, one := range ruby.meant(u.Name, split(endingOf(user), u.Name)) {
-					for _, file := range one.hold {
-						if ruby.usesPart(u.Name, one, file) {
-							in = append(in, file)
-						}
-					}
+				for _, one := range ruby.meant(u.Name, u.Line, split(endingOf(user), u.Name)) {
+					in = append(in, ruby.partsUsed(u.Name, one)...)
 				}
 			} else if len(u.Name) <= 3 {
 				continue
@@ -1490,6 +1493,7 @@ func declaredBy(read map[string]*outline) map[string][]string {
 type typeParts struct {
 	hold, open []string
 	module     bool                     // often only the roof of a whole library
+	top        bool                     // it stands in nothing: a library, or one of the language like Kernel
 	held       map[string][]declaration // what a module holds itself, by file
 }
 
@@ -1522,7 +1526,7 @@ func splitType(read map[string]*outline, name string, in []string) map[string]*t
 			}
 			parts := places[at.In]
 			if parts == nil {
-				parts = &typeParts{held: map[string][]declaration{}}
+				parts = &typeParts{held: map[string][]declaration{}, top: at.In == ""}
 				places[at.In] = parts
 			}
 			parts.module = parts.module || at.Kind == "module"
@@ -1561,9 +1565,14 @@ func joinedNames(text string) map[[2]string]bool {
 
 // rubyUser is what a Ruby file names, for the modules that stand in many files.
 type rubyUser struct {
-	joined           map[[2]string]bool
-	uses, own, mixes map[string]bool
-	meets            map[string]bool // names it does not only pass through, as it does B in B::C
+	*outline
+	joined    map[[2]string]bool
+	uses, own map[string]bool
+	meets     map[string]bool     // names it does not only pass through, as it does B in B::C
+	whole     map[string]bool     // names it takes as a whole, as in include Words and is_a?(Words), and whether without their place
+	calls     map[string][]string // what it calls on a name
+	alone     map[usage]bool      // where a name stands without its place
+	texts     map[string]string
 }
 
 func (r *rubyUser) pairs() map[[2]string]bool {
@@ -1573,39 +1582,66 @@ func (r *rubyUser) pairs() map[[2]string]bool {
 	return r.joined
 }
 
-func readRuby(o *outline, text string) *rubyUser {
+func readRuby(o *outline, text string, texts map[string]string) *rubyUser {
 	// A comment uses nothing, and the name a type is opened by only says where it is.
-	text = opensType.ReplaceAllString(text, "")
-	r := &rubyUser{joinedNames(text), map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}}
-	for _, at := range wordMark.FindAllStringIndex(text, -1) {
-		if rest := text[at[1]:]; len(rest) < 3 || rest[:2] != "::" || rest[2] < 'A' || rest[2] > 'Z' {
-			r.meets[text[at[0]:at[1]]] = true
-			if strings.HasSuffix(text[:at[0]], "::") && !strings.HasPrefix(rest, ".") && !strings.HasPrefix(rest, "::") {
-				r.mixes[text[at[0]:at[1]]] = true // named as a whole, as in is_a?(Shop::Words)
-			}
-		}
-	}
+	text = opensType.ReplaceAllStringFunc(text, func(opened string) string { return strings.Repeat(" ", len(opened)) })
+	r := &rubyUser{o, joinedNames(text), map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string][]string{}, map[usage]bool{}, texts}
 	for _, u := range o.Uses {
 		r.uses[u.Name] = true
 	}
 	for _, d := range o.Declares {
 		r.own[d.Name] = true
 	}
-	for _, m := range mixedIn.FindAllStringSubmatch(text, -1) {
-		r.mixes[m[1]] = true
+	start := 0
+	for i, line := range strings.Split(text, "\n") {
+		from := start
+		start += len(line) + 1
+		for _, at := range wordMark.FindAllStringIndex(line, -1) {
+			word, rest := line[at[0]:at[1]], line[at[1]:]
+			spot := usage{Name: word, Line: i + 1}
+			if !o.Spots[from+at[0]] && !o.Plain && !o.Cut {
+				continue // in quotes or a comment
+			}
+			alone := !insideOther.MatchString(line[:at[0]])
+			if alone {
+				r.alone[spot] = true
+			}
+			if len(rest) < 3 || rest[:2] != "::" || rest[2] < 'A' || rest[2] > 'Z' {
+				r.meets[word] = true
+			}
+			if strings.HasPrefix(rest, ".") {
+				r.calls[word] = append(r.calls[word], wordMark.FindString(rest))
+			} else if !strings.HasPrefix(rest, "::") && !onlyAsked.MatchString(line[:at[0]]) && (!alone || !strings.HasPrefix(rest, " = ")) {
+				r.whole[word] = r.whole[word] || alone
+			}
+		}
 	}
 	return r
 }
 
-// meant are the types of one name it can mean: those it names with the place
-// they stand in, else those of a place it opens, else the one at the top.
-func (r *rubyUser) meant(name string, places map[string]*typeParts) (found []*typeParts) {
+// meant are the types of one name it can mean on a line: those it names with
+// the place they stand in, else the one of the innermost place around the
+// line, else those of a place it opens, else the one at the top.
+func (r *rubyUser) meant(name string, line int, places map[string]*typeParts) (found []*typeParts) {
 	for place, parts := range places {
 		if len(places) == 1 || r != nil && r.joined[[2]string{place, name}] {
 			found = append(found, parts)
 		}
 	}
-	if len(found) > 0 || r == nil {
+	if r == nil || len(places) == 1 || len(found) > 0 && !r.alone[usage{Name: name, Line: line}] {
+		return found
+	}
+	var around *typeParts
+	from := 0
+	for _, d := range r.Declares {
+		if parts := places[d.Name]; parts != nil && typeKind.MatchString(d.Kind) && d.Line >= from && d.Line <= line && line <= d.End {
+			around, from = parts, d.Line
+		}
+	}
+	if around != nil {
+		return append(found, around)
+	}
+	if len(found) > 0 {
 		return found
 	}
 	for place, parts := range places {
@@ -1619,24 +1655,56 @@ func (r *rubyUser) meant(name string, places map[string]*typeParts) (found []*ty
 	return found
 }
 
-// usesPart reports that it uses what one file holds of a type.
-func (r *rubyUser) usesPart(name string, one *typeParts, file string) bool {
-	return !one.module && (len(one.hold) == 1 || r == nil || r.meets[name]) || r.takesFrom(name, one.held[file])
+// partsUsed are the files of a type it uses something of.
+func (r *rubyUser) partsUsed(name string, one *typeParts) (files []string) {
+	for _, file := range one.hold {
+		if !one.module && (len(one.hold) == 1 || r == nil || r.meets[name]) || r.takesFrom(name, one, file) {
+			files = append(files, file)
+		}
+	}
+	if r == nil || len(files) == len(one.hold) && len(one.open) == 0 {
+		return files
+	}
+	// A call no def answers is made by a line that names it, as attr_accessor
+	// :kept does, or is asked of the whole, as Words.instance_methods is.
+	for _, call := range r.calls[name] {
+		if slices.ContainsFunc(one.hold, func(file string) bool {
+			return slices.ContainsFunc(one.held[file], func(d declaration) bool { return strings.TrimRight(d.Name, "?!=") == call })
+		}) {
+			continue
+		}
+		made := slices.DeleteFunc(slices.Concat(one.hold, one.open), func(file string) bool {
+			return !slices.ContainsFunc([]string{":", "self.", "def " + name + "."}, func(before string) bool { return strings.Contains(r.texts[file], before+call) })
+		})
+		if len(made) == 0 && !one.top {
+			made = one.hold
+		}
+		files = append(files, made...)
+	}
+	return files
 }
 
 // takesFrom reports that it uses something a module holds in one of its files:
-// by its joined name, by a constant's own name, or by mixing it in.
-func (r *rubyUser) takesFrom(module string, held []declaration) bool {
-	return r != nil && (r.mixes[module] || slices.ContainsFunc(held, func(d declaration) bool {
+// by its joined name, by a constant's own name, or by taking it as a whole.
+func (r *rubyUser) takesFrom(module string, one *typeParts, file string) bool {
+	if r == nil {
+		return false
+	}
+	alone, whole := r.whole[module]
+	return whole && (alone || !one.top) || slices.ContainsFunc(one.held[file], func(d declaration) bool {
 		return r.uses[d.Name] && (r.joined[[2]string{module, strings.TrimRight(d.Name, "?!=")}] || d.Kind == "constant" && !r.own[d.Name])
-	}))
+	})
 }
 
-var opensType = regexp.MustCompile(`(?m)^[ \t]*(?:#.*|(?:class|module)[ \t]+[\w:]+)`)
+// insideOther is what stands before B in A::B; before ::B it stands in nothing.
+var insideOther = regexp.MustCompile(`\w::$`)
+
+// onlyAsked is what stands before a name in defined?(Shop): is it loaded.
+var onlyAsked = regexp.MustCompile(`\bdefined\?[ (]*[\w:]*$`)
+
+var opensType = regexp.MustCompile(`(?m)^[ \t]*(?:#.*|(?:class|module)[ \t]+(?:<<[ \t]*)?[\w:]+|def[ \t]+[A-Z]\w*)`)
 
 var joinedChain = regexp.MustCompile(`\w+(?:(?:\.|::)\w+)+`)
-
-var mixedIn = regexp.MustCompile(`(?m)(?:^|;)\s*(?:include|extend|prepend)\s+(?:\w+::)*(\w+)`)
 
 // callersRead follows, in the syntax trees, who uses what the changed files
 // declare and who uses those, for the files no language server answered for.
