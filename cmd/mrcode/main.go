@@ -53,6 +53,11 @@ type transcriptBlock struct {
 	cacheWidth     int
 	cacheRender    string
 	cacheOK        bool
+	// grown is how much of a reply that is still being written is laid out for
+	// good, and grownRender how it looks: only the rest is laid out again.
+	grown       string
+	grownRender string
+	grownWidth  int
 }
 
 func (b transcriptBlock) elapsed() string {
@@ -481,8 +486,8 @@ type model struct {
 	project          *tools.Project
 	reviewTools      *agent.ToolRegistry
 	reviewing        bool
-	streaming, stale bool // a reply is coming in; the chat drawn is older than its words
-	drawn            pace
+	stale            bool // only the end of the chat was drawn; the next tick draws it all
+	drawn            drawnChat
 	// initing is a /init turn: its list is kept in MRCODE.md when it ends.
 	initing  bool
 	initFrom int
@@ -582,8 +587,10 @@ type model struct {
 	// textOnly holds the models that read no images.
 	textOnly *sync.Map
 	// focused is whether the terminal window is in front.
-	focused       bool
-	streamQueue   chan tea.Msg
+	focused     bool
+	streamQueue chan tea.Msg
+	// arrived is streamQueue as the screen takes it: see relay.
+	arrived       <-chan tea.Msg
 	messages      []provider.Message
 	viewport      viewport.Model
 	transcript    string
@@ -789,7 +796,65 @@ func firstEnv(names ...string) string {
 	return ""
 }
 func (m *model) waitStream() tea.Cmd {
-	return func() tea.Msg { return <-m.streamQueue }
+	return func() tea.Msg {
+		if m.arrived != nil {
+			return <-m.arrived
+		}
+		return <-m.streamQueue
+	}
+}
+
+// frameTime is the shortest time between two drawings of a reply that grows. The
+// terminal shows no more of them than that.
+const frameTime = time.Second / 60
+
+// relay takes everything from in the moment it comes and keeps it, in order,
+// until the screen asks: a model is never held up by the drawing. Words that
+// wait for the screen become one piece, and of a command's output, which
+// comes whole each time, only the newest waits.
+func relay(in <-chan tea.Msg) <-chan tea.Msg {
+	out := make(chan tea.Msg)
+	go func() {
+		var waiting []tea.Msg
+		var last time.Time
+		for {
+			var to chan tea.Msg
+			var next tea.Msg
+			var later <-chan time.Time
+			if len(waiting) > 0 {
+				words, _ := waiting[0].(streamMsg)
+				soon := frameTime - time.Since(last)
+				if len(waiting) == 1 && soon > 0 && (words.kind == "text" || words.kind == "thinking") {
+					later = time.After(soon)
+				} else {
+					to, next = out, waiting[0]
+				}
+			}
+			select {
+			case msg := <-in:
+				if n := len(waiting); n > 0 {
+					before, _ := waiting[n-1].(streamMsg)
+					if piece, _ := msg.(streamMsg); piece.kind == before.kind {
+						switch piece.kind {
+						case "text", "thinking":
+							piece.text = before.text + piece.text
+							waiting[n-1] = piece
+							continue
+						case "output":
+							waiting[n-1] = piece
+							continue
+						}
+					}
+				}
+				waiting = append(waiting, msg)
+			case to <- next:
+				waiting[0] = nil
+				waiting, last = waiting[1:], time.Now()
+			case <-later:
+			}
+		}
+	}()
+	return out
 }
 
 // laneEnded shows background work that ended, and goes on from it.
@@ -1388,28 +1453,6 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, nil
 	case streamMsg:
 		event := uiEvent(msg)
-		m.streaming = true
-		defer func() { m.streaming = false }()
-		if event.kind == "text" {
-			var chunks strings.Builder
-			chunks.WriteString(event.text)
-		drain:
-			for range 63 {
-				select {
-				case next := <-m.streamQueue:
-					part, ok := next.(streamMsg)
-					if !ok || part.kind != "text" {
-						event.text = chunks.String()
-						m.handleEvent(event)
-						return m, func() tea.Msg { return next }
-					}
-					chunks.WriteString(part.text)
-				default:
-					break drain
-				}
-			}
-			event.text = chunks.String()
-		}
 		m.handleEvent(event)
 		if event.kind == "result" && projectChange(event.call) && m.blueprintLocked && m.project != nil {
 			turn, settled := m.turnStarted, withTries(context.Background())
@@ -2489,6 +2532,8 @@ func (m *model) handleEvent(e uiEvent) {
 		// thinks, the whole text when opened.
 		if n := len(m.blocks); n > 0 && m.blocks[n-1].toolName == "thinking" && m.blocks[n-1].toolState == "Running" {
 			m.blocks[n-1].body += plainText(e.text)
+			m.drawEnd()
+			return
 		} else {
 			m.blocks = append(m.blocks, transcriptBlock{kind: "tool", title: "Thinking", toolName: "thinking", toolState: "Running", body: plainText(e.text), at: time.Now(), started: time.Now()})
 			m.streamBlock = 0
@@ -2550,10 +2595,13 @@ func (m *model) handleEvent(e uiEvent) {
 			}
 			m.blocks = append(m.blocks, transcriptBlock{kind: "assistant", title: title, open: true, at: time.Now()})
 			m.streamBlock = len(m.blocks)
+			m.drawn = drawnChat{}
 		}
 		m.blocks[m.streamBlock-1].body += plainText(e.text)
 		m.apiStatus = "Connected"
 		m.status = "Writing · Esc cancels"
+		m.drawEnd()
+		return
 	case "tool":
 		m.modelRetry = ""
 		m.streamBlock = 0

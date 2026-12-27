@@ -11,12 +11,14 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - He learns which lines mended a failed check, uses that again when a check fails in nearly the same words, and drops it when it does not help. See it or remove it under `/memory`.
 - Another phone can join with `/remote-control pair`, without unlinking the first.
 - `/work` with a message gives the work your instructions, also before it starts.
+- You see the model think, open and live, on the terminal and the phone. Click it to read all of it, or fold it with `/settings thinking_lines 0`.
 - He works inside code editors that support the Agent Client Protocol, such as Zed and the JetBrains editors: `mrcode acp`.
 
 **Better**
 - Cleaner screens, on the terminal and the phone: the plan, what changed, what you decide and real warnings. His own notes stay with him.
 - Shorter approval cards that say only what is asked, and always show the whole command.
-- A long chat is drawn at a steady pace and no longer keeps the processor busy.
+- A model gets its own thinking back with every step, so it goes on from where it was instead of thinking it all again. This holds for every provider, in the form each one uses.
+- The screen no longer holds the model up. Every word is taken when it arrives, and only what is new is drawn, also in a very long chat or a very long answer.
 - Several parts of files are read in one step.
 - A large project is read about twice as fast. What had no time is read on in the background, and he says what is missing.
 - Steps that change nothing are noticed in a study too, not only in the building.

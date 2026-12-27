@@ -2,13 +2,16 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/glamour"
@@ -539,6 +542,58 @@ func renderMarkdown(body string, width int) string {
 	return strings.Join(parts, "\n\n")
 }
 
+// grow lays out a reply that is still being written. When it ends, it is laid
+// out whole.
+func (b *transcriptBlock) grow(body string, width int) string {
+	if b.grownWidth != width || !strings.HasPrefix(body, b.grown) {
+		b.grown, b.grownRender, b.grownWidth = "", "", width
+	}
+	rest := body[len(b.grown):]
+	add := func(part string) string {
+		out := markKnown(renderMarkdown(part, width))
+		if out != "" && b.grownRender != "" {
+			return b.grownRender + "\n\n" + out
+		}
+		return b.grownRender + out
+	}
+	if n := settled(rest); n > 0 {
+		b.grownRender = add(rest[:n])
+		b.grown, rest = body[:len(b.grown)+n], rest[n:]
+	}
+	return add(rest)
+}
+
+// settled is how much of text no later word can change the look of: up to the
+// end of a code block, or to a new paragraph.
+func settled(text string) int {
+	end, at := 0, 0
+	fence, blank, heading := "", false, false
+	for {
+		n := strings.IndexByte(text[at:], '\n')
+		if n < 0 {
+			break
+		}
+		line := text[at : at+n]
+		mark := strings.TrimSpace(line)
+		if mark = mark[:min(3, len(mark))]; mark == "```" || mark == "~~~" {
+			switch fence {
+			case "":
+				end, fence = at, mark
+			case mark:
+				end, fence = at+n+1, ""
+			}
+		} else if fence == "" && blank && !heading && line != "" && unicode.IsLetter([]rune(line)[0]) {
+			end = at
+		}
+		// A heading stands right on top of what follows it.
+		if blank = mark == ""; !blank {
+			heading = fence == "" && mark[0] == '#'
+		}
+		at += n + 1
+	}
+	return end
+}
+
 // codeBlock shows code two spaces in, each line whole: one wider than the
 // chat goes on in the next rows at the same place.
 func codeBlock(lines []string, width int) string {
@@ -702,23 +757,58 @@ func termRenderer(width int) *glamour.TermRenderer {
 // once and caches its body, so a long session does not redo the work every
 // frame — that caching is what keeps the screen from flickering.
 func (m *model) refreshTranscript() {
-	if m.streaming && !m.drawn.due() {
-		m.stale = true // the next tick draws it
-		return
-	}
+	m.drawn = drawnChat{}
+	m.drawChat()
 	m.stale = false
-	defer m.drawn.took(time.Now())
+}
+
+// drawnChat is the part of the chat above the words that are coming in: the
+// blocks before the one at end, as they were drawn.
+type drawnChat struct {
+	end, width, rows int
+	text             string
+}
+
+// drawEnd draws again only the end of the chat, where a reply grows.
+func (m *model) drawEnd() {
+	m.stale = true // a clock above may have moved: the next tick draws it all
+	m.drawChat()
+}
+
+// chatEnd is where the end of the chat that can still change begins: the last
+// block, with the steps right before it, which fold together.
+func (m *model) chatEnd() int {
+	end := len(m.blocks) - 1
+	if m.streamBlock > 0 {
+		end = min(end, m.streamBlock-1)
+	}
+	for end > 0 && m.blocks[end].kind == "tool" && m.blocks[end-1].kind == "tool" {
+		end--
+	}
+	return end
+}
+
+func (m *model) drawChat() {
 	w := max(1, m.width-2)
 	if m.width == 0 {
 		w = 76
 	}
 	var rows []string
-	m.toolRows = make(map[int]int)
-	row := 0
+	row, from, end := 0, 0, m.chatEnd()
+	if m.drawn.width == w && m.drawn.end == end && end > 0 {
+		from, row, rows = end, m.drawn.rows, []string{m.drawn.text}
+		maps.DeleteFunc(m.toolRows, func(at, _ int) bool { return at >= row })
+	} else {
+		m.toolRows = make(map[int]int)
+	}
 	if len(m.blocks) == 0 {
 		rows = append(rows, wrapANSI(m.welcome(), w))
 	}
-	for i, groupEnd := 0, 0; i < len(m.blocks); i++ {
+	for i, groupEnd := from, from; i < len(m.blocks); i++ {
+		if i == end && i > from && len(rows) > 0 {
+			rows = []string{strings.Join(rows, "\n")}
+			m.drawn = drawnChat{end: end, width: w, rows: row, text: rows[0]}
+		}
 		b := m.blocks[i]
 		if i >= groupEnd {
 			groupEnd = m.activityEnd(i)
@@ -749,6 +839,19 @@ func (m *model) refreshTranscript() {
 		if m.ownStep(b) {
 			continue
 		}
+		if m.bubble(b) {
+			if len(rows) > 0 {
+				rows = append(rows, "")
+				row++
+			}
+			m.toolRows[row] = i
+			lines := m.thinkingRows(b, w)
+			if m.activityFocus != nil && *m.activityFocus == i {
+				lines[0] = reversedStyle.Render(lines[0])
+			}
+			rows, row = append(rows, lines...), row+len(lines)
+			continue
+		}
 		// A run of tool steps stays together with no gap between them; every
 		// other kind is a new thought and gets space above it.
 		if b.kind != "tool" && len(rows) > 0 {
@@ -769,7 +872,7 @@ func (m *model) refreshTranscript() {
 				// Not "▸": that is the fold arrow next to it.
 				symbol, stateStyle = "●", warningStyle
 			}
-			if b.toolName == "thinking" {
+			if b.toolName == "thinking" { // folded: see bubble
 				// Thinking is not an action that passes or fails.
 				symbol, stateStyle = "·", dimStyle
 			}
@@ -924,7 +1027,9 @@ func (m *model) refreshTranscript() {
 		}
 		bw := max(1, min(86, w-4))
 		rendered := b.cacheRender
-		if !b.cacheOK || b.cacheBody != body || b.cacheWidth != bw {
+		if b.kind == "assistant" && m.busy && i+1 == m.streamBlock {
+			rendered = m.blocks[i].grow(body, bw)
+		} else if !b.cacheOK || b.cacheBody != body || b.cacheWidth != bw {
 			if hasQR {
 				var out []string
 				for _, line := range strings.Split(body, "\n") {
@@ -980,6 +1085,60 @@ func (m *model) refreshTranscript() {
 	} else {
 		m.viewport.GotoBottom()
 	}
+}
+
+// bubble says whether b is the model's thinking, shown open.
+func (m *model) bubble(b transcriptBlock) bool {
+	return b.toolName == "thinking" && thinkingLines > 0 && m.activityMode != "compact"
+}
+
+// thinkingRows are the model's thinking as it reads on screen: while it
+// thinks, the newest lines, as many as the window has good room for; after
+// that its last ones; opened, all of it.
+func (m *model) thinkingRows(b transcriptBlock, w int) []string {
+	running, open := b.toolState == "Running", m.toolOutputOpen(b)
+	title, arrow, most, took := "Thought", "▸ ", thinkingLines, b.elapsed()
+	if running {
+		title, took = "Thinking", time.Since(b.started).Truncate(time.Second).String()
+		most = max(thinkingLines, m.transcriptHeight()*2/5)
+	}
+	if running || open {
+		arrow = "▾ "
+	}
+	lines, more := lastRows(strings.TrimSpace(b.body), max(1, w-8), most, running, open)
+	line := "  " + accentStyle.Render("· "+arrow) + toolStyle.Render(title)
+	if took != "" {
+		line += "  " + dimStyle.Render(took)
+	}
+	if more && !running {
+		line += dimStyle.Render("  · click or Ctrl+O to open it all")
+	}
+	rows := []string{ansi.Truncate(line, w, "…")}
+	bar := accentStyle.Render("    │  ")
+	for _, line := range lines {
+		rows = append(rows, bar+dimStyle.Render(line))
+	}
+	return rows
+}
+
+// lastRows are the last rows of text, or all of them, and whether there are
+// more above. Only the end of a long text is laid out. Few rows have no room
+// for empty ones, unless spaced.
+func lastRows(text string, width, most int, spaced, all bool) ([]string, bool) {
+	more := false
+	if room := len(text) - 2*most*width*utf8.UTFMax; !all && room > 0 {
+		if at := strings.LastIndexByte(text[:room], '\n'); at >= 0 {
+			text, more = text[at+1:], true
+		}
+	}
+	rows := strings.Split(wrapANSI(text, width), "\n")
+	if !all && !spaced {
+		rows = slices.DeleteFunc(rows, func(row string) bool { return strings.TrimSpace(row) == "" })
+	}
+	if !all && len(rows) > most {
+		rows, more = rows[len(rows)-most:], true
+	}
+	return rows, more
 }
 
 // barItem is one part of the footer; a higher rank leaves first when the

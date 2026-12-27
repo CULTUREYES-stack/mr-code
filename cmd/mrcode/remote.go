@@ -212,8 +212,10 @@ type remoteBlock struct {
 	// Fold is what stays on screen of a long message to or from an advisor
 	// until it is opened.
 	Fold string `json:"fold,omitempty"`
-	// ID and Tool are for an editor, which gets each block once.
-	ID   string `json:"id,omitempty"`
+	// ID is for an editor, which gets each block once.
+	ID string `json:"id,omitempty"`
+	// Tool names a step for an editor; the phone gets only "thinking", which
+	// it shows open.
 	Tool string `json:"tool,omitempty"`
 }
 
@@ -630,8 +632,13 @@ func (m *model) remoteBlocksPayload() remoteBlocks {
 			Clock:     messageClock(b) + doneClock(b),
 			Detail:    remoteCapBody(strings.TrimSpace(ansi.Strip(b.actor + "\n" + b.detail))),
 		}
+		if m.bubble(b) {
+			block.Tool = b.toolName
+			block.Clock = b.elapsed()
+		}
 		if whole {
 			block.Tool = b.toolName
+			block.Clock = messageClock(b) + doneClock(b)
 			block.ID = fmt.Sprintf("%s-%d-%s", b.kind, b.at.UnixNano(), b.toolID)
 			for n := 2; ids[block.ID]; n++ {
 				block.ID = fmt.Sprintf("%s-%d-%s-%d", b.kind, b.at.UnixNano(), b.toolID, n)

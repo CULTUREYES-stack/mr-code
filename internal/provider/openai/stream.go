@@ -312,10 +312,11 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	if model == "" {
 		return nil, errors.New("choose a provider model before sending a prompt")
 	}
-	path, scope := "/chat/completions", ""
+	path, scope := "/chat/completions", c.scope(model)
+	req.Messages = c.thinkingBack(model, scope, req.Messages)
 	var body map[string]any
 	if c.cfg.Protocol != "" {
-		body, path, scope = c.nativePayload(model, req)
+		body, path = c.nativePayload(model, req)
 	} else {
 		messages := make([]map[string]any, 0, len(req.Messages))
 		for _, msg := range req.Messages {
@@ -343,6 +344,14 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 					calls = append(calls, map[string]any{"id": call.ID, "type": "function", "function": map[string]string{"name": call.Name, "arguments": string(call.Arguments)}})
 				}
 				wire["tool_calls"] = calls
+				if msg.Replay == nil && c.turnedDown(model, "no thinking") {
+					wire["reasoning_content"] = " " // it wants the field at every step
+				}
+			}
+			if msg.Replay != nil {
+				for _, item := range msg.Replay.Items {
+					_ = json.Unmarshal(item, &wire)
+				}
 			}
 			messages = append(messages, wire)
 		}
@@ -427,7 +436,8 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 			c.setOutputCap(model, cap)
 			return c.Stream(ctx, req)
 		}
-		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden && c.cfg.Protocol == Converse) && c.sendsLess(model, message, body) {
+		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusForbidden && c.cfg.Protocol == Converse) &&
+			(c.sendsLess(model, message, body) || c.sendsThinkingLess(model, message, req.Messages)) {
 			return c.Stream(ctx, req)
 		}
 		if busyStatus(resp.StatusCode) && !strings.Contains(message, "enforced_spend_limit_reached") {
@@ -452,6 +462,7 @@ type sseStream struct {
 	client                  *Client
 	usage                   provider.Usage
 	toolInput               map[int]json.RawMessage
+	thought                 thought
 	// total is the reply's latest usage, not passed on yet; end is what
 	// followed it; hear is who counts it.
 	total *provider.Usage
@@ -473,7 +484,9 @@ type chunk struct {
 			// reasoning (OpenRouter).
 			ReasoningContent string `json:"reasoning_content"`
 			Reasoning        string `json:"reasoning"`
-			ToolCalls        []struct {
+			// Details is the same with what the model needs to know it again.
+			Details   []map[string]any `json:"reasoning_details"`
+			ToolCalls []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Function struct {
@@ -615,10 +628,19 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 					event.TextDelta += said
 				}
 			}
-			event.ThinkingDelta = d.ReasoningContent + d.Reasoning
+			event.ThinkingDelta = d.ReasoningContent
+			if d.Reasoning != d.ReasoningContent { // some send it under both names
+				event.ThinkingDelta += d.Reasoning
+			}
+			s.thought.content.WriteString(d.ReasoningContent)
+			s.thought.reasoning.WriteString(d.Reasoning)
+			s.thought.add(d.Details)
 			if fr := ch.Choices[0].FinishReason; fr != nil {
 				event.FinishReason = *fr
-				s.finished = s.finished || *fr != ""
+				if *fr != "" {
+					s.finished = true
+					event.Replay = s.thought.fields(s.scope)
+				}
 			}
 			for _, call := range d.ToolCalls {
 				event.ToolCalls = append(event.ToolCalls, provider.ToolCall{Index: &call.Index, ID: call.ID, Name: call.Function.Name, Arguments: json.RawMessage(call.Function.Arguments)})

@@ -33,7 +33,7 @@ func TestImageParts(t *testing.T) {
 	req := provider.Request{Model: "m", Messages: []provider.Message{{Role: "user", Content: "what is this?", Images: []string{path, "/nope.png"}}}}
 	for protocol, want := range map[string]string{Responses: `"type":"input_image"`, Messages: `"media_type":"image/png"`} {
 		c := &Client{cfg: Config{Protocol: protocol}}
-		body, _, _ := c.nativePayload("m", req)
+		body, _ := c.nativePayload("m", req)
 		data, _ := json.Marshal(body)
 		if !strings.Contains(string(data), want) || !strings.Contains(string(data), base64.StdEncoding.EncodeToString(out.Bytes())) || !strings.Contains(string(data), "what is this?") || !strings.Contains(string(data), "The picture nope.png was here") {
 			t.Errorf("%s: %s", protocol, data)

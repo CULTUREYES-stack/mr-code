@@ -339,7 +339,10 @@ func Size(messages []Message) int {
 		}
 		if m.Replay != nil {
 			for _, item := range m.Replay.Items {
-				replay += len(item) // sent in place of the message
+				replay += len(item)
+			}
+			if m.Replay.Beside {
+				own, replay = own+replay, 0
 			}
 		}
 		// An image costs about as much as a few pages of text.

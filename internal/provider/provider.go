@@ -86,6 +86,9 @@ func ImageData(path string) (string, string, error) {
 type Replay struct {
 	Scope string            `json:"scope"`
 	Items []json.RawMessage `json:"items"`
+	// Beside says the items are the model's thinking, which goes with the
+	// message; without it they stand in place of the message.
+	Beside bool `json:"beside,omitempty"`
 }
 
 type Execution struct {
@@ -137,7 +140,7 @@ const DeepSeekTrailer = "<ds_safety>"
 type Event struct {
 	TextDelta string
 	// ThinkingDelta is the model's reasoning text, where the provider shares
-	// it. It is shown folded, never sent back as the answer.
+	// it. It is never sent back as the answer: see Replay.
 	ThinkingDelta string
 	ToolCalls     []ToolCall
 	FinishReason  string

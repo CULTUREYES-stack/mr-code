@@ -37,6 +37,7 @@ var (
 	selfTurns         = 3
 	backgroundMinutes = 1
 	mcpToolsMost      = 100
+	thinkingLines     = 3
 )
 
 type setting struct {
@@ -91,6 +92,7 @@ var settings = func() []setting {
 		{"diff_kb", "most of the project diff shown at once", &diffKB, 0, ""},
 		{"log_mb", "size of mrcode.log before it rolls over", &logMB, 0, ""},
 		{"paste_fold_lines", "a paste that takes this many lines in the box shows as one row (/open shows it); the model always gets it whole", &pasteFoldLines, 0, "never fold"},
+		{"thinking_lines", "lines of the model's thinking that stay on screen when it is done; while it thinks you see as much as your window has room for", &thinkingLines, 0, "fold it all into one line"},
 		{"image_kb", "largest image sent; a bigger one is made smaller first", &imageKB, 0, "send every image as it is"},
 		{"spend_notice", "dollars: each time a chat passes another such amount Mr. Code tells you, and the work goes on", &spendNotice, 0, "never tell me"},
 		{"spend_limit_chat", "dollars one chat may spend on models (every call: main model, Coder, advisor, naming, summaries) before the work pauses and asks", &spendLimitChat, 0, "no limit"},

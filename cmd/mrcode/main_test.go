@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -17,7 +20,6 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-	"time"
 )
 
 func testModel() model {
@@ -338,21 +340,19 @@ func TestStreamingUsageAndMouseScroll(t *testing.T) {
 	if !m.transcriptScrolled {
 		t.Fatal("scroll did not pause following output")
 	}
+	m.arrived = relay(m.streamQueue)
+	m.streamQueue <- streamMsg(uiEvent{kind: "text", text: "first delta "})
 	m.streamQueue <- streamMsg(uiEvent{kind: "text", text: "second delta"})
 	m.streamQueue <- provider.Usage{PromptTokens: 13}
 	m.streamQueue <- turnDoneMsg{}
-	m.drawn = pace{} // on a slow computer the last drawing would hold this one back
-	_, next := m.Update(streamMsg(uiEvent{kind: "text", text: "first delta "}))
+	for m.busy {
+		m.Update(m.waitStream()())
+	}
 	if !strings.Contains(ansi.Strip(m.transcript), "first delta second delta") || m.viewport.YOffset < 0 {
 		t.Fatal("batched deltas were lost or scroll changed")
 	}
-	_, next = m.Update(next())
-	if next == nil || m.promptTokens != 13 {
+	if m.promptTokens != 13 {
 		t.Fatal("usage interrupted stream delivery")
-	}
-	m.Update(next())
-	if m.busy {
-		t.Fatal("turn could not finish after usage")
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
 	if m.transcriptScrolled {
@@ -622,18 +622,78 @@ func TestAProviderRefusalReadsPlainly(t *testing.T) {
 	}
 }
 
-// A long chat is not drawn for every word that arrives; the next tick shows it.
-func TestALongChatIsNotDrawnForEachWord(t *testing.T) {
+// The model is never held up by the screen: every word is taken at once, none
+// is lost or out of order, and what waits is one piece.
+func TestWordsNeverWaitForTheScreen(t *testing.T) {
+	in := make(chan tea.Msg)
+	out := relay(in)
+	want := ""
+	for i := range 5000 {
+		in <- streamMsg{kind: "text", text: fmt.Sprintf("%d ", i)}
+		want += fmt.Sprintf("%d ", i)
+	}
+	call := provider.ToolCall{ID: "1", Name: "run_command"}
+	in <- streamMsg{kind: "tool", call: call}
+	in <- streamMsg{kind: "output", text: "one"}
+	in <- streamMsg{kind: "output", text: "one\ntwo"}
+	in <- streamMsg{kind: "result", call: call}
+	in <- streamMsg{kind: "thinking", text: "so"}
+	in <- streamMsg{kind: "text", text: "Done."}
+	in <- turnDoneMsg{}
+	got := ""
+	for _, kind := range []string{"text", "tool", "output", "result", "thinking", "text"} {
+		msg := (<-out).(streamMsg)
+		if msg.kind != kind {
+			t.Fatalf("%q came where %q belongs", msg.kind, kind)
+		}
+		got += msg.text
+	}
+	if got != want+"one\ntwosoDone." {
+		t.Fatalf("%d letters came of %d", len(got), len(want))
+	}
+	if _, ok := (<-out).(turnDoneMsg); !ok {
+		t.Fatal("the end was lost")
+	}
+}
+
+// Drawing only the end of the chat gives the same chat as drawing it all.
+func TestTheEndIsDrawnAsTheWhole(t *testing.T) {
 	m := testModel()
 	m.busy = true
-	m.drawn = pace{at: time.Now(), cost: time.Hour}
-	m.Update(streamMsg{kind: "text", text: "new words"})
-	if !m.stale || strings.Contains(m.transcript, "new words") {
-		t.Fatal("drawn at once")
+	m.addBlock("user", "You", "Look at it")
+	for i := range 6 {
+		call := provider.ToolCall{ID: fmt.Sprint(i), Name: "read_file", Arguments: json.RawMessage(`{"path":"a.go"}`)}
+		m.handleEvent(uiEvent{kind: "tool", call: call})
+		m.handleEvent(uiEvent{kind: "result", call: call, text: "one\ntwo"})
+		if i%2 == 0 {
+			m.handleEvent(uiEvent{kind: "response"})
+		}
+		for _, kind := range []string{"thinking", "text"}[i%2:] {
+			for range 4 {
+				m.handleEvent(uiEvent{kind: kind, text: "some **more** words\n\n"})
+				got, rows := m.transcript, maps.Clone(m.toolRows)
+				m.refreshTranscript()
+				if got != m.transcript || !maps.Equal(rows, m.toolRows) {
+					t.Fatalf("step %d, %s:\n%s\n--- whole:\n%s", i, kind, got, m.transcript)
+				}
+			}
+		}
 	}
-	m.drawn.cost = 0
-	m.Update(tickMsg{})
-	if m.stale || !strings.Contains(m.transcript, "new words") {
-		t.Fatal("the tick did not draw it")
+}
+
+// A reply looks the same while it is written as when it is done.
+func TestAGrowingReplyLooksAsWhenDone(t *testing.T) {
+	reply := "First **words** of it, with `code` and /tasks.\n\n## A heading\n\nText under it\non two lines.\n\n- one\n- two\n\n  more of two\n\n- three\n\nA paragraph.\n\n1. first\n\n2. second\n\n```go\nfunc a() {\n\n}\n```\nRight after the code.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n> said\n\nمرحبا بك\n\nThe end, which cost $1.20."
+	var b transcriptBlock
+	for i := 1; i <= len(reply); i++ {
+		if !utf8.ValidString(reply[:i]) {
+			continue
+		}
+		if got, want := b.grow(reply[:i], 60), markKnown(renderMarkdown(reply[:i], 60)); strings.TrimRight(got, "\n") != strings.TrimRight(want, "\n") {
+			t.Fatalf("after %q:\n%s\n--- whole:\n%s", reply[max(0, i-40):i], got, want)
+		}
+	}
+	if len(b.grown) < len(reply)/2 {
+		t.Fatalf("only %d of %d letters are kept", len(b.grown), len(reply))
 	}
 }

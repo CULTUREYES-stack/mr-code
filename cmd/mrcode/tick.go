@@ -34,7 +34,7 @@ func (m *model) animating() bool {
 	return false
 }
 
-// pace keeps a repeated drawing to a small part of the time, however long the
+// pace keeps the phone's copy to a small part of the time, however long the
 // chat is. A quick one is never held back.
 type pace struct {
 	at   time.Time
@@ -53,9 +53,7 @@ func (m *model) handleTick() tea.Cmd {
 	m.ticking = false
 	m.frame++
 	if m.stale {
-		m.streaming = true
 		m.refreshTranscript()
-		m.streaming = false
 	}
 	next := m.started()
 	if next == nil || m.inline || m.width == 0 || m.frame%repaintEvery != 0 {

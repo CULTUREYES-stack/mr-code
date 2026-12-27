@@ -740,6 +740,39 @@
     return wrap;
   }
 
+  // thinkingEl is the model's thinking: open with its newest words while it
+  // thinks, its last lines when it is done. A tap shows all of it.
+  function thinkingEl(block, at) {
+    var running = toolRowClass(block) === 'running';
+    var key = 'think:' + at;
+    var box = makeEl('div', 'think' + (running ? ' think--running' : ''));
+    var head = makeEl('div', 'think__head');
+    head.setAttribute('role', 'button');
+    head.setAttribute('tabindex', '0');
+    head.appendChild(makeEl('span', 'think__title', running ? 'Thinking' : 'Thought'));
+    if (block.clock) head.appendChild(makeEl('span', 'think__took', block.clock));
+    var body = makeEl('div', 'think__body');
+    var said = String(block.body || '').trim();
+    var words = makeEl('div', 'think__words');
+    body.appendChild(words);
+    function apply() {
+      var open = !!state.openTools[key];
+      box.classList.toggle('think--open', open);
+      // Its few last lines have no room for empty ones.
+      words.textContent = running || open ? said : said.replace(/\n\s*\n/g, '\n');
+      head.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    function flip() { state.openTools[key] = !state.openTools[key]; apply(); }
+    box.addEventListener('click', flip);
+    head.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); }
+    });
+    apply();
+    box.appendChild(head);
+    box.appendChild(body);
+    return box;
+  }
+
   function toolLineEl(block) {
     var parts = toolRowParts(block);
     var cls = toolRowClass(block);
@@ -875,6 +908,8 @@
           a.setAttribute('aria-live', 'polite');
         }
         frag.appendChild(a);
+      } else if (b.tool === 'thinking') {
+        frag.appendChild(thinkingEl(b, i));
       } else if (b.kind === 'tool' && b.group && b.groupSize > 0) {
         var size = Math.min(b.groupSize, blocks.length - i);
         frag.appendChild(toolGroupEl(blocks, i, size));

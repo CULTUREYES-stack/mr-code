@@ -19,10 +19,10 @@ func (m *model) activityEnd(start int) int {
 	end := start
 	for ; end < len(m.blocks); end++ {
 		b := m.blocks[end]
-		if b.kind != "tool" || (b.toolState != "Done" && b.toolState != "Saved result") {
+		if b.kind != "tool" || m.bubble(b) || (b.toolState != "Done" && b.toolState != "Saved result") {
 			// The step under way stays on the line of the steps before it, so
 			// the screen holds still while one follows another.
-			if b.kind == "tool" && b.toolState == "Running" && end > start && end == len(m.blocks)-1 && m.pending == nil {
+			if b.kind == "tool" && !m.bubble(b) && b.toolState == "Running" && end > start && end == len(m.blocks)-1 && m.pending == nil {
 				end++
 			}
 			break

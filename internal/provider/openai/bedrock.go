@@ -164,6 +164,14 @@ func (c *Client) conversePayload(model string, system []string, turns []turn, to
 				blocks = append(blocks, text(block["text"]))
 			case "tool_result":
 				blocks = append(blocks, map[string]any{"toolResult": map[string]any{"toolUseId": block["tool_use_id"], "content": []any{text(block["content"])}}})
+			case "thinking":
+				said := map[string]any{"text": block["thinking"]}
+				if block["signature"] != nil {
+					said["signature"] = block["signature"]
+				}
+				blocks = append(blocks, map[string]any{"reasoningContent": map[string]any{"reasoningText": said}})
+			case "redacted_thinking":
+				blocks = append(blocks, map[string]any{"reasoningContent": map[string]any{"redactedContent": block["data"]}})
 			case "tool_use":
 				blocks = append(blocks, map[string]any{"toolUse": map[string]any{"toolUseId": block["id"], "name": block["name"], "input": block["input"]}})
 			case "image":
@@ -234,13 +242,17 @@ func (c *Client) sendsLess(model, message string, body map[string]any) bool {
 	if what == "" || c.turnedDown(model, what) {
 		return false
 	}
+	c.turnDown(model, what)
+	return true
+}
+
+func (c *Client) turnDown(model, what string) {
 	c.capsMu.Lock()
 	defer c.capsMu.Unlock()
 	if c.refused == nil {
 		c.refused = map[string]bool{}
 	}
 	c.refused[model+" "+what] = true
-	return true
 }
 
 // frame reads one message of AWS's event stream: its headers and its body.
@@ -335,7 +347,9 @@ func (s *sseStream) converseNext() (provider.Event, error) {
 		Delta struct {
 			Text      string `json:"text"`
 			Reasoning struct {
-				Text string `json:"text"`
+				Text      string `json:"text"`
+				Signature string `json:"signature"`
+				Redacted  string `json:"redactedContent"`
 			} `json:"reasoningContent"`
 			ToolUse struct {
 				Input string `json:"input"`
@@ -361,9 +375,20 @@ func (s *sseStream) converseNext() (provider.Event, error) {
 			}
 			s.toolInput[body.Index] = json.RawMessage("{}")
 			event.ToolCalls = []provider.ToolCall{{Index: &body.Index, ID: call.ID, Name: call.Name}}
+			s.thought.part(body.Index, "tool_use").id = call.ID
 		}
 	case "contentBlockDelta":
 		event.TextDelta, event.ThinkingDelta = body.Delta.Text, body.Delta.Reasoning.Text
+		switch thinking := body.Delta.Reasoning; {
+		case thinking.Redacted != "":
+			s.thought.part(body.Index, "redacted_thinking").data += thinking.Redacted
+		case thinking.Text != "" || thinking.Signature != "":
+			part := s.thought.part(body.Index, "thinking")
+			part.text.WriteString(thinking.Text)
+			part.signature += thinking.Signature
+		case event.TextDelta != "":
+			s.thought.part(body.Index, "text").text.WriteString(event.TextDelta)
+		}
 		if part := body.Delta.ToolUse.Input; part != "" {
 			delete(s.toolInput, body.Index)
 			event.ToolCalls = []provider.ToolCall{{Index: &body.Index, Arguments: json.RawMessage(part)}}
@@ -391,13 +416,14 @@ func (s *sseStream) converseNext() (provider.Event, error) {
 
 func (s *sseStream) converseEnd() provider.Event {
 	s.finished = true
+	event := provider.Event{FinishReason: "stop", Replay: s.thought.blocks(s.scope)}
 	switch s.finish {
 	case "max_tokens":
-		return provider.Event{FinishReason: "length"}
+		event.FinishReason = "length"
 	case "model_context_window_exceeded":
-		return provider.Event{FinishReason: "context_limit"}
+		event.FinishReason = "context_limit"
 	case "guardrail_intervened", "content_filtered", "refusal":
-		return provider.Event{FinishReason: "content_filter"}
+		event.FinishReason = "content_filter"
 	}
-	return provider.Event{FinishReason: "stop"}
+	return event
 }

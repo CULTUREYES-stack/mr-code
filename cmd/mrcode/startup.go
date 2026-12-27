@@ -871,6 +871,7 @@ func run(args []string) error {
 	if editor != nil {
 		opts = editorOptions(context.Background())
 	}
+	m.arrived = relay(m.streamQueue)
 	p := tea.NewProgram(&m, opts...)
 	m.setProgram(p)
 	if editor != nil {

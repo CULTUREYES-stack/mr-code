@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/charmbracelet/x/ansi"
 	"os"
 	"path/filepath"
 	"slices"
@@ -164,18 +167,53 @@ func TestConversationSavesByAppending(t *testing.T) {
 	}
 }
 
-// The model's thinking shows as one folded step that ends when it answers.
-func TestThinkingIsFoldedAndEnds(t *testing.T) {
+// The model's thinking is open while it thinks, with its newest lines; when it
+// is done its last ones stay, a click shows all, and a setting folds it.
+func TestThinkingIsOpenAndEnds(t *testing.T) {
+	defer func(was int) { thinkingLines = was }(thinkingLines)
 	m := testModel()
-	m.handleEvent(uiEvent{kind: "thinking", text: "Reading the "})
-	m.handleEvent(uiEvent{kind: "thinking", text: "files first."})
-	if n := len(m.blocks); n != 1 || m.blocks[0].body != "Reading the files first." || m.blocks[0].open {
-		t.Fatalf("thinking blocks: %+v", m.blocks)
+	m.busy = true
+	shows := func(when string, first, last int, not ...int) {
+		t.Helper()
+		m.refreshTranscript()
+		screen := ansi.Strip(m.transcript)
+		for n := first; n <= last; n++ {
+			if !strings.Contains(screen, fmt.Sprintf("│  line %d.\n", n)) && !strings.HasSuffix(screen, fmt.Sprintf("│  line %d.", n)) {
+				t.Fatalf("%s: line %d is not shown:\n%s", when, n, screen)
+			}
+		}
+		for _, n := range not {
+			if strings.Contains(screen, fmt.Sprintf("line %d.", n)) {
+				t.Fatalf("%s: line %d is shown:\n%s", when, n, screen)
+			}
+		}
 	}
-	m.handleEvent(uiEvent{kind: "text", text: "Done."})
+	for n := 1; n <= 40; n++ {
+		m.handleEvent(uiEvent{kind: "thinking", text: fmt.Sprintf("line %d.\n", n)})
+	}
+	small := m.transcriptHeight() * 2 / 5
+	shows("thinking", 41-max(3, small), 40, 1)
+	m.height = 60
+	shows("thinking in a tall window", 41-m.transcriptHeight()*2/5, 40, 1)
+	if blocks := m.remoteBlocksPayload().Blocks; len(blocks) != 1 || blocks[0].Tool != "thinking" || !strings.Contains(blocks[0].Body, "line 40.") {
+		t.Fatalf("the phone got %+v", blocks)
+	}
+	call := provider.ToolCall{ID: "1", Name: "read_file", Arguments: json.RawMessage(`{"path":"a.go"}`)}
+	m.handleEvent(uiEvent{kind: "tool", call: call})
+	m.handleEvent(uiEvent{kind: "result", call: call, text: "x"})
 	if m.blocks[0].toolState != "Done" || len(m.blocks) != 2 {
 		t.Fatalf("thinking did not end: %+v", m.blocks)
 	}
+	shows("done", 38, 40, 1, 37)
+	m.toggleTool(0)
+	shows("opened", 1, 40)
+	m.toggleTool(0)
+	m.handleEvent(uiEvent{kind: "thinking", text: "line 50.\n\nline 51.\n\nline 52."})
+	shows("thinking right after a step", 50, 52)
+	m.handleEvent(uiEvent{kind: "text", text: "Done."})
+	shows("done again", 50, 52)
+	thinkingLines = 0
+	shows("folded", 1, 0, 40, 50)
 }
 
 // The owner's own guidance is loaded and labeled; the project's rules files,

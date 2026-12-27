@@ -113,6 +113,8 @@ type Block struct {
 	GroupSize int    `json:"groupSize,omitempty"`
 	// Fold is what shows of a long message until it is opened.
 	Fold string `json:"fold,omitempty"`
+	// Tool is "thinking" for the model's thinking, shown open.
+	Tool string `json:"tool,omitempty"`
 }
 
 // Task is the current plan task, as the phone's task line shows it.
