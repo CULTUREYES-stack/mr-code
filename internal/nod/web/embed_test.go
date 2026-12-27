@@ -367,8 +367,11 @@ func TestScreensCopyIsInTheEmbeddedAssets(t *testing.T) {
 	if got := strings.Count(html, `inputmode="numeric"`); got != 6 {
 		t.Errorf("index.html has %d numeric digit inputs, want 6", got)
 	}
-	secretTpl := html[strings.Index(html, `id="tpl-secret"`):]
-	secretTpl = secretTpl[:strings.Index(secretTpl, "</template>")]
+	_, secretTpl, found := strings.Cut(html, `id="tpl-secret"`)
+	if !found {
+		t.Fatal("index.html has no secret card")
+	}
+	secretTpl, _, _ = strings.Cut(secretTpl, "</template>")
 	if !strings.Contains(secretTpl, `type="password"`) || !strings.Contains(secretTpl, `autocomplete="off"`) {
 		t.Errorf("the secret card's key field is not a hidden, non-remembered field")
 	}
@@ -592,7 +595,11 @@ func TestSessionMarkupAndStyles(t *testing.T) {
 	}
 
 	// --- Reduced motion covers the mark breathing and the caret ---
-	rm := css[strings.Index(css, "prefers-reduced-motion: reduce"):]
+	_, rm, found := strings.Cut(css, "prefers-reduced-motion: reduce")
+	if !found {
+		t.Fatal("app.css has no reduced-motion rule")
+	}
+	rm, _, _ = strings.Cut(rm, "\n}\n")
 	if !strings.Contains(rm, ".brand-mark--working") || !strings.Contains(rm, ".msg__caret") {
 		t.Errorf("the prefers-reduced-motion block does not cover the mark breathing and the caret")
 	}
@@ -960,7 +967,7 @@ func TestAppScriptAPIUsage(t *testing.T) {
 		}
 	}
 	// The reconnect backoff and the 30 s silence rule are in the script.
-	for _, want := range []string{"1000, 2000, 4000, 8000, 10000", "30000"} {
+	for _, want := range []string{"1000, 2000, 4000, 8000, 10000", "state.lastSeen > 30000"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}
@@ -1140,7 +1147,7 @@ func TestServerServesShellWithoutCookieAndProtectsSession(t *testing.T) {
 
 func TestServerServesFromCustomFS(t *testing.T) {
 	// The daemon's Handler takes a file system; the embedded one is the
-	// default, and a test FS can stand in (the daemon tests use this).
+	// default, and another can stand in.
 	d := startDaemon(t)
 	srv := httptest.NewServer(d.Handler(os.DirFS(t.TempDir())))
 	t.Cleanup(srv.Close)

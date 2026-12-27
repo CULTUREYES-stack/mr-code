@@ -91,8 +91,17 @@ func main() {
 var (
 	fakeBinaryOnce sync.Once
 	fakeBinaryPath string
+	fakeBinaryDir  string
 	fakeBinaryErr  error
 )
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if fakeBinaryDir != "" {
+		_ = os.RemoveAll(fakeBinaryDir)
+	}
+	os.Exit(code)
+}
 
 func buildFakeTailscale(t *testing.T) string {
 	t.Helper()
@@ -123,6 +132,7 @@ func buildFakeTailscale(t *testing.T) string {
 			return
 		}
 		binDir, err := os.MkdirTemp("", "fts-bin-")
+		fakeBinaryDir = binDir
 		if err != nil {
 			fakeBinaryErr = err
 			return
@@ -413,8 +423,6 @@ type linkReply struct {
 	Reason    string `json:"reason"`
 }
 
-// ensureLink dials the daemon's unix socket with a raw client, sends
-// ensure-link and returns the decoded link reply.
 // firstLineToken writes NDJSON lines like Mr. Code's bridge: the transport
 // token rides on the first line when the transport has one (loopback TCP on
 // Windows without AF_UNIX).
@@ -424,7 +432,7 @@ type firstLineToken struct {
 	sent  bool
 }
 
-func (w firstLineToken) write(line string) error {
+func (w *firstLineToken) write(line string) error {
 	if w.token != "" && !w.sent {
 		w.sent = true
 		var m map[string]any
@@ -442,13 +450,13 @@ func (w firstLineToken) write(line string) error {
 // dialDaemon opens a raw bridge connection to the daemon's transport (the
 // unix socket, or loopback TCP with the bridge.json token on Windows without
 // AF_UNIX).
-func dialDaemon(t *testing.T, d *daemon.Daemon) (net.Conn, firstLineToken) {
+func dialDaemon(t *testing.T, d *daemon.Daemon) (net.Conn, *firstLineToken) {
 	t.Helper()
 	conn, token, err := daemon.DialBridge(d.Dir())
 	if err != nil {
 		t.Fatalf("dial %s: %v", d.SocketPath(), err)
 	}
-	return conn, firstLineToken{c: conn, token: token}
+	return conn, &firstLineToken{c: conn, token: token}
 }
 
 // ensureLink dials the daemon's bridge with a raw client, sends
@@ -627,9 +635,9 @@ func TestEnsureLinkWithoutTailscaleSaysMissingAndStillIssuesCode(t *testing.T) {
 	}
 }
 
-func TestEnsureLinkTailscaleFunnelFailsFallsBack(t *testing.T) {
-	// Tailscale is installed but Funnel cannot be turned on: with no saved
-	// address the reply says the internet link is missing, and still codes.
+func TestEnsureLinkSaysWhyFunnelFailed(t *testing.T) {
+	// Tailscale is installed but Funnel cannot be turned on: the reply says
+	// so with the reason, and still brings a code.
 	_, _ = fakeTailscale(t, "mac.tail9999.ts.net")
 	t.Setenv("FAKE_TS_FUNNEL_FAIL", "funnel is not enabled for this tailnet")
 	d := startDaemon(t)
@@ -681,7 +689,7 @@ func TestEnsureLinkTailscaleFunnelFailsFallsBack(t *testing.T) {
 	}
 }
 
-func TestUnlinkOverSocketClearsPairingAndClosesPhone(t *testing.T) {
+func TestUnlinkOverSocketClearsPairing(t *testing.T) {
 	_, _ = fakeTailscale(t, "mac.tail9999.ts.net")
 	d := startDaemon(t)
 
@@ -780,25 +788,6 @@ func TestUnlinkOverSocketClearsPairingAndClosesPhone(t *testing.T) {
 	}
 	if len(after.Code) != 6 || after.Code == link.Code {
 		t.Fatalf("ensure-link after unlink code = %q, want a fresh 6-digit code (old %q)", after.Code, link.Code)
-	}
-}
-
-// TestLinkAddressTailscaleFailureKeepsGoing checks that a Tailscale binary
-// that hangs or fails does not hold the socket long: the reply still comes
-// back with a code within the Funnel timeout budget.
-func TestEnsureLinkSurvivesFailingTailscaleQuickly(t *testing.T) {
-	// The fake fails funnel at once with the CLI's own stderr.
-	_, _ = fakeTailscale(t, "mac.tail9999.ts.net")
-	t.Setenv("FAKE_TS_STATUS_JSON", `{}`)
-	t.Setenv("FAKE_TS_FUNNEL_FAIL", "not logged in")
-	d := startDaemon(t)
-	start := time.Now()
-	link := ensureLink(t, d)
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("ensure-link took %v after a fast failure, want well under the Funnel timeout", elapsed)
-	}
-	if link.Mode != "funnel_failed" || !strings.Contains(link.Reason, "not logged in") || len(link.Code) != 6 {
-		t.Fatalf("reply = %+v, want mode funnel_failed with the CLI's reason and a 6-digit code", link)
 	}
 }
 

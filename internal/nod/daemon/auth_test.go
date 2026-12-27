@@ -3,8 +3,10 @@ package daemon
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -163,4 +165,39 @@ func readAll(t *testing.T, resp *http.Response) string {
 		}
 	}
 	return sb.String()
+}
+
+// A page of another site, open in the phone's own browser with its cookie,
+// gets nowhere; a wrong method and a body too large are refused.
+func TestForeignPagesAndOddRequestsAreRefused(t *testing.T) {
+	_, srv, token, _ := pairedDaemon(t)
+	dial := func(origin string) (int, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		c, resp, err := websocket.Dial(ctx, srv.URL+"/ws", &websocket.DialOptions{HTTPHeader: http.Header{"Cookie": {CookieName + "=" + token}, "Origin": {origin}}})
+		if err == nil {
+			c.CloseNow()
+		}
+		return resp.StatusCode, err
+	}
+	if status, err := dial("http://evil.example"); err == nil || status != http.StatusForbidden {
+		t.Errorf("a foreign page: %d %v", status, err)
+	}
+	if _, err := dial(srv.URL); err != nil {
+		t.Errorf("the page itself: %v", err)
+	}
+	client := cookieClient(token)
+	for path, size := range map[string]int{"/api/answer": maxJSONBody, "/api/message": maxImageBody} {
+		if status, _ := getJSON(t, client, srv.URL+path); status != http.StatusMethodNotAllowed {
+			t.Errorf("GET %s: %d", path, status)
+		}
+		if status, _ := postJSON(t, client, srv.URL+path, `{"session":"1","id":"1","value":"x","text":"`+strings.Repeat("x", size)+`"}`); status != http.StatusBadRequest {
+			t.Errorf("%s with too much: %d", path, status)
+		}
+	}
+	r := httptest.NewRequest("POST", "/api/pair", nil)
+	r.RemoteAddr = "127.0.0.1:5000"
+	if got := sender(r); got != "127.0.0.1" {
+		t.Errorf("a browser on this computer comes from %q", got)
+	}
 }
