@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// TestTaskBoard covers 2.1: the owner sees the job as cards, done struck
-// through, active open, next dimmed, and the count from the evaluator.
+// TestTaskBoard covers 2.1: the owner sees every task, the open one with its
+// note, and the count from the evaluator.
 func TestTaskBoard(t *testing.T) {
 	m := testModel()
 	m.width, m.height = 80, 30
@@ -43,6 +43,9 @@ func TestHeaderShowsJob(t *testing.T) {
 	view := m.View()
 	if !strings.Contains(view, "2/4 built") {
 		t.Fatalf("header does not show the job:\n%s", view)
+	}
+	if header, _, _ := strings.Cut(view, "\n"); strings.Contains(header, "locked") {
+		t.Fatalf("header says locked: %q", header)
 	}
 }
 

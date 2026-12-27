@@ -1,12 +1,15 @@
 package main
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 )
+
+var boldCode = regexp.MustCompile(`\x1b\[(?:[0-9;]*;)?1(?:;[0-9;]*)?m`)
 
 // A file name in a reply keeps its color and is never bold.
 func TestAFileNameIsColoredNotBold(t *testing.T) {
@@ -28,11 +31,12 @@ func TestAFileNameIsColoredNotBold(t *testing.T) {
 		if at < 0 {
 			t.Fatalf("the name is missing: %q", out)
 		}
-		style := out[strings.LastIndex(out[:at], "\x1b["):at]
+		// Everything set since the last reset holds for the name.
+		style := out[max(0, strings.LastIndex(out[:at], "\x1b[0m")):at]
 		if !strings.Contains(style, "38;") {
 			t.Errorf("no color: %q", out)
 		}
-		if strings.HasSuffix(style, ";1m") || strings.Contains(style, ";1;") || strings.Contains(style, "[1;") {
+		if boldCode.MatchString(style) {
 			t.Errorf("bold: %q", out)
 		}
 	}

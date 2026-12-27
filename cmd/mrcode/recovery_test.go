@@ -217,8 +217,8 @@ func TestRecoveryFreshPlanCannotClaimFinishedWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := strings.Replace(fullPlan(oneNote), "[ ]", "[x]", 1)
-	if _, _, err := m.proposedBlueprint(plan, false); err == nil {
-		t.Fatal("a new plan exempted its only build from its initial comparison by ticking a box")
+	if _, _, err := m.proposedBlueprint(plan, false); err == nil || !strings.Contains(err.Error(), "no approved earlier task") {
+		t.Fatalf("a new plan exempted its only build from its initial comparison by ticking a box: %v", err)
 	}
 }
 

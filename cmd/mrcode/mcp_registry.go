@@ -150,7 +150,7 @@ func (s registryServer) profile() (mcpProfile, string, error) {
 				p.Headers[header.Name] = value
 			}
 			if signsIn {
-				note += "; signs in through the browser, or /mcps auth " + s.alias() + " <TOKEN_ENV> with a token"
+				note += "; signs in through the browser, or /mcp auth " + s.alias() + " <TOKEN_ENV> with a token"
 			}
 			return p, note, nil
 		}

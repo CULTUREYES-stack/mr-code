@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
@@ -108,6 +109,11 @@ func shrinkImage(data []byte, limit int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A JPEG has no clear parts: they are white, not black.
+	solid := image.NewRGBA(img.Bounds())
+	draw.Draw(solid, solid.Bounds(), image.White, image.Point{}, draw.Src)
+	draw.Draw(solid, solid.Bounds(), img, img.Bounds().Min, draw.Over)
+	img = solid
 	for {
 		var out bytes.Buffer
 		if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 85}); err != nil {

@@ -47,10 +47,9 @@ func TestInputGrowsWithTheText(t *testing.T) {
 func TestInputStaysWithinTheScreen(t *testing.T) {
 	m := testModel()
 	m.width, m.height = 80, 20
-	m.input.MaxHeight = 14
 	m.input.SetValue(strings.Repeat("line\n", 40))
 	m.fitInput()
-	if m.input.Height() > m.input.MaxHeight {
-		t.Fatalf("the box is %d rows with a maximum of %d", m.input.Height(), m.input.MaxHeight)
+	if m.input.Height() > m.height/3 {
+		t.Fatalf("the box is %d rows on a screen of %d", m.input.Height(), m.height)
 	}
 }

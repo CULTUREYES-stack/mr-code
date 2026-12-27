@@ -25,7 +25,8 @@ func TestBlastRadius(t *testing.T) {
 `
 	s := Parse(text)
 
-	// Changing task 2's own file affects what it stands on and what stands on it,
+	// The wires alone, as no other task touches the file; the shared file is the
+	// next test. Changing task 2's own file affects what it stands on and what stands on it,
 	// and nothing else.
 	got := s.Affected("2", []string{"total.go"})
 	want := map[string]bool{"1": true, "3": true}

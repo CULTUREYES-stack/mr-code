@@ -452,7 +452,7 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		return nil
 	}
 	if len(parts) < 3 || !mcpAlias.MatchString(parts[2]) {
-		m.mcpNotice("MCP servers", "Use /mcps to list commands. Server names use lowercase letters, digits, hyphens, and underscores.")
+		m.mcpNotice("MCP servers", "Use /mcp to list commands. Server names use lowercase letters, digits, hyphens, and underscores.")
 		return nil
 	}
 	name := parts[2]
@@ -572,7 +572,7 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 				break
 			}
 			if !ok {
-				m.mcpNotice("MCP servers", "No saved, installed or preset server named "+name+". /mcps lists them.")
+				m.mcpNotice("MCP servers", "No saved, installed or preset server named "+name+". /mcp lists them.")
 				return nil
 			}
 			profile = server.mcpProfile
@@ -619,7 +619,7 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		// Keep arguments as one JSON array so whitespace and Windows paths survive intact.
 		_, args, found := strings.Cut(text, "[")
 		if !found || json.Unmarshal([]byte("["+args), &profile.Command) != nil || len(profile.Command) == 0 {
-			m.mcpNotice("MCP servers", "Use /mcps stdio <name> [\"command\",\"arg\"]")
+			m.mcpNotice("MCP servers", "Use /mcp stdio <name> [\"command\",\"arg\"]")
 			return nil
 		}
 	case (parts[1] == "enable" || parts[1] == "disable") && len(parts) == 4:
@@ -670,7 +670,7 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		for _, a := range parts[4:] {
 			key, value, found := strings.Cut(a, "=")
 			if !found {
-				m.mcpNotice("MCP servers", "Prompt arguments use key=value format: /mcps prompt <server> <prompt> key=value...")
+				m.mcpNotice("MCP servers", "Prompt arguments use key=value format: /mcp prompt <server> <prompt> key=value...")
 				return nil
 			}
 			args[key] = value
@@ -686,10 +686,10 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		for _, p := range mcpPresets {
 			lines = append(lines, "- "+p.Name+": "+p.Description+" ("+p.where()+")")
 		}
-		m.mcpNotice("MCP presets", "Known servers; connect one with /mcps connect <name>:\n"+strings.Join(lines, "\n"))
+		m.mcpNotice("MCP presets", "Known servers; connect one with /mcp connect <name>:\n"+strings.Join(lines, "\n"))
 		return nil
 	default:
-		m.mcpNotice("MCP servers", "Use /mcps to list commands.")
+		m.mcpNotice("MCP servers", "Use /mcp to list commands.")
 		return nil
 	}
 	if _, ok := m.mcpClients[name]; ok {

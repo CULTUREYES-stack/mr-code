@@ -13,6 +13,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/docs"
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 )
 
 func ownHome(t *testing.T) (*model, string) {
@@ -112,6 +113,13 @@ func TestHisOwnSkillsComeWithHim(t *testing.T) {
 
 // Every line of the guide is in one of its parts, and every part opens.
 func TestTheWholeGuideIsInHim(t *testing.T) {
+	// The plan of your own that the guide shows is one he can read.
+	_, example, _ := strings.Cut(docs.Usage, "in a file of your own")
+	_, example, _ = strings.Cut(example, "```markdown\n")
+	example, _, _ = strings.Cut(example, "```")
+	if tasks := spec.Parse(example).Tasks; len(tasks) != 1 || tasks[0].Check != "npm run test:e2e" || len(tasks[0].Touches) != 1 {
+		t.Errorf("the guide's example plan is read as %+v", tasks)
+	}
 	m, _ := ownHome(t)
 	index, all := useSkill(t, m, `{"name":"about-mr-code"}`), ""
 	for _, part := range guideParts() {

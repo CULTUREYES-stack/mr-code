@@ -110,7 +110,7 @@ func (m *model) mcpSignIn(name, endpoint string, browser bool) (auth.OAuthHandle
 		},
 		AuthorizationCodeFetcher: func(ctx context.Context, args *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
 			if !browser {
-				return nil, errors.New("sign-in needed: /mcps connect " + name + " opens it in your browser")
+				return nil, errors.New("sign-in needed: /mcp connect " + name + " opens it in your browser")
 			}
 			return m.browserSignIn(ctx, name, port, args.URL)
 		},

@@ -6,9 +6,8 @@ import (
 	"testing"
 )
 
-// Re-locking a blueprint must replace the snapshot. An owner who unlocks,
-// revises and locks again is the normal path, not an error.
-func TestBlueprintCanBeRelocked(t *testing.T) {
+// A state file written again holds the new words, as a plan locked again does.
+func TestAStateFileIsReplaced(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "blueprint.md")
 	if err := writeState(path, []byte("- [ ] first :: true"), false); err != nil {
 		t.Fatal(err)
@@ -25,9 +24,8 @@ func TestBlueprintCanBeRelocked(t *testing.T) {
 	}
 }
 
-// Evidence must never be overwritten: two runs of the same command are two
-// separate facts, and the newest one decides.
-func TestEvidenceIsNeverOverwritten(t *testing.T) {
+// A state file written once is never written over, as the record of a run.
+func TestAStateFileWrittenOnceStays(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "run.json")
 	if err := writeState(path, []byte("first"), true); err != nil {
 		t.Fatal(err)

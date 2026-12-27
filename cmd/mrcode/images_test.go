@@ -151,3 +151,22 @@ func TestLargeWebP(t *testing.T) {
 		t.Fatalf("%d bytes, %s", len(data), http.DetectContentType(data))
 	}
 }
+
+// A picture with clear parts, made smaller as a JPEG, has them white.
+func TestAClearPictureTurnsWhite(t *testing.T) {
+	var clear bytes.Buffer
+	if err := png.Encode(&clear, image.NewNRGBA(image.Rect(0, 0, 100, 100))); err != nil {
+		t.Fatal(err)
+	}
+	small, err := shrinkImage(clear.Bytes(), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := image.Decode(bytes.NewReader(small))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _, _ := got.At(50, 50).RGBA(); r < 0xf000 {
+		t.Fatalf("the clear part is dark: %x", r)
+	}
+}

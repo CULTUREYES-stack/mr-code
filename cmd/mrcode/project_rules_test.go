@@ -94,6 +94,10 @@ func TestUntrustedProjectsAndTheIgnoreFile(t *testing.T) {
 	if _, _, err := m.proposedBlueprint(draft, true); err != nil && strings.Contains(err.Error(), "Project rules") {
 		t.Fatalf("an untrusted project asked for rule quotes: %v", err)
 	}
+	m.projectTrusted = true
+	if _, _, err := m.proposedBlueprint(draft, true); err == nil || !strings.Contains(err.Error(), "missing 'Project rules") {
+		t.Fatalf("a trusted project's rules were not asked for: %v", err)
+	}
 	m.permissionMode = "auto"
 	if got := m.decide("Edit file", "Path: .mrcodeignore\nBefore: 1 bytes · After: 0 bytes"); got != "ask" {
 		t.Errorf("an edit to .mrcodeignore below trusted = %s", got)

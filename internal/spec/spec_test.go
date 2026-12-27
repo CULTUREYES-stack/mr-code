@@ -217,3 +217,35 @@ func TestAWrappedScopeNoteDoesNotReplaceTheCheck(t *testing.T) {
 		t.Fatalf("%+v", plan.Tasks)
 	}
 }
+
+// A plan whose order cannot be worked out says which task is at fault.
+func TestAPlanThatCannotBeOrderedIsRefused(t *testing.T) {
+	task := func(id, needs string) string {
+		return "- [ ] **" + id + "** work\n  needs: " + needs + "\n  touches: a.go\n  check: true\n"
+	}
+	for text, want := range map[string]string{
+		task("1", "2") + task("2", "1"): "circular dependency",
+		task("1", "1"):                  "circular dependency",
+		task("1", "") + task("1", ""):   "task 1 more than once",
+		task("1", "7"):                  "depends on missing task 7",
+	} {
+		if err := Parse(text).Validate(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v, want %q", text, err, want)
+		}
+	}
+	if err := Parse(task("1", "") + task("2", "1")).Validate(); err != nil {
+		t.Errorf("a plan in order was refused: %v", err)
+	}
+}
+
+// Files the owner allowed are added to that task alone; no other word moves.
+func TestFilesAreAddedToTheirTaskOnly(t *testing.T) {
+	text := "# P\n- [ ] **1** one\n  touches: a.go\n  check: true\n- [ ] **2** two\n  touches: b.go,\n  check: true\n"
+	want := strings.Replace(text, "b.go,", "b.go, c.go, d/e.go", 1)
+	if got := AddTouches(text, "2", []string{"c.go", "d/e.go"}); got != want {
+		t.Fatalf("got:\n%s", got)
+	}
+	if got := AddTouches(text, "9", []string{"c.go"}); got != text {
+		t.Fatalf("a task that is not there changed the plan:\n%s", got)
+	}
+}

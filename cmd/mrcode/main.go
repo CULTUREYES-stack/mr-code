@@ -299,7 +299,7 @@ var slashCommands = []slashCommand{
 	{"skills", "See the skills, read one, turn one on, or bring in other agents'"},
 	{"mcp", "Your MCP servers: add one from its page, connect, see tools, bring in other agents'"},
 	{"shells", "Commands in the background: read one, type a line into it, or stop it"},
-	{"windows", "Every open Mr. Code window: its project, chat and what it is doing"},
+	{"windows", "Every open Mr. Code window: its project, its chat and what he is doing"},
 	{"shortcut", "Your own keys: /shortcut ctrl+t /tab new; /shortcut ctrl+t takes it away"},
 	{"worktree", "A separate copy of the project for this window; /worktree back brings its changes in"},
 	{"schedule", "Run a task at set times, also while Mr. Code is closed: /schedule add daily 02:00 continue"},

@@ -22,8 +22,8 @@ func TestCompactCommand(t *testing.T) {
 	m.sessionPath = m.stateDir + "/chat.json"
 	m.busy = true
 	m.runCommandNow("/compact keep the API decisions")
-	if m.busy != true || len(m.messages) != 0 {
-		t.Fatal("compact ran during work")
+	if said := blockText(m); !strings.Contains(said, "/compact") || strings.Contains(said, "Not summarized") {
+		t.Fatalf("/compact during work: %q", said)
 	}
 	m.busy = false
 	summary := []provider.Message{{Role: "user", Note: true, Summary: true, Content: "Mr. Code: Summary"}, {Role: "user", Content: "Now the docs."}}
