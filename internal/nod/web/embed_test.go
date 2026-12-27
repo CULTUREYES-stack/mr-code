@@ -1163,21 +1163,14 @@ func TestServerServesFromCustomFS(t *testing.T) {
 	}
 }
 
-func TestEmbeddedIndexAndFSIndexAgree(t *testing.T) {
-	// The store's "/" is index.html.
-	data, err := fs.ReadFile(web.FS(), "index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "<!doctype html>") {
-		t.Fatalf("index.html is not an HTML document")
-	}
-	// No placeholder text remains.
-	if strings.Contains(string(data), "Phone remote for Mr. Code.</p>") && !strings.Contains(string(data), "Pair this phone") {
-		t.Fatalf("the placeholder shell is still being served")
-	}
-	// The web files live beside embed.go (the package embeds its own dir).
-	if _, err := os.Stat("app.js"); err != nil {
-		t.Fatalf("web/app.js missing: %v", err)
+func TestTheEmbeddedPageIsWhole(t *testing.T) {
+	for name, holds := range map[string]string{"index.html": "Pair this phone", "app.js": "function sendMessage", "app.css": ".sheet"} {
+		data, err := fs.ReadFile(web.FS(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), holds) {
+			t.Errorf("%s lacks %q", name, holds)
+		}
 	}
 }

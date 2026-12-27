@@ -97,19 +97,15 @@ func TestPublicRoutesDoNotRequireCookie(t *testing.T) {
 		t.Fatalf("GET / body = %q, want the Nod shell", body)
 	}
 
-	// Other public static paths never answer 401 either: they are either
-	// served (placeholder has only index.html) or 404, never unauthorized.
-	for _, path := range []string{"/app.js", "/app.css", "/manifest.webmanifest", "/sw.js", "/icons/icon-192.png", "/static/app.js"} {
+	// Everything the page needs before pairing is served.
+	for _, path := range []string{"/app.js", "/app.css", "/manifest.webmanifest", "/icons/icon-192.png"} {
 		resp, err := http.Get(srv.URL + path)
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode == http.StatusUnauthorized {
-			t.Fatalf("GET %s status = 401, public static path must not require a cookie", path)
-		}
-		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
-			t.Fatalf("GET %s status = %d, want 200 or 404", path, resp.StatusCode)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", path, resp.StatusCode)
 		}
 	}
 

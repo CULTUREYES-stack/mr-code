@@ -89,12 +89,10 @@ func (d *Daemon) Handler(fsys fs.FS) http.Handler {
 // carries session data.
 func isPublicStaticPath(path string) bool {
 	switch path {
-	case "/", "/index.html", "/app.js", "/app.css", "/manifest.webmanifest", "/sw.js":
+	case "/", "/index.html", "/app.js", "/app.css", "/manifest.webmanifest":
 		return true
 	}
-	return strings.HasPrefix(path, "/icons/") ||
-		strings.HasPrefix(path, "/fonts/") ||
-		strings.HasPrefix(path, "/static/")
+	return strings.HasPrefix(path, "/icons/") || strings.HasPrefix(path, "/fonts/")
 }
 
 // staticContentType names the content type of the embedded app files

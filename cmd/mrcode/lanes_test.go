@@ -1491,6 +1491,15 @@ func TestRemoteCardWords(t *testing.T) {
 	}
 
 	h = connectRemote(t, linkFor(t, testLinkReply))
+	h.m.busy, h.m.steer = true, make(chan string, 4)
+	key := make(chan string, 1)
+	h.m.Update(approvalMsg{prompt: "Connects your shop.", reply: key, secret: "SHOP_API_KEY"})
+	h.m.remoteApplyAnswer(remoteAnswerMsg{id: h.nod.waitSent("ask", 1)[0]["id"].(string), value: "made-up", text: "and use blue"})
+	if <-key != "made-up" || len(h.m.steer) != 0 {
+		t.Fatal("words went along with a key")
+	}
+
+	h = connectRemote(t, linkFor(t, testLinkReply))
 	withModel(t, h.m)
 	draftFor(t, h.m, sampleDraft)
 	card, err := h.m.buildSpecCard()

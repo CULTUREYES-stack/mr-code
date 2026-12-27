@@ -754,13 +754,13 @@ func TestUnlinkOverSocketClearsPairingAndClosesPhone(t *testing.T) {
 		t.Fatalf("read state.json: %v", err)
 	}
 	var st struct {
-		TokenHash string `json:"tokenHash"`
+		Devices []json.RawMessage `json:"devices"`
 	}
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatalf("state.json: %v", err)
 	}
-	if st.TokenHash != "" {
-		t.Fatalf("state.json still holds tokenHash %q", st.TokenHash)
+	if len(st.Devices) != 0 {
+		t.Fatalf("state.json still holds %d phones", len(st.Devices))
 	}
 	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/session", d.Port()), nil)
 	req.AddCookie(&http.Cookie{Name: "nod_token", Value: token})

@@ -782,7 +782,7 @@ func TestRemoteQuestionAnswerFillsReply(t *testing.T) {
 	}
 }
 
-func TestRemoteSecretIsNeverAnswerable(t *testing.T) {
+func TestTheKeyFromThePhoneReachesTheWindow(t *testing.T) {
 	h := connectRemote(t, linkFor(t, testLinkReply))
 	reply := make(chan string, 1)
 	h.m.Update(approvalMsg{prompt: "Connects your shop.", reply: reply, secret: "SHOP_API_KEY"})
@@ -1214,6 +1214,23 @@ func TestRemoteControlOffAndUnlink(t *testing.T) {
 	}
 }
 
+// A word it does not know is answered with the ones it does, and an older
+// link's answer still becomes the right card.
+func TestRemoteControlUnknownWordAndOlderLink(t *testing.T) {
+	m := newBridgeModel(t)
+	if cmd := m.handleRemote("/remote-control sideways"); cmd != nil || !strings.Contains(lastBlock(m).body, "/remote-control unlink") {
+		t.Fatalf("%q", lastBlock(m).body)
+	}
+	for want, link := range map[string]remoteLink{
+		"Nod · phone remote needs Tailscale": {Mode: "ready"},
+		"Nod · phone remote is on":           {URL: "https://a.example", Code: "123456"},
+	} {
+		if title, _ := remoteCard(link, "http://127.0.0.1:1", 100); title != want {
+			t.Errorf("%+v: %q", link, title)
+		}
+	}
+}
+
 // Turned off while it was still starting, it stays off.
 func TestOffWhileStartingStaysOff(t *testing.T) {
 	h := connectRemote(t, linkFor(t, testLinkReply))
@@ -1516,10 +1533,21 @@ func TestOpenedProjectRejoinsThePhone(t *testing.T) {
 	t.Setenv("NOD_DIR", nod.dir)
 	m := newBridgeModel(t)
 	m.rejoinPhone = true
-	m.Init()
+	cmds, _ := m.Init()().(tea.BatchMsg)
 	if m.rejoinPhone || m.remote == nil {
 		t.Fatalf("rejoinPhone=%v remote=%v, want the link started once", m.rejoinPhone, m.remote)
 	}
+	started := false
+	for _, cmd := range cmds[len(cmds)-1:] { // the phone's comes last
+		msg, ok := cmd().(remoteStartedMsg)
+		if started = ok; ok {
+			m.Update(msg)
+		}
+	}
+	if !started {
+		t.Fatal("the link was not started")
+	}
+	nod.waitSent("hello", 1)
 	plain := newBridgeModel(t)
 	plain.Init()
 	if plain.remote != nil {

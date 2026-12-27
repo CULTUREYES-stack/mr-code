@@ -831,8 +831,8 @@ func TestUnlinkDeletesHashAndBroadcasts(t *testing.T) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatalf("state.json: %v", err)
 	}
-	if st.TokenHash != "" {
-		t.Fatalf("state.json still holds tokenHash %q after unlink", st.TokenHash)
+	if st.TokenHash != "" || len(st.Devices) != 0 {
+		t.Fatalf("state.json still holds a phone after unlink: %+v", st)
 	}
 	// The phone's own unlink forgets that phone only: the window stays on
 	// the link for the other phones.
@@ -964,7 +964,7 @@ func TestEnsureLinkRawReply(t *testing.T) {
 	}
 }
 
-func TestPingSocketAndEnsure(t *testing.T) {
+func TestPingLeavesTheWindowAlone(t *testing.T) {
 	d := startTestDaemon(t, nil)
 	if !PingSocket(d.SocketPath()) {
 		t.Fatalf("PingSocket on a live daemon = false, want true")
@@ -1024,31 +1024,48 @@ func TestPillMapping(t *testing.T) {
 func TestConcurrentSnapshotsRaceFree(t *testing.T) {
 	d := startTestDaemon(t, nil)
 	fb := dialBridge(t, d)
+	write := func(v map[string]any) {
+		line, _ := json.Marshal(v)
+		if err := (&bridgeWriter{c: fb.conn, token: fb.token}).write(string(line)); err != nil {
+			t.Error(err)
+		}
+	}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 50; i++ {
-			fb.send(map[string]any{"type": "blocks", "blocks": []map[string]any{{"kind": "assistant", "body": "x"}}})
-			fb.send(map[string]any{"type": "status", "busy": i%2 == 0, "status": "Working"})
-			fb.send(map[string]any{"type": "ask", "id": fmt.Sprintf("a%d", i), "kind": "approve", "title": "T"})
-			fb.send(map[string]any{"type": "ask_closed", "id": fmt.Sprintf("a%d", i)})
+			write(map[string]any{"type": "blocks", "blocks": []map[string]any{{"kind": "assistant", "body": "x"}}})
+			write(map[string]any{"type": "status", "busy": i%2 == 0, "status": "Working"})
+			write(map[string]any{"type": "ask", "id": fmt.Sprintf("a%d", i), "kind": "approve", "title": "T"})
+			write(map[string]any{"type": "ask_closed", "id": fmt.Sprintf("a%d", i)})
 		}
 	}()
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 100; i++ {
 			_ = d.Snapshot()
-			_, _ = http.Get("http://127.0.0.1:" + fmt.Sprint(d.Port()) + "/")
+			resp, err := http.Get("http://127.0.0.1:" + fmt.Sprint(d.Port()) + "/")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+			_ = d.SubmitAnswer("", fmt.Sprintf("a%d", i/2), "allow", "")
 		}
 	}()
 	wg.Wait()
+	write(map[string]any{"type": "status", "status": "last"})
+	for end := time.Now().Add(3 * time.Second); d.Snapshot().Status != "last" || d.Snapshot().Ask != nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("after it all: %+v", d.Snapshot())
+		}
+	}
 }
 
-// TestAskBodyWhereSecretReachSnapshot: the phone receives the cleaned body
-// lines, the where line and the key name exactly as Mr. Code sent them, in
-// order, and the snapshot JSON never carries the retired moreChoices field.
-func TestAskBodyWhereSecretReachSnapshot(t *testing.T) {
+// TestAskBodyAndWhereReachSnapshot: the phone receives the cleaned body
+// lines and the where line exactly as Mr. Code sent them, in order, and the snapshot JSON never carries the retired moreChoices field.
+func TestAskBodyAndWhereReachSnapshot(t *testing.T) {
 	d, srv, token, _ := pairedDaemon(t)
 	phone := dialPhone(t, srv, token)
 	phone.read(3 * time.Second) // initial
@@ -1154,8 +1171,8 @@ func TestAskBodyWhereSecretReachSnapshot(t *testing.T) {
 }
 
 // TestAskSecretNameOnly: a secret ask carries the key's name and why text
-// (never the value or an answer channel), and any phone answer is refused
-// with already_answered without reaching the bridge.
+// (never the value), and from a window that takes no key from the phone, any
+// answer is refused with already_answered without reaching the bridge.
 func TestAskSecretNameOnly(t *testing.T) {
 	d, srv, token, _ := pairedDaemon(t)
 	phone := dialPhone(t, srv, token)
