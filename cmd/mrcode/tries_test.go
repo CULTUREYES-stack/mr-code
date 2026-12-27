@@ -176,7 +176,7 @@ func TestTheCardSaysWhoDidNotReadIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
-	m.setProjectKind("data", "owner", "")
+	m.setProjectKind("data")
 	asked, reading := 0, agent.Reading{Said: "advisor could not answer: Paused", Unread: []string{"advisor (Paused: the same thing came back 3 times)"}}
 	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(context.Context, string, string) agent.Reading { asked++; return reading })
 	args, _ := json.Marshal(map[string]string{"plan": sampleDraft, "straight": "a small change"})

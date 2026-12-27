@@ -56,7 +56,7 @@ func TestAChangeIsJudgedByFactsNotByItsTasks(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			m.setProjectKind("app", "owner", "")
+			m.setProjectKind("app")
 			if err := m.saveSession(nil); err != nil {
 				t.Fatal(err)
 			}

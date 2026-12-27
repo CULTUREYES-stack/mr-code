@@ -205,7 +205,7 @@ func TestTheWorkLeadsToWhatHeHas(t *testing.T) {
 	}
 	putFile(t, m.stateDir, "start/study.md", sampleStudy)
 	for kind, want := range map[string]bool{"app": true, "service": false} {
-		if err := m.setProjectKind(kind, "main", "x"); err != nil {
+		if err := m.setProjectKind(kind); err != nil {
 			t.Fatal(err)
 		}
 		if rule := m.beginRule(); strings.Contains(rule, "the skill app-design") != want {

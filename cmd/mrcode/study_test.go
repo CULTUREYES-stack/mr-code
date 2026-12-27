@@ -74,7 +74,7 @@ func TestTheSameRequestIsStudiedByWhatTheProjectShows(t *testing.T) {
 				m, root := workerModel(t, "")
 				writeTree(t, root, tc.tree)
 				m.headless = headless
-				m.setProjectKind(tc.kind, "owner", "")
+				m.setProjectKind(tc.kind)
 				if err := m.saveSession(nil); err != nil {
 					t.Fatal(err)
 				}
@@ -112,7 +112,7 @@ func TestAStudyOpensAgainWhenItsFactIsWrong(t *testing.T) {
 	for _, skips := range []bool{false, true} {
 		m, root := workerModel(t, "")
 		m.width, m.height = 100, 60
-		m.setProjectKind("service", "owner", "")
+		m.setProjectKind("service")
 		if err := m.saveSession(nil); err != nil {
 			t.Fatal(err)
 		}
@@ -187,7 +187,7 @@ func TestAStudyOpensAgainWhenItsFactIsWrong(t *testing.T) {
 // what was tried.
 func TestATrialRunsInACopy(t *testing.T) {
 	m, root := workerModel(t, "")
-	m.setProjectKind("data", "owner", "")
+	m.setProjectKind("data")
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestATrialRunsInACopy(t *testing.T) {
 func TestTheStudyFitsTheModel(t *testing.T) {
 	m, root := workerModel(t, "")
 	writeTree(t, root, map[string]string{"a.txt": "one\n"})
-	m.setProjectKind("app", "owner", "")
+	m.setProjectKind("app")
 	m.modelName = "blind"
 	m.modelCatalog = nil
 	m.teamPlaces = map[string]backupModel{"blind": {Inputs: []string{"text"}}}

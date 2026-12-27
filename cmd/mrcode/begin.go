@@ -308,17 +308,17 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 		ToolSpec: provider.ToolSpec{
 			Name:        "set_project_kind",
 			Description: "Record what kind of project this is, one of: " + strings.Join(projectKinds, ", ") + ".\n- app: people meet screens. mixed: screens and a part behind them. A command-line tool is the kind of what it does.\n- The owner says otherwise: their word.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string"},"why":{"type":"string","description":"One sentence naming the facts it rests on"}},"required":["kind"],"additionalProperties":false}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string"}},"required":["kind"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			if m.launch {
 				return agent.ToolResult{Content: "The kind was not saved: " + noFolderYet, IsError: true}, nil
 			}
-			var args struct{ Kind, Why string }
+			var args struct{ Kind string }
 			if err := json.Unmarshal(raw, &args); err != nil || !validKind(strings.TrimSpace(args.Kind)) {
 				return agent.ToolResult{Content: "The kind was not saved. Give one of: " + strings.Join(projectKinds, ", "), IsError: true}, nil
 			}
-			if err := m.setProjectKind(strings.TrimSpace(args.Kind), "main", args.Why); err != nil {
+			if err := m.setProjectKind(strings.TrimSpace(args.Kind)); err != nil {
 				return agent.ToolResult{Content: "The kind was not saved: " + err.Error(), IsError: true}, nil
 			}
 			return agent.ToolResult{Content: "Project kind recorded as " + m.projectKind() + ". " + m.needsNow() + m.observedShape()}, nil

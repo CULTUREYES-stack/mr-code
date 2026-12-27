@@ -574,7 +574,7 @@ func TestAPlanHearsEveryFaultAtOnce(t *testing.T) {
 // script it starts reads it.
 func TestDataAPlanReadsAndDoesNotNameIsPointedAt(t *testing.T) {
 	m, root := workerModel(t, oneNote)
-	m.setProjectKind("data", "owner", "")
+	m.setProjectKind("data")
 	for name, text := range map[string]string{"sales.csv": "a,b\n", "read.py": "open('sales.csv')\n"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
 			t.Fatal(err)
