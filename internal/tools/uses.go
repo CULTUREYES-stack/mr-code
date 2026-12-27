@@ -219,7 +219,10 @@ var (
 
 // besideIt is the file such a line leads to when there is one beside it.
 func besideIt(user, line string, isFile func(string) bool) string {
-	if byFolder.MatchString(user) || path.Ext(user) == ".rb" && !strings.Contains(line, "require_relative") {
+	ending := path.Ext(user)
+	if strings.Contains(line, "require_relative") {
+		ending = ".rb" // a script can have no ending of its own
+	} else if byFolder.MatchString(user) || ending == ".rb" {
 		return ""
 	}
 	m := besideLine.FindStringSubmatch(line)
@@ -227,7 +230,7 @@ func besideIt(user, line string, isFile func(string) bool) string {
 		return ""
 	}
 	at := path.Join(path.Dir(user), m[1]+m[2]+m[3]+m[4])
-	for _, file := range []string{at, at + path.Ext(user), path.Join(path.Dir(at), "_"+path.Base(at)+path.Ext(user))} {
+	for _, file := range []string{at, at + ending, path.Join(path.Dir(at), "_"+path.Base(at)+ending)} {
 		if isFile(file) {
 			return file
 		}
@@ -345,7 +348,7 @@ var (
 	// webPage is a file an address such as /about can open.
 	webPage = regexp.MustCompile(`\.(html?|[jt]sx?|vue|svelte|astro|php|mdx?|css)$`)
 	// ownFolders is a file that names the project's folders and uses none.
-	ownFolders = regexp.MustCompile(`(?:^|/)(?:(?:package|bower|[tj]sconfig)\.json|Rakefile|Steepfile|[^/]+\.rake)$`)
+	ownFolders = regexp.MustCompile(`(?:^|/)(?:[^/]+\.(?:jsonc?|rake)|Rakefile|Steepfile)$`)
 	cSource    = regexp.MustCompile(`\.(c|cc|cpp|cxx|m|mm)$`)
 	cFamily    = regexp.MustCompile(`^\.(c|h|cc|hh|cpp|hpp|cxx|hxx|m|mm|ino)$`)
 	constWord  = regexp.MustCompile(`\bconst\s+\w+$`)
@@ -1536,6 +1539,11 @@ func splitType(read map[string]*outline, name string, in []string) map[string]*t
 			return nil // in Ruby it can be another name for it, as in FileList = Rake::FileList
 		}
 	}
+	for _, parts := range places {
+		if len(parts.hold)+len(parts.open) == 1 { // the roof of nothing else: used by its name
+			parts.hold, parts.open, parts.module = append(parts.hold, parts.open...), nil, false
+		}
+	}
 	return places
 }
 
@@ -1566,15 +1574,15 @@ func (r *rubyUser) pairs() map[[2]string]bool {
 }
 
 func readRuby(o *outline, text string) *rubyUser {
-	// A comment uses nothing, and a line that opens a type only says where it is.
-	lines := slices.DeleteFunc(strings.Split(text, "\n"), func(line string) bool {
-		return opensType.MatchString(line) || strings.HasPrefix(strings.TrimSpace(line), "#")
-	})
-	text = strings.Join(lines, "\n")
+	// A comment uses nothing, and the name a type is opened by only says where it is.
+	text = opensType.ReplaceAllString(text, "")
 	r := &rubyUser{joinedNames(text), map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}}
 	for _, at := range wordMark.FindAllStringIndex(text, -1) {
 		if rest := text[at[1]:]; len(rest) < 3 || rest[:2] != "::" || rest[2] < 'A' || rest[2] > 'Z' {
 			r.meets[text[at[0]:at[1]]] = true
+			if strings.HasSuffix(text[:at[0]], "::") && !strings.HasPrefix(rest, ".") && !strings.HasPrefix(rest, "::") {
+				r.mixes[text[at[0]:at[1]]] = true // named as a whole, as in is_a?(Shop::Words)
+			}
 		}
 	}
 	for _, u := range o.Uses {
@@ -1624,11 +1632,11 @@ func (r *rubyUser) takesFrom(module string, held []declaration) bool {
 	}))
 }
 
-var opensType = regexp.MustCompile(`^\s*(?:class|module)\s+[\w:]+\s*$`)
+var opensType = regexp.MustCompile(`(?m)^[ \t]*(?:#.*|(?:class|module)[ \t]+[\w:]+)`)
 
 var joinedChain = regexp.MustCompile(`\w+(?:(?:\.|::)\w+)+`)
 
-var mixedIn = regexp.MustCompile(`(?m)^\s*(?:include|extend|prepend)\s+(?:\w+::)*(\w+)`)
+var mixedIn = regexp.MustCompile(`(?m)(?:^|;)\s*(?:include|extend|prepend)\s+(?:\w+::)*(\w+)`)
 
 // callersRead follows, in the syntax trees, who uses what the changed files
 // declare and who uses those, for the files no language server answered for.
