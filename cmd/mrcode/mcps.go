@@ -184,6 +184,8 @@ type mcpResult struct {
 	// quiet marks a server started with the window, not by the owner: it
 	// says nothing in the chat; /mcp shows how it went.
 	quiet bool
+	// guest marks one an editor gave its chat: it is not kept.
+	guest bool
 }
 
 type mcpDiagnostics struct {

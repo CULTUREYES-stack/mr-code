@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -72,7 +73,8 @@ func run(args []string) error {
 		}
 		return err
 	}
-	var sandboxImage, execTask, directory, chatID string
+	var sandboxImage, execTask, directory, chatID, editorChat string
+	acp := false
 	// headless is run, -p or exec: the task is the first argument after it
 	// that is not a flag, wherever the flags are and whatever it says.
 	headless := ""
@@ -93,7 +95,7 @@ func run(args []string) error {
 			}
 			return nil
 		case arg == "help" || arg == "--help" || arg == "-h":
-			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c | -r] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n-C opens a workspace folder. -c resumes its last conversation; -r picks one.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands and a plan's checks in a local Docker image without network access.\n--trusted lets every step go ahead for this launch; commands run outside the sandbox.\nmrcode mcp add|list|remove manages MCP servers; mrcode mcp shows how.\nmrcode doctor looks at your setup; mrcode verify tries him on this computer; mrcode --demo shows him with no model; mrcode --version.\nmrcode update installs the newest version; mrcode uninstall removes the program and its schedules (--dry-run shows it, --purge takes chats, plans and settings too); mrcode licenses prints the licenses.\nA headless run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, 4 when a study, design or plan waits for your approval, and 5 when the plan is not finished.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
+			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c | -r] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n-C opens a workspace folder. -c resumes its last conversation; -r picks one.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\nmrcode acp is what a code editor starts to show Mr. Code inside it (Agent Client Protocol).\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands and a plan's checks in a local Docker image without network access.\n--trusted lets every step go ahead for this launch; commands run outside the sandbox.\nmrcode mcp add|list|remove manages MCP servers; mrcode mcp shows how.\nmrcode doctor looks at your setup; mrcode verify tries him on this computer; mrcode --demo shows him with no model; mrcode --version.\nmrcode update installs the newest version; mrcode uninstall removes the program and its schedules (--dry-run shows it, --purge takes chats, plans and settings too); mrcode licenses prints the licenses.\nA headless run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, 4 when a study, design or plan waits for your approval, and 5 when the plan is not finished.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
 			return nil
 		case arg == "licenses":
 			fmt.Print(legal.License, "\n\n", legal.Notices)
@@ -148,6 +150,10 @@ func run(args []string) error {
 			inline = true
 		case arg == "--trusted":
 			trusted = true
+		case arg == "acp":
+			acp = true
+		case strings.HasPrefix(arg, "--editor="):
+			editorChat = arg[9:]
 		case arg == "--scheduled":
 			// The system's scheduler starts a schedule by its id.
 			if i+1 == len(args) {
@@ -181,11 +187,28 @@ func run(args []string) error {
 	if headless != "" && execTask == "" {
 		return fmt.Errorf("usage: mrcode %s \"task\"", headless)
 	}
+	if acp {
+		if term.IsTerminal(int(os.Stdin.Fd())) {
+			return errors.New("mrcode acp is started by your code editor, not by hand; the guide says how to set it (docs/usage.md, In your code editor)")
+		}
+		serveACP(os.Stdin, os.Stdout, startACPChat)
+		return nil
+	}
+	if editorChat != "" && editor == nil {
+		// Only the editor's lines go out this way; whatever else is printed
+		// goes to the log.
+		editor = newEditorLink(editorChat, resume, os.Stdout)
+		os.Stdout, alertOut = os.Stderr, io.Discard
+		go editor.read(os.Stdin)
+		if !resume {
+			carriedName = editorChat
+		}
+	}
 	moveToHome()
 	if err := putOwnSkills(); err != nil {
 		fmt.Fprintln(os.Stderr, "Mr. Code's own skills could not be written:", err)
 	}
-	if !doctor && execTask == "" && (!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd()))) {
+	if !doctor && execTask == "" && editorChat == "" && (!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd()))) {
 		return errors.New("mrcode needs an interactive terminal; run it directly in your terminal, or use --exec=\"task\" for headless mode")
 	}
 	if directory != "" {
@@ -202,6 +225,7 @@ func run(args []string) error {
 		return err
 	}
 	m := model{streamQueue: make(chan tea.Msg, 128), spend: newSpendMeter(), textOnly: &sync.Map{}, root: root, status: "Ready", apiStatus: "Setup required", approvalQueue: make(chan approvalMsg), inline: inline}
+	m.newChat, carriedName = carriedName, ""
 	var cancelMCP context.CancelFunc
 	m.mcpContext, cancelMCP = context.WithCancel(context.Background())
 	m.mcpClients = make(map[string]mcpConnection)
@@ -291,6 +315,10 @@ func run(args []string) error {
 				return errors.New("no saved sessions for this project")
 			}
 			m.resumeMenu(sessions)
+		} else if editorChat != "" {
+			if err := m.resume(editorChat); err != nil {
+				return err
+			}
 		} else {
 			if err := m.resume(); err != nil {
 				// From home, -c continues where the last hand-over went.
@@ -587,7 +615,7 @@ func run(args []string) error {
 			a.Checkpoint = func(messages []provider.Message) error { return m.saveSession(messages) }
 			a.ContextBytes = m.contextBytes(a.Model)
 			a.SessionID = m.conversationID
-			a.SpendOK = m.spendOK
+			a.SpendOK, a.SpendTurn = m.spendOK, m.spend.turn
 			m.spend.follow(m.sessionPath, "")
 			offScreen(a)
 			a.OnSummary = m.summaryHook
@@ -840,8 +868,17 @@ func run(args []string) error {
 	if m.mouseOn {
 		opts = append(opts, tea.WithMouseCellMotion())
 	}
+	if editor != nil {
+		opts = editorOptions(context.Background())
+	}
 	p := tea.NewProgram(&m, opts...)
 	m.setProgram(p)
+	if editor != nil {
+		m.remote.editor = true
+		m.remote.attach(editor.join(), "")
+		m.remoteHello()
+		go p.Send(tea.WindowSizeMsg{Width: 120, Height: 40})
+	}
 	_, err = p.Run()
 	if m.cancelTurn != nil {
 		m.cancelTurn()

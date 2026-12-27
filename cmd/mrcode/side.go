@@ -187,7 +187,7 @@ func (m *model) askSide(text string) tea.Cmd {
 	offScreen(&side)
 	side.OnToolCall, side.OnToolResult, side.OnRecovery, side.OnRetry, side.OnHeard = nil, nil, nil, nil, nil
 	side.SessionID = nil
-	side.SpendOK = m.spendOK
+	side.SpendOK, side.SpendTurn = m.spendOK, m.spend.turn
 	side.ContextBytes = m.contextBytes(side.Model)
 	side.OnText = func(s string) { chat.events <- sideMsg{chat: chat, text: s} }
 	ask := m.expandPastes(text)

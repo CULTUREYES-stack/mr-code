@@ -356,6 +356,8 @@ type model struct {
 	// rejoinPhone: this run opened a project the last one moved to with the
 	// phone link on.
 	rejoinPhone bool
+	// newChat names the chat an editor opened, until it is first saved.
+	newChat string
 	// openWaits: the owner chose the folder, so the next word is theirs.
 	openWaits bool
 	// openContinue: the owner means earlier work there; its latest
@@ -771,7 +773,7 @@ func lastProjectFile() string {
 func launchFlags(args []string) []string {
 	var kept []string
 	for _, arg := range args {
-		if arg == "--inline" || arg == "--trusted" || strings.HasPrefix(arg, "--sandbox-image=") {
+		if arg == "--inline" || arg == "--trusted" || strings.HasPrefix(arg, "--sandbox-image=") || strings.HasPrefix(arg, "--editor=") {
 			kept = append(kept, arg)
 		}
 	}
@@ -1067,7 +1069,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		if msg.err != nil {
 			m.mcpFailed[msg.name] = msg.err.Error()
-			if msg.quiet {
+			if msg.quiet && !msg.guest {
 				return m, nil
 			}
 			body := msg.name + " · " + msg.err.Error()
@@ -1083,7 +1085,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		candidates = append(candidates, msg.connection.tools...)
 		_, err := agent.NewToolRegistry(candidates...)
-		if err == nil {
+		if err == nil && !msg.guest {
 			var data []byte
 			// Connected by the owner here, so it goes on starting here.
 			msg.connection.profile.Here = msg.connection.profile.Here || !msg.quiet && sharedMCP()[msg.name].Here
@@ -1095,7 +1097,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		if err != nil {
 			m.mcpFailed[msg.name] = err.Error()
-			if !msg.quiet {
+			if !msg.quiet || msg.guest {
 				m.mcpNotice("MCP servers", msg.name+" · "+err.Error())
 			}
 			return m, func() tea.Msg { _ = msg.connection.session.Close(); return nil }
@@ -1544,13 +1546,45 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case remoteStartedMsg:
 		return m, m.remoteStarted(msg)
 	case remoteAnswerMsg:
+		if m.remote != nil {
+			m.remote.took = max(m.remote.took, msg.n)
+		}
 		return m, m.remoteApplyAnswer(msg)
 	case remoteMessageMsg:
+		if m.remote != nil {
+			m.remote.took = max(m.remote.took, msg.n)
+		}
+		for _, picture := range msg.more {
+			token, err := m.attachImage(picture, "picture")
+			if err != nil {
+				m.addBlock("notice", "Picture", "Not attached: "+err.Error())
+				return m, nil
+			}
+			msg.text = strings.TrimSpace(token + " " + msg.text)
+		}
 		return m, m.remoteMessage(msg.text, msg.image, msg.name)
+	case remoteServersMsg:
+		return m, m.editorServers(msg.servers)
+	case remoteStopMsg:
+		var left tea.Cmd
+		if m.pending != nil {
+			_, left = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+		}
+		if m.busy && !msg.leaving && !m.cancelRequested {
+			if m.cancelTurn != nil {
+				m.cancelTurn()
+			}
+			m.cancelRequested = true
+			m.status = "Cancelling"
+		}
+		return m, left
 	case remoteUnlinkedMsg:
 		m.remoteUnlinked(msg)
 		return m, nil
 	case remoteClosedMsg:
+		if m.inEditor() {
+			return m, tea.Quit
+		}
 		return m, m.remoteLost()
 	case remoteRejoinMsg:
 		return m, m.remoteRejoined(msg)

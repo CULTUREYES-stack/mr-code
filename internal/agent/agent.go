@@ -349,7 +349,10 @@ type Agent struct {
 	// with images goes to them without the images.
 	TextOnly *sync.Map
 	// SpendOK runs before each model call; an error pauses the work with it.
-	SpendOK         func() error
+	SpendOK func() error
+	// SpendTurn comes before SpendOK and may wait for other agents' calls to
+	// end; what it returns is called when this call has ended.
+	SpendTurn       func(context.Context) func()
 	OnRoundComplete func([]provider.Message)
 	// Spill saves an oversized tool output to a file and returns the path to read
 	// it from, so the request fits the model window without losing the output.
@@ -1024,6 +1027,7 @@ func (a *Agent) fold(ctx context.Context, messages []provider.Message, from, cut
 	if words = strings.TrimSpace(words); words != "" {
 		prompt += "\nThe owner asks for this summary: " + words
 	}
+	defer a.spendTurn(ctx)()
 	if a.SpendOK != nil {
 		if err := a.SpendOK(); err != nil {
 			return nil, err
@@ -1303,12 +1307,15 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			a.OnResponse()
 		}
 
+		landed := a.spendTurn(ctx)
 		if a.SpendOK != nil {
 			if err := a.SpendOK(); err != nil {
+				landed()
 				return a.pauseFor(result, messages, save, err.Error(), "")
 			}
 		}
 		res, serr := a.streamRound(ctx, messages, a.Instructions, budgetBytes, progressSent)
+		landed()
 		if serr != nil {
 			result.Messages = messages
 			return result, serr
@@ -1892,4 +1899,11 @@ func (a *Agent) offloadOversized(request []provider.Message) []provider.Message 
 		out[idx].Content = pointer
 	}
 	return out
+}
+
+func (a *Agent) spendTurn(ctx context.Context) func() {
+	if a.SpendTurn == nil {
+		return func() {}
+	}
+	return a.SpendTurn(ctx)
 }

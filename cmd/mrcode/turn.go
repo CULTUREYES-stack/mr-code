@@ -130,7 +130,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			m.streamQueue <- streamMsg{kind: "read"}
 		}
 		work.OnUsage = func(usage provider.Usage) { m.streamQueue <- usage }
-		work.SpendOK = m.spendOK
+		work.SpendOK, work.SpendTurn = m.spendOK, m.spend.turn
 		m.spend.follow(m.sessionPath, "")
 		// The project's open plan is the truth; a work turn links this
 		// conversation to it, also when another conversation approved it.

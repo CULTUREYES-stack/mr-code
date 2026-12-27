@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,7 +31,12 @@ var (
 // the advisor, chat naming and summaries all stream through the provider
 // client, which reports each call's usage here.
 type spendMeter struct {
-	mu        sync.Mutex
+	mu sync.Mutex
+	// flying is how many agents' calls are under way, dearest what one call
+	// cost at most, and landed closes when one ends.
+	flying    int
+	dearest   float64
+	landed    chan struct{}
 	prices    map[string][2]float64
 	backups   map[string][2]float64
 	estimated bool
@@ -352,6 +358,7 @@ func (s *spendMeter) charge(chat, plan, model string, u provider.Usage) {
 	if cost <= 0 {
 		return
 	}
+	s.dearest = max(s.dearest, cost)
 	if chat == s.chat {
 		s.chatSpent += cost
 		s.charged(model, cost)
@@ -394,6 +401,46 @@ func (s *spendMeter) over() (string, float64, int) {
 		return "chat", s.chatSpent, spendLimitChat
 	}
 	return "", 0, 0
+}
+
+// turn lets agents that work at once call their models together while the limit
+// is far, and one after another when the calls under way could pass it, so it
+// is passed by one call at most.
+// shortcut: judged by the dearest call so far; ask for each call's own price
+// first if calls ever differ much in size.
+func (s *spendMeter) turn(ctx context.Context) func() {
+	if s == nil {
+		return func() {}
+	}
+	for {
+		s.mu.Lock()
+		next := float64(s.flying+1) * s.dearest
+		near := spendLimitChat > 0 && s.chatSpent+next > float64(spendLimitChat) ||
+			spendLimitPlan > 0 && s.plan != "" && s.planSpent+next > float64(spendLimitPlan)
+		if s.flying == 0 || !near || ctx.Err() != nil {
+			break
+		}
+		if s.landed == nil {
+			s.landed = make(chan struct{})
+		}
+		landed := s.landed
+		s.mu.Unlock()
+		select {
+		case <-landed:
+		case <-ctx.Done():
+		}
+	}
+	s.flying++
+	s.mu.Unlock()
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.flying--
+		if s.landed != nil {
+			close(s.landed)
+			s.landed = nil
+		}
+	})
 }
 
 // spendOK runs before each model call: over a limit, the work pauses.

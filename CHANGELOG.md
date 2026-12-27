@@ -11,6 +11,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - He learns which lines mended a failed check, uses that again when a check fails in nearly the same words, and drops it when it does not help. See it or remove it under `/memory`.
 - Another phone can join with `/remote-control pair`, without unlinking the first.
 - `/work` with a message gives the work your instructions, also before it starts.
+- He works inside code editors that support the Agent Client Protocol, such as Zed and the JetBrains editors: `mrcode acp`.
 
 **Better**
 - Cleaner screens, on the terminal and the phone: the plan, what changed, what you decide and real warnings. His own notes stay with him.
@@ -19,6 +20,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Several parts of files are read in one step.
 - A large project is read about twice as fast. What had no time is read on in the background, and he says what is missing.
 - Steps that change nothing are noticed in a study too, not only in the building.
+- When several helpers work at once near your spending limit, they take turns, so it is passed by one call at most.
 - An undo can take back one file of a step.
 
 **Fixed**

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -381,5 +382,65 @@ func TestTheMeterSaysWhatItCannotCount(t *testing.T) {
 	all := strings.Join(said, "\n")
 	if strings.Count(all, "nameless gives no price") != 1 || !strings.Contains(all, "could not be read (b.spend)") {
 		t.Errorf("told: %s", all)
+	}
+}
+
+// Helpers that work at once call their models together while the limit is far.
+// Near it they take turns, so together they pass it by one call at most.
+func TestHelpersAtOncePassALimitByOneCallAtMost(t *testing.T) {
+	defer func(a, b int) { spendLimitChat, spendLimitPlan = a, b }(spendLimitChat, spendLimitPlan)
+	defer func(was func(string, provider.Usage)) { openai.OnUsage = was }(openai.OnUsage)
+	const each = 0.25
+	run := func(limit int) (spent float64, together int) {
+		m := testModel()
+		m.spend = newSpendMeter()
+		m.spend.follow(filepath.Join(t.TempDir(), "c.json"), "")
+		spendLimitChat, spendLimitPlan = limit, 0
+		cost := each
+		openai.OnUsage("x", provider.Usage{Cost: &cost})
+		openai.OnUsage("x", provider.Usage{Cost: &cost})
+		var mu sync.Mutex
+		now := 0
+		registry, _ := agent.NewToolRegistry()
+		var all sync.WaitGroup
+		for range 6 {
+			all.Add(1)
+			go func() {
+				defer all.Done()
+				work := agent.Agent{Model: "x", Tools: registry, SpendOK: m.spendOK, SpendTurn: m.spend.turn, Provider: orchestraScript(func(provider.Request) (provider.Stream, error) {
+					mu.Lock()
+					now++
+					together = max(together, now)
+					mu.Unlock()
+					time.Sleep(50 * time.Millisecond)
+					mu.Lock()
+					now--
+					mu.Unlock()
+					openai.OnUsage("x", provider.Usage{Cost: &cost})
+					return &scriptStream{events: says("done")}, nil
+				})}
+				_, _ = work.RunTurn(context.Background(), nil, "go on")
+			}()
+		}
+		all.Wait()
+		return m.spend.chatSpent, together
+	}
+	if spent, _ := run(1); spent > 1+each {
+		t.Errorf("a $1 limit was passed by more than one call: %v", spent)
+	}
+	if spent, together := run(100); together < 2 || spent != 8*each {
+		t.Errorf("far from the limit: %d at once, %v spent", together, spent)
+	}
+	// One that is stopped while it waits does not hold the others.
+	m := testModel()
+	m.spend = newSpendMeter()
+	spendLimitChat, m.spend.chatSpent, m.spend.dearest = 1, 0.9, 0.5
+	first := m.spend.turn(context.Background())
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	m.spend.turn(stopped)()
+	first()
+	if m.spend.flying != 0 {
+		t.Errorf("%d calls are still counted as under way", m.spend.flying)
 	}
 }

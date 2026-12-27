@@ -142,6 +142,9 @@ func (m *model) saveSession(messages []provider.Message, target ...string) error
 		path = target[0]
 	} else if path == "" {
 		name := fmt.Sprintf("session-%s-%d.json", time.Now().UTC().Format("20060102T150405.000000000"), os.Getpid())
+		if m.newChat != "" {
+			name, m.newChat = m.newChat+".json", ""
+		}
 		path = filepath.Join(m.stateDir, name)
 	}
 	if len(target) > 0 {
@@ -514,7 +517,7 @@ func (m *model) resume(names ...string) error {
 		return nil
 	}
 	if len(names) > 0 {
-		return errors.New("no matching session for this project; use /sessions")
+		return errors.New(noSuchChat + "; use /sessions")
 	}
 	return errors.New("no saved session for this project")
 }

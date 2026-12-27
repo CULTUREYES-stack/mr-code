@@ -406,6 +406,28 @@ Each approval is a numbered list: 1 allows once, 2 allows the same kind of step 
 
 `mrcode run "task"` (also `-p "task"`) runs one task without opening the window and prints the result. `--json` prints JSON lines (the last is a `result`, a `plan`, a study or design to approve, or `stopped` with the reason and the exit code), `--trusted` lets every step go ahead for that run, commands included outside the sandbox, `-C FOLDER` chooses the project, and `@shot.png` in the task attaches a picture. Nothing can ask you there, so a step that needs your answer stops the run and says how to decide it, and work that is new, not fully known or cannot be undone is studied first: the study waits for your yes. With `--trusted` it goes straight to the plan, and the plan says so. It ends with 0 when it is done, 4 when a study, design or plan waits for your yes, 5 when the plan is not finished and `mrcode -c run "continue"` goes on from there, 2 when a step needed your approval, 3 when it was stopped, and 1 for anything else. A plan is held to the same proof as in the window: with every check passed and no try to break the work, it stays open and the run says so.
 
+## In your code editor
+
+Mr. Code works inside editors that support the Agent Client Protocol, such as Zed and the JetBrains editors. Connect a model once in the terminal first (`mrcode`, then `/connect`). Then add him in the editor: in Zed, Agent Settings → External Agents → Add Custom Agent; in JetBrains, AI Chat → Add Custom Agent. Both open a file for this:
+
+```json
+{
+  "agent_servers": {
+    "Mr. Code": { "type": "custom", "command": "mrcode", "args": ["acp"] }
+  }
+}
+```
+
+If the editor does not find him, give the full path that `which mrcode` prints as the command.
+
+- It is the same Mr. Code: the same rules, limits, team, plans and chats. A chat started in the editor opens in the terminal with `mrcode -r`.
+- Everyday steps (a command, a file change, a web page, a tool) are asked in the editor's own way. An editor may be set to approve these by itself; that is the editor's setting.
+- A plan, a study, a question and whatever is asked each time (a deletion, a push, work without a study) is written in the chat with numbered choices. Answer with the number; add words after a colon, as in `1: use blue`.
+- Lists such as `/model` and `/permissions` come numbered too. `0` closes one.
+- A key is never asked for there, because the editor keeps the chat. Give it in the terminal.
+- MCP servers the editor gives him work in that chat only and are not saved.
+- The phone link stays with the terminal.
+
 ## Private files
 
 Put a `.mrcodeignore` file in the project root, in the same syntax as `.gitignore` (`name`, `folder/`, `*.ext`, `/from-root`, `a/**/b`, `!keep`). What it names is never read, listed or searched by the model, is left out of git output, and commands cannot read it: the sandbox denies it on macOS, and on Linux hides the files that are there when the command starts. Git's history is closed the same way: `git show`, `log`, `diff` and `grep` name such a file and print nothing of it. What a copy of the whole repository holds (`git archive`, a clone, a worktree) is not covered: a file that must stay private does not belong in the repository. On a system with no sandbox, the approval for a command says it could read them. `/permissions` → Where Mr. Code can reach lists them. Env files, keys and credential files are always kept from the file tools, with or without the file; a command can read the project's own `.env`, as an app does.
@@ -488,7 +510,7 @@ The footer shows what this chat has spent on models: the cost the provider repor
 
 `spend_notice` ($10 unless you change it) tells you each time a chat passes another such amount. It is only a message: the work goes on. 0 turns it off.
 
-With a limit set, the footer shows the spend against it, for example `$1.20 / $5.00`, and you are told once when a chat or a plan passes 70% and 85% of it (only told: the work goes on); when it is reached the work pauses before the next model call and a list offers a higher limit, no limit, or stopping there.
+With a limit set, the footer shows the spend against it, for example `$1.20 / $5.00`, and you are told once when a chat or a plan passes 70% and 85% of it (only told: the work goes on); when it is reached the work pauses before the next model call and a list offers a higher limit, no limit, or stopping there. The limit covers everyone who works on the chat. When several work at once and the limit is near, their calls take turns, so it is passed by one call at most, judged by the dearest call so far.
 
 ## Choices are lists
 

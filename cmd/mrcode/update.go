@@ -232,6 +232,10 @@ func reopen(again restartRequest) int {
 // handleRestart closes this screen and opens the installed version on the
 // same chat.
 func (m *model) handleRestart() (*model, tea.Cmd) {
+	if m.inEditor() {
+		m.addBlock("notice", "Restart", "Close this chat in your editor and open it again.")
+		return m, nil
+	}
 	if m.busy {
 		m.addBlock("notice", "Restart", "Finish or stop the current turn first.")
 		return m, nil

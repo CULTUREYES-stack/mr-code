@@ -1553,7 +1553,7 @@ func coderMemory(coder, plan, chat, task string) string {
 }
 
 func observeOrchestraAgent(child, main *agent.Agent, label, prefix string) {
-	child.OnResponse, child.OnRecovery, child.OnRetry, child.OnUsage, child.SpendOK, child.TextOnly = main.OnResponse, main.OnRecovery, main.OnRetry, main.OnUsage, main.SpendOK, main.TextOnly
+	child.OnResponse, child.OnRecovery, child.OnRetry, child.OnUsage, child.SpendOK, child.SpendTurn, child.TextOnly = main.OnResponse, main.OnRecovery, main.OnRetry, main.OnUsage, main.SpendOK, main.SpendTurn, main.TextOnly
 	child.OnHeard, child.RetryNow = main.OnHeard, main.RetryNow
 	if main.OnReply != nil {
 		child.OnReply = func(r agent.ReplyEnd) {
