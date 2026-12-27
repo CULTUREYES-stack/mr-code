@@ -2,9 +2,11 @@ package tools
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -260,27 +262,35 @@ func TestMeaningFindsWhatWordsDoNot(t *testing.T) {
 	}
 }
 
-// The numbers are the ones the model's own library gives for these texts.
+// Words are cut as the model's own library cuts them, and what they mean
+// points where it points there; at is that direction, a byte for each number.
 func TestMeaningReadsAsItsModelDoes(t *testing.T) {
 	for _, tc := range []struct {
 		text   string
 		tokens []int32
-		at     []float64
+		at     string
 	}{
-		{"give up if the answer takes too long", []int32{1510, 1042, 1068, 999, 2440, 2141, 1208, 1149}, []float64{0.1927, -0.0728, -0.0740, -0.0042}},
-		{"Caf\u00e9 na\u00efve \u00c5\u00c9 \u0130stanbul \u1e9e", []int32{6671, 14746, 28350, 8963, 99}, []float64{0.1386, -0.0636, -0.2089, 0.1196}},
-		{"\u0645\u0631\u062d\u0628\u0627 \u0643\u064a\u0641 \u0627\u0644\u062d\u0627\u0644\u060c \u0627\u0644\u062a\u0642\u0648\u064a\u0645", []int32{298, 16152, 28823, 28819, 24576, 296, 13501, 28836, 273, 22676, 28823, 24576, 22676, 271, 273, 22676, 28820, 28837, 28839, 13501, 21195}, []float64{0.3953, -0.2568, -0.1886, -0.0407}},
-		{"\u65e5\u672c\u8a9e\u306e\u30b3\u30fc\u30c9 \u51fd\u6570\u8c03\u7528", []int32{867, 879, 953, 674, 29233, 29268, 29243, 59326, 30809, 40839, 30921}, []float64{0.4853, -0.5573, -0.0847, 0.0964}},
-		{"x\u200by\u00adz\tq\r\n\u0007k", []int32{30342, 56, 50}, []float64{-0.0327, -0.2212, -0.0991, -0.1228}},
-		{"_private__name $var #tag `q` ~x^y", []int32{38, 1800, 38, 38, 1174, 5, 12078, 4, 5418, 39, 56, 39, 69, 63, 37, 64}, []float64{0.0973, -0.0291, -0.0443, -0.0066}},
+		{"give up if the answer takes too long", []int32{1510, 1042, 1068, 999, 2440, 2141, 1208, 1149}, "79d2d2fd1d1db621ec0d0ef4e9e9f325faf6bc11212155ca2152f6abd440cfb4ac04db09da09090e01bfee7fc913ed0ec7db3828213d0999d1472601cd081701fadededbdb11fedd19c6fdfd28e3fd39e1d439352cd9a40bd20000ea32312a502ed9c1f6ef3cf3c3fcdcffec221dc0080316b7caedf0f7eb12b2c203c0084415de23f5d6190143000b1110fdec0c3bfcd90ce4f300e231c028f7e12d0f1021f91ad43cecfbed20d3d2cd44fd1a4dd318f2ceb009e9340df62031ee1ada1cf4fe2df6de16ddfccb3526f930ec00cde4fff5181abe0306edbeb1190eef04fbf30618f2d101f0082be10e090911fbe0f22604d83738f6d3021a110dda1e11020adf"},
+		{"Caf\u00e9 na\u00efve \u00c5\u00c9 \u0130stanbul \u1e9e", []int32{6671, 14746, 28350, 8963, 99}, "42e29c39cc7f22171ff3eaaddd2fe71730ec210cfefa2ce41350ddeae614dcc8f33df4ee32aaf1033cfe0a0fecea10f7ee16032de40be91710ca0dece8321ce00002ddf82119efebd4121cf71410edee06fa2c132510e2f5070be6c6e029ef2dbffe260d0cca31fbf8220e1fe2e6f7def2eee70903301def0ef3c90b23d3db0dfcd8e2e205edd1e6150a190f09e41306ff3be6ff1ef20408f8f5ca28fbef13ebf800c804122313ec11fcf41207fbece5e317190416111e1507160123f711e6fcf529d6ef010803f710f83305fceef5ed0208f61506fb150c0b1114e932112dfd06fa00f237d6021fdd00e807eed8ea0a2d1df32d07ec04121ef124e60cfe08fc"},
+		{"\u0645\u0631\u062d\u0628\u0627 \u0643\u064a\u0641 \u0627\u0644\u062d\u0627\u0644\u060c \u0627\u0644\u062a\u0642\u0648\u064a\u0645", []int32{298, 16152, 28823, 28819, 24576, 296, 13501, 28836, 273, 22676, 28823, 24576, 22676, 271, 273, 22676, 28820, 28837, 28839, 13501, 21195}, "7fadc3f3001dfd050408fcf0f80de7ff012a05d116020622fee810f9d800f2dbd92610fb23fa170507f8f700fb1521dc251506f0fe10ddf911f3ffdceceae7ee0c0a0213fc0e0a0006110817eb051706ed0ee3ee00f7001005f402f101ff09ec0213f801ea11fff802e3031d1905f9e8ec2df5ffe1210e04f409f904f90a1107f40d1f1af3f714f4eff502fc0700fcedeb01e9f11b060dfff20aee26f6f50c00101301fd15d9ede1e72d010ef702fce4e3f2ed05fb04e0110215070010fce20c14fbee1bf4f8041e10f6080103faff09fe05040ae5e30519141efcee101606ec0013f904fd14fafff5e3fafd05f0fe12e8ff03fafcecf9f2180a0506f806ffef"},
+		{"\u65e5\u672c\u8a9e\u306e\u30b3\u30fc\u30c9 \u51fd\u6570\u8c03\u7528", []int32{867, 879, 953, 674, 29233, 29268, 29243, 59326, 30809, 40839, 30921}, "6f81ed16de02f81bec0e001a04e10612f601ffe6faf6ef060cf912ee11fb08090af50c120214faef010c07fe03050d090c04f702f5fafefcf8f111fae408f0f102fb0bf6f8060802050bfb0bff010eeefd05ee0300fdfe0efdfefb070cf2e908fe00fa03f103040b0108080ef5f8020b01070802f8080807fef9fc08f702f30103fc0a0302020bfd02fb06010bf501f8f7f7fbf9fdfc02fdf9f9faf30201fcec0105fa02f7f306f9fbf90205f3050dfffffa07090609fe090407fd030312fd000c0afff50204fcf606090305f7fbee1201060404eefcfb03f80afefef908fffd00f600fe05f7fe00fdfbfc00ff030702f4020c0402fcfc040e010904f3f80105"},
+		{"x\u200by\u00adz\tq\r\n\u0007k", []int32{30342, 56, 50}, "ed81c7b9f34c3df2d70b0dfccf9b19c072020d93caf3e7299223a1f6ffdbe2e151eafa3744c7fc6867c52ef0dde7f2d9d0f14cb12d10c2f8e101f6de2d242c1b27c333f8c4c41ace281deddd27f2d831f7ddf90c3fefecfbe6e508132b21f8ff3704cbf0f459d3eaf5d6f1ed141fe6f2faecfef006eb2f1629d822fd0724fc07fca4f0fde9020d3111f70d07f9e00beccff409f50129eae60f0fed17f4ecf0eb2707f72f25e21ffa0c2fdffff601ee0cedd5e104e1101421101715f30a040928d4faf5f7cfcdf2eb201afe0007c7f81bf426ff0b12eee807f11aede804e409f419f119f3f123f1fdf2f5fe0207f0f2f314ea2013fae6fcf711e907081e050d15"},
+		{"_private__name $var #tag `q` ~x^y", []int32{38, 1800, 38, 38, 1174, 5, 12078, 4, 5418, 39, 56, 39, 69, 63, 37, 64}, "3fede3fcfc08d81ade021b0c03b512cbeae6e1ddbf4aaad9b618fe66370609b07fc4463626a72a361faf15173d2e111931e4f51ff0e59fdde7f82a08dc4e46053fe03e03e8dd2102d74137d80ae5d32ac72b3a9ceb2c17ed0002e005e52dfd2a0a54b8ed19f4112be1e70be9e236f2d8ed08e0e2f4acbd064ee61a1cf2f4b9b40621fd05d8241425fbe043dfdbdf04f82bdc3fec11ec0b1bd1faf41cfee41e35dfbef71e13e41b170d37cffb040ad707f808f0e5d4cd242ee7db1305eee30ccafe11fe070b53010410fe2ff0f5171cd81e2a15fe09de0fbeb23e1b0cb1c01912cb2df7c417520afc1ad9a4f714ea15d732e8362a17cfc508edd133201a240b1b"},
 	} {
 		if got := openMeaning().tokens(tc.text); !slices.Equal(got, tc.tokens) {
 			t.Errorf("%q: tokens %v, want %v", tc.text, got, tc.tokens)
 		}
-		for i, x := range openMeaning().of(tc.text)[:4] {
-			if d := float64(x) - tc.at[i]; d > 0.003 || d < -0.003 {
-				t.Errorf("%q: %d is %.4f, want %.4f", tc.text, i, x, tc.at[i])
-			}
+		at, err := hex.DecodeString(tc.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dot, long := 0.0, 0.0
+		for i, x := range openMeaning().of(tc.text) {
+			dot += float64(x) * float64(int8(at[i]))
+			long += float64(int8(at[i])) * float64(int8(at[i]))
+		}
+		if like := dot / math.Sqrt(long); like < 0.96 {
+			t.Errorf("%q: %.3f like the original, want 0.96", tc.text, like)
 		}
 	}
 }

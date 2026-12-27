@@ -131,8 +131,8 @@ func searchWords(query string) []string {
 	return words
 }
 
-// near is a file close to a query, and its closest place.
-type near struct {
+// nearFile is a file close to a query, and its closest place.
+type nearFile struct {
 	name, said     string
 	line, from, to int
 }
@@ -162,7 +162,7 @@ func (p *Project) closest(ctx context.Context, root *os.Root, files []string, qu
 //
 // With pieces, each piece of a file stands for itself, for reading a passage
 // and not for finding a file.
-func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, query string, most int, pieces ...bool) (found []near, waiting int) {
+func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, query string, most int, pieces ...bool) (found []nearFile, waiting int) {
 	words := searchWords(query)
 	if len(words) == 0 {
 		return nil, 0
@@ -257,7 +257,7 @@ func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, qu
 	})
 	for _, at := range places[:min(len(places), most)] {
 		if len(pieces) > 0 {
-			found = append(found, near{name: at.name, from: at.best.line, to: at.best.end})
+			found = append(found, nearFile{name: at.name, from: at.best.line, to: at.best.end})
 			continue
 		}
 		number, best, top := 0, "", 0.0
@@ -282,7 +282,7 @@ func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, qu
 		if len(best) > 160 {
 			best = strings.ToValidUTF8(best[:160], "") + " …"
 		}
-		found = append(found, near{name: at.name, said: best, line: number})
+		found = append(found, nearFile{name: at.name, said: best, line: number})
 	}
 	return found, waiting
 }
@@ -385,9 +385,11 @@ func (m *meaning) tokens(text string) []int32 {
 func (m *meaning) of(text string) []float32 {
 	sum := make([]float32, m.size)
 	for _, id := range m.tokens(text) {
-		row, scale := m.number[int(id)*m.size:(int(id)+1)*m.size], m.scale[id]
-		for i := range sum {
-			sum[i] += float32(int8(row[i])) * scale
+		row, scale := m.number[int(id)*m.size/2:(int(id)+1)*m.size/2], m.scale[id]
+		for i := range row {
+			// Two numbers from -7 to 7 share a byte.
+			sum[2*i] += float32(int(row[i]>>4)-8) * scale
+			sum[2*i+1] += float32(int(row[i]&15)-8) * scale
 		}
 	}
 	long := 0.0
