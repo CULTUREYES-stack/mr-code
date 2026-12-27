@@ -290,6 +290,36 @@ func (m *model) ownerDecided(planID string) string {
 	return "\n\nThe owner already closed these themself:\n" + string(kept)
 }
 
+func (m *model) unknownPath(planID string) string {
+	return filepath.Join(m.stateDir, "jobs", planID, "unknown")
+}
+
+// keepUnknown keeps what the card said was not known yet, for the last look.
+func (m *model) keepUnknown(planID string) error {
+	size, _ := os.ReadFile(m.sizePath())
+	var lines []string
+	for _, line := range strings.Split(string(size), "\n") {
+		if what, found := strings.CutPrefix(line, notKnown+": "); found {
+			lines = append(lines, "- "+what+"\n")
+		}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(m.unknownPath(planID)), 0700); err != nil {
+		return err
+	}
+	return writeState(m.unknownPath(planID), []byte(strings.Join(lines, "")), false)
+}
+
+func (m *model) unknownThen(planID string) string {
+	kept, _ := os.ReadFile(m.unknownPath(planID))
+	if len(kept) == 0 {
+		return ""
+	}
+	return "\n\nNot known when the owner approved the plan. For each: what shows it now, or that it is still not known.\n" + strings.TrimSpace(string(kept))
+}
+
 func (m *model) keepAnswer(planID, workspace, id string, answer pointAnswer) error {
 	path := m.reviewPath(planID, workspace) + ".answers"
 	answers := readAnswers(path)

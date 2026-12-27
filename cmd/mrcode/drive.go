@@ -1226,6 +1226,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	if kept, _ := os.ReadFile(filepath.Join(dir, "notes")); len(kept) > 0 {
 		note += "\n\nNotes kept for the end:\n" + string(kept)
 	}
+	note += m.unknownThen(plan.ID)
 	workspace := m.project.Workspace(ctx)
 	if workspace == "" {
 		return ""
@@ -1234,7 +1235,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	review, _ := os.ReadFile(reviewed)
 	if ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading); ok && len(review) == 0 {
 		m.step("Every check passed. The advisors now read the finished work as a whole.")
-		reading := ask(ctx, finishedWork, "The approved plan is in your instructions."+m.ownerDecided(plan.ID))
+		reading := ask(ctx, finishedWork, "The approved plan is in your instructions."+m.ownerDecided(plan.ID)+m.unknownThen(plan.ID))
 		if ctx.Err() != nil {
 			return ""
 		}

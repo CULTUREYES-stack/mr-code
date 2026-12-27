@@ -773,6 +773,9 @@ func (m *model) approveSpec(blueprint []byte) error {
 	// The next plan, or a change to this one, is read by the advisors anew.
 	_ = os.Remove(m.advisedPath())
 	_ = os.Remove(m.whyPath())
+	if err := m.keepUnknown(record.ID); err != nil {
+		return err
+	}
 	_ = os.Remove(m.sizePath())
 	_ = os.Remove(m.planChangePath())
 	_ = os.Remove(m.beginPath("straight"))

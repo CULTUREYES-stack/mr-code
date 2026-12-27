@@ -75,7 +75,13 @@ func (m *model) tryToBreakTool() agent.Tool {
 			return refuse(args.Requirement + " has no test to run; " + known + ".")
 		}
 		if err != nil || !theirs && (strings.TrimSpace(args.Mistake) == "" || strings.TrimSpace(args.Command) == "") {
-			return refuse("Send the mistake to look for and the command that finds it.")
+			missing := []string{}
+			for _, part := range [][2]string{{"mistake", args.Mistake}, {"command", args.Command}} {
+				if err != nil || strings.TrimSpace(part[1]) == "" {
+					missing = append(missing, part[0])
+				}
+			}
+			return refuse("Not run. Missing: " + strings.Join(missing, " and ") + ".")
 		}
 		board, err := m.evaluateSpec(ctx, plan)
 		if err != nil {

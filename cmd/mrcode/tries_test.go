@@ -415,3 +415,41 @@ func TestNothingReadsAsProvenBeforeTheLastLook(t *testing.T) {
 		t.Fatalf("%q\n%s", board.Summary(), board.Details)
 	}
 }
+
+// What he said he did not know, on the card, is asked for again at the end, of
+// Main and of the advisors; a try with a part missing hears which.
+func TestWhatWasNotKnownIsAskedForAtTheEnd(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	if err := m.closePlan("test"); err != nil {
+		t.Fatal(err)
+	}
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	m.setProjectKind("data", "owner", "")
+	got := callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": sampleDraft, "straight": "a small change", "unknown": []string{"who reads the file"}, "can_undo": true, "undo": "git"})
+	card, waiting := m.waitingDraft()
+	if got.IsError || !waiting {
+		t.Fatalf("%+v", got)
+	}
+	if err := m.approveSpec(card.blueprint); err != nil {
+		t.Fatal(err)
+	}
+	asked := ""
+	ctx := context.WithValue(t.Context(), wholeReviewKey{}, func(_ context.Context, _, body string) agent.Reading {
+		asked = body
+		return agent.Reading{Said: "Fine.", Read: 1}
+	})
+	for who, words := range map[string]string{"Main": m.closing(ctx, m.readSpec()), "the advisors": asked} {
+		if !strings.Contains(words, "- who reads the file") {
+			t.Errorf("%s: not asked for:\n%s", who, words)
+		}
+	}
+	for missing, args := range map[string]map[string]string{
+		"Missing: command.":             {"mistake": "It is empty."},
+		"Missing: mistake.":             {"command": "test -s a.txt"},
+		"Missing: mistake and command.": {},
+	} {
+		if got := callTool(t, m.tryToBreakTool(), args); !strings.Contains(got.Content, missing) {
+			t.Errorf("%v: %s", args, got.Content)
+		}
+	}
+}
