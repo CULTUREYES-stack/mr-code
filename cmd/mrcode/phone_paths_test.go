@@ -2,9 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"net"
+	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -91,5 +94,46 @@ func TestTheWholeChatReachesThePhone(t *testing.T) {
 		if remoteSize(got.Blocks) > remoteMaxLine || got.Blocks[len(got.Blocks)-1].Body != "the newest" || c.all && len(got.Blocks) < remoteMaxBlocks {
 			t.Errorf("%q: %d blocks, %d bytes", c.text, len(got.Blocks), remoteSize(got.Blocks))
 		}
+	}
+}
+
+// Words the model never read return to who wrote them: the phone's to the
+// phone, the keyboard's to the box, and all to the box with no phone linked.
+func TestAStoppedTurnGivesTheWordsBackToTheirWriter(t *testing.T) {
+	for _, linked := range []bool{true, false} {
+		m := serverModel(t)
+		m.client, m.modelName = &openai.Client{}, "main-model"
+		m.busy, m.steer = true, make(chan string, 4)
+		if linked {
+			here, there := net.Pipe()
+			defer here.Close()
+			defer there.Close()
+			m.remote = &remote{m: m, conn: here}
+		}
+		m.passOn("from the keyboard")
+		m.remoteMessage("from the phone", nil, "")
+		back := m.backToPhone(m.takeWaiting())
+		box, phone := "from the keyboard", "from the phone"
+		if !linked {
+			box, phone = "from the keyboard|from the phone", ""
+		}
+		if strings.Join(back, "|") != box || m.phoneBack.Text != phone {
+			t.Errorf("linked %t: the box got %q, the phone %q", linked, back, m.phoneBack.Text)
+		}
+	}
+}
+
+// A project with no commit yet is still a git project.
+func TestANewGitProjectNamesItsBranch(t *testing.T) {
+	m := serverModel(t)
+	m.root = t.TempDir()
+	if m.branch() != "" {
+		t.Fatal("a plain folder has a branch")
+	}
+	if out, err := exec.Command("git", "init", "-b", "start", m.root).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s", out)
+	}
+	if got := m.branch(); got != "start" {
+		t.Errorf("branch %q", got)
 	}
 }

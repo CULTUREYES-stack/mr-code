@@ -527,7 +527,7 @@
       return { text: COPY.pillLost, cls: 'pill--lost' };
     }
     if (!snap) return { text: COPY.pillConnecting, cls: 'pill--connecting' };
-    if (choosing(snap)) return { text: sessionsOf(snap).length + ' sessions', cls: 'pill--connecting' };
+    if (choosing(snap)) return { text: sessionsOf(snap).length + (sessionsOf(snap).length === 1 ? ' session' : ' sessions'), cls: 'pill--connecting' };
     if (!snap.linkAlive) return { text: COPY.pillLost, cls: 'pill--lost' };
     switch (snap.pill) {
       case 'Working': return { text: COPY.pillWorking, cls: 'pill--working' };
@@ -1142,7 +1142,7 @@
     if (state.backSeen[snap.sessionId] === back.n || seen[snap.sessionId] === back.n) return;
     state.backSeen[snap.sessionId] = seen[snap.sessionId] = back.n;
     try { window.localStorage.setItem('nod.back', JSON.stringify(seen)); } catch (e) {}
-    state.pending = state.pending.filter(function (p) { return p.text !== back.text; });
+    state.pending = state.pending.filter(function (p) { return ('\n' + back.text + '\n').indexOf('\n' + p.text + '\n') < 0; });
     if (composerInput.value.indexOf(back.text) < 0) {
       composerInput.value = back.text + (composerInput.value ? '\n' + composerInput.value : '');
       autoGrow();
@@ -1843,6 +1843,8 @@
 
     var sheet = makeEl('div', 'sheet sheet--screen sheet--' + ask.kind);
     sheet.setAttribute('data-key', key);
+    // The same card with newer words does not open again: it would flash.
+    if (keep) sheet.style.animation = 'none';
     sheet.setAttribute('role', 'dialog');
     sheet.setAttribute('aria-modal', 'false');
     sheet.appendChild(makeEl('div', 'grab'));
@@ -2247,6 +2249,9 @@
       prev = null;
     }
     state.snapshot = snap;
+    // Once a card is gone, the chat itself says how it was answered.
+    var asked = askKeyOf(snap.ask);
+    state.localNotes = state.localNotes.filter(function (n) { return n.key === asked || state.askAnswered[n.key] === undefined; });
     takeBack(snap);
 
     // Pending messages accepted once their text is carried in the snapshot.

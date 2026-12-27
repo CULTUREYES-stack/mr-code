@@ -477,6 +477,7 @@ type model struct {
 	// unsent is the message that waits in the box until a model is connected.
 	unsent             string
 	phoneBack          remoteBack
+	phoneWaiting       []string // the waiting messages the phone wrote
 	transcriptScrolled bool
 	contextLimits      map[string]int
 	// seen is what each model has shown at work, one record for every window.
@@ -924,6 +925,8 @@ func (m *model) welcome() string {
 		rows = append(rows, [2]string{"Model", shortModel(m.modelName) + "  " + ok("● connected")})
 	case strings.Contains(m.apiStatus, "failed") || strings.HasPrefix(m.apiStatus, "Invalid"):
 		rows = append(rows, [2]string{"Model", shortModel(m.modelName) + "  " + bad("! not connected") + dimStyle.Render(" · /connect")})
+	case m.checking:
+		rows = append(rows, [2]string{"Model", shortModel(m.modelName) + "  " + dimStyle.Render("● checking")})
 	default:
 		rows = append(rows, [2]string{"Model", shortModel(m.modelName) + "  " + dimStyle.Render("● "+strings.ToLower(strings.TrimSuffix(m.apiStatus, " · /connect")))})
 	}
@@ -1781,7 +1784,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if drafts := m.takeWaiting(); len(drafts) > 0 && (msg.err == nil || sendNow) && !m.planReviewOpen() {
 			// The turn ended before they were read: they are sent next.
 			m.queued = append(drafts, m.queued...)
-		} else if len(drafts) > 0 {
+		} else if drafts = m.backToPhone(drafts); len(drafts) > 0 {
 			if draft := m.input.Value(); draft != "" {
 				drafts = append(drafts, draft)
 			}

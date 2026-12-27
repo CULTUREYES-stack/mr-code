@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -95,7 +96,7 @@ func (m *model) stateRows() [][2]string {
 	if s.Branch == "" {
 		rows = append(rows, [2]string{"Git", dimStyle.Render("not a git repository")})
 	} else {
-		rows = append(rows, [2]string{"Branch", toolStyle.Render(s.Branch)}, [2]string{"Commit", warningStyle.Render(s.Commit) + "  " + s.Subject})
+		rows = append(rows, [2]string{"Branch", toolStyle.Render(s.Branch)}, [2]string{"Commit", warningStyle.Render(cmp.Or(s.Commit, "none yet")) + "  " + s.Subject})
 		if !s.When.IsZero() {
 			rows = append(rows, [2]string{"When", s.When.Local().Format("2 January 2006, 15:04")})
 		}

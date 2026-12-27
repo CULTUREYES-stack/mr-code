@@ -1593,3 +1593,25 @@ func TestWhatIsCutIsSaid(t *testing.T) {
 		}
 	}
 }
+
+// A plan that waits for the owner says so in the label; an open list does not.
+func TestAWaitingPlanSaysSoInTheLabel(t *testing.T) {
+	d := startTestDaemon(t, &Options{})
+	bridge := dialBridge(t, d)
+	bridge.send(map[string]any{"type": "hello", "project": "p", "window": "7"})
+	for _, c := range []struct{ kind, want string }{{"menu", "Ready"}, {"plan", "Waiting for you"}} {
+		bridge.send(map[string]any{"type": "ask", "id": c.kind, "kind": c.kind, "title": "T", "lasting": true, "rows": []map[string]any{{"label": "One"}}})
+		deadline := time.Now().Add(3 * time.Second)
+		snap := d.Snapshot()
+		for snap.Ask == nil || snap.Ask.Kind != c.kind {
+			if time.Now().After(deadline) {
+				t.Fatalf("the %s never appeared", c.kind)
+			}
+			time.Sleep(10 * time.Millisecond)
+			snap = d.Snapshot()
+		}
+		if snap.Pill != c.want {
+			t.Errorf("%s: the label says %q, want %q", c.kind, snap.Pill, c.want)
+		}
+	}
+}

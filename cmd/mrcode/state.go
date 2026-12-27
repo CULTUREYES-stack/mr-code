@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os/exec"
@@ -35,7 +36,7 @@ type stateOf struct {
 func (m *model) readState() stateOf {
 	// It only reads: the side chat reads the model's folders at the same time.
 	s := stateOf{Folder: m.root}
-	s.Branch = m.git("rev-parse", "--abbrev-ref", "HEAD")
+	s.Branch = m.branch()
 	s.Commit = m.git("rev-parse", "--short", "HEAD")
 	s.Subject = m.git("log", "-1", "--pretty=%s")
 	if at := m.git("log", "-1", "--pretty=%cI"); at != "" {
@@ -101,4 +102,9 @@ func (m *model) git(args ...string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// branch is the branch the project is on, also before its first commit.
+func (m *model) branch() string {
+	return cmp.Or(m.git("rev-parse", "--abbrev-ref", "HEAD"), m.git("symbolic-ref", "--short", "HEAD"))
 }

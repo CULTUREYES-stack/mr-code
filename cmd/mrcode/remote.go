@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -993,7 +994,11 @@ func (m *model) remoteMessage(text string, image []byte, name string) tea.Cmd {
 	m.unsent, m.phoneBack.Text = "", ""
 	// The same path as Enter at the terminal: a command, a side question,
 	// a shell line or a message.
+	waiting := len(m.waiting)
 	_, cmd := m.submitLine(text)
+	if len(m.waiting) > waiting {
+		m.phoneWaiting = append(m.phoneWaiting, m.waiting[waiting:]...)
+	}
 	if back := m.input.Value(); back != "" {
 		m.phoneBack = remoteBack{N: time.Now().UnixMilli(), Text: back}
 	}
@@ -1001,6 +1006,27 @@ func (m *model) remoteMessage(text string, image []byte, name string) tea.Cmd {
 	m.input.SetValue(draft)
 	m.input.CursorEnd()
 	return cmd
+}
+
+// backToPhone returns unread messages to the phone that wrote them, and gives
+// the rest, or all of them when no phone is linked.
+func (m *model) backToPhone(drafts []string) []string {
+	if m.remote == nil || !m.remote.connected() {
+		return drafts
+	}
+	var here, there []string
+	for _, text := range drafts {
+		if i := slices.Index(m.phoneWaiting, text); i >= 0 {
+			m.phoneWaiting = slices.Delete(m.phoneWaiting, i, i+1)
+			there = append(there, text)
+		} else {
+			here = append(here, text)
+		}
+	}
+	if len(there) > 0 {
+		m.phoneBack = remoteBack{N: time.Now().UnixMilli(), Text: strings.Join(there, "\n")}
+	}
+	return here
 }
 
 // handleRemote runs /remote-control and its off and unlink subcommands.

@@ -90,6 +90,6 @@ func (m *model) setFooter(name string, on bool) {
 func (m *model) refreshBranch() {
 	m.footerBranch = ""
 	if footerShows("branch") && m.root != "" {
-		m.footerBranch = m.git("rev-parse", "--abbrev-ref", "HEAD")
+		m.footerBranch = m.branch()
 	}
 }

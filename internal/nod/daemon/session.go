@@ -34,6 +34,12 @@ type SessionInfo struct {
 	Task    Task   `json:"task"`
 }
 
+// waits says a card needs the owner's answer: a list or a card that is only
+// open waits for nobody.
+func (s *session) waits() bool {
+	return s.ask != nil && (!s.ask.Lasting || s.ask.Kind == "plan")
+}
+
 // sessionListLocked lists the sessions in the order their windows joined.
 func (d *Daemon) sessionListLocked() []SessionInfo {
 	list := make([]*session, 0, len(d.sessions))
@@ -48,8 +54,7 @@ func (d *Daemon) sessionListLocked() []SessionInfo {
 			Project: s.project,
 			Pill:    Pill(s.status, s.busy, true),
 			Busy:    s.busy,
-			// A list or a card that is only open waits for nobody.
-			Waiting: s.ask != nil && (!s.ask.Lasting || s.ask.Kind == "plan"),
+			Waiting: s.waits(),
 			Task:    s.task,
 		})
 	}

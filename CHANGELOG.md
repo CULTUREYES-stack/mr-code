@@ -37,6 +37,8 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - What must never ship is read whole from the plan, also when the line wraps.
 - `/fresh` works without a plan, and `/tasks` opens the task list.
 - A failed server, plugin, skill or import says what failed.
+- On the phone, words still waiting when you stop come back to the phone's own box, a plan that waits says so in the label, and the side chat no longer flashes while it answers.
+- A git project with no commit yet is shown as one, with its branch.
 - Uninstalling also ends the schedules, and an update cannot hang.
 
 **Safer**

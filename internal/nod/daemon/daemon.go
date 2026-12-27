@@ -413,6 +413,9 @@ func (d *Daemon) snapshotForLocked(sel string) Snapshot {
 	snap.Project = s.project
 	snap.Status = s.status
 	snap.Pill = Pill(s.status, s.busy, true)
+	if s.waits() {
+		snap.Pill = "Waiting for you"
+	}
 	snap.Busy = s.busy
 	snap.Task = s.task
 	snap.Back = s.back
