@@ -820,6 +820,51 @@ func TestRealUsersInEachLanguage(t *testing.T) {
 		}, fake: map[string]string{
 			"package.json": "{\"directories\": {\"lib\": \"./lib\"}}\n",
 		}},
+		"c beside":     {decl: "net/util.h", declText: "int net_up(void);\n", real: map[string]string{"net/sock.c": "#include \"util.h\"\nint a(void) { return net_up(); }\n"}, fake: map[string]string{"disk/util.h": "int disk_up(void);\n", "disk/io.c": "#include \"util.h\"\nint b(void) { return disk_up(); }\n"}},
+		"ruby beside":  {decl: "shop/helpers.rb", declText: "def shop_help\n  1\nend\n", real: map[string]string{"shop/post.rb": "require_relative 'helpers'\n"}, fake: map[string]string{"blog/helpers.rb": "def blog_help\n  1\nend\n", "blog/post.rb": "require_relative 'helpers'\n"}},
+		"php beside":   {decl: "Shop/helpers.php", declText: "<?php\nfunction shop_help() {}\n", real: map[string]string{"Shop/post.php": "<?php\nrequire_once __DIR__ . '/helpers.php';\n"}, fake: map[string]string{"Blog/helpers.php": "<?php\nfunction blog_help() {}\n", "Blog/post.php": "<?php\nrequire_once __DIR__ . '/helpers.php';\n"}},
+		"shell beside": {decl: "a/common.sh", declText: "up_a() { echo a; }\n", real: map[string]string{"a/run.sh": "source ./common.sh\n"}, fake: map[string]string{"b/common.sh": "up_b() { echo b; }\n", "b/run.sh": "source ./common.sh\n"}},
+		"css beside":   {decl: "a/base.css", declText: ".a { color: red }\n", real: map[string]string{"a/main.css": "@import 'base.css';\n"}, fake: map[string]string{"b/base.css": ".b { color: red }\n", "b/main.css": "@import 'base.css';\n"}},
+		"dart beside":  {decl: "lib/a/item.dart", declText: "class ItemA {}\n", real: map[string]string{"lib/a/list.dart": "import 'item.dart';\nfinal x = ItemA();\n"}, fake: map[string]string{"lib/b/item.dart": "class ItemB {}\n", "lib/b/list.dart": "import 'item.dart';\nfinal y = ItemB();\n"}},
+		"c through its folder": {decl: "net/util.h", declText: "int net_up(void);\n", real: map[string]string{
+			"app/main.c": "#include \"net/util.h\"\nint a(void) { return net_up(); }\n",
+		}, fake: map[string]string{
+			"disk/util.h": "int disk_up(void);\n",
+			"app/disk.c":  "#include \"disk/util.h\"\nint b(void) { return disk_up(); }\n",
+		}},
+		"ruby opened again": {decl: "lib/shop/basket.rb", declText: "module Shop\n  class Basket\n    def self.load(x)\n      x\n    end\n  end\nend\n", real: map[string]string{
+			"lib/shop/basket/item.rb": "module Shop\n  class Basket\n    class Item\n      def go\n        1\n      end\n    end\n  end\nend\n",
+			"lib/shop/cli.rb":         "module Shop\n  class Cli\n    def run\n      Basket.load(1)\n    end\n  end\nend\n",
+		}, fake: map[string]string{
+			"lib/shop/plain.rb": "module Shop\n  class Plain\n    def go\n      1\n    end\n  end\nend\n",
+		}},
+		"ruby two of a name": {decl: "lib/one/basket.rb", declText: "module One\n  class Basket\n    def go\n      1\n    end\n  end\nend\n", real: map[string]string{
+			"lib/one.rb": "require 'one/basket'\n",
+		}, fake: map[string]string{
+			"lib/two/basket.rb": "module Two\n  class Basket\n    def go\n      2\n    end\n  end\nend\n",
+			"lib/two.rb":        "require 'two/basket'\n",
+		}},
+		"c# in parts": {decl: "App/Crate.cs", declText: "namespace App;\npublic partial class CrateBox { public int N; }\n", real: map[string]string{
+			"App/Use.cs": "namespace App;\nclass Use { int Go() { return new CrateBox().Total(); } }\n",
+		}, fake: map[string]string{
+			"App/Crate.Totals.cs": "namespace App;\npublic partial class CrateBox { public int Total() { return 1; } }\n",
+		}},
+		"python same file and name": {decl: "both/a/models.py", declText: "class Member:\n    pass\n", real: map[string]string{
+			"both/a/views.py": "from .models import Member\nx = Member()\n",
+		}, fake: map[string]string{
+			"users/models.py": "class Member:\n    pass\n",
+			"users/views.py":  "from .models import Member\ny = Member()\n",
+		}},
+		"rust two modules": {decl: "src/store/disk.rs", declText: "pub fn read_platter() -> i32 { 1 }\n", real: map[string]string{
+			"src/main.rs": "mod store;\nfn main() { store::disk::read_platter(); }\n",
+		}, fake: map[string]string{
+			"src/lone.rs": "pub fn go() { other::disk::read_platter(); }\n",
+		}},
+		"a web address": {decl: "hub/logs.py", declText: "class TensorLog:\n    pass\n", real: map[string]string{
+			"hub/run.py": "from .logs import TensorLog\n",
+		}, fake: map[string]string{
+			"hub/utils/http.py": "HELP = 'https://github.com/face/hub'\n",
+		}},
 		"python word": {decl: "pw/helpers.py", declText: "def open(path):\n    return path\n\ndef unpack(x):\n    return x\n", real: map[string]string{
 			"pw/brings.py": "from helpers import open\nx = open('a')\n",
 			"pw/other.py":  "x = unpack(1)\n",
@@ -917,7 +962,7 @@ func TestAFilesAddressIsWhole(t *testing.T) {
 // a link out of the project is said, never followed.
 func TestWhatIsFurtherAndWhatLeadsOut(t *testing.T) {
 	p := standInProject(t, "", map[string]string{
-		"pkg/utils/__init__.py": "from .union import UnionFind\n",
+		"pkg/utils/__init__.py": "from .union import UnionFind\n\ndef other():\n    return 1\n",
 		"pkg/utils/union.py":    "class UnionFind:\n    pass\n",
 		"pkg/mst.py":            "from pkg.utils import UnionFind\n",
 		"pkg/run.py":            "from pkg.mst import go\n",

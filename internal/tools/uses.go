@@ -181,10 +181,58 @@ func broughtBy(root, user, name, from string, declares map[string][]string) (fil
 			files = append(files, file)
 		}
 	}
+	if at := nearPlace(user, from); at != "" && len(files) > 1 {
+		there := slices.DeleteFunc(slices.Clone(files), func(file string) bool {
+			return strings.TrimSuffix(file, path.Ext(file)) != at && !strings.HasPrefix(file, at+"/")
+		})
+		if len(there) > 0 {
+			files = there
+		}
+	}
 	if len(files) > 3 {
 		return nil // a name many files declare says nothing of which is meant
 	}
 	return files
+}
+
+// nearPlace is where an import that starts at its own folder leads, "" for others.
+func nearPlace(user, from string) string {
+	if !strings.HasPrefix(from, ".") {
+		return ""
+	}
+	dir := path.Dir(user)
+	if endingOf(user) != ".py" && path.Ext(user) != ".pyi" {
+		return path.Join(dir, codeEnds.ReplaceAllString(from, ""))
+	}
+	rest := strings.TrimLeft(from, ".")
+	for range len(from) - len(rest) - 1 {
+		dir = path.Dir(dir)
+	}
+	return path.Join(dir, strings.ReplaceAll(rest, ".", "/"))
+}
+
+var (
+	// besideLine names a file that is looked for beside the one it stands in.
+	besideLine = regexp.MustCompile(`^\s*(?:#\s*(?:include|import)|@(?:import|use|forward)|(?:import|export|part|include|include_once|require|require_once|require_relative|source|\.)\b?)[^'"\n]*['"]/?([^'"\n]+)['"]|@import\(\s*"([^"\n]+)"|^\s*(?:source|\.)\s+([^\s'";]+)|^\s*@import\s+url\(\s*([^'")\s]+)`)
+	byFolder   = regexp.MustCompile(`\.(?:[mc]?[jt]sx?|vue|svelte|pyi?|go|java|kts?|rs)$`)
+)
+
+// besideIt is the file such a line leads to when there is one beside it.
+func besideIt(user, line string, isFile func(string) bool) string {
+	if byFolder.MatchString(user) || path.Ext(user) == ".rb" && !strings.Contains(line, "require_relative") {
+		return ""
+	}
+	m := besideLine.FindStringSubmatch(line)
+	if m == nil {
+		return ""
+	}
+	at := path.Join(path.Dir(user), m[1]+m[2]+m[3]+m[4])
+	for _, file := range []string{at, at + path.Ext(user), path.Join(path.Dir(at), "_"+path.Base(at)+path.Ext(user))} {
+		if isFile(file) {
+			return file
+		}
+	}
+	return ""
 }
 
 var (
@@ -781,7 +829,7 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 					}
 				} else if before := bytes.TrimRight(data[max(0, from-200):from], " \t\r\n"); bytes.HasSuffix(before, []byte(".")) || bytes.HasSuffix(before, []byte("::")) {
 					if m := chainEnd.FindSubmatch(before); m != nil {
-						if w.through = string(m[1]); ext == ".rs" && leadsHere.MatchString(w.through) && bytes.Contains(m[0], []byte("::")) {
+						if w.through = string(m[1]); ext == ".rs" && bytes.Contains(m[0], []byte("::")) && (leadsHere.MatchString(w.through) || slices.Contains(o.Brought[w.through], w.through)) {
 							bring(w.Name, string(m[0]))
 						}
 					}
@@ -859,6 +907,13 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 		if importLine.MatchString(line) {
 			for _, name := range wordMark.FindAllString(line, -1) {
 				brought[name] = true
+			}
+		}
+	}
+	if ext == ".rs" {
+		for _, line := range strings.Split(string(data), "\n") {
+			if m := modLine.FindStringSubmatch(line); m != nil {
+				bring(m[1], m[1])
 			}
 		}
 	}
@@ -1070,6 +1125,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			stands[target] = true
 		}
 	}
+	isFile := func(name string) bool { return slices.Contains(names[path.Base(name)], name) }
 	isFolder := func(dir string) bool {
 		return slices.ContainsFunc(folders[path.Base(dir)], func(f string) bool { return path.Dir(f) == dir })
 	}
@@ -1081,6 +1137,14 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			}
 		}
 		dir, ext := path.Dir(user), endingOf(user)
+		lines := strings.Split(text, "\n")
+		for i, line := range lines {
+			if file := besideIt(user, line, isFile); file != "" {
+				link(file)
+				lines[i] = "" // it says which one
+			}
+		}
+		text = strings.Join(lines, "\n")
 		for _, token := range pathMark.FindAllString(text, -1) {
 			plain := strings.TrimPrefix(path.Clean("/"+strings.TrimPrefix(token, "@/")), "/")
 			spots := []string{plain}
@@ -1100,7 +1164,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 						link(f)
 					}
 				}
-				if strings.Contains(token, "/") && !ownFolders.MatchString(user) {
+				if strings.Contains(token, "/") && !strings.HasPrefix(token, "//") && !ownFolders.MatchString(user) { // "//" is a web address
 					for _, f := range folders[last] {
 						if in := path.Dir(f); ends(spot, in) && (endingOf(f) == ext || in == spot) && in != dir {
 							link(f)
@@ -1109,7 +1173,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 				}
 			}
 		}
-		for _, line := range strings.Split(text, "\n") {
+		for _, line := range lines {
 			if importLine.MatchString(line) {
 				for _, word := range wordMark.FindAllString(line, -1) {
 					same := slices.DeleteFunc(slices.Clone(names[word]), func(f string) bool { return endingOf(f) != ext })
@@ -1173,6 +1237,20 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 	}
 	declares := declaredBy(read)
 	cut := 0
+	type parts struct{ hold, open []string }
+	seenSplit := map[string]parts{}
+	split := func(ending, name string) ([]string, []string) {
+		key := ending + "\x00" + name
+		if len(declares[key]) < 2 {
+			return nil, nil
+		}
+		found, there := seenSplit[key]
+		if !there {
+			found.hold, found.open = splitType(read, name, declares[key])
+			seenSplit[key] = found
+		}
+		return found.hold, found.open
+	}
 	for user, o := range read {
 		if o.Cut {
 			cut++ // any word in it counts: one user too many costs less than one missed
@@ -1200,14 +1278,26 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		own := map[string]bool{}
 		for _, d := range o.Declares {
 			own[d.Name] = true
+			if hold, open := split(endingOf(user), d.Name); slices.Contains(open, user) {
+				for _, file := range hold {
+					link(file, user)
+				}
+			}
 		}
 		for _, u := range o.Uses {
 			in := declares[endingOf(user)+"\x00"+u.Name]
 			if len(in) == 0 && cFamily.MatchString(strings.ToLower(path.Ext(user))) {
 				in = declares[".h\x00"+u.Name] // it can come through another header
 			}
-			if len(in) == 1 && in[0] != user && len(u.Name) > 3 && !own[u.Name] {
-				link(in[0], user)
+			if len(in) > 1 {
+				in, _ = split(endingOf(user), u.Name)
+			} else if len(u.Name) <= 3 {
+				continue
+			}
+			for _, file := range in {
+				if file != user && !own[u.Name] {
+					link(file, user)
+				}
 			}
 		}
 	}
@@ -1325,6 +1415,39 @@ func declaredBy(read map[string]*outline) map[string][]string {
 		}
 	}
 	return by
+}
+
+// splitType are the files that hold a type written in several, as Ruby and C#
+// allow, and those that only open it to put another type inside.
+func splitType(read map[string]*outline, name string, in []string) (hold, open []string) {
+	where := ""
+	for i, file := range in {
+		cs := path.Ext(file) == ".cs"
+		if !cs && path.Ext(file) != ".rb" {
+			return nil, nil
+		}
+		around, inside, at := "", 0, declaration{}
+		for _, d := range read[file].Declares {
+			switch {
+			case d.Name == name && at.Name == "" && typeKind.MatchString(d.Kind) && (!cs || strings.Contains(d.Text, "partial ")):
+				at, around = d, d.In
+			case at.Name != "" && d.In == name && typeKind.MatchString(d.Kind):
+				inside |= 1
+			case at.Name != "" && d.In == name:
+				inside |= 2
+			}
+		}
+		if at.Name == "" || i > 0 && around != where {
+			return nil, nil // two different ones of the same name
+		}
+		where = around
+		if !cs && inside == 1 || !cs && inside == 0 && at.Kind == "module" {
+			open = append(open, file)
+		} else {
+			hold = append(hold, file)
+		}
+	}
+	return hold, open
 }
 
 // callersRead follows, in the syntax trees, who uses what the changed files
