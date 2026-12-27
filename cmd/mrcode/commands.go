@@ -1649,12 +1649,13 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 		m.addBlock("notice", "Plan", "Still unverified: "+board.Open+". Use /work to continue, or /unlock to file unfinished.")
 		return m, nil
 	}
+	revision := m.draftPath()
 	if err := m.closePlan("closed by the owner after judging"); err != nil {
 		m.addBlock("notice", "Plan", err.Error())
 		return m, nil
 	}
 	// Closing it as it is also answers a change that was waiting for a yes.
-	if err := os.Remove(m.draftPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(revision); err != nil && !errors.Is(err, os.ErrNotExist) {
 		m.addBlock("notice", "Plan", err.Error())
 	}
 	m.draftReady, m.specReview, m.specCard = false, false, nil

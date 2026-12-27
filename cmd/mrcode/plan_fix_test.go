@@ -320,6 +320,21 @@ func TestARevisionAnsweredWhereTheOldPlanWas(t *testing.T) {
 	if m.draftWaits() || m.revisedPlanWaits() {
 		t.Fatal("the old plan waits again after its revision was approved")
 	}
+	// Two conversations revise: the newer one waits, and one answer is enough.
+	drafts := func() []string { found, _ := filepath.Glob(filepath.Join(m.stateDir, "*.draft.md")); return found }
+	for _, chat := range []string{"session-x.json", "session-y.json"} {
+		m.sessionPath = filepath.Join(m.stateDir, chat)
+		if err := m.keepDraft(strings.Replace(one, "the first note", "a note from "+chat, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.sessionPath = first
+	if card, waits := m.waitingPlan(); !waits || !strings.Contains(string(card.blueprint), "session-y") || len(drafts()) != 1 {
+		t.Fatalf("the newer revision is not the one that waits: %v", drafts())
+	}
+	if err := m.setAside(); err != nil || m.draftWaits() || len(drafts()) != 0 {
+		t.Fatalf("a no left something waiting: %v %v", drafts(), err)
+	}
 }
 
 // A check seen to fail without its task's work stays seen, through later tasks

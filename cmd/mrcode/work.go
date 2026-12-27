@@ -244,6 +244,9 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 func (m *model) keepDraft(body string) error {
 	path := m.sessionPath + ".draft.md"
 	if _, open, _, ok := m.openPlan(); ok {
+		if before := m.draftPath(); before != path && before != "" {
+			_ = os.Remove(before) // The newer revision takes its place.
+		}
 		if err := writeState(m.beginPath("revision"), []byte(open.ID+"\n"+filepath.Base(path)), false); err != nil {
 			return err
 		}

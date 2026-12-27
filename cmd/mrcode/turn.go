@@ -140,6 +140,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			}
 			if attach && work.PlanID != "" {
 				attach = false
+				m.dropDraft(m.sessionPlan)
 				return writeState(m.sessionPath+".plan", []byte(work.PlanID), false)
 			}
 			return nil
@@ -536,6 +537,9 @@ const openPlanWords = "\n- The owner asks for its work: start_work." +
 // openPlanWay is openPlanWords, or what comes first when the design it was made
 // for changed.
 func (m *model) openPlanWay() string {
+	if m.draftWaits() {
+		return "\n- Its work goes on after their yes or no to what waits."
+	}
 	if m.planOutdated() {
 		return "\n- " + followDesign
 	}

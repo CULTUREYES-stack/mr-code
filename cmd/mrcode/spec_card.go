@@ -75,20 +75,33 @@ func (m *model) filledCard(card specCard) specCard {
 	return card
 }
 
-// draftPath is where the plan that waits is kept: the revision of the open
-// plan, whichever conversation sent it, or this conversation's own draft. The
-// work is the project's, so its revision waits in every conversation.
+// draftPath is where the plan that waits is kept. The work is the project's:
+// while a plan is open only its latest revision waits, in every conversation,
+// whichever sent it. With none open each conversation has its own draft.
 func (m *model) draftPath() string {
-	plan, name, _ := strings.Cut(m.beginText("revision"), "\n")
-	if _, open, _, ok := m.openPlan(); ok && name != "" && filepath.Base(name) == name && plan == open.ID {
-		if path := filepath.Join(m.stateDir, name); fileReadable(path) {
-			return path
+	if marker := m.beginText("revision"); marker != "" {
+		if _, open, _, ok := m.openPlan(); ok {
+			plan, name, _ := strings.Cut(marker, "\n")
+			if plan != open.ID || name == "" || filepath.Base(name) != name {
+				return ""
+			}
+			return filepath.Join(m.stateDir, name)
 		}
 	}
 	if m.sessionPath == "" {
 		return ""
 	}
 	return m.sessionPath + ".draft.md"
+}
+
+// dropDraft removes this conversation's draft of a plan already answered, so
+// it never waits again; a draft of anything else stays.
+func (m *model) dropDraft(answered string) {
+	if own := m.sessionPath + ".draft.md"; m.sessionPath != "" && answered != "" {
+		if data, err := os.ReadFile(own); err == nil && spec.Parse(string(data)).ID == answered {
+			_ = os.Remove(own)
+		}
+	}
 }
 
 func (m *model) buildPlanCard() (specCard, error) {
@@ -731,12 +744,10 @@ func (m *model) approveSpec(blueprint []byte) error {
 		return err
 	}
 	m.sessionPlan = record.ID
-	if own := m.sessionPath + ".draft.md"; draft != own && draft != "" {
-		// Answered here: it no longer waits where it was written, and neither
-		// does an older one of this conversation.
+	if draft != "" {
 		_ = os.Remove(draft)
-		_ = os.Remove(own)
 	}
+	m.dropDraft(old.ID)
 	// The next plan, or a change to this one, is read by the advisors anew.
 	_ = os.Remove(m.advisedPath())
 	_ = os.Remove(m.whyPath())
