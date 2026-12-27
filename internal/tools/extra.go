@@ -1396,7 +1396,7 @@ func (p *Project) gitTool() agent.Tool {
 			if !gitNetwork[action] {
 				mode = sandboxGit(cmd, p.Root, !readOnly, p.gitDirs(ctx)...)
 			}
-			const limit = 64 << 10
+			limit := agent.ResultRoom(ctx, Limits.CommandKB)
 			var buf limitedBuffer
 			buf.max = limit
 			cmd.Stdout = &buf
