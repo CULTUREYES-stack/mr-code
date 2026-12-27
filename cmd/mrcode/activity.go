@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -137,13 +138,21 @@ func toolDetail(name string, arguments []byte) string {
 			}
 			return label
 		}
+	case name == "git":
+		var args struct {
+			Action string
+			Args   []string
+		}
+		if json.Unmarshal(arguments, &args) == nil {
+			return ansi.Strip("git " + strings.Join(append([]string{strings.TrimPrefix(args.Action, "git ")}, args.Args...), " "))
+		}
 	case name == "edit_file" || name == "write_file":
 		var args struct{ Path string }
 		if json.Unmarshal(arguments, &args) == nil {
 			return ansi.Strip(args.Path)
 		}
 	case discoveryTool(name) && len(arguments) > 0:
-		return name + " " + ansi.Strip(string(arguments))
+		return plainArguments(arguments)
 	case name == "consult_specialist" || name == "delegate_task":
 		var args struct{ Question, Instructions string }
 		if json.Unmarshal(arguments, &args) == nil {
@@ -151,6 +160,54 @@ func toolDetail(name string, arguments []byte) string {
 		}
 	}
 	return ""
+}
+
+// plainArguments says what a step was asked, one thing a line, as words.
+func plainArguments(arguments []byte) string {
+	var asked map[string]any
+	if json.Unmarshal(arguments, &asked) != nil {
+		return ansi.Strip(string(arguments))
+	}
+	var lines []string
+	for _, name := range slices.Sorted(maps.Keys(asked)) {
+		value := asked[name]
+		if list, ok := value.([]any); ok {
+			value = strings.Trim(fmt.Sprintln(list...), "\n")
+		}
+		lines = append(lines, ansi.Strip(fmt.Sprintf("%s: %v", strings.ReplaceAll(name, "_", " "), value)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// stepPreview is what a finished step came to, in a few words beside its name.
+func stepPreview(b transcriptBlock) string {
+	body := strings.TrimSpace(b.body)
+	if b.toolState != "Failed" {
+		switch {
+		case b.toolName == "read_file" || b.toolName == "batch_read":
+			return tasksWordAs(strings.Count(body, "\n")+1, "line")
+		case strings.Contains(body, "\n@@ "):
+			added, removed := 0, 0
+			for _, line := range strings.Split(body, "\n") {
+				switch {
+				case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+					added++
+				case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
+					removed++
+				}
+			}
+			return fmt.Sprintf("+%d −%d", added, removed)
+		}
+	}
+	// The newest line that says something: how a command ran and its exit are told elsewhere.
+	last := ""
+	for line := range strings.SplitSeq(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && line != "(exit 0)" && !strings.HasPrefix(line, "not sandboxed:") {
+			last = line
+		}
+	}
+	return last
 }
 
 func (m *model) toolOutputOpen(b transcriptBlock) bool {

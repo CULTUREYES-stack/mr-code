@@ -91,6 +91,8 @@ func TestEveryToolIsWiredThroughEveryLayer(t *testing.T) {
 		}
 		if title := stepTitle(name, nil); title == "• "+strings.ReplaceAll(name, "_", " ") {
 			t.Errorf("%s has no plain name on screen (step.go stepNames or stepIcons)", name)
+		} else if len(strings.Fields(title)) < 2 {
+			t.Errorf("%s shows only %q: a sign is not a name", name, title)
 		}
 	}
 	real := map[string]bool{}

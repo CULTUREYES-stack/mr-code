@@ -798,6 +798,10 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 	}
 	refuse := func() tea.Cmd {
 		r.sendJSON(map[string]any{"type": "already_answered", "id": msg.id})
+		if m.pending != nil && r.askFor == m.pending && r.askID == msg.id {
+			// The card still waits: the phone gets it again, as a new one.
+			r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
+		}
 		return nil
 	}
 	if m.pending == nil && r.askKey != nil && r.askID == msg.id {

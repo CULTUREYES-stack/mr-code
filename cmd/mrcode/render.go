@@ -904,18 +904,7 @@ func (m *model) drawChat() {
 			}
 			// What a step that steers the work answers is for the model: it opens, and is not previewed.
 			if !open && !live && b.body != "" && !workTools[b.toolName] && (m.activityMode != "compact" || b.toolState == "Running") {
-				preview := strings.TrimSpace(b.body)
-				if b.toolState == "Running" {
-					preview = preview[strings.LastIndex(preview, "\n")+1:]
-				} else {
-					if first, rest, found := strings.Cut(preview, "\n"); found {
-						if last := rest[strings.LastIndex(rest, "\n")+1:]; last != "" {
-							preview = first + " … " + last
-						} else {
-							preview = first
-						}
-					}
-				}
+				preview := stepPreview(b)
 				if preview != "" {
 					line += "   " + dimStyle.Render(ansi.Truncate(preview, 60, "…"))
 				}

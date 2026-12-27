@@ -619,6 +619,13 @@ func TestRemoteDisallowedSessionRepliesAlreadyAnswered(t *testing.T) {
 		if aa["id"] != id {
 			t.Fatalf("already_answered id = %v, want %q", aa["id"], id)
 		}
+		// The card still waits, so the phone gets it again under a new name.
+		h.m.remoteAfterUpdate()
+		again := h.nod.waitSent("ask", i+2)[i+1]["id"].(string)
+		if again == id {
+			t.Fatal("the card came back under the answered name, which the phone hides")
+		}
+		id = again
 	}
 	if h.m.pending == nil || len(answer) != 0 || len(h.m.sessionRules) != 0 {
 		t.Fatal("a disallowed answer cleared the card or changed the rules")

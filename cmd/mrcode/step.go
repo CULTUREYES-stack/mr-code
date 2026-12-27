@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -113,7 +114,8 @@ func stepTitle(name string, raw json.RawMessage) string {
 		Command, Path, Query, URL, Pattern, Kind string
 		Description                              string
 		Role, Address                            string
-		Whose                                    string
+		Whose, Action                            string
+		Paths                                    []string
 		TaskID                                   string `json:"task_id"`
 		Steps                                    []struct{ Do, On, Text string }
 		Handoffs                                 []struct {
@@ -147,6 +149,17 @@ func stepTitle(name string, raw json.RawMessage) string {
 			title += " · look"
 		}
 		return title
+	case "batch_read":
+		var names []string
+		for _, path := range a.Paths[:min(3, len(a.Paths))] {
+			names = append(names, filepath.Base(path))
+		}
+		if len(a.Paths) > len(names) {
+			names = append(names, fmt.Sprintf("%d more", len(a.Paths)-len(names)))
+		}
+		return strings.TrimSpace("▤ Read " + strings.Join(names, ", "))
+	case "git":
+		return strings.TrimSpace("⎇ Git " + strings.TrimPrefix(firstLineOf(a.Action), "git "))
 	case "delegate_task":
 		return "Coder · task " + firstLineOf(a.TaskID)
 	case "delegate_tasks":

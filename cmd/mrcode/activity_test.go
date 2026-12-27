@@ -364,3 +364,20 @@ func TestARunningCommandIsAnOpenBubble(t *testing.T) {
 		t.Errorf("it did not fold when it ended:\n%s", view)
 	}
 }
+
+// What a finished step came to is a few words that say something.
+func TestAStepSaysWhatItCameTo(t *testing.T) {
+	for _, c := range []struct{ tool, state, body, want string }{
+		{"read_file", "Done", "package a\n\nfunc A() {\n}", "4 lines"},
+		{"edit_file", "Done", "Edited a.go\n@@ -3 +3,2 @@\n-old\n+new\n+more", "+2 −1"},
+		{"run_command", "Done", "not sandboxed: this ran with your account's full access\nbuilt in 3s\n(exit 0)", "built in 3s"},
+		{"read_file", "Failed", "no such file", "no such file"},
+	} {
+		if got := stepPreview(transcriptBlock{toolName: c.tool, toolState: c.state, body: c.body}); got != c.want {
+			t.Errorf("%s %s says %q, want %q", c.tool, c.state, got, c.want)
+		}
+	}
+	if got := plainArguments([]byte(`{"query":"Total(","around":2}`)); got != "around: 2\nquery: Total(" {
+		t.Errorf("a search opened reads %q", got)
+	}
+}
