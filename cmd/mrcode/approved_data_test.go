@@ -363,18 +363,18 @@ func TestAPlanSaysWhichDataItReads(t *testing.T) {
 		"not there":       {"data", dataPlan("rows/two.csv"), "no file is there", false},
 		"a task's file":   {"data", strings.Replace(dataPlan("rows/one.csv"), "touches: a.txt", "touches: rows/", 1), "task 1 may change rows/one.csv", false},
 	} {
-		m.setProjectKind(c.kind)
+		m.setProjectKind(c.kind, "owner", "")
 		if _, got, err := m.dataFault(t.Context(), c.body, spec.Parse(c.body), changeSize{Study: !c.small}); err != nil || (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q %v", name, got, err)
 		}
 	}
-	m.setProjectKind("data")
+	m.setProjectKind("data", "owner", "")
 	unsaid := strings.Replace(dataPlan("x"), "- **Approved data:** x\n", "", 1)
 	if _, got, _ := m.dataFault(t.Context(), unsaid, spec.Parse(unsaid), changeSize{Uses: []string{"report.py"}}); !strings.Contains(got, "does not say which data") {
 		t.Errorf("a small change others use may leave its data out: %q", got)
 	}
 	for kind, told := range map[string]bool{"data": true, "mixed": true, "service": false, "app": false} {
-		m.setProjectKind(kind)
+		m.setProjectKind(kind, "owner", "")
 		if got := strings.Contains(m.observedShape(), "Approved data:"); got != told {
 			t.Errorf("%s is told: %t", kind, got)
 		}
@@ -433,7 +433,7 @@ func TestAStudiedDataPlanCarriesItsLines(t *testing.T) {
 	ownSettings(t)
 	m, root := projectWithPlan(t, "")
 	putFile(t, root, "rows/one.csv", "1,2\n")
-	m.setProjectKind("data")
+	m.setProjectKind("data", "owner", "")
 	design, _, _ := strings.Cut(serviceDesign, "\n## Live test")
 	for file, text := range map[string]string{"study.md": sampleStudy, "design.md": design} {
 		if err := writeState(m.beginPath(file), []byte(text), false); err != nil {

@@ -151,7 +151,7 @@ func TestProjectFactsFindRootMarkerAmongManyFiles(t *testing.T) {
 
 // Main records the kind and why; the owner sees it in terminal and phone and
 // can correct it there; after the owner corrects it, Main cannot overwrite it.
-func TestMainRecordsKindAndTheOwnersWordChangesIt(t *testing.T) {
+func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 	m, root := workerModel(t, "")
 	writeFiles(t, root, "go.mod", "main.go", "Dockerfile")
 	if m.projectKind() != "" {
@@ -219,11 +219,11 @@ func TestMainRecordsKindAndTheOwnersWordChangesIt(t *testing.T) {
 			}
 		}
 	}
-	if err := m.setProjectKind("data"); err != nil {
+	if err := m.setProjectKind("data", "owner", ""); err != nil {
 		t.Fatal(err)
 	}
 	// A kind the owner once set changes on their word: no card asks it any more.
-	if got := callTool(t, set, map[string]string{"kind": "service"}); got.IsError || m.projectKind() != "service" {
+	if got := callTool(t, set, map[string]string{"kind": "service", "why": "the owner said so"}); got.IsError || m.projectKind() != "service" {
 		t.Fatalf("the owner's word cannot change the kind: %q %+v", m.projectKind(), got)
 	}
 }
@@ -253,7 +253,7 @@ func TestDesignNeedsAKindOnEveryWayIn(t *testing.T) {
 		}
 	}
 	// A design card waiting when the kind is gone cannot be approved either.
-	m.setProjectKind("service")
+	m.setProjectKind("service", "main", "")
 	writeState(m.beginPath("design.draft.md"), []byte(sampleDesign), false)
 	card, waiting := m.waitingDraft()
 	if !waiting || card.Kind != "design" {
@@ -301,7 +301,7 @@ func TestDesignScreensFollowTheKindAtProposalAndAtApproval(t *testing.T) {
 
 	// Design drafted for a non-visual kind, then the owner corrects to app.
 	m, _ := workerModel(t, "")
-	m.setProjectKind("service")
+	m.setProjectKind("service", "main", "")
 	if err := writeState(m.beginPath("study.md"), []byte(sampleStudy), false); err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func TestDesignScreensFollowTheKindAtProposalAndAtApproval(t *testing.T) {
 		t.Fatalf("no design card: %+v", card)
 	}
 	m.specCard, m.draftReady = &card, true
-	if err := m.setProjectKind("app"); err != nil {
+	if err := m.setProjectKind("app", "owner", ""); err != nil {
 		t.Fatal(err)
 	}
 	m.width, m.height = 120, 60

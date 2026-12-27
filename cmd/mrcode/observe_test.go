@@ -259,16 +259,16 @@ func TestAPlanSaysHowTheWorkIsSeen(t *testing.T) {
 		"speed not claimed": {"app", plan(compares, ""), "by how much", changeSize{Faster: true}},
 		"speed claimed":     {"app", plan("  measure: ./sum\n  result: within 1%, 10% faster\n", ""), "", changeSize{Faster: true}},
 	} {
-		m.setProjectKind(c.kind)
+		m.setProjectKind(c.kind, "owner", "")
 		if got := m.observedFault(c.body, spec.Parse(c.body), c.judged); (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q", name, got)
 		}
 	}
-	m.setProjectKind("library")
+	m.setProjectKind("library", "owner", "")
 	if m.observedShape() != "" {
 		t.Error("a library's plan is told of it")
 	}
-	m.setProjectKind("service")
+	m.setProjectKind("service", "owner", "")
 	if !strings.Contains(m.planShape(), "answers: http") {
 		t.Error("a service's plan is not told how")
 	}
@@ -331,7 +331,7 @@ func TestHowATaskIsSeenIsPartOfThePlan(t *testing.T) {
 func TestAPlanForSpeedIsNotSavedUnmeasured(t *testing.T) {
 	m, _ := workerModel(t, "")
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
-	m.setProjectKind("data")
+	m.setProjectKind("data", "owner", "")
 	callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"a.txt"}, "unknown": []string{}, "can_undo": true, "undo": "edit it back", "faster": true})
 	send := func(lines string) string {
 		body := strings.Replace(fullPlan("- [ ] **1** Fix it\n  touches: a.txt\n  scope: sooner\n  check: git hash-object a.txt\n"+lines), "- Not observed: there is nothing to start or measure.", "- Nothing.", 1)
@@ -394,7 +394,7 @@ func TestAServiceIsSeenAsPartOfItsProof(t *testing.T) {
 	}
 	// A plan approved without these lines goes on as it was.
 	m, _ := workerModel(t, oneNote)
-	m.setProjectKind("service")
+	m.setProjectKind("service", "owner", "")
 	m.project.ApproveCommand = approveAll
 	if err := os.WriteFile(filepath.Join(m.root, "a.txt"), []byte("corrected\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -424,7 +424,7 @@ func TestAProgramThatEndsIsSeenByWhatItPrints(t *testing.T) {
 // An app whose design has a live test is walked as a user instead.
 func TestAnAppWithALiveTestIsNotAskedToRunTwice(t *testing.T) {
 	m, _ := workerModel(t, oneNote)
-	m.setProjectKind("app")
+	m.setProjectKind("app", "owner", "")
 	if m.seenBy(changeSize{}) != "runs" || m.observedShape() == "" {
 		t.Fatal("an app with no live test is seen by nobody")
 	}

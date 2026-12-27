@@ -237,7 +237,7 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.setProjectKind("data")
+	m.setProjectKind("data", "owner", "")
 	plan, _ := json.Marshal(map[string]string{"plan": fullPlan("- [ ] **1** Write the note\n  touches: note.txt\n  scope: Create the note.\n  check: git hash-object note.txt\n"), "straight": "a one-line note"})
 	script := &scriptProvider{responses: [][]provider.Event{
 		{{TextDelta: "Would you like me to draft a blueprint?"}},
@@ -550,7 +550,7 @@ func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
-	m.setProjectKind("data")
+	m.setProjectKind("data", "owner", "")
 	asked := 0
 	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(_ context.Context, what, body string) agent.Reading {
 		asked++

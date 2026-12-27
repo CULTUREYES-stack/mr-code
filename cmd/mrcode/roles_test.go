@@ -166,7 +166,7 @@ func TestEachRoleHearsOnlyWhatItHas(t *testing.T) {
 	}
 	fresh.blueprintLocked, fresh.sessionPlan = false, ""
 	check("study", roleRequests(t, fresh, ""))
-	fresh.setProjectKind("app")
+	fresh.setProjectKind("app", "owner", "")
 	for name, text := range map[string]string{"study.md": "# Study\nAn approved study."} {
 		if err := os.WriteFile(filepath.Join(fresh.stateDir, name), []byte(text), 0600); err != nil {
 			t.Fatal(err)

@@ -276,7 +276,7 @@ func TestTheirAnswerComesBeforeTheDesignIsRead(t *testing.T) {
 	if err := m.closePlan("test"); err != nil {
 		t.Fatal(err)
 	}
-	m.setProjectKind("app")
+	m.setProjectKind("app", "owner", "")
 	for _, err := range []error{m.keepJudged(changeSize{Unknown: true}), writeState(m.beginPath("study.md"), []byte(sampleStudy), false)} {
 		if err != nil {
 			t.Fatal(err)

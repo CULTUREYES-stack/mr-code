@@ -273,8 +273,8 @@ func (m *model) projectKind() string {
 	return ""
 }
 
-// setProjectKind records what kind of project this is.
-func (m *model) setProjectKind(kind string) error {
+// setProjectKind records the kind, who set it and why.
+func (m *model) setProjectKind(kind, by, why string) error {
 	if !validKind(kind) {
 		return os.ErrInvalid
 	}
@@ -286,7 +286,17 @@ func (m *model) setProjectKind(kind string) error {
 	if err := os.MkdirAll(filepath.Dir(m.beginPath("kind")), 0700); err != nil {
 		return err
 	}
-	return writeState(m.beginPath("kind"), []byte(kind), false)
+	if err := writeState(m.beginPath("kind"), []byte(kind), false); err != nil {
+		return err
+	}
+	if err := writeState(m.beginPath("kind.by"), []byte(by), false); err != nil {
+		return err
+	}
+	why = strings.Join(strings.Fields(why), " ")
+	if by == "owner" {
+		why = ""
+	}
+	return writeState(m.beginPath("kind.why"), []byte(why), false)
 }
 
 // factsForPrompt is the facts as the model reads them, each with its file.

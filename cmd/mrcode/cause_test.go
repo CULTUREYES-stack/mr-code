@@ -32,7 +32,7 @@ func causeModel(t *testing.T) (*model, string) {
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.project.StateDir = m.stateDir
 	m.project.ApproveCommand = approveAll
-	m.setProjectKind("service")
+	m.setProjectKind("service", "owner", "")
 	for name, text := range map[string]string{"study.md": sampleStudy, "design.md": serviceDesign} {
 		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
 			t.Fatal(err)
@@ -310,7 +310,7 @@ func TestAnUnwatchedRunNamesTheFault(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ownSettings(t)
 			m, root := projectWithPlan(t, "- [ ] **1** Answer in their language\n  touches: page\n  scope: D1\n  check: git grep --no-index -q en page\n")
-			m.setProjectKind("service")
+			m.setProjectKind("service", "owner", "")
 			for file, text := range map[string]string{"study.md": sampleStudy, "design.md": serviceDesign} {
 				if err := writeState(m.beginPath(file), []byte(text), false); err != nil {
 					t.Fatal(err)
@@ -371,7 +371,7 @@ func TestAFaultReachesOnlyWhatRestsOnIt(t *testing.T) {
 	m, _ := specModel(t, plan)
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.project.StateDir = m.stateDir
-	m.setProjectKind("service")
+	m.setProjectKind("service", "owner", "")
 	design := strings.Replace(serviceDesign, "\n## How you will", "\n- **D2** one file. instead of: two. wrong if: it grows\n## How you will", 1)
 	for name, text := range map[string]string{"study.md": sampleStudy, "design.md": design} {
 		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
@@ -416,7 +416,7 @@ func TestTheApprovedPlanDropsWhatTheDecisionHeld(t *testing.T) {
 	m, _ := specModel(t, "")
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.project.StateDir = m.stateDir
-	m.setProjectKind("service")
+	m.setProjectKind("service", "owner", "")
 	if err := writeState(m.beginPath("design.md"), []byte(serviceDesign), false); err != nil {
 		t.Fatal(err)
 	}

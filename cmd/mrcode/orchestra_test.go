@@ -433,7 +433,7 @@ func TestHandingOffADraftOpensThePlanCard(t *testing.T) {
 	m, _ := workerModel(t, "")
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.coderModel = "coder"
-	m.setProjectKind("data")
+	m.setProjectKind("data", "owner", "")
 	started, reviewed := false, false
 	registry, err := agent.NewToolRegistry(m.proposePlanTool(func(int) {}), m.startWorkTool(func() { started = true }, func() { reviewed = true }))
 	if err != nil {

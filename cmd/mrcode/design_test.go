@@ -53,7 +53,7 @@ func TestAConditionNeverLeavesInSilence(t *testing.T) {
 		m, _ := workerModel(t, "")
 		m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 		m.width, m.height = 110, 60
-		m.setProjectKind("service")
+		m.setProjectKind("service", "owner", "")
 		if err := writeState(m.beginPath("skipped"), []byte("the owner said so"), false); err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +96,7 @@ func TestAConditionNeverLeavesInSilence(t *testing.T) {
 	// Another idea in place of a draft nobody approved owes it nothing.
 	m, _ := workerModel(t, "")
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
-	m.setProjectKind("service")
+	m.setProjectKind("service", "owner", "")
 	for path, text := range map[string]string{m.beginPath("skipped"): "the owner said so", m.sessionPath + ".draft.md": two} {
 		if err := writeState(path, []byte(text), false); err != nil {
 			t.Fatal(err)
@@ -164,7 +164,7 @@ func TestAPlanFromBeforeReadsTheSame(t *testing.T) {
 func TestADesignIsShapedByWhatIsMade(t *testing.T) {
 	for _, kind := range projectKinds {
 		m, _ := workerModel(t, "")
-		m.setProjectKind(kind)
+		m.setProjectKind(kind, "owner", "")
 		if err := writeState(m.beginPath("study.md"), []byte(sampleStudy), false); err != nil {
 			t.Fatal(err)
 		}
@@ -204,7 +204,7 @@ func TestADesignIsShapedByWhatIsMade(t *testing.T) {
 // saying one is left out is not enough.
 func TestThePlanTestsWhatTheDesignPromised(t *testing.T) {
 	m, _ := workerModel(t, "")
-	m.setProjectKind("service")
+	m.setProjectKind("service", "owner", "")
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +286,7 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.width, m.height = 110, 60
 	m.project.ApproveCommand = approveAll
-	m.setProjectKind("service")
+	m.setProjectKind("service", "owner", "")
 	for name, text := range map[string]string{"study.md": sampleStudy, "design.md": serviceDesign} {
 		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
 			t.Fatal(err)
@@ -407,7 +407,7 @@ func TestTheDesignOfAnOpenPlanIsNeverLost(t *testing.T) {
 	for _, first := range []string{serviceDesign, ""} {
 		m, _ := workerModel(t, fullPlan("- [ ] **1** Change it\n  touches: locale.json\n  scope: K1, F1\n  check: git hash-object locale.json\n"))
 		m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
-		m.setProjectKind("service")
+		m.setProjectKind("service", "owner", "")
 		put := func(name, text string) {
 			t.Helper()
 			if err := writeState(m.beginPath(name), []byte(text), false); err != nil {

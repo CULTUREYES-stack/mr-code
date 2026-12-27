@@ -82,7 +82,7 @@ func callTool(t *testing.T, tool agent.Tool, args any) agent.ToolResult {
 // is filed when the work closes.
 func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	m, _ := workerModel(t, "")
-	m.setProjectKind("app")
+	m.setProjectKind("app", "owner", "")
 	judged(t, m)
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
@@ -159,7 +159,7 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 // was judged, holds no question for them, and says at once all it lacks.
 func TestTheStudyIsWrittenAfterTheTalk(t *testing.T) {
 	m, _ := workerModel(t, "")
-	m.setProjectKind("app")
+	m.setProjectKind("app", "owner", "")
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestTheStudyIsWrittenAfterTheTalk(t *testing.T) {
 // the terminal and the phone.
 func TestTheCardOpensWithTheShortPart(t *testing.T) {
 	m, _ := workerModel(t, "")
-	m.setProjectKind("app")
+	m.setProjectKind("app", "owner", "")
 	judged(t, m)
 	m.width, m.height = 100, 0 // the whole card
 	for kind, c := range map[string]struct {
@@ -265,7 +265,7 @@ func TestTheCardOpensWithTheShortPart(t *testing.T) {
 // again with the owner, and the revised plan is held to the new design.
 func TestAChangedIdeaGoesBackToTheStudy(t *testing.T) {
 	m, _ := workerModel(t, fullPlan(twoTasks))
-	m.setProjectKind("app")
+	m.setProjectKind("app", "owner", "")
 	judged(t, m)
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
@@ -313,7 +313,7 @@ func TestAChangedIdeaGoesBackToTheStudy(t *testing.T) {
 func TestTheOwnerCanSetAsideWhatWaitsBesideAnOpenPlan(t *testing.T) {
 	for _, way := range []string{"card", "command", "plan"} {
 		m, _ := workerModel(t, fullPlan(twoTasks))
-		m.setProjectKind("app")
+		m.setProjectKind("app", "owner", "")
 		judged(t, m)
 		if err := m.saveSession(nil); err != nil {
 			t.Fatal(err)
@@ -350,7 +350,7 @@ func TestTheOwnerCanSetAsideWhatWaitsBesideAnOpenPlan(t *testing.T) {
 // The owner's yes to a study never starts the work of the plan made before it.
 func TestApprovingAStudyLeavesTheOpenPlanAlone(t *testing.T) {
 	m, _ := workerModel(t, fullPlan(twoTasks))
-	m.setProjectKind("app")
+	m.setProjectKind("app", "owner", "")
 	judged(t, m)
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
@@ -380,7 +380,7 @@ func TestApprovingAStudyLeavesTheOpenPlanAlone(t *testing.T) {
 // own card that nobody studied it, and the owner can send it back.
 func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 	m, root := workerModel(t, "")
-	m.setProjectKind("app")
+	m.setProjectKind("app", "owner", "")
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +435,7 @@ func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 // More work on the product just finished keeps its approved study: no new one.
 func TestMoreWorkOnTheSameProductNeedsNoNewStudy(t *testing.T) {
 	m, _ := workerModel(t, "")
-	m.setProjectKind("app")
+	m.setProjectKind("app", "owner", "")
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
