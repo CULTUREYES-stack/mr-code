@@ -157,7 +157,7 @@ func (m *model) cardDetails(row taskRow, width int, lines []string) []string {
 		if row.Tries > 0 {
 			lines = append(lines, dimStyle.Render("    "+failedTimes(row.Tries)+whyFailed(row, width)))
 		}
-		if m.busy {
+		if m.busy && m.pending == nil {
 			lines = append(lines, dimStyle.Render("    status: running"))
 		}
 		if served := m.builderNow(); served != "" {

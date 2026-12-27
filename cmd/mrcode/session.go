@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -677,7 +678,7 @@ func projectText(root *os.Root, names []string, fallback bool) (string, error) {
 			return "", err
 		}
 		if contents.Len()+len(data)+len(name)+5 > maxBytes {
-			return "", errors.New("project instructions exceed 128 KiB")
+			return "", fmt.Errorf("project instructions are over %d KB; shorten them, or raise instructions_kb in /settings", maxBytes>>10)
 		}
 		// A file that repeats another (often a link to it) is read once.
 		if sum := sha256.Sum256(data); seen[sum] {
@@ -689,6 +690,9 @@ func projectText(root *os.Root, names []string, fallback bool) (string, error) {
 	}
 	return contents.String(), nil
 }
+
+// gitMu guards gitStatus and gitStatusFor.
+var gitMu sync.Mutex
 
 func (m *model) turnInstructions(ctx context.Context, activeSkills []string, projectWork bool) (string, *job, error) {
 	root, err := os.OpenRoot(m.root)
@@ -728,6 +732,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 	}
 	// Taken once per conversation, so the instructions stay the same from
 	// turn to turn and providers can reuse their cache.
+	gitMu.Lock() // The side chat may ask while a turn does.
 	if m.gitStatusFor != m.sessionPath || m.gitStatusFor == "" {
 		gitCtx, cancel := context.WithTimeout(ctx, time.Second)
 		git := exec.CommandContext(gitCtx, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--short", "--branch")
@@ -741,6 +746,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 		m.gitStatusFor = m.sessionPath
 	}
 	status := m.gitStatus
+	gitMu.Unlock()
 	note := "You are Mr. Code, a coding agent working in " + m.root + "."
 	if m.launch {
 		note = "You are Mr. Code, a coding agent.\n- " + launchNote

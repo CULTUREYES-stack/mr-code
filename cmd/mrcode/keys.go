@@ -126,9 +126,17 @@ func (m *model) shortcutsMenu() {
 func (m *model) ownKeys(msg tea.KeyMsg) (tea.Cmd, bool) {
 	if text, ok := shortcuts[msg.String()]; ok && !msg.Paste {
 		m.vimNormal = false
-		m.input.SetValue(text)
-		// Sent as Enter sends it, on the next turn of the screen.
-		return func() tea.Msg { return tea.KeyMsg{Type: tea.KeyEnter} }, true
+		// Sent by itself: a message half written stays in the box.
+		draft := m.input.Value()
+		m.input.Reset()
+		m.showCommands = false
+		m.saveHistory(text)
+		_, cmd := m.submitLine(text)
+		if draft != "" && m.input.Value() == "" {
+			m.input.SetValue(draft)
+			m.input.CursorEnd()
+		}
+		return cmd, true
 	}
 	if !vimTyping {
 		if msg.Type == tea.KeyEsc && m.input.Value() != "" && !m.busy {

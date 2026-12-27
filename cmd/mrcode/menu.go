@@ -183,6 +183,20 @@ func (m *model) menuView(width int) string {
 	items := u.shown()
 	room := max(3, m.height/2-4)
 	start := min(max(0, u.index-room/2), max(0, len(items)-room))
+	// Group names take rows too: the marked one always stays in sight.
+	for ; start < u.index; start++ {
+		rows, group := 0, ""
+		for _, item := range items[start : u.index+1] {
+			if rows++; item.group != group {
+				if group = item.group; group != "" {
+					rows++
+				}
+			}
+		}
+		if rows <= room {
+			break
+		}
+	}
 	head := accentBold.Render(u.title)
 	if u.filter != "" {
 		head += dimStyle.Render("  · " + u.filter)

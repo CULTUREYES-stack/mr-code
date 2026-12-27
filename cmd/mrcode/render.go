@@ -511,9 +511,11 @@ func renderMarkdown(body string, width int) string {
 	// is kept whole and folds at the chat's width.
 	var parts []string
 	var text, code []string
-	inCode := false
+	inCode, fence := false, ""
 	for _, line := range strings.Split(body, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+		mark := strings.TrimSpace(line)
+		if mark = mark[:min(3, len(mark))]; (mark == "```" || mark == "~~~") && (!inCode || mark == fence) {
+			fence = mark
 			if inCode {
 				parts = append(parts, codeBlock(code, width))
 				code = nil
@@ -816,7 +818,7 @@ func (m *model) refreshTranscript() {
 				// so the owner knows Ctrl+O or a click will open it.
 				totalLines := strings.Count(b.body, "\n") + 1
 				if totalLines > 1 {
-					line += "  " + dimStyle.Render("▾ "+ansi.Truncate("more output", 40, "…"))
+					line += "  " + dimStyle.Render("▸ more output")
 				}
 			}
 			if m.activityFocus != nil && *m.activityFocus == i {
@@ -1102,7 +1104,7 @@ var knownCommand = func() *regexp.Regexp {
 		names = append(names, regexp.QuoteMeta(c.Name))
 	}
 	sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
-	return regexp.MustCompile("(^|[\\s(\"'`]|\x1b\\[[0-9;]*m)(/(?:" + strings.Join(names, "|") + "))([^\\w/.-]|$)")
+	return regexp.MustCompile("(^|[\\s(\"'`]|\x1b\\[[0-9;]*m)(/(?:" + strings.Join(names, "|") + "))([^\\w/.-]|\\.(?:\\s|$)|$)")
 }()
 
 // amount is a sum of money: $12, $0.35, $1,240.50.
@@ -1128,7 +1130,7 @@ func markKnown(text string) string {
 
 // connectLabel names what the current connect step asks for.
 func (m *model) connectLabel() string {
-	labels := [3]string{"API base URL (paste a URL or use the suggested one)", "Model ID (optional before browsing)", "API key (Enter uses an available key)"}
+	labels := [3]string{"API base URL (paste a URL or use the suggested one)", "Model ID (Enter opens the list)", "API key (Enter uses an available key)"}
 	if help, ok := cloudHelp[m.connectionKind]; ok {
 		labels[0] = help.label
 		if m.connectionKind == "azure" {

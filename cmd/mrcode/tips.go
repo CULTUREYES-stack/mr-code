@@ -26,9 +26,6 @@ func tipsPath() string { return filepath.Join(filepath.Dir(settingsPath()), "tip
 
 // takeTip says whether tips show: the owner's choice in /settings, kept across windows.
 func takeTip() bool {
-	if !tipsOn {
-		return false
-	}
 	tips.Lock()
 	defer tips.Unlock()
 	if !tips.loaded {
@@ -64,6 +61,9 @@ func setTips(on bool) {
 	tips.Lock()
 	defer tips.Unlock()
 	tipsOn = on
+	if !on {
+		shownTip.Store("")
+	}
 	saveTips()
 }
 

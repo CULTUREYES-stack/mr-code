@@ -12,6 +12,7 @@ type tabContext struct {
 	sessionDigest sessionMark
 	inlinePrinted int
 	blocks        []transcriptBlock
+	notes         []string
 }
 
 func (m *model) headerRows() int {
@@ -44,7 +45,22 @@ func (m *model) saveTabState() {
 	if m.tabIndex < 0 || m.tabIndex >= len(m.tabs) {
 		return
 	}
-	m.tabs[m.tabIndex] = tabContext{messages: m.messages, sessionPath: m.sessionPath, sessionDigest: m.sessionDigest, inlinePrinted: m.inlinePrinted, blocks: m.blocks}
+	m.tabs[m.tabIndex] = tabContext{messages: m.messages, sessionPath: m.sessionPath, sessionDigest: m.sessionDigest, inlinePrinted: m.inlinePrinted, blocks: m.blocks, notes: m.shellNotes}
+	m.shellNotes = nil
+}
+
+// showTab brings back the chat of the tab the owner is on.
+func (m *model) showTab() {
+	m.closeSide()
+	ctx := m.tabs[m.tabIndex]
+	m.messages = ctx.messages
+	m.sessionPath, m.sessionDigest = ctx.sessionPath, ctx.sessionDigest
+	m.inlinePrinted, m.shellNotes = ctx.inlinePrinted, ctx.notes
+	m.transcriptScrolled = false
+	m.restoreSessionPlan()
+	m.blocks = ctx.blocks
+	m.activityFocus = nil
+	m.refreshTranscript()
 }
 
 func (m *model) switchTab(index int) {
@@ -52,17 +68,8 @@ func (m *model) switchTab(index int) {
 		return
 	}
 	m.saveTabState()
-	m.closeSide()
-	ctx := m.tabs[index]
-	m.messages = ctx.messages
-	m.sessionPath, m.sessionDigest = ctx.sessionPath, ctx.sessionDigest
-	m.inlinePrinted = ctx.inlinePrinted
-	m.transcriptScrolled = false
-	m.restoreSessionPlan()
-	m.blocks = ctx.blocks
-	m.activityFocus = nil
 	m.tabIndex = index
-	m.refreshTranscript()
+	m.showTab()
 	m.status = "Tab " + fmt.Sprintf("%d/%d", index+1, len(m.tabs))
 }
 
@@ -89,14 +96,7 @@ func (m *model) closeTab(index int) {
 	if m.tabIndex >= len(m.tabs) {
 		m.tabIndex = len(m.tabs) - 1
 	}
-	ctx := m.tabs[m.tabIndex]
-	m.messages = ctx.messages
-	m.sessionPath, m.sessionDigest = ctx.sessionPath, ctx.sessionDigest
-	m.inlinePrinted = ctx.inlinePrinted
-	m.transcriptScrolled = false
-	m.restoreSessionPlan()
-	m.blocks = ctx.blocks
-	m.refreshTranscript()
+	m.showTab()
 	m.status = fmt.Sprintf("Tab %d/%d", m.tabIndex+1, len(m.tabs))
 }
 
@@ -112,6 +112,7 @@ func (m *model) initTabs() {
 // the project's open plan is shown again, never carried silently.
 func (m *model) newConversation() {
 	m.parkShellNotes()
+	m.shellNotes = nil // An unsaved chat takes its notes with it.
 	m.closeSide()
 	m.messages, m.sessionPath, m.sessionDigest = nil, "", sessionMark{}
 	m.blocks, m.inlinePrinted, m.transcriptScrolled = nil, 0, false

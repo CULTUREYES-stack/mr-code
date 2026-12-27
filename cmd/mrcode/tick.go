@@ -13,9 +13,11 @@ type tickMsg struct{}
 
 // started returns a command that begins ticking, if anything is moving.
 func (m *model) started() tea.Cmd {
-	if !m.animating() {
+	// One clock at a time, or everything moves faster.
+	if m.ticking || !m.animating() {
 		return nil
 	}
+	m.ticking = true
 	return tea.Tick(tickEvery, func(time.Time) tea.Msg { return tickMsg{} })
 }
 
@@ -48,6 +50,7 @@ const tickEvery = 500 * time.Millisecond
 // handleTick advances one frame and returns the next tick, or nil when nothing
 // is moving any more.
 func (m *model) handleTick() tea.Cmd {
+	m.ticking = false
 	m.frame++
 	if m.stale {
 		m.streaming = true

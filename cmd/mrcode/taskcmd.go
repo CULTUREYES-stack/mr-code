@@ -63,6 +63,9 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 	}
 	if m.busy || m.working {
 		m.waitsForWork(command)
+		if strings.TrimSpace(strings.TrimPrefix(text, "/"+command)) != "" {
+			m.addBlock("notice", "Your words are kept", m.giveBack(text))
+		}
 		return m, nil
 	}
 	if m.noModel() {

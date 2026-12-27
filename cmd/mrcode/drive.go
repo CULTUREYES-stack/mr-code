@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -1041,7 +1042,7 @@ func tail(text string, limit int) string {
 	if len(text) <= limit {
 		return text
 	}
-	return "[…]\n" + text[len(text)-limit:]
+	return "[…]\n" + strings.ToValidUTF8(text[len(text)-limit:], "")
 }
 
 // noteOutside keeps, for each file a command changed outside its task, how it
@@ -1295,6 +1296,8 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 
 // keepNoteTool keeps a warning that belongs to no task now, so it is not lost
 // before the end.
+var notesMu sync.Mutex
+
 func (m *model) keepNoteTool() agent.Tool {
 	return orchestraTool("keep_note", "Keep a point outside the current task for the closing report.", []string{"note"}, func(_ context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		var args struct{ Note string }
@@ -1305,6 +1308,8 @@ func (m *model) keepNoteTool() agent.Tool {
 		if plan.ID == "" {
 			return agent.ToolResult{Content: "No plan is open. Tell the owner in your reply instead.", IsError: true}, nil
 		}
+		notesMu.Lock() // Two notes in one step would lose one.
+		defer notesMu.Unlock()
 		path := filepath.Join(m.stateDir, "jobs", plan.ID, "notes")
 		kept, _ := os.ReadFile(path)
 		if err := writeState(path, append(kept, []byte("- "+strings.Join(strings.Fields(args.Note), " ")+"\n")...), false); err != nil {

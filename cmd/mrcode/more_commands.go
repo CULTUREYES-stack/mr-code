@@ -384,7 +384,7 @@ func fetchChangelog() tea.Msg {
 		}
 		body := strings.TrimSpace(r.Body)
 		if len(body) > 1500 {
-			body = body[:1500] + "…"
+			body = strings.ToValidUTF8(body[:1500], "") + "…"
 		}
 		fmt.Fprintf(&b, "%s\n%s\n\n", head, body)
 	}
@@ -400,7 +400,7 @@ func (m *model) effortMenu(entry openai.Model) tea.Cmd {
 	source := "its own levels"
 	if !listed {
 		// The list says nothing: the levels this provider's docs name.
-		levels, source = []string{"low", "medium", "high"}, "levels from "+hostOf(m.baseURL)+"'s docs"
+		levels, source = []string{"low", "medium", "high"}, "the usual levels"
 		if m.protocol == openai.Messages || strings.Contains(m.baseURL, "anthropic.com") || strings.HasSuffix(m.baseURL, ".amazonaws.com") {
 			levels = []string{"low", "medium", "high", "xhigh", "max"}
 		}

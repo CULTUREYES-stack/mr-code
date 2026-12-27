@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,6 +195,15 @@ func TestTheNextConversationKnowsTheLastOrder(t *testing.T) {
 	for _, want := range []string{"Fix the price", "price.py", "pytest (failed)", "the provider went away"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("without %q: %q", want, got)
+		}
+	}
+}
+
+// Reading with git never takes the project from another window; changing does.
+func TestGitThatOnlyReadsHoldsNothing(t *testing.T) {
+	for raw, reads := range map[string]bool{`{"action":"status"}`: true, `{"action":"git log -3"}`: true, `{"action":"commit","args":["-m","x"]}`: false, `{"action":"checkout main"}`: false, `{}`: false} {
+		if tools.GitReads([]byte(raw)) != reads {
+			t.Errorf("%s: reads is not %t", raw, reads)
 		}
 	}
 }

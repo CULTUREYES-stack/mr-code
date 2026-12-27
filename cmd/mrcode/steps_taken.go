@@ -15,6 +15,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 // stepsTaken remembers what a turn changed, whoever on the team did it, so a
@@ -83,9 +84,9 @@ func (s *stepsTaken) note() string {
 
 const plannedFileAction = "Change a planned file"
 
-// askForPlanned keeps building inside the work: a file an unfinished task of
-// the open plan builds changes in conversation only with the owner's yes,
-// once a turn.
+// askForPlanned keeps building inside the work: write_file and edit_file change
+// a file an unfinished task of the open plan builds only with the owner's yes,
+// once a turn. A command has its own card.
 func (m *model) askForPlanned(work *agent.Agent, plan spec.Spec) {
 	accepted := map[string]bool{}
 	before := work.BeforeTool
@@ -238,7 +239,7 @@ func (m *model) holdWhileChanging(work *agent.Agent) func() {
 	var held io.Closer
 	before := work.BeforeTool
 	work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
-		if held == nil && (slices.Contains([]string{"write_file", "edit_file", "run_command"}, call.Name) || startsApp(call)) {
+		if held == nil && (slices.Contains([]string{"write_file", "edit_file", "run_command"}, call.Name) || call.Name == "git" && !tools.GitReads(call.Arguments) || startsApp(call)) {
 			lock, err := m.lockWork()
 			if err != nil {
 				return err

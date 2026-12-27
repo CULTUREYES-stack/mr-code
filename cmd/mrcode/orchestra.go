@@ -1463,17 +1463,22 @@ func wholeReview(what, body, words string) string {
 		"\n- Last, without OPEN:, what someone using it first should know."
 }
 
-// ownerWords are the owner's own messages so far, the newest kept whole first.
+// ownerWords are the owner's own messages so far. The newest is whole; an older
+// one over 4 KB keeps its two ends, and what does not fit is said.
 func ownerWords(history []provider.Message, text string) string {
 	words := []string{}
 	if !strings.HasPrefix(text, agent.NotePrefix) && strings.TrimSpace(text) != "" {
 		words = append(words, text)
 	}
 	room := 16<<10 - len(text)
-	for i := len(history) - 1; i >= 0 && room > 0; i-- {
+	for i := len(history) - 1; i >= 0; i-- {
 		message := history[i]
 		if message.Role != "user" || message.Note || strings.TrimSpace(message.Content) == "" {
 			continue
+		}
+		if room <= 0 {
+			words = append(words, "(What they wrote before this is not here; it did not fit.)")
+			break
 		}
 		said := message.Content
 		if len(said) > 4<<10 {

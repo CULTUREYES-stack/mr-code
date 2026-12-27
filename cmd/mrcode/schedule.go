@@ -352,7 +352,7 @@ func lastRun(id string) string {
 	if len(lines) > 1 {
 		last = strings.TrimSpace(lines[len(lines)-1])
 		if len(last) > 160 {
-			last = last[:160] + "…"
+			last = strings.ToValidUTF8(last[:160], "") + "…"
 		}
 	}
 	return "last run " + when + ": " + last

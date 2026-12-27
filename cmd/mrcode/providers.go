@@ -107,7 +107,13 @@ func (m *model) connectKey(kind string, askKey bool) tea.Cmd {
 		note = "Paste a Bedrock API key below. You make one in the Amazon Bedrock console, under API keys."
 	}
 	m.transcriptScrolled = false
-	m.addBlock("notice", "Connect "+kind, note)
+	name := kind
+	for _, one := range pickerProviders {
+		if one.id == kind {
+			name = one.label
+		}
+	}
+	m.addBlock("notice", "Connect "+name, note)
 	m.connectionInput.EchoMode = textinput.EchoPassword
 	m.connectionInput.Placeholder = "Paste API key"
 	m.connectionInput.CursorEnd()

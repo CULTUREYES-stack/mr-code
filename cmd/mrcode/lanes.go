@@ -347,7 +347,7 @@ func (l *bgLane) about() []string {
 func (s *laneSet) nextID(task, label string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	base := "lane-" + strings.TrimSpace(task+"-"+label)
+	base := "lane-" + strings.Trim(strings.TrimSpace(task+"-"+label), "-")
 	if base == "lane-" {
 		base = "lane"
 	}

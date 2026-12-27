@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -82,13 +83,12 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		m.addBlock("notice", "MRCODE.md", drift)
 	}
 	delete(m.chatNotes, m.sessionPath)
-	for _, note := range m.shellNotes {
-		select {
-		case m.steer <- note:
-		default:
-		}
+	// What does not fit waits for the next turn.
+	fit := min(len(m.shellNotes), cap(m.steer))
+	for _, note := range m.shellNotes[:fit] {
+		m.steer <- note
 	}
-	m.shellNotes = nil
+	m.shellNotes = slices.Clone(m.shellNotes[fit:])
 	history, steer, review := m.messages, m.steer, m.reviewing
 	activeSkills := m.activeSkills
 	// A plain request is the normal path. The model reads the whole message and
@@ -219,7 +219,12 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				release := m.holdWhileChanging(&work)
 				defer release()
 			}
-			work.Tools, _ = agent.NewToolRegistry(offered...)
+			registry, err := agent.NewToolRegistry(offered...)
+			if err != nil {
+				m.streamQueue <- turnDoneMsg{err: err}
+				return nil
+			}
+			work.Tools = registry
 		}
 		// The main conversation can open the folder the owner names, from the
 		// home folder as from inside a project.
@@ -501,6 +506,12 @@ func (m *model) expandFileRefs(text string) string {
 			}
 		}
 		body, err := m.project.ReadMention(context.Background(), path, offset, limit)
+		if _, missing := os.Lstat(filepath.Join(m.root, path)); errors.Is(missing, os.ErrNotExist) {
+			if strings.Contains(body, "Close matches") {
+				return match + " (" + body + ")"
+			}
+			return match // "@types/node" or a person's name, not a file here.
+		}
 		if err != nil {
 			return match + " (" + err.Error() + ")"
 		}

@@ -991,7 +991,7 @@ func writeProjectFile(path string, data []byte) error {
 func oneLineLabel(command string) string {
 	line, _, more := strings.Cut(strings.TrimSpace(command), "\n")
 	if len(line) > 80 {
-		line, more = line[:80], true
+		line, more = strings.ToValidUTF8(line[:80], ""), true
 	}
 	if more {
 		line += " …"

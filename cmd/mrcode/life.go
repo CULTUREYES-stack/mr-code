@@ -341,7 +341,7 @@ func removeLeftovers(found []leftover) string {
 		removed++
 		freed += item.size
 	}
-	text := fmt.Sprintf("Removed %d leftovers · %s freed.", removed, humanSize(freed))
+	text := fmt.Sprintf("Removed %d %s · %s freed.", removed, plural(removed, "leftover"), humanSize(freed))
 	if len(failed) > 0 {
 		text += "\nCould not remove:\n" + strings.Join(failed, "\n")
 	}

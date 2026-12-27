@@ -783,3 +783,10 @@ func TestCardViewKeepsQRWhole(t *testing.T) {
 		}
 	}
 }
+
+// A light theme's code is dark on light too: some cameras read nothing else.
+func TestTheCodeIsDarkOnLightInEveryTheme(t *testing.T) {
+	if !lighter("#FFFFFF", "#0B0C14") || lighter("#0B0C14", "#EDEEF7") {
+		t.Fatal("the lighter colour is not told apart")
+	}
+}

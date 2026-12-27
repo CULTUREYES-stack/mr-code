@@ -553,3 +553,27 @@ func TestACheckWorkingOnTheCardIsNotQuiet(t *testing.T) {
 		})
 	}
 }
+
+// Live output goes on past what is kept, and a first line cut in the middle is
+// left out, for it may be the end of a secret.
+func TestLiveOutputGoesOnPastWhatIsKept(t *testing.T) {
+	defer func(kb int) { Limits.CommandKB = kb }(Limits.CommandKB)
+	Limits.CommandKB = 1
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var live string
+	p.OnCommandOutput = func(s string) { live = s }
+	if _, err := p.runCommand(t.Context(), []byte(`{"command":"i=0; while [ $i -lt 400 ]; do echo line-$i-end; i=$((i+1)); done; sleep 0.3; echo the-last"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(live, "the-last") {
+		t.Errorf("the live output stopped: %q", live)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(live), "\n")[1:] {
+		if !strings.HasPrefix(line, "line-") && line != "the-last" {
+			t.Errorf("a cut line is shown: %q", line)
+		}
+	}
+}

@@ -23,12 +23,7 @@ func (m *model) passOn(text string) bool {
 	}
 	ok, added := m.messageHook(text)
 	if !ok {
-		if m.input.Value() == "" {
-			m.input.SetValue(text)
-			m.addBlock("notice", "Message hook", "Your message hook stopped this message; it is back in the box.\n"+added)
-		} else {
-			m.addBlock("notice", "Message hook", "Your message hook stopped this message:\n"+text+"\n\n"+added)
-		}
+		m.addBlock("notice", "Message hook", "Your message hook stopped this message. "+m.giveBack(text)+"\n"+added)
 		return true
 	}
 	if added != "" {
@@ -66,7 +61,12 @@ func (m *model) takeBack() (string, bool) {
 		}
 	}
 	for _, text := range kept {
-		m.steer <- text
+		select {
+		case m.steer <- text:
+		default:
+			// Another note took its place meanwhile: the next turn reads it.
+			m.shellNotes = append(m.shellNotes, text)
+		}
 	}
 	if !dropped {
 		// The model read it a moment ago.

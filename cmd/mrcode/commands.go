@@ -270,7 +270,9 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 		return m, nil
 	case "shells", "shell":
 		if len(parts) > 2 {
-			m.typeIntoShell(parts[1], strings.TrimSpace(strings.SplitN(strings.TrimSpace(text), " ", 3)[2]))
+			_, rest, _ := strings.Cut(text, parts[0])
+			_, words, _ := strings.Cut(rest, parts[1])
+			m.typeIntoShell(parts[1], strings.TrimSpace(words))
 			return m, nil
 		}
 		m.shellsMenu()
@@ -865,7 +867,11 @@ func (m *model) handleSettings(parts []string) (*model, tea.Cmd) {
 		if parts[2] == "default" {
 			if s := findSetting(parts[1]); s != nil {
 				value, err = s.start, nil
+			} else {
+				err = errors.New("There is no setting named " + parts[1] + ". /settings lists them.")
 			}
+		} else if err != nil {
+			err = errors.New("A setting takes a whole number, or the word default.")
 		}
 		if err == nil {
 			err = setSetting(parts[1], value)
@@ -1033,6 +1039,10 @@ func (m *model) handleOrchestra(command, text string, parts []string) (*model, t
 // handleAdvisor handles /advisor, /judge, /team.
 func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea.Cmd) {
 	if command == "team" && len(parts) == 2 && parts[1] == "solo" {
+		if m.busy || m.working {
+			m.waitsForWork("team solo")
+			return m, nil
+		}
 		previousCoder, previousJudges, previousSpecialists := m.coderModel, m.judgeModels, m.specialists
 		m.coderModel, m.judgeModels, m.specialists = "", nil, nil
 		if err := m.saveProvider(); err != nil {

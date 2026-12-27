@@ -253,7 +253,7 @@ var slashCommands = []slashCommand{
 	{"stop", "Stop the work or the turn that is running"},
 	{"open", "Show a long paste that was folded into one line"},
 	{"help", "Show commands and keyboard shortcuts"},
-	{"todo", "Say where the work stands, and show the task list"},
+	{"todo", "Show the task list"},
 	{"clear", "Start a new conversation"},
 	{"new", "Start a fresh session here, or a new project: /new <folder>"},
 	{"compact", "Summarize the conversation now; add words to say what to keep"},
@@ -411,8 +411,11 @@ type model struct {
 	sessionDeletePending, instructionDeletePending string
 	sessionDigest                                  sessionMark
 	// gitStatus is taken once per conversation (gitStatusFor).
-	gitStatus                []byte
-	gitStatusFor             string
+	gitStatus    []byte
+	gitStatusFor string
+	// ticking: the animation's clock runs (tick.go).
+	ticking                  bool
+	othersSaid               map[int]saidOf
 	blueprintLocked          bool
 	sessionPlan              string
 	client                   *openai.Client
@@ -666,6 +669,12 @@ type restartRequest struct {
 
 func (r restartRequest) Error() string { return "restart in " + r.root }
 
+// exitCode ends a run without a screen: what it started is closed on the way
+// out, which os.Exit in the middle would skip.
+type exitCode int
+
+func (c exitCode) Error() string { return fmt.Sprintf("exit %d", int(c)) }
+
 // startedAs is the program file this run was started from, before an update
 // could move it aside.
 var startedAs, _ = os.Executable()
@@ -709,6 +718,10 @@ func main() {
 		}
 		if err == nil {
 			return
+		}
+		var code exitCode
+		if errors.As(err, &code) {
+			os.Exit(int(code)) // Said already.
 		}
 		fmt.Fprintln(os.Stderr, "mrcode:", err)
 		os.Exit(1)
@@ -2100,6 +2113,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					answer := ""
 					if msg.Type == tea.KeyEnter {
 						answer = m.pending.ownerAnswer(m.questionInput.Value())
+					} else if words := strings.TrimSpace(m.questionInput.Value()); words != "" && m.questionInput.EchoMode == textinput.EchoNormal {
+						// Left without answering: the words are not lost.
+						m.input.SetValue(strings.TrimSpace(m.input.Value() + "\n" + words))
 					}
 					m.pending.reply <- answer
 					m.pending = nil

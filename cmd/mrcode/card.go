@@ -302,5 +302,5 @@ func short(text string) string {
 	if len(text) <= 48 {
 		return text
 	}
-	return text[:45] + "…"
+	return strings.ToValidUTF8(text[:45], "") + "…"
 }

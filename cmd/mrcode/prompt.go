@@ -36,19 +36,36 @@ func (m *model) queueEnter(text string) tea.Cmd {
 }
 
 func (m *model) sendQueued() tea.Cmd {
-	if len(m.queued) == 0 {
-		return nil
-	}
-	next := m.queued[0]
-	m.queued = m.queued[1:]
-	// A command held for its turn runs as a command, never as words to the model.
-	if strings.HasPrefix(next, "/") {
-		if handled, cmd := m.runCommand(next); handled != nil {
+	// A command that starts nothing and opens nothing leaves the turn to the
+	// next in line.
+	for len(m.queued) > 0 && !m.busy && !m.working && m.menu == nil && m.modelPickerStage == 0 && m.connectionStep == 0 {
+		next := m.queued[0]
+		m.queued = m.queued[1:]
+		// A command held for its turn runs as a command, never as words to the model.
+		if strings.HasPrefix(next, "/") {
+			if handled, cmd := m.runCommand(next); handled != nil {
+				if cmd != nil {
+					return cmd
+				}
+				continue
+			}
+		}
+		m.ownerAnswers()
+		if cmd := m.sendMessage(next); cmd != nil {
 			return cmd
 		}
 	}
-	m.ownerAnswers()
-	return m.sendMessage(next)
+	return nil
+}
+
+// giveBack puts a message that was not sent back in the box, and returns what
+// to tell the owner: a message being typed there is never replaced.
+func (m *model) giveBack(text string) string {
+	if draft := m.input.Value(); draft != "" && draft != text {
+		return "It was not sent:\n" + text
+	}
+	m.input.SetValue(text)
+	return "It is back in the box."
 }
 
 func (m *model) sendMessage(text string) tea.Cmd {
@@ -57,14 +74,12 @@ func (m *model) sendMessage(text string) tea.Cmd {
 	}
 	text = m.attachRefs(text)
 	if len(m.imagesIn(text)) > 0 && !m.modelReadsImages() {
-		m.input.SetValue(text)
-		m.addBlock("notice", "Images", m.modelName+" cannot read images. Choose a model that can, or remove the image from the message; your text is back in the prompt.")
+		m.addBlock("notice", "Images", m.modelName+" cannot read images. Choose a model that can, or remove the image from the message. "+m.giveBack(text))
 		return m.enterPicker(1)
 	}
 	ok, added := m.messageHook(text)
 	if !ok {
-		m.input.SetValue(text)
-		m.addBlock("notice", "Message hook", "Your message hook stopped this message; it is back in the box.\n"+added)
+		m.addBlock("notice", "Message hook", "Your message hook stopped this message. "+m.giveBack(text)+"\n"+added)
 		return nil
 	}
 	if added != "" {

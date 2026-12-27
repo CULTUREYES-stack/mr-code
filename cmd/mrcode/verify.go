@@ -361,7 +361,7 @@ func verifyHint(stateDir string) string {
 	}
 	age := time.Since(checked.ModTime()).Truncate(time.Hour)
 	if age > 24*time.Hour {
-		return fmt.Sprintf("last self-check was %v ago · run `mrcode verify`", age)
+		return fmt.Sprintf("last self-check was %d days ago · run `mrcode verify`", max(1, int(age.Hours()/24)))
 	}
 	return ""
 }

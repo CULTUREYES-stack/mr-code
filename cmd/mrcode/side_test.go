@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -217,5 +218,41 @@ func TestTheModelIsToldWhenAShellEnds(t *testing.T) {
 	m.newConversation()
 	if len(m.shellNotes) != 0 || len(m.chatNotes["/chats/a.json"]) != 1 {
 		t.Fatal("a waiting note went along to the new chat")
+	}
+}
+
+// Nothing the owner wrote is lost: not what waits behind a command that starts
+// nothing, not a message half written, not the notes that do not fit.
+func TestWhatTheOwnerWroteIsNeverLost(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.queued = []string{"/copy", "then do this"}
+	if m.sendQueued() == nil || len(m.queued) != 0 {
+		t.Errorf("the message behind a command still waits: %q", m.queued)
+	}
+	m.cancelTurn()
+
+	m, _ = workerModel(t, "")
+	before := shortcuts
+	defer func() { shortcuts = before }()
+	shortcuts = map[string]string{"ctrl+t": "/copy"}
+	m.input.SetValue("half a sentence")
+	if _, taken := m.ownKeys(tea.KeyMsg{Type: tea.KeyCtrlT}); !taken || m.input.Value() != "half a sentence" {
+		t.Errorf("a shortcut took the draft: %q", m.input.Value())
+	}
+	if said := m.giveBack("the first one"); m.input.Value() != "half a sentence" || !strings.Contains(said, "the first one") {
+		t.Errorf("giving back replaced the draft: %q, %q", m.input.Value(), said)
+	}
+	m.runCommand("/shells 1\nyes") // It once ended the program.
+
+	for i := range 20 {
+		m.shellNotes = append(m.shellNotes, fmt.Sprint(agent.NotePrefix, i))
+	}
+	m.runTurn("go on")
+	if got := len(m.steer) + len(m.shellNotes); got != 20 {
+		t.Errorf("%d of 20 notes are left", got)
+	}
+	m.cancelTurn()
+	if got := m.expandFileRefs("npm i @types/node, thanks @nobody"); got != "npm i @types/node, thanks @nobody" {
+		t.Errorf("a name was read as a file: %s", got)
 	}
 }

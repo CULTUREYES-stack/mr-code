@@ -114,9 +114,9 @@ func stepTitle(name string, raw json.RawMessage) string {
 		}
 		return "Coders · tasks " + strings.Join(ids, ", ") + " at once"
 	case "use_skill":
-		var s struct{ Name string }
+		var s struct{ Name, Search string }
 		_ = json.Unmarshal(raw, &s)
-		return "✦ Skill " + firstLineOf(s.Name)
+		return "✦ Skill " + firstLineOf(cmp.Or(s.Name, s.Search))
 	}
 	if plain, ok := stepNames[name]; ok && a.Command == "" && a.Path == "" && a.Query == "" {
 		return plain

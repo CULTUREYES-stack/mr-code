@@ -1277,6 +1277,14 @@ var gitReadOnly = map[string]bool{
 	"name-rev": true, "rev-list": true, "grep": true,
 }
 
+// GitReads reports a call to the git tool that changes nothing.
+func GitReads(raw json.RawMessage) bool {
+	var a struct{ Action string }
+	_ = json.Unmarshal(raw, &a)
+	words := splitWords(strings.TrimPrefix(strings.TrimSpace(a.Action), "git "))
+	return len(words) > 0 && gitReadOnly[words[0]]
+}
+
 func (p *Project) gitTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{

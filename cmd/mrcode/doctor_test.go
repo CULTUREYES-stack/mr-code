@@ -590,7 +590,7 @@ func TestDoctorPreservesMissingProjects(t *testing.T) {
 	late := filepath.Join(boxes, "empty", "session-9.json")
 	keep(late, "[9]")
 	kept[filepath.Join(boxes, "empty", "folder")] = away
-	if said := removeLeftovers(found); !strings.Contains(said, "Removed 1 leftovers ") {
+	if said := removeLeftovers(found); !strings.Contains(said, "Removed 1 leftover ") {
 		t.Errorf("counted what it did not remove: %s", said)
 	}
 	_ = os.Remove(late)

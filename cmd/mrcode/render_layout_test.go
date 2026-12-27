@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"fmt"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/charmbracelet/x/ansi"
+	"unicode/utf8"
 )
 
 // TestShowRenderedBlocks holds what each block type shows, in order and within the window.
@@ -123,5 +125,32 @@ func TestNoticesAndFinishedStepsShowTheirTime(t *testing.T) {
 	got := m.remoteBlocksPayload().Blocks
 	if got[0].Clock != at.Format("15:04") || got[1].Clock != "done at "+end.Format("15:04") || got[3].Clock != "" {
 		t.Fatalf("phone clocks: %q %q %q", got[0].Clock, got[1].Clock, got[3].Clock)
+	}
+}
+
+// With many small groups, the marked row is still on screen; Arabic is never
+// cut in the middle of a letter, and a list that names one thing says one.
+func TestListsAndCutsAreDrawnWhole(t *testing.T) {
+	m := demoModel()
+	m.height, m.width = 24, 80
+	var items []menuItem
+	for i := range 30 {
+		items = append(items, menuItem{label: fmt.Sprint("row ", i), group: fmt.Sprint("group ", i)})
+	}
+	m.openMenu("Many", items)
+	for at := range items {
+		m.menu.index = at
+		if view := ansi.Strip(m.menuView(80)); !strings.Contains(view, fmt.Sprint("❯ row ", at)) {
+			t.Fatalf("row %d is marked and not shown:\n%s", at, view)
+		}
+	}
+	arabic := strings.Repeat("مرحبا ", 40)
+	for name, got := range map[string]string{"command": short(arabic), "end": tail("a"+arabic, 100), "name": cleanName(`Name: "دفتر"`)} {
+		if !utf8.ValidString(got) || strings.Contains(got, `"`) {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	if got := renderMarkdown("~~~\n```\na  b\n~~~\nafter", 60); !strings.Contains(ansi.Strip(got), "a  b") || !strings.Contains(ansi.Strip(got), "after") {
+		t.Errorf("a ~~~ block: %q", got)
 	}
 }

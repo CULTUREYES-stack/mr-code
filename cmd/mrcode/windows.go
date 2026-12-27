@@ -158,6 +158,10 @@ func (m *model) openElsewhere(path string) bool {
 	})
 }
 
+// saidOf is what the status line says of another window, for as long as it is
+// true.
+type saidOf struct{ state, text string }
+
 // lookAtWindows tells the owner when another window starts waiting for them
 // or stops, and looks again while there are others.
 func (m *model) lookAtWindows() tea.Cmd {
@@ -176,10 +180,22 @@ func (m *model) lookAtWindows() tea.Cmd {
 	seen := map[int]string{}
 	for _, w := range others {
 		seen[w.PID] = w.State
-		if before, known := m.windowsSeen[w.PID]; (known || m.windowsSeen != nil) && before != w.State && (w.State == "waits for you" || w.State == "stopped") {
+		if before := m.windowsSeen[w.PID]; m.windowsSeen != nil && before != w.State && (w.State == "waits for you" || w.State == "stopped") {
 			// The window itself rings; here it only shows, so one card is
 			// one bell, however many windows are open.
 			m.status = windowName(w) + " " + w.State + " · /windows"
+			if m.othersSaid == nil {
+				m.othersSaid = map[int]saidOf{}
+			}
+			m.othersSaid[w.PID] = saidOf{w.State, m.status}
+		}
+	}
+	for pid, line := range m.othersSaid {
+		if line.state != seen[pid] {
+			if m.status == line.text {
+				m.status = "Ready"
+			}
+			delete(m.othersSaid, pid)
 		}
 	}
 	m.windowsSeen = seen

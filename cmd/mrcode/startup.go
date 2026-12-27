@@ -696,12 +696,12 @@ func run(args []string) error {
 				how = "It is one that always asks you. Open Mr. Code here with mrcode -c to decide."
 			}
 			fmt.Fprintf(os.Stderr, "mrcode: a step (%s) needed your approval, and a headless run cannot ask. %s\n", refusedStep, how)
-			os.Exit(2)
+			return exitCode(2)
 		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				fmt.Fprintln(os.Stderr, "mrcode: stopped")
-				os.Exit(3)
+				return exitCode(3)
 			}
 			if errors.Is(err, errRevisedPlan) {
 				what := "a revised plan"
@@ -709,22 +709,22 @@ func run(args []string) error {
 					what = "a corrected " + card.Kind
 				} else if m.planOutdated() {
 					fmt.Fprintln(os.Stderr, "mrcode: the design changed, and the plan does not follow it yet. mrcode -p \"continue\" writes the revised plan. What is built stays.")
-					os.Exit(4)
+					return exitCode(4)
 				}
 				fmt.Fprintln(os.Stderr, "mrcode: "+what+" waits for your approval. Open Mr. Code here with mrcode -c and say continue: its card opens. What is built stays.")
-				os.Exit(4)
+				return exitCode(4)
 			}
 			fmt.Fprintf(os.Stderr, "mrcode: %s\n", friendlyError(err))
 			if errors.Is(err, errNotLookedAt) || errors.Is(err, errOpenCheck) {
 				// Not finished and nothing failed: the same run again goes on.
-				os.Exit(5)
+				return exitCode(5)
 			}
-			os.Exit(1)
+			return exitCode(1)
 		}
 		if turn.NeedsOwner {
 			fmt.Fprintln(os.Stderr, "mrcode: the work stopped and needs you. Main's last words:")
 			fmt.Fprintln(os.Stderr, strings.TrimSpace(strings.Replace(turn.Messages[len(turn.Messages)-1].Content, "NEEDS_OWNER:", "", 1)))
-			os.Exit(1)
+			return exitCode(1)
 		}
 		if began != "" {
 			text := m.beginText(began + ".draft.md")
@@ -738,7 +738,7 @@ func run(args []string) error {
 				fmt.Println(text)
 			}
 			fmt.Fprintln(os.Stderr, note)
-			os.Exit(4)
+			return exitCode(4)
 		}
 		if proposed > 0 {
 			body, _ := os.ReadFile(m.draftPath())
@@ -755,7 +755,7 @@ func run(args []string) error {
 				fmt.Println(string(body))
 			}
 			fmt.Fprintln(os.Stderr, note)
-			os.Exit(4)
+			return exitCode(4)
 		}
 		if jsonOut {
 			data, _ := json.Marshal(map[string]interface{}{

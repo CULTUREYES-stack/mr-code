@@ -30,7 +30,8 @@ func (m *model) expandPastes(text string) string {
 		}
 		data, err := os.ReadFile(m.foldedPastes[index-1])
 		if err != nil {
-			return row
+			m.addBlock("notice", "Paste not read", "The model did not get the pasted text: its file is gone. Paste it again.")
+			return "[The owner pasted text here, and its file is gone: say so and ask for it again.]"
 		}
 		return string(data)
 	})

@@ -204,7 +204,7 @@ func (m *model) backupMenu(focus string) {
 	}
 	on := backupsOn(m.backupList)
 	if len(m.backupList) > 0 {
-		switchRow := menuItem{label: "Backups are on", detail: fmt.Sprintf("%d models go on when one runs out; choose it to turn them all off", on), state: "on", pick: change("/backup off")}
+		switchRow := menuItem{label: "Backups are on", detail: fmt.Sprintf("%s when one runs out; choose it to turn them all off", map[bool]string{true: "1 model goes on", false: fmt.Sprint(on, " models go on")}[on == 1]), state: "on", pick: change("/backup off")}
 		if on == 0 {
 			switchRow = menuItem{label: "Backups are off", detail: "a model that runs out is waited for; choose it to turn them on", state: "off", pick: change("/backup on")}
 		}

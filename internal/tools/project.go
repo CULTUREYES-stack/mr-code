@@ -1166,14 +1166,24 @@ fi`
 	}
 	var output limitedBuffer
 	output.max = Limits.CommandKB << 10
+	tail := &tailBuffer{max: Limits.CommandKB << 10}
 	if p.OnCommandOutput != nil {
-		output.onWrite = func(text string) { p.OnCommandOutput(p.secrets.hideOutput(text)) }
+		output.onWrite = func(text string) {
+			if output.truncated {
+				text = tail.String()
+				// The first line kept may be the end of a secret: it is left out.
+				if head, rest, cut := strings.Cut(text, "\n"); cut && tail.cut {
+					_, rest, _ = strings.Cut(rest, "\n")
+					text = head + "\n" + rest
+				}
+			}
+			p.OnCommandOutput(p.secrets.hideOutput(text))
+		}
 	}
 	startedAt := time.Now()
 	stopWhole(cmd)
 	cmd.WaitDelay = 250 * time.Millisecond
-	tail := &tailBuffer{max: Limits.CommandKB << 10}
-	both := io.MultiWriter(&output, tail)
+	both := io.MultiWriter(tail, &output)
 	cmd.Stdout = both
 	cmd.Stderr = both
 	// A command started in the background keeps an input line, so a
@@ -1382,12 +1392,12 @@ func (w *limitedBuffer) Write(p []byte) (int, error) {
 			w.truncated = true
 		}
 		_, _ = w.b.Write(p)
-		if w.onWrite != nil && time.Since(w.lastWrite) >= 80*time.Millisecond {
-			w.lastWrite = time.Now()
-			w.onWrite(w.b.String())
-		}
 	} else {
 		w.truncated = true
+	}
+	if w.onWrite != nil && time.Since(w.lastWrite) >= 80*time.Millisecond {
+		w.lastWrite = time.Now()
+		w.onWrite(w.b.String())
 	}
 	return n, nil
 }

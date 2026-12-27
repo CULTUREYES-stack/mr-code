@@ -85,7 +85,7 @@ func (m *model) nameChat(plan, mark string) {
 	}
 	if plan != "" {
 		if len(plan) > 6000 {
-			plan = plan[:6000] + "…"
+			plan = strings.ToValidUTF8(plan[:6000], "") + "…"
 		}
 		b.WriteString("The plan the owner just approved in this conversation:\n" + plan + "\n\n")
 	}
@@ -108,7 +108,7 @@ func (m *model) nameChat(plan, mark string) {
 	}
 	conversation := talk.String()
 	if len(conversation) > 12000 {
-		conversation = conversation[:6000] + "\n…\n" + conversation[len(conversation)-6000:]
+		conversation = strings.ToValidUTF8(conversation[:6000]+"\n…\n"+conversation[len(conversation)-6000:], "")
 	}
 	b.WriteString(conversation)
 	client, model, request, payer := m.provider(), m.modelName, b.String(), m.spend.payer()
@@ -162,8 +162,8 @@ func (m *model) otherChatNames(own string) []string {
 // markdown, at most 60 characters.
 func cleanName(text string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
-	line = strings.Trim(strings.TrimSpace(line), "\"'`*#_ .")
-	line = strings.TrimPrefix(line, "Name: ")
+	line = strings.TrimPrefix(strings.TrimLeft(line, "*#_ "), "Name:")
+	line = strings.Trim(line, "\"'`*#_ .")
 	line = strings.Join(strings.Fields(line), " ")
 	if utf8.RuneCountInString(line) > 60 {
 		line = string([]rune(line)[:60]) + "…"
