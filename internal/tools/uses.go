@@ -27,7 +27,7 @@ import (
 var (
 	wordMark   = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 	pathMark   = regexp.MustCompile(`[A-Za-z0-9_@.~\-]*[./][A-Za-z0-9_@./\-]*[A-Za-z0-9_]`)
-	importLine = regexp.MustCompile(`^\s*(?:import|from|use|using|require|require_relative|include|#include|source|load)\b|\brequire\(|\bimport\(`)
+	importLine = regexp.MustCompile(`^\s*(?:pub(?:\([^)\n]*\))?\s+)?(?:import|from|use|mod|using|require|require_relative|include|#include|source|load)\b|\brequire\(|\bimport\(`)
 	declared   = regexp.MustCompile(`(?m)^(?:(?:export|default|pub|public|static|async|final|abstract|open|internal|const)\s+)*(?:func|def|class|function|const|let|var|val|sub|type|interface|struct|enum|trait|fn|protocol|object)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_][A-Za-z0-9_]{2,})`)
 	// declaredIn is a declaration that may stand inside another one.
 	declaredIn = regexp.MustCompile(`(?m)^[ \t]*(?:(?:export|default|pub|public|private|protected|static|async|final|abstract|open|internal|override|suspend)\s+)*@?(func|def|class|function|sub|type|implementation|interface|struct|enum|trait|fn|protocol|object)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)`)
@@ -187,6 +187,81 @@ func broughtBy(root, user, name, from string, declares map[string][]string) (fil
 	return files
 }
 
+var (
+	modLine   = regexp.MustCompile(`^\s*(?:pub(?:\([^)\n]*\))?\s+)?mod\s+(\w+)\s*;`)
+	codeEnds  = regexp.MustCompile(`\.(?:[mc]?[jt]sx?|vue|svelte)$`)
+	betweenIn = regexp.MustCompile(`::|[./]`)
+)
+
+// pointedAt leaves, of files that have a word of an import line for a name,
+// the ones the line leads to. What it does not tell apart stays.
+func pointedAt(user, line, word string, files []string, isFolder func(string) bool) []string {
+	dir, from, near := path.Dir(user), "", false
+	var parts []string
+	split := func(text string) {
+		for _, part := range betweenIn.Split(text, -1) {
+			if part != "" {
+				parts = append(parts, part)
+			}
+		}
+	}
+	if m := modLine.FindStringSubmatch(line); m != nil && path.Ext(user) == ".rs" {
+		if near = true; !slices.Contains([]string{"mod.rs", "lib.rs", "main.rs"}, path.Base(user)) {
+			dir = strings.TrimSuffix(user, ".rs")
+		}
+		split(m[1])
+	} else if m := pythonFrom.FindStringSubmatch(line); m != nil {
+		from = strings.TrimLeft(m[1], ".")
+		for range len(m[1]) - len(from) - 1 {
+			dir = path.Dir(dir)
+		}
+		near = from != m[1]
+		split(from)
+	} else if m := quotedFrom.FindStringSubmatch(line); m != nil {
+		from = codeEnds.ReplaceAllString(m[1], "")
+		if near = strings.HasPrefix(from, "."); near {
+			dir, from = path.Dir(path.Join(dir, from)), path.Base(path.Join(dir, from))
+			parts = []string{from}
+		} else {
+			parts = strings.Split(from, "/")
+		}
+	} else if m := regexp.MustCompile(`[\w.:/]*\b` + regexp.QuoteMeta(word) + `\b`).FindString(line); m != "" {
+		split(m)
+	}
+	if at := slices.Index(parts, word); at >= 0 {
+		parts = parts[:at+1]
+	} else {
+		parts = append(parts, word)
+	}
+	bare := func(file string) []string {
+		return strings.Split(strings.TrimSuffix(strings.TrimSuffix(file, path.Ext(file)), "/mod"), "/")
+	}
+	if near {
+		want := path.Join(append([]string{dir}, parts...)...)
+		if isFolder(want) {
+			return nil
+		}
+		if at := slices.IndexFunc(files, func(file string) bool { return path.Join(bare(file)...) == want }); at >= 0 {
+			return files[at : at+1]
+		}
+		return files
+	}
+	best, kept := 0, []string(nil)
+	for _, file := range files {
+		own, fit := bare(file), 0
+		for fit < len(own) && fit < len(parts) && own[len(own)-1-fit] == parts[len(parts)-1-fit] {
+			fit++
+		}
+		if fit > best {
+			best, kept = fit, nil
+		}
+		if fit == best {
+			kept = append(kept, file)
+		}
+	}
+	return kept
+}
+
 // kinEndings are the endings of files that bring names in from each other.
 func kinEndings(name string) []string {
 	for _, kin := range [][]string{{".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs", ".vue", ".svelte"}, {".py", ".pyi"}} {
@@ -220,10 +295,13 @@ var (
 	loopWord   = regexp.MustCompile(`\b(?:in|of|range|as)\b`)
 	afterLoop  = regexp.MustCompile(`^\s*(?:[,)\]][\w\s,()\[\]]*?)?\s*(?:\bin\b|\bof\b|:)`)
 	// webPage is a file an address such as /about can open.
-	webPage   = regexp.MustCompile(`\.(html?|[jt]sx?|vue|svelte|astro|php|mdx?|css)$`)
-	cFamily   = regexp.MustCompile(`^\.(c|h|cc|hh|cpp|hpp|cxx|hxx|m|mm|ino)$`)
-	constWord = regexp.MustCompile(`\bconst\s+\w+$`)
-	constName = regexp.MustCompile(`^(?:<[^=\n]*>)?[?\[\]]*[ \t]+([A-Za-z_][A-Za-z0-9_]{2,})\s*[=:;,({<]`)
+	webPage = regexp.MustCompile(`\.(html?|[jt]sx?|vue|svelte|astro|php|mdx?|css)$`)
+	// ownFolders is a file that names the project's folders and uses none.
+	ownFolders = regexp.MustCompile(`(?:^|/)(?:package|bower|[tj]sconfig)\.json$`)
+	cSource    = regexp.MustCompile(`\.(c|cc|cpp|cxx|m|mm)$`)
+	cFamily    = regexp.MustCompile(`^\.(c|h|cc|hh|cpp|hpp|cxx|hxx|m|mm|ino)$`)
+	constWord  = regexp.MustCompile(`\bconst\s+\w+$`)
+	constName  = regexp.MustCompile(`^(?:<[^=\n]*>)?[?\[\]]*[ \t]+([A-Za-z_][A-Za-z0-9_]{2,})\s*[=:;,({<]`)
 	// pythonValue is a name a Python file gives a value outside any block.
 	pythonValue = regexp.MustCompile(`(?m)^([A-Za-z_][A-Za-z0-9_]{2,})[ \t]*(?::[^=\n]+)?=[^=]`)
 	matlabFile  = regexp.MustCompile(`(?m)^\s*(?:%|function\b|classdef\b)`)
@@ -692,7 +770,7 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 				marks[i].quoted, marks[i].end = quoted, int(end)+1
 			}
 		}
-		if node.ChildCount() == 0 && (strings.Contains(kind, "identifier") || strings.HasSuffix(kind, "_name") || kind == "constant" || kind == "name" || kind == "word" || kind == "bareword" || kind == "function" || kind == "implicit_parameter" || kind == "value_pattern") {
+		if node.ChildCount() == 0 && (strings.Contains(kind, "identifier") || strings.HasSuffix(kind, "_name") || kind == "constant" || kind == "name" || kind == "word" || kind == "alias" || kind == "bareword" || kind == "function" || kind == "implicit_parameter" || kind == "value_pattern") {
 			w := word{usage: usage{Name: string(data[from:to]), Line: int(node.StartPoint().Row) + 1}, at: from}
 			w.member = from > 0 && data[from-1] == '.'
 			if ext != ".go" { // there the folder a line names is already tied to its files
@@ -703,7 +781,9 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 					}
 				} else if before := bytes.TrimRight(data[max(0, from-200):from], " \t\r\n"); bytes.HasSuffix(before, []byte(".")) || bytes.HasSuffix(before, []byte("::")) {
 					if m := chainEnd.FindSubmatch(before); m != nil {
-						w.through = string(m[1])
+						if w.through = string(m[1]); ext == ".rs" && leadsHere.MatchString(w.through) && bytes.Contains(m[0], []byte("::")) {
+							bring(w.Name, string(m[0]))
+						}
 					}
 				}
 			}
@@ -928,7 +1008,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 	}
 	var uses Uses
 	texts, owners := map[string]string{}, map[string][]string{}
-	limit := maxFileBytes()
+	limit, out := maxFileBytes(), 0
 	for _, f := range files {
 		if err := ctx.Err(); err != nil {
 			return Uses{}, err
@@ -938,6 +1018,9 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		}
 		info, err := root.Stat(f)
 		if err != nil || !info.Mode().IsRegular() {
+			if leadsOut(root, f, err) {
+				out++
+			}
 			continue
 		}
 		if info.Size() > limit {
@@ -960,6 +1043,9 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 				owners[path.Dir(f)+"\x00"+endingOf(f)+"\x00"+name] = append(owners[path.Dir(f)+"\x00"+endingOf(f)+"\x00"+name], f)
 			}
 		}
+	}
+	if out > 0 {
+		uses.Gaps = append(uses.Gaps, linksOut(out))
 	}
 	// The trees may take half the time, so there is always an answer by name.
 	half := ctx
@@ -984,6 +1070,9 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			stands[target] = true
 		}
 	}
+	isFolder := func(dir string) bool {
+		return slices.ContainsFunc(folders[path.Base(dir)], func(f string) bool { return path.Dir(f) == dir })
+	}
 	named := func(user, text string) map[string]bool {
 		targets := map[string]bool{}
 		link := func(target string) {
@@ -996,7 +1085,11 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			plain := strings.TrimPrefix(path.Clean("/"+strings.TrimPrefix(token, "@/")), "/")
 			spots := []string{plain}
 			if strings.HasPrefix(token, ".") {
-				spots = append(spots, path.Join(dir, token))
+				here := path.Join(dir, token)
+				spots = append(spots, here)
+				if isFolder(here) || slices.ContainsFunc(names[path.Base(here)], func(f string) bool { return f == here || bare(f) == here }) {
+					spots = spots[1:] // it says which one
+				}
 			}
 			for _, spot := range spots {
 				last := path.Base(spot)
@@ -1007,7 +1100,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 						link(f)
 					}
 				}
-				if strings.Contains(token, "/") {
+				if strings.Contains(token, "/") && !ownFolders.MatchString(user) {
 					for _, f := range folders[last] {
 						if in := path.Dir(f); ends(spot, in) && (endingOf(f) == ext || in == spot) && in != dir {
 							link(f)
@@ -1019,10 +1112,12 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		for _, line := range strings.Split(text, "\n") {
 			if importLine.MatchString(line) {
 				for _, word := range wordMark.FindAllString(line, -1) {
-					for _, f := range names[word] {
-						if endingOf(f) == ext {
-							link(f)
-						}
+					same := slices.DeleteFunc(slices.Clone(names[word]), func(f string) bool { return endingOf(f) != ext })
+					if len(same) == 0 {
+						continue
+					}
+					for _, f := range pointedAt(user, line, word, same, isFolder) {
+						link(f)
 					}
 				}
 			}
@@ -1039,7 +1134,10 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			}
 			if in := owners[dir+"\x00"+ext+"\x00"+word]; !slices.Contains(in, user) {
 				for _, f := range in {
-					link(f)
+					// A name brought from elsewhere is another thing.
+					if o == nil || len(o.Brought[word]) == 0 || slices.ContainsFunc(o.Brought[word], func(from string) bool { return comesFrom(p.Root, from, f) > 0 }) {
+						link(f)
+					}
 				}
 			}
 		}
@@ -1123,6 +1221,9 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		for step := 0; len(next) > 0; step++ {
 			var found []string
 			for _, f := range next {
+				if base := path.Base(f); step > 0 && (base == "__init__.py" || base == "mod.rs") {
+					continue // it only passes names on, and who uses those is found by name
+				}
 				for user := range users[f] {
 					if !seen[user] && !skip(user) {
 						seen[user] = true
@@ -1180,20 +1281,46 @@ func endingOf(name string) string {
 		return ".m"
 	case ".pm":
 		return ".pl"
+	case ".exs":
+		return ".ex"
 	default:
 		return ext
 	}
 }
 
+// typeKind is a declaration other files name by itself, also when it stands in
+// a module.
+var typeKind = regexp.MustCompile(`^(?:class|module|type|struct|trait|interface|protocol|enum|namespace)$`)
+
 // declaredBy is, for each kind of file and name, the files that declare it at
-// their top.
+// their top. A type in a module, as Ruby writes them, counts as well.
 func declaredBy(read map[string]*outline) map[string][]string {
 	by := map[string][]string{}
 	for name, o := range read {
+		around := map[string]declaration{}
 		for _, d := range o.Declares {
-			key := endingOf(name) + "\x00" + d.Name
-			if d.In == "" && !slices.Contains(by[key], name) {
+			if _, there := around[d.Name]; !there {
+				around[d.Name] = d
+			}
+		}
+		add := func(word string) {
+			key := endingOf(name) + "\x00" + word
+			if !slices.Contains(by[key], name) {
 				by[key] = append(by[key], name)
+			}
+		}
+		for _, d := range o.Declares {
+			open := d.In == "" || typeKind.MatchString(d.Kind)
+			for in, steps := d.In, 0; open && in != ""; in, steps = around[in].In, steps+1 {
+				open = steps < 20 && (around[in].Kind == "module" || around[in].Kind == "namespace")
+			}
+			// In C a static thing is its own file's.
+			if !open || cSource.MatchString(name) && strings.HasPrefix(d.Text, "static ") {
+				continue
+			}
+			add(d.Name)
+			if last := strings.LastIndexByte(d.Name, '.'); last > 0 {
+				add(d.Name[last+1:]) // Shop.Pricing, brought in, is Pricing
 			}
 		}
 	}
@@ -1363,7 +1490,11 @@ func (p *Project) projectMap(ctx context.Context, raw json.RawMessage) (agent.To
 		}
 	}
 	if len(out) == 0 && len(asked) == 0 {
-		return agent.ToolResult{Content: "No declaration found. search_files finds any words."}, nil
+		said := "No declaration found. search_files finds any words."
+		if _, links := p.unreadFiles(files); links > 0 {
+			said += "\n" + linksOut(links)
+		}
+		return agent.ToolResult{Content: said}, nil
 	}
 	if !whole {
 		out = append(out, "[Size budget reached. Narrow the filter for more results.]")
@@ -1396,8 +1527,12 @@ func (p *Project) projectMap(ctx context.Context, raw json.RawMessage) (agent.To
 		slices.Sort(asked)
 		out = append(out, "Who uses it, and what it uses, is said for one file. These have this name: "+fewOf(asked))
 	}
-	if large := p.unreadFiles(files); len(large) > 0 {
+	large, links := p.unreadFiles(files)
+	if len(large) > 0 {
 		out = append(out, "Too large to read, so what they declare and use is not known: "+fewOf(large))
+	}
+	if links > 0 {
+		out = append(out, linksOut(links))
 	}
 	return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
 }
@@ -1415,22 +1550,38 @@ func listed(head string, lines []string) string {
 	return head + ":\n- " + strings.Join(lines, "\n- ") + more
 }
 
+// leadsOut reports a link that could not be followed inside the project.
+func leadsOut(root *os.Root, name string, err error) bool {
+	if err == nil || notCode(name) {
+		return false
+	}
+	info, err := root.Lstat(name)
+	return err == nil && info.Mode()&os.ModeSymlink != 0
+}
+
+func linksOut(count int) string {
+	return fmt.Sprintf("%d file(s) are links that lead out of the project, so they were not read.", count)
+}
+
 // unreadFiles are the texts too large to read whole.
-func (p *Project) unreadFiles(files []string) (large []string) {
+func (p *Project) unreadFiles(files []string) (large []string, out int) {
 	root, err := os.OpenRoot(p.Root)
 	if err != nil {
-		return nil
+		return nil, 0
 	}
 	defer root.Close()
 	for _, name := range files {
 		if notCode(name) || isSecret(name) || p.linksToPrivate(name) {
 			continue
 		}
-		if info, err := root.Stat(name); err == nil && info.Mode().IsRegular() && info.Size() > maxFileBytes() && textFile(root, name) {
+		info, err := root.Stat(name)
+		if leadsOut(root, name, err) {
+			out++
+		} else if err == nil && info.Mode().IsRegular() && info.Size() > maxFileBytes() && textFile(root, name) {
 			large = append(large, name)
 		}
 	}
-	return large
+	return large, out
 }
 
 // textFile reads the start of a file too large to read whole.

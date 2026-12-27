@@ -762,6 +762,64 @@ func TestRealUsersInEachLanguage(t *testing.T) {
 		"go's own word": {decl: "gp/util.go", declText: "package gp\n\nfunc print(s string) {}\n", real: map[string]string{
 			"gp/useprint.go": "package gp\n\nfunc go1() { print(\"hi\") }\n",
 		}},
+		"ruby module": {decl: "lib/shop/price_rules.rb", declText: "module Shop\n  module PriceRules\n    def self.tally(x)\n      x\n    end\n  end\n\n  class TaxTable\n  end\nend\n", real: map[string]string{
+			"lib/shop.rb":            "require 'shop/price_rules'\n",
+			"lib/shop/cart.rb":       "module Shop\n  class Cart\n    def go\n      PriceRules.tally(1)\n    end\n  end\nend\n",
+			"lib/shop/cli/run.rb":    "Shop::PriceRules.tally(2)\n",
+			"spec/tax_table_spec.rb": "table = Shop::TaxTable.new\n",
+		}, fake: map[string]string{
+			"lib/shop/plain.rb": "module Shop\n  class Plain\n    def tally(x)\n      x\n    end\n  end\nend\n",
+		}},
+		"elixir module": {decl: "lib/shop/pricing.ex", declText: "defmodule Shop.Pricing do\n  def tally_tithe(x), do: x\nend\n", real: map[string]string{
+			"lib/shop/full.ex":  "defmodule Shop.Full do\n  def go, do: Shop.Pricing.tally_tithe(1)\nend\n",
+			"lib/shop/short.ex": "defmodule Shop.Short do\n  alias Shop.Pricing\n  def go, do: Pricing.tally_tithe(1)\nend\n",
+			"lib/shop/group.ex": "defmodule Shop.Group do\n  alias Shop.{Pricing, Other}\nend\n",
+			"test/run.exs":      "IO.puts(Shop.Pricing.tally_tithe(2))\n",
+		}, fake: map[string]string{
+			"lib/shop/other.ex": "defmodule Shop.Other do\n  def go(pricing), do: pricing\nend\n",
+		}},
+		"python same names": {decl: "shop/models.py", declText: "class Order:\n    pass\n", real: map[string]string{
+			"shop/views.py":      "from .models import Order\n",
+			"shop/admin.py":      "from . import models\n",
+			"shop/tests/test.py": "from ..models import Order\n",
+			"blog/orders.py":     "from shop.models import Order\n",
+			"main.py":            "import shop.models\n",
+		}, fake: map[string]string{
+			"blog/models.py":  "class Post:\n    pass\n",
+			"blog/views.py":   "from .models import Post\n",
+			"users/models.py": "class User:\n    pass\n",
+			"users/views.py":  "from users.models import User\n",
+		}},
+		"ts same names": {decl: "src/shop/types.ts", declText: "export type Order = { n: number }\n", real: map[string]string{
+			"src/shop/view.ts":  "import type { Order } from './types'\n",
+			"src/shop/js.ts":    "import type { Order } from './types.js'\n",
+			"src/blog/order.ts": "import type { Order } from '../shop/types'\n",
+		}, fake: map[string]string{
+			"src/blog/types.ts": "export type Post = { n: number }\n",
+			"src/blog/view.ts":  "import type { Post } from './types'\n",
+		}},
+		"rust paths": {decl: "src/core/ledger.rs", declText: "pub fn tally_books() -> i32 { 1 }\n", real: map[string]string{
+			"src/core/mod.rs": "mod ledger;\npub use ledger::*;\n",
+			"src/third.rs":    "pub fn go() -> i32 { crate::core::tally_books() }\n",
+		}, fake: map[string]string{
+			"src/other/mod.rs":    "mod ledger;\n",
+			"src/other/ledger.rs": "pub fn other_books() -> i32 { 2 }\n",
+		}},
+		"rust outside name": {decl: "src/wire.rs", declText: "pub trait Serialize { fn go(&self); }\n", real: map[string]string{
+			"src/own.rs": "use crate::wire::Serialize;\n",
+		}, fake: map[string]string{
+			"src/model.rs": "use serde::Serialize;\npub fn go<T: Serialize>(x: T) {}\n",
+		}},
+		"c static": {decl: "c/log.c", declText: "static int printf(const char *f) { return 1; }\nint log_all(void) { return printf(\"a\"); }\n", real: map[string]string{
+			"app/uses.c": "int main(void) { return log_all(); }\n",
+		}, fake: map[string]string{
+			"app/plain.c": "#include <stdio.h>\nint other(void) { return printf(\"b\"); }\n",
+		}},
+		"a folder by its name": {decl: "lib/tool.js", declText: "module.exports = 1\n", real: map[string]string{
+			"bin/run.js": "require('../lib/tool')\n",
+		}, fake: map[string]string{
+			"package.json": "{\"directories\": {\"lib\": \"./lib\"}}\n",
+		}},
 		"python word": {decl: "pw/helpers.py", declText: "def open(path):\n    return path\n\ndef unpack(x):\n    return x\n", real: map[string]string{
 			"pw/brings.py": "from helpers import open\nx = open('a')\n",
 			"pw/other.py":  "x = unpack(1)\n",
@@ -852,5 +910,37 @@ func TestAFilesAddressIsWhole(t *testing.T) {
 		if got := fileURI(path); got != want {
 			t.Errorf("%s, want %s", got, want)
 		}
+	}
+}
+
+// A file that only passes names on does not make the whole project a user, and
+// a link out of the project is said, never followed.
+func TestWhatIsFurtherAndWhatLeadsOut(t *testing.T) {
+	p := standInProject(t, "", map[string]string{
+		"pkg/utils/__init__.py": "from .union import UnionFind\n",
+		"pkg/utils/union.py":    "class UnionFind:\n    pass\n",
+		"pkg/mst.py":            "from pkg.utils import UnionFind\n",
+		"pkg/run.py":            "from pkg.mst import go\n",
+		"pkg/apart.py":          "from pkg.utils import other\n",
+	})
+	all := func(string) bool { return false }
+	got, err := p.UsedBy(context.Background(), []string{"pkg/utils/union.py"}, all)
+	if err != nil || !slices.Contains(got.Further, "pkg/run.py") || slices.Contains(got.Further, "pkg/apart.py") {
+		t.Errorf("%v further %v", err, got.Further)
+	}
+	outside := filepath.Join(t.TempDir(), "away.py")
+	if err := os.WriteFile(outside, []byte("hidden_name = 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(p.Root, "pkg", "away.py")); err != nil {
+		t.Skip("no links here: ", err)
+	}
+	got, err = p.UsedBy(context.Background(), []string{"pkg/utils/union.py"}, all)
+	if err != nil || !slices.Contains(got.Gaps, linksOut(1)) {
+		t.Errorf("%v gaps %v", err, got.Gaps)
+	}
+	said, err := p.projectMap(context.Background(), []byte(`{"filter":"hidden_name"}`))
+	if err != nil || !strings.Contains(said.Content, linksOut(1)) || strings.Contains(said.Content, "hidden_name = 1") {
+		t.Errorf("%v %s", err, said.Content)
 	}
 }
