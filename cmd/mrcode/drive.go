@@ -922,13 +922,27 @@ func (m *model) assessCheck(ctx context.Context, plan spec.Spec, task spec.Task,
 	return nil
 }
 
+// ruleStops holds a command the plan names to the owner's own rules: never is
+// never, and one their rules are not sure about asks them.
+func (m *model) ruleStops(ctx context.Context, detail string) (bool, error) {
+	rule, found := m.checkRule("run command", detail)
+	if !found || rule == "allow" {
+		return false, nil
+	}
+	if rule != "ask" || m.project.ApproveCommand == nil {
+		return true, nil
+	}
+	ok, err := m.project.ApproveCommand(ctx, "run command", detail)
+	return !ok, err
+}
+
 // checkTask runs a task's exact check the way a proof is earned: on stable
 // files, with nothing outside a task left changed, and leaves its receipt.
 // The owner approved the check with the plan; their deny rules still apply.
 func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by string) (bool, string, error) {
 	detail := fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, t.Check)
-	if rule, found := m.checkRule("run command", detail); found && rule != "allow" {
-		return false, "The owner's rules stop this check from running (" + rule + "). Ask the owner.", nil
+	if stopped, err := m.ruleStops(ctx, detail); err != nil || stopped {
+		return false, "The owner's rules stop this check from running. Ask the owner.", err
 	}
 	if err := m.dataHeld(ctx, plan, false); err != nil {
 		return false, "", err

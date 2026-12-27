@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,7 +42,7 @@ func (m *model) releaseCopy(ctx context.Context, command string) (dir string, do
 	if dir, done, err = m.project.Copy(ctx); err != nil {
 		return "", nil, nil, err
 	}
-	allowed, _ := os.ReadFile(filepath.Join(m.stateDir, "keys-in-builds"))
+	allowed, _ := os.ReadFile(filepath.Join(m.stateDir, "keys-in-builds-"+m.madeFrom(ctx, command)))
 	if !slices.Contains(strings.Split(string(allowed), "\n"), command) {
 		standIns = m.project.StandIns(dir)
 	}
@@ -91,8 +94,11 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	}
 	if !ran && len(standIns) > 0 {
 		asked := slices.Equal(m.buildKeysTold, []string{b.ShipsBy}) && !m.headless
-		if m.buildKeysNo != b.ShipsBy && len(m.letStay(ctx, []string{b.ShipsBy}, "keys-in-builds", buildKeysAction, "Built a few times in a copy, to look for private things in it. Your keys are used for real: it can change things or spend money in your accounts.\nCommand: ", &m.buildKeysTold)) == 0 {
+		if m.buildKeysNo != b.ShipsBy && len(m.letStay(ctx, []string{b.ShipsBy}, "keys-in-builds-"+m.madeFrom(ctx, b.ShipsBy), buildKeysAction, "Built a few times in a copy, to look for private things in it. Your keys are used for real: it can change things or spend money in your accounts. Your yes holds until this command or its scripts change.\nCommand: ", &m.buildKeysTold)) == 0 {
 			return m.privateShipped(ctx, plan)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err // Stopped before an answer: that is no "no".
 		}
 		if asked {
 			m.buildKeysNo = b.ShipsBy
@@ -302,7 +308,7 @@ func (m *model) sayWhatStaysOut(ctx context.Context, b spec.Blueprint, leaks, sp
 }
 
 // sendsOut is a command that hands the release to the world.
-var sendsOut = regexp.MustCompile(`(?i)\b(npm|pnpm|yarn|bun|cargo|twine|gem|vsce|wrangler|vercel|netlify|firebase|fly|gh|docker|aws|gcloud|az|eas|rsync|scp|semantic-release|goreleaser|poetry)\b[^\n&|;]*\b(publish|deploy|push|upload|submit|sync|release create)\b|\b(rsync|scp|semantic-release)\b`)
+var sendsOut = regexp.MustCompile(`(?i)\b(npm|pnpm|yarn|bun|cargo|twine|gem|vsce|wrangler|vercel|netlify|firebase|fly|gh|docker|aws|gcloud|az|eas|rsync|scp|semantic-release|goreleaser|poetry)\b[^\n&|;]*[\s"'](publish|deploy|push|upload|submit|sync|release create)\b|\b(rsync|scp|semantic-release)\b`)
 
 // scriptText is a command with the text of the package scripts it runs.
 func (m *model) scriptText(command string) string {
@@ -324,6 +330,11 @@ func (m *model) shipsFault(body string, plan spec.Spec) error {
 	b := spec.ReadBlueprint(body)
 	if b.ShipsUnread != "" {
 		return fmt.Errorf("the Ships line names `%s` without saying it makes what ships: write '- Ships: <folder>, made by `<command>`', and only the paths and that command on the line", b.ShipsUnread)
+	}
+	for _, command := range []string{b.ShipsBy, b.UsedBy} {
+		if rule, found := m.checkRule("run command", "Working directory: "+m.root+"\nCommand: "+command); command != "" && found && rule == "deny" {
+			return fmt.Errorf("the owner's rules never allow `%s`, which the Ships line names", command)
+		}
 	}
 	if runs := m.scriptText(b.ShipsBy); isIrreversible("run command", "Command: "+runs) || sendsOut.MatchString(runs) {
 		return fmt.Errorf("'made by' names `%s`, which does more than build: Mr. Code runs it in a copy to look inside, so name the command that only builds what ships", b.ShipsBy)
@@ -351,7 +362,27 @@ func (m *model) shipsFault(body string, plan spec.Spec) error {
 	return nil
 }
 
+// madeFrom names a build by its command and the scripts it runs.
+func (m *model) madeFrom(ctx context.Context, command string) string {
+	sum := sha256.New()
+	made, _ := os.ReadFile(filepath.Join(m.root, "Makefile"))
+	runs := m.scriptText(command) + "\n" + string(made)
+	_, _ = io.WriteString(sum, runs)
+	files, _ := m.project.Files(ctx)
+	for _, rel := range files {
+		if strings.Contains(runs, rel) {
+			data, _ := os.ReadFile(filepath.Join(m.root, rel))
+			_, _ = sum.Write(append([]byte("\n"+rel+"\n"), data...))
+		}
+	}
+	return hex.EncodeToString(sum.Sum(nil))[:12]
+}
+
 func (m *model) release(ctx context.Context, dir, command string) (bool, string, error) {
+	// A rule set after the plan was approved holds too.
+	if rule, found := m.checkRule("run command", "Working directory: "+m.root+"\nCommand: "+command); found && rule == "deny" {
+		return false, "The owner's rules never allow this command.", nil
+	}
 	result, err := m.project.RunInCopy(ctx, dir, command)
 	if result.Execution != nil {
 		// It ran: a failing release is an answer, not an error.

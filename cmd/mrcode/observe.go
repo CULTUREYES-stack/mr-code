@@ -97,8 +97,12 @@ func (m *model) observe(ctx context.Context, plan spec.Spec, task spec.Task) (si
 		if command == "" {
 			continue
 		}
-		if rule, found := m.checkRule("run command", fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, command)); found && rule != "allow" {
-			now.Why, now.Unseen = "The owner's rules stop `"+command+"` ("+rule+").", true
+		stopped, err := m.ruleStops(ctx, fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, command))
+		if err != nil {
+			return now, err
+		}
+		if stopped {
+			now.Why, now.Unseen = "The owner's rules stop `"+command+"`.", true
 		}
 	}
 	if now.Why == "" && task.Runs != "" {

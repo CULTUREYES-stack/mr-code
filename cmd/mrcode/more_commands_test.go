@@ -144,7 +144,7 @@ func TestEffortComesWithTheModel(t *testing.T) {
 	// A provider whose list says nothing: the levels its docs name.
 	m.baseURL = "https://api.together.ai/v1"
 	m.effortMenu(openai.Model{ID: "x/silent"})
-	if m.menu == nil || len(m.menu.items) != 5 || !strings.Contains(m.menu.title, "api.together.ai's docs") {
+	if m.menu == nil || len(m.menu.items) != 5 || !strings.Contains(m.menu.title, "the usual levels") {
 		t.Fatalf("a silent provider's levels: %+v", m.menu)
 	}
 }

@@ -736,6 +736,10 @@ func (m *model) handleRules(parts []string) (*model, tea.Cmd) {
 		m.rulesMenu()
 		return m, nil
 	}
+	// "run command" and the like are one name in two words.
+	if len(parts) >= 5 && normalizeTool(parts[2]+" "+parts[3]) != strings.ToLower(parts[2]+" "+parts[3]) || len(parts) >= 5 && slices.Contains([]string{"run command", "edit file", "read folder"}, strings.ToLower(parts[2]+" "+parts[3])) {
+		parts = append([]string{parts[0], parts[1], parts[2] + " " + parts[3]}, parts[4:]...)
+	}
 	if parts[1] == "remove" && len(parts) >= 4 {
 		if m.removeRule(parts[2], strings.Join(parts[3:], " ")) {
 			m.addBlock("notice", "Rule removed", parts[2]+" → removed")

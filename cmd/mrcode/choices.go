@@ -517,10 +517,11 @@ func (m *model) commandChoice(command string) {
 	set := func(action string) func(m *model) tea.Cmd {
 		return func(m *model) tea.Cmd {
 			var err error
-			if action == "" {
-				m.removeRule("run command", command)
-			} else {
-				m.removeRule("run command", command)
+			m.sessionRules = slices.DeleteFunc(slices.Clone(m.sessionRules), func(r approvalRule) bool {
+				return normalizeTool(r.Tool) == "run command" && r.Pattern == command
+			})
+			m.removeRule("run command", command)
+			if action != "" {
 				err = m.addRule("run command", command, action, true)
 			}
 			if err != nil {
@@ -537,12 +538,19 @@ func (m *model) commandChoice(command string) {
 			current = rule.Action
 		}
 	}
+	session := current == "" && slices.ContainsFunc(m.sessionRules, func(r approvalRule) bool {
+		return normalizeTool(r.Tool) == "run command" && r.Pattern == command
+	})
+	ask := "you answer allow once, allow for the session, or no"
+	if session {
+		ask = "now it runs without asking until Mr. Code closes; this takes that back"
+	}
 	always := "runs without asking, in every project"
 	if isIrreversible("run command", "Command: "+command) {
 		always += " · ⚠ it cannot be undone"
 	}
 	menu := m.openMenu(command, []menuItem{
-		{label: "Ask each time", detail: "you answer allow once, allow for the session, or no", current: current == "", pick: set("")},
+		{label: "Ask each time", detail: ask, current: current == "" && !session, pick: set("")},
 		{label: "Always allow", detail: always, current: current == "allow", pick: set("allow")},
 		{label: "Never allow", detail: "refused without asking", current: current == "deny", pick: set("deny")},
 	})
@@ -569,7 +577,7 @@ func (m *model) modeAllows(action, detail string) bool {
 		// Past the project's box, the first yes is always the owner's own.
 		return false
 	}
-	if action == straightAction || action == tools.ReadChatsAction || action == otherChatsAction || action == scopeAction || action == generalRuleAction {
+	if action == straightAction || action == tools.ReadChatsAction || action == otherChatsAction || action == scopeAction || action == generalRuleAction || action == "Assign model" || normalizeTool(action) == "install plugin" {
 		return false
 	}
 	if isIrreversible(action, detail) || normalizeTool(action) == "mcp" || normalizeTool(action) == useSite || action == plannedFileAction || strings.Contains(detail, "\n"+tools.BackgroundLine) || usesKey(detail) {

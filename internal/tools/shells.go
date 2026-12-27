@@ -365,6 +365,23 @@ func (p *Project) shellOutput(ctx context.Context, b json.RawMessage) (agent.Too
 // runsLines are programs that run each line typed to them.
 var runsLines = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true, "pwsh": true, "powershell": true, "cmd": true, "ssh": true, "docker": true, "su": true, "sudo": true}
 
+// codeLines are programs that run what is typed when no file is given to
+// them; the ones marked true do so always.
+var codeLines = map[string]bool{"python": false, "python3": false, "node": false, "irb": true, "ruby": false, "php": false, "lua": false, "perl": false, "deno": false, "bun": false, "ghci": true, "iex": true, "R": true, "psql": true, "mysql": true, "sqlite3": true, "mongosh": true, "redis-cli": true}
+
+// readsCode reports a program waiting for code or queries to run.
+func readsCode(words []string) bool {
+	for i, word := range words {
+		always, known := codeLines[filepath.Base(word)]
+		if !known {
+			continue
+		}
+		rest := words[i+1:]
+		return always || slices.Contains(rest, "-i") || !slices.ContainsFunc(rest, func(w string) bool { return !strings.HasPrefix(w, "-") })
+	}
+	return false
+}
+
 // typedRefusal holds a line the model types into a shell to the same rules as
 // a command: never allowed is refused, and one that a shell would run asks as
 // a command does. An answer to a program's question goes in as it is.
@@ -384,7 +401,7 @@ func (p *Project) typedRefusal(ctx context.Context, id int, text string) (string
 	}
 	v, ok := p.Shell(id)
 	words := strings.Fields(v.Command)
-	if !ok || !slices.ContainsFunc(words, func(w string) bool { return runsLines[filepath.Base(w)] }) || p.ApproveCommand == nil {
+	if !ok || !slices.ContainsFunc(words, func(w string) bool { return runsLines[filepath.Base(w)] }) && !readsCode(words) || p.ApproveCommand == nil {
 		return "", nil
 	}
 	if p.BeforeHook != nil {

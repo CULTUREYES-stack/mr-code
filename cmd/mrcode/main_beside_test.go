@@ -226,7 +226,7 @@ func TestMainsEndlessCommandHoldsNothing(t *testing.T) {
 		}
 		if strings.Contains(said, "1/2 built") {
 			// The task changed: what Main started before is still known.
-			once.Do(func() { known = strings.Contains(said, "lane--Command"); close(seen) })
+			once.Do(func() { known = strings.Contains(said, "lane-Command"); close(seen) })
 		}
 		return provider.Event{TextDelta: "They are being built."}
 	}, func(n int, said string) provider.Event {

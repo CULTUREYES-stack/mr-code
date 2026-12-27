@@ -55,10 +55,13 @@ func previewChange(ctx context.Context, before, after fileVersion) string {
 	err = git.Run()
 	var exit *exec.ExitError
 	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
-		return ""
+		return "(The changed lines cannot be shown here: git did not answer.)"
 	}
 	// git's header names the two temporary copies, which tell nothing.
 	if _, lines, ok := strings.Cut(output.String(), "\n@@ "); ok {
+		if output.truncated {
+			lines += "\n(The change is longer than this view shows.)"
+		}
 		return "@@ " + lines
 	}
 	return output.String()

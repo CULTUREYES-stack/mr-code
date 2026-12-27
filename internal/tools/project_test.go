@@ -294,3 +294,46 @@ func TestWebFetchFollowsTheSiteAndReadsText(t *testing.T) {
 		}
 	}
 }
+
+// Several parts of files come in one answer, and a search can show what is
+// around a match, so one reply does what took many.
+func TestSeveralPartsInOneAnswer(t *testing.T) {
+	root := t.TempDir()
+	p, err := NewProject(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&text, "line%02d\n", i)
+	}
+	_ = os.WriteFile(filepath.Join(root, "a.txt"), []byte(text.String()), 0600)
+	_ = os.WriteFile(filepath.Join(root, "b.txt"), []byte("only\n"), 0600)
+	got, err := p.batchReadTool().Call(context.Background(), []byte(`{"paths":["a.txt:3-4","a.txt:30-31","b.txt"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"line03", "line04", "line30", "line31", "only"} {
+		if !strings.Contains(got.Content, want) {
+			t.Errorf("%s is missing", want)
+		}
+	}
+	if strings.Contains(got.Content, "line05") || strings.Contains(got.Content, "line32") {
+		t.Error("more than the parts asked for")
+	}
+	found, err := p.search(context.Background(), []byte(`{"query":"line1[05]","pattern":true,"around":3}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for i := 7; i <= 18; i++ {
+		mark := "-"
+		if i == 10 || i == 15 {
+			mark = ":"
+		}
+		want = append(want, fmt.Sprintf("a.txt%s%d%sline%02d", mark, i, mark, i))
+	}
+	if found.Content != strings.Join(want, "\n") {
+		t.Errorf("around a match:\n%s", found.Content)
+	}
+}

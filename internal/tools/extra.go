@@ -1176,11 +1176,33 @@ func (p *Project) askOwnerTool() agent.Tool {
 	}
 }
 
+var filePart = regexp.MustCompile(`^(.+):(\d+)(?:-(\d+))?$`)
+
+// partOf reads "path:first-last". A file that really has such a name is itself.
+func (p *Project) partOf(path string) pathArgs {
+	part := filePart.FindStringSubmatch(path)
+	if part == nil {
+		return pathArgs{Path: path}
+	}
+	if real, err := p.resolve(path, false); err == nil {
+		if _, err := os.Stat(real); err == nil {
+			return pathArgs{Path: path}
+		}
+	}
+	first, _ := strconv.Atoi(part[2])
+	last, _ := strconv.Atoi(part[3])
+	a := pathArgs{Path: part[1], Offset: max(1, first)}
+	if last >= a.Offset {
+		a.Limit = last - a.Offset + 1
+	}
+	return a
+}
+
 func (p *Project) batchReadTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "batch_read",
-			Description: "Read up to 10 files at once, each as read_file reads it.",
+			Description: "Read up to 10 files, or parts of files, at once. For a part: path:first-last, such as src/app.js:120-260.",
 			Parameters:  obj(map[string]any{"paths": map[string]any{"type": "array", "maxItems": float64(10), "items": strSchema()}}),
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
@@ -1200,7 +1222,7 @@ func (p *Project) batchReadTool() agent.Tool {
 				}
 				// The same reader as read_file: secrets, links, size and the
 				// help for a missing path are handled the same way.
-				raw, _ := json.Marshal(pathArgs{Path: path})
+				raw, _ := json.Marshal(p.partOf(path))
 				file, err := p.read(ctx, raw)
 				if err != nil {
 					fmt.Fprintf(&result, "--- %s ---\nTool error: %v\n", path, err)
@@ -1471,7 +1493,7 @@ func gitRefusal(root, action string, args []string) string {
 	if action == "stash" && len(args) > 0 && args[0] == "show" && slices.ContainsFunc(args[1:], printsContents) {
 		return "git stash show cannot leave protected files out of its patch; use git diff stash@{0}^1 stash@{0} instead"
 	}
-	if action == "submodule" && len(args) > 0 && args[0] == "foreach" {
+	if action == "submodule" && slices.Contains(args, "foreach") {
 		return "git submodule foreach runs a command in every submodule; use run_command for it, which asks the owner and runs in the sandbox"
 	}
 	if !gitReadOnly[action] {

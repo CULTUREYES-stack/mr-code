@@ -284,7 +284,9 @@ func saveDisabledTools(off map[string]bool) {
 func (m *model) withoutDenied(tools []agent.Tool) []agent.Tool {
 	rules := m.loadRules()
 	return slices.DeleteFunc(slices.Clone(tools), func(tool agent.Tool) bool {
-		return slices.ContainsFunc(rules, func(r approvalRule) bool { return r.Action == "deny" && r.Tool == tool.Spec().Name })
+		return slices.ContainsFunc(rules, func(r approvalRule) bool {
+			return r.Action == "deny" && (r.Tool == tool.Spec().Name || normalizeTool(r.Tool) == "mcp" && r.Pattern == m.mcpLabels[tool.Spec().Name] && r.Pattern != "")
+		})
 	})
 }
 

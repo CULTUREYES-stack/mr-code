@@ -883,7 +883,7 @@ func (m *model) removeRule(tool, pattern string, global ...bool) bool {
 	var filtered []approvalRule
 	found := false
 	for _, r := range rules {
-		if r.Tool == tool && r.Pattern == pattern && (len(global) == 0 || r.Global == global[0]) {
+		if normalizeTool(r.Tool) == normalizeTool(tool) && r.Pattern == pattern && (len(global) == 0 || r.Global == global[0]) {
 			found = true
 			continue
 		}
@@ -1082,8 +1082,11 @@ func shellFields(part string) []string {
 	return words
 }
 
+// lengthOfTime is a number or a length of time: 5, 0.5, 30s.
+var lengthOfTime = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?[smhd]?$`)
+
 func isNumberish(word string) bool {
-	return word != "" && strings.Trim(word, "0123456789.smhd") == ""
+	return lengthOfTime.MatchString(word)
 }
 
 func hasDenyRule(rules []approvalRule) bool {

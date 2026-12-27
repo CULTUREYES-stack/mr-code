@@ -392,12 +392,16 @@ const (
 	searchLineBytes = 300
 )
 
+// maxAround is the most lines a search shows on each side of a match.
+const maxAround = 40
+
 func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var a struct {
 		Query   string `json:"query"`
 		Path    string `json:"path"`
 		Pattern any    `json:"pattern"`
 		Files   string `json:"files"`
+		Around  int    `json:"around"`
 	}
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
@@ -457,7 +461,7 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	}
 	looked, closed, unread := 0, 0, 0
 	var out []string
-	size, found, filesWith := 0, 0, 0
+	size, found, filesWith, shown := 0, 0, 0, 0
 	more := false
 	for _, name := range files {
 		if err := ctx.Err(); err != nil {
@@ -488,21 +492,37 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		}
 		looked++
 		hit := false
-		for i, line := range strings.Split(string(data), "\n") {
+		lines := strings.Split(string(data), "\n")
+		near, next := min(max(0, a.Around), maxAround), 0
+		add := func(i int, mark string) {
+			line := lines[i]
+			if len(line) > searchLineBytes {
+				line = ansi.Truncate(line, searchLineBytes, " …")
+			}
+			entry := fmt.Sprintf("%s%s%d%s%s", name, mark, i+1, mark, strings.TrimRight(line, "\r"))
+			out = append(out, entry)
+			size += len(entry) + 1
+			next = i + 1
+		}
+		until := 0 // The lines after a match, as far as this one.
+		for i, line := range lines {
 			if !matches(line) {
+				if i < until {
+					add(i, "-")
+				}
 				continue
 			}
 			found++
 			hit = true
-			if len(out) >= Limits.SearchMatches || size >= Limits.SearchKB<<10 {
+			if shown >= Limits.SearchMatches || size >= Limits.SearchKB<<10 {
 				continue
 			}
-			if len(line) > searchLineBytes {
-				line = ansi.Truncate(line, searchLineBytes, " …")
+			for before := max(next, i-near); before < i; before++ {
+				add(before, "-")
 			}
-			entry := fmt.Sprintf("%s:%d:%s", name, i+1, strings.TrimRight(line, "\r"))
-			out = append(out, entry)
-			size += len(entry) + 1
+			add(i, ":")
+			shown++
+			until = i + 1 + near
 		}
 		if hit {
 			filesWith++
@@ -513,7 +533,7 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		// nothing, which reads as if the words were not there.
 		// One that matches an empty line would answer with every line.
 		if re, err := readExpression(other); err == nil && !re.MatchString("") {
-			again, _ := json.Marshal(map[string]any{"query": other, "path": under, "pattern": true, "files": a.Files})
+			again, _ := json.Marshal(map[string]any{"query": other, "path": under, "pattern": true, "files": a.Files, "around": a.Around})
 			if result, err := p.search(ctx, again); err == nil && !strings.HasPrefix(result.Content, "No matches for ") {
 				result.Content = "[The exact words are nowhere. These lines match them read as the expression " + other + "]\n" + result.Content
 				return result, nil
@@ -535,9 +555,9 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	}
 	content := strings.Join(out, "\n")
 	if more {
-		content += fmt.Sprintf("\n[More than %d matches; %d shown. Narrow the query, or give a folder in path.]", found, len(out))
-	} else if found > len(out) {
-		content += fmt.Sprintf("\n[%d matches in %d files; %d shown. Narrow the query, or give a folder in path.]", found, filesWith, len(out))
+		content += fmt.Sprintf("\n[More than %d matches; %d shown. Narrow the query, or give a folder in path.]", found, shown)
+	} else if found > shown {
+		content += fmt.Sprintf("\n[%d matches in %d files; %d shown. Narrow the query, or give a folder in path.]", found, filesWith, shown)
 	}
 	return agent.ToolResult{Content: content + note}, nil
 }

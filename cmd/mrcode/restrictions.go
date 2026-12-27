@@ -43,7 +43,14 @@ func sends(command string) bool {
 var restrictions = []restriction{
 	{name: "Deleting or overwriting", about: "rm, git reset --hard, a moved-over file and the like", covers: func(_ *model, action, detail string) bool {
 		command := commandOf(action, detail)
-		return command != "" && !sends(command) && isIrreversible("run command", "Command: "+command)
+		if command == "" || !sends(command) {
+			return command != "" && isIrreversible("run command", "Command: "+command)
+		}
+		// Beside a push, each of its other steps is judged by itself.
+		parts, _ := scanCommand(command)
+		return slices.ContainsFunc(parts, func(part string) bool {
+			return !sends(part) && isIrreversible("run command", "Command: "+part)
+		})
 	}},
 	{name: "Pushing, publishing, deploying", about: "what leaves this computer: git push, npm publish, a deploy", covers: func(m *model, action, detail string) bool {
 		command := commandOf(action, detail)
