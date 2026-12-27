@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -18,6 +19,11 @@ func (m *model) startHook() tea.Cmd {
 		_, said := m.runHook("start", "open project", m.root, "")
 		return startSaidMsg{strings.TrimSpace(said)}
 	}
+}
+
+// summaryHook runs when the conversation was summarized.
+func (m *model) summaryHook(covered int) {
+	m.runHook("summary", "summarize conversation", strconv.Itoa(covered)+" earlier messages became one summary", "")
 }
 
 // messageHook runs before an owner's message is sent. It stops the message

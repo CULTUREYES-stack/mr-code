@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -231,5 +233,111 @@ func TestAContainerGetsTheCopy(t *testing.T) {
 		t.Errorf("docker was told %s", log)
 	} else if packages := filepath.Join(root, "node_modules"); runtime.GOOS != "windows" && !strings.Contains(log, packages+":"+packages+":ro") {
 		t.Errorf("the packages are not there: %s", log)
+	}
+}
+
+// Where git is not installed, a task's work can still be taken away: changed
+// files get their old content, and files that are new go.
+func TestFilesAreKeptWithoutGit(t *testing.T) {
+	p, _, read := keepProject(t, map[string]string{"src/a.txt": "one", "gone.txt": "here", ".env": "KEY=x"})
+	t.Setenv("PATH", t.TempDir())
+	kept := p.KeepFiles(context.Background())
+	for name, text := range map[string]string{"src/a.txt": "two", "new.txt": "new"} {
+		if err := os.WriteFile(filepath.Join(p.Root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(p.Root, "gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.PutBack(context.Background(), p.Root, kept, []string{"src/a.txt", "gone.txt", "new.txt"}); err != nil {
+		t.Fatal(kept, err)
+	}
+	if read("src/a.txt") != "one" || read("gone.txt") != "here" || read("new.txt") != "" {
+		t.Fatal(read("src/a.txt"), read("gone.txt"), read("new.txt"))
+	}
+	stored, _ := os.ReadDir(p.plainDir())
+	for _, f := range stored {
+		if data, _ := os.ReadFile(filepath.Join(p.plainDir(), f.Name())); strings.Contains(string(data), "KEY=x") {
+			t.Fatal("a private file was kept")
+		}
+	}
+}
+
+// PutBack never takes a file it could not keep for one that was not there, never
+// writes through a link, and gives a script back as a script.
+func TestPutBackIsHonest(t *testing.T) {
+	p, _, read := keepProject(t, map[string]string{".mrcodeignore": "mine.txt\n", "mine.txt": "private", "run.sh": "#!/bin/sh\n", "a.txt": "one"})
+	at := func(name string) string { return filepath.Join(p.Root, name) }
+	if err := os.Chmod(at("run.sh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kept := p.KeepFiles(context.Background())
+	if err := p.PutBack(context.Background(), p.Root, kept, []string{"mine.txt"}); err == nil || read("mine.txt") != "private" {
+		t.Fatalf("a file never kept: %v, %q", err, read("mine.txt"))
+	}
+	for _, name := range []string{"run.sh", "a.txt"} {
+		if err := os.Remove(at(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := filepath.Join(t.TempDir(), "real.txt")
+	if err := os.WriteFile(outside, []byte("real"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, at("a.txt")); err != nil {
+		t.Skip("no links here: " + err.Error())
+	}
+	if err := p.PutBack(context.Background(), p.Root, kept, []string{"run.sh", "a.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(outside); string(data) != "real" || read("a.txt") != "one" {
+		t.Errorf("written through a link: outside %q, a.txt %q", data, read("a.txt"))
+	}
+	if info, err := os.Stat(at("run.sh")); err != nil || runtime.GOOS != "windows" && info.Mode().Perm()&0o100 == 0 {
+		t.Errorf("the script does not run any more: %v", err)
+	}
+}
+
+// A new file with a key that undo could not bring back stays, and is named.
+func TestAKeyFileUndoCannotHoldStays(t *testing.T) {
+	key := "sk_test_Fake" + "FakeFakeFake1234"
+	p, run, read := keepProject(t, map[string]string{".mrcodeignore": "mine.txt\n", ".env": "STRIPE_KEY=" + key + "\n"})
+	p.secrets.learnEnv(p.Root)
+	out := run(byShell("k=sk_test_Fake; k=${k}FakeFakeFake1234; echo $k > mine.txt; echo $k > other.txt",
+		"$k = 'sk_test_Fake' + 'FakeFakeFake1234'; $k > mine.txt; $k > other.txt"))
+	if data, err := os.ReadFile(filepath.Join(p.Root, "mine.txt")); err != nil || len(data) == 0 {
+		t.Errorf("a file undo cannot hold was deleted:\n%s", out)
+	}
+	if read("other.txt") != "" {
+		t.Errorf("a key was left in a file:\n%s", out)
+	}
+	if !strings.Contains(out, "left a key where it does not belong: mine.txt") {
+		t.Errorf("the file that stays is not named:\n%s", out)
+	}
+}
+
+// A trial runs again with the network it had: closed.
+func TestATrialKeepsTheNetworkShut(t *testing.T) {
+	if sandboxHere("") == SandboxNone || runtime.GOOS == "windows" {
+		t.Skip("no sandbox here")
+	}
+	app := httptest.NewServer(http.NotFoundHandler())
+	defer app.Close()
+	p, _, _ := keepProject(t, map[string]string{"a.txt": "a"})
+	for _, closed := range []bool{false, true} {
+		ctx := context.Background()
+		if closed {
+			ctx = NetworkClosed(ctx)
+		}
+		dir, done, err := p.Copy(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, _ := p.RunInCopy(ctx, dir, "curl -s -m 5 "+app.URL)
+		done()
+		if reached := result.Execution != nil && result.Execution.Status == "passed"; reached == closed {
+			t.Errorf("closed=%v: reached=%v\n%s", closed, reached, result.Content)
+		}
 	}
 }

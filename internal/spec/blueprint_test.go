@@ -11,10 +11,11 @@ Status: draft for the owner.
 
 ## Requirements
 - **R1** A note can be found by a word in it.
-  - WHEN the owner runs "note search milk" THEN every note containing milk is listed.
-  - WHEN no note matches THEN it says "no notes found" and exits 0.
+  - **C1** WHEN the owner runs "note search milk" THEN every note containing milk is listed.
+    because: note.py:12 only lists. proof: 1
+  - **C2** WHEN no note matches THEN it says "no notes found" and exits 0. because: you asked for it proof: task 1
 - **R2.** Search ignores case.
-  1. WHEN the owner searches "MILK" THEN notes with "milk" are listed.
+  1. **C3** WHEN the owner searches "MILK" THEN notes with "milk" are listed. because: notes mix both. proof: 1 (tests 2.1)
 
 ## Design
 - Search reads the notes file once and filters lines; no index, the file is small.
@@ -57,12 +58,64 @@ func TestTheFullBlueprintIsRead(t *testing.T) {
 	if err := Complete(fullDraft); err != nil {
 		t.Fatal(err)
 	}
+	all := b.Conditions()
+	if len(all) != 3 || all[0].Because != "note.py:12 only lists." || !strings.HasSuffix(all[0].Text, "is listed.") {
+		t.Fatalf("conditions = %+v", all)
+	}
+	for _, c := range all {
+		if strings.Join(c.Proof, ",") != "1" {
+			t.Fatalf("%s is proved by %q", c.ID, c.Proof)
+		}
+	}
+}
+
+func TestAConditionIsReadInEitherOrder(t *testing.T) {
+	for _, line := range []string{
+		"- **C1** WHEN a THEN b because: 3 users asked proof: 1, 2.1 (seen in 9)",
+		"1. **C1** WHEN a THEN b proof: tasks 1 and 2.1 because: 3 users asked",
+	} {
+		c, ok := ReadCondition(line)
+		if !ok || c.Text != "WHEN a THEN b" || c.Because != "3 users asked" || strings.Join(c.Proof, ",") != "1,2.1" {
+			t.Fatalf("%q read as %+v", line, c)
+		}
+	}
+}
+
+// Every condition has a fact under it and a task that shows it, and a task
+// that builds on another says what it takes from it. All that is missing is
+// said at once.
+func TestEveryConditionHasItsFactAndItsProof(t *testing.T) {
+	more := fullDraft + "- [ ] **2** Dates\n      serves: R1\n      needs: 1\n      touches: note.py\n      scope: dates\n      check: true\n"
+	if err := Complete(more); err == nil || !strings.Contains(err.Error(), "a 'takes:' line on task 2: what it uses from task 1") {
+		t.Fatalf("a join without a name: %v", err)
+	}
+	if err := Complete(strings.Replace(more, "needs: 1\n", "needs: 1\n      takes: the search, one note a line\n", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if got := Parse(strings.Replace(more, "scope: dates\n", "scope: dates that\n      takes the day first\n", 1)).Tasks[1]; got.Takes != "" || !strings.HasSuffix(got.Scope, "takes the day first") {
+		t.Fatalf("a sentence of the scope was read as a field: %+v", got)
+	}
+	broken := strings.NewReplacer(" because: you asked for it proof: task 1", "", "**C3** WHEN", "**C1** WHEN", "proof: 1 (tests 2.1)", "proof: 7").Replace(fullDraft)
+	err := Complete(broken)
+	for _, want := range []string{"'because:' and the fact it rests on in C2", "'proof:' and the task whose check shows it in C2", "a number of its own for the second C1", "task 7, which C1 names"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("want %q, got %v", want, err)
+		}
+	}
+	// What must be true is the same, so its proof still counts.
+	bare := strings.NewReplacer("**C1** ", "", "**C2** ", "", "**C3** ", "", "\n    because: note.py:12 only lists. proof: 1", "", " because: you asked for it proof: task 1", "", " because: notes mix both. proof: 1 (tests 2.1)", "").Replace(fullDraft)
+	if was, now := Parse(bare).Tasks[0].Obligation, Parse(fullDraft).Tasks[0].Obligation; was != now {
+		t.Fatalf("numbering the conditions opened finished work again:\n%s\n%s", was, now)
+	}
+	if was, now := Parse(strings.Replace(fullDraft, "exits 0", "exits 1", 1)).Tasks[0].Obligation, Parse(fullDraft).Tasks[0].Obligation; was == now {
+		t.Fatal("a changed condition kept its old proof")
+	}
 }
 
 func TestAThinBlueprintIsSentBackWithItsGaps(t *testing.T) {
 	for name, c := range map[string]struct{ text, gap string }{
 		"no requirements": {"# P\n\n- [ ] **1** a\n      serves: R1\n      check: true\n", "a Requirements part"},
-		"no criteria":     {"# P\n\n## Requirements\n- **R1** x\n\n## Design\n- d\n\n## Tasks\n- [ ] **1** a\n      serves: R1\n      check: true\n", "criteria for R1"},
+		"no criteria":     {"# P\n\n## Requirements\n- **R1** x\n\n## Design\n- d\n\n## Tasks\n- [ ] **1** a\n      serves: R1\n      check: true\n", "numbered conditions for R1"},
 		"no design":       {"# P\n\n## Requirements\n- **R1** x\n  - WHEN a THEN b\n\n## Tasks\n- [ ] **1** a\n      serves: R1\n      check: true\n", "a Design part"},
 		"unserved":        {"# P\n\n## Requirements\n- **R1** x\n  - WHEN a THEN b\n- **R2** y\n  - WHEN c THEN d\n\n## Design\n- d\n\n## Tasks\n- [ ] **1** a\n      serves: R1\n      check: true\n", "a task that serves R2"},
 		"serves nothing":  {"# P\n\n## Requirements\n- **R1** x\n  - WHEN a THEN b\n\n## Design\n- d\n\n## Tasks\n- [ ] **1** a\n      check: true\n", "'serves:' line on task 1"},
@@ -76,7 +129,7 @@ func TestAThinBlueprintIsSentBackWithItsGaps(t *testing.T) {
 }
 
 func TestPartHeadingsAreReadInEveryUsualForm(t *testing.T) {
-	text := "# P\n\nPART 1 — REQUIREMENTS\n\n### R1. One\n2. WHEN x THEN y\n\nPART 2 — DESIGN\n\n- d\n\nPART 3 — TASKS\n\n- [ ] **1** a\n      serves: R1\n      check: true\n"
+	text := "# P\n\nPART 1 — REQUIREMENTS\n\n### R1. One\n2. **C1** WHEN x THEN y because: z proof: 1\n\nPART 2 — DESIGN\n\n- d\n\nPART 3 — TASKS\n\n- [ ] **1** a\n      serves: R1\n      check: true\n"
 	if err := Complete(text); err != nil {
 		t.Fatal(err)
 	}

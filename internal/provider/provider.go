@@ -43,6 +43,9 @@ type Message struct {
 	// Note marks Mr. Code's own message to the model (the proof board, the
 	// current task, a correction), sent as a user turn. It is not the owner's.
 	Note bool `json:"note,omitempty"`
+	// Passing marks a note that held for its turn only: the board, a
+	// correction. It stays saved, and later turns do not send it.
+	Passing bool `json:"passing,omitempty"`
 	// Rejected marks a reply Mr. Code turned back. The model sees it; the
 	// owner's transcript does not show it as an answer.
 	Rejected bool `json:"rejected,omitempty"`
@@ -50,6 +53,13 @@ type Message struct {
 	// request starts from the newest summary; the messages before it stay
 	// saved and searchable.
 	Summary bool `json:"summary,omitempty"`
+	// Part names the task the work was on from this note on.
+	Part string `json:"part,omitempty"`
+	// Owner marks a step's result that carries the owner's own words.
+	Owner bool `json:"owner,omitempty"`
+	// About names the tasks this answer is about when it is not the task at
+	// hand, AboutAll when it serves every one: it is there when its task is.
+	About []string `json:"about,omitempty"`
 	// Images are files the owner attached to this message; saved chats keep
 	// the paths, and each request reads the bytes.
 	Images []string `json:"images,omitempty"`
@@ -91,6 +101,8 @@ type Execution struct {
 	// model said it was done ("mrcode"), a re-check next to a task that just
 	// passed ("neighbour"), the final proof ("final"), or the owner ("owner").
 	By string `json:"by,omitempty"`
+	// Said is the end of what a check that did not pass printed.
+	Said string `json:"said,omitempty"`
 }
 
 type ToolCall struct {
@@ -98,6 +110,9 @@ type ToolCall struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
+	// Role and Model say which member of the team made the call; empty for Main.
+	Role  string `json:"-"`
+	Model string `json:"-"`
 }
 
 type ToolSpec struct {
@@ -111,6 +126,9 @@ type Request struct {
 	SessionID string
 	Messages  []Message
 	Tools     []ToolSpec
+	// Effort is how hard this model is asked to think, one of the levels its
+	// provider lists. The owner's own level goes before it; empty sends none.
+	Effort string
 }
 
 // DeepSeekTrailer starts an internal classification suffix occasionally sent as text.
@@ -127,6 +145,10 @@ type Event struct {
 	Replay        *Replay
 	// ServedBy is the company that ran the model, when a router says so.
 	ServedBy string
+	// Model is the model or revision the reply itself names.
+	Model string
+	// StoodIn is the owner's backup that answered in place of the model asked.
+	StoodIn *Backup
 }
 
 type Usage struct {
@@ -158,3 +180,6 @@ type Stream interface {
 type Provider interface {
 	Stream(context.Context, Request) (Stream, error)
 }
+
+// AboutAll marks an answer that serves whatever task is at hand.
+const AboutAll = "*"

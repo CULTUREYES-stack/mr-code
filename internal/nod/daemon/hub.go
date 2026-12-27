@@ -12,10 +12,8 @@ import (
 const (
 	// DefaultHeartbeat is how often the daemon pings the phone over the WebSocket.
 	DefaultHeartbeat = 15 * time.Second
-	// DefaultDeadAfter is how long the phone may stay silent before the link is dropped.
-	DefaultDeadAfter = 30 * time.Second
 	// pongWait is how long one ping waits for its pong: with a ping every
-	// heartbeat, two unanswered pings mean deadAfter of silence.
+	// heartbeat, two unanswered pings mean a dead link.
 	pongWait = 15 * time.Second
 )
 
@@ -23,16 +21,14 @@ const (
 // phone connection has its own writer goroutine: on a change it builds the
 // snapshot for the session that phone is viewing (changes that land while
 // it is still writing fold into one) and pings the phone so a dead link is
-// noticed within deadAfter.
+// noticed.
 type hub struct {
 	mu        sync.Mutex
 	conns     map[*wsConn]struct{}
 	heartbeat time.Duration
-	deadAfter time.Duration
 }
 
 type wsConn struct {
-	c    *websocket.Conn
 	hash string // the hash of the phone's device token
 	kick chan struct{}
 	done chan struct{}
@@ -43,7 +39,6 @@ func newHub() *hub {
 	return &hub{
 		conns:     make(map[*wsConn]struct{}),
 		heartbeat: DefaultHeartbeat,
-		deadAfter: DefaultDeadAfter,
 	}
 }
 
@@ -99,23 +94,15 @@ func (h *hub) closeDevices(hashes ...string) {
 	}
 }
 
-// count reports how many phones are connected (used by tests).
-func (h *hub) count() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.conns)
-}
-
 // serve runs one authenticated phone WebSocket (build gives the snapshot it
 // shows) until it closes, goes silent
-// past deadAfter, or the daemon closes it.
+// past a ping's wait, or the daemon closes it.
 func (h *hub) serve(c *websocket.Conn, hash string, build func() Snapshot) {
 	// CloseRead keeps a reader running so control frames (pongs, close) are
 	// processed; its context is cancelled when the phone goes away.
 	rctx := c.CloseRead(context.Background())
 
 	wc := &wsConn{
-		c:    c,
 		hash: hash,
 		kick: make(chan struct{}, 1),
 		done: make(chan struct{}),

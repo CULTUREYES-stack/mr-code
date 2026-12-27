@@ -51,7 +51,7 @@ type mcpEntry struct {
 	needs string
 }
 
-// The headings of the server list, in order; plugin servers follow "found".
+// The headings of the server list; plugin servers sort after the known ones.
 const (
 	groupConnected = "Connected"
 	groupSaved     = "Saved · one pick connects it"
@@ -288,40 +288,86 @@ func (m *model) skillsMenu() {
 		if slices.Contains(m.activeSkills, name) {
 			mark, label = "connected", "on for this session · "+label
 		}
-		all = append(all, menuItem{label: name, detail: label, group: skillGroup(location, groups), state: mark, pick: func(m *model) tea.Cmd {
+		all = append(all, menuItem{label: name, detail: label, group: skillGroup(name, location, groups), state: mark, pick: func(m *model) tea.Cmd {
 			m.openMenu(name, []menuItem{
 				{label: "Turn it on for this session", detail: "otherwise the model loads it itself when a task calls for it", pick: runChoice("/skills use " + name)},
-				{label: "Read it", detail: source, pick: runChoice("/skills show " + name)},
+				{label: "Read it", detail: strings.TrimPrefix(clipRunes(skillAbout(location), 160)+" · "+source, " · "), pick: runChoice("/skills show " + name)},
 			})
 			return nil
 		}})
 	}
 	sortGroups(all)
+	near := []string{ownSource, inThisProject, addedByOwner}
+	slices.SortStableFunc(all, func(a, b menuItem) int {
+		place := func(group string) int {
+			if i := slices.Index(near, group); i >= 0 {
+				return i
+			}
+			return len(near)
+		}
+		return place(a.group) - place(b.group)
+	})
 	if n := len(m.otherAgentsSkills()); n > 0 {
-		items = append(items, menuItem{label: "Bring in from other agents…", detail: tasksWordAs(n, "skill") + " in Claude Code, Codex, Cursor and others' folders · pick the ones Mr. Code should have", pick: func(m *model) tea.Cmd { m.importSkillsMenu(); return nil }})
+		items = append(items, menuItem{label: "Copy in from other agents…", detail: tasksWordAs(n, "skill") + " read where Claude Code, Codex and others keep them · a copy stays when they go", pick: func(m *model) tea.Cmd { m.importSkillsMenu(); return nil }})
 	}
 	items = append(items, menuItem{label: "Get more skills…", detail: "install plugins from a marketplace", pick: func(m *model) tea.Cmd { m.pluginsMenu(); return nil }})
 	m.byGroup("Skills", items, all, "skill")
 }
 
-// skillGroup is the heading a skill stands under: where it lives, or what its
-// plugin is for.
-func skillGroup(location skillLocation, plugins map[string]string) string {
-	if location.plugin != "" {
-		if group := plugins[strings.TrimPrefix(location.source, "plugin ")]; group != "" {
-			return group
+const (
+	inThisProject = "In this project"
+	addedByOwner  = "Yours"
+)
+
+// skillSubjects head the skills list, in the words marketplaces use for their
+// plugins, with the words that place a skill no marketplace placed.
+var skillSubjects = []struct{ name, words string }{
+	{"Design", "design ux ui brand logo typography figma"},
+	{"Security", "security vulnerability threat secret compliance"},
+	{"Testing", "test testing playwright qa"},
+	{"Database", "database sql postgres mysql redis schema"},
+	{"Deployment", "deploy deployment hosting docker kubernetes cloud infrastructure aws"},
+	{"Monitoring", "monitoring observability logs alerts metrics"},
+	{"AI models", "llm gpu inference nvidia cuda fine-tuning embedding speech voice"},
+	{"Marketing", "marketing seo campaign ads newsletter"},
+	{"Documents and media", "pdf docx pptx xlsx spreadsheet slides video image audio document"},
+	{"Productivity", "email calendar notes meeting tasks"},
+	{"Development", "code api backend frontend react python javascript typescript sdk cli git"},
+}
+
+// skillGroup is the heading a skill stands under: whose it is when it is near
+// to hand, else its subject. Its row says where it comes from.
+func skillGroup(name string, location skillLocation, plugins map[string]string) string {
+	switch {
+	case location.source == ownSource:
+		return ownSource
+	case location.source == "device":
+		return addedByOwner
+	case strings.HasPrefix(location.source, "project"):
+		return inThisProject
+	}
+	if group := plugins[strings.TrimPrefix(location.source, "plugin ")]; group != "" && group != otherGroup {
+		return group
+	}
+	// Its name says it, or two of its words do: one alone is chance.
+	best, most := otherGroup, 1
+	names, about := plainWords(name), plainWords(skillAbout(location))
+	for _, subject := range skillSubjects {
+		n := 0
+		for _, word := range plainWords(subject.words) {
+			same := func(token string) bool { return token == word || token == word+"s" }
+			if slices.ContainsFunc(names, same) {
+				n += 3
+			}
+			if slices.ContainsFunc(about, same) {
+				n++
+			}
 		}
-		return otherGroup
+		if n > most {
+			best, most = subject.name, n
+		}
 	}
-	agentName := strings.TrimPrefix(strings.TrimPrefix(location.source, "project"), "device")
-	where := "On this computer"
-	if strings.HasPrefix(location.source, "project") {
-		where = "In this project"
-	}
-	if agentName = strings.TrimSpace(agentName); agentName != "" {
-		where += " · " + agentName
-	}
-	return where
+	return best
 }
 
 // teamMenu lists the team's roles; picking one chooses its model.
@@ -358,6 +404,10 @@ func (m *model) teamMenu() {
 			return nil
 		}})
 	}
+	items = append(items, menuItem{label: "What each has shown", detail: "what its provider says, what was seen at work, what is not known", pick: func(m *model) tea.Cmd {
+		m.addBlock("notice", "The team", m.teamRecord())
+		return nil
+	}})
 	items = append(items, menuItem{label: "Add an advisor", detail: "reads the whole at the start and at the end, changes nothing", pick: choose("/advisor")})
 	for _, name := range slices.Sorted(maps.Keys(m.specialists)) {
 		items = append(items, menuItem{label: "Specialist " + name, detail: m.memberLabel(m.specialists[name]), pick: choose("/specialist " + name)})

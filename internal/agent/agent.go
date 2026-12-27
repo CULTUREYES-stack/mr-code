@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -30,8 +31,11 @@ var ErrEmptyModelReply = errors.New("the model ended its reply without sending a
 // NetworkRetries is how often a dropped connection is tried again before the
 // turn stops, 0 keeps trying until Esc; SameStepPause is how often the same
 // failing step or the same problem may come back in a row, with nothing
-// changing, before the turn pauses for the owner, 0 never pauses.
-var Limits = struct{ ToolResultKB, NetworkRetries, SameStepPause, SilenceMinutes int }{ToolResultKB: 64, NetworkRetries: 0, SameStepPause: 3}
+// changing, before the turn pauses for the owner, 0 never pauses;
+// SilenceMinutes is how long a provider may send nothing before it is asked
+// again, 0 waits; ServerToolsKB is the most of the connected servers' tools
+// sent in full.
+var Limits = struct{ ToolResultKB, NetworkRetries, SameStepPause, SilenceMinutes, ServerToolsKB int }{ToolResultKB: 64, NetworkRetries: 0, SameStepPause: 3, ServerToolsKB: 16}
 
 // silenceUnit is a minute; tests make it short.
 var silenceUnit = time.Minute
@@ -113,8 +117,15 @@ func retryableStreamErr(err error) bool {
 }
 
 // learnedRoom is the room a model showed by saying the conversation was too
-// long, for a model whose provider declares no limit.
+// long. It counts for a model whose provider declares no limit.
 var learnedRoom sync.Map
+
+// LearnedRoom is that room, or 0 when the model never said so.
+func LearnedRoom(model string) int {
+	room, _ := learnedRoom.Load(model)
+	size, _ := room.(int)
+	return size
+}
 
 func modelContextError(err error) bool {
 	if err == nil {
@@ -132,6 +143,7 @@ func modelContextError(err error) bool {
 }
 
 type ToolResult struct {
+	ReadFile  bool // a real file was opened, not a missing-path suggestion or a directory listing
 	Content   string
 	IsError   bool
 	Execution *provider.Execution
@@ -145,6 +157,11 @@ type ToolResult struct {
 	// NotRun says Mr. Code refused the step before it ran (it waits for
 	// something first), so trying it again later is not a repeat.
 	NotRun bool
+	// Owner says the result carries the owner's own words, which stay with
+	// the model whatever task comes next.
+	Owner bool
+	// About names the tasks the result is about, see provider.Message.
+	About []string
 	// AwaitOwner says the owner was asked and has not answered. The model
 	// says what it needs, and nothing runs until the owner writes.
 	AwaitOwner bool
@@ -237,14 +254,31 @@ type Agent struct {
 	Tools    *ToolRegistry
 	// Connected returns the tools of the servers connected now. Each step reads
 	// it again, so one connected during a turn is there for the next step.
-	Connected    func() []Tool
+	Connected func() []Tool
+	// Closed holds the tools of the conversation's other steps, by name.
+	Closed       map[string]ClosedTool
 	Instructions string
-	PlanID       string
-	Progress     func(context.Context, []provider.Message) (string, bool, error)
+	// Here is where things stand as the turn begins. Each request of the turn
+	// holds it once, right before the turn's words; it is never saved.
+	Here   string
+	PlanID string
+	// Lock is the approved plan's text. A request goes out only when the
+	// instructions hold it whole and the model has room for it.
+	Lock string
+	// Part names the task the work is on. With it set, a request leaves out
+	// the steps taken for other tasks; the saved conversation keeps them.
+	Part func() string
+	// earlier counts the messages from before this turn.
+	earlier int
+	// Effort is how hard the model is asked to think in the next request.
+	Effort   func() string
+	Progress func(context.Context, []provider.Message) (string, bool, error)
 	// Closing runs once, when nothing is open any more: what it returns asks
 	// the model to look at the whole and report to the owner, and the model's
 	// next words end the turn. An empty note ends it at once.
-	Closing func(context.Context) string
+	// While it is prepared the owner can write: interrupted says so, and the
+	// model answers them first.
+	Closing func(context.Context) (note string, interrupted bool)
 	// Report is asked when the model reports on the whole: what it returns
 	// still has to be done first, "" takes the report.
 	Report          func(context.Context) string
@@ -268,12 +302,13 @@ type Agent struct {
 	OnRecovery func(reason string)
 	OnRetry    func(string, int)
 	// RetryNow ends a wait before trying again, when the owner asks.
-	RetryNow        <-chan struct{}
-	AllowEmptyReply bool
+	RetryNow <-chan struct{}
 	// Ready runs when the model replies in words while work is open: Mr. Code
 	// checks the current task itself. moved reports that the board moved.
-	Ready         func(ctx context.Context) (report string, moved bool, err error)
-	ToolContext   func(context.Context, provider.ToolCall) context.Context
+	Ready       func(ctx context.Context) (report string, moved bool, err error)
+	ToolContext func(context.Context, provider.ToolCall) context.Context
+	// About names the tasks a note that came in is about.
+	About         func(note string) []string
 	BeforeTool    func(context.Context, provider.ToolCall) error
 	AfterTool     func(context.Context, provider.ToolCall, *ToolResult) error
 	CheckResponse func(string) error
@@ -309,7 +344,18 @@ type ReplyEnd struct {
 	Thinking, Text, Calls   int
 	Usage                   provider.Usage
 	Took                    time.Duration
-	Err                     error
+	// First is the wait from sending the request to the reply's first part.
+	First time.Duration
+	Err   error
+	// Role is the member of the team that answered; empty for Main.
+	Role string
+	// Reported is the model the reply itself names, and StoodIn the owner's
+	// backup that answered in place of Model.
+	Reported string
+	StoodIn  *provider.Backup
+	// Lost: the reply's step could not be used, as it came broken, as words,
+	// or not at all.
+	Lost bool
 }
 
 // repeatWindow is how much of the newest thinking is looked at for a loop.
@@ -357,9 +403,13 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 	res := streamResult{}
 	var request []provider.Message
 	// What came before the newest summary is in the summary.
+	messages = stillTrue(a.withHere(messages), a.earlier)
 	messages = messages[lastSummary(messages):]
+	if a.Part != nil {
+		messages = onlyThisPart(messages)
+	}
 	if budgetBytes > 0 {
-		budget := max(1, budgetBytes-len(instructions))
+		budget := max(1, a.room(budgetBytes)-len(instructions))
 		size, start := 0, len(messages)
 		for i := len(messages) - 1; i >= 0; i-- {
 			message := messages[i]
@@ -410,7 +460,7 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 				}
 			}
 			if earlier.Len() > 0 {
-				available := max(0, budgetBytes-len(instructions)-requestBytes(request)-64)
+				available := max(0, a.room(budgetBytes)-len(instructions)-requestBytes(request)-64)
 				if earlier.Len() > available {
 					text := strings.ToValidUTF8(earlier.String()[:available], "")
 					earlier.Reset()
@@ -439,6 +489,9 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		request = append([]provider.Message{{Role: "system", Content: instructions}}, request...)
 	}
 	requestAgent := *a
+	if budgetBytes > 0 {
+		budgetBytes = a.room(budgetBytes)
+	}
 	requestAgent.ContextBytes = budgetBytes
 	request = requestAgent.offloadOversized(request)
 	if budgetBytes > 0 && requestBytes(request) > budgetBytes {
@@ -494,7 +547,12 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		}
 		return err
 	}
-	stream, serr := a.Provider.Stream(streamCtx, provider.Request{Model: a.Model, SessionID: sessionID, Messages: request, Tools: a.toolsNow().Specs()})
+	asked := provider.Request{Model: a.Model, SessionID: sessionID, Messages: request, Tools: a.toolsSent()}
+	if a.Effort != nil {
+		asked.Effort = a.Effort()
+	}
+	sent := time.Now()
+	stream, serr := a.Provider.Stream(streamCtx, asked)
 	if serr != nil {
 		res.readErr = quiet(serr)
 		return res, nil
@@ -530,8 +588,17 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		if a.OnHeard != nil {
 			a.OnHeard()
 		}
+		if end.First == 0 && (event.ThinkingDelta != "" || event.TextDelta != "" || len(event.ToolCalls) != 0) {
+			end.First = time.Since(sent)
+		}
 		if event.ServedBy != "" {
 			end.ServedBy = event.ServedBy
+		}
+		if event.Model != "" {
+			end.Reported = event.Model
+		}
+		if event.StoodIn != nil {
+			end.StoodIn = event.StoodIn
 		}
 		if event.ThinkingDelta != "" {
 			if a.OnThinking != nil {
@@ -554,15 +621,13 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 			tail = ""
 			// A provider's internal trailer is never shown, whatever the
 			// model's name.
-			{
-				delta, _, hideTrailer = strings.Cut(delta, provider.DeepSeekTrailer)
-				if !hideTrailer {
-					n := min(len(delta), len(provider.DeepSeekTrailer)-1)
-					for ; n > 0; n-- {
-						if strings.HasSuffix(delta, provider.DeepSeekTrailer[:n]) {
-							tail, delta = delta[len(delta)-n:], delta[:len(delta)-n]
-							break
-						}
+			delta, _, hideTrailer = strings.Cut(delta, provider.DeepSeekTrailer)
+			if !hideTrailer {
+				n := min(len(delta), len(provider.DeepSeekTrailer)-1)
+				for ; n > 0; n-- {
+					if strings.HasSuffix(delta, provider.DeepSeekTrailer[:n]) {
+						tail, delta = delta[len(delta)-n:], delta[:len(delta)-n]
+						break
 					}
 				}
 			}
@@ -632,6 +697,7 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		if end.Finish == "" {
 			end.Finish = res.finish
 		}
+		end.Lost = end.Err == nil && (res.thinkingFault != "" || a.lostStep(res.text, order, calls))
 		a.OnReply(end)
 	}
 	return res, nil
@@ -661,8 +727,8 @@ func (a *Agent) handleContextLimit(budgetBytes, sent int, finish string, readErr
 }
 
 // detectFault inspects a stream result and returns a fault message when the
-// reply is not usable: empty, a tool call written as text, or claimed work with
-// no tool call. An empty fault means no fault.
+// reply is not usable: a tool call written as text, or a report the caller's
+// check turns back. An empty fault means no fault.
 func (a *Agent) detectFault(text string, order []int, servedBy string) (owner, fault string) {
 	if len(order) == 0 {
 		name, ok := writtenToolCall(text)
@@ -674,7 +740,7 @@ func (a *Agent) detectFault(text string, order []int, servedBy string) (owner, f
 			if servedBy != "" {
 				who += " (served by " + servedBy + ")"
 			}
-			owner = "The step came as text, not as a call: " + strings.TrimSpace(who) + " did not send it properly. Asking for it again."
+			owner = strings.TrimSpace(who) + ": the step came as text, not as a call."
 			if a.Tools != nil && a.Tools.Lookup(name) == nil {
 				var names []string
 				for _, tool := range a.Tools.Specs() {
@@ -688,10 +754,24 @@ func (a *Agent) detectFault(text string, order []int, servedBy string) (owner, f
 	}
 	if len(order) == 0 && a.CheckResponse != nil {
 		if err := a.CheckResponse(text); err != nil {
-			return "That reply could not be used as a step; asking again.", err.Error()
+			return a.Model + ": its reply went back once more, for what it lacks.", err.Error()
 		}
 	}
 	return "", ""
+}
+
+// lostStep reports a reply whose step cannot be used: empty, a call written
+// as words, or a call whose input is not whole.
+func (a *Agent) lostStep(text string, order []int, calls map[int]*provider.ToolCall) bool {
+	if len(order) == 0 {
+		_, written := writtenToolCall(text)
+		_, marked := markedToolCall(text, a.Tools)
+		return written || marked || strings.TrimSpace(text) == ""
+	}
+	return slices.ContainsFunc(order, func(i int) bool {
+		input := strings.TrimSpace(string(calls[i].Arguments))
+		return calls[i].Name == "" || input != "" && !json.Valid([]byte(input))
+	})
 }
 
 // callMarkup finds the tool name in the call formats models write when a
@@ -735,12 +815,22 @@ func (a *Agent) recoverWork(owner, problem string, lastProblem *string, recovery
 		*lastProblem, *recoveryAttempt = problem, 0
 	}
 	*recoveryAttempt++
-	if *recoveryAttempt == 1 {
-		return fmt.Sprintf("\n\nRecovery attempt 1. What happened: %s\n- Address that specific result using the current proof and actual tool output.\n- Keep work already recorded.\n- If an owner decision is required, state the exact decision as NEEDS_OWNER:.", problem)
+	if *recoveryAttempt == 1 && !a.Drive {
+		return "\n\n" + problem
 	}
-	// The same gap again: say so, and ask for a different step rather than
-	// repeating the first correction word for word.
-	return fmt.Sprintf("\n\nRecovery attempt %d. The same gap is still open after %d tries: %s\n- What was tried did not close it. Read the latest tool output again and take a different step.\n- If the plan itself is wrong or the owner must choose, say so with NEEDS_OWNER:.", *recoveryAttempt, *recoveryAttempt-1, problem)
+	if *recoveryAttempt == 1 {
+		return fmt.Sprintf("\n\nNot done yet: %s%s", problem, a.whenStuck())
+	}
+	// The same gap again: how often is the fact that helps.
+	return fmt.Sprintf("\n\nTry %d. Still open after your last step: %s%s", *recoveryAttempt, problem, a.whenStuck())
+}
+
+// whenStuck is what a role that does not lead does when a step cannot be mended.
+func (a *Agent) whenStuck() string {
+	if a.Drive {
+		return "" // Its instructions say how the owner is asked.
+	}
+	return "\n- It cannot be done here: say what stops you."
 }
 
 // executeCalls runs every tool call, recording results into messages. It returns
@@ -753,7 +843,7 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 	for i, call := range assistantCalls {
 		if len(steer) > 0 || a.Yield != nil && a.Yield() {
 			for j := resultsStart + i; j < len(messages); j++ {
-				messages[j].Content = "Skipped before execution after the owner sent new direction."
+				messages[j].Content = "Not run: something new came in first. Take the step again if it is still needed."
 			}
 			if err := save(messages); err != nil {
 				return executed, ended, waits, err
@@ -775,7 +865,7 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 		}
 		messages[resultsStart+i].Content = a.capResult(content)
 		fmt.Fprintf(&outcomes, "%s: %s\n", call.Name, strings.TrimSpace(content[:min(len(content), 360)]))
-		messages[resultsStart+i].Execution = tr.Execution
+		messages[resultsStart+i].Execution, messages[resultsStart+i].Owner, messages[resultsStart+i].About = tr.Execution, tr.Owner, a.ofPlan(tr.About...)
 		*pictures = append(*pictures, tr.Images...)
 		ended = ended || tr.EndTurn
 		waits = waits || tr.AwaitOwner
@@ -826,8 +916,11 @@ func (a *Agent) summarize(ctx context.Context, messages []provider.Message) []pr
 		return nil
 	}
 	from := lastSummary(messages)
-	conversation := requestBytes(messages[from:])
-	if len(a.Instructions)+conversation <= a.ContextBytes*3/4 || conversation < a.ContextBytes/2 {
+	whole := a.room(a.ContextBytes)
+	// Copies that are no longer sent do not count.
+	sent := stillTrue(messages, a.earlier)
+	conversation := requestBytes(sent[lastSummary(sent):])
+	if len(a.Instructions)+conversation <= whole*3/4 || conversation < whole/2 {
 		return nil
 	}
 	// Keep about a third of the room verbatim, cut where no tool result is
@@ -835,7 +928,7 @@ func (a *Agent) summarize(ctx context.Context, messages []provider.Message) []pr
 	cut, size := -1, 0
 	for i := len(messages) - 1; i > from+1; i-- {
 		size += requestBytes(messages[i : i+1])
-		if size > a.ContextBytes/3 && messages[i].Role != "tool" {
+		if size > whole/3 && messages[i].Role != "tool" {
 			cut = i
 			break
 		}
@@ -843,7 +936,7 @@ func (a *Agent) summarize(ctx context.Context, messages []provider.Message) []pr
 	if cut < 0 {
 		return nil
 	}
-	out, _ := a.fold(ctx, messages, from, cut, "", a.ContextBytes/2)
+	out, _ := a.fold(ctx, messages, from, cut, "", whole/2)
 	return out
 }
 
@@ -872,9 +965,14 @@ func (a *Agent) Compact(ctx context.Context, messages []provider.Message, words 
 // fold writes the summary of messages[from:cut] and places it before cut.
 func (a *Agent) fold(ctx context.Context, messages []provider.Message, from, cut int, words string, room int) ([]provider.Message, error) {
 	// The part to fold in, each item shortened until the whole fits the
-	// room; the summary model needs the gist, and the files hold the rest.
+	// room. The owner's own words go in whole, and are shortened last: a wish
+	// in the middle of a long message is a wish.
 	var text string
-	for item := 4096; item >= 128; item /= 2 {
+	for step := 0; step < 11; step++ {
+		item, whole := 4096>>step, true
+		if step >= 5 {
+			item, whole = 4096>>(step-5), false
+		}
 		var b strings.Builder
 		for _, m := range messages[from:cut] {
 			who := m.Role
@@ -887,7 +985,7 @@ func (a *Agent) fold(ctx context.Context, messages []provider.Message, from, cut
 				who = "owner"
 			}
 			content := m.Content
-			if len(content) > item && !m.Summary {
+			if len(content) > item && !m.Summary && !(whole && who == "owner") {
 				content = content[:item/2] + " … " + content[len(content)-item/2:]
 			}
 			fmt.Fprintf(&b, "[%s] %s\n", who, strings.ToValidUTF8(content, ""))
@@ -935,7 +1033,11 @@ func (a *Agent) fold(ctx context.Context, messages []provider.Message, from, cut
 	if strings.TrimSpace(summary.String()) == "" {
 		return nil, errors.New("the model sent no summary")
 	}
-	note := provider.Message{Role: "user", Note: true, Summary: true, Content: NotePrefix + "Summary of the conversation before this point. Every earlier message is saved; search_conversation finds the exact words.\n\n" + strings.TrimSpace(summary.String())}
+	saved := ""
+	if a.Checkpoint != nil { // only the main talk is saved and searched
+		saved = " Every earlier message is saved; search_conversation finds the exact words."
+	}
+	note := provider.Message{Role: "user", Note: true, Summary: true, Content: NotePrefix + "Summary of the conversation before this point." + saved + "\n\n" + strings.TrimSpace(summary.String())}
 	out := append(append(append([]provider.Message(nil), messages[:cut]...), note), messages[cut:]...)
 	if a.OnSummary != nil {
 		a.OnSummary(cut - from)
@@ -976,11 +1078,11 @@ func withNote(messages []provider.Message, note, board, sent string) []provider.
 		if board = strings.TrimSpace(board); board != "" && !strings.Contains(note, board) {
 			note = board + "\n\n" + note
 		}
-		messages[last].Content = NotePrefix + note
+		messages[last].Content, messages[last].Passing = NotePrefix+note, true
 		return messages
 	}
 	// The model must never take Mr. Code's message for the owner's words.
-	return append(messages, provider.Message{Role: "user", Content: NotePrefix + note, Note: true})
+	return append(messages, provider.Message{Role: "user", Content: NotePrefix + note, Note: true, Passing: true})
 }
 
 // withRejected keeps a reply Mr. Code did not accept, as plain text, so the
@@ -1032,6 +1134,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		}
 		return nil
 	}
+	a.earlier = len(history)
 	messages, err := a.prepareMessages(ctx, history, userText, save)
 	if err != nil {
 		return result, err
@@ -1041,10 +1144,14 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	managed := a.Drive || a.CheckResponse != nil
 	var lastProblem, rejectedFile string
 	recoveryAttempt := 0
+	learned := false
 	if room, ok := learnedRoom.Load(a.Model); ok && a.ContextBytes <= 0 {
-		a.ContextBytes = room.(int)
+		a.ContextBytes, learned = room.(int), true
 	}
 	budgetBytes, ownRoom := a.ContextBytes, a.ContextBytes
+	if learned {
+		ownRoom = 0
+	}
 	defer func() { a.ContextBytes = ownRoom }()
 	correctionNote := ""
 	var networkRetries int
@@ -1060,6 +1167,8 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	begun := ""
 	// closing: the work is proven and the model is reporting on the whole.
 	closing := false
+	// answering: the owner wrote while the end was being prepared.
+	answering := false
 	for {
 		if err := ctx.Err(); err != nil {
 			result.Messages = messages
@@ -1078,7 +1187,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			for taking := true; taking; {
 				select {
 				case text := <-a.Steer:
-					messages = append(messages, provider.Message{Role: "user", Content: text, Note: strings.HasPrefix(text, NotePrefix)})
+					var about []string
+					if a.About != nil {
+						about = a.ofPlan(a.About(text)...)
+					}
+					messages = append(messages, provider.Message{Role: "user", Content: text, Note: strings.HasPrefix(text, NotePrefix), About: about})
 					if a.OnSteer != nil {
 						a.OnSteer(text)
 					}
@@ -1099,9 +1212,15 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				result.Messages = messages
 				return result, err
 			}
-			if a.Drive && !pending {
+			// The owner wrote while Mr. Code's own check ran: their words go first.
+			if len(a.Steer) > 0 {
+				continue
+			}
+			if a.Drive && !pending && !answering {
 				if a.Closing != nil {
-					correctionNote = a.Closing(ctx)
+					if correctionNote, answering = a.Closing(ctx); answering {
+						continue
+					}
 				}
 				if a.Closing == nil || correctionNote == "" {
 					result.Messages = messages
@@ -1126,6 +1245,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		if note != "" {
 			messages = withNote(messages, note, progressSent, noteSent)
 			noteSent = messages[len(messages)-1].Content
+			if a.Part != nil {
+				messages[len(messages)-1].Part = strings.Join(a.ofPlan(a.Part()), "")
+			}
 			if err := save(messages); err != nil {
 				result.Messages = messages
 				return result, err
@@ -1137,7 +1259,18 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				a.ContextBytes, budgetBytes = room, room
 			}
 		}
+		declared := 0
+		if ownRoom > 0 {
+			declared = a.ContextBytes
+		}
+		if err := a.lockFits(declared); err != nil {
+			result.Messages = messages
+			return result, err
+		}
 		if summarized := a.summarize(ctx, messages); summarized != nil {
+			if lastSummary(summarized) <= a.earlier {
+				a.earlier += len(summarized) - len(messages)
+			}
 			messages = summarized
 			if err := save(messages); err != nil {
 				result.Messages = messages
@@ -1179,20 +1312,20 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			continue
 		}
 
-		if readErr == nil && !a.AllowEmptyReply && strings.TrimSpace(text) == "" && len(order) == 0 &&
+		if readErr == nil && strings.TrimSpace(text) == "" && len(order) == 0 &&
 			(finish == "" || finish == "stop" || finish == "tool_calls") {
 			readErr = ErrEmptyModelReply
 		}
-		if readErr == nil && finish != "context_limit" {
-			// normal path: no context overflow
-		} else {
-			sent := len(a.Instructions) + requestBytes(messages[lastSummary(messages):])
+		if readErr != nil || finish == "context_limit" {
+			sent := len(a.Instructions) + a.toolBytes() + requestBytes(messages[lastSummary(messages):])
 			newBudget, retry := a.handleContextLimit(budgetBytes, sent, finish, readErr)
-			if retry {
+			// With the plan alone past what is left, shortening the rest again
+			// changes nothing.
+			if retry && (a.Lock == "" || budgetBytes <= 0 || budgetBytes > len(a.Instructions)) {
 				budgetBytes = newBudget
+				learnedRoom.Store(a.Model, budgetBytes)
 				if ownRoom <= 0 {
 					// No limit was declared: the model's own answer is the limit.
-					learnedRoom.Store(a.Model, budgetBytes)
 					a.ContextBytes = budgetBytes
 				}
 				if a.OnReset != nil {
@@ -1202,6 +1335,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			if finish == "context_limit" || modelContextError(readErr) {
 				result.Messages = messages
+				if a.Lock != "" {
+					return result, &LockRoom{Model: a.Model, Size: len(a.Instructions), Refused: true}
+				}
 				return result, ErrModelContext
 			}
 			if readErr != nil {
@@ -1211,7 +1347,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				if emptyReply && managed && ctx.Err() == nil {
 					// During work an empty reply is a step to ask for again,
 					// in every role, never the end of the work.
-					correctionNote = a.recoverWork("The model sent an empty reply; asking again.", "Your last reply was empty. Continue with the next step: a tool call, or a short message to the owner.", &lastProblem, &recoveryAttempt)
+					correctionNote = a.recoverWork("The model sent an empty reply; asking again.", "Your last reply was empty. Continue with the next step: a tool call, or your answer.", &lastProblem, &recoveryAttempt)
 					continue
 				}
 				// A busy provider or a dropped connection is waited for and
@@ -1273,7 +1409,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				correctionNote = "Your reply was cut off at your output limit. Continue exactly where it stopped, without repeating what you already wrote."
 			} else {
 				messages = withRejected(messages, text)
-				correctionNote = a.recoverWork("The reply was cut off at the model's output limit; asking for a shorter step.", "The provider cut off the response at its output limit. Send a single short tool call or a brief owner question.", &lastProblem, &recoveryAttempt)
+				correctionNote = a.recoverWork("The reply was cut off at the model's output limit; asking for a shorter step.", "The provider cut off the response at its output limit. Send one short tool call, or a short answer.", &lastProblem, &recoveryAttempt)
 			}
 			continue
 		}
@@ -1308,7 +1444,8 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		}
 		if len(order) == 0 || needsOwner {
 			if a.Drive && !needsOwner && !closing && a.Progress != nil {
-				gap, pending, err := a.Progress(ctx, messages)
+				answering = false
+				_, pending, err := a.Progress(ctx, messages)
 				if err != nil {
 					result.Messages = messages
 					return result, err
@@ -1333,7 +1470,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 						}
 						// The board after what Mr. Code ran: it may be proven
 						// now (the final proof runs inside Progress).
-						if gap, pending, err = a.Progress(ctx, messages); err != nil {
+						if _, pending, err = a.Progress(ctx, messages); err != nil {
 							result.Messages = messages
 							return result, err
 						}
@@ -1346,13 +1483,10 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 						}
 						if moved {
 							// The check passed: the next round carries what
-							// Mr. Code ran and the task now in hand.
-							correctionNote = report + "\n" + strings.TrimSpace(gap)
+							// Mr. Code ran, and the board the task now in hand.
+							correctionNote = report
 							continue
 						}
-					}
-					if a.Ready == nil {
-						report = "Use a standalone run_command with its exact check once the work is ready."
 					}
 					// It was asked twice for a step or a plain question and
 					// still only talks: that is for the owner, so the work waits.
@@ -1360,7 +1494,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 						result.Messages, result.NeedsOwner, result.AssistantText = messages, true, answer
 						return result, nil
 					}
-					correctionNote = a.recoverWork("The plan is not proven yet; continuing.", "The response ended before the current task was proven. If it was a question or a choice for the owner, send only that now, beginning with NEEDS_OWNER:, and the work waits for their answer. "+report+"\nFix the cause of a failing check; never change what counts as proof.\n"+strings.TrimSpace(gap), &lastProblem, &recoveryAttempt)
+					correctionNote = a.recoverWork("The plan is not proven yet; continuing.", cmp.Or(report, "The task is not proven yet."), &lastProblem, &recoveryAttempt)
 					continue
 				}
 				if a.Closing != nil {
@@ -1393,7 +1527,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			if len(bytes.TrimSpace(c.Arguments)) == 0 {
 				c.Arguments = json.RawMessage("{}")
 			}
-			c.Arguments = wholeNumbers(c.Arguments)
+			if tool := a.toolsNow().Lookup(c.Name); tool != nil {
+				c.Arguments = asDeclared(tool.Spec(), c.Arguments)
+			}
 			if c.ID == "" || c.Name == "" || !json.Valid(c.Arguments) {
 				// Asked again, in chat as in work.
 				correctionNote = a.recoverWork("A step arrived incomplete; asking again.", fmt.Sprintf("The call at position %d was incomplete. Use a declared tool and send a complete JSON object.", idx+1), &lastProblem, &recoveryAttempt)
@@ -1499,6 +1635,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 // RunTool executes an owner-selected action through the same guard and receipt
 // path as a model tool call. The caller chooses how to display the result.
 func (a *Agent) RunTool(ctx context.Context, call provider.ToolCall) (ToolResult, error) {
+	if tool := a.toolsNow().Lookup(call.Name); tool != nil {
+		call.Arguments = asDeclared(tool.Spec(), call.Arguments)
+	}
 	if err := ValidateFileCall(call.Name, call.Arguments); err != nil {
 		return ToolResult{}, err
 	}
@@ -1510,14 +1649,22 @@ func (a *Agent) RunTool(ctx context.Context, call provider.ToolCall) (ToolResult
 }
 
 func (a *Agent) executeTool(ctx context.Context, call provider.ToolCall) (ToolResult, error, error) {
+	var result ToolResult
+	var toolErr, stopErr error
+	if call.Name == callServerTool {
+		call, toolErr = a.serverCall(call)
+	}
 	if a.OnToolCall != nil {
 		a.OnToolCall(call)
 	}
-	var result ToolResult
-	var toolErr, stopErr error
 	tools := a.toolsNow()
 	tool, ok := tools.tools[call.Name]
-	if !ok {
+	if toolErr != nil {
+	} else if call.Name == findServerTools && a.Connected != nil {
+		result, toolErr = a.findInServers(call.Arguments)
+	} else if closed, shut := a.Closed[call.Name]; !ok && shut {
+		toolErr = errors.New(closed.Why)
+	} else if !ok {
 		var names []string
 		for _, spec := range tools.Specs() {
 			names = append(names, spec.Name)
@@ -1532,6 +1679,7 @@ func (a *Agent) executeTool(ctx context.Context, call provider.ToolCall) (ToolRe
 				ctx = a.ToolContext(ctx, call)
 			}
 			result, toolErr = tool.Call(ctx, call.Arguments)
+			result.Content += notTaken(tool.Spec(), call.Arguments)
 			if a.AfterTool != nil {
 				stopErr = a.AfterTool(ctx, call, &result)
 				if stopErr != nil {
@@ -1549,7 +1697,11 @@ func (a *Agent) executeTool(ctx context.Context, call provider.ToolCall) (ToolRe
 		result.Execution = &execution
 		// A command the owner stopped is not a result: nothing is recorded.
 		if execution.Plan != "" && a.RecordExecution != nil && ctx.Err() == nil {
-			if err := a.RecordExecution(execution); err != nil {
+			record := execution
+			if record.Status != "passed" {
+				record.Said = result.Content
+			}
+			if err := a.RecordExecution(record); err != nil {
 				stopErr = errors.Join(stopErr, fmt.Errorf("record command evidence: %w", err))
 				toolErr = errors.Join(toolErr, stopErr)
 			}
@@ -1641,6 +1793,21 @@ func writtenToolCall(text string) (string, bool) {
 	}
 	return "", false
 }
+
+// toolBytes is what the tools' own descriptions take of every request.
+func (a *Agent) toolBytes() int {
+	size := 0
+	if a.Tools != nil {
+		for _, spec := range a.toolsSent() {
+			size += specSize(spec)
+		}
+	}
+	return size
+}
+
+// room is what the tools leave of the model's room. In a small model they
+// never take more than half.
+func (a *Agent) room(bytes int) int { return max(bytes-a.toolBytes(), bytes/2) }
 
 // requestBytes is the size of the message text actually sent to the model.
 func requestBytes(messages []provider.Message) int {

@@ -84,14 +84,14 @@ https://github.com/user-attachments/assets/f0cb9d50-f2db-4de6-9d32-4f6a18ed498a
 
 | Step | What happens |
 |---|---|
-| **Study** | Mr. Code says back what he understood, reads the folder, and checks what already exists. You approve the study. |
-| **Map and design** | Every screen and its words, the look, what is behind it, and the **live test as a user**. You approve the design. |
-| **Plan** | Requirements with WHEN … THEN, the design, what is not in the plan, and tasks with files, scope and a check. Your advisors read it first. |
-| **Lock** | You approve the plan in its card. It is saved and locked in the project's `MRCODE.md`, with a log of each step, and sent to every model on every turn. |
+| **Study** | You talk first, in the chat: Mr. Code says back what he understood, looks into it and asks. The study then sums up what you settled. He reads the folder and finds out what this kind of project and this change need: who uses it, how it is today, what already exists. He can try things in a copy. You approve the study. |
+| **Map and design** | Shaped by what is made: every screen, its words and the look, or what goes in, what comes out and what happens when something fails. Always what must stay true, and the **live test as a user**. You approve the design. |
+| **Plan** | Requirements with numbered conditions (WHEN … THEN), each with the fact behind it and the task that proves it, the design, what is not in the plan, and tasks with files, scope and a check. Your advisors read it first. |
+| **Lock** | You approve the plan in its card. It is saved and locked in the project's `MRCODE.md`, with a log of each step, and sent to every model on every turn, always whole. |
 | **Build and prove** | The Coder makes the edits; Mr. Code runs each task's check itself. A failing check opens the task again; a passing one proves it, and finished tasks connected to it are tested again. |
 | **Final proof** | Every task's check runs together on the same files. Only then is the plan proven and closed, with the closing report and the one next step. |
 
-Ask a small thing and it is done right away, with no plan. A fix or edit gets a short plan. Anything that changes what you get waits for your yes. Your advisors' notes come back as tasks to mend, never as a note.
+Ask a small thing and it is done right away, with no plan. A larger fix gets a short plan. Anything that changes what you get waits for your yes. Your advisors' notes come back as tasks to mend, never as a note.
 
 </details>
 
@@ -136,7 +136,7 @@ Mr. Code is free to use for noncommercial work. Model providers bill you separat
 
 ## Also built in
 
-- **As light or as strict as you want.** A small order is done right away, a fix gets a short plan, and only something new gets the full study, design and plan. Run one model alone, skip the study with **Go straight to the plan**, or just talk with `/discuss`. One thing stays: once a plan runs, a task is done only when its check passes. [How](docs/usage.md#mode-and-permissions-are-two-different-choices)
+- **As light or as strict as you want.** An order is done right away, a small fault is fixed once its cause is found, a larger one gets a short plan, and what is new, not known enough or cannot be undone gets the full study, design and plan. Run one model alone, skip the study with **Go straight to the plan**, or just talk with `/discuss`. One thing stays: once a plan runs, a task is done only when its check passes. [How](docs/usage.md#mode-and-permissions-are-two-different-choices)
 - **Your browser, under his own name.** Mr. Code uses websites in his own browser, or in your Chrome, Edge or Brave, where you are already signed in. The first time, he offers his extension: his name on the browser's bar and his own tab group. He still asks you before each site.
 - **Your whole computer, when you allow it.** Mr. Code sees your screen and uses any app with the mouse and keyboard, on macOS, Windows and Linux, with any model. Besides the picture, he reads the app's buttons and fields as words, so even a model that reads no pictures can work your apps. What a password field holds is never read.
 - **Long jobs in the background.** A server, a deploy or a long build runs on its own while you keep talking. When it ends, he follows up.

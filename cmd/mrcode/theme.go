@@ -61,7 +61,7 @@ type theme struct {
 // The short tint names (#3FB950, #F47067) stay because the exact site hues
 // fall under 4.5:1 on the opposite ground (#1A7F37 reads 3.84 on #0B0C14,
 // #CF222E reads 3.64 there). Text, accent, muted, tool, done and danger are
-// checked by theme_contrast_test.go; the other themes below are unchanged.
+// checked by theme_contrast_test.go.
 var themes = []theme{
 	{"dark", "#B68BFF", "#A2ABB5", "#58636F", "#3FB950", "#F47067", "#DDB47E", "#5CB5FF", "#EDEEF7", "#0B0C14"},
 	{"light", "#4161FB", "#5F6168", "#83919E", "#1A7F37", "#CF222E", "#B35900", "#0E7490", "#1B1F24", "#FCFBFD"},

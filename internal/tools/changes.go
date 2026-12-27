@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -212,17 +213,35 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	}
 	after := before
 	if args.Old != nil && *args.Old != "" && args.New != nil && args.Content == nil {
-		count := 0
+		count, held := 0, string(before.Contents)
 		if before.Exists {
-			count = strings.Count(string(before.Contents), *args.Old)
+			count = strings.Count(held, *args.Old)
+			// A file with Windows line ends is read without them, so the
+			// passage comes back without them too.
+			if bytes.Contains(before.Contents, []byte("\r\n")) {
+				plain := func(text string) string { return strings.ReplaceAll(text, "\r\n", "\n") }
+				passage := regexp.MustCompile(strings.ReplaceAll(regexp.QuoteMeta(plain(*args.Old)), "\n", "\r?\n"))
+				if places := passage.FindAllIndex(before.Contents, -1); len(places) > 0 {
+					old, now := string(before.Contents[places[0][0]:places[0][1]]), strings.ReplaceAll(plain(*args.New), "\n", "\r\n")
+					count = len(places)
+					if args.All {
+						held = passage.ReplaceAllLiteralString(held, old)
+					}
+					args.Old, args.New = &old, &now
+				}
+			}
 		}
 		switch {
 		case args.All && count > 0:
-			after.Contents = []byte(strings.ReplaceAll(string(before.Contents), *args.Old, *args.New))
-		case count != 1:
-			return agent.ToolResult{}, fmt.Errorf("old text must match exactly once (it matches %d times); read the current file and choose a unique passage, or set all true to replace every one", count)
+			after.Contents = []byte(strings.ReplaceAll(held, *args.Old, *args.New))
+		case !before.Exists:
+			return agent.ToolResult{}, fmt.Errorf("there is no file %s; write_file makes a new one", args.Path)
+		case count == 0:
+			return agent.ToolResult{}, errors.New("the old text is not in the file as it is now; read it again and send the passage as it stands")
+		case count > 1:
+			return agent.ToolResult{}, fmt.Errorf("old text must match exactly once (it matches %d times); choose a longer passage, or set all true to replace every one", count)
 		default:
-			after.Contents = []byte(strings.Replace(string(before.Contents), *args.Old, *args.New, 1))
+			after.Contents = []byte(strings.Replace(held, *args.Old, *args.New, 1))
 		}
 	} else if args.Content != nil && args.Old == nil && args.New == nil && !args.All {
 		after.Contents = []byte(*args.Content)
@@ -241,7 +260,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if IsRecordFile(args.Path) {
 		_, was := SplitRecord(string(before.Contents))
 		if _, now := SplitRecord(string(after.Contents)); was != now {
-			return agent.ToolResult{Content: "The part of MRCODE.md between " + RecordStart + " and " + RecordEnd + " is Mr. Code's record: the approved plan and its log. Mr. Code writes it itself; the plan changes only through a new plan the owner approves. Keep that part exactly as it is and change only the rules around it.", IsError: true}, nil
+			return agent.ToolResult{Content: "Not changed: MRCODE.md between " + RecordStart + " and " + RecordEnd + " is the program's record.\nChange the rules around it. The plan changes through propose_plan.", IsError: true}, nil
 		}
 	}
 	if p.ApproveCommand == nil {
@@ -280,7 +299,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		return agent.ToolResult{}, err
 	}
 	if !ok {
-		return agent.ToolResult{Content: "Owner denied file write", IsError: true}, nil
+		return agent.ToolResult{Content: p.Denied("file write"), IsError: true}, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return agent.ToolResult{}, err

@@ -201,7 +201,14 @@ func (p *Project) Leaks(ctx context.Context, root string, ships, private, marks 
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || len(ships) > 0 && !NamedBy(ships, rel) || len(ships) == 0 && !shippedDir.MatchString(rel) || slices.Contains(private, rel) {
+		if len(ships) > 0 && !NamedBy(ships, rel) || len(ships) == 0 && !shippedDir.MatchString(rel) {
+			return nil
+		}
+		if slices.Contains(private, rel) {
+			sure[hit{rel, "the text of " + rel}] = true
+			return nil
+		}
+		if !d.Type().IsRegular() {
 			return nil
 		}
 		if info, err := d.Info(); err != nil || info.Size() > shippedFileMax {

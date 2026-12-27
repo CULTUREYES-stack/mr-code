@@ -207,3 +207,33 @@ func skippedFolders() string {
 	}
 	return strings.Join(names, `|`)
 }
+
+// keepOutNative closes places to a command. The rules go last: the last one
+// that fits decides. The folders above a place cannot be moved aside.
+func keepOutNative(cmd *exec.Cmd, mode SandboxMode, root string, places []string) bool {
+	rules := ""
+	for _, place := range places {
+		rules += `(deny file-write* (subpath ` + sbplString(place) + `))` + "\n"
+		for dir := filepath.Dir(place); dir == root || strings.HasPrefix(dir, root+"/"); dir = filepath.Dir(dir) {
+			rules += `(deny file-write-unlink (literal ` + sbplString(dir) + `))` + "\n"
+		}
+	}
+	if mode == SandboxSeatbelt {
+		cmd.Args[2] += rules
+		return true
+	}
+	exe, err := exec.LookPath("sandbox-exec")
+	if err != nil {
+		return false
+	}
+	// The rest stays as the owner's own commands have it: programs that need
+	// more rights, ps for example, and those that start a sandbox of their own.
+	profile := `(version 1)
+(allow default)
+(allow process-exec* (with no-sandbox) (literal "/usr/bin/sandbox-exec"))
+(allow process-exec* (with no-sandbox) (file-mode #o4000))
+` + rules
+	cmd.Args = append([]string{"sandbox-exec", "-p", profile, cmd.Path}, cmd.Args[1:]...)
+	cmd.Path = exe
+	return true
+}

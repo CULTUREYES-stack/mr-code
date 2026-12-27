@@ -152,9 +152,8 @@ func savePlugins(configDir string, state pluginState) error {
 	return writeState(filepath.Join(pluginsDir(configDir), "plugins.json"), data, false)
 }
 
-// gitFetch clones a repository the way the owner's own git would, never
-// prompting: a private repository needs a credential helper or SSH key.
-// gitFetch takes one commit of a repository, without history, and only the
+// gitFetch never prompts: a private repository needs a credential helper or
+// SSH key. It takes one commit of a repository, without history, and only the
 // folder a plugin lives in when path names one: a plugin that is one folder
 // of a large repository costs that folder, not the repository.
 func gitFetch(ctx context.Context, url, ref, sha, path, dir string) error {

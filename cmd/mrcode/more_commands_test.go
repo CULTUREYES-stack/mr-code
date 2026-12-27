@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
@@ -121,10 +122,10 @@ func TestEffortComesWithTheModel(t *testing.T) {
 	for _, item := range m.menu.items {
 		labels = append(labels, item.label)
 	}
-	if strings.Join(strings.Fields(strings.Join(labels, " ")), ",") != "default,low,high,max" || m.menu.items[0].detail != "the model's own: max" {
+	if strings.Join(strings.Fields(strings.Join(labels, " ")), ",") != "default,own,low,high,max" || m.menu.items[1].detail != "the model's own, always: max" {
 		t.Fatalf("not the model's own levels: %v %q", labels, m.menu.items[0].detail)
 	}
-	m.menu.items[3].pick(&m)
+	m.menu.items[4].pick(&m)
 	if openai.CurrentEffort() != "max" {
 		t.Fatal("the chosen effort was not set")
 	}
@@ -143,7 +144,26 @@ func TestEffortComesWithTheModel(t *testing.T) {
 	// A provider whose list says nothing: the levels its docs name.
 	m.baseURL = "https://api.together.ai/v1"
 	m.effortMenu(openai.Model{ID: "x/silent"})
-	if m.menu == nil || len(m.menu.items) != 4 || !strings.Contains(m.menu.title, "api.together.ai's docs") {
+	if m.menu == nil || len(m.menu.items) != 5 || !strings.Contains(m.menu.title, "api.together.ai's docs") {
 		t.Fatalf("a silent provider's levels: %+v", m.menu)
+	}
+}
+
+// A loop begun before the chat's first save goes on in that chat, and says so
+// when another chat ends it.
+func TestALoopStaysWithItsNewChat(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.sessionPath = ""
+	m.handleLoop("5m check the deploy")
+	if err := m.saveSession([]provider.Message{{Role: "user", Content: "hello"}}); err != nil {
+		t.Fatal(err)
+	}
+	m.busy = true
+	if m.loopTick(loopTickMsg{m.loopGen}) == nil || m.loopPrompt == "" {
+		t.Fatal("the loop ended with the chat's first save")
+	}
+	m.sessionPath = "another.json"
+	if m.loopTick(loopTickMsg{m.loopGen}) != nil || !strings.Contains(m.blocks[len(m.blocks)-1].body, "check the deploy") {
+		t.Fatal("it ended in silence")
 	}
 }

@@ -106,7 +106,7 @@ func TestSteeringSkipsRemainingToolsAndKeepsCompletedResult(t *testing.T) {
 		t.Fatalf("unexpected result: %+v, %v", turn, err)
 	}
 	messages := p.requests[1].Messages
-	if messages[2].Content != "check passed" || !strings.Contains(messages[3].Content, "Skipped") || messages[4].Content != "Change direction" {
+	if messages[2].Content != "check passed" || !strings.Contains(messages[3].Content, "Not run") || messages[4].Content != "Change direction" {
 		t.Fatalf("steered request missing context: %+v", messages)
 	}
 }
@@ -227,8 +227,8 @@ func TestDriverCorrectsUnprovenCompletion(t *testing.T) {
 	if err != nil || !verified || len(p.requests) != 2 {
 		t.Fatalf("driver did not keep going until proof: calls=%d verified=%t err=%v", len(p.requests), verified, err)
 	}
-	if !strings.Contains(lastNote(p.requests[1]), "standalone run_command") {
-		t.Fatal("missing exact-check instruction")
+	if !strings.Contains(lastNote(p.requests[1]), "The task is not proven yet.") {
+		t.Fatal("the next request does not say the task is open")
 	}
 }
 

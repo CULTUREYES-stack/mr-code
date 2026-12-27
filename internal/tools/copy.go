@@ -1,9 +1,14 @@
 package tools
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -64,7 +69,11 @@ func (p *Project) Copy(ctx context.Context) (dir string, done func(), err error)
 			case skippedDir(d.Name()) && !ownDirs[slash]:
 				return filepath.SkipDir
 			}
-			return os.MkdirAll(to, 0o700)
+			mode := os.FileMode(0o700)
+			if info, err := d.Info(); err == nil {
+				mode |= info.Mode().Perm()
+			}
+			return os.MkdirAll(to, mode)
 		}
 		if p.Private(slash) {
 			_ = os.Symlink(full, to)
@@ -112,12 +121,131 @@ func (p *Project) RunInCopy(ctx context.Context, dir, command string) (agent.Too
 	if p.SandboxImage == "" {
 		command = "cd " + shellQuote(dir) + "\n" + command
 	}
-	// Linux's sandbox leaves an empty folder where it showed the copy.
-	if _, own := otherProjects(p.Root); own != "" && runtime.GOOS == "linux" {
-		defer os.Remove(filepath.Join(own, "tmp", filepath.Base(dir)))
-	}
+	defer p.clearPlace(dir)
 	return p.RunCommand(context.WithValue(PlanCheck(ProofCommand(ctx)), copyKey{}, dir), command, 0)
 }
+
+// TryInCopy runs an ordinary command in a copy: the owner's rules and card
+// decide, as for any other, and the card says where it runs and how long.
+func (p *Project) TryInCopy(ctx context.Context, dir, command string, network bool, limit time.Duration) (agent.ToolResult, error) {
+	if network {
+		ctx = context.WithValue(ctx, networkKey{}, true)
+	}
+	defer p.clearPlace(dir)
+	return p.RunCommand(context.WithValue(context.WithValue(ctx, copyKey{}, dir), trialKey{}, dir), command, limit)
+}
+
+// Received puts only what ships from a copy in a new folder, where the account
+// that made it has no more rights than any other: what others cannot read there
+// cannot be read. locked are those files. rights is false where this system
+// cannot show that.
+func (p *Project) Received(from string, ships []string) (dir string, done func(), locked []string, rights bool, err error) {
+	if dir, err = os.MkdirTemp("", copyPrefix); err != nil {
+		return "", nil, nil, false, err
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return "", nil, nil, false, err
+	}
+	done = func() { Unlock(dir); _ = os.RemoveAll(dir) }
+	rights = p.othersRights()
+	folders := map[string]os.FileMode{}
+	err = filepath.WalkDir(from, func(full string, d os.DirEntry, err error) error {
+		if err != nil || full == from {
+			return err
+		}
+		rel, _ := filepath.Rel(from, full)
+		slash, to := filepath.ToSlash(rel), filepath.Join(dir, rel)
+		if d.IsDir() || !NamedBy(ships, slash) {
+			return nil
+		}
+		for up := filepath.Dir(rel); up != "."; up = filepath.Dir(up) {
+			if info, err := os.Stat(filepath.Join(from, up)); err == nil {
+				folders[up] = info.Mode().Perm()
+			}
+		}
+		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			// A link to a place on this computer leads nowhere for who gets it.
+			if target, err := os.Readlink(full); err == nil && !filepath.IsAbs(target) {
+				return os.Symlink(target, to)
+			}
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return err
+		}
+		if err := copyFile(full, to, 0o600); err != nil || !rights {
+			return err
+		}
+		if info.Mode().Perm()&0o004 == 0 {
+			locked = append(locked, slash)
+		}
+		return os.Chmod(to, info.Mode().Perm()&0o007<<6)
+	})
+	if err != nil {
+		done()
+		return "", nil, nil, false, err
+	}
+	if rights {
+		// The deepest first: a closed folder hides what is under it.
+		names := slices.Sorted(maps.Keys(folders))
+		slices.Reverse(names)
+		for _, rel := range names {
+			if mode := folders[rel]; mode&0o005 != 0o005 {
+				locked = append(locked, filepath.ToSlash(rel)+"/")
+				if err := os.Chmod(filepath.Join(dir, rel), mode&0o007<<6); err != nil {
+					done()
+					return "", nil, nil, false, err
+				}
+			}
+		}
+	}
+	return dir, done, locked, rights, nil
+}
+
+// Unlock gives the account back its rights over a received folder.
+func Unlock(dir string) {
+	_ = filepath.WalkDir(dir, func(full string, d os.DirEntry, _ error) error {
+		if d != nil && d.Type()&os.ModeSymlink == 0 {
+			_ = os.Chmod(full, 0o700)
+		}
+		return nil
+	})
+}
+
+// othersRights reports whether what a file lets others do can be tried here:
+// not on Windows, as root or in a container, nor where every new file is closed
+// to others.
+func (p *Project) othersRights() bool {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 || p.SandboxImage != "" {
+		return false
+	}
+	dir, err := os.MkdirTemp("", copyPrefix)
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(dir)
+	name := filepath.Join(dir, "new")
+	if os.WriteFile(name, nil, 0o666) != nil {
+		return false
+	}
+	info, err := os.Stat(name)
+	return err == nil && info.Mode().Perm()&0o004 != 0
+}
+
+// clearPlace removes the empty folder Linux's sandbox leaves where it showed
+// the copy.
+func (p *Project) clearPlace(dir string) {
+	if _, own := otherProjects(p.Root); own != "" && runtime.GOOS == "linux" {
+		_ = os.Remove(filepath.Join(own, "tmp", filepath.Base(dir)))
+	}
+}
+
+// trialKey marks a command tried in a copy.
+type trialKey struct{}
 
 // copyKey carries the copy a command runs in: the sandbox opens it beside the
 // project, and a container gets it in the project's place.
@@ -159,11 +287,18 @@ const startRefs = "refs/mrcode/start/"
 // KeepFiles stores the project's files as they are now and returns the name
 // they are kept under, or "" where nothing can be stored.
 func (p *Project) KeepFiles(ctx context.Context) string {
-	if !p.checkpointsOn() {
+	if p.StateDir == "" || p.Launch {
 		return ""
 	}
 	checkpointLock.Lock()
 	defer checkpointLock.Unlock()
+	if !p.checkpointsOn() {
+		kept, err := p.keepPlain(ctx)
+		if err != nil {
+			return ""
+		}
+		return kept
+	}
 	tree, _, err := p.snapshot(ctx)
 	if err != nil {
 		return ""
@@ -171,20 +306,49 @@ func (p *Project) KeepFiles(ctx context.Context) string {
 	if _, err := p.shadowGit(ctx, nil, "update-ref", startRefs+time.Now().Format("20060102")+"-"+tree, tree); err != nil {
 		return ""
 	}
+	// What the tree could not hold, so PutBack never takes it for absent.
+	unheld, err := p.unheldFiles(ctx)
+	if err != nil {
+		return ""
+	}
+	if len(unheld) > 0 {
+		data, err := json.Marshal(slices.Sorted(maps.Keys(unheld)))
+		if err == nil {
+			err = os.MkdirAll(p.plainDir(), 0o700)
+		}
+		if err == nil {
+			err = os.WriteFile(filepath.Join(p.plainDir(), tree+".left"), data, 0o600)
+		}
+		if err != nil {
+			return ""
+		}
+	}
 	return tree
 }
 
 // PutBack gives the named files in a copy the content they were kept with; a
 // file that was not there then is removed.
 func (p *Project) PutBack(ctx context.Context, dir, kept string, names []string) error {
+	if list, plain := strings.CutPrefix(kept, plainKept); plain {
+		return p.putBackPlain(dir, list, names)
+	}
 	if _, err := p.shadowGit(ctx, nil, "cat-file", "-e", kept); err != nil {
 		return err
 	}
+	var left []string
+	if data, err := os.ReadFile(filepath.Join(p.plainDir(), kept+".left")); err == nil {
+		if err := json.Unmarshal(data, &left); err != nil {
+			return err
+		}
+	}
 	for _, name := range names {
 		to := filepath.Join(dir, filepath.FromSlash(name))
-		listed, err := p.shadowGit(ctx, nil, "ls-tree", "--name-only", "-z", kept, "--", name)
+		listed, err := p.shadowGit(ctx, nil, "ls-tree", "-z", kept, "--", name)
 		if err != nil {
 			return err
+		}
+		if len(listed) == 0 && slices.Contains(left, name) {
+			return fmt.Errorf("%s was not kept: it is private, or over checkpoint_file_mb", name)
 		}
 		if len(listed) == 0 {
 			if err := os.Remove(to); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -197,17 +361,142 @@ func (p *Project) PutBack(ctx context.Context, dir, kept string, names []string)
 			return err
 		}
 		mode := os.FileMode(0o600)
-		if info, err := os.Stat(to); err == nil {
-			mode = info.Mode().Perm()
+		if bytes.HasPrefix(listed, []byte("100755")) {
+			mode = 0o700
 		}
 		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 			return err
+		}
+		info, err := os.Lstat(to)
+		if err == nil && info.Mode().IsRegular() {
+			mode = info.Mode().Perm()
+		} else if err == nil {
+			// Never written through a link, which may lead out of the copy.
+			if err := os.Remove(to); err != nil {
+				return err
+			}
+		}
+		if bytes.HasPrefix(listed, []byte("120000")) {
+			if err := os.Remove(to); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			if err := os.Symlink(string(data), to); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := os.WriteFile(to, data, mode); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// plainKept marks files kept without git: a list of names, each with the
+// name its content is stored under, or "" for a file too large to keep.
+const plainKept = "files:"
+
+func (p *Project) plainDir() string { return filepath.Join(p.StateDir, "kept-files") }
+
+func (p *Project) keepPlain(ctx context.Context) (string, error) {
+	names, err := p.projectFiles(ctx, "")
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(p.plainDir(), 0o700); err != nil {
+		return "", err
+	}
+	p.dropPlain()
+	limit := int64(Limits.CheckpointFileMB) << 20
+	list := map[string]string{}
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		full := filepath.Join(p.Root, filepath.FromSlash(name))
+		info, err := os.Lstat(full)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() || p.Private(name) || limit > 0 && info.Size() > limit {
+			list[name] = ""
+			continue
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return "", err
+		}
+		if list[name], err = p.storePlain(data); err != nil {
+			return "", err
+		}
+	}
+	data, err := json.Marshal(list)
+	if err != nil {
+		return "", err
+	}
+	sum, err := p.storePlain(data)
+	return plainKept + sum, err
+}
+
+// storePlain keeps content under its own sum, once, and marks it as used now.
+func (p *Project) storePlain(data []byte) (string, error) {
+	sum := fmt.Sprintf("%x", sha256.Sum256(data))
+	path, now := filepath.Join(p.plainDir(), sum), time.Now()
+	if os.Chtimes(path, now, now) == nil {
+		return sum, nil
+	}
+	if err := os.WriteFile(path+".new", data, 0o600); err != nil {
+		return "", err
+	}
+	return sum, os.Rename(path+".new", path)
+}
+
+func (p *Project) putBackPlain(dir, kept string, names []string) error {
+	data, err := os.ReadFile(filepath.Join(p.plainDir(), kept))
+	if err != nil {
+		return err
+	}
+	var list map[string]string
+	if err := json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	for _, name := range names {
+		to := filepath.Join(dir, filepath.FromSlash(name))
+		sum, was := list[name]
+		if !was {
+			if err := os.Remove(to); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			continue
+		}
+		if sum == "" {
+			return fmt.Errorf("%s was not kept", name)
+		}
+		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+			return err
+		}
+		if err := copyFile(filepath.Join(p.plainDir(), sum), to, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropPlain lets go of content no list has used for as long as undo keeps steps.
+func (p *Project) dropPlain() {
+	if Limits.CheckpointDays <= 0 {
+		return
+	}
+	cutoff := time.Now().AddDate(0, 0, -Limits.CheckpointDays)
+	files, _ := os.ReadDir(p.plainDir())
+	for _, f := range files {
+		if info, err := f.Info(); err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(p.plainDir(), f.Name()))
+		}
+	}
 }
 
 // dropStarts lets go of kept files as old as the steps undo no longer keeps.

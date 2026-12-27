@@ -72,7 +72,7 @@ func screenReady(ctx context.Context, acts bool) (areas []screenArea, missing st
 		need = append(need, "Accessibility")
 	}
 	if len(need) > 0 {
-		return nil, "Nothing was seen or done: macOS lets a program see the screen or use the mouse only after the owner switches it on, once, for the app Mr. Code runs in (their terminal). macOS has just asked them. Tell them: System Settings, Privacy & Security, " + strings.Join(need, " and ") + ", switch on their terminal app, then close and open it again.", nil
+		return nil, "Nothing was seen or done: macOS has not allowed the owner's terminal app yet.\nTell them: System Settings, Privacy & Security, " + strings.Join(need, " and ") + ", switch on their terminal, then close and open it again.", nil
 	}
 	return now.Areas, "", nil
 }

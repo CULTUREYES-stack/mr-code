@@ -34,9 +34,9 @@ func everyToolName(t *testing.T) []string {
 		t.Fatal(err)
 	}
 	all := append(project.Tools(), conversationSearchTool(nil, m.stateDir, func() string { return "" }, nil), importedChatTool(m.stateDir), m.skillTool(),
-		m.proposePlanTool(func(int) {}), m.startWorkTool(func() {}, func() {}), m.keepNoteTool(), m.tryToBreakTool(),
-		m.proposeBeginTools(nil, nil)[0], m.proposeBeginTools(nil, nil)[1],
+		m.proposePlanTool(func(int) {}), m.startWorkTool(func() {}, func() {}), m.keepNoteTool(), m.nameCauseTool(), m.tryToBreakTool(),
 		openProjectTool(t.TempDir(), t.TempDir(), nil, func(string, bool) {}), m.serversToolOf(nil))
+	all = append(all, m.proposeBeginTools(nil, nil)...)
 	seen := map[string]bool{}
 	var names []string
 	add := func(name string) {
@@ -50,6 +50,8 @@ func everyToolName(t *testing.T) []string {
 	}
 	// Offered only where a language server is installed.
 	add("code_navigation")
+	// The engine's own, offered when many servers' tools are connected.
+	add("find_server_tools")
 	files, _ := filepath.Glob("*.go")
 	for _, file := range files {
 		if strings.HasSuffix(file, "_test.go") {
@@ -358,8 +360,8 @@ func TestWorkTurnsGetEveryToolTheyNeed(t *testing.T) {
 	}
 	for _, kind := range []map[string]bool{readTools, changeTools} {
 		for name := range kind {
-			if name == "code_navigation" || name == "delegate_task" || name == "delegate_tasks" {
-				continue // offered only with a language server, or by the team
+			if name == "code_navigation" || name == "find_server_tools" || name == "delegate_task" || name == "delegate_tasks" {
+				continue // offered only with a language server, by the engine, or by the team
 			}
 			if !have[name] {
 				t.Errorf("work turns lack %s", name)

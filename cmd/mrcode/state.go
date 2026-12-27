@@ -27,7 +27,6 @@ type stateOf struct {
 	Pushed    string // "pushed", "not pushed", or "unknown"
 	Blueprint string // the locked spec id, or "" when nothing is locked
 	Proven    string
-	Tasks     int
 	Next      string
 }
 
@@ -82,7 +81,6 @@ func (m *model) readState() stateOf {
 		if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err == nil && board.Total > 0 {
 			s.Blueprint = board.SpecID
 			s.Proven = board.Count()
-			s.Tasks = board.Total
 			s.Next = board.Next
 		}
 	}

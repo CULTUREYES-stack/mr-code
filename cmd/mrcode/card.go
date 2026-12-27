@@ -59,6 +59,8 @@ func approvalScope(action, detail string) string {
 		return "your accounts, with your real keys"
 	case normalizeTool(shipPrivateAction):
 		return "everyone who gets what you ship"
+	case normalizeTool(changedDataAction), normalizeTool(putDataBackAction):
+		return "what this work reads and gives"
 	case normalizeTool(strayKeyAction):
 		return "everyone who gets this project or its build"
 	case "read folder":
@@ -189,8 +191,7 @@ func isIrreversible(action, detail string) bool {
 			}
 		}
 	}
-	// Deleting a file through an edit is irreversible too.
-	return normalizeTool(action) == "edit file" && strings.Contains(lower, "remove the file")
+	return false
 }
 
 // What reaches or removes something outside the project's undo, by tool. The

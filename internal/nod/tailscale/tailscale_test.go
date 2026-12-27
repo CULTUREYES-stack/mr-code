@@ -276,7 +276,7 @@ func TestDetectMissing(t *testing.T) {
 	if _, err := tailscale.Setup(t.Context(), 8790); err != tailscale.ErrMissing {
 		t.Fatalf("Setup without Tailscale = %v, want ErrMissing", err)
 	}
-	// The hint is the one plain line the terminal and the T1 card show.
+	// The hint is the one plain line the terminal and the link card show.
 	if tailscale.InstallHint != "To reach it from the internet, install Tailscale (free) — nod will walk you through it: run /remote-control again after." {
 		t.Fatalf("InstallHint changed: %q", tailscale.InstallHint)
 	}
@@ -682,7 +682,7 @@ func TestEnsureLinkTailscaleFunnelFailsFallsBack(t *testing.T) {
 	}
 
 	// With a saved public_url from an earlier setup, a Funnel failure still
-	// says funnel_failed with the reason (the T1 card then tells the owner to
+	// says funnel_failed with the reason (the link card then tells the owner to
 	// turn Funnel on); the saved address stays in config.json.
 	if err := d.Store().SetPublicURL("https://saved.tail.ts.net"); err != nil {
 		t.Fatalf("SetPublicURL: %v", err)

@@ -8,15 +8,28 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 // recordExecution stores one command result. The evaluator matches its command to the locked checks.
 func (m *model) recordExecution(run provider.Execution) error {
 	if run.At == "" {
 		run.At = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	silent := false
+	if run.Status == "passed" || m.project == nil {
+		run.Said = ""
+	} else {
+		// What Mr. Code adds beside a command is not what the command said.
+		lines := slices.DeleteFunc(strings.Split(run.Said, "\n"), tools.OwnNote)
+		run.Said = strings.ToValidUTF8(tail(strings.TrimSpace(m.project.Hide(strings.Join(lines, "\n"))), saidMax), "")
+		if silent = run.Said == "" && run.ExitCode != nil; silent {
+			run.Said = fmt.Sprintf("it printed nothing and ended with exit code %d", *run.ExitCode)
+		}
 	}
 	data, err := json.Marshal(run)
 	if err != nil {
@@ -35,12 +48,19 @@ func (m *model) recordExecution(run provider.Execution) error {
 	if run.Status == "passed" && run.Task != "" {
 		m.noteMade(run.Plan, run.Task)
 	}
+	if silent {
+		run.Said = "" // what is learned holds only what a check printed
+	}
+	m.learnFrom(run)
 	if proven {
 		line := "Task " + run.Task + " proven"
 		if task, ok := m.readSpec().Task(run.Task); ok && task.Name != "" {
 			line += ": " + task.Name
 		}
 		m.writeRecord(line, "")
+	}
+	if run.Task != "" {
+		m.noteProgress()
 	}
 	return nil
 }

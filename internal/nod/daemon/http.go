@@ -85,9 +85,8 @@ func (d *Daemon) Handler(fsys fs.FS) http.Handler {
 	})
 }
 
-// isPublicStaticPath lists the app shell, manifest, icons, fonts, service
-// worker and static assets, which anyone may fetch without a cookie. None
-// of them carries session data.
+// isPublicStaticPath lists what anyone may fetch without a cookie; none of it
+// carries session data.
 func isPublicStaticPath(path string) bool {
 	switch path {
 	case "/", "/index.html", "/app.js", "/app.css", "/manifest.webmanifest", "/sw.js":
@@ -321,6 +320,8 @@ type answerRequest struct {
 	Session string `json:"session"`
 	ID      string `json:"id"`
 	Value   string `json:"value"`
+	// Text is what the owner wrote with the answer, if anything.
+	Text string `json:"text"`
 }
 
 func (d *Daemon) handleAnswer(w http.ResponseWriter, r *http.Request) {
@@ -334,7 +335,7 @@ func (d *Daemon) handleAnswer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
 		return
 	}
-	if err := d.SubmitAnswer(req.Session, req.ID, req.Value); err != nil {
+	if err := d.SubmitAnswer(req.Session, req.ID, req.Value, req.Text); err != nil {
 		switch {
 		case errors.Is(err, AnswerAlreadyAnswered):
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "already_answered"})

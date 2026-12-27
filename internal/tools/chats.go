@@ -150,7 +150,7 @@ func (p *Project) askChats(ctx context.Context, raw json.RawMessage) (string, er
 			return "", err
 		}
 		if !ok {
-			return "The owner keeps their " + agent + " chats private. Go on without them, or ask the owner for what you need.", nil
+			return "The owner keeps their " + agent + " chats private. Go on without them, or say what you need from them.", nil
 		}
 		allowedChats.Store(agent, trusted)
 	}

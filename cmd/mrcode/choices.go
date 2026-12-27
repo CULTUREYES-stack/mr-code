@@ -36,6 +36,7 @@ func (m *model) settingsMenu() {
 	}
 	items := []menuItem{
 		{label: "Model", detail: modelName, pick: func(m *model) tea.Cmd { return m.enterPicker(1) }},
+		{label: "Which company answers", detail: routeName() + " · OpenRouter only", pick: func(m *model) tea.Cmd { return m.handleRoute("") }},
 		{label: "Permissions", detail: permission, pick: func(m *model) tea.Cmd { m.permissionsMenu(); return nil }},
 		{label: "Saved approval rules", detail: fmt.Sprintf("%d", len(m.loadRules())), pick: func(m *model) tea.Cmd { m.rulesMenu(); return nil }},
 		{label: "Theme", detail: m.themeName, pick: func(m *model) tea.Cmd { m.themeMenu(); return nil }},

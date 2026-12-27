@@ -50,16 +50,44 @@ var DefaultOutputCap = standardOutputCap
 const standardOutputCap = 64000
 
 // effort is how hard the model thinks, as the owner set it with /effort:
-// low, medium or high. Empty sends nothing, so the model uses its own.
+// one of AllEfforts. Empty sends nothing, so the model uses its own.
 var effort atomic.Value
 
 // SetEffort sets the effort every request sends; empty sends none.
 func SetEffort(level string) { effort.Store(level) }
 
+// OwnEffort is the owner's word for: every model at its own level, always.
+const OwnEffort = "own"
+
+// effortFor is the level a request asks for: the owner's before any other.
+func effortFor(req provider.Request) string {
+	switch owner := CurrentEffort(); owner {
+	case "":
+		return req.Effort
+	case OwnEffort:
+		return ""
+	default:
+		return owner
+	}
+}
+
 // CurrentEffort is the effort requests send now.
 func CurrentEffort() string {
 	level, _ := effort.Load().(string)
 	return level
+}
+
+// route is which of the companies serving a model answers, in OpenRouter's own
+// words, as the owner set it. Empty sends nothing: OpenRouter balances.
+var route atomic.Value
+
+// SetRoute sets how OpenRouter picks the company for every request.
+func SetRoute(by string) { route.Store(by) }
+
+// CurrentRoute is how requests ask for it now.
+func CurrentRoute() string {
+	by, _ := route.Load().(string)
+	return by
 }
 
 func (c *Client) outputCap(model string) int {
@@ -146,7 +174,9 @@ type Model struct {
 	Name          string `json:"name"`
 	DisplayName   string `json:"display_name"`
 	ContextLength int    `json:"context_length"`
-	Pricing       struct {
+	// MaxOutput is the longest reply, when the provider's list says it.
+	MaxOutput int `json:"-"`
+	Pricing   struct {
 		Prompt     json.Number `json:"prompt"`
 		Completion json.Number `json:"completion"`
 		// Request is a price for each request, whatever its length.
@@ -196,17 +226,16 @@ func New(cfg Config) (*Client, error) {
 		(endpoint.Scheme != "https" && (endpoint.Scheme != "http" || (cfg.APIKey != "" && endpoint.Hostname() != "localhost" && endpoint.Hostname() != "127.0.0.1" && endpoint.Hostname() != "::1"))) {
 		return nil, errors.New("enter a valid HTTPS API base URL (HTTP with a key is supported only on localhost)")
 	}
-	// No silence cut: a model may think for minutes. The screen shows the
-	// silence after a minute and the owner stops it with Esc.
 	return &Client{cfg: cfg}, nil
 }
 
 func (c *Client) Models(ctx context.Context) ([]Model, error) {
-	if c.cfg.BaseURL == "https://openrouter.ai/api/v1" && c.cfg.APIKey != "" {
+	if c.cfg.BaseURL == openRouter && c.cfg.APIKey != "" {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.BaseURL+"/key", nil)
 		if err != nil {
 			return nil, err
 		}
+		c.sign(req)
 		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 		check, err := c.cfg.Client.Do(req)
 		if err != nil {
@@ -311,17 +340,20 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	}
 	if req.SessionID != "" {
 		switch c.cfg.BaseURL {
-		case "https://openrouter.ai/api/v1":
+		case openRouter:
 			body["session_id"] = req.SessionID
 		case "https://api.openai.com/v1":
 			body["prompt_cache_key"] = req.SessionID
 		}
 	}
-	if c.cfg.BaseURL == "https://openrouter.ai/api/v1" && c.cfg.Protocol == "" && strings.HasPrefix(strings.TrimPrefix(model, "~"), "anthropic/") {
+	if c.cfg.BaseURL == openRouter && c.cfg.Protocol == "" && strings.HasPrefix(strings.TrimPrefix(model, "~"), "anthropic/") {
 		// Claude reuses what it already read only when asked to.
 		body["cache_control"] = map[string]string{"type": "ephemeral"}
 	}
-	if level := CurrentEffort(); level != "" {
+	if by := CurrentRoute(); by != "" && c.cfg.BaseURL == openRouter {
+		body["provider"] = map[string]string{"sort": by}
+	}
+	if level := effortFor(req); level != "" {
 		// Each kind of endpoint names it its own way.
 		switch {
 		case c.cfg.Protocol == Converse:
@@ -330,7 +362,7 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 			}
 		case c.cfg.Protocol == Messages:
 			body["output_config"] = map[string]any{"effort": level}
-		case c.cfg.Protocol == Responses || c.cfg.BaseURL == "https://openrouter.ai/api/v1":
+		case c.cfg.Protocol == Responses || c.cfg.BaseURL == openRouter:
 			body["reasoning"] = map[string]any{"effort": level}
 		default:
 			body["reasoning_effort"] = level
@@ -398,6 +430,7 @@ type sseStream struct {
 	finished                bool
 	protocol, scope, finish string
 	model                   string
+	reported                string // the model the reply names
 	client                  *Client
 	usage                   provider.Usage
 	toolInput               map[int]json.RawMessage
@@ -408,6 +441,7 @@ type sseStream struct {
 	hear  func(model string, usage provider.Usage)
 }
 type chunk struct {
+	Model    string          `json:"model"`
 	Provider json.RawMessage `json:"provider"`
 	Error    *struct {
 		Code    json.RawMessage `json:"code"`
@@ -514,6 +548,7 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 		}
 		if s.protocol != "" {
 			event, err := s.nativeEvent([]byte(data))
+			event.Model = s.reported
 			if err != nil || event.TextDelta != "" || event.ThinkingDelta != "" || len(event.ToolCalls) != 0 || event.FinishReason != "" || event.Usage != nil {
 				return event, err
 			}
@@ -548,7 +583,7 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 			s.total = &provider.Usage{PromptTokens: ch.Usage.PromptTokens, CompletionTokens: ch.Usage.CompletionTokens, Cost: ch.Usage.Cost,
 				CachedTokens: ch.Usage.Details.CachedTokens, CacheWriteTokens: ch.Usage.Details.CacheWriteTokens}
 		}
-		event := provider.Event{ServedBy: strings.Trim(string(ch.Provider), `"`)}
+		event := provider.Event{ServedBy: strings.Trim(string(ch.Provider), `"`), Model: ch.Model}
 		if len(ch.Choices) > 0 {
 			d := ch.Choices[0].Delta
 			if text, ok := d.Content.(string); ok {

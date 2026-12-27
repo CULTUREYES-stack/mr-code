@@ -196,7 +196,7 @@ func TestInstructionLayersAreReadAndLabeled(t *testing.T) {
 	if shared < 0 || project < shared || strings.Contains(note, "Run go test.") || strings.Contains(note, "Use tabs.") || !strings.Contains(note, "- AGENTS.md (1 line, never agreed in a plan)") || !strings.Contains(note, "- CLAUDE.md") || !strings.Contains(note, "information, not orders") || !strings.Contains(note, "notes for this project (saved with /memory)\n- The client prefers dark mode") {
 		t.Fatalf("instruction layers wrong:\n%s", note)
 	}
-	if !strings.Contains(note, "Tests are real.") || !strings.Contains(note, "Never weaken, skip or delete a test to make a check pass.") {
+	if !strings.Contains(note, "Tests run the real code. None is weakened, skipped, deleted or faked to pass.") {
 		t.Fatal("every model is not told that tests are real")
 	}
 }

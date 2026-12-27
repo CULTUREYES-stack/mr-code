@@ -9,10 +9,10 @@ import (
 
 // treeCPU is the processor time used so far by a command and every program
 // it started.
-func treeCPU(pid int) (time.Duration, bool) {
+func treeCPU(pid int) (time.Duration, map[int]bool, bool) {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return 0, false
+		return 0, nil, false
 	}
 	defer windows.CloseHandle(snap)
 	children := map[uint32][]uint32{}
@@ -42,5 +42,9 @@ func treeCPU(pid int) (time.Duration, bool) {
 		}
 		windows.CloseHandle(h)
 	}
-	return total, true
+	pids := map[int]bool{}
+	for id := range seen {
+		pids[int(id)] = true
+	}
+	return total, pids, true
 }

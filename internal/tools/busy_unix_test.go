@@ -19,7 +19,7 @@ func TestPsTime(t *testing.T) {
 			t.Errorf("%s: %v, want %v", in, got, want)
 		}
 	}
-	if used, ok := treeCPU(1 << 30); !ok || used != 0 {
+	if used, _, ok := treeCPU(1 << 30); !ok || used != 0 {
 		t.Fatalf("a group that does not exist: %v %v", used, ok)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -67,6 +68,18 @@ func TestMain(m *testing.M) {
 	testHome = home
 	useHome(func(name, value string) { os.Setenv(name, value) }, home)
 	keychainOn = false
+	// No test starts a language server this machine happens to have.
+	if runtime.GOOS != "windows" {
+		none := filepath.Join(home, "no-servers")
+		err := os.Mkdir(none, 0700)
+		for _, name := range []string{"gopls", "pyright-langserver", "typescript-language-server", "rust-analyzer"} {
+			err = errors.Join(err, os.WriteFile(filepath.Join(none, name), []byte("#!/bin/sh\nexit 1\n"), 0700))
+		}
+		if err != nil {
+			panic(err)
+		}
+		os.Setenv("PATH", none+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
 	code := m.Run()
 	if err := os.RemoveAll(home); err != nil {
 		fmt.Fprintln(os.Stderr, "the test home was not removed:", err)
@@ -79,4 +92,6 @@ func TestMain(m *testing.M) {
 // project never reach another test.
 func ownSettings(t *testing.T) {
 	useHome(t.Setenv, t.TempDir())
+	clear(chosen)
+	t.Cleanup(func() { clear(chosen) })
 }

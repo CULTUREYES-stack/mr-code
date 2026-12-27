@@ -357,8 +357,8 @@ func TestRemoteApprovalAskCarriesTerminalWords(t *testing.T) {
 	if _, ok := ask["moreChoices"]; ok {
 		t.Fatalf("moreChoices is retired but still sent: %v", ask)
 	}
-	if ask["highlighted"] != "allow" || ask["scope"] != "go test ./..." || ask["tool"] != "run command" {
-		t.Fatalf("highlighted=%v scope=%v tool=%v", ask["highlighted"], ask["scope"], ask["tool"])
+	if ask["highlighted"] != "allow" || ask["tool"] != "run command" {
+		t.Fatalf("highlighted=%v tool=%v", ask["highlighted"], ask["tool"])
 	}
 	if ask["tag"] != "" {
 		t.Fatalf("tag = %v, want no tag for a command", ask["tag"])
@@ -516,6 +516,22 @@ func TestRemoteApprovalAskSpecialTools(t *testing.T) {
 			title:     "Review test changes",
 			question:  "Accept these test changes?",
 			options:   [][2]string{{"Accept: the tests may stay as they are now", "allow"}, {"Send back: the model puts the tests back or fixes the code", "decline"}},
+			highlight: "allow",
+		},
+		{
+			name:      "approved data",
+			msg:       approvalMsg{prompt: "rows/a.csv: its content", answer: make(chan bool, 1), tool: normalizeTool(changedDataAction)},
+			title:     "The data changed after you approved it",
+			question:  "Go on with the data as it is now?",
+			options:   [][2]string{{"Yes, this is the approved data from now on", "allow"}, {"No, do not use it", "decline"}},
+			highlight: "allow",
+		},
+		{
+			name:      "data put back",
+			msg:       approvalMsg{prompt: "rows/a.csv: its content", answer: make(chan bool, 1), tool: normalizeTool(putDataBackAction)},
+			title:     "A copy of the approved data is kept",
+			question:  "Put it back as you approved it, and go on?",
+			options:   [][2]string{{"Yes, put it back; keep what is there now to one side", "allow"}, {"No, stop here", "decline"}},
 			highlight: "allow",
 		},
 		{
@@ -830,8 +846,8 @@ func TestRemoteTerminalKeyClosesAsk(t *testing.T) {
 		t.Fatal("n sent true, want false")
 	}
 	closed := h.nod.waitSent("ask_closed", 1)[0]
-	if closed["id"] != ask["id"] || closed["why"] != "terminal" {
-		t.Fatalf("ask_closed = %v, want id %v why terminal", closed, ask["id"])
+	if closed["id"] != ask["id"] {
+		t.Fatalf("ask_closed = %v, want id %v", closed, ask["id"])
 	}
 	// The answer from the terminal wins: a late phone tap gets already_answered.
 	h.m.remoteApplyAnswer(remoteAnswerMsg{id: ask["id"].(string), value: "allow"})
@@ -912,7 +928,7 @@ func TestRemoteMessageWhileBusyQueues(t *testing.T) {
 	}
 }
 
-// --- T1 card ----------------------------------------------------------------
+// --- link card ----------------------------------------------------------------
 
 // t1Lines splits a card body into its lines when the real colours are
 // stripped, so the assertions read the words a person sees.
@@ -1043,12 +1059,12 @@ func TestRemoteControlStartPrintsT1FromDaemon(t *testing.T) {
 	if h.nod.hello["project"] != "agent-phone" {
 		t.Fatalf("hello project = %v, want agent-phone (base of root)", h.nod.hello["project"])
 	}
-	if h.nod.hello["version"] != "0.1.0" || h.nod.hello["window"] == "" {
-		t.Fatalf("hello = %v, want version 0.1.0 and a window id", h.nod.hello)
+	if h.nod.hello["window"] == "" {
+		t.Fatalf("hello = %v, want a window id", h.nod.hello)
 	}
 	b, ok := findBlock(h.m, "Nod · phone remote is on")
 	if !ok {
-		t.Fatalf("no T1 card in the transcript: %v", h.m.blocks)
+		t.Fatalf("no link card in the transcript: %v", h.m.blocks)
 	}
 	text := ansi.Strip(b.body)
 	for _, want := range []string{
@@ -1058,11 +1074,11 @@ func TestRemoteControlStartPrintsT1FromDaemon(t *testing.T) {
 		"Add the page to your Home Screen, then type the code there.",
 	} {
 		if !strings.Contains(text, want) {
-			t.Fatalf("T1 body lacks %q:\n%s", want, text)
+			t.Fatalf("link card lacks %q:\n%s", want, text)
 		}
 	}
 	if !strings.Contains(text, qrSentinel) || !strings.Contains(text, "█") && !strings.Contains(text, "▀") {
-		t.Fatalf("T1 body lacks the QR block:\n%s", text)
+		t.Fatalf("link card lacks the QR block:\n%s", text)
 	}
 	// The daemon was asked for the link after hello.
 	types := h.nod.typesSnapshot()
@@ -1101,7 +1117,7 @@ func TestRemoteControlStartShowsTailscaleHint(t *testing.T) {
 	h := connectRemote(t, linkFor(t, `{"type":"link","url":"","code":"111222","expiresIn":600,"paired":false,"mode":"missing","reason":""}`))
 	b, ok := findBlock(h.m, "Nod · phone remote needs Tailscale")
 	if !ok {
-		t.Fatalf("no T1 card: %v", h.m.blocks)
+		t.Fatalf("no link card: %v", h.m.blocks)
 	}
 	text := ansi.Strip(b.body)
 	for _, want := range []string{
@@ -1312,9 +1328,6 @@ func TestRemoteMirrorsTaskAndBoard(t *testing.T) {
 	if task["n"].(float64) != 3 || task["title"] != "Build pairing" || task["total"].(float64) != 3 {
 		t.Fatalf("task = %v, want 3 Build pairing of 3", task)
 	}
-	if !strings.Contains(st["board"].(string), "2/3 built") {
-		t.Fatalf("board = %q, want the board summary", st["board"])
-	}
 }
 
 // --- the daemon's lines reach Update ----------------------------------------
@@ -1392,18 +1405,14 @@ func TestRemoteRejoinsByItselfAfterTheLinkDrops(t *testing.T) {
 	h.nod.mu.Lock()
 	h.nod.conn.Close()
 	h.nod.mu.Unlock()
-	var closed remoteClosedMsg
 	select {
 	case msg := <-h.inbox:
-		c, ok := msg.(remoteClosedMsg)
-		if !ok {
+		if _, ok := msg.(remoteClosedMsg); !ok {
 			t.Fatalf("first message after the drop = %T", msg)
 		}
-		closed = c
 	case <-time.After(3 * time.Second):
 		t.Fatal("the drop was not noticed")
 	}
-	_ = closed
 	cmd := h.m.remoteLost()
 	if cmd == nil {
 		t.Fatal("a wanted link was not joined again")

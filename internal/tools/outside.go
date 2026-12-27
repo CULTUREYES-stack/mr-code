@@ -25,7 +25,7 @@ const (
 	OutsideLine = "Outside the open project: "
 )
 
-var errOwnerDeclined = errors.New("the owner said no to that folder; continue without it or ask them")
+var errOwnerDeclined = errors.New("the owner said no to that folder; go on without it, or say why it is needed")
 
 // otherFolder finds the folder a path outside the open project belongs to, as
 // a project of its own, so every rule of the open project (protected and

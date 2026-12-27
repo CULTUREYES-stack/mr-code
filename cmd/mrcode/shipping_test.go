@@ -49,7 +49,7 @@ func main() {
 
 func shippingPlan(never string) string {
 	return strings.Replace(fullPlan("- [ ] **1** Release\n  touches: release.go\n  scope: only public code ships\n  check: go run release.go\n"),
-		"- Plain files, nothing else changes.", "- Plain files, nothing else changes.\n- **Ships:** `dist`, made by `go run release.go`\n- **Never ships:** "+never, 1)
+		"- Plain files, nothing else changes.", "- Plain files, nothing else changes.\n- **Ships:** `dist`, made by `go run release.go`, used by `git hash-object dist/app.js`\n- **Never ships:** "+never, 1)
 }
 
 // The mistake of the release that passed its own check: nothing leaked from
@@ -211,6 +211,10 @@ func TestAPlanSaysWhatNeverShips(t *testing.T) {
 func TestNothingPrivateToLookForIsSaid(t *testing.T) {
 	m, _ := workerModel(t, "")
 	m.sessionPath = filepath.Join(m.stateDir, "s.json")
+	ownGoCache(t)
+	if err := os.WriteFile(filepath.Join(m.root, "release.go"), []byte("package main\n\nimport \"os\"\n\nfunc main() {\n\tos.MkdirAll(\"dist\", 0o755)\n\tos.WriteFile(\"dist/app.js\", []byte(\"hi\"), 0o644)\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.approveSpec([]byte(shippingPlan(".env"))); err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +259,7 @@ func main() {
 		"it builds without the key": {"false", "", false, ""},
 		"it ships the key":          {"false", "\" + string(notes) + \"", false, "dist/page.html: the key in notes.txt"},
 		"it makes something else":   {"false", "", false, "made no such file"},
-		"it needs the real key":     {"true", "", false, "the owner said no to that"},
+		"it needs the real key":     {"true", "", false, "and they said no"},
 		"the owner lets it":         {"true", "", true, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -274,7 +278,7 @@ func main() {
 					t.Fatal(err)
 				}
 			}
-			plan := shippingPlan("notes.txt")
+			plan := strings.Replace(shippingPlan("notes.txt"), "dist/app.js", "dist/page.html", 1)
 			if name == "it makes something else" {
 				plan = strings.Replace(plan, "`dist`", "`out/site.zip`", 1)
 			}
@@ -326,5 +330,37 @@ func TestTheCardShowsWhenLessStaysPrivate(t *testing.T) {
 	}
 	if got := shipsChange(was, was); got != "" {
 		t.Errorf("no change, said %q", got)
+	}
+}
+
+// What ships is built in a clean copy with nothing private in the project too:
+// a release that works only on top of an earlier build is not delivered.
+func TestWhatShipsIsBuiltTheWayItIsReceived(t *testing.T) {
+	ownGoCache(t)
+	m, root := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "s.json")
+	for rel, text := range map[string]string{
+		".gitignore":    "dist/\n",
+		"dist/base.txt": "made here before\n",
+		"release.go":    "package main\n\nimport \"os\"\n\nfunc main() {\n\tdata, err := os.ReadFile(\"dist/base.txt\")\n\tif err != nil {\n\t\tos.Exit(1)\n\t}\n\tos.MkdirAll(\"dist\", 0o755)\n\tos.WriteFile(\"dist/app.js\", data, 0o644)\n}\n",
+	} {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.approveSpec([]byte(shippingPlan("nothing"))); err != nil {
+		t.Fatal(err)
+	}
+	found, err := m.privateShipped(context.Background(), m.readSpec())
+	if err != nil || len(found) != 1 || !strings.HasPrefix(found[0], notDelivered) {
+		t.Fatalf("found %q %v", found, err)
+	}
+	report, err := m.finalProof(context.Background(), m.readSpec())
+	if board, _ := m.evaluateSpec(context.Background(), m.readSpec()); err != nil || board.Built != 0 || !strings.Contains(report, notDelivered) || strings.Contains(report, "Never ships") {
+		t.Fatalf("built %d, %v\n%s", board.Built, err, report)
 	}
 }

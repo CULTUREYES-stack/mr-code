@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -68,7 +70,7 @@ func (m *model) approvalView(width int) string {
 			keys = strings.Join(rows, "\n") + "\n\n" + m.questionInput.View() + "\n\n" + dimStyle.Render("  ↑↓ choose, or type your own answer · Enter answers · Esc skips")
 		}
 		if m.pending.secret != "" {
-			keys = m.questionInput.View() + "\n\n" + dimStyle.Render(wrapANSI("  Only dots show. It is used in this session, by the commands that run here. It is never saved, shown or sent to the model.", max(1, width-8))) + "\n\n" + dimStyle.Render("  Enter gives it · Esc skips")
+			keys = m.questionInput.View() + "\n\n" + dimStyle.Render(wrapANSI("  Only dots show. The commands that run here use it. It is never shown or sent to the model, and is kept only in this project's .env, if the app needs it.", max(1, width-8))) + "\n\n" + dimStyle.Render("  Enter gives it · Esc skips")
 			return screenBox(assistantStyle.Render("⚿ A key is needed · "+m.pending.secret)+"\n\n"+body+"\n\n"+keys, width, colAccent)
 		}
 		return screenBox(assistantStyle.Render("? Mr. Code asks")+"\n\n"+body+"\n\n"+keys, width, colAccent)
@@ -126,7 +128,12 @@ func (m *model) approvalView(width int) string {
 	card = append(card, lines[start:end]...)
 	card = append(card, "", "  "+dimStyle.Render(strings.Join(where, " · ")), "", "  "+d.Question)
 	card = append(card, options...)
-	card = append(card, "", dimStyle.Render("  ↑↓ or 1–"+fmt.Sprint(len(options))+" · Enter confirms · Esc stops"))
+	hint := "↑↓ or 1–" + fmt.Sprint(len(options)) + " · Space adds your words · Enter confirms · Esc stops"
+	if m.cardWriting {
+		card = append(card, "", m.questionInput.View())
+		hint = writingHint + " · Esc stops"
+	}
+	card = append(card, "", dimStyle.Render("  "+hint))
 	return screenBox(strings.Join(card, "\n"), width, border)
 }
 
@@ -151,8 +158,6 @@ type approvalCardData struct {
 	Options      []cardOption
 	Highlighted  string
 	Irreversible bool
-	Labels       map[string]string
-	Scope, Tool  string
 	Prompt       string
 }
 
@@ -169,9 +174,6 @@ func (m *model) approvalCard(a *approvalMsg, width int) approvalCardData {
 		Question:     question,
 		Highlighted:  a.highlighted(),
 		Irreversible: a.irreversible,
-		Labels:       labels,
-		Scope:        a.scope,
-		Tool:         a.tool,
 		Prompt:       ansi.Strip(a.prompt),
 	}
 	prompt := d.Prompt
@@ -270,6 +272,16 @@ func approvalCardText(a *approvalMsg, width int) (map[string]string, string) {
 		labels["allow"] = "Yes, ship it as it is"
 		labels["decline"] = "No, take it out first"
 	}
+	if a.tool == normalizeTool(changedDataAction) {
+		question = "Go on with the data as it is now?"
+		labels["allow"] = "Yes, this is the approved data from now on"
+		labels["decline"] = "No, do not use it"
+	}
+	if a.tool == normalizeTool(putDataBackAction) {
+		question = "Put it back as you approved it, and go on?"
+		labels["allow"] = "Yes, put it back; keep what is there now to one side"
+		labels["decline"] = "No, stop here"
+	}
 	if a.tool == normalizeTool(strayKeyAction) {
 		question = "Let it stay there?"
 		labels["allow"] = "Yes, it may stay"
@@ -330,6 +342,10 @@ func (a *approvalMsg) title() string {
 		return "Building what ships needs your real keys"
 	case normalizeTool(shipPrivateAction):
 		return "Something private could be in what ships"
+	case normalizeTool(changedDataAction):
+		return "The data changed after you approved it"
+	case normalizeTool(putDataBackAction):
+		return "A copy of the approved data is kept"
 	case normalizeTool(strayKeyAction):
 		return "A key is in a file that is not for keys"
 	case normalizeTool(tools.ReadChatsAction):
@@ -426,4 +442,93 @@ func (m *model) revealActivity(index int) {
 			break
 		}
 	}
+}
+
+const writingHint = "↑↓ choose · Enter confirms and sends your words"
+
+// cardWordsKey takes the keys of the words an owner adds to their answer:
+// Space opens the line, and until then a card's own keys answer it.
+func (m *model) cardWordsKey(msg tea.KeyMsg) (tea.Cmd, bool) {
+	if !m.cardWriting {
+		if msg.Type != tea.KeySpace {
+			return nil, false
+		}
+		m.cardWriting = true
+		m.questionInput = textinput.New()
+		m.questionInput.CharLimit = 0
+		m.questionInput.Width = max(1, m.width-10)
+		m.questionInput.Placeholder = "your words go with the answer"
+		return m.questionInput.Focus(), true
+	}
+	switch msg.Type {
+	case tea.KeyEnter, tea.KeyEsc, tea.KeyCtrlC, tea.KeyUp, tea.KeyDown, tea.KeyTab, tea.KeyShiftTab, tea.KeyPgUp, tea.KeyPgDown:
+		return nil, false
+	case tea.KeyBackspace:
+		if m.questionInput.Value() == "" {
+			m.closeCardWords()
+			return nil, true
+		}
+	}
+	var cmd tea.Cmd
+	m.questionInput, cmd = m.questionInput.Update(msg)
+	return cmd, true
+}
+
+func (m *model) cardWords() string {
+	if !m.cardWriting {
+		return ""
+	}
+	return strings.TrimSpace(m.questionInput.Value())
+}
+
+func (m *model) closeCardWords() {
+	if m.cardWriting {
+		m.cardWriting = false
+		m.questionInput.Reset()
+	}
+}
+
+// keepCardWords puts words back in the message box when their card goes
+// without them.
+func (m *model) keepCardWords() {
+	words := m.cardWords()
+	m.closeCardWords()
+	m.backToBox(words)
+}
+
+func (m *model) backToBox(words string) {
+	if words == "" {
+		return
+	}
+	if draft := m.input.Value(); draft != "" {
+		words = draft + "\n" + words
+	}
+	m.input.SetValue(words)
+	m.input.CursorEnd()
+}
+
+// sayWords passes the words written with an answer to Main, as a message
+// typed now would go: into the turn that runs, or as the next one.
+func (m *model) sayWords(words string) tea.Cmd {
+	if words = strings.TrimSpace(words); words == "" {
+		return nil
+	}
+	draft := m.input.Value()
+	m.input.Reset()
+	cmd := m.queueEnter(words)
+	if back := m.input.Value(); back != "" && draft != "" {
+		draft += "\n" + back
+	} else if back != "" {
+		draft = back
+	}
+	m.input.SetValue(draft)
+	m.input.CursorEnd()
+	return cmd
+}
+
+func withWords(cmd, said tea.Cmd) tea.Cmd {
+	if said == nil {
+		return cmd
+	}
+	return tea.Batch(cmd, said)
 }

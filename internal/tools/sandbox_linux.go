@@ -3,9 +3,13 @@
 package tools
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"sync"
+	"time"
 )
 
 // wrapNative applies Linux's own sandbox. The project is writable, everything
@@ -140,14 +144,48 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 			args = append(args, "--ro-bind", "/dev/null", path)
 		}
 	}
-	// No --share-net: the network stays closed. The old code passed it, which
-	// left the one hole this is meant to close.
 	if !network {
 		args = append(args, "--unshare-net")
 	}
-	args = append(args, "--die-with-parent", "--")
+	args = append(args, "--")
 	args = append(args, cmd.Args...)
 	cmd.Path = bwrap
 	cmd.Args = append([]string{bwrap}, args...)
 	return SandboxBubblewrap
 }
+
+// keepOutNative closes places to a command.
+// shortcut: only a place that exists is closed, and a folder above one can
+// still be moved; both are noticed after the command, as on a system without a
+// sandbox. Mounting the folders above again would show what is hidden in them.
+func keepOutNative(cmd *exec.Cmd, mode SandboxMode, _ string, places []string) bool {
+	var binds []string
+	for _, place := range places {
+		if _, err := os.Stat(place); err == nil {
+			binds = append(binds, "--ro-bind", place, place)
+		}
+	}
+	if len(binds) == 0 {
+		return false
+	}
+	if mode == SandboxBubblewrap {
+		cmd.Args = slices.Insert(cmd.Args, slices.Index(cmd.Args, "--"), binds...)
+		return true
+	}
+	bwrap, err := exec.LookPath("bwrap")
+	if err != nil || !boxStarts() {
+		return false
+	}
+	args := append(append([]string{bwrap, "--dev-bind", "/", "/"}, binds...), "--", cmd.Path)
+	cmd.Args = append(args, cmd.Args[1:]...)
+	cmd.Path = bwrap
+	return true
+}
+
+// boxStarts tries once whether this system lets the box start: one that is
+// installed may still be refused, inside a container for example.
+var boxStarts = sync.OnceValue(func() bool {
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	return exec.CommandContext(ctx, "bwrap", "--dev-bind", "/", "/", "--", "/bin/sh", "-c", "true").Run() == nil
+})

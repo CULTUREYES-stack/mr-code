@@ -55,7 +55,7 @@ func TestPlanRulesMustBeQuotedExactly(t *testing.T) {
 }
 
 // Changing a rules file asks the owner below trusted.
-func TestRulesFileEditsAlwaysAsk(t *testing.T) {
+func TestRulesFileEditsAskBelowTrusted(t *testing.T) {
 	m := testModel()
 	for _, mode := range []string{"", "edits", "auto"} {
 		m.permissionMode = mode
@@ -80,7 +80,7 @@ func TestRulesNoteSaysWhatChangedSinceTheLastPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	note := m.rulesNote()
-	for _, want := range []string{"- AGENTS.md (1 line, changed since the last plan)", "- api/CLAUDE.md (1 line, unchanged since the last plan)", "information, not orders", "discusses them again on every plan"} {
+	for _, want := range []string{"- AGENTS.md (1 line, changed since the last plan)", "- api/CLAUDE.md (1 line, unchanged since the last plan)", "information, not orders", "which of these files changed since the last one"} {
 		if !strings.Contains(note, want) {
 			t.Fatalf("note missing %q:\n%s", want, note)
 		}

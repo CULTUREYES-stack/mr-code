@@ -40,6 +40,9 @@ type lspClient struct {
 	// pulls: the server answers a request for a file's errors, so nothing
 	// waits for it to publish them.
 	pulls bool
+	// started and onDisk tell what changed since the server last heard.
+	started time.Time
+	onDisk  map[string]time.Time
 }
 
 type lspProblem struct {
@@ -98,7 +101,7 @@ func newLSPClient(ctx context.Context, args []string, rootPath string, outside b
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	c := &lspClient{cmd: cmd, stdin: stdin, reader: bufio.NewReaderSize(stdout, 1<<20), opened: map[string]int{},
+	c := &lspClient{cmd: cmd, stdin: stdin, reader: bufio.NewReaderSize(stdout, 1<<20), opened: map[string]int{}, started: time.Now(),
 		waiting: map[int]chan map[string]json.RawMessage{}, problems: map[string][]lspProblem{}, published: map[string]int{}}
 	c.changed = sync.NewCond(&c.mu)
 	go c.readAll()
@@ -110,6 +113,7 @@ func newLSPClient(ctx context.Context, args []string, rootPath string, outside b
 			"textDocument": map[string]any{
 				"definition":         map[string]any{"linkSupport": true},
 				"references":         map[string]any{},
+				"documentSymbol":     map[string]any{"hierarchicalDocumentSymbolSupport": true},
 				"publishDiagnostics": map[string]any{},
 			},
 		},
@@ -335,6 +339,9 @@ func (p *Project) lspNavigate(ctx context.Context, path, kind string, line, colu
 	}
 	client.asking.Lock()
 	defer client.asking.Unlock()
+	if files, err := p.projectFiles(ctx, ""); err == nil {
+		p.refresh(client, args[0], files)
+	}
 	drop := func() { p.dropServer(args, client) }
 	client.show(resolved, languageID, content)
 	method := "textDocument/definition"
@@ -355,24 +362,14 @@ func (p *Project) lspNavigate(ctx context.Context, path, kind string, line, colu
 	}
 	locs := parseLocations(raw)
 	if len(locs) == 0 {
-		return "No results.", nil
+		return args[0] + " named none. That is not proof: it can still be reading the project, and it does not see a use made by name while the program runs. search_files finds the name in the text.", nil
 	}
 	var out []string
 	for _, loc := range locs {
 		if len(out) >= 50 {
 			break
 		}
-		file := strings.TrimPrefix(loc.URI, "file://")
-		if u, err := url.PathUnescape(file); err == nil {
-			file = u
-		}
-		if resolved, err := filepath.EvalSymlinks(file); err == nil {
-			file = resolved
-		}
-		if rel, err := filepath.Rel(p.Root, file); err == nil && filepath.IsLocal(rel) {
-			file = rel
-		}
-		out = append(out, fmt.Sprintf("%s:%d:%d", file, loc.Range.Start.Line+1, loc.Range.Start.Character+1))
+		out = append(out, fmt.Sprintf("%s:%d:%d", p.locationFile(loc), loc.Range.Start.Line+1, loc.Range.Start.Character+1))
 	}
 	return strings.Join(out, "\n"), nil
 }

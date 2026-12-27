@@ -49,6 +49,7 @@
   var composerSend = $('composer-send');
   var commandList = $('command-list');
   var pictureBtn = $('composer-picture');
+  var micBtn = $('composer-mic');
   var pictureInput = $('picture-input');
   var pictureChip = $('picture-chip');
 
@@ -72,9 +73,6 @@
     errExpired: 'That code has expired. Type /remote-control again in your terminal for a new one.',
     errRate: 'Too many tries. Wait 60 seconds and try again.',
     errNoConn: "Can't reach your computer. Check that Mr. Code is still open with /remote-control on and your phone has internet.",
-    unlinked: 'This phone was unlinked from Mr. Code. Type /remote-control in your terminal to pair again.',
-    connecting: 'Connecting to Mr. Code…',
-    empty: 'Nothing here yet. Type a message below to talk to Mr. Code.',
     pillReady: 'Ready',
     pillWorking: 'Working',
     pillWaiting: 'Waiting for you',
@@ -91,15 +89,11 @@
     oldRequest: 'This request is old — answer it in your terminal.',
     couldntSend: "Couldn't send your answer. It is still waiting — check your terminal.",
     sending: 'Sending…',
-    cannotUndo: 'This step cannot be undone.',
     terminalNote: 'You can also answer in your terminal.',
-    askHeader: 'Mr. Code needs your answer',
-    askedLine: 'Asked by Mr. Code · ',
-    asksHeader: 'Mr. Code asks',
     orType: 'Or type another answer…',
     sendAnswer: 'Send answer',
     secretTitlePrefix: 'A key is needed · ',
-    secretNote: 'Only dots show. It goes straight to Mr. Code on your computer and is used in this session, by the commands that run there. It is never saved, shown or sent to the model.',
+    secretNote: 'Only dots show. It goes straight to Mr. Code on your computer and the commands that run there use it. It is never shown or sent to the model, and is kept only in the project\'s .env, if the app needs it.',
     secretType: 'You can also type it in your terminal.',
     useKey: 'Use this key',
     terminalOnly: 'Type it in your terminal.',
@@ -110,17 +104,14 @@
     notSent: 'Not sent. Check your connection and tap again.',
     closedThere: 'This closed in your terminal.',
     nothingMatches: 'Nothing matches.',
-    commandsHint: 'Commands',
-    addPicture: 'Add a picture',
+    micFailed: 'The mic could not start here. The mic on your keyboard works in this box too.',
+    listening: 'Listening… tap the mic to stop',
     pictureTooBig: 'That picture is too big to send.',
     show: 'Show',
     defaultWord: 'default',
     summaryWarning: ' Warning: this step cannot be undone.',
     summaryUndo: ' This can be undone with /undo.',
     summaryDefault: 'Default choice: ',
-    ok: 'OK',
-    endedHeading: 'Mr. Code was closed at the terminal.',
-    endedSub: 'Your conversation is saved there. Start Mr. Code again and type /remote-control to pick up where you left off.',
     looking: 'Looking for Mr. Code…',
     stillClosed: 'Still closed. Start Mr. Code and type /remote-control in your project folder.',
     endedNoConn: "Can't reach your computer.",
@@ -598,7 +589,8 @@
     planReview.hidden = !(facts && facts.planWaiting && state.wsOpen);
 
     if (snap && snap.task && snap.task.n > 0 && snap.task.total > 0) {
-      taskLine.textContent = 'Task ' + snap.task.n + ' of ' + snap.task.total + ' · ' + snap.task.title;
+      taskLine.textContent = 'Task ' + snap.task.n + ' of ' + snap.task.total + ' · ' + snap.task.title +
+        (snap.busy && snap.task.served ? ' · ' + snap.task.served : '');
     } else {
       taskLine.textContent = COPY.noPlan;
     }
@@ -610,9 +602,11 @@
 
     var canType = state.wsOpen && !lost && !!currentSession();
     composerInput.disabled = !canType;
-    composerInput.placeholder = lost ? COPY.reconnecting : (choosing(snap) ? COPY.choose : COPY.composer);
+    composerInput.placeholder = lost ? COPY.reconnecting : (listening ? COPY.listening : choosing(snap) ? COPY.choose : COPY.composer);
     composerSend.disabled = !canType || (composerInput.value.trim().length === 0 && !picture);
     pictureBtn.disabled = !canType;
+    micBtn.disabled = !canType;
+    if (!canType) stopMic();
 
     busyHelper.hidden = !(snap && snap.busy && canType);
     busyHelper.textContent = COPY.busyHelper;
@@ -662,7 +656,7 @@
     return word ? { title: raw, sep: ' · ', state: word } : { title: raw, sep: '', state: '' };
   }
 
-  // Kept for the plain-text form (title + " · " + state word).
+  // The row's parts joined, for its title.
   function toolRowText(block) {
     var p = toolRowParts(block);
     return p.title + (p.state ? p.sep + p.state : '');
@@ -1023,6 +1017,60 @@
     });
   }
 
+  // The phone's own speech service writes what is said into the box; nothing is
+  // sent until Send is tapped.
+  var Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var listening = null;
+  micBtn.hidden = !Speech;
+
+  function micShows(on) {
+    micBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    refreshSessionUI();
+  }
+
+  function stopMic() {
+    if (!listening) return;
+    var was = listening;
+    listening = null;
+    was.stop();
+    micShows(false);
+  }
+
+  function startMic() {
+    var hear = new Speech();
+    var before = composerInput.value.replace(/\s+$/, '');
+    hear.lang = navigator.language || 'en-US';
+    hear.continuous = true;
+    hear.interimResults = true;
+    hear.onresult = function (e) {
+      if (listening !== hear) return;
+      var said = '';
+      for (var i = 0; i < e.results.length; i++) said += e.results[i][0].transcript;
+      composerInput.value = before + (before && said ? ' ' : '') + said.replace(/^\s+/, '');
+      autoGrow();
+      refreshSessionUI();
+    };
+    hear.onerror = function (e) {
+      if (e.error === 'no-speech' || e.error === 'aborted') return;
+      state.localNotes = state.localNotes.filter(function (n) { return n.key !== 'mic'; });
+      state.localNotes.push({ key: 'mic', text: COPY.micFailed });
+    };
+    hear.onend = function () {
+      if (listening !== hear) return;
+      listening = null;
+      micShows(false);
+    };
+    listening = hear;
+    try { hear.start(); } catch (e) { hear.onerror(e); listening = null; }
+    micShows(!!listening);
+  }
+
+  micBtn.addEventListener('click', function () {
+    if (listening) stopMic(); else startMic();
+  });
+  // Typing takes the box back from the mic.
+  composerInput.addEventListener('input', stopMic);
+
   composerSend.addEventListener('click', function () { sendMessage(); });
 
   // The "New message ↓" pill sits above the composer while the reader is
@@ -1059,6 +1107,7 @@
     var text = composerInput.value.trim();
     var pic = picture;
     if ((!text && !pic) || composerInput.disabled) return;
+    stopMic();
     picture = null;
     pictureChip.hidden = true;
     commandList.hidden = true;
@@ -1392,8 +1441,26 @@
     });
   }
 
+  // answerBody is what an answer sends: the choice, and the owner's words
+  // beside it when they wrote any.
+  function answerBody(ask, value, words) {
+    var body = { session: currentSession(), id: ask.id, value: value };
+    words = String(words || '').trim();
+    if (words) body.text = words;
+    return body;
+  }
+
   function buildApproveSheet(ask) {
     var node = tplApprove.content.cloneNode(true);
+    var wordsEl = node.querySelector('[data-words]');
+    if (ask.field) {
+      wordsEl.placeholder = ask.field.placeholder || '';
+      wordsEl.setAttribute('data-key', askKeyOf(ask));
+      wordsEl.hidden = false;
+      // The same card drawn again keeps what is being written.
+      var before = sheetHost.querySelector('[data-words]');
+      if (before && before.getAttribute('data-key') === askKeyOf(ask)) wordsEl.value = before.value;
+    }
     var title = ask.title || 'Approve a step';
     var question = ask.question || 'Go ahead?';
     node.querySelector('[data-chip]').textContent = chipText();
@@ -1516,7 +1583,8 @@
     var old = lbl ? lbl.textContent : label;
     if (lbl) lbl.textContent = COPY.sending;
     setSheetStatus(COPY.sending, '');
-    fetchJSON('POST', '/api/answer', { session: currentSession(), id: ask.id, value: value }, 12000).then(function (res) {
+    var wordsEl = sheetHost.querySelector('[data-words]');
+    fetchJSON('POST', '/api/answer', answerBody(ask, value, wordsEl && wordsEl.value), 12000).then(function (res) {
       state.askSend = false;
       if (res.status === 200 && res.data && res.data.ok) {
         state.askGoneReason = 'answered';
@@ -1828,7 +1896,10 @@
       };
       go.addEventListener('click', submit);
       field.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(); }
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          if (ask.kind === 'plan') field.blur(); else submit();
+        }
       });
       if (ask.field.live && !ask.field.secret) {
         var timer = null;
@@ -1838,7 +1909,8 @@
         });
       }
       box.appendChild(field);
-      box.appendChild(go);
+      // A plan's words go with the choice tapped below them.
+      if (ask.kind !== 'plan') box.appendChild(go);
       sheet.appendChild(box);
     }
 
@@ -1866,7 +1938,7 @@
         if (row.current) btn.appendChild(makeEl('span', 'screen__mark', '\u2713'));
         btn.addEventListener('click', function () {
           btn.classList.add('screen__row--sent');
-          sendScreen(ask, 'pick:' + i + ':' + row.label);
+          sendScreen(ask, 'pick:' + i + ':' + row.label, ask.kind === 'plan' && field ? field.value : '');
         });
         list.appendChild(btn);
       });
@@ -1908,9 +1980,9 @@
     }
   }
 
-  function sendScreen(ask, value) {
+  function sendScreen(ask, value, words) {
     setSheetStatus('', '');
-    fetchJSON('POST', '/api/answer', { session: currentSession(), id: ask.id, value: value }, 12000).then(function (res) {
+    fetchJSON('POST', '/api/answer', answerBody(ask, value, words), 12000).then(function (res) {
       if (res.status === 200) return;
       if (res.status === 401) { state.everPaired = true; goPair(true); return; }
       setSheetStatus(res.status === 0 ? COPY.notSent : COPY.closedThere, 'sheet__status--err');
@@ -2189,15 +2261,6 @@
     if (state.screen === 'session' && snap.linkAlive === false && !live) {
       enterEnded();
       return;
-    }
-
-    // The ask vanished while the link is alive and this phone did not answer:
-    // it was answered at the terminal (or expired server-side).
-    if (prev && prev.ask && !snap.ask && snap.linkAlive && state.ask) {
-      var sameKey = state.askKey === askKeyOf(prev.ask);
-      if (sameKey && state.askGoneReason === null && state.askMode !== 'secret') {
-        // Leave the sheet for renderAskSheet to swap to the 1 s notice.
-      }
     }
 
     refreshSessionUI();

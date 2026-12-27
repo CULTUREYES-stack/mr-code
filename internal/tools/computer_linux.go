@@ -73,7 +73,7 @@ func screenReady(ctx context.Context, _ bool) (areas []screenArea, missing strin
 				if ctx.Err() != nil {
 					return nil, "", ctx.Err()
 				}
-				return nil, "Nothing was seen or done. This desktop (Wayland) asks the owner in a window of its own before a program sees the screen or uses the mouse and keyboard, and the answer was: " + err.Error() + ". GNOME and KDE have that window. On a desktop without it, this works in Sway, or in an X11 session chosen on the sign-in screen.", nil
+				return nil, "Nothing was seen or done. This desktop (Wayland) asks the owner first, and the answer was: " + err.Error() + ".\nGNOME and KDE ask in a window of their own. Elsewhere it works in Sway, or in an X11 session.", nil
 			}
 		}
 		return []screenArea{given.area}, "", nil

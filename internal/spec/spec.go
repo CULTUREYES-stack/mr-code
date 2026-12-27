@@ -13,24 +13,29 @@ import (
 
 // Task is one unit of work that can be approved, started and closed.
 type Task struct {
-	ID       string   // "1.1"
-	Name     string   // "Read tasks with wires and scopes"
-	Serves   []string // requirements this task is for
-	Needs    []string // tasks that must be proven before this one starts
-	Touches  []string // areas this task may change
-	Scope    string   // a note on what to get right here
-	Check    string   // the command that proves it
-	Judge    string   // a check written in words: the owner judges it
-	AsUser   string   // the live test: the way a person goes through the finished product
-	Unproved bool     // a decision that cannot become a command
-	Done     bool     // its box is ticked: written as finished already
+	ID         string   // "1.1"
+	Name       string   // "Read tasks with wires and scopes"
+	Serves     []string // requirements this task is for
+	Obligation string   `json:"-"` // exact requirement text and criteria for proof reuse
+	Needs      []string // tasks that must be proven before this one starts
+	Takes      string   // what it uses from those tasks, and the shape both keep to
+	Touches    []string // areas this task may change
+	Scope      string   // a note on what to get right here
+	Check      string   // the command that proves it
+	Judge      string   // a check written in words: the owner judges it
+	AsUser     string   // the live test: the way a person goes through the finished product
+	Runs       string   // the command that starts it, to be seen running
+	Answers    []string // an address and the words it must answer with, while it runs
+	Measure    string   // the command whose output and time are compared
+	Result     string   // what that comparison must show
+	Unproved   bool     // a decision that cannot become a command
+	Done       bool     // its box is ticked: written as finished already
 }
 
 // Spec is the whole locked blueprint.
 type Spec struct {
-	ID       string // hash of the text, so every turn carries the same one
-	Tasks    []Task
-	Commands map[string]string // task id -> check
+	ID    string // hash of the text, so every turn carries the same one
+	Tasks []Task
 }
 
 var (
@@ -38,7 +43,7 @@ var (
 	draftFence = regexp.MustCompile("(?m)^[ \\t]*`{3}([^`\\r\\n]*)\\r?$")
 	// A field is written as "check: ..." or "needs 1.2", because the owner
 	// writes the blueprint by hand and should not have to remember punctuation.
-	fieldLine = regexp.MustCompile(`^(serves|needs|touches|scope|check|judge|as a user)\s*:?\s*(.*)$`)
+	fieldLine = regexp.MustCompile(`^(serves|needs|touches|scope|check|judge|as a user|(?:takes|runs|answers|measure|result)(?:\s*:))\s*:?\s*(.*)$`)
 )
 
 // Draft accepts a plain spec or one wrapped in a Markdown text block by the
@@ -75,7 +80,7 @@ func Draft(reply string) (string, Spec) {
 // without a check is kept and marked unproved, so the owner sees it rather than
 // losing it silently.
 func Parse(text string) Spec {
-	s := Spec{Commands: map[string]string{}}
+	var s Spec
 	if strings.TrimSpace(text) == "" {
 		return s
 	}
@@ -90,9 +95,6 @@ func Parse(text string) Spec {
 			return
 		}
 		s.Tasks = append(s.Tasks, *current)
-		if current.Check != "" {
-			s.Commands[current.ID] = current.Check
-		}
 		current = nil
 	}
 
@@ -173,6 +175,7 @@ func Parse(text string) Spec {
 		}
 		if m := fieldLine.FindStringSubmatch(line); m != nil && !(inScope && current.has(m[1]) && !strings.HasPrefix(line[len(m[1]):], ":")) {
 			value := strings.TrimSpace(m[2])
+			m[1] = strings.TrimRight(m[1], ": \t")
 			inScope = m[1] == "scope"
 			lastField = m[1]
 			switch m[1] {
@@ -199,6 +202,8 @@ func Parse(text string) Spec {
 						current.Touches = append(current.Touches, path)
 					}
 				}
+			case "takes":
+				current.Takes = value
 			case "scope":
 				current.Scope = value
 			case "check":
@@ -216,6 +221,14 @@ func Parse(text string) Spec {
 				if openQuote(current.Check) {
 					current.Check, quoted = value, current
 				}
+			case "runs":
+				current.Runs = cleanCheck(value)
+			case "answers":
+				current.Answers = append(current.Answers, value)
+			case "measure":
+				current.Measure = cleanCheck(value)
+			case "result":
+				current.Result = value
 			case "judge":
 				current.Judge = value
 			case "as a user":
@@ -233,8 +246,24 @@ func Parse(text string) Spec {
 	}
 	flush()
 
+	requirements := ReadBlueprint(text).Requirements
 	for i := range s.Tasks {
-		s.Tasks[i].Unproved = s.Tasks[i].Check == ""
+		task := &s.Tasks[i]
+		task.Unproved = task.Check == ""
+		for _, r := range requirements {
+			if slices.Contains(task.Serves, r.ID) {
+				// What must be true, without its number, fact and proof: those
+				// can be put right without the finished work changing.
+				said := slices.Clone(r.Criteria)
+				for i := range said {
+					if c, ok := ReadCondition(said[i]); ok {
+						said[i] = c.Text
+					}
+					said[i] = listNumber.ReplaceAllString(said[i], "")
+				}
+				task.Obligation += fmt.Sprintf("%q:%q:%q;", r.ID, r.Text, said)
+			}
+		}
 	}
 	return s
 }
@@ -255,6 +284,14 @@ func (t *Task) has(field string) bool {
 		return len(t.Serves) > 0
 	case "as a user":
 		return t.AsUser != ""
+	case "runs":
+		return t.Runs != ""
+	case "answers":
+		return len(t.Answers) > 0
+	case "measure":
+		return t.Measure != ""
+	case "result":
+		return t.Result != ""
 	}
 	return false
 }
@@ -385,9 +422,6 @@ func pathMatches(touched, changed string) bool {
 	return strings.HasPrefix(changed, touched+"/")
 }
 
-// cleanCheck turns a written check into a command that can actually run. Models
-// write real prose inside "check:", with backticks and sentences around it. The
-// owner still reads the same line; the engine needs the command in it.
 // openQuote reports a shell command whose quote is not closed yet.
 func openQuote(command string) bool {
 	var quote rune
@@ -416,6 +450,9 @@ func openQuote(command string) bool {
 	return quote != 0
 }
 
+// cleanCheck turns a written check into a command that can actually run. Models
+// write real prose inside "check:", with backticks and sentences around it. The
+// owner still reads the same line; the engine needs the command in it.
 func cleanCheck(value string) string {
 	value = strings.TrimSpace(value)
 	// "Run `go test ./...` and see it pass": the first backticked span is the
@@ -475,6 +512,9 @@ func (s Spec) Validate() error {
 		}
 		if openQuote(task.Check) {
 			return fmt.Errorf("task %s's check opens a quote that never closes; close it, or write the script in a ``` block", task.ID)
+		}
+		if err := task.observedFault(); err != nil {
+			return fmt.Errorf("task %s's %w", task.ID, err)
 		}
 		for _, need := range task.Needs {
 			if !ids[need] {

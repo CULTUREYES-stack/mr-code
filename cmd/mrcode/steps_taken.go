@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -61,18 +63,21 @@ func (s *stepsTaken) note() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.wrote)+len(s.ran) == 0 {
-		return "That turn stopped before it changed any file."
+		return "That turn ended before it wrote a file or ran a command."
 	}
 	var out strings.Builder
-	out.WriteString("That turn was stopped part-way. What it did before stopping is still there:")
+	out.WriteString("That turn ended before it was finished. What it did is still there:")
 	if len(s.wrote) > 0 {
 		fmt.Fprintf(&out, "\nFiles written (%d): %s", len(s.wrote), strings.Join(s.wrote, ", "))
 	}
 	if len(s.ran) > 0 {
 		last := s.ran[max(0, len(s.ran)-12):]
-		fmt.Fprintf(&out, "\nCommands run (%d): %s", len(s.ran), strings.Join(last, "; "))
+		count := fmt.Sprint(len(s.ran))
+		if len(last) < len(s.ran) {
+			count = fmt.Sprintf("the last %d of %d", len(last), len(s.ran))
+		}
+		fmt.Fprintf(&out, "\nCommands run (%s): %s", count, strings.Join(last, "; "))
 	}
-	out.WriteString("\nNever tell the owner that nothing was written. If they ask, name these.")
 	return out.String()
 }
 
@@ -121,6 +126,106 @@ func (m *model) askForPlanned(work *agent.Agent, plan spec.Spec) {
 			}
 			accepted[path] = true
 			return nil
+		}
+		return nil
+	}
+}
+
+// lastWork is what the last order without a plan did, for a new conversation or
+// another model. A plan keeps its own progress record.
+type lastWork struct{ Session, At, Text string }
+
+func (m *model) lastWorkPath() string { return filepath.Join(m.stateDir, "last-work.json") }
+
+// keepLastWork records an order that changed files, in plain words.
+func (m *model) keepLastWork(asked string, did *stepsTaken, stopped error) {
+	did.mu.Lock()
+	wrote, ran := slices.Clone(did.wrote), slices.Clone(did.ran)
+	did.mu.Unlock()
+	if len(wrote) == 0 || m.stateDir == "" {
+		return
+	}
+	text := "- Asked: " + cutWords(m.project.Hide(firstLineOf(strings.TrimSpace(asked)))) + "\n- Files changed: " + strings.Join(wrote, ", ")
+	if len(ran) > 0 {
+		text += "\n- Commands, the last ones: " + m.project.Hide(strings.Join(ran[max(0, len(ran)-6):], "; "))
+	}
+	if stopped != nil {
+		text += "\n- It stopped before it was finished: " + cutWords(m.project.Hide(stopped.Error()))
+	} else {
+		text += "\n- The turn ended by itself."
+	}
+	data, err := json.Marshal(lastWork{m.sessionPath, time.Now().Format("2006-01-02 15:04"), text})
+	if err == nil {
+		err = writeState(m.lastWorkPath(), data, false)
+	}
+	if err != nil {
+		logEvent("progress", "last work not saved", err)
+	}
+}
+
+// lastWorkWords is that record for another conversation than the one it is of.
+func (m *model) lastWorkWords() string {
+	var last lastWork
+	data, err := os.ReadFile(m.lastWorkPath())
+	if err != nil || json.Unmarshal(data, &last) != nil || last.Session == m.sessionPath {
+		return ""
+	}
+	return "\n\nThe last order here, in another conversation (" + last.At + ")\n" + last.Text
+}
+
+// usersWait is the longest a step or a card waits to hear who uses a file.
+const usersWait = 3 * time.Second
+
+// tellUsers says who else uses a file a direct order changes, with the result
+// of the change, once a turn for a file. It is read while the change is made.
+func (m *model) tellUsers(work *agent.Agent) {
+	var mu sync.Mutex
+	found := map[string]chan string{}
+	changed := func(call provider.ToolCall) string {
+		var a struct{ Path string }
+		if call.Name != "write_file" && call.Name != "edit_file" || json.Unmarshal(call.Arguments, &a) != nil || m.project.Outside(a.Path) {
+			return ""
+		}
+		if rel, err := filepath.Rel(m.root, a.Path); err == nil && filepath.IsAbs(a.Path) {
+			a.Path = rel
+		}
+		return filepath.ToSlash(filepath.Clean(a.Path))
+	}
+	before, after := work.BeforeTool, work.AfterTool
+	work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
+		if path := changed(call); path != "" {
+			mu.Lock()
+			if found[path] == nil {
+				users := make(chan string, 1)
+				found[path] = users
+				go func() {
+					defer close(users)
+					users <- strings.TrimSpace(m.usersOf(ctx, spec.Task{Touches: []string{path}}))
+				}()
+			}
+			mu.Unlock()
+		}
+		if before != nil {
+			return before(ctx, call)
+		}
+		return nil
+	}
+	work.AfterTool = func(ctx context.Context, call provider.ToolCall, result *agent.ToolResult) error {
+		if path := changed(call); path != "" && !result.IsError {
+			mu.Lock()
+			users := found[path]
+			mu.Unlock()
+			select {
+			case said := <-users:
+				if said != "" {
+					result.Content += "\n" + said
+				}
+			case <-time.After(usersWait):
+			case <-ctx.Done():
+			}
+		}
+		if after != nil {
+			return after(ctx, call, result)
 		}
 		return nil
 	}

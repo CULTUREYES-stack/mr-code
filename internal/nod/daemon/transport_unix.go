@@ -11,7 +11,7 @@ import (
 )
 
 // bridgeTransport says how Mr. Code's bridge reaches the daemon for one
-// state folder: on macOS and Linux the unix socket the state folder's nod.sock, guarded by
+// state folder: on macOS and Linux the unix socket nod.sock in the state folder, guarded by
 // the socket's 0600 mode. Token is empty here.
 type bridgeTransport struct {
 	Network string `json:"network"`
@@ -20,7 +20,7 @@ type bridgeTransport struct {
 }
 
 // bridgeAddr is the transport the bridge uses for the state folder dir: the
-// unix socket the state folder's nod.sock.
+// unix socket nod.sock in the state folder.
 func bridgeAddr(dir string) bridgeTransport {
 	return bridgeTransport{Network: "unix", Address: filepath.Join(dir, socketFileName)}
 }

@@ -126,14 +126,29 @@ func TestTheModelKnowsItsOwnProgram(t *testing.T) {
 	m := testModel()
 	m.permissionMode = "auto"
 	about := m.aboutMrCode() + m.setNow()
-	for _, c := range slashCommands {
-		if !strings.Contains(about, "/"+c.Name+": ") {
-			t.Errorf("the model is not told about /%s", c.Name)
-		}
-	}
-	for _, want := range []string{"terminal", m.root, permissionLabel("auto"), "test-model", "what makes you different", "locked blueprint", "Proof, not promises"} {
+	for _, want := range []string{"terminal", m.root, permissionLabel("auto"), "test-model", aboutSelf} {
 		if !strings.Contains(about, want) {
 			t.Errorf("missing %q", want)
+		}
+	}
+	// The rest is in his guide, a search away.
+	guide := ""
+	for _, part := range guideParts() {
+		guide += part.text
+	}
+	work, err := os.ReadFile("../../ownskills/about-mr-code/how-i-work.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide += strings.ToLower(string(work))
+	for _, c := range slashCommands {
+		if !strings.Contains(guide, "/"+c.Name) {
+			t.Errorf("the guide lacks /%s", c.Name)
+		}
+	}
+	for _, want := range []string{"different", "locked", "proof"} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("the guide lacks %q", want)
 		}
 	}
 }
@@ -154,7 +169,7 @@ func TestMovingBetweenProjectsAsksAndOffersTheChat(t *testing.T) {
 		return answer, nil
 	}, func(path string, _ bool) { opened = path })
 	args, _ := json.Marshal(map[string]string{"path": to})
-	if r, err := tool.Call(context.Background(), args); err != nil || !r.IsError || opened != "" {
+	if r, err := tool.Call(context.Background(), args); err != nil || !r.IsError || opened != "" || !strings.Contains(r.Content, "by its full path") {
 		t.Fatalf("a no still moved the conversation: %+v %v %q", r, err, opened)
 	}
 	answer = true

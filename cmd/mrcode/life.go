@@ -208,6 +208,9 @@ func (m *model) leftovers() []leftover {
 			}
 		}
 	}
+	if m.stateDir != "" {
+		list(leftover{what: "Data set aside when approved data was put back", path: m.dataAside(), kept: true})
+	}
 	if m.root != "" && !homeRoot(m.root) {
 		for _, folder := range []string{filepath.Join(m.stateDir, "artifacts"), filepath.Join(m.root, ".mrcode", "artifacts")} {
 			outputs, _ := os.ReadDir(folder)

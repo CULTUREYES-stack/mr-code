@@ -37,16 +37,16 @@ func TestPackagesInstallWhileTheOwnersFilesStayLocked(t *testing.T) {
 			t.Errorf("a command changed %s: %q", rel, data)
 		}
 	}
-	if !strings.Contains(result.Content, "Mr. Code's own sandbox refused") || !strings.Contains(result.Content, "permissions are fine") {
+	if !strings.Contains(result.Content, "The sandbox refused a step") || !strings.Contains(result.Content, "permissions are fine") {
 		t.Errorf("the block is not said plainly: %s", result.Content)
 	}
 }
 
 func TestAClosedNetworkIsSaidFirst(t *testing.T) {
 	for output, want := range map[string]string{
-		"npm error code ENOTFOUND\nnpm error network":         "kept the network closed",
-		"Error: listen EPERM: operation not permitted ::3000": "kept the network closed",
-		"EPERM: operation not permitted, mkdir '/Users/a/.x'": "own sandbox refused",
+		"npm error code ENOTFOUND\nnpm error network":         "network was closed for this command",
+		"Error: listen EPERM: operation not permitted ::3000": "network was closed for this command",
+		"EPERM: operation not permitted, mkdir '/Users/a/.x'": "sandbox refused a step",
 		"expected 3, got 4": "",
 	} {
 		if got := sandboxBlocked(output, false); want == "" && got != "" || !strings.Contains(got, want) {
@@ -80,7 +80,7 @@ func TestAClosedNetworkIsSaidWhenThePipeHidesIt(t *testing.T) {
 	app := httptest.NewServer(http.NotFoundHandler())
 	defer app.Close()
 	p := &Project{Root: root, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
-	const said = "kept the network closed"
+	const said = "network was closed for this command"
 	for command, want := range map[string]bool{"curl -sS -m 3 " + app.URL + " || echo down": true, "cat report | tail -5": true, "cat report; echo exit 1": true, "cat fine": false} {
 		result, err := p.RunCommand(context.Background(), command, 30*time.Second)
 		if err != nil || strings.Contains(result.Content, said) != want {
@@ -221,7 +221,6 @@ func TestAHiddenBrowserFailureIsStillSaid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.SandboxEnabled = true
 	result, err := p.RunCommand(t.Context(), "echo 'browserType.launch: Target page, context or browser has been closed' | head -5", 0)
 	if err != nil {
 		t.Fatal(err)

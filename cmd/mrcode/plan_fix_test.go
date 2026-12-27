@@ -262,6 +262,145 @@ func TestTheWorkWaitsForAChangedCheck(t *testing.T) {
 	if board, _ := m.evaluateSpec(context.Background(), m.readSpec()); !board.Pending || !m.revisedPlanWaits() {
 		t.Fatal("the work did not wait for the owner: " + board.Summary())
 	}
+	// Another conversation does not build on it either, and shows the same card.
+	first := m.sessionPath
+	// Not even the one where the plan being replaced was approved, whose own
+	// draft is still there.
+	old := m.sessionPath[:len(m.sessionPath)-len("a.json")] + "c.json"
+	for end, text := range map[string]string{".draft.md": one, ".plan": m.readSpec().ID} {
+		if err := os.WriteFile(old+end, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.sessionPath = old
+	if !m.revisedPlanWaits() {
+		t.Fatal("the conversation that approved the old plan goes on building it")
+	}
+	m.sessionPath, m.sessionPlan = filepath.Join(m.stateDir, "session-b.json"), ""
+	card, waits := m.waitingPlan()
+	if !waits || !m.revisedPlanWaits() {
+		t.Fatal("another conversation goes on with the plan being replaced")
+	}
+	if err := m.approveSpec(card.blueprint); err != nil {
+		t.Fatal(err)
+	}
+	if m.revisedPlanWaits() || m.readSpec().Tasks[0].Check != "git hash-object a.txt" {
+		t.Fatal("the yes in another conversation did not hold")
+	}
+	for _, m.sessionPath = range []string{first, old} {
+		if m.draftWaits() {
+			t.Fatal("what was answered in one conversation still waits in " + m.sessionPath)
+		}
+	}
+}
+
+// The yes given where the old plan was approved leaves nothing waiting there.
+func TestARevisionAnsweredWhereTheOldPlanWas(t *testing.T) {
+	one := fullPlan("- [ ] **1** Note a\n  touches: a.txt\n  scope: the first note\n  check: git hash-object a.txt\n")
+	m, _ := projectWithPlan(t, "")
+	if err := m.saveSession([]provider.Message{{Role: "user", Content: "Make it."}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(m.keepDraft(one), m.approveSpec([]byte(one))); err != nil {
+		t.Fatal(err)
+	}
+	first := m.sessionPath
+	m.sessionPath = filepath.Join(m.stateDir, "session-other.json")
+	if err := m.keepDraft(strings.Replace(one, "the first note", "another note", 1)); err != nil {
+		t.Fatal(err)
+	}
+	m.sessionPath = first
+	card, waits := m.waitingPlan()
+	if !waits {
+		t.Fatal("the revision does not wait where the old plan was approved")
+	}
+	if err := m.approveSpec(card.blueprint); err != nil {
+		t.Fatal(err)
+	}
+	if m.draftWaits() || m.revisedPlanWaits() {
+		t.Fatal("the old plan waits again after its revision was approved")
+	}
+	// A box ticked for work that is not built is opened at the yes, and the
+	// draft is answered all the same.
+	ticked := strings.Replace(strings.Replace(one, "the first note", "a third note", 1), "- [ ] **1**", "- [x] **1**", 1)
+	if err := errors.Join(m.keepDraft(ticked), m.approveSpec([]byte(ticked))); err != nil || fileReadable(first+".draft.md") {
+		t.Fatalf("an approved draft stays behind: %v", err)
+	}
+	// Two conversations revise: the newer one waits, and one answer is enough.
+	drafts := func() []string { found, _ := filepath.Glob(filepath.Join(m.stateDir, "*.draft.md")); return found }
+	for _, chat := range []string{"session-x.json", "session-y.json"} {
+		m.sessionPath = filepath.Join(m.stateDir, chat)
+		if err := m.keepDraft(strings.Replace(one, "the first note", "a note from "+chat, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.sessionPath = first
+	if card, waits := m.waitingPlan(); !waits || !strings.Contains(string(card.blueprint), "session-y") || len(drafts()) != 1 {
+		t.Fatalf("the newer revision is not the one that waits: %v", drafts())
+	}
+	if err := m.setAside(); err != nil || m.draftWaits() || len(drafts()) != 0 {
+		t.Fatalf("a no left something waiting: %v %v", drafts(), err)
+	}
+}
+
+// A release before 1.6 left the approved draft in its conversation. Opened
+// again, that conversation follows the revision approved elsewhere since.
+func TestAnApprovedDraftOfAnOlderReleaseNeverWaits(t *testing.T) {
+	one := fullPlan("- [ ] **1** Note a\n  touches: a.txt\n  scope: the first note\n  check: git hash-object a.txt\n")
+	m, _ := projectWithPlan(t, one)
+	first, old := m.sessionPath, m.readSpec().ID
+	m.sessionPath = filepath.Join(m.stateDir, "session-other.json")
+	if err := m.approveSpec([]byte(strings.Replace(one, "the first note", "another note", 1))); err != nil {
+		t.Fatal(err)
+	}
+	for end, text := range map[string]string{".draft.md": one, ".plan": old} {
+		if err := os.WriteFile(first+end, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.Remove(m.beginPath("revision"))
+	m.sessionPath = first
+	m.restoreSessionPlan()
+	// What a work turn does as it links the conversation to the open plan.
+	if err := os.WriteFile(first+".plan", []byte(m.readSpec().ID), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if m.draftReady || m.draftWaits() {
+		t.Fatal("the old plan is offered again")
+	}
+	// Approving something else leaves a draft nobody answered.
+	if err := errors.Join(m.closePlan("done"), m.keepDraft(strings.Replace(one, "the first note", "an unanswered note", 1)), m.approveSpec([]byte(one))); err != nil {
+		t.Fatal(err)
+	}
+	if !fileReadable(first + ".draft.md") {
+		t.Fatal("a draft nobody answered is gone")
+	}
+}
+
+// A check seen to fail without its task's work stays seen, through later tasks
+// and a revised plan.
+func TestACheckSeenFailingStaysSeen(t *testing.T) {
+	m, root := workerModel(t, fullPlan(twoTasks))
+	plan := m.readSpec()
+	task := plan.Tasks[0]
+	passTask(t, m, plan.ID, task.ID)
+	one := 1
+	data, _ := json.Marshal(withoutWork{Workspace: m.project.Workspace(context.Background()), Check: task.Check, Baseline: "kept", ExitCode: &one})
+	if err := writeState(m.withoutWorkPath(plan.ID, task.ID), data, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "later.txt"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.failedWithoutWork(plan.ID, task) {
+		t.Fatal("a later task made it unseen")
+	}
+	revised := plan
+	revised.ID = "revised"
+	m.carryProof(plan, revised, nil)
+	if !m.failedWithoutWork(revised.ID, task) {
+		t.Fatal("a revised plan made it unseen")
+	}
 }
 
 // What the last look found to mend waits for the owner with the plan still
@@ -365,13 +504,13 @@ func TestPlanHintsLookInsideTheAppTheCheckRunsIn(t *testing.T) {
 		"pnpm --filter @demo/shop exec tsx test/gone.test.ts": "test/gone.test.ts, which is not in the project root",
 	} {
 		task.Check = check
-		got := m.planHints(spec.Spec{Tasks: []spec.Task{task}})
+		got := m.planHints(spec.Spec{Tasks: []spec.Task{task}}, "")
 		if want == "" && got != "" || !strings.Contains(got, want) {
 			t.Errorf("%s\ngot %q, want %q", check, got, want)
 		}
 	}
 	task.Check, task.Scope = "", "change `src/price.ts`"
-	if got := m.planHints(spec.Spec{Tasks: []spec.Task{task}}); !strings.Contains(got, "src/price.ts, which its touches leave out") {
+	if got := m.planHints(spec.Spec{Tasks: []spec.Task{task}}, ""); !strings.Contains(got, "src/price.ts, which its touches leave out") {
 		t.Errorf("a file the task may not touch was not named: %q", got)
 	}
 }
@@ -413,5 +552,52 @@ func TestACheckTheOwnerNeverSawGoesByTheirLevel(t *testing.T) {
 		if _, _, err := m.checkTask(context.Background(), plan, plan.Tasks[0], "mrcode"); err != nil || len(asked) > 0 != mended {
 			t.Fatalf("mended %t: asked %q, %v", mended, asked, err)
 		}
+	}
+}
+
+// A plan with several faults hears them all in one answer, so one new version
+// can mend them.
+func TestAPlanHearsEveryFaultAtOnce(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "session-1.json")
+	plan := fullPlan(strings.NewReplacer("git hash-object a.txt", "cat .e* | grep -q .", "touches: b.txt", "touches: ../b.txt", "scope: the second note\n", "").Replace(twoTasks))
+	plan = strings.Replace(plan, "## Design\n- Plain files, nothing else changes.\n- **Approved data:** —\n", "## Design\n", 1)
+	got := callTool(t, m.proposePlanTool(func(int) { t.Error("saved") }), map[string]any{"plan": plan, "straight": "two small notes", "unknown": []string{}, "can_undo": true, "undo": "git"}).Content
+	for _, want := range []string{"a Design part", "can never run", "task 2 is missing a 'scope:' line", "outside the project"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("not told of %q:\n%s", want, got)
+		}
+	}
+}
+
+// A plan's command that reads data nobody approved is pointed at, also when a
+// script it starts reads it.
+func TestDataAPlanReadsAndDoesNotNameIsPointedAt(t *testing.T) {
+	m, root := workerModel(t, oneNote)
+	m.setProjectKind("data", "owner", "")
+	for name, text := range map[string]string{"sales.csv": "a,b\n", "read.py": "open('sales.csv')\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := spec.Spec{Tasks: []spec.Task{{ID: "1", Check: "python3 read.py", Touches: []string{"a.txt"}}}}
+	if got := m.unlistedData(plan, ""); len(got) != 1 || !strings.Contains(got[0], "sales.csv") {
+		t.Fatalf("%q", got)
+	}
+	if got := m.unlistedData(plan, "# X\n## Design\n- Approved data: `sales.csv`\n"); len(got) != 0 {
+		t.Fatalf("named, and still pointed at: %q", got)
+	}
+}
+
+// What the owner decided themself goes on to the plan that replaces this one.
+func TestWhatTheOwnerClosedStaysClosed(t *testing.T) {
+	m, _ := workerModel(t, oneNote)
+	old := m.readSpec()
+	if err := writeState(m.decidedPath(old.ID), []byte("- the wide logo\n"), false); err != nil {
+		t.Fatal(err)
+	}
+	m.carryProof(old, spec.Spec{ID: "next"}, nil)
+	if got := m.ownerDecided("next"); !strings.Contains(got, "the wide logo") {
+		t.Fatalf("%q", got)
 	}
 }

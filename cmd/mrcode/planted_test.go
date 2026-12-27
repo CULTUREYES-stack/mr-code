@@ -98,9 +98,9 @@ func TestTheLeakIsPlantedInEveryLanguage(t *testing.T) {
 		{"go uses it", "go", goApp, "release/main.go", "package main\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n)\n\nfunc main() {\n\tif out, err := exec.Command(\"go\", \"build\", \"-o\", \"dist/app\", \".\").CombinedOutput(); err != nil {\n\t\tprintln(string(out))\n\t\tos.Exit(1)\n\t}\n}\n",
 			"go run release/main.go", "server", "nothing stops server/key.go from shipping", ""},
 		{"go refuses it", "go", goApp, "release/main.go", "package main\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"strings\"\n)\n\nfunc main() {\n\tdeps, _ := exec.Command(\"go\", \"list\", \"-deps\", \".\").Output()\n\tif strings.Contains(string(deps), \"app/server\") {\n\t\tos.Exit(1)\n\t}\n\tif out, err := exec.Command(\"go\", \"build\", \"-o\", \"dist/app\", \".\").CombinedOutput(); err != nil {\n\t\tprintln(string(out), err.Error())\n\t\tos.Exit(1)\n\t}\n}\n",
-			"go run release/main.go", "server", "", "release kept it out: a new private file, server/mrcodeplanted.go; public code that uses server/key.go"},
+			"go run release/main.go", "server", "", "release stopped rather than ship it: public code that uses server/key.go"},
 		{"python uses it", python, pyApp, "release.py", strings.Replace(pythonPack, "GUARD", "False", 1), python + " release.py", "server/secret.py", "nothing stops server/secret.py from shipping", ""},
-		{"python refuses it", python, pyApp, "release.py", strings.Replace(pythonPack, "GUARD", "True", 1), python + " release.py", "server/secret.py", "", "kept it out: public code that uses server/secret.py"},
+		{"python refuses it", python, pyApp, "release.py", strings.Replace(pythonPack, "GUARD", "True", 1), python + " release.py", "server/secret.py", "", "stopped rather than ship it: public code that uses server/secret.py"},
 		{"java uses it", "javac", javaApp, "Release.java", strings.Replace(javaPack, "GUARD", "false", 1), "java Release.java", "src/server", "nothing stops src/server/Key.java from shipping", ""},
 		{"swift, by today's names", "swiftc", swift, "release/main.go", "package main\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"path/filepath\"\n)\n\nfunc main() {\n\tos.MkdirAll(\"dist\", 0o755)\n\tcmd := exec.Command(\"swiftc\", \"-o\", \"dist/app\", \"Sources/main.swift\")\n\tfiles, _ := filepath.Glob(\"Sources/server/*.swift\")\n\tfor _, file := range files {\n\t\tif filepath.Base(file) != \"Key.swift\" {\n\t\t\tcmd.Args = append(cmd.Args, file)\n\t\t}\n\t}\n\tout, err := cmd.CombinedOutput()\n\tif err != nil {\n\t\tprintln(string(out))\n\t\tos.Exit(1)\n\t}\n}\n",
 			"go run release/main.go", "Sources/server", "a new private file, Sources/server/MrcodePlanted.swift", ""},
@@ -142,6 +142,9 @@ func TestTheLeakIsPlantedInEveryLanguage(t *testing.T) {
 			}
 			plan := strings.Replace(fullPlan("- [ ] **1** Release\n  touches: "+c.script+"\n  scope: only public code ships\n  check: "+c.by+"\n"),
 				"- Plain files, nothing else changes.", "- Plain files, nothing else changes.\n- **Ships:** `dist`, made by `"+c.by+"`\n- **Never ships:** "+c.never, 1)
+			if c.tool == python {
+				plan = strings.Replace(plan, "made by `"+c.by+"`", "made by `"+c.by+"`, used by `"+python+" -c \"import sys; sys.path.insert(0, 'dist/app.zip'); import main\"`", 1)
+			}
 			if err := m.approveSpec([]byte(plan)); err != nil {
 				t.Fatal(err)
 			}

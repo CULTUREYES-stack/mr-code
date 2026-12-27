@@ -89,7 +89,7 @@ var secretPlaces = append([]string{".ssh", ".gnupg", ".aws", ".azure", ".kube", 
 	"Library/Application Support/Google/Chrome", "Library/Application Support/Microsoft Edge", "Library/Application Support/BraveSoftware", "Library/Application Support/Chromium", "Library/Application Support/Arc", "Library/Safari",
 	// Other agents' sign-ins, model and vault tokens, password managers, and
 	// the shell files where keys are often exported.
-	".codex/auth.json", ".claude/.credentials.json", ".config/github-copilot", ".cache/huggingface/token", ".huggingface/token", ".vault-token", ".config/op",
+	".codex/auth.json", ".claude/.credentials.json", ".hermes/auth.json", ".hermes/.env", ".config/github-copilot", ".cache/huggingface/token", ".huggingface/token", ".vault-token", ".config/op",
 	".zshrc", ".zshenv", ".zprofile", ".bashrc", ".bash_profile"}, browserPlace()...)
 
 // browserHome holds the profiles of Mr. Code's own browser: the sites the
@@ -179,13 +179,7 @@ func containerGuards(root string) []string {
 	}
 	var args []string
 	inside := func(rel string) string { return path.Join("/workspace", filepath.ToSlash(rel)) }
-	bind := func(source, target string) {
-		var spec strings.Builder
-		fields := csv.NewWriter(&spec)
-		_ = fields.Write([]string{"type=bind", "source=" + source, "target=" + target, "readonly"})
-		fields.Flush()
-		args = append(args, "--mount", strings.TrimSpace(spec.String()))
-	}
+	bind := func(source, target string) { args = append(args, readOnlyMount(source, target)...) }
 	kept := closedToCommands(root)
 	for _, place := range append(gitHookFolders(root), gitSettingsFiles(root)...) {
 		if rel, err := filepath.Rel(root, place); err == nil {
@@ -206,6 +200,15 @@ func containerGuards(root string) []string {
 		}
 	}
 	return args
+}
+
+// readOnlyMount shows a container one place that it cannot change.
+func readOnlyMount(source, target string) []string {
+	var spec strings.Builder
+	fields := csv.NewWriter(&spec)
+	_ = fields.Write([]string{"type=bind", "source=" + source, "target=" + target, "readonly"})
+	fields.Flush()
+	return []string{"--mount", strings.TrimSpace(spec.String())}
 }
 
 func mountMode(root string) string {
@@ -231,6 +234,14 @@ func sandboxNote(mode SandboxMode, network bool) string {
 		return "in a container: only the project mounted, " + net
 	}
 	return "not sandboxed: this ran with your account's full access"
+}
+
+// OwnNote reports a line of a command's result that Mr. Code added, not one
+// the command printed.
+func OwnNote(line string) bool {
+	return slices.ContainsFunc([]string{"sandboxed: ", "not sandboxed: ", "in a container: ", "The network was closed for this command", "This command could also change "}, func(start string) bool {
+		return strings.HasPrefix(line, start)
+	})
 }
 
 // LaunchFolder reports a folder that is only a place to start, never a

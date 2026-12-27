@@ -125,7 +125,7 @@ func TestOtherAgentsServersComeInWhenPicked(t *testing.T) {
 	}
 }
 
-// Skills in other agents' folders are theirs until picked; a picked one is
+// Skills in other agents' folders are read where they are; a picked one is
 // copied into ~/.mrcode/skills and is Mr. Code's own from then on.
 func TestOtherAgentsSkillsComeInWhenPicked(t *testing.T) {
 	ownSettings(t)
@@ -145,8 +145,8 @@ func TestOtherAgentsSkillsComeInWhenPicked(t *testing.T) {
 		_, ok := paths[name]
 		return ok
 	}
-	if has("their-skill") || !has("shared-skill") {
-		t.Fatal("Mr. Code reads another agent's own folder, or not the shared .agents one")
+	if !has("their-skill") || !has("shared-skill") {
+		t.Fatal("Mr. Code does not read another agent's folder, or not the shared .agents one")
 	}
 	others := m.otherAgentsSkills()
 	if len(others) != 1 || others[0].name != "their-skill" || others[0].agent != "Claude Code" {

@@ -91,6 +91,13 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 	_ = json.Unmarshal(raw["display_name"], &m.DisplayName)
 	_ = json.Unmarshal(raw["architecture"], &m.Architecture)
 	_ = json.Unmarshal(raw["supported_parameters"], &m.Supports)
+	var top map[string]json.RawMessage
+	_ = json.Unmarshal(raw["top_provider"], &top)
+	for _, said := range []json.RawMessage{top["max_completion_tokens"], raw["max_completion_tokens"], raw["max_output_tokens"]} {
+		if n, ok := number(said); ok && n > 0 && m.MaxOutput == 0 {
+			m.MaxOutput = int(n)
+		}
+	}
 	var metadata map[string]json.RawMessage
 	_ = json.Unmarshal(raw["metadata"], &metadata)
 	for _, fields := range []map[string]json.RawMessage{raw, metadata} {

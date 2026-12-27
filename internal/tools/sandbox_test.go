@@ -78,7 +78,7 @@ func TestSandboxHidesKeysAndQuotesPaths(t *testing.T) {
 	}
 	// The browsers' own profiles on a Mac hold their cookies and sign-ins.
 	// Other agents' sign-ins and the shell files where keys are exported.
-	for _, name := range []string{".codex/auth.json", ".claude/.credentials.json", ".vault-token", ".zshrc", ".bashrc"} {
+	for _, name := range []string{".codex/auth.json", ".claude/.credentials.json", ".hermes/auth.json", ".hermes/.env", ".vault-token", ".zshrc", ".bashrc"} {
 		file := filepath.Join(home, filepath.FromSlash(name))
 		_ = os.MkdirAll(filepath.Dir(file), 0700)
 		_ = os.WriteFile(file, []byte("export KEY=PRIVATE"), 0600)
@@ -457,5 +457,19 @@ func TestOwnerCommandRunsWithAContainerImage(t *testing.T) {
 	}
 	if log, err := os.ReadFile(filepath.Join(bin, "log")); err == nil {
 		t.Fatalf("docker was told %s", log)
+	}
+}
+
+// The advice on git's settings comes only when git's settings were refused.
+func TestGitSettingsAdviceComesOnlyWithTheRefusal(t *testing.T) {
+	for text, want := range map[string]bool{
+		"error: could not lock config file .git/config: Operation not permitted": true,
+		"sh: .git/config: Operation not permitted":                               true,
+		"error: could not write config file /p/.git/config: Permission denied":   true,
+		"go: cannot find main module, but found .git/config in /p":               false,
+	} {
+		if gitSettingsKept.MatchString(text) != want {
+			t.Errorf("%q: want %v", text, want)
+		}
 	}
 }
