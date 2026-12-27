@@ -25,6 +25,7 @@ func TestAnAdvisorsWholeTestIsRead(t *testing.T) {
 		"- **TEST:**\n  ```sh\n  if a; then\n    b\n  fi\n  ```":                           "if a; then\n  b\nfi",
 		"TEST: ```\ntrue\n```":                    "true",
 		"TEST: ~~~":                               "~~~",
+		"**TEST**: `make`":                        "make",
 		"TEST: a\n~~~\necho '```'\n~~~":           "echo '```'",
 		"TEST: a\nmore words\n```\nnot this\n```": "a",
 	} {
@@ -32,6 +33,9 @@ func TestAnAdvisorsWholeTestIsRead(t *testing.T) {
 		if len(points) != 1 || points[0].Test != want {
 			t.Errorf("%q: %+v, want %q", answer, points, want)
 		}
+	}
+	if points := openPoints("1. **OPEN**: it.", nil); len(points) != 1 || points[0].Text != "it." {
+		t.Errorf("%+v", points)
 	}
 	points := openPoints("m: OPEN: one.\nTEST: x\n```\ncat <<E\nOPEN: no\nTEST: no\nn: hi\nE\n```\nOPEN: two.\nTEST: y", []string{"m", "n"})
 	if len(points) != 2 || points[1].Author != "m" || points[1].Test != "y" || !strings.Contains(points[0].Test, "OPEN: no") {

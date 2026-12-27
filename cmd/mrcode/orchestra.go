@@ -85,7 +85,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		if shown != nil {
 			shown(call, result, err)
 		}
-		if work.Drive && call.Role == "" && !m.lanes.working() {
+		if call.Role == "" && !m.lanes.working() {
 			idle(call, err)
 		}
 	}

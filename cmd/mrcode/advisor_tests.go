@@ -21,8 +21,8 @@ import (
 
 var (
 	// An answer's first line has the advisor's name before it.
-	openLine      = regexp.MustCompile(`(?i)^(?:\S+: )?[\s>*_#\d.)-]*OPEN:[\s*_]*(\S.*)$`)
-	testLine      = regexp.MustCompile(`(?i)^(?:\S+: )?[\s>*_#\d.)-]*TEST:[\s*_]*(.*)$`)
+	openLine      = regexp.MustCompile(`(?i)^(?:\S+: )?[\s>*_#\d.)-]*OPEN[*_]*:[\s*_]*(\S.*)$`)
+	testLine      = regexp.MustCompile(`(?i)^(?:\S+: )?[\s>*_#\d.)-]*TEST[*_]*:[\s*_]*(.*)$`)
 	dropLine      = regexp.MustCompile(`(?im)^(?:\S+: )?[\s>*_#-]*WITHDRAWN\b`)
 	advisorID     = regexp.MustCompile(`^A\d+$`)
 	requirementIn = regexp.MustCompile(`\bR\d+\b`)
