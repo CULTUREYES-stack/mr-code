@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -222,9 +224,24 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 	if err := m.setProjectKind("data", "owner", ""); err != nil {
 		t.Fatal(err)
 	}
-	// A kind the owner once set changes on their word: no card asks it any more.
-	if got := callTool(t, set, map[string]string{"kind": "service", "why": "the owner said so"}); got.IsError || m.projectKind() != "service" {
-		t.Fatalf("the owner's word cannot change the kind: %q %+v", m.projectKind(), got)
+	// A kind the owner set changes only on words they wrote.
+	spoken := &ownerSpoke{}
+	spoken.add("No, this is a SERVICE: nobody opens it.")
+	spoken.add(agent.NotePrefix + "make it an app")
+	ctx := context.WithValue(t.Context(), ownerSpokeKey{}, spoken)
+	for _, try := range []struct{ kind, said, want string }{
+		{"service", "", "data"},
+		{"service", "it should be a service", "data"},
+		{"app", "make it an app", "data"},
+		{"service", "this is a service", "service"},
+		{"service", "", "service"},
+		{"app", "", "service"},
+	} {
+		raw, _ := json.Marshal(map[string]string{"kind": try.kind, "owner_said": try.said})
+		got, err := set.Call(ctx, raw)
+		if err != nil || m.projectKind() != try.want || got.IsError != (try.kind != try.want) {
+			t.Fatalf("%+v: %q %+v %v", try, m.projectKind(), got, err)
+		}
 	}
 }
 

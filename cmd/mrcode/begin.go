@@ -307,18 +307,35 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 	out = append(out, m.judgeChangeTool(), m.tryInCopyTool(), agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "set_project_kind",
-			Description: "Record what kind of project this is, one of: " + strings.Join(projectKinds, ", ") + ".\n- app: people meet screens. mixed: screens and a part behind them. A command-line tool is the kind of what it does.\n- The owner says otherwise: their word.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string"},"why":{"type":"string","description":"One sentence naming the facts it rests on"}},"required":["kind"],"additionalProperties":false}`),
+			Description: "Record what kind of project this is, one of: " + strings.Join(projectKinds, ", ") + ".\n- app: people meet screens. mixed: screens and a part behind them. A command-line tool is the kind of what it does.\n- The owner says what it is: give their words in owner_said. It then changes only on their words.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string"},"why":{"type":"string","description":"One sentence naming the facts it rests on"},"owner_said":{"type":"string","description":"The owner's words that say it, exactly as they wrote them"}},"required":["kind"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			if m.launch {
 				return agent.ToolResult{Content: "The kind was not saved: " + noFolderYet, IsError: true}, nil
 			}
-			var args struct{ Kind, Why string }
+			var args struct {
+				Kind, Why string
+				OwnerSaid string `json:"owner_said"`
+			}
 			if err := json.Unmarshal(raw, &args); err != nil || !validKind(strings.TrimSpace(args.Kind)) {
 				return agent.ToolResult{Content: "The kind was not saved. Give one of: " + strings.Join(projectKinds, ", "), IsError: true}, nil
 			}
-			if err := m.setProjectKind(strings.TrimSpace(args.Kind), "main", args.Why); err != nil {
+			by, now := "main", m.projectKind()
+			switch {
+			case strings.TrimSpace(args.OwnerSaid) != "":
+				if !ownerWrote(ctx, args.OwnerSaid) {
+					return agent.ToolResult{Content: "The kind was not saved: the owner did not write owner_said in this chat. Give their exact words, or leave it out.", IsError: true}, nil
+				}
+				by = "owner"
+			case now != "" && strings.TrimSpace(m.beginText("kind.by")) == "owner":
+				if strings.EqualFold(now, strings.TrimSpace(args.Kind)) {
+					by = "owner"
+					break
+				}
+				return agent.ToolResult{Content: "The kind stays " + now + ": the owner set it. It changes with their words in owner_said.", IsError: true}, nil
+			}
+			if err := m.setProjectKind(strings.TrimSpace(args.Kind), by, args.Why); err != nil {
 				return agent.ToolResult{Content: "The kind was not saved: " + err.Error(), IsError: true}, nil
 			}
 			return agent.ToolResult{Content: "Project kind recorded as " + m.projectKind() + ". " + m.needsNow() + m.observedShape()}, nil

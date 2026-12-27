@@ -42,12 +42,21 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	}
 	ctx, fail := context.WithCancelCause(ctx)
 	defer fail(nil)
+	spoken := &ownerSpoke{}
+	for _, message := range history {
+		if message.Role == "user" && !message.Note {
+			spoken.add(message.Content)
+		}
+	}
+	spoken.add(text)
+	ctx = context.WithValue(ctx, ownerSpokeKey{}, spoken)
 	if work.Steer != nil && m.steer != nil {
 		defer m.lanes.listen(&laneTurn{ctx: ctx, fail: fail, steer: m.steer})()
 		work.About = m.lanes.aboutNote
 		onSteer := work.OnSteer
 		work.OnSteer = func(text string) {
 			m.lanes.read(text)
+			spoken.add(text)
 			if onSteer != nil {
 				onSteer(text)
 			}
@@ -1225,6 +1234,35 @@ const advisorsRule = "\n- Advisors read the study, the design, the plan and the 
 // wholeReviewKey carries the advisors' whole review to the tools that put a
 // study, a design or a plan before the owner.
 type wholeReviewKey struct{}
+
+type ownerSpokeKey struct{}
+
+// ownerSpoke is what the owner wrote in this chat, the open turn included.
+type ownerSpoke struct {
+	mu   sync.Mutex
+	said []string
+}
+
+func (o *ownerSpoke) add(text string) {
+	if strings.HasPrefix(text, agent.NotePrefix) {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.said = append(o.said, " "+wordsOnly(text)+" ")
+}
+
+// ownerWrote says whether the owner wrote these words in this chat.
+func ownerWrote(ctx context.Context, quote string) bool {
+	o, _ := ctx.Value(ownerSpokeKey{}).(*ownerSpoke)
+	quote = wordsOnly(quote)
+	if o == nil || quote == "" {
+		return false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.ContainsFunc(o.said, func(s string) bool { return strings.Contains(s, " "+quote+" ") })
+}
 
 // adviseOnce gives a whole piece to the advisors once before the owner sees
 // it. It returns what they said, or "" when there are none, they already read

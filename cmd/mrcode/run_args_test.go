@@ -287,7 +287,7 @@ func TestHeadlessPendingDraft(t *testing.T) {
 			case strings.Contains(body, "Plan saved with"):
 				return saysText("I drafted it.")
 			case strings.Contains(body, "no project kind is recorded yet") && !strings.Contains(body, "Project kind recorded"):
-				return callsTool("k", "set_project_kind", frame{"kind": "data", "why": "one text file"})
+				return callsTool("k", "set_project_kind", frame{"kind": "data", "owner_said": "Make a file"})
 			}
 			return callsTool("p", "propose_plan", frame{"plan": plan, "straight": "a one-file change"})
 		})
@@ -298,6 +298,9 @@ func TestHeadlessPendingDraft(t *testing.T) {
 		m := testModel()
 		real, _ := filepath.EvalSymlinks(root)
 		m.stateDir, _ = sessionDir(real)
+		if by := m.beginText("kind.by"); by != "owner" {
+			t.Fatalf("the owner's words of this turn were not found: %q", by)
+		}
 		drafts, _ := filepath.Glob(filepath.Join(m.stateDir, "*.draft.md"))
 		if len(drafts) != 1 {
 			t.Fatalf("drafts: %v", drafts)

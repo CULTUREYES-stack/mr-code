@@ -360,10 +360,12 @@ func whyAgain(old, plan spec.Spec, task spec.Task, fallen map[string]string) str
 
 // sameWords compares two texts by their words alone.
 func sameWords(a, b string) bool {
-	words := func(s string) string {
-		return strings.Join(strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), " ")
-	}
-	return words(a) == words(b)
+	return wordsOnly(a) == wordsOnly(b)
+}
+
+// wordsOnly are the words alone, without case or signs.
+func wordsOnly(s string) string {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), " ")
 }
 
 // tickedWrongly are the tasks a new plan ticks as finished that the open one
