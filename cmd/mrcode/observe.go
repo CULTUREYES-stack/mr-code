@@ -152,7 +152,7 @@ func (m *model) observe(ctx context.Context, plan spec.Spec, task spec.Task) (si
 		m.step("Task " + task.ID + ": " + fact)
 	}
 	if why, _, _ := strings.Cut(now.Why, "\n"); why != "" {
-		m.say("Task " + task.ID + ": " + why)
+		m.step("Task " + task.ID + ": " + why)
 	}
 	return now, err
 }
