@@ -696,7 +696,7 @@ func (m *model) handleTrust(text string) (*model, tea.Cmd) {
 			return m, nil
 		}
 		m.projectTrusted = false
-		m.addBlock("notice", "Project's own files", "This project's own rules files, hooks and skills are not used. /trust to change.")
+		m.addBlock("notice", "Project's own files", "This project's own rules files and hooks are not used, and its skills are not offered to the models; /skills use still turns one on. /trust to change.")
 	default:
 		m.trustMenu()
 	}

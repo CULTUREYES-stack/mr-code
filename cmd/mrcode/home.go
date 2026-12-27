@@ -383,7 +383,11 @@ func (m *model) bringSkill(s otherSkill) error {
 			if err != nil {
 				return err
 			}
-			return os.WriteFile(to, data, 0600)
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(to, data, 0600|info.Mode()&0700) // a script stays one
 		}
 		return nil
 	})
@@ -519,6 +523,24 @@ func mcpFileProblem() string {
 		return "Mr. Code's server list could not be read, so its servers are not connected: " + err.Error()
 	}
 	return ""
+}
+
+// serversProblem says which of the files Mr. Code's servers come from cannot
+// be read: the owner's list, or this project's own.
+func (m *model) serversProblem() string {
+	problem := mcpFileProblem()
+	if m.launch || m.root == "" {
+		return problem
+	}
+	data, err := os.ReadFile(filepath.Join(m.root, ".mrcode", "mcp.json"))
+	var list map[string]json.RawMessage
+	if err == nil {
+		err = json.Unmarshal(data, &list)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		problem = strings.TrimSpace(problem + " This project's .mrcode/mcp.json could not be read, so its servers are not offered: " + err.Error())
+	}
+	return problem
 }
 
 // keepOwnersFields compares a server as written with what Mr. Code would

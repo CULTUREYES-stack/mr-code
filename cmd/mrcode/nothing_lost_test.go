@@ -100,14 +100,26 @@ func TestAnUntrustedSkillDoesNotHideTheOwners(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The project's one-file skill is named "project"; the owner has one too.
+	dir := filepath.Join(home, ".mrcode", "skills", "project")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(dir, "SKILL.md"), filepath.Join(m.root, "skills.md")} {
+		if err := os.WriteFile(path, []byte("---\ndescription: d\n---\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for trusted, want := range map[bool]string{false: "device", true: "project"} {
 		m.projectTrusted = trusted
 		paths, done, err := m.findSkills()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := paths["deploy"].source; got != want {
-			t.Errorf("trusted %t: the skill is the %s's, want the %s's", trusted, got, want)
+		for _, name := range []string{"deploy", "project"} {
+			if got := paths[name].source; got != want {
+				t.Errorf("trusted %t: %s is the %s's, want the %s's", trusted, name, got, want)
+			}
 		}
 		done()
 	}

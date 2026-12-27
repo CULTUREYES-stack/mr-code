@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"os"
 	"path/filepath"
 	"sort"
@@ -85,17 +84,19 @@ func searchConversation(ctx context.Context, messages []provider.Message, query 
 		return "Enter words from the earlier conversation to search."
 	}
 	var matches []string
+	size := 0
 	for i := len(messages) - 1; i >= 0; i-- {
 		if err := ctx.Err(); err != nil {
 			break
 		}
 		message := messages[i]
-		text, found := excerpt(message, terms)
+		text, found := excerpt(message, terms, false)
 		if !found {
 			continue
 		}
 		matches = append(matches, fmt.Sprintf("Message %d (%s): %s", i+1, message.Role, text))
-		if len(matches) == 8 {
+		if size += len(matches[len(matches)-1]); size > foundRoom {
+			matches = append(matches, moreFound)
 			break
 		}
 	}
@@ -108,6 +109,11 @@ func searchConversation(ctx context.Context, messages []provider.Message, query 
 	}
 	return out.String()
 }
+
+// foundRoom is how much one search of what was said brings back, in bytes.
+const foundRoom = 16 << 10
+
+const moreFound = "Older messages may match too: add a word to narrow the search."
 
 func searchSavedSessions(ctx context.Context, dir, currentPath, query string) string {
 	files, err := os.ReadDir(dir)
@@ -138,7 +144,7 @@ func searchSavedSessions(ctx context.Context, dir, currentPath, query string) st
 		decoder := json.NewDecoder(file)
 		_, err = decoder.Token()
 		index := 0
-		for err == nil && decoder.More() && count < 4 {
+		for err == nil && decoder.More() && out.Len() <= foundRoom {
 			if err := ctx.Err(); err != nil {
 				file.Close()
 				return out.String()
@@ -148,7 +154,7 @@ func searchSavedSessions(ctx context.Context, dir, currentPath, query string) st
 				break
 			}
 			index++
-			text, found := excerpt(message, terms)
+			text, found := excerpt(message, terms, strings.HasPrefix(info.Name(), "session-file-"))
 			if !found {
 				continue
 			}
@@ -156,7 +162,8 @@ func searchSavedSessions(ctx context.Context, dir, currentPath, query string) st
 			count++
 		}
 		file.Close()
-		if count >= tools.Limits.SearchMatches {
+		if out.Len() > foundRoom {
+			out.WriteString(moreFound + "\n")
 			break
 		}
 	}
@@ -167,9 +174,10 @@ func searchSavedSessions(ctx context.Context, dir, currentPath, query string) st
 }
 
 // excerpt is what a message said around the words searched for, when it was
-// said in the conversation and holds them all.
-func excerpt(message provider.Message, terms []string) (string, bool) {
-	if message.Role != "user" && message.Role != "assistant" || message.Note || message.Rejected {
+// said in the conversation and holds them all. A chat brought in from a file
+// is kept as notes.
+func excerpt(message provider.Message, terms []string, fromFile bool) (string, bool) {
+	if message.Role != "user" && message.Role != "assistant" || message.Note && !fromFile || message.Rejected {
 		return "", false
 	}
 	text := strings.Join(strings.Fields(message.Content), " ")

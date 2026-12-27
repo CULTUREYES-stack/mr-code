@@ -248,7 +248,7 @@ func stateMark(state string) string {
 	switch state {
 	case "connected":
 		return successStyle.Render("● ")
-	case "installed":
+	case "installed", "imported":
 		return toolStyle.Render("◆ ")
 	case "available", "off":
 		return dimStyle.Render("○ ")

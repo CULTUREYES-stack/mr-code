@@ -101,3 +101,18 @@ func TestLockedBlueprintIsIncludedWithoutConversationPlanLink(t *testing.T) {
 		t.Fatalf("project plan not available to a session without a sidecar link: job=%v err=%v", job, err)
 	}
 }
+
+// A search brings what fits, newest first, and says when older ones are left.
+func TestASearchSaysWhenThereIsMore(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 30 {
+		said, _ := json.Marshal([]provider.Message{{Role: "user", Content: fmt.Sprintf("kite %d ", i) + strings.Repeat("word ", 250)}})
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("session-%d.json", i)), said, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found := searchSavedSessions(t.Context(), dir, "", "kite")
+	if n := strings.Count(found, "Saved session"); n < 5 || n == 30 || len(found) > foundRoom+2000 || !strings.Contains(found, moreFound) {
+		t.Fatalf("%d found, %d bytes", n, len(found))
+	}
+}

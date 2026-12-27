@@ -267,3 +267,21 @@ func TestAPluginSourceCannotRunACommand(t *testing.T) {
 		t.Fatal("a command ran")
 	}
 }
+
+// A plugin's servers leave with it.
+func TestARemovedPluginsServersLeave(t *testing.T) {
+	ownSettings(t)
+	stubKeys(t)
+	m := installModel(t)
+	dir := t.TempDir()
+	for name, source := range map[string]string{"theirs": filepath.Join(dir, ".mcp.json"), "mine": ""} {
+		if err := saveSharedMCP(name, mcpProfile{Command: []string{"x"}, Source: source}); err != nil {
+			t.Fatal(err)
+		}
+		m.mcpClients[name] = mcpConnection{}
+	}
+	m.dropPluginServers(installedPlugin{Name: "p", Path: dir})
+	if _, ok := sharedMCP()["theirs"]; ok || len(sharedMCP()) != 1 || len(m.mcpClients) != 1 {
+		t.Fatalf("left %v", sharedMCP())
+	}
+}

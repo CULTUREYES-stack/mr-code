@@ -220,6 +220,29 @@ func (d *mcpDiagnostics) said() string {
 	return text
 }
 
+// serverSaidMsg is what a server answered the owner's own look at it; with
+// no title it is a prompt, which goes to the model.
+type serverSaidMsg struct{ title, text string }
+
+// askServer asks a connected server aside, so the screen goes on meanwhile.
+func (m *model) askServer(name, title string, ask func(context.Context, *mcp.ClientSession) (string, error)) tea.Cmd {
+	server, ok := m.mcpClients[name]
+	if !ok || server.session == nil {
+		m.mcpNotice("MCP servers", name+" is not connected")
+		return nil
+	}
+	session, parent := server.session, m.mcpContext
+	return func() tea.Msg {
+		ctx, cancel := within(parent, mcpConnectSeconds)
+		defer cancel()
+		text, err := ask(ctx, session)
+		if err != nil {
+			return serverSaidMsg{"MCP servers", err.Error()}
+		}
+		return serverSaidMsg{title, text}
+	}
+}
+
 func (m *model) mcpNotice(title, body string) {
 	m.addBlock("notice", title, body)
 	if m.serverStep != nil {
@@ -232,11 +255,14 @@ func (m *model) mcpToggle(parts []string, enable bool) string {
 		return "Use /mcp " + map[bool]string{true: "enable", false: "disable"}[enable] + " <server> <tool>"
 	}
 	// The tool's name as the model knows it, whatever its server is called.
-	toolName := "mcp_" + parts[1] + "_" + mcpToolChar.ReplaceAllString(parts[2], "_")
+	toolName, known := "mcp_"+parts[1]+"_"+mcpToolChar.ReplaceAllString(parts[2], "_"), false
 	for qualified, label := range m.mcpLabels {
-		if label == parts[1]+" · "+parts[2] {
-			toolName = qualified
+		if label == parts[1]+" · "+parts[2] || qualified == toolName {
+			toolName, known = qualified, true
 		}
+	}
+	if !known && !m.mcpDisabled[toolName] {
+		return "No connected server " + parts[1] + " has a tool " + parts[2] + ". /mcp shows each server's tools."
 	}
 	if m.mcpDisabled == nil {
 		m.mcpDisabled = make(map[string]bool)
@@ -483,7 +509,8 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		return nil
 	case parts[1] == "remove" && len(parts) == 3:
 		_, here := os.Stat(path)
-		if err := removeSharedMCP(name); err != nil && here != nil {
+		_, listed := sharedMCP()[name]
+		if err := removeSharedMCP(name); err != nil && (here != nil || listed) {
 			m.mcpNotice("MCP servers", err.Error()+".")
 			return nil
 		}
@@ -599,57 +626,45 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		m.mcpNotice("MCP servers", m.mcpToggle(parts[1:], parts[1] == "enable"))
 		return nil
 	case parts[1] == "resources" && len(parts) == 3:
-		resources, err := m.listMCPResources(parts[2])
-		if err != nil {
-			m.mcpNotice("MCP servers", err.Error())
-			return nil
-		}
-		if len(resources) == 0 {
-			m.mcpNotice("MCP servers · "+parts[2], "No resources exposed.")
-			return nil
-		}
-		var lines []string
-		for _, r := range resources {
-			line := "- " + r.Name
-			if r.Description != "" {
-				line += " — " + r.Description
+		return m.askServer(parts[2], "MCP resources · "+parts[2], func(ctx context.Context, session *mcp.ClientSession) (string, error) {
+			resources, err := listMCPResources(ctx, session)
+			if err != nil || len(resources) == 0 {
+				return "No resources exposed.", err
 			}
-			if r.MimeType != "" {
-				line += " (" + r.MimeType + ")"
+			var lines []string
+			for _, r := range resources {
+				line := "- " + r.Name
+				if r.Description != "" {
+					line += " — " + r.Description
+				}
+				if r.MimeType != "" {
+					line += " (" + r.MimeType + ")"
+				}
+				line += " · " + r.URI
+				lines = append(lines, line)
 			}
-			line += " · " + r.URI
-			lines = append(lines, line)
-		}
-		m.mcpNotice("MCP resources · "+parts[2], strings.Join(lines, "\n"))
-		return nil
+			return strings.Join(lines, "\n"), nil
+		})
 	case parts[1] == "prompts" && len(parts) == 3:
-		prompts, err := m.listMCPPrompts(parts[2])
-		if err != nil {
-			m.mcpNotice("MCP servers", err.Error())
-			return nil
-		}
-		if len(prompts) == 0 {
-			m.mcpNotice("MCP servers · "+parts[2], "No prompt templates exposed.")
-			return nil
-		}
-		var lines []string
-		for _, p := range prompts {
-			line := "- " + p.Name
-			if p.Description != "" {
-				line += " — " + p.Description
+		return m.askServer(parts[2], "MCP prompts · "+parts[2], func(ctx context.Context, session *mcp.ClientSession) (string, error) {
+			prompts, err := listMCPPrompts(ctx, session)
+			if err != nil || len(prompts) == 0 {
+				return "No prompt templates exposed.", err
 			}
-			lines = append(lines, line)
-		}
-		m.mcpNotice("MCP prompts · "+parts[2], strings.Join(lines, "\n"))
-		return nil
+			var lines []string
+			for _, p := range prompts {
+				line := "- " + p.Name
+				if p.Description != "" {
+					line += " — " + p.Description
+				}
+				lines = append(lines, line)
+			}
+			return strings.Join(lines, "\n"), nil
+		})
 	case parts[1] == "read" && len(parts) == 4:
-		text, err := m.readMCPResource(parts[2], parts[3])
-		if err != nil {
-			m.mcpNotice("MCP servers", err.Error())
-			return nil
-		}
-		m.mcpNotice("MCP resource · "+parts[2]+" · "+parts[3], text)
-		return nil
+		return m.askServer(parts[2], "MCP resource · "+parts[2]+" · "+parts[3], func(ctx context.Context, session *mcp.ClientSession) (string, error) {
+			return readResource(ctx, session, parts[3])
+		})
 	case parts[1] == "prompt" && len(parts) >= 4:
 		args := map[string]string{}
 		for _, a := range parts[4:] {
@@ -660,14 +675,12 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 			}
 			args[key] = value
 		}
-		text, err := m.getMCPPrompt(parts[2], parts[3], args)
-		if err != nil {
-			m.mcpNotice("MCP servers", err.Error())
-			return nil
-		}
-		// A prompt goes to the model as words. The line before it says whose
-		// words they are, so a server's text is never a command of the owner's.
-		return m.queueEnter("From the server " + parts[2] + ", its prompt " + parts[3] + ":\n\n" + strings.TrimSpace(text))
+		return m.askServer(parts[2], "", func(ctx context.Context, session *mcp.ClientSession) (string, error) {
+			text, err := getMCPPrompt(ctx, session, parts[3], args)
+			// A prompt goes to the model as words. The line before it says whose
+			// words they are, so a server's text is never a command of the owner's.
+			return "From the server " + parts[2] + ", its prompt " + parts[3] + ":\n\n" + strings.TrimSpace(text), err
+		})
 	case parts[1] == "presets" && len(parts) == 2:
 		var lines []string
 		for _, p := range mcpPresets {
@@ -781,7 +794,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 	token := ""
 	// ${NAME} is filled here only; the saved profile keeps the reference.
 	keys := map[string]string{}
-	if profile.TokenEnv != "" || strings.Contains(fmt.Sprint(profile.URL, profile.Command, profile.Env, profile.Headers), "${") {
+	if profile.TokenEnv != "" || len(profile.Needs) > 0 || strings.Contains(fmt.Sprint(profile.URL, profile.Command, profile.Env, profile.Headers), "${") {
 		maps.Copy(keys, keptMCPKeys(name))
 		maps.Copy(keys, profile.keys)
 	}
@@ -832,9 +845,12 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 	var env []string
 	for _, need := range profile.Needs {
 		key, optional := strings.CutSuffix(need, "?")
-		value, ok := os.LookupEnv(key)
+		value, ok := keys[key]
+		if !ok {
+			value, ok = os.LookupEnv(key)
+		}
 		if !ok && !optional {
-			result.err = errors.New("set " + key + " in your environment first; this server needs it")
+			result.err = errors.New("needs " + key + ": connect it again from /mcp to give it, or set " + key + " in your environment")
 			return result
 		}
 		if ok && envName.MatchString(key) {
@@ -1032,15 +1048,9 @@ func loadMCPResources(session *mcp.ClientSession, ctx context.Context) []mcpReso
 
 // listMCPResources reads all resources a connected MCP server exposes and
 // returns them as read-only tool specs the model can use.
-func (m *model) listMCPResources(name string) ([]mcpResource, error) {
-	server, ok := m.mcpClients[name]
-	if !ok || server.session == nil {
-		return nil, errors.New(name + " is not connected")
-	}
-	ctx, cancel := within(m.mcpContext, mcpConnectSeconds)
-	defer cancel()
+func listMCPResources(ctx context.Context, session *mcp.ClientSession) ([]mcpResource, error) {
 	var out []mcpResource
-	for res, err := range server.session.Resources(ctx, nil) {
+	for res, err := range session.Resources(ctx, nil) {
 		if err != nil {
 			return out, mcpError(err, "")
 		}
@@ -1098,17 +1108,6 @@ func (m *model) mcpResourceTool(name string, session *mcp.ClientSession, resourc
 	}
 }
 
-// readMCPResource reads a single MCP resource by URI.
-func (m *model) readMCPResource(name, uri string) (string, error) {
-	server, ok := m.mcpClients[name]
-	if !ok || server.session == nil {
-		return "", errors.New(name + " is not connected")
-	}
-	ctx, cancel := within(m.mcpContext, mcpConnectSeconds)
-	defer cancel()
-	return readResource(ctx, server.session, uri)
-}
-
 func readResource(ctx context.Context, session *mcp.ClientSession, uri string) (string, error) {
 	ctx, cancel := within(ctx, mcpConnectSeconds)
 	defer cancel()
@@ -1130,15 +1129,9 @@ func readResource(ctx context.Context, session *mcp.ClientSession, uri string) (
 }
 
 // listMCPPrompts reads all prompt templates a connected MCP server exposes.
-func (m *model) listMCPPrompts(name string) ([]mcpPrompt, error) {
-	server, ok := m.mcpClients[name]
-	if !ok || server.session == nil {
-		return nil, errors.New(name + " is not connected")
-	}
-	ctx, cancel := within(m.mcpContext, mcpConnectSeconds)
-	defer cancel()
+func listMCPPrompts(ctx context.Context, session *mcp.ClientSession) ([]mcpPrompt, error) {
 	var out []mcpPrompt
-	for prompt, err := range server.session.Prompts(ctx, nil) {
+	for prompt, err := range session.Prompts(ctx, nil) {
 		if err != nil {
 			return out, mcpError(err, "")
 		}
@@ -1148,15 +1141,9 @@ func (m *model) listMCPPrompts(name string) ([]mcpPrompt, error) {
 }
 
 // getMCPPrompt renders a prompt template from an MCP server.
-func (m *model) getMCPPrompt(name, promptName string, args map[string]string) (string, error) {
-	server, ok := m.mcpClients[name]
-	if !ok || server.session == nil {
-		return "", errors.New(name + " is not connected")
-	}
-	ctx, cancel := within(m.mcpContext, mcpConnectSeconds)
-	defer cancel()
+func getMCPPrompt(ctx context.Context, session *mcp.ClientSession, promptName string, args map[string]string) (string, error) {
 	params := &mcp.GetPromptParams{Name: promptName, Arguments: args}
-	result, err := server.session.GetPrompt(ctx, params)
+	result, err := session.GetPrompt(ctx, params)
 	if err != nil {
 		return "", mcpError(err, "")
 	}

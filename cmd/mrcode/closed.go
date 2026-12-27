@@ -38,6 +38,13 @@ func (m *model) closedTools(work *agent.Agent) map[string]agent.ClosedTool {
 	return closed
 }
 
+// forgetTools starts the list again: another conversation is open.
+func (m *model) forgetTools() {
+	toolsSeenMu.Lock()
+	defer toolsSeenMu.Unlock()
+	m.toolsSeen, m.toolsSeenIn = nil, ""
+}
+
 // whyClosed is what a closed tool answers: what opens it.
 func (m *model) whyClosed(name string, working bool) string {
 	switch {

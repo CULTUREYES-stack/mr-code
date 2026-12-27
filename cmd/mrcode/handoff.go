@@ -58,6 +58,7 @@ func (m *model) importHandoff(path string) (string, error) {
 	if path == "" {
 		return "", errors.New("use /import <path to a handoff file>")
 	}
+	path = m.typedPath(path)
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", err

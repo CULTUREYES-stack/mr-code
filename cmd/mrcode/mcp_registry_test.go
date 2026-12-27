@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -61,5 +62,25 @@ func TestRegistryEntryBecomesAProfile(t *testing.T) {
 	}
 	if s.alias() != "weather" {
 		t.Fatalf("alias: %q", s.alias())
+	}
+}
+
+// A header a remote server requires is asked for once; a plain sign-in stays
+// one, and a short name shows what was found.
+func TestARemotesHeadersAreAskedFor(t *testing.T) {
+	var s registryServer
+	entry := `{"name":"io.github.x/notes","remotes":[{"type":"streamable-http","url":"https://n.example/mcp","headers":[
+		{"name":"X-Api-Key","isRequired":true,"isSecret":true},{"name":"X-Auth","value":"Token {t}","isRequired":true},{"name":"X-Client","value":"agent"},{"name":"X-Extra","isSecret":true}]}]}`
+	if err := json.Unmarshal([]byte(entry), &s); err != nil {
+		t.Fatal(err)
+	}
+	p, _, err := s.profile()
+	if err != nil || len(p.Headers) != 3 || p.Headers["X-Api-Key"] != "${X_API_KEY}" || p.Headers["X-Auth"] != "Token ${X_AUTH}" || p.Headers["X-Client"] != "agent" {
+		t.Fatalf("%v %v", p.Headers, err)
+	}
+	m := testModel()
+	m.registryResult(registryMsg{query: "notes", add: "notes", servers: []registryServer{s}})
+	if m.menu == nil {
+		t.Fatal("the servers found for a short name are not shown")
 	}
 }

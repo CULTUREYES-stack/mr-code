@@ -1260,6 +1260,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, cmd
 	case registryMsg:
 		return m, m.registryResult(msg)
+	case serverSaidMsg:
+		if msg.title == "" {
+			return m, m.queueEnter(msg.text)
+		}
+		m.addBlock("notice", msg.title, msg.text)
+		return m, nil
 	case installAllMsg:
 		return m, m.installAllStep(msg)
 	case appsMsg:

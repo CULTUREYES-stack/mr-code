@@ -206,6 +206,9 @@ func splitKeys(profile mcpProfile) (mcpProfile, map[string]string) {
 			if !envName.MatchString(name) {
 				name = keyName(name)
 			}
+			if other, taken := keys[name]; taken && other != value {
+				name += "_2" // a header and a setting of the same name
+			}
 			keys[name] = value
 			out[key] = "${" + name + "}"
 		}
@@ -806,9 +809,7 @@ func mcpCLI(args []string, ask func(prompt string) (string, error)) (string, err
 		return "", err
 	}
 	own, keys := splitKeys(profile)
-	if err := keepMCPKeys(name, keys); err != nil {
-		return "", errors.New("this computer's credential store did not keep its key (" + err.Error() + "); set it in your environment and give it as ${NAME} instead")
-	}
+	own.keys = keys // kept once every one is given
 	for _, key := range missingKeys(name, own) {
 		if ask == nil {
 			return "", errors.New(name + " needs " + key + ": set it in your environment, or run this in a terminal to be asked for it")
@@ -820,9 +821,10 @@ func mcpCLI(args []string, ask func(prompt string) (string, error)) (string, err
 		if strings.TrimSpace(value) == "" {
 			return "", errors.New("no key given for " + key + "; nothing was added")
 		}
-		if err := keepMCPKeys(name, map[string]string{key: strings.TrimSpace(value)}); err != nil {
-			return "", errors.New("this computer's credential store did not keep its key (" + err.Error() + "); set " + key + " in your environment instead")
-		}
+		keys[key] = strings.TrimSpace(value)
+	}
+	if err := keepMCPKeys(name, keys); err != nil {
+		return "", errors.New("this computer's credential store did not keep its key (" + err.Error() + "); set it in your environment and give it as ${NAME} instead")
 	}
 	replaced := replaces(name, own)
 	if err := saveSharedMCP(name, own); err != nil {
@@ -845,6 +847,11 @@ func missingKeys(name string, profile mcpProfile) []string {
 	}
 	values = append(values, slices.Collect(maps.Values(profile.Env))...)
 	values = append(values, slices.Collect(maps.Values(profile.Headers))...)
+	for _, need := range profile.Needs {
+		if key, optional := strings.CutSuffix(need, "?"); !optional {
+			values = append(values, "${"+key+"}")
+		}
+	}
 	for _, value := range values {
 		for _, ref := range mcpVariable.FindAllStringSubmatch(value, -1) {
 			key := ref[1]
@@ -920,9 +927,11 @@ func (m *model) serversNote(discussing, setUp bool) string {
 		if _, ok := m.mcpClients[name]; !ok {
 			first, _, _ := strings.Cut(m.mcpFailed[name], "\n")
 			lines = append(lines, "- "+name+": did not connect: "+first)
+			owners = true
 		}
 	}
-	if problem := mcpFileProblem(); problem != "" {
+	if problem := m.serversProblem(); problem != "" {
+		owners = true
 		lines = append(lines, "- "+problem)
 	}
 	// The rest, by where they come from, as the owner's /mcp list shows them.

@@ -102,6 +102,9 @@ func (m *model) mcpSignIn(name, endpoint string, browser bool) (auth.OAuthHandle
 			if data, err := json.Marshal(login); err == nil {
 				_, err = keepSecret(dir, "Mr. Code MCP sign-in", data)
 				logEvent("mcp", "keep the sign-in", err)
+				if err != nil && m.notify != nil {
+					m.notify("This computer's credential store did not keep the sign-in to " + name + ": it is asked for again next time.")
+				}
 			}
 			return loginSource(login, dir), nil
 		},
@@ -174,6 +177,9 @@ func (m *model) browserSignIn(ctx context.Context, name string, port int, page s
 		}
 		return result, nil
 	case <-wait.Done():
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, errors.New("sign-in did not finish within 5 minutes")
 	}
 }

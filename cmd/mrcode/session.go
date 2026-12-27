@@ -481,6 +481,7 @@ func (m *model) resume(names ...string) error {
 			return fmt.Errorf("read saved session: %w", err)
 		}
 		m.messages = messages
+		m.forgetTools()
 		changed := m.useChatTeam(path)
 		encoded := make([][]byte, len(messages))
 		for i := range messages {

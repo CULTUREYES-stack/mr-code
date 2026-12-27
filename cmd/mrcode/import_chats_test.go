@@ -176,3 +176,41 @@ func TestImportSaysWhatItFoundAboutChats(t *testing.T) {
 		}
 	}
 }
+
+// Files whose names differ only in marks stay two chats, the words in them
+// are found, and a path is read as it was typed.
+func TestExportedFilesStayApartAndAreFound(t *testing.T) {
+	m := testModel()
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	for name, text := range map[string]string{"a b.txt": "the blue kite", "a_b.txt": "the red kite", "a'b.txt": "the old kite"} {
+		if err := os.WriteFile(filepath.Join(m.root, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if said := m.importExported(`"` + name + `"`); !strings.Contains(said, "Imported 1") {
+			t.Fatal(said)
+		}
+	}
+	found := searchSavedSessions(t.Context(), importedDir(m.stateDir), "", "kite")
+	for _, want := range []string{"blue kite", "red kite", "old kite"} {
+		if !strings.Contains(found, want) {
+			t.Errorf("not found: %s in %s", want, found)
+		}
+	}
+	if _, err := m.importHandoff("a_b.txt"); err == nil || !strings.Contains(err.Error(), "invalid") {
+		t.Errorf("a path from the project was not opened: %v", err)
+	}
+}
+
+// Two folders are the same one or not as the disk has them, whatever their
+// letters.
+func TestSameFolderAsksTheDisk(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "Shop")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(filepath.Dir(dir), "shop")
+	apart := os.Mkdir(other, 0o700) == nil
+	if sameFolder(dir, other) == apart || !sameFolder(dir, dir+"/") {
+		t.Fatalf("apart %t", apart)
+	}
+}

@@ -14,10 +14,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -56,7 +56,13 @@ func sameFolder(a, b string) bool {
 		}
 		return filepath.Clean(p)
 	}
-	return strings.EqualFold(clean(a), clean(b))
+	a, b = clean(a), clean(b)
+	if one, err := os.Stat(a); err == nil {
+		if other, err := os.Stat(b); err == nil {
+			return os.SameFile(one, other)
+		}
+	}
+	return a == b || runtime.GOOS != "linux" && strings.EqualFold(a, b)
 }
 
 // findForeignChats lists the chats Claude Code, Codex and OpenCode kept for
@@ -399,7 +405,7 @@ func importedChats(stateDir string) []os.FileInfo {
 // importedChatTool lets the model read the chats imported from other agents
 // in full, page by page, the way it reads a file.
 func importedChatTool(stateDir string) agent.Tool {
-	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "read_imported_chat", Description: "Read the chats from other agents the owner brought in.\n- Without id: list them. With id: its turns, from from on.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"id": map[string]string{"type": "string", "description": "The chat's id from the list"}, "from": map[string]string{"type": "integer", "description": "The first turn to read, counted from 0"}}}}, Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	return agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "read_imported_chat", Description: "Read the chats from other agents the owner brought in.\n- Without id: list them. With id: its turns, starting at from.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"id": map[string]string{"type": "string", "description": "The chat's id from the list"}, "from": map[string]string{"type": "integer", "description": "The first turn to read, counted from 0"}}}}, Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		var args struct {
 			ID   string `json:"id"`
 			From int    `json:"from"`
@@ -495,7 +501,7 @@ func (m *model) importChatsMenu() {
 		chat := c
 		state := "available"
 		if kept[filepath.Base(importedFile(m.stateDir, chat))] {
-			state = "installed"
+			state = "imported"
 		}
 		items = append(items, menuItem{label: chat.Title, detail: chat.Updated.Format("Jan 2, 2006"), group: chat.Agent, state: state, pick: func(m *model) tea.Cmd {
 			m.importChatsNow([]foreignChat{chat}, home)
@@ -562,12 +568,7 @@ func (m *model) importExported(path string) string {
 	if m.launch || m.stateDir == "" {
 		return "Open a project first: chats are imported for the folder they belong to."
 	}
-	home, _ := os.UserHomeDir()
-	if strings.HasPrefix(path, "~") {
-		path = folderPath(home, path)
-	} else if !filepath.IsAbs(path) {
-		path = filepath.Join(m.root, path)
-	}
+	path = m.typedPath(path)
 	info, err := os.Stat(path)
 	if err != nil {
 		return "Nothing found at " + path + ".\n\n" + exportGuide(m.root)
@@ -604,6 +605,23 @@ func (m *model) importExported(path string) string {
 		body = "No text, Markdown or JSON file in " + path + "."
 	}
 	return body
+}
+
+// typedPath is a path as the owner typed it: in quotes or not, from ~, or
+// from the project.
+func (m *model) typedPath(path string) string {
+	path = strings.TrimSpace(path)
+	if n := len(path); n > 1 && (path[0] == '"' || path[0] == '\'') && path[n-1] == path[0] {
+		path = path[1 : n-1]
+	}
+	home, _ := os.UserHomeDir()
+	switch {
+	case strings.HasPrefix(path, "~"):
+		return folderPath(home, path)
+	case !filepath.IsAbs(path):
+		return filepath.Join(m.root, path)
+	}
+	return path
 }
 
 func (m *model) keepExported(file string) error {
@@ -643,7 +661,7 @@ func (m *model) keepExported(file string) error {
 	if ext := filepath.Ext(file); !strings.EqualFold(ext, ".md") {
 		id += ext // chat.md and chat.json are two chats
 	}
-	if strings.ContainsFunc(id, func(r rune) bool { return r > unicode.MaxASCII }) {
+	if safeName.MatchString(id) {
 		// The kept name has only plain letters: this tells two such files apart.
 		sum := sha256.Sum256([]byte(filepath.Base(file)))
 		id += "-" + hex.EncodeToString(sum[:4])

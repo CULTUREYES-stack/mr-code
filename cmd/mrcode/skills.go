@@ -50,6 +50,8 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 	type catalog struct {
 		root         *os.Root
 		path, source string
+		// only names the one skill whose file path is, instead of a folder.
+		only string
 	}
 	var catalogs, project []catalog
 	if !m.launch {
@@ -61,12 +63,12 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 		if entries, err := fs.ReadDir(root.FS(), "."); err == nil {
 			for _, entry := range entries {
 				if entry.Type().IsRegular() && strings.EqualFold(entry.Name(), "skills.md") {
-					paths["project"] = skillLocation{root: root, path: entry.Name(), source: "project"}
+					project = append(project, catalog{root, entry.Name(), "project", "project"})
 					break
 				}
 			}
 		}
-		project = []catalog{{root, ".mrcode/skills", "project"}, {root, ".agents/skills", "project"}, {root, "skills", "project"}}
+		project = append(project, catalog{root, ".mrcode/skills", "project", ""}, catalog{root, ".agents/skills", "project", ""}, catalog{root, "skills", "project", ""})
 	}
 	if m.projectTrusted {
 		catalogs = append(catalogs, project...)
@@ -74,13 +76,13 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 	if home, err := os.UserHomeDir(); err == nil {
 		if device, err := os.OpenRoot(home); err == nil {
 			roots = append(roots, device)
-			catalogs = append(catalogs, catalog{device, ".mrcode/skills", "device"}, catalog{device, ".mrcode/skills/" + ownFolder, ownSource}, catalog{device, ".agents/skills", "device .agents (shared by agents)"})
+			catalogs = append(catalogs, catalog{device, ".mrcode/skills", "device", ""}, catalog{device, ".mrcode/skills/" + ownFolder, ownSource, ""}, catalog{device, ".agents/skills", "device .agents (shared by agents)", ""})
 		}
 	}
 	// Installed plugins' skills, after the project's and this computer's own.
 	type pluginCatalog struct {
 		catalog
-		dir, name string
+		dir string
 	}
 	var plugins []pluginCatalog
 	for _, p := range loadPlugins(pluginConfigDir()).Installed {
@@ -90,16 +92,14 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 		}
 		roots = append(roots, root)
 		for _, folder := range pluginSkillFolders(p.Path) {
-			plugins = append(plugins, pluginCatalog{catalog{root, folder, "plugin " + p.Name + "@" + p.Marketplace}, p.Path, p.Name})
+			from := catalog{root, folder, "plugin " + p.Name + "@" + p.Marketplace, ""}
+			if folder == "" {
+				from.path, from.only = "SKILL.md", p.Name
+			}
+			plugins = append(plugins, pluginCatalog{from, p.Path})
 		}
 	}
 	for _, p := range plugins {
-		if p.path == "" {
-			if _, exists := paths[p.name]; !exists {
-				paths[p.name] = skillLocation{root: p.root, path: "SKILL.md", source: p.source, plugin: p.dir}
-			}
-			continue
-		}
 		catalogs = append(catalogs, p.catalog)
 	}
 	if !m.projectTrusted {
@@ -111,6 +111,12 @@ func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 		pluginRoot[p.root] = p.dir
 	}
 	for _, source := range catalogs {
+		if source.only != "" {
+			if _, exists := paths[source.only]; !exists {
+				paths[source.only] = skillLocation{root: source.root, path: source.path, source: source.source, plugin: pluginRoot[source.root]}
+			}
+			continue
+		}
 		entries, err := fs.ReadDir(source.root.FS(), source.path)
 		if err != nil {
 			continue

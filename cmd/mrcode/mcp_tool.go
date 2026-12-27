@@ -332,6 +332,9 @@ func (m *model) installPluginStep(ctx context.Context, id string, approve askFun
 	} else {
 		text += " It brings nothing Mr. Code uses."
 	}
+	if unused := pluginUnused(plugin.Path); unused != "" {
+		text += " " + unused
+	}
 	return agent.ToolResult{Content: text}, nil
 }
 

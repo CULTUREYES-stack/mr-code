@@ -142,7 +142,7 @@ func (m *model) mcpEntriesOf(needs bool) ([]mcpEntry, error) {
 			add(mcpEntry{name: preset.Name, detail: preset.Description, group: groupPreset})
 		}
 	}
-	if problem := mcpFileProblem(); problem != "" {
+	if problem := m.serversProblem(); problem != "" {
 		entries = append([]mcpEntry{{name: "mcp.json needs fixing", detail: problem, group: groupConnected, problem: true}}, entries...)
 	}
 	if elsewhere > 0 {
