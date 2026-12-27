@@ -318,7 +318,10 @@ func (m *model) sayWhatStaysOut(ctx context.Context, b spec.Blueprint, leaks, sp
 			m.leaksWhy += "Whether what ships works without " + rel + " was not tried.\n"
 		default:
 			m.leaksWhy += rel + " cannot be left out"
-			if uses, err := m.project.UsedBy(ctx, []string{rel}, testFile); err == nil && len(uses.Direct) > 0 {
+			reading, stop := context.WithTimeout(ctx, readUsesFor)
+			uses, err := m.project.UsedBy(reading, []string{rel}, testFile)
+			stop()
+			if err == nil && len(uses.Direct) > 0 {
 				m.leaksWhy += ": " + someOf(uses.Direct) + " uses it"
 			}
 			m.leaksWhy += ".\n"
