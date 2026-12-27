@@ -727,6 +727,41 @@ func TestRealUsersInEachLanguage(t *testing.T) {
 		}, fake: map[string]string{
 			"pb/fake.pl": "sub render { my $tally_up = 3; return $tally_up; }\n",
 		}},
+		"python package": {decl: "pkg/utils/union_find.py", declText: "class UnionFind:\n    pass\n\ndef same(a, b):\n    return a == b\n", real: map[string]string{
+			"pkg/algo/mst.py":       "from pkg.utils import UnionFind\n\ndef mst():\n    return UnionFind()\n",
+			"pkg/algo/many.py":      "from pkg.utils import (\n    other,\n    UnionFind,\n)\n",
+			"pkg/algo/rel.py":       "from ..utils import UnionFind\n",
+			"pkg/algo/attr.py":      "import pkg\n\ndef go():\n    return pkg.utils.UnionFind()\n",
+			"pkg/algo/short.py":     "import pkg.utils as u\nx = u.same(1, 2)\n",
+			"pkg/algo/all.py":       "from pkg.utils import *\nx = UnionFind()\n",
+			"pkg/utils/__init__.py": "from pkg.utils.union_find import *\n",
+		}, fake: map[string]string{
+			"pkg/algo/lib.py":   "from otherlib import UnionFind\nx = UnionFind()\n",
+			"pkg/algo/self.py":  "class A:\n    def go(self):\n        return self.same(1)\n",
+			"pkg/algo/apart.py": "import json\nx = json.same(1)\n",
+		}},
+		"ts package": {decl: "src/utils/union.ts", declText: "export class UnionFind { join(a: number) { return a } }\n", real: map[string]string{
+			"src/utils/index.ts":  "export * from './union'\n",
+			"src/algo/mst.ts":     "import { UnionFind } from '../utils'\nexport const f = new UnionFind()\n",
+			"src/algo/alias.ts":   "import { UnionFind } from '@/utils'\nexport const g = new UnionFind()\n",
+			"src/algo/view.tsx":   "import type { UnionFind } from '@/utils'\nexport const h = (x: UnionFind) => x\n",
+			"src/algo/whole.ts":   "import * as u from '@/utils'\nexport const k = new u.UnionFind()\n",
+			"src/algo/require.js": "const { UnionFind } = require('@/utils')\nnew UnionFind()\n",
+		}, fake: map[string]string{
+			"src/algo/lib.ts": "import { UnionFind } from 'mnemonist'\nexport const m = new UnionFind()\n",
+		}},
+		"rust package": {decl: "src/utils/union.rs", declText: "pub struct UnionFind;\nimpl UnionFind { pub fn new() -> Self { UnionFind } }\n", real: map[string]string{
+			"src/utils/mod.rs": "mod union;\npub use union::UnionFind;\n",
+			"src/algo/mst.rs":  "use crate::utils::UnionFind;\npub fn mst() -> UnionFind { UnionFind::new() }\n",
+			"src/algo/many.rs": "use crate::utils::{other, UnionFind};\n",
+			"src/algo/part.rs": "use crate::utils;\npub fn go() -> utils::UnionFind { utils::UnionFind::new() }\n",
+			"src/algo/all.rs":  "use crate::utils::*;\npub fn go() -> UnionFind { UnionFind::new() }\n",
+		}, fake: map[string]string{
+			"src/algo/lib.rs": "use petgraph::unionfind::UnionFind;\npub fn go(x: UnionFind) {}\n",
+		}},
+		"go's own word": {decl: "gp/util.go", declText: "package gp\n\nfunc print(s string) {}\n", real: map[string]string{
+			"gp/useprint.go": "package gp\n\nfunc go1() { print(\"hi\") }\n",
+		}},
 		"python word": {decl: "pw/helpers.py", declText: "def open(path):\n    return path\n\ndef unpack(x):\n    return x\n", real: map[string]string{
 			"pw/brings.py": "from helpers import open\nx = open('a')\n",
 			"pw/other.py":  "x = unpack(1)\n",

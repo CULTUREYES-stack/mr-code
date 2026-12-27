@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -52,10 +53,11 @@ type outline struct {
 	stamp    fileStamp
 	Declares []declaration
 	Uses     []usage
-	Local    map[string]bool // names that are only this file's own local ones
-	Plain    bool            // no tree could be read: patterns say what it declares, and any word in it counts as used
-	late     time.Time       // when time ran out for its tree
-	Cut      bool            // it has a tree, and there was no time for it or it was broken
+	Brought  map[string][]string // names it brings in, or reaches through what it brings in, each with where from; "*" for all of a place
+	Local    map[string]bool     // names that are only this file's own local ones
+	Plain    bool                // no tree could be read: patterns say what it declares, and any word in it counts as used
+	late     time.Time           // when time ran out for its tree
+	Cut      bool                // it has a tree, and there was no time for it or it was broken
 }
 
 // fileStamp tells one state of a file from the next.
@@ -116,6 +118,83 @@ func languageWords(entry *grammars.LangEntry) map[string]bool {
 	}
 	ofLanguage.Store(entry.Name, words)
 	return words
+}
+
+var (
+	bringing   = regexp.MustCompile(`^(?:import_statement|import_from_statement|future_import_statement|import_declaration|use_declaration|export_statement|import_or_export|variable_declarator)$`)
+	pythonFrom = regexp.MustCompile(`^\s*from\s+(\S+)\s+import\b`)
+	quotedFrom = regexp.MustCompile(`(?:\bfrom|\bimport|\brequire\(|\bimport\()\s*['"]([^'"\n]+)['"]`)
+	allOf      = regexp.MustCompile(`\bimport\s*\*\s*$|::\*\s*;?\s*$`)
+	leadsHere  = regexp.MustCompile(`^(?:\.|@/|~/)|\b(?:crate|super|self)\b`)
+	chainEnd   = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)(?:\s*(?:\.|::)\s*[A-Za-z_][A-Za-z0-9_]*)*\s*(?:\.|::)\s*$`)
+)
+
+// broughtFrom is where the line that brings a word in takes it from, "" when
+// the word stands in no such line.
+func broughtFrom(data []byte, way []step) (from string, all bool) {
+	for n := len(way) - 2; n >= 0; n-- {
+		if !bringing.MatchString(way[n].kind) {
+			continue
+		}
+		text := string(data[way[n].from:way[n].to])
+		if m := pythonFrom.FindStringSubmatch(text); m != nil {
+			return m[1], allOf.MatchString(text)
+		}
+		if m := quotedFrom.FindStringSubmatch(text); m != nil && (way[n].kind != "export_statement" || !strings.Contains(text, "=")) {
+			return m[1], false
+		}
+		if way[n].kind == "export_statement" || way[n].kind == "variable_declarator" {
+			continue
+		}
+		return text, allOf.MatchString(text)
+	}
+	return "", false
+}
+
+// comesFrom says how well a place a name is brought from fits a file of this
+// project: how many of its words are in the file's path. 0 is another place.
+func comesFrom(root, from, file string) (fit int) {
+	parts := strings.FieldsFunc(filepath.Base(root)+"/"+strings.TrimSuffix(file, path.Ext(file)), func(r rune) bool { return r == '/' })
+	for _, word := range strings.FieldsFunc(from, func(r rune) bool { return strings.ContainsRune("./:@~{}, ;\t\n", r) }) {
+		if slices.Contains(parts, word) {
+			fit++
+		}
+	}
+	if fit == 0 && leadsHere.MatchString(from) {
+		return 1
+	}
+	return fit
+}
+
+// broughtBy are the files a name can come from, the best fits only.
+func broughtBy(root, user, name, from string, declares map[string][]string) (files []string) {
+	best := 0
+	for _, ending := range kinEndings(user) {
+		for _, file := range declares[ending+"\x00"+name] {
+			fit := comesFrom(root, from, file)
+			if file == user || fit == 0 || fit < best {
+				continue
+			}
+			if fit > best {
+				best, files = fit, nil
+			}
+			files = append(files, file)
+		}
+	}
+	if len(files) > 3 {
+		return nil // a name many files declare says nothing of which is meant
+	}
+	return files
+}
+
+// kinEndings are the endings of files that bring names in from each other.
+func kinEndings(name string) []string {
+	for _, kin := range [][]string{{".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs", ".vue", ".svelte"}, {".py", ".pyi"}} {
+		if slices.Contains(kin, path.Ext(name)) {
+			return kin
+		}
+	}
+	return []string{endingOf(name)}
 }
 
 // step is a node on the way down to a word.
@@ -572,9 +651,18 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 	type word struct {
 		usage
 		at            int
-		bound, member bool // it gets its value here; it stands after a dot
+		bound, member bool   // it gets its value here; it stands after a dot
+		through       string // the word its chain begins with, such as nx in nx.utils.Graph
 	}
 	spans := map[string][]span{}
+	bring := func(name, from string) {
+		if o.Brought == nil {
+			o.Brought = map[string][]string{}
+		}
+		if !slices.Contains(o.Brought[name], from) {
+			o.Brought[name] = append(o.Brought[name], from)
+		}
+	}
 	var way []step
 	var words []word
 	var values []mark
@@ -607,6 +695,18 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 		if node.ChildCount() == 0 && (strings.Contains(kind, "identifier") || strings.HasSuffix(kind, "_name") || kind == "constant" || kind == "name" || kind == "word" || kind == "bareword" || kind == "function" || kind == "implicit_parameter" || kind == "value_pattern") {
 			w := word{usage: usage{Name: string(data[from:to]), Line: int(node.StartPoint().Row) + 1}, at: from}
 			w.member = from > 0 && data[from-1] == '.'
+			if ext != ".go" { // there the folder a line names is already tied to its files
+				if place, all := broughtFrom(data, way); place != "" {
+					bring(w.Name, place)
+					if all {
+						bring("*", place)
+					}
+				} else if before := bytes.TrimRight(data[max(0, from-200):from], " \t\r\n"); bytes.HasSuffix(before, []byte(".")) || bytes.HasSuffix(before, []byte("::")) {
+					if m := chainEnd.FindSubmatch(before); m != nil {
+						w.through = string(m[1])
+					}
+				}
+			}
 			var local []span
 			if w.bound, local = localName(data, way, language, typed, ext); len(local) > 0 {
 				spans[w.Name] = append(spans[w.Name], local...)
@@ -683,7 +783,15 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 		}
 	}
 	itsOwn := languageWords(entry)
+	if ext == ".go" {
+		itsOwn = nil // there a name of the same folder comes first
+	}
 	for _, w := range words {
+		if places := o.Brought[w.through]; w.through != "" && w.through != "*" {
+			for _, from := range places {
+				bring(w.Name, from)
+			}
+		}
 		for all := spans[w.Name]; met[w.Name] < len(all) && all[met[w.Name]].from <= w.at; met[w.Name]++ {
 			until[w.Name] = max(until[w.Name], all[met[w.Name]].to)
 		}
@@ -971,7 +1079,24 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		if o.Cut {
 			cut++ // any word in it counts: one user too many costs less than one missed
 		}
-		if o.Plain && !o.Cut || importsByPath(user) {
+		if o.Plain && !o.Cut {
+			continue
+		}
+		for name, places := range o.Brought {
+			for _, from := range places {
+				for _, file := range broughtBy(p.Root, user, name, from, declares) {
+					link(file, user)
+				}
+			}
+		}
+		if importsByPath(user) {
+			for _, from := range o.Brought["*"] {
+				for _, u := range o.Uses {
+					for _, file := range broughtBy(p.Root, user, u.Name, from, declares) {
+						link(file, user)
+					}
+				}
+			}
 			continue
 		}
 		own := map[string]bool{}
