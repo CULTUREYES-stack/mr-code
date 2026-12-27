@@ -516,11 +516,54 @@ func TestLocalNamesInEachLanguage(t *testing.T) {
 // findsOnlyRealUsers asks for the users of each case's own file.
 func findsOnlyRealUsers(t *testing.T, cases map[string]langCase) {
 	t.Helper()
+	t.Run("one late", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("HOME", t.TempDir())
+		oneLate(t, cases)
+	})
 	was, second := slowestTree, secondTry
 	defer func() { slowestTree, secondTry = was, second }()
 	for _, slowestTree = range []time.Duration{time.Minute, time.Nanosecond} { // in time, and all of them late
 		secondTry = time.Minute
 		onlyRealUsers(t, cases)
+	}
+}
+
+// oneLate has time run out for one file at a time: no real user is lost by it.
+func oneLate(t *testing.T, cases map[string]langCase) {
+	t.Helper()
+	was, again := secondTry, readAgain
+	defer func() { secondTry, readAgain = was, again }()
+	readAgain = time.Hour
+	for lang, c := range cases {
+		files := map[string]string{c.decl: c.declText}
+		maps.Copy(files, c.real)
+		maps.Copy(files, c.fake)
+		p := standInProject(t, "", files)
+		ask := func() []string {
+			got, err := p.UsedBy(context.Background(), []string{c.decl}, func(string) bool { return false })
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got.Direct
+		}
+		ask()
+		for late := range files {
+			whole := p.outlines.of[late]
+			if whole == nil {
+				continue
+			}
+			cut := outlineWithin(context.Background(), time.Nanosecond, late, []byte(files[late]))
+			cut.stamp, cut.late = whole.stamp, time.Now()
+			p.outlines.of[late] = cut
+			found := ask()
+			for name := range c.real {
+				if !slices.Contains(found, name) {
+					t.Errorf("%s: with %s late, %s is lost", lang, late, name)
+				}
+			}
+			p.outlines.of[late] = whole
+		}
 	}
 }
 

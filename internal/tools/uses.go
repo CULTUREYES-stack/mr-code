@@ -1312,7 +1312,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 	if late != nil {
 		uses.Gaps = append(uses.Gaps, "There was no time to look through every file, so more files can use it.")
 	}
-	declares := declaredBy(read)
+	declares, rough := declaredBy(read), roughDeclares(read, texts)
 	cut := 0
 	seenSplit := map[string]map[string]*typeParts{}
 	split := func(ending, name string) map[string]*typeParts {
@@ -1323,10 +1323,37 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		return seenSplit[key]
 	}
 	for user, o := range read {
-		if o.Cut {
-			cut++ // any word in it counts: one user too many costs less than one missed
+		// Any word of a file cut short counts, and any it may declare: one user
+		// too many costs less than one missed.
+		if o.Cut || len(rough) > 0 {
+			endings := kinEndings(user)
+			if cFamily.MatchString(strings.ToLower(path.Ext(user))) {
+				endings = append(slices.Clone(endings), ".h")
+			}
+			met := map[string]bool{}
+			for _, name := range wordMark.FindAllString(texts[user], -1) {
+				if met[name] || !tells(name) {
+					continue
+				}
+				met[name] = true
+				for _, ending := range endings {
+					may := rough[ending+"\x00"+name]
+					if o.Cut {
+						may = slices.Concat(may, declares[ending+"\x00"+name])
+					}
+					for _, file := range may {
+						if file != user {
+							link(file, user)
+						}
+					}
+				}
+			}
 		}
-		if o.Plain && !o.Cut {
+		if o.Cut {
+			cut++
+			continue
+		}
+		if o.Plain {
 			continue
 		}
 		for name, places := range o.Brought {
@@ -1390,7 +1417,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 				for _, one := range ruby.meant(u.Name, u.Line, split(endingOf(user), u.Name)) {
 					in = append(in, ruby.partsUsed(u.Name, one)...)
 				}
-			} else if len(u.Name) <= 3 {
+			} else if len(u.Name) <= 3 && (len(rough) == 0 || !tells(u.Name)) {
 				continue
 			}
 			for _, file := range in {
@@ -1486,6 +1513,9 @@ var typeKind = regexp.MustCompile(`^(?:class|module|type|struct|trait|interface|
 func declaredBy(read map[string]*outline) map[string][]string {
 	by := map[string][]string{}
 	for name, o := range read {
+		if o.Cut {
+			continue // roughDeclares has those
+		}
 		around := map[string]declaration{}
 		for _, d := range o.Declares {
 			if _, there := around[d.Name]; !there {
@@ -1511,6 +1541,54 @@ func declaredBy(read map[string]*outline) map[string][]string {
 			add(d.Name)
 			if last := strings.LastIndexByte(d.Name, '.'); last > 0 {
 				add(d.Name[last+1:]) // Shop.Pricing, brought in, is Pricing
+			}
+		}
+	}
+	return by
+}
+
+// roughName is a name at the start of a line's own statement: called, given a
+// value or opened there.
+var roughName = regexp.MustCompile(`([\p{L}_$][\p{L}\p{N}_$]*)\s*(?:[(=\[;{:]|$)`)
+
+// roughDefined is what a line defines: #define SIZE, defmodule Shop.Pricing.
+var roughDefined = regexp.MustCompile(`^#?\s*def\w*\s+([\p{L}_$][\p{L}\p{N}_$.]*)`)
+
+// tells is a name long enough to mean something by itself, or a type's.
+func tells(name string) bool {
+	return len(name) > 3 || len(name) > 1 && name[0] >= 'A' && name[0] <= 'Z'
+}
+
+// roughDeclares are the names a file whose tree was cut short may declare. They
+// can add a user, never rule one out.
+func roughDeclares(read map[string]*outline, texts map[string]string) map[string][]string {
+	by := map[string][]string{}
+	for name, o := range read {
+		if !o.Cut {
+			continue
+		}
+		seen := map[string]bool{}
+		add := func(word string) {
+			if last := strings.LastIndexByte(word, '.'); last >= 0 {
+				word = word[last+1:]
+			}
+			if tells(word) && !seen[word] {
+				seen[word] = true
+				by[endingOf(name)+"\x00"+word] = append(by[endingOf(name)+"\x00"+word], name)
+			}
+		}
+		for _, d := range o.Declares {
+			add(d.Name)
+		}
+		for _, line := range strings.Split(texts[name], "\n") {
+			if line == "" || line[0] == ' ' || line[0] == '\t' {
+				continue
+			}
+			for _, m := range roughName.FindAllStringSubmatch(line, -1) {
+				add(m[1])
+			}
+			if m := roughDefined.FindStringSubmatch(line); m != nil {
+				add(m[1])
 			}
 		}
 	}
