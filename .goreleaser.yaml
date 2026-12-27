@@ -23,6 +23,9 @@ archives:
         formats: [zip]
 checksum:
   name_template: checksums.txt
+# The words of a release are its part of CHANGELOG.md, given by release.yml.
+changelog:
+  disable: true
 release:
   github:
     owner: CULTUREYES-stack

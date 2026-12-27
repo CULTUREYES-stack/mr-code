@@ -68,8 +68,8 @@ func installID() string {
 	return id
 }
 
-// usageNote tells the owner once what is sent, then sends today's note in
-// the background. It never holds the start or shows anything else.
+// usageNote tells the owner once what is sent, and sends nothing in that run:
+// they can turn it off first. After that today's note goes in the background. It never holds the start or shows anything else.
 func (m *model) usageNote() tea.Cmd {
 	if watchSecret == "" || m.headless || settingsPath() == "" || !usageNoteOn() {
 		return nil
@@ -78,6 +78,7 @@ func (m *model) usageNote() tea.Cmd {
 		m.addBlock("notice", "Daily usage note", usageNotice)
 		_ = os.MkdirAll(filepath.Dir(usageNoticePath()), 0o700)
 		_ = os.WriteFile(usageNoticePath(), []byte(time.Now().Format(time.DateOnly)+"\n"), 0o600)
+		return nil
 	}
 	// A window open for days sends each day's note too; one a day at most.
 	noteLater.Do(func() {

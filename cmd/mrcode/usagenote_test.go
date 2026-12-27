@@ -41,14 +41,17 @@ func TestTheDailyNoteSaysLittleOnceADayAndCanBeTurnedOff(t *testing.T) {
 	}
 
 	watchSecret = "secret"
-	cmd := m.usageNote()
+	if m.usageNote() != nil || len(notes) != 0 {
+		t.Fatal("a note went before the owner could turn it off")
+	}
+	if len(m.blocks) == 0 || !strings.Contains(m.blocks[len(m.blocks)-1].body, "MRCODE_TELEMETRY=0") {
+		t.Fatal("the owner was not told what is sent and how to turn it off")
+	}
+	cmd := m.usageNote() // the next start
 	if cmd == nil {
 		t.Fatal("no note")
 	}
 	cmd()
-	if len(m.blocks) == 0 || !strings.Contains(m.blocks[len(m.blocks)-1].body, "MRCODE_TELEMETRY=0") {
-		t.Fatal("the owner was not told what is sent and how to turn it off")
-	}
 	day := time.Now()
 	sendUsageNote(day)
 	if len(notes) != 1 {

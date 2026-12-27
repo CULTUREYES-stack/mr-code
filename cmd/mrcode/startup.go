@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	legal "github.com/CULTUREYES-stack/mr-code"
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
@@ -92,8 +93,13 @@ func run(args []string) error {
 			}
 			return nil
 		case arg == "help" || arg == "--help" || arg == "-h":
-			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c | -r] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n-C opens a workspace folder. -c resumes its last conversation; -r picks one.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands and a plan's checks in a local Docker image without network access.\n--trusted lets every step go ahead for this launch; commands run outside the sandbox.\nmrcode mcp add|list|remove manages MCP servers; mrcode mcp shows how.\nA headless run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, 4 when a study, design or plan waits for your approval, and 5 when the plan is not finished.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
+			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c | -r] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n-C opens a workspace folder. -c resumes its last conversation; -r picks one.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands and a plan's checks in a local Docker image without network access.\n--trusted lets every step go ahead for this launch; commands run outside the sandbox.\nmrcode mcp add|list|remove manages MCP servers; mrcode mcp shows how.\nmrcode update installs the newest version; mrcode uninstall removes the program and its schedules (--dry-run shows it, --purge takes chats, plans and settings too); mrcode licenses prints the licenses.\nA headless run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, 4 when a study, design or plan waits for your approval, and 5 when the plan is not finished.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
 			return nil
+		case arg == "licenses":
+			fmt.Print(legal.License, "\n\n", legal.Notices)
+			return nil
+		case (arg == "update" || arg == "verify") && i+1 < len(args):
+			return fmt.Errorf("mrcode %s takes nothing after it", arg)
 		case arg == "update":
 			output, err := installUpdate()
 			fmt.Print(output)
@@ -106,6 +112,11 @@ func run(args []string) error {
 			}
 			return selfCheck(args[i+1])
 		case arg == "verify":
+			if directory != "" {
+				if err := os.Chdir(directory); err != nil {
+					return err
+				}
+			}
 			return verify()
 		case arg == "--demo":
 			return runDemo()

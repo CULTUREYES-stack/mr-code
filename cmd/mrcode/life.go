@@ -113,9 +113,25 @@ func uninstall(dryRun, purge bool) error {
 	if err != nil && purge {
 		return err
 	}
-	dataDir := filepath.Join(configDir, "mrcode")
+	if manager := packageManager(target); manager != "" {
+		by := "brew uninstall mrcode"
+		if strings.HasPrefix(manager, "npm") {
+			by = "npm uninstall -g mrcode"
+		}
+		return errors.New("Mr. Code was installed with a package manager; remove it with: " + by)
+	}
+	return removeProgram(target, filepath.Join(configDir, "mrcode"), dryRun, purge)
+}
+
+// removeProgram ends the schedules, which would start a program that is gone,
+// and removes it.
+func removeProgram(target, dataDir string, dryRun, purge bool) error {
+	schedules := loadSchedules()
 	if dryRun {
 		fmt.Printf("Would remove %s\n", target)
+		if len(schedules) > 0 {
+			fmt.Printf("Would end %s\n", tasksWordAs(len(schedules), "schedule"))
+		}
 		if purge {
 			fmt.Printf("Would remove settings and sessions at %s\n", dataDir)
 		} else {
@@ -123,8 +139,21 @@ func uninstall(dryRun, purge bool) error {
 		}
 		return nil
 	}
+	for _, s := range schedules {
+		fmt.Printf("Ended the schedule %s: %s%s\n", s.ID, s.Task, endSchedule(s))
+	}
+	if len(schedules) > 0 && !purge {
+		if err := changeSchedules(func([]schedule) []schedule { return nil }); err != nil {
+			fmt.Println("The list of schedules was not saved: " + err.Error())
+		}
+	}
 	if err := os.Remove(target); err != nil {
-		return err
+		// Windows keeps a running program but lets it move aside.
+		aside := target + ".old"
+		if runtime.GOOS != "windows" || os.Rename(target, aside) != nil {
+			return err
+		}
+		fmt.Println("Windows keeps the running program until it ends; delete " + aside + " after that.")
 	}
 	if purge {
 		if err := os.RemoveAll(dataDir); err != nil {
@@ -132,6 +161,11 @@ func uninstall(dryRun, purge bool) error {
 		}
 	}
 	fmt.Printf("Uninstalled %s\n", target)
+	if dir := mrcodeHome(); dir != "" {
+		if _, err := os.Stat(dir); err == nil {
+			fmt.Println("Kept: " + dir + ", with your servers, skills and plugins, and the keys in this computer's credential store.")
+		}
+	}
 	return nil
 }
 

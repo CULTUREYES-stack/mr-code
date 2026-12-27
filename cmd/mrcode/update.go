@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,6 +104,12 @@ func checkUpdate(requested bool) updateMsg {
 	return result
 }
 
+// installLimit ends an install that hangs: its two downloads end by
+// themselves in half that time.
+const installLimit = 10 * time.Minute
+
+// installUpdate installs the newest release, the one /update offered,
+// whatever version this terminal's settings name.
 func installUpdate() (string, error) {
 	executable, err := os.Executable()
 	if err != nil {
@@ -121,8 +128,11 @@ func installUpdate() (string, error) {
 	if filepath.Base(executable) != "mrcode" {
 		return "", errors.New("expected an executable named mrcode")
 	}
-	cmd := exec.Command("sh", "-c", scripts.Install)
-	cmd.Env = append(os.Environ(), "MRCODE_INSTALL_DIR="+filepath.Dir(executable), "MRCODE_UPDATE=1")
+	ctx, cancel := context.WithTimeout(context.Background(), installLimit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", scripts.Install)
+	cmd.WaitDelay = 5 * time.Second
+	cmd.Env = append(os.Environ(), "MRCODE_INSTALL_DIR="+filepath.Dir(executable), "MRCODE_UPDATE=1", "MRCODE_VERSION=", "MRCODE_REPOSITORY=")
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Run(); err != nil {
@@ -170,14 +180,16 @@ func installOnWindows(executable string) (string, error) {
 	if err := os.Rename(executable, aside); err != nil {
 		return "", fmt.Errorf("update failed: %w; the PowerShell steps are at %s", err, installGuide)
 	}
-	cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.Name())
-	cmd.Env = append(os.Environ(), "MRCODE_INSTALL_DIR="+filepath.Dir(executable))
+	ctx, cancel := context.WithTimeout(context.Background(), installLimit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.Name())
+	cmd.WaitDelay = 5 * time.Second
+	cmd.Env = append(os.Environ(), "MRCODE_INSTALL_DIR="+filepath.Dir(executable), "MRCODE_VERSION=", "MRCODE_REPOSITORY=")
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Run(); err != nil {
-		if _, missing := os.Stat(executable); missing != nil {
-			_ = os.Rename(aside, executable)
-		}
+		_ = os.Remove(executable) // a part of the new one, if any
+		_ = os.Rename(aside, executable)
 		return output.String(), fmt.Errorf("update failed: %w; the PowerShell steps are at %s", err, installGuide)
 	}
 	if dir, err := os.UserCacheDir(); err == nil {
@@ -224,16 +236,17 @@ func (m *model) handleRestart() (*model, tea.Cmd) {
 		m.addBlock("notice", "Restart", "Finish or stop the current turn first.")
 		return m, nil
 	}
-	running := 0
+	running, which := 0, ""
 	if m.project != nil {
 		for _, v := range m.project.Shells() {
 			if v.Running {
 				running++
+				which += fmt.Sprint(v.ID, " ")
 			}
 		}
 	}
-	if running > 0 && !m.restartWarned {
-		m.restartWarned = true
+	if running > 0 && m.restartWarned != which {
+		m.restartWarned = which
 		m.addBlock("notice", "Restart", fmt.Sprintf("%d %s still running; closing Mr. Code stops it. /restart again to restart now.", running, plural(running, "shell")))
 		return m, nil
 	}

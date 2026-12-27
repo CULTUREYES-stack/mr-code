@@ -188,7 +188,7 @@ Mr. Code searches the web through your model provider when it is OpenRouter, Ope
 
 ## Install options
 
-Run `mrcode --version` to verify the installed binary. On startup, Mr. Code checks for a newer stable release and shows it in the footer only, never in the chat. Nothing installs on its own: `/update` installs it while you keep working, on macOS, Linux and Windows, and `/update later` dismisses it for this session. Once it is in place, the footer says it is ready: `/restart` opens the new version in the same project, on the same chat, with the same permissions. An install made with Homebrew or npm is updated with that tool instead. Updates preserve saved sessions, provider settings, credentials, and project files. Set `MRCODE_INSTALL_DIR` for a custom directory or `MRCODE_VERSION` to install a particular release. You can inspect the installers in [scripts](scripts) before running them. To remove Mr. Code, run [scripts/uninstall.sh](scripts/uninstall.sh): it stops the schedules too. `mrcode uninstall` removes the program alone; `--dry-run` shows what would go, and `--purge` also removes chats, plans and settings.
+Run `mrcode --version` to verify the installed binary. On startup, Mr. Code checks for a newer stable release and shows it in the footer only, never in the chat. Nothing installs on its own: `/update` installs it while you keep working, on macOS, Linux and Windows, and `/update later` dismisses it for this session. Once it is in place, the footer says it is ready: `/restart` opens the new version in the same project, on the same chat, with the same permissions. An install made with Homebrew or npm is updated with that tool instead. Updates preserve saved sessions, provider settings, credentials, and project files. Set `MRCODE_INSTALL_DIR` for a custom directory or `MRCODE_VERSION` (such as `v1.6.0`) for the installer to take a particular release; `/update` always takes the newest. You can inspect the installers in [scripts](scripts) before running them. To remove Mr. Code, run `mrcode uninstall`: it ends the schedules and removes the program. `--dry-run` shows what would go, and `--purge` also removes chats, plans and settings. `~/.mrcode` (your servers, skills and plugins) and the keys in the credential store stay, and it says so. An install made with Homebrew or npm is removed with that tool; `/schedule remove` ends the schedules first. `mrcode licenses` prints the licenses.
 
 ## Phone remote (Nod)
 
@@ -416,7 +416,7 @@ Once a day, Mr. Code sends one small note so installs can be counted:
 - the version, the system and its chip, and a random install number made on your computer;
 - no code, no chats, no paths, no names, no keys. The IP address is never kept.
 
-The first start tells you this once. Turn it off in `/settings` → Daily usage note, or with `MRCODE_TELEMETRY=0`.
+The first start tells you this once and sends nothing; the notes begin with the next start. Turn it off in `/settings` → Daily usage note, or with `MRCODE_TELEMETRY=0`.
 
 ## Tips
 

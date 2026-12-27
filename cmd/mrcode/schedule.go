@@ -222,6 +222,28 @@ func entryFor(goos, home string, s schedule, w when, binary, path, logFile strin
 	return schedulerEntry{}, fmt.Errorf("Mr. Code cannot schedule on %s", goos)
 }
 
+// endSchedule takes a schedule off the system and says what stayed.
+func endSchedule(s schedule) (left string) {
+	w, _, _ := parseWhen(s.When + " x")
+	home, _ := os.UserHomeDir()
+	entry, err := entryFor(runtime.GOOS, home, s, w, stableBinary(), "", scheduleLog(s.ID))
+	if err != nil {
+		return ""
+	}
+	for _, command := range entry.unregister {
+		if err := runScheduler(command); err != nil {
+			logEvent("schedule", "the system did not take it off", err)
+			left = "\nThe system answered: " + err.Error() + ". Check that it no longer runs."
+		}
+	}
+	for file := range entry.files {
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			left = "\nThis file is still there: " + file
+		}
+	}
+	return left
+}
+
 // runScheduler runs one of the system scheduler's commands; tests replace it.
 var runScheduler = func(args []string) error {
 	out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
@@ -310,22 +332,7 @@ func (m *model) handleSchedule(text string) {
 			if s.ID != id {
 				continue
 			}
-			left := ""
-			w, _, _ := parseWhen(s.When + " x")
-			home, _ := os.UserHomeDir()
-			if entry, err := entryFor(runtime.GOOS, home, s, w, stableBinary(), "", scheduleLog(s.ID)); err == nil {
-				for _, command := range entry.unregister {
-					if err := runScheduler(command); err != nil {
-						logEvent("schedule", "the system did not take it off", err)
-						left = "\nThe system answered: " + err.Error() + ". Check that it no longer runs."
-					}
-				}
-				for file := range entry.files {
-					if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
-						left = "\nThis file is still there: " + file
-					}
-				}
-			}
+			left := endSchedule(s)
 			if err := changeSchedules(func(list []schedule) []schedule {
 				return slices.DeleteFunc(list, func(have schedule) bool { return have.ID == id })
 			}); err != nil {

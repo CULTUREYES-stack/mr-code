@@ -424,7 +424,9 @@ type model struct {
 	// updateReady names the version installed while this one runs.
 	updateReady string
 	// restart reopens Mr. Code on this chat once the screen closes.
-	restart, restartWarned bool
+	restart bool
+	// restartWarned names the shells the owner was told a restart stops.
+	restartWarned string
 	// welcomeGit is the project's git state, read once for the start panel.
 	welcomeGit       *stateOf
 	updateInstalling bool
