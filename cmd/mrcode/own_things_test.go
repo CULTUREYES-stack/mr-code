@@ -195,12 +195,17 @@ func TestAnotherAgentsSkillWorks(t *testing.T) {
 		t.Fatalf("no command to run:\n%s", text)
 	}
 	args, _ := json.Marshal(map[string]any{"command": command[1], "timeout_seconds": 20})
+	ran := false
 	for _, tool := range m.project.Tools() {
 		if tool.Spec().Name == "run_command" {
+			ran = true
 			if got, err := tool.Call(t.Context(), args); err != nil || !strings.Contains(got.Content, "COUNTED 2.0") {
 				t.Fatalf("its script does not run: %v\n%s", err, got.Content)
 			}
 		}
+	}
+	if !ran {
+		t.Fatal("there is no run_command to run it with")
 	}
 }
 

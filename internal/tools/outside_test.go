@@ -188,8 +188,11 @@ func TestStoppingACommandStopsWhatItStarted(t *testing.T) {
 	}
 	ctx, stop := context.WithTimeout(context.Background(), time.Second)
 	defer stop()
-	_, _ = p.runCommand(ctx, json.RawMessage(`{"command":"(sleep 3; echo late > late.txt) | cat; true"}`))
+	_, _ = p.runCommand(ctx, json.RawMessage(`{"command":"echo began > began.txt; (sleep 3; echo late > late.txt) | cat; true"}`))
 	time.Sleep(3 * time.Second)
+	if _, err := os.Stat(filepath.Join(p.Root, "began.txt")); err != nil {
+		t.Fatalf("the command never began: %v", err)
+	}
 	if _, err := os.Stat(filepath.Join(p.Root, "late.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a program went on after the owner stopped the command: %v", err)
 	}

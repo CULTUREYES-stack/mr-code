@@ -227,3 +227,25 @@ func TestMrCodesOwnPlacesAreClosedToCommands(t *testing.T) {
 		}
 	}
 }
+
+// A key left behind by a command that ended in the background is told too.
+func TestAKeyLeftInTheBackgroundIsTold(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands here are for sh")
+	}
+	p := gitProject(t, map[string]string{"app.js": "start()\n"})
+	p.StateDir = t.TempDir()
+	p.AskSecret = func(context.Context, string, string) (string, error) { return fakeKey, nil }
+	use(t, p, "ask_secret", map[string]any{"name": "STRIPE_SECRET_KEY", "why": "payments"})
+	ended := make(chan ShellView, 1)
+	p.OnShellEnd = func(v ShellView) { ended <- v }
+	use(t, p, "run_command", map[string]any{"command": "sleep 1; mkdir -p dist; echo \"k='$STRIPE_SECRET_KEY'\" > dist/main.js", "background": true})
+	select {
+	case v := <-ended:
+		if !strings.Contains(v.Output, "dist/main.js: STRIPE_SECRET_KEY") || strings.Contains(v.Output, fakeKey) {
+			t.Fatalf("not told, or the key itself is shown: %q", v.Output)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("it never ended")
+	}
+}

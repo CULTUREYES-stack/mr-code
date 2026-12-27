@@ -239,6 +239,7 @@ func TestCommandsThatTookArgumentsOpenLists(t *testing.T) {
 func TestEveryListChoiceCanBePicked(t *testing.T) {
 	ownSettings(t)
 	skip := map[string]bool{"quit": true, "exit": true, "update": true, "connect": true, "providers": true, "model": true, "models": true}
+	picked := map[string]int{}
 	for _, c := range slashCommands {
 		if skip[c.Name] {
 			continue
@@ -266,9 +267,13 @@ func TestEveryListChoiceCanBePicked(t *testing.T) {
 				m.closeMenu()
 				if item.pick != nil {
 					item.pick(&m)
+					picked[c.Name]++
 				}
 			}()
 		}
+	}
+	if len(picked) < 10 {
+		t.Errorf("few menus open here, so little was tried: %v", picked)
 	}
 }
 

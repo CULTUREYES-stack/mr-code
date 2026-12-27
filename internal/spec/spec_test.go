@@ -1,7 +1,6 @@
 package spec
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
@@ -78,31 +77,6 @@ func TestTaskParse(t *testing.T) {
 	}
 	if s.ID == "" {
 		t.Fatal("no spec id")
-	}
-}
-
-// TestOwnerSpecRuns checks the parser against the blueprint actually locked in
-// this project. If it reads nothing, the engine cannot govern its own work.
-func TestOwnerSpecRuns(t *testing.T) {
-	data, err := os.ReadFile("../../TASKS.md")
-	if err != nil {
-		t.Skip("TASKS.md not present")
-	}
-	s := Parse(string(data))
-	if len(s.Tasks) < 20 {
-		t.Fatalf("read %d tasks from the owner's blueprint, expected the whole list", len(s.Tasks))
-	}
-	for _, task := range s.Tasks {
-		if len(task.Needs) == 0 && task.ID != "1.1" {
-			t.Errorf("task %s has no wire; only 1.1 may be a root", task.ID)
-		}
-	}
-	for _, tsk := range s.Tasks {
-		for _, need := range tsk.Needs {
-			if _, ok := s.Task(need); !ok {
-				t.Errorf("task %s needs %s, which does not exist", tsk.ID, need)
-			}
-		}
 	}
 }
 

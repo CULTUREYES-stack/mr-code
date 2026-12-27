@@ -1529,3 +1529,28 @@ func TestThePhoneFoldsStepsAndShowsWhatEachDid(t *testing.T) {
 		t.Fatalf("details: %q %q", got[2].Detail, got[3].Detail)
 	}
 }
+
+// While he works, a chat that is slow to send waits for its turn, and the end
+// of the work sends what is left.
+func TestThePhoneIsNotSentEachWord(t *testing.T) {
+	h := connectRemote(t, map[string]any{"type": "link", "url": "https://mac.tail.ts.net", "code": "123456", "paired": true, "mode": "ready"})
+	h.m.remoteAfterUpdate()
+	h.nod.waitSent("blocks", 1)
+	n := h.nod.settled("blocks")
+	h.m.busy, h.remote.sent = true, pace{at: time.Now(), cost: time.Hour}
+	h.m.addBlock("assistant", "Mr. Code", "new words")
+	h.m.remoteAfterUpdate()
+	if got := h.nod.settled("blocks"); got != n {
+		t.Fatalf("sent %d times at once", got-n)
+	}
+	h.m.busy = false
+	h.m.remoteAfterUpdate()
+	h.nod.waitSent("blocks", n+1)
+}
+
+// Turning it off says so to the phone.
+func TestThePhoneHearsThatItIsOff(t *testing.T) {
+	h := connectRemote(t, map[string]any{"type": "link", "url": "https://mac.tail.ts.net", "code": "123456", "paired": true, "mode": "ready"})
+	h.m.handleRemote("/remote-control off")
+	h.nod.waitSent("off", 1)
+}

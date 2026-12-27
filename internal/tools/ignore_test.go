@@ -194,6 +194,11 @@ func TestPrivateFilesStayPrivateInTheHistory(t *testing.T) {
 				t.Errorf("trusted %t, %s: %v\n%s\nwant %s", trusted, command, err, got.Content, want)
 			}
 		}
+		for line, private := range map[string]bool{"git show HEAD:dump.sql": true, "git show HEAD:open.txt": false} {
+			if got, err := p.typedRefusal(context.Background(), 0, line); err != nil || strings.Contains(got, "private") != private {
+				t.Errorf("trusted %t, typed into a shell, %s: %q %v", trusted, line, got, err)
+			}
+		}
 		if got, err := p.RunCommand(OwnerCommand(context.Background()), "git show HEAD:dump.sql", 0); err != nil || !strings.Contains(got.Content, "MADEUP") {
 			t.Errorf("the owner's own command: %v\n%s", err, got.Content)
 		}

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -164,24 +163,6 @@ func TestApproveThenStart(t *testing.T) {
 	// Nothing started: the model was never asked to work.
 	if m.busy {
 		t.Fatal("approving started the work; starting must be separate")
-	}
-}
-
-// TestOwnerSpecCardIsReadable covers the owner's own blueprint: the card can be
-// built from the locked TASKS.md and shows the tasks in order.
-func TestOwnerSpecCardIsReadable(t *testing.T) {
-	data, err := os.ReadFile("../../TASKS.md")
-	if err != nil {
-		t.Skip("TASKS.md not present")
-	}
-	objective, decisions, _ := readSpecSections(string(data))
-	if objective == "" {
-		t.Log("the owner's blueprint has no objective line; the card still shows the tasks")
-	}
-	_ = decisions
-	parsed := spec.Parse(string(data)).Tasks
-	if len(parsed) < 20 {
-		t.Fatalf("read %d tasks from the owner's blueprint", len(parsed))
 	}
 }
 

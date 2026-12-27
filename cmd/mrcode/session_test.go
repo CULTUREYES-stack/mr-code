@@ -125,7 +125,7 @@ func TestLockedBlueprintAndResultsSurviveProviderSwitch(t *testing.T) {
 	if !m.planReviewOpen() {
 		t.Fatalf("a plan from files should open the plan card: %s", m.transcript)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
 	if !m.blueprintLocked {
 		t.Fatalf("lock failed: %s", m.transcript)
 	}

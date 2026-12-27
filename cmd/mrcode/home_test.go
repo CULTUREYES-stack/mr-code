@@ -275,3 +275,32 @@ func TestAServerKeptHereStartsOnlyHere(t *testing.T) {
 		t.Fatalf("there %d, here %d", len(other.mcpClients), len(here.mcpClients))
 	}
 }
+
+// A server another project kept to itself starts again in one that had it
+// before, once the owner connects it there.
+func TestAServerKeptElsewhereGoesOnWhereItIsConnected(t *testing.T) {
+	ownSettings(t)
+	stubKeys(t)
+	site := keyServer(t, "X-Api-Key", "")
+	if err := saveSharedMCP("keyed", mcpProfile{URL: site.URL}); err != nil {
+		t.Fatal(err)
+	}
+	m, other := installModel(t), installModel(t)
+	again := func(want int, why string) {
+		t.Helper()
+		m.mcpClients = map[string]mcpConnection{}
+		runAll(m, m.reconnectMCP())
+		if len(m.mcpClients) != want {
+			t.Fatalf("%s: %d started\n%s", why, len(m.mcpClients), blockText(*m))
+		}
+	}
+	runAll(m, m.mcpCommand("/mcp connect keyed"))
+	again(1, "connected here")
+	other.runCommand("/mcp here keyed")
+	again(0, "kept to the other project")
+	runAll(m, m.mcpCommand("/mcp connect keyed"))
+	again(1, "connected here again")
+	delete(m.mcpClients, "keyed")
+	runAll(m, m.mcpCommand("/mcp connect keyed "+site.URL+"/"))
+	again(1, "connected here at a new address")
+}

@@ -113,7 +113,13 @@ func TestNarrowTerminalViewDoesNotPanic(t *testing.T) {
 	m.width = 20
 	m.height = 10
 	m.viewport = viewport.New(20, 3)
-	_ = m.View()
+	lines := strings.Split(m.View(), "\n")
+	t.Logf("%d lines", len(lines))
+	for _, line := range lines {
+		if ansi.StringWidth(line) > 20 {
+			t.Errorf("wider than the window: %q", ansi.Strip(line))
+		}
+	}
 }
 
 func TestSlashCommandPickerFiltersAndShowsActions(t *testing.T) {

@@ -1808,10 +1808,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.approvalOffset = max(0, m.approvalOffset+delta)
 				return m, nil
 
-			case "up", "shift+tab", "k":
+			case "up", "shift+tab":
 				m.specChoice = max(0, m.specChoice-1)
 				return m, nil
-			case "down", "tab", "j":
+			case "down", "tab":
 				m.specChoice = min(len(m.planChoices())-1, m.specChoice+1)
 				return m, nil
 			}
@@ -1820,15 +1820,13 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.specChoice, key = n, "enter"
 			}
 			switch key {
-			case "y", "Y":
-				return m, m.approvePlanCard(false)
 			case "enter":
 				cmd, open := m.answerPlan(m.cardWords())
 				if !open {
 					m.closeCardWords()
 				}
 				return m, cmd
-			case "n", "N", "esc":
+			case "esc":
 				m.leaveCard()
 				return m, nil
 			}

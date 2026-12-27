@@ -213,8 +213,8 @@ func TestTheOwnersCommandRunsAsThem(t *testing.T) {
 		t.Fatal("the model read .env")
 	}
 	model, _ = p.RunCommand(context.Background(), "echo token=$DEPLOY_TOKEN", 0)
-	if strings.Contains(model.Content, "token-fixture") {
-		t.Fatal("the model's command got the owner's token")
+	if strings.Contains(model.Content, "token-fixture") || !strings.Contains(model.Content, "token=") {
+		t.Fatalf("the model's command got the owner's token, or did not run: %s", model.Content)
 	}
 }
 
