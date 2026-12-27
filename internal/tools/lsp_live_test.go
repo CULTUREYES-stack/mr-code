@@ -15,6 +15,15 @@ import (
 	"time"
 )
 
+// noTypeScript passes the test over where the server has no TypeScript to read
+// with; any other error is a failure.
+func noTypeScript(t *testing.T, err error) {
+	t.Helper()
+	if strings.Contains(err.Error(), "valid TypeScript installation") {
+		t.Skip("typescript is not installed")
+	}
+}
+
 // With a language server installed, navigation finds a definition in a
 // folder whose name has a space, twice, on one running server.
 func TestCodeNavigationOnARunningServer(t *testing.T) {
@@ -32,9 +41,10 @@ func TestCodeNavigationOnARunningServer(t *testing.T) {
 	for range 2 {
 		out, err := p.lspNavigate(context.Background(), "b.js", "definition", 2, 1)
 		if err != nil {
-			t.Skipf("the language server could not answer here: %v", err)
+			noTypeScript(t, err)
+			t.Fatalf("the language server could not answer: %v", err)
 		}
-		if !strings.Contains(out, "my lib/a.js:1:") && !strings.Contains(out, "b.js:1:") {
+		if !strings.Contains(out, "my lib/a.js:1:") {
 			t.Fatalf("definition: %q", out)
 		}
 	}
@@ -58,14 +68,15 @@ func TestAnEditBringsBackTheServersErrors(t *testing.T) {
 	}
 	p.CheckEdits = true
 	if _, err := p.languageServer(context.Background(), []string{"typescript-language-server", "--stdio"}, true); err != nil {
-		t.Skipf("the language server did not start here: %v", err)
+		noTypeScript(t, err)
+		t.Fatalf("the language server did not start: %v", err)
 	}
 	result, err := p.edit(context.Background(), []byte(`{"path":"a.ts","content":"const total: number = \"ten\"\nexport { total }\n"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(result.Content, "finds errors") {
-		t.Skipf("the server sent no errors here (is typescript installed?): %s", result.Content)
+		t.Fatalf("the server sent no errors: %s", result.Content)
 	}
 	if !strings.Contains(result.Content, "a.ts:1:") {
 		t.Fatalf("errors not placed: %s", result.Content)

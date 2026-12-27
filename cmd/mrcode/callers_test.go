@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -93,9 +91,8 @@ while True:
 // An installed language server's callers inform the study and its card, and
 // the model that studies can follow a name with code_navigation itself.
 func TestAnInstalledLanguageServerInformsTheStudy(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil || runtime.GOOS == "windows" {
-		t.Skip("no python3 to stand in for a language server")
-	}
+	needsShell(t)
+	needsPython(t)
 	m := reachProject(t)
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "typescript-language-server"), []byte(languageServerScript), 0700); err != nil {
@@ -124,9 +121,8 @@ func TestAnInstalledLanguageServerInformsTheStudy(t *testing.T) {
 // A user only the server sees, found once it had read the project, opens a
 // study that rested on nobody using the change; it never does the opposite.
 func TestAUserFoundLaterReopensTheStudy(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil || runtime.GOOS == "windows" {
-		t.Skip("no python3 to stand in for a language server")
-	}
+	needsShell(t)
+	needsPython(t)
 	m := reachProject(t)
 	m.project.Trusted = func() bool { return true }
 	if err := os.WriteFile(filepath.Join(m.root, "late.js"), []byte("function late() { return start() }\n"), 0600); err != nil {

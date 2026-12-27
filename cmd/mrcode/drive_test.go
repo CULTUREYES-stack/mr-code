@@ -300,7 +300,7 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 	}
 	// Nobody tried to break it here, so it is built and not yet proven.
 	if m.board.Built != 1 || m.board.Proven != 0 || m.board.Open == "" || m.board.Pending || m.working || script.i != 5 {
-		t.Fatalf("automatic work did not finish with recorded proof: %+v", m.board)
+		t.Fatalf("the work did not end built, and unproven until it is tried: %+v", m.board)
 	}
 }
 

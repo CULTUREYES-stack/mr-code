@@ -88,6 +88,9 @@ func TestSelfCheckEvidence(t *testing.T) {
 		t.Errorf("a failed check was reported as:\n%s", out)
 	}
 
+	if err := checkDaily(); err != nil {
+		t.Error(err)
+	}
 	if tools.SandboxAvailable() != tools.SandboxNone {
 		if r := checkSandboxOn(runtime.GOOS); r.State != checkPassed || !strings.Contains(r.Detail, "network closed") {
 			t.Errorf("a working sandbox: %+v", r)

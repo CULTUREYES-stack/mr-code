@@ -210,9 +210,7 @@ func TestSandboxedCommandsCannotReachTheBrowser(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("on Linux the folder is hidden with the browser's own")
 	}
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("no python3")
-	}
+	needsPython(t)
 	folder, err := os.MkdirTemp("/tmp", "mc")
 	if err != nil {
 		t.Fatal(err)

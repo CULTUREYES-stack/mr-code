@@ -37,9 +37,7 @@ func TestTheSandboxKeepsWhatRunsLater(t *testing.T) {
 
 // A command with the network open does not reach the phone link's own door.
 func TestACommandCannotReachThePhoneLink(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("no python3")
-	}
+	needsPython(t)
 	home, err := os.MkdirTemp("/tmp", "mc") // a socket's path is short
 	if err != nil {
 		t.Fatal(err)

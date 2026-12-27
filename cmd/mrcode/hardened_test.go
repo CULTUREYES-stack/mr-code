@@ -104,10 +104,9 @@ func TestAnotherProjectsChatAsks(t *testing.T) {
 	}
 }
 
-// Every kind of work on a plan carries the tool that tries to break it, a
-// rule against everything included, and the owner's own command never closes
-// a plan.
-func TestNoWayToCloseAPlanSkipsTheTries(t *testing.T) {
+// Work on a plan carries the tool that tries to break it, a rule against
+// everything included, and the owner's own command never closes a plan.
+func TestWorkCanBeTriedAndACommandClosesNoPlan(t *testing.T) {
 	m, _, _ := noteDone(t)
 	m.project.Never = func(string) bool { return true }
 	if !slices.ContainsFunc(m.workToolset(), func(tool agent.Tool) bool { return tool.Spec().Name == tryTool }) {

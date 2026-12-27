@@ -295,7 +295,7 @@ func TestDockerNetworkContract(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	marker := filepath.Join(root, "ran-here")
 	result, err = project("img").RunCommand(PlanCheck(ctx), "echo x > '"+marker+"'", 0)
-	if err == nil || !strings.Contains(err.Error(), "check Docker") {
+	if err == nil || !strings.Contains(err.Error(), "needs Docker") {
 		t.Errorf("without Docker: %+v %v", result, err)
 	}
 	if _, err := os.Stat(marker); err == nil {

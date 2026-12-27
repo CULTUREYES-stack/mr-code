@@ -94,7 +94,7 @@ func TestCommandProofChangesWithWorkspace(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "untracked.txt"), []byte("human change"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if next := project.Workspace(context.Background()); next == "" || next == result.Execution.Workspace {
+	if next := project.Workspace(context.Background()); next == "" || next == changed.Execution.Workspace {
 		t.Fatal("proof remained current after a change")
 	}
 }

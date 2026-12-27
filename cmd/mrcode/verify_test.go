@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -23,9 +22,13 @@ func TestVerifySaysTheSandboxIsOff(t *testing.T) {
 // TestVerifyReportsInWords covers the other half: every result carries a line an
 // owner can read, not a code.
 func TestVerifyReportsInWords(t *testing.T) {
-	r := checkBinaryStarts(binFor(t))
-	if r.Detail == "" {
-		t.Fatal("a check reported no words at all")
+	exe, err := builtProgram()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := checkBinaryStarts(exe)
+	if r.State != checkPassed || r.Detail == "" {
+		t.Fatalf("the program does not start, or nothing is said: %+v", r)
 	}
 	if len(r.Name) < 5 {
 		t.Fatalf("a check has no readable name: %q", r.Name)
@@ -59,16 +62,4 @@ func TestVerifyJourney(t *testing.T) {
 	if results := checkJourney(git, t.TempDir()); len(results) != 1 || results[0].State != checkFailed {
 		t.Errorf("another program passed: %+v", results)
 	}
-}
-
-// binFor builds the real binary once so the check runs it, not a stub.
-func binFor(t *testing.T) string {
-	t.Helper()
-	out := filepath.Join(t.TempDir(), "mrcode")
-	cmd := exec.Command("go", "build", "-o", out, ".")
-	cmd.Dir = "."
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, b)
-	}
-	return out
 }

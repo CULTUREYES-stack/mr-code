@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,18 @@ func needsShell(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX shell")
+	}
+}
+
+// needsPython lets a computer without python3 pass the test over; the build
+// servers have it, so there it is a failure.
+func needsPython(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		if os.Getenv("CI") != "" && runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		t.Skip("uses python3")
 	}
 }
 
@@ -171,19 +184,20 @@ func TestWorkThatCannotBeComparedIsNotProven(t *testing.T) {
 func TestAClaimOnTheGPUIsSeenOrUnproven(t *testing.T) {
 	needsShell(t)
 	path := os.Getenv("PATH")
+	nap := fmt.Sprintf("1.%d", os.Getpid()) // this run's own process, and no other
 	for card, want := range map[string]string{"": "No graphics card", "?": "No graphics card", "0 0": "was not seen working", "87 40": ""} {
 		bin := t.TempDir()
 		script := "#!/bin/sh\nexit 9\n"
 		if card == "?" {
 			script = "#!/bin/sh\necho 'another table'; echo '1 2 3 4 5 6'\n"
 		} else if card != "" {
-			script = "#!/bin/sh\necho '# gpu pid type sm mem command'\nfor p in $(pgrep -f 'sleep 1.713'); do echo \"0 $p C " + card + " python\"; done\n"
+			script = "#!/bin/sh\necho '# gpu pid type sm mem command'\nfor p in $(pgrep -f 'sleep " + nap + "'); do echo \"0 $p C " + card + " python\"; done\n"
 		}
 		if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
-		m, plan, _ := measuredWork(t, "echo 1\n", "#now\necho 1\nsleep 1.713\n", "exactly, on the GPU")
+		m, plan, _ := measuredWork(t, "echo 1\n", "#now\necho 1\nsleep "+nap+"\n", "exactly, on the GPU")
 		passed, out, err := m.checkTask(context.Background(), plan, plan.Tasks[0], "mrcode")
 		run, _, _ := m.lastCheck(plan.ID, "1")
 		if err != nil || passed != (want == "") || !passed && (run.Status != unprovenStatus || !strings.Contains(out, want)) || passed && !strings.Contains(out, "seen working on the graphics card") {
@@ -207,12 +221,7 @@ func openPort(t *testing.T) string {
 // claim on a graphics card that is not here.
 func TestAnUnwatchedRunSeesTheWork(t *testing.T) {
 	needsShell(t)
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("uses python3")
-	}
-	if _, err := exec.LookPath("nvidia-smi"); err == nil {
-		t.Skip("this computer has a graphics card")
-	}
+	needsPython(t)
 	at := openPort(t)
 	host, port, _ := net.SplitHostPort(at)
 	serve := "  runs: python3 -m http.server --bind " + host + " " + port + "\n  answers: http://" + at + "/page is well\n"
@@ -225,6 +234,9 @@ func TestAnUnwatchedRunSeesTheWork(t *testing.T) {
 		"no card":       {"  measure: wc -w page\n  result: exactly, on the GPU\n", "all is well", "so the task is unproven", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if _, err := exec.LookPath("nvidia-smi"); err == nil && name == "no card" {
+				t.Skip("this computer has a graphics card")
+			}
 			ownSettings(t)
 			m, root := projectWithPlan(t, "- [ ] **1** Serve a page\n  touches: page\n  scope: the page says how it is\n  check: grep -q all page\n"+c.seen)
 			if err := os.WriteFile(filepath.Join(root, "page"), []byte("nothing was here\n"), 0o600); err != nil {
@@ -379,9 +391,7 @@ func TestAPlanForSpeedIsNotSavedUnmeasured(t *testing.T) {
 // what could not be seen is told apart from what is wrong.
 func TestAServiceIsSeenAsPartOfItsProof(t *testing.T) {
 	needsShell(t)
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("uses python3")
-	}
+	needsPython(t)
 	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("all is well")) }))
 	defer busy.Close()
 	key := "sk-" + strings.Repeat("a1", 12)

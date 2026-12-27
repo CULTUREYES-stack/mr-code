@@ -21,7 +21,10 @@ const twoTasks = "- [ ] **1** Note a\n  touches: a.txt\n  scope: the first note\
 
 // A plan that could never be worked comes back to the model, not to the owner.
 func TestAPlanThatCannotRunIsSentBack(t *testing.T) {
-	m, _ := workerModel(t, "")
+	m, root := workerModel(t, "")
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for name, c := range map[string]struct{ from, to, want string }{
 		"a pattern that could match a secret": {"git hash-object a.txt", "cat .e* | grep -q .", "can never run"},
 		"a secret file in the list":           {"touches: a.txt", "touches: a.txt, .env", "protected file"},
@@ -171,7 +174,9 @@ func TestAFinishedTaskIsTheOneThatWasBuilt(t *testing.T) {
 			if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode"); err != nil || passed {
 				t.Errorf("%s: the old work proved the new scope: %s %v", name, out, err)
 			}
-			_, _ = m.finalProof(ctx, plan)
+			if _, err := m.finalProof(ctx, plan); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
 			if board, _ := m.evaluateSpec(ctx, plan); board.Proven != 0 {
 				t.Errorf("%s: the final proof took the old work: %s", name, board.Summary())
 			}
@@ -558,7 +563,10 @@ func TestACheckTheOwnerNeverSawGoesByTheirLevel(t *testing.T) {
 // A plan with several faults hears them all in one answer, so one new version
 // can mend them.
 func TestAPlanHearsEveryFaultAtOnce(t *testing.T) {
-	m, _ := workerModel(t, "")
+	m, root := workerModel(t, "")
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	m.sessionPath = filepath.Join(m.stateDir, "session-1.json")
 	plan := fullPlan(strings.NewReplacer("git hash-object a.txt", "cat .e* | grep -q .", "touches: b.txt", "touches: ../b.txt", "scope: the second note\n", "").Replace(twoTasks))
 	plan = strings.Replace(plan, "## Design\n- Plain files, nothing else changes.\n- **Approved data:** —\n", "## Design\n", 1)

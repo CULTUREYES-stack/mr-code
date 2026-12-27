@@ -116,22 +116,20 @@ func TestAFailingCheckIsGivenACause(t *testing.T) {
 	}
 }
 
-// Each fault opens its own step, holds the building, and is let go when the
-// owner answers.
+// Each fault is told to the owner and opens its own step; the building is held
+// until that step is answered or called off.
 func TestAFaultOpensItsOwnStep(t *testing.T) {
 	for fault, next := range map[string]string{"check": "propose_plan", "plan": "propose_plan", "design": "propose_design", "study": "propose_study", "owner": "NEEDS_OWNER"} {
 		t.Run(fault, func(t *testing.T) {
 			m, root := causeModel(t)
+			shown := ""
+			m.notify = func(text string) { shown += text + "\n" }
 			got := callTool(t, m.nameCauseTool(), map[string]string{"task_id": "1", "fault": fault, "line": "D1", "shown": "jobs/mail.py keeps its own copy"})
 			if got.IsError || !strings.Contains(got.Content, next) {
 				t.Fatalf("%+v", got)
 			}
-			shown := ""
-			for _, b := range m.blocks {
-				shown += b.body
-			}
-			if text := shown; text != "" && !strings.Contains(text, "jobs/mail.py keeps its own copy.") {
-				t.Fatalf("the owner is not told: %s", text)
+			if !strings.Contains(shown, "jobs/mail.py keeps its own copy.") {
+				t.Fatalf("the owner is not told: %q", shown)
 			}
 			said, built := tryWrite(t, m, root)
 			if fault == "owner" {
@@ -290,6 +288,9 @@ func TestAnUnwatchedRunStopsAtTheFault(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "locale.json")); err == nil {
 		t.Fatal("it was built past the fault")
+	}
+	if _, held := m.openCause(m.readSpec().ID, time.Time{}); !held {
+		t.Fatal("nothing waits for the owner's yes")
 	}
 }
 
@@ -566,7 +567,10 @@ func TestTheCoderWaitsForTheCause(t *testing.T) {
 	}}
 	work := agent.Agent{Provider: p, Model: "main", Tools: registry}
 	m.drivePlan(&work, m.readSpec())
-	turn, _ := m.runOrchestra(context.Background(), &work, nil, "finish the job", nil)
+	turn, err := m.runOrchestra(context.Background(), &work, nil, "finish the job", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	refused := false
 	for _, message := range turn.Messages {
 		if message.ToolCallID == "d1" {

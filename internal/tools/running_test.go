@@ -43,9 +43,10 @@ func TestAStoppedCheckEnds(t *testing.T) {
 }
 
 func TestAServiceIsSeenRunning(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil || runtime.GOOS == "windows" {
-		t.Skip("uses python3")
+	if runtime.GOOS == "windows" {
+		t.Skip("written for sh")
 	}
+	needsPython(t)
 	defer func(wait time.Duration) { answerWait = wait }(answerWait)
 	answerWait = time.Second
 	root := t.TempDir()
@@ -120,5 +121,17 @@ func TestACheckIsWatched(t *testing.T) {
 		if seen.Output != "42\n" || seen.Took < 1300*time.Millisecond || seen.Took > time.Minute || seen.CardSeen != want.CardSeen || seen.CardWorked != want.CardWorked {
 			t.Errorf("%s: %+v", use, seen)
 		}
+	}
+}
+
+// needsPython lets a computer without python3 pass the test over; the build
+// servers have it, so there it is a failure.
+func needsPython(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		if os.Getenv("CI") != "" && runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		t.Skip("uses python3")
 	}
 }

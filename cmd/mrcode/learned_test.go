@@ -92,11 +92,11 @@ func TestTheOwnersCardWordsAreKept(t *testing.T) {
 		t.Fatalf("kept: %+v", facts)
 	}
 	m.answerPlan("")
-	for _, words := range []string{"two", "three", "four " + strings.Repeat("long ", 100)} {
+	for _, words := range []string{"two", "three sk-" + strings.Repeat("a1", 12), "four " + strings.Repeat("long ", 100)} {
 		m.learnOwner("plan", words)
 	}
 	got := callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"page"}, "unknown": []string{}, "can_undo": true, "undo": "git"}).Content
-	if strings.Count(got, "the owner wrote on the") != learnedGiven || strings.Contains(got, "laptop") || !strings.Contains(got, `on the plan card: "three"`) || strings.Contains(got, strings.Repeat("long ", 80)) {
+	if strings.Count(got, "the owner wrote on the") != learnedGiven || strings.Contains(got, "laptop") || !strings.Contains(got, `on the plan card: "three `) || strings.Contains(got, "a1a1a1") || strings.Contains(got, strings.Repeat("long ", 80)) {
 		t.Errorf("given: %s", got)
 	}
 	if got := m.learnedFor([]string{"page"}, false); got != "" {

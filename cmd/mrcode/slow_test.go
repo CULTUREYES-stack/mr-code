@@ -22,6 +22,16 @@ func TestALongCommandIsNotCalledStuck(t *testing.T) {
 	}
 }
 
+// A check that is quiet for long is told to the owner: which one, for how long,
+// and that nothing is asked of them.
+func TestAQuietCheckIsToldInWords(t *testing.T) {
+	for card, idle := range map[bool]string{false: "no processor used", true: "no graphics card used"} {
+		if got := quietCheck("go test ./...", 12*time.Minute, card); !strings.Contains(got, "`go test ./...` · 12 min · ") || !strings.Contains(got, idle) || !strings.Contains(got, "nothing is needed from you") {
+			t.Errorf("%t: %s", card, got)
+		}
+	}
+}
+
 // Work that ends with a task open did not fail, and is not called a failure.
 func TestAnOpenTaskIsNotAFailure(t *testing.T) {
 	m := testModel()

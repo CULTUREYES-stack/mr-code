@@ -107,7 +107,7 @@ func TestAPrivateFileIsLeftOutWhereItCanBe(t *testing.T) {
 					t.Fatal(err)
 				}
 				found, err := m.privateShipped(context.Background(), m.readSpec())
-				if got := strings.Join(found, "; "); err != nil || c.want == "" && got != "" || !strings.Contains(got, c.want) || !strings.Contains(m.leaksWhy, c.why) || !strings.Contains(said, c.said) {
+				if got := strings.Join(found, "; "); err != nil || c.want == "" && got != "" || !strings.Contains(got, c.want) || !strings.Contains(m.leaksWhy, c.why) || !strings.Contains(said, c.said) || c.why == "" && m.leaksWhy != "" || c.said == "" && strings.Contains(said, client) {
 					t.Fatalf("found %q %v\nwhy %q\nsaid %q", got, err, m.leaksWhy, said)
 				}
 				report, err := m.finalProof(context.Background(), m.readSpec())

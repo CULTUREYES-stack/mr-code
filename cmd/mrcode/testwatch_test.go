@@ -307,17 +307,18 @@ func TestRejectedTestsStayUnproven(t *testing.T) {
 	again.root, again.stateDir, again.sessionPlan, again.project = m.root, m.stateDir, m.sessionPlan, m.project
 	unproven(t, &again, "in the next window")
 
-	// Put back, the same plan closes without a question.
+	// Put back with another message: the owner is asked once about the message,
+	// and with their yes the same plan closes.
 	if err := os.WriteFile(filepath.Join(root, "calc_test.go"), []byte(fixed), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	spec := m.readSpec()
+	if passed, out, err := m.checkTask(ctx, spec, spec.Tasks[0], "mrcode"); passed || err != nil || *asked != 3 || !strings.Contains(out, "BROKEN") {
+		t.Fatalf("a changed message: %t %v, asked %d times: %s", passed, err, *asked, out)
+	}
+	m.project.ApproveCommand = approveAll
 	if passed, out, err := m.checkTask(ctx, spec, spec.Tasks[0], "mrcode"); !passed || err != nil {
-		// The message changed with the fix, so the owner is asked and accepts.
-		m.project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
-		if passed, out, err = m.checkTask(ctx, spec, spec.Tasks[0], "mrcode"); !passed || err != nil {
-			t.Fatalf("restored: %t %v %s", passed, err, out)
-		}
+		t.Fatalf("restored: %t %v %s", passed, err, out)
 	}
 	if _, err := m.finalProof(ctx, spec); err != nil {
 		t.Fatal(err)

@@ -102,6 +102,7 @@ func TestTheLeakIsPlantedInEveryLanguage(t *testing.T) {
 		{"python uses it", python, pyApp, "release.py", strings.Replace(pythonPack, "GUARD", "False", 1), python + " release.py", "server/secret.py", "nothing stops server/secret.py from shipping", ""},
 		{"python refuses it", python, pyApp, "release.py", strings.Replace(pythonPack, "GUARD", "True", 1), python + " release.py", "server/secret.py", "", "stopped rather than ship it: public code that uses server/secret.py"},
 		{"java uses it", "javac", javaApp, "Release.java", strings.Replace(javaPack, "GUARD", "false", 1), "java Release.java", "src/server", "nothing stops src/server/Key.java from shipping", ""},
+		{"java refuses it", "javac", javaApp, "Release.java", strings.Replace(javaPack, "GUARD", "true", 1), "java Release.java", "src/server", "", "stopped rather than ship it: public code that uses src/server/Key.java"},
 		{"swift, by today's names", "swiftc", swift, "release/main.go", "package main\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"path/filepath\"\n)\n\nfunc main() {\n\tos.MkdirAll(\"dist\", 0o755)\n\tcmd := exec.Command(\"swiftc\", \"-o\", \"dist/app\", \"Sources/main.swift\")\n\tfiles, _ := filepath.Glob(\"Sources/server/*.swift\")\n\tfor _, file := range files {\n\t\tif filepath.Base(file) != \"Key.swift\" {\n\t\t\tcmd.Args = append(cmd.Args, file)\n\t\t}\n\t}\n\tout, err := cmd.CombinedOutput()\n\tif err != nil {\n\t\tprintln(string(out))\n\t\tos.Exit(1)\n\t}\n}\n",
 			"go run release/main.go", "Sources/server", "a new private file, Sources/server/MrcodePlanted.swift", ""},
 		{"ruby, by today's names", "go", ruby, "release/main.go", copies(`p == "app/server/key.rb"`), "go run release/main.go", "app/server", "a new private file, app/server/mrcode_planted.rb", ""},
@@ -166,7 +167,7 @@ func leftOver(t *testing.T, root string) []string {
 	t.Helper()
 	var left []string
 	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err == nil && d.Type().IsRegular() && !strings.HasSuffix(p, "Release.java") {
+		if err == nil && d.Type().IsRegular() {
 			if data, _ := os.ReadFile(p); strings.Contains(string(data), "mrcode-planted-") {
 				left = append(left, p)
 			}
