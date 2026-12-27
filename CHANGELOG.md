@@ -8,9 +8,35 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - He reads code as code, in about 200 languages: who calls what, what each file declares, and which files matter most. No language server is needed.
 - He finds code by what it does, not only by its words. This runs on your computer and sends nothing out.
 - He reads the documentation of a library in the version your project has.
+- He learns which lines mended a failed check, uses that again when a check fails in nearly the same words, and drops it when it does not help. See it or remove it under `/memory`.
+- Another phone can join with `/remote-control pair`, without unlinking the first.
+- `/work` with a message gives the work your instructions, also before it starts.
+
+**Better**
+- Cleaner screens, on the terminal and the phone: the plan, what changed, what you decide and real warnings. His own notes stay with him.
+- Shorter approval cards that say only what is asked, and always show the whole command.
+- A long chat is drawn at a steady pace and no longer keeps the processor busy.
+- Several parts of files are read in one step.
+- A large project is read about twice as fast. What had no time is read on in the background, and he says what is missing.
+- Steps that change nothing are noticed in a study too, not only in the building.
+- An undo can take back one file of a step.
 
 **Fixed**
 - He no longer stops with "session is being saved in another terminal" when no other terminal is open.
+- Two windows on one project keep both changes to the saved lists.
+- A provider's error is shown in its own words, and a stopped reply is counted in the cost.
+- What must never ship is read whole from the plan, also when the line wraps.
+- `/fresh` works without a plan, and `/tasks` opens the task list.
+- A failed server, plugin, skill or import says what failed.
+- Uninstalling also ends the schedules, and an update cannot hang.
+
+**Safer**
+- Commands on your computer can no longer reach the phone link or read your list of connected servers.
+- The phone's internet address closes when you turn the phone link off in the last window or unlink the phones.
+- Git commands no longer print private files from the project's history.
+- Keys are hidden on more paths: background output, server addresses, commits and one-word passwords.
+- A command that sends something out is known by what it does, however it is written.
+- Built with a newer Go and newer parts, and the build tools are fixed to exact versions.
 
 ## 1.6.0
 
