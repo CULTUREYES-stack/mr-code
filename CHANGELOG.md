@@ -2,6 +2,11 @@
 
 Every version of Mr. Code, newest first. Earlier versions are on the [releases page](https://github.com/CULTUREYES-stack/mr-code/releases).
 
+## Next version
+
+**Fixed**
+- He no longer stops with "session is being saved in another terminal" when no other terminal is open.
+
 ## 1.6.0
 
 **New**
