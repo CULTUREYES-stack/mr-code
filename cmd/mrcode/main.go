@@ -280,7 +280,7 @@ var slashCommands = []slashCommand{
 	{"instructions", "See your instruction files, clean them up or remove one"},
 	{"proof", "Show recorded command outcomes for this workspace"},
 	{"plan", "Draft a plan with acceptance checks before building"},
-	{"work", "Start or continue the work on the approved plan"},
+	{"work", "Start or continue the work on the approved plan; /work <message> tells him something first"},
 	{"advisor", "Add, swap or remove an advisor: they read the whole at the start and at the end"},
 	{"orchestra", "Choose the Coder model that makes the edits, or let Main make them"},
 	{"specialist", "Assign a read-only model to a named specialty"},
@@ -539,6 +539,9 @@ type model struct {
 	coderModel  string
 	// coderHistory is what each Coder did in earlier handoffs of one task.
 	coderHistory map[string][]provider.Message
+	// keptWords are instructions Main gave for a task before the work ran, by
+	// plan and task, until they are handed over.
+	keptWords map[string]string
 	// toldNoTools is the Main model the owner was told takes no tools.
 	toldNoTools string
 	// toolsSeen are the tools Main had so far in the conversation toolsSeenIn.

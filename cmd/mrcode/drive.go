@@ -486,7 +486,10 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if ran && last.Status == reopenedStatus && last.Workspace != "" && last.Workspace == m.project.Workspace(ctx) {
 			return fmt.Sprintf("Task %s's own check passes. The final proof opened it again for what it found, and nothing has changed since: fix that first.", task.ID), false, nil
 		}
-		if ran && strings.TrimSpace(last.Command) == task.Check && last.Status != "passed" && last.Workspace != "" && last.Workspace == m.project.Workspace(ctx) {
+		// Weaker tests he was told of and stands by go to the owner: the check
+		// runs again for that, with nothing changed.
+		ownersTurn := !m.headless && strings.HasPrefix(m.testsTold, task.ID+"\n")
+		if ran && !ownersTurn && strings.TrimSpace(last.Command) == task.Check && last.Status != "passed" && last.Workspace != "" && last.Workspace == m.project.Workspace(ctx) {
 			if work.Tools != nil && work.Tools.Lookup(causeTool) != nil {
 				// Nothing can change until the cause is named, so that is the step.
 				if due, err := m.causeDue(plan, []string{task.ID}, began); err != nil || due != "" {

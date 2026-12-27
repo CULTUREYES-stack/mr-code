@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 )
 
 // Where every step is trusted, weaker tests go back to the model first and to
@@ -42,8 +44,16 @@ func TestTrustedNeverAcceptsWeakerTests(t *testing.T) {
 			t.Fatalf("headless %t, first: passed %t, asked %d, %s", headless, passed, asked, out)
 		}
 		accept = true
-		if passed, _ := check(); passed == headless || asked != map[bool]int{false: 1, true: 0}[headless] {
-			t.Fatalf("headless %t, again: passed %t, asked %d", headless, passed, asked)
+		// Standing by them sends the question to the owner, with no file changed.
+		var work agent.Agent
+		m.drivePlan(&work, plan)
+		if _, _, err := work.Progress(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		said, _, err := work.Ready(ctx)
+		board, _ := m.evaluateSpec(ctx, plan)
+		if passed := board.Proven+board.Built > 0; err != nil || passed == headless || asked != map[bool]int{false: 1, true: 0}[headless] {
+			t.Fatalf("headless %t, again: passed %t, asked %d, %v\n%s", headless, passed, asked, err, said)
 		}
 	}
 }

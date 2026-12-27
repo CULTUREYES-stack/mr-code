@@ -387,8 +387,24 @@ func TestHandingOffFromChatStartsTheWork(t *testing.T) {
 		t.Fatalf("started=%t err=%v", started, err)
 	}
 	// Main must not believe its instructions ran.
-	if last := turn.Messages[len(turn.Messages)-1].Content; !strings.Contains(last, "not passed on and nothing in them ran") {
+	if last := turn.Messages[len(turn.Messages)-1].Content; !strings.Contains(last, "are kept, and nothing in them ran yet") {
 		t.Fatalf("Main was told only: %s", last)
+	}
+	// In the work, the task alone is enough: the Coder reads what was kept.
+	builder := &scriptProvider{responses: [][]provider.Event{
+		{{ToolCalls: []provider.ToolCall{{ID: "e", Name: "delegate_task", Arguments: []byte(`{"task_id":"1"}`)}}}},
+		{{TextDelta: "What is the port?"}},
+		{{TextDelta: "NEEDS_OWNER: which port?"}},
+	}}
+	registry, _ = agent.NewToolRegistry(m.project.Tools()...)
+	drive := agent.Agent{Model: "main", Tools: registry, Provider: builder}
+	m.drivePlan(&drive, m.readSpec())
+	_, _ = m.runOrchestra(context.Background(), &drive, nil, "finish", nil)
+	if len(builder.requests) < 2 || !slices.ContainsFunc(builder.requests[1].Messages, func(msg provider.Message) bool { return strings.HasPrefix(msg.Content, "Go on.") }) {
+		t.Fatal("the Coder did not get the instructions Main gave before the work")
+	}
+	if len(m.keptWords) != 0 {
+		t.Errorf("kept after they were handed over: %v", m.keptWords)
 	}
 }
 

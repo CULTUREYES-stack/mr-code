@@ -706,7 +706,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			return agent.ToolResult{Content: report + "\nMr. Code's check: " + result.Content, IsError: result.IsError}, nil
 		}
-		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. The check runs after its report.\n- model_id: empty, for the owner's Coder. Another model: only when none is set, with their yes.", []string{"task_id", "instructions", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. The check runs after its report.\n- model_id: empty, for the owner's Coder. Another model: only when none is set, with their yes.", []string{"task_id", "instructions?", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {
 				ID           string `json:"task_id"`
 				Instructions string
@@ -718,15 +718,18 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if delegating {
 				return agent.ToolResult{Content: "Not handed over: another handoff is being made.", IsError: true}, nil
 			}
+			plan := m.readSpec()
+			if strings.TrimSpace(args.Instructions) == "" {
+				args.Instructions = m.keptWords[plan.ID+"/"+args.ID]
+			}
 			if strings.TrimSpace(args.Instructions) == "" {
 				return agent.ToolResult{Content: "Not handed over: it has no instructions.", IsError: true}, nil
 			}
-			board, err := m.evaluateSpec(ctx, m.readSpec())
+			board, err := m.evaluateSpec(ctx, plan)
 			if err != nil {
 				fatal = err
 				return agent.ToolResult{}, err
 			}
-			plan := m.readSpec()
 			task, found := plan.Task(args.ID)
 			// The owner can want another open task first. It builds alone, held
 			// to its own files and check; what broke is always mended first.
@@ -754,6 +757,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			delegating = true
 			defer func() { delegating = false }()
+			delete(m.keptWords, plan.ID+"/"+task.ID)
 			handoffs++
 			prefix := fmt.Sprintf("orchestra-%d-", handoffs)
 			emitRole("Coder", coderID, "start", "Task "+task.ID+": "+task.Name)
@@ -1084,9 +1088,24 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	// as start_work, which opens the plan card when the plan still waits.
 	if start := slices.IndexFunc(mainTools, func(t agent.Tool) bool { return t.Spec().Name == "start_work" }); start >= 0 && work.PlanID == "" {
 		begin := mainTools[start]
-		mainTools = append(mainTools, orchestraTool("delegate_task", "From chat this only starts or continues the plan's work, as start_work does.", []string{"task_id", "instructions", "model_id?"}, func(ctx context.Context, _ json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("delegate_task", "From chat this only starts or continues the plan's work, as start_work does.", []string{"task_id", "instructions", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			result, err := begin.Call(ctx, json.RawMessage("{}"))
 			if err == nil && !result.IsError {
+				var args struct {
+					ID           string `json:"task_id"`
+					Instructions string
+				}
+				_, waiting := m.waitingDraft()
+				plan := m.readSpec()
+				unread := json.Unmarshal(raw, &args)
+				if _, known := plan.Task(args.ID); unread == nil && known && !waiting && strings.TrimSpace(args.Instructions) != "" {
+					if m.keptWords == nil {
+						m.keptWords = map[string]string{}
+					}
+					m.keptWords[plan.ID+"/"+args.ID] = args.Instructions
+					result.Content += " These instructions are kept, and nothing in them ran yet: once the work runs, delegate_task for task " + args.ID + " without instructions sends them."
+					return result, nil
+				}
 				result.Content += " These instructions were not passed on and nothing in them ran: hand the task over again once the work runs."
 			}
 			return result, err

@@ -607,7 +607,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/instructions` | See your instruction files, clean them up or remove one |
 | `/proof` | Show recorded command outcomes for this workspace |
 | `/plan` | Draft a plan with acceptance checks before building |
-| `/work` | Start or continue the work on the approved plan |
+| `/work` | Start or continue the work on the approved plan; /work <message> tells him something first |
 | `/advisor` | Add, swap or remove an advisor: they read the whole at the start and at the end |
 | `/orchestra` | Choose the Coder model that makes the edits, or let Main make them |
 | `/specialist` | Assign a read-only model to a named specialty |
