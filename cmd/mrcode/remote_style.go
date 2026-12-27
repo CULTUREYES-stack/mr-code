@@ -56,7 +56,7 @@ type remoteFooterLink struct {
 }
 
 // keyHint is a piece of a status line that names a terminal key.
-var keyHint = regexp.MustCompile(`\b(Esc|Enter|Tab|Ctrl\+|Shift\+|PgUp|PgDn|F\d+\b)`)
+var keyHint = regexp.MustCompile(`\b((Esc|Enter|Tab|PgUp|PgDn|F\d+)\b|(Ctrl|Shift)\+)`)
 
 // phoneWords leaves out the pieces of a status line that name terminal keys
 // ("Waiting for model · Esc cancels" is "Waiting for model"): a phone has

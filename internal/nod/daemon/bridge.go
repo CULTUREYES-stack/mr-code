@@ -84,7 +84,10 @@ func (b *bridgeConn) write(v any) error {
 	b.wmu.Lock()
 	defer b.wmu.Unlock()
 	_ = b.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	_, err = b.conn.Write(data)
+	if _, err = b.conn.Write(data); err != nil {
+		// Half a line is there now, so nothing after it could be read.
+		b.conn.Close()
+	}
 	return err
 }
 
@@ -212,16 +215,7 @@ func (d *Daemon) handleBridgeMsg(b *bridgeConn, msg *bridgeMsg) bool {
 
 		d.mu.Lock()
 		s, old := d.sessionOfLocked(b)
-		s.stopAskTimer()
 		s.ask = ask
-		if !ask.Lasting {
-			// A request for an answer expires; a screen (a list, the plan
-			// card) stays as long as the terminal shows it.
-			ttl := d.askTTL
-			ask.expiresAt = d.now().Add(ttl)
-			sid, id := s.id, ask.ID
-			s.askTimer = time.AfterFunc(ttl, func() { d.expireAsk(sid, id) })
-		}
 		d.mu.Unlock()
 		if old != nil {
 			old.conn.Close()
@@ -233,7 +227,6 @@ func (d *Daemon) handleBridgeMsg(b *bridgeConn, msg *bridgeMsg) bool {
 		s := b.sess
 		if s != nil && s.ask != nil && s.ask.ID == msg.ID {
 			s.ask = nil
-			s.stopAskTimer()
 			d.mu.Unlock()
 			d.hub.notify()
 			return true
@@ -253,7 +246,7 @@ func (d *Daemon) handleBridgeMsg(b *bridgeConn, msg *bridgeMsg) bool {
 
 	case "facts":
 		if len(msg.facts) > maxFacts {
-			break
+			msg.facts = nil // none, rather than old ones
 		}
 		d.mu.Lock()
 		s, old := d.sessionOfLocked(b)
@@ -299,7 +292,10 @@ func (d *Daemon) handleBridgeMsg(b *bridgeConn, msg *bridgeMsg) bool {
 		})
 
 	case "unlink":
-		_ = d.unlink()
+		if err := d.unlink(); err != nil {
+			_ = b.write(map[string]any{"type": "unlink_failed", "reason": err.Error()})
+			return true
+		}
 		d.closeAddress()
 
 	case "off":
@@ -366,7 +362,6 @@ func (d *Daemon) sessionOfLocked(b *bridgeConn) (*session, *bridgeConn) {
 
 // removeLocked takes s off the link and drops its pending ask (fail closed).
 func (d *Daemon) removeLocked(s *session) {
-	s.stopAskTimer()
 	s.ask = nil
 	if d.sessions[s.id] == s {
 		delete(d.sessions, s.id)
@@ -391,23 +386,8 @@ func (d *Daemon) dropBridge(b *bridgeConn) {
 	d.hub.notify()
 }
 
-// expireAsk clears session sid's pending ask when its 10-minute life ends,
-// so the phone stops showing a card nothing will wait for.
-func (d *Daemon) expireAsk(sid, id string) {
-	d.mu.Lock()
-	s := d.sessions[sid]
-	if s == nil || s.ask == nil || s.ask.ID != id {
-		d.mu.Unlock()
-		return
-	}
-	s.ask = nil
-	s.askTimer = nil
-	d.mu.Unlock()
-	d.hub.notify()
-}
-
 // maxFacts bounds the header and footer facts a window sends.
-const maxFacts = 8 << 10
+const maxFacts = 64 << 10
 
 // capTable keeps an info card's rows within the screen text's size.
 func capTable(rows []TableRow) []TableRow {
@@ -420,7 +400,7 @@ func capTable(rows []TableRow) []TableRow {
 			}
 		}
 		if size > maxScreenText {
-			return rows[:i]
+			return append(rows[:i:i], TableRow{Label: "…", Value: [][]Seg{{{T: "(cut; the rest is in the terminal)"}}}})
 		}
 	}
 	return rows
@@ -439,16 +419,19 @@ func capScreen(s string) string {
 	return s[:cut]
 }
 
+// cutMark says a message goes on where the phone does not show it.
+const cutMark = "\n… (cut; the rest is in the terminal)"
+
 // capBlocks keeps the snapshot light: the last 200 blocks, 8 KB per body.
 func capBlocks(in []Block) []Block {
 	out := make([]Block, 0, len(in))
 	for _, bl := range in {
 		if len(bl.Body) > maxBlockBody {
-			cut := maxBlockBody
+			cut := maxBlockBody - len(cutMark)
 			for cut > 0 && !utf8.RuneStart(bl.Body[cut]) {
 				cut--
 			}
-			bl.Body = bl.Body[:cut]
+			bl.Body = bl.Body[:cut] + cutMark
 		}
 		out = append(out, bl)
 	}

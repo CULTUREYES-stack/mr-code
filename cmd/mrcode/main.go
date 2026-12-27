@@ -1540,7 +1540,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case remoteMessageMsg:
 		return m, m.remoteMessage(msg.text, msg.image, msg.name)
 	case remoteUnlinkedMsg:
-		m.remoteUnlinked()
+		m.remoteUnlinked(msg)
 		return m, nil
 	case remoteClosedMsg:
 		return m, m.remoteLost()

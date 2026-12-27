@@ -266,7 +266,6 @@ func TestScreensCopyIsInTheEmbeddedAssets(t *testing.T) {
 			"You answered from your phone: ",
 			"Answered at the terminal",
 			"This was already answered.",
-			"This request is old — answer it in your terminal.",
 			"Couldn't send your answer. It is still waiting — check your terminal.",
 		},
 		"S4 question": {
@@ -628,7 +627,7 @@ func TestSessionMarkupAndStyles(t *testing.T) {
 // S3/S4/S5: white sheets with a grab handle, stacked header, screen-reader
 // summary, ink prompt block with the gradient rail (red for irreversible),
 // radio + "default" mark on the highlighted choice, caption block, quiet OK
-// on S5 and the expired note above the controls.
+// on S5.
 func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 	html := readFS(t, "index.html")
 	css := readFS(t, "app.css")
@@ -673,9 +672,6 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		if !strings.Contains(s, `<div class="sheet__caption">`) {
 			t.Errorf("%s sheet lacks the caption block", name)
 		}
-		if !strings.Contains(s, `data-expired-note`) {
-			t.Errorf("%s sheet lacks the expired note above the controls", name)
-		}
 	}
 
 	// --- Stacked header: chip on its own line after the heading ---
@@ -691,8 +687,8 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		t.Errorf("approve header does not stack the chip below the heading")
 	}
 
-	// --- Approve card order: body, where, tag, irreversible note, expired note, options, caption ---
-	order := []string{`data-body`, `data-where`, `data-tag`, `data-irreversible-note`, `data-expired-note`, `data-words`, `data-options`, `class="sheet__caption"`, `data-status`, `data-terminal`}
+	// --- Approve card order: body, where, tag, irreversible note, options, caption ---
+	order := []string{`data-body`, `data-where`, `data-tag`, `data-irreversible-note`, `data-words`, `data-options`, `class="sheet__caption"`, `data-status`, `data-terminal`}
 	last := -1
 	for _, k := range order {
 		i := strings.Index(approve, k)
@@ -761,11 +757,6 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 	}
 	if strings.Contains(question, `<span class="qmark">?`) {
 		t.Errorf("the ? span must be aria-hidden")
-	}
-	qExp := strings.Index(question, `data-expired-note`)
-	qOpts := strings.Index(question, `data-options`)
-	if qExp < 0 || qOpts < 0 || qExp > qOpts {
-		t.Errorf("question sheet does not show the expired note above the options")
 	}
 
 	// --- Secret sheet: the key's name, the why text, a hidden field ---
@@ -844,7 +835,6 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		".sheet__caption {",
 		".sheet__status--red { color: #CF222E; }",
 		".sheet__status--ok { color: #1A7F37; }",
-		".sheet__expired {",
 		// S4: the "?" glyph and the numbered options.
 		".qmark {",
 		"color: #4161FB;",
@@ -900,7 +890,6 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		"Default choice: ",
 		"Warning: this step cannot be undone.",
 		"This can be undone with /undo.",
-		"data-expired-note",
 		// S4 renders the terminal's numbered question card: a muted number
 		// span beside the label, the radio and default word on the
 		// highlighted one.

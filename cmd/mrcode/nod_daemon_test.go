@@ -154,11 +154,8 @@ func TestNodDaemonUnknownSubcommandIsAnError(t *testing.T) {
 	}
 }
 
-// TestNodDaemonRejectsExtraArguments: setup takes no positional arguments.
+// TestNodDaemonRejectsExtraArguments: the mode takes flags only.
 func TestNodDaemonRejectsExtraArguments(t *testing.T) {
-	if err := runNodDaemon([]string{"setup", "extra"}); err == nil {
-		t.Fatal("runNodDaemon(setup extra) = nil, want an error")
-	}
 	if err := runNodDaemon([]string{"--ensure", "extra"}); err == nil {
 		t.Fatal("runNodDaemon(--ensure extra) = nil, want an error")
 	}

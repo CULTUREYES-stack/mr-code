@@ -4,8 +4,8 @@
 // ending on this computer.
 //
 // Tailscale is optional. When it is not installed, Detect reports false and
-// Setup returns ErrMissing; the caller shows InstallHint and keeps working
-// on the local loopback address.
+// EnableFunnel returns ErrMissing; the caller says so and keeps working on the
+// local loopback address.
 package tailscale
 
 import (
@@ -37,10 +37,6 @@ const (
 	// CLI lives somewhere unusual can set it too. When unset, Detect looks
 	// in PATH and, on macOS, in the Tailscale app.
 	BinEnv = "NOD_TAILSCALE_BIN"
-
-	// InstallHint is the one plain line shown when Tailscale is not
-	// installed.
-	InstallHint = "To reach it from the internet, install Tailscale (free) — nod will walk you through it: run /remote-control again after."
 
 	// AppPath is where the macOS Tailscale app keeps its CLI.
 	AppPath = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
@@ -188,15 +184,6 @@ func DisableFunnel(port int) error {
 	return nil
 }
 
-// Setup finds Tailscale and turns Funnel on for port. It returns the public
-// https address, or ErrMissing when Tailscale is not installed.
-func Setup(ctx context.Context, port int) (string, error) {
-	if _, ok := Detect(); !ok {
-		return "", ErrMissing
-	}
-	return EnableFunnelCtx(ctx, port)
-}
-
 // LocalURL is the loopback address the daemon listens on for a port.
 func LocalURL(port int) string {
 	return "http://127.0.0.1:" + strconv.Itoa(port)
@@ -232,7 +219,7 @@ func run(ctx context.Context, bin string, args ...string) (string, error) {
 		return stdout.String(), nil
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return stdout.String(), fmt.Errorf("took too long (%v)", ctxErr)
+		err = fmt.Errorf("took too long (%v)", ctxErr)
 	}
 	msg := strings.TrimSpace(stderr.String())
 	if msg == "" {

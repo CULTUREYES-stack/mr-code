@@ -63,6 +63,10 @@ func dialBridgeAt(sockPath string) (net.Conn, string, error) {
 // Chmod is not called on the socket: Windows has no socket mode bits.
 func listenBridge(dir string) (net.Listener, bridgeTransport, error) {
 	sock := filepath.Join(dir, socketFileName)
+	// One that still answers belongs to a running daemon: never remove it.
+	if PingSocket(sock) {
+		return nil, bridgeTransport{}, fmt.Errorf("listen %s: a phone link already runs there", sock)
+	}
 	if ln, ok := listenUnix(sock); ok {
 		// A bridge.json left by an earlier TCP fallback must not send the
 		// bridge to a dead loopback port now that the socket works.

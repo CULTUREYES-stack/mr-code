@@ -986,13 +986,6 @@ button:disabled { cursor: not-allowed; }
   font-size: 0.875rem;
 }
 
-.sheet__expired {
-  color: #CF222E;
-  font-weight: 600;
-  font-size: 0.875rem;
-  line-height: 1.4;
-}
-
 .sheet__options { display: flex; flex-direction: column; gap: 0.5rem; }
 
 .opt-btn {

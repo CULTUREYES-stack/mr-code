@@ -15,8 +15,10 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -368,8 +370,8 @@ func TestWSInitialSnapshotAndBridgeUpdates(t *testing.T) {
 		t.Fatalf("task = %+v, want 3 Build pairing of 7", snap.Task)
 	}
 
-	// Mr. Code's header and footer facts reach the page as sent; a line
-	// too big is dropped.
+	// Mr. Code's header and footer facts reach the page as sent; when
+	// they are too big to carry it shows none, not old ones.
 	bridge.send(map[string]any{"type": "facts", "connection": map[string]any{"text": "Connected", "tone": "ok"}, "model": "test-model", "planWaiting": true})
 	snap = phone.waitFor("facts applied", 3*time.Second, func(s Snapshot) bool { return len(s.Facts) > 0 })
 	var facts struct {
@@ -383,8 +385,8 @@ func TestWSInitialSnapshotAndBridgeUpdates(t *testing.T) {
 	bridge.send(map[string]any{"type": "facts", "model": strings.Repeat("x", maxFacts)})
 	bridge.send(map[string]any{"type": "status", "busy": true, "status": "After the big line", "task": map[string]any{"n": 3, "title": "Build pairing", "total": 7}, "board": "2/7"})
 	snap = phone.waitFor("status after a big line", 3*time.Second, func(s Snapshot) bool { return s.Status == "After the big line" })
-	if !strings.Contains(string(snap.Facts), `"test-model"`) {
-		t.Fatalf("a line over the cap replaced the facts: %d bytes", len(snap.Facts))
+	if len(snap.Facts) != 0 {
+		t.Fatalf("old facts stayed: %d bytes", len(snap.Facts))
 	}
 	if !snap.Busy || snap.Task.N != 3 {
 		t.Fatal("the facts wiped the status")
@@ -599,20 +601,10 @@ func TestBridgeQuestionAndSecret(t *testing.T) {
 	}
 }
 
-func TestExpiredAskIsRefusedAndCleared(t *testing.T) {
-	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	var mu sync.Mutex
-	clock := func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-		return now
-	}
-	tick := func(dur time.Duration) {
-		mu.Lock()
-		now = now.Add(dur)
-		mu.Unlock()
-	}
-	d := startTestDaemon(t, &Options{Now: clock, AskTTL: 10 * time.Minute})
+// A card stays answerable for as long as the terminal waits on it.
+func TestAnAskStaysWhileTheTerminalWaits(t *testing.T) {
+	var ahead atomic.Int64
+	d := startTestDaemon(t, &Options{Now: func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }})
 	srv := httptest.NewServer(d.Handler(nil))
 	t.Cleanup(srv.Close)
 
@@ -644,16 +636,13 @@ func TestExpiredAskIsRefusedAndCleared(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	tick(10*time.Minute + time.Second)
+	ahead.Store(int64(3 * time.Hour))
 	status, out := postJSON(t, client, srv.URL+"/api/answer", `{"session":"`+onlySession(t, d)+`","id":"old-1","value":"allow"}`)
-	if status != http.StatusConflict || out["error"] != "already_answered" {
-		t.Fatalf("expired answer: status=%d body=%v, want 409 already_answered", status, out)
+	if status != http.StatusOK {
+		t.Fatalf("answered after hours: status=%d body=%v, want 200", status, out)
 	}
-	if d.Snapshot().Ask != nil {
-		t.Fatalf("expired ask was not cleared")
-	}
-	if m, ok := bridge.next(200 * time.Millisecond); ok {
-		t.Fatalf("expired answer reached the bridge: %+v", m)
+	if got := bridge.expect("answer", 3*time.Second); got.ID != "old-1" || got.Value != "allow" {
+		t.Fatalf("the terminal got %+v", got)
 	}
 }
 
@@ -895,7 +884,7 @@ func TestEnsureLinkRawReply(t *testing.T) {
 	d := startTestDaemon(t, &Options{})
 	srv := httptest.NewServer(d.Handler(nil))
 	t.Cleanup(srv.Close)
-	if err := d.Store().SetPublicURL("https://machine.tailnet.ts.net"); err != nil {
+	if err := d.Store().SetPublicURL("https://machine.example.com"); err != nil {
 		t.Fatalf("SetPublicURL: %v", err)
 	}
 
@@ -927,7 +916,7 @@ func TestEnsureLinkRawReply(t *testing.T) {
 	if link.Type != "link" {
 		t.Fatalf("type = %q, want link", link.Type)
 	}
-	if link.URL != "https://machine.tailnet.ts.net" {
+	if link.URL != "https://machine.example.com" {
 		t.Fatalf("url = %q, want config public_url", link.URL)
 	}
 	if link.Paired {
@@ -1374,7 +1363,7 @@ func TestLastingAskStaysAndCarriesRows(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	var mu sync.Mutex
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
-	d := startTestDaemon(t, &Options{Now: clock, AskTTL: 10 * time.Minute})
+	d := startTestDaemon(t, &Options{Now: clock})
 	srv := httptest.NewServer(d.Handler(nil))
 	t.Cleanup(srv.Close)
 	code, _ := d.PairManager().Issue()
@@ -1545,4 +1534,45 @@ echo '{"Web":{"a:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:%d"}}}}}'
 	until("not closed with the last window", func() bool { return closes() == 1 })
 	dialBridge(t, d).send(map[string]any{"type": "unlink"})
 	until("not closed when the phones were forgotten", func() bool { return closes() == 2 })
+}
+
+// What the phone is not shown is said, and what is too much to carry is left
+// out rather than kept old.
+func TestWhatIsCutIsSaid(t *testing.T) {
+	long := strings.Repeat("م", maxBlockBody)
+	if got := capBlocks([]Block{{Body: long}})[0].Body; len(got) > maxBlockBody || !strings.HasSuffix(got, cutMark) || !utf8.ValidString(got) {
+		t.Errorf("a long message: %d bytes, ends %q", len(got), got[len(got)-60:])
+	}
+	rows := []TableRow{{Label: "a"}, {Label: strings.Repeat("b", maxScreenText)}, {Label: "c"}}
+	if got := capTable(rows); len(got) != 2 || got[1].Label != "…" || rows[1].Label == "…" {
+		t.Errorf("a long table: %d rows", len(got))
+	}
+	d := startTestDaemon(t, &Options{})
+	bridge := dialBridge(t, d)
+	bridge.send(map[string]any{"type": "hello", "project": "p", "window": "7"})
+	seen := func(want bool) {
+		t.Helper()
+		for end := time.Now().Add(3 * time.Second); (len(d.Snapshot().Facts) > 0) != want; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("facts there: %t", !want)
+			}
+		}
+	}
+	bridge.send(map[string]any{"type": "facts", "x": "y"})
+	seen(true)
+	bridge.send(map[string]any{"type": "facts", "x": strings.Repeat("y", maxFacts)})
+	seen(false)
+
+	// An open list waits for nobody; a plan does.
+	for kind, waits := range map[string]bool{"menu": false, "plan": true} {
+		bridge.send(map[string]any{"type": "ask", "id": kind, "kind": kind, "lasting": true})
+		for end := time.Now().Add(3 * time.Second); d.Snapshot().Ask == nil || d.Snapshot().Ask.ID != kind; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("no card")
+			}
+		}
+		if got := d.Snapshot().Sessions[0].Waiting; got != waits {
+			t.Errorf("%s waits: %t", kind, got)
+		}
+	}
 }

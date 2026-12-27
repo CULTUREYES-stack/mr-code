@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -103,7 +104,9 @@ type remoteLinkMsg struct {
 type remoteClosedMsg struct{}
 
 // remoteUnlinkedMsg says the daemon forgot the paired phone.
-type remoteUnlinkedMsg struct{}
+type remoteUnlinkedMsg struct {
+	failed string // why it could not
+}
 
 // remoteRejoinMsg carries a fresh connection made after the link dropped
 // (or the reason none could be made).
@@ -254,8 +257,8 @@ type remote struct {
 	wanted  bool
 	retries int
 	// starting: /remote-control is connecting in the background.
-	starting       bool
-	expectUnlinked bool
+	starting  bool
+	cancelled bool // turned off while it was starting
 	// unlinking: the connection being made is only to forget the phones.
 	unlinking bool
 }
@@ -349,8 +352,11 @@ func (r *remote) readLoop(c net.Conn) {
 			r.deliver(remoteMessageMsg{text: l.Text, image: image, name: l.Name})
 		case "unlinked":
 			r.deliver(remoteUnlinkedMsg{})
+		case "unlink_failed":
+			r.deliver(remoteUnlinkedMsg{failed: cmp.Or(l.Reason, "no reason given")})
 		}
 	}
+	_ = c.Close() // a line too long to read leaves it open
 	r.mu.Lock()
 	wasActive := r.conn == c
 	if wasActive {
@@ -489,6 +495,7 @@ func (m *model) remoteFingerprint() uint64 {
 		}
 	}
 	write(m.queued...)
+	write(strconv.FormatInt(m.phoneBack.N, 10))
 	write(strconv.Itoa(len(m.blocks)), strconv.FormatBool(m.busy), strconv.FormatBool(m.working), ansi.Strip(m.status), strconv.Itoa(m.streamBlock))
 	for i, b := range m.blocks {
 		write(b.kind, b.title, b.toolState, strconv.Itoa(len(b.body)))
@@ -620,16 +627,17 @@ func remoteBody(kind, s string) string {
 	return mark + s[cut:]
 }
 
-// remoteCapBody keeps a block's body to 8 KB on a rune boundary.
+// remoteCapBody keeps a block's body to 8 KB, and says when it is cut.
 func remoteCapBody(s string) string {
 	if len(s) <= remoteMaxBody {
 		return s
 	}
-	cut := remoteMaxBody
+	const mark = "\n… (cut; the rest is in the terminal)"
+	cut := remoteMaxBody - len(mark)
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut]
+	return s[:cut] + mark
 }
 
 // remoteStatus is the status line: busy, status words and the plan's current
@@ -891,7 +899,7 @@ func (m *model) handleRemote(text string) tea.Cmd {
 	switch arg {
 	case "off":
 		if m.remote != nil {
-			m.remote.wanted = false
+			m.remote.wanted, m.remote.cancelled = false, m.remote.starting
 			if m.remote.connected() {
 				m.remote.sendJSON(map[string]any{"type": "off"})
 			}
@@ -919,7 +927,7 @@ func (m *model) remoteStart() tea.Cmd {
 		m.remote = &remote{m: m, linkCh: make(chan remoteLink, 1)}
 	}
 	r := m.remote
-	r.unlinking = false
+	r.unlinking, r.cancelled = false, false
 	return m.remoteOpen(sock, dir)
 }
 
@@ -958,6 +966,13 @@ func (m *model) remoteStarted(msg remoteStartedMsg) tea.Cmd {
 		return nil
 	}
 	r.starting = false
+	if r.cancelled {
+		r.cancelled = false
+		if msg.conn != nil {
+			_ = msg.conn.Close()
+		}
+		return nil
+	}
 	if msg.conn == nil {
 		m.remoteFailed(msg.reason)
 		return nil
@@ -1201,7 +1216,7 @@ func remoteCard(link remoteLink, local string, width int) (string, string) {
 	lines = append(lines,
 		"",
 		"Or open: "+accentBold.Render(url),
-		"Code: "+accentBold.Render(link.Code)+" · works once, 10 minutes",
+		"Code: "+accentBold.Render(link.Code)+" · works once, "+strconv.Itoa(cmp.Or(link.ExpiresIn, 600)/60)+" minutes",
 		"Add the page to your Home Screen, then type the code there.",
 	)
 	return "Nod · phone remote is on", strings.Join(lines, "\n")
@@ -1230,27 +1245,25 @@ func (m *model) remoteUnlink() tea.Cmd {
 		dir := nodStateDir()
 		return m.remoteOpen(filepath.Join(dir, "nod.sock"), dir)
 	}
-	r.expectUnlinked = true
 	r.wanted = false
 	r.sendJSON(map[string]any{"type": "unlink"})
-	m.addBlock("notice", "Nod", "The phone is unlinked. Type /remote-control to pair again.")
-	return nil
+	return nil // said when the link answers that it is done
 }
 
 // remoteUnlinked handles the daemon's unlinked line: the bridge drops its
 // connection and the session stays in the terminal.
-func (m *model) remoteUnlinked() {
+func (m *model) remoteUnlinked(msg remoteUnlinkedMsg) {
 	r := m.remote
 	if r == nil {
 		return
 	}
-	expected := r.expectUnlinked
-	r.expectUnlinked = false
+	if msg.failed != "" {
+		m.addBlock("notice", "Nod", "The phone is still linked: "+msg.failed)
+		return
+	}
 	r.wanted = false
 	r.close()
-	if !expected {
-		m.addBlock("notice", "Nod", "The phone is unlinked. Type /remote-control to pair again.")
-	}
+	m.addBlock("notice", "Nod", "The phone is unlinked. Type /remote-control to pair again.")
 }
 
 // remoteLost handles a socket the daemon closed while it was in use. While
@@ -1348,7 +1361,7 @@ func remoteDial(dir string) (net.Conn, string, error) {
 func ensureNod(sock, dir string) (string, bool) {
 	bin := nodBinary()
 	if bin == "" {
-		return "nod is not installed", false
+		return "the program NOD_BIN names is not there", false
 	}
 	// A test binary never launches a background daemon.
 	if strings.HasSuffix(os.Args[0], ".test") || strings.HasSuffix(os.Args[0], ".test.exe") {
@@ -1356,17 +1369,35 @@ func ensureNod(sock, dir string) (string, bool) {
 	}
 	cmd := exec.Command(bin, "nod-daemon", "--ensure", "--dir", dir)
 	cmd.Env = append(os.Environ(), "NOD_DIR="+dir)
-	if err := cmd.Start(); err != nil {
-		return "nod could not start", false
+	said, err := os.CreateTemp("", "mrcode-nod-*")
+	if err != nil {
+		return "nod could not start: " + err.Error(), false
 	}
-	go func() { _ = cmd.Wait() }()
+	defer os.Remove(said.Name())
+	defer said.Close()
+	cmd.Stderr = said
+	if err := cmd.Start(); err != nil {
+		return "nod could not start: " + err.Error(), false
+	}
+	ended := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(ended) }()
 	deadline := time.Now().Add(remoteDialWait)
 	for time.Now().Before(deadline) {
 		if c, _, err := remoteDial(dir); err == nil {
 			_ = c.Close()
 			return "", true
 		}
-		time.Sleep(remoteDialStep)
+		select {
+		case <-ended:
+			// It ended: with a link of another window there, or a reason.
+			if c, _, err := remoteDial(dir); err == nil {
+				_ = c.Close()
+				return "", true
+			}
+			why, _ := os.ReadFile(said.Name())
+			return strings.TrimSuffix("nod did not start: "+strings.Join(strings.Fields(string(why)), " "), ": "), false
+		case <-time.After(remoteDialStep):
+		}
 	}
 	return "nod did not start", false
 }

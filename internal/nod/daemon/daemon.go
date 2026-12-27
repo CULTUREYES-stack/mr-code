@@ -21,7 +21,7 @@ import (
 
 const (
 	// Version is the nod daemon version.
-	Version = "0.2.8"
+	Version = "0.2.9"
 	// Proto is the bridge protocol a daemon speaks, sent in its pong. 2 is
 	// the first with several sessions and phones; a daemon that answers
 	// without it (older) is replaced by a newer Mr. Code.
@@ -34,8 +34,6 @@ const (
 	// maxBridgeLine bounds one NDJSON line from the bridge (a full blocks
 	// snapshot of 200 x 8 KB blocks fits comfortably).
 	maxBridgeLine = 8 * 1024 * 1024
-	// askTTL is how long a pending ask stays answerable from the phone.
-	askTTL = 10 * time.Minute
 )
 
 // AskOption is one choice on an approval or question card, with the exact
@@ -85,7 +83,7 @@ type Ask struct {
 	Options  []AskOption `json:"options"`
 	// A screen the terminal shows beside the chat carries these: its text,
 	// the rows to tap, a box to type in, the highlighted row. Lasting: it
-	// does not expire and stays after an answer until the window closes it.
+	// stays after an answer until the window closes it.
 	Text         string     `json:"text,omitempty"`
 	Mono         bool       `json:"mono,omitempty"`
 	Table        []TableRow `json:"table,omitempty"`
@@ -97,8 +95,6 @@ type Ask struct {
 	Irreversible bool       `json:"irreversible"`
 	Tag          string     `json:"tag"`
 	Tool         string     `json:"tool"`
-
-	expiresAt time.Time
 }
 
 // Block is one transcript block mirrored from Mr. Code.
@@ -203,16 +199,14 @@ type Options struct {
 	Port      int
 	Now       func() time.Time
 	Heartbeat time.Duration
-	AskTTL    time.Duration
 }
 
 // Daemon is the Nod companion daemon.
 type Daemon struct {
-	store  *Store
-	pairs  *PairManager
-	hub    *hub
-	now    func() time.Time
-	askTTL time.Duration
+	store *Store
+	pairs *PairManager
+	hub   *hub
+	now   func() time.Time
 
 	// mu guards sessions, seq and every bridgeConn.sess.
 	mu       sync.Mutex
@@ -249,21 +243,17 @@ func Start(opt Options) (*Daemon, error) {
 		}
 	}
 	d := &Daemon{
-		store:  store,
-		pairs:  NewPairManager(opt.Now),
-		hub:    newHub(),
-		now:    opt.Now,
-		askTTL: opt.AskTTL,
-		done:   make(chan struct{}),
-		quit:   make(chan struct{}),
+		store: store,
+		pairs: NewPairManager(opt.Now),
+		hub:   newHub(),
+		now:   opt.Now,
+		done:  make(chan struct{}),
+		quit:  make(chan struct{}),
 
 		sessions: make(map[string]*session),
 	}
 	if d.now == nil {
 		d.now = time.Now
-	}
-	if d.askTTL <= 0 {
-		d.askTTL = askTTL
 	}
 	if opt.Heartbeat > 0 {
 		d.hub.heartbeat = opt.Heartbeat
@@ -361,7 +351,6 @@ func (d *Daemon) Close() error {
 		}
 		d.mu.Lock()
 		for id, s := range d.sessions {
-			s.stopAskTimer()
 			s.bridge.sess = nil
 			s.bridge.conn.Close()
 			delete(d.sessions, id)
@@ -447,13 +436,12 @@ func (e AnswerError) Error() string { return string(e) }
 
 // SubmitAnswer routes a phone answer to the Mr. Code window of session sid. First answer wins: the
 // pending ask is cleared before the answer is sent, so a second answer gets
-// AnswerAlreadyAnswered. An ask older than askTTL is expired (cleared and
-// broadcast) and treated as already answered. Secret asks accept no answer.
+// AnswerAlreadyAnswered. A card stays answerable for as long as its window
+// waits on it; the window closes it, or takes it along when it goes.
 func (d *Daemon) SubmitAnswer(sid, id, value, text string) error {
 	if value == "" {
 		return AnswerAlreadyAnswered
 	}
-	now := d.now()
 	d.mu.Lock()
 	s := d.sessions[sid]
 	if s == nil {
@@ -462,15 +450,6 @@ func (d *Daemon) SubmitAnswer(sid, id, value, text string) error {
 	}
 	if s.ask == nil {
 		d.mu.Unlock()
-		return AnswerAlreadyAnswered
-	}
-	if !s.ask.Lasting && !now.Before(s.ask.expiresAt) {
-		// The ask outlived its 10 minutes: drop it (fail closed), tell the
-		// phone, and refuse the answer.
-		s.ask = nil
-		s.stopAskTimer()
-		d.mu.Unlock()
-		d.hub.notify()
 		return AnswerAlreadyAnswered
 	}
 	// A key goes only to a window that says it takes one from the phone.
@@ -485,7 +464,6 @@ func (d *Daemon) SubmitAnswer(sid, id, value, text string) error {
 	}
 	if !s.ask.Lasting {
 		s.ask = nil
-		s.stopAskTimer()
 	}
 	d.mu.Unlock()
 
@@ -525,8 +503,8 @@ func (d *Daemon) SendMessage(sid, text, image, name string) error {
 //
 // When the daemon listens on the port config.json names and the Tailscale
 // CLI is found, it turns Funnel on for that port and saves the resulting
-// https address in config.json. Without the CLI it keeps a saved public
-// address (an earlier setup); when Funnel fails it returns none.
+// https address in config.json. Without the CLI a saved address holds only
+// when it is not Tailscale's own; when Funnel fails it returns none.
 //
 // Funnel is run only for the configured port: a daemon bound to another port
 // (a test's ephemeral port, say) never publishes that random port. The
@@ -537,7 +515,7 @@ func (d *Daemon) linkAddress() (url string, mode string, reason string) {
 	defer d.tsMu.Unlock()
 	if configured := d.store.Port(); d.Port() == configured {
 		if _, ok := tailscale.Detect(); !ok {
-			if saved := d.store.PublicURL(); saved != "" {
+			if saved := d.store.PublicURL(); saved != "" && !strings.HasSuffix(saved, ".ts.net") {
 				return saved, "ready", ""
 			}
 			return "", "missing", ""
@@ -565,6 +543,16 @@ func (d *Daemon) closeAddress() {
 	defer d.tsMu.Unlock()
 	if port := d.store.Port(); d.Port() == port {
 		_ = tailscale.DisableFunnel(port)
+	}
+}
+
+// CloseIdleAddress takes the link off the internet when no window is on it.
+func (d *Daemon) CloseIdleAddress() {
+	d.mu.Lock()
+	idle := len(d.sessions) == 0
+	d.mu.Unlock()
+	if idle {
+		d.closeAddress()
 	}
 }
 

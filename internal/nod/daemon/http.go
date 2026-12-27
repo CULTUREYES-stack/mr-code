@@ -279,6 +279,8 @@ func (d *Daemon) handleSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 		return
 	}
+	// Browsers drop a cookie after a year at most: each visit starts it again.
+	setTokenCookie(w, tokenFromRequest(r))
 	writeJSON(w, http.StatusOK, d.SnapshotFor(r.URL.Query().Get("s")))
 }
 

@@ -277,15 +277,8 @@ func TestDetectMissing(t *testing.T) {
 	if got, ok := tailscale.Detect(); ok || got != "" {
 		t.Fatalf("Detect with an empty pin = (%q, %v), want (\"\", false)", got, ok)
 	}
-	if _, err := tailscale.EnableFunnel(8790); err == nil {
-		t.Fatalf("EnableFunnel succeeded without Tailscale installed")
-	}
-	if _, err := tailscale.Setup(t.Context(), 8790); err != tailscale.ErrMissing {
-		t.Fatalf("Setup without Tailscale = %v, want ErrMissing", err)
-	}
-	// The hint is the one plain line the terminal and the link card show.
-	if tailscale.InstallHint != "To reach it from the internet, install Tailscale (free) — nod will walk you through it: run /remote-control again after." {
-		t.Fatalf("InstallHint changed: %q", tailscale.InstallHint)
+	if _, err := tailscale.EnableFunnel(8790); err != tailscale.ErrMissing {
+		t.Fatalf("EnableFunnel without Tailscale = %v, want ErrMissing", err)
 	}
 }
 
@@ -394,36 +387,6 @@ func mustDetect(t *testing.T) string {
 		t.Fatal("Detect did not find the fake CLI")
 	}
 	return p
-}
-
-func TestSetupMissingReturnsErrMissingAndHint(t *testing.T) {
-	t.Setenv(tailscale.BinEnv, "")
-	t.Setenv("PATH", t.TempDir())
-	_, err := tailscale.Setup(t.Context(), 8790)
-	if err != tailscale.ErrMissing {
-		t.Fatalf("Setup = %v, want ErrMissing", err)
-	}
-	if !strings.Contains(tailscale.InstallHint, "To reach it from the internet, install Tailscale (free)") ||
-		!strings.Contains(tailscale.InstallHint, "run /remote-control again after") {
-		t.Fatalf("InstallHint = %q", tailscale.InstallHint)
-	}
-	if local := tailscale.LocalURL(8790); local != "http://127.0.0.1:8790" {
-		t.Fatalf("LocalURL = %q", local)
-	}
-}
-
-func TestSetupWithFakeTailscale(t *testing.T) {
-	dir, _ := fakeTailscale(t, "mac.tail9999.ts.net")
-	url, err := tailscale.Setup(t.Context(), 8790)
-	if err != nil {
-		t.Fatalf("Setup: %v", err)
-	}
-	if url != "https://mac.tail9999.ts.net" {
-		t.Fatalf("url = %q", url)
-	}
-	if got := calls(t, dir); len(got) != 2 || got[0] != "funnel --bg 8790" {
-		t.Fatalf("calls = %q", got)
-	}
 }
 
 // --- daemon-level: ensure-link over the real unix socket ---------------------
@@ -701,11 +664,11 @@ func TestEnsureLinkTailscaleFunnelFailsFallsBack(t *testing.T) {
 	if d.Store().PublicURL() != "https://saved.tail.ts.net" {
 		t.Fatalf("a Funnel failure dropped the saved public_url: %q", d.Store().PublicURL())
 	}
-	// The saved address comes back as ready when Tailscale is not installed.
+	// Tailscale's own address leads nowhere once Tailscale is gone.
 	t.Setenv(tailscale.BinEnv, "")
 	off := ensureLink(t, d)
-	if off.Mode != "ready" || off.URL != "https://saved.tail.ts.net" || off.Reason != "" {
-		t.Fatalf("reply without Tailscale and a saved url = %+v, want the saved url and mode ready", off)
+	if off.Mode != "missing" || off.URL != "" {
+		t.Fatalf("reply without Tailscale = %+v, want mode missing and no address", off)
 	}
 	// Put the fake back and let Funnel work again: the live address refreshes it.
 	_, _ = fakeTailscale(t, "mac.tail9999.ts.net")

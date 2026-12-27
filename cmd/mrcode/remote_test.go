@@ -1200,14 +1200,32 @@ func TestRemoteControlOffAndUnlink(t *testing.T) {
 	if len(unl) != 1 {
 		t.Fatalf("unlink lines = %v", unl)
 	}
-	b, ok = findBlock(h.m, "Nod")
-	if !ok || b.body != "The phone is unlinked. Type /remote-control to pair again." {
+	// It is said when it is done, and when it could not be.
+	h.m.Update(remoteUnlinkedMsg{failed: "disk full"})
+	if b, ok = findBlock(h.m, "Nod"); !ok || b.body != "The phone is still linked: disk full" {
+		t.Fatalf("unlink failed = %+v ok=%v", b, ok)
+	}
+	h.m.Update(remoteUnlinkedMsg{})
+	if b, ok = findBlock(h.m, "Nod"); !ok || b.body != "The phone is unlinked. Type /remote-control to pair again." {
 		t.Fatalf("unlink notice = %+v ok=%v", b, ok)
 	}
-	// The daemon answers unlinked: the bridge drops its socket cleanly.
-	h.m.Update(remoteUnlinkedMsg{})
 	if h.remote.connected() {
 		t.Fatal("unlinked left the socket open")
+	}
+}
+
+// Turned off while it was still starting, it stays off.
+func TestOffWhileStartingStaysOff(t *testing.T) {
+	h := connectRemote(t, linkFor(t, testLinkReply))
+	h.m.handleRemote("/remote-control off")
+	start := h.m.handleRemote("/remote-control")
+	h.m.handleRemote("/remote-control off")
+	if _, next := h.m.Update(start()); next != nil || h.remote.connected() || h.remote.wanted {
+		t.Fatal("the phone was connected after off")
+	}
+	// Words that begin like a key's name reach the phone.
+	if got := phoneWords("Tables made · Esc cancels · Entering text"); got != "Tables made · Entering text" {
+		t.Errorf("status on the phone: %q", got)
 	}
 }
 
@@ -1234,7 +1252,7 @@ func TestRemoteControlCompanionFailedIsOneLine(t *testing.T) {
 		t.Fatalf("blocks grew by %d, want exactly one notice", len(m.blocks)-before)
 	}
 	b := lastBlock(m)
-	if b.body != "Nod is off (nod is not installed). Mr. Code works as normal." {
+	if b.body != "Nod is off (the program NOD_BIN names is not there). Mr. Code works as normal." {
 		t.Fatalf("failure line = %q", b.body)
 	}
 	if m.remote.connected() {

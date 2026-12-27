@@ -86,7 +86,6 @@
     answeredPhone: 'You answered from your phone: ',
     answeredTerminal: 'Answered at the terminal',
     alreadyAnswered: 'This was already answered.',
-    oldRequest: 'This request is old — answer it in your terminal.',
     couldntSend: "Couldn't send your answer. It is still waiting — check your terminal.",
     sending: 'Sending…',
     terminalNote: 'You can also answer in your terminal.',
@@ -107,6 +106,8 @@
     micFailed: 'The mic could not start here. The mic on your keyboard works in this box too.',
     listening: 'Listening… tap the mic to stop',
     pictureTooBig: 'That picture is too big to send.',
+    pictureUnread: 'That file could not be read as a picture.',
+    pictureLost: 'The earlier picture was not sent. Attach it again to send it.',
     show: 'Show',
     defaultWord: 'default',
     summaryWarning: ' Warning: this step cannot be undone.',
@@ -146,10 +147,8 @@
     askKey: null,
     askContent: null,         // fingerprint of the card's content (rebuild when it changes)
     askSend: false,
-    askSeenAt: {},            // ask key -> first seen ms (for the 10 min expiry)
-    askExpiryTimer: null,
     askNoticeTimer: null,
-    askGoneReason: null,      // 'answered' | 'already' | 'expired' | null
+    askGoneReason: null,      // 'answered' | 'already' | null
     askDismissed: {},         // S5 OK: dismissed locally
     askCollapsed: {},         // cards the owner folded away to read the chat
     openTools: {},            // tool rows opened to show their output
@@ -260,6 +259,8 @@
     fetchJSON('POST', '/api/message', { session: currentSession(), text: text }, 12000).then(function (res) {
       btn.disabled = false;
       if (res.status === 401) { state.everPaired = true; goPair(true); }
+      else if (res.status !== 200) note('not-sent', COPY.notSent);
+      else forgetNote('not-sent');
     });
   }
   planReview.addEventListener('click', function () { sendCommand(planReview, '/plan review'); });
@@ -823,20 +824,35 @@
     return u;
   }
 
+  // sameWords: the block a message of this phone became. A picture is named
+  // before the words that came with it.
+  function sameWords(pend, body) {
+    body = String(body || '').trim();
+    return body === pend.text || !!pend.picture && body.slice(-pend.text.length) === pend.text;
+  }
+
+  function saidBefore(pend) {
+    var blocks = (state.snapshot && state.snapshot.blocks) || [];
+    return blocks.filter(function (b) { return b.kind === 'user' && sameWords(pend, b.body); }).length;
+  }
+
   function renderTranscript(snap) {
     var blocks = (snap && snap.blocks) || [];
     var nearBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
     var firstRender = transcriptItems.getAttribute('data-rendered') !== '1';
 
     var frag = document.createDocumentFragment();
-    var renderedPending = {};
+    var renderedPending = {}, met = {};
 
     for (var i = 0; i < blocks.length; i++) {
       var b = blocks[i] || {};
       if (b.kind === 'user') {
         var matched = -1;
         for (var p = 0; p < state.pending.length; p++) {
-          if (!renderedPending[p] && (state.pending[p].text === b.body || state.pending[p].text === String(b.body || '').trim())) {
+          if (!renderedPending[p] && sameWords(state.pending[p], b.body)) {
+            // The same words sent earlier are that message, not this one.
+            met[p] = (met[p] || 0) + 1;
+            if (met[p] <= state.pending[p].before) continue;
             matched = p;
             break;
           }
@@ -987,9 +1003,7 @@
       pictureChip.querySelector('[data-picture-name]').textContent = p.name;
       pictureChip.hidden = false;
       refreshSessionUI();
-    }, function () {
-      showSheetNotice(COPY.pictureTooBig);
-    });
+    }, function (why) { note('picture', why); });
   });
   pictureChip.querySelector('[data-picture-clear]').addEventListener('click', function () {
     picture = null;
@@ -1009,11 +1023,11 @@
         canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
         URL.revokeObjectURL(url);
         var data = canvas.toDataURL('image/jpeg', 0.85).split(',')[1] || '';
-        if (!data || data.length > 3 * 1024 * 1024) { reject(); return; }
+        if (!data || data.length > 3 * 1024 * 1024) { reject(COPY.pictureTooBig); return; }
         var name = (file.name || 'photo').replace(/\.[^.]*$/, '') + '.jpg';
         resolve({ data: data, name: name });
       };
-      img.onerror = function () { URL.revokeObjectURL(url); reject(); };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(COPY.pictureUnread); };
       img.src = url;
     });
   }
@@ -1100,8 +1114,15 @@
     }
   }
 
-  function forgetNotSent() {
-    state.localNotes = state.localNotes.filter(function (n) { return n.key !== 'not-sent'; });
+  function forgetNote(key) {
+    state.localNotes = state.localNotes.filter(function (n) { return n.key !== key; });
+  }
+
+  // note says one line at the end of the chat, in place of the last of its kind.
+  function note(key, text) {
+    forgetNote(key);
+    state.localNotes.push({ key: key, text: text });
+    if (state.screen === 'session') { refreshSessionUI(); scrollToBottom(); }
   }
 
   function sendMessage() {
@@ -1112,7 +1133,8 @@
     picture = null;
     pictureChip.hidden = true;
     commandList.hidden = true;
-    var pend = { id: state.nextPendingId++, text: text || ('[' + pic.name + ']'), accepted: false };
+    var pend = { id: state.nextPendingId++, text: text || ('[' + pic.name + ']'), picture: !!pic, accepted: false };
+    pend.before = saidBefore(pend);
     state.pending.push(pend);
     composerInput.value = '';
     autoGrow();
@@ -1123,7 +1145,8 @@
     fetchJSON('POST', '/api/message', body, pic ? 60000 : 12000).then(function (res) {
       if (res.status === 200 && res.data && res.data.ok) {
         pend.accepted = true;
-        forgetNotSent();
+        forgetNote('not-sent');
+        forgetNote('picture');
         // The server carries it from here; the next snapshot shows its block.
         window.setTimeout(function () {
           var idx = state.pending.indexOf(pend);
@@ -1131,7 +1154,7 @@
             state.pending.splice(idx, 1);
             if (state.screen === 'session') { refreshSessionUI(); scrollToBottom(); }
           }
-        }, 1500);
+        }, text.charAt(0) === '/' ? 1500 : 10000); // a command has no block of its own
         if (state.screen === 'session') renderTranscript(state.snapshot);
         return;
       }
@@ -1140,15 +1163,14 @@
       if (at >= 0) state.pending.splice(at, 1);
       if (text) composerInput.value = text + (composerInput.value ? '\n' + composerInput.value : '');
       if (pic && !picture) { picture = pic; pictureChip.hidden = false; }
+      else if (pic) note('picture', COPY.pictureLost);
       autoGrow();
       if (res.status === 401) {
         state.everPaired = true;
         goPair(true);
         return;
       }
-      forgetNotSent();
-      state.localNotes.push({ key: 'not-sent', text: COPY.messageBack });
-      if (state.screen === 'session') { refreshSessionUI(); scrollToBottom(); }
+      note('not-sent', COPY.messageBack);
     });
   }
 
@@ -1195,7 +1217,6 @@
   }
 
   function closeSheet() {
-    if (state.askExpiryTimer) { clearTimeout(state.askExpiryTimer); state.askExpiryTimer = null; }
     state.ask = null;
     state.askMode = null;
     state.askKey = null;
@@ -1205,18 +1226,6 @@
       sheetHost.hidden = true;
       sheetHost.innerHTML = '';
     }
-  }
-
-  function askAgeMs(ask) {
-    var key = askKeyOf(ask);
-    if (state.askSeenAt[key] === undefined) state.askSeenAt[key] = Date.now();
-    return Date.now() - state.askSeenAt[key];
-  }
-
-  function askExpired(ask) {
-    if (!ask || ask.lasting) return false;
-    if (ask.expired === true) return true;
-    return askAgeMs(ask) >= 10 * 60 * 1000;
   }
 
   function setSheetStatus(text, cls) {
@@ -1275,19 +1284,10 @@
           closeSheet(); // the terminal closed it, or the answer moved on
         } else if (state.askMode === 'secret') {
           closeSheet(); // terminal answered a secret: close quietly
-        } else if (state.askGoneReason === 'already' || state.askGoneReason === 'expired') {
+        } else if (state.askGoneReason === 'already') {
           closeSheet();
         } else if (state.askGoneReason === 'answered') {
           closeSheet();
-        } else if (state.askKey && Date.now() - (state.askSeenAt[state.askKey] || 0) >= 540000) {
-          // Ten minutes are up: the daemon dropped the request (fail closed).
-          // Nothing can be answered now; say so and close.
-          var oldKey = state.askKey;
-          state.askSeenAt[oldKey] = 0;
-          closeSheet();
-          clearSheetNotice();
-          transcriptItems.appendChild(makeEl('div', 'line', COPY.oldRequest));
-          scrollToBottom();
         } else {
           // Answered at the terminal: show it for one second, then close.
           closeSheet();
@@ -1328,40 +1328,11 @@
     state.askContent = askContentOf(ask);
     state.askSend = false;
     state.askGoneReason = null;
-    if (state.askExpiryTimer) { clearTimeout(state.askExpiryTimer); state.askExpiryTimer = null; }
 
     if (mode === 'approve') buildApproveSheet(ask);
     else if (mode === 'question') buildQuestionSheet(ask);
     else if (mode === 'screen') { buildScreenSheet(ask); return; }
     else buildSecretSheet(ask);
-
-    // Re-check expiry when the 10 minutes are up.
-    var left = 10 * 60 * 1000 - askAgeMs(ask);
-    if (left > 0) {
-      state.askExpiryTimer = setTimeout(function () {
-        state.askExpiryTimer = null;
-        if (state.ask && state.askKey === key) markExpired(ask);
-      }, left + 50);
-    }
-  }
-
-  function markExpired(ask) {
-    var el = sheetHost.querySelector('[data-status]');
-    if (el) {
-      el.textContent = COPY.oldRequest;
-      el.className = 'sheet__status sheet__status--red';
-      el.hidden = false;
-    }
-    // The same words above the controls, so a tap finds out before trying.
-    var note = sheetHost.querySelector('[data-expired-note]');
-    if (note) {
-      note.textContent = COPY.oldRequest;
-      note.hidden = false;
-    }
-    var btns = sheetHost.querySelectorAll('.opt-btn, [data-send-answer]');
-    btns.forEach(function (b) { b.disabled = true; });
-    var input = sheetHost.querySelector('[data-answer-input]');
-    if (input) input.disabled = true;
   }
 
   // optionButton builds one option button: the label span, and for the
@@ -1540,8 +1511,7 @@
     sheetHost.appendChild(node);
     wireToggle(ask);
 
-    if (askExpired(ask)) markExpired(ask);
-    else updateApproveLock(ask);
+    updateApproveLock(ask);
   }
 
   // wireToggle lets the owner fold a card down to its head line to read the
@@ -1570,14 +1540,12 @@
   }
 
   function updateApproveLock(ask) {
-    var locked = state.askSend || askExpired(ask);
+    var locked = state.askSend;
     sheetHost.querySelectorAll('.opt-btn').forEach(function (b) { b.disabled = locked; });
-    if (askExpired(ask)) markExpired(ask);
   }
 
   function sendApprove(ask, value, label, btn) {
     if (state.askSend) return;
-    if (askExpired(ask)) { markExpired(ask); return; }
     state.askSend = true;
     sheetHost.querySelectorAll('.opt-btn').forEach(function (b) { b.disabled = true; });
     var lbl = btn.querySelector('.opt-btn__label');
@@ -1663,22 +1631,19 @@
     sheetHost.querySelector('[data-terminal]').textContent = COPY.terminalNote;
     wireToggle(ask);
 
-    if (askExpired(ask)) markExpired(ask);
   }
 
   function lockQuestion(ask) {
-    var locked = state.askSend || askExpired(ask);
+    var locked = state.askSend;
     sheetHost.querySelectorAll('.opt-btn').forEach(function (b) { b.disabled = locked; });
     var input = sheetHost.querySelector('[data-answer-input]');
     if (input) input.disabled = locked;
     var sendBtn = sheetHost.querySelector('[data-send-answer]');
     if (sendBtn) sendBtn.disabled = locked;
-    if (askExpired(ask)) markExpired(ask);
   }
 
   function sendQuestion(ask, value) {
     if (state.askSend) return;
-    if (askExpired(ask)) { markExpired(ask); return; }
     value = String(value || '').trim();
     if (!value) {
       setSheetStatus(COPY.orType, '');
@@ -1893,7 +1858,7 @@
       var submit = function () {
         var v = field.value;
         if (ask.field.secret) field.value = '';
-        sendScreen(ask, 'text:' + v);
+        sendScreen(ask, 'text:' + v, undefined, function () { if (ask.field.secret && !field.value) field.value = v; });
       };
       go.addEventListener('click', submit);
       field.addEventListener('keydown', function (e) {
@@ -1906,7 +1871,7 @@
         var timer = null;
         field.addEventListener('input', function () {
           if (timer) clearTimeout(timer);
-          timer = setTimeout(function () { sendScreen(ask, 'text:' + field.value); }, 350);
+          timer = setTimeout(function () { sendLive(ask, 'text:' + field.value); }, 350);
         });
       }
       box.appendChild(field);
@@ -1981,12 +1946,37 @@
     }
   }
 
-  function sendScreen(ask, value, words) {
+  // One tap at a time: a second one while the first is on its way is the same tap.
+  function sendScreen(ask, value, words, failed) {
+    if (state.screenBusy) return;
+    state.screenBusy = true;
+    postScreen(ask, value, words, function (ok) {
+      state.screenBusy = false;
+      if (!ok && failed) failed();
+    });
+  }
+
+  // What is typed goes one after the other, the newest last.
+  function sendLive(ask, value) {
+    if (state.liveBusy) { state.liveNext = [ask, value]; return; }
+    state.liveBusy = true;
+    postScreen(ask, value, undefined, function () {
+      var next = state.liveNext;
+      state.liveBusy = false;
+      state.liveNext = null;
+      if (next) sendLive(next[0], next[1]);
+    });
+  }
+
+  function postScreen(ask, value, words, done) {
     setSheetStatus('', '');
     fetchJSON('POST', '/api/answer', answerBody(ask, value, words), 12000).then(function (res) {
+      done(res.status === 200);
       if (res.status === 200) return;
+      sheetHost.querySelectorAll('.screen__row--sent').forEach(function (b) { b.classList.remove('screen__row--sent'); });
       if (res.status === 401) { state.everPaired = true; goPair(true); return; }
-      setSheetStatus(res.status === 0 ? COPY.notSent : COPY.closedThere, 'sheet__status--err');
+      var gone = res.data && res.data.error === 'already_answered';
+      setSheetStatus(gone ? COPY.closedThere : COPY.notSent, 'sheet__status--red');
     });
   }
 
@@ -2026,14 +2016,12 @@
     });
     wireToggle(ask);
 
-    if (askExpired(ask)) markExpired(ask);
   }
 
-  // sendSecret hands the key to the Mr. Code window and forgets it here: the
-  // field is cleared at once and only "key given" is noted on the phone.
+  // sendSecret hands the key to the Mr. Code window and forgets it here: once
+  // it is taken, only "key given" is noted on the phone.
   function sendSecret(ask, input) {
     if (state.askSend) return;
-    if (askExpired(ask)) { markExpired(ask); return; }
     var value = String(input.value || '').trim();
     if (!value) { setSheetStatus(COPY.pasteKey, ''); return; }
     input.value = '';
@@ -2041,8 +2029,8 @@
     lockQuestion(ask);
     setSheetStatus(COPY.sending, '');
     fetchJSON('POST', '/api/answer', { session: currentSession(), id: ask.id, value: value }, 12000).then(function (res) {
-      value = '';
       if (res.status === 200 && res.data && res.data.ok) {
+        value = '';
         state.askGoneReason = 'answered';
         showAnsweredHere(ask, (ask.secret ? ask.secret + ' ' : '') + COPY.keyGiven);
         return;
@@ -2056,6 +2044,7 @@
         setSheetStatus(COPY.alreadyAnswered, 'sheet__status--red');
         return;
       }
+      input.value = value; // to send again
       setSheetStatus(COPY.couldntSend, 'sheet__status--red');
       lockQuestion(ask);
     });
@@ -2231,7 +2220,7 @@
         var pend = state.pending[p];
         for (var i = snap.blocks.length - 1; i >= 0; i--) {
           var b = snap.blocks[i];
-          if (b.kind === 'user' && (b.body === pend.text || String(b.body || '').trim() === pend.text)) {
+          if (b.kind === 'user' && sameWords(pend, b.body) && saidBefore(pend) > pend.before) {
             pend.accepted = true;
             break;
           }
