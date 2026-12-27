@@ -189,6 +189,10 @@ func TestANewChatIsToldItsServersOnce(t *testing.T) {
 	if m.sessionPath == "" || m.serversSaidIn != m.sessionPath {
 		t.Fatalf("the note would be given again: %q %q", m.sessionPath, m.serversSaidIn)
 	}
+	m.mcpFailed = map[string]string{"notes": "gone"}
+	if first, second := m.serversNote(false, true), m.serversNote(false, true); first == "" || second != "" {
+		t.Fatalf("news is said once: %q then %q", first, second)
+	}
 }
 
 // /context says what each part of every request takes: Mr. Code's tools, each

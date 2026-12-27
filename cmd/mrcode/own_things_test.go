@@ -188,7 +188,7 @@ func TestAnotherAgentsSkillWorks(t *testing.T) {
 		t.Fatal(got)
 	}
 	if runtime.GOOS == "windows" {
-		return
+		t.Skip("its script is a shell script")
 	}
 	command := regexp.MustCompile("`(sh [^`]+)`").FindStringSubmatch(text)
 	if command == nil {
@@ -220,6 +220,9 @@ func TestTheNamesInASkillAreRealTools(t *testing.T) {
 				source += string(data)
 			}
 		}
+	}
+	if len(otherNames) == 0 {
+		t.Fatal("no names to turn")
 	}
 	for _, n := range otherNames {
 		for _, name := range regexp.MustCompile(`\b[a-z]+_[a-z_]+\b`).FindAllString(n.mine, -1) {

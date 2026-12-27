@@ -225,6 +225,7 @@ func TestConnectChecksProviderAndKeepsLastWorkingConnection(t *testing.T) {
 	m := testModel()
 	m.agent = &agent.Agent{}
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	var working any
 	for _, key := range []string{"fixture-key", "bad-key"} {
 		m.input.SetValue("/connect")
 		m.Update(enter)
@@ -257,6 +258,12 @@ func TestConnectChecksProviderAndKeepsLastWorkingConnection(t *testing.T) {
 		if !received || m.client == nil || m.agent.Provider != m.provider() ||
 			m.modelName != "working-model" || len(m.models) != 1 || !strings.Contains(m.View(), "Connected") {
 			t.Fatalf("working provider missing: %s", m.View())
+		}
+		if key == "fixture-key" {
+			working = m.client
+		}
+		if m.client != working || m.apiKey != "fixture-key" {
+			t.Fatal("a rejected key replaced the working connection")
 		}
 	}
 	if !strings.Contains(m.transcript, "Authentication failed") || strings.Contains(m.transcript, "bad-key") {

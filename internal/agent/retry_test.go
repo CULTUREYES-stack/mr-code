@@ -245,7 +245,7 @@ func (p *pingingStream) Next(ctx context.Context) (provider.Event, error) {
 	if p.pings == 4 {
 		return provider.Event{}, io.EOF
 	}
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
 	p.pings++
 	provider.Heard(ctx)()
 	if p.pings == 4 {
@@ -264,7 +264,7 @@ func (p *pingingProvider) Stream(context.Context, provider.Request) (provider.St
 
 func TestASilentReplyIsAskedForAgain(t *testing.T) {
 	defer func(unit time.Duration, minutes int) { silenceUnit, Limits.SilenceMinutes = unit, minutes }(silenceUnit, Limits.SilenceMinutes)
-	silenceUnit, Limits.SilenceMinutes = 50*time.Millisecond, 1
+	silenceUnit, Limits.SilenceMinutes = 400*time.Millisecond, 1
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	for _, before := range []bool{true, false} {
@@ -275,7 +275,7 @@ func TestASilentReplyIsAskedForAgain(t *testing.T) {
 			t.Fatalf("before=%t: err=%v text=%q calls=%d", before, err, turn.AssistantText, p.calls)
 		}
 	}
-	// Keep-alives every 30ms over 120ms, with a 50ms limit: never cut.
+	// Keep-alives every 150ms over 600ms, with a 400ms limit: never cut.
 	p := &pingingProvider{}
 	turn, err := (&Agent{Provider: p, Model: "m", Tools: &ToolRegistry{}}).RunTurn(ctx, nil, "hello")
 	if err != nil || turn.AssistantText != "thought long" || p.calls != 1 {
@@ -289,8 +289,10 @@ func TestTheOwnerCanRetryNow(t *testing.T) {
 	p := &slowBusyProvider{}
 	a := &Agent{Provider: p, Tools: &ToolRegistry{}, RetryNow: now, OnRetry: func(string, int) { now <- struct{}{} }}
 	began := time.Now()
-	turn, err := a.RunTurn(context.Background(), nil, "hello")
-	if err != nil || turn.AssistantText != "answer" || time.Since(began) > 10*time.Second {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	turn, err := a.RunTurn(ctx, nil, "hello")
+	if err != nil || turn.AssistantText != "answer" {
 		t.Fatalf("the wait was not ended: %v %q %s", err, turn.AssistantText, time.Since(began))
 	}
 }

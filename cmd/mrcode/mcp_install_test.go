@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -291,6 +293,13 @@ func TestATurnedOffToolStaysOff(t *testing.T) {
 	if !m.mcpDisabled[full] || !loadDisabledTools()[full] {
 		t.Fatalf("off was not kept: %v", m.mcpDisabled)
 	}
+	next := installModel(t) // the next start
+	next.mcpDisabled, next.mcpLabels = loadDisabledTools(), m.mcpLabels
+	next.mcpClients["aws-mcp"] = mcpConnection{tools: []agent.Tool{agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: full}}, agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "mcp_aws-mcp_other"}}}}
+	next.shareConnected()
+	if has := next.connectedTools(); len(has) != 1 || has[0].Spec().Name == full {
+		t.Fatalf("after a restart the models have %d tools", len(has))
+	}
 	m.mcpToggle([]string{"enable", "aws-mcp", "call_aws"}, true)
 	if loadDisabledTools()[full] {
 		t.Fatal("on again was not kept")
@@ -477,12 +486,9 @@ func TestARemovedServerStartsNowhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.mcpCommand("/mcp remove notes")
-	if b.reconnectMCP() != nil {
-		for _, block := range b.blocks {
-			if strings.Contains(block.body, "notes") {
-				t.Fatalf("a removed server started in another project: %s", blockText(*b))
-			}
-		}
+	runAll(b, b.reconnectMCP())
+	if _, tried := b.mcpFailed["notes"]; tried || strings.Contains(blockText(*b), "notes") {
+		t.Fatalf("a removed server started in another project: %s", blockText(*b))
 	}
 	if _, err := os.Stat(filepath.Join(b.stateDir, "mcps", "local.json")); err != nil {
 		t.Fatal("a project's own server was taken away")

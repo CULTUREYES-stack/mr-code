@@ -50,7 +50,7 @@ func TestMain(m *testing.M) {
 	// A test MCP server started by a test is this program again; it runs in
 	// the home its parent made and is stopped from outside, so it makes none.
 	if os.Getenv("MR_CODE_TEST_STDIO") != "" {
-		os.Exit(m.Run())
+		stdioFixture()
 	}
 	// Go keeps its module and build caches under HOME, and makes modules
 	// read-only. A test that runs go would fill the temporary home with

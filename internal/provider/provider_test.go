@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -98,5 +100,23 @@ func TestRequestAndEventFieldsRoundTrip(t *testing.T) {
 	evt := Event{TextDelta: "delta", FinishReason: "tool_calls"}
 	if evt.TextDelta != "delta" || evt.FinishReason != "tool_calls" {
 		t.Fatal("event fields not preserved")
+	}
+}
+
+// A picture is told by what it holds, never by its name.
+func TestImageDataReadsWhatTheFileIs(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{"a.txt": "\x89PNG\r\n\x1a\nrest", "b.png": "words"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if media, data, err := ImageData(filepath.Join(dir, "a.txt")); err != nil || media != "image/png" || data == "" {
+		t.Errorf("a picture: %s %v", media, err)
+	}
+	for _, name := range []string{"b.png", "none.png"} {
+		if _, _, err := ImageData(filepath.Join(dir, name)); err == nil {
+			t.Errorf("%s was read as a picture", name)
+		}
 	}
 }

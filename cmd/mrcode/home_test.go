@@ -155,7 +155,9 @@ func TestOtherAgentsSkillsComeInWhenPicked(t *testing.T) {
 	if err := m.bringSkill(others[0]); err != nil {
 		t.Fatal(err)
 	}
-	if !has("their-skill") || len(m.otherAgentsSkills()) != 0 {
+	paths, done, _ := m.findSkills()
+	defer done()
+	if paths["their-skill"].source != "device" || len(m.otherAgentsSkills()) != 0 {
 		t.Fatal("the skill was not brought in")
 	}
 	if _, err := os.Stat(filepath.Join(home, ".mrcode", "skills", "their-skill", "SKILL.md")); err != nil {

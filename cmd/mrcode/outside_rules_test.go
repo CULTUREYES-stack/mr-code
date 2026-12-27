@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -142,7 +143,7 @@ func TestTheModelKnowsItsOwnProgram(t *testing.T) {
 	}
 	guide += strings.ToLower(string(work))
 	for _, c := range slashCommands {
-		if !strings.Contains(guide, "/"+c.Name) {
+		if !regexp.MustCompile(`/` + regexp.QuoteMeta(c.Name) + `($|[^a-z-])`).MatchString(guide) {
 			t.Errorf("the guide lacks /%s", c.Name)
 		}
 	}

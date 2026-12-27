@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestSearchConversationFindsOlderPlanAndOwnerDecisions(t *testing.T) {
@@ -77,8 +79,13 @@ func TestRunTurnActuallyUsesSavedConversationSearch(t *testing.T) {
 	m.reviewTools = registry
 	m.agent = &agent.Agent{Provider: &conversationHistoryProvider{t: t}, Tools: registry}
 	m.runTurn("what did we agree?", "discuss")()
-	for {
-		message := <-m.streamQueue
+	for late := time.After(30 * time.Second); ; {
+		var message tea.Msg
+		select {
+		case message = <-m.streamQueue:
+		case <-late:
+			t.Fatal("the turn never ended")
+		}
 		if done, ok := message.(turnDoneMsg); ok {
 			if done.err != nil || !strings.Contains(done.turn.AssistantText, "blueprint") {
 				t.Fatalf("conversation lookup did not complete: %+v", done)

@@ -30,6 +30,10 @@ func modelAtFirst(t *testing.T) (*model, *string) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		if list == "refused" {
+			http.Error(w, "refused", http.StatusUnauthorized)
+			return
+		}
 		_, _ = io.WriteString(w, list)
 	}))
 	t.Cleanup(server.Close)
@@ -75,6 +79,7 @@ func answer(m *model, cmd tea.Cmd) {
 			answer(m, next)
 		}
 	case <-time.After(3 * time.Second):
+		panic("a command of the test did not end in 3 seconds")
 	}
 }
 
@@ -213,10 +218,12 @@ func TestAProviderWithoutModelsAsksForTheName(t *testing.T) {
 		}
 	}
 	m, list := modelAtFirst(t)
-	*list = "not a list"
-	choose(t, m, "groq")
-	if m.modelName != "old/main" || savedMain(t, m).Model != "old/main" {
-		t.Fatalf("a refusal changed Main to %q", m.modelName)
+	for _, answer := range []string{"not a list", "refused"} {
+		*list = answer
+		choose(t, m, "groq")
+		if m.modelName != "old/main" || savedMain(t, m).Model != "old/main" {
+			t.Fatalf("%s changed Main to %q", answer, m.modelName)
+		}
 	}
 }
 
@@ -256,6 +263,10 @@ func TestAMessageGoesDuringTheStartCheck(t *testing.T) {
 	if m.noModel() {
 		t.Fatal("a check of the provider in use closed sending")
 	}
+	if _, goes := m.submitLine("sent now"); goes == nil || m.unsent != "" || strings.Contains(m.transcript, "No model connected") {
+		t.Fatalf("the message did not go: kept %q", m.unsent)
+	}
+	m, _ = modelAtFirst(t)
 	m.checkConnection(openai.Config{BaseURL: "https://other.test/v1"}, true)
 	m.submitLine("hello")
 	if m.input.Value() != "hello" || !strings.Contains(m.status, "Connecting") {

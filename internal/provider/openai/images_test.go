@@ -3,6 +3,7 @@ package openai
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -34,7 +35,7 @@ func TestImageParts(t *testing.T) {
 		c := &Client{cfg: Config{Protocol: protocol}}
 		body, _, _ := c.nativePayload("m", req)
 		data, _ := json.Marshal(body)
-		if !strings.Contains(string(data), want) || !strings.Contains(string(data), "what is this?") || !strings.Contains(string(data), "The picture nope.png was here") {
+		if !strings.Contains(string(data), want) || !strings.Contains(string(data), base64.StdEncoding.EncodeToString(out.Bytes())) || !strings.Contains(string(data), "what is this?") || !strings.Contains(string(data), "The picture nope.png was here") {
 			t.Errorf("%s: %s", protocol, data)
 		}
 	}
@@ -68,7 +69,7 @@ func TestImageChatCompletions(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(body)
-	if !strings.Contains(string(data), `"type":"image_url"`) || !strings.Contains(string(data), "data:image/png;base64,") || !strings.Contains(string(data), "The picture nope.png was here") {
+	if !strings.Contains(string(data), "what is this?") || !strings.Contains(string(data), `"type":"image_url"`) || !strings.Contains(string(data), "data:image/png;base64,") || !strings.Contains(string(data), "The picture nope.png was here") {
 		t.Fatalf("request %s", data)
 	}
 }
@@ -147,7 +148,7 @@ func TestARepeatedTotalIsCountedOnce(t *testing.T) {
 				}
 			}
 			stream.Close()
-			if len(heard) != 1 || heard[0] != test.want || passed > 1 || !strings.HasPrefix("aaa", text) || text == "" {
+			if len(heard) != 1 || heard[0] != test.want || passed > 1 || test.name == "whole" && passed != 1 || !strings.HasPrefix("aaa", text) || text == "" {
 				t.Fatalf("heard %q, passed on %d, text %q", heard, passed, text)
 			}
 			if test.fails != "" && (err == nil || !strings.Contains(err.Error(), test.fails)) {

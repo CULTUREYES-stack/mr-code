@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -178,6 +179,20 @@ func TestConnectLetsTheOwnerReplaceAKeptKey(t *testing.T) {
 	m.handleConnect([]string{"/connect", "openrouter"})
 	if m.connectionStep != 3 || m.connectionDraft.Model != "some/model" || strings.Contains(m.View(), "fixture-old") {
 		t.Fatalf("the key field did not open: step=%d %+v", m.connectionStep, m.connectionDraft.Model)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture-new" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":"some/model"}]}`)
+	}))
+	defer server.Close()
+	m.agent, m.connectionDraft.BaseURL = &agent.Agent{}, server.URL
+	m.connectionInput.SetValue("fixture-new")
+	press(&m, tea.KeyEnter)
+	if m.apiKey != "fixture-new" {
+		t.Fatal("the new key is not in use")
 	}
 }
 

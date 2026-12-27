@@ -46,7 +46,10 @@ func TestAModelLostInItsThinkingIsAskedAgain(t *testing.T) {
 	for i := range 400 {
 		honest.WriteString("\tcase " + strings.Repeat("x", i%37) + ": return value, nil\n\t}\n")
 	}
-	if repeating(honest.String()[:repeatWindow]) {
-		t.Error("ordinary thinking was called a loop")
+	p := &eventProvider{responses: [][]provider.Event{{{ThinkingDelta: honest.String()}, {TextDelta: "Done."}, {FinishReason: "stop"}}}}
+	registry, _ := NewToolRegistry()
+	turn, err := (&Agent{Provider: p, Model: "m", Tools: registry}).RunTurn(context.Background(), nil, "go")
+	if err != nil || turn.AssistantText != "Done." || len(p.requests) != 1 || honest.Len() < repeatWindow {
+		t.Errorf("ordinary thinking was called a loop: %v, %d requests", err, len(p.requests))
 	}
 }

@@ -65,7 +65,9 @@ func roleRequests(t *testing.T, m *model, act string, replies ...provider.Event)
 	return sent
 }
 
-var toolWord = regexp.MustCompile(`\b[a-z]+(?:_[a-z]+)+\b`)
+// toolWord is a tool's name: with an underscore anywhere, a plain word only
+// where it starts a line as a name.
+var toolWord = regexp.MustCompile(`(?m)\b([a-z]+(?:_[a-z]+)+)\b|^- (browser|computer):`)
 
 // Every role is told only of tools it has, and Main's fixed part and its list
 // of tools are the same in talk and in work.
@@ -94,7 +96,8 @@ func TestEachRoleHearsOnlyWhatItHas(t *testing.T) {
 					if message.Role != "system" && !message.Note {
 						continue
 					}
-					for _, word := range toolWord.FindAllString(message.Content, -1) {
+					for _, found := range toolWord.FindAllStringSubmatch(message.Content, -1) {
+						word := found[1] + found[2]
 						if known[word] && !slices.Contains(has, word) {
 							t.Errorf("%s: %s is told of %s and does not have it", name, model, word)
 						}

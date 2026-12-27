@@ -50,7 +50,7 @@ func TestEffortIsSentInEachProvidersOwnWay(t *testing.T) {
 		if stream, err := client.Stream(context.Background(), provider.Request{Effort: tc.rule, Messages: []provider.Message{{Role: "user", Content: "hi"}}}); err == nil {
 			stream.Close()
 		}
-		got := <-body
+		got := within(t, body)
 		server.Close()
 		for _, name := range []string{"reasoning_effort", "reasoning", "output_config", "outputConfig"} {
 			if _, sent := got[name]; sent != (name == tc.field) {
@@ -121,7 +121,7 @@ func TestTheCompanyChoiceIsSentToOpenRouterOnly(t *testing.T) {
 		if stream, err := client.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: "user", Content: "hi"}}}); err == nil {
 			stream.Close()
 		}
-		got := <-body
+		got := within(t, body)
 		server.Close()
 		if fmt.Sprint(got["provider"]) != tc.want {
 			t.Fatalf("%+v: sent %v", tc, got["provider"])

@@ -132,11 +132,16 @@ func TestAnExportedChatComesIn(t *testing.T) {
 	m := testModel()
 	m.root, m.stateDir = t.TempDir(), t.TempDir()
 	dir := filepath.Join(m.root, "hermes-chats")
-	os.MkdirAll(dir, 0o700)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	key := "nvapi-" + strings.Repeat("b2", 12)
 	long := strings.Repeat("a line of the chat\n", 4000)
-	os.WriteFile(filepath.Join(dir, "one.md"), []byte("# Plan talk\nUse my key "+key+"\n"+long+"the last line"), 0o600)
-	os.WriteFile(filepath.Join(dir, "skip.png"), []byte("x"), 0o600)
+	for name, text := range map[string]string{"one.md": "# Plan talk\nUse my key " + key + "\n" + long + "the last line", "skip.png": "x"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	said := m.importExported("hermes-chats")
 	if !strings.Contains(said, "Imported 1 exported chat") || !strings.Contains(said, "one.md") {
 		t.Fatalf("said: %s", said)
@@ -167,7 +172,7 @@ func TestImportSaysWhatItFoundAboutChats(t *testing.T) {
 	m := testModel()
 	m.root, m.stateDir = t.TempDir(), t.TempDir()
 	m.width, m.height = 120, 40
-	t.Setenv("HOME", t.TempDir())
+	useHome(t.Setenv, t.TempDir())
 	m.handleHandoffImport("import", "/import")
 	shown := ansi.Strip(m.transcript)
 	for _, want := range []string{"Chats from other agents", "/import chats <file>", "/import <file> opens"} {

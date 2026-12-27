@@ -1,8 +1,18 @@
 package openai
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
 func TestBusyRefusalsAndOutputLimits(t *testing.T) {
@@ -27,5 +37,98 @@ func TestBusyRefusalsAndOutputLimits(t *testing.T) {
 	c.setOutputCap("m", 8192)
 	if c.outputCap("m") != 8192 || c.outputCap("other") != DefaultOutputCap {
 		t.Fatal("caps are per model")
+	}
+}
+
+// What a provider says about waiting is read in each form it is written in,
+// never past a day; no money left is not a wait.
+func TestTheWaitAProviderNames(t *testing.T) {
+	near := func(got, want time.Duration) bool { return got > want-5*time.Second && got <= want+time.Second }
+	if got := retryAfter(time.Now().Add(time.Minute).UTC().Format(http.TimeFormat)); !near(got, time.Minute) {
+		t.Errorf("a date: %s", got)
+	}
+	reset := func(value string) time.Duration {
+		return (&Client{}).refusal("", func(name string) string {
+			return map[string]string{"X-RateLimit-Reset": value, "X-RateLimit-Remaining": "0"}[name]
+		}, errors.New("x")).Wait
+	}
+	soon := time.Now().Add(time.Minute)
+	for value, want := range map[string]time.Duration{"60": time.Minute, fmt.Sprint(soon.Unix()): time.Minute, fmt.Sprint(soon.UnixMilli()): time.Minute, "999999": 24 * time.Hour} {
+		if got := reset(value); !near(got, want) {
+			t.Errorf("reset %s: %s", value, got)
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "enforced_spend_limit_reached", http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	client, err := New(Config{BaseURL: server.URL, APIKey: "test-key", Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: "user", Content: "hi"}}})
+	var busy *provider.Busy
+	if err == nil || errors.As(err, &busy) {
+		t.Errorf("a spend limit was called busy: %v", err)
+	}
+}
+
+// Each provider names a model's room its own way.
+func TestAModelsRoomUnderEachName(t *testing.T) {
+	for field, room := range map[string]func(Model) int{
+		"context_length": func(m Model) int { return m.ContextLength }, "context_window": func(m Model) int { return m.ContextLength },
+		"max_context_length": func(m Model) int { return m.ContextLength }, "max_model_len": func(m Model) int { return m.ContextLength },
+		"max_completion_tokens": func(m Model) int { return m.MaxOutput }, "max_output_tokens": func(m Model) int { return m.MaxOutput },
+	} {
+		var m Model
+		if err := json.Unmarshal([]byte(`{"id":"x","`+field+`":4096}`), &m); err != nil || room(m) != 4096 {
+			t.Errorf("%s: %+v %v", field, m, err)
+		}
+	}
+}
+
+// OpenRouter lists its models to anybody, so its key is checked apart. What
+// only it or OpenAI understands is not sent to another address, and the
+// company that answered is kept.
+func TestWhatEachAddressIsSent(t *testing.T) {
+	refuses := roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 401, Header: http.Header{}, Body: http.NoBody}, nil
+	})
+	c, err := New(Config{BaseURL: openRouter, APIKey: "test-key", Model: "m", Client: &http.Client{Transport: refuses}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Models(context.Background()); err == nil || !strings.Contains(err.Error(), "key check returned HTTP 401") {
+		t.Errorf("a wrong key: %v", err)
+	}
+	var sent string
+	tries := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		sent, tries = string(data), tries+1
+		if r.URL.Path == "/messages" && tries == 2 {
+			http.Error(w, "max_tokens: 64000 > 4096, which is the maximum allowed number of output tokens for m", http.StatusBadRequest)
+			return
+		}
+		fmt.Fprint(w, "data: {\"provider\":\"Some Company\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	ask := func(protocol string) (provider.Event, error) {
+		c, err := New(Config{BaseURL: server.URL, APIKey: "test-key", Model: "m", Protocol: protocol})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, err := c.Stream(context.Background(), provider.Request{SessionID: "chat-1", Messages: []provider.Message{{Role: "user", Content: "hi"}}})
+		if err != nil {
+			return provider.Event{}, err
+		}
+		defer stream.Close()
+		return stream.Next(context.Background())
+	}
+	if event, err := ask(""); err != nil || !strings.Contains(event.ServedBy, "Some Company") || strings.Contains(sent, "chat-1") {
+		t.Errorf("served by %q, sent %s, %v", event.ServedBy, sent, err)
+	}
+	if _, _ = ask(Messages); tries != 3 || !strings.Contains(sent, `"max_tokens":4096`) {
+		t.Errorf("after a refusal for its room, sent %s in %d", sent, tries)
 	}
 }

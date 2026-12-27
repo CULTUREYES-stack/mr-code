@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -71,11 +72,12 @@ func TestBedrockListsWhatCanChat(t *testing.T) {
 				{"modelId":"amazon.nova-pro-v1:0","modelName":"Nova Pro","providerName":"Amazon","inputModalities":["TEXT","IMAGE"],"outputModalities":["TEXT"],"responseStreamingSupported":true,"inferenceTypesSupported":["ON_DEMAND"],"modelLifecycle":{"status":"ACTIVE"}},
 				{"modelId":"anthropic.claude-opus-5-5","modelName":"Claude Opus 5.5","providerName":"Anthropic","inputModalities":["TEXT","IMAGE"],"outputModalities":["TEXT"],"responseStreamingSupported":true,"inferenceTypesSupported":["INFERENCE_PROFILE"],"modelLifecycle":{"status":"ACTIVE"}},
 				{"modelId":"old.model","modelName":"Old","providerName":"Old","inputModalities":["TEXT"],"outputModalities":["TEXT"],"responseStreamingSupported":true,"inferenceTypesSupported":["ON_DEMAND"],"modelLifecycle":{"status":"LEGACY"}},
+				{"modelId":"stability.picture","modelName":"Picture","providerName":"Stability","inputModalities":["TEXT"],"outputModalities":["IMAGE"],"responseStreamingSupported":true,"inferenceTypesSupported":["ON_DEMAND"],"modelLifecycle":{"status":"ACTIVE"}},
 				{"modelId":"cohere.rerank-v3","modelName":"Rerank","providerName":"Cohere","inputModalities":["TEXT"],"outputModalities":["TEXT"],"responseStreamingSupported":false,"inferenceTypesSupported":["ON_DEMAND"],"modelLifecycle":{"status":"ACTIVE"}}]}`)
 		case r.URL.Query().Get("nextToken") == "":
 			return 200, []byte(`{"nextToken":"a+b/c=","inferenceProfileSummaries":[{"inferenceProfileId":"eu.anthropic.claude-opus-5-5","inferenceProfileName":"EU Claude Opus 5.5","status":"ACTIVE","models":[{"modelArn":"arn:aws:bedrock:eu-west-1::foundation-model/anthropic.claude-opus-5-5"}]}]}`)
 		case r.URL.Query().Get("nextToken") == "a+b/c=":
-			return 200, []byte(`{"inferenceProfileSummaries":[{"inferenceProfileId":"global.anthropic.claude-opus-5-5","inferenceProfileName":"Global Claude Opus 5.5","status":"ACTIVE","models":[{"modelArn":"arn:aws:bedrock:::foundation-model/anthropic.claude-opus-5-5"}]},{"inferenceProfileId":"eu.cohere.rerank-v3","inferenceProfileName":"EU Rerank","status":"ACTIVE","models":[{"modelArn":"arn:aws:bedrock:eu-west-1::foundation-model/cohere.rerank-v3"}]}]}`)
+			return 200, []byte(`{"inferenceProfileSummaries":[{"inferenceProfileId":"us.anthropic.claude-opus-5-5","inferenceProfileName":"Resting","status":"INACTIVE","models":[{"modelArn":"arn:aws:bedrock:::foundation-model/anthropic.claude-opus-5-5"}]},{"inferenceProfileId":"global.anthropic.claude-opus-5-5","inferenceProfileName":"Global Claude Opus 5.5","status":"ACTIVE","models":[{"modelArn":"arn:aws:bedrock:::foundation-model/anthropic.claude-opus-5-5"}]},{"inferenceProfileId":"eu.cohere.rerank-v3","inferenceProfileName":"EU Rerank","status":"ACTIVE","models":[{"modelArn":"arn:aws:bedrock:eu-west-1::foundation-model/cohere.rerank-v3"}]}]}`)
 		}
 		t.Errorf("asked %s", r.URL)
 		return 500, nil
@@ -188,6 +190,9 @@ func TestBedrockHoldsAConversation(t *testing.T) {
 		t.Fatalf("usage %+v", usage)
 	}
 	id := callID(long)
+	if len(id) != 40 || id == long || !regexp.MustCompile(`^call_[0-9a-f]+$`).MatchString(id) {
+		t.Fatalf("Bedrock refuses the ID %q", id)
+	}
 	mark := `{"cachePoint":{"type":"default"}}`
 	want := `{"messages":[{"role":"user","content":[{"text":"Go"},{"image":{"format":"png","source":{"bytes":"` + base64.StdEncoding.EncodeToString(png) + `"}}}]},` +
 		`{"role":"assistant","content":[{"toolUse":{"input":{},"name":"run","toolUseId":"` + id + `"}},{"toolUse":{"input":{"a":1},"name":"look","toolUseId":"b"}}]},` +
@@ -196,10 +201,6 @@ func TestBedrockHoldsAConversation(t *testing.T) {
 		`"toolConfig":{"tools":[{"toolSpec":{"inputSchema":{"json":{"type":"object"}},"name":"run"}},{"toolSpec":{"description":"Look","inputSchema":{"json":{"type":"object"}},"name":"look"}}]}}`
 	if sent != want {
 		t.Fatalf("sent\n%s\nwant\n%s", sent, want)
-	}
-	if dir := os.Getenv("BEDROCK_SAMPLE_DIR"); dir != "" { // for a check with AWS's own library
-		_ = os.WriteFile(filepath.Join(dir, "request.json"), []byte(sent), 0o600)
-		_ = os.WriteFile(filepath.Join(dir, "reply.bin"), frames, 0o600)
 	}
 }
 
@@ -267,5 +268,53 @@ func TestOlderBedrockAddressStaysAsItWas(t *testing.T) {
 	c, err := New(Config{BaseURL: "https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1"})
 	if err != nil || c.cfg.Protocol != "" {
 		t.Fatalf("%q %v", c.cfg.Protocol, err)
+	}
+}
+
+// A key that may list the models and not the profiles still gets the models;
+// a place without a list asks for the name.
+func TestBedrockListsWhatItMay(t *testing.T) {
+	models, err := bedrockClient(t, func(r *http.Request, _ string) (int, []byte) {
+		if r.URL.Path == "/foundation-models" {
+			return 200, []byte(`{"modelSummaries":[{"modelId":"amazon.nova-pro-v1:0","modelName":"Nova Pro","providerName":"Amazon","inputModalities":["TEXT"],"outputModalities":["TEXT"],"responseStreamingSupported":true,"inferenceTypesSupported":["ON_DEMAND"],"modelLifecycle":{"status":"ACTIVE"}}]}`)
+		}
+		return 403, []byte(`{"Message":"User x is not authorized to perform: bedrock:ListInferenceProfiles on x"}`)
+	}).Models(context.Background())
+	if err != nil || len(models) != 1 {
+		t.Fatalf("%d models, %v", len(models), err)
+	}
+	if _, err := bedrockClient(t, func(*http.Request, string) (int, []byte) { return 404, nil }).Models(context.Background()); !errors.Is(err, ErrNoList) {
+		t.Fatalf("no list: %v", err)
+	}
+}
+
+// A piece of a reply damaged on the way is never read as words.
+func TestABrokenPieceIsRefused(t *testing.T) {
+	good := awsFrame("event", "messageStop", `{"stopReason":"end_turn"}`)
+	if _, body, err := frame(bytes.NewReader(good)); err != nil || !strings.Contains(string(body), "end_turn") {
+		t.Fatalf("%q %v", body, err)
+	}
+	change := func(at int, to byte) []byte { b := bytes.Clone(good); b[at] ^= to; return b }
+	long := make([]byte, 12)
+	binary.BigEndian.PutUint32(long, 26<<20)
+	binary.BigEndian.PutUint32(long[8:], crc32.ChecksumIEEE(long[:8]))
+	names := bytes.Clone(long)
+	binary.BigEndian.PutUint32(names, 40)
+	binary.BigEndian.PutUint32(names[4:], 39)
+	binary.BigEndian.PutUint32(names[8:], crc32.ChecksumIEEE(names[:8]))
+	for name, c := range map[string]struct {
+		sent []byte
+		want error
+	}{
+		"its size":       {change(3, 1), errBrokenFrame},
+		"its words":      {change(len(good)-8, 1), errBrokenFrame},
+		"a size of 26MB": {long, errBrokenFrame},
+		"names past it":  {names, errBrokenFrame},
+		"cut":            {good[:len(good)-3], io.ErrUnexpectedEOF},
+		"nothing":        {nil, io.EOF},
+	} {
+		if _, _, err := frame(bytes.NewReader(c.sent)); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

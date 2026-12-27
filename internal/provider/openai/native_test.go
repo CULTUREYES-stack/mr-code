@@ -116,7 +116,7 @@ func TestNativeProviderCatalogAndToolContinuation(t *testing.T) {
 				t.Fatal(err)
 			}
 			continuation.Close()
-			first, second := <-reqs, <-reqs
+			first, second := within(t, reqs), within(t, reqs)
 			if !json.Valid([]byte(second)) {
 				t.Fatal(second)
 			}
@@ -208,6 +208,38 @@ func TestAStoppedNativeReplyIsCounted(t *testing.T) {
 		_ = s.Close()
 		if !slices.Equal(heard, []int{70}) {
 			t.Errorf("%s: counted %v", name, heard)
+		}
+	}
+}
+
+// How a reply ended is told the same way whatever the provider calls it, and
+// one cut before its end is not a whole one.
+func TestHowANativeReplyEnded(t *testing.T) {
+	stopped := func(why string) string {
+		return `{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hm"}}|{"type":"message_delta","delta":{"stop_reason":"` + why + `"}}|{"type":"message_stop"}`
+	}
+	short := func(why string) string {
+		return `{"type":"response.incomplete","response":{"incomplete_details":{"reason":"` + why + `"}}}`
+	}
+	for _, c := range []struct{ protocol, sent, want string }{
+		{Messages, stopped("end_turn"), "stop"}, {Messages, stopped("max_tokens"), "length"},
+		{Messages, stopped("model_context_window_exceeded"), "context_limit"}, {Messages, stopped("refusal"), "content_filter"},
+		{Messages, `{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}`, ""},
+		{Responses, `{"type":"response.completed","response":{}}`, "stop"}, {Responses, short("max_output_tokens"), "length"},
+		{Responses, short("content_filter"), "content_filter"}, {Responses, short("context_length_exceeded"), "context_limit"},
+		{Responses, `{"type":"response.output_text.delta","delta":"Hi"}`, ""},
+	} {
+		body := "data: " + strings.ReplaceAll(c.sent, "|", "\n\ndata: ") + "\n\n"
+		s := &sseStream{ctx: context.Background(), cancel: func(error) {}, protocol: c.protocol, body: io.NopCloser(strings.NewReader("")), reader: bufio.NewReader(strings.NewReader(body))}
+		finish, thought := "", ""
+		var err error
+		for err == nil {
+			var event provider.Event
+			event, err = s.Next(context.Background())
+			finish, thought = finish+event.FinishReason, thought+event.ThinkingDelta
+		}
+		if finish != c.want || (c.want == "") != errors.Is(err, io.ErrUnexpectedEOF) || strings.Contains(c.sent, "thinking") != (thought == "hm") {
+			t.Errorf("%s: ended %q, thought %q, %v", c.sent, finish, thought, err)
 		}
 	}
 }

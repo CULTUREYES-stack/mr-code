@@ -43,7 +43,10 @@ func TestSlowModelIsWaitedForAndStillStops(t *testing.T) {
 	if err != nil || event.TextDelta != "ready" {
 		t.Fatalf("a long wait lost the model response: %+v, %v", event, err)
 	}
-	cancel()
+	if client.cfg.Client.Timeout != 0 {
+		t.Fatalf("a reply longer than %s would be cut", client.cfg.Client.Timeout)
+	}
+	time.AfterFunc(100*time.Millisecond, cancel) // while the read waits
 	if _, err := stream.Next(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stop did not interrupt the waiting turn: %v", err)
 	}

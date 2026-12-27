@@ -60,7 +60,7 @@ func connectedModel(t *testing.T, replies ...[]provider.Event) (*model, *offered
 		if err != nil {
 			t.Fatal(err)
 		}
-		result := m.connectMCP("helper", mcpProfile{Command: []string{executable, "-test.run=^TestMCPStdioServer$"}})
+		result := m.connectMCP("helper", mcpProfile{Command: []string{executable, "stdio"}})
 		if result.err != nil {
 			t.Fatal(result.err)
 		}

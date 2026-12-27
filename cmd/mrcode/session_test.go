@@ -287,7 +287,7 @@ func TestReviewModelUsesTheSameBlueprintAndReadOnlyTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.reviewTools, err = agent.NewToolRegistry()
+	m.reviewTools, err = agent.NewToolRegistry(agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "read_file"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestReviewModelUsesTheSameBlueprintAndReadOnlyTools(t *testing.T) {
 		}
 	}
 	build, review := <-requests, <-requests
-	if build.Model != m.modelName || review.Model != "reviewer" || len(build.Tools) == 0 || len(review.Tools) != 0 ||
+	if build.Model != m.modelName || review.Model != "reviewer" || len(build.Tools) < 2 || len(review.Tools) != 1 || !strings.Contains(fmt.Sprintf("%s", review.Tools), "read_file") ||
 		len(build.Messages) == 0 || len(review.Messages) == 0 ||
 		!strings.Contains(build.Messages[0].Content, "locked release criteria") ||
 		!strings.Contains(review.Messages[0].Content, "locked release criteria") ||
