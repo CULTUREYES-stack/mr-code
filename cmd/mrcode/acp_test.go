@@ -109,8 +109,8 @@ func (e *testEditor) open(root string, servers ...any) string {
 	a, said := e.call("session/new", map[string]any{"cwd": root, "mcpServers": append([]any{}, servers...)})
 	result, _ := a["result"].(map[string]any)
 	id, _ := result["sessionId"].(string)
-	if id == "" {
-		e.t.Fatalf("no chat: %v\n%s", a, said)
+	if id == "" || said != "" { // an editor may drop what comes before the answer
+		e.t.Fatalf("no chat, or words before it: %v\n%s", a, said)
 	}
 	return id
 }

@@ -107,7 +107,10 @@ type remoteMessageMsg struct {
 type remoteStopMsg struct{ leaving bool }
 
 // remoteServersMsg are the MCP servers an editor gives its chat.
-type remoteServersMsg struct{ servers json.RawMessage }
+type remoteServersMsg struct {
+	servers json.RawMessage
+	n       int64
+}
 
 // remoteLinkMsg carries the daemon's link reply to the Update loop.
 type remoteLinkMsg struct {
@@ -237,12 +240,13 @@ type remoteStatus struct {
 	Back remoteBack `json:"back"`
 	// For an editor: the last line it sent that was taken, the card that is
 	// open, the plan's tasks, and what the chat holds and has cost.
-	Took  int64        `json:"took,omitempty"`
-	Card  string       `json:"card,omitempty"`
-	Steps []remoteStep `json:"steps,omitempty"`
-	Used  int          `json:"used,omitempty"`
-	Size  int          `json:"size,omitempty"`
-	Spent float64      `json:"spent,omitempty"`
+	Took     int64        `json:"took,omitempty"`
+	Card     string       `json:"card,omitempty"`
+	Starting bool         `json:"starting,omitempty"` // servers are connecting
+	Steps    []remoteStep `json:"steps,omitempty"`
+	Used     int          `json:"used,omitempty"`
+	Size     int          `json:"size,omitempty"`
+	Spent    float64      `json:"spent,omitempty"`
 }
 
 // remoteStep is one task of the plan, in an editor's words.
@@ -410,7 +414,7 @@ func (r *remote) readLoop(c net.Conn) {
 		case "stop", "leave":
 			r.deliver(remoteStopMsg{leaving: l.Type == "leave"})
 		case "servers":
-			r.deliver(remoteServersMsg{servers: l.Servers})
+			r.deliver(remoteServersMsg{servers: l.Servers, n: l.N})
 		case "unlinked":
 			r.deliver(remoteUnlinkedMsg{})
 		case "unlink_failed":
@@ -559,7 +563,7 @@ func (m *model) remoteFingerprint() uint64 {
 	}
 	write(m.queued...)
 	if m.inEditor() {
-		write(strconv.FormatInt(m.remote.took, 10), m.remote.askID, strconv.Itoa(m.lastPromptTokens))
+		write(strconv.FormatInt(m.remote.took, 10), m.remote.askID, strconv.Itoa(m.lastPromptTokens), strconv.Itoa(m.mcpPending))
 	}
 	write(strconv.FormatInt(m.phoneBack.N, 10))
 	write(strconv.Itoa(len(m.blocks)), strconv.FormatBool(m.busy), strconv.FormatBool(m.working), ansi.Strip(m.status), strconv.Itoa(m.streamBlock))
@@ -730,6 +734,7 @@ func (m *model) remoteStatus() remoteStatus {
 		Back:   m.phoneBack,
 	}
 	if m.inEditor() {
+		st.Starting = m.mcpPending > 0
 		st.Took, st.Card, st.Used, st.Size = m.remote.took, m.remote.askID, m.lastPromptTokens, m.contextLimits[m.modelName]
 		if m.spend != nil {
 			m.spend.mu.Lock()

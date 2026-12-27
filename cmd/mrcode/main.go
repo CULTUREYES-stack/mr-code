@@ -1564,6 +1564,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		return m, m.remoteMessage(msg.text, msg.image, msg.name)
 	case remoteServersMsg:
+		if m.remote != nil {
+			m.remote.took = max(m.remote.took, msg.n)
+		}
 		return m, m.editorServers(msg.servers)
 	case remoteStopMsg:
 		var left tea.Cmd

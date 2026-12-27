@@ -346,6 +346,10 @@ type editorLink struct {
 	stopping bool
 	ask      *remoteAsk
 	askShown bool
+	open     bool // the editor was told the chat is open
+	commands []map[string]string
+	asked    bool // the owner wrote here; no card is shown before
+	starting bool // the editor's servers are connecting
 	asks     int
 	allowing map[string]string // a permission asked of the editor: the card's id
 	lone     map[string]bool   // cards shown as a step of their own
@@ -506,8 +510,8 @@ func (e *editorLink) prompt(l acpLine) {
 		e.out.fail(l.ID, acpBadParams, err.Error())
 		return
 	}
-	e.turn, e.stopping = append(e.turn, l.ID), false
-	if ask := e.ask; ask != nil && len(images) == 0 {
+	e.turn, e.stopping, e.asked = append(e.turn, l.ID), false, true
+	if ask := e.ask; ask != nil && e.askShown && len(images) == 0 {
 		number, words := -1, ""
 		if m := cardNumber.FindStringSubmatch(text); m != nil {
 			number, _ = strconv.Atoi(m[1])
@@ -622,10 +626,28 @@ func filePath(address string) string {
 	return path
 }
 
-// opened answers the request to open the chat, once the chat is there and the
-// request has come.
+// serversWait is how long opening a chat waits for the editor's own servers; a
+// slower one is there from a later message on.
+const serversWait = 10 * time.Second
+
+// opened answers the request to open the chat, once the chat is there, the
+// request has come and the servers in it had their time.
 func (e *editorLink) opened() {
 	if e.opening == nil || !e.joined {
+		return
+	}
+	if len(e.servers) > 2 {
+		e.sent++
+		e.tell(map[string]any{"type": "servers", "servers": e.servers, "n": e.sent})
+		e.servers, e.starting = nil, true
+		time.AfterFunc(serversWait, func() {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.starting = false
+			e.opened()
+		})
+	}
+	if e.starting {
 		return
 	}
 	if e.load {
@@ -633,11 +655,12 @@ func (e *editorLink) opened() {
 	} else {
 		e.out.result(e.opening, map[string]any{"sessionId": e.session})
 	}
-	e.opening = nil
-	if len(e.servers) > 2 {
-		e.tell(map[string]any{"type": "servers", "servers": e.servers})
-	}
-	e.servers = nil
+	e.opening, e.open = nil, true
+	e.tellCommands()
+}
+
+func (e *editorLink) tellCommands() {
+	e.update(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": append([]map[string]string{}, e.commands...)})
 }
 
 // notInEditor are the commands about the terminal itself.
@@ -656,17 +679,15 @@ func (e *editorLink) fromChat(line []byte) {
 	defer e.mu.Unlock()
 	switch kind.Type {
 	case "hello":
-		if !e.load {
-			e.joined = true
-			e.opened()
-		}
-		var commands []map[string]string
+		e.commands = nil
 		for _, c := range kind.Commands {
 			if !notInEditor[c["name"]] {
-				commands = append(commands, map[string]string{"name": strings.TrimPrefix(c["name"], "/"), "description": c["description"]})
+				e.commands = append(e.commands, map[string]string{"name": strings.TrimPrefix(c["name"], "/"), "description": c["description"]})
 			}
 		}
-		e.update(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": commands})
+		if e.open {
+			e.tellCommands() // another project was opened from the chat
+		}
 	case "ask":
 		var ask remoteAsk
 		if json.Unmarshal(line, &ask) != nil {
@@ -688,7 +709,7 @@ func (e *editorLink) fromChat(line []byte) {
 
 // status comes after everything the chat showed before it: here a turn ends.
 func (e *editorLink) status(st remoteStatus) {
-	if !e.joined {
+	if e.starting = e.starting && (st.Starting || st.Took < e.sent); !e.joined || !e.starting {
 		e.joined = true
 		e.opened()
 	}
@@ -712,7 +733,7 @@ func (e *editorLink) status(st remoteStatus) {
 	if e.ask != nil && e.ask.ID != st.Card {
 		e.ask = nil // answered, or closed by itself
 	}
-	if e.ask != nil && !e.askShown {
+	if e.ask != nil && !e.askShown && e.asked {
 		e.askShown = true
 		if isStep(*e.ask) {
 			e.permission(*e.ask)
