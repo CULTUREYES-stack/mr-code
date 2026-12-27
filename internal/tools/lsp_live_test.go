@@ -30,6 +30,8 @@ func TestCodeNavigationOnARunningServer(t *testing.T) {
 	if _, err := exec.LookPath("typescript-language-server"); err != nil {
 		t.Skip("typescript-language-server is not installed")
 	}
+	stopLanguageServers()
+	t.Cleanup(stopLanguageServers)
 	root := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(root, "my lib"), 0700)
 	_ = os.WriteFile(filepath.Join(root, "my lib", "a.js"), []byte("function greet() { return 1 }\nmodule.exports = { greet }\n"), 0600)

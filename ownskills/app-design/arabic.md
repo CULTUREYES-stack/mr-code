@@ -18,7 +18,7 @@ Arabic first means the screen is designed for a person who reads Arabic. A flipp
 ## Words
 - Write the Arabic, do not translate the English. Read it aloud: it should sound like a person from the country it is for.
 - Use one form of address and keep it. Avoid the wrong gender by wording it neutrally or asking.
-- Plurals have six forms: one, two, few, many, and others. "3 حجز" is a fault.
+- Plurals have six forms: zero, one, two, few, many, and other. "3 حجز" is a fault.
 - Decide with the owner which digits (٣ or 3), calendar, currency and weekend, and use them everywhere.
 
 ## Both languages

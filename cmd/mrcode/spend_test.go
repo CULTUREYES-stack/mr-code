@@ -23,7 +23,7 @@ import (
 func TestSpendCountsEveryCall(t *testing.T) {
 	dir := t.TempDir()
 	s := newSpendMeter()
-	defer func() { openai.OnUsage = nil }()
+	defer func(was func(string, provider.Usage)) { openai.OnUsage = was }(openai.OnUsage)
 	var catalog []openai.Model
 	for _, p := range []struct{ id, in, out string }{{"main", "0.000001", "0.000002"}, {"coder", "0.000003", "0.000004"}} {
 		var entry openai.Model
@@ -55,7 +55,7 @@ func TestSpendCountsEveryCall(t *testing.T) {
 // stays with it, and /clear starts again at zero.
 func TestSpendOfAChatsFirstTurn(t *testing.T) {
 	s := newSpendMeter()
-	defer func() { openai.OnUsage = nil }()
+	defer func(was func(string, provider.Usage)) { openai.OnUsage = was }(openai.OnUsage)
 	chat, cost := filepath.Join(t.TempDir(), "chat.json"), 0.75
 	s.follow("", "")
 	openai.OnUsage("x", provider.Usage{Cost: &cost})
@@ -83,7 +83,7 @@ func TestSpendLimitPausesTheWork(t *testing.T) {
 	defer func(a, b int) { spendLimitChat, spendLimitPlan = a, b }(spendLimitChat, spendLimitPlan)
 	m := testModel()
 	m.spend = newSpendMeter()
-	defer func() { openai.OnUsage = nil }()
+	defer func(was func(string, provider.Usage)) { openai.OnUsage = was }(openai.OnUsage)
 	m.spend.follow(filepath.Join(t.TempDir(), "c.json"), "")
 	spendLimitChat = 1
 	cost := 1.25
@@ -116,7 +116,7 @@ func TestSpendLimitPausesTheWork(t *testing.T) {
 // a summary that uses up the rest stops the call after it.
 func TestSpendGuardsAuxiliaryCalls(t *testing.T) {
 	defer func(a, b int) { spendLimitChat, spendLimitPlan = a, b }(spendLimitChat, spendLimitPlan)
-	defer func() { openai.OnUsage = nil }()
+	defer func(was func(string, provider.Usage)) { openai.OnUsage = was }(openai.OnUsage)
 	var calls atomic.Int32
 	url := localModel(t, func(int, string) []frame {
 		calls.Add(1)
@@ -228,7 +228,7 @@ func TestSpendGuardsAuxiliaryCalls(t *testing.T) {
 // A name asked for in one chat is paid by that chat and its plan, also when
 // the owner is in another chat by the time the answer comes.
 func TestNamingIsPaidByItsOwnChat(t *testing.T) {
-	defer func() { openai.OnUsage = nil }()
+	defer func(was func(string, provider.Usage)) { openai.OnUsage = was }(openai.OnUsage)
 	asked, answer := make(chan struct{}), make(chan struct{})
 	url := localModel(t, func(int, string) []frame {
 		close(asked)
@@ -277,7 +277,7 @@ func TestSpendWarnsNearItsLimit(t *testing.T) {
 	spendLimitChat, spendNotice = 10, 0
 	m := testModel()
 	m.spend = newSpendMeter()
-	defer func() { openai.OnUsage = nil }()
+	defer func(was func(string, provider.Usage)) { openai.OnUsage = was }(openai.OnUsage)
 	m.spend.follow(filepath.Join(t.TempDir(), "c.json"), "")
 	pay := func(dollars float64) string {
 		openai.OnUsage("x", provider.Usage{Cost: &dollars})
@@ -326,7 +326,7 @@ func TestTheRestOfThePlanIsWeighedAgainstTheLimit(t *testing.T) {
 	m, _ := workerModel(t, workerBlueprint)
 	m.headless, m.streamQueue = true, make(chan tea.Msg, 64)
 	m.spend = newSpendMeter()
-	defer func() { openai.OnUsage = nil }()
+	defer func(was func(string, provider.Usage)) { openai.OnUsage = was }(openai.OnUsage)
 	plan := m.readSpec()
 	passTask(t, m, plan.ID, "1")
 	board, err := m.evaluateSpec(context.Background(), plan)

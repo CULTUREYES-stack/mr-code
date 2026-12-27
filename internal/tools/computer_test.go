@@ -213,7 +213,11 @@ func TestAnAppIsReadAndUsedByItsWords(t *testing.T) {
 
 	// An app the owner keeps is neither read nor used.
 	answer = fruitWindow(t)
-	program := regexp.MustCompile(`(?m)^(.+) is in front\.`).FindStringSubmatch(seen)[1]
+	front := regexp.MustCompile(`(?m)^(.+) is in front\.`).FindStringSubmatch(seen)
+	if front == nil {
+		t.Fatalf("no program is named as in front: %s", seen)
+	}
+	program := front[1]
 	p.KeepsApp = func(name string) bool { return name == program }
 	if seen = use(); !strings.Contains(seen, "keeps "+program+" from you") || strings.Contains(seen, "button") {
 		t.Fatal(seen)

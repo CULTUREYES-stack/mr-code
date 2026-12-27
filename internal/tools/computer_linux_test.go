@@ -231,7 +231,8 @@ func TestAPasswordFieldIsNotRead(t *testing.T) {
 		t.Skip(err)
 	}
 	time.Sleep(3 * time.Second)
-	if seen := use(map[string]any{"do": "type", "text": "hunter2"}); strings.Contains(seen[strings.Index(seen, "Open windows"):], "hunter2") || !strings.Contains(seen, "field") {
+	seen := use(map[string]any{"do": "type", "text": "hunter2"})
+	if _, windows, found := strings.Cut(seen, "Open windows"); !found || strings.Contains(windows, "hunter2") || !strings.Contains(seen, "field") {
 		showTree(t)
 		t.Error(seen)
 	}

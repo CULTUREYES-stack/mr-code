@@ -263,7 +263,7 @@ func (m *model) handleLoop(arg string) tea.Cmd {
 	every, prompt, _ := strings.Cut(arg, " ")
 	d, err := time.ParseDuration(every)
 	if err != nil || strings.TrimSpace(prompt) == "" {
-		m.addBlock("notice", "Loop", "Write how often, then the message: /loop 10m check the deploy")
+		m.addBlock("notice", "Loop", "Write how often (a minute or more), then the message: /loop 10m check the deploy")
 		return nil
 	}
 	if d < time.Minute {

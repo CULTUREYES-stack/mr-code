@@ -90,6 +90,10 @@ func TestThirdPartyNoticesCoverEveryDependency(t *testing.T) {
 		}
 		return
 	}
+	b.WriteString("\n" + strings.Repeat("=", 72) + "\n\n" + string(current[fonts:]))
+	if b.String() != strings.ReplaceAll(string(current), "\r\n", "\n") {
+		t.Error("the notices differ from the licenses of what is built in; run MRCODE_WRITE_NOTICES=1 go test ./cmd/mrcode -run ThirdPartyNotices")
+	}
 	for _, path := range names {
 		if !strings.Contains(string(current), "\n"+path+" — ") {
 			t.Errorf("%s is built in but has no notice; run MRCODE_WRITE_NOTICES=1 go test ./cmd/mrcode -run ThirdPartyNotices", path)

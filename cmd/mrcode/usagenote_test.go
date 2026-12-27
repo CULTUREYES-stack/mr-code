@@ -52,6 +52,9 @@ func TestTheDailyNoteSaysLittleOnceADayAndCanBeTurnedOff(t *testing.T) {
 		t.Fatal("no note")
 	}
 	cmd()
+	if len(notes) != 1 {
+		t.Fatalf("the next start sent %d notes", len(notes))
+	}
 	day := time.Now()
 	sendUsageNote(day)
 	if len(notes) != 1 {
@@ -82,5 +85,30 @@ func TestTheDailyNoteSaysLittleOnceADayAndCanBeTurnedOff(t *testing.T) {
 	t.Setenv("MRCODE_TELEMETRY", "0")
 	if m.usageNote() != nil {
 		t.Fatal("MRCODE_TELEMETRY=0 did not turn it off")
+	}
+}
+
+// A note the counting side could not take goes again; one it has had enough of
+// waits for the next day.
+func TestAUsageNoteThatFailedGoesAgain(t *testing.T) {
+	ownSettings(t)
+	answers, came := []int{500, 429}, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(answers[min(came, 1)])
+		came++
+	}))
+	defer server.Close()
+	defer func(s, u string) { watchSecret, watchURL = s, u }(watchSecret, watchURL)
+	watchSecret, watchURL = "secret", server.URL
+	for range 3 {
+		sendUsageNote(time.Now())
+	}
+	if came != 2 {
+		t.Errorf("sent %d times", came)
+	}
+	m := testModel()
+	m.headless = true
+	if m.usageNote() != nil {
+		t.Error("a run nobody watches sent a note")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -106,6 +107,9 @@ func TestATryThatChangesTheProjectIsNotAProof(t *testing.T) {
 // A try that leaves a file behind is told which one, Main can put the project
 // back with undo off too, and the tries go on to the end.
 func TestWhatATryLeftBehindCanBePutBack(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands are sh")
+	}
 	again := tryCall("It is empty.", "grep -q . a.txt")
 	for name, c := range map[string]struct {
 		leaves, clean string

@@ -48,9 +48,10 @@ func TestMessagesShowTheirTime(t *testing.T) {
 	m := testModel()
 	m.width = 76
 	m.stateDir = t.TempDir()
-	m.blocks = []transcriptBlock{{kind: "assistant", title: "Mr. Code", body: "Done.", at: time.Now()}}
+	now := time.Now()
+	m.blocks = []transcriptBlock{{kind: "assistant", title: "Mr. Code", body: "Done.", at: now}}
 	m.refreshTranscript()
-	if !strings.Contains(ansi.Strip(m.transcript), "Mr. Code · "+time.Now().Format("15:04")) {
+	if !strings.Contains(ansi.Strip(m.transcript), "Mr. Code · "+now.Format("15:04")) {
 		t.Fatalf("no time beside the name:\n%s", ansi.Strip(m.transcript))
 	}
 	if got := messageClock(transcriptBlock{kind: "assistant", at: time.Date(2025, 3, 4, 9, 5, 0, 0, time.Local)}); got != "Mar 4 2025 09:05" {

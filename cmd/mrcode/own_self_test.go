@@ -123,8 +123,11 @@ func TestTheWholeGuideIsInHim(t *testing.T) {
 			t.Errorf("%s does not open", part.file)
 		}
 	}
+	if strings.Contains(all, "](#") {
+		t.Error("a part holds a link that leads nowhere in it")
+	}
 	for _, line := range strings.Split(docs.Usage, "\n") {
-		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") && !strings.Contains(all, line) {
+		if line = inPageLink.ReplaceAllString(strings.TrimSpace(line), `"$1"`); line != "" && !strings.HasPrefix(line, "#") && !strings.Contains(all, line) {
 			t.Errorf("lost: %.80s", line)
 		}
 	}

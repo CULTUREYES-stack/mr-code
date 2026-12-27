@@ -1708,7 +1708,7 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 	return m, nil
 }
 
-// howItWorks is the journey in five lines, for someone using Mr. Code for the
+// howItWorks is the journey in short, for someone using Mr. Code for the
 // first time.
 const howItWorks = `How it works
   1. Talk in your own words. Mr. Code reads the project and answers.

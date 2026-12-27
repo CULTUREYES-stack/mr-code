@@ -10,9 +10,7 @@ import (
 // The owner picks what the footer shows; the choice is kept for every
 // project, and the model and Esc stop always stay.
 func TestTheOwnerChoosesTheFooter(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("APPDATA", t.TempDir())
+	ownSettings(t)
 	defer func() { footerShown = map[string]bool{} }()
 	m := demoModel()
 	m.width, m.height = 160, 30

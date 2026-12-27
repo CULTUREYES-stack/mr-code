@@ -123,8 +123,8 @@ func TestSelfCheckEvidence(t *testing.T) {
 		}
 	})
 
+	defer func(was time.Duration) { ollamaWait = was }(ollamaWait)
 	ollamaWait = time.Second
-	defer func() { ollamaWait = 2 * time.Minute }()
 	models := `{"data":[{"id":"small"}]}`
 	answer := "data: {\"choices\":[{\"delta\":{\"content\":\"ready\"}}]}\n\n"
 	done := "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"

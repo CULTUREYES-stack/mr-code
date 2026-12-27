@@ -132,7 +132,7 @@ Mr. Code is installed in `.local/bin` in your home folder. If `mrcode` is not fo
 
 Small things, like moving files or fixing a line, are done right away without a plan. Mr. Code asks before it changes files, runs commands, uses the web, your browser or your screen, or looks in another folder; `/permissions` sets how often.
 
-Mr. Code is free to use for noncommercial work. Model providers bill you separately, and they receive your conversation and the project files the model reads. With a local model, that stays on your computer. Once a day Mr. Code sends a small note to count installs (version, system, a random install number); [what it is and how to turn it off](docs/usage.md#daily-usage-note).
+Mr. Code is free to use for noncommercial work. Model providers bill you separately, and they receive your conversation and the project files the model reads. With a local model, that stays on your computer. Once a day Mr. Code sends a small note to count installs (version, system and chip, a random install number); [what it is and how to turn it off](docs/usage.md#daily-usage-note).
 
 ## Also built in
 

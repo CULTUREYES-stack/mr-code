@@ -108,7 +108,7 @@ func TestACheckIsWatched(t *testing.T) {
 	for use, want := range map[string]Watch{"87 40": {CardSeen: true, CardWorked: true}, "0 0": {CardSeen: true}, "none": {}} {
 		bin := t.TempDir()
 		if use != "none" {
-			script := "#!/bin/sh\necho '# gpu pid type sm mem command'\nfor p in $(pgrep -f 'sleep 1.317'); do echo \"0 $p C " + use + " python\"; done\n"
+			script := "#!/bin/sh\necho '# gpu pid type sm mem command'\nfor p in $(pgrep -f 'sleep 1\\.317$'); do echo \"0 $p C " + use + " python\"; done\n"
 			if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}

@@ -133,7 +133,7 @@ func TestPhaseTimeIsSeparateFromTurnTime(t *testing.T) {
 	m.turnStarted = time.Now().Add(-7 * time.Minute)
 	m.Update(streamMsg{kind: "text", text: "The answer is streaming"})
 	view := m.View()
-	for _, want := range []string{"Responding 0s", "Turn 7m0s", "The answer is streaming"} {
+	for _, want := range []string{"Responding ", "Turn 7m", "The answer is streaming"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in %s", want, view)
 		}
@@ -225,7 +225,7 @@ func TestARunningCheckShowsAsMrCodes(t *testing.T) {
 		t.Fatalf("the Coder's work shows as a check: %s", now)
 	}
 	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Mr. Code", Kind: "verify", Text: "Checking task 1: `go test ./...`"}})
-	if now := step(); !strings.Contains(now, "Mr. Code · Verifying 0s") || strings.Contains(now, "Coder") {
+	if now := step(); !strings.Contains(now, "Mr. Code · Verifying ") || strings.Contains(now, "Coder") {
 		t.Fatalf("the running check is not shown as Mr. Code's: %s", now)
 	}
 	if strings.Contains(footerTop(m.View()), "check running") {

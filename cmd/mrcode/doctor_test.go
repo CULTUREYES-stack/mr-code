@@ -26,6 +26,7 @@ import (
 // /doctor names each leftover with its size and /doctor clean removes those
 // and nothing else: a live project's chat stays.
 func TestDoctorFindsAndCleansOnlyLeftovers(t *testing.T) {
+	ownSettings(t)
 	home, _ := os.UserHomeDir()
 	config, _ := os.UserConfigDir()
 	boxes := filepath.Join(config, "mrcode", "projects")
@@ -171,6 +172,7 @@ func TestApprovedPlanNamesTheChat(t *testing.T) {
 // The model chosen in one project is where a new project starts; a project's
 // own choice is kept.
 func TestLastModelIsANewProjectsStart(t *testing.T) {
+	ownSettings(t)
 	a := testModel()
 	a.stateDir, a.baseURL, a.modelName = t.TempDir(), openRouterURL, "maker/model-a"
 	if err := a.saveProvider(); err != nil {
@@ -192,6 +194,7 @@ func TestLastModelIsANewProjectsStart(t *testing.T) {
 // In the home folder the model is told the projects the owner has worked on,
 // newest first, with each one's latest chat name; a folder that is gone is not.
 func TestHomeKnowsTheOwnersProjects(t *testing.T) {
+	ownSettings(t)
 	config, _ := os.UserConfigDir()
 	older, newer := t.TempDir(), t.TempDir()
 	for i, folder := range []string{older, newer, filepath.Join(t.TempDir(), "gone")} {
@@ -213,6 +216,7 @@ func TestHomeKnowsTheOwnersProjects(t *testing.T) {
 // Every limit is a setting: /settings changes one, it is kept for the next
 // start, "default" puts it back, and a wrong name or value is said plainly.
 func TestEveryLimitIsASetting(t *testing.T) {
+	ownSettings(t)
 	m := testModel()
 	defer func() {
 		_ = setSetting("tries_per_task", 0)
@@ -621,6 +625,7 @@ func TestDoctorPreservesMissingProjects(t *testing.T) {
 // The numbers the running work uses do not change under it: typed, reset or
 // picked, a change waits, and nothing is saved until the work is done.
 func TestSettingsDuringWork(t *testing.T) {
+	ownSettings(t)
 	m, _ := workerModel(t, "- [ ] **1** first\n  touches a.txt\n  scope: x\n  check: git hash-object a.txt")
 	plan := m.readSpec()
 	defer func() { _ = setSetting("tries_per_task", 0); _ = os.Remove(settingsPath()) }()

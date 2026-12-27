@@ -238,7 +238,7 @@ func TestTasksAtOnceFollowTheChangeAndTheOwner(t *testing.T) {
 // there, or no limit, nothing is held.
 func TestWorkThatWouldPassTheLimitAsksFirst(t *testing.T) {
 	defer func(a, b int) { spendLimitChat, spendLimitPlan = a, b }(spendLimitChat, spendLimitPlan)
-	defer func() { openai.OnUsage = nil }()
+	defer func(was func(string, provider.Usage)) { openai.OnUsage = was }(openai.OnUsage)
 	for name, tc := range map[string]struct {
 		limit    int
 		headless bool
@@ -269,7 +269,7 @@ func TestWorkThatWouldPassTheLimitAsksFirst(t *testing.T) {
 		run := func() agent.Turn {
 			work := agent.Agent{Model: "x", Tools: registry, SpendOK: m.spendOK, Provider: orchestraScript(func(provider.Request) (provider.Stream, error) {
 				calls++
-				return &scriptStream{events: say("NEEDS_OWNER: which file?")}, nil
+				return &scriptStream{events: says("NEEDS_OWNER: which file?")}, nil
 			})}
 			m.drivePlan(&work, s)
 			turn, err := work.RunTurn(context.Background(), nil, "go on")
@@ -312,7 +312,7 @@ func TestAnUnchangedChangeKeepsTheInstructions(t *testing.T) {
 		work := agent.Agent{Model: "main", Tools: registry, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
 			tools, _ := json.Marshal(r.Tools)
 			asked = append(asked, r.Messages[0].Content+string(tools))
-			return &scriptStream{events: say("NEEDS_OWNER: which file?")}, nil
+			return &scriptStream{events: says("NEEDS_OWNER: which file?")}, nil
 		})}
 		m.drivePlan(&work, m.readSpec())
 		if _, err := m.runOrchestra(context.Background(), &work, nil, "go on", nil); err != nil {

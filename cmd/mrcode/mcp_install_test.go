@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,10 +22,12 @@ import (
 
 // stubKeys keeps kept keys in memory for the test, never in the real store.
 func stubKeys(t *testing.T) map[string][]byte {
-	store := map[string][]byte{}
+	store, lock := map[string][]byte{}, sync.Mutex{}
 	real := secretStore
 	t.Cleanup(func() { secretStore = real })
 	secretStore = func(dir, _ string, value []byte) ([]byte, error) {
+		lock.Lock()
+		defer lock.Unlock()
 		if value != nil {
 			store[dir] = value
 		}

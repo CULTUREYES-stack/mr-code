@@ -19,7 +19,7 @@ import (
 
 // A word of many thousand letters, such as a pasted picture, is drawn whole
 // and does not hold up the chat.
-func TestAVeryLongWordIsDrawnWholeAndFast(t *testing.T) {
+func TestAVeryLongWordIsDrawnWholeAndDoesNotHang(t *testing.T) {
 	word := strings.Repeat("abcdefghij", 6000)
 	start := time.Now()
 	out := ansi.Strip(renderMarkdown("Before\n\n"+word+"\n\nafter `"+word+"` end", 100))

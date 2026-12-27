@@ -83,6 +83,7 @@ func TestABrokenRulesFileIsNotWrittenOver(t *testing.T) {
 }
 
 func TestRulesHoldForSlashesNamesAndTheirPlace(t *testing.T) {
+	ownSettings(t)
 	deny := func(pattern, command string) bool {
 		verdict, _ := commandRule([]approvalRule{{Tool: "run command", Pattern: pattern, Action: "deny"}}, command)
 		return verdict == "deny"

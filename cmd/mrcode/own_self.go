@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -29,6 +30,8 @@ const (
 
 type guidePart struct{ file, title, text string }
 
+var inPageLink = regexp.MustCompile(`\[([^\]]+)\]\(#[^)]*\)`)
+
 // guideParts is the user guide cut at its headings, so one part is opened, not
 // the whole book.
 func guideParts() []guidePart {
@@ -49,6 +52,8 @@ func guideParts() []guidePart {
 			name += "-more"
 		}
 		used[name] = true
+		// A link inside the page leads nowhere once the page is in parts.
+		text = inPageLink.ReplaceAllString(text, `"$1"`)
 		parts = append(parts, guidePart{name + ".md", title, "# " + title + "\n\n" + text + "\n"})
 	}
 	for _, line := range strings.Split(docs.Usage, "\n") {

@@ -20,7 +20,7 @@ import (
 // last look. Main answers each time while it still runs, no file changes
 // meanwhile, and the work ends proven.
 func TestMainAnswersWhileMrCodesOwnChecksRun(t *testing.T) {
-	m, root := workerModel(t, strings.Replace(oneNote, "check: git hash-object a.txt", "check: sleep 1.5 && git grep --no-index -q corrected a.txt", 1))
+	m, root := workerModel(t, strings.Replace(oneNote, "check: git hash-object a.txt", "check: "+byShell("sleep 1.5 && git grep --no-index -q corrected a.txt", "Start-Sleep 1.5; git grep --no-index -q corrected a.txt"), 1))
 	m.project.ApproveCommand = approveAll
 	m.judgeModels = []string{"adviser"}
 	registry, err := agent.NewToolRegistry(m.workToolset()...)
@@ -44,7 +44,7 @@ func TestMainAnswersWhileMrCodesOwnChecksRun(t *testing.T) {
 		switch {
 		case strings.HasPrefix(text, "Final proof: every"):
 			write("the final proof")
-		case strings.Contains(text, "sleep 1.5"):
+		case strings.Contains(text, "leep 1.5"):
 			write("the check")
 		}
 	}
@@ -66,6 +66,7 @@ func TestMainAnswersWhileMrCodesOwnChecksRun(t *testing.T) {
 			select {
 			case <-looked:
 			case <-time.After(20 * time.Second):
+				t.Error("Main did not answer during the last look")
 			}
 			return &scriptStream{events: says("OPEN: R1 the word may be missing\nTEST: git grep --no-index -q corrected a.txt")}, nil
 		}

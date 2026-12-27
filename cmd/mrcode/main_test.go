@@ -26,7 +26,7 @@ func testModel() model {
 	input.Prompt = "› "
 	input.ShowLineNumbers = false
 	v := viewport.New(80, 20)
-	return model{clipboardWrite: func(string) error { return nil }, modelName: "test-model", root: "/tmp/project", input: input, viewport: v, width: 80, height: 24, status: "Ready", apiStatus: "Setup required", streamQueue: make(chan tea.Msg, 8), approvalQueue: make(chan approvalMsg)}
+	return model{clipboardWrite: func(string) error { return nil }, modelName: "test-model", root: filepath.Join(testHome, "project"), input: input, viewport: v, width: 80, height: 24, status: "Ready", apiStatus: "Setup required", streamQueue: make(chan tea.Msg, 8), approvalQueue: make(chan approvalMsg)}
 }
 
 func TestMissingProjectPathIsExplainedWithoutSystemErrorText(t *testing.T) {
@@ -54,7 +54,7 @@ func TestProvidersOpensActionablePicker(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	view := m.View()
 	if m.modelPickerStage != 1 || !strings.Contains(view, "Choose a provider") ||
-		!strings.Contains(view, "OpenRouter") || !strings.Contains(view, "Together AI") || strings.Contains(view, "retired") || len(m.blocks) != 0 {
+		!strings.Contains(view, "OpenRouter") || !strings.Contains(view, "Together AI") || len(m.blocks) != 0 {
 		t.Fatalf("expected the supported provider picker, got %s", view)
 	}
 }

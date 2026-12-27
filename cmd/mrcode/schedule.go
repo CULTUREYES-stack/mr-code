@@ -131,7 +131,8 @@ func stableBinary() string {
 }
 
 // schedulerEntry is the system's entry for a schedule: a file to write, if
-// any, and the commands that register and remove it. PATH goes with it so
+// any, and the commands that register and remove it. On macOS and
+// Linux PATH goes with it, so
 // the run finds the same programs; no key is ever written there.
 type schedulerEntry struct {
 	files                map[string]string
@@ -274,7 +275,7 @@ func (m *model) handleSchedule(text string) {
 		if len(lines) == 0 {
 			lines = append(lines, "No schedule in this project.")
 		}
-		show("Schedules", strings.Join(lines, "\n")+"\n\n/schedule add weekdays 09:00 <task> runs a task at set times, also while Mr. Code is closed; /schedule add daily 02:00 continue works on the approved plan. /schedule remove <id> ends one. Each run is a chat of its own in this project, at your permission level here: a step that would ask you is held and named in its log.")
+		show("Schedules", strings.Join(lines, "\n")+"\n\n/schedule add weekdays 09:00 <task> runs a task at set times, also while Mr. Code is closed; /schedule add daily 02:00 continue works on the approved plan. /schedule remove <id> ends one. Each run is a chat of its own in this project, at your permission level here: a run stops at a step that would ask you, and its log names it.")
 	case "add":
 		if m.launch {
 			show("Schedules", "Open a project first: a schedule runs in its project.")

@@ -66,4 +66,8 @@ var commandAliases = map[string]string{
 	"auto":      "permissions",
 	"exit":      "quit",
 	"cancel":    "stop",
+	"shell":     "shells",
+	"worktrees": "worktree",
+	"schedules": "schedule",
+	"shortcuts": "shortcut",
 }

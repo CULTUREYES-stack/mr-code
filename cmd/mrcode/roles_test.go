@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -43,7 +43,20 @@ func roleRequests(t *testing.T, m *model, act string, replies ...provider.Event)
 	}
 	var mu sync.Mutex
 	sent, n := map[string][]provider.Request{}, 0
+	handed := slices.ContainsFunc(replies, func(e provider.Event) bool {
+		return len(e.ToolCalls) > 0 && e.ToolCalls[0].Name == "delegate_task"
+	})
 	m.agent = &agent.Agent{Model: m.modelName, Tools: tools, Connected: m.connectedTools, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		// The turn ends only once the Coder it handed the task to was asked.
+		for range 2000 {
+			mu.Lock()
+			wait := handed && r.Model == m.modelName && n >= len(replies) && len(sent["coder"]) == 0
+			mu.Unlock()
+			if !wait {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		sent[r.Model] = append(sent[r.Model], r)
@@ -103,15 +116,6 @@ func TestEachRoleHearsOnlyWhatItHas(t *testing.T) {
 						}
 					}
 				}
-			}
-		}
-		if out := os.Getenv("MRCODE_ROLES_OUT"); out != "" {
-			for model, requests := range sent {
-				var b strings.Builder
-				for _, message := range requests[0].Messages {
-					b.WriteString("[" + message.Role + "]\n" + message.Content + "\n\n")
-				}
-				_ = os.WriteFile(filepath.Join(out, strings.ReplaceAll(name, " ", "-")+"."+model+".txt"), []byte(b.String()), 0600)
 			}
 		}
 	}

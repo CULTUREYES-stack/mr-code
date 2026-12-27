@@ -34,7 +34,11 @@ func copyChat(from, to, id string) error {
 		}
 		return err
 	}
-	for _, name := range []string{id + ".json.draft.md", id + ".json.team", id + ".name", id + ".spend", id + ".costs"} {
+	for _, suffix := range chatPieces {
+		if suffix == ".json.plan" {
+			continue // the plan stays with its project
+		}
+		name := id + suffix
 		if extra, err := os.ReadFile(filepath.Join(from, name)); err == nil {
 			_ = writeState(filepath.Join(to, name), extra, true)
 		}

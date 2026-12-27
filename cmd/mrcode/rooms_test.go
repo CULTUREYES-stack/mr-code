@@ -31,7 +31,7 @@ func TestABigServerIsReachedThroughOneSearch(t *testing.T) {
 	m.connected.Store(&servers)
 	sent := roleRequests(t, m, "", asks("find_server_tools", `{"query":"orders"}`), asks("call_server_tool", `{"name":"mcp_shop_list_orders","arguments":{}}`), provider.Event{TextDelta: "Three orders."})[m.modelName]
 	if len(sent) < 3 || ran != 1 {
-		t.Fatalf("%d requests, the tool ran %d times: %+v", len(sent), ran, sent[len(sent)-1].Messages[len(sent[0].Messages)-1:])
+		t.Fatalf("%d requests, the tool ran %d times: %+v", len(sent), ran, sent)
 	}
 	for _, spec := range sent[0].Tools {
 		if strings.HasPrefix(spec.Name, "mcp_shop") {

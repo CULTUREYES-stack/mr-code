@@ -22,19 +22,7 @@ import (
 func serverModel(t *testing.T) *model {
 	t.Helper()
 	ownSettings(t)
-	real, store, lock := secretStore, map[string][]byte{}, sync.Mutex{}
-	secretStore = func(dir, _ string, value []byte) ([]byte, error) {
-		lock.Lock()
-		defer lock.Unlock()
-		if value != nil {
-			store[dir] = value
-		}
-		if kept, ok := store[dir]; ok {
-			return kept, nil
-		}
-		return nil, os.ErrNotExist
-	}
-	t.Cleanup(func() { secretStore = real })
+	stubKeys(t)
 	m := testModel()
 	m.root, m.stateDir = t.TempDir(), t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -75,7 +63,7 @@ func TestAServersPromptIsNeverACommand(t *testing.T) {
 		m.mcpClients["helper"] = result.connection
 		m.busy, m.steer = true, nil
 		before := m.permissionMode
-		m.mcpCommand("/mcp prompt helper help")
+		runAll(m, m.mcpCommand("/mcp prompt helper help"))
 		if len(m.queued) != 1 || strings.HasPrefix(m.queued[0], "/") || strings.HasPrefix(m.queued[0], "!") || !strings.Contains(m.queued[0], "From the server helper") || !strings.Contains(m.queued[0], body) {
 			t.Fatalf("%q was queued as %q", body, m.queued)
 		}

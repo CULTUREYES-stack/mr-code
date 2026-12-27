@@ -109,7 +109,7 @@ func TestAKeyGoesNowhereButTheEnvironment(t *testing.T) {
 		t.Errorf(".env is %q", env)
 	}
 	if info, err := os.Stat(filepath.Join(p.Root, ".env")); err != nil || info.Mode().Perm() != 0600 {
-		t.Errorf(".env mode: %v %v", info.Mode(), err)
+		t.Errorf(".env: %v %v", info, err)
 	}
 	if exec.Command("git", "-C", p.Root, "check-ignore", "-q", ".env").Run() != nil {
 		t.Error("git does not leave .env out")

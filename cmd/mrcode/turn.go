@@ -229,23 +229,11 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		// The main conversation can open the folder the owner names, from the
 		// home folder as from inside a project.
 		if m.openTool != nil && !review && work.Tools != nil && work.Tools.Lookup("open_project") == nil {
-			offered := []agent.Tool{m.openTool}
-			for _, one := range work.Tools.Specs() {
-				offered = append(offered, work.Tools.Lookup(one.Name))
-			}
-			if registry, regErr := agent.NewToolRegistry(offered...); regErr == nil {
-				work.Tools = registry
-			}
+			work.Tools = withTool(m.openTool, work.Tools)
 		}
 		// Servers and plugins are set up from the main conversation only.
 		if m.serversTool != nil && !review && !discuss && !m.headless && work.Tools != nil && work.Tools.Lookup("mcp_servers") == nil {
-			offered := []agent.Tool{m.serversTool}
-			for _, one := range work.Tools.Specs() {
-				offered = append(offered, work.Tools.Lookup(one.Name))
-			}
-			if registry, regErr := agent.NewToolRegistry(offered...); regErr == nil {
-				work.Tools = registry
-			}
+			work.Tools = withTool(m.serversTool, work.Tools)
 		}
 		if draft && work.Tools != nil && work.Tools.Lookup("propose_plan") != nil {
 			// A plan has one way to its card, where it is checked: written as
@@ -650,4 +638,16 @@ func (m *model) liveTestFault(body string, plan spec.Spec) error {
 		return fmt.Errorf("the live test, task %s, must serve every requirement; add %s to its 'serves:' line", last.ID, strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+// withTool is the tools with one more in front.
+func withTool(tool agent.Tool, have *agent.ToolRegistry) *agent.ToolRegistry {
+	all := []agent.Tool{tool}
+	for _, one := range have.Specs() {
+		all = append(all, have.Lookup(one.Name))
+	}
+	if registry, err := agent.NewToolRegistry(all...); err == nil {
+		return registry
+	}
+	return have
 }

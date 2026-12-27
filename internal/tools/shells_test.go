@@ -297,7 +297,8 @@ func TestAStoppedCommandLeavesNothingRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	marker := "317"
+	// A length no other program on this computer waits for.
+	marker := fmt.Sprintf("317.%d", os.Getpid())
 	p.RunCommand(context.Background(), "sleep "+marker+" & sleep "+marker, time.Second)
 	time.Sleep(500 * time.Millisecond)
 	out, _ := exec.Command("pgrep", "-f", "sleep "+marker).Output()
@@ -529,7 +530,7 @@ func TestACheckWorkingOnTheCardIsNotQuiet(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			bin := t.TempDir()
-			script := "#!/bin/sh\necho '# gpu pid type sm mem enc dec jpg ofa command'\necho '# Idx # C/G % % % % % % name'\nfor p in $(pgrep -f 'sleep 2.417'); do echo \"" + c.row + "\"; done\n"
+			script := "#!/bin/sh\necho '# gpu pid type sm mem enc dec jpg ofa command'\necho '# Idx # C/G % % % % % % name'\nfor p in $(pgrep -f 'sleep 2\\.417$'); do echo \"" + c.row + "\"; done\n"
 			if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}

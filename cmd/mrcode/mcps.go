@@ -1344,7 +1344,7 @@ func (p mcpProfile) toConnect() string {
 		}
 	}
 	for _, value := range p.Env {
-		for _, found := range envReference.FindAllStringSubmatch(value, -1) {
+		for _, found := range mcpVariable.FindAllStringSubmatch(value, -1) {
 			need(found[1])
 		}
 	}
@@ -1383,9 +1383,6 @@ func (p mcpProfile) toConnect() string {
 	}
 	return says
 }
-
-// envReference finds ${NAME} in a server's settings.
-var envReference = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // mcpProfileOf finds how a server not yet connected would start: saved here,
 // saved for every project, found on this computer, or a known one.
