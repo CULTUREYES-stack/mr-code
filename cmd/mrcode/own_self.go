@@ -14,6 +14,7 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/docs"
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"github.com/CULTUREYES-stack/mr-code/ownskills"
 )
 
@@ -124,8 +125,8 @@ func putOwnSkills() error {
 	if err != nil {
 		return err
 	}
-	defer unlockWorkFile(lock)
-	if lockWorkFile(lock.Fd()) != nil {
+	defer tools.UnlockFile(lock)
+	if tools.LockFile(lock.Fd()) != nil {
 		return nil
 	}
 	if made, _ = os.ReadFile(filepath.Join(dir, ownMark)); string(made) == want {

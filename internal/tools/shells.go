@@ -26,6 +26,7 @@ type shell struct {
 	stop    context.CancelFunc
 	mu      sync.Mutex
 	ended   time.Time
+	kept    bool // what it changed is in the undo history
 	exit    int
 	failed  string
 	asked   bool // stopped with stop_shell, by the owner or with Mr. Code
@@ -184,6 +185,9 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 		}
 		s.mu.Unlock()
 		done(err)
+		s.mu.Lock()
+		s.kept = true
+		s.mu.Unlock()
 		if p.OnShellEnd != nil {
 			view, _ := p.Shell(s.id)
 			p.OnShellEnd(view)
@@ -249,14 +253,16 @@ func (p *Project) CloseShells() {
 	for _, s := range all {
 		s.end()
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	// Its end first, then what undo keeps of it, which a large project makes slower.
+	ending, keeping := time.Now().Add(3*time.Second), time.Now().Add(15*time.Second)
 	for _, s := range all {
-		for time.Now().Before(deadline) {
-			if s.mu.Lock(); !s.ended.IsZero() {
-				s.mu.Unlock()
+		for {
+			s.mu.Lock()
+			ended, kept := !s.ended.IsZero(), s.kept
+			s.mu.Unlock()
+			if kept || time.Now().After(keeping) || !ended && time.Now().After(ending) {
 				break
 			}
-			s.mu.Unlock()
 			time.Sleep(20 * time.Millisecond)
 		}
 	}

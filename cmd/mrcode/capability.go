@@ -16,6 +16,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 const (
@@ -120,8 +121,8 @@ func (r *modelRecords) change(role, place, model string, with func(*modelRecord)
 	if err != nil {
 		return
 	}
-	defer unlockWorkFile(lock)
-	if lockWorkFile(lock.Fd()) != nil {
+	defer tools.UnlockFile(lock)
+	if tools.LockFile(lock.Fd()) != nil {
 		return
 	}
 	list := r.read()

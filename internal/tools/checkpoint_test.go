@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -610,7 +611,7 @@ func TestUndoBindsThePreviewAndSelection(t *testing.T) {
 		if late {
 			err = p.keepLateStep(ctx, "command: build", start)
 		} else {
-			err = p.keepStep(ctx, "command: build", start.before, start.modes, start.unheld)
+			err = p.keepStep(ctx, "command: build", start)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -667,5 +668,110 @@ func TestUndoKeepsCRLFAndNamesUncoveredEdits(t *testing.T) {
 	}
 	if _, err := p.Rewind(true, undoID(t, p, true)); err != nil || readText(t, p, "a.txt") != "after\r\n" {
 		t.Fatal("redo", err)
+	}
+}
+
+// Undoing one file of a step leaves the others to undo later, and a step the
+// owner keeps is passed over.
+func TestUndoTakesAStepFileByFile(t *testing.T) {
+	p := checkpointProject(t, false)
+	step := func(label string, change func()) {
+		t.Helper()
+		if err, lost := p.recordStep(t.Context(), label, func() error { change(); return nil }); err != nil || lost != nil {
+			t.Fatal(err, lost)
+		}
+	}
+	undo := func(redo bool, pick string) {
+		t.Helper()
+		_, id, err := p.RewindPreview(redo)
+		if err == nil {
+			_, err = p.Rewind(redo, id+pick)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	step("command: first", func() { putText(t, p, "main.py", "first") })
+	step("command: second", func() { putText(t, p, "main.py", "second"); putText(t, p, "notes.txt", "second") })
+	undo(false, ".1")
+	if readText(t, p, "main.py") != "first" || readText(t, p, "notes.txt") != "second" {
+		t.Fatal("the wrong file was undone")
+	}
+	undo(false, ".all")
+	if readText(t, p, "notes.txt") == "second" || readText(t, p, "main.py") != "first" {
+		t.Fatal("the other file could not be undone")
+	}
+	undo(true, "")
+	undo(true, "")
+	if readText(t, p, "main.py") != "second" || readText(t, p, "notes.txt") != "second" {
+		t.Fatal("redo did not bring both back")
+	}
+	undo(false, ".leave")
+	undo(false, ".leave")
+	if preview, _, err := p.RewindPreview(false); err != nil || !strings.Contains(preview, "command: first") {
+		t.Fatalf("a kept step stops undo: %s %v", preview, err)
+	}
+}
+
+// A folder that becomes a file is recorded; a file that becomes private is
+// held no longer; what undo cannot hold is named only when it changed.
+func TestUndoHoldsWhatItSays(t *testing.T) {
+	p := checkpointProject(t, false)
+	run := func(change func()) []checkpointStep {
+		t.Helper()
+		if err, lost := p.recordStep(t.Context(), "command: x", func() error { change(); return nil }); err != nil || lost != nil {
+			t.Fatal(err, lost)
+		}
+		return p.checkpointSteps()
+	}
+	if err := os.Mkdir(filepath.Join(p.Root, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(func() { putText(t, p, "data/a.txt", "a") })
+	run(func() {
+		_ = os.RemoveAll(filepath.Join(p.Root, "data"))
+		putText(t, p, "data", "now a file")
+	})
+	run(func() { putText(t, p, "main.py", "after") })
+
+	old := Limits.CheckpointFileMB
+	Limits.CheckpointFileMB = 1
+	defer func() { Limits.CheckpointFileMB = old }()
+	putText(t, p, "big.bin", strings.Repeat("x", 2<<20))
+	steps := run(func() { putText(t, p, "main.py", "again") })
+	if last := steps[len(steps)-1]; len(last.Skipped) != 0 {
+		t.Fatalf("named without a change: %v", last.Skipped)
+	}
+	steps = run(func() { putText(t, p, "main.py", "more"); putText(t, p, "big.bin", strings.Repeat("y", 3<<20)) })
+	if last := steps[len(steps)-1]; !slices.Equal(last.Skipped, []string{"big.bin"}) {
+		t.Fatalf("a changed file was not named: %v", last.Skipped)
+	}
+
+	putText(t, p, "customers.csv", "names")
+	run(func() { putText(t, p, "main.py", "with customers") })
+	putText(t, p, IgnoreFile, "customers.csv\n")
+	run(func() { putText(t, p, "main.py", "private now") })
+	held, err := p.shadowGit(t.Context(), nil, "ls-files")
+	if err != nil || strings.Contains(string(held), "customers.csv") {
+		t.Fatalf("a private file is still held: %s %v", held, err)
+	}
+}
+
+// Two windows on one project take turns with the undo history.
+func TestTheUndoHistoryIsHeldByOneWindow(t *testing.T) {
+	p := checkpointProject(t, false)
+	file, err := os.OpenFile(filepath.Join(p.StateDir, "checkpoints.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil || LockFile(file.Fd()) != nil {
+		t.Fatal("no lock", err)
+	}
+	time.AfterFunc(200*time.Millisecond, func() { UnlockFile(file) })
+	began := time.Now()
+	release, err := p.holdHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if time.Since(began) < 150*time.Millisecond {
+		t.Fatal("it did not wait for the other window")
 	}
 }

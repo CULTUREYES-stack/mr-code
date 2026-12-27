@@ -120,7 +120,7 @@ func (p *Project) applyChange(path string, expected, replacement fileVersion) er
 		return err
 	}
 	if current.Exists != expected.Exists || !sameMode(current.Mode, expected.Mode) || !bytes.Equal(current.Contents, expected.Contents) {
-		return fmt.Errorf("%s changed since the preview; no change applied", path)
+		return fmt.Errorf("%s %w", path, errChanged)
 	}
 	if !replacement.Exists {
 		return root.Remove(path)
@@ -139,6 +139,8 @@ func (p *Project) applyChange(path string, expected, replacement fileVersion) er
 		return nil
 	})
 }
+
+var errChanged = errors.New("changed since the preview; no change applied")
 
 // placeFile writes a file whole: to a new file of its own beside it, then in
 // its place. One that exists is replaced only while unchanged says it is still
@@ -163,7 +165,20 @@ func placeFile(root *os.Root, path string, want fileVersion, exists bool, unchan
 		return err
 	}
 	if !exists {
-		return root.Link(tempPath, path)
+		err := root.Link(tempPath, path)
+		if err == nil || errors.Is(err, os.ErrExist) {
+			return err
+		}
+		// Some disks (exFAT, a network folder) know no links.
+		file, err := root.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, want.Mode)
+		if err != nil {
+			return err
+		}
+		_, err = file.Write(want.Contents)
+		if err = errors.Join(err, file.Close()); err != nil {
+			_ = root.Remove(path)
+		}
+		return err
 	}
 	if err := unchanged(); err != nil {
 		return err
@@ -347,7 +362,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		detail += fmt.Sprintf(" [+%d -%d]", add, rem)
 	}
 	if start != nil {
-		lost := p.keepStep(context.WithoutCancel(ctx), "edit: "+rel, start.before, start.modes, start.unheld, rel)
+		lost := p.keepStep(context.WithoutCancel(ctx), "edit: "+rel, start, rel)
 		if errors.Is(lost, errUncovered) {
 			detail += "\n" + UncoveredEdit
 		} else if lost != nil {
@@ -403,6 +418,9 @@ func (p *Project) Rewind(redo bool, confirm string) (string, error) {
 	if p.checkpointsOn() {
 		return p.rewindStep(redo, confirm, nil)
 	}
+	if p.StateDir == "" {
+		return "", errors.New("no recorded file edits in this project")
+	}
 	dir := filepath.Join(p.StateDir, "edits")
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -454,7 +472,9 @@ func (p *Project) Rewind(redo bool, confirm string) (string, error) {
 	if name != confirm {
 		return "", errors.New("the latest edit changed; open a fresh preview")
 	}
-	if err := p.applyChange(change.Path, expected, replacement); err != nil {
+	if err := p.applyChange(change.Path, expected, replacement); errors.Is(err, errChanged) {
+		return "", fmt.Errorf("%s was changed by hand after this edit, so it is left as it is", change.Path)
+	} else if err != nil {
 		return "", err
 	}
 	change.Undone, change.UndoneAt = !redo, time.Now()
@@ -479,6 +499,15 @@ type CopiedFile struct {
 // BringIn writes files from a separate copy into the project as one step,
 // so /undo takes all of them back together.
 func (p *Project) BringIn(ctx context.Context, label string, files map[string]CopiedFile) error {
+	files = maps.Clone(files)
+	maps.DeleteFunc(files, func(rel string, file CopiedFile) bool {
+		path := filepath.Join(p.Root, filepath.FromSlash(rel))
+		data, err := os.ReadFile(path)
+		return err == nil && !file.Gone && bytes.Equal(data, file.Data) && p.modeOf(rel) == file.Mode.Perm()
+	})
+	if len(files) == 0 {
+		return nil // the project has them already
+	}
 	err, lost := p.recordStep(ctx, label, func() error {
 		for rel, file := range files {
 			path := filepath.Join(p.Root, filepath.FromSlash(rel))

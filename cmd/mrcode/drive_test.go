@@ -16,6 +16,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -1228,9 +1229,9 @@ func TestALockLetGoIsFreeWhileCommandsStart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := lockWorkFile(file.Fd()); err != nil {
+		if err := tools.LockFile(file.Fd()); err != nil {
 			t.Fatalf("lock %d was still held: %v", i, err)
 		}
-		unlockWorkFile(file)
+		tools.UnlockFile(file)
 	}
 }

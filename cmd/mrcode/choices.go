@@ -238,7 +238,15 @@ func (m *model) rewindMenu(redo bool) {
 				return nil
 			}})
 		}
+		items = append(items, menuItem{label: "Keep this step for good", detail: "undo then goes on with the step before it", pick: func(m *model) tea.Cmd {
+			m.runCommand(command + " " + id + ".leave")
+			return nil
+		}})
 		m.openMenu("Which change should be undone?", items)
+		return
+	}
+	if !redo && strings.Contains(preview, "No file can be put back.") {
+		m.confirmMenu("Pass over this step?", "Pass over it; undo goes on with the step before", "Close", func(m *model) { m.runCommand(command + " " + id + ".leave") })
 		return
 	}
 	m.confirmMenu(word+" this step?", word+" it", "Keep the files as they are", func(m *model) { m.runCommand(command + " " + id) })
@@ -251,6 +259,9 @@ func (m *model) rewindChoices() {
 		{label: "Redo what was undone", detail: "shows it first", pick: func(m *model) tea.Cmd { m.rewindMenu(true); return nil }},
 		{label: "Clear the undo history", detail: m.undoHistorySize(), pick: func(m *model) tea.Cmd {
 			m.confirmMenu("Clear the undo history?", "Clear it", "Keep it", func(m *model) {
+				if m.project == nil {
+					return
+				}
 				guard, err := m.lockWork()
 				if err == nil {
 					defer guard.Close()

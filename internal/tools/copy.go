@@ -290,8 +290,11 @@ func (p *Project) KeepFiles(ctx context.Context) string {
 	if p.StateDir == "" || p.Launch {
 		return ""
 	}
-	checkpointLock.Lock()
-	defer checkpointLock.Unlock()
+	release, err := p.holdHistory()
+	if err != nil {
+		return ""
+	}
+	defer release()
 	if !p.checkpointsOn() {
 		kept, err := p.keepPlain(ctx)
 		if err != nil {

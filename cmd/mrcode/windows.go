@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -47,8 +48,8 @@ func (m *model) openWindow() {
 	if err != nil {
 		return
 	}
-	if lockWorkFile(lock.Fd()) != nil {
-		unlockWorkFile(lock)
+	if tools.LockFile(lock.Fd()) != nil {
+		tools.UnlockFile(lock)
 		return
 	}
 	m.windowLock = lock
@@ -62,7 +63,7 @@ func (m *model) closeWindow() {
 	}
 	base := strings.TrimSuffix(m.windowLock.Name(), ".lock")
 	_ = os.Remove(base + ".json")
-	unlockWorkFile(m.windowLock)
+	tools.UnlockFile(m.windowLock)
 	_ = os.Remove(base + ".lock")
 	m.windowLock = nil
 }
@@ -126,13 +127,13 @@ func (m *model) otherWindows() []window {
 		}
 		base := filepath.Join(dir, name)
 		if lock, err := os.OpenFile(base+".lock", os.O_RDWR, 0o600); err == nil {
-			if lockWorkFile(lock.Fd()) == nil {
+			if tools.LockFile(lock.Fd()) == nil {
 				_ = os.Remove(base + ".json")
-				unlockWorkFile(lock)
+				tools.UnlockFile(lock)
 				_ = os.Remove(base + ".lock")
 				continue
 			}
-			unlockWorkFile(lock)
+			tools.UnlockFile(lock)
 		}
 		var w window
 		if data, err := os.ReadFile(base + ".json"); err == nil && json.Unmarshal(data, &w) == nil {

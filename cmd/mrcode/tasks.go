@@ -76,7 +76,7 @@ func (m *model) lockWork() (io.Closer, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := lockWorkFile(file.Fd()); err != nil {
+	if err := tools.LockFile(file.Fd()); err != nil {
 		file.Close()
 		return nil, fmt.Errorf("could not take ownership of the job; check other Mr. Code sessions: %w", err)
 	}
@@ -87,7 +87,7 @@ func (m *model) lockWork() (io.Closer, error) {
 type workLock struct{ file *os.File }
 
 func (l workLock) Close() error {
-	unlockWorkFile(l.file)
+	tools.UnlockFile(l.file)
 	return nil
 }
 
