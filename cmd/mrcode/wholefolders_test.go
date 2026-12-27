@@ -35,9 +35,9 @@ func TestALongFileListCannotHangTheRecheck(t *testing.T) {
 	for i := 0; i < 7000; i++ {
 		touches = append(touches, fmt.Sprintf(".scratch/m%d/f.go", i))
 	}
-	plan := spec.Spec{Tasks: []spec.Task{{ID: "1", Touches: touches}, {ID: "2", Touches: append([]string{"b.go"}, touches[:7000]...)}, {ID: "3", Touches: []string{"c.go"}}}}
+	plan := spec.Spec{Tasks: []spec.Task{{ID: "1", Touches: touches}, {ID: "2", Needs: []string{"1"}, Touches: append([]string{"b.go"}, touches[:7000]...)}, {ID: "3", Touches: []string{"c.go"}}}}
 	start := time.Now()
-	got := recheckSet(plan, plan.Tasks[0], false)
+	got := recheckSet(plan, plan.Tasks[0])
 	if time.Since(start) > 10*time.Second {
 		t.Fatalf("the recheck took %s", time.Since(start))
 	}

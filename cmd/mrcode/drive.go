@@ -593,42 +593,20 @@ func allowedNow(plan spec.Spec, task spec.Task, reopened bool) func(string) bool
 	return area.AllowsPath
 }
 
-// recheckSet is which tasks a passing task may have disturbed: the tasks right
-// before and after it, and every task that shares the files it was allowed to
-// change. A reopened task could change its whole chain's files, so the whole
-// chain is in its set.
-func recheckSet(plan spec.Spec, task spec.Task, reopened bool) []string {
-	set := map[string]bool{}
-	for _, need := range task.Needs {
-		set[need] = true
-	}
-	files := allowedFiles(plan, task, reopened)
+// recheckSet is which tasks are looked at again while the work is built: those
+// right before and after the one that passed. The final proof checks them all.
+func recheckSet(plan spec.Spec, task spec.Task) (out []string) {
 	for _, t := range plan.Tasks {
-		if slices.Contains(t.Needs, task.ID) {
-			set[t.ID] = true
-		}
-		// Each side once against the other's list: a long list stays quick.
-		if len(files) > 0 && len(t.Touches) > 0 && (slices.ContainsFunc(files, t.AllowsPath) || slices.ContainsFunc(t.Touches, task.AllowsPath)) {
-			set[t.ID] = true
-		}
-	}
-	if reopened {
-		for _, id := range plan.Affected(task.ID, files) {
-			set[id] = true
-		}
-	}
-	delete(set, task.ID)
-	var out []string
-	for _, t := range plan.Tasks {
-		if set[t.ID] {
+		if t.ID != task.ID && (slices.Contains(task.Needs, t.ID) || slices.Contains(t.Needs, task.ID)) {
 			out = append(out, t.ID)
 		}
 	}
 	return out
 }
 
-// checkNeighbours checks again the built tasks a task that just passed may
-// have disturbed, so a break up or down the line shows at once.
+// checkNeighbours checks again the built tasks right before and after a task
+// that just passed, so a break up or down the line shows early. A check that
+// passed on these very files is not run again, whichever task it proved.
 func (m *model) checkNeighbours(ctx context.Context, plan spec.Spec, task spec.Task) (string, error) {
 	board, err := m.evaluateSpec(ctx, plan)
 	if err != nil {
@@ -638,35 +616,27 @@ func (m *model) checkNeighbours(ctx context.Context, plan spec.Spec, task spec.T
 	for _, row := range board.Rows {
 		built[row.ID] = row.State == "built" || row.State == "proven"
 	}
-	// The task passed now; whether it had broken before decides how far its
-	// work could reach.
-	runs, err := m.taskReceipts(plan.ID, task.ID)
-	if err != nil {
-		return "", err
-	}
-	reopened, broke := false, false
-	for i := 1; i < len(runs) && !reopened; i++ {
-		broke = broke || runs[i].Status != "passed"
-		reopened = broke && runs[i].Status == "passed"
+	now, held := m.project.Workspace(ctx), map[string]bool{}
+	for _, t := range plan.Tasks {
+		last, ran, err := m.lastCheck(plan.ID, t.ID)
+		if err != nil {
+			return "", err
+		}
+		if ran && last.Status == "passed" && now != "" && last.Workspace == now {
+			held[strings.TrimSpace(last.Command)] = true
+		}
 	}
 	var report strings.Builder
-	for _, id := range recheckSet(plan, task, reopened) {
+	for _, id := range recheckSet(plan, task) {
 		t, ok := plan.Task(id)
-		if !ok || !built[id] || t.Unproved || id == task.ID {
-			continue
-		}
-		// Proven on these very files already: the final proof runs it again.
-		last, ran, err := m.lastCheck(plan.ID, id)
-		if err != nil {
-			return report.String(), err
-		}
-		if ran && last.Status == "passed" && strings.TrimSpace(last.Command) == t.Check && last.Workspace != "" && last.Workspace == m.project.Workspace(ctx) {
+		if !ok || !built[id] || t.Unproved || held[strings.TrimSpace(t.Check)] {
 			continue
 		}
 		passed, output, err := m.checkTask(ctx, plan, t, "neighbour")
 		if err != nil {
 			return report.String(), err
 		}
+		held[strings.TrimSpace(t.Check)] = passed
 		if !passed {
 			fmt.Fprintf(&report, "\nTask %s (next to %s) broke and is open again:\n%s", id, task.ID, tail(output, m.checkRoom(len(plan.Tasks))))
 		}

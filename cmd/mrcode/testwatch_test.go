@@ -505,4 +505,13 @@ func TestAProvenNeighbourIsNotCheckedAgainOnTheSameFiles(t *testing.T) {
 	if _, err := m.finalProof(ctx, plan); err != nil || ran() != before+2 {
 		t.Fatalf("the final proof skipped a check: %d then %d, %v", before, ran(), err)
 	}
+	// Both proven by one command: passing for the second says it for the first.
+	put("b.txt", "three\n")
+	plan.Tasks[1].Check = plan.Tasks[0].Check
+	if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[1], "neighbour"); !passed || err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if _, err := m.checkNeighbours(ctx, plan, plan.Tasks[1]); err != nil || ran() != before+2 {
+		t.Fatalf("one check ran twice on the same files: %d then %d, %v", before, ran(), err)
+	}
 }

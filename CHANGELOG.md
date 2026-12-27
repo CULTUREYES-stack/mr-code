@@ -66,7 +66,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 **Better**
 - Much shorter instructions to the models, and old notes are no longer sent again.
 - Each Coder gets the whole plan and only its own task.
-- Finished work is not checked again when nothing in it changed. The final proof still checks everything.
+- Checking while building is light: a task runs its own check, and only the finished tasks right before and after it are looked at again, never twice on the same files. The final proof still checks everything together.
 - A server with many tools is searched when needed, not sent whole with every message.
 - Messages say what is true: running and for how long, stopped and why, waiting for you.
 - His tools take a request the way each model writes it: other names for a field, other kinds of search pattern, other languages.
