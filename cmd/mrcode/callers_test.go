@@ -45,12 +45,12 @@ func TestAChangeNamesWhoItReachesBeforeTheDesign(t *testing.T) {
 	got := reachOf(t, m, "src/colors.js")
 	for _, want := range []string{"1 file names what changes, or its folder: src/page.js, and 1 more through them: src/app.js.",
 		"are found by name, in the syntax tree and the text: typescript-language-server is not installed.",
-		"Who it reaches:\n- src/page.js (by name)\n- src/app.js (through those, by name)"} {
+		"Who it reaches:\n- src/page.js:2 show uses red (syntax tree, by name)\n- src/app.js:2 start uses show (syntax tree, by name)"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("lacks %q:\n%s", want, got)
 		}
 	}
-	if card := m.beginText("size"); !strings.Contains(card, "src/app.js") || !strings.Contains(card, "by name only") {
+	if card := m.beginText("size"); !strings.Contains(card, "src/app.js") || !strings.Contains(card, "are found by name, in the syntax tree") {
 		t.Fatalf("the card does not say it: %s", card)
 	}
 	// Nobody found is never said as nobody.
