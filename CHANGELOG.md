@@ -20,6 +20,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - A model gets its own thinking back with every step, so it goes on from where it was instead of thinking it all again. This holds for every provider, in the form each one uses.
 - The screen no longer holds the model up. Every word is taken when it arrives, and only what is new is drawn, also in a very long chat or a very long answer.
 - Commands run at nearly their own speed: showing the output no longer holds them, and only files that changed are read again around each one. Undo stays.
+- An edit no longer waits to hear who else uses the file: it comes with a later step.
 - The first undo record of a large project is made much faster.
 - Reads and searches asked for together run together. Edits and commands stay in order.
 - What a model reads at once follows its own room, instead of one size for every model. A number you set in `/settings` still counts.

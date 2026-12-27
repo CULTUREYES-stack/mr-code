@@ -338,8 +338,8 @@ func TestOnlyATouchedFileIsReadAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if changedAt(info) == 0 {
-		t.Skip("this system does not say when a file was changed: it is read each time")
+	if touchedAt(file, info) == 0 {
+		t.Skip("this disk does not say when a file was changed: it is read each time")
 	}
 	time.Sleep(settledFor + 100*time.Millisecond)
 	before := p.Workspace(t.Context())

@@ -12,3 +12,5 @@ func changedAt(info os.FileInfo) int64 {
 	}
 	return 0
 }
+
+func touchedAt(_ string, info os.FileInfo) int64 { return changedAt(info) }

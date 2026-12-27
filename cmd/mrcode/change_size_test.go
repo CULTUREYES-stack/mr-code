@@ -150,7 +150,7 @@ func TestWhatTheProjectStandsOnIsNeverSmall(t *testing.T) {
 	}
 }
 
-// A direct order on a file others use hears who, with the change itself.
+// A direct order on a file others use hears who, once, and no step waits for it.
 func TestADirectOrderHearsWhoUsesTheFile(t *testing.T) {
 	m, root := workerModel(t, oneNote)
 	for name, text := range map[string]string{"price.py": "def price():\n    return 1\n", "shop.py": "from price import price\n"} {
@@ -161,18 +161,25 @@ func TestADirectOrderHearsWhoUsesTheFile(t *testing.T) {
 	work := agent.Agent{}
 	m.tellUsers(&work)
 	call := provider.ToolCall{Name: "edit_file", Arguments: json.RawMessage(`{"path":"price.py"}`)}
-	for i, want := range []bool{true, false} {
-		began := time.Now()
-		result := agent.ToolResult{Content: "Edited."}
+	told := 0
+	step := func(call provider.ToolCall) {
+		result := agent.ToolResult{Content: "Done."}
 		if err := errors.Join(work.BeforeTool(context.Background(), call), func() error { return work.AfterTool(context.Background(), call, &result) }()); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(result.Content, "shop.py") != want {
-			t.Errorf("change %d: %q", i+1, result.Content)
-		}
-		if i == 1 && time.Since(began) >= usersWait {
-			t.Error("the second change to the file waited again")
-		}
+		told += strings.Count(result.Content, "shop.py")
+	}
+	step(call)
+	look := provider.ToolCall{Name: "list_files", Arguments: json.RawMessage(`{}`)}
+	for until := time.Now().Add(10 * time.Second); told == 0 && time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+		step(look)
+	}
+	if told != 1 {
+		t.Fatalf("told %d times who uses the file", told)
+	}
+	step(call)
+	if step(look); told != 1 {
+		t.Error("told again after the second change")
 	}
 }
 

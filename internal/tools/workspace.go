@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -142,7 +143,7 @@ func (p *Project) sumOf(ctx context.Context, root *os.Root, name string, known m
 	state := ""
 	if info, err := root.Lstat(name); err == nil && info.Mode().IsRegular() {
 		// Where the system does not say when, the file is read each time.
-		if changed := changedAt(info); changed != 0 && time.Since(time.Unix(0, changed)) > settledFor {
+		if changed := touchedAt(filepath.Join(p.Root, filepath.FromSlash(name)), info); changed != 0 && time.Since(time.Unix(0, changed)) > settledFor {
 			state = fmt.Sprintf("%d:%d:%d:%o", changed, info.Size(), info.ModTime().UnixNano(), info.Mode())
 			if was, held := known[name]; held && was.state == state {
 				return was.sum, was, nil
