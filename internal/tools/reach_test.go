@@ -512,3 +512,39 @@ func TestALibraryWithNoVersionIsStillNamed(t *testing.T) {
 		}
 	}
 }
+
+// A library kept in a private place is refused without asking the owner, and
+// an empty description is not shown as words.
+func TestALibraryInAPrivatePlaceIsRefused(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	p := standInProject(t, "", map[string]string{
+		"requirements.txt": "flask\nbare\n",
+		".venv/lib/python3.12/site-packages/bare-1.0.dist-info/METADATA": "Name: bare\nVersion: 1.0\n",
+	})
+	asked := 0
+	p.ApproveCommand = func(context.Context, string, string) (bool, error) { asked++; return true, nil }
+	for _, tc := range []struct {
+		env, says string
+		asks      int
+	}{{".ssh/env", "Its copy is private, so it is not read.", 0}, {"env", "Flask serves pages.", 1}} {
+		asked = 0
+		env := filepath.Join(home, filepath.FromSlash(tc.env))
+		info := filepath.Join(env, "lib", "python3.12", "site-packages", "flask-3.0.2.dist-info")
+		if err := os.MkdirAll(info, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(info, "METADATA"), []byte("Name: flask\n\nFlask serves pages.\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("VIRTUAL_ENV", env)
+		got, err := p.library(context.Background(), "flask", "")
+		if err != nil || !strings.Contains(got.Content, tc.says) || asked != tc.asks {
+			t.Errorf("%s: %v, asked %d times\n%s", tc.env, err, asked, got.Content)
+		}
+	}
+	if got, err := p.library(context.Background(), "bare", ""); err != nil || !strings.Contains(got.Content, "bare 1.0") || strings.Contains(got.Content, "METADATA, lines") {
+		t.Errorf("%v\n%s", err, got.Content)
+	}
+}

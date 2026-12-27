@@ -553,6 +553,9 @@ func TestACConstantIsDeclaredByItsName(t *testing.T) {
 func TestAFileReadTooSlowlyIsReadAgain(t *testing.T) {
 	was, again := slowestTree, readAgain
 	t.Cleanup(func() { slowestTree, readAgain = was, again })
+	if again > time.Minute {
+		t.Errorf("a slow file is read again only after %v", again)
+	}
 	p := standInProject(t, "", map[string]string{"a.go": "package a\n\nfunc total() int { return 1 }\n"})
 	read := func() *outline {
 		all, err := p.structure(context.Background(), []string{"a.go"})
@@ -724,6 +727,24 @@ func TestRealUsersInEachLanguage(t *testing.T) {
 		}, fake: map[string]string{
 			"pb/fake.pl": "sub render { my $tally_up = 3; return $tally_up; }\n",
 		}},
+		"python word": {decl: "pw/helpers.py", declText: "def open(path):\n    return path\n\ndef unpack(x):\n    return x\n", real: map[string]string{
+			"pw/brings.py": "from helpers import open\nx = open('a')\n",
+			"pw/other.py":  "x = unpack(1)\n",
+		}, fake: map[string]string{
+			"pw/fake.py": "with open('a') as f:\n    pass\n",
+		}},
+		"ruby word": {decl: "rw/helpers.rb", declText: "def puts(x)\n  x\nend\n", fake: map[string]string{
+			"app/e.rb": "puts 'hi'\n",
+		}},
+		"c header": {decl: "inc/limits.h", declText: "#define TALLY_LEN 16\nenum { tallyMax = 8 };\nint tallyUp(void);\n", real: map[string]string{
+			"src/noinc.c": "int f(void) {\n    return tallyUp() + tallyMax;\n}\n",
+		}},
+		"a page by its address": {decl: "site/about.html", declText: "<p>About</p>\n", real: map[string]string{
+			"site/index.html": "<a href=\"/about\">About</a>\n",
+		}},
+		"a path in another language": {decl: "typeutil/map.go", declText: "package typeutil\n\ntype Map struct{}\n", fake: map[string]string{
+			"static/query.js": "var a = b\n/map/.test(a)\nx/map\n",
+		}},
 		"java file": {decl: "ja/Ledger.java", declText: "class Ledger { }\n", real: map[string]string{
 			"jb/Arr.java": "class Arr {\n    Ledger[] all = new Ledger[2];\n}\n",
 		}, fake: map[string]string{
@@ -771,5 +792,30 @@ func TestTheWordAfterConstIsNotAlwaysTheName(t *testing.T) {
 	}
 	if places != 1 {
 		t.Errorf("one class, declared in %d places: %v", places, o.Declares)
+	}
+}
+
+// The map is led by what the project uses, not by a file that has a name the
+// language or another folder has too.
+func TestTheMapCountsRealUsersInGo(t *testing.T) {
+	files := map[string]string{
+		"go.mod":          "module example.com/a\n\ngo 1.25\n",
+		"core/core.go":    "package core\n\ntype Ledger struct{}\n",
+		"x/testdata/b.go": "package b\n\nfunc append(a []int, b int) []int { return a }\n\nfunc helper() {}\n",
+		"one/one.go":      "package one\n\nimport \"example.com/a/core\"\n\nfunc One(xs []int) { _ = append(xs, 1); helper(); _ = core.Ledger{} }\n",
+	}
+	p := standInProject(t, "", files)
+	got, err := p.projectMap(context.Background(), []byte(`{}`))
+	if err != nil || !strings.HasPrefix(got.Content, "core/core.go: 1 files use its names") || strings.Contains(got.Content, "b.go: ") && strings.Contains(got.Content, "b.go: 1 files") {
+		t.Errorf("%v\n%s", err, got.Content)
+	}
+}
+
+// On Windows a file's address has three slashes before its drive.
+func TestAFilesAddressIsWhole(t *testing.T) {
+	for path, want := range map[string]string{"C:/Users/me/a b.ts": "file:///C:/Users/me/a%20b.ts", "/home/me/a.ts": "file:///home/me/a.ts"} {
+		if got := fileURI(path); got != want {
+			t.Errorf("%s, want %s", got, want)
+		}
 	}
 }

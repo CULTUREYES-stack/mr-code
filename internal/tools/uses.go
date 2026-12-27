@@ -87,6 +87,37 @@ var (
 	readAgain   = 30 * time.Second // after this a file that had no time is tried again
 )
 
+// ofLanguage is each language's own words, such as print, by its name.
+var ofLanguage sync.Map
+
+var (
+	ownWords  = regexp.MustCompile(`#(?:match|any-of|eq)\?\s+@function\.builtin((?:\s|;[^\n]*\n|"[^"]*")+)`)
+	quotedOne = regexp.MustCompile(`"[^"]*"`)
+)
+
+// languageWords are the functions a language brings itself, as its grammar
+// lists them.
+func languageWords(entry *grammars.LangEntry) map[string]bool {
+	if held, ok := ofLanguage.Load(entry.Name); ok {
+		return held.(map[string]bool)
+	}
+	words := map[string]bool{}
+	for _, m := range ownWords.FindAllStringSubmatch(entry.HighlightQuery, -1) {
+		for _, quoted := range quotedOne.FindAllString(m[1], -1) {
+			for _, word := range wordMark.FindAllString(quoted, -1) {
+				words[word] = true
+			}
+		}
+	}
+	if entry.Name == "ruby" { // its grammar lists only require
+		for _, word := range []string{"puts", "print", "printf", "gets", "raise", "loop", "format", "sleep", "rand", "exit", "abort", "open", "lambda", "proc", "catch", "throw"} {
+			words[word] = true
+		}
+	}
+	ofLanguage.Store(entry.Name, words)
+	return words
+}
+
 // step is a node on the way down to a word.
 type step struct {
 	row, end uint32
@@ -109,9 +140,11 @@ var (
 	beforeLoop = regexp.MustCompile(`^(?:[\w\s,(&*\[\]<>?.]|::)*$`)
 	loopWord   = regexp.MustCompile(`\b(?:in|of|range|as)\b`)
 	afterLoop  = regexp.MustCompile(`^\s*(?:[,)\]][\w\s,()\[\]]*?)?\s*(?:\bin\b|\bof\b|:)`)
-	cFamily    = regexp.MustCompile(`^\.(c|h|cc|hh|cpp|hpp|cxx|hxx|m|mm|ino)$`)
-	constWord  = regexp.MustCompile(`\bconst\s+\w+$`)
-	constName  = regexp.MustCompile(`^(?:<[^=\n]*>)?[?\[\]]*[ \t]+([A-Za-z_][A-Za-z0-9_]{2,})\s*[=:;,({<]`)
+	// webPage is a file an address such as /about can open.
+	webPage   = regexp.MustCompile(`\.(html?|[jt]sx?|vue|svelte|astro|php|mdx?|css)$`)
+	cFamily   = regexp.MustCompile(`^\.(c|h|cc|hh|cpp|hpp|cxx|hxx|m|mm|ino)$`)
+	constWord = regexp.MustCompile(`\bconst\s+\w+$`)
+	constName = regexp.MustCompile(`^(?:<[^=\n]*>)?[?\[\]]*[ \t]+([A-Za-z_][A-Za-z0-9_]{2,})\s*[=:;,({<]`)
 	// pythonValue is a name a Python file gives a value outside any block.
 	pythonValue = regexp.MustCompile(`(?m)^([A-Za-z_][A-Za-z0-9_]{2,})[ \t]*(?::[^=\n]+)?=[^=]`)
 	matlabFile  = regexp.MustCompile(`(?m)^\s*(?:%|function\b|classdef\b)`)
@@ -636,11 +669,25 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 	used, real := map[usage]bool{}, map[string]bool{}
 	o.Local = map[string]bool{}
 	slices.SortFunc(words, func(a, b word) int { return cmp.Compare(a.at, b.at) })
+	// A word of the language means the language's own, unless the file brings
+	// another one in or has it itself.
+	brought := map[string]bool{}
+	for _, d := range o.Declares {
+		brought[d.Name] = true
+	}
+	for _, line := range lines {
+		if importLine.MatchString(line) {
+			for _, name := range wordMark.FindAllString(line, -1) {
+				brought[name] = true
+			}
+		}
+	}
+	itsOwn := languageWords(entry)
 	for _, w := range words {
 		for all := spans[w.Name]; met[w.Name] < len(all) && all[met[w.Name]].from <= w.at; met[w.Name]++ {
 			until[w.Name] = max(until[w.Name], all[met[w.Name]].to)
 		}
-		if !w.member && (w.bound || w.at < until[w.Name]) {
+		if !w.member && (w.bound || w.at < until[w.Name] || itsOwn[w.Name] && !brought[w.Name]) {
 			o.Local[w.Name] = true
 			continue
 		}
@@ -848,7 +895,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 				for _, f := range names[last] {
 					whole := ends(f, spot)
 					// Without its ending a name counts only as a path.
-					if whole || strings.Contains(token, "/") && ends(bare(f), spot) {
+					if whole || strings.Contains(token, "/") && (strings.Contains(spot, "/") || token[0] == '.' || webPage.MatchString(f)) && ends(bare(f), spot) {
 						link(f)
 					}
 				}
@@ -932,7 +979,11 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			own[d.Name] = true
 		}
 		for _, u := range o.Uses {
-			if in := declares[endingOf(user)+"\x00"+u.Name]; len(in) == 1 && in[0] != user && len(u.Name) > 3 && !own[u.Name] {
+			in := declares[endingOf(user)+"\x00"+u.Name]
+			if len(in) == 0 && cFamily.MatchString(strings.ToLower(path.Ext(user))) {
+				in = declares[".h\x00"+u.Name] // it can come through another header
+			}
+			if len(in) == 1 && in[0] != user && len(u.Name) > 3 && !own[u.Name] {
 				link(in[0], user)
 			}
 		}
@@ -1128,6 +1179,10 @@ func (p *Project) projectMap(ctx context.Context, raw json.RawMessage) (agent.To
 				continue // a name many files declare says nothing of which is meant
 			}
 			for _, in := range in {
+				// In Go a small first letter keeps a name in its own folder.
+				if path.Ext(user) == ".go" && u.Name[0] >= 'a' && u.Name[0] <= 'z' && path.Dir(in) != path.Dir(user) {
+					continue
+				}
 				if in != user {
 					if usedIn[in] == nil {
 						usedIn[in] = map[string]bool{}

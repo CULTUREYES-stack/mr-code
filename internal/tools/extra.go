@@ -1010,6 +1010,9 @@ func (p *Project) readLibrary(ctx context.Context, place string, parts []string,
 			}
 		}
 		text := strings.TrimSpace(strings.Join(lines[min(from-1, len(lines)):min(to, len(lines))], "\n"))
+		if text == "" {
+			return ""
+		}
 		if len(text) > 3<<10 {
 			text = strings.ToValidUTF8(text[:3<<10], "") + " …"
 		}

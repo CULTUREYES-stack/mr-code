@@ -565,7 +565,11 @@ func parseLocations(raw json.RawMessage) []lspLocation {
 // fileURI is the file URL of a path, escaped, so a path with spaces or other
 // marks reaches the language server intact.
 func fileURI(path string) string {
-	return (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
+	path = filepath.ToSlash(path)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path // C:/…, on Windows
+	}
+	return (&url.URL{Scheme: "file", Path: path}).String()
 }
 
 // installedLanguageServers names the languages whose server is installed.
