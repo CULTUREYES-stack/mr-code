@@ -527,7 +527,7 @@ func readBeside(t *testing.T, m *model, tool agent.Tool, ctx context.Context, ar
 	t.Helper()
 	m.streamQueue = nil
 	at, err := tool.Call(ctx, args)
-	if err != nil || !at.NotRun || !strings.Contains(at.Content, "reading it beside you") {
+	if err != nil || !at.NotRun || !strings.Contains(at.Content, "advisors are reading it") {
 		t.Fatalf("Main waited for the advisors: %+v %v", at, err)
 	}
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
@@ -1190,7 +1190,7 @@ func TestMainStaysFreeWhileTheAdvisorsRead(t *testing.T) {
 		<-open
 		return agent.Reading{Said: "one thing is missing", Read: 1}
 	})
-	if got, waits := m.advisorsFirst(ctx, "study", "x", "- Send it again."); !waits || !strings.Contains(got.Content, "reading it beside you") {
+	if got, waits := m.advisorsFirst(ctx, "study", "x", "- Send it again."); !waits || !strings.Contains(got.Content, "advisors are reading it") {
 		t.Fatalf("%+v", got)
 	}
 	m.steer <- "Is it going well?"

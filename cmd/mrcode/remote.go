@@ -577,8 +577,8 @@ func remoteSize(blocks []remoteBlock) int {
 	return size
 }
 
-// remoteFold is the start of a message the terminal folds: the question of
-// one sent to an advisor, the first words of an answer. A short one is whole.
+// remoteFold is the start of a message the terminal folds, an advisor's
+// answer. A short one is whole.
 func remoteFold(body string) string {
 	const most = 300
 	body = strings.TrimSpace(body)
@@ -586,9 +586,6 @@ func remoteFold(body string) string {
 		return ""
 	}
 	first := body
-	if asked, found := askedIn(body); found {
-		first = asked
-	}
 	if len(first) > most {
 		first = strings.ToValidUTF8(first[:most], "") + "…"
 	}

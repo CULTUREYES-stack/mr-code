@@ -175,7 +175,7 @@ func TestMouseMovesCursorAndPasteEditsDraft(t *testing.T) {
 }
 
 // A plan waiting for the owner and the commands in the background show first
-// in the footer, and a click opens them, also with a team's folder line.
+// in the footer, and a click opens them, also with a team.
 func TestFooterLinksOpenThePlanAndTheShells(t *testing.T) {
 	m := testModel()
 	m.coderModel = "team/coder"

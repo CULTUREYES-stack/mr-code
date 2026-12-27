@@ -270,7 +270,7 @@ func TestThePlanTestsWhatTheDesignPromised(t *testing.T) {
 	for _, b := range m.blocks {
 		said += b.body
 	}
-	if _, _, _, open := m.openPlan(); open || !strings.Contains(said, "This plan is not approved") {
+	if _, _, _, open := m.openPlan(); open || !strings.Contains(said, "Not approved yet") {
 		t.Fatalf("open=%v %s", open, said)
 	}
 	if err := m.approveSpec([]byte(whole)); err != nil {
@@ -351,7 +351,7 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 	after.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "main"})
 	after.startWork("")
 	after.busy = false
-	if after.working || !strings.Contains(after.blocks[len(after.blocks)-1].body+after.blocks[max(0, len(after.blocks)-2)].body, "does not follow it yet") {
+	if after.working || !strings.Contains(after.blocks[len(after.blocks)-1].body+after.blocks[max(0, len(after.blocks)-2)].body, "the plan is revised first") {
 		t.Fatalf("/work went on under the old plan: %+v", after.blocks[len(after.blocks)-1])
 	}
 	started := false

@@ -443,7 +443,7 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 	if m.project == nil || m.project.ApproveCommand == nil {
 		return "only the owner can skip the study, and there is no one to ask here", nil
 	}
-	ok, err := m.project.ApproveCommand(ctx, straightAction, "Mr. Code wants to go straight to a plan with "+tasksWord(len(plan.Tasks))+":\n"+straight+"\n\nThis change is "+judged.Size+":\n"+judged.Facts+"\n\nWithout a study and a design it builds from what you said so far. "+notLookedInto(judged, m.projectKind()))
+	ok, err := m.project.ApproveCommand(ctx, straightAction, "Straight to a plan with "+tasksWord(len(plan.Tasks))+", without a study and a design:\n"+straight+"\n"+notLookedInto(judged, m.projectKind()))
 	if err != nil {
 		return "", err
 	}

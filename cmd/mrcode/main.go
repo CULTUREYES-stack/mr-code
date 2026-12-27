@@ -1297,18 +1297,19 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case judgeEventMsg:
 		// A new speaker starts a new block.
 		m.streamBlock = 0
+		switch event := &msg.event; {
+		case event.Kind == "start" && strings.Contains(event.Text, askedLine):
+			event.Text = "Reading." // the question itself is between him and them
+		case event.Kind == "error" && !strings.HasPrefix(event.Role, "Coder"):
+			logEvent("advisors", event.Model+" could not answer: "+event.Text, nil)
+			event.Text = "Could not answer: " + ansi.Truncate(firstLineOf(event.Text), 160, "…")
+		}
 		if msg.event.Role != "" {
 			title := msg.event.Role
 			if msg.event.Model != "" {
 				title += " · " + msg.event.Model
 			}
 			if text := msg.event.Text; text != "" {
-				role, _, _ := strings.Cut(msg.event.Role, " · ")
-				if msg.event.Kind == "start" && strings.Contains(text, askedLine) {
-					text = "Reading." // the question itself is between him and them
-				} else if msg.event.Kind == "error" && role != "Coder" {
-					text = "Could not answer: " + ansi.Truncate(firstLineOf(text), 160, "…")
-				}
 				m.addBlock("notice", title, text)
 				m.foldAdvice(msg.event.Kind)
 			}
@@ -1490,7 +1491,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case startSaidMsg:
 		if msg.said != "" {
 			m.startSaid = msg.said[:min(len(msg.said), 8<<10)]
-			m.addBlock("notice", "Start hook", m.startSaid)
+			logEvent("hook", "start hook: "+firstLineOf(m.startSaid), nil)
+			m.status = "Start hook ran"
 		}
 		return m, nil
 	case tea.FocusMsg:
@@ -1657,7 +1659,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					m.approvalOffset = 0
 				}
 			}
-			if !m.planReviewOpen() {
+			// Work ends with one notice of its own, below.
+			if !m.planReviewOpen() && (!m.working || title == "Plan") {
 				m.addBlock("notice", title, msg.taskStatus)
 			}
 		}
@@ -1702,7 +1705,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case msg.turn.NeedsOwner:
 				m.addBlock("notice", "Waiting for you", "Your decision, in the message above.")
 			default:
-				m.addBlock("notice", "Stopped", "A check is still open · /work goes on")
+				m.addBlock("notice", "Stopped", m.board.Summary()+" · /work goes on")
 			}
 		} else if m.working && errors.Is(msg.err, errRevisedPlan) {
 			card, waiting := m.waitingBegin()

@@ -286,7 +286,7 @@ func TestSpendWarnsNearItsLimit(t *testing.T) {
 	if said := pay(6); said != "" {
 		t.Fatalf("told at 60%%: %s", said)
 	}
-	if said := pay(1.2); !strings.Contains(said, "70%") || !strings.Contains(said, "goes on") {
+	if said := pay(1.2); !strings.Contains(said, "70%") || !strings.Contains(said, "pauses and asks you") {
 		t.Fatalf("70%%: %q", said)
 	}
 	if said := pay(0.1); said != "" {

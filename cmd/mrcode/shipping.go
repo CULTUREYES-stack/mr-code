@@ -91,7 +91,7 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	}
 	if !ran && len(standIns) > 0 {
 		asked := slices.Equal(m.buildKeysTold, []string{b.ShipsBy}) && !m.headless
-		if m.buildKeysNo != b.ShipsBy && len(m.letStay(ctx, []string{b.ShipsBy}, "keys-in-builds", buildKeysAction, "Mr. Code builds it a few times in a copy, to look for private things in it. What it does with your keys is real: it can change things or spend money in your accounts.\nCommand: ", &m.buildKeysTold)) == 0 {
+		if m.buildKeysNo != b.ShipsBy && len(m.letStay(ctx, []string{b.ShipsBy}, "keys-in-builds", buildKeysAction, "Built a few times in a copy, to look for private things in it. Your keys are used for real: it can change things or spend money in your accounts.\nCommand: ", &m.buildKeysTold)) == 0 {
 			return m.privateShipped(ctx, plan)
 		}
 		if asked {

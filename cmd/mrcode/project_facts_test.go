@@ -157,6 +157,9 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 	if m.projectKind() != "" {
 		t.Fatalf("a kind existed before Main chose one: %q", m.projectKind())
 	}
+	if rule := m.beginRule(); !strings.Contains(rule, "go.mod") {
+		t.Fatalf("nothing to choose the kind from:\n%s", rule)
+	}
 	tools := m.proposeBeginTools(nil, func(string) {})
 	var set agent.Tool
 	for _, tool := range tools {
@@ -188,8 +191,8 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 		}
 	}
 	judged(t, m)
-	if rule := m.beginRule(); !strings.Contains(rule, "go.mod") || !strings.Contains(rule, "Kind: service") {
-		t.Fatalf("the model does not get the facts and the kind:\n%s", rule)
+	if rule := m.beginRule(); strings.Contains(rule, "Project facts") || !strings.Contains(rule, "Project kind: service") {
+		t.Fatalf("a recorded kind goes alone, without the files it came from:\n%s", rule)
 	}
 	for _, tool := range tools {
 		if tool.Spec().Name == "propose_study" {
@@ -322,7 +325,7 @@ func TestDesignScreensFollowTheKindAtProposalAndAtApproval(t *testing.T) {
 	}
 	found := false
 	for _, b := range m.blocks {
-		if strings.Contains(b.body, "is not approved because") && strings.Contains(b.body, "Mr. Code will fix it") {
+		if strings.Contains(b.body, "Not approved yet; Mr. Code is fixing it: ") {
 			found = true
 		}
 	}

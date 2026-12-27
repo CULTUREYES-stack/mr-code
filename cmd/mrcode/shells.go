@@ -25,7 +25,7 @@ func (m *model) shellEnded(v tools.ShellView) tea.Cmd {
 			m.chatNotes = map[string][]string{}
 		}
 		m.chatNotes[v.Origin] = append(m.chatNotes[v.Origin], note)
-		m.blocks[len(m.blocks)-1].body += "\nStarted in another chat of this project: that chat reads it at its next turn."
+		m.blocks[len(m.blocks)-1].body += " · started in another chat"
 		return nil
 	}
 	if m.lanes.tellCoder(v.Task, note) {

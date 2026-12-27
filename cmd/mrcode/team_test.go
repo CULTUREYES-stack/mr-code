@@ -92,7 +92,7 @@ func TestCostOfEachModelAndTheNotice(t *testing.T) {
 		t.Fatalf("told too early: %s", said)
 	}
 	s.add("gemini", cost(2))
-	if said := s.notice(); !strings.Contains(said, "$6.00") || !strings.Contains(said, "The work goes on") {
+	if said := s.notice(); !strings.Contains(said, "$6.00") {
 		t.Fatalf("notice: %q", said)
 	}
 	if s.notice() != "" {

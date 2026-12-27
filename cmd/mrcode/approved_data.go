@@ -301,7 +301,7 @@ func (m *model) dataHeld(ctx context.Context, plan spec.Spec, whole bool, again 
 		if err == nil && ok {
 			approved.Files, approved.At = now, time.Now().UTC().Format(time.RFC3339)
 			m.copyData(ctx, &approved)
-			m.say("Taken as the approved data from now on: " + someOf(changes) + "." + approved.copied())
+			m.step("Taken as the approved data from now on: " + someOf(changes) + "." + approved.copied())
 			err := keepData(path, approved)
 			m.dropDataCopies()
 			return err

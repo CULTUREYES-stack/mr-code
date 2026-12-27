@@ -178,7 +178,7 @@ func (m *model) recordDrift() string {
 		return ""
 	}
 	m.recordWarned = written
-	return "The plan written in MRCODE.md is not the one you approved: it was changed outside Mr. Code. Mr. Code keeps following the approved plan and writes it back at the next step it records. To change the plan, ask for the change: it comes to you as a new plan to approve."
+	return "The plan in MRCODE.md was changed outside Mr. Code. The approved plan still holds and is written back. To change it, ask in the chat."
 }
 
 // generalRuleAction is the card for saving a rule for every project.

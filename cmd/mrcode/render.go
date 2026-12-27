@@ -26,15 +26,6 @@ const runningLines = 6
 // foldedLines is how much of a folded message stays on screen.
 const foldedLines = 3
 
-// askedIn is the question in a message to an advisor, without its background.
-func askedIn(body string) (string, bool) {
-	at := strings.LastIndex(body, askedLine)
-	if at < 0 {
-		return "", false
-	}
-	return strings.TrimSpace(body[at+len(askedLine):]), true
-}
-
 func (m *model) View() (frame string) {
 	defer func() {
 		if _, _, typed := m.inputSelected(); typed || m.sel.active || m.sel.completed {
@@ -397,9 +388,6 @@ func (m *model) clickFooter(x int) bool {
 // planLineRow is the screen row of the "plan ready" line above the input.
 func (m *model) planLineRow() int {
 	row := m.headerRows() + m.transcriptHeight()
-	if m.coderModel != "" || m.orchestraRole != "" {
-		row++
-	}
 	if m.modelRetry != "" {
 		row++
 	}
@@ -944,9 +932,6 @@ func (m *model) refreshTranscript() {
 		}
 		if total := strings.Count(rendered, "\n") + 1; b.folds && !m.toolOutputOpen(b) && total > foldedLines+1 {
 			first := strings.TrimLeft(rendered, "\n")
-			if asked, found := askedIn(body); found {
-				first = wrapANSI(asked, bw)
-			}
 			lines := strings.Split(first, "\n")
 			for _, bl := range lines[:min(foldedLines, len(lines))] {
 				rows = append(rows, "    "+bl)

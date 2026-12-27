@@ -240,7 +240,7 @@ func (s *spendMeter) notice() string {
 	if !higher {
 		return ""
 	}
-	return fmt.Sprintf("This chat has cost %s so far. The work goes on; this is only to let you know. /usage shows the cost of each model, and spend_notice in /settings changes the amount.", money(s.chatSpent))
+	return fmt.Sprintf("This chat has cost %s so far · /usage shows each model", money(s.chatSpent))
 }
 
 // nearLimit says once when a chat or a plan passes 70% and 85% of the limit
@@ -268,7 +268,7 @@ func (s *spendMeter) nearLimit() string {
 					s.warned[fmt.Sprintf("%s|%d|%d", l.key, l.limit, lower)] = true
 				}
 			}
-			return fmt.Sprintf("This %s has used %d%% of its %s limit (%s so far). The work goes on; at the limit it pauses and asks you. spend_limit_%s in /settings changes it.", l.which, share, money(float64(l.limit)), money(l.spent), l.which)
+			return fmt.Sprintf("This %s has used %d%% of its %s limit (%s so far). At the limit it pauses and asks you · /settings", l.which, share, money(float64(l.limit)), money(l.spent))
 		}
 	}
 	return ""

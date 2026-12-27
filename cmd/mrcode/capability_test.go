@@ -154,7 +154,7 @@ func TestAnOrdinaryCoderAddsNothingToTheInstructions(t *testing.T) {
 	}
 	// One that holds less costs one short line.
 	m.modelCatalog = []openai.Model{{ID: "main", ContextLength: 1000000}, {ID: "new", ContextLength: 200000}}
-	if got := m.teamMethod(); !strings.Contains(got, "holds less") || len(got) > 200 {
+	if got := m.teamMethod(); !strings.Contains(got, "only the files and lines it needs") || len(got) > 200 {
 		t.Fatalf("%d characters: %s", len(got), got)
 	}
 }

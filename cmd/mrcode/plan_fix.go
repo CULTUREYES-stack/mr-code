@@ -207,7 +207,7 @@ func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task,
 		return false, nil
 	}
 	names := strings.Join(files, ", ")
-	detail := "Path: " + names + "\nTask " + task.ID + " (" + task.Name + ") does not list this in the approved plan. A yes adds it to the task." + strings.Join(why, "")
+	detail := "Path: " + names + "\nTask " + task.ID + " (" + task.Name + ") does not list this in the approved plan. A yes adds it." + strings.Join(why, "")
 	looking, stop := context.WithTimeout(ctx, usersWait)
 	reach, _, _ := strings.Cut(strings.TrimSpace(m.usersOf(looking, spec.Task{Touches: files})), "\nEach of them")
 	stop()

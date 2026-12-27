@@ -766,7 +766,7 @@ func TestLaneCheck(t *testing.T) {
 	atomic.AddInt32(&m.ownChecks, 1)
 	defer func() { atomic.AddInt32(&m.ownChecks, -1) }()
 	err = checkGate(laneCtx(), m, provider.ToolCall{Name: "write_file", Arguments: json.RawMessage(`{"path":"a.txt","content":"x"}`)})
-	if err == nil || !strings.Contains(err.Error(), "own check is running") {
+	if err == nil || !strings.Contains(err.Error(), "A check is running") {
 		t.Fatalf("a model's write_file was not refused during a check: %v", err)
 	}
 	err = checkGate(laneCtx(), m, provider.ToolCall{Name: "run_command", Arguments: json.RawMessage(`{"command":"echo hi"}`)})
