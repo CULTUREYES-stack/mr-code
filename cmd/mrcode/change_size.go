@@ -81,6 +81,14 @@ func (c changeSize) card() string {
 	return strings.Join(append([]string{c.Size, c.Facts}, c.Tried...), "\n")
 }
 
+// The facts the owner reads before a yes begin with these.
+const (
+	cannotUndo  = "Cannot be undone"
+	notKnown    = "Not known yet"
+	dataShown   = "Approved data"
+	dataChanged = "Changed since you last approved it"
+)
+
 // judgeChange judges a change to these files or folders. What could not be
 // found out never makes it small, and a longer list never makes it smaller.
 func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChange) changeSize {
@@ -162,24 +170,24 @@ func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChan
 	}
 	// The model's own answers, marked as its own.
 	if said.Unknown == nil && !said.owner {
-		study("Mr. Code did not say what is still unknown.")
+		study("Not said: what is still unknown.")
 	}
 	for _, unknown := range said.Unknown {
 		if unknown = strings.Join(strings.Fields(unknown), " "); !saysNothing(unknown) {
 			judged.Unknown = true
-			study("Not known yet, says Mr. Code: " + unknown)
+			study(notKnown + ": " + unknown)
 		}
 	}
 	undo := strings.Join(strings.Fields(said.Undo), " ")
 	switch {
 	case said.CanUndo == nil && said.owner:
 	case said.CanUndo == nil:
-		study("Mr. Code did not say whether it can be undone.")
+		study("Not said: whether it can be undone.")
 	case !*said.CanUndo:
 		judged.Lasting = true
-		study("Cannot be undone, says Mr. Code: " + undo)
+		study(cannotUndo + ": " + undo)
 	default:
-		facts = append(facts, strings.TrimSuffix("Can be undone, says Mr. Code: "+undo, ": "))
+		facts = append(facts, strings.TrimSuffix("Can be undone: "+undo, ": "))
 	}
 	judged.Size, judged.Study = smallChange, len(why)+len(made) > 0
 	judged.Changes, judged.Makes, judged.Faster = len(changed) > 0, len(made) > 0, said.Faster

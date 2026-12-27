@@ -160,10 +160,19 @@ func (m *model) allotted(change changeSize) []string {
 	for _, way := range m.teamWays() {
 		out = append(out, way.shown)
 	}
-	if unpriced := m.unpriced(team); len(unpriced) > 0 && (spendLimitChat > 0 || spendLimitPlan > 0) {
-		out = append(out, "No price is listed for "+strings.Join(unpriced, ", ")+": your spending limit counts it only if its provider reports the cost.")
+	if line := m.unpricedLine(team); line != "" {
+		out = append(out, line)
 	}
 	return out
+}
+
+// unpricedLine says whose cost the owner's spending limit may miss.
+func (m *model) unpricedLine(team []capability) string {
+	unpriced := m.unpriced(team)
+	if len(unpriced) == 0 || spendLimitChat <= 0 && spendLimitPlan <= 0 {
+		return ""
+	}
+	return "No price is listed for " + strings.Join(unpriced, ", ") + ": your spending limit counts it only if its provider reports the cost."
 }
 
 // unpriced names the members no provider's list gives a price for.
@@ -179,15 +188,6 @@ func (m *model) unpriced(team []capability) (ids []string) {
 		}
 	}
 	return ids
-}
-
-// cardAllotted is the same for what a card shows.
-func (m *model) cardAllotted(card specCard) []string {
-	change, _ := m.plannedChange()
-	if card.Kind != "" {
-		change, _ = m.judgedChange()
-	}
-	return m.allotted(change)
 }
 
 // weighRest compares what the open tasks would cost, going by what this plan's

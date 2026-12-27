@@ -426,7 +426,7 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 	for _, row := range board.Rows {
 		built[row.ID] = row.Passed
 	}
-	fallen, unnamed := m.fallenDesign()
+	fallen, _ := m.fallenDesign()
 	var added, changed, again, kept []string
 	seen := map[string]bool{}
 	for _, task := range plan.Tasks {
@@ -458,10 +458,16 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 			parts = append(parts, part.word+": "+strings.Join(part.ids, ", "))
 		}
 	}
-	if len(unnamed) > 0 {
-		parts = append(parts, "no task says it rests on "+strings.Join(unnamed, ", ")+", which changed, so nothing finished was opened for it")
-	}
 	return strings.Join(parts, " · ")
+}
+
+// unnamedDecisions tells Main which changed decisions no task rests on.
+func (m *model) unnamedDecisions() string {
+	_, unnamed := m.fallenDesign()
+	if len(unnamed) == 0 {
+		return ""
+	}
+	return "\nNo task says it rests on " + strings.Join(unnamed, ", ") + ", which changed, so nothing finished was opened for it."
 }
 
 // planDetails shows the owner what a new plan asks for differently in a task it

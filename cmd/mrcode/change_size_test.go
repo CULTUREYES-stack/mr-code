@@ -38,10 +38,10 @@ func TestAChangeIsJudgedByFactsNotByItsTasks(t *testing.T) {
 		{"the same with its users in the plan", task(1, "data/languages.json, web"), []string{}, &yes, "put the old line back", largeChange, []string{"2 files name what changes"}, false},
 		{"a new page alone", task(1, "pages/about.html"), []string{}, &yes, "delete the page", newWork, []string{"Makes new files: pages/about.html"}, true},
 		{"twenty small edits to a file nobody uses", twenty, []string{}, &yes, "undo the edits", smallChange, []string{"No other file was found", "not proof"}, false},
-		{"something not known", task(1, "notes/alone.csv"), []string{"who reads the export"}, &yes, "undo the edit", largeChange, []string{"Not known yet, says Mr. Code: who reads the export"}, true},
+		{"something not known", task(1, "notes/alone.csv"), []string{"who reads the export"}, &yes, "undo the edit", largeChange, []string{"Not known yet: who reads the export"}, true},
 		{"not known, in one line", task(1, "notes/alone.csv"), "who reads the export", &yes, "undo the edit", largeChange, []string{"Not known yet"}, true},
-		{"cannot be undone, in any words", task(1, "notes/alone.csv"), []string{}, &no, "It drops the old rows", largeChange, []string{"Cannot be undone, says Mr. Code: It drops the old rows"}, true},
-		{"not said", task(1, "notes/alone.csv"), nil, nil, "It cannot be undone", largeChange, []string{"did not say what is still unknown", "did not say whether it can be undone"}, true},
+		{"cannot be undone, in any words", task(1, "notes/alone.csv"), []string{}, &no, "It drops the old rows", largeChange, []string{"Cannot be undone: It drops the old rows"}, true},
+		{"not said", task(1, "notes/alone.csv"), nil, nil, "It cannot be undone", largeChange, []string{"Not said: what is still unknown", "Not said: whether it can be undone"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, root := workerModel(t, "")
@@ -86,14 +86,9 @@ func TestAChangeIsJudgedByFactsNotByItsTasks(t *testing.T) {
 				t.Fatalf("waiting %t, size %q: %s", waiting, card.Size, card.SizeFacts)
 			}
 			m.specCard, m.draftReady, m.height = &card, true, 0
-			view := strings.Join(strings.Fields(strings.Join(m.specCardView(card, 160), " ")), " ")
-			_, ask := m.remoteScreen()
-			for _, want := range append([]string{"This change is " + tc.size}, tc.facts...) {
-				if !strings.Contains(view, want) {
-					t.Fatalf("the card does not say %q:\n%s", want, view)
-				}
-				if ask == nil || !strings.Contains(ask.Text, want) {
-					t.Fatalf("the phone does not say %q", want)
+			for _, want := range tc.facts {
+				if !strings.Contains(card.SizeFacts, want) {
+					t.Fatalf("not kept with the plan: %q\n%s", want, card.SizeFacts)
 				}
 			}
 			if tc.asks && !strings.Contains(asked, tc.facts[0]) {

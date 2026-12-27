@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"github.com/charmbracelet/x/ansi"
 	"os"
 	"path/filepath"
@@ -256,7 +257,7 @@ func TestPlanCardShowsAScriptCheckLineByLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	view := ansi.Strip(strings.Join(m.specCardView(card, 120), "\n"))
-	for _, want := range []string{"check sh -e -c '", "  [ \"$(python3 wc.py a)\" = 2 ]", "  test -x wc.py"} {
+	for _, want := range []string{"check  sh -e -c '", "  [ \"$(python3 wc.py a)\" = 2 ]", "  test -x wc.py"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("the card lost %q:\n%s", want, view)
 		}
@@ -326,16 +327,42 @@ func TestAClosedPlanCardStaysClosed(t *testing.T) {
 	}
 }
 
-// Every card that waits for a yes says who works on it, and says it when
-// nobody but Main read it.
-func TestEveryCardNamesTheTeamAndWhoReadIt(t *testing.T) {
+// Both screens tell the owner the same things before a yes, and nothing of how
+// Mr. Code works.
+func TestBothCardsTellTheOwnerOnlyWhatIsTheirs(t *testing.T) {
 	m, _ := workerModel(t, oneNote)
-	m.height = 80
+	m.judgeModels = nil
 	m.adviseOnce(context.Background(), "study", "x")
+	if m.beginText("unread.study") != "" {
+		t.Fatal("a team without advisors is shown as a warning")
+	}
+	facts := "2 files name what changes: a.go\nCannot be undone: it drops the old rows\nNot known yet: who reads it\nApproved data: 2 files\nMakes new files: b.go"
 	for _, kind := range []string{"study", "design", ""} {
-		card := specCard{Kind: kind, blueprint: []byte("# X\n"), Unread: m.beginText("unread.study")}
-		if view := strings.Join(m.specCardView(card, 96), "\n"); !strings.Contains(view, "The team") || !strings.Contains(view, "no advisor is set") {
-			t.Errorf("%q card:\n%s", kind, view)
+		card := specCard{Kind: kind, blueprint: []byte(sampleDraft), Parts: spec.ReadBlueprint(sampleDraft), Tasks: spec.Parse(sampleDraft).Tasks, Size: largeChange, SizeFacts: facts,
+			Unread: "ada: no credit", Why: "The colour changes.", Straight: "it is small", Replaces: "\"Old\" (1/3 built)"}
+		m.specCard, m.draftReady, m.specReview, m.height = &card, true, true, 0
+		_, ask := m.remoteScreen()
+		for where, shown := range map[string]string{"terminal": ansi.Strip(strings.Join(m.specCardView(card, 160), "\n")), "phone": ask.Text} {
+			for _, want := range []string{"ada: no credit", "The colour changes.", "Cannot be undone: it drops the old rows", "Not known yet: who reads it", "Approved data: 2 files", "It has no study", "\"Old\" (1/3 built)"} {
+				if strings.Count(shown, want) != 1 {
+					t.Errorf("%s, %q card: %q is there %d times:\n%s", where, kind, want, strings.Count(shown, want), shown)
+				}
+			}
+			for _, own := range []string{"2 files name", "Makes new files", "This change is", "The team", "How it is worked on", "it is small", "Project kind"} {
+				if strings.Contains(shown, own) {
+					t.Errorf("%s, %q card shows %q", where, kind, own)
+				}
+			}
+			if kind == "" {
+				for _, want := range []string{"Requirements", "Design", "Not in this plan", "Tasks", "R1", "C2", "go run . monday"} {
+					if !strings.Contains(shown, want) {
+						t.Errorf("%s: the plan lacks %q:\n%s", where, want, shown)
+					}
+				}
+				if where == "phone" && (strings.Contains(shown, "- [ ]") || strings.Contains(shown, "touches:")) {
+					t.Errorf("the phone shows the plan's file as written:\n%s", shown)
+				}
+			}
 		}
 	}
 }
@@ -354,5 +381,28 @@ func TestALetterNeverApprovesThePlan(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	if _, _, _, ok := m.openPlan(); ok || m.input.Value() != "y" {
 		t.Fatalf("approved %v, typed %q", ok, m.input.Value())
+	}
+}
+
+// The card shows what is there: a check with its own spaces, a pattern with
+// its stars, a goal that begins with "Task", and Arabic across the whole line.
+func TestTheCardShowsWordsAsTheyAre(t *testing.T) {
+	for in, want := range map[string]string{"**Bold** and **more**": "Bold and more", "src/**/x and lib/**": "src/**/x and lib/**", "**/*.go": "**/*.go", "**C1**: `go`": "C1: go"} {
+		if got := plainMarks(in); got != want {
+			t.Errorf("%q is shown as %q", in, got)
+		}
+	}
+	if lines := wrapText(strings.Repeat("كلمة ", 12), 60); len(lines) != 1 {
+		t.Errorf("Arabic is cut early: %q", lines)
+	}
+	if goal, _, _ := readSpecSections("## Objective\nTask manager for my shop\n## Tasks\n- [ ] **1** x"); goal != "Task manager for my shop" {
+		t.Errorf("the goal is lost: %q", goal)
+	}
+	m, _ := workerModel(t, oneNote)
+	m.height = 0 // the whole card
+	check := "if true; then\n    echo 'a   b'\nfi"
+	view := ansi.Strip(strings.Join(m.specCardView(specCard{Tasks: []spec.Task{{ID: "1", Name: "x", Check: check}}}, 100), "\n"))
+	if !strings.Contains(view, "    echo 'a   b'") {
+		t.Errorf("the check is not shown as it runs:\n%s", view)
 	}
 }

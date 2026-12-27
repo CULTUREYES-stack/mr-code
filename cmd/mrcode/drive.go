@@ -300,7 +300,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 					if own, _ := ctx.Value(coderRunKey{}).(bool); own {
 						wayIn = "end with NEEDS_MAIN: and the file"
 					}
-					return fmt.Errorf("task %s cannot edit %s: it is not in the task's files. It stays closed for this task: finish with the task's own files. The work cannot do without it: %s", task.ID, path, wayIn)
+					return fmt.Errorf("task %s cannot edit %s: it is not in the task's files. Finish with those. Where the work needs this file: %s", task.ID, path, wayIn)
 				}
 				if _, err := refresh(ctx); err != nil {
 					return err
@@ -678,7 +678,7 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 	if err := m.dataHeld(ctx, plan, true); err != nil {
 		return "", err
 	}
-	m.say("Final proof: every task's check on the current files.")
+	m.step("Final proof: every task's check on the current files.")
 	before := m.project.Workspace(ctx)
 	var failed []string
 	var report strings.Builder
@@ -738,7 +738,7 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 	if len(failed) == 0 {
 		state.Final = &result
 		proven := provenLine(countChecks(plan.Tasks))
-		m.say("Final proof passed: " + strings.TrimSuffix(strings.ToLower(proven[:1])+proven[1:], "."))
+		m.step("Final proof passed: " + strings.TrimSuffix(strings.ToLower(proven[:1])+proven[1:], "."))
 		return "\nFinal proof passed.", m.savePass(plan.ID, state)
 	}
 	same := state.LastFailed != nil && state.LastFailed.Workspace == result.Workspace && slices.Equal(state.LastFailed.Failed, result.Failed)
@@ -751,7 +751,7 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 	if err := m.reopenForBreak(plan, failed, report.String(), before); err != nil {
 		return report.String(), err
 	}
-	m.say("Final proof found breaks in: " + strings.Join(failed, ", ") + ". They are open again." + found)
+	m.say("Final proof found breaks in: " + strings.Join(failed, ", ") + "." + found)
 	if same {
 		return report.String(), fmt.Errorf("%w: the final proof failed the same way on the same files as the last time (%s)%s", errNoProgress, strings.Join(failed, ", "), report.String())
 	}
@@ -931,7 +931,7 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 	}
 	atomic.AddInt32(&m.ownChecks, 1)
 	defer atomic.AddInt32(&m.ownChecks, -1)
-	m.say(checkingLine(t.ID, t.Check))
+	m.step(checkingLine(t.ID, t.Check))
 	before := m.project.Workspace(ctx)
 	checkCtx := tools.ProofCommand(ctx)
 	if !m.mendedCheck(plan.ID, t.Check) {
@@ -972,7 +972,7 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 			verdict = "passed, but the work could not be seen here, so the task is unproven"
 		}
 	}
-	m.say(fmt.Sprintf("Task %s's check %s.", t.ID, verdict))
+	m.step(fmt.Sprintf("Task %s's check %s.", t.ID, verdict))
 	// What the check printed reaches the model: keys in it go by name.
 	return passed, m.project.Hide(result.Content), nil
 }
@@ -1015,7 +1015,18 @@ func checkingLine(id, check string) string {
 	return "Checking task " + id + ":\n```sh\n" + check + "\n```"
 }
 
-// say shows the owner one plain line about what Mr. Code itself is doing.
+// step tells a small step of Mr. Code's own work: it passes by in the status
+// line and stays in the log.
+func (m *model) step(text string) {
+	if m.passing == nil {
+		m.say(text)
+		return
+	}
+	logEvent("step", m.project.Hide(text), nil)
+	m.passing(text)
+}
+
+// say shows the owner one plain line that stays in the chat.
 func (m *model) say(text string) {
 	if m.notify != nil {
 		m.notify(text)
@@ -1210,7 +1221,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	if text, _, _, _ := m.openPlan(); len(spec.ReadBlueprint(text).Ships) == 0 {
 		untried := "Not tried: how someone else gets it. The plan names nothing that ships."
 		note += "\n- " + untried
-		m.say(untried)
+		m.say("Not tried: how someone else gets it.")
 	}
 	if kept, _ := os.ReadFile(filepath.Join(dir, "notes")); len(kept) > 0 {
 		note += "\n\nNotes kept for the end:\n" + string(kept)
@@ -1222,14 +1233,19 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	reviewed := m.reviewPath(plan.ID, workspace)
 	review, _ := os.ReadFile(reviewed)
 	if ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading); ok && len(review) == 0 {
-		m.say("Every check passed. The advisors now read the finished work as a whole.")
-		reading := ask(ctx, finishedWork, "The approved plan is in your instructions."+m.ownerDecided(plan.ID)+viewsText(m.viewPoints()))
+		m.step("Every check passed. The advisors now read the finished work as a whole.")
+		reading := ask(ctx, finishedWork, "The approved plan is in your instructions."+m.ownerDecided(plan.ID))
 		if ctx.Err() != nil {
 			return ""
 		}
 		m.noteUnread(filepath.Join(dir, "unread"), reading.Unread)
 		if len(reading.Unread) > 0 {
-			m.say("The finished work was not read by " + strings.Join(reading.Unread, "; ") + ".")
+			var names []string
+			for _, one := range reading.Unread {
+				name, _, _ := strings.Cut(one, " (")
+				names = append(names, name)
+			}
+			m.say("The finished work was not read by " + strings.Join(names, ", ") + ".")
 		}
 		if reading.Read == 0 || len(reading.Unread) > 0 || workspace != m.project.Workspace(ctx) {
 			// The plan stays open: see notLookedAt.

@@ -1784,7 +1784,7 @@
       if (f.model) chip(f.backup ? 'Backup' : '', f.model, f.backup ? 'warn' : '', 'mc-chip--model');
       if (f.context && f.context.text) chip('Context', f.context.text, toneOf(f.context));
       if (f.cost && f.cost.text) chip(f.cost.est ? 'About' : 'Spent', f.cost.text, toneOf(f.cost));
-      if (f.planLocked) chip('', 'Plan locked', 'accent');
+      if (f.planLocked) chip('', 'Plan approved', 'accent');
       if (f.branch) chip('Branch', f.branch);
       (Array.isArray(f.links) ? f.links : []).forEach(function (l) {
         if (l && l.text) chip('', l.text, 'accent', 'mc-chip--link', l.command);

@@ -329,7 +329,7 @@ func (m *model) skillCatalog() string {
 	if len(lines) == 0 {
 		return ""
 	}
-	return "Your skills. When a task matches one, load it with use_skill and follow it.\n" + strings.Join(lines, "\n")
+	return "Your skills. When a task matches one, load it with use_skill.\n" + strings.Join(lines, "\n")
 }
 
 // pluginLabel is the plugin's name in a source like "plugin pdf@market".

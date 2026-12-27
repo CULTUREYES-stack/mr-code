@@ -169,7 +169,7 @@ func (m *model) backupRefused(model provider.Backup, why error) {
 	case strings.Contains(text, "HTTP 422"):
 		reason = "its provider refused this conversation"
 	}
-	m.notify(fmt.Sprintf("Backup %s was passed over: %s (%s).", shortModel(model.Model), reason, hostOf(model.Place)))
+	m.step(fmt.Sprintf("Backup %s was passed over: %s (%s).", shortModel(model.Model), reason, hostOf(model.Place)))
 }
 
 func ranOut(why error, until time.Time) string {

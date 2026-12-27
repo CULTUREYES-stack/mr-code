@@ -1233,7 +1233,7 @@ fi`
 		result := agent.ToolResult{Execution: &provider.Execution{Command: command, Status: "running"}}
 		result.Content = fmt.Sprintf("%s\nShell %d goes on in the background: %s\nshell_output reads it, stop_shell stops it (a Coder tells Main). You are told when it ends; /undo can then take back the files it changed.", note, shellID, command)
 		if errors.Is(runErr, errMovedLong) {
-			result.Content += "\nMr. Code moved it there because it ran past a minute: it is still running, so do not start it again. To wait for its result, use shell_output with its id and wait_seconds."
+			result.Content += "\nIt ran past a minute and is still running: do not start it again. shell_output with its id and wait_seconds waits for its result."
 		}
 		if so := strings.TrimSpace(p.secrets.hideOutput(tail.String())); so != "" {
 			result.Content += "\nIts output so far:\n" + so

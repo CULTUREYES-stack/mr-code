@@ -245,7 +245,7 @@ func TestAChangedDecisionOpensWhatRestedOnIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	changes := m.planChanges(old, old)
+	changes := m.planChanges(old, old) + m.unnamedDecisions()
 	for _, want := range []string{"proven again: 1 (rests on D1, which changed)", "stay finished: 2", "rests on D2, which changed"} {
 		if !strings.Contains(changes, want) {
 			t.Errorf("the card lacks %q: %s", want, changes)

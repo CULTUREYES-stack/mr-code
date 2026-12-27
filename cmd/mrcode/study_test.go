@@ -10,7 +10,6 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
-	"github.com/charmbracelet/x/ansi"
 )
 
 func writeTree(t *testing.T, root string, files map[string]string) {
@@ -313,31 +312,6 @@ func TestADesignIsSetBesideItsStudy(t *testing.T) {
 	said := apartFromStudy(study, "- **D1** one table, it is simpler. instead of: two.")
 	if !strings.Contains(said, "Who calls it") || !strings.Contains(said, "D1 names no finding") || strings.Contains(said, "Versions") {
 		t.Fatal(said)
-	}
-}
-
-// What the design and its study do not name of each other stands on the card,
-// on the terminal and the phone, and so does the project's kind on a plan.
-func TestTheCardShowsWhatTheDesignLeavesOfTheStudy(t *testing.T) {
-	m, _ := workerModel(t, "")
-	for name, text := range map[string]string{"design.draft.md": "# X\n## What will be built\nA page.", "apart.design": "D1 names no finding of the study"} {
-		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
-			t.Fatal(err)
-		}
-	}
-	card, err := m.buildSpecCard()
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.specCard, m.specReview, m.draftReady = &card, true, true
-	if shown := ansi.Strip(strings.Join(m.specCardView(card, 100), "\n")); !strings.Contains(shown, "D1 names no finding") || !strings.Contains(card.KindLine, "Project kind") {
-		t.Fatal(shown)
-	}
-	if err := m.setProjectKind("app", "owner", ""); err != nil {
-		t.Fatal(err)
-	}
-	if got := m.filledCard(specCard{}).KindLine; !strings.Contains(got, "app") {
-		t.Fatalf("a plan's card says no kind: %q", got)
 	}
 }
 

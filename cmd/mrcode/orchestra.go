@@ -289,7 +289,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if err != nil {
 					return agent.ToolResult{}, err
 				}
-				question += "\n\nBackground, the plan's board now:\n" + board.Summary() + "\n" + board.brief()
+				question += "\n\nBackground, the plan's board now:\n" + ownerJudges.Replace(board.Summary()+"\n"+board.brief())
 			}
 			question += "\n\n" + askedLine + args.Question
 			// The advisors work in a lane: Main stays free while they read, and
@@ -312,7 +312,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if work.Tools != nil && work.Tools.Lookup("wait_lane") != nil {
 				waits = " wait_lane with \"" + l.id + "\" waits for it."
 			}
-			return agent.ToolResult{Content: "The " + label + " " + l.id + " is reading beside you; the answer comes to you by itself." + waits}, nil
+			return agent.ToolResult{Content: "The " + label + " " + l.id + " is reading; the answer comes to you." + waits}, nil
 		}))
 	}
 	plan := m.readSpec()
@@ -529,8 +529,8 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				// The same steps as Main's tools: the plan's own check runs as
 				// approved with the plan, and a large result is saved, not sent.
 				Spill: role.Spill,
-				Instructions: m.asRole(role.Instructions, "- You are Mr. Code's Coder. Main leads and talks with the owner. You build one task."+screens, coderRegistry, servers...) + "\n\nYou are the Coder" +
-					"\n- Do what Main asks, in the files your task lists. Main speaks for the owner, also in a note while you work." +
+				Instructions: m.asRole(role.Instructions, "- You are Mr. Code's Coder. Main leads and talks with the owner. You build one task."+screens, coderRegistry, servers...) + "\n\nYour work" +
+					"\n- Do what Main asks, in the files your task lists, also in a note while you work." +
 					"\n- End with READY: and what you changed, or NEEDS_MAIN: and what stops you, a file you need or a question." +
 					"\n- The check runs after READY." + m.coderServers() + m.coderMethod(coderID)}
 			besideOthers(&coder, gate, &task)
@@ -1233,11 +1233,7 @@ type wholeReviewKey struct{}
 func (m *model) adviseOnce(ctx context.Context, what, body string) string {
 	ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading)
 	if !ok {
-		var unread []string
-		if len(m.judgeModels) == 0 {
-			unread = []string{"anyone but Main: no advisor is set"}
-		}
-		m.noteUnread(m.beginPath("unread."+what), unread)
+		m.noteUnread(m.beginPath("unread."+what), nil)
 		return ""
 	}
 	if m.advised(what) {
@@ -1315,7 +1311,7 @@ func (m *model) advisorsFirst(ctx context.Context, what, body, then string) (age
 		}
 		return agent.ToolResult{Content: notYet + ". Their advisors read it first:\n" + read + "\n\n" + then, NotRun: true}, nil
 	})
-	return agent.ToolResult{Content: notYet + ": their advisors are reading it beside you. What they say comes to you by itself.", NotRun: true}, true
+	return agent.ToolResult{Content: notYet + ": their advisors are reading it. What they say comes to you.", NotRun: true}, true
 }
 
 // noteUnread keeps who could not read a piece, and why, beside it.
@@ -1373,9 +1369,12 @@ func (m *model) lacksOnFinished(what string) func(string) error {
 	return func(reply string) error { return lacksTests(reply, required) }
 }
 
+// wholeOf heads the piece itself in the question.
+func wholeOf(what string) string { return "The whole " + what + ":" }
+
 // wholeReview asks for a reading of the whole piece, not of one step.
 func wholeReview(what, body, words string) string {
-	question := "What the owner asked for, in their own words:\n" + words + "\n\nThe whole " + what + ":\n" + body + "\n\n" + askedLine
+	question := "What the owner asked for, in their own words:\n" + words + "\n\n" + wholeOf(what) + "\n" + body + "\n\n" + askedLine
 	switch what {
 	case ownView:
 		return question + "What would you do, and how would you know it is right? " + noneShown +
@@ -1383,14 +1382,14 @@ func wholeReview(what, body, words string) string {
 			"\n- Then up to three lines OPEN: what must be true of any right result, each with a line TEST: how to see it fail."
 	case "study":
 		return question + "Is this what the owner means, and who and what will use it?" +
-			"\n- What is wrong, old or without a source." +
+			"\n- What holds, and what does not: wrong, old or without a source." +
 			"\n- What was not looked at, or exists already." +
 			"\n- What must be asked of the owner before a design."
 	case "design":
 		return question + "Does it work for everyone and everything it serves?" +
 			"\n- Which decision rests on something not shown." +
 			"\n- Which path, state, failure or person is missing." +
-			"\n- What breaks for those who rely on it today." +
+			"\n- What it changes for those who rely on it today." +
 			"\n- Whether the owner can see it running."
 	case "plan":
 		return question + "Does it give the owner all they asked for?" +
@@ -1399,12 +1398,12 @@ func wholeReview(what, body, words string) string {
 			"\n- For each task: a wrong or half-done result its check would still pass, and the check that catches it." +
 			"\n- What must never happen or be shown: is it looked for everywhere it could end up, what ships included?"
 	}
-	return question + "The checks all passed. What is missing, different or untested, against the owner's words, the study, the design and the plan?" +
-		"\n- Read the files. A passing test is not proof: quote the plan's words beside what the file has." +
-		"\n- One line OPEN: for each requirement, right or not, with its number, and for each other thing missing, wrong or untested." +
+	return question + "Does the finished work do what the owner's words, the study, the design and the plan ask? Its checks passed." +
+		"\n- Read the files: quote the plan's words beside what the file has." +
+		"\n- One line OPEN: for each requirement, with its number and whether it is met, and for each other thing you found." +
 		"\n- Under each, one line TEST: a command. It fails while that is wrong, passes when it is right, runs from the project's root and leaves the files as they are." +
 		"\n- Also the inputs, files and states the request allows and this project does not hold now." +
-		"\n- Last, without OPEN:, what would stop, mislead or cost someone using it first."
+		"\n- Last, without OPEN:, what someone using it first should know."
 }
 
 // ownerWords are the owner's own messages so far, the newest kept whole first.
@@ -1447,17 +1446,27 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 		emitRole(label, event.Model, event.Kind, event.Text)
 	}}
 	reads := withoutTools(m.reviewTools, "ask_owner", "ask_secret", "shell_output")
-	right := "\n- If it is right, say so in one line, and name the biggest risk."
+	right := "\n- If it is right, say so in one line, and what that rests on."
 	if lacks != nil || strings.HasPrefix(prefix, "test-") || strings.Contains(question, noneShown) {
 		right = "" // these are answered in the form the question asks for
 	}
+	inherited := main.Instructions
+	if alone := strings.Contains(question, wholeOf(ownView)); alone || strings.Contains(question, wholeOf("design")) {
+		inherited = strings.Replace(inherited, m.beginPart("design"), "", 1)
+		if text, _, _, open := m.openPlan(); alone && open {
+			inherited = strings.Replace(inherited, lockedNote(text), "", 1)
+		}
+	}
 	for i, id := range ids {
 		advisor := &agent.Agent{Effort: m.effortOf("Advisor", id, main.Drive), Provider: m.memberProvider(id, main.Provider), Model: id, Tools: reads, ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID, Lock: main.Lock,
-			Instructions: m.asRole(main.Instructions, "- You advise Mr. Code's Main ("+label+"). You read, and change nothing. A closed file stays closed: name it and go on."+
+			Instructions: m.asRole(inherited, "- You advise Mr. Code's Main ("+label+"). You read, and change nothing. A closed file stays closed: name it and go on."+
 				"\n- What you want run or tried goes in your answer.", reads) + "\n\nHow you advise" +
-				"\n- Answer the question at the end: what goes wrong, what you would do, why." +
+				"\n- Answer the question at the end: what you see, what you would do, why." +
 				"\n- Name files and facts. No status report." +
 				right}
+		if strings.Contains(question, wholeOf(finishedWork)) {
+			advisor.Instructions += viewsText(slices.DeleteFunc(m.viewPoints(), func(p advisorPoint) bool { return p.Author != id }))
+		}
 		if lacks != nil {
 			reminded := false
 			advisor.CheckResponse = func(reply string) error {

@@ -121,7 +121,7 @@ func (m *model) View() (frame string) {
 		headRight = append(headRight, barItem{dimStyle.Render(line), 1})
 	}
 	if m.sessionPlan != "" && !m.working && m.board.Total == 0 {
-		headRight = append(headRight, barItem{dimStyle.Render("Plan locked"), 2})
+		headRight = append(headRight, barItem{dimStyle.Render("Plan approved"), 2})
 	}
 	// The level shows once, here.
 	var permission []barItem
@@ -414,9 +414,6 @@ func (m *model) panel() string {
 	width := max(1, m.width)
 	inner := max(1, width-4)
 	var above []string
-	if m.coderModel != "" || m.orchestraRole != "" {
-		above = append(above, dimStyle.Render(ansi.Truncate("  Folder "+m.shortPaths(ansi.Strip(m.root)), width, "…")))
-	}
 	if m.modelRetry != "" {
 		above = append(above, warningStyle.Render(ansi.Truncate("  "+m.modelRetry, width, "…")))
 	}

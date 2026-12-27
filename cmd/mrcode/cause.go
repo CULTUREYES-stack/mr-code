@@ -170,13 +170,13 @@ func (m *model) causeDue(plan spec.Spec, tasks []string, turnBegan time.Time) (s
 			continue
 		}
 		var out strings.Builder
-		fmt.Fprintf(&out, "Task %s failed its proof %d times, each time on changed files. Before it is built again, find where the fault is and say it with %s: code, check, plan, design, study or owner. What is on record:", task.ID, times, causeTool)
+		fmt.Fprintf(&out, "Task %s failed its proof %d times, each time on changed files. Say where the fault is with %s before it is built again: code, check, plan, design, study or owner. On record:", task.ID, times, causeTool)
 		run, why := m.lastFailure(plan.ID, task)
 		if why != "" {
 			out.WriteString("\n- It last said: " + tail(why, 600))
 		}
 		if run.ExitCode != nil && *run.ExitCode == 0 {
-			out.WriteString("\n- The command itself ended well; what Mr. Code looked at beside it did not hold.")
+			out.WriteString("\n- The command itself ended well; what was looked at beside it did not hold.")
 		}
 		for _, line := range m.wrongIfs(task.ID) {
 			out.WriteString("\n- The design: " + line)
@@ -363,11 +363,11 @@ func (m *model) nameCauseTool() agent.Tool {
 			}
 			said += ": " + sentence(cause.Shown)
 			if cause.Where == "code" {
-				m.say(said)
+				m.step(said)
 				return agent.ToolResult{Content: "Recorded. The work goes on."}, nil
 			}
-			said += " " + m.staysAfter(ctx, plan, cause)
 			m.say(said)
+			said += " " + m.staysAfter(ctx, plan, cause)
 			m.writeRecord(said, "")
 			return agent.ToolResult{Content: "Recorded, and the owner sees it. " + place.next}, nil
 		},

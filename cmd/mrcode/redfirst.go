@@ -250,7 +250,7 @@ func (m *model) workMissing(ctx context.Context, plan spec.Spec, task spec.Task)
 			}
 		}
 		if len(joined) > 0 {
-			m.say("Task " + task.ID + " checks a join with " + strings.Join(joined, ", ") + ", not that task alone.")
+			m.step("Task " + task.ID + " checks a join with " + strings.Join(joined, ", ") + ", not that task alone.")
 		}
 		return m.passesWithoutWork(ctx, plan, task, start.Kept, work, joined...)
 	}
@@ -270,7 +270,7 @@ var forTheCoder = strings.NewReplacer(
 	checkCannotTell, "\n- The check cannot tell, or no file needs a change: end with NEEDS_MAIN: and why.",
 	checkTooWeak, "\n- The check is too weak, not the work: end with NEEDS_MAIN: and this reason.",
 	askFirst, "Tell Main.",
-	onlyOwnerSettles, " Nothing here proves it, and nothing says it is wrong. Do not work around it: end with NEEDS_MAIN: and what would let it be seen.",
+	onlyOwnerSettles, " It cannot be proved here. Do not work around it: end with NEEDS_MAIN: and what would let it be seen.",
 )
 
 // withoutWork is what a task's check said in a copy without the task's work.
@@ -314,7 +314,7 @@ func (m *model) passesWithoutWork(ctx context.Context, plan spec.Spec, task spec
 		if err := m.project.PutBack(ctx, dir, kept, append(work, joined...)); err != nil {
 			return missing + "cannot restore the starting files in a copy: " + err.Error()
 		}
-		m.say(fmt.Sprintf("Task %s's check passed. Running it in a copy without the task's work: it must fail there.", task.ID))
+		m.step(fmt.Sprintf("Task %s's check passed. Running it in a copy without the task's work: it must fail there.", task.ID))
 		result, _ := m.project.RunInCopy(ctx, dir, task.Check)
 		run := result.Execution
 		if ctx.Err() != nil || !completedCheck(run) {

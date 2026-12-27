@@ -231,9 +231,9 @@ func TestTheCardOpensWithTheShortPart(t *testing.T) {
 		text  string
 		order []string
 	}{
-		"study":          {strings.Replace(sampleStudy, "None: she likes the slow voice.", "- Which voice does she like?", 1), []string{"Still open for you", "Which voice", "What you want", "What matters most", "What follows", "Project kind", "This change is", "What it is made of"}},
-		"study in lines": {"# Days\n- **What it is made of:** one page.\n- **What you want:** a page.\n- **Still open for you:** Which voice?", []string{"Still open for you", "Which voice", "What you want", "Project kind", "What it is made of"}},
-		"design":         {sampleDesign, []string{"What was decided", "How you will see it running", "Project kind", "People and their way through"}},
+		"study":          {strings.Replace(sampleStudy, "None: she likes the slow voice.", "- Which voice does she like?", 1), []string{"Still open for you", "Which voice", "What you want", "What matters most", "What follows", "What it is made of"}},
+		"study in lines": {"# Days\n- **What it is made of:** one page.\n- **What you want:** a page.\n- **Still open for you:** Which voice?", []string{"Still open for you", "Which voice", "What you want", "What it is made of"}},
+		"design":         {sampleDesign, []string{"What was decided", "How you will see it running", "People and their way through"}},
 	} {
 		kind, _, _ := strings.Cut(kind, " ")
 		if err := writeState(m.beginPath(kind+".draft.md"), []byte(c.text), false); err != nil {
@@ -397,7 +397,7 @@ func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 	card, _ := m.waitingPlan()
 	m.specCard, m.draftReady = &card, true
 	m.height = 0
-	if view := strings.Join(m.specCardView(card, 100), "\n"); !strings.Contains(view, "No study of its own, no design") || !strings.Contains(view, "The short study") || !strings.Contains(view, "study and design it with me first") {
+	if view := strings.Join(m.specCardView(card, 100), "\n"); !strings.Contains(view, "no study and no design of its own") || !strings.Contains(view, "The short study") || !strings.Contains(view, "study and design it with me first") {
 		t.Fatal(view)
 	}
 	m.studyFirst()

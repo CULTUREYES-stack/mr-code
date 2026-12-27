@@ -374,6 +374,9 @@ type model struct {
 	workTool        agent.Tool
 	// notify shows the owner what Mr. Code itself does (the checks it runs).
 	notify func(string)
+	// passing shows a small step in the status line, where it goes by; unset,
+	// as in a run nobody watches, it is printed like the rest.
+	passing func(string)
 	// lastCtrlC is when Ctrl+C was pressed while idle.
 	lastCtrlC time.Time
 	// showBoard puts the plan's current proof on screen during work.
@@ -770,8 +773,7 @@ func (m *model) waitStream() tea.Cmd {
 
 // laneEnded shows background work that ended, and goes on from it.
 func (m *model) laneEnded(msg laneDoneMsg) tea.Cmd {
-	note := m.laneNote(msg)
-	m.addBlock("notice", "Background work", note)
+	note := m.laneNote(msg) // for Main; the owner reads the work itself
 	if msg.told {
 		return nil
 	}
@@ -1011,7 +1013,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			block := m.blocks[i]
 			if block.kind == "tool" {
 				fmt.Fprintf(&output, "\n%s · %s\n", block.title, block.toolState)
-				if m.toolOutputOpen(block) || block.toolState == "Failed" {
+				if m.toolOutputOpen(block) {
 					fmt.Fprintln(&output, block.body)
 				}
 			} else {
@@ -1172,7 +1174,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if err := m.saveSession(m.messages); err != nil {
 			m.addBlock("notice", "Not saved", err.Error())
 		}
-		m.addBlock("notice", "Summarized", fmt.Sprintf("%d messages are now carried as a summary. Every message is still saved and searchable, and the blueprint is always sent whole.", msg.covered))
+		m.addBlock("notice", "Summarized", fmt.Sprintf("%d messages were summarized. Every message is still saved.", msg.covered))
 		return m, m.sendQueued()
 	case connectionMsg:
 		m.checking = false
@@ -1300,8 +1302,14 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			if msg.event.Model != "" {
 				title += " · " + msg.event.Model
 			}
-			if msg.event.Text != "" {
-				m.addBlock("notice", title, msg.event.Text)
+			if text := msg.event.Text; text != "" {
+				role, _, _ := strings.Cut(msg.event.Role, " · ")
+				if msg.event.Kind == "start" && strings.Contains(text, askedLine) {
+					text = "Reading." // the question itself is between him and them
+				} else if msg.event.Kind == "error" && role != "Coder" {
+					text = "Could not answer: " + ansi.Truncate(firstLineOf(text), 160, "…")
+				}
+				m.addBlock("notice", title, text)
 				m.foldAdvice(msg.event.Kind)
 			}
 			// Back to Main, which has no label of its own when it works alone.
@@ -1314,7 +1322,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			m.checkStarted = time.Time{}
 			if msg.event.Kind == "verify" {
-				m.status = "Running locked check · Esc cancels"
+				m.status = "Running the check · Esc cancels"
 				m.checkStarted = time.Now()
 			}
 			m.phaseStarted = time.Now()
@@ -1665,7 +1673,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			m.input.SetValue(strings.Join(drafts, "\n"))
 			m.input.CursorEnd()
-			m.status = "Direction returned to draft · Enter sends"
+			m.status = "Your words are back in the box · Enter sends"
 		}
 		m.steer = nil
 		// Continue from the proof board unless the owner must make a decision.
@@ -1688,7 +1696,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			switch {
 			case !m.working:
 			case msg.board.Closed:
-				m.addBlock("notice", "Plan proven", provenLine(m.board.Proven)+" The plan is closed with its proof; describe the next work whenever you like.")
+				m.addBlock("notice", "Plan finished", provenLine(m.board.Proven))
 			case msg.board.SpecID != "" && !msg.board.Pending:
 				m.addBlock("notice", "Your judgment", "Every check passed. "+m.board.Summary())
 			case msg.turn.NeedsOwner:
@@ -1705,7 +1713,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case !planWaits && m.planOutdated():
 				m.addBlock("notice", "Stopped", "The design changed and the plan does not follow it yet · say continue, and the plan is revised")
 			case msg.board.SpecID != "" && !msg.board.Pending:
-				m.addBlock("notice", "One more step before it is finished", "Every check passed, and looking at the whole found something to fix. The plan card says what; approving it keeps all that is built. To leave it as it is, type /close.")
+				m.addBlock("notice", "One more step before it is finished", "The last look found something to fix. The plan card says what. To leave it as it is, type /close.")
 			default:
 				m.addBlock("notice", "Waiting for you", "The plan is revised. Your yes in its card goes on with the work.")
 			}
@@ -1717,7 +1725,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		} else if m.working && errors.Is(msg.err, errOpenCheck) {
 			m.addBlock("notice", "Stopped", "Nothing failed. "+m.board.Summary()+" · /work goes on")
 		} else if m.working && errors.Is(msg.err, errNoProgress) {
-			m.addBlock("notice", "Stopped", "The same checks failed on the same files · say how to go on, or /work tries again\n"+msg.err.Error())
+			m.addBlock("notice", "Stopped", "The same checks failed again: "+firstLineOf(friendlyError(msg.err))+" · say how to go on, or /work tries again")
 		} else if m.working && !errors.Is(msg.err, context.Canceled) {
 			m.addBlock("notice", "Stopped", friendlyError(msg.err)+" · /work goes on")
 		}
@@ -2391,13 +2399,16 @@ func (m *model) handleEvent(e uiEvent) {
 	case "mrcode":
 		m.streamBlock = 0
 		m.addBlock("notice", "Mr. Code", e.text)
+	case "step":
+		m.status = "Running · " + ansi.Truncate(firstLineOf(e.text), 100, "…") + " · Esc stops"
 	case "recovery":
-		// The reply stays as the owner saw it; the next one starts fresh,
-		// after one plain line saying why Mr. Code asked again.
+		// The reply stays as the owner saw it; the next one starts fresh. Why
+		// goes in the log; a picture that was left out is for the owner.
 		m.streamBlock = 0
-		if e.text != "" {
-			m.addBlock("notice", "Asked again", e.text)
+		if strings.Contains(e.text, "did not take the image") {
+			m.addBlock("notice", "Picture not read", e.text)
 		}
+		logEvent("asked again", e.text, nil)
 		m.status = "Continuing · Esc stops"
 	case "thinking":
 		// The model's reasoning, folded like a tool step: one line while it
@@ -2423,7 +2434,7 @@ func (m *model) handleEvent(e uiEvent) {
 				}
 			}
 		}
-		m.addBlock("notice", "Mr. Code summarized", "The earlier conversation ("+e.text+" messages) no longer fits "+m.modelName+", so it is now carried as a summary of your requests, decisions and findings. The blueprint is always sent whole, and every message is still saved: ask about anything earlier and it is searched.")
+		m.addBlock("notice", "Mr. Code summarized", "Earlier messages were summarized. Every message is still saved.")
 	case "reset":
 		// The connection dropped mid-reply: the retry replaces the partial
 		// reply in place, so the owner never reads the same answer twice.
@@ -2431,7 +2442,7 @@ func (m *model) handleEvent(e uiEvent) {
 			m.blocks[m.streamBlock-1].body = ""
 			m.refreshTranscript()
 		}
-		m.status = "Stream stalled · retrying"
+		m.status = "Reconnecting · Esc stops"
 	case "text":
 		m.modelRetry = ""
 		// The first words of a reply are how the model understood the request.
@@ -2520,7 +2531,6 @@ func (m *model) handleEvent(e uiEvent) {
 			}
 			if e.failed || strings.HasPrefix(e.text, "ERROR:") {
 				block.toolState = "Failed"
-				block.open = true
 			}
 			var fresh struct{ Note string }
 			if e.call.Name == "fresh_start" && !e.failed && json.Unmarshal(e.call.Arguments, &fresh) == nil {

@@ -54,7 +54,7 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	private := m.project.PrivateFiles(b.NeverShips)
 	if len(private) == 0 {
 		if len(b.NeverShips) > 0 {
-			m.say("The plan keeps " + strings.Join(b.NeverShips, ", ") + " out of what ships. No such file is in the project now, so there was nothing to look for.")
+			m.step("The plan keeps " + strings.Join(b.NeverShips, ", ") + " out of what ships. No such file is in the project now, so there was nothing to look for.")
 		}
 		if b.ShipsBy == "" || len(b.Ships) == 0 {
 			return nil, nil
@@ -71,9 +71,9 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	}
 	defer done()
 	if len(private) > 0 {
-		m.say("Building what ships in a copy, to look for what must stay private.")
+		m.step("Building what ships in a copy, to look for what must stay private.")
 	} else {
-		m.say("Building what ships in a clean copy, the way who gets it would.")
+		m.step("Building what ships in a clean copy, the way who gets it would.")
 	}
 	ran, out, err := m.release(ctx, dir, b.ShipsBy)
 	if err != nil {
@@ -140,7 +140,7 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 		if len(private) > 0 {
 			text += " Left out: " + someOf(private) + "."
 		}
-		m.say(text)
+		m.step(text)
 	}
 	if len(builders) == 0 {
 		return nil, nil

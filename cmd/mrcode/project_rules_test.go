@@ -49,9 +49,6 @@ func TestPlanRulesMustBeQuotedExactly(t *testing.T) {
 	if err := checkRuleQuotes(root, strings.Replace(planWithRules(""), "### Project rules for this plan\n", "", 1)); err == nil || !strings.Contains(err.Error(), "AGENTS.md, api/CLAUDE.md") {
 		t.Errorf("a plan without its rules section passed: %v", err)
 	}
-	if n := unusedRuleLines(root, planWithRules("- \"Use pytest for every test.\" — AGENTS.md:3\n")); n != 4 {
-		t.Errorf("unused lines = %d, want 4", n)
-	}
 }
 
 // Changing a rules file asks the owner below trusted.

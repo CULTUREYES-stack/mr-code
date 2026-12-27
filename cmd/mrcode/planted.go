@@ -288,13 +288,13 @@ func (m *model) plantedLeaks(ctx context.Context, b spec.Blueprint, private, bui
 		}
 	}
 	if len(held) > 0 {
-		m.say("Planted in a copy, and the release kept it out: " + strings.Join(held, "; ") + ".")
+		m.step("Planted in a copy, and the release kept it out: " + strings.Join(held, "; ") + ".")
 	}
 	if len(refused) > 0 {
-		m.say("Planted in a copy, and the release stopped rather than ship it: " + strings.Join(refused, "; ") + ".")
+		m.step("Planted in a copy, and the release stopped rather than ship it: " + strings.Join(refused, "; ") + ".")
 	}
 	if len(untried) > 0 {
-		m.say("Could not be tried here, because the same thing done with a public file does not show in what ships: " + strings.Join(untried, "; ") + ".")
+		m.say("Not tried here: " + strings.Join(untried, "; ") + ".")
 	}
 	return nil, nil
 }

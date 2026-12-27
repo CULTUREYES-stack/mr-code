@@ -607,7 +607,7 @@ func (m *model) restoreTranscript() {
 		switch msg.Role {
 		case "user":
 			if msg.Summary {
-				m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Mr. Code summarized", body: strings.TrimPrefix(body, agent.NotePrefix)})
+				m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Mr. Code summarized", body: "Earlier messages were summarized. Every message is still saved."})
 				continue
 			}
 			if msg.Note {
@@ -649,7 +649,6 @@ func (m *model) restoreTranscript() {
 						m.blocks[i].toolState = "Interrupted"
 					}
 				}
-				m.blocks[i].open = m.blocks[i].toolState == "Failed"
 			}
 		}
 	}
@@ -772,7 +771,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 		"\n- What you do not know, you say."
 	note += m.aboutMrCode()
 	if j != nil {
-		note += "\n\nLocked blueprint\n- The owner approved it. " + toOwner + "\n\n" + j.blueprint
+		note += lockedNote(j.blueprint)
 	}
 	note += m.beginNote()
 	if strings.TrimSpace(shared) != "" {

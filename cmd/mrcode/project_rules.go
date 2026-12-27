@@ -185,18 +185,6 @@ func findQuote(text, quote string) int {
 	return 0
 }
 
-// unusedRuleLines is how many lines of the rules files the plan does not quote.
-func unusedRuleLines(root, text string) int {
-	total := 0
-	for _, rel := range tools.OtherRules(root) {
-		total += countLines(filepath.Join(root, filepath.FromSlash(rel)))
-	}
-	for _, rule := range spec.ReadBlueprint(text).Rules {
-		total -= max(1, len(strings.Split(strings.TrimSpace(rule.Quote), "\n")))
-	}
-	return max(0, total)
-}
-
 // rulesEdit reports an edit to a rules file: it asks the owner at
 // every level below trusted, until the owner allows it.
 func rulesEdit(action, detail string) bool {

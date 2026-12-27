@@ -610,7 +610,7 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 				checked = end.Thinking
 				recent = recent[max(0, len(recent)-repeatWindow):]
 				if repeating(recent) {
-					res.thinkingFault = "your thinking repeated the same words over and over, so Mr. Code stopped it. Do not think it through again: send the next step as one real tool call, or answer in a few words."
+					res.thinkingFault = "your thinking repeated itself and was stopped. Send the next step as one tool call, or answer in a few words."
 					end.Finish = "stopped: repeating"
 					break
 				}
@@ -1585,7 +1585,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		if err == nil && len(pictures) > 0 {
 			// Every result of the round comes first; providers take no
 			// picture inside one.
-			messages = append(messages, provider.Message{Role: "user", Note: true, Images: pictures, Content: NotePrefix + "The pictures the step above brought back. Judge them with your own eyes, as the person who will use it."})
+			messages = append(messages, provider.Message{Role: "user", Note: true, Images: pictures, Content: NotePrefix + "The pictures the step above brought back. Look at them as the person who will use it."})
 			err = save(messages)
 		}
 		if err != nil {

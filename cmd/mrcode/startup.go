@@ -345,9 +345,7 @@ func run(args []string) error {
 		}
 	}
 	project.OnServerStart = func(program string) {
-		if m.notify != nil {
-			m.notify("Started " + program + ", the language server for this project. It stops when Mr. Code closes.")
-		}
+		m.step("Started " + program + ", the language server for this project.")
 	}
 	project.OnCommandOutput = func(output string) {
 		select {
@@ -401,6 +399,7 @@ func run(args []string) error {
 	}
 	m.workTool = m.startWorkTool(func() { m.workAfterTurn = true }, func() { m.reviewAfterTurn = true })
 	m.notify = func(text string) { m.streamQueue <- streamMsg{kind: "mrcode", text: text} }
+	m.passing = func(text string) { m.streamQueue <- streamMsg{kind: "step", text: text} }
 	m.showBoard = func(board taskBoard) { m.streamQueue <- boardMsg{board} }
 	m.reviewTools, err = agent.NewToolRegistry(talkTools...)
 	if err != nil {
@@ -939,9 +938,9 @@ func carriedLevel(launch bool, level string) string {
 
 // quietCheck tells the owner about a check that shows no work.
 func quietCheck(command string, quiet time.Duration, cardSeen bool) string {
-	idle := "no processor used; a graphics card cannot be seen from here"
+	idle := "no output yet and no processor used"
 	if cardSeen {
-		idle = "no processor and no graphics card used"
+		idle = "no output yet, no processor and no graphics card used"
 	}
-	return fmt.Sprintf("The check `%s` is running · %d min · no output yet, %s. Esc stops it.", command, int(quiet.Minutes()), idle)
+	return fmt.Sprintf("The check `%s` is still running · %d min · %s · Esc stops it.", command, int(quiet.Minutes()), idle)
 }

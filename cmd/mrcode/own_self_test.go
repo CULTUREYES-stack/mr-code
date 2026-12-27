@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/CULTUREYES-stack/mr-code/docs"
@@ -282,5 +283,45 @@ func TestTheTeamHearsItsOwnWords(t *testing.T) {
 		if got := forTheCoder.Replace("x" + verdict); strings.Contains(got, "NEEDS_OWNER") || strings.Contains(got, "send the plan again") || strings.Contains(got, "Ask the owner") {
 			t.Errorf("Main's verdict reached the Coder: %s", got)
 		}
+	}
+}
+
+// Each advisor of the finished work gets its own early points and no other's,
+// and one that answers alone has no earlier design or plan in front of it.
+func TestAnAdvisorSeesNoOtherAdvisorsWords(t *testing.T) {
+	m, _ := workerModel(t, oneNote)
+	m.judgeModels = []string{"first", "second"}
+	putFile(t, m.stateDir, "start/views.md", "first: mine\nOPEN: Early point one.\nTEST: a\nsecond: other\nOPEN: Early point two.\nTEST: b\n")
+	putFile(t, m.stateDir, "start/design.md", "THE OLD DESIGN")
+	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
+	plan, _, _, open := m.openPlan()
+	if !open {
+		t.Fatal("no plan is open")
+	}
+	seen := map[string]string{}
+	var mu sync.Mutex
+	main := &agent.Agent{Model: "main", Instructions: "RULES" + m.aboutMrCode() + lockedNote(plan) + m.beginNote(), Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		mu.Lock()
+		seen[r.Model] = requestText(r)
+		mu.Unlock()
+		return sayStep("Fine.")
+	})}
+	ask := func(what string) {
+		m.consult(context.Background(), main, "Advisor", m.judgeModels, wholeReview(what, "BODY", "- words"), "x", false, nil, func(string, string, string, string) {})
+	}
+	ask(finishedWork)
+	if !strings.Contains(seen["first"], "Early point one") || strings.Contains(seen["first"], "Early point two") || !strings.Contains(seen["second"], "Early point two") || strings.Contains(seen["second"], "Early point one") {
+		t.Fatalf("an advisor lacks its own early point or has the other's:\n%s", seen["first"])
+	}
+	if !strings.Contains(seen["first"], "Locked blueprint") || !strings.Contains(seen["first"], "THE OLD DESIGN") {
+		t.Fatal("the finished work is read without its plan and design")
+	}
+	ask(ownView)
+	if strings.Contains(seen["first"], "Locked blueprint") || strings.Contains(seen["first"], "THE OLD DESIGN") || strings.Contains(seen["first"], "Early point") {
+		t.Fatalf("asked for its own answer with an earlier one in front of it:\n%s", seen["first"])
+	}
+	if strings.Contains(seen["first"], "You are Mr. Code") {
+		t.Fatal("told it is Mr. Code and his advisor at once")
 	}
 }

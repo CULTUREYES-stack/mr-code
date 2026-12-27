@@ -259,3 +259,29 @@ func TestAPlanWithoutRoomAsksOnTheScreen(t *testing.T) {
 		}
 	}
 }
+
+// Small steps pass by in the status line; the chat keeps no line of them, and
+// a failed step stays closed until it is opened, also after reopening.
+func TestSmallStepsLeaveNoLineInTheChat(t *testing.T) {
+	m := testModel()
+	before := len(m.blocks)
+	m.handleEvent(uiEvent{kind: "step", text: "Checking task 1:\nmore"})
+	m.handleEvent(uiEvent{kind: "recovery", text: "the step came as text, not as a call."})
+	if len(m.blocks) != before {
+		t.Fatalf("a small step stayed in the chat: %+v", m.blocks[before:])
+	}
+	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Advisor", Model: "a", Kind: "start", Text: "Everything.\n" + askedLine + "Is it right?"}})
+	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Advisor", Model: "a", Kind: "error", Text: "It paused.\nits whole answer"}})
+	for _, block := range m.blocks[before:] {
+		if strings.Contains(block.body, "Everything.") || strings.Contains(block.body, "whole answer") {
+			t.Errorf("the chat shows what is between Mr. Code and an advisor: %q", block.body)
+		}
+	}
+	m.messages = []provider.Message{{Role: "user", Summary: true, Content: "SECRETLY LONG SUMMARY"}, {Role: "assistant", ToolCalls: []provider.ToolCall{{ID: "1", Name: "read_file", Arguments: []byte(`{"path":"x"}`)}}}, {Role: "tool", ToolCallID: "1", Content: "Tool error: words for the model"}}
+	m.restoreTranscript()
+	for _, block := range m.blocks {
+		if strings.Contains(block.body, "SECRETLY") || block.toolState == "Failed" && block.open {
+			t.Errorf("after reopening, the chat shows %q", block.body)
+		}
+	}
+}

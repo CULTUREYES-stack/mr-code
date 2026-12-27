@@ -156,7 +156,7 @@ func (m *model) learnFrom(run provider.Execution) {
 			logEvent("learned", "not saved", err)
 			return
 		}
-		m.say("Kept for next time: " + fact.words())
+		m.step("Kept for next time: " + fact.words())
 	}
 }
 

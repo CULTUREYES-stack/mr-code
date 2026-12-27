@@ -644,7 +644,7 @@ func (m *model) remoteTask() remoteTask {
 	if b.NextID != "" {
 		for i, row := range b.Rows {
 			if row.ID == b.NextID {
-				return remoteTask{N: i + 1, Title: row.Name, Total: b.Total, Served: m.builderServed()}
+				return remoteTask{N: i + 1, Title: row.Name, Total: b.Total, Served: m.builderNow()}
 			}
 		}
 		return remoteTask{N: 1, Title: b.NextName, Total: b.Total}

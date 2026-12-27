@@ -193,7 +193,7 @@ func TestTheAdvisorsAnswerBeforeTheDesign(t *testing.T) {
 		if name == "plain" {
 			continue
 		}
-		if asked[0] != ownView+"|What was found." || strings.Contains(wholeReview(ownView, "x", "y"), "design:") {
+		if asked[0] != ownView+"|The approved study is in your instructions." || strings.Contains(wholeReview(ownView, "x", "y"), "design:") {
 			t.Errorf("%q", asked)
 		}
 		views := m.viewPoints()

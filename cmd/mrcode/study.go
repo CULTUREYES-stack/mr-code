@@ -315,7 +315,7 @@ func (m *model) studyHolds(body string, judged changeSize) (string, error) {
 func (m *model) studyMethod() string {
 	main, said := m.capabilityOf("Main", m.modelName), ""
 	if main.seen.losesSteps() {
-		said += "\nSome of your own steps were lost lately: look into one thing at a time, and keep each line of the study short."
+		said += "\nLook into one thing at a time, and keep each line of the study short."
 	}
 	if len(main.says.Inputs) > 0 && !slices.Contains(main.says.Inputs, "image") && visualKind(m.projectKind()) {
 		said += "\nYou take no pictures: read what a screen shows as text, and ask the owner what only a look can tell."

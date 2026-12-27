@@ -504,14 +504,13 @@ func TestLaneStopOneLaneKeepsMainTurn(t *testing.T) {
 	if !lanes.busy {
 		t.Fatal("Main's turn ended when a lane was stopped")
 	}
-	var notice string
-	for _, block := range lanes.blocks {
-		if block.title == "Background work" {
-			notice = block.body
-		}
-	}
-	if notice == "" {
+	if len(lanes.steer) == 0 && len(lanes.shellNotes) == 0 {
 		t.Fatal("Main was not told the lane stopped")
+	}
+	for _, block := range lanes.blocks {
+		if strings.Contains(block.body, laneNews) {
+			t.Fatalf("the owner's chat shows Main's note: %q", block.body)
+		}
 	}
 	close(gate)
 	// A real failure still stops the turn, with its reason.

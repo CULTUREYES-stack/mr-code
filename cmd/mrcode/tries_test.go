@@ -193,7 +193,7 @@ func TestTheCardSaysWhoDidNotReadIt(t *testing.T) {
 	read()
 	propose()
 	card, waiting := m.waitingDraft()
-	if view := strings.Join(m.specCardView(card, 96), "\n"); !waiting || !strings.Contains(view, "Not read by") || !strings.Contains(view, "Paused: the same thing") {
+	if view := strings.Join(m.specCardView(card, 96), "\n"); !waiting || !strings.Contains(view, "Not read by") || !strings.Contains(view, "advisor") || strings.Contains(view, "Paused") || !strings.Contains(card.Unread, "Paused: the same thing") {
 		t.Fatalf("waiting %t\n%s", waiting, view)
 	}
 	reading = agent.Reading{Said: "task 1 is too big", Read: 1}

@@ -215,7 +215,7 @@ func (m *model) turnPhase() string {
 		return "Thinking"
 	case strings.HasPrefix(m.status, "Writing"):
 		return "Responding"
-	case strings.HasPrefix(m.status, "Running locked check"):
+	case strings.HasPrefix(m.status, "Running the check"):
 		return "Verifying"
 	case strings.HasPrefix(m.status, "Running"):
 		return "Running tool"
@@ -223,7 +223,7 @@ func (m *model) turnPhase() string {
 		return "Reworking"
 	case strings.HasPrefix(m.status, "Waiting to retry"):
 		return "Retrying"
-	case strings.HasPrefix(m.status, "Stream stalled"):
+	case strings.HasPrefix(m.status, "Reconnecting"):
 		return "Reconnecting"
 	default:
 		return "Working"

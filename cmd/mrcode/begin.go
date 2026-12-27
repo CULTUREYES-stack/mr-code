@@ -121,19 +121,27 @@ func (m *model) clearBegin() {
 }
 
 // beginNote carries what was agreed at the start into every turn.
-func (m *model) beginNote() string {
-	var b strings.Builder
-	for _, kind := range []string{"study", "design"} {
-		name := strings.ToLower(beginParts[kind].title)
-		if text := m.beginText(kind + ".md"); text != "" {
-			fmt.Fprintf(&b, "\n\nThe %s the owner approved\n- Hold to it in every step.\n\n%s", name, text)
-		} else if text := m.beginText(kind + ".before.md"); text != "" && m.beginText("reopened") != "" {
-			fmt.Fprintf(&b, "\n\nThe %s the owner approved, open again\n- It no longer holds: %s.\n- Correct what that changes and keep the rest.\n\n%s", name, m.beginText("reopened"), text)
-		} else if text != "" && m.beginStage() != "" {
-			fmt.Fprintf(&b, "\n\nThe %s of the work before this\n- Build the next one on it and correct what changed.\n\n%s", name, text)
-		}
+func (m *model) beginNote() string { return m.beginPart("study") + m.beginPart("design") }
+
+// beginPart is the study or the design in it.
+func (m *model) beginPart(kind string) string {
+	name := strings.ToLower(beginParts[kind].title)
+	if text := m.beginText(kind + ".md"); text != "" {
+		return fmt.Sprintf("\n\nThe %s the owner approved\n- Hold to it in every step.\n\n%s", name, text)
 	}
-	return b.String()
+	text := m.beginText(kind + ".before.md")
+	if text != "" && m.beginText("reopened") != "" {
+		return fmt.Sprintf("\n\nThe %s the owner approved, open again\n- It no longer holds: %s.\n- Correct what that changes and keep the rest.\n\n%s", name, m.beginText("reopened"), text)
+	}
+	if text != "" && m.beginStage() != "" {
+		return fmt.Sprintf("\n\nThe %s of the work before this\n- Build the next one on it and correct what changed.\n\n%s", name, text)
+	}
+	return ""
+}
+
+// lockedNote is the approved plan as every request carries it.
+func lockedNote(blueprint string) string {
+	return "\n\nLocked blueprint\n- The owner approved it. " + toOwner + "\n\n" + blueprint
 }
 
 // beginRule tells the model where the start stands and what comes next.
@@ -150,16 +158,15 @@ func (m *model) beginRule() string {
 		}
 		rule := "\n- The goal is clear: propose_plan."
 		if m.beginText("study.md") == "" {
-			rule += "\n- Nobody studied it yet: judge_change says what to find out." + shortStudy +
+			rule += "\n- Not studied yet: judge_change says what to find out." + shortStudy +
 				"\n- The seven: " + strings.Join(beginParts["study"].sections, ", ") + "."
 		}
 		return rule
 	}
-	kind := "not recorded yet: set_project_kind, from these facts or from the owner"
-	if known := m.projectKind(); known != "" {
-		kind = known
+	rule := "\n\nProject kind: " + m.projectKind() + "."
+	if m.projectKind() == "" {
+		rule = "\n\nProject facts\n- Kind: not recorded yet: set_project_kind, from these facts or from the owner.\n" + m.factsForPrompt()
 	}
-	rule := "\n\nProject facts\n- Kind: " + kind + ".\n" + m.factsForPrompt()
 	if stage == "study" {
 		rule += "\n\nWhen it is new: talk with the owner" +
 			"\n- Say back what you understood: what it is, who it is for, what must be true when it is done." +
@@ -277,7 +284,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 						return refuse(err.Error())
 					}
 					if beside != "" && !told {
-						apart = "\n- Beside the study: " + beside + ". The card says so. Right only where it changes nothing."
+						apart = "\n- Beside the study: " + beside + ". Right only where it changes nothing."
 					}
 				}
 				if heard != nil {
@@ -314,7 +321,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 			if err := m.setProjectKind(strings.TrimSpace(args.Kind), "main", args.Why); err != nil {
 				return agent.ToolResult{Content: "The kind was not saved: " + err.Error(), IsError: true}, nil
 			}
-			return agent.ToolResult{Content: "Project kind recorded as " + m.projectKind() + ". The owner sees it, and why, on the card and can correct it." + m.needsNow() + m.observedShape()}, nil
+			return agent.ToolResult{Content: "Project kind recorded as " + m.projectKind() + ". " + m.needsNow() + m.observedShape()}, nil
 		},
 	})
 	return out
@@ -459,7 +466,7 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 	// the design must still fit the kind the owner is approving under.
 	if card.Kind == "design" && m.projectKind() == "" {
 		m.specReview = false
-		m.addBlock("notice", beginParts[card.Kind].title, "This design is not approved because no project kind is recorded. Mr. Code will fix it.")
+		m.addBlock("notice", beginParts[card.Kind].title, "Not approved yet; Mr. Code is fixing it.")
 		return m.goOn("The owner said yes to the design, and it could not be approved: no project kind is recorded (set_project_kind). With the kind, the design goes to them again (propose_design).")
 	}
 	if err := m.beginFault(beginParts[card.Kind], string(card.blueprint)); err != nil {
@@ -468,7 +475,7 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 		if at := strings.Index(missing, ". The whole shape"); at > 0 {
 			missing = missing[:at]
 		}
-		m.addBlock("notice", beginParts[card.Kind].title, "This "+card.Kind+" is not approved because "+missing+". Mr. Code will fix it.")
+		m.addBlock("notice", beginParts[card.Kind].title, "Not approved yet; Mr. Code is fixing it: "+missing+".")
 		return m.goOn("The owner tried to approve the " + card.Kind + ", and it was refused: " + err.Error() + " Fix it and send it again with propose_" + card.Kind + ".")
 	}
 	if card.Kind == "design" {
@@ -506,15 +513,15 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 		}
 	}
 	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
-	said, next := "Saved. It stays with every step from here. Next: the map and design, with you.", "The owner approved the study. The map and design comes next, with them."
+	said, next := "Saved. Next: the map and design, with you.", "The owner approved the study. The map and design comes next, with them."
 	switch {
 	case straight:
 		if err := m.skipBegin("The owner chose to go straight to the plan after the study."); err != nil {
 			return fail(err)
 		}
-		said, next = "Saved. It stays with every step from here. Next: the plan.", "The owner approved the study and wants the plan now, without a separate design. Ask only what would change the plan, then send it with propose_plan."
+		said, next = "Saved. Next: the plan.", "The owner approved the study and wants the plan now, without a separate design. Ask only what would change the plan, then send it with propose_plan."
 	case card.Kind == "design":
-		said, next = "Saved. It stays with every step from here. Next: the plan.", "The owner approved the map and design. The plan that builds all of it comes next (propose_plan)."+namesToPlan(string(card.blueprint))
+		said, next = "Saved. Next: the plan.", "The owner approved the map and design. The plan that builds all of it comes next (propose_plan)."+namesToPlan(string(card.blueprint))
 	}
 	m.addBlock("notice", beginParts[card.Kind].title+" approved", said)
 	return m.goOn(next + was)
@@ -712,7 +719,7 @@ func (m *model) talkLacks(text string, heard func() bool) (lacks []string, err e
 		lacks = append(lacks, "no project kind is recorded yet. Read the facts and record it with set_project_kind first; a study does not go out without one")
 	}
 	if !size {
-		lacks = append(lacks, "nobody has judged this change yet. Name what it would change with judge_change first; the owner sees the facts on the card")
+		lacks = append(lacks, "nobody has judged this change yet. Name what it would change with judge_change first")
 	}
 	// What the study must find out follows from both.
 	if kind && size {

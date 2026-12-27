@@ -149,16 +149,12 @@ func TestAStudyIsNeverThoughtAboutLess(t *testing.T) {
 				t.Errorf("%s: a model whose own level is not known was asked for %q", size, got)
 			}
 		}
-		card := specCard{Kind: "study", Size: size, SizeFacts: "Facts."}
-		if view := strings.Join(m.sizeLines(card, 200), "\n"); !strings.Contains(view, "How it is worked on") || strings.Contains(view, "main at high") != (size == largeChange) {
-			t.Errorf("the study card: %s", view)
-		}
 	}
 }
 
 // A small change and one others rely on are recorded as worked on in their own
-// ways, and the card, the phone and the plan's record say the same.
-func TestTheAllotmentIsShownAndKeptWithThePlan(t *testing.T) {
+// ways, and the plan's record says how.
+func TestTheAllotmentIsKeptWithThePlan(t *testing.T) {
 	said := map[string]string{}
 	for _, change := range []changeSize{{Size: smallChange, Changes: true}, {Size: largeChange, Lasting: true}} {
 		m, _ := workerModel(t, workerBlueprint)
@@ -168,22 +164,12 @@ func TestTheAllotmentIsShownAndKeptWithThePlan(t *testing.T) {
 		if err := writeState(m.planChangePath(), data, false); err != nil {
 			t.Fatal(err)
 		}
-		m.height = 90
-		card := specCard{Size: change.Size, SizeFacts: "Facts.", blueprint: []byte(workerBlueprint)}
-		view := strings.Join(m.specCardView(card, 160), "\n")
-		m.specCard, m.draftReady = &card, true
-		_, phone := m.remoteScreen()
 		if err := m.closePlan("test"); err != nil {
 			t.Fatal(err)
 		}
 		record, err := m.lockPlan([]byte(workerBlueprint))
 		if err != nil || len(record.Allotted) != 2 || record.Change == nil || record.Change.Lasting != change.Lasting {
 			t.Fatalf("%+v %v", record, err)
-		}
-		for _, line := range record.Allotted {
-			if first, _, _ := strings.Cut(line, ","); !strings.Contains(view, first) || phone == nil || !strings.Contains(phone.Text, first) {
-				t.Errorf("the card or the phone does not say %q:\n%s\n%+v", line, view, phone)
-			}
 		}
 		said[change.Size] = strings.Join(record.Allotted, "\n")
 	}

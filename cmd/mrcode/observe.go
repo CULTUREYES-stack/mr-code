@@ -49,11 +49,11 @@ func seenBeside(task spec.Task) string {
 	if task.Observed() == "" {
 		return ""
 	}
-	return "When it passes, Mr. Code also sees the work himself:\n" + task.Observed() + "\n"
+	return "When it passes, the work is also seen running:\n" + task.Observed() + "\n"
 }
 
 // onlyOwnerSettles ends the reason of what cannot be seen here.
-const onlyOwnerSettles = " Nothing here proves it, and nothing says it is wrong. Do not work around it: begin your reply with NEEDS_OWNER: and what would let it be seen."
+const onlyOwnerSettles = " It cannot be proved here. Do not work around it: begin your reply with NEEDS_OWNER: and what would let it be seen."
 
 // seePrinting runs a program that ends by itself in a copy, and reads what it
 // prints.
@@ -102,7 +102,7 @@ func (m *model) observe(ctx context.Context, plan spec.Spec, task spec.Task) (si
 		}
 	}
 	if now.Why == "" && task.Runs != "" {
-		m.say("Task " + task.ID + ": starting it, to see it answer.")
+		m.step("Task " + task.ID + ": starting it, to see it answer.")
 		var asks []tools.Ask
 		for _, line := range task.Answers {
 			address, says, err := spec.ReadAnswer(line)
@@ -145,7 +145,7 @@ func (m *model) observe(ctx context.Context, plan spec.Spec, task spec.Task) (si
 		err = writeState(m.sightingPath(plan.ID, task.ID), data, false)
 	}
 	for _, fact := range now.Facts {
-		m.say("Task " + task.ID + ": " + fact)
+		m.step("Task " + task.ID + ": " + fact)
 	}
 	if why, _, _ := strings.Cut(now.Why, "\n"); why != "" {
 		m.say("Task " + task.ID + ": " + why)
@@ -202,7 +202,7 @@ func (m *model) measure(ctx context.Context, plan spec.Spec, task spec.Task, now
 	if want.Faster > 0 {
 		rounds = speedRounds
 	}
-	m.say(fmt.Sprintf("Task %s: measuring `%s`%s.", task.ID, task.Measure, map[bool]string{true: ", before this work and now", false: ""}[before != ""]))
+	m.step(fmt.Sprintf("Task %s: measuring `%s`%s.", task.ID, task.Measure, map[bool]string{true: ", before this work and now", false: ""}[before != ""]))
 
 	var was, is []measured
 	card := tools.Watch{}
@@ -549,11 +549,11 @@ func (m *model) observedShape() string {
 	judged, _ := m.judgedChange()
 	switch m.seenBy(judged) {
 	case "runs":
-		return "\n- Beside its check, the task that finishes the work says how Mr. Code sees it run; he starts it, asks and stops it himself:" + runsLines
+		return "\n- Beside its check, the task that finishes the work says how it is seen running. It is started, asked and stopped for you:" + runsLines
 	case "measure":
-		return "\n- Beside its check, the task that finishes the work says how Mr. Code compares it; he runs it before and after himself:" + measureLines + "\n- The Design says on a line of its own which data the work reads and never changes" + dataLine
+		return "\n- Beside its check, the task that finishes the work says how it is compared. It is run before and after for you:" + measureLines + "\n- The Design says on a line of its own which data the work reads and never changes" + dataLine
 	case "either":
-		return "\n- Beside its check, the task that finishes the work says how Mr. Code sees it himself. What people start and ask:" + runsLines + "\n  What gives a result, run before and after:" + measureLines + "\n- The Design says on a line of its own which data the work reads and never changes" + dataLine
+		return "\n- Beside its check, the task that finishes the work says how it is seen working. What people start and ask:" + runsLines + "\n  What gives a result, run before and after:" + measureLines + "\n- The Design says on a line of its own which data the work reads and never changes" + dataLine
 	}
 	return ""
 }

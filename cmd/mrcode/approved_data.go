@@ -214,10 +214,10 @@ func (m *model) showData(ctx context.Context, body, oldPlan string, known map[st
 	if err != nil {
 		return "", err
 	}
-	text := "\nApproved data: " + kept.size() + ", as it is now." + kept.copied()
+	text := "\n" + dataShown + ": " + kept.size() + ", as it is now." + kept.copied()
 	if was, found := readApprovedData(m.approvedDataPath(oldPlan)); found {
 		if changes := dataChanges(was.Files, kept.Files); len(changes) > 0 {
-			text += "\nChanged since you last approved it: " + someOf(changes) + "."
+			text += "\n" + dataChanged + ": " + someOf(changes) + "."
 		}
 	}
 	return text, nil
@@ -284,7 +284,7 @@ func (m *model) dataHeld(ctx context.Context, plan spec.Spec, whole bool, again 
 	changes := dataChanges(approved.Files, now)
 	if len(changes) == 0 {
 		if whole && len(again) == 0 {
-			m.say("Approved data: " + approved.size() + ", the same as you approved.")
+			m.step("Approved data: " + approved.size() + ", the same as you approved.")
 		}
 		if maps.Equal(approved.Files, now) {
 			return nil

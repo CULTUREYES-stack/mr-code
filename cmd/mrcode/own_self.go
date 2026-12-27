@@ -203,6 +203,7 @@ func (m *model) asRole(instructions, who string, tools *agent.ToolRegistry, also
 		}
 	}
 	slices.Sort(names)
+	instructions = strings.Replace(instructions, "You are Mr. Code, a coding agent working in ", "You work with Mr. Code, a coding agent, in ", 1)
 	card := "\n\nWho you are\n" + who +
 		"\n- Your tools: " + strings.Join(append(names, also...), ", ") + ". A step needs another one: say so."
 	if slices.Contains(names, "use_skill") {
@@ -237,3 +238,7 @@ var forTheTeam = strings.NewReplacer(
 	toOwner, "A conflict with it goes to Main.",
 	rulesInPlan, "",
 )
+
+// ownerJudges turns the board's words to the owner into words about them, for
+// a model that reads them.
+var ownerJudges = strings.NewReplacer("you judge", "the owner judges", " (/close when satisfied)", "")

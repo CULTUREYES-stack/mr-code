@@ -53,7 +53,7 @@ func (m *model) readTries(planID string) []breakTry {
 }
 
 func (m *model) tryToBreakTool() agent.Tool {
-	return orchestraTool(tryTool, "Show that the finished work is still wrong.\n- mistake: one way it could be wrong, in plain words.\n- requirement: the one it goes against, such as R2, or an advisor's test, such as A1. Each needs one that held.\n- command: fails when that mistake is there, or when the work is not there. It leaves the project's files as they are, and is no task's own check.\n- objection: why an advisor's test is itself wrong. That advisor answers.", []string{"mistake?", "requirement?", "command?", "objection?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	return orchestraTool(tryTool, "Try the finished work against one way it could be wrong.\n- mistake: one way it could be wrong, in plain words.\n- requirement: the one it goes against, such as R2, or an advisor's test, such as A1. Each needs one that held.\n- command: fails when that mistake is there, or when the work is not there. It leaves the project's files as they are, and is no task's own check.\n- objection: why an advisor's test is itself wrong. That advisor answers.", []string{"mistake?", "requirement?", "command?", "objection?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		refuse := func(why string) (agent.ToolResult, error) { return agent.ToolResult{Content: why, IsError: true}, nil }
 		var args struct{ Mistake, Requirement, Command, Objection string }
 		err := json.Unmarshal(raw, &args)
@@ -209,7 +209,11 @@ func (m *model) tryCommand(ctx context.Context, plan spec.Spec, try breakTry, co
 		return agent.ToolResult{}, nil, err
 	}
 	said := "It " + try.verdict() + "."
-	m.say("Tried to break it: " + try.What + " " + said)
+	if tell := "Tried to break it: " + try.What + " " + said; try.Held {
+		m.step(tell)
+	} else {
+		m.say(tell)
+	}
 	result.Content += "\n" + said
 	return result, nil, nil
 }

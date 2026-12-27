@@ -281,7 +281,7 @@ func (m *model) lockFault(body, before string) string {
 			gaps = append(gaps, "no condition for "+strings.Join(lost, ", ")+" of the design. Write each under its requirement, such as \"- **"+lost[0]+"** proof: 1\"; the approved words are filled in")
 		}
 		if m.fromDesign(body) != body {
-			gaps = append(gaps, "it words a line of the approved design differently. Send it with propose_plan, and Mr. Code writes in the approved words")
+			gaps = append(gaps, "it words a line of the approved design differently. Send it with propose_plan; the approved words are filled in")
 		}
 		for _, c := range b.Conditions() {
 			for _, name := range designName.FindAllString(c.Because, -1) {
@@ -407,7 +407,7 @@ func namesToPlan(design string) string {
 		said += " Name each of " + strings.Join(screens, ", ") + " in the task that makes it."
 	}
 	if len(promised) > 0 {
-		said += " Carry each of " + strings.Join(promised, ", ") + " as a condition under the requirement it belongs to, only its name and proof, such as \"- **" + promised[0] + "** proof: 1\"; Mr. Code writes in the approved words."
+		said += " Carry each of " + strings.Join(promised, ", ") + " as a condition under the requirement it belongs to, only its name and proof, such as \"- **" + promised[0] + "** proof: 1\"; The approved words are filled in."
 	}
 	return said
 }
@@ -459,7 +459,7 @@ func (m *model) planShape() string {
 	if len(names) == 0 {
 		return planFormat + m.observedShape()
 	}
-	return planFormat + m.observedShape() + "\n- The approved design's " + strings.Join(names, ", ") + " are conditions too, each under the requirement it belongs to, only its name and proof: \"- **" + names[0] + "** proof: 1\". Mr. Code writes in the approved words."
+	return planFormat + m.observedShape() + "\n- The approved design's " + strings.Join(names, ", ") + " are conditions too, each under the requirement it belongs to, only its name and proof: \"- **" + names[0] + "** proof: 1\". The approved words are filled in."
 }
 
 // planGap holds a drafted plan to the one the owner has open and to the one
