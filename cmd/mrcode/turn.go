@@ -115,6 +115,9 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		if m.project != nil {
 			// A key in an @file the owner added reaches the model by name.
 			text = m.project.Hide(text)
+			if !m.launch {
+				m.project.ReadAhead()
+			}
 		}
 		work := *m.agent
 		work.Images = m.imagesIn(text)

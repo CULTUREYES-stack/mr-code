@@ -25,7 +25,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Reads and searches asked for together run together. Edits and commands stay in order.
 - What a model reads at once follows its own room, instead of one size for every model. A number you set in `/settings` still counts.
 - Several files, or parts of files, are read in one step, as many as fit.
-- A large project is read about twice as fast. What had no time is read on in the background, and he says what is missing.
+- A large project is read ahead as soon as he starts, and a file he knows is not opened again until it changes. The first reading is about twice as fast. What had no time is read on in the background, and he says what is missing.
 - Steps that change nothing are noticed in a study too, not only in the building.
 - When several helpers work at once near your spending limit, they take turns, so it is passed by one call at most.
 - An undo can take back one file of a step.

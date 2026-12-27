@@ -1011,7 +1011,7 @@ func (p *Project) readLibrary(ctx context.Context, place string, parts []string,
 	}
 	read := map[string]*outline{}
 	var mu sync.Mutex
-	_, _ = other.eachFile(ctx, root, code, runtime.GOMAXPROCS(0), func(name string, data []byte, stamp fileStamp) {
+	_, _ = other.eachFile(ctx, root, code, runtime.GOMAXPROCS(0), nil, func(name string, data []byte, stamp fileStamp) {
 		if len(data) > largestTree || len(data) > 300*(1+bytes.Count(data, []byte("\n"))) {
 			return // squeezed for a browser: nobody reads it
 		}

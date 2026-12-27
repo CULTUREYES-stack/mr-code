@@ -1133,3 +1133,42 @@ func TestWhatHadNoTimeIsReadBehindTheWork(t *testing.T) {
 		}
 	}
 }
+
+// A file known in its state is not read again, a changed one is, and a large
+// project is read before it is asked for.
+func TestAKnownFileIsNotReadAgain(t *testing.T) {
+	defer func(was int) { largeProject = was }(largeProject)
+	largeProject = 3
+	root := t.TempDir()
+	put := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 6 {
+		put(fmt.Sprintf("f%d.go", i), fmt.Sprintf("package a\n\nfunc F%d() {}\n", i))
+	}
+	p, err := NewProject(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := func() int {
+		p.outlines.mu.Lock()
+		defer p.outlines.mu.Unlock()
+		return len(p.outlines.of)
+	}
+	p.ReadAhead()
+	for until := time.Now().Add(20 * time.Second); (held() < 6 || p.outlines.trees.Load()) && time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+	}
+	if held() != 6 {
+		t.Fatalf("%d of 6 files were read ahead", held())
+	}
+	// A mark in what is kept shows whether the file is read.
+	p.outlines.of["f1.go"].Declares[0].Text = "kept"
+	p.outlines.of["f2.go"].Declares[0].Text = "kept"
+	put("f2.go", "package a\n\nfunc Changed() {}\n")
+	got := use(t, p, "project_map", map[string]any{"filter": ""})
+	if strings.Count(got, "kept") != 1 || !strings.Contains(got, "func Changed()") || !strings.Contains(got, "func F5()") {
+		t.Fatalf("%s", got)
+	}
+}

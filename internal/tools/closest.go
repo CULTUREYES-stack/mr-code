@@ -213,7 +213,7 @@ func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, qu
 		all += at.size
 		places = append(places, at)
 	}
-	left, reading := p.eachFile(ctx, root, files, runtime.GOMAXPROCS(0), func(name string, data []byte, stamp fileStamp) {
+	left, reading := p.eachFile(ctx, root, files, runtime.GOMAXPROCS(0), nil, func(name string, data []byte, stamp fileStamp) {
 		whole, lines := &place{name: name}, []string(nil)
 		if len(pieces) > 0 {
 			lines = strings.Split(string(data), "\n")
@@ -232,7 +232,7 @@ func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, qu
 	})
 	if waiting = left; errors.Is(reading, context.DeadlineExceeded) {
 		// The rest is read behind, so the next search has it.
-		p.readBehind(&p.outlines.behind, files, func(ctx context.Context, name string, data []byte, stamp fileStamp) {
+		p.readBehind(&p.outlines.behind, 4, files, nil, func(ctx context.Context, name string, data []byte, stamp fileStamp) {
 			p.partsOf(ctx, name, data, stamp)
 		})
 	}
@@ -305,9 +305,9 @@ func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, qu
 	return found, waiting
 }
 
-// readBehind goes on reading a project too large for one wait, on few
-// processors so the computer stays free.
-func (p *Project) readBehind(busy *atomic.Bool, files []string, do func(ctx context.Context, name string, data []byte, stamp fileStamp)) {
+// readBehind goes on reading a project too large for one wait, on one in share
+// of the processors so the computer stays free.
+func (p *Project) readBehind(busy *atomic.Bool, share int, files []string, known func(name string, stamp fileStamp) bool, do func(ctx context.Context, name string, data []byte, stamp fileStamp)) {
 	if !busy.CompareAndSwap(false, true) {
 		return
 	}
@@ -320,7 +320,7 @@ func (p *Project) readBehind(busy *atomic.Bool, files []string, do func(ctx cont
 		defer root.Close()
 		ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer stop()
-		_, _ = p.eachFile(ctx, root, files, max(1, runtime.GOMAXPROCS(0)/4), func(name string, data []byte, stamp fileStamp) { do(ctx, name, data, stamp) })
+		_, _ = p.eachFile(ctx, root, files, max(1, runtime.GOMAXPROCS(0)/share), known, func(name string, data []byte, stamp fileStamp) { do(ctx, name, data, stamp) })
 	}()
 }
 

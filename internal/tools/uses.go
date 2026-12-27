@@ -29,10 +29,71 @@ var (
 	wordMark   = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 	pathMark   = regexp.MustCompile(`[A-Za-z0-9_@.~\-]*[./][A-Za-z0-9_@./\-]*[A-Za-z0-9_]`)
 	importLine = regexp.MustCompile(`^\s*(?:pub(?:\([^)\n]*\))?\s+)?(?:import|from|use|mod|using|require|require_relative|include|#include|source|load|autoload)\b|\brequire\(|\bimport\(`)
-	declared   = regexp.MustCompile(`(?m)^(?:(?:export|default|pub|public|static|async|final|abstract|open|internal|const)\s+)*(?:func|def|class|function|const|let|var|val|sub|type|interface|struct|enum|trait|fn|protocol|object)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_][A-Za-z0-9_]{2,})`)
+	declared   = regexp.MustCompile(`^(?:(?:export|default|pub|public|static|async|final|abstract|open|internal|const)\s+)*(?:func|def|class|function|const|let|var|val|sub|type|interface|struct|enum|trait|fn|protocol|object)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_][A-Za-z0-9_]{2,})`)
 	// declaredIn is a declaration that may stand inside another one.
-	declaredIn = regexp.MustCompile(`(?m)^[ \t]*(?:(?:export|default|pub|public|private|protected|static|async|final|abstract|open|internal|override|suspend)\s+)*@?(func|def|class|function|sub|type|implementation|interface|struct|enum|trait|fn|protocol|object)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)`)
+	declaredIn = regexp.MustCompile(`^[ \t]*(?:(?:export|default|pub|public|private|protected|static|async|final|abstract|open|internal|override|suspend)\s+)*@?(func|def|class|function|sub|type|implementation|interface|struct|enum|trait|fn|protocol|object)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)`)
 )
+
+// importsOn is importLine for one line, asked only of a line that can be one.
+func importsOn(line string) bool {
+	if !strings.Contains(line, "require(") && !strings.Contains(line, "import(") {
+		start := strings.TrimLeft(line, " \t\r\n\f")
+		if !slices.ContainsFunc(importWords, func(word string) bool { return strings.HasPrefix(start, word) }) {
+			return false
+		}
+	}
+	return importLine.MatchString(line)
+}
+
+var importWords = []string{"import", "pub", "from", "use", "using", "mod", "require", "include", "#include", "source", "load", "autoload"}
+
+// declaring are the words a line that declares can begin with.
+var declaring = map[string]bool{}
+
+func init() {
+	for word := range strings.FieldsSeq("export default pub public private protected static async final abstract open internal override suspend const let var val func def class function sub type implementation interface struct enum trait fn protocol object") {
+		declaring[word] = true
+	}
+}
+
+// onLines finds re, which stands at the start of a line after any of indent. It
+// is asked only of a line that begins with a word that declares.
+func onLines(re *regexp.Regexp, indent, text string) (found [][]int) {
+	for at := 0; at < len(text); {
+		end := len(text)
+		if i := strings.IndexByte(text[at:], '\n'); i >= 0 {
+			end = at + i + 1
+		}
+		word := strings.TrimLeft(text[at:end], indent)
+		if indent != "" {
+			word = strings.TrimPrefix(word, "@")
+		}
+		to := 0
+		for to < len(word) && word[to] >= 'a' && word[to] <= 'z' {
+			to++
+		}
+		if declaring[word[:to]] {
+			// What it declares can stand some lines below.
+			if m := re.FindStringSubmatchIndex(text[at:min(len(text), max(end, at+1024))]); m != nil {
+				for i := range m {
+					if m[i] >= 0 {
+						m[i] += at
+					}
+				}
+				found = append(found, m)
+				for end < m[1] {
+					next := strings.IndexByte(text[end:], '\n')
+					if next < 0 {
+						return found
+					}
+					end += next + 1
+				}
+			}
+		}
+		at = end
+	}
+	return found
+}
 
 // declaration is one thing a file declares, by line.
 type declaration struct {
@@ -366,7 +427,7 @@ var (
 // place of each name.
 func declaredNames(file, text string) (names [][2]int) {
 	ext := strings.ToLower(path.Ext(file))
-	for _, m := range declared.FindAllStringSubmatchIndex(text, -1) {
+	for _, m := range onLines(declared, "", text) {
 		from, to := m[2], m[3]
 		if constWord.MatchString(text[m[0]:to]) && ext != ".go" {
 			if cFamily.MatchString(ext) {
@@ -675,8 +736,9 @@ func localName(data []byte, way []step, language *syntax.Language, typed bool, e
 func HasCopyleft() bool { return grammars.DetectLanguage("a.nim") != nil }
 
 // eachFile runs do on every file that may be read, so many together, with its
-// text. A private file is never opened. left is how many it had no time for.
-func (p *Project) eachFile(ctx context.Context, root *os.Root, files []string, together int, do func(name string, data []byte, stamp fileStamp)) (left int, err error) {
+// text. A private file is never opened, nor is one known in this state. left is
+// how many it had no time for.
+func (p *Project) eachFile(ctx context.Context, root *os.Root, files []string, together int, known func(name string, stamp fileStamp) bool, do func(name string, data []byte, stamp fileStamp)) (left int, err error) {
 	var reading sync.WaitGroup
 	var short atomic.Int64
 	turns := make(chan struct{}, together)
@@ -685,7 +747,7 @@ func (p *Project) eachFile(ctx context.Context, root *os.Root, files []string, t
 			left = len(files) - i
 			break
 		}
-		if isSecret(name) || p.linksToPrivate(name) {
+		if isSecret(name) {
 			continue
 		}
 		reading.Add(1)
@@ -696,8 +758,14 @@ func (p *Project) eachFile(ctx context.Context, root *os.Root, files []string, t
 				short.Add(1)
 				return
 			}
-			info, err := root.Stat(name)
-			if err != nil || !info.Mode().IsRegular() || info.Size() > maxFileBytes() {
+			info, err := os.Lstat(filepath.Join(p.Root, filepath.FromSlash(name)))
+			if err == nil && info.Mode()&os.ModeSymlink != 0 {
+				if p.linksToPrivate(name) {
+					return
+				}
+				info, err = root.Stat(name)
+			}
+			if err != nil || !info.Mode().IsRegular() || info.Size() > maxFileBytes() || known != nil && known(name, stampOf(info)) {
 				return
 			}
 			if data, err := root.ReadFile(name); err == nil && bytes.IndexByte(data, 0) < 0 {
@@ -712,12 +780,37 @@ func (p *Project) eachFile(ctx context.Context, root *os.Root, files []string, t
 	return left + int(short.Load()), ctx.Err()
 }
 
+// keptOutline is the reading of a file in this state, or nil.
+func (p *Project) keptOutline(name string, stamp fileStamp) *outline {
+	p.outlines.mu.Lock()
+	defer p.outlines.mu.Unlock()
+	if kept := p.outlines.of[name]; kept != nil && kept.stamp == stamp && (kept.late.IsZero() || time.Since(kept.late) < readAgain) {
+		return kept
+	}
+	return nil
+}
+
+// ReadAhead begins to read a large project's code behind the work, so it is
+// known when it is asked for. A small one is read in a moment when asked.
+func (p *Project) ReadAhead() {
+	go func() {
+		files, err := p.projectFiles(context.Background(), "")
+		if code := slices.DeleteFunc(slices.Clone(files), notCode); err == nil && len(code) > largeProject {
+			p.readTreesBehind(code)
+		}
+	}()
+}
+
+func (p *Project) readTreesBehind(code []string) {
+	p.readBehind(&p.outlines.trees, 2, code, func(name string, stamp fileStamp) bool { return p.keptOutline(name, stamp) != nil },
+		func(ctx context.Context, name string, data []byte, stamp fileStamp) {
+			p.outline(ctx, name, data, stamp)
+		})
+}
+
 // outline is the reading of a file in this state, kept or made now.
 func (p *Project) outline(ctx context.Context, name string, data []byte, stamp fileStamp) *outline {
-	p.outlines.mu.Lock()
-	kept := p.outlines.of[name]
-	p.outlines.mu.Unlock()
-	if kept != nil && kept.stamp == stamp && (kept.late.IsZero() || time.Since(kept.late) < readAgain) {
+	if kept := p.keptOutline(name, stamp); kept != nil {
 		return kept
 	}
 	made := readOutline(ctx, name, data)
@@ -745,7 +838,16 @@ func (p *Project) structure(ctx context.Context, files []string) (map[string]*ou
 	all, began := map[string]*outline{}, time.Now()
 	late := map[string][]byte{}
 	code := slices.DeleteFunc(slices.Clone(files), notCode)
-	_, err = p.eachFile(ctx, root, code, runtime.GOMAXPROCS(0), func(name string, data []byte, stamp fileStamp) {
+	_, err = p.eachFile(ctx, root, code, runtime.GOMAXPROCS(0), func(name string, stamp fileStamp) bool {
+		kept := p.keptOutline(name, stamp)
+		if kept == nil || kept.late.After(began) {
+			return false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		all[name] = kept
+		return true
+	}, func(name string, data []byte, stamp fileStamp) {
 		read := p.outline(ctx, name, data, stamp)
 		mu.Lock()
 		defer mu.Unlock()
@@ -755,9 +857,7 @@ func (p *Project) structure(ctx context.Context, files []string) (map[string]*ou
 		}
 	})
 	if errors.Is(err, context.DeadlineExceeded) {
-		p.readBehind(&p.outlines.trees, code, func(ctx context.Context, name string, data []byte, stamp fileStamp) {
-			p.outline(ctx, name, data, stamp)
-		})
+		p.readTreesBehind(code)
 	}
 	// Alone, a file is read faster than beside the others; the small ones first.
 	waiting := slices.Collect(maps.Keys(late))
@@ -996,7 +1096,7 @@ func outlineWithin(ctx context.Context, most time.Duration, name string, data []
 		brought[d.Name] = true
 	}
 	for _, line := range lines {
-		if importLine.MatchString(line) {
+		if importsOn(line) {
 			for _, name := range wordsIn(line) {
 				brought[name] = true
 			}
@@ -1054,7 +1154,7 @@ type mark struct {
 
 // patternMarks finds what the patterns call a declaration, in order.
 func patternMarks(name string, data []byte) (marks []mark) {
-	for _, m := range declaredIn.FindAllSubmatchIndex(data, -1) {
+	for _, m := range onLines(declaredIn, " \t", string(data)) {
 		from, to := lastPart(name, string(data[m[4]:min(len(data), m[5]+200)]), m[4], m[5])
 		marks = append(marks, mark{from: from, to: to, kind: string(data[m[2]:m[3]])})
 	}
@@ -1289,7 +1389,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			}
 		}
 		for _, line := range lines {
-			if importLine.MatchString(line) {
+			if importsOn(line) {
 				said := line
 				if ext == ".rb" { // of a/b it is b that is meant, and source or load can be any word
 					if m := rubyImport.FindStringSubmatch(line); m != nil {
@@ -2104,8 +2204,28 @@ func (p *Project) unreadFiles(files []string) (large []string, out int) {
 		return nil, 0
 	}
 	defer root.Close()
-	for _, name := range files {
-		if notCode(name) || isSecret(name) || p.linksToPrivate(name) {
+	var odd []string // links, and files past the size
+	var mu sync.Mutex
+	var looking sync.WaitGroup
+	for part := range slices.Chunk(files, max(1, len(files)/runtime.GOMAXPROCS(0)+1)) {
+		looking.Go(func() {
+			for _, name := range part {
+				if notCode(name) || isSecret(name) {
+					continue
+				}
+				if info, err := os.Lstat(filepath.Join(p.Root, filepath.FromSlash(name))); err == nil && info.Mode().IsRegular() && info.Size() <= maxFileBytes() {
+					continue
+				}
+				mu.Lock()
+				odd = append(odd, name)
+				mu.Unlock()
+			}
+		})
+	}
+	looking.Wait()
+	slices.Sort(odd)
+	for _, name := range odd {
+		if p.linksToPrivate(name) {
 			continue
 		}
 		info, err := root.Stat(name)

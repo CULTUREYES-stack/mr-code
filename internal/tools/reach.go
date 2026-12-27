@@ -99,7 +99,7 @@ func (p *Project) callers(ctx context.Context, changed, near, files []string, te
 	servers, missing := map[string]*server{}, map[string][]string{}
 	var order []string
 	for _, f := range changed {
-		if !declared.MatchString(texts[f]) {
+		if len(onLines(declared, "", texts[f])) == 0 {
 			continue // data and pages are found by name
 		}
 		args, _, ok := lspServerFor(strings.ToLower(path.Ext(f)))
