@@ -865,6 +865,17 @@ func TestRealUsersInEachLanguage(t *testing.T) {
 		}, fake: map[string]string{
 			"hub/utils/http.py": "HELP = 'https://github.com/face/hub'\n",
 		}},
+		"ruby roof":             {decl: "lib/shop/version.rb", declText: "module Shop\n  VERSION = \"1.0.0\"\nend\n", real: map[string]string{"lib/shop.rb": "require 'shop/version'\n", "lib/shop/cli.rb": "module Shop\n  class Cli\n    def go\n      Shop::VERSION\n    end\n  end\nend\n", "lib/shop/tell.rb": "module Shop\n  class Tell\n    def go\n      VERSION\n    end\n  end\nend\n"}, fake: map[string]string{"lib/shop/cart.rb": "module Shop\n  class Cart\n    def go\n      1\n    end\n  end\nend\n", "lib/shop/item.rb": "module Shop\n  class Item\n  end\nend\n", "lib/shop/own.rb": "module Shop\n  class Own\n    VERSION = 2\n    def go\n      VERSION\n    end\n  end\nend\n"}},
+		"ruby roof's own work":  {decl: "lib/shop/base.rb", declText: "module Shop\n  def self.setup(x)\n    x\n  end\nend\n", real: map[string]string{"bin/run.rb": "Shop.setup(1)\n", "lib/shop/mix.rb": "class Mix\n  include Shop\nend\n"}, fake: map[string]string{"lib/shop/cart.rb": "module Shop\n  class Cart\n    def go(x)\n      x.setup(1)\n    end\n  end\nend\n", "lib/shop/more.rb": "module Shop\n  def self.setup_all\n    1\n  end\nend\n", "bin/all.rb": "Shop.setup_all\n"}},
+		"ruby joined name":      {decl: "lib/depot/shelf.rb", declText: "class Depot::Shelf\n  def go\n    1\n  end\nend\n", real: map[string]string{"lib/depot/ri.rb": "module Depot::RI\n  Shelf = Depot::Shelf\nend\n", "lib/depot/loader.rb": "class Depot::Loader\n  def go\n    Depot::Shelf.new\n  end\nend\n", "bin/run.rb": "Depot::Shelf.new\n"}, fake: map[string]string{"lib/depot/word.rb": "class Depot::Word\n  def go(shelf)\n    source = shelf\n  end\nend\n", "lib/depot/line.rb": "module Depot\n  class Line\n    def go(x)\n      load = x\n      source x, shelf\n    end\n  end\nend\n", "lib/depot/door.rb": "class Depot::Door\n  def go\n    1\n  end\nend\n", "lib/depot.rb": "module Depot\n  LIMIT = 3\nend\n"}},
+		"ruby joined module":    {decl: "lib/depot/room.rb", declText: "module Depot::Deep::Room\n  def self.make_room\n    1\n  end\nend\n", real: map[string]string{"bin/run.rb": "Depot::Deep::Room.make_room\n"}, fake: map[string]string{"lib/depot/hall.rb": "module Depot::Deep::Hall\n  def self.go\n    1\n  end\nend\n"}},
+		"ruby both ways":        {decl: "lib/depot/shelf.rb", declText: "class Depot::Shelf\n  def go\n    1\n  end\nend\n", real: map[string]string{"lib/depot/shelf/leg.rb": "module Depot\n  class Shelf\n    class Leg\n    end\n  end\nend\n", "bin/run.rb": "Depot::Shelf.new\n"}, fake: map[string]string{"lib/depot/door.rb": "class Depot::Door\nend\n"}},
+		"c# two of a name":      {decl: "One/One.cs", declText: "namespace One;\npublic class CrateBox { public int N; }\n", real: map[string]string{"App/Uses.cs": "namespace App;\nclass Uses { One u; string f = \"One.cs\"; }\n"}, fake: map[string]string{"Two/Two.cs": "namespace Two;\npublic class CrateBox { public int M; }\n", "App/Go.cs": "namespace Two;\nclass Go { int Run() { return new CrateBox().M; } }\n"}},
+		"c++ joined name":       {decl: "src/shelf.h", declText: "class Depot::Shelf { public: int legs(); };\n", real: map[string]string{"src/run.cpp": "#include \"shelf.h\"\nint go() { Depot::Shelf s; return s.legs(); }\n"}, fake: map[string]string{"src/door.h": "class Depot::Door { public: int knob(); };\n"}},
+		"lua table":             {decl: "account.lua", declText: "Account = {}\nfunction Account.open_book(x) return x end\nfunction Account:close_book() end\n", real: map[string]string{"run.lua": "local a = Account.open_book(1)\n"}, fake: map[string]string{"more.lua": "function Other.shut(x) return x end\n"}},
+		"perl joined name":      {decl: "lib/Depot/Shelf.pm", declText: "package Depot::Shelf;\nsub Depot::Shelf::far_leg { 2 }\n1;\n", real: map[string]string{"run.pl": "use Depot::Shelf;\nDepot::Shelf::far_leg();\n"}, fake: map[string]string{"lib/Depot/Door.pm": "package Depot::Door;\nsub Depot::Door::knob { 2 }\n1;\n"}},
+		"ruby path":             {decl: "lib/shop.rb", declText: "require 'shop/cart'\n", real: map[string]string{"bin/run.rb": "require \"shop\"\n"}, fake: map[string]string{"lib/shop/cart.rb": "require \"shop/cart/item\"\n", "lib/shop/cart/item.rb": "LIMIT = 1\n"}},
+		"ruby class in a class": {decl: "lib/plan/maker/step.rb", declText: "class Plan\n  class StepMaker\n    def go\n      1\n    end\n  end\nend\n", real: map[string]string{"lib/plan.rb": "class Plan\n  def go\n    StepMaker.new\n  end\nend\n"}, fake: map[string]string{"lib/other.rb": "class Other\n  def go\n    1\n  end\nend\n"}},
 		"python word": {decl: "pw/helpers.py", declText: "def open(path):\n    return path\n\ndef unpack(x):\n    return x\n", real: map[string]string{
 			"pw/brings.py": "from helpers import open\nx = open('a')\n",
 			"pw/other.py":  "x = unpack(1)\n",
@@ -972,6 +983,10 @@ func TestWhatIsFurtherAndWhatLeadsOut(t *testing.T) {
 	got, err := p.UsedBy(context.Background(), []string{"pkg/utils/union.py"}, all)
 	if err != nil || !slices.Contains(got.Further, "pkg/run.py") || slices.Contains(got.Further, "pkg/apart.py") {
 		t.Errorf("%v further %v", err, got.Further)
+	}
+	around := standInProject(t, "", map[string]string{"a.py": "import b\n", "b.py": "import a\n"})
+	if got, err := around.UsedBy(context.Background(), []string{"a.py"}, all); err != nil || !slices.Equal(got.Direct, []string{"b.py"}) || len(got.Further) != 0 {
+		t.Errorf("a file is no user of itself: %v %v %v", err, got.Direct, got.Further)
 	}
 	outside := filepath.Join(t.TempDir(), "away.py")
 	if err := os.WriteFile(outside, []byte("hidden_name = 1\n"), 0600); err != nil {

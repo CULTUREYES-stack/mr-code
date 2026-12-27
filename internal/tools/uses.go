@@ -370,6 +370,7 @@ func declaredNames(file, text string) (names [][2]int) {
 				from, to = to+next[2], to+next[3]
 			}
 		}
+		from, to = lastPart(file, text[from:min(len(text), to+200)], from, to)
 		names = append(names, [2]int{from, to})
 	}
 	if ext == ".py" || ext == ".pyi" {
@@ -378,6 +379,18 @@ func declaredNames(file, text string) (names [][2]int) {
 		}
 	}
 	return names
+}
+
+// lastPart is where the declared name stands: of A::B it is B.
+func lastPart(file, text string, from, to int) (int, int) {
+	joined := joinedName
+	if path.Ext(file) == ".lua" {
+		joined = joinedLua
+	}
+	if rest := joined.FindStringSubmatchIndex(text[to-from:]); rest != nil {
+		return to + rest[2], to + rest[3]
+	}
+	return from, to
 }
 
 // topValue reports a C constant, variable or array that stands in no block.
@@ -957,7 +970,13 @@ type mark struct {
 // patternMarks finds what the patterns call a declaration, in order.
 func patternMarks(name string, data []byte) (marks []mark) {
 	for _, m := range declaredIn.FindAllSubmatchIndex(data, -1) {
-		marks = append(marks, mark{from: m[4], to: m[5], kind: string(data[m[2]:m[3]])})
+		from, to := lastPart(name, string(data[m[4]:min(len(data), m[5]+200)]), m[4], m[5])
+		marks = append(marks, mark{from: from, to: to, kind: string(data[m[2]:m[3]])})
+	}
+	if path.Ext(name) == ".rb" {
+		for _, m := range rubyJoined.FindAllSubmatchIndex(data, -1) {
+			marks = append(marks, mark{from: m[4], to: m[5], kind: string(data[m[2]:m[3]])})
+		}
 	}
 	for _, at := range declaredNames(name, string(data)) {
 		marks = append(marks, mark{from: at[0], to: at[1], kind: "value"})
@@ -971,6 +990,15 @@ func patternMarks(name string, data []byte) (marks []mark) {
 	}
 	return marks
 }
+
+var (
+	rubyImport = regexp.MustCompile(`^\s*(?:require|require_relative|load|autoload)\b[^'"]*['"]([^'"]+)`)
+	joinedName = regexp.MustCompile(`^(?:(?:::|\.)(\w+))+`)
+	joinedLua  = regexp.MustCompile(`^(?:[.:](\w+))+`)
+	rubyJoined = regexp.MustCompile(`(?m)^[ \t]*(class|module)[ \t]+(?:::)?(?:\w+::)*(\w+)`)
+	// joinedType is a type written with the one it stands in.
+	joinedType = regexp.MustCompile(`\b(?:class|module|struct)\s+(?:::)?(?:\w+::)*(\w+)::(\w+)`)
+)
 
 // receiver is the type a Go method belongs to, which its place does not show.
 var receiver = regexp.MustCompile(`^func \((?:\w+ )?\*?(\w+)`)
@@ -996,6 +1024,8 @@ func (o *outline) places(lines int) (inside func(line int, self string) string) 
 			d := &o.Declares[next]
 			if d.In = outer[line]; d.In == "" {
 				if of := receiver.FindStringSubmatch(d.Text); of != nil {
+					d.In = of[1]
+				} else if of := joinedType.FindStringSubmatch(d.Text); of != nil && of[2] == d.Name {
 					d.In = of[1]
 				}
 			}
@@ -1175,7 +1205,15 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		}
 		for _, line := range lines {
 			if importLine.MatchString(line) {
-				for _, word := range wordMark.FindAllString(line, -1) {
+				said := line
+				if ext == ".rb" { // of a/b it is b that is meant, and source or load can be any word
+					if m := rubyImport.FindStringSubmatch(line); m != nil {
+						said = path.Base(m[1])
+					} else {
+						continue
+					}
+				}
+				for _, word := range wordMark.FindAllString(said, -1) {
 					same := slices.DeleteFunc(slices.Clone(names[word]), func(f string) bool { return endingOf(f) != ext })
 					if len(same) == 0 {
 						continue
@@ -1237,19 +1275,33 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 	}
 	declares := declaredBy(read)
 	cut := 0
-	type parts struct{ hold, open []string }
+	type parts struct {
+		hold, open []string
+		module     bool
+		held       map[string][]declaration // what a module holds itself, by file
+	}
 	seenSplit := map[string]parts{}
-	split := func(ending, name string) ([]string, []string) {
+	split := func(ending, name string) parts {
 		key := ending + "\x00" + name
 		if len(declares[key]) < 2 {
-			return nil, nil
+			return parts{}
 		}
 		found, there := seenSplit[key]
 		if !there {
-			found.hold, found.open = splitType(read, name, declares[key])
+			found.hold, found.open, found.module = splitType(read, name, declares[key])
+			if found.module {
+				found.held = map[string][]declaration{}
+				for _, file := range found.hold {
+					for _, d := range read[file].Declares {
+						if d.In == name && !typeKind.MatchString(d.Kind) {
+							found.held[file] = append(found.held[file], d)
+						}
+					}
+				}
+			}
 			seenSplit[key] = found
 		}
-		return found.hold, found.open
+		return found
 	}
 	for user, o := range read {
 		if o.Cut {
@@ -1276,12 +1328,24 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			continue
 		}
 		own := map[string]bool{}
+		var ruby *rubyUser
+		if endingOf(user) == ".rb" {
+			ruby = readRuby(o, texts[user])
+		}
 		for _, d := range o.Declares {
 			own[d.Name] = true
-			if hold, open := split(endingOf(user), d.Name); slices.Contains(open, user) {
-				for _, file := range hold {
+			in := split(endingOf(user), d.Name)
+			for _, file := range in.hold {
+				if file != user && (in.module && ruby.takesFrom(d.Name, in.held[file]) || !in.module && slices.Contains(in.open, user)) {
 					link(file, user)
 				}
+			}
+		}
+		// A name of its own can still stand for another's: Store = Shop::Store.
+		for pair := range ruby.pairs() {
+			if in := declares[".rb\x00"+pair[1]]; own[pair[1]] && len(in) == 1 && in[0] != user &&
+				slices.ContainsFunc(read[in[0]].Declares, func(d declaration) bool { return d.Name == pair[1] && d.In == pair[0] }) {
+				link(in[0], user)
 			}
 		}
 		for _, u := range o.Uses {
@@ -1290,7 +1354,10 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 				in = declares[".h\x00"+u.Name] // it can come through another header
 			}
 			if len(in) > 1 {
-				in, _ = split(endingOf(user), u.Name)
+				several := split(endingOf(user), u.Name)
+				if in = several.hold; several.module {
+					in = slices.DeleteFunc(slices.Clone(in), func(file string) bool { return !ruby.takesFrom(u.Name, several.held[file]) })
+				}
 			} else if len(u.Name) <= 3 {
 				continue
 			}
@@ -1315,7 +1382,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 					continue // it only passes names on, and who uses those is found by name
 				}
 				for user := range users[f] {
-					if !seen[user] && !skip(user) {
+					if !seen[user] && !skip(user) && (step == 0 || !slices.Contains(changed, user)) {
 						seen[user] = true
 						found = append(found, user)
 					}
@@ -1402,7 +1469,8 @@ func declaredBy(read map[string]*outline) map[string][]string {
 		for _, d := range o.Declares {
 			open := d.In == "" || typeKind.MatchString(d.Kind)
 			for in, steps := d.In, 0; open && in != ""; in, steps = around[in].In, steps+1 {
-				open = steps < 20 && (around[in].Kind == "module" || around[in].Kind == "namespace")
+				held, here := around[in]
+				open = steps < 20 && (!here || held.Kind == "module" || held.Kind == "namespace" || held.Kind == "class" && path.Ext(name) == ".rb")
 			}
 			// In C a static thing is its own file's.
 			if !open || cSource.MatchString(name) && strings.HasPrefix(d.Text, "static ") {
@@ -1418,13 +1486,14 @@ func declaredBy(read map[string]*outline) map[string][]string {
 }
 
 // splitType are the files that hold a type written in several, as Ruby and C#
-// allow, and those that only open it to put another type inside.
-func splitType(read map[string]*outline, name string, in []string) (hold, open []string) {
+// allow, and those that only open it to put another type inside. A module is
+// often only the roof of a whole library.
+func splitType(read map[string]*outline, name string, in []string) (hold, open []string, module bool) {
 	where := ""
 	for i, file := range in {
 		cs := path.Ext(file) == ".cs"
 		if !cs && path.Ext(file) != ".rb" {
-			return nil, nil
+			return nil, nil, false
 		}
 		around, inside, at := "", 0, declaration{}
 		for _, d := range read[file].Declares {
@@ -1438,17 +1507,69 @@ func splitType(read map[string]*outline, name string, in []string) (hold, open [
 			}
 		}
 		if at.Name == "" || i > 0 && around != where {
-			return nil, nil // two different ones of the same name
+			return nil, nil, false // two different ones of the same name
 		}
 		where = around
+		module = module || at.Kind == "module"
 		if !cs && inside == 1 || !cs && inside == 0 && at.Kind == "module" {
 			open = append(open, file)
 		} else {
 			hold = append(hold, file)
 		}
 	}
-	return hold, open
+	return hold, open, module
 }
+
+// joinedNames are the pairs a text joins, such as Shop::VERSION and Shop.load.
+func joinedNames(text string) map[[2]string]bool {
+	pairs := map[[2]string]bool{}
+	for _, chain := range joinedChain.FindAllString(text, -1) {
+		words := wordMark.FindAllString(chain, -1)
+		for i := 1; i < len(words); i++ {
+			pairs[[2]string{words[i-1], words[i]}] = true
+		}
+	}
+	return pairs
+}
+
+// rubyUser is what a Ruby file names, for the modules that stand in many files.
+type rubyUser struct {
+	joined           map[[2]string]bool
+	uses, own, mixes map[string]bool
+}
+
+func (r *rubyUser) pairs() map[[2]string]bool {
+	if r == nil {
+		return nil
+	}
+	return r.joined
+}
+
+func readRuby(o *outline, text string) *rubyUser {
+	r := &rubyUser{joinedNames(text), map[string]bool{}, map[string]bool{}, map[string]bool{}}
+	for _, u := range o.Uses {
+		r.uses[u.Name] = true
+	}
+	for _, d := range o.Declares {
+		r.own[d.Name] = true
+	}
+	for _, m := range mixedIn.FindAllStringSubmatch(text, -1) {
+		r.mixes[m[1]] = true
+	}
+	return r
+}
+
+// takesFrom reports that it uses something a module holds in one of its files:
+// by its joined name, by a constant's own name, or by mixing it in.
+func (r *rubyUser) takesFrom(module string, held []declaration) bool {
+	return r != nil && (r.mixes[module] || slices.ContainsFunc(held, func(d declaration) bool {
+		return r.uses[d.Name] && (r.joined[[2]string{module, strings.TrimRight(d.Name, "?!=")}] || d.Kind == "constant" && !r.own[d.Name])
+	}))
+}
+
+var joinedChain = regexp.MustCompile(`\w+(?:(?:\.|::)\w+)+`)
+
+var mixedIn = regexp.MustCompile(`(?m)^\s*(?:include|extend|prepend)\s+(?:\w+::)*(\w+)`)
 
 // callersRead follows, in the syntax trees, who uses what the changed files
 // declare and who uses those, for the files no language server answered for.
