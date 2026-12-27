@@ -518,7 +518,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				verdict = "it does not prove the task yet"
 			}
 			justRan, ranAt = task.ID, 0
-			return fmt.Sprintf("Mr. Code ran task %s's check: %s.\n%s", task.ID, verdict, tail(output, checkOutputKB<<10)), nil
+			return fmt.Sprintf("Mr. Code ran task %s's check: %s.\n%s", task.ID, verdict, tail(output, m.checkRoom(1))), nil
 		})
 		if !ended {
 			return "", true, nil // the owner's words come first
@@ -668,7 +668,7 @@ func (m *model) checkNeighbours(ctx context.Context, plan spec.Spec, task spec.T
 			return report.String(), err
 		}
 		if !passed {
-			fmt.Fprintf(&report, "\nTask %s (next to %s) broke and is open again:\n%s", id, task.ID, tail(output, checkOutputKB<<10))
+			fmt.Fprintf(&report, "\nTask %s (next to %s) broke and is open again:\n%s", id, task.ID, tail(output, m.checkRoom(len(plan.Tasks))))
 		}
 	}
 	return report.String(), nil
@@ -697,7 +697,7 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 		}
 		if !passed {
 			failed = append(failed, t.ID)
-			fmt.Fprintf(&report, "\nFinal proof: task %s failed:\n%s", t.ID, tail(output, checkOutputKB<<10))
+			fmt.Fprintf(&report, "\nFinal proof: task %s failed:\n%s", t.ID, tail(output, m.checkRoom(len(plan.Tasks))))
 		}
 	}
 	after, is, err := m.project.WorkspaceFiles(ctx)
@@ -1060,6 +1060,16 @@ func (m *model) say(text string) {
 }
 
 // tail keeps the end of a long output, where a failure usually explains itself.
+// checkRoom is how much of a failed check's output Main is shown, when as many
+// as among may come together.
+func (m *model) checkRoom(among int) int {
+	room := agent.ResultRoom(agent.ForModel(context.Background(), m.contextBytes(m.modelName)), checkOutputKB)
+	if checkOutputKB > 0 {
+		return room
+	}
+	return max(4<<10, room/max(1, among))
+}
+
 func tail(text string, limit int) string {
 	if len(text) <= limit {
 		return text

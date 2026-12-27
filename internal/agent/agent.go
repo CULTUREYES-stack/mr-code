@@ -27,7 +27,8 @@ var ErrModelContext = errors.New("the model cannot fit the remaining request")
 var ErrEmptyModelReply = errors.New("the model ended its reply without sending any text or tool calls")
 
 // Limits are the agent's settings (/settings): ToolResultKB is the most of
-// one tool result kept in the conversation (the rest is saved to a file);
+// one tool result kept in the conversation (the rest is saved to a file), 0
+// as much as the model has room for;
 // NetworkRetries is how often a dropped connection is tried again before the
 // turn stops, 0 keeps trying until Esc; SameStepPause is how often the same
 // failing step or the same problem may come back in a row, with nothing
@@ -35,7 +36,7 @@ var ErrEmptyModelReply = errors.New("the model ended its reply without sending a
 // SilenceMinutes is how long a provider may send nothing before it is asked
 // again, 0 waits; ServerToolsKB is the most of the connected servers' tools
 // sent in full.
-var Limits = struct{ ToolResultKB, NetworkRetries, SameStepPause, SilenceMinutes, ServerToolsKB int }{ToolResultKB: 64, NetworkRetries: 0, SameStepPause: 3, ServerToolsKB: 16}
+var Limits = struct{ ToolResultKB, NetworkRetries, SameStepPause, SilenceMinutes, ServerToolsKB int }{NetworkRetries: 0, SameStepPause: 3, ServerToolsKB: 16}
 
 // silenceUnit is a minute; tests make it short.
 var silenceUnit = time.Minute
@@ -858,8 +859,15 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 	ended, waits := false, false
 	ran := false
 	var outcomes strings.Builder
+	var steps []*toolStep // begun and not ended
+	defer func() {
+		for _, step := range steps {
+			step.wait()
+		}
+	}()
+	next := 0 // the first call not begun
 	for i, call := range assistantCalls {
-		if len(steer) > 0 || a.Yield != nil && a.Yield() {
+		if i == next && (len(steer) > 0 || a.Yield != nil && a.Yield()) {
 			for j := resultsStart + i; j < len(messages); j++ {
 				messages[j].Content = "Not run: something new came in first. Take the step again if it is still needed."
 			}
@@ -872,7 +880,12 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 		if err := ctx.Err(); err != nil {
 			return executed, ended, waits, ctx.Err()
 		}
-		tr, toolErr, stopErr := a.executeTool(ctx, call)
+		if i == next {
+			steps = a.beginTogether(ctx, assistantCalls[i:])
+			next += len(steps)
+		}
+		tr, toolErr, stopErr := a.endStep(steps[0])
+		steps = steps[1:]
 		content := tr.Content
 		if toolErr != nil {
 			content = "Tool error: " + toolErr.Error() + "\n" + content
@@ -1064,11 +1077,49 @@ func (a *Agent) fold(ctx context.Context, messages []provider.Message, from, cut
 	return out, nil
 }
 
+// share is how much of a model's room one result may take: with a quarter each,
+// a few fit beside the conversation. 0 is a model whose room nobody knows.
+func share(room int) int {
+	if room <= 0 {
+		return 64 << 10
+	}
+	return room / 4
+}
+
+func (a *Agent) resultRoom() int {
+	if Limits.ToolResultKB > 0 {
+		return Limits.ToolResultKB << 10
+	}
+	return share(a.room(a.ContextBytes))
+}
+
+type roomKey struct{}
+
+// WithRoom gives the tools called with it the model's room.
+func WithRoom(ctx context.Context, result int) context.Context {
+	return context.WithValue(ctx, roomKey{}, result)
+}
+
+// ForModel is WithRoom for a model whose whole room is room bytes.
+func ForModel(ctx context.Context, room int) context.Context { return WithRoom(ctx, share(room)) }
+
+// ResultRoom is how many bytes a tool may answer with: the owner's own number
+// of KB, or what the model asking has room for.
+func ResultRoom(ctx context.Context, ownKB int) int {
+	if ownKB > 0 {
+		return ownKB << 10
+	}
+	if room, ok := ctx.Value(roomKey{}).(int); ok {
+		return room
+	}
+	return share(0)
+}
+
 // capResult keeps a tool result small when it is made: a longer one is saved
 // whole to a file, and the conversation keeps its start, its end and where the
 // rest is. Reading that file is paged, so it can never loop.
 func (a *Agent) capResult(content string) string {
-	resultBytes := Limits.ToolResultKB << 10
+	resultBytes := a.resultRoom()
 	if len(content) <= resultBytes {
 		return content
 	}
@@ -1700,8 +1751,44 @@ func (a *Agent) RunTool(ctx context.Context, call provider.ToolCall) (ToolResult
 }
 
 func (a *Agent) executeTool(ctx context.Context, call provider.ToolCall) (ToolResult, error, error) {
+	return a.endStep(a.beginStep(ctx, call))
+}
+
+// together are the tools that only look: those asked for side by side run at
+// the same time. Every other step waits for the one before it.
+var together = map[string]bool{"read_file": true, "batch_read": true, "list_files": true, "search_files": true, "find_files": true,
+	"project_map": true, "code_navigation": true, "library_docs": true, "web_fetch": true, "web_search": true}
+
+// toolStep is one tool call on its way. What comes before it and after it is
+// done in order, one step at a time; only the tool itself runs beside others.
+type toolStep struct {
+	ctx    context.Context
+	call   provider.ToolCall
+	result ToolResult
+	err    error
+	tool   Tool
+	done   chan struct{}
+}
+
+func (s *toolStep) wait() { <-s.done }
+
+// beginTogether begins the first of calls, and with it those after it that may
+// run beside it.
+func (a *Agent) beginTogether(ctx context.Context, calls []provider.ToolCall) []*toolStep {
+	steps := []*toolStep{a.beginStep(ctx, calls[0])}
+	for _, call := range calls[1:] {
+		if !together[calls[0].Name] || !together[call.Name] {
+			break
+		}
+		steps = append(steps, a.beginStep(ctx, call))
+	}
+	return steps
+}
+
+func (a *Agent) beginStep(ctx context.Context, call provider.ToolCall) *toolStep {
+	step := &toolStep{done: make(chan struct{})}
 	var result ToolResult
-	var toolErr, stopErr error
+	var toolErr error
 	if call.Name == callServerTool {
 		call, toolErr = a.serverCall(call)
 	}
@@ -1729,16 +1816,31 @@ func (a *Agent) executeTool(ctx context.Context, call provider.ToolCall) (ToolRe
 			if a.ToolContext != nil {
 				ctx = a.ToolContext(ctx, call)
 			}
-			result, toolErr = tool.Call(ctx, call.Arguments)
-			result.Content += notTaken(tool.Spec(), call.Arguments)
-			if a.AfterTool != nil {
-				stopErr = a.AfterTool(ctx, call, &result)
-				if stopErr != nil {
-					toolErr = errors.Join(toolErr, stopErr)
-					if result.Execution != nil && result.Execution.Status == "passed" {
-						result.Execution.Status = "unverified"
-					}
-				}
+			ctx = WithRoom(ctx, a.resultRoom())
+			step.tool = tool
+		}
+	}
+	step.ctx, step.call, step.result, step.err = ctx, call, result, toolErr
+	go func() {
+		defer close(step.done)
+		if step.tool != nil {
+			step.result, step.err = tool.Call(ctx, call.Arguments)
+			step.result.Content += notTaken(tool.Spec(), call.Arguments)
+		}
+	}()
+	return step
+}
+
+func (a *Agent) endStep(step *toolStep) (ToolResult, error, error) {
+	step.wait()
+	ctx, call, result, toolErr := step.ctx, step.call, step.result, step.err
+	var stopErr error
+	if step.tool != nil && a.AfterTool != nil {
+		stopErr = a.AfterTool(ctx, call, &result)
+		if stopErr != nil {
+			toolErr = errors.Join(toolErr, stopErr)
+			if result.Execution != nil && result.Execution.Status == "passed" {
+				result.Execution.Status = "unverified"
 			}
 		}
 	}

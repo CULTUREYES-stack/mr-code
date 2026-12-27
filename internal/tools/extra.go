@@ -1184,30 +1184,32 @@ func (p *Project) batchReadTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "batch_read",
-			Description: "Read up to 10 files, or parts of files, at once. For a part: path:first-last, such as src/app.js:120-260.",
-			Parameters:  obj(map[string]any{"paths": map[string]any{"type": "array", "maxItems": float64(10), "items": strSchema()}}),
+			Description: "Read several files, or parts of files, at once. For a part: path:first-last, such as src/app.js:120-260.",
+			Parameters:  obj(map[string]any{"paths": map[string]any{"type": "array", "items": strSchema()}}),
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
 			var a struct{ Paths []string }
 			if err := json.Unmarshal(args, &a); err != nil || len(a.Paths) == 0 {
 				return agent.ToolResult{}, errors.New("paths are required")
 			}
-			left := ""
-			if len(a.Paths) > 10 {
-				left = "[Not read, more than 10 at once: " + strings.Join(a.Paths[10:], ", ") + "]\n"
-				a.Paths = a.Paths[:10]
-			}
+			left, room := "", agent.ResultRoom(ctx, 0)
 			var result strings.Builder
 			var pictures []string
 			read := false
-			for _, path := range a.Paths {
+			for i, path := range a.Paths {
 				if err := ctx.Err(); err != nil {
 					return agent.ToolResult{}, err
+				}
+				// They share one result's room.
+				over := room - result.Len()
+				if over < 1<<10 {
+					left = "[Not read, no room left in this result: " + strings.Join(a.Paths[i:], ", ") + "]\n"
+					break
 				}
 				// The same reader as read_file: secrets, links, size and the
 				// help for a missing path are handled the same way.
 				raw, _ := json.Marshal(p.partOf(path))
-				file, err := p.read(ctx, raw)
+				file, err := p.read(agent.WithRoom(ctx, over), raw)
 				if err != nil {
 					fmt.Fprintf(&result, "--- %s ---\nTool error: %v\n", path, err)
 					continue

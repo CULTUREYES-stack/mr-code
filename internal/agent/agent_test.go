@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
@@ -531,5 +534,64 @@ func TestCallsSharingAnIndexStayApart(t *testing.T) {
 	a := Agent{Provider: p, Tools: registry}
 	if _, err := a.RunTurn(context.Background(), nil, "check both"); err != nil || strings.Join(got, " ") != `{"n":1} {"n":2}` {
 		t.Fatalf("%v %q", err, got)
+	}
+}
+
+// Steps that only look run side by side, an edit waits for them, and what comes
+// before and after each step stays in order, one at a time.
+func TestLooksRunTogetherAndEditsInOrder(t *testing.T) {
+	var calls []provider.ToolCall
+	for i, name := range []string{"read_file", "search_files", "edit_file", "read_file"} {
+		calls = append(calls, provider.ToolCall{Index: &i, ID: fmt.Sprint(i), Name: name, Arguments: json.RawMessage(`{"path":"a.txt","old":"a","new":"b"}`)})
+	}
+	p := &eventProvider{responses: [][]provider.Event{{{ToolCalls: calls}}, {{TextDelta: "done"}}}}
+	var looking, together, edits atomic.Int32
+	both := make(chan struct{})
+	look := func(ctx context.Context, _ json.RawMessage) (ToolResult, error) {
+		defer looking.Add(-1)
+		if looking.Add(1) == 2 {
+			together.Add(1)
+			close(both)
+		}
+		if edits.Load() == 0 {
+			select {
+			case <-both:
+			case <-time.After(5 * time.Second):
+			}
+		}
+		return ToolResult{Content: fmt.Sprint(ResultRoom(ctx, 0))}, nil
+	}
+	make1 := func(name string, run func(context.Context, json.RawMessage) (ToolResult, error)) Tool {
+		return ToolFunc{ToolSpec: provider.ToolSpec{Name: name, Parameters: map[string]any{"type": "object"}}, Run: run}
+	}
+	registry, err := NewToolRegistry(make1("read_file", look), make1("search_files", look), make1("edit_file", func(context.Context, json.RawMessage) (ToolResult, error) {
+		if looking.Load() != 0 {
+			t.Error("an edit ran beside a read")
+		}
+		edits.Add(1)
+		return ToolResult{Content: "edited"}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string // no lock: these must never run at once
+	a := &Agent{Provider: p, Model: "mock-together", Tools: registry, ContextBytes: 4 << 20,
+		BeforeTool: func(_ context.Context, c provider.ToolCall) error { order = append(order, "+"+c.ID); return nil },
+		AfterTool: func(_ context.Context, c provider.ToolCall, _ *ToolResult) error {
+			order = append(order, "-"+c.ID)
+			return nil
+		}}
+	if _, err := a.RunTurn(t.Context(), nil, "go"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(order, " "); together.Load() != 1 || got != "+0 +1 -0 -1 +2 -2 +3 -3" {
+		t.Fatalf("together %d, order %s", together.Load(), got)
+	}
+	// Each result comes back under its own call, with the model's own room.
+	sent := p.requests[1].Messages
+	for i, m := range sent[len(sent)-4:] {
+		if room, _ := strconv.Atoi(m.Content); m.ToolCallID != fmt.Sprint(i) || i != 2 && room < 900<<10 {
+			t.Errorf("result %d: %+v", i, m)
+		}
 	}
 }

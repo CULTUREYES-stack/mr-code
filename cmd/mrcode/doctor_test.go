@@ -220,7 +220,7 @@ func TestEveryLimitIsASetting(t *testing.T) {
 	m := testModel()
 	defer func() {
 		_ = setSetting("tries_per_task", 0)
-		_ = setSetting("search_matches", 200)
+		_ = setSetting("search_matches", 0)
 		_ = os.Remove(settingsPath())
 	}()
 	m.handleSettings(strings.Fields("/settings tries_per_task 5"))
@@ -228,7 +228,7 @@ func TestEveryLimitIsASetting(t *testing.T) {
 	if maxTries != 5 || tools.Limits.SearchMatches != 1000 {
 		t.Fatalf("not applied: %d %d", maxTries, tools.Limits.SearchMatches)
 	}
-	maxTries, tools.Limits.SearchMatches = 2, 200
+	maxTries, tools.Limits.SearchMatches = 2, 0
 	if note := loadSettings(); note != "" || maxTries != 5 || tools.Limits.SearchMatches != 1000 {
 		t.Fatalf("not kept: %q %d", note, maxTries)
 	}
@@ -236,7 +236,7 @@ func TestEveryLimitIsASetting(t *testing.T) {
 	if maxTries != 0 {
 		t.Fatal("0 = never set aside was refused")
 	}
-	m.handleSettings(strings.Fields("/settings search_matches 0"))
+	m.handleSettings(strings.Fields("/settings file_kb 0"))
 	m.handleSettings(strings.Fields("/settings no_such 3"))
 	last := m.blocks[len(m.blocks)-1].body + m.blocks[len(m.blocks)-2].body
 	if tools.Limits.SearchMatches != 1000 || !strings.Contains(last, "must be 1 or more") || !strings.Contains(last, "no_such is not a setting") {

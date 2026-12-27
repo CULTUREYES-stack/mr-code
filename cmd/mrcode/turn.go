@@ -493,7 +493,7 @@ func (m *model) expandFileRefs(text string) string {
 				limit = max(1, end-offset+1)
 			}
 		}
-		body, err := m.project.ReadMention(context.Background(), path, offset, limit)
+		body, err := m.project.ReadMention(agent.ForModel(context.Background(), m.contextBytes(m.modelName)), path, offset, limit)
 		if _, missing := os.Lstat(filepath.Join(m.root, path)); errors.Is(missing, os.ErrNotExist) {
 			if strings.Contains(body, "Close matches") {
 				return match + " (" + body + ")"

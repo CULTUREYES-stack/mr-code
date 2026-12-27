@@ -77,7 +77,7 @@ func TestHugeToolResultIsCappedWhenMade(t *testing.T) {
 	a := &Agent{Spill: func(s string) (string, error) { saved = s; return ".mrcode/artifacts/out.txt", nil }}
 	big := strings.Repeat("x", 3<<20)
 	got := a.capResult(big)
-	if len(got) > Limits.ToolResultKB<<10+512 || saved != big || !strings.Contains(got, ".mrcode/artifacts/out.txt") {
+	if len(got) > a.resultRoom()+512 || saved != big || !strings.Contains(got, ".mrcode/artifacts/out.txt") {
 		t.Fatalf("result kept %d bytes; saved %d", len(got), len(saved))
 	}
 	if a.capResult("small") != "small" {

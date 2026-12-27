@@ -99,6 +99,19 @@ func (p *Project) shadowGit(ctx context.Context, stdin []byte, args ...string) (
 	return p.shadowGitIndex(ctx, filepath.Join(p.checkpointDir(), "index"), stdin, args...)
 }
 
+// beside is shadowGit for a command that only reads, begun now; the answer is
+// waited for when it is asked.
+func (p *Project) beside(ctx context.Context, args ...string) func() ([]byte, error) {
+	var out []byte
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		out, err = p.shadowGit(ctx, nil, args...)
+	}()
+	return func() ([]byte, error) { <-done; return out, err }
+}
+
 // shadowGitIndex is shadowGit with an index of its own.
 func (p *Project) shadowGitIndex(ctx context.Context, index string, stdin []byte, args ...string) ([]byte, error) {
 	store := p.checkpointDir()
@@ -176,8 +189,10 @@ func (p *Project) snapshot(ctx context.Context) (string, map[string]string, erro
 	} else if err != nil {
 		return "", nil, err
 	}
+	ignores := p.beside(ctx, "ls-files", "-z", "-o", "--exclude-from="+filepath.Join(store, "info", "exclude"))
 	out, err := p.shadowGit(ctx, nil, "ls-files", "-z", "-m", "-o", "-d", "--exclude-standard")
-	if err != nil {
+	unlisted, unread := ignores()
+	if err = cmp.Or(err, unread); err != nil {
 		return "", nil, err
 	}
 	rules := ignoreRules(p.Root)
@@ -209,17 +224,19 @@ func (p *Project) snapshot(ctx context.Context) (string, map[string]string, erro
 	for _, rel := range strings.Split(string(out), "\x00") {
 		consider(rel)
 	}
-	ignored, left, err := p.ignoredFiles(ctx, seen)
-	if err != nil {
-		return "", nil, err
-	}
+	ignored, left := p.ignoredFiles(unlisted, seen)
 	for _, rel := range ignored {
 		consider(rel)
 	}
 	maps.Copy(skipped, left)
 	// --replace: a folder may have become a file, or a file a folder.
 	if add.Len() > 0 {
-		if _, err := p.shadowGit(ctx, add.Bytes(), "update-index", "-z", "--add", "--remove", "--replace", "--stdin"); err != nil {
+		args := []string{"update-index", "-z", "--add", "--remove", "--replace", "--stdin"}
+		if bytes.Count(add.Bytes(), []byte{0}) > 500 {
+			// Many at once, as the first time: all in one pack, not a file each.
+			args = append([]string{"-c", "core.bigFileThreshold=1"}, args...)
+		}
+		if _, err := p.shadowGit(ctx, add.Bytes(), args...); err != nil {
 			return "", nil, err
 		}
 	}
@@ -265,17 +282,14 @@ func (p *Project) nestedFiles(dir string, visit func(rel string)) {
 }
 
 // ignoredFiles are the files git ignores that a step can still lose, such as a
-// local database or a config of this computer. listed are the others.
+// local database or a config of this computer. out is git's list of them, with
+// the others, which are listed.
 // A file over the owner's checkpoint_file_mb is left out and named, like any
 // other; so is a folder that would take a step past 500 new files or four
 // such files, which is a cache or a data folder.
-func (p *Project) ignoredFiles(ctx context.Context, listed map[string]bool) (files []string, left map[string]string, err error) {
+func (p *Project) ignoredFiles(out []byte, listed map[string]bool) (files []string, left map[string]string) {
 	left = map[string]string{}
 	limit := int64(Limits.CheckpointFileMB) << 20
-	out, err := p.shadowGit(ctx, nil, "ls-files", "-z", "-o", "--exclude-from="+filepath.Join(p.checkpointDir(), "info", "exclude"))
-	if err != nil {
-		return nil, nil, err
-	}
 	folders, sizes, newest := map[string][]string{}, map[string]int64{}, map[string]int64{}
 	for _, rel := range strings.Split(string(out), "\x00") {
 		if rel == "" || listed[rel] || strings.HasSuffix(rel, "/") || generatedPath(rel) {
@@ -309,7 +323,7 @@ func (p *Project) ignoredFiles(ctx context.Context, listed map[string]bool) (fil
 			left[cmp.Or(name, "the project's top folder")+"/ (files git ignores)"] = fmt.Sprint(len(folders[name]), sizes[name], newest[name])
 		}
 	}
-	return files, left, nil
+	return files, left
 }
 
 // passing names files that programs rewrite as they run.
@@ -392,10 +406,12 @@ func (p *Project) beginStep(ctx context.Context) (*stepStart, error) {
 	start := &stepStart{at: time.Now()}
 	start.before, start.skipped, err = p.snapshot(ctx)
 	if err == nil {
-		start.modes, err = p.storedModes(ctx)
-	}
-	if err == nil {
+		var unread error
+		var modes sync.WaitGroup
+		modes.Go(func() { start.modes, unread = p.storedModes(ctx) })
 		start.unheld, err = p.unheldFiles(ctx)
+		modes.Wait()
+		err = cmp.Or(err, unread)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("the files could not be recorded for undo first, so nothing was run: %w", err)

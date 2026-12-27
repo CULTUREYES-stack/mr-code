@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -576,5 +577,29 @@ func TestLiveOutputGoesOnPastWhatIsKept(t *testing.T) {
 		if !strings.HasPrefix(line, "line-") && line != "the-last" {
 			t.Errorf("a cut line is shown: %q", line)
 		}
+	}
+}
+
+// Showing a command's output never holds the command, and nothing is shown
+// after its result.
+func TestShowingOutputNeverHoldsTheCommand(t *testing.T) {
+	var shows atomic.Int32
+	w := &limitedBuffer{max: 1 << 10}
+	w.onWrite = func() { time.Sleep(200 * time.Millisecond); shows.Add(1) }
+	began := time.Now()
+	for range 1000 {
+		if _, err := w.Write([]byte("line\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if took := time.Since(began); took > 150*time.Millisecond {
+		t.Fatalf("writing waited for the screen: %s", took)
+	}
+	w.quiet()
+	shown := shows.Load()
+	_, _ = w.Write([]byte("late\n"))
+	time.Sleep(250 * time.Millisecond)
+	if shown != 1 || shows.Load() != shown {
+		t.Fatalf("shown %d times, then %d", shown, shows.Load())
 	}
 }

@@ -161,9 +161,7 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 			moved = errMovedLong
 		}
 	}
-	output.mu.Lock()
-	output.onWrite = nil
-	output.mu.Unlock()
+	output.quiet()
 	p.shells.mu.Lock()
 	p.shells.next++
 	origin, _ := ctx.Value(originKey{}).(string)
@@ -301,19 +299,41 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.b = append(t.b, p...)
-	if len(t.b) > t.max {
-		t.b = append([]byte(nil), t.b[len(t.b)-t.max:]...)
+	// Twice the room before the old half goes, so a line costs its own length.
+	if len(t.b) > 2*t.max {
+		t.b = t.b[:copy(t.b, t.b[len(t.b)-t.max:])]
 		t.cut = true
 	}
 	return len(p), nil
 }
 
+const earlierNotKept = "… (earlier output not kept)\n"
+
 func (t *tailBuffer) String() string {
+	text, cut := t.last(t.max)
+	if cut {
+		text = earlierNotKept + text
+	}
+	return text
+}
+
+func (t *tailBuffer) last(most int) (text string, cut bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	text := strings.ToValidUTF8(string(t.b), "")
-	if t.cut {
-		text = "… (earlier output not kept)\n" + text
+	b := t.b[max(0, len(t.b)-most):]
+	return strings.ToValidUTF8(string(b), ""), t.cut || len(b) < len(t.b)
+}
+
+// liveOutput is how much of a running command's output the screen is given.
+const liveOutput = 64 << 10
+
+// newest is the end of the output for the screen. The first line of a cut text
+// may be the end of a secret: it is left out.
+func (t *tailBuffer) newest(most int) string {
+	text, cut := t.last(most)
+	if cut {
+		_, text, _ = strings.Cut(text, "\n")
+		text = earlierNotKept + text
 	}
 	return text
 }

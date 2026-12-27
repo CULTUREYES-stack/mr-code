@@ -19,7 +19,11 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Shorter approval cards that say only what is asked, and always show the whole command.
 - A model gets its own thinking back with every step, so it goes on from where it was instead of thinking it all again. This holds for every provider, in the form each one uses.
 - The screen no longer holds the model up. Every word is taken when it arrives, and only what is new is drawn, also in a very long chat or a very long answer.
-- Several parts of files are read in one step.
+- Commands run at nearly their own speed: showing the output no longer holds them, and only files that changed are read again around each one. Undo stays.
+- The first undo record of a large project is made much faster.
+- Reads and searches asked for together run together. Edits and commands stay in order.
+- What a model reads at once follows its own room, instead of one size for every model. A number you set in `/settings` still counts.
+- Several files, or parts of files, are read in one step, as many as fit.
 - A large project is read about twice as fast. What had no time is read on in the background, and he says what is missing.
 - Steps that change nothing are noticed in a study too, not only in the building.
 - When several helpers work at once near your spending limit, they take turns, so it is passed by one call at most.

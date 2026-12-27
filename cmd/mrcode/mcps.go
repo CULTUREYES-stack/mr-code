@@ -1006,8 +1006,8 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 				if token != "" {
 					text = strings.ReplaceAll(text, token, "[redacted]")
 				}
-				if len(text) > mcpResultKB<<10 {
-					text = text[:mcpResultKB<<10] + "\n[MCP result truncated; mcp_result_kb in /settings]"
+				if room := agent.ResultRoom(ctx, mcpResultKB); len(text) > room {
+					text = strings.ToValidUTF8(text[:room], "") + "\n[MCP result truncated; mcp_result_kb in /settings]"
 				}
 				if text == "" {
 					text = "MCP tool returned no text or structured result."
@@ -1102,8 +1102,8 @@ func (m *model) mcpResourceTool(name string, session *mcp.ClientSession, resourc
 			if err != nil {
 				return agent.ToolResult{Content: err.Error(), IsError: true}, nil
 			}
-			if len(text) > mcpResultKB<<10 {
-				text = text[:mcpResultKB<<10] + "\n[MCP resource truncated; mcp_result_kb in /settings]"
+			if room := agent.ResultRoom(ctx, mcpResultKB); len(text) > room {
+				text = strings.ToValidUTF8(text[:room], "") + "\n[MCP resource truncated; mcp_result_kb in /settings]"
 			}
 			return agent.ToolResult{Content: text}, nil
 		},

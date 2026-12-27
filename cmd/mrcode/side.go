@@ -159,7 +159,19 @@ const sideRule = "\n\nThis is a side chat" +
 	"\n- Read and answer, shortly. Nothing is changed, started or stopped from here." +
 	"\n- Something for the work: the owner sends this chat to it with Ctrl+S."
 
-func waitSide(chat *sideChat) tea.Cmd { return func() tea.Msg { return <-chat.events } }
+// waitSide hands over all the words there are, so an answer that comes fast is
+// drawn once for many and never waits for the drawing.
+func waitSide(chat *sideChat) tea.Cmd {
+	return func() tea.Msg {
+		msg := <-chat.events
+		for !msg.done && len(chat.events) > 0 {
+			next := <-chat.events
+			next.text = msg.text + next.text
+			msg = next
+		}
+		return msg
+	}
+}
 
 // askSide sends the owner's words to the side chat.
 func (m *model) askSide(text string) tea.Cmd {

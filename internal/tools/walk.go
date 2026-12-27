@@ -476,6 +476,8 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	looked, closed, unread := 0, 0, 0
 	var out []string
 	size, found, filesWith, shown := 0, 0, 0, 0
+	room := agent.ResultRoom(ctx, Limits.SearchKB)
+	full := func() bool { return size >= room || Limits.SearchMatches > 0 && shown >= Limits.SearchMatches }
 	more := false
 	for _, name := range files {
 		if err := ctx.Err(); err != nil {
@@ -483,7 +485,7 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		}
 		// Counting every match of a common word would read the whole
 		// project; past this many the count says "more than".
-		if found >= Limits.SearchMatches*5 {
+		if full() && found >= 5*shown {
 			more = true
 			break
 		}
@@ -528,7 +530,7 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 			}
 			found++
 			hit = true
-			if shown >= Limits.SearchMatches || size >= Limits.SearchKB<<10 {
+			if full() {
 				continue
 			}
 			for before := max(next, i-near); before < i; before++ {

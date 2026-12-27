@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 )
 
 func TestProjectReadWriteApprovalAndTraversal(t *testing.T) {
@@ -363,8 +365,13 @@ func TestNothingIsLeftOutUnsaid(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := use(t, p, "batch_read", map[string]any{"paths": names}); !strings.Contains(got, "more than 10 at once: f10.txt, f11.txt") {
-		t.Errorf("two files were left out unsaid: %q", got)
+	if got := use(t, p, "batch_read", map[string]any{"paths": names}); !strings.Contains(got, "--- f11.txt ---\nx") {
+		t.Errorf("not every file was read: %q", got)
+	}
+	// What the model has no room for is named.
+	raw, _ := json.Marshal(map[string]any{"paths": names})
+	if got, err := p.batchReadTool().Call(agent.WithRoom(t.Context(), 1<<10+30), raw); err != nil || !strings.Contains(got.Content, "no room left in this result: f2.txt, f3.txt") {
+		t.Errorf("files were left out unsaid: %q %v", got.Content, err)
 	}
 	if err := os.Mkdir(filepath.Join(p.Root, "build"), 0o700); err != nil {
 		t.Fatal(err)

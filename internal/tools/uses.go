@@ -1983,7 +1983,7 @@ func (p *Project) projectMap(ctx context.Context, raw json.RawMessage) (agent.To
 	var out []string
 	size, whole := 0, true
 	say := func(line string) bool {
-		if size += len(line) + 1; len(out) >= Limits.SearchMatches || size > Limits.SearchKB<<10 {
+		if size += len(line) + 1; Limits.SearchMatches > 0 && len(out) >= Limits.SearchMatches || size > agent.ResultRoom(ctx, Limits.SearchKB) {
 			whole = false
 			return false
 		}

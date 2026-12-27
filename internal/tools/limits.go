@@ -3,6 +3,9 @@ package tools
 // Limits are the sizes and waits the tools work within. Each one is a setting
 // the owner changes with /settings; these are the starting values.
 var Limits = struct {
+	// ReadKB, CommandKB, SearchKB and SearchMatches start at 0: as much as the
+	// model has room for (agent.ResultRoom).
+
 	// ReadKB is the most of a file one read_file result holds; a longer file
 	// is read in parts.
 	ReadKB int
@@ -28,4 +31,4 @@ var Limits = struct {
 	// StuckMinutes: a check quiet this long, with no output and no
 	// processor use, is told to the owner; 0 never tells.
 	StuckMinutes int
-}{StuckMinutes: 3, CheckpointDays: 7, CheckpointFileMB: 20, ReadKB: 64, FileKB: 4096, EditKB: 2048, CommandKB: 64, ListShown: 400, SearchMatches: 200, SearchKB: 64, WebKB: 1024, WebSeconds: 30, LSPSeconds: 60, EditCheckSeconds: 3}
+}{StuckMinutes: 3, CheckpointDays: 7, CheckpointFileMB: 20, ReadKB: 0, FileKB: 4096, EditKB: 2048, CommandKB: 0, ListShown: 400, SearchMatches: 0, SearchKB: 0, WebKB: 1024, WebSeconds: 30, LSPSeconds: 60, EditCheckSeconds: 3}

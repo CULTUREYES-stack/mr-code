@@ -740,16 +740,16 @@ Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`,
 | `idle_steps` | 25; 0 = never tell | steps in a row that change no file before Main is told and decides; nothing is stopped |
 | `network_retries` | 0 (keep trying until Esc) | times a dropped connection, an empty reply or a busy provider is tried again before the turn stops (in mrcode run, 0 means 10) |
 | `silence_minutes` | 0 (wait as long as it takes) | minutes a provider may send nothing at all, not even a keep-alive, before the reply is asked for again (in mrcode run, 0 means 10) |
-| `tool_result_kb` | 64 | most of one tool result kept in the conversation; the whole result is saved to a file the model can read |
-| `read_kb` | 64 | most of a file one read returns; a longer file is read in parts |
+| `tool_result_kb` | 0 (as much as the model has room for) | most of one tool result kept in the conversation; the whole result is saved to a file the model can read |
+| `read_kb` | 0 (as much as the model has room for) | most of a file one read returns; a longer file is read in parts |
 | `file_kb` | 4096 | largest picture a read opens and largest file a search looks in; a longer text is read in parts |
 | `edit_kb` | 2048 | largest file an edit rewrites |
-| `command_output_kb` | 64 | how much of a command's output is kept |
-| `check_output_kb` | 4 | how much of a failed check's output the model is shown |
+| `command_output_kb` | 0 (as much as the model has room for) | how much of a command's output is kept |
+| `check_output_kb` | 0 (as much as the model has room for) | how much of a failed check's output the model is shown |
 | `update_minutes` | 10; 0 = never remind | during work, remind the model when the owner has not heard from it this long |
 | `list_shown` | 400 | paths a listing shows before it groups the rest by folder |
-| `search_matches` | 200 | matches one search returns |
-| `search_kb` | 64 | size of one search result |
+| `search_matches` | 0 (as much as the model has room for) | matches one search returns |
+| `search_kb` | 0 (as much as the model has room for) | size of one search result |
 | `web_kb` | 1024 | most of a web page one fetch returns |
 | `web_seconds` | 30; 0 = no limit | wait for a web page |
 | `lsp_seconds` | 60; 0 = no limit | wait for a language server's answer |
@@ -761,7 +761,7 @@ Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`,
 | `server_tools_kb` | 16; 0 = always search | most of the connected servers' tools told in full with every message; past it Mr. Code searches them and calls what is found |
 | `mcp_connect_seconds` | 15; 0 = no limit | wait for an MCP server to connect |
 | `mcp_tool_seconds` | 600; 0 = no limit | wait for one MCP tool call |
-| `mcp_result_kb` | 64 | most of one MCP result kept |
+| `mcp_result_kb` | 0 (as much as the model has room for) | most of one MCP result kept |
 | `hook_seconds` | 10; 0 = no limit | wait for one hook |
 | `notes_kb` | 16 | most of your /memory notes sent each turn (the newest are kept) |
 | `instructions_kb` | 128 | most of your INSTRUCTIONS.md, a blueprint file or a skill read at once |

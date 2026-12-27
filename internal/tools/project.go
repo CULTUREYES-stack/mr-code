@@ -33,6 +33,7 @@ import (
 type Project struct {
 	Root     string
 	StateDir string
+	sums     knownSums
 	// attributesFile is the owner's own git attributes, looked up once.
 	attributesFile string
 	attributesOnce sync.Once
@@ -146,7 +147,7 @@ func sandboxTold(image string) string {
 func (p *Project) Tools() []agent.Tool {
 	result := []agent.Tool{
 		tool("list_files", "List the project's own files under a folder.\n- A full path looks outside the project, with the owner's yes.", map[string]any{"path": strSchema()}, p.list),
-		tool("read_file", "Read a file, or see a picture.\n- At most "+kbText(Limits.ReadKB)+" at a time; the result says how to go on.\n- Several files, or several parts of one: ask for them all together, with batch_read.\n- A full path reads outside the project, with the owner's yes.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
+		tool("read_file", "Read a file, or see a picture.\n- A file too long for one read says how to go on.\n- Several files, or several parts of one: ask for them all together, with batch_read.\n- A full path reads outside the project, with the owner's yes.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
 		tool("search_files", "Search for words in the project's own files, in capitals or not.\n- pattern true: a regular expression.\n- files: only these names, such as src/**/*.ts. path: one folder or file.\n- around: also show this many lines before and after each match.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": strSchema(), "around": map[string]any{"type": "integer", "minimum": 0, "maximum": maxAround}, "pattern": map[string]any{"type": "boolean"}, "files": strSchema()}, "required": []string{"query"}, "additionalProperties": false}, p.search),
 		tool("write_file", "Make a new file, or replace a whole one. For a part of a file: edit_file.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one passage of a file, found by its exact text.\n- all true: every place it appears.", map[string]any{"type": "object", "required": []string{"path", "old", "new"}, "additionalProperties": false, "properties": map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema(), "all": map[string]any{"type": "boolean"}}}, p.edit),
@@ -570,9 +571,8 @@ func (p *Project) read(ctx context.Context, b json.RawMessage) (agent.ToolResult
 			return p.list(ctx, b)
 		}
 	}
-	// One result holds at most Limits.ReadKB: a long file is read in parts
-	// with offset, so a single read can never flood the conversation.
-	result, err := p.readText(ctx, a, min(maxFileBytes(), int64(Limits.ReadKB)<<10))
+	// A file longer than the model's room for one result is read in parts.
+	result, err := p.readText(ctx, a, int64(agent.ResultRoom(ctx, Limits.ReadKB)))
 	if errors.Is(err, fs.ErrNotExist) {
 		return agent.ToolResult{Content: p.missingPath(a.Path)}, nil
 	}
@@ -1246,20 +1246,10 @@ fi`
 		guards = append(guards, guardHooks(folder, mode))
 	}
 	var output limitedBuffer
-	output.max = Limits.CommandKB << 10
-	tail := &tailBuffer{max: Limits.CommandKB << 10}
+	output.max = agent.ResultRoom(ctx, Limits.CommandKB)
+	tail := &tailBuffer{max: output.max}
 	if p.OnCommandOutput != nil {
-		output.onWrite = func(text string) {
-			if output.truncated {
-				text = tail.String()
-				// The first line kept may be the end of a secret: it is left out.
-				if head, rest, cut := strings.Cut(text, "\n"); cut && tail.cut {
-					_, rest, _ = strings.Cut(rest, "\n")
-					text = head + "\n" + rest
-				}
-			}
-			p.OnCommandOutput(p.secrets.hideOutput(text))
-		}
+		output.onWrite = func() { p.OnCommandOutput(p.secrets.hideOutput(tail.newest(liveOutput))) }
 	}
 	startedAt := time.Now()
 	stopWhole(cmd)
@@ -1311,6 +1301,7 @@ fi`
 	var lost error
 	began := time.Now()
 	runErr := run()
+	output.quiet()
 	if seen, _ := ctx.Value(watchKey{}).(*Watch); seen != nil {
 		seen.Took = time.Since(began)
 		output.mu.Lock()
@@ -1462,8 +1453,12 @@ type limitedBuffer struct {
 	b         strings.Builder
 	max       int
 	truncated bool
-	onWrite   func(string)
-	lastWrite time.Time
+	// onWrite shows the output so far. It runs beside the command, which never
+	// waits for it, one at a time: slow to show means shown less often.
+	onWrite  func()
+	showing  bool
+	shown    sync.WaitGroup
+	nextShow time.Time
 	// printed is when the command last wrote anything, kept or not.
 	printed time.Time
 }
@@ -1485,11 +1480,25 @@ func (w *limitedBuffer) Write(p []byte) (int, error) {
 	} else {
 		w.truncated = true
 	}
-	if w.onWrite != nil && time.Since(w.lastWrite) >= 80*time.Millisecond {
-		w.lastWrite = time.Now()
-		w.onWrite(w.b.String())
+	if show := w.onWrite; show != nil && !w.showing && time.Now().After(w.nextShow) {
+		w.showing = true
+		w.shown.Go(func() {
+			began := time.Now()
+			show()
+			w.mu.Lock()
+			w.showing, w.nextShow = false, time.Now().Add(max(80*time.Millisecond, 4*time.Since(began)))
+			w.mu.Unlock()
+		})
 	}
 	return n, nil
+}
+
+// quiet ends the showing, so nothing shown comes after the result.
+func (w *limitedBuffer) quiet() {
+	w.mu.Lock()
+	w.onWrite = nil
+	w.mu.Unlock()
+	w.shown.Wait()
 }
 
 // keptOutput is a command's output for the model: whole when it fits, or its

@@ -23,11 +23,11 @@ import (
 
 // These are the settings that live in this package.
 var (
-	checkOutputKB     = 4
+	checkOutputKB     = 0
 	updateMinutes     = 10
 	mcpConnectSeconds = 15
 	mcpToolSeconds    = 600
-	mcpResultKB       = 64
+	mcpResultKB       = 0
 	hookSeconds       = 10
 	notesKB           = 16
 	instructionsKB    = 128
@@ -39,6 +39,9 @@ var (
 	mcpToolsMost      = 100
 	thinkingLines     = 3
 )
+
+// byModel is what 0 means for a size the model's own room decides.
+const byModel = "as much as the model has room for"
 
 type setting struct {
 	key, about string
@@ -64,16 +67,16 @@ var settings = func() []setting {
 		{"idle_steps", "steps in a row that change no file before Main is told and decides; nothing is stopped", &idleSteps, 0, "never tell"},
 		{"network_retries", "times a dropped connection, an empty reply or a busy provider is tried again before the turn stops (in mrcode run, 0 means 10)", &agent.Limits.NetworkRetries, 0, "keep trying until Esc"},
 		{"silence_minutes", "minutes a provider may send nothing at all, not even a keep-alive, before the reply is asked for again (in mrcode run, 0 means 10)", &agent.Limits.SilenceMinutes, 0, "wait as long as it takes"},
-		{"tool_result_kb", "most of one tool result kept in the conversation; the whole result is saved to a file the model can read", &agent.Limits.ToolResultKB, 0, ""},
-		{"read_kb", "most of a file one read returns; a longer file is read in parts", &tools.Limits.ReadKB, 0, ""},
+		{"tool_result_kb", "most of one tool result kept in the conversation; the whole result is saved to a file the model can read", &agent.Limits.ToolResultKB, 0, byModel},
+		{"read_kb", "most of a file one read returns; a longer file is read in parts", &tools.Limits.ReadKB, 0, byModel},
 		{"file_kb", "largest picture a read opens and largest file a search looks in; a longer text is read in parts", &tools.Limits.FileKB, 0, ""},
 		{"edit_kb", "largest file an edit rewrites", &tools.Limits.EditKB, 0, ""},
-		{"command_output_kb", "how much of a command's output is kept", &tools.Limits.CommandKB, 0, ""},
-		{"check_output_kb", "how much of a failed check's output the model is shown", &checkOutputKB, 0, ""},
+		{"command_output_kb", "how much of a command's output is kept", &tools.Limits.CommandKB, 0, byModel},
+		{"check_output_kb", "how much of a failed check's output the model is shown", &checkOutputKB, 0, byModel},
 		{"update_minutes", "during work, remind the model when the owner has not heard from it this long", &updateMinutes, 0, "never remind"},
 		{"list_shown", "paths a listing shows before it groups the rest by folder", &tools.Limits.ListShown, 0, ""},
-		{"search_matches", "matches one search returns", &tools.Limits.SearchMatches, 0, ""},
-		{"search_kb", "size of one search result", &tools.Limits.SearchKB, 0, ""},
+		{"search_matches", "matches one search returns", &tools.Limits.SearchMatches, 0, byModel},
+		{"search_kb", "size of one search result", &tools.Limits.SearchKB, 0, byModel},
 		{"web_kb", "most of a web page one fetch returns", &tools.Limits.WebKB, 0, ""},
 		{"web_seconds", "wait for a web page", &tools.Limits.WebSeconds, 0, "no limit"},
 		{"lsp_seconds", "wait for a language server's answer", &tools.Limits.LSPSeconds, 0, "no limit"},
@@ -85,7 +88,7 @@ var settings = func() []setting {
 		{"server_tools_kb", "most of the connected servers' tools told in full with every message; past it Mr. Code searches them and calls what is found", &agent.Limits.ServerToolsKB, 0, "always search"},
 		{"mcp_connect_seconds", "wait for an MCP server to connect", &mcpConnectSeconds, 0, "no limit"},
 		{"mcp_tool_seconds", "wait for one MCP tool call", &mcpToolSeconds, 0, "no limit"},
-		{"mcp_result_kb", "most of one MCP result kept", &mcpResultKB, 0, ""},
+		{"mcp_result_kb", "most of one MCP result kept", &mcpResultKB, 0, byModel},
 		{"hook_seconds", "wait for one hook", &hookSeconds, 0, "no limit"},
 		{"notes_kb", "most of your /memory notes sent each turn (the newest are kept)", &notesKB, 0, ""},
 		{"instructions_kb", "most of your INSTRUCTIONS.md, a blueprint file or a skill read at once", &instructionsKB, 0, ""},

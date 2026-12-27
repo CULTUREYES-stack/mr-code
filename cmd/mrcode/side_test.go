@@ -256,3 +256,16 @@ func TestWhatTheOwnerWroteIsNeverLost(t *testing.T) {
 		t.Errorf("a name was read as a file: %s", got)
 	}
 }
+
+// Words of the side chat that came together are drawn together, in order, and
+// its end is kept.
+func TestTheSideChatDrawsManyWordsAtOnce(t *testing.T) {
+	chat := &sideChat{events: make(chan sideMsg, 8)}
+	for _, word := range []string{"one ", "two ", "three"} {
+		chat.events <- sideMsg{chat: chat, text: word}
+	}
+	chat.events <- sideMsg{chat: chat, done: true}
+	if got, _ := waitSide(chat)().(sideMsg); got.text != "one two three" || !got.done || got.chat != chat {
+		t.Fatalf("%+v", got)
+	}
+}
