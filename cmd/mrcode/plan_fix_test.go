@@ -320,6 +320,12 @@ func TestARevisionAnsweredWhereTheOldPlanWas(t *testing.T) {
 	if m.draftWaits() || m.revisedPlanWaits() {
 		t.Fatal("the old plan waits again after its revision was approved")
 	}
+	// A box ticked for work that is not built is opened at the yes, and the
+	// draft is answered all the same.
+	ticked := strings.Replace(strings.Replace(one, "the first note", "a third note", 1), "- [ ] **1**", "- [x] **1**", 1)
+	if err := errors.Join(m.keepDraft(ticked), m.approveSpec([]byte(ticked))); err != nil || fileReadable(first+".draft.md") {
+		t.Fatalf("an approved draft stays behind: %v", err)
+	}
 	// Two conversations revise: the newer one waits, and one answer is enough.
 	drafts := func() []string { found, _ := filepath.Glob(filepath.Join(m.stateDir, "*.draft.md")); return found }
 	for _, chat := range []string{"session-x.json", "session-y.json"} {

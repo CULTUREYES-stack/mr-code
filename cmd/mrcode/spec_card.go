@@ -733,7 +733,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 	}
 	_, old, _, _ := m.openPlan()
 	fallen, _ := m.fallenDesign()
-	draft := m.draftPath()
+	draft, asked := m.draftPath(), spec.Parse(string(blueprint)).ID
 	blueprint = []byte(openTicked(string(blueprint), m.tickedWrongly(old, spec.Parse(string(blueprint)))))
 	openPlan, openTask := m.sessionPlan, ""
 	if openPlan != "" {
@@ -749,7 +749,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 		return err
 	}
 	m.sessionPlan = record.ID
-	removeDraft(draft, record.ID)
+	removeDraft(draft, asked)
 	m.dropDraft(old.ID)
 	// The next plan, or a change to this one, is read by the advisors anew.
 	_ = os.Remove(m.advisedPath())

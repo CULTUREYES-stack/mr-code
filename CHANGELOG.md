@@ -32,13 +32,15 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Every card shows the team, and says it when nobody but the main model read it.
 - An app, and a program that ends by itself, are seen running too, not only a service.
 - A change to one file says who else uses it.
+- A plan's card lets you correct what kind of project this is.
 - A new chat knows what your last order without a plan did in the project.
 
 **Fixed**
 - `/loop` started in a new chat goes on, and says so when it ends.
-- A new chat no longer shows the task list of an older one.
 - A search for Arabic letters, or with a pattern he could not read, no longer fails.
 - Finding files by name in a folder no longer says there are none when they are there.
+- A changed plan waits for your answer in every chat of the project, and one answer settles it.
+- The `start`, `stop` and `summary` hooks run without the window too.
 
 **Safer**
 - Moving a conversation to another project asks you first.
@@ -50,4 +52,6 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 **To know**
 - He can keep a rule for all your projects from a normal talk. It asks first, except at Trusted.
 - An advisor's test of the finished work can change a file of your project. He names the file and stops until it is back, and `/undo` brings it back too.
+- If a changed plan waits for your yes, answer it before you update.
+- `/todo` shows the open plan's tasks. The separate list he kept without a plan is gone.
 - Every request tells your provider it comes from Mr. Code. Nothing about you or your project is added.
