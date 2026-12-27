@@ -19,8 +19,6 @@
   <a href="CONTRIBUTING.md"><strong>Contributing</strong></a>
 </p>
 
-<p align="center">If Mr. Code helps you, a <strong>star</strong> or a quick <strong>comment/issue</strong> means a lot — it's how other people find it.</p>
-
 <p align="center">
   <a href="https://github.com/CULTUREYES-stack/mr-code/stargazers"><img src="https://img.shields.io/github/stars/CULTUREYES-stack/mr-code?style=flat-square&logo=github&label=Stars" alt="GitHub stars" /></a>
   <a href="https://github.com/CULTUREYES-stack/mr-code/releases"><img src="https://img.shields.io/github/v/release/CULTUREYES-stack/mr-code?style=flat-square&label=Release" alt="Latest release" /></a>
@@ -40,7 +38,7 @@ https://github.com/user-attachments/assets/f0cb9d50-f2db-4de6-9d32-4f6a18ed498a
 
 ### Four stories, ten seconds each
 
-**1. One locked blueprint.** You approve a plan once; every model works from it, every turn. *Locked* means it rides with every turn and only your yes changes it: a revised plan is approved again, and `/unlock` lets you lock a new one. [Live page](docs/demos/01-locked-blueprint.html)
+**1. One locked blueprint.** You approve a plan once; every model works from it, every turn. *Locked* means it rides with every turn and only your yes changes it: a revised plan is approved again, and `/unlock` lets you lock a new one.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/demos/01-locked-blueprint-dark.svg">
@@ -48,7 +46,7 @@ https://github.com/user-attachments/assets/f0cb9d50-f2db-4de6-9d32-4f6a18ed498a
   <img alt="One locked blueprint: Plan ready, then Saved and locked, then Every model, every turn." src="docs/demos/01-locked-blueprint.svg" width="100%">
 </picture>
 
-**2. A team of models.** One model is enough; add a Coder, advisors or a reviewer when you want a team. Main plans with you, the Coder makes the edits, Mr. Code checks them, and an advisor reads the whole at the start and at the end. Each member can come from any provider: Tab another provider. [Live page](docs/demos/02-team-of-models.html)
+**2. A team of models.** One model is enough; add a Coder, advisors or a reviewer when you want a team. Main plans with you, the Coder makes the edits, Mr. Code checks them, and an advisor reads the whole at the start and at the end. Each member can come from any provider: Tab another provider.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/demos/02-team-of-models-dark.svg">
@@ -56,15 +54,15 @@ https://github.com/user-attachments/assets/f0cb9d50-f2db-4de6-9d32-4f6a18ed498a
   <img alt="A team of models: Main plans with you, the Coder makes the edits, Mr. Code checks them, an advisor reads the whole." src="docs/demos/02-team-of-models.svg" width="100%">
 </picture>
 
-**3. Nothing is done until a real check proves it.** A model saying "done" closes nothing. Task 1's check does not pass, then is fixed and passes: Task 1 proven. The next task follows, and only the final proof, every check together on the same files, makes it 2/2 proven. [Live page](docs/demos/03-real-check-proves-it.html)
+**3. Nothing is done until a real check proves it.** A model saying "done" closes nothing. Task 1's check does not pass, then is fixed and passes: Task 1 is built. The next task follows, and only the final proof, every check together on the same files, makes the plan proven.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/demos/03-real-check-proves-it-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/demos/03-real-check-proves-it.svg">
-  <img alt="Nothing is done until a real check proves it: Task 1's check did not pass, then Task 1 proven, then Task 2, then 2/2 proven." src="docs/demos/03-real-check-proves-it.svg" width="100%">
+  <img alt="Nothing is done until a real check proves it: Task 1's check did not pass, then Task 1 built, then Task 2, then 2/2 proven." src="docs/demos/03-real-check-proves-it.svg" width="100%">
 </picture>
 
-**4. Finished means a person can use it.** For something new, the design includes a live test as a user: the plan ends with that test, checked live the way a person gets it, start to end. Anything found at the end comes to you as a ready fix, not a note. [Live page](docs/demos/04-live-test-as-a-user.html)
+**4. Finished means a person can use it.** For something new, the design includes a live test as a user: the plan ends with that test, checked live the way a person gets it, start to end. Anything found at the end comes to you as a ready fix, not a note.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/demos/04-live-test-as-a-user-dark.svg">
@@ -76,7 +74,7 @@ https://github.com/user-attachments/assets/f0cb9d50-f2db-4de6-9d32-4f6a18ed498a
 
 | The plan card: every task, its scope, the check | The team: each role from any provider |
 |---|---|
-| ![The plan card open in the terminal: Requirements with WHEN … THEN, Design, Not in this plan, two Tasks each with files, scope and a check, and the question "Approve this plan?" with "Yes, start the work"](docs/assets/mrcode-plan-card.png) | ![The Team menu: Main, Coder and Advisor on three different providers](docs/assets/mrcode-team.png) |
+| ![The plan card open in the terminal: what cannot be undone, Requirements with WHEN … THEN, Design, Not in this plan, two Tasks, and the question "Approve this plan?" with "Yes, start, and ask me before each change"](docs/assets/mrcode-plan-card.png) | ![The Team menu: Main, Coder and Advisor on three different providers](docs/assets/mrcode-team.png) |
 | **Approve once.** Nothing is built until you say yes, and every task already carries the check that will prove it. | **One model is enough.** Add a Coder, advisors or a reviewer, and each can come from a different provider. |
 
 <details>
@@ -138,7 +136,9 @@ Mr. Code is free to use for noncommercial work. Model providers bill you separat
 
 - **As light or as strict as you want.** An order is done right away, a small fault is fixed once its cause is found, a larger one gets a short plan, and what is new, not known enough or cannot be undone gets the full study, design and plan. Run one model alone, skip the study with **Go straight to the plan**, or just talk with `/discuss`. One thing stays: once a plan runs, a task is done only when its check passes. [How](docs/usage.md#mode-and-permissions-are-two-different-choices)
 - **Your browser, under his own name.** Mr. Code uses websites in his own browser, or in your Chrome, Edge or Brave, where you are already signed in. The first time, he offers his extension: his name on the browser's bar and his own tab group. Below Trusted, he asks you before each site.
-- **Your whole computer, when you allow it.** Mr. Code sees your screen and uses any app with the mouse and keyboard, on macOS, Windows and Linux, with any model. Besides the picture, he reads the app's buttons and fields as words, so even a model that reads no pictures can work your apps. What a password field holds is never read.
+- **Your phone.** `/remote-control` puts the same session on your phone: read, answer the cards, write or speak. Another phone joins with `/remote-control pair`.
+- **He knows the project.** He reads code as code in about 200 languages: who calls what, and which files matter most. He finds code by what it does, not only by its words, and reads the documentation of the library version you use. The search runs on your computer.
+- **Your whole computer, when you allow it.** Mr. Code sees your screen and uses your apps with the mouse and keyboard, on macOS, Windows and Linux (X11, GNOME, KDE, Sway), with any model. Besides the picture, he reads the app's buttons and fields as words, so even a model that reads no pictures can work your apps. What a password field holds is never read.
 - **Long jobs in the background.** A server, a deploy or a long build runs on its own while you keep talking. When it ends, he follows up.
 - **Many windows, one view.** Run Mr. Code in several projects at once. When one window waits for you, the others show it in their footer for a moment, by project and chat name. `/windows` lists every open window and what it is doing.
 - **Bring your tools.** Mr. Code has his own `~/.mrcode`: `mcp.json` in the familiar `mcpServers` shape, `skills/` and `plugins/`. Paste a server's address, settings or another agent's install line after `/mcp`: it goes in his list for every project, its key in your computer's credential store, then it connects. Servers and skills you set up for Claude Code, Codex or Cursor come in when you pick them. Each server says what it needs: a sign-in, a key, or a program to install.
@@ -147,7 +147,7 @@ Mr. Code is free to use for noncommercial work. Model providers bill you separat
 <details>
 <summary><strong>More built in</strong></summary>
 
-- **See what changed and what ran.** Read the diff and the real results of each check, and undo any step that changed the project's files.
+- **See what changed and what ran.** Read the diff and the real results of each check, and undo the file changes of a step. Undo needs git; dependency and build folders and very large files are not kept.
 - **Every step protects the ones before it.** When a task passes, Mr. Code tests the finished tasks connected to it again. If one broke, it opens again right away.
 - **Review changes to tests.** Mr. Code flags signs of weaker tests, including changed assertions and new skips. Below Trusted, you decide whether to accept them under your permission settings.
 - **Passing every test is not the end.** If you add advisors, they read the whole finished work against what you asked for, and anything that differs from your plan comes back as a task to mend before it is called finished.
@@ -179,6 +179,24 @@ Later in the same app, all 13 tasks passed their final proof, and Mr. Code still
 
 The [user guide](docs/usage.md) covers the rest: permissions, teams, undo, skills, plugins, MCP and every setting.
 
-## License and feedback
+## License
 
-Created and maintained by **Mohamed Al Hajeri - CULTUREYES**. Released under the [PolyForm Noncommercial License 1.0.0](LICENSE) — free for noncommercial use; commercial use requires a separate license from the author. If it helps you ship, star the [repository](https://github.com/CULTUREYES-stack/mr-code). For bugs and ideas, open a [GitHub issue](https://github.com/CULTUREYES-stack/mr-code/issues/new/choose); to send a fix, see [Contributing](CONTRIBUTING.md). Omit API keys, source you cannot share, and private tool output.
+Mr. Code is public and free for **noncommercial** use under the [PolyForm Noncommercial License 1.0.0](LICENSE). It is not an open source license.
+
+| | |
+|---|---|
+| **Free, no need to ask** | Your own projects, learning, research, hobby work, schools, charities, public bodies |
+| **Needs a license from the author** | Use in or for a business, or in something you sell |
+
+The license text decides; this table only sums it up. Parts by others keep their own licenses: [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+
+## Taking part
+
+- **A bug or an idea:** open an [issue](https://github.com/CULTUREYES-stack/mr-code/issues/new/choose). Leave out keys, private code and private output.
+- **A fix:** an issue comes first; see [Contributing](CONTRIBUTING.md). The main code is changed only by the maintainer.
+- **A security problem:** report it privately, as [SECURITY.md](SECURITY.md) says.
+- **How we treat each other:** the [code of conduct](CODE_OF_CONDUCT.md).
+
+If Mr. Code helps you, a star helps other people find it.
+
+Created and maintained by **Mohamed Al Hajeri - CULTUREYES**.
