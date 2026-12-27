@@ -285,3 +285,26 @@ func TestTheRealScreenMouseAndKeyboard(t *testing.T) {
 		t.Fatalf("%+v", now)
 	}
 }
+
+// Keys go to the app in front, so a step that also points somewhere is
+// refused: what is checked must be what gets them. An empty name fits all.
+func TestScreenStepsSayWhereTheyGo(t *testing.T) {
+	at := 5.0
+	for _, step := range []screenStep{{Do: "type", Text: "x", X: &at, Y: &at}, {Do: "press", Text: "enter", ToX: &at, ToY: &at}, {Do: "click", On: "  "}} {
+		if step.problem(true) == "" {
+			t.Errorf("%+v went ahead", step)
+		}
+	}
+	for _, step := range []screenStep{{Do: "type", Text: "x"}, {Do: "type", Text: "x", On: "Name"}, {Do: "press", Text: "enter"}} {
+		if why := step.problem(true); why != "" {
+			t.Errorf("%+v: %s", step, why)
+		}
+	}
+	p := &Project{KeepsApp: func(name string) bool { return name == "Firefox" || name == "Mail" }}
+	if got := p.withoutKept("- Mail: Your bill\n- Notes: List\n- My bank - Firefox"); got != "- Mail: kept from you by the owner\n- Notes: List\n- Firefox: kept from you by the owner" {
+		t.Errorf("titles of kept apps: %q", got)
+	}
+	if !onThisComputer("0.0.0.0") || onThisComputer("8.8.8.8") {
+		t.Error("the address many servers print")
+	}
+}

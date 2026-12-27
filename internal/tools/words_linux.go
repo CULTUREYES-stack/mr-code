@@ -212,6 +212,9 @@ func (r *screenReader) words(window readable, corner *[2]float64) []screenWord {
 		}
 	}
 	walk(window, 0)
+	if len(found) < mostWords && (seen > 4000 || time.Now().After(late)) {
+		found = append(found, screenWord{Kind: "text", Name: "(there is more; the look stopped here)", NoPlace: true})
+	}
 	return found
 }
 

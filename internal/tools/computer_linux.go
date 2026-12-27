@@ -9,6 +9,7 @@ import (
 	"image"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -432,7 +433,9 @@ func swayDo(ctx context.Context, step screenStep, points [][2]float64, may func(
 		for i := 1.0; i <= 10 && err == nil; i++ {
 			err = move([2]float64{points[0][0] + (points[1][0]-points[0][0])*i/10, points[0][1] + (points[1][1]-points[0][1])*i/10})
 		}
-		return errors.Join(err, mouse("release", "button1"))
+		// Let go also when the owner stops it.
+		_, lifted := tell(context.WithoutCancel(ctx), "swaymsg", "seat", "-", "cursor", "release", "button1")
+		return errors.Join(err, lifted)
 	case "type":
 		_, err := tell(ctx, "wtype", append(slices.Clone(swayReady), "-d", "12", "--", step.Text)...)
 		return err
@@ -585,22 +588,45 @@ func openApp(ctx context.Context, name string) error {
 	plain := strings.ReplaceAll(strings.ToLower(name), " ", "-")
 	if _, err := exec.LookPath("gtk-launch"); err == nil {
 		for _, id := range []string{name, plain} {
-			if exec.CommandContext(ctx, "gtk-launch", id).Run() == nil {
+			launch := exec.CommandContext(ctx, "gtk-launch", id)
+			launch.Env = CommandEnv(os.Environ())
+			if launch.Run() == nil {
 				return nil
 			}
 		}
 	}
+	// Only what the desktop's menu holds: a name alone could be any program.
 	program, err := exec.LookPath(plain)
-	if err != nil {
+	if err != nil || !inMenu(plain) {
 		return fmt.Errorf("no app is called %q here", name)
 	}
 	cmd := exec.Command(program)
+	cmd.Env = CommandEnv(os.Environ())
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	go func() { _ = cmd.Wait() }()
 	return nil
 }
+
+// inMenu reports a program that one of the desktop's menu entries starts.
+func inMenu(program string) bool {
+	home, _ := os.UserHomeDir()
+	for _, folder := range []string{"/usr/share/applications", "/usr/local/share/applications", filepath.Join(home, ".local/share/applications")} {
+		entries, _ := filepath.Glob(filepath.Join(folder, "*.desktop"))
+		for _, entry := range entries {
+			text, _ := os.ReadFile(entry)
+			for _, found := range menuProgram.FindAllStringSubmatch(string(text), -1) {
+				if filepath.Base(found[1]) == program {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+var menuProgram = regexp.MustCompile(`(?m)^(?:Try)?Exec="?([^\s"]+)`)
 
 func screenPicture(ctx context.Context, file string, area screenArea) (string, error) {
 	var open []string

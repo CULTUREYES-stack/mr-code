@@ -119,7 +119,7 @@ func (m *model) permissionsMenu() {
 		{label: "Trusted: every step goes ahead", detail: "commands run with your whole account; what you never allow, your restrictions, weaker tests and a key left behind still stop or ask", current: m.permissionMode == "trusted", pick: mode("trusted")},
 		{label: "Restrictions…", detail: "what asks you first, or never happens, at every level, trusted too", pick: func(m *model) tea.Cmd { m.restrictionsMenu(); return nil }},
 		{label: "Commands…", detail: "for each command: ask each time, always allow, or never allow", pick: func(m *model) tea.Cmd { m.commandsMenu(); return nil }},
-		{label: "Apps…", detail: "keep an app on this computer from Mr. Code, in every project", pick: func(m *model) tea.Cmd { return openApps }},
+		{label: "Apps…", detail: "he never clicks, types or reads words in an app you keep; a picture of the whole screen still shows it", pick: func(m *model) tea.Cmd { return openApps }},
 		{label: "Saved approval rules…", detail: "see or remove what you allowed before", pick: func(m *model) tea.Cmd { m.rulesMenu(); return nil }},
 		{label: "Where Mr. Code can reach", detail: "files, commands and sandbox", pick: func(m *model) tea.Cmd { m.permissionFacts(); return nil }},
 	})

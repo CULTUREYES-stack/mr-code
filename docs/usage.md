@@ -563,7 +563,7 @@ With more than one screen, it looks at the main one, and at another when the wor
 - **Linux, X11:** needs `xdotool`, `xwininfo`, `xmodmap` and `scrot`.
 - **Linux, GNOME and KDE on Wayland:** the desktop asks you in a window of its own which screen to share and whether to allow the mouse and keyboard; that leave ends when Mr. Code closes. These desktops do not say which window lies under the mouse, so Mr. Code presses buttons by their words, and uses the mouse only when the app fills the screen. GNOME with an English keyboard dropped Arabic letters when this was tested, so there Mr. Code does not type Arabic, accents or emoji into apps yet, and says so. KDE has not been tried yet.
 - **Linux, Sway:** needs `grim` and `wtype`. Other small Wayland desktops have no way in yet, and Mr. Code says so.
-- The words come from the same channel screen readers use; on Linux that is `at-spi2-core`, which most desktops have.
+- The words come from the same channel screen readers use; on Linux that is `at-spi2-core`, which most desktops have, and its switch for screen readers stays on afterwards.
 - It never uses a terminal window, where you answer its cards, nor the system's own password and permission questions. Esc in Mr. Code stops it.
 - Your yes here is a wide one: what it does inside an app is outside the sandbox, the "never allow" rules for commands and `/undo`.
 
