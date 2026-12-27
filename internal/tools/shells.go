@@ -379,6 +379,9 @@ func (p *Project) typedRefusal(ctx context.Context, id int, text string) (string
 	if ref, blocked := commandSecretRef(p.Root, line); blocked {
 		return "blocked: command references protected file (" + ref + ")", nil
 	}
+	if ref, private := p.historyRef(line); private {
+		return "blocked: the owner keeps " + ref + " private, in the history too", nil
+	}
 	v, ok := p.Shell(id)
 	words := strings.Fields(v.Command)
 	if !ok || !slices.ContainsFunc(words, func(w string) bool { return runsLines[filepath.Base(w)] }) || p.ApproveCommand == nil {

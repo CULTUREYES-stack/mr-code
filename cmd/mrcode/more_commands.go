@@ -67,9 +67,9 @@ func (m *model) hooksText() string {
 		if info, err := os.Stat(filepath.Join(dir, h.name)); err == nil && info.Mode().IsRegular() {
 			switch {
 			case !m.projectTrusted:
-				state = "set · does not run: the project is not trusted (/trust)"
+				state = "set · does not run: the project's own files are not in use (/trust)"
 			case !m.hookTrusted(h.name):
-				state = "set · does not run: new or changed since you trusted the project (/trust)"
+				state = "set · does not run: new or changed since you said yes to it (/trust)"
 			default:
 				state = "set · runs"
 			}

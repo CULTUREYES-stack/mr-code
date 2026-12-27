@@ -183,7 +183,7 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.askSide(strings.TrimSpace(strings.TrimPrefix(text, "/btw")))
-	case "proof", "tasks", "fresh":
+	case "proof", "fresh":
 		return m.handleProof(command, text)
 	case "review":
 		return m.handleReview()
@@ -683,18 +683,18 @@ func (m *model) handleTrust(text string) (*model, tea.Cmd) {
 	switch answer {
 	case "yes":
 		if err := m.setTrust(true); err != nil {
-			m.addBlock("notice", "Trust", err.Error())
+			m.addBlock("notice", "Project's own files", err.Error())
 			return m, nil
 		}
 		m.projectTrusted = true
-		m.addBlock("notice", "Trust", "Project trusted. Its hooks and skills are used, and its rules files are read from the next turn; each plan quotes the rules you agree to.")
+		m.addBlock("notice", "Project's own files", "This project's own files are in use: its hooks and skills now, its rules files from the next turn. Each plan quotes the rules you agree to.")
 	case "no":
 		if err := m.setTrust(false); err != nil {
-			m.addBlock("notice", "Trust", err.Error())
+			m.addBlock("notice", "Project's own files", err.Error())
 			return m, nil
 		}
 		m.projectTrusted = false
-		m.addBlock("notice", "Trust", "Project not trusted. Instruction files and hooks stay unloaded. /trust to change.")
+		m.addBlock("notice", "Project's own files", "This project's own rules files, hooks and skills are not used. /trust to change.")
 	default:
 		m.trustMenu()
 	}
@@ -1169,24 +1169,27 @@ func (m *model) handleMode(parts []string) (*model, tea.Cmd) {
 	return m, nil
 }
 
-// handleProof handles /proof, /tasks, /fresh.
+// handleProof handles /proof and /fresh.
 func (m *model) handleProof(command, text string) (*model, tea.Cmd) {
 	if command == "fresh" && (m.busy || m.working) {
 		m.waitsForWork("fresh")
 		return m, nil
 	}
 	// The one evaluator: the same answer the header and the cards read.
-	if !m.blueprintLocked {
+	if !m.blueprintLocked && command != "fresh" {
 		m.addBlock("notice", "Proof", "No plan is approved yet. Describe what you want and approve the plan, or /lock to take a snapshot.")
 		return m, nil
 	}
-	board, err := m.evaluateSpec(context.Background(), m.readSpec())
-	if err != nil {
-		m.addBlock("notice", "Proof", err.Error())
-		return m, nil
+	body := ""
+	if m.blueprintLocked {
+		board, err := m.evaluateSpec(context.Background(), m.readSpec())
+		if err != nil {
+			m.addBlock("notice", "Proof", err.Error())
+			return m, nil
+		}
+		m.board = board
+		body = strings.TrimSpace(board.Summary() + "\n\n" + board.Details)
 	}
-	m.board = board
-	body := strings.TrimSpace(board.Summary() + "\n\n" + board.Details)
 	if notes, _ := os.ReadFile(filepath.Join(m.stateDir, "jobs", m.sessionPlan, "notes")); len(notes) > 0 {
 		body += "\n\nKept for the end:\n" + strings.TrimSpace(string(notes))
 	}
@@ -1202,10 +1205,14 @@ func (m *model) handleProof(command, text string) (*model, tea.Cmd) {
 	}
 	note := strings.TrimSpace(strings.TrimPrefix(text, "/fresh"))
 	if note == "" {
+		note = m.freshNote()
+	}
+	if note == "" {
 		m.addBlock("notice", "Fresh context", "Use /fresh <what to carry forward>. The old session stays on disk.")
 		return m, nil
 	}
-	fresh := []provider.Message{{Role: "user", Content: "Context carried forward by the owner:\n" + note + "\n\n" + body}}
+	carried := strings.TrimSpace(note + "\n\n" + body)
+	fresh := []provider.Message{{Role: "user", Content: "Context carried forward by the owner:\n" + carried}}
 	previous := m.sessionPath
 	m.sessionPath = ""
 	if err := m.saveSession(fresh); err != nil {
@@ -1215,8 +1222,21 @@ func (m *model) handleProof(command, text string) (*model, tea.Cmd) {
 	}
 	m.messages = fresh
 	m.restoreTranscript()
-	m.addBlock("notice", "Fresh context", note+"\n\n"+body)
+	m.addBlock("notice", "Fresh context", carried)
 	return m, nil
+}
+
+// freshNote is the note Mr. Code last asked for a fresh context with, in this chat.
+func (m *model) freshNote() string {
+	for _, message := range slices.Backward(m.messages) {
+		for _, call := range slices.Backward(message.ToolCalls) {
+			var a struct{ Note string }
+			if call.Name == "fresh_start" && json.Unmarshal(call.Arguments, &a) == nil && strings.TrimSpace(a.Note) != "" {
+				return strings.TrimSpace(a.Note)
+			}
+		}
+	}
+	return ""
 }
 
 // handleReview handles /review.

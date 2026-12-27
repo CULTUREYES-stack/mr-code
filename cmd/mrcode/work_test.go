@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -320,4 +321,26 @@ func TestWorkerTellsTheTruth(t *testing.T) {
 		t.Fatalf("stopping the worker lost the count:\n%s", stopped)
 	}
 
+}
+
+// A fresh start goes ahead with the note Mr. Code asked with, plan or no plan.
+func TestAFreshStartTakesTheNoteItAskedWith(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.messages = []provider.Message{{Role: "user", Content: "old talk"}}
+	m.handleProof("fresh", "/fresh")
+	if m.messages[0].Content != "old talk" {
+		t.Fatal("a fresh start with no note went ahead")
+	}
+	m.messages = append(m.messages, provider.Message{Role: "assistant", ToolCalls: []provider.ToolCall{{ID: "1", Name: "fresh_start", Arguments: json.RawMessage(`{"note":"keep the blue header"}`)}}})
+	m.handleProof("fresh", "/fresh")
+	if len(m.messages) != 1 || !strings.Contains(m.messages[0].Content, "keep the blue header") || m.freshNote() != "" {
+		t.Fatalf("%+v", m.messages)
+	}
+	m.handleProof("fresh", "/fresh my own words")
+	if !strings.Contains(m.messages[0].Content, "my own words") {
+		t.Fatalf("%+v", m.messages)
+	}
+	if commandAliases["tasks"] != "todo" {
+		t.Error("/tasks does not open the task list")
+	}
 }

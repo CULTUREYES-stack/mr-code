@@ -265,7 +265,7 @@ var slashCommands = []slashCommand{
 	{"context", "The workspace, the model, and what each MCP server and skill takes"},
 	{"project", "Open another project you worked on, or any folder"},
 	{"permissions", "Choose what Mr. Code may do without asking in this project"},
-	{"trust", "Trust this project or not: its instruction files, hooks and skills"},
+	{"trust", "Use this project's own rules files, hooks and skills, or not"},
 	{"model", "Browse provider models or set a review model"},
 	{"update", "Check for an update and install it while you work"},
 	{"restart", "Open Mr. Code again, on the installed version, with this chat"},
@@ -293,7 +293,7 @@ var slashCommands = []slashCommand{
 	{"review", "Ask the model to review the diff with read-only tools"},
 	{"security-review", "Review the changes for security holes only: keys, injection, sign-in, exposed data"},
 	{"hooks", "This project's hooks: each moment, whether it is set, and how to add one"},
-	{"fresh", "Start a fresh context with your note and recent command evidence"},
+	{"fresh", "Start a fresh context with a note: yours, or the one Mr. Code asked with"},
 	{"handoff", "Export a portable session with its blueprint and command evidence"},
 	{"import", "What other agents left here; /import chats brings their chats in, /import <file> a handoff"},
 	{"skills", "See the skills, read one, turn one on, or bring in other agents'"},
@@ -2519,7 +2519,7 @@ func (m *model) handleEvent(e uiEvent) {
 			}
 			var fresh struct{ Note string }
 			if e.call.Name == "fresh_start" && !e.failed && json.Unmarshal(e.call.Arguments, &fresh) == nil {
-				m.addBlock("notice", "Fresh context requested", "Mr. Code wants to start fresh with this note:\n"+fresh.Note+"\n\nUse /fresh <note> to confirm. The current session stays on disk.")
+				m.addBlock("notice", "Fresh context requested", "Mr. Code wants to start fresh with this note:\n"+strings.TrimSpace(fresh.Note)+"\n\n/fresh goes ahead with it, /fresh <note> with yours. The current session stays on disk.")
 			}
 			m.status = "Waiting for model · Esc cancels"
 		}

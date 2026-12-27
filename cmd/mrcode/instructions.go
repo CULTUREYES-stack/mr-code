@@ -78,7 +78,7 @@ func (m *model) instructionReport() string {
 		}
 		switch {
 		case !m.projectTrusted:
-			status = "not loaded until the project is trusted (/trust)"
+			status = "not loaded until the project's own files are in use (/trust)"
 		}
 		lines = append(lines, fmt.Sprintf("This project · %s · %s · %d KiB", status, path, (info.Size()+1023)/1024))
 	}

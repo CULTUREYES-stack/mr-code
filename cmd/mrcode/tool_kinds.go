@@ -54,7 +54,7 @@ func discoveryTool(name string) bool { return discoveryTools[name] }
 var commandAliases = map[string]string{
 	"config":    "settings",
 	"judge":     "advisor",
-	"tasks":     "proof",
+	"tasks":     "todo",
 	"skill":     "skills",
 	"tabs":      "tab",
 	"plugin":    "plugins",

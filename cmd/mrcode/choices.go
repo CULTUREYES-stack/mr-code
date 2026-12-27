@@ -276,9 +276,9 @@ func (m *model) undoHistorySize() string {
 }
 
 func (m *model) trustMenu() {
-	m.openMenu("Trust this project?", []menuItem{
-		{label: "Trust it", detail: "its hooks and skills run; its rules files are read, and each plan quotes the ones you agree to", current: m.projectTrusted, pick: func(m *model) tea.Cmd { m.handleTrust("/trust yes"); return nil }},
-		{label: "Do not trust it", detail: "hooks, skills and rules files stay unread", current: !m.projectTrusted, pick: func(m *model) tea.Cmd { m.handleTrust("/trust no"); return nil }},
+	m.openMenu("Use this project's own files?", []menuItem{
+		{label: "Use them", detail: "its hooks and skills run; its rules files are read, and each plan quotes the ones you agree to", current: m.projectTrusted, pick: func(m *model) tea.Cmd { m.handleTrust("/trust yes"); return nil }},
+		{label: "Do not use them", detail: "hooks, skills and rules files stay unread", current: !m.projectTrusted, pick: func(m *model) tea.Cmd { m.handleTrust("/trust no"); return nil }},
 	})
 }
 

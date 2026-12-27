@@ -38,7 +38,7 @@ func TestExportAndHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := m.hooksText()
-	if !strings.Contains(text, "stop     set · does not run: the project is not trusted") || !strings.Contains(text, "start    not set") {
+	if !strings.Contains(text, "stop     set · does not run: the project's own files are not in use") || !strings.Contains(text, "start    not set") {
 		t.Fatalf("hooks list is wrong:\n%s", text)
 	}
 }

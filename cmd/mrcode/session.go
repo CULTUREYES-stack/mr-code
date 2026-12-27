@@ -725,7 +725,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 	} else if m.projectTrusted {
 		instructions = m.rulesNote()
 	} else {
-		instructions += "(project not trusted — its instruction files are not loaded)"
+		instructions += "(the project's own instruction files are not in use)"
 	}
 	// Taken once per conversation, so the instructions stay the same from
 	// turn to turn and providers can reuse their cache.

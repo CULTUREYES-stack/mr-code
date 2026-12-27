@@ -30,9 +30,12 @@ import (
 )
 
 type Project struct {
-	Root         string
-	StateDir     string
-	SandboxImage string
+	Root     string
+	StateDir string
+	// attributesFile is the owner's own git attributes, looked up once.
+	attributesFile string
+	attributesOnce sync.Once
+	SandboxImage   string
 	// Trusted reports the owner's trusted level: commands then run outside
 	// the sandbox.
 	Trusted func() bool
@@ -939,6 +942,9 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	if ref, blocked := commandSecretRef(p.Root, command); blocked && !IsOwnerCommand(ctx) {
 		return agent.ToolResult{Content: "blocked: command references protected file (" + ref + "). " + staysClosed, IsError: true}, nil
 	}
+	if ref, private := p.historyRef(command); private && !IsOwnerCommand(ctx) {
+		return agent.ToolResult{Content: "blocked: the owner keeps " + ref + " private, in the history too. " + staysClosed, IsError: true}, nil
+	}
 	if !IsOwnerCommand(ctx) {
 		if refused := p.commitRefusal(command); refused != "" {
 			return agent.ToolResult{Content: refused, IsError: true, Execution: &provider.Execution{Command: command, Status: "not run"}}, nil
@@ -1099,7 +1105,7 @@ fi`
 		cmd = exec.CommandContext(runCtx, shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encodedScript(script))
 	}
 	cmd.Dir = p.Root
-	cmd.Env = CommandEnv(os.Environ())
+	cmd.Env = p.privateAttributes(CommandEnv(os.Environ()))
 	if IsOwnerCommand(ctx) {
 		cmd.Env = os.Environ()
 	}

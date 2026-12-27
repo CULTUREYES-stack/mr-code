@@ -169,7 +169,7 @@ Mr. Code searches the web through your model provider when it is OpenRouter, Ope
 - Sessions are saved in the operating system's user configuration directory. They contain conversation and tool output. A resumed chat goes on with the provider and models it was using, whatever another window uses now; `/model` changes them. A new chat starts with the ones the project used last.
 - `/undo` and `/redo` preview the latest recorded step. For a command or Git step, choose the file to undo or confirm all listed files. The list can include your own saves during the command. Redo covers only files actually restored. An excluded edit carries a warning, and the preview identifies an earlier step if one is available. A file you changed by hand since is left as it is and named. Small files git ignores, such as a local database, are kept too (up to `checkpoint_file_mb` each, 20 MB unless you change it, the smallest folders first, 500 new files at a step; what is left out is named before you undo), and Mr. Code is told when a command changed one. Checkpoints are kept in Mr. Code's own store, never in the project's git, and work in folders without git; private files are not kept, and files over `checkpoint_file_mb` are named. `/rewind` also clears the undo history; `/doctor` shows its size. `/rewind chat` forks the conversation at its last prompt.
 - `/proof` shows actual command exit status. When a Git workspace can be fingerprinted, it marks whether a successful command ran on the current tracked and unignored files. Check the command and what it covers before relying on the result. `/review` uses the same project diff as `/diff` and reads the recorded command results.
-- `/fresh <note>` starts a new context with your note and recent command evidence. `/handoff` exports the conversation, tool results, blueprint, and project diff to a local file. `/import <file>` restores the conversation without applying source changes. Review a handoff before sharing it because it can contain source and command output.
+- `/fresh <note>` starts a new context with your note, and the plan's proof when one is approved. When Mr. Code asks for a fresh context, `/fresh` alone takes his note. `/handoff` exports the conversation, tool results, blueprint, and project diff to a local file. `/import <file>` restores the conversation without applying source changes. Review a handoff before sharing it because it can contain source and command output.
 
 ### Chats from other agents
 
@@ -365,7 +365,7 @@ Each approval is a numbered list: 1 allows once, 2 allows the same kind of step 
 
 ## Private files
 
-Put a `.mrcodeignore` file in the project root, in the same syntax as `.gitignore` (`name`, `folder/`, `*.ext`, `/from-root`, `a/**/b`, `!keep`). What it names is never read, listed or searched by the model, is left out of git output, and commands cannot read it: the sandbox denies it on macOS and hides it on Linux. On a system with no sandbox, the approval for a command says it could read them. `/permissions` → Where Mr. Code can reach lists them. Env files, keys and credential files are always kept private, with or without the file.
+Put a `.mrcodeignore` file in the project root, in the same syntax as `.gitignore` (`name`, `folder/`, `*.ext`, `/from-root`, `a/**/b`, `!keep`). What it names is never read, listed or searched by the model, is left out of git output, and commands cannot read it: the sandbox denies it on macOS and hides it on Linux. Git's history is closed the same way: `git show`, `log`, `diff` and `grep` name such a file and print nothing of it. What a copy of the whole repository holds (`git archive`, a clone, a worktree) is not covered: a file that must stay private does not belong in the repository. On a system with no sandbox, the approval for a command says it could read them. `/permissions` → Where Mr. Code can reach lists them. Env files, keys and credential files are always kept private, with or without the file.
 
 ## Settings
 
@@ -591,7 +591,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/context` | The workspace, the model, and what each MCP server and skill takes |
 | `/project` | Open another project you worked on, or any folder |
 | `/permissions` | Choose what Mr. Code may do without asking in this project |
-| `/trust` | Trust this project or not: its instruction files, hooks and skills |
+| `/trust` | Use this project's own rules files, hooks and skills, or not |
 | `/model` | Browse provider models or set a review model |
 | `/update` | Check for an update and install it while you work |
 | `/restart` | Open Mr. Code again, on the installed version, with this chat |
@@ -619,7 +619,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/review` | Ask the model to review the diff with read-only tools |
 | `/security-review` | Review the changes for security holes only: keys, injection, sign-in, exposed data |
 | `/hooks` | This project's hooks: each moment, whether it is set, and how to add one |
-| `/fresh` | Start a fresh context with your note and recent command evidence |
+| `/fresh` | Start a fresh context with a note: yours, or the one Mr. Code asked with |
 | `/handoff` | Export a portable session with its blueprint and command evidence |
 | `/import` | What other agents left here; /import chats brings their chats in, /import <file> a handoff |
 | `/skills` | See the skills, read one, turn one on, or bring in other agents' |
@@ -654,7 +654,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/remote-control` | Phone remote: your Mr. Code session on your phone. Shows a QR to scan; /remote-control off, /remote-control unlink |
 | `/quit` | Exit Mr. Code |
 
-Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`, `/exit` is `/quit`, `/judge` is `/advisor`, `/mcps` is `/mcp`, `/models` is `/model`, `/plugin` is `/plugins`, `/providers` is `/model`, `/reset` is `/clear`, `/resume` is `/sessions`, `/skill` is `/skills`, `/tabs` is `/tab`, `/tasks` is `/proof`.
+Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`, `/exit` is `/quit`, `/judge` is `/advisor`, `/mcps` is `/mcp`, `/models` is `/model`, `/plugin` is `/plugins`, `/providers` is `/model`, `/reset` is `/clear`, `/resume` is `/sessions`, `/skill` is `/skills`, `/tabs` is `/tab`, `/tasks` is `/todo`.
 
 ## All settings
 

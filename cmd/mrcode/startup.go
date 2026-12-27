@@ -290,7 +290,7 @@ func run(args []string) error {
 		// no instruction files, hooks or project servers from it, ever.
 		m.projectTrusted = false
 	} else if !trustedNow && decided {
-		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Project not trusted", body: "Its hooks, skills and rules files are not used. /trust to change.", open: true, at: time.Now()})
+		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Project's own files not in use", body: "Its hooks, skills and rules files stay unread. /trust to change.", open: true, at: time.Now()})
 	}
 	askTrust := !m.launch && !decided
 	if m.modelName != "" || m.apiKey != "" || m.baseURL != openAIURL {
