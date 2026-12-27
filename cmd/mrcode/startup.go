@@ -495,7 +495,7 @@ func run(args []string) error {
 		})
 		// Headless has no TUI consuming streamQueue, so bypass it: emit JSON
 		// events directly (or drop them) instead of blocking on the channel.
-		m.showBoard = nil
+		m.showBoard, m.passing = nil, nil
 		project.OnCommandOutput = func(output string) { emit(map[string]interface{}{"type": "output", "text": output}) }
 		project.AutoBackground = 0
 		project.OnShellEnd = func(v tools.ShellView) {

@@ -181,7 +181,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				report += "Its last check did not prove it. It said: " + why + "\n"
 			}
 			if reopened {
-				report += "This task passed before and broke. Its upstream and downstream tasks' files may be changed to fix it.\n"
+				report += "This task passed before; its check fails now. Its upstream and downstream tasks' files may be changed to fix it.\n"
 			}
 			if work.Tools != nil && work.Tools.Lookup(causeTool) != nil {
 				due, err := m.causeDue(plan, []string{task.ID}, began)

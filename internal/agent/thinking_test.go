@@ -13,8 +13,8 @@ import (
 // left alone.
 func TestAModelLostInItsThinkingIsAskedAgain(t *testing.T) {
 	for name, c := range map[string]struct{ piece, want string }{
-		"circles":     {"invoke call\nwrite the file now\n", "over and over"},
-		"one line":    {"I will write it now. ", "over and over"},
+		"circles":     {"invoke call\nwrite the file now\n", "repeated itself"},
+		"one line":    {"I will write it now. ", "repeated itself"},
 		"wrong place": {`function_call:{"call": "write_file"}`, "inside your thinking"},
 	} {
 		times := 4000

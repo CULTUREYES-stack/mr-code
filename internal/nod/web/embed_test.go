@@ -277,7 +277,7 @@ func TestScreensCopyIsInTheEmbeddedAssets(t *testing.T) {
 		},
 		"S5 secret": {
 			"A key is needed",
-			"Only dots show. It goes straight to Mr. Code on your computer and the commands that run there use it. It is never shown or sent to the model, and is kept only in the project's .env, if the app needs it.",
+			"Only dots show. The commands on your computer use it; the model never sees it. It is kept only in the project's .env, if the app needs it.",
 			"Paste the key here",
 			"Use this key",
 			"You can also type it in your terminal.",
@@ -911,7 +911,7 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		// the heading, the why text, the terminal's note and the phone line.
 		"data-secret-name",
 		"secretTitlePrefix",
-		"Only dots show. It goes straight to Mr. Code on your computer and the commands that run there use it. It is never shown or sent to the model, and is kept only in the project\\'s .env, if the app needs it.",
+		"Only dots show. The commands on your computer use it; the model never sees it. It is kept only in the project\\'s .env, if the app needs it.",
 		"secretNote",
 		"You can also type it in your terminal.",
 		"secretType",

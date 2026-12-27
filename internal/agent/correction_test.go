@@ -115,7 +115,7 @@ func TestRepeatedActionFindsAnotherWayWithoutExecutingTwice(t *testing.T) {
 			return "Open check", calls < 2, nil
 		}}
 	if _, err := work.RunTurn(context.Background(), nil, "finish"); err != nil || calls != 2 ||
-		!strings.Contains(lastNote(p.requests[2]), "Choose a different action") {
+		!strings.Contains(lastNote(p.requests[2]), "Their last results:") {
 		t.Fatalf("did not recover from duplicate action: calls=%d err=%v", calls, err)
 	}
 }

@@ -452,7 +452,7 @@ func TestTheSameFailingStepPausesForTheOwner(t *testing.T) {
 	p := &eventProvider{responses: responses(10)}
 	turn, err := (&Agent{Provider: p, Tools: registry}).RunTurn(context.Background(), nil, "build it")
 	last := turn.Messages[len(turn.Messages)-1]
-	if last.Role != "assistant" || !strings.Contains(last.Content, "Paused") {
+	if last.Role != "assistant" || !strings.Contains(last.Content, "Paused") || strings.Contains(last.Content, "/settings") {
 		t.Fatalf("the pause is not in the conversation: %+v", last)
 	}
 	if err != nil || !turn.NeedsOwner || !strings.Contains(turn.AssistantText, "same_step_pause") || len(p.requests) != 3 {

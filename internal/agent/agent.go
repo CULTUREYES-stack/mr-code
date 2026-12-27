@@ -44,17 +44,18 @@ var silenceUnit = time.Minute
 // the reason is said on screen and kept in the conversation.
 func (a *Agent) pausedTurn(result Turn, messages []provider.Message, save func([]provider.Message) error, times int, what string) (Turn, error) {
 	what, _, _ = strings.Cut(strings.TrimSpace(what), "\n")
-	return a.pauseFor(result, messages, save, fmt.Sprintf("Paused: the same thing came back %d times in a row with nothing changing (%s). Tell Mr. Code how to go on, or say continue. The count is same_step_pause in /settings.", times, what))
+	return a.pauseFor(result, messages, save, fmt.Sprintf("Paused: the same thing came back %d times in a row with nothing changing (%s).", times, what), " Tell Mr. Code how to go on, or say continue. The count is same_step_pause in /settings.")
 }
 
 // pauseFor ends the turn for the owner, saying why on screen and in the
-// conversation.
-func (a *Agent) pauseFor(result Turn, messages []provider.Message, save func([]provider.Message) error, text string) (Turn, error) {
+// conversation. help is for the owner alone: the screen has it, the
+// conversation does not.
+func (a *Agent) pauseFor(result Turn, messages []provider.Message, save func([]provider.Message) error, text, help string) (Turn, error) {
 	if a.OnText != nil {
-		a.OnText(text)
+		a.OnText(text + help)
 	}
 	messages = append(messages, provider.Message{Role: "assistant", Content: text})
-	result.Messages, result.NeedsOwner, result.Paused, result.AssistantText = messages, true, true, text
+	result.Messages, result.NeedsOwner, result.Paused, result.AssistantText = messages, true, true, text+help
 	return result, save(messages)
 }
 
@@ -1283,7 +1284,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 
 		if a.SpendOK != nil {
 			if err := a.SpendOK(); err != nil {
-				return a.pauseFor(result, messages, save, err.Error())
+				return a.pauseFor(result, messages, save, err.Error(), "")
 			}
 		}
 		res, serr := a.streamRound(ctx, messages, a.Instructions, budgetBytes, progressSent)
@@ -1565,7 +1566,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			if lastOutcome, seen := attempted[signature]; seen {
 				messages = withRejected(messages, text)
 				correctionNote = a.recoverWork("The same steps were repeated with no change; asking for a different step.", "The same tool actions were already run and nothing has changed since.", &lastProblem, &recoveryAttempt)
-				correctionNote += "\nTheir last results: " + lastOutcome + "\nChoose a different action before retrying."
+				correctionNote += "\nTheir last results: " + lastOutcome
 				continue
 			}
 		}
