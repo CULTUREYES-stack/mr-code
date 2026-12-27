@@ -356,7 +356,7 @@ func (m *model) reviewEvidence(plan spec.Spec, now string) (gap, details string)
 			case !slices.Contains(task.Serves, r.ID):
 			case task.Unproved:
 				shown = append(shown, "task "+task.ID+": you judge")
-			case m.failedWithoutWork(plan.ID, task, now):
+			case m.failedWithoutWork(plan.ID, task):
 				shown = append(shown, "task "+task.ID+"'s check passed")
 			default:
 				shown = append(shown, "task "+task.ID+"'s check passed, never seen to fail without the work")
@@ -419,11 +419,12 @@ func (m *model) reviewEvidence(plan spec.Spec, now string) (gap, details string)
 	return gap, details
 }
 
-// A prior unrelated failure is not evidence that removing this work mattered.
-func (m *model) failedWithoutWork(planID string, task spec.Task, workspace string) bool {
+// failedWithoutWork is whether this task's check was seen to fail in a copy
+// without its work. Later tasks change other files; what was seen stays seen.
+func (m *model) failedWithoutWork(planID string, task spec.Task) bool {
 	var last withoutWork
 	data, err := os.ReadFile(m.withoutWorkPath(planID, task.ID))
-	return err == nil && json.Unmarshal(data, &last) == nil && last.Workspace == workspace && len(last.Joined) == 0 && last.Baseline != "" && last.Check == task.Check && last.ExitCode != nil && *last.ExitCode > 0 && !last.Passes
+	return err == nil && json.Unmarshal(data, &last) == nil && len(last.Joined) == 0 && last.Baseline != "" && last.Check == task.Check && last.ExitCode != nil && *last.ExitCode > 0 && !last.Passes
 }
 
 // triedFor says which requirement a try goes against, or why it is no try.

@@ -57,3 +57,30 @@ func TestAStoppedMessageStaysInTheBox(t *testing.T) {
 		t.Fatalf("a stopped message went on: busy=%v box=%q", m.busy, m.input.Value())
 	}
 }
+
+// A run without a screen runs the project's hooks too.
+func TestHooksRunWithoutAScreen(t *testing.T) {
+	m, root := projectWithPlan(t, "")
+	m.projectTrusted = true
+	for phase, script := range map[string]string{
+		"start": byShell("echo branch is main\n", "'branch is main'\n"),
+		"stop":  byShell("cat > stop.seen\n", "[Console]::In.ReadToEnd() | Set-Content stop.seen\n"),
+	} {
+		path := filepath.Join(root, ".mrcode", "hooks", phase)
+		_ = os.MkdirAll(filepath.Dir(path), 0o700)
+		_ = os.WriteFile(path, []byte(script), 0o700)
+	}
+	if err := m.setTrust(true); err != nil {
+		t.Fatal(err)
+	}
+	told := false
+	url := localModel(t, func(_ int, body string) []frame {
+		told = told || strings.Contains(body, "branch is main")
+		return saysText("The answer.")
+	})
+	out := runProgram(t, root, url, nil, "run", "a question")
+	seen, _ := os.ReadFile(filepath.Join(root, "stop.seen"))
+	if out.code != 0 || !told || !strings.Contains(string(seen), "The answer.") {
+		t.Fatalf("told=%t stop=%q %+v", told, seen, out)
+	}
+}

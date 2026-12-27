@@ -7,6 +7,7 @@ import (
 	"fmt"
 	tea "github.com/charmbracelet/bubbletea"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -74,9 +75,30 @@ func (m *model) filledCard(card specCard) specCard {
 	return card
 }
 
+// draftPath is where the plan that waits is kept: this conversation's own, or
+// the revision of the open plan that another conversation sent. The work is
+// the project's, so its revision waits in every conversation.
+func (m *model) draftPath() string {
+	own := ""
+	if m.sessionPath != "" {
+		if own = m.sessionPath + ".draft.md"; fileReadable(own) {
+			return own
+		}
+	}
+	plan, name, _ := strings.Cut(m.beginText("revision"), "\n")
+	if _, open, _, ok := m.openPlan(); !ok || name == "" || filepath.Base(name) != name || plan != open.ID {
+		return own
+	}
+	if path := filepath.Join(m.stateDir, name); fileReadable(path) {
+		return path
+	}
+	return own
+}
+
 func (m *model) buildPlanCard() (specCard, error) {
-	data, err := os.ReadFile(m.sessionPath + ".draft.md")
-	if m.sessionPath == "" || errors.Is(err, os.ErrNotExist) {
+	path := m.draftPath()
+	data, err := os.ReadFile(path)
+	if path == "" || errors.Is(err, os.ErrNotExist) {
 		return specCard{}, fmt.Errorf("no plan is waiting in this conversation; say what you want")
 	}
 	if err != nil {
@@ -137,7 +159,8 @@ func (m *model) waitingPlan() (specCard, bool) {
 		return specCard{}, false
 	}
 	approved, _ := os.ReadFile(m.sessionPath + ".plan")
-	return card, spec.Parse(string(card.blueprint)).ID != string(approved)
+	id := spec.Parse(string(card.blueprint)).ID
+	return card, id != string(approved) && id != m.readSpec().ID
 }
 
 var taskBox = regexp.MustCompile(`^- \[[ xX~-]\] `)
@@ -325,7 +348,7 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 // studyFirst sets a plan aside that came without a study: the owner wants the
 // work understood and designed before it is planned.
 func (m *model) studyFirst() tea.Cmd {
-	for _, path := range []string{m.sessionPath + ".draft.md", m.beginPath("straight"), m.beginPath("skipped")} {
+	for _, path := range []string{m.draftPath(), m.beginPath("straight"), m.beginPath("skipped")} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			m.addBlock("notice", "Plan", err.Error())
 			return nil
@@ -696,6 +719,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 	}
 	_, old, _, _ := m.openPlan()
 	fallen, _ := m.fallenDesign()
+	draft := m.draftPath()
 	blueprint = []byte(openTicked(string(blueprint), m.tickedWrongly(old, spec.Parse(string(blueprint)))))
 	openPlan, openTask := m.sessionPlan, ""
 	if openPlan != "" {
@@ -711,6 +735,9 @@ func (m *model) approveSpec(blueprint []byte) error {
 		return err
 	}
 	m.sessionPlan = record.ID
+	if draft != m.sessionPath+".draft.md" && draft != "" {
+		_ = os.Remove(draft) // Answered here: it no longer waits where it was written.
+	}
 	// The next plan, or a change to this one, is read by the advisors anew.
 	_ = os.Remove(m.advisedPath())
 	_ = os.Remove(m.whyPath())

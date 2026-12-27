@@ -310,7 +310,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 					} else {
 						work.Here += "\n\nThe open plan's proof could not be read: " + err.Error()
 					}
-					work.Here += openPlanWords
+					work.Here += m.openPlanWay()
 				} else if !draftWaiting {
 					work.Here += m.lastWorkWords() + m.beginRule()
 				}
@@ -532,6 +532,15 @@ func ways(edits bool) string {
 // openPlanWords is what can happen with a plan that is open.
 const openPlanWords = "\n- The owner asks for its work: start_work." +
 	"\n- Something it does not cover: propose_plan, the whole plan revised. On their yes it replaces this one, which is kept with its proof." + changedIdea
+
+// openPlanWay is openPlanWords, or what comes first when the design it was made
+// for changed.
+func (m *model) openPlanWay() string {
+	if m.planOutdated() {
+		return "\n- " + followDesign
+	}
+	return openPlanWords
+}
 
 // waitsForYes ends the status of a turn that left something for the owner.
 const waitsForYes = "Review and approve to go on."

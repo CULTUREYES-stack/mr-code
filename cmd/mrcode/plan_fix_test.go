@@ -262,6 +262,49 @@ func TestTheWorkWaitsForAChangedCheck(t *testing.T) {
 	if board, _ := m.evaluateSpec(context.Background(), m.readSpec()); !board.Pending || !m.revisedPlanWaits() {
 		t.Fatal("the work did not wait for the owner: " + board.Summary())
 	}
+	// Another conversation does not build on it either, and shows the same card.
+	first := m.sessionPath
+	m.sessionPath, m.sessionPlan = filepath.Join(m.stateDir, "session-b.json"), ""
+	card, waits := m.waitingPlan()
+	if !waits || !m.revisedPlanWaits() {
+		t.Fatal("another conversation goes on with the plan being replaced")
+	}
+	if err := m.approveSpec(card.blueprint); err != nil {
+		t.Fatal(err)
+	}
+	if m.revisedPlanWaits() || m.readSpec().Tasks[0].Check != "git hash-object a.txt" {
+		t.Fatal("the yes in another conversation did not hold")
+	}
+	m.sessionPath = first
+	if m.draftWaits() {
+		t.Fatal("what was answered in one conversation still waits in the other")
+	}
+}
+
+// A check seen to fail without its task's work stays seen, through later tasks
+// and a revised plan.
+func TestACheckSeenFailingStaysSeen(t *testing.T) {
+	m, root := workerModel(t, fullPlan(twoTasks))
+	plan := m.readSpec()
+	task := plan.Tasks[0]
+	passTask(t, m, plan.ID, task.ID)
+	one := 1
+	data, _ := json.Marshal(withoutWork{Workspace: m.project.Workspace(context.Background()), Check: task.Check, Baseline: "kept", ExitCode: &one})
+	if err := writeState(m.withoutWorkPath(plan.ID, task.ID), data, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "later.txt"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.failedWithoutWork(plan.ID, task) {
+		t.Fatal("a later task made it unseen")
+	}
+	revised := plan
+	revised.ID = "revised"
+	m.carryProof(plan, revised, nil)
+	if !m.failedWithoutWork(revised.ID, task) {
+		t.Fatal("a revised plan made it unseen")
+	}
 }
 
 // What the last look found to mend waits for the owner with the plan still

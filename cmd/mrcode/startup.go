@@ -89,7 +89,7 @@ func run(args []string) error {
 			fmt.Printf("mrcode %s\n", version)
 			return nil
 		case arg == "help" || arg == "--help" || arg == "-h":
-			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c | -r] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n-C opens a workspace folder. -c resumes its last conversation; -r picks one.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands and a plan's checks in a local Docker image without network access.\n--trusted lets every step go ahead for this launch; commands run outside the sandbox.\nmrcode mcp add|list|remove manages MCP servers; mrcode mcp shows how.\nA headless run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, 4 when a plan waits for your approval, and 5 when the plan is not finished.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
+			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c | -r] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n-C opens a workspace folder. -c resumes its last conversation; -r picks one.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands and a plan's checks in a local Docker image without network access.\n--trusted lets every step go ahead for this launch; commands run outside the sandbox.\nmrcode mcp add|list|remove manages MCP servers; mrcode mcp shows how.\nA headless run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, 4 when a study, design or plan waits for your approval, and 5 when the plan is not finished.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
 			return nil
 		case arg == "update":
 			output, err := installUpdate()
@@ -406,7 +406,7 @@ func run(args []string) error {
 	m.retryNow = make(chan struct{}, 1)
 	m.seen = openModelRecords()
 	m.agent = &agent.Agent{RetryNow: m.retryNow, Connected: m.connectedTools, OnHeard: func() { atomic.StoreInt64(&m.heardAt, time.Now().UnixNano()) }, OnReply: m.heardReply, Model: m.modelName, TextOnly: m.textOnly, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnThinking: func(s string) { m.streamQueue <- streamMsg{kind: "thinking", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnSummary: func(covered int) {
-		m.runHook("summary", "summarize conversation", strconv.Itoa(covered)+" earlier messages became one summary", "")
+		m.summaryHook(covered)
 		m.streamQueue <- streamMsg{kind: "summary", text: strconv.Itoa(covered)}
 	}, OnResponse: func() {
 		m.streamQueue <- streamMsg{kind: "response"}
@@ -526,6 +526,11 @@ func run(args []string) error {
 			}
 			listed()
 		}
+		if hook := m.startHook(); hook != nil {
+			if said := hook().(startSaidMsg).said; said != "" {
+				m.startSaid = said[:min(len(said), 8<<10)]
+			}
+		}
 		instructions, j, err := m.turnInstructions(ctx, nil, true)
 		if err != nil {
 			return err
@@ -557,6 +562,7 @@ func run(args []string) error {
 			a.SpendOK = m.spendOK
 			m.spend.follow(m.sessionPath, "")
 			offScreen(a)
+			a.OnSummary = m.summaryHook
 			a.OnRecovery = func(reason string) {
 				if jsonOut {
 					emit(map[string]interface{}{"type": "recovery", "reason": reason})
@@ -636,10 +642,10 @@ func run(args []string) error {
 		}
 		if drafting {
 			work.Here += "\n- No approved plan has open work. Files change only in work on one." +
-				"\n- A question: read and answer. A change: it is planned first." + m.beginRule()
+				"\n- A question: read and answer. A change: it is planned first." + m.lastWorkWords() + m.beginRule()
 		} else {
 			work.Here += "\n\nThe open plan: " + board.Count() + ". " + m.progressWords(j.Spec, board, false) + "\n" + board.Review +
-				"\n- Files change only in its work. A question: read and answer." + openPlanWords
+				"\n- Files change only in its work. A question: read and answer." + m.openPlanWay()
 		}
 		if !strings.Contains(work.Here, "\n\nProject facts\n") {
 			work.Here += m.projectLine()
@@ -674,6 +680,11 @@ func run(args []string) error {
 			}
 		}
 		logEvent("turn", fmt.Sprintf("done tools=%d err=%v", turn.ToolCalls, err), err)
+		ended := "Done"
+		if err != nil {
+			ended = friendlyError(err)
+		}
+		m.runHook("stop", "turn ended", ended, turn.AssistantText)
 		if refused {
 			how := "Run it with --trusted to let every step go ahead for this run, commands outside the sandbox, or open Mr. Code here to approve each step."
 			if trusted {
@@ -706,7 +717,7 @@ func run(args []string) error {
 			os.Exit(1)
 		}
 		if turn.NeedsOwner {
-			fmt.Fprintln(os.Stderr, turn.Messages[len(turn.Messages)-1].Content)
+			fmt.Fprintln(os.Stderr, strings.TrimSpace(strings.Replace(turn.Messages[len(turn.Messages)-1].Content, "NEEDS_OWNER:", "", 1)))
 			os.Exit(1)
 		}
 		if began != "" {
@@ -724,7 +735,7 @@ func run(args []string) error {
 			os.Exit(4)
 		}
 		if proposed > 0 {
-			body, _ := os.ReadFile(m.sessionPath + ".draft.md")
+			body, _ := os.ReadFile(m.draftPath())
 			note := fmt.Sprintf("%s · %s. Nothing was changed. The plan waits for your approval: open Mr. Code here with mrcode -c and approve it in the plan card, and the work starts. After that, mrcode -p \"continue\" runs the work headless.", state, tasksWord(proposed))
 			if jsonOut {
 				emit(map[string]interface{}{"type": "plan", "plan": string(body), "tasks": proposed, "status": note})

@@ -32,7 +32,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Every card shows the team, and says it when nobody but the main model read it.
 - An app, and a program that ends by itself, are seen running too, not only a service.
 - A change to one file says who else uses it.
-- A new chat knows what your last order did in the project.
+- A new chat knows what your last order without a plan did in the project.
 
 **Fixed**
 - `/loop` started in a new chat goes on, and says so when it ends.

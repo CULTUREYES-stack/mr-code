@@ -1308,7 +1308,7 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 					err = m.saveSession(m.messages)
 				}
 				if err == nil {
-					err = writeState(m.sessionPath+".draft.md", []byte(draft), false)
+					err = m.keepDraft(draft)
 				}
 				if err == nil {
 					return m, m.judgePlanFile(draft)
@@ -1654,7 +1654,7 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 		return m, nil
 	}
 	// Closing it as it is also answers a change that was waiting for a yes.
-	if err := os.Remove(m.sessionPath + ".draft.md"); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(m.draftPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		m.addBlock("notice", "Plan", err.Error())
 	}
 	m.draftReady, m.specReview, m.specCard = false, false, nil

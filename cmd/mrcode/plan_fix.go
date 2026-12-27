@@ -299,6 +299,9 @@ func (m *model) carryProof(old, plan spec.Spec, fallen map[string]string) {
 		if err := m.recordExecution(run); err != nil {
 			logEvent("plan", "proof not carried", err)
 		}
+		if seen, err := os.ReadFile(m.withoutWorkPath(old.ID, task.ID)); err == nil {
+			_ = writeState(m.withoutWorkPath(plan.ID, task.ID), seen, false)
+		}
 	}
 	if notes, err := os.ReadFile(filepath.Join(m.stateDir, "jobs", old.ID, "notes")); err == nil {
 		_ = writeState(filepath.Join(m.stateDir, "jobs", plan.ID, "notes"), notes, false)

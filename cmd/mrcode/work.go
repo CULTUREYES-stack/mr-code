@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"time"
@@ -207,7 +208,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if result, waits := m.advisorsFirst(ctx, "plan", body, "- What they say is advice: check it, and you decide.\n- propose_plan sends it again: corrected, or as_read.\n- Advice you leave out goes under \"Not in this plan\", with why."); waits {
 				return result, nil
 			}
-			if err := writeState(m.sessionPath+".draft.md", []byte(body), false); err != nil {
+			if err := m.keepDraft(body); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
 			// The card says it when nobody studied this; an owner who already
@@ -236,6 +237,18 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			return agent.ToolResult{Content: fmt.Sprintf("Plan saved with %s. Its card waits for the owner; the work starts at their yes.\nEnd your reply now with two or three plain sentences: what it does.", tasksWord(tasks)) + hints}, nil
 		},
 	}
+}
+
+// keepDraft saves the plan that waits and, when it revises the open one, names
+// where, so no conversation builds on what it replaces.
+func (m *model) keepDraft(body string) error {
+	path := m.sessionPath + ".draft.md"
+	if _, open, _, ok := m.openPlan(); ok {
+		if err := writeState(m.beginPath("revision"), []byte(open.ID+"\n"+filepath.Base(path)), false); err != nil {
+			return err
+		}
+	}
+	return writeState(path, []byte(body), false)
 }
 
 // showJudged records what the plan's card shows beside it: how large the change

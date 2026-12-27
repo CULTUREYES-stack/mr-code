@@ -540,7 +540,7 @@ func (m *model) setAside() error {
 			return err
 		}
 	}
-	for _, path := range []string{m.beginPath("study.draft.md"), m.beginPath("design.draft.md"), m.sessionPath + ".draft.md", m.whyPath(), m.sizePath(), m.planChangePath(), m.waitingDataPath(), m.beginPath("straight"), m.beginPath("redesigned"), m.beginPath("design.kept.md")} {
+	for _, path := range []string{m.beginPath("study.draft.md"), m.beginPath("design.draft.md"), m.draftPath(), m.whyPath(), m.sizePath(), m.planChangePath(), m.waitingDataPath(), m.beginPath("straight"), m.beginPath("redesigned"), m.beginPath("design.kept.md")} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -561,7 +561,7 @@ func (m *model) cancelStart() (string, string) {
 	if card, waiting := m.waitingBegin(); waiting {
 		gone = append(gone, strings.ToLower(card.waits()))
 	}
-	if m.planReviewReady() || m.sessionPath != "" && fileReadable(m.sessionPath+".draft.md") {
+	if m.planReviewReady() || fileReadable(m.draftPath()) {
 		gone = append(gone, "the drafted plan")
 	}
 	if m.planOutdated() {

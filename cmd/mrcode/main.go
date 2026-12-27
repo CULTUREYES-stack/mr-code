@@ -1694,9 +1694,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			card, waiting := m.waitingBegin()
 			_, planWaits := m.waitingPlan()
 			switch {
-			case waiting && card.Kind == "design":
-				m.addBlock("notice", "Waiting for you", "The design changes: its card says what and why. What is built stays.")
-			case !waiting && !planWaits && m.planOutdated():
+			case waiting:
+				m.addBlock("notice", "Waiting for you", "The "+card.Kind+" changes: its card says what and why. What is built stays.")
+			case !planWaits && m.planOutdated():
 				m.addBlock("notice", "Stopped", "The design changed and the plan does not follow it yet · say continue, and the plan is revised")
 			case msg.board.SpecID != "" && !msg.board.Pending:
 				m.addBlock("notice", "One more step before it is finished", "Every check passed, and looking at the whole found something to fix. The plan card says what; approving it keeps all that is built. To leave it as it is, type /close.")

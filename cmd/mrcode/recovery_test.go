@@ -94,7 +94,7 @@ func TestRecoveryControlMustHaveRun(t *testing.T) {
 		if cmd == "git hash-object a.txt" {
 			kept = ""
 		}
-		if msg := m.passesWithoutWork(t.Context(), plan, task, kept, []string{"a.txt"}); msg == "" || m.failedWithoutWork(plan.ID, task, m.project.Workspace(t.Context())) {
+		if msg := m.passesWithoutWork(t.Context(), plan, task, kept, []string{"a.txt"}); msg == "" || m.failedWithoutWork(plan.ID, task) {
 			t.Errorf("no comparison must not prove %s: %q", cmd, msg)
 		}
 	}
@@ -252,7 +252,7 @@ func TestRecoveryJoinedCheckRequiresDeclaredConsumer(t *testing.T) {
 		if err != nil || pass != linked {
 			t.Errorf("linked=%t, got %t: %v %s", linked, pass, err, out)
 		}
-		if linked && m.failedWithoutWork(plan.ID, plan.Tasks[0], m.project.Workspace(ctx)) {
+		if linked && m.failedWithoutWork(plan.ID, plan.Tasks[0]) {
 			t.Error("joint evidence was presented as isolated evidence")
 		}
 	}

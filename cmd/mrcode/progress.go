@@ -94,7 +94,7 @@ func (m *model) progressWords(plan spec.Spec, board taskBoard, quote bool) strin
 		out.WriteString(" Each finished task passed its own check; the whole is not proven together yet.")
 	}
 	if board.Open != "" {
-		out.WriteString(" Still open: " + strings.TrimRight(board.Open, ". ") + ".")
+		out.WriteString(" Still open: " + strings.TrimRight(m.openGap(board.Open), ". ") + ".")
 	}
 	if len(open) > 0 {
 		out.WriteString(" Still to do: " + strings.Join(open, ", ") + ".")
