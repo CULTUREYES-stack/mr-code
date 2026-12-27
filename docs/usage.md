@@ -178,7 +178,7 @@ Mr. Code searches the web through your model provider when it is OpenRouter, Ope
 ### Reading the screen, and how he finds code
 
 - Verbose: `/activity full` (or `/settings` → Tool detail → full) shows every step with its output; `/activity normal` goes back. It changes only what you see: the model, the plan and the summary stay the same.
-- The model's thinking is open while it thinks: its newest lines, as many as your window has room for. When it is done, its last lines stay, and a click or Ctrl+O shows all of it. `/settings thinking_lines 0` folds it into one line. The phone shows it the same way. Models that keep their thinking to themselves show none.
+- The model's thinking is open while it thinks: its newest lines, as many as your window has room for. When it is done, its last lines stay, and a click or Ctrl+O shows all of it. A command and a change to a file look the same: the name of the step, a few of its lines, and in a change what went out in red and what came in in green. Reads and searches stay in one line. `/settings thinking_lines 0` folds them all into one line each. The phone shows it the same way. Models that keep their thinking to themselves show none.
 - An open card (a task list, /status, a side chat) scrolls with Page Up and Page Down, with the mouse wheel over it, and with ↑ and ↓ when nothing is typed: some terminals, such as macOS Terminal, keep Page Up and Page Down for themselves.
 - Drag over the chat to copy it. The selection goes on while you scroll: turn the wheel during the drag, or hold the pointer past the top or bottom of the chat.
 - In the message box, select with a drag, a double click (a word), a triple click (the whole message), or Ctrl+A at the start of a line (the whole message). Backspace deletes it, typing or pasting replaces it, Ctrl+X cuts it.
@@ -769,7 +769,7 @@ Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`,
 | `diff_kb` | 256 | most of the project diff shown at once |
 | `log_mb` | 4 | size of mrcode.log before it rolls over |
 | `paste_fold_lines` | 8; 0 = never fold | a paste that takes this many lines in the box shows as one row (/open shows it); the model always gets it whole |
-| `thinking_lines` | 3; 0 = fold it all into one line | lines of the model's thinking that stay on screen when it is done; while it thinks you see as much as your window has room for |
+| `thinking_lines` | 3; 0 = fold it all into one line | lines of the model's thinking, and of each command and change, that stay on screen when it is done; while it goes on you see as much as your window has room for |
 | `image_kb` | 2048; 0 = send every image as it is | largest image sent; a bigger one is made smaller first |
 | `spend_notice` | 10; 0 = never tell me | dollars: each time a chat passes another such amount Mr. Code tells you, and the work goes on |
 | `spend_limit_chat` | 0 (no limit) | dollars one chat may spend on models (every call: main model, Coder, advisor, naming, summaries) before the work pauses and asks |

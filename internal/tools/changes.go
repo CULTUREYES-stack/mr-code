@@ -34,6 +34,9 @@ type fileChange struct {
 	UndoneAt      time.Time `json:",omitzero"`
 }
 
+// ChangeCut ends a change too long to show whole.
+const ChangeCut = "(The change is longer than this view shows.)"
+
 func previewChange(ctx context.Context, before, after fileVersion) string {
 	dir, err := os.MkdirTemp("", "mrcode-preview-*")
 	if err != nil {
@@ -60,7 +63,7 @@ func previewChange(ctx context.Context, before, after fileVersion) string {
 	// git's header names the two temporary copies, which tell nothing.
 	if _, lines, ok := strings.Cut(output.String(), "\n@@ "); ok {
 		if output.truncated {
-			lines += "\n(The change is longer than this view shows.)"
+			lines += "\n" + ChangeCut
 		}
 		return "@@ " + lines
 	}
@@ -310,7 +313,8 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 			detail += "\n" + UncoveredEdit
 		}
 	}
-	if diff := previewChange(ctx, before, after); diff != "" {
+	diff := previewChange(ctx, before, after)
+	if diff != "" {
 		detail += "\n" + diff
 	}
 	ok, err := p.ApproveCommand(ctx, "Edit file", p.secrets.hide(detail))
@@ -369,7 +373,10 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 			return agent.ToolResult{Content: detail + "\n" + undoLost(lost), IsError: true}, nil
 		}
 	}
-	return agent.ToolResult{Content: detail + p.editErrors(ctx, args.Path)}, nil
+	if !strings.HasPrefix(diff, "@@ ") {
+		diff = "" // git's words about a file it cannot show, not its lines
+	}
+	return agent.ToolResult{Content: detail + p.editErrors(ctx, args.Path), Change: p.secrets.hide(diff)}, nil
 }
 
 // diffStats counts the lines a change adds and removes.

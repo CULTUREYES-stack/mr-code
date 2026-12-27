@@ -735,7 +735,7 @@ func (m *model) restoreTranscript() {
 		case "tool":
 			if i, ok := calls[msg.ToolCallID]; ok {
 				m.blocks[i].toolState = "Saved result"
-				m.blocks[i].body = displayToolResult(body)
+				m.blocks[i].body = withChange(displayToolResult(body), msg.Change)
 				if strings.HasPrefix(body, "Tool error:") {
 					m.blocks[i].toolState = "Failed"
 				}

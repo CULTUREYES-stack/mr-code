@@ -53,6 +53,7 @@ func TestDiscoveryGroupsKeepCommandsAndFailuresVisible(t *testing.T) {
 
 func TestCompletedCommandsFoldIntoOneReadableActivity(t *testing.T) {
 	m := testModel()
+	m.activityMode = "compact"
 	for _, step := range []struct{ id, command, output string }{
 		{"1", "go test ./internal/agent", "ok"},
 		{"2", "go vet ./...", "clean"},
@@ -360,8 +361,26 @@ func TestARunningCommandIsAnOpenBubble(t *testing.T) {
 		t.Errorf("the raw command is in the way:\n%s", view)
 	}
 	m.handleEvent(uiEvent{kind: "result", call: run, text: "one\ntwo\nthree\n(exit 0)"})
-	if view = ansi.Strip(m.transcript); strings.Contains(view, "│  two") {
-		t.Errorf("it did not fold when it ended:\n%s", view)
+	view = ansi.Strip(m.transcript)
+	for _, want := range []string{"▸ $ Build it all", "│  two", "│  three"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("no %q when it ended:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "exit 0") || strings.Contains(view, "make all") {
+		t.Errorf("it shows more than its few lines:\n%s", view)
+	}
+	change := provider.ToolCall{ID: "3", Name: "edit_file", Arguments: []byte(`{"path":"a.go"}`)}
+	m.handleEvent(uiEvent{kind: "tool", call: change})
+	m.handleEvent(uiEvent{kind: "result", call: change, text: "Edited a.go\n@@ -3 +3 @@\n same\n-old\n+new"})
+	if view = ansi.Strip(m.transcript); !strings.Contains(view, "+1 −1") || !strings.Contains(view, "│  -old") || !strings.Contains(view, "│  +new") || strings.Contains(view, "same") || strings.Contains(view, "@@") {
+		t.Errorf("a change does not show what went out and what came in:\n%s", view)
+	}
+	defer func(was int) { thinkingLines = was }(thinkingLines)
+	thinkingLines = 0
+	m.refreshTranscript()
+	if view = ansi.Strip(m.transcript); strings.Contains(view, "│  -old") {
+		t.Errorf("folded by the owner, it still shows its lines:\n%s", view)
 	}
 }
 

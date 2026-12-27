@@ -747,7 +747,7 @@
     var running = toolRowClass(block) === 'running';
     var thinks = block.tool === 'thinking';
     var key = 'think:' + at;
-    var box = makeEl('div', 'think' + (running ? ' think--running' : '') + (thinks ? '' : ' think--step'));
+    var box = makeEl('div', 'think' + (running ? ' think--running' : '') + (thinks ? '' : ' think--step think--' + toolRowClass(block)));
     var head = makeEl('div', 'think__head');
     head.setAttribute('role', 'button');
     head.setAttribute('tabindex', '0');
@@ -761,7 +761,8 @@
       var open = !!state.openTools[key];
       box.classList.toggle('think--open', open);
       // Its few last lines have no room for empty ones.
-      words.textContent = running || open ? said : said.replace(/\n\s*\n/g, '\n');
+      if (thinks) words.textContent = running || open ? said : said.replace(/\n\s*\n/g, '\n');
+      else stepWords(words, open ? [block.detail, said].filter(Boolean).join('\n') : running ? said : block.fold);
       head.setAttribute('aria-expanded', open ? 'true' : 'false');
     }
     function flip() { state.openTools[key] = !state.openTools[key]; apply(); }
@@ -773,6 +774,16 @@
     box.appendChild(head);
     box.appendChild(body);
     return box;
+  }
+
+  // stepWords shows a step's lines: in a change, what went out and what came in.
+  function stepWords(el, text) {
+    el.textContent = '';
+    var change = /^[+-]/.test(text) || text.indexOf('\n@@ ') >= 0;
+    text.split('\n').forEach(function (line) {
+      var cls = !change || /^(\+\+\+|---)/.test(line) ? '' : line[0] === '+' ? 'line--in' : line[0] === '-' ? 'line--out' : '';
+      el.appendChild(makeEl('div', cls, line || ' '));
+    });
   }
 
   function toolLineEl(block) {
@@ -910,7 +921,7 @@
           a.setAttribute('aria-live', 'polite');
         }
         frag.appendChild(a);
-      } else if (b.tool === 'thinking' || b.kind === 'tool' && !b.group && toolRowClass(b) === 'running' && String(b.body || '').trim()) {
+      } else if (b.tool === 'thinking' || b.kind === 'tool' && !b.group && (b.fold || toolRowClass(b) === 'running' && String(b.body || '').trim())) {
         frag.appendChild(thinkingEl(b, i));
       } else if (b.kind === 'tool' && b.group && b.groupSize > 0) {
         var size = Math.min(b.groupSize, blocks.length - i);

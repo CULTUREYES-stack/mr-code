@@ -39,7 +39,9 @@ type Message struct {
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	Execution  *Execution `json:"execution,omitempty"`
-	Replay     *Replay    `json:"replay,omitempty"`
+	// Change is the lines a step changed, for the screen; never sent.
+	Change string  `json:"change,omitempty"`
+	Replay *Replay `json:"replay,omitempty"`
 	// Note marks Mr. Code's own message to the model (the proof board, the
 	// current task, a correction), sent as a user turn. It is not the owner's.
 	Note bool `json:"note,omitempty"`

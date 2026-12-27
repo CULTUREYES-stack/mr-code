@@ -19,7 +19,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Shorter approval cards that say only what is asked, and always show the whole command.
 - A model gets its own thinking back with every step, so it goes on from where it was instead of thinking it all again. This holds for every provider, in the form each one uses.
 - The screen no longer holds the model up. Every word is taken when it arrives, and only what is new is drawn, also in a very long chat or a very long answer.
-- Every step has a name: a command in the words of the model that runs it, or by its program. While it runs its newest lines are open, as the thinking is; when it ends it folds to one line. The whole command is one click away, and always on the approval card.
+- Every step has a name: a command in the words of the model that runs it, or by its program. While it runs its newest lines are open, as the thinking is; when it ends a few stay, and a change shows in red and green what went out and came in. The whole command is one click away, and always on the approval card.
 - Commands run at nearly their own speed: showing the output no longer holds them, and only files that changed are read again around each one. Undo stays.
 - An edit no longer waits to hear who else uses the file: it comes with a later step.
 - The first undo record of a large project is made much faster.

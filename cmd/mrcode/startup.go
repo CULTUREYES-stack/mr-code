@@ -485,7 +485,7 @@ func run(args []string) error {
 		if c.Name != "run_command" {
 			m.runHook("after", strings.ReplaceAll(c.Name, "_", " "), string(c.Arguments), text)
 		}
-		m.streamQueue <- streamMsg{kind: "result", text: text, call: c, failed: e != nil || r.IsError}
+		m.streamQueue <- streamMsg{kind: "result", text: withChange(text, r.Change), call: c, failed: e != nil || r.IsError}
 		if (c.Name == "edit_file" || c.Name == "write_file") && e == nil && !r.IsError {
 			m.tipNow("edit")
 		}

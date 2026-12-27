@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -179,6 +180,14 @@ func plainArguments(arguments []byte) string {
 	return strings.Join(lines, "\n")
 }
 
+// withChange puts the lines a step changed under its result, on screen only.
+func withChange(text, change string) string {
+	if change == "" {
+		return text
+	}
+	return text + "\n" + change
+}
+
 // stepPreview is what a finished step came to, in a few words beside its name.
 func stepPreview(b transcriptBlock) string {
 	body := strings.TrimSpace(b.body)
@@ -195,6 +204,10 @@ func stepPreview(b transcriptBlock) string {
 				case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
 					removed++
 				}
+			}
+			if _, counted, ok := strings.Cut(body, "[+"); ok && strings.HasSuffix(body, tools.ChangeCut) {
+				counted, _, _ = strings.Cut(counted, "]")
+				return "+" + strings.Replace(counted, "-", "−", 1) // not all of it is here
 			}
 			return fmt.Sprintf("+%d −%d", added, removed)
 		}

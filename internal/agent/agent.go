@@ -166,6 +166,9 @@ type ToolResult struct {
 	Content   string
 	IsError   bool
 	Execution *provider.Execution
+	// Change is the lines a step changed in a file, for the owner's screen
+	// only: the model never gets them.
+	Change string
 	// Images are pictures the step brought back, as files. The model sees
 	// them right after the results of its round.
 	Images []string
@@ -896,6 +899,7 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 		}
 		messages[resultsStart+i].Content = a.capResult(content)
 		fmt.Fprintf(&outcomes, "%s: %s\n", call.Name, strings.TrimSpace(strings.ToValidUTF8(content[:min(len(content), 360)], "")))
+		messages[resultsStart+i].Change = tr.Change
 		messages[resultsStart+i].Execution, messages[resultsStart+i].Owner, messages[resultsStart+i].About = tr.Execution, tr.Owner, a.ofPlan(tr.About...)
 		*pictures = append(*pictures, tr.Images...)
 		ended = ended || tr.EndTurn

@@ -380,3 +380,22 @@ func TestNothingIsLeftOutUnsaid(t *testing.T) {
 		t.Errorf("a folder was passed over unsaid: %q", got)
 	}
 }
+
+// The lines a change took out and put in go to the screen, not to the model.
+func TestAChangeShowsItsLinesToTheOwnerOnly(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("one\nold\nthree\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := &Project{Root: root, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
+	result, err := p.edit(context.Background(), json.RawMessage(`{"path":"a.txt","old":"old","new":"new"}`))
+	if err != nil || result.IsError {
+		t.Fatalf("%v %+v", err, result)
+	}
+	if !strings.HasPrefix(result.Change, "@@ ") || !strings.Contains(result.Change, "\n-old\n+new\n") {
+		t.Errorf("the owner's lines: %q", result.Change)
+	}
+	if strings.Contains(result.Content, "@@") || strings.Contains(result.Content, "-old") {
+		t.Errorf("the model got them too: %q", result.Content)
+	}
+}

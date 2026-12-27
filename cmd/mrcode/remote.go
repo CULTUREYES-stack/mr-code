@@ -633,9 +633,12 @@ func (m *model) remoteBlocksPayload() remoteBlocks {
 			Clock:     messageClock(b) + doneClock(b),
 			Detail:    remoteCapBody(strings.TrimSpace(ansi.Strip(b.actor + "\n" + b.detail))),
 		}
-		if m.bubble(b) {
+		if m.bubble(b) && b.toolName == "thinking" {
 			block.Tool = b.toolName
 			block.Clock = b.elapsed()
+		} else if m.bubble(b) && b.toolState != "Running" && !whole {
+			lines, _ := briefRows(b, remoteBriefWidth)
+			block.Fold = remoteCapBody(ansi.Strip(strings.Join(lines, "\n")))
 		}
 		if whole {
 			block.Tool = b.toolName
@@ -664,6 +667,10 @@ func (m *model) remoteBlocksPayload() remoteBlocks {
 	}
 	return remoteBlocks{Type: "blocks", Blocks: blocks}
 }
+
+// remoteBriefWidth is how much of one long line the phone gets of the few a
+// step keeps on screen; it wraps them itself.
+const remoteBriefWidth = 200
 
 // remoteMaxLine keeps a chat under what the link takes in one line (8 MB).
 const remoteMaxLine = 6 << 20

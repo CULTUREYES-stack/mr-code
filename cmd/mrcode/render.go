@@ -782,7 +782,7 @@ func (m *model) chatEnd() int {
 	if m.streamBlock > 0 {
 		end = min(end, m.streamBlock-1)
 	}
-	for end > 0 && m.blocks[end].kind == "tool" && m.blocks[end-1].kind == "tool" {
+	for end > 0 && m.blocks[end].kind == "tool" && m.blocks[end-1].kind == "tool" && !m.bubble(m.blocks[end]) {
 		end--
 	}
 	return end
@@ -816,6 +816,10 @@ func (m *model) drawChat() {
 				i = end - 1
 				continue
 			}
+			if len(rows) > 0 && i > 0 && b.kind == "tool" && !m.bubble(b) && m.bubble(m.blocks[i-1]) {
+				rows = append(rows, "") // a line of its own after a bubble
+				row++
+			}
 			if groupEnd > i {
 				id := ^i
 				m.toolRows[row] = id
@@ -839,11 +843,11 @@ func (m *model) drawChat() {
 		if m.ownStep(b) {
 			continue
 		}
-		if m.bubble(b) {
-			if len(rows) > 0 {
-				rows = append(rows, "")
-				row++
-			}
+		if m.bubble(b) && len(rows) > 0 {
+			rows = append(rows, "")
+			row++
+		}
+		if m.bubble(b) && b.toolName == "thinking" {
 			m.toolRows[row] = i
 			lines := m.thinkingRows(b, w)
 			if m.activityFocus != nil && *m.activityFocus == i {
@@ -898,6 +902,11 @@ func (m *model) drawChat() {
 					meta += done
 				}
 			}
+			var brief []string
+			more := false
+			if m.bubble(b) && !open && !live {
+				brief, more = briefRows(b, max(1, w-8))
+			}
 			line := "  " + stateStyle.Render(symbol+" ") + accentStyle.Render(arrow+" ") + toolStyle.Render(b.title)
 			if meta != "" {
 				line += "  " + stateStyle.Render(meta)
@@ -905,13 +914,15 @@ func (m *model) drawChat() {
 			// What a step that steers the work answers is for the model: it opens, and is not previewed.
 			if !open && !live && b.body != "" && !workTools[b.toolName] && (m.activityMode != "compact" || b.toolState == "Running") {
 				preview := stepPreview(b)
+				if len(brief) > 0 && !strings.HasPrefix(preview, "+") {
+					preview = "" // its lines are below
+				}
 				if preview != "" {
 					line += "   " + dimStyle.Render(ansi.Truncate(preview, 60, "…"))
 				}
 				// Show a fold hint when there is more output than the preview line,
 				// so the owner knows Ctrl+O or a click will open it.
-				totalLines := strings.Count(b.body, "\n") + 1
-				if totalLines > 1 {
+				if more || len(brief) == 0 && strings.Contains(b.body, "\n") {
 					line += "  " + dimStyle.Render("▸ more output")
 				}
 			}
@@ -920,6 +931,10 @@ func (m *model) drawChat() {
 			}
 			rows = append(rows, ansi.Truncate(line, w, "…"))
 			row++
+			for _, bl := range brief {
+				rows = append(rows, accentStyle.Render("    │  ")+bl)
+				row++
+			}
 			if live || open && (b.body != "" || b.detail != "" || b.actor != "") {
 				body := b.body
 				if strings.Contains(body, "\n@@ ") || strings.HasPrefix(strings.TrimSpace(body), "diff --git") {
@@ -928,7 +943,7 @@ func (m *model) drawChat() {
 				// Of live output the newest lines stay on screen. Open a finished
 				// result to read all the output retained by the tool.
 				lines, earlier := lastRows(strings.TrimRight(body, "\n"), max(1, w-8), m.liveRows(), true, b.toolState != "Running")
-				gutter := borderStyle.Render("    │  ")
+				gutter := accentStyle.Render("    │  ")
 				if open && (b.detail != "" || b.actor != "") {
 					for _, detail := range strings.Split(wrapANSI(strings.TrimSpace(b.actor+"\n"+b.detail), max(1, w-8)), "\n") {
 						rows = append(rows, gutter+detail)
@@ -940,6 +955,9 @@ func (m *model) drawChat() {
 					row++
 				}
 				for _, bl := range lines {
+					if live {
+						bl = dimStyle.Render(bl)
+					}
 					rows = append(rows, gutter+bl)
 					row++
 				}
@@ -1073,9 +1091,54 @@ func (m *model) drawChat() {
 	}
 }
 
-// bubble says whether b is the model's thinking, shown open.
+// bubble says whether b keeps a few of its lines on screen: the model's
+// thinking, a command, a change to a file.
 func (m *model) bubble(b transcriptBlock) bool {
-	return b.toolName == "thinking" && thinkingLines > 0 && m.activityMode != "compact"
+	switch b.toolName {
+	case "thinking", "run_command", "edit_file", "write_file":
+		return thinkingLines > 0 && m.activityMode != "compact"
+	}
+	return false
+}
+
+// briefRows are the few lines a finished step keeps on screen: the lines a
+// change took away and put in, else the last ones a command wrote.
+func briefRows(b transcriptBlock, w int) ([]string, bool) {
+	body := strings.TrimSpace(b.body)
+	if _, diff, ok := strings.Cut(body, "\n@@ "); ok {
+		_, diff, _ = strings.Cut(diff, "\n") // the rest of its own line
+		var rows []string
+		most := 2 * thinkingLines // the old lines and the new ones
+		for line := range strings.SplitSeq(diff, "\n") {
+			if !strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "-") {
+				continue
+			}
+			if len(rows) == most {
+				return rows, true
+			}
+			style := diffAddStyle
+			if line[0] == '-' {
+				style = diffDelStyle
+			}
+			rows = append(rows, style.Render(ansi.Truncate(strings.ReplaceAll(line, "\t", "    "), w, "…")))
+		}
+		return rows, false
+	}
+	if b.toolName != "run_command" && b.toolState != "Failed" {
+		return nil, false // "Wrote a.go" says what the name says
+	}
+	if first, rest, _ := strings.Cut(body, "\n"); strings.HasPrefix(first, "not sandboxed:") {
+		body = rest
+	}
+	body = strings.TrimSpace(strings.TrimSuffix(body, "(exit 0)"))
+	if body == "" {
+		return nil, false
+	}
+	rows, more := lastRows(body, w, thinkingLines, false, false)
+	for i, row := range rows {
+		rows[i] = dimStyle.Render(row)
+	}
+	return rows, more
 }
 
 // liveRows is how many of the newest lines of what goes on now stay on

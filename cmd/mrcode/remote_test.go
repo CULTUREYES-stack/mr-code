@@ -1573,16 +1573,20 @@ func TestThePhoneFoldsStepsAndShowsWhatEachDid(t *testing.T) {
 	m.blocks = []transcriptBlock{
 		{kind: "user", body: "Fix it.", at: at},
 		{kind: "tool", title: "Read a.go", toolName: "read_file", toolState: "Done", at: at},
-		{kind: "tool", title: "Run go test", toolName: "run_command", toolState: "Done", detail: "$ go test ./...", at: at},
+		{kind: "tool", title: "Search Total(", toolName: "search_files", toolState: "Done", detail: "query: Total(", at: at},
 		{kind: "tool", title: "Coder · task 1", toolName: "delegate_task", toolState: "Done", actor: "Coder · qwen", detail: "Write corrected to a.txt.", at: at},
+		{kind: "tool", title: "Run go test", toolName: "run_command", toolState: "Done", detail: "$ go test ./...", body: "one\ntwo\nthree\nfour\n(exit 0)", at: at},
 		{kind: "assistant", title: "Mr. Code", body: "Done.", at: at},
 	}
 	got := m.remoteBlocksPayload().Blocks
 	if got[1].GroupSize != 3 || !strings.Contains(got[1].Group, "1 read") || strings.Contains(got[1].Group, "Ctrl+O") {
 		t.Fatalf("fold: %q size %d", got[1].Group, got[1].GroupSize)
 	}
-	if got[2].Group != "" || got[2].Detail != "$ go test ./..." || got[3].Detail != "Coder · qwen\nWrite corrected to a.txt." {
+	if got[2].Group != "" || got[2].Detail != "query: Total(" || got[3].Detail != "Coder · qwen\nWrite corrected to a.txt." {
 		t.Fatalf("details: %q %q", got[2].Detail, got[3].Detail)
+	}
+	if got[4].Group != "" || got[4].Detail != "$ go test ./..." || got[4].Fold != "two\nthree\nfour" {
+		t.Fatalf("a command keeps its last lines: %q %q", got[4].Detail, got[4].Fold)
 	}
 }
 
