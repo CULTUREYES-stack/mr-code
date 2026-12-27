@@ -195,7 +195,7 @@ Run `mrcode --version` to verify the installed binary. On startup, Mr. Code chec
 
 ## Phone remote (Nod)
 
-Your Mr. Code session on your phone. The computer stays on with Mr. Code open; the phone is just a window onto the session running there.
+Connect your phone to Mr. Code and go on with your session from there. The computer stays on with Mr. Code open; the phone is just a window onto the session running there.
 
 ### Turn it on
 
