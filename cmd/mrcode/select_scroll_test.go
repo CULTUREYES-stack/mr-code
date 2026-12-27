@@ -253,3 +253,84 @@ func TestALongMessageScrollsUnderTheDrag(t *testing.T) {
 		t.Fatalf("left %q", got)
 	}
 }
+
+// The arrows move through a message of several lines; past its first line they
+// bring older messages, and coming back what was typed is still there.
+func TestTheArrowsNeverLoseWhatIsTyped(t *testing.T) {
+	fresh := testModel()
+	m := &fresh
+	m.width, m.height = 60, 30
+	m.historyFrom, m.history = m.stateDir, []string{"older"}
+	m.input.Focus()
+	m.input.SetValue("one\ntwo\nthree")
+	m.View()
+	press := func(k tea.KeyType) { m.Update(tea.KeyMsg{Type: k}) }
+	press(tea.KeyDown)
+	if got := m.input.Value(); got != "one\ntwo\nthree" {
+		t.Fatalf("down left %q", got)
+	}
+	press(tea.KeyUp)
+	press(tea.KeyUp)
+	if m.input.Line() != 0 || m.input.Value() != "one\ntwo\nthree" {
+		t.Fatalf("up: line %d of %q", m.input.Line(), m.input.Value())
+	}
+	press(tea.KeyUp)
+	if got := m.input.Value(); got != "older" {
+		t.Fatalf("past the first line: %q", got)
+	}
+	press(tea.KeyDown)
+	if got := m.input.Value(); got != "one\ntwo\nthree" {
+		t.Fatalf("what was typed did not come back: %q", got)
+	}
+}
+
+// The wheel over a long message scrolls it, and typing goes on where it was.
+func TestTheWheelScrollsALongMessage(t *testing.T) {
+	fresh := testModel()
+	m := &fresh
+	m.width, m.height = 60, 30
+	var lines []string
+	for i := range 30 {
+		lines = append(lines, fmt.Sprintf("line %02d", i))
+	}
+	text := strings.Join(lines, "\n")
+	m.input.SetValue(text)
+	m.View()
+	m.setInputCursor(len(text))
+	x, y := screenRow(t, m, "line 28")
+	for range 12 {
+		m.Update(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionPress, Button: tea.MouseButtonWheelUp})
+	}
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "line 00") || strings.Contains(view, "line 28") {
+		t.Fatalf("the message did not scroll:\n%s", view)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("!")})
+	if got := m.input.Value(); got != text+"!" {
+		t.Fatalf("typed in the wrong place: %q", got)
+	}
+}
+
+// A drag over the whole message, from its frame and with a card open above it,
+// selects the message, and one key deletes it.
+func TestTheWholeBoxIsDeletedWithACardOpen(t *testing.T) {
+	for _, card := range []bool{false, true} {
+		fresh := testModel()
+		m := &fresh
+		m.width, m.height = 60, 40
+		m.clipboardWrite = func(string) error { return nil }
+		m.input.SetValue("first\nsecond\nthird")
+		if card {
+			m.openInfo(0)
+		}
+		m.View()
+		_, top := screenRow(t, m, "first")
+		_, end := screenRow(t, m, "third")
+		mouse(m, tea.MouseActionPress, 0, top-1)
+		mouse(m, tea.MouseActionMotion, 50, end)
+		mouse(m, tea.MouseActionRelease, 50, end)
+		m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+		if got := m.input.Value(); got != "" {
+			t.Errorf("card open %v: left %q", card, got)
+		}
+	}
+}

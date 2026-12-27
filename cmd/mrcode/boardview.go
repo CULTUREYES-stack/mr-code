@@ -27,7 +27,7 @@ func (m *model) boardView(b taskBoard, width int) []string {
 	case b.Proven > 0 && !b.Pending:
 		status = successStyle.Render(b.Count())
 	case b.Built > 0:
-		status = warningStyle.Render(b.Count())
+		status = accentStyle.Render(b.Count())
 	default:
 		status = dimStyle.Render(b.Count())
 	}
@@ -35,12 +35,7 @@ func (m *model) boardView(b taskBoard, width int) []string {
 	if b.Next != "" && b.Pending {
 		title += dimStyle.Render("  · next: " + b.Next)
 	}
-	hint := dimStyle.Render("  Esc stops · Ctrl+O opens a step · /proof shows the commands")
-	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(colFaint).
-		Width(max(12, width-2)).
-		Render(strings.Join(body, "\n"))
+	hint := dimStyle.Render("  /proof shows the commands")
 	// One plain paragraph says where the job stands, above its tasks.
 	var stands []string
 	if words, err := os.ReadFile(m.progressPath(b.SpecID)); err == nil && b.SpecID != "" {
@@ -49,7 +44,7 @@ func (m *model) boardView(b taskBoard, width int) []string {
 		}
 		stands = append(stands, "")
 	}
-	return append(append(stands, title, box, hint), "")
+	return append(append(append(stands, title, ""), body...), "", hint)
 }
 
 // cardRow is one task card. Each state owns its symbol and colour, so the owner
@@ -66,7 +61,8 @@ func (m *model) cardRow(row taskRow, width int) []string {
 	return m.cardDetails(row, width, lines)
 }
 
-// rowMark is each state's symbol and colour, shared by the card and the list.
+// rowMark is each state's symbol and colour, shared by the card and the list:
+// green is done, amber comes back to someone, red was left open.
 func (m *model) rowMark(row taskRow) (string, lipgloss.Style) {
 	var symbol string
 	var style lipgloss.Style
@@ -74,8 +70,10 @@ func (m *model) rowMark(row taskRow) (string, lipgloss.Style) {
 	case "proven":
 		symbol, style = "✓", successStyle
 	case "built":
-		symbol, style = "✓", dimStyle
-	case "aside", "reopened":
+		symbol, style = "✓", successStyle
+	case "aside":
+		symbol, style = "!", errorStyle
+	case "reopened":
 		symbol, style = "!", warningStyle
 	case "open":
 		// The active task moves, so the owner sees the work is alive without
@@ -124,7 +122,11 @@ func (m *model) taskLines(b taskBoard, width, limit int) []string {
 		if row.State == "built" || row.State == "proven" {
 			name = strike(name)
 		}
-		line := "   " + style.Render(symbol) + " " + style.Render(row.ID+". "+name)
+		words := style
+		if row.State == "built" || row.State == "proven" {
+			words = dimStyle
+		}
+		line := "   " + style.Render(symbol) + " " + words.Render(row.ID+". "+name)
 		switch row.State {
 		case "aside":
 			line += dimStyle.Render(" · " + openAfter(row))
@@ -134,7 +136,7 @@ func (m *model) taskLines(b taskBoard, width, limit int) []string {
 			line += dimStyle.Render(" · you judge")
 		}
 		if (row.State == "open" || row.State == "reopened") && row.Tries > 0 {
-			line += dimStyle.Render(" · " + failedTimes(row.Tries))
+			line += warningStyle.Render(" · " + failedTimes(row.Tries))
 		}
 		if served := m.builderNow(); served != "" && m.busy && row.ID == b.NextID {
 			line += dimStyle.Render(" · " + served)
@@ -155,7 +157,7 @@ func (m *model) cardDetails(row taskRow, width int, lines []string) []string {
 			lines = append(lines, dimStyle.Render("    ▸ "+wrapOne(row.Note, width-6)))
 		}
 		if row.Tries > 0 {
-			lines = append(lines, dimStyle.Render("    "+failedTimes(row.Tries)+whyFailed(row, width)))
+			lines = append(lines, warningStyle.Render("    "+failedTimes(row.Tries))+dimStyle.Render(whyFailed(row, width)))
 		}
 		if m.busy && m.pending == nil {
 			lines = append(lines, dimStyle.Render("    status: running"))
@@ -164,9 +166,9 @@ func (m *model) cardDetails(row taskRow, width int, lines []string) []string {
 			lines = append(lines, dimStyle.Render("    "+wrapOne(served, width-6)))
 		}
 	case "aside":
-		lines = append(lines, warningStyle.Render("    ⚠ "+openAfter(row)+whyFailed(row, width)))
+		lines = append(lines, errorStyle.Render("    ! "+openAfter(row))+dimStyle.Render(whyFailed(row, width)))
 	case "judged":
-		lines = append(lines, dimStyle.Render("    ⚪ no command: the owner judges this one"))
+		lines = append(lines, dimStyle.Render("    ? no command: you judge this one"))
 	}
 	// Only the task in hand shows its command. A built task already proved it,
 	// and repeating twelve commands makes the board taller than the work.

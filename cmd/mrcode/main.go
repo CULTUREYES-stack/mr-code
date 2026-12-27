@@ -503,6 +503,8 @@ type model struct {
 	frame           int
 	sel             selection
 	inputSel        inputSelection
+	wheeled         *wheeledInput
+	draft           string // what was typed before the arrows brought an old message
 	dragX, dragY    int
 	dragging        bool
 	working         bool
@@ -1489,7 +1491,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, nil
 		case msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft:
 			if m.boxOpen() {
-				if at, inside := m.inputAt(msg.X, msg.Y); inside {
+				if at, inside := m.inputAt(msg.X, msg.Y); inside && !m.onLatest(msg.X, msg.Y) {
 					m.sel = selection{}
 					m.pressInput(at)
 					return m, nil
@@ -1530,6 +1532,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, nil
 		}
 		up := msg.Button == tea.MouseButtonWheelUp
+		if m.boxOpen() && m.wheelInput(msg.X, msg.Y, up) {
+			return m, nil
+		}
 		if !m.sel.chat {
 			m.sel = selection{}
 		}
@@ -2016,7 +2021,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				return m, nil
 			}
 		}
-		if (msg.Type == tea.KeyUp || msg.Type == tea.KeyDown) && (!m.busy || m.showCommands) && m.connectionStep == 0 && m.modelPickerStage == 0 && m.pending == nil {
+		if (msg.Type == tea.KeyUp || msg.Type == tea.KeyDown) && (!m.busy || m.showCommands) && m.connectionStep == 0 && m.modelPickerStage == 0 && m.pending == nil && (m.showCommands || m.inputEdge(msg.Type == tea.KeyUp)) {
 			if m.showCommands {
 				if msg.Type == tea.KeyUp {
 					m.commandIndex = max(0, m.commandIndex-1)

@@ -450,7 +450,15 @@ func partLines(parts []cardPart, inner int) (lines []string) {
 		}
 		lines = append(lines, "  "+style.Render(part.Head))
 		for _, one := range strings.Split(part.Text, "\n") {
-			for _, line := range wrapText(plainMarks(one), inner) {
+			for i, line := range wrapText(plainMarks(one), inner) {
+				if head, rest, said := strings.Cut(line, ":"); i == 0 && said && part.Warn {
+					switch head {
+					case notKnown: // still undecided
+						line = errorStyle.Render(head+":") + rest
+					case cannotUndo:
+						line = warningStyle.Render(head+":") + rest
+					}
+				}
 				lines = append(lines, "   "+line)
 			}
 		}

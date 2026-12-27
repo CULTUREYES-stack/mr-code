@@ -96,7 +96,7 @@ func (m *model) stateRows() [][2]string {
 	if s.Branch == "" {
 		rows = append(rows, [2]string{"Git", dimStyle.Render("not a git repository")})
 	} else {
-		rows = append(rows, [2]string{"Branch", toolStyle.Render(s.Branch)}, [2]string{"Commit", warningStyle.Render(cmp.Or(s.Commit, "none yet")) + "  " + s.Subject})
+		rows = append(rows, [2]string{"Branch", toolStyle.Render(s.Branch)}, [2]string{"Commit", dimStyle.Render(cmp.Or(s.Commit, "none yet")) + "  " + s.Subject})
 		if !s.When.IsZero() {
 			rows = append(rows, [2]string{"When", s.When.Local().Format("2 January 2006, 15:04")})
 		}
@@ -185,7 +185,10 @@ func cardBodyLines(body string, width int) []string {
 func (m *model) cardView(width int) []string {
 	c := m.infoCard
 	lines := cardBodyLines(c.body, width)
-	room := max(3, m.height/2-4)
+	room := m.cardRoom()
+	if _, _, _, qr := splitQRBody(c.body); qr {
+		room = max(3, m.height/2-4) // a code cut in two cannot be read
+	}
 	c.offset = min(c.offset, max(0, len(lines)-room))
 	end := min(len(lines), c.offset+room)
 	foot := "Esc closes"
@@ -202,10 +205,8 @@ func (m *model) cardView(width int) []string {
 				tabs = append(tabs, dimStyle.Render(name))
 			}
 		}
-		head = strings.Join(tabs, dimStyle.Render("  ·  ")) + "\n"
-		foot = "\n←/→ switch · " + foot
+		head = strings.Join(tabs, dimStyle.Render("  ·  "))
+		foot = "←/→ switch · " + foot
 	}
-	body := append([]string{head}, lines[c.offset:end]...)
-	body = append(body, dimStyle.Render(foot))
-	return strings.Split(screenBox(strings.Join(body, "\n"), width, colAccent), "\n")
+	return strings.Split(m.card(head, lines[c.offset:end], foot, width), "\n")
 }

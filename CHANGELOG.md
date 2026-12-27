@@ -16,6 +16,8 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 
 **Better**
 - Cleaner screens, on the terminal and the phone: the plan, what changed, what you decide and real warnings. His own notes stay with him.
+- Every list and card in the terminal has the same frame, arrow and spacing, and a color means the same everywhere: green is done, amber is careful, red is broken or left open.
+- The message box is one box: ↑ and ↓ move through its lines, the wheel scrolls a long message, and what you selected is deleted at once. The arrows no longer replace or empty what you are typing.
 - Shorter approval cards that say only what is asked, and always show the whole command.
 - A model gets its own thinking back with every step, so it goes on from where it was instead of thinking it all again. This holds for every provider, in the form each one uses.
 - The screen no longer holds the model up. Every word is taken when it arrives, and only what is new is drawn, also in a very long chat or a very long answer.

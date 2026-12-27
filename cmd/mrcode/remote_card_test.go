@@ -677,7 +677,8 @@ func TestRemoteSecretAskCarriesNameOnly(t *testing.T) {
 		t.Fatal("an empty key was accepted")
 	}
 	h.nod.waitSent("already_answered", 1)
-	h.m.remoteApplyAnswer(remoteAnswerMsg{id: id, value: "sk-from-phone"})
+	// The card comes back to the phone, and the key given there counts.
+	h.m.remoteApplyAnswer(remoteAnswerMsg{id: h.nod.waitSent("ask", 2)[1]["id"].(string), value: "sk-from-phone"})
 	select {
 	case got := <-reply:
 		if got != "sk-from-phone" {

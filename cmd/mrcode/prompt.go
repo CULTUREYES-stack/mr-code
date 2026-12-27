@@ -202,7 +202,13 @@ func (m *model) loadHistory() {
 
 func (m *model) promptHistory(up bool) {
 	m.loadHistory()
+	if !up && m.historyPos == 0 {
+		return // nothing newer: what is typed stays
+	}
 	if up && m.historyPos < len(m.history) {
+		if m.historyPos == 0 {
+			m.draft = m.input.Value()
+		}
 		m.historyPos++
 	} else if !up && m.historyPos > 0 {
 		m.historyPos--
@@ -211,7 +217,7 @@ func (m *model) promptHistory(up bool) {
 		m.input.SetValue(m.history[len(m.history)-m.historyPos])
 		m.input.CursorEnd()
 	} else if m.historyPos == 0 {
-		m.input.Reset()
+		m.input.SetValue(m.draft)
 	}
 }
 

@@ -319,6 +319,9 @@ func (m *model) sideView(width int) []string {
 		if line.who == "You" {
 			who = userStyle.Render("You")
 		}
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
 		lines = append(lines, who)
 		text := strings.TrimSpace(line.text)
 		if text == "" {
@@ -331,7 +334,7 @@ func (m *model) sideView(width int) []string {
 	if len(lines) == 0 {
 		lines = []string{dimStyle.Render("Ask anything about the work. It goes on beside this.")}
 	}
-	room := max(3, m.height/2-5)
+	room := m.cardRoom()
 	chat.up = min(chat.up, max(0, len(lines)-room))
 	end := len(lines) - chat.up
 	foot := "Type to go on here · Ctrl+S sends this to the work · Esc closes"
@@ -341,9 +344,7 @@ func (m *model) sideView(width int) []string {
 	if len(lines) > room {
 		foot += " · PgUp/PgDn"
 	}
-	body := append([]string{accentBold.Render("Side chat")}, lines[max(0, end-room):end]...)
-	body = append(body, dimStyle.Render(foot))
-	return strings.Split(screenBox(strings.Join(body, "\n"), width, colAccent), "\n")
+	return strings.Split(m.card(accentBold.Render("Side chat"), lines[max(0, end-room):end], foot, width), "\n")
 }
 
 // scrollCard moves the open card's text by n lines; it reports whether a card

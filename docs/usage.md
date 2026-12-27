@@ -103,6 +103,8 @@ A command that goes on by itself (a server, a watcher, a deploy, a long build) c
 
 `/theme` changes the text and the background of the whole screen. `light` and `dark` are the plain ones; `terminal` keeps the background your terminal already has.
 
+A color means the same on every screen. Green: done. Amber: be careful, or it comes back to you or to him. Red: broken, or left open. Each has its own mark too, so nothing rests on color alone.
+
 The colours come from cultureyes.ae: exact tokens where they read at 4.5:1 on their ground, and tints of the same hue where the exact site colour would fall below that — Mr. Code's readability rule for every theme; Nord keeps its own red, which is softer. The site's exact tokens are background `#FCFBFD`, ink `#0B0C14`, muted `#5F6168`, blue `#1494FA`, mid `#4161FB`, violet `#8531FC` and code text `#EDEEF7`.
 
 | role | dark theme (ground #0B0C14) | ratio | light theme (ground #FCFBFD) | ratio |
@@ -181,7 +183,7 @@ Mr. Code searches the web through your model provider when it is OpenRouter, Ope
 - The model's thinking is open while it thinks: its newest lines, as many as your window has room for. When it is done, its last lines stay, and a click or Ctrl+O shows all of it. A command and a change to a file look the same: the name of the step, a few of its lines, and in a change what went out in red and what came in in green. Reads and searches stay in one line. `/settings thinking_lines 0` folds them all into one line each. The phone shows it the same way. Models that keep their thinking to themselves show none.
 - An open card (a task list, /status, a side chat) scrolls with Page Up and Page Down, with the mouse wheel over it, and with ↑ and ↓ when nothing is typed: some terminals, such as macOS Terminal, keep Page Up and Page Down for themselves.
 - Drag over the chat to copy it. The selection goes on while you scroll: turn the wheel during the drag, or hold the pointer past the top or bottom of the chat.
-- In the message box, select with a drag, a double click (a word), a triple click (the whole message), or Ctrl+A at the start of a line (the whole message). Backspace deletes it, typing or pasting replaces it, Ctrl+X cuts it.
+- In the message box, select with a drag, a double click (a word), a triple click (the whole message), or Ctrl+A at the start of a line (the whole message). Backspace deletes it, typing or pasting replaces it, Ctrl+X cuts it. ↑ and ↓ move through its lines, and from the first or last line to your earlier messages; what you typed comes back. The wheel over a long message scrolls it.
 - Use the mouse wheel or Page Up and Page Down to read earlier output while a response streams. Scroll back to the bottom, press Ctrl+L, Ctrl+End or End (with nothing typed), or click "↓ Latest" at the bottom right of the chat (shown while you are scrolled up) or "follow output" in the footer to follow new output. Ctrl+O unfolds tool output or a long message to or from an advisor, and Esc folds it again without stopping the work. Launch with `--inline` for native terminal scrollback.
 - When a conversation outgrows the model's room, Mr. Code writes a running summary of your requests, decisions and findings; `/compact` writes it now, and words after it say what to keep (`/compact keep the API decisions`). Every message stays saved and searchable, and the blueprint is always sent whole.
 - Use `/context` for the model, workspace, and context summary, `/permissions` to choose what may go ahead without asking, and `/model` to choose a provider and model.

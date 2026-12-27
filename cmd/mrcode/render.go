@@ -66,14 +66,14 @@ func (m *model) View() (frame string) {
 	var connection barItem
 	lowerAPI := strings.ToLower(apiStatus)
 	switch {
-	case strings.Contains(lowerAPI, "fail") || strings.Contains(lowerAPI, "setup") || strings.Contains(lowerAPI, "error"):
+	case strings.Contains(lowerAPI, "fail") || strings.Contains(lowerAPI, "setup") || strings.Contains(lowerAPI, "error") || strings.Contains(lowerAPI, "invalid"):
 		connection = barItem{errorStyle.Render("● " + apiStatus), 0}
 	case strings.Contains(lowerAPI, "connected") && m.modelName == "":
-		connection = barItem{warningStyle.Render("No model · /model"), 0}
+		connection = barItem{warningStyle.Render("●") + dimStyle.Render(" No model · /model"), 0}
 	case strings.Contains(lowerAPI, "connected"):
 		connection = barItem{successStyle.Render("●") + dimStyle.Render(" "+apiStatus), 0}
-	default:
-		connection = barItem{dimStyle.Render(apiStatus), 0}
+	case apiStatus != "":
+		connection = barItem{warningStyle.Render("●") + dimStyle.Render(" "+apiStatus), 0}
 	}
 	var headRight []barItem
 	switch {
@@ -102,7 +102,7 @@ func (m *model) View() (frame string) {
 	case m.planReviewOpen():
 		headRight = append(headRight, barItem{warningStyle.Render("● Waiting for you"), 0})
 	case m.turnStopped:
-		headRight = append(headRight, barItem{warningStyle.Render("Stopped · see chat"), 0})
+		headRight = append(headRight, barItem{warningStyle.Render("● Stopped · see chat"), 0})
 	}
 	if m.working {
 		// The work is the most important thing on the screen while it runs.
@@ -166,7 +166,7 @@ func (m *model) View() (frame string) {
 		if shown != activeModel {
 			name = "backup: " + shortModel(shown)
 		}
-		model = []barItem{{ansi.Truncate(name, min(40, max(8, width/3)), "…"), 0}}
+		model = []barItem{{dimStyle.Render(ansi.Truncate(name, min(40, max(8, width/3)), "…")), 0}}
 	}
 	if limit := m.contextLimits[activeModel]; limit > 0 && m.lastPromptTokens > 0 && footerShows("context") {
 		pct := int(float64(m.lastPromptTokens) / float64(limit) * 100)
@@ -290,6 +290,36 @@ func (m *model) onLatest(x, y int) bool {
 	}
 	at = ansi.StringWidth(row[:at])
 	return x >= at && x < at+ansi.StringWidth(latestButton)
+}
+
+// airy says a card has room for an empty row under its title and above its
+// keys.
+func (m *model) airy() bool { return m.height >= 24 }
+
+// cardRoom is how many rows of its own a list or a card may show.
+func (m *model) cardRoom() int {
+	if m.airy() {
+		return max(3, m.height/2-6)
+	}
+	return max(3, m.height/2-4)
+}
+
+// card is the one frame of every list and card: its title, its rows, and the
+// keys that work in it.
+func (m *model) card(head string, rows []string, keys string, width int) string {
+	lines := append([]string{head}, rows...)
+	if m.airy() {
+		lines = append(append([]string{head, ""}, rows...), "")
+	}
+	return screenBox(strings.Join(append(lines, dimStyle.Render(keys)), "\n"), width, colAccent)
+}
+
+// rowCursor marks the chosen row of every list.
+func rowCursor(chosen bool) string {
+	if chosen {
+		return accentStyle.Render("❯ ")
+	}
+	return "  "
 }
 
 func screenBox(content string, width int, color lipgloss.Color) string {
@@ -449,7 +479,7 @@ func (m *model) panel() string {
 	var body string
 	switch {
 	case m.connectionStep > 0:
-		body = accentStyle.Render(m.connectLabel()) + "\n" + m.connectionInput.View() + "\n" + dimStyle.Render("Enter continues · Esc cancels")
+		body = accentBold.Render(m.connectLabel()) + "\n" + m.connectionInput.View() + "\n" + dimStyle.Render("Enter continues · Esc cancels")
 		if m.connectionStep == 3 && m.connectionDraft.BaseURL == openRouterURL {
 			body += "\n" + dimStyle.Render("Ctrl+B: where to create an OpenRouter key")
 		}
@@ -461,16 +491,16 @@ func (m *model) panel() string {
 		if len(m.fileMatches) > 0 {
 			label = "Files"
 		}
-		items := []string{m.input.View(), dimStyle.Render("  " + label)}
+		items := []string{m.input.View(), "  " + accentBold.Render(label)}
 		if len(m.fileMatches) > 0 {
 			maxItems := min(max(1, (m.height-m.headerRows()-lipgloss.Height(m.input.View())-len(above)-6)/2), len(m.fileMatches))
 			start := max(0, m.commandIndex-maxItems+1)
 			for i := start; i < min(len(m.fileMatches), start+maxItems); i++ {
-				cursor := "  "
+				name := m.fileMatches[i]
 				if i == m.commandIndex {
-					cursor = accentStyle.Render("› ")
+					name = accentBold.Render(name)
 				}
-				items = append(items, ansi.Truncate(cursor+m.fileMatches[i], inner, "…"))
+				items = append(items, ansi.Truncate(rowCursor(i == m.commandIndex)+name, inner, "…"))
 			}
 		} else {
 			maxItems := min(max(1, (m.height-m.headerRows()-lipgloss.Height(m.input.View())-len(above)-6)/2), len(m.commandMatches))
@@ -480,11 +510,11 @@ func (m *model) panel() string {
 			}
 			for i := start; i < min(len(m.commandMatches), start+maxItems); i++ {
 				c := m.commandMatches[i]
-				cursor := "  "
+				name := "/" + c.Name
 				if i == m.commandIndex {
-					cursor = accentStyle.Render("› ")
+					name = accentBold.Render(name)
 				}
-				items = append(items, ansi.Truncate(cursor+"/"+c.Name+"  "+dimStyle.Render(c.Description), inner, "…"))
+				items = append(items, ansi.Truncate(rowCursor(i == m.commandIndex)+name+"  "+dimStyle.Render(c.Description), inner, "…"))
 			}
 		}
 		body = strings.Join(items, "\n")
@@ -492,7 +522,7 @@ func (m *model) panel() string {
 		body = m.input.View()
 	}
 	composerBorder := colFaint
-	if m.input.Value() != "" {
+	if m.input.Value() != "" || m.connectionStep > 0 {
 		composerBorder = colAccent
 	}
 	box := lipgloss.NewStyle().

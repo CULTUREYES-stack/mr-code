@@ -43,7 +43,7 @@ func (m *model) approvalView(width int) string {
 		m.approvalOffset = min(m.approvalOffset, max(0, len(lines)-page))
 		start := m.approvalOffset
 		end := min(len(lines), start+page)
-		body := strings.Join(lines[start:end], "\n")
+		body := "  " + strings.Join(lines[start:end], "\n  ")
 		if len(lines) > page {
 			// More of the question is below or above: say so, and how to read it.
 			body += "\n\n" + dimStyle.Render(fmt.Sprintf("  lines %d–%d of %d · PgUp/PgDn", start+1, end, len(lines)))
@@ -71,7 +71,7 @@ func (m *model) approvalView(width int) string {
 			keys = strings.Join(rows, "\n") + "\n\n" + m.questionInput.View() + "\n\n" + dimStyle.Render("  ↑↓ choose, or type your own answer · Enter answers · Esc skips")
 		}
 		if m.pending.secret != "" {
-			keys = m.questionInput.View() + "\n\n" + dimStyle.Render(wrapANSI("  Only dots show. The commands that run here use it; the model never sees it. It is kept only in this project's .env, if the app needs it.", max(1, width-8))) + "\n\n" + dimStyle.Render("  Enter gives it · Esc skips")
+			keys = m.questionInput.View() + "\n\n" + dimStyle.Render("  "+strings.ReplaceAll(wrapANSI("Only dots show. The commands that run here use it; the model never sees it. It is kept only in this project's .env, if the app needs it.", max(1, width-8)), "\n", "\n  ")) + "\n\n" + dimStyle.Render("  Enter gives it · Esc skips")
 			return screenBox(assistantStyle.Render("⚿ A key is needed · "+m.pending.secret)+"\n\n"+body+"\n\n"+keys, width, colAccent)
 		}
 		return screenBox(assistantStyle.Render("? Mr. Code asks")+"\n\n"+body+"\n\n"+keys, width, colAccent)

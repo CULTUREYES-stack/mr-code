@@ -125,7 +125,7 @@ func stepTitle(name string, raw json.RawMessage) string {
 	_ = json.Unmarshal(raw, &a)
 	switch name {
 	case "consult_specialist":
-		return "Consult " + firstLineOf(a.Role)
+		return "Consult " + cmp.Or(firstLineOf(a.Role), "a specialist")
 	case "look_at_app":
 		return "◉ Look at the app · " + firstLineOf(a.Address)
 	case "browser", "computer":
@@ -180,6 +180,12 @@ func stepTitle(name string, raw json.RawMessage) string {
 		return "⇄ " + server + " · " + strings.ReplaceAll(tool, "_", " ")
 	}
 	icon, known := stepIcons[name]
+	if name == "code_navigation" && a.Path == "" && a.Query == "" {
+		return icon + " Follow the code"
+	}
+	if name == "run_command" && strings.TrimSpace(a.Command) == "" {
+		return icon + " Run a command"
+	}
 	if !known {
 		icon = "•"
 	}

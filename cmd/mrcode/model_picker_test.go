@@ -228,7 +228,7 @@ func TestACustomProviderOpensItsListOrAsksForTheModel(t *testing.T) {
 	m := connect("/v1")
 	var screen string
 	for _, line := range strings.Split(ansi.Strip(m.View()), "\n") {
-		screen += strings.TrimRight(line, " ") + "\n"
+		screen += strings.TrimRight(line, " │") + "\n"
 	}
 	at := -1
 	for _, want := range []string{"deepseek\n", "x/deepseek-v4", "y/DeepSeek-V4.1", "qwen\n", "Qwen/Qwen4-35B", "262144 context", "qwen/qwen3.8-flash", "others", "zed/solo-1"} {
@@ -266,7 +266,7 @@ func TestTheChosenModelIsAlwaysOnScreen(t *testing.T) {
 	for i, entry := range m.modelCatalog {
 		m.modelPickerIndex = i
 		view := ansi.Strip(m.modelPickerView(76))
-		if !strings.Contains(view, "› "+entry.ID) || strings.Count(view, "\n") > 3+2*max(1, (m.height-12)/2) {
+		if !strings.Contains(view, "❯ "+entry.ID) || strings.Count(view, "\n") > 3+2*max(1, (m.height-12)/2) {
 			t.Fatalf("row %d:\n%s", i, view)
 		}
 	}

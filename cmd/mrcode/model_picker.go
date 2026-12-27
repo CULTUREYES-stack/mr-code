@@ -12,7 +12,6 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -171,7 +170,7 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 		rows = m.pickerRows()
 		count = len(rows)
 	}
-	page := max(1, (m.height-12)/2)
+	page := m.pickerPage()
 	switch key.String() {
 	case "ctrl+b", "ctrl+k":
 		if m.modelPickerStage == 2 && m.pickerAssignment == "" && m.backupFrom == nil && m.baseURL == openRouterURL {
@@ -326,26 +325,32 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
+// pickerPage is how many models, two rows each, the list shows at once.
+func (m *model) pickerPage() int {
+	if m.airy() {
+		return max(1, (m.height-16)/2)
+	}
+	return max(1, (m.height-14)/2)
+}
+
 func (m *model) modelPickerView(width int) string {
-	style := lipgloss.NewStyle().Bold(true).Foreground(accent)
 	var lines []string
-	page := max(1, (m.height-12)/2)
+	page := m.pickerPage()
 	if m.modelPickerStage == 1 {
-		lines = append(lines, style.Render("Choose a provider"))
+		page *= 2 // a provider takes one row
 		start := min(max(0, m.modelPickerIndex-page+1), max(0, len(pickerProviders)-page))
 		for i := start; i < min(len(pickerProviders), start+page); i++ {
 			item := pickerProviders[i]
-			status := " · set up"
+			label, status := item.label, ""
 			if m.client != nil && i == m.activePickerProvider() {
-				status = " · current"
+				status = successStyle.Render("  ✓")
 			}
-			cursor := "  "
 			if i == m.modelPickerIndex {
-				cursor = "› "
+				label = accentBold.Render(label)
 			}
-			lines = append(lines, ansi.Truncate(cursor+item.label+status, width, "…"))
+			lines = append(lines, ansi.Truncate(rowCursor(i == m.modelPickerIndex)+label+status, width, "…"))
 		}
-		return strings.Join(append(lines, "↑↓ choose · Enter opens · Esc closes"), "\n")
+		return m.card(accentBold.Render("Choose a provider"), lines, "↑↓ choose · Enter opens · Esc closes", width+4)
 	}
 	rows := m.pickerRows()
 	heading, back := "Choose a model", "Esc providers"
@@ -364,7 +369,8 @@ func (m *model) modelPickerView(width int) string {
 			heading, back = "Choose a backup model", "Esc backups"
 		}
 	}
-	lines = append(lines, style.Render(fmt.Sprintf("%s · %d of %d", heading, len(rows), len(m.pickerCatalog()))), m.modelSearch.View())
+	head := accentBold.Render(heading) + dimStyle.Render(fmt.Sprintf(" · %d of %d", len(rows), len(m.pickerCatalog())))
+	lines = append(lines, m.modelSearch.View())
 	heads := familyHeads(rows)
 	// A model takes two lines and a family's heading one: as many rows show
 	// as fit above and including the chosen one, then below it.
@@ -390,11 +396,7 @@ func (m *model) modelPickerView(width int) string {
 	for i := start; i < end; i++ {
 		item := rows[i]
 		if heads[i] != "" {
-			lines = append(lines, dimStyle.Render(ansi.Truncate(heads[i], width, "…")))
-		}
-		cursor := "  "
-		if i == m.modelPickerIndex {
-			cursor = "› "
+			lines = append(lines, accentStyle.Render(ansi.Truncate(heads[i], width, "…")))
 		}
 		label := item.Name
 		if label == "" {
@@ -403,17 +405,23 @@ func (m *model) modelPickerView(width int) string {
 		if label == "" {
 			label = item.ID
 		}
-		lines = append(lines, ansi.Truncate(cursor+ansi.Strip(label), width, "…"))
+		if label = ansi.Strip(label); i == m.modelPickerIndex {
+			label = accentBold.Render(label)
+		}
+		if item.ID == m.modelName && m.pickerAssignment == "" {
+			label += successStyle.Render("  ✓")
+		}
+		lines = append(lines, ansi.Truncate(rowCursor(i == m.modelPickerIndex)+label, width, "…"))
 		detail := m.pickerDetail(item)
-		lines = append(lines, ansi.Truncate("  "+detail, width, "…"))
+		lines = append(lines, dimStyle.Render(ansi.Truncate("  "+detail, width, "…")))
 	}
 	if len(rows) == 0 {
-		lines = append(lines, "No matching models.")
+		lines = append(lines, dimStyle.Render("  No matching models."))
 	}
 	if m.pickerAssignment == "" && m.baseURL == openRouterURL && m.apiKey == "" {
-		lines = append(lines, "Ctrl+B get an API key · Ctrl+K enter a key")
+		lines = append(lines, dimStyle.Render("Ctrl+B get an API key · Ctrl+K enter a key"))
 	}
-	return strings.Join(append(lines, "↑↓ / PgUp PgDn · Enter selects · "+back), "\n")
+	return m.card(head, lines, "↑↓ choose · Enter picks · type to search · "+back, width+4)
 }
 
 // pickerDetail is what a row says of its model: the price, the memory, and

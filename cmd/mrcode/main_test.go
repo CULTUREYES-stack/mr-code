@@ -81,7 +81,7 @@ func TestToolAndStreamEventsAreVisibleInViewport(t *testing.T) {
 	m.handleEvent(uiEvent{kind: "tool", call: provider.ToolCall{Name: "read_file", Arguments: []byte(`{"path":"README.md"}`)}})
 	m.handleEvent(uiEvent{kind: "result", call: provider.ToolCall{Name: "read_file"}, text: "read contents"})
 	// The row reads like a line in a terminal, not a function call.
-	if !strings.Contains(m.viewport.View(), "README.md") || !strings.Contains(m.viewport.View(), "read contents") {
+	if !strings.Contains(m.viewport.View(), "README.md") || !strings.Contains(m.viewport.View(), "1 line") {
 		t.Fatalf("tool activity absent: %s", m.viewport.View())
 	}
 }
