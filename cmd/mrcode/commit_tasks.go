@@ -77,25 +77,36 @@ func (m *model) commitTask(ctx context.Context, plan spec.Spec, task spec.Task, 
 	folder, _ := git("rev-parse", "--show-prefix")
 	folder = strings.TrimSpace(folder)
 	mine := allowedNow(plan, task, reopened)
-	var files []string
+	var files, add []string
 	entries := strings.Split(status, "\x00")
 	for i := 0; i < len(entries); i++ {
 		entry := entries[i]
 		if len(entry) < 4 {
 			continue
 		}
+		old := ""
 		if entry[0] == 'R' || entry[0] == 'C' {
-			i++ // the old name follows a renamed file
+			if i++; i < len(entries) && entry[0] == 'R' {
+				old = entries[i] // the old name follows a renamed file
+			}
 		}
 		if path, here := strings.CutPrefix(filepath.ToSlash(entry[3:]), folder); here && mine(path) {
 			files = append(files, path)
+			if entry[:2] != "D " { // git has taken note of that one already
+				add = append(add, path)
+			}
+			if old, here := strings.CutPrefix(filepath.ToSlash(old), folder); here && old != "" {
+				files = append(files, old)
+			}
 		}
 	}
 	if len(files) == 0 {
 		return ""
 	}
-	if out, err := git(append([]string{"add", "--"}, files...)...); err != nil {
-		return "\nNot committed: " + gitSaid(out)
+	if len(add) > 0 {
+		if out, err := git(append([]string{"add", "--"}, add...)...); err != nil {
+			return "\nNot committed: " + gitSaid(out)
+		}
 	}
 	proven, _ := git("write-tree")
 	message := strings.TrimSpace("Task " + task.ID + ": " + task.Name)

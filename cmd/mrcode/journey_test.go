@@ -115,6 +115,12 @@ func TestDroppedReplyIsReplacedNotDuplicated(t *testing.T) {
 	}
 }
 
+// sameFileAs reports the very file, not one put in its place.
+func sameFileAs(before os.FileInfo, path string) bool {
+	now, err := os.Stat(path)
+	return err == nil && os.SameFile(before, now)
+}
+
 // A conversation is saved by appending what is new; an earlier change
 // rewrites it; a file cut short by a crash keeps every complete message.
 func TestConversationSavesByAppending(t *testing.T) {
@@ -130,7 +136,7 @@ func TestConversationSavesByAppending(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(m.sessionPath)
-	if got, err := readSession(data); err != nil || len(got) != 3 || got[2].Content != "three" || int64(len(data)) <= first.Size() {
+	if got, err := readSession(data); err != nil || len(got) != 3 || got[2].Content != "three" || m.sessionDigest.size != int64(len(data)) || !sameFileAs(first, m.sessionPath) {
 		t.Fatalf("append: %v %v", got, err)
 	}
 	msgs[0].Content = "one, edited"

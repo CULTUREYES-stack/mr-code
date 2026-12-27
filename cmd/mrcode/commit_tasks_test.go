@@ -71,6 +71,20 @@ func TestAProvenTaskIsCommittedWithItsOwnFiles(t *testing.T) {
 		t.Fatalf("the owner's change moved: %q", status)
 	}
 
+	// A file the task renamed or took out of git is committed whole.
+	run("mv", "new.txt", "newer.txt")
+	run("rm", "-q", "app.txt")
+	moved := spec.Task{ID: "T2", Name: "Tidy", Touches: []string{"app.txt", "newer.txt"}}
+	if said := m.commitTask(context.Background(), spec.Spec{Tasks: []spec.Task{moved}}, moved, false); !strings.Contains(said, "Committed") {
+		t.Fatalf("a rename and a removal: %q", said)
+	}
+	if files := strings.TrimSpace(run("ls-files")); files != "newer.txt\nnotes.txt" {
+		t.Fatalf("git holds %q", files)
+	}
+	if status := run("status", "--porcelain"); strings.TrimSpace(status) != "M  notes.txt" {
+		t.Fatalf("something was left behind: %q", status)
+	}
+
 	// A project that is a folder of a larger repository commits too.
 	if err := os.Mkdir(filepath.Join(root, "part"), 0o700); err != nil {
 		t.Fatal(err)
@@ -93,6 +107,7 @@ func TestADrivenPlanCommitsEachProvenTask(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
 		t.Skip("needs git and a shell hook")
 	}
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	defer func(on bool) { commitTasks = on }(commitTasks)
 	commitTasks = true
 	for _, name := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {

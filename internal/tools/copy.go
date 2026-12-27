@@ -23,6 +23,7 @@ import (
 // real one: taking a task's work away, or planting a mistake.
 
 // linkedDirs hold what a build reads and never owns: a copy links to them.
+// shortcut: a command in a copy that writes into one writes the project's own.
 var linkedDirs = []string{"node_modules", "bower_components", "vendor", ".pnpm-store", ".yarn", ".venv", "venv", "Pods"}
 
 // Copy puts the project's files in a new temp folder, without its history and
@@ -85,6 +86,10 @@ func (p *Project) Copy(ctx context.Context) (dir string, done func(), err error)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			if target, err := os.Readlink(full); err == nil {
+				// A whole path into the project leads into the copy instead.
+				if inside, err := filepath.Rel(p.Root, target); err == nil && filepath.IsAbs(target) && filepath.IsLocal(inside) {
+					target = filepath.Join(dir, inside)
+				}
 				_ = os.Symlink(target, to)
 			}
 			return nil

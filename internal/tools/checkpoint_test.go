@@ -346,8 +346,8 @@ func TestCheckpointRestoreSafety(t *testing.T) {
 		}
 		// Permissions the owner changed since are the owner's.
 		if chmod(p, "main.py", 0o400) != after {
-			if err := there(p, false); err == nil && readText(t, p, "main.py") != "print(2)\n" {
-				t.Fatal("undo replaced a file the owner had protected")
+			if err := there(p, false); readText(t, p, "main.py") != "print(2)\n" {
+				t.Fatalf("undo replaced a file the owner had protected: %v", err)
 			}
 		}
 	}
@@ -512,6 +512,11 @@ func TestCheckpointFailureReporting(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	if result, err := p.edit(ctx, json.RawMessage(`{"path":"main.py","content":"print(2)\n"}`)); err != nil || result.IsError {
 		t.Fatalf("without git: %+v %v", result, err)
+	}
+	if _, id, err := p.RewindPreview(false); err != nil {
+		t.Fatal(err)
+	} else if _, err := p.Rewind(false, id); err != nil || readText(t, p, "main.py") != "print(1)\n" {
+		t.Fatalf("without git the edit was not undone: %v", err)
 	}
 }
 

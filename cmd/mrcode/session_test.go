@@ -86,7 +86,7 @@ func TestDeleteSavedSessionRequiresASeparateConfirmationAndKeepsProjectBlueprint
 		path: `[{"role":"user","content":"old chat"}]`,
 		filepath.Join(m.stateDir, "session-old.json.draft.md"): "draft plan",
 		filepath.Join(m.stateDir, "session-old.json.plan"):     "locked-project-plan",
-		filepath.Join(m.root, "REQUIREMENTS.md"):               "project blueprint",
+		filepath.Join(m.stateDir, "blueprint.md"):              "project blueprint",
 	} {
 		if err := os.WriteFile(name, []byte(data), 0600); err != nil {
 			t.Fatal(err)
@@ -104,7 +104,7 @@ func TestDeleteSavedSessionRequiresASeparateConfirmationAndKeepsProjectBlueprint
 			t.Errorf("conversation file remains %s: %v", name, err)
 		}
 	}
-	if data, err := os.ReadFile(filepath.Join(m.root, "REQUIREMENTS.md")); err != nil || string(data) != "project blueprint" {
+	if data, err := os.ReadFile(filepath.Join(m.stateDir, "blueprint.md")); err != nil || string(data) != "project blueprint" {
 		t.Fatalf("project blueprint changed: %q, %v", data, err)
 	}
 }

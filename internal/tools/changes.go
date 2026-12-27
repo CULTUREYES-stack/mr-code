@@ -494,6 +494,8 @@ type CopiedFile struct {
 	Data []byte
 	Mode os.FileMode
 	Gone bool
+	// Link says it is a link, and Data where it leads.
+	Link bool
 }
 
 // BringIn writes files from a separate copy into the project as one step,
@@ -503,7 +505,7 @@ func (p *Project) BringIn(ctx context.Context, label string, files map[string]Co
 	maps.DeleteFunc(files, func(rel string, file CopiedFile) bool {
 		path := filepath.Join(p.Root, filepath.FromSlash(rel))
 		data, err := os.ReadFile(path)
-		return err == nil && !file.Gone && bytes.Equal(data, file.Data) && p.modeOf(rel) == file.Mode.Perm()
+		return err == nil && !file.Gone && !file.Link && bytes.Equal(data, file.Data) && p.modeOf(rel) == file.Mode.Perm()
 	})
 	if len(files) == 0 {
 		return nil // the project has them already
@@ -522,6 +524,20 @@ func (p *Project) BringIn(ctx context.Context, label string, files map[string]Co
 			}
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				return err
+			}
+			if file.Link {
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+				if err := os.Symlink(string(file.Data), path); err != nil {
+					return err
+				}
+				continue
+			}
+			if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				if err := os.Remove(path); err != nil {
+					return err
+				}
 			}
 			if err := writeProjectFile(path, file.Data); err != nil {
 				return err
