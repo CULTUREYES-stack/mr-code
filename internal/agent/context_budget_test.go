@@ -155,3 +155,20 @@ func TestNoDeclaredLimitLetsTheModelSay(t *testing.T) {
 		t.Fatal("the room the model showed was not kept for it")
 	}
 }
+
+// A request that never started is logged too.
+func TestARequestThatNeverStartedIsHeard(t *testing.T) {
+	var ends []ReplyEnd
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &Agent{Provider: refusing{errors.New("provider returned HTTP 401: no")}, Model: "m", Tools: &ToolRegistry{}, OnReply: func(r ReplyEnd) { ends = append(ends, r); cancel() }}
+	if _, err := a.RunTurn(ctx, nil, "go"); err == nil || len(ends) != 1 || ends[0].Err == nil {
+		t.Fatalf("%v, heard %+v", err, ends)
+	}
+}
+
+type refusing struct{ err error }
+
+func (r refusing) Stream(context.Context, provider.Request) (provider.Stream, error) {
+	return nil, r.err
+}

@@ -415,8 +415,12 @@ func (m *model) useChatTeam(chat string) string {
 		maps.Copy(keys, m.providerKeys)
 		to := openai.Config{BaseURL: place, Protocol: team.Protocol, Model: team.Model, APIKey: keyFor(keys, m.stateDir, place)}
 		client, err := openai.New(to)
-		if err != nil || to.APIKey == "" && needsKey(place) {
-			logEvent("provider", "chat stays at "+hostOf(m.baseURL)+": no key kept for "+hostOf(place), err)
+		if err != nil {
+			logEvent("provider", "chat stays at "+hostOf(m.baseURL), err)
+			return fmt.Sprintf("This chat worked with %s at %s, which cannot be opened: %s. It goes on with %s and the team set now.", team.Model, hostOf(place), err, cmp.Or(m.modelName, "no model"))
+		}
+		if to.APIKey == "" && needsKey(place) {
+			logEvent("provider", "chat stays at "+hostOf(m.baseURL)+": no key kept for "+hostOf(place), nil)
 			return fmt.Sprintf("This chat worked with %s at %s, and no key is kept for it. It goes on with %s and the team set now. /connect brings its own back.", team.Model, hostOf(place), cmp.Or(m.modelName, "no model"))
 		}
 		logEvent("provider", fmt.Sprintf("chat resumed with main %q at %s", team.Model, hostOf(place)), nil)
@@ -431,7 +435,10 @@ func (m *model) useChatTeam(chat string) string {
 			m.agent.Provider = m.provider()
 		}
 	}
-	m.modelName, m.reviewModel = team.Model, team.ReviewModel
+	if firstEnv("MR_CODE_MODEL", "OPENAI_MODEL") == "" { // one set for this launch stays
+		m.modelName = team.Model
+	}
+	m.reviewModel = team.ReviewModel
 	m.judgeModels = strings.Fields(team.Judges)
 	m.coderModel, m.specialists, m.teamPlaces = team.CoderModel, team.Specialists, team.Places
 	if m.agent != nil {

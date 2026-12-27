@@ -187,7 +187,7 @@ func TestBedrockHoldsAConversation(t *testing.T) {
 	if usage.PromptTokens != 110 || usage.CompletionTokens != 5 || usage.CachedTokens != 70 || usage.CacheWriteTokens != 30 {
 		t.Fatalf("usage %+v", usage)
 	}
-	id := converseID(long)
+	id := callID(long)
 	mark := `{"cachePoint":{"type":"default"}}`
 	want := `{"messages":[{"role":"user","content":[{"text":"Go"},{"image":{"format":"png","source":{"bytes":"` + base64.StdEncoding.EncodeToString(png) + `"}}}]},` +
 		`{"role":"assistant","content":[{"toolUse":{"input":{},"name":"run","toolUseId":"` + id + `"}},{"toolUse":{"input":{"a":1},"name":"look","toolUseId":"b"}}]},` +

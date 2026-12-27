@@ -463,3 +463,70 @@ func TestAKeyStaysWithItsAddress(t *testing.T) {
 		t.Errorf("the redirect was followed: %v", err)
 	}
 }
+
+// The room for one reply goes only when the owner set it or the model named
+// it, in each provider's own field; a level a model refuses is not sent to it
+// again.
+func TestTheReplysRoomAndARefusedLevelOnEveryPath(t *testing.T) {
+	defer func(room int) { DefaultOutputCap = room }(DefaultOutputCap)
+	for protocol, field := range map[string]string{"": "max_tokens", Responses: "max_output_tokens"} {
+		DefaultOutputCap = standardOutputCap
+		var sent []map[string]any
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sent = append(sent, body)
+			switch {
+			case body["reasoning_effort"] != nil || body["reasoning"] != nil:
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"message":"This model does not support reasoning effort."}}`)
+			case body[field] == float64(90000):
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"message":"`+field+` is too large: 90000. This model supports at most 8192 tokens."}}`)
+			default:
+				w.Header().Set("Content-Type", "text/event-stream")
+			}
+		}))
+		c, err := New(Config{BaseURL: server.URL, APIKey: "test-key", Model: "m", Protocol: protocol})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ask := func(effort string) map[string]any {
+			t.Helper()
+			stream, err := c.Stream(context.Background(), provider.Request{Model: "m", Effort: effort, Messages: []provider.Message{{Role: "user", Content: "Go"}}})
+			if err != nil {
+				t.Fatalf("%q: %v", protocol, err)
+			}
+			_ = stream.Close()
+			return sent[len(sent)-1]
+		}
+		if body := ask("high"); body[field] != nil || len(sent) != 2 {
+			t.Errorf("%q: %d requests, the last %v", protocol, len(sent), body)
+		}
+		DefaultOutputCap = 90000
+		if body := ask("high"); body[field] != float64(8192) || len(sent) != 4 {
+			t.Errorf("%q: %d requests, the last %v", protocol, len(sent), body)
+		}
+		server.Close()
+	}
+}
+
+// Some providers send a reply's text in parts.
+func TestAReplyInPartsIsRead(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"Hel\"},{\"type\":\"text\",\"text\":\"lo\"}]},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	c, err := New(Config{BaseURL: server.URL, APIKey: "k", Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := c.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: "user", Content: "Go"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, _, _, _, _, err := read(t, stream); err != nil || text != "Hello" {
+		t.Fatalf("%q %v", text, err)
+	}
+}

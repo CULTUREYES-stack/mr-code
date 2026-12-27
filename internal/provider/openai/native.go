@@ -64,6 +64,8 @@ func (c *Client) nativePayload(model string, req provider.Request) (map[string]a
 				for _, path := range message.Images {
 					if media, data, err := provider.ImageData(path); err == nil {
 						parts = append(parts, map[string]any{"type": "input_image", "image_url": "data:" + media + ";base64," + data})
+					} else {
+						parts = append(parts, map[string]any{"type": "input_text", "text": goneImage(path)})
 					}
 				}
 				input = append(input, map[string]any{"role": message.Role, "content": parts})
@@ -80,6 +82,9 @@ func (c *Client) nativePayload(model string, req provider.Request) (map[string]a
 		body["store"], body["input"], body["include"] = false, input, []string{"reasoning.encrypted_content"}
 		if len(tools) > 0 {
 			body["tools"] = tools
+		}
+		if room := c.ownCap(model); room > 0 {
+			body["max_output_tokens"] = room
 		}
 		return body, "/responses", scope
 	}
@@ -132,17 +137,19 @@ func turnsOf(messages []provider.Message) (system []string, turns []turn) {
 		var blocks []any
 		if role == "tool" {
 			role = "user"
-			blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": message.ToolCallID, "content": message.Content})
+			blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": callID(message.ToolCallID), "content": message.Content})
 		} else if message.Content != "" {
 			blocks = append(blocks, map[string]any{"type": "text", "text": message.Content})
 		}
 		for _, path := range message.Images {
 			if media, data, err := provider.ImageData(path); err == nil {
 				blocks = append(blocks, map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": media, "data": data}})
+			} else {
+				blocks = append(blocks, map[string]any{"type": "text", "text": goneImage(path)})
 			}
 		}
 		for _, call := range message.ToolCalls {
-			blocks = append(blocks, map[string]any{"type": "tool_use", "id": call.ID, "name": call.Name, "input": effectiveArguments(call.Arguments)})
+			blocks = append(blocks, map[string]any{"type": "tool_use", "id": callID(call.ID), "name": call.Name, "input": effectiveArguments(call.Arguments)})
 		}
 		if len(blocks) == 0 {
 			continue

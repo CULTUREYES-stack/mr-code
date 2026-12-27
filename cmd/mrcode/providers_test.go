@@ -63,6 +63,12 @@ func TestEachChatKeepsItsOwnTeam(t *testing.T) {
 	if m.modelName != "first/main" || m.coderModel != "" || len(m.judgeModels) != 1 || m.judgeModels[0] != "first/advisor" {
 		t.Fatalf("the first chat came back with another team: %s %s %v", m.modelName, m.coderModel, m.judgeModels)
 	}
+	t.Setenv("MR_CODE_MODEL", "launch/main")
+	m.modelName = "launch/main"
+	if m.useChatTeam(m.sessionPath); m.modelName != "launch/main" {
+		t.Fatalf("the model set for this launch became %s", m.modelName)
+	}
+	t.Setenv("MR_CODE_MODEL", "")
 	if got := m.startupProvider(); got.Model != "second/main" {
 		t.Fatalf("a new chat in the project should start with its last team, got %s", got.Model)
 	}

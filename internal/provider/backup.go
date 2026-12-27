@@ -39,16 +39,15 @@ type Backups struct {
 	// Refused is told when a backup itself cannot be used and is passed over.
 	Refused func(model Backup, why error)
 
-	mu     sync.Mutex
-	list   []Backup
-	open   map[string]Provider
-	out    map[string]time.Time
-	busy   map[string]int
-	rests  map[string]int
-	now    map[string]Backup
-	told   map[string]string
-	last   error
-	lastBy time.Time
+	mu    sync.Mutex
+	list  []Backup
+	open  map[string]Provider
+	out   map[string]time.Time
+	busy  map[string]int
+	rests map[string]int
+	now   map[string]Backup
+	told  map[string]string
+	why   map[string]error // each one's last refusal
 }
 
 // Set replaces the list; what ran out stays known.
@@ -58,7 +57,7 @@ func (b *Backups) Set(list []Backup) {
 	b.list, b.open = list, map[string]Provider{}
 	if b.out == nil {
 		b.out, b.busy, b.rests = map[string]time.Time{}, map[string]int{}, map[string]int{}
-		b.now, b.told = map[string]Backup{}, map[string]string{}
+		b.now, b.told, b.why = map[string]Backup{}, map[string]string{}, map[string]error{}
 	}
 	// One taken off the list no longer answers for anybody.
 	for own, to := range b.now {
@@ -174,7 +173,7 @@ func (b *Backups) failed(own, asked Backup, err error) bool {
 		b.mu.Unlock()
 		return false
 	}
-	b.out[key], b.last, b.lastBy = time.Now().Add(wait), err, time.Now().Add(wait)
+	b.out[key], b.why[key], b.why[asked.key()] = time.Now().Add(wait), err, err
 	b.busy[asked.key()] = 0
 	b.mu.Unlock()
 	if busy == nil && asked.key() != own.key() && b.Refused != nil {
@@ -208,7 +207,10 @@ func (b *Backups) tell(own Backup) {
 		before = own.key()
 	}
 	b.told[own.key()] = to.key()
-	why, until := b.last, b.lastBy
+	why, until := b.why[own.key()], b.out[own.key()]
+	if shared := own.allowance(); b.out[shared].After(until) {
+		why, until = b.why[shared], b.out[shared] // all its free models ran out
+	}
 	b.mu.Unlock()
 	if to.key() == before || b.Moved == nil {
 		return
@@ -267,7 +269,7 @@ func (r relay) Stream(ctx context.Context, req Request) (Stream, error) {
 				}
 				continue
 			}
-			if r.shared.hand(own, next) && next.Room > 0 && size(req.Messages) > next.Room {
+			if r.shared.hand(own, next) && next.Room > 0 && Size(req.Messages) > next.Room {
 				// The conversation is made to fit the new model first.
 				return nil, &Busy{Next: true, Err: errors.New("the conversation is longer than " + next.Model + " can take")}
 			}
@@ -327,13 +329,21 @@ func (s *relayed) Next(ctx context.Context) (Event, error) {
 	return event, err
 }
 
-func size(messages []Message) int {
+// Size is about how much room messages take in a request, in bytes.
+func Size(messages []Message) int {
 	total := 0
 	for _, m := range messages {
-		total += len(m.Content)
+		own, replay := len(m.Content), 0
 		for _, call := range m.ToolCalls {
-			total += len(call.Name) + len(call.Arguments)
+			own += len(call.Name) + len(call.Arguments)
 		}
+		if m.Replay != nil {
+			for _, item := range m.Replay.Items {
+				replay += len(item) // sent in place of the message
+			}
+		}
+		// An image costs about as much as a few pages of text.
+		total += max(own, replay) + 6000*len(m.Images)
 	}
 	return total
 }

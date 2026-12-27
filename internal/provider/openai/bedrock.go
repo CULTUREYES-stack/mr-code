@@ -111,12 +111,12 @@ func (c *Client) bedrockList(ctx context.Context, address string, into any) erro
 	c.authorize(req)
 	resp, err := c.cfg.Client.Do(req)
 	if err != nil {
-		return errors.New("could not reach Amazon Bedrock; check the Region")
+		return fmt.Errorf("could not reach Amazon Bedrock; check the Region: %w", err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
-		return errors.New("could not read the provider's model list")
+		return fmt.Errorf("could not read the provider's model list: %w", err)
 	}
 	if resp.StatusCode == http.StatusOK {
 		if json.Unmarshal(data, into) != nil {
@@ -134,12 +134,12 @@ func (c *Client) bedrockList(ctx context.Context, address string, into any) erro
 	return fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, said)
 }
 
-// bedrockID is what Bedrock takes as the ID of a tool call; a chat brought
-// from another provider can hold others.
-var bedrockID = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,64}$`)
+// plainID is what Anthropic and Bedrock take as the ID of a tool call; a chat
+// brought from another provider can hold others.
+var plainID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
-func converseID(id string) string {
-	if bedrockID.MatchString(id) {
+func callID(id string) string {
+	if plainID.MatchString(id) {
 		return id
 	}
 	return fmt.Sprintf("call_%x", sha256.Sum256([]byte(id)))[:40]
@@ -163,9 +163,9 @@ func (c *Client) conversePayload(model string, system []string, turns []turn, to
 			case "text":
 				blocks = append(blocks, text(block["text"]))
 			case "tool_result":
-				blocks = append(blocks, map[string]any{"toolResult": map[string]any{"toolUseId": converseID(block["tool_use_id"].(string)), "content": []any{text(block["content"])}}})
+				blocks = append(blocks, map[string]any{"toolResult": map[string]any{"toolUseId": block["tool_use_id"], "content": []any{text(block["content"])}}})
 			case "tool_use":
-				blocks = append(blocks, map[string]any{"toolUse": map[string]any{"toolUseId": converseID(block["id"].(string)), "name": block["name"], "input": block["input"]}})
+				blocks = append(blocks, map[string]any{"toolUse": map[string]any{"toolUseId": block["id"], "name": block["name"], "input": block["input"]}})
 			case "image":
 				source := block["source"].(map[string]any)
 				format := strings.TrimPrefix(source["media_type"].(string), "image/")
@@ -196,7 +196,7 @@ func (c *Client) conversePayload(model string, system []string, turns []turn, to
 	body["messages"] = turns
 	// Without a number the model's own limit holds, and the list names none.
 	// So one goes only when the owner set it, or a refusal named it.
-	if room := c.outputCap(model); room != standardOutputCap {
+	if room := c.ownCap(model); room > 0 {
 		body["inferenceConfig"] = map[string]any{"maxTokens": room}
 	}
 	if len(tools) > 0 {
@@ -225,9 +225,10 @@ func (c *Client) turnedDown(model, what string) bool {
 func (c *Client) sendsLess(model, message string, body map[string]any) bool {
 	said, what := strings.ToLower(message), ""
 	switch {
-	case strings.Contains(said, "cachepoint") || strings.Contains(said, "caching"):
+	case c.cfg.Protocol == Converse && (strings.Contains(said, "cachepoint") || strings.Contains(said, "caching")):
 		what = "cache"
-	case body["outputConfig"] != nil && (strings.Contains(said, "effort") || strings.Contains(said, "outputconfig") || strings.Contains(said, "output_config")):
+	case (body["outputConfig"] != nil || body["output_config"] != nil || body["reasoning"] != nil || body["reasoning_effort"] != nil) &&
+		(strings.Contains(said, "effort") || strings.Contains(said, "outputconfig") || strings.Contains(said, "output_config")):
 		what = "effort"
 	}
 	if what == "" || c.turnedDown(model, what) {

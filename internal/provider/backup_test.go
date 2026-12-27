@@ -267,3 +267,23 @@ func TestABackupIsNotAskedForAnotherModelsLevel(t *testing.T) {
 type streamed func(Request) (Stream, error)
 
 func (s streamed) Stream(_ context.Context, req Request) (Stream, error) { return s(req) }
+
+// Each model's own refusal is the reason told for it, not the last one of
+// anybody.
+func TestTheReasonToldIsTheModelsOwn(t *testing.T) {
+	var asked []string
+	why := map[string]string{}
+	b := &Backups{Moved: func(model, _ Backup, err error, _ time.Time) { why[model.Model] = err.Error() }}
+	good := &script{name: "good", asked: &asked}
+	b.Set([]Backup{{Place: "good", Model: "g", Open: func() (Provider, error) { return good, nil }}})
+	b.failed(Backup{Place: "p", Model: "one"}, Backup{Place: "p", Model: "one"}, errors.New("HTTP 402: one"))
+	b.failed(Backup{Place: "p", Model: "two"}, Backup{Place: "p", Model: "two"}, errors.New("HTTP 402: two"))
+	for _, model := range []string{"one", "two"} {
+		if err := ask(t, b.Through(good, "p"), model); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if why["one"] != "HTTP 402: one" || why["two"] != "HTTP 402: two" {
+		t.Fatalf("told %v", why)
+	}
+}

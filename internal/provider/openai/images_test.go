@@ -34,7 +34,7 @@ func TestImageParts(t *testing.T) {
 		c := &Client{cfg: Config{Protocol: protocol}}
 		body, _, _ := c.nativePayload("m", req)
 		data, _ := json.Marshal(body)
-		if !strings.Contains(string(data), want) || !strings.Contains(string(data), "what is this?") {
+		if !strings.Contains(string(data), want) || !strings.Contains(string(data), "what is this?") || !strings.Contains(string(data), "The picture nope.png was here") {
 			t.Errorf("%s: %s", protocol, data)
 		}
 	}
@@ -59,7 +59,7 @@ func TestImageChatCompletions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, err := client.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: "user", Content: "what is this?", Images: []string{path}}}})
+	stream, err := client.Stream(context.Background(), provider.Request{Messages: []provider.Message{{Role: "user", Content: "what is this?", Images: []string{path, "/nope.png"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestImageChatCompletions(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(body)
-	if !strings.Contains(string(data), `"type":"image_url"`) || !strings.Contains(string(data), "data:image/png;base64,") {
+	if !strings.Contains(string(data), `"type":"image_url"`) || !strings.Contains(string(data), "data:image/png;base64,") || !strings.Contains(string(data), "The picture nope.png was here") {
 		t.Fatalf("request %s", data)
 	}
 }

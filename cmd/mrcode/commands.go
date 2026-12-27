@@ -1040,6 +1040,7 @@ func (m *model) handleOrchestra(command, text string, parts []string) (*model, t
 		status = err.Error()
 	}
 	m.addBlock("notice", "Team", status)
+	m.sayMissingMembers()
 	return m, nil
 }
 
@@ -1134,7 +1135,11 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 		m.addBlock("notice", "Advisor", said+" It holds from the next question to the advisors.")
 		return m, nil
 	}
-	modelID := strings.Join(parts[1:], " ")
+	if len(parts) > 2 {
+		m.addBlock("notice", "Advisor", "One model at a time, by its ID: /advisor <model-id>. /team shows them to pick from.")
+		return m, nil
+	}
+	modelID := parts[1]
 	if m.modelName == "" {
 		m.addBlock("notice", "Advisor", "Choose the main model first with /model <id>.")
 		return m, nil
@@ -1157,6 +1162,7 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 		return m, nil
 	}
 	m.addBlock("notice", "Advisor", "Added advisor: "+modelID)
+	m.sayMissingMembers()
 	return m, nil
 }
 
@@ -1633,7 +1639,10 @@ func (m *model) handleModel(command string, parts []string) (*model, tea.Cmd) {
 	} else {
 		filter := ""
 		if len(parts) > 2 {
-			filter = strings.ToLower(strings.Join(parts[2:], " "))
+			if parts = parts[1:]; parts[0] == "list" {
+				parts = parts[1:]
+			}
+			filter = strings.ToLower(strings.Join(parts, " "))
 		}
 		var matches []string
 		for _, id := range m.models {

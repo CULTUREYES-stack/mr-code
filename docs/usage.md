@@ -290,10 +290,10 @@ Free models stop at a limit, often in the middle of the work. `/backup` keeps a 
 - **All free models** is one line in `/model`, `/backup` and the role pickers when a provider lists free models: one goes on when another stops, the ones that hold the longest conversation first. Chosen for a role, the first of them answers and the group joins the backup list. `/backup` lists each of them by name, on (●) or off (○): choose one to turn it on or off. Only models the provider prices at zero and that can call tools are in it, and it follows the provider's list as models come and go.
 - The first line of `/backup` turns every backup off or on again; each model keeps its own choice. `/backup off` and `/backup on` do the same, and `/backup clear` removes the list.
 - The list serves every role and every project. Only models you put on it are used, so a paid one is never used unless you add it.
-- A model moves over when its provider says it must wait, refuses it three times in a row, or has no credit left. A wait of 20 seconds or less is waited for on the same model.
+- A model moves over when its provider says it must wait, refuses it three times in a row, or has no credit left. A wait of 20 seconds or less is waited for on the same model. One that keeps refusing without saying how long rests 2 minutes, longer each time, up to 30; one without credit is tried again after 30 minutes.
 - Some providers count all their free models together (OpenRouter does). Then the work goes past all of them, to the next provider on the list.
 - A backup its provider refuses, for a wrong key for example, is passed over and one line says why.
-- When the whole list has run out, Mr. Code waits and tries again, as it does without a list.
+- When the whole list has run out, Mr. Code waits and tries again, at most 5 minutes at a time, as it does without a list.
 
 For delegated work, the Coder edits through the existing project tools and reports when it is ready. Mr. Code runs the exact locked check. A failed check returns to Main for another attempt. The same task list and proof record carry across sessions. Each new task starts fresh: its Coder gets the whole locked plan, the task with the conditions it must show, what the tasks before it left, and the end of its last failed check, not the steps of finished tasks. Main leaves those steps out of its requests too; your own words and answers always stay, and the saved chat keeps everything. When the plan does not fit a model whole, the work stops and asks for a model with more room; the plan is never cut.
 

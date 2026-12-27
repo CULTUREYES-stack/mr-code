@@ -431,15 +431,7 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		size, start := 0, len(messages)
 		for i := len(messages) - 1; i >= 0; i-- {
 			message := messages[i]
-			size += len(message.Content)
-			for _, call := range message.ToolCalls {
-				size += len(call.Name) + len(call.Arguments)
-			}
-			if message.Replay != nil {
-				for _, item := range message.Replay.Items {
-					size += len(item)
-				}
-			}
+			size += requestBytes(messages[i : i+1])
 			if message.Role != "user" || (i > 0 && messages[i-1].Role == "user") {
 				continue
 			}
@@ -529,7 +521,7 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 					note := "[output shortened; full result remains in the session]"
 					n := min(share, len(note))
 					keep := share - n
-					request[i].Content = message.Content[:keep/2] + note[:n] + message.Content[len(message.Content)-(keep-keep/2):]
+					request[i].Content = strings.ToValidUTF8(message.Content[:keep/2]+note[:n]+message.Content[len(message.Content)-(keep-keep/2):], "")
 				}
 			}
 		}
@@ -573,6 +565,9 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 	stream, serr := a.Provider.Stream(streamCtx, asked)
 	if serr != nil {
 		res.readErr = quiet(serr)
+		if a.OnReply != nil {
+			a.OnReply(ReplyEnd{Model: a.Model, Took: time.Since(sent), Err: res.readErr})
+		}
 		return res, nil
 	}
 	end, began := ReplyEnd{Model: a.Model}, time.Now()
@@ -884,7 +879,7 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 			*rejectedFile = "" // A command can write the file too.
 		}
 		messages[resultsStart+i].Content = a.capResult(content)
-		fmt.Fprintf(&outcomes, "%s: %s\n", call.Name, strings.TrimSpace(content[:min(len(content), 360)]))
+		fmt.Fprintf(&outcomes, "%s: %s\n", call.Name, strings.TrimSpace(strings.ToValidUTF8(content[:min(len(content), 360)], "")))
 		messages[resultsStart+i].Execution, messages[resultsStart+i].Owner, messages[resultsStart+i].About = tr.Execution, tr.Owner, a.ofPlan(tr.About...)
 		*pictures = append(*pictures, tr.Images...)
 		ended = ended || tr.EndTurn
@@ -908,7 +903,7 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 	}
 	if attempted != nil && ran {
 		summary := outcomes.String()
-		attempted[signature] = summary[:min(len(summary), 1600)]
+		attempted[signature] = strings.ToValidUTF8(summary[:min(len(summary), 1600)], "")
 	}
 	return executed, ended, waits, nil
 }
@@ -1006,13 +1001,13 @@ func (a *Agent) fold(ctx context.Context, messages []provider.Message, from, cut
 			}
 			content := m.Content
 			if len(content) > item && !m.Summary && !(whole && who == "owner") {
-				content = content[:item/2] + " … " + content[len(content)-item/2:]
+				content = strings.ToValidUTF8(content[:item/2]+" … "+content[len(content)-item/2:], "")
 			}
 			fmt.Fprintf(&b, "[%s] %s\n", who, strings.ToValidUTF8(content, ""))
 			for _, call := range m.ToolCalls {
 				args := string(call.Arguments)
 				if len(args) > 300 {
-					args = args[:300] + "…"
+					args = strings.ToValidUTF8(args[:300], "") + "…"
 				}
 				fmt.Fprintf(&b, "[called %s] %s\n", call.Name, strings.ToValidUTF8(args, ""))
 			}
@@ -1277,8 +1272,12 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 		}
 		// A backup model that goes on may have less room, or more.
-		if backed, ok := a.Provider.(interface{ Room(string, int) int }); ok && ownRoom > 0 {
-			if room := backed.Room(a.Model, ownRoom); room != a.ContextBytes {
+		if backed, ok := a.Provider.(interface{ Room(string, int) int }); ok {
+			own := ownRoom
+			if own <= 0 {
+				own = LearnedRoom(a.Model) // no limit was declared for the one asked for
+			}
+			if room := backed.Room(a.Model, own); room != a.ContextBytes {
 				a.ContextBytes, budgetBytes = room, room
 			}
 		}
@@ -1367,9 +1366,6 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				if ownRoom <= 0 {
 					// No limit was declared: the model's own answer is the limit.
 					a.ContextBytes = budgetBytes
-				}
-				if a.OnReset != nil {
-					a.OnReset()
 				}
 				continue
 			}
@@ -1859,17 +1855,7 @@ func (a *Agent) toolBytes() int {
 func (a *Agent) room(bytes int) int { return max(bytes-a.toolBytes(), bytes/2) }
 
 // requestBytes is the size of the message text actually sent to the model.
-func requestBytes(messages []provider.Message) int {
-	total := 0
-	for _, m := range messages {
-		// An image costs about as much as a few pages of text.
-		total += len(m.Content) + 6000*len(m.Images)
-		for _, call := range m.ToolCalls {
-			total += len(call.Name) + len(call.Arguments)
-		}
-	}
-	return total
-}
+func requestBytes(messages []provider.Message) int { return provider.Size(messages) }
 
 // offloadOversized keeps a request inside the context budget by saving the
 // largest tool outputs to files and replacing them with a short pointer. Only

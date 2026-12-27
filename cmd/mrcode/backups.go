@@ -167,6 +167,8 @@ func (m *model) backupRefused(model provider.Backup, why error) {
 	}
 	reason := "its provider does not accept it"
 	switch text := why.Error(); {
+	case !strings.Contains(text, "HTTP "):
+		reason = "it could not be reached: " + strings.TrimSpace(text)
 	case strings.Contains(text, "HTTP 402"):
 		reason = "no credit left there"
 	case strings.Contains(text, "HTTP 401"):

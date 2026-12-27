@@ -256,6 +256,11 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 						entry = m.chooseFree(from.BaseURL, from.Protocol, m.backupModels)
 						chosen = entry.ID
 					}
+					if why := m.placedElsewhere(chosen, assignment, from.BaseURL, from.Protocol); why != "" {
+						m.backupFrom, m.backupModels = nil, nil
+						m.addBlock("notice", "Team", why)
+						return m.input.Focus()
+					}
 					m.placeMember(chosen, from.BaseURL, from.Protocol, entry)
 					m.backupFrom, m.backupModels = nil, nil
 					_, cmd := m.runCommand(assignment + " " + chosen)
@@ -267,6 +272,10 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 					chosen = member.ID
 				}
 				if teamRole(assignment) {
+					if why := m.placedElsewhere(chosen, assignment, m.baseURL, m.protocol); why != "" {
+						m.addBlock("notice", "Team", why)
+						return m.input.Focus()
+					}
 					m.placeMember(chosen, m.baseURL, m.protocol, member)
 				}
 				if assignment != "/model" {

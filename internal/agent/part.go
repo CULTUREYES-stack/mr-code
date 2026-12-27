@@ -168,14 +168,15 @@ func readKey(call provider.ToolCall) string {
 }
 
 // stepKey names a step: a file's by its path, a study, design or plan by its
-// tool, and any other by all it was given.
+// tool, and any other by all it was given. An edit is also named by what it
+// puts in: another edit of the same file does not settle it.
 func stepKey(call provider.ToolCall) string {
-	var on struct{ Path string }
+	var on struct{ Path, New string }
 	_ = json.Unmarshal(call.Arguments, &on)
 	if on.Path == "" && !strings.HasPrefix(call.Name, "propose_") {
 		on.Path = string(call.Arguments)
 	}
-	return call.Name + " " + on.Path
+	return call.Name + " " + on.Path + "\x00" + on.New
 }
 
 const otherParts = NotePrefix + "Steps of other tasks and of the planning are left out here. They are saved, and search_conversation finds them."

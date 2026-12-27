@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -55,14 +56,38 @@ func (m *model) memberProvider(id string, mains provider.Provider) provider.Prov
 	}
 	client, err := openai.New(openai.Config{BaseURL: place.BaseURL, APIKey: keyFor(m.knownKeys, m.stateDir, place.BaseURL), Model: id, Protocol: place.Protocol})
 	if err != nil {
-		logEvent("team", "cannot open "+place.BaseURL+" for "+id, err)
-		return mains
+		return cannotAsk{fmt.Errorf("%s at %s cannot be asked: %w", id, hostOf(place.BaseURL), err)}
 	}
 	// The owner's backup models stand in for it too when it runs out.
 	if m.backups != nil {
 		return m.project.HideFrom(m.backups.Through(client, place.BaseURL))
 	}
 	return m.project.HideFrom(client)
+}
+
+// cannotAsk answers for a member whose own provider cannot be opened: Main's
+// never stands in for it unasked.
+type cannotAsk struct{ why error }
+
+func (c cannotAsk) Stream(context.Context, provider.Request) (provider.Stream, error) {
+	return nil, c.why
+}
+
+// placedElsewhere says why a model cannot be called at place for a role: the
+// team has it in another role at another provider, and each model has one.
+func (m *model) placedElsewhere(id, assignment, place, protocol string) string {
+	other := assignment != "/orchestra" && id == m.coderModel || slices.Contains(m.judgeModels, id)
+	for name, held := range m.specialists {
+		other = other || held == id && assignment != "/specialist "+name
+	}
+	at, ok := m.teamPlaces[id]
+	if !ok {
+		at.BaseURL, at.Protocol = m.baseURL, m.protocol
+	}
+	if !other || at.BaseURL == place && at.Protocol == protocol {
+		return ""
+	}
+	return fmt.Sprintf("%s is on the team already, called at %s. Choose it there, or remove it from that role first.", id, hostOf(at.BaseURL))
 }
 
 // placeMember records where a member was chosen from; Main's provider needs
