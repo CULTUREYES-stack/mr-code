@@ -131,7 +131,7 @@ func (b taskBoard) Summary() string {
 	case b.Open != "":
 		line = fmt.Sprintf("%d/%d built · last look next", b.Built, checked)
 	case b.FinalDue:
-		line = fmt.Sprintf("%d/%d built · final proof next", b.Built, checked)
+		line = fmt.Sprintf("%d/%d built · final check next", b.Built, checked)
 	default:
 		line = fmt.Sprintf("%d/%d built", b.Built, checked)
 		if b.Next != "" {

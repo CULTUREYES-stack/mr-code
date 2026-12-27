@@ -222,11 +222,9 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 	if err := m.setProjectKind("data", "owner", ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := callTool(t, set, map[string]string{"kind": "service", "why": "changed my mind"}); !got.IsError || !strings.Contains(got.Content, "owner set the project kind") {
-		t.Fatalf("Main overwrote the owner's kind: %+v", got)
-	}
-	if m.projectKind() != "data" {
-		t.Fatalf("owner's kind changed: %q", m.projectKind())
+	// A kind the owner once set changes on their word: no card asks it any more.
+	if got := callTool(t, set, map[string]string{"kind": "service", "why": "the owner said so"}); got.IsError || m.projectKind() != "service" {
+		t.Fatalf("the owner's word cannot change the kind: %q %+v", m.projectKind(), got)
 	}
 }
 
@@ -269,7 +267,7 @@ func TestDesignNeedsAKindOnEveryWayIn(t *testing.T) {
 	}
 	refused := false
 	for _, b := range m.blocks {
-		if strings.Contains(b.body, "no project kind") {
+		if strings.Contains(b.body, "Not approved yet") {
 			refused = true
 		}
 	}

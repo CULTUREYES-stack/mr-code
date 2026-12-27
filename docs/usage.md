@@ -230,7 +230,7 @@ A phone keeps the Home Screen app's sign-in apart from the browser's, so pair fr
 - Add a picture with the picture button: it goes with your next message.
 - Answer approvals and questions: the card is the one the terminal shows, with the same options.
 - The plan card, the lists (`/model`, `/settings`, `/theme`, …), `/connect`, `/btw` and the Status, Usage and State cards show on the phone while they are open at the terminal; tap a row or type in the box as you would press keys there.
-- Give a key when Mr. Code asks for one: only dots show, it goes straight to Mr. Code on your computer, and it is never shown or sent to the model, and is kept only in the project's `.env`, if the app needs it. You can also type it at the terminal.
+- Give a key when Mr. Code asks for one: only dots show, the commands on your computer use it, the model never sees it, and it is kept only in the project's `.env`, if the app needs it. You can also type it at the terminal.
 - Tap **Hide** on a card to read the chat behind it, and **Show** to open it again.
 - Tap a step's line to see its output.
 

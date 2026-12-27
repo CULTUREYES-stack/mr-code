@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -12,13 +11,10 @@ import (
 
 // Project facts: what is already on disk, each with its file. The software
 // gives no label; Main reads these facts and says what kind of project it is,
-// and the owner can correct that on the card.
+// and the owner can correct it in the chat.
 
 // projectKinds are the words for what kind of project this is.
 var projectKinds = []string{"app", "service", "data", "calculation", "ML", "library", "mixed"}
-
-// errOwnerSetKind says the owner's correction stands and Main must ask them.
-var errOwnerSetKind = errors.New("the owner set the project kind; ask them if it should change")
 
 // visualKind reports whether people meet screens in this kind of project.
 func visualKind(kind string) bool {
@@ -277,14 +273,10 @@ func (m *model) projectKind() string {
 	return ""
 }
 
-// setProjectKind records the kind, who set it and why. The owner's correction
-// stands: Main may not overwrite it and is told to ask the owner instead.
+// setProjectKind records the kind, who set it and why.
 func (m *model) setProjectKind(kind, by, why string) error {
 	if !validKind(kind) {
 		return os.ErrInvalid
-	}
-	if by != "owner" && strings.TrimSpace(m.beginText("kind.by")) == "owner" {
-		return errOwnerSetKind
 	}
 	for _, k := range projectKinds {
 		if strings.EqualFold(k, kind) {

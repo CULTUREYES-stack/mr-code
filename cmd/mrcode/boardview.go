@@ -103,7 +103,7 @@ func (m *model) taskLines(b taskBoard, width, limit int) []string {
 	}
 	head := "  " + accentBold.Render("tasks") + dimStyle.Render(" · "+b.Count())
 	if b.FinalDue {
-		head += dimStyle.Render(" · final proof next")
+		head += dimStyle.Render(" · final check next")
 	}
 	rows := b.Rows
 	var lines []string

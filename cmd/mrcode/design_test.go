@@ -83,7 +83,7 @@ func TestAConditionNeverLeavesInSilence(t *testing.T) {
 		}
 		m.specCard, m.draftReady, m.specReview = &card, true, true
 		_, ask := m.remoteScreen()
-		for _, want := range []string{"Gone: C2 WHEN it is read", "**C1** WHEN the work ends", "because: you asked for it", "proof: 1"} {
+		for _, want := range []string{"Gone: C2 WHEN it is read", "C1 WHEN the work ends", "because you asked for it", "proof: task 1"} {
 			if ask == nil || !strings.Contains(ask.Text, want) {
 				t.Fatalf("the phone lacks %q: %+v", want, ask)
 			}

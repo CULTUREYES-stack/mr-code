@@ -307,7 +307,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 	out = append(out, m.judgeChangeTool(), m.tryInCopyTool(), agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "set_project_kind",
-			Description: "Record what kind of project this is, one of: " + strings.Join(projectKinds, ", ") + ".\n- app: people meet screens. mixed: screens and a part behind them. A command-line tool is the kind of what it does.",
+			Description: "Record what kind of project this is, one of: " + strings.Join(projectKinds, ", ") + ".\n- app: people meet screens. mixed: screens and a part behind them. A command-line tool is the kind of what it does.\n- The owner says otherwise: their word.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string"},"why":{"type":"string","description":"One sentence naming the facts it rests on"}},"required":["kind"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
@@ -462,7 +462,7 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 		m.addBlock("notice", beginParts[card.Kind].title, err.Error())
 		return nil
 	}
-	// The kind can have been corrected on the card after the draft was sent;
+	// The kind can have been corrected after the draft was sent;
 	// the design must still fit the kind the owner is approving under.
 	if card.Kind == "design" && m.projectKind() == "" {
 		m.specReview = false

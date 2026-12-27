@@ -485,6 +485,9 @@ func (m *model) phoneText(card specCard) string {
 			for _, c := range r.Criteria {
 				if said, ok := spec.ReadCondition(c); ok {
 					c = said.ID + " " + said.Text
+					if by := provedBy(said, card.Tasks); by != "" {
+						c += " · " + by
+					}
 				}
 				under = append(under, c)
 			}
