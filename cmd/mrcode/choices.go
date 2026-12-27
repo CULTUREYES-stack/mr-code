@@ -301,7 +301,30 @@ func (m *model) memoryMenu() {
 			m.input.CursorEnd()
 			return nil
 		}},
+		{label: "What he learned here", detail: "from failed checks that passed, and your words on cards", pick: func(m *model) tea.Cmd { m.learnedMenu(); return nil }},
 	})
+}
+
+// learnedMenu lists what this project taught, newest first; a pick can remove it.
+func (m *model) learnedMenu() {
+	var items []menuItem
+	for _, fact := range slices.Backward(m.learnedAll()) {
+		items = append(items, menuItem{label: fact.words(), pick: func(m *model) tea.Cmd {
+			m.confirmMenu("Remove this? "+fact.words(), "Remove it", "Keep it", func(m *model) {
+				said := "Removed. He is not given it again."
+				if err := m.forgetLearned(fact); err != nil {
+					said = "Not removed: " + err.Error()
+				}
+				m.addBlock("notice", "What he learned here", said)
+			})
+			return nil
+		}})
+	}
+	if len(items) == 0 {
+		m.addBlock("notice", "What he learned here", "Nothing yet.")
+		return
+	}
+	m.openMenu("What he learned here", items).back = func(m *model) { m.memoryMenu() }
 }
 
 func (m *model) instructionsMenu() {

@@ -67,10 +67,11 @@ func TestMain(m *testing.M) {
 	testHome = home
 	useHome(func(name, value string) { os.Setenv(name, value) }, home)
 	keychainOn = false
-	// Nor is a model, a key or a setting of the owner's terminal ever used.
+	// Nor is a model, a key or a setting of the owner's terminal ever used,
+	// but in a live run. A mark one test copy leaves for the next one stays.
 	for _, set := range os.Environ() {
 		name, _, _ := strings.Cut(set, "=")
-		if name != "MR_CODE_TEST_STDIO" && (strings.HasPrefix(name, "MR_CODE_") || strings.HasPrefix(name, "OPENAI_") || strings.HasPrefix(name, "AWS_") || strings.HasSuffix(name, "_API_KEY") || name == "OLLAMA_BASE_URL") {
+		if !strings.HasPrefix(name, "MR_CODE_TEST_") && os.Getenv("MRCODE_LIVE") == "" && (strings.HasPrefix(name, "MR_CODE_") || strings.HasPrefix(name, "OPENAI_") || strings.HasPrefix(name, "AWS_") || strings.HasSuffix(name, "_API_KEY") || name == "OLLAMA_BASE_URL") {
 			os.Unsetenv(name)
 		}
 	}

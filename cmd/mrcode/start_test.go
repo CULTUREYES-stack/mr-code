@@ -23,10 +23,11 @@ func TestStartCommand(t *testing.T) {
 	}
 
 	// Connected, still no spec.
-	m.modelName, m.baseURL, m.apiStatus = "test-model", "https://example.test/v1", "Connected"
+	withModel(t, &m)
+	m.apiStatus = "Connected"
 	out = m.startSession()
-	if !strings.Contains(out, "plan") {
-		t.Fatalf("start does not say planning is next:\n%s", out)
+	if !strings.Contains(out, "Ready. Describe what you want in your own words.") {
+		t.Fatalf("start does not say what is next:\n%s", out)
 	}
 }
 
@@ -42,7 +43,7 @@ func TestStartPointsAtTheCard(t *testing.T) {
 	if !strings.Contains(out, "waiting for your approval") {
 		t.Fatalf("start did not name the waiting draft:\n%s", out)
 	}
-	if !strings.Contains(out, "/plan review") || !strings.Contains(out, "Y approves") {
+	if !strings.Contains(out, "/plan review") || !strings.Contains(out, "its number answers") {
 		t.Fatalf("start did not point at the card:\n%s", out)
 	}
 }

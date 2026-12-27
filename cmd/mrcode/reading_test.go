@@ -25,11 +25,10 @@ func TestRequestStatesReading(t *testing.T) {
 // TestReadingClearsBetweenTurns covers the other side: an old reading must not
 // sit in the header while a new request is being answered.
 func TestReadingClearsBetweenTurns(t *testing.T) {
-	m := testModel()
-	m.width = 90
-	m.reading = "an old reading"
-	m.readingBuffer = "old buffer"
-	m.resetReading()
+	m, _ := workerModel(t, "")
+	withModel(t, m)
+	m.reading, m.readingBuffer = "an old reading", "old buffer"
+	m.sendMessage("a new request")
 	if m.reading != "" || m.readingBuffer != "" {
 		t.Fatalf("a previous reading survived: %q / %q", m.reading, m.readingBuffer)
 	}

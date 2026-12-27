@@ -103,6 +103,10 @@ func TestEditorRoundTrip(t *testing.T) {
 	if !strings.Contains(text, "start of a long instruction") || !strings.Contains(text, "added in the editor") {
 		t.Fatalf("editor round trip lost the draft: %q", text)
 	}
+	m.Update(back)
+	if got := m.input.Value(); !strings.Contains(got, "start of a long instruction") || !strings.Contains(got, "added in the editor") {
+		t.Fatalf("the box holds %q", got)
+	}
 }
 
 // A long paste into the box shows as one row, the screen keeps that row, and

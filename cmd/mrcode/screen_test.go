@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
+	tea "github.com/charmbracelet/bubbletea"
 	"io"
 	"os"
 	"os/exec"
@@ -27,7 +29,7 @@ func TestStreamingReadsWell(t *testing.T) {
 	m.width, m.height = 80, 30
 	var log strings.Builder
 	for i := 0; i < 40; i++ {
-		log.WriteString("building step\n")
+		fmt.Fprintf(&log, "building step %d\n", i)
 	}
 	m.blocks = []transcriptBlock{{
 		kind: "tool", title: "run_command  make", toolState: "Running",
@@ -39,27 +41,33 @@ func TestStreamingReadsWell(t *testing.T) {
 	if shown > runningLines+1 {
 		t.Fatalf("a running command shows %d lines; it must show only its newest %d", shown, runningLines)
 	}
+	if !strings.Contains(view, "building step 39") || strings.Contains(view, "building step 0\n") {
+		t.Fatalf("the newest lines are not the ones shown:\n%s", view)
+	}
 	if !strings.Contains(view, "Running") {
 		t.Fatalf("a running command does not say it is running:\n%s", view)
 	}
 }
 
-// TestFailedStepStaysOpen covers the failure case: a failed step shows its
-// output in full, because the reason is what the owner needs.
-func TestFailedStepStaysOpen(t *testing.T) {
+// TestAFailedStepSaysSoAndOpens: a failed step is marked and folded like the
+// others, and Enter opens its whole output.
+func TestAFailedStepSaysSoAndOpens(t *testing.T) {
 	m := testModel()
 	m.width = 80
 	var log strings.Builder
 	for i := 0; i < 20; i++ {
 		log.WriteString("error detail\n")
 	}
-	m.blocks = []transcriptBlock{{
-		kind: "tool", title: "run_command  make", toolState: "Failed",
-		body: log.String(), open: true, started: time.Now(), ended: time.Now(),
-	}}
+	call := provider.ToolCall{ID: "c1", Name: "run_command", Arguments: []byte(`{"command":"make"}`)}
+	m.handleEvent(uiEvent{kind: "tool", call: call})
+	m.handleEvent(uiEvent{kind: "result", call: call, text: log.String(), failed: true})
 	m.refreshTranscript()
-	if got := strings.Count(m.transcript, "error detail"); got < 15 {
-		t.Fatalf("a failed step hid its detail: only %d lines shown", got)
+	if got := strings.Count(m.transcript, "error detail"); m.blocks[0].toolState != "Failed" || got > 5 {
+		t.Fatalf("state %q, %d lines shown", m.blocks[0].toolState, got)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := strings.Count(m.transcript, "error detail"); got < 20 {
+		t.Fatalf("opened, a failed step shows only %d lines", got)
 	}
 }
 
@@ -145,9 +153,9 @@ func widthOf(line string) int {
 	return ansi.StringWidth(ansi.Strip(line))
 }
 
-// TestStatusBarDropsWhatMattersLeast covers 7.6: on a narrow screen the status
-// bar keeps the model and the worker and drops the key hints, not the reverse.
-func TestStatusBarDropsWhatMattersLeast(t *testing.T) {
+// TestNarrowHeaderKeepsTheWorker covers 7.6: on a narrow screen the header still
+// shows that work is going, and stays inside the window.
+func TestNarrowHeaderKeepsTheWorker(t *testing.T) {
 	m := testModel()
 	m.width, m.height = 40, 20
 	m.apiStatus = "Connected"
@@ -207,16 +215,15 @@ func TestScrollbackBehaves(t *testing.T) {
 	}
 
 	// Scrolling up marks it, so the view stops jumping.
-	m.viewport.ScrollUp(5)
-	m.transcriptScrolled = !m.viewport.AtBottom()
-	if !m.transcriptScrolled {
+	m.View()
+	m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	if !m.transcriptScrolled || m.viewport.AtBottom() {
 		t.Fatal("scrolling up did not stop the auto-follow")
 	}
 
 	// Returning to the bottom clears it.
-	m.transcriptScrolled = false
-	m.viewport.GotoBottom()
-	if m.transcriptScrolled {
+	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	if m.transcriptScrolled || !m.viewport.AtBottom() {
 		t.Fatal("returning to the bottom left the screen marked as scrolled")
 	}
 }
@@ -251,17 +258,15 @@ func TestStepTitleIsReadable(t *testing.T) {
 	}
 }
 
-// TestCopyAndSelectionAvailable covers 7.11: the mouse is not taken from the
-// owner, and /copy exists for when selecting is awkward.
-func TestCopyAndSelectionAvailable(t *testing.T) {
+// TestCopyTakesTheLastAnswer covers 7.11: /copy, for when selecting is awkward.
+func TestCopyTakesTheLastAnswer(t *testing.T) {
 	m := testModel()
-	if m.mouseOn {
-		t.Fatal("the mouse is captured by default: the owner cannot select text")
-	}
+	copied := ""
+	m.clipboardWrite = func(text string) error { copied = text; return nil }
 	m.blocks = []transcriptBlock{{kind: "assistant", title: "Mr. Code", body: "an answer worth copying"}}
 	m.copyLastResponse()
-	if m.status == "" {
-		t.Fatal("/copy did not report what it did")
+	if copied != "an answer worth copying" || !strings.Contains(m.status, "Copied") {
+		t.Fatalf("/copy took %q and said %q", copied, m.status)
 	}
 }
 

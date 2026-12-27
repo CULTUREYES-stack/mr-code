@@ -112,6 +112,19 @@ func (m *model) keepLearned(fact learnedFact) error {
 	return writeState(m.learnedPath(), data, false)
 }
 
+// forgetLearned removes one fact, as the owner chose.
+func (m *model) forgetLearned(fact learnedFact) error {
+	learnedMu.Lock()
+	defer learnedMu.Unlock()
+	data, err := json.Marshal(slices.DeleteFunc(m.learnedAll(), func(old learnedFact) bool {
+		return old.At == fact.At && old.words() == fact.words()
+	}))
+	if err != nil {
+		return err
+	}
+	return writeState(m.learnedPath(), data, false)
+}
+
 // learnFrom keeps what a recorded check of a task showed.
 func (m *model) learnFrom(run provider.Execution) {
 	if m.project == nil || run.Task == "" || run.By == "neighbour" {

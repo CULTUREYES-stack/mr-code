@@ -41,7 +41,7 @@ func TestTUILayoutShowsProjectComposerAndStatus(t *testing.T) {
 	m.transcript = m.welcome()
 	m.viewport.SetContent(m.transcript)
 	view := m.View()
-	for _, want := range []string{"Mr. Code", "project", "test-model", "/help"} {
+	for _, want := range []string{"Mr. Code", "· project", "test-model", "/help"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("view lacks %q: %s", want, view)
 		}
@@ -204,9 +204,6 @@ func TestSlashModelCommandChangesModelForNextTurn(t *testing.T) {
 	if got := updated.(*model).modelName; got != "openrouter/new-model" {
 		t.Fatalf("model not updated: %q", got)
 	}
-	if m.agent != nil {
-		t.Fatal("test fixture unexpectedly initialized agent")
-	}
 }
 
 func TestConnectChecksProviderAndKeepsLastWorkingConnection(t *testing.T) {
@@ -338,7 +335,6 @@ func TestStreamingUsageAndMouseScroll(t *testing.T) {
 	m.busy = true
 	m.addBlock("assistant", "Mr. Code", "earlier line\n"+strings.Repeat("more lines\n", 35))
 	_, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
-	_ = m.viewport.YOffset
 	if !m.transcriptScrolled {
 		t.Fatal("scroll did not pause following output")
 	}

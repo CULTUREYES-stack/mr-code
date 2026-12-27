@@ -67,7 +67,7 @@ func (m *model) startSession() string {
 		}
 	case waiting:
 		m.specCard, m.draftReady = &card, true
-		lines = append(lines, row("!", "Plan", strings.ToLower(card.waits())+" is waiting for your approval", "/plan review opens it; Y approves it"))
+		lines = append(lines, row("!", "Plan", strings.ToLower(card.waits())+" is waiting for your approval", "/plan review opens it; its number answers"))
 	default:
 		lines = append(lines, row("✗", "Plan", "none yet", "describe what you want; Mr. Code plans it with you"))
 	}
@@ -80,7 +80,7 @@ func (m *model) startSession() string {
 	case connected && locked:
 		next = "Ready. /work (or just ask) continues the plan; describe anything new and Mr. Code plans it."
 	case connected && waiting:
-		next = "One step left: your answer (/plan review, then Y)."
+		next = "One step left: your answer on the plan (/plan review)."
 	case connected:
 		next = "Ready. Describe what you want in your own words."
 	}

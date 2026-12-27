@@ -5,6 +5,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,7 +48,8 @@ func TestTerminalInputKeepsSplitMouseReportTogether(t *testing.T) {
 func TestDragThroughUpdate(t *testing.T) {
 	m := testModel()
 	m.width, m.height = 90, 30
-	m.clipboardWrite = func(string) error { return nil }
+	copied := ""
+	m.clipboardWrite = func(text string) error { copied = text; return nil }
 	m.blocks = []transcriptBlock{
 		{kind: "assistant", title: "Mr. Code", body: "alpha line", at: time.Now()},
 		{kind: "assistant", title: "Mr. Code", body: "beta line", at: time.Now()},
@@ -68,10 +70,10 @@ func TestDragThroughUpdate(t *testing.T) {
 	}
 	base := m.headerRows()
 	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress, Y: base + from})
-	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion, Y: base + to})
-	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, Y: base + to})
-	if !strings.Contains(m.status, "Copied") {
-		t.Fatalf("a drag did not copy: status=%q\n%s", m.status, m.transcript)
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion, X: 60, Y: base + to})
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease, X: 60, Y: base + to})
+	if !strings.Contains(m.status, "Copied") || !strings.Contains(copied, "alpha") || !strings.Contains(copied, "beta") {
+		t.Fatalf("a drag copied %q: status=%q\n%s", copied, m.status, m.transcript)
 	}
 }
 
@@ -203,12 +205,8 @@ func TestFooterLinksOpenThePlanAndTheShells(t *testing.T) {
 		t.Fatal("the shells did not open")
 	}
 	m.menu = nil
-	for y, row := range rows {
-		if strings.Contains(ansi.Strip(row), "/plan review or click") {
-			if y != m.planLineRow() {
-				t.Fatalf("the plan line is on row %d, a click looks on %d", y, m.planLineRow())
-			}
-		}
+	if at := slices.IndexFunc(rows, func(row string) bool { return strings.Contains(ansi.Strip(row), "/plan review or click") }); at < 0 || at != m.planLineRow() {
+		t.Fatalf("the plan line is on row %d, a click looks on %d", at, m.planLineRow())
 	}
 	click(2, m.height-footerRows)
 	if !m.planReviewOpen() {

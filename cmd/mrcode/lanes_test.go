@@ -241,8 +241,8 @@ func TestLaneCoderResultDeliveredOnce(t *testing.T) {
 			handoffs++
 		}
 	}
-	for _, block := range m.blocks {
-		if strings.Contains(block.body, "Background work") {
+	for len(m.streamQueue) > 0 {
+		if _, note := (<-m.streamQueue).(laneDoneMsg); note {
 			notes++
 		}
 	}

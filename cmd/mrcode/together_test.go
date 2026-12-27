@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +23,14 @@ import (
 func togetherStory(t *testing.T, owner func(action string) bool, main, coder func(n int, said string) provider.Event, set ...func(*model)) (*model, string) {
 	t.Helper()
 	m, root := workerModel(t, laneTwoTaskBlueprint())
-	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) { return owner(action), nil }
+	var refused atomic.Bool
+	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) {
+		yes := owner(action)
+		if !yes {
+			refused.Store(true)
+		}
+		return yes, nil
+	}
 	m.coderModel, m.busy, m.steer = "coder", true, make(chan string, 16)
 	projectTools, err := agent.NewToolRegistry(m.project.Tools()...)
 	if err != nil {
@@ -70,7 +78,7 @@ func togetherStory(t *testing.T, owner func(action string) bool, main, coder fun
 		t.Fatal(err)
 	}
 	for _, id := range []string{"1", "2"} {
-		if !owner(scopeAction) {
+		if refused.Load() {
 			break
 		}
 		if runs, _ := m.taskReceipts(job.ID, id); len(runs) == 0 || runs[0].Status != "passed" {

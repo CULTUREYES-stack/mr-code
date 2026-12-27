@@ -419,7 +419,7 @@ func TestATooWideRowNeverShiftsTheScreen(t *testing.T) {
 		t.Fatalf("the screen moved:\n%s", screen.text())
 	}
 	_, _ = screen.smallTerminal.Write([]byte("after " + strings.Repeat("y", 30)))
-	if !strings.Contains(screen.text(), "yyy\n") && !strings.HasSuffix(screen.text(), "y") {
+	if strings.Count(screen.text(), "y") != 30 {
 		t.Fatal("wrapping must be back on after a drawing")
 	}
 }

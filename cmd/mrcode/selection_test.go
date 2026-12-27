@@ -1,6 +1,9 @@
 package main
 
 import (
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +94,9 @@ func TestClickStillOpensAStep(t *testing.T) {
 // TestSelectionSurvivesRedraw covers the highlight: it must still be lit after
 // the screen is rebuilt, or dragging would fight the renderer.
 func TestSelectionSurvivesRedraw(t *testing.T) {
+	before := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(before)
 	m := testModel()
 	m.width = 80
 	m.blocks = []transcriptBlock{{kind: "assistant", title: "Mr. Code", body: "line one\nline two"}}
@@ -98,8 +104,9 @@ func TestSelectionSurvivesRedraw(t *testing.T) {
 	frame := m.View()
 	m.beginSelection(m.headerRows()+1, 4)
 	m.extendSelection(m.headerRows()+1, 9)
-	if !m.sel.active || m.screen != frame {
-		t.Fatal("a redraw dropped the selection")
+	m.refreshTranscript()
+	if again := m.View(); !m.sel.active || again == frame || ansi.Strip(again) != ansi.Strip(frame) {
+		t.Fatal("a redraw dropped the selection, or it is not marked")
 	}
 }
 

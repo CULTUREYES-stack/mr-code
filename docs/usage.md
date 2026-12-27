@@ -116,7 +116,7 @@ The colours come from cultureyes.ae: exact tokens where they read at 4.5:1 on th
 | danger / deleted | `#F47067` (tint of `#CF222E`) | 6.8 | `#CF222E` (exact) | 5.2 |
 | brand mark C✓ | `#1494FA` and `#8531FC` (exact site blue and violet, large bold) | large | same | large |
 
-The other themes are `monokai`, `ocean`, `nord`, `cyber` and `terminal`. A test (`cmd/mrcode/theme_contrast_test.go`) asserts each value and its contrast ratio.
+The other themes are `monokai`, `ocean`, `nord`, `cyber` and `terminal`. Tests hold each value of every theme and how well it reads on its ground.
 
 ### Giving a key
 
@@ -364,7 +364,7 @@ Use `/plan <idea>` to begin a blueprint in the terminal: the study and the desig
 - When the end waits on something only you can do, the plan stays open until you answer.
 - Anything else found that would stop, mislead or cost someone, or keep it from being published, is not only described: it is prepared in that same card as tasks with their checks, marked as beyond the approved plan, and your yes decides.
 - Warnings that belong to no task are kept until then and shown in `/proof`.
-- What this project taught is kept too, and given again when the same files are worked on: a check that failed on the work and passed once files changed, with what it printed and which files, and the words you wrote on a card. What a model only says it learned is not kept. `/proof` shows the newest.
+- What this project taught is kept too, and given again when the same files are worked on: a check that failed on the work and passed once files changed, with what it printed and which files, and the words you wrote on a card. What a model only says it learned is not kept. `/proof` shows the newest; `/memory` → What he learned here lists all of it, and removes what you pick.
 - A task that fails stays the current task until its cause is mended; with `tries_per_task` you can set how many failures set it aside for the others. The final proof runs every check together, so the whole project, not one task, decides when the plan is proven.
 - Use `/stop` or Esc to pause and `/work` to continue. Chat requests that make changes use the same rules.
 

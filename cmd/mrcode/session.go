@@ -685,7 +685,7 @@ func (m *model) nextStep() {
 		return
 	}
 	if m.draftReady && m.specCard != nil {
-		note("Plan waiting for you", fmt.Sprintf("A drafted plan with %s is waiting. /plan review opens it; Y approves and starts the work.", tasksWord(len(m.specCard.Tasks))))
+		note("Plan waiting for you", fmt.Sprintf("A drafted plan with %s is waiting. /plan review opens it for your answer.", tasksWord(len(m.specCard.Tasks))))
 		return
 	}
 	if _, _, record, open := m.openPlan(); open && !m.launch {

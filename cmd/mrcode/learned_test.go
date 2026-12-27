@@ -231,3 +231,22 @@ func TestWhatAPlanShowedWaitsForItsProof(t *testing.T) {
 		t.Fatalf("seen again in an open plan, the proven lesson was lost: %v", err)
 	}
 }
+
+// The owner sees all that was learned, newest first, and removes one of it.
+func TestTheOwnerRemovesWhatWasLearned(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.learnOwner("plan", "keep it blue")
+	m.learnOwner("plan", "no pop-ups")
+	m.learnedMenu()
+	if m.menu == nil || len(m.menu.items) != 2 || !strings.Contains(m.menu.items[0].label, "no pop-ups") {
+		t.Fatalf("the list: %+v", m.menu)
+	}
+	m.menu.items[0].pick(m)
+	if m.menu.index != 1 {
+		t.Fatal("removing is chosen before the owner chose it")
+	}
+	m.menu.items[0].pick(m)
+	if given := m.learnedFor(nil, true); strings.Contains(given, "no pop-ups") || !strings.Contains(given, "keep it blue") {
+		t.Fatalf("after removing: %q", given)
+	}
+}

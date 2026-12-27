@@ -20,6 +20,10 @@ func TestALongCommandIsNotCalledStuck(t *testing.T) {
 	if len(m.blocks) != 1 {
 		t.Fatalf("a running command brought a notice: %+v", m.blocks[1:])
 	}
+	m.refreshTranscript()
+	if shown := ansi.Strip(m.transcript); !strings.Contains(shown, "1h") {
+		t.Fatalf("how long it runs is not shown:\n%s", shown)
+	}
 }
 
 // A check that is quiet for long is told to the owner: which one, for how long,

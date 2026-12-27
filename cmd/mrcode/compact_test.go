@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -26,6 +27,10 @@ func TestCompactCommand(t *testing.T) {
 		t.Fatalf("/compact during work: %q", said)
 	}
 	m.busy = false
+	m.Update(compactMsg{err: errors.New("no answer")})
+	if said := blockText(m); !strings.Contains(said, "Not summarized") {
+		t.Fatalf("a summary that failed was not told: %q", said)
+	}
 	summary := []provider.Message{{Role: "user", Note: true, Summary: true, Content: "Mr. Code: Summary"}, {Role: "user", Content: "Now the docs."}}
 	m.Update(compactMsg{messages: summary, covered: 4})
 	last := m.blocks[len(m.blocks)-1]

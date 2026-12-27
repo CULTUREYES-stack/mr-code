@@ -91,6 +91,9 @@ func TestEffortAddDirAndLoop(t *testing.T) {
 	if cmd := m.handleLoop("5m"); cmd != nil || m.loopPrompt != "" {
 		t.Fatal("a loop without words started")
 	}
+	if cmd := m.handleLoop("check the deploy"); cmd != nil || m.loopPrompt != "" {
+		t.Fatal("a loop without a time started")
+	}
 	if cmd := m.handleLoop("5m check the deploy"); cmd == nil || m.loopPrompt != "check the deploy" || m.loopEvery != 5*time.Minute {
 		t.Fatal("the loop did not start")
 	}

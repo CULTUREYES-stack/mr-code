@@ -288,6 +288,7 @@ func TestTerminalApprovalViewUnchanged(t *testing.T) {
 	}
 
 	m2 := testModel()
+	m2.root = "/tmp/project"
 	m2.applyTheme("dark")
 	m2.width, m2.height = 80, 24
 	m2.pending = &approvalMsg{
