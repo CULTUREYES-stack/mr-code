@@ -157,6 +157,37 @@ func EnableFunnelCtx(ctx context.Context, port int) (string, error) {
 	return "https://" + host, nil
 }
 
+// DisableFunnel closes the public address EnableFunnel opened for port. It
+// leaves alone what the owner serves there by themselves.
+func DisableFunnel(port int) error {
+	bin, ok := Detect()
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), FunnelTimeout+StatusTimeout)
+	defer cancel()
+	out, err := run(ctx, bin, "funnel", "status", "--json")
+	if err != nil {
+		return fmt.Errorf("tailscale funnel status: %w", err)
+	}
+	var on struct {
+		Web map[string]struct {
+			Handlers map[string]struct{ Proxy string }
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &on); err != nil {
+		return fmt.Errorf("tailscale funnel status: %w", err)
+	}
+	for address, web := range on.Web {
+		if strings.HasSuffix(address, ":443") && len(web.Handlers) == 1 && web.Handlers["/"].Proxy == LocalURL(port) {
+			if _, err := run(ctx, bin, "funnel", "--https=443", "off"); err != nil {
+				return fmt.Errorf("tailscale funnel off: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
 // Setup finds Tailscale and turns Funnel on for port. It returns the public
 // https address, or ErrMissing when Tailscale is not installed.
 func Setup(ctx context.Context, port int) (string, error) {

@@ -220,7 +220,7 @@ A phone keeps the Home Screen app's sign-in apart from the browser's, so pair fr
 ### What the phone needs
 
 - A browser. Nothing is installed on the phone.
-- Nothing else. Tailscale (free) goes on this computer only: it gives the phone an internet address to reach it.
+- Nothing else. Tailscale (free) goes on this computer only: it gives the phone an internet address to reach it. That address is open to the internet while the link is on; a paired phone or a code is needed to get in.
 
 ### From the phone
 
@@ -236,8 +236,9 @@ A phone keeps the Home Screen app's sign-in apart from the browser's, so pair fr
 
 ### Stop or forget the phone
 
-- `/remote-control off` takes this window off the phone. Other windows and the phones stay.
-- `/remote-control unlink` forgets every paired phone and takes every window off.
+- `/remote-control off` takes this window off the phone. Other windows and the phones stay. With the last window off, the internet address closes too; `/remote-control` opens it again.
+- `/remote-control unlink` forgets every paired phone, takes every window off and closes the internet address.
+- Closing Mr. Code does not close the address: use one of the two above.
 - If the phone link restarts (for example after updating Mr. Code), the windows join again by themselves.
 
 ### If Tailscale is missing
@@ -245,7 +246,7 @@ A phone keeps the Home Screen app's sign-in apart from the browser's, so pair fr
 1. Install Tailscale (free): https://tailscale.com/download
 2. Sign in on this computer, then type /remote-control again.
 
-The card also prints the on-this-computer-only address, which works in a browser on this computer while Tailscale is not set up.
+The card also prints an address and a code that work in a browser on this computer while Tailscale is not set up.
 
 ### If Tailscale is installed but Funnel is off
 
@@ -514,7 +515,7 @@ You can browse and inspect skills and servers while the model is working. A skil
 - `/mcp search <words>` searches the public MCP Registry (the official catalog of MCP servers) and lists what it finds in the MCP panel; `/mcp add <registry name>` connects one. A remote server is used when there is one; otherwise its package runs through `npx`, `uvx` or `docker`, with the settings it needs read from your environment.
 - A remote server that needs you to sign in opens its sign-in page in your browser. The sign-in is kept in the system credential store and renewed, so it does not ask again. `/mcp auth <name> <TOKEN_ENV>` uses a token instead.
 - `/mcp presets` lists known servers you can connect by name: github (set `GITHUB_TOKEN`), context7, playwright, memory and sequential-thinking. The local ones run through `npx`, so Node.js must be installed. Their versions are fixed in each release of Mr. Code; one you connected before keeps the version you approved until you remove it and connect it again.
-- A server you connected starts in every project and in the home folder, each time Mr. Code opens. `/mcp here docs` keeps it to the projects where you connected it; `/mcp everywhere docs` undoes that.
+- A server you connected starts in every project and in the home folder, each time Mr. Code opens. `/mcp here docs` keeps it to this project, and to others only once you connect it there; `/mcp everywhere docs` undoes that.
 - `/mcp disconnect docs` closes one and keeps it off in this project until you connect it again. `/mcp remove docs` takes it out of your list with its kept key. A tool you turn off stays off after a restart.
 - Mr. Code tells the model which servers are connected, with their tools, and which did not connect and why, at the start of a conversation and again when that changes, so it uses what it has and tells you what one needs.
 - A server that runs on this computer runs outside the sandbox, as in other agents: it is a program you chose to install.

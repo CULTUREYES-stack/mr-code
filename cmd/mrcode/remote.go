@@ -247,6 +247,7 @@ type remote struct {
 	// changes nothing sends nothing.
 	factsSig        string
 	lastFingerprint uint64
+	sent            pace
 	mirrored        bool
 	// wanted: /remote-control turned the link on and neither off nor unlink
 	// turned it off, so a dropped link is joined again by itself.
@@ -399,6 +400,10 @@ func (m *model) remoteAfterUpdate() {
 			r.sendJSON(ask)
 		}
 	}
+	if (m.busy || m.working) && !r.sent.due() {
+		return // a tick or the end of the turn sends it
+	}
+	defer r.sent.took(time.Now())
 	if facts, err := json.Marshal(m.remoteFacts()); err == nil && string(facts) != r.factsSig {
 		r.factsSig = string(facts)
 		r.sendJSON(json.RawMessage(facts))
@@ -876,6 +881,9 @@ func (m *model) handleRemote(text string) tea.Cmd {
 	case "off":
 		if m.remote != nil {
 			m.remote.wanted = false
+			if m.remote.connected() {
+				m.remote.sendJSON(map[string]any{"type": "off"})
+			}
 			m.remote.close()
 		}
 		m.addBlock("notice", "Nod", "Nod is off. This session stays in the terminal only.")
@@ -1148,7 +1156,7 @@ func remoteCard(link remoteLink, local string, width int) (string, string) {
 			"1. Install Tailscale (free): https://tailscale.com/download",
 			"2. Sign in on this computer, then type /remote-control again.",
 			"",
-			"On this computer only (not from a phone): " + local,
+			"On this computer only (not from a phone): " + local + " · code: " + link.Code,
 		}
 		if link.Paired {
 			lines = append(lines, "Your phone was linked before — after Tailscale is on, type /remote-control again and open the same address.")

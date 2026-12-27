@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+	"time"
 )
 
 func testModel() model {
@@ -608,5 +609,21 @@ func TestAProviderRefusalReadsPlainly(t *testing.T) {
 	}
 	if got := friendlyError(errors.New("provider returned HTTP 500: upstream gone")); got != "provider returned HTTP 500: upstream gone" {
 		t.Fatalf("a non-JSON answer changed: %q", got)
+	}
+}
+
+// A long chat is not drawn for every word that arrives; the next tick shows it.
+func TestALongChatIsNotDrawnForEachWord(t *testing.T) {
+	m := testModel()
+	m.busy = true
+	m.drawn = pace{at: time.Now(), cost: time.Hour}
+	m.Update(streamMsg{kind: "text", text: "new words"})
+	if !m.stale || strings.Contains(m.transcript, "new words") {
+		t.Fatal("drawn at once")
+	}
+	m.drawn.cost = 0
+	m.Update(tickMsg{})
+	if m.stale || !strings.Contains(m.transcript, "new words") {
+		t.Fatal("the tick did not draw it")
 	}
 }

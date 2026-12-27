@@ -279,7 +279,7 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(m.root, "note.txt")); !os.IsNotExist(err) {
 		t.Fatalf("work happened before approval: %v", err)
 	}
-	_, start := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	_, start := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
 	if start == nil || !m.blueprintLocked || !m.working {
 		t.Fatal("approval did not start the existing driver")
 	}

@@ -139,7 +139,7 @@ func TestApproveThenStart(t *testing.T) {
 	m.specReview = true
 
 	draftFor(t, &m, "newer draft")
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
 	reopened := testModel()
 	reopened.root, reopened.stateDir = m.root, m.stateDir
 	if text, _, record, ok := reopened.openPlan(); !ok || text != sampleDraft || record.Project != m.root || record.Name == "" {
@@ -356,5 +356,22 @@ func TestEveryCardNamesTheTeamAndWhoReadIt(t *testing.T) {
 		if view := strings.Join(m.specCardView(card, 96), "\n"); !strings.Contains(view, "The team") || !strings.Contains(view, "no advisor is set") {
 			t.Errorf("%q card:\n%s", kind, view)
 		}
+	}
+}
+
+// A letter begins a message and never approves the plan, however its card was opened.
+func TestALetterNeverApprovesThePlan(t *testing.T) {
+	m := testModel()
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	draftFor(t, &m, sampleDraft)
+	card, err := m.buildSpecCard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.specCard, m.draftReady, m.specReview = &card, true, true
+	m.input.Focus()
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if _, _, _, ok := m.openPlan(); ok || m.input.Value() != "y" {
+		t.Fatalf("approved %v, typed %q", ok, m.input.Value())
 	}
 }

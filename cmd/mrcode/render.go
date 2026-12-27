@@ -715,6 +715,12 @@ func termRenderer(width int) *glamour.TermRenderer {
 // once and caches its body, so a long session does not redo the work every
 // frame — that caching is what keeps the screen from flickering.
 func (m *model) refreshTranscript() {
+	if m.streaming && !m.drawn.due() {
+		m.stale = true // the next tick draws it
+		return
+	}
+	m.stale = false
+	defer m.drawn.took(time.Now())
 	w := max(1, m.width-2)
 	if m.width == 0 {
 		w = 76

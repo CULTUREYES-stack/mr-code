@@ -1014,7 +1014,7 @@ func TestRemoteT1CardWords(t *testing.T) {
 		"1. Install Tailscale (free): https://tailscale.com/download",
 		"2. Sign in on this computer, then type /remote-control again.",
 		"",
-		"On this computer only (not from a phone): http://127.0.0.1:8790",
+		"On this computer only (not from a phone): http://127.0.0.1:8790 · code: 482913",
 		"Stop it with /remote-control off.",
 	}
 	if len(lines) != len(wantMissing) {

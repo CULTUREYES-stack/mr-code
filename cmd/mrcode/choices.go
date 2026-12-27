@@ -569,7 +569,7 @@ func (m *model) modeAllows(action, detail string) bool {
 		// Past the project's box, the first yes is always the owner's own.
 		return false
 	}
-	if action == straightAction || action == tools.ReadChatsAction || action == otherChatsAction || action == scopeAction {
+	if action == straightAction || action == tools.ReadChatsAction || action == otherChatsAction || action == scopeAction || action == generalRuleAction {
 		return false
 	}
 	if isIrreversible(action, detail) || normalizeTool(action) == "mcp" || normalizeTool(action) == useSite || action == plannedFileAction || strings.Contains(detail, "\n"+tools.BackgroundLine) || usesKey(detail) {

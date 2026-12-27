@@ -559,6 +559,15 @@ func (d *Daemon) linkAddress() (url string, mode string, reason string) {
 	return "", "missing", ""
 }
 
+// closeAddress takes the phone link off the internet.
+func (d *Daemon) closeAddress() {
+	d.tsMu.Lock()
+	defer d.tsMu.Unlock()
+	if port := d.store.Port(); d.Port() == port {
+		_ = tailscale.DisableFunnel(port)
+	}
+}
+
 // unlink forgets every paired phone: clears the device tokens in
 // state.json, sends {"type":"unlinked"} to every Mr. Code window on the link,
 // closes phone WebSocket connections and broadcasts paired=false.

@@ -470,7 +470,11 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		} else if !shared.Here {
 			m.mcpNotice("MCP servers", name+" starts in every project. Disconnecting it in one project keeps it off there.")
 		} else {
-			m.mcpNotice("MCP servers", name+" starts only in the projects where you connected it.")
+			if err := keepHere(path, shared); err != nil {
+				m.mcpNotice("MCP servers", err.Error())
+				return nil
+			}
+			m.mcpNotice("MCP servers", name+" starts in this project, and in others only once you connect it there.")
 		}
 		return nil
 	case parts[1] == "remove" && len(parts) == 3:
@@ -1253,7 +1257,9 @@ func (m *model) reconnectMCP() tea.Cmd {
 		if profile.Off {
 			delete(saved, name)
 		} else if listed, ok := shared[name]; ok {
-			saved[name] = listed
+			if !listed.Here || profile.Here {
+				saved[name] = listed
+			}
 		} else {
 			saved[name] = profile
 		}
@@ -1295,6 +1301,16 @@ func (m *model) reconnectMCP() tea.Cmd {
 		return nil
 	}
 	return tea.Batch(starts...)
+}
+
+// keepHere marks a server as one the owner wants in this project.
+func keepHere(path string, profile mcpProfile) error {
+	profile.Here = true
+	data, err := json.MarshalIndent(profile, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeState(path, data, false)
 }
 
 // shareMCP remembers a connected server for the other projects. One that a

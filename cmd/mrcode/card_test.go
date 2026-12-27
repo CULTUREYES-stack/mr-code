@@ -289,3 +289,14 @@ func TestTheWheelOverTheChatScrollsTheChatUnderACard(t *testing.T) {
 		t.Fatal("the wheel over the card scrolled the chat")
 	}
 }
+
+// A rule for every project is the owner's to save below Trusted.
+func TestARuleForEveryProjectAsksBelowTrusted(t *testing.T) {
+	m := testModel()
+	for mode, goes := range map[string]bool{"auto": false, "edits": false, "trusted": true} {
+		m.permissionMode = mode
+		if m.modeAllows(generalRuleAction, "x") != goes {
+			t.Error(mode)
+		}
+	}
+}

@@ -300,6 +300,21 @@ func (d *Daemon) handleBridgeMsg(b *bridgeConn, msg *bridgeMsg) bool {
 
 	case "unlink":
 		_ = d.unlink()
+		d.closeAddress()
+
+	case "off":
+		// The last window to leave closes the address too.
+		d.mu.Lock()
+		if b.sess != nil {
+			d.removeLocked(b.sess)
+		}
+		last := len(d.sessions) == 0
+		d.mu.Unlock()
+		d.hub.notify()
+		if last {
+			d.closeAddress()
+		}
+		return false
 
 	case "bye":
 		return false

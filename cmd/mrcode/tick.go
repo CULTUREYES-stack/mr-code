@@ -32,12 +32,28 @@ func (m *model) animating() bool {
 	return false
 }
 
+// pace keeps a repeated drawing to a small part of the time, however long the
+// chat is. A quick one is never held back.
+type pace struct {
+	at   time.Time
+	cost time.Duration
+}
+
+func (p *pace) due() bool { return p.cost < 5*time.Millisecond || time.Since(p.at) >= 9*p.cost }
+
+func (p *pace) took(began time.Time) { p.at, p.cost = time.Now(), time.Since(began) }
+
 const tickEvery = 500 * time.Millisecond
 
 // handleTick advances one frame and returns the next tick, or nil when nothing
 // is moving any more.
 func (m *model) handleTick() tea.Cmd {
 	m.frame++
+	if m.stale {
+		m.streaming = true
+		m.refreshTranscript()
+		m.streaming = false
+	}
 	next := m.started()
 	if next == nil || m.inline || m.width == 0 || m.frame%repaintEvery != 0 {
 		return next

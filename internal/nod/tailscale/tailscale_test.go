@@ -60,6 +60,13 @@ func main() {
 			fmt.Fprintln(os.Stderr, fail)
 			os.Exit(1)
 		}
+		if strings.Join(args[1:], " ") == "status --json" {
+			fmt.Println(os.Getenv("FAKE_TS_FUNNEL_JSON"))
+			return
+		}
+		if strings.Join(args[1:], " ") == "--https=443 off" {
+			return
+		}
 		if len(args) != 3 || args[1] != "--bg" || args[2] == "" {
 			fmt.Fprintln(os.Stderr, "usage: tailscale funnel --bg <port>")
 			os.Exit(2)
@@ -836,4 +843,19 @@ func TestEnsureLinkSurvivesFailingTailscaleQuickly(t *testing.T) {
 
 func postJSON(url, body string) (*http.Response, error) {
 	return http.Post(url, "application/json", strings.NewReader(body))
+}
+
+// The address is closed when it is the phone link's, and left alone when the
+// owner serves something else there.
+func TestDisableFunnelClosesOnlyItsOwn(t *testing.T) {
+	for proxy, closes := range map[string]bool{"http://127.0.0.1:8790": true, "http://127.0.0.1:3000": false} {
+		dir, _ := fakeTailscale(t, "fake.tailnet.ts.net")
+		t.Setenv("FAKE_TS_FUNNEL_JSON", `{"Web":{"fake.tailnet.ts.net:443":{"Handlers":{"/":{"Proxy":"`+proxy+`"}}}}}`)
+		if err := tailscale.DisableFunnel(8790); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(strings.Join(calls(t, dir), "\n"), "funnel --https=443 off"); got != closes {
+			t.Errorf("%s: closed %v", proxy, got)
+		}
+	}
 }

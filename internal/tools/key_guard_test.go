@@ -206,3 +206,24 @@ func TestNoModelIsSentAKey(t *testing.T) {
 		t.Error("the room of a provider without backups changed")
 	}
 }
+
+// A password that is one plain word is hidden wherever it is printed; a word
+// that is also a user's name, or a default everyone knows, is not.
+func TestAOneWordPasswordIsHidden(t *testing.T) {
+	h := &heldSecrets{settings: map[string]string{"DB_PASSWORD": "sunshine", "PG_PASSWORD": "postgres", "API_SECRET": "falcon", "APP_NAME": "falcon"}}
+	if got := h.hideOutput("sunshine postgres falcon sunshines"); got != "[DB_PASSWORD] postgres falcon sunshines" {
+		t.Fatal(got)
+	}
+}
+
+// What a command may not read includes the connected servers, the phone link
+// and the runs other projects scheduled.
+func TestMrCodesOwnPlacesAreClosedToCommands(t *testing.T) {
+	hidden, _ := otherProjects(t.TempDir())
+	all := strings.Join(append(hidden, secretPlaces...), "\n") + "\n"
+	for _, place := range []string{"schedules\n", "schedules.json\n", ".mrcode/mcp.json\n", ".agent-phone\n"} {
+		if !strings.Contains(all, place) {
+			t.Errorf("%q is open", place)
+		}
+	}
+}

@@ -90,7 +90,9 @@ var secretPlaces = append([]string{".ssh", ".gnupg", ".aws", ".azure", ".kube", 
 	// Other agents' sign-ins, model and vault tokens, password managers, and
 	// the shell files where keys are often exported.
 	".codex/auth.json", ".claude/.credentials.json", ".hermes/auth.json", ".hermes/.env", ".config/github-copilot", ".cache/huggingface/token", ".huggingface/token", ".vault-token", ".config/op",
-	".zshrc", ".zshenv", ".zprofile", ".bashrc", ".bash_profile"}, browserPlace()...)
+	".zshrc", ".zshenv", ".zprofile", ".bashrc", ".bash_profile",
+	// The connected servers, and the phone link with its way in.
+	".mrcode/mcp.json", ".agent-phone"}, browserPlace()...)
 
 // browserHome holds the profiles of Mr. Code's own browser: the sites the
 // owner signed in to there.
@@ -146,7 +148,7 @@ func otherProjects(root string) (hidden []string, own string) {
 	if base == "" {
 		return nil, ""
 	}
-	for _, name := range []string{"projects", "launch", "provider.json", "providers", "mcps", "mcp-sign-in"} {
+	for _, name := range []string{"projects", "launch", "provider.json", "providers", "mcps", "mcp-sign-in", "schedules", "schedules.json"} {
 		hidden = append(hidden, filepath.Join(base, name))
 	}
 	switch {

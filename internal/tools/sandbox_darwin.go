@@ -160,6 +160,10 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 		profile += "(allow network*)\n"
 		// The way into the owner's browser stays shut: only Mr. Code goes there.
 		profile += `(deny network-outbound (remote unix-socket (subpath ` + sbplString(resolvedPath(hostsFolder())) + `)))` + "\n"
+		if home, err := os.UserHomeDir(); err == nil {
+			// So does the way into the phone link.
+			profile += `(deny network-outbound (remote unix-socket (subpath ` + sbplString(filepath.Join(resolvedPath(home), ".agent-phone")) + `)))` + "\n"
+		}
 	} else {
 		profile += "(deny network*)\n"
 	}

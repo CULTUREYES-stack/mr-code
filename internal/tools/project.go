@@ -1202,6 +1202,10 @@ fi`
 			stopRun()
 			if start != nil {
 				_ = p.keepLateStep(context.WithoutCancel(ctx), label, start)
+				// Files may have changed since by other hands, so none is put back.
+				if stray := p.StrayKeys(startedAt.Add(-time.Second)); len(stray) > 0 {
+					fmt.Fprintf(tail, "\n[Mr. Code] A key is where it does not belong: %s. Take it out now, and change what put it there. %s", strings.Join(stray, ", "), keepKeyAdvice)
+				}
 			}
 		})
 		return err

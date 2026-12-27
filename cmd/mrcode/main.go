@@ -470,6 +470,8 @@ type model struct {
 	project          *tools.Project
 	reviewTools      *agent.ToolRegistry
 	reviewing        bool
+	streaming, stale bool // a reply is coming in; the chat drawn is older than its words
+	drawn            pace
 	// initing is a /init turn: its list is kept in MRCODE.md when it ends.
 	initing  bool
 	initFrom int
@@ -1057,6 +1059,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		_, err := agent.NewToolRegistry(candidates...)
 		if err == nil {
 			var data []byte
+			// Connected by the owner here, so it goes on starting here.
+			msg.connection.profile.Here = msg.connection.profile.Here || !msg.quiet && sharedMCP()[msg.name].Here
 			data, err = json.MarshalIndent(msg.connection.profile, "", "  ")
 			if err == nil {
 				err = writeState(filepath.Join(m.settingsDir(), "mcps", msg.name+".json"), data, false)
@@ -1342,6 +1346,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, nil
 	case streamMsg:
 		event := uiEvent(msg)
+		m.streaming = true
+		defer func() { m.streaming = false }()
 		if event.kind == "text" {
 			var chunks strings.Builder
 			chunks.WriteString(event.text)
@@ -1780,7 +1786,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.initTabs()
 		// A ready spec card answers before anything else, so a stray key cannot
 		// slip past the one decision the owner has to make.
-		if m.planReviewOpen() && !m.cardWriting && !m.specSelfOpened.IsZero() && msg.Type == tea.KeyRunes {
+		// Only a number answers; a letter begins a message.
+		if m.planReviewOpen() && !m.cardWriting && msg.Type == tea.KeyRunes {
 			if answer := len(msg.Runes) == 1 && msg.Runes[0] >= '1' && int(msg.Runes[0]-'1') < len(m.planChoices()); !answer {
 				m.leaveCard()
 			}

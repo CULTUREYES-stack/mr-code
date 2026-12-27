@@ -254,3 +254,24 @@ func TestALinkedSkillIsBroughtIn(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A server kept to one project is not started in another that once started it by itself.
+func TestAServerKeptHereStartsOnlyHere(t *testing.T) {
+	ownSettings(t)
+	stubKeys(t)
+	t.Setenv("MRCODE_TEST_KEY", "k-123456")
+	site := keyServer(t, "X-Api-Key", "k-123456")
+	if err := saveSharedMCP("keyed", mcpProfile{URL: site.URL, Headers: map[string]string{"X-Api-Key": "${MRCODE_TEST_KEY}"}}); err != nil {
+		t.Fatal(err)
+	}
+	other, here := installModel(t), installModel(t)
+	other.stateDir = t.TempDir()
+	runAll(other, other.reconnectMCP())
+	here.runCommand("/mcp here keyed")
+	other.mcpClients, here.mcpClients = map[string]mcpConnection{}, map[string]mcpConnection{}
+	runAll(other, other.reconnectMCP())
+	runAll(here, here.reconnectMCP())
+	if len(other.mcpClients) != 0 || len(here.mcpClients) != 1 {
+		t.Fatalf("there %d, here %d", len(other.mcpClients), len(here.mcpClients))
+	}
+}

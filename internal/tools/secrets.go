@@ -166,6 +166,24 @@ func (h *heldSecrets) hide(text string) string {
 	return text
 }
 
+// wordIsSecret reports a password that is one plain word. A default everyone
+// knows, or a word another setting holds too, says nothing by itself.
+func (h *heldSecrets) wordIsSecret(name, value string) bool {
+	if len(value) < 6 || !passwordName.MatchString(name) || knownDefault.MatchString(value) {
+		return false
+	}
+	for other, v := range h.settings {
+		if strings.EqualFold(v, value) && !passwordName.MatchString(other) {
+			return false
+		}
+	}
+	return true
+}
+
+var passwordName = regexp.MustCompile(`(?i)(pass|pwd|secret|token)`)
+
+var knownDefault = regexp.MustCompile(`(?i)^(postgres|password|passwd|secret|admin|mysql|redis|rabbitmq|example|default|changeme|localhost|development|production|testing|disabled|enabled|required)$`)
+
 // hideOutput hides what a command printed: the keys, and every other value
 // of the project's environment files.
 func (h *heldSecrets) hideOutput(text string) string {
@@ -180,6 +198,10 @@ func (h *heldSecrets) hideOutput(text string) string {
 	for _, name := range names {
 		value := h.settings[name]
 		if everydayValue.MatchString(value) {
+			if h.wordIsSecret(name, value) {
+				text = regexp.MustCompile(`\b`+regexp.QuoteMeta(value)+`\b`).ReplaceAllLiteralString(text, "["+name+"]")
+				continue
+			}
 			// The word alone is in every other message; only the setting is hidden.
 			text = strings.ReplaceAll(text, name+"="+value, name+"=["+name+"]")
 			continue

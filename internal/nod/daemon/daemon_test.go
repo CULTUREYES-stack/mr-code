@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -1494,4 +1495,54 @@ func TestQuietLinkSendsABeat(t *testing.T) {
 			return
 		}
 	}
+}
+
+// The internet address closes when the last window leaves or the phones are
+// forgotten, not while another window is still on the link.
+func TestTheAddressClosesWithTheLastWindow(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in is a shell script")
+	}
+	d := startTestDaemon(t, nil)
+	folder := t.TempDir()
+	log, bin := filepath.Join(folder, "log"), filepath.Join(folder, "tailscale")
+	script := fmt.Sprintf(`#!/bin/sh
+echo "$*" >> '%s'
+echo '{"Web":{"a:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:%d"}}}}}'
+`, log, d.Port())
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(tailscale.BinEnv, bin)
+	closes := func() int {
+		data, _ := os.ReadFile(log)
+		return strings.Count(string(data), "--https=443 off")
+	}
+	open := func() int {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return len(d.sessions)
+	}
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal(what)
+			}
+		}
+	}
+	one, two := dialBridge(t, d), dialBridge(t, d)
+	one.send(map[string]any{"type": "hello", "project": "a", "window": "1"})
+	two.send(map[string]any{"type": "hello", "project": "b", "window": "2"})
+	until("both did not join", func() bool { return open() == 2 })
+	one.send(map[string]any{"type": "off"})
+	until("one did not leave", func() bool { return open() == 1 })
+	time.Sleep(200 * time.Millisecond)
+	if closes() != 0 {
+		t.Fatal("closed while a window was still on")
+	}
+	two.send(map[string]any{"type": "off"})
+	until("not closed with the last window", func() bool { return closes() == 1 })
+	dialBridge(t, d).send(map[string]any{"type": "unlink"})
+	until("not closed when the phones were forgotten", func() bool { return closes() == 2 })
 }
