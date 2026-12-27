@@ -87,6 +87,9 @@ func run(args []string) error {
 		switch {
 		case arg == "version" || arg == "--version" || arg == "-v":
 			fmt.Printf("mrcode %s\n", version)
+			if tools.HasCopyleft() {
+				fmt.Println("Built without -tags gotreesitter_no_copyleft: it holds grammars with licenses that bind whoever hands it out.")
+			}
 			return nil
 		case arg == "help" || arg == "--help" || arg == "-h":
 			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c | -r] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n-C opens a workspace folder. -c resumes its last conversation; -r picks one.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands and a plan's checks in a local Docker image without network access.\n--trusted lets every step go ahead for this launch; commands run outside the sandbox.\nmrcode mcp add|list|remove manages MCP servers; mrcode mcp shows how.\nA headless run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, 4 when a study, design or plan waits for your approval, and 5 when the plan is not finished.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")

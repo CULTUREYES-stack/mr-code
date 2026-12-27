@@ -93,11 +93,11 @@ func TestUsedByTellsWhatItCouldNotRead(t *testing.T) {
 // language's own list leaves out is still found.
 func TestAnOutlineReadsCodeNotWords(t *testing.T) {
 	for _, tc := range []struct{ file, text, declares, uses string }{
-		{"a.py", "class Shop:\n    def open(self):\n        \"\"\"def fake(): old()\"\"\"\n        return light()\n", "Shop:1-4 open:2-4<Shop", "self<open light<open"},
-		{"a.ts", "export type Price = number\nconst sample = `function fake() {}`\n// old()\nexport function pay(p: Price) { return charge(p) }\n", "Price:1-1 sample:2-2 pay:4-4", "p<pay Price<pay charge<pay"},
+		{"a.py", "class Shop:\n    def open(self):\n        \"\"\"def fake(): old()\"\"\"\n        return light()\n", "Shop:1-4 open:2-4<Shop", "light<open"},
+		{"a.ts", "export type Price = number\nconst sample = `function fake() {}`\n// old()\nexport function pay(p: Price) { return charge(p) }\n", "Price:1-1 sample:2-2 pay:4-4", "Price<pay charge<pay"},
 		{"a.rs", "pub type Table = Vec<u8>;\npub fn load() -> Table { read_all() }\n", "Table:1-1 load:2-2", "Vec<Table Table<load read_all<load"},
 		{"A.java", "class Till {\n  int count() {\n    return add();\n  }\n}\n", "Till:1-5 count:2-4<Till", "add<count"},
-		{"a.go", "package a\n\nfunc (t Till) Add() {\n\tpay()\n}\n", "Add:3-5<Till", "a< t<Add Till<Add pay<Add"},
+		{"a.go", "package a\n\nfunc (t Till) Add() {\n\tpay()\n}\n", "Add:3-5<Till", "a< Till<Add pay<Add"},
 	} {
 		o := readOutline(context.Background(), tc.file, []byte(tc.text))
 		var declares, uses []string
@@ -195,7 +195,10 @@ func TestAFileOfManyDeclarationsIsReadInTime(t *testing.T) {
 	if o := readOutline(context.Background(), "a.go", []byte(text.String())); len(o.Declares) != 8000 {
 		t.Errorf("%d declarations, want 8000", len(o.Declares))
 	}
-	if took := time.Since(began); took > 20*time.Second {
+	if o := readOutline(context.Background(), "a.py", []byte(strings.Repeat("(", 20000)+"a\n")); !o.Plain {
+		t.Error("one wide error was taken for code")
+	}
+	if took := time.Since(began); took > 8*time.Second {
 		t.Errorf("it took %s", took)
 	}
 }
@@ -210,10 +213,6 @@ func TestTheSameNameElsewhereIsNoUser(t *testing.T) {
 		"web/web.go":     "package web\n\nimport \"net/http\"\n\nfunc Fetch(r *http.Response) { r.Body.Close() }\n",
 		"cli/cli.go":     "package cli\n\nfunc Run() int {\n\ttotal := 1\n\treturn total\n}\n",
 		"use/use.go":     "package use\n\nimport \"example.com/a/store\"\n\nfunc End(s *store.Store) { s.Close() }\n",
-		"tool.zz":        "def Target\n",
-		"call.zz":        "run Target\n",
-		"main.py":        "import helper\nhelper.go()\n",
-		"helper.py":      "def go():\n    pass\n",
 	})
 	got, err := p.UsedBy(context.Background(), []string{"store/store.go"}, func(string) bool { return false })
 	if err != nil || !slices.Equal(got.Direct, []string{"use/use.go"}) {
@@ -222,6 +221,38 @@ func TestTheSameNameElsewhereIsNoUser(t *testing.T) {
 	if len(got.Callers) != 2 || got.Callers[1].Uses != "Close" {
 		t.Errorf("callers: %+v", got.Callers)
 	}
+	// Without such a line, a name the file gives a value itself is its own.
+	p = standInProject(t, "", map[string]string{
+		"A.swift": "func total() -> Int { return 1 }\n",
+		"B.swift": "func run() {\n  let total = 1\n  print(total)\n}\n",
+		"C.swift": "func go(total: Int) -> Int { return total }\n",
+		"D.swift": "func real() -> Int { return total() }\n",
+		"E.swift": "func both() -> Int {\n  let total = total()\n  return total\n}\n",
+		"F.swift": "func one(total: Int) -> Int { return total }\nfunc two() -> Int { return add(total) }\n",
+		"G.swift": "// total is said here\nfunc three() {}\n",
+	})
+	got, err = p.UsedBy(context.Background(), []string{"A.swift"}, func(string) bool { return false })
+	if err != nil || !slices.Equal(got.Direct, []string{"D.swift", "E.swift", "F.swift"}) {
+		t.Errorf("%v %v", got.Direct, err)
+	}
+	for _, c := range got.Callers {
+		if c.File == "B.swift" || c.File == "C.swift" {
+			t.Errorf("a local name is a caller: %+v", c)
+		}
+	}
+}
+
+// What is not known is said, and a file that declares nothing still tells what
+// it uses.
+func TestTheMapSaysWhatItDoesNotKnow(t *testing.T) {
+	p := standInProject(t, "", map[string]string{
+		"tool.zz":   "def Target\n",
+		"call.zz":   "run Target\n",
+		"main.py":   "import helper\nhelper.go()\n",
+		"helper.py": "def go():\n    pass\n",
+		"a/same.py": "def one():\n    pass\n",
+		"b/same.py": "def two():\n    pass\n",
+	})
 	ask := func(filter string) string {
 		raw, _ := json.Marshal(map[string]string{"filter": filter})
 		got, err := p.projectMap(context.Background(), raw)
@@ -235,5 +266,35 @@ func TestTheSameNameElsewhereIsNoUser(t *testing.T) {
 	}
 	if got := ask("main.py"); !strings.Contains(got, "It uses:\n- helper.py") {
 		t.Error(got)
+	}
+	if got := ask("same.py"); !strings.Contains(got, "is said for one file. These have this name: a/same.py, b/same.py") {
+		t.Error(got)
+	}
+}
+
+// With little time he keeps what he found and says there can be more; with
+// nothing found it is not known, never none.
+func TestUsersFoundBeforeTheTimeEndedAreKept(t *testing.T) {
+	files := map[string]string{"lib/base.rb": "def helper\n  1\nend\n"}
+	for i := range 1500 {
+		files[fmt.Sprintf("lib/u%d.rb", i)] = "require_relative 'base'\n" + strings.Repeat("def go\n  helper\nend\n", 40)
+	}
+	p := standInProject(t, "", files)
+	none := func(string) bool { return false }
+	whole, err := p.UsedBy(context.Background(), []string{"lib/base.rb"}, none)
+	if err != nil || len(whole.Direct) != 1500 {
+		t.Fatalf("%d %v", len(whole.Direct), err)
+	}
+	for _, most := range []time.Duration{time.Millisecond, 100 * time.Millisecond, 300 * time.Millisecond, time.Second} {
+		fresh, err := NewProject(p.Root, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithTimeout(context.Background(), most)
+		got, err := fresh.UsedBy(ctx, []string{"lib/base.rb"}, none)
+		stop()
+		if err == nil && (len(got.Direct) == 0 || len(got.Direct) < 1500 && len(got.Notes) == 0) {
+			t.Errorf("%s: %d users, %v", most, len(got.Direct), got.Notes)
+		}
 	}
 }

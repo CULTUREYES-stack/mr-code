@@ -18,7 +18,7 @@ Use the **Idea** form: what you want to do, and how it would help.
 
 - One change for one thing, in a fork and a branch of its own.
 - You need Go 1.25 or newer. Build with `go build -tags gotreesitter_no_copyleft ./cmd/mrcode`: the tag leaves out four grammars with licenses that bind what is built with them.
-- `go vet ./...` and `go test ./...` pass. Anything new comes with a test.
+- `go vet ./...` and `go test ./...` pass with that tag; `export GOFLAGS=-tags=gotreesitter_no_copyleft` sets it for all of them. Anything new comes with a test.
 - Say in the pull request what changed and why.
 
 Mr. Code is released under the [PolyForm Noncommercial License 1.0.0](LICENSE).

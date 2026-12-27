@@ -77,7 +77,14 @@ type outlines struct {
 const (
 	largestTree = 1 << 20
 	slowestTree = 2 * time.Second
+	widestError = 1000
 )
+
+// binds is a word that gives the name after it a value there.
+var binds = regexp.MustCompile(`\b(?:let|var|val|const|final|auto|local|my)(?:\s+mut)?\s+[$@%]?$`)
+
+// HasCopyleft reports a build that kept the grammars a release leaves out.
+func HasCopyleft() bool { return grammars.DetectLanguage("a.nim") != nil }
 
 // eachFile runs do on every file that may be read, several at once, with its
 // text. A private file is never opened. left is how many it had no time for.
@@ -218,6 +225,57 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 	}
 	defer tree.Release()
 	language, top := entry.Language(), tree.RootNode()
+	// One walk finds the names the code uses, and for each mark whether it is
+	// code and where it ends. What the language's own list leaves out, such as a
+	// type given another name, the patterns still find.
+	type step struct {
+		row, end uint32
+		kind     string
+	}
+	type word struct {
+		usage
+		bound, given, member bool // it gets its value here; as a parameter; it stands after a dot
+	}
+	var way []step
+	var words []word
+	steps, broken := 0, false
+	syntax.Walk(top, func(node *syntax.Node, depth int) syntax.WalkAction {
+		// A tree that is one wide error says nothing, and is slow to walk.
+		broken = node.IsError() && node.ChildCount() > widestError
+		if steps++; broken || steps%1024 == 0 && ctx.Err() != nil {
+			return syntax.WalkStop
+		}
+		way = append(way[:min(depth, len(way))], step{node.StartPoint().Row, node.EndPoint().Row, node.Type(language)})
+		if !node.IsNamed() {
+			return syntax.WalkContinue
+		}
+		from, to, kind := int(node.StartByte()), int(node.EndByte()), way[len(way)-1].kind
+		quoted := strings.Contains(kind, "comment") || strings.Contains(kind, "string")
+		if quoted || node.ChildCount() == 0 {
+			end := way[len(way)-1].end
+			for up := len(way) - 2; up > 0 && way[up].row == way[len(way)-1].row; up-- {
+				end = way[up].end
+			}
+			first, _ := slices.BinarySearchFunc(marks, from, func(m mark, at int) int { return cmp.Compare(m.from, at) })
+			for i := first; i < len(marks) && marks[i].to <= to; i++ {
+				marks[i].quoted, marks[i].end = quoted, int(end)+1
+			}
+		}
+		if node.ChildCount() == 0 && (strings.Contains(kind, "identifier") || kind == "constant" || kind == "name" || kind == "word") {
+			at := word{usage: usage{Name: string(data[from:to]), Line: int(node.StartPoint().Row) + 1}}
+			at.member = from > 0 && data[from-1] == '.'
+			at.bound = bytes.HasPrefix(bytes.TrimLeft(data[to:min(to+8, len(data))], " "), []byte(":=")) || binds.Match(data[max(0, from-16):from])
+			for _, up := range way[max(0, len(way)-3) : len(way)-1] {
+				at.given = at.given || strings.Contains(up.kind, "parameter") && !strings.Contains(kind, "type")
+			}
+			words = append(words, at)
+		}
+		return syntax.WalkContinue
+	})
+	if broken || ctx.Err() != nil {
+		plain()
+		return o
+	}
 	held, _ := taggers.LoadOrStore(entry.Name, &sync.Pool{New: func() any {
 		tagger, err := syntax.NewTagger(language, grammars.ResolveTagsQuery(*entry))
 		if err != nil {
@@ -233,42 +291,6 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 		}
 		held.(*sync.Pool).Put(tagger)
 	}
-	// One walk finds the names the code uses, and for each mark whether it is
-	// code and where it ends. What the language's own list leaves out, such as a
-	// type given another name, the patterns still find.
-	type step struct{ row, end uint32 }
-	var way []step
-	var words []usage
-	steps := 0
-	syntax.Walk(top, func(node *syntax.Node, depth int) syntax.WalkAction {
-		if steps++; steps%1024 == 0 && ctx.Err() != nil {
-			return syntax.WalkStop
-		}
-		way = append(way[:min(depth, len(way))], step{node.StartPoint().Row, node.EndPoint().Row})
-		if !node.IsNamed() {
-			return syntax.WalkContinue
-		}
-		from, to, kind := int(node.StartByte()), int(node.EndByte()), node.Type(language)
-		quoted := strings.Contains(kind, "comment") || strings.Contains(kind, "string")
-		if quoted || node.ChildCount() == 0 {
-			end := way[len(way)-1].end
-			for up := len(way) - 2; up > 0 && way[up].row == way[len(way)-1].row; up-- {
-				end = way[up].end
-			}
-			first, _ := slices.BinarySearchFunc(marks, from, func(m mark, at int) int { return cmp.Compare(m.from, at) })
-			for i := first; i < len(marks) && marks[i].to <= to; i++ {
-				marks[i].quoted, marks[i].end = quoted, int(end)+1
-			}
-		}
-		if node.ChildCount() == 0 && (strings.Contains(kind, "identifier") || kind == "constant" || kind == "name" || kind == "word") {
-			words = append(words, usage{Name: string(data[from:to]), Line: int(node.StartPoint().Row) + 1})
-		}
-		return syntax.WalkContinue
-	})
-	if ctx.Err() != nil {
-		plain()
-		return o
-	}
 	for _, m := range marks {
 		if !m.quoted {
 			declare(declaration{Name: string(data[m.from:m.to]), Kind: m.kind, Line: m.line, End: max(m.end, m.line)})
@@ -276,18 +298,29 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 	}
 	slices.SortStableFunc(o.Declares, func(a, b declaration) int { return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(b.End, a.End)) })
 	inside := o.places(len(lines))
+	// A name a declaration gives a value itself is its own thing there, not
+	// what another file declares; on that same line the other can still be
+	// meant, as in total := total().
+	own := map[usage]int{}
+	for i := range words {
+		w := &words[i]
+		w.In = inside(w.Line, w.Name)
+		if at := (usage{Name: w.Name, In: w.In}); w.In == "" || w.member {
+			continue
+		} else if w.given {
+			own[at] = -1 // its own on every line
+		} else if w.bound && own[at] == 0 {
+			own[at] = w.Line
+		}
+	}
 	used := map[usage]bool{}
-	for _, u := range words {
-		if told[fmt.Sprint(u.Line, u.Name)] {
+	for _, w := range words {
+		at := usage{Name: w.Name, In: w.In}
+		if used[at] || told[fmt.Sprint(w.Line, w.Name)] || own[at] != 0 && !w.member && (w.bound || w.Line != own[at]) {
 			continue
 		}
-		at := u.Line
-		u.In, u.Line = inside(at, u.Name), 0
-		if !used[u] {
-			used[u] = true
-			u.Line = at
-			o.Uses = append(o.Uses, u)
-		}
+		used[at] = true
+		o.Uses = append(o.Uses, w.usage)
 	}
 	return o
 }
@@ -440,6 +473,19 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			}
 		}
 	}
+	// The trees may take half the time, so there is always an answer by name.
+	half := ctx
+	if end, ok := ctx.Deadline(); ok {
+		var stop context.CancelFunc
+		half, stop = context.WithTimeout(ctx, time.Until(end)/2)
+		defer stop()
+	}
+	read, err := p.structure(half, files)
+	if errors.Is(err, context.DeadlineExceeded) {
+		uses.Notes = append(uses.Notes, "There was no time to read all the code as syntax trees, so more files can use it.")
+	} else if err != nil {
+		return Uses{}, err
+	}
 	users, stands := map[string]map[string]bool{}, map[string]bool{}
 	link := func(target, user string) {
 		if users[target] == nil {
@@ -493,11 +539,21 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 				}
 			}
 		}
+		inCode := map[string]bool{}
+		o := read[user]
+		if o != nil {
+			for _, u := range o.Uses {
+				inCode[u.Name] = true
+			}
+		}
 		for _, word := range wordMark.FindAllString(text, -1) {
 			for _, f := range types[word] {
 				if path.Ext(f) == ext {
 					link(f)
 				}
+			}
+			if o != nil && !inCode[word] {
+				continue // only in words for people, or its own name there
 			}
 			if in := owners[dir+"\x00"+ext+"\x00"+word]; !slices.Contains(in, user) {
 				for _, f := range in {
@@ -527,14 +583,13 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		}()
 	}
 	reading.Wait()
-	if err := ctx.Err(); err != nil {
-		return Uses{}, err
+	// Out of time, what was found still counts; nothing found is not known.
+	late := ctx.Err()
+	if errors.Is(late, context.Canceled) {
+		return Uses{}, late
 	}
-	read, err := p.structure(ctx, files)
-	if errors.Is(err, context.DeadlineExceeded) {
-		uses.Notes = append(uses.Notes, "There was no time to read all the code as syntax trees, so more files can use it.")
-	} else if err != nil {
-		return Uses{}, err
+	if late != nil {
+		uses.Notes = append(uses.Notes, "There was no time to look through every file, so more files can use it.")
 	}
 	declares := declaredBy(read)
 	for user, o := range read {
@@ -592,6 +647,9 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 	slices.Sort(uses.Stands)
 	uses.Direct, uses.Further = reached()
 	slices.Sort(uses.Further)
+	if late != nil && len(uses.Direct) == 0 {
+		return Uses{}, late
+	}
 	return uses, nil
 }
 
