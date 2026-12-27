@@ -69,12 +69,13 @@ func TestAKeyFoundInAFileIsSeenByNameOnly(t *testing.T) {
 	}
 	// The whole file written back with the names holds the keys again; another
 	// file never gets them.
-	call("write_file", map[string]any{"path": "settings.ini", "content": strings.ReplaceAll(call("read_file", map[string]any{"path": "settings.ini"}), "\n\n[Mr. Code]", "")})
+	whole := strings.ReplaceAll(call("read_file", map[string]any{"path": "settings.ini"}), "\n\n[Mr. Code]", "")
+	call("write_file", map[string]any{"path": "settings.ini", "content": strings.Replace(whole, "PORT=9090", "PORT=7070", 1)})
 	copied, _ := os.ReadFile(filepath.Join(root, "settings.ini"))
 	if got := call("write_file", map[string]any{"path": "copy.ini", "content": "KEY=" + names[0] + "\n"}); !strings.Contains(got, "Not written") {
 		t.Fatalf("a key went into another file: %s", got)
 	}
-	if !strings.Contains(string(copied), stripe) || !strings.Contains(string(copied), "hunter2hunter") {
+	if !strings.Contains(string(copied), "PORT=7070") || !strings.Contains(string(copied), stripe) || !strings.Contains(string(copied), "hunter2hunter") {
 		t.Fatalf("copy:\n%s", copied)
 	}
 	// A name from another conversation is never written in place of a key.

@@ -438,3 +438,28 @@ func TestRequestysListKeepsItsPrices(t *testing.T) {
 		t.Fatalf("a price too big for one token was kept: %+v", models[1].Pricing)
 	}
 }
+
+// A key goes only to the address the owner gave: over HTTPS, or to this
+// computer, and never where a redirect points.
+func TestAKeyStaysWithItsAddress(t *testing.T) {
+	for address, ok := range map[string]bool{
+		"https://api.test/v1": true, "http://localhost:1234/v1": true, "http://127.0.0.1:1234": true,
+		"http://api.test/v1": false, "https://me:pw@api.test/v1": false, "https://api.test/v1?x=1": false, "ftp://api.test": false,
+	} {
+		if _, err := New(Config{BaseURL: address, APIKey: "made-up", Model: "m"}); (err == nil) != ok {
+			t.Errorf("%s: %v", address, err)
+		}
+	}
+	reached := false
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	defer other.Close()
+	first := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	defer first.Close()
+	client, err := New(Config{BaseURL: first.URL, APIKey: "made-up", Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Models(t.Context()); err == nil || reached {
+		t.Errorf("the redirect was followed: %v", err)
+	}
+}

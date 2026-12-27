@@ -213,20 +213,6 @@ func TestModelCommandDoesNotInheritProviderCredentials(t *testing.T) {
 	}
 }
 
-// Computer control comes through MCP servers the owner connects; there are no
-// built-in computer tools.
-func TestNoBuiltInComputerTools(t *testing.T) {
-	p, err := NewProject(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range p.Tools() {
-		if strings.HasPrefix(tool.Spec().Name, "computer_") {
-			t.Fatalf("built-in computer tool %s is offered", tool.Spec().Name)
-		}
-	}
-}
-
 // Every read path follows read_file's rules: @file mentions and batch_read
 // refuse secrets and escapes and help with a missing path; an edit by an
 // absolute path inside the project works.

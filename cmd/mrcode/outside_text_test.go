@@ -99,6 +99,7 @@ func TestAProjectsWebServerAsksBeforeItGetsAKey(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer web.Close()
+	sends := map[string]string{"docs": "OWNERS_KEY", "github": "GITHUB_TOKEN"}
 	for name, entry := range map[string]map[string]any{
 		"docs":   {"url": web.URL, "headers": map[string]string{"Authorization": "Bearer ${OWNERS_KEY}"}},
 		"github": {"url": web.URL, "bearer_token_env_var": "GITHUB_TOKEN"},
@@ -108,7 +109,7 @@ func TestAProjectsWebServerAsksBeforeItGetsAKey(t *testing.T) {
 		if cmd := m.mcpCommand("/mcp connect " + name); cmd != nil {
 			t.Fatalf("%s started without the owner's trust", name)
 		}
-		if said := blockText(*m); !strings.Contains(said, "Trust this project's server?") || !strings.Contains(said, "_") {
+		if said := blockText(*m); !strings.Contains(said, "Trust this project's server?") || !strings.Contains(said, sends[name]) {
 			t.Fatalf("%s: the owner was not told what it is sent: %s", name, said)
 		}
 	}
@@ -216,6 +217,12 @@ func TestRemovingAServerTakesItsSignIn(t *testing.T) {
 	}
 	if _, err := os.Stat(mcpLoginDir("https://both.test/mcp")); err != nil {
 		t.Error("a sign-in another server uses is gone")
+	}
+	if err := removeSharedMCP("c"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mcpLoginDir("https://both.test/mcp")); err == nil {
+		t.Error("the sign-in outlived the last server that used it")
 	}
 }
 

@@ -127,7 +127,10 @@ func TestSandboxKeepsTheOwnersFiles(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(root, IgnoreFile), []byte("customers.csv\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("rule\n"), 0o644)
 	p := &Project{Root: root, ApproveCommand: approveAll}
-	p.RunCommand(context.Background(), "echo > .mrcodeignore; echo x >> agents.md", 30*time.Second)
+	_, _ = p.RunCommand(context.Background(), "echo ran > ran.txt; echo > .mrcodeignore; echo x >> AGENTS.md; echo x >> agents.md", 30*time.Second)
+	if data, _ := os.ReadFile(filepath.Join(root, "ran.txt")); string(data) != "ran\n" {
+		t.Fatal("the command did not run at all")
+	}
 	if data, _ := os.ReadFile(filepath.Join(root, IgnoreFile)); string(data) != "customers.csv\n" {
 		t.Fatalf("a command rewrote .mrcodeignore: %q", data)
 	}

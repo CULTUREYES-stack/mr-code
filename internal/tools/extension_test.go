@@ -253,7 +253,11 @@ func TestTheOwnerIsOfferedTheExtensionOnce(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("AppData", t.TempDir())
 	p, _ := lookProject(t)
-	var asked []string
+	var asked, opened, registered []string
+	open, write := openInBrowser, register
+	t.Cleanup(func() { openInBrowser, register = open, write })
+	openInBrowser = func(_ ownerBrowser, page string) { opened = append(opened, page) }
+	register = func(key, _ string) { registered = append(registered, key) }
 	answer := true
 	p.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) {
 		asked = append(asked, action)
@@ -270,6 +274,11 @@ func TestTheOwnerIsOfferedTheExtensionOnce(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(folder, "NativeMessagingHosts", extensionHost+".json")); err != nil {
 			t.Fatal("the browser was not told where the helper is")
 		}
+	} else if len(registered) != 1 || !strings.HasSuffix(registered[0], extensionHost) {
+		t.Fatalf("the browser was not told where the helper is: %q", registered)
+	}
+	if len(opened) != 1 || opened[0] != extensionsPage {
+		t.Fatalf("opened: %q", opened)
 	}
 	answer = false
 	if _, problem, _ = p.reachOwnerBrowser(t.Context()); len(asked) != 1 || !strings.Contains(problem, "remote debugging") {

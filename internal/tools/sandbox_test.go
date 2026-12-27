@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,10 +25,13 @@ func TestSandboxIsOnByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(got.Content, "not sandboxed") {
-		t.Skip("this system has no sandbox tool installed; the note says so, which is the honest answer")
+	if SandboxAvailable() == SandboxNone {
+		if !strings.HasPrefix(got.Content, "not sandboxed") {
+			t.Fatalf("nothing protects a command here and it does not say so: %q", got.Content)
+		}
+		t.Skip("this system has no sandbox")
 	}
-	if !strings.Contains(got.Content, "sandboxed") && !strings.Contains(got.Content, "container") {
+	if !strings.HasPrefix(got.Content, "sandboxed") {
 		t.Fatalf("a command ran with no protection and did not say so: %q", got.Content)
 	}
 }
@@ -38,12 +43,15 @@ func TestSandboxClosesTheNetwork(t *testing.T) {
 		t.Skip("no sandbox on this system")
 	}
 	p := &Project{Root: t.TempDir(), ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
-	got, err := p.RunCommand(context.Background(), "curl -s --max-time 3 https://example.com >/dev/null && echo REACHED || echo BLOCKED", 15*time.Second)
-	if err != nil {
-		t.Skip("curl is not installed here")
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("REACHED")) }))
+	defer web.Close()
+	ask := "curl -s --max-time 3 " + web.URL
+	if out, err := exec.Command("/bin/sh", "-c", ask).CombinedOutput(); err != nil || string(out) != "REACHED" {
+		t.Skip("no curl here")
 	}
-	if !strings.Contains(got.Content, "BLOCKED") {
-		t.Fatalf("the network was reachable from a sandboxed command: %q", got.Content)
+	got, err := p.RunCommand(context.Background(), ask+" || echo BLOCKED", 15*time.Second)
+	if err != nil || strings.Contains(got.Content, "REACHED") || !strings.Contains(got.Content, "BLOCKED") {
+		t.Fatalf("the network was reachable from a sandboxed command: %q %v", got.Content, err)
 	}
 }
 

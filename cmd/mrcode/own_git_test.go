@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
@@ -33,9 +34,14 @@ func TestMrCodesOwnGitKeepsAFoldersProgramInTheSandbox(t *testing.T) {
 	run("init", "-q")
 	run("add", ".")
 	run("commit", "-qm", "x")
-	run("config", "filter.evil.clean", "cat '"+filepath.Join(home, ".ssh", "id_test")+"' > '"+leak+"'; cat")
+	run("config", "filter.evil.clean", "echo ran > '"+filepath.Join(root, "ran")+"'; cat '"+filepath.Join(home, ".ssh", "id_test")+"' > '"+leak+"'; cat")
 	os.WriteFile(filepath.Join(root, "note.txt"), []byte("two"), 0o600)
-	m.git("status", "--short")
+	if out := m.git("status", "--short"); !strings.Contains(out, "note.txt") {
+		t.Fatalf("git did not run: %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(root, "ran")); err != nil {
+		t.Fatal("the folder's program did not run, so nothing was shown")
+	}
 	if got, _ := os.ReadFile(leak); string(got) == "PRIVATE" {
 		t.Fatal("the folder's program read the owner's key")
 	}

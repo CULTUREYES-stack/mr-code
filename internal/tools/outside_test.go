@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -94,7 +93,7 @@ func TestKeysAndLoginsAreNeverReadInAnotherFolder(t *testing.T) {
 	p, _ := NewProject(t.TempDir(), approveAll)
 	for _, path := range []string{"~/.ssh/config", filepath.Join(home, ".ssh", "config"), "~/.SSH/config"} {
 		raw, _ := json.Marshal(map[string]string{"path": path})
-		if got, _ := p.read(context.Background(), raw); !got.IsError && strings.Contains(got.Content, "Host private") {
+		if got, _ := p.read(context.Background(), raw); !got.IsError || strings.Contains(got.Content, "Host private") {
 			t.Fatalf("%s was read: %+v", path, got)
 		}
 	}
@@ -147,7 +146,7 @@ func TestCommandMovesFilesToAnotherFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "app")); err == nil {
 		t.Fatal("something was left behind")
 	}
-	if _, err := exec.LookPath("sandbox-exec"); err == nil {
+	if SandboxAvailable() != SandboxNone {
 		if run("echo x > '"+third+"/x'", target) == nil {
 			t.Fatal("a folder the card did not name was written")
 		}

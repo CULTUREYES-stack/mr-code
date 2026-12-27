@@ -505,7 +505,8 @@ const inspectPage = "chrome://inspect/#remote-debugging"
 const extensionsPage = "chrome://extensions"
 
 // openInBrowser opens one of the browser's own pages in the owner's browser.
-func openInBrowser(b ownerBrowser, page string) {
+// Tests replace it.
+var openInBrowser = func(b ownerBrowser, page string) {
 	open := exec.Command(b.program, page)
 	switch runtime.GOOS {
 	case "darwin":
