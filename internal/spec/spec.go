@@ -372,34 +372,6 @@ func (s Spec) Depending(id string) []string {
 	return out
 }
 
-// Affected returns the tasks a change to the given files can break. The task
-// itself is not included. This is the blast radius, scoped rather than strict.
-func (s Spec) Affected(id string, files []string) []string {
-	set := map[string]bool{}
-	for _, dep := range append(s.Standing(id), s.Depending(id)...) {
-		set[dep] = true
-	}
-	for _, t := range s.Tasks {
-		if t.ID == id {
-			continue
-		}
-		for _, touched := range t.Touches {
-			for _, changed := range files {
-				if pathMatches(touched, changed) {
-					set[t.ID] = true
-				}
-			}
-		}
-	}
-	var out []string
-	for _, t := range s.Tasks {
-		if set[t.ID] {
-			out = append(out, t.ID)
-		}
-	}
-	return out
-}
-
 // isTaskID reports whether a word is a task id like "1", "1.2" or "10.3.4".
 func isTaskID(word string) bool {
 	if word == "" {
