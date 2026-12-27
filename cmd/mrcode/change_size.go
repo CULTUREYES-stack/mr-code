@@ -393,7 +393,7 @@ func (m *model) judgeChangeTool() agent.Tool {
 			if judged.Makes && m.project != nil {
 				near = m.project.Closest(ctx, args.KnowHow+" "+strings.Join(args.Files, " "))
 			}
-			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + judged.Reach + near + kindFirst(m.projectKind()) + m.needsNow() + m.studyMethod() + "\n" + m.knowHow(args.KnowHow) + m.learnedFor(args.Files, true)}, nil
+			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + judged.Reach + near + kindFirst(m.projectKind()) + m.needsNow() + m.studyMethod() + "\n" + m.knowHow(args.KnowHow) + m.learnedFor(args.Files, "", true)}, nil
 		},
 	}
 }

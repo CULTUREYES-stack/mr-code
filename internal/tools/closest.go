@@ -85,6 +85,15 @@ func (p *Project) partsOf(ctx context.Context, name string, data []byte, stamp f
 	return parts
 }
 
+// Alike is how near two texts are in meaning, 1 for the same.
+func Alike(a, b string) float32 {
+	of, ok := openMeaning().part(a)
+	if !ok {
+		return 0
+	}
+	return of.likeness(openMeaning().of(b))
+}
+
 func (m *meaning) part(text string) (part, bool) {
 	at := m.of(text)
 	most := float32(0)
