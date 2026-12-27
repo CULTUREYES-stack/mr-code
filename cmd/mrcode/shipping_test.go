@@ -364,3 +364,22 @@ func TestWhatShipsIsBuiltTheWayItIsReceived(t *testing.T) {
 		t.Fatalf("built %d, %v\n%s", board.Built, err, report)
 	}
 }
+
+// What sends something out is known by what it does, not by a name it holds.
+func TestWhatSendsSomethingOut(t *testing.T) {
+	for command, want := range map[string]bool{
+		"cargo build --features sync":     false,
+		"cargo publish --features sync":   true,
+		"npm run build:deploy":            false,
+		"npm publish":                     true,
+		"npm --silent publish":            true,
+		"git push":                        true,
+		"git -C ../site push origin main": true,
+		"git stash push":                  false,
+		"docker push me/app":              true,
+	} {
+		if got := sends(command); got != want {
+			t.Errorf("%q: %t", command, got)
+		}
+	}
+}

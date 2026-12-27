@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"os"
@@ -118,5 +119,24 @@ func TestImageDataReadsWhatTheFileIs(t *testing.T) {
 		if _, _, err := ImageData(filepath.Join(dir, name)); err == nil {
 			t.Errorf("%s was read as a picture", name)
 		}
+	}
+}
+
+// Only a picture is sent as one, with its own kind, byte for byte.
+func TestOnlyAPictureIsSentAsOne(t *testing.T) {
+	picture := []byte("\x89PNG\r\n\x1a\nrest")
+	path := filepath.Join(t.TempDir(), "a.png")
+	if err := os.WriteFile(path, picture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	media, data, err := ImageData(path)
+	if back, _ := base64.StdEncoding.DecodeString(data); err != nil || media != "image/png" || string(back) != string(picture) {
+		t.Fatalf("%q %q %v", media, data, err)
+	}
+	if err := os.WriteFile(path, []byte("only words"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ImageData(path); err == nil {
+		t.Fatal("words were sent as a picture")
 	}
 }

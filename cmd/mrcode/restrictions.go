@@ -36,8 +36,10 @@ func usesKey(detail string) bool {
 	return strings.Contains(before, "\n"+tools.UsesKeyLine)
 }
 
+// sends reports a command that hands something to the world.
 func sends(command string) bool {
-	return sendsOut.MatchString(command) || strings.Contains(strings.ToLower(command), "git push")
+	command = namedByOption.ReplaceAllString(command, "")
+	return sendsOut.MatchString(command) || gitPush.MatchString(command)
 }
 
 var restrictions = []restriction{

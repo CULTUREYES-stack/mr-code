@@ -331,6 +331,12 @@ func (m *model) sayWhatStaysOut(ctx context.Context, b spec.Blueprint, leaks, sp
 // sendsOut is a command that hands the release to the world.
 var sendsOut = regexp.MustCompile(`(?i)\b(npm|pnpm|yarn|bun|cargo|twine|gem|vsce|wrangler|vercel|netlify|firebase|fly|gh|docker|aws|gcloud|az|eas|rsync|scp|semantic-release|goreleaser|poetry)\b[^\n&|;]*[\s"'](publish|deploy|push|upload|submit|sync|release create)\b|\b(rsync|scp|semantic-release)\b`)
 
+var gitPush = regexp.MustCompile(`(?i)\bgit(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+push\b`)
+
+// namedByOption is a part of the project an option names; `--features sync`
+// sends nothing.
+var namedByOption = regexp.MustCompile(`--(?:features|bin|example|test|bench|package|filter|target)[= ][^\s;&|]+`)
+
 // scriptText is a command with the text of the package scripts it runs, and of
 // the ones those run, before and after them too.
 // shortcut: only the package.json in the project's own folder.
@@ -369,10 +375,10 @@ func (m *model) shipsFault(body string, plan spec.Spec) error {
 			return fmt.Errorf("the owner's rules never allow `%s`, which the Ships line names", command)
 		}
 	}
-	if runs := m.scriptText(b.ShipsBy); isIrreversible("run command", "Command: "+runs) || sendsOut.MatchString(runs) {
+	if runs := m.scriptText(b.ShipsBy); isIrreversible("run command", "Command: "+runs) || sends(runs) {
 		return fmt.Errorf("'made by' names `%s`, which does more than build: Mr. Code runs it in a copy to look inside, so name the command that only builds what ships", b.ShipsBy)
 	}
-	if runs := m.scriptText(b.UsedBy); isIrreversible("run command", "Command: "+runs) || sendsOut.MatchString(runs) {
+	if runs := m.scriptText(b.UsedBy); isIrreversible("run command", "Command: "+runs) || sends(runs) {
 		return fmt.Errorf("'used by' names `%s`, which does more than use it: Mr. Code runs it in a folder of its own, so name a command that only uses what ships", b.UsedBy)
 	}
 	if b.ShipsBy != "" && len(b.Ships) > 0 && !slices.ContainsFunc(b.Ships, func(name string) bool {

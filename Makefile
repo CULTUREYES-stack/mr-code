@@ -7,4 +7,4 @@ build:
 	go build -tags gotreesitter_no_copyleft ./cmd/mrcode
 
 fmt:
-	gofmt -w ./cmd ./internal
+	gofmt -w .

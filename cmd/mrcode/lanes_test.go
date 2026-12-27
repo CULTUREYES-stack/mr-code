@@ -567,11 +567,7 @@ func TestLaneSeveralCoders(t *testing.T) {
 	// Each Coder writes its own file, then reports READY.
 	coderProvider := func(request provider.Request) (provider.Stream, error) {
 		coderRuns.Add(1)
-		var text strings.Builder
-		for _, message := range request.Messages {
-			text.WriteString(message.Content)
-		}
-		said := text.String()
+		said := requestText(request)
 		mine, content := "a.txt", "corrected\n"
 		if strings.Contains(said, "Write done in b.txt.") {
 			mine, content = "b.txt", "done\n"
@@ -587,11 +583,7 @@ func TestLaneSeveralCoders(t *testing.T) {
 			return coderProvider(request)
 		}
 		mainStep++
-		var text strings.Builder
-		for _, message := range request.Messages {
-			text.WriteString(message.Content)
-		}
-		said := text.String()
+		said := requestText(request)
 		if mainStep == 1 {
 			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "b", Name: "delegate_tasks", Arguments: json.RawMessage(`{"handoffs":[{"task_id":"1","instructions":"Write corrected in a.txt."},{"task_id":"2","instructions":"Write done in b.txt."}]}`)}}}}}, nil
 		}
@@ -721,11 +713,7 @@ func TestLaneAdvisor(t *testing.T) {
 			}
 			return &scriptStream{events: []provider.Event{{TextDelta: "Use the exact word corrected."}, {FinishReason: "stop"}}}, nil
 		}
-		var text strings.Builder
-		for _, message := range request.Messages {
-			text.WriteString(message.Content)
-		}
-		last = text.String()
+		last = requestText(request)
 		if mainAsked++; mainAsked == 1 {
 			return toolStep("consult_specialist", `{"role":"advisors","question":"What should the content be?"}`)
 		}
@@ -892,11 +880,7 @@ func TestLaneLongCommand(t *testing.T) {
 			return &scriptStream{events: []provider.Event{{TextDelta: "READY: nothing to do."}, {FinishReason: "stop"}}}, nil
 		}
 		mainStep++
-		var text strings.Builder
-		for _, message := range request.Messages {
-			text.WriteString(message.Content)
-		}
-		said := text.String()
+		said := requestText(request)
 		if mainStep == 1 {
 			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "r", Name: "run_command", Arguments: json.RawMessage(commandArgs)}}}}}, nil
 		}

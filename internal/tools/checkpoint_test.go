@@ -780,3 +780,55 @@ func TestTheUndoHistoryIsHeldByOneWindow(t *testing.T) {
 		t.Fatal("it did not wait for the other window")
 	}
 }
+
+// What a separate copy brings in is one step: undo takes all of it back, and
+// nothing outside the project is written.
+func TestBroughtInFilesAreOneStep(t *testing.T) {
+	root := t.TempDir()
+	p := &Project{Root: root, StateDir: t.TempDir()}
+	for name, text := range map[string]string{"a.txt": "old a\n", "gone.txt": "was here\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string) string {
+		data, _ := os.ReadFile(filepath.Join(root, name))
+		return string(data)
+	}
+	files := map[string]CopiedFile{"a.txt": {Data: []byte("new a\n"), Mode: 0o644}, "sub/b.txt": {Data: []byte("b\n"), Mode: 0o644}, "gone.txt": {Gone: true}}
+	if err := p.BringIn(t.Context(), "from a copy", files); err != nil {
+		t.Fatal(err)
+	}
+	if read("a.txt") != "new a\n" || read("sub/b.txt") != "b\n" || read("gone.txt") != "" {
+		t.Fatal("not every file came in")
+	}
+	if steps, _ := p.CheckpointUsage(); steps != 1 {
+		t.Fatalf("it is %d steps", steps)
+	}
+	if err := p.BringIn(t.Context(), "outside", map[string]CopiedFile{"../out.txt": {Data: []byte("x"), Mode: 0o644}}); err == nil {
+		t.Fatal("a file outside the project was written")
+	}
+	_, id, _ := p.RewindPreview(false)
+	if _, err := p.Rewind(false, id+".all"); err != nil || read("a.txt") != "old a\n" || read("sub/b.txt") != "" || read("gone.txt") != "was here\n" {
+		t.Fatalf("undo left a.txt %q, sub/b.txt %q, gone.txt %q: %v", read("a.txt"), read("sub/b.txt"), read("gone.txt"), err)
+	}
+	if err := p.ClearCheckpoints(); err != nil {
+		t.Fatal(err)
+	}
+	if steps, _ := p.CheckpointUsage(); steps != 0 || read("a.txt") != "old a\n" {
+		t.Fatalf("after clearing: %d steps, a.txt %q", steps, read("a.txt"))
+	}
+}
+
+func TestACommandIsNamedOnOneLine(t *testing.T) {
+	for command, want := range map[string]string{
+		"make":                         "make",
+		"echo a\necho b":               "echo a …",
+		strings.Repeat("x", 90):        strings.Repeat("x", 80) + " …",
+		strings.Repeat("x", 79) + "éé": strings.Repeat("x", 79) + " …",
+	} {
+		if got := oneLineLabel(command); got != want {
+			t.Errorf("%q: %q", command, got)
+		}
+	}
+}

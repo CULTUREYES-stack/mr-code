@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -134,6 +135,9 @@ func TestTerminalKeepsBordersAndScrollPosition(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 30, Height: 12})
 	m.pending = &approvalMsg{prompt: strings.Join(lines, "\n")}
 	assertBounds()
+	if !regexp.MustCompile(`(?m)^│.*row-00.*│$`).MatchString(ansi.Strip(m.View())) {
+		t.Fatal("the card's own words are not inside its box")
+	}
 	m.pending = nil
 	m.enterPicker(1)
 	assertBounds()

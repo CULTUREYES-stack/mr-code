@@ -47,6 +47,22 @@ func TestHooksRunAtEachMoment(t *testing.T) {
 	if !strings.Contains(string(seen), "Fixed the total.") || !strings.Contains(string(seen), `"hook":"stop"`) {
 		t.Fatalf("stop hook heard: %s", seen)
 	}
+
+	// Without trust none of them runs.
+	m.projectTrusted, m.startSaid = false, ""
+	_ = os.Remove(filepath.Join(m.root, "stop.seen"))
+	if cmd := m.startHook(); cmd != nil {
+		m.Update(cmd())
+	}
+	if ok, said := m.messageHook("deploy it now"); !ok || said != "" || m.startSaid != "" {
+		t.Fatalf("a hook ran in a project that is not trusted: %v %q %q", ok, said, m.startSaid)
+	}
+	if cmd := m.stopHook("Ready"); cmd != nil {
+		cmd()
+	}
+	if _, err := os.Stat(filepath.Join(m.root, "stop.seen")); err == nil {
+		t.Fatal("the stop hook ran in a project that is not trusted")
+	}
 }
 
 // A message the hook stops stays in the box and is never sent.
