@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -323,5 +324,250 @@ func TestALocalNameNeverHidesARealUser(t *testing.T) {
 				t.Errorf("%v %v, want %v", got.Direct, err, tc.want)
 			}
 		})
+	}
+}
+
+// On a slow computer a file with no time for its tree is still looked through,
+// and the answer says so.
+func TestAFileReadTooSlowlyIsNotLeftOut(t *testing.T) {
+	was := slowestTree
+	t.Cleanup(func() { slowestTree = was })
+	slowestTree = time.Nanosecond
+	p := standInProject(t, "", map[string]string{"m/Models.cs": "public class Account {\n  public static int Load() { return 1; }\n}\n", "p/Page.cs": "class Page {\n  void Show(Account given) {\n  }\n}\n", "q/Other.cs": "class Other {\n}\n"})
+	got, err := p.UsedBy(context.Background(), []string{"m/Models.cs"}, func(string) bool { return false })
+	if err != nil || !slices.Equal(got.Direct, []string{"p/Page.cs"}) || !strings.Contains(strings.Join(got.Notes, " "), "could not be read as syntax trees") {
+		t.Errorf("%v %v %v", got.Direct, got.Notes, err)
+	}
+}
+
+// langCase is one language: what a file declares, who really uses it, and who
+// only has a local thing of the same name.
+type langCase struct {
+	decl       string
+	real, fake map[string]string
+	declText   string
+}
+
+// In each language a real user is found, and a local name makes none.
+func TestLocalNamesInEachLanguage(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	cases := map[string]langCase{
+		"c": {"c_a/decl.c", map[string]string{
+			"c_b/real.c":   "int show(struct Ledger *given) {\n    struct Ledger other = *given;\n    int n = tallyUp();\n    return n + other.n;\n}\n",
+			"c_b/shadow.c": "int first(void) {\n    int n = tallyUp();\n    {\n        int tallyUp = n + 1;\n        return tallyUp;\n    }\n}\n",
+			"c_b/ptr.c":    "int (*keep)(void) = tallyUp;\nint call(void) { return keep() + tallyUp(); }\n",
+		}, map[string]string{
+			"c_b/fake.c":  "int render(int tallyUp) {\n    return tallyUp;\n}\nint other(void) {\n    int tallyUp = 3;\n    return tallyUp;\n}\n",
+			"c_b/fake2.c": "int loop(void) {\n    for (int tallyUp = 0; tallyUp < 3; tallyUp++) { }\n    int *Ledger = 0, tallyUp;\n    tallyUp = 2;\n    return tallyUp + (Ledger != 0);\n}\n",
+		}, "int tallyUp(void) { return 1; }\nstruct Ledger { int n; };\n"},
+		"cpp": {"cpp_a/decl.cpp", map[string]string{
+			"cpp_b/real.cpp":  "int show(const Ledger& given) {\n    const Ledger& other = Ledger::open();\n    return other.n + given.n;\n}\n",
+			"cpp_b/real2.cpp": "int two() {\n    auto n = tallyUp();\n    return n;\n}\n",
+			"cpp_b/real3.cpp": "int three() {\n    Ledger book;\n    std::vector<Ledger> all;\n    return book.n;\n}\n",
+		}, map[string]string{
+			"cpp_b/fake.cpp": "int render(int tallyUp) { return tallyUp; }\nint other() {\n    auto tallyUp = 3;\n    int Ledger = 2;\n    return tallyUp + Ledger;\n}\n",
+		}, "int tallyUp() { return 1; }\nstruct Ledger { int n; static Ledger open(); };\n"},
+		"cs": {"cs_a/Models.cs", map[string]string{
+			"cs_b/Page.cs":  "class Page {\n    void Show(Ledger given) {\n        var other = Ledger.Open();\n    }\n}\n",
+			"cs_b/Page2.cs": "class Page2 {\n    Ledger book;\n    void Go() {\n        Ledger other = new Ledger();\n        foreach (Ledger one in all) { }\n    }\n}\n",
+		}, map[string]string{
+			"cs_b/Fake.cs": "class Fake {\n    int Render(int Ledger) {\n        return Ledger + 1;\n    }\n    int More() {\n        var Ledger = 3;\n        int other = Ledger;\n        return other;\n    }\n}\n",
+		}, "class Ledger {\n    public static Ledger Open() { return null; }\n}\n"},
+		"java": {"j_a/Models.java", map[string]string{
+			"j_b/View.java": "class View {\n    void render() {\n        final Ledger book = Factory.make();\n        book.close();\n    }\n}\n",
+			"j_b/Two.java":  "class Two {\n    void show(Ledger given) {\n        Ledger.open();\n    }\n}\n",
+			"j_b/Tri.java":  "class Tri {\n    java.util.List<Ledger> all;\n    void go() {\n        for (Ledger one : all) { }\n        Object o = (Ledger) null;\n    }\n}\n",
+		}, map[string]string{
+			"j_b/Fake.java": "class Fake {\n    int render(int Ledger) {\n        int other = Ledger + 1;\n        return other;\n    }\n    int more() {\n        int Ledger = 3;\n        return Ledger;\n    }\n}\n",
+		}, "class Ledger {\n    static Ledger open() { return null; }\n}\n"},
+		"swift": {"sw_a/models.swift", map[string]string{
+			"sw_b/pay.swift":    "func pay(from: Ledger) -> Int {\n    let copy = Ledger()\n    return 1\n}\n",
+			"sw_b/second.swift": "func second() -> Int {\n    let n = tallyUp()\n    return n\n}\n",
+		}, map[string]string{
+			"sw_b/fake.swift": "func render(tallyUp: Int) -> Int {\n    return tallyUp\n}\nfunc more() -> Int {\n    let tallyUp = 3\n    var Ledger = 2\n    return tallyUp + Ledger\n}\n",
+		}, "struct Ledger {}\nfunc tallyUp() -> Int { return 1 }\n"},
+		"kotlin": {"kt_a/models.kt", map[string]string{
+			"kt_b/pay.kt":    "fun pay(from: Ledger): Int {\n    val copy = Ledger()\n    return 1\n}\n",
+			"kt_b/second.kt": "fun second(): Int {\n    val n = tallyUp()\n    return n\n}\n",
+		}, map[string]string{
+			"kt_b/fake.kt": "fun render(tallyUp: Int): Int {\n    return tallyUp\n}\nfun more(): Int {\n    val tallyUp = 3\n    return tallyUp\n}\n",
+		}, "class Ledger\nfun tallyUp(): Int = 1\n"},
+		"go": {"gopkg/decl.go", map[string]string{
+			"gopkg/real.go":   "package calc\nfunc show(given Ledger) int {\n\tvar other Ledger\n\t_ = other\n\treturn 1\n}\n",
+			"gopkg/shadow.go": "package calc\nfunc first() int {\n\tn := tallyUp()\n\ttallyUp := n + 1\n\treturn tallyUp\n}\n",
+			"gopkg/top.go":    "package calc\ntype box struct{ l Ledger }\nvar keep = tallyUp\n",
+			"gopkg/same.go":   "package calc\nfunc same() int {\n\ttallyUp := tallyUp()\n\treturn tallyUp\n}\n",
+			"gopkg/lit.go":    "package calc\nfunc lit() any {\n\tx := Ledger{}\n\tvar y, z = tallyUp(), 2\n\treturn []any{x, y, z}\n}\n",
+		}, map[string]string{
+			"gopkg/fake.go":  "package calc\nfunc render(tallyUp int) int {\n\treturn tallyUp\n}\nfunc more() int {\n\ttallyUp := 3\n\tvar Ledger int\n\treturn tallyUp + Ledger\n}\n",
+			"gopkg/fake2.go": "package calc\nfunc loop(xs []int) (Ledger int) {\n\tfor _, tallyUp := range xs {\n\t\tLedger += tallyUp\n\t}\n\treturn\n}\n",
+			"gopkg/fake3.go": "package calc\nfunc clos() int {\n\tf := func(tallyUp, Ledger int) int { return tallyUp + Ledger }\n\treturn f(1, 2)\n}\n",
+		}, "package calc\nfunc tallyUp() int { return 1 }\ntype Ledger struct{}\n"},
+		"rust": {"rs/decl.rs", map[string]string{
+			"rs/real.rs":   "fn show(given: &Ledger) -> i32 {\n    let other: Ledger = Ledger;\n    1\n}\n",
+			"rs/shadow.rs": "fn first() -> i32 {\n    let n = tally_up();\n    let tally_up = n + 1;\n    tally_up\n}\n",
+			"rs/same.rs":   "fn same() -> i32 {\n    let tally_up = tally_up();\n    tally_up\n}\n",
+		}, map[string]string{
+			"rs/fake.rs":  "fn render(tally_up: i32) -> i32 {\n    tally_up\n}\nfn more() -> i32 {\n    let mut tally_up = 3;\n    tally_up += 1;\n    tally_up\n}\n",
+			"rs/fake2.rs": "fn pick(x: Option<i32>) -> i32 {\n    if let Some(tally_up) = x { tally_up } else { 0 }\n}\nfn clos() -> i32 {\n    let f = |tally_up: i32| tally_up + 1;\n    f(1)\n}\n",
+		}, "pub fn tally_up() -> i32 { 1 }\npub struct Ledger;\n"},
+		"python": {"py/decl.py", map[string]string{
+			"py/real.py":   "def handle(req: Ledger):\n    other = Ledger()\n    return other\n",
+			"py/second.py": "def first():\n    n = tally_up()\n    return n\n",
+			"py/late.py":   "def late(total=tally_up()):\n    return total\n",
+			"py/same.py":   "def same():\n    tally_up_now = tally_up\n    return tally_up_now()\n",
+		}, map[string]string{
+			"py/fake.py":  "def render(tally_up):\n    return tally_up\n",
+			"py/fake2.py": "def more():\n    tally_up = 3\n    return tally_up\n",
+			"py/fake3.py": "def loop(xs):\n    for tally_up in xs:\n        print(tally_up)\n    return [tally_up for tally_up in xs]\n",
+		}, "def tally_up():\n    return 1\n\nclass Ledger:\n    pass\n"},
+		"js": {"js/decl.js", map[string]string{
+			"js/real.js":   "function show(given) {\n  const other = new Ledger()\n  return other\n}\n",
+			"js/second.js": "function first() {\n  const n = tallyUp()\n  return n\n}\nfunction late(total = tallyUp()) { return total }\n",
+			"js/obj.js":    "function pack() {\n  return { tallyUp, made: Ledger }\n}\n",
+		}, map[string]string{
+			"js/fake.js":  "function render(tallyUp) {\n  return tallyUp\n}\nfunction more() {\n  let tallyUp = 3\n  return tallyUp\n}\n",
+			"js/fake2.js": "const arrow = (tallyUp) => tallyUp + 1\nfunction destr({ tallyUp }) { return tallyUp }\nfunction many() {\n  for (const tallyUp of [1]) { console.log(tallyUp) }\n  try { } catch (Ledger) { console.log(Ledger) }\n}\n",
+		}, "function tallyUp() { return 1 }\nclass Ledger {}\n"},
+		"ts": {"ts/decl.ts", map[string]string{
+			"ts/real.ts":   "function show(given: Ledger): number {\n  const other: Ledger = new Ledger()\n  return 1\n}\n",
+			"ts/second.ts": "function first(): number {\n  const n = tallyUp()\n  return n\n}\n",
+			"ts/gen.ts":    "function gen(xs: Array<Ledger>): Ledger[] {\n  return xs as Ledger[]\n}\n",
+		}, map[string]string{
+			"ts/fake.ts": "function render(tallyUp: number): number {\n  return tallyUp\n}\nfunction more(): number {\n  let tallyUp: number = 3\n  return tallyUp\n}\nconst arrow = (tallyUp: number) => tallyUp + 1\n",
+		}, "function tallyUp(): number { return 1 }\nclass Ledger {}\n"},
+		"ruby": {"rb_a/decl.rb", map[string]string{
+			"rb_b/real.rb":   "def show(given)\n  other = Ledger.new\n  other\nend\n",
+			"rb_b/second.rb": "def second\n  tally_up + 1\nend\n",
+		}, map[string]string{
+			"rb_b/fake.rb": "def render(tally_up)\n  tally_up\nend\n\ndef more\n  tally_up = 3\n  tally_up\nend\n\n[1].each { |tally_up| puts tally_up }\n",
+		}, "def tally_up\n  1\nend\n\nclass Ledger\nend\n"},
+		"php": {"php_a/decl.php", map[string]string{
+			"php_b/real.php":   "<?php\nfunction show(Ledger $given) {\n    $other = new Ledger();\n    return $other;\n}\n",
+			"php_b/second.php": "<?php\nfunction second() {\n    return tallyUp();\n}\n",
+		}, map[string]string{
+			"php_b/fake.php": "<?php\nfunction render($tallyUp) {\n    return $tallyUp;\n}\nfunction more() {\n    $tallyUp = 3;\n    return $tallyUp;\n}\n",
+		}, "<?php\nfunction tallyUp() { return 1; }\nclass Ledger {}\n"},
+		"lua": {"lua_a/decl.lua", map[string]string{
+			"lua_b/real.lua": "local function show()\n  return tallyUp()\nend\n",
+		}, map[string]string{
+			"lua_b/fake.lua": "local function render(tallyUp)\n  return tallyUp\nend\nlocal function more()\n  local tallyUp = 3\n  return tallyUp\nend\n",
+		}, "function tallyUp() return 1 end\n"},
+		"bash": {"sh_a/decl.sh", map[string]string{
+			"sh_b/real.sh": "show() {\n  tallyUp\n}\n",
+		}, map[string]string{
+			"sh_b/fake.sh": "render() {\n  local tallyUp=3\n  echo \"$tallyUp\"\n}\n",
+		}, "function tallyUp() { echo 1; }\n"},
+		"scala": {"sc_a/decl.scala", map[string]string{
+			"sc_b/real.scala": "object Use {\n  def show(given: Ledger): Int = {\n    val other = new Ledger()\n    1\n  }\n}\n",
+		}, map[string]string{
+			"sc_b/fake.scala": "object Fake {\n  def render(Ledger: Int): Int = {\n    val other = Ledger + 1\n    other\n  }\n  def more(): Int = {\n    val Ledger = 3\n    Ledger\n  }\n}\n",
+		}, "class Ledger\n"},
+		"ocaml": {"ml/decl.ml", map[string]string{
+			"ml/real.ml": "let run () = tally_up 2\n",
+		}, map[string]string{
+			"ml/fake.ml": "let render tally_up = tally_up + 1\nlet more () =\n  let tally_up = 3 in\n  tally_up\n",
+		}, "let tally_up x = x + 1\n"},
+		"haskell": {"hs/decl.hs", map[string]string{
+			"hs/real.hs": "value :: Ledger\nvalue = 3\n",
+		}, map[string]string{}, "type Ledger = Int\n"},
+		"elixir": {"ex/decl.exs", map[string]string{
+			"ex/real.exs": "IO.puts(tally_up(2))\n",
+		}, map[string]string{
+			"ex/fake.exs": "tally_up = 3\nIO.puts(tally_up)\n",
+		}, "def tally_up(x), do: x\n"},
+		"dart": {"dart/decl.dart", map[string]string{
+			"dart/real.dart":  "void show() {\n  final s = const Ledger();\n  print(s);\n}\n",
+			"dart/real2.dart": "void two(Ledger given) {\n  Ledger other = given;\n  print(other);\n}\n",
+		}, map[string]string{
+			"dart/fake.dart": "int render(int Ledger) {\n  final other = Ledger + 1;\n  return other;\n}\nint more() {\n  var Ledger = 3;\n  return Ledger;\n}\n",
+		}, "class Ledger {\n  const Ledger();\n}\n"},
+		"zig": {"zig_a/decl.zig", map[string]string{
+			"zig_b/real.zig": "fn show() i32 { return tallyUp(); }\n",
+		}, map[string]string{
+			"zig_b/fake.zig": "fn render(tallyUp: i32) i32 { return tallyUp; }\nfn more() i32 { const tallyUp: i32 = 3; return tallyUp; }\n",
+		}, "pub fn tallyUp() i32 { return 1; }\n"},
+	}
+	// What gives a local name its value in another way.
+	for _, more := range []struct{ lang, file, text string }{
+		{"go", "gopkg/more.go", "package calc\nfunc more2(xs []int) {\n\tvar Ledger = 3\n\tfor tallyUp := range xs {\n\t\t_ = tallyUp + Ledger\n\t}\n}\n"},
+		{"ts", "ts/more.ts", "function many(xs: number[], o: any) {\n  for (const tallyUp of xs) { console.log(tallyUp) }\n  const { Ledger, x: other } = o\n  return Ledger + other\n}\n"},
+		{"python", "py/more.py", "def kw(*, tally_up=3, **Ledger):\n    return tally_up, Ledger\n\ndef opened(x):\n    with x() as tally_up:\n        return tally_up\n"},
+		{"rust", "rs/more.rs", "fn many(xs: Vec<i32>) {\n    for tally_up in xs { show(tally_up); }\n}\n"},
+		{"java", "j_b/More.java", "class More {\n    void go() {\n        for (int Ledger : xs) { use(Ledger); }\n        run(Ledger -> Ledger + 1);\n    }\n}\n"},
+		{"cs", "cs_b/More.cs", "class More {\n    void Go() {\n        foreach (var Ledger in xs) { Use(Ledger); }\n        Run(Ledger => Ledger + 1);\n    }\n}\n"},
+	} {
+		cases[more.lang].fake[more.file] = more.text
+	}
+	// Outside its own block the name is the shared one again.
+	for _, more := range []struct{ lang, file, text string }{
+		{"go", "gopkg/after.go", "package calc\nfunc after(xs []int) int {\n\tfor _, tallyUp := range xs {\n\t\t_ = tallyUp\n\t}\n\treturn tallyUp()\n}\n"},
+		{"ts", "ts/after.ts", "function after(xs: number[]) {\n  for (const tallyUp of xs) { console.log(tallyUp) }\n  return tallyUp()\n}\n"},
+		{"python", "py/after.py", "def one(xs):\n    for tally_up in xs:\n        pass\n\ndef two():\n    return tally_up()\n"},
+		{"rust", "rs/after.rs", "fn after(x: Option<i32>) -> i32 {\n    if let Some(tally_up) = x { tally_up } else { tally_up() }\n}\n"},
+		{"ruby", "rb_b/after.rb", "class After\n  tally_up = 3\n  def go\n    tally_up + 1\n  end\nend\n"},
+		{"ocaml", "ml/after.ml", "let after () = (let tally_up = 3 in tally_up) + tally_up 2\n"},
+		{"cs", "cs_b/After.cs", "class After {\n    void Go() {\n        foreach (Ledger one in all) { }\n    }\n}\n"},
+	} {
+		cases[more.lang].real[more.file] = more.text
+	}
+	files := map[string]string{}
+	for _, c := range cases {
+		files[c.decl] = c.declText
+		maps.Copy(files, c.real)
+		maps.Copy(files, c.fake)
+	}
+	p := standInProject(t, "", files)
+	for lang, c := range cases {
+		got, err := p.UsedBy(context.Background(), []string{c.decl}, func(string) bool { return false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name := range c.real {
+			if !slices.Contains(got.Direct, name) {
+				t.Errorf("%s: %s uses it and is not found (%v)", lang, name, got.Notes)
+			}
+		}
+		for name := range c.fake {
+			if slices.Contains(got.Direct, name) {
+				t.Errorf("%s: %s only has a local name: %v", lang, name, got.Callers)
+			}
+		}
+	}
+}
+
+// A C constant is declared by its own name, never by its type's.
+func TestACConstantIsDeclaredByItsName(t *testing.T) {
+	p := standInProject(t, "", map[string]string{"a/decl.cpp": "const double tallyRate = 8;\nint tallyTable[4];\nenum { tallyMax = 8 };\n", "a/other.cpp": "double half(double x) { return x / 2; }\n", "b/rate.cpp": "double r() { return tallyRate; }\n", "b/table.cpp": "int t() { return tallyTable[1]; }\n", "b/max.cpp": "int m() { int n{tallyMax}; return n; }\n"})
+	got, err := p.UsedBy(context.Background(), []string{"a/decl.cpp"}, func(string) bool { return false })
+	if want := []string{"b/max.cpp", "b/rate.cpp", "b/table.cpp"}; err != nil || !slices.Equal(got.Direct, want) {
+		t.Errorf("%v %v, want %v", got.Direct, err, want)
+	}
+}
+
+// A file that had no time for its tree is read again later.
+func TestAFileReadTooSlowlyIsReadAgain(t *testing.T) {
+	was, again := slowestTree, readAgain
+	t.Cleanup(func() { slowestTree, readAgain = was, again })
+	p := standInProject(t, "", map[string]string{"a.go": "package a\n\nfunc total() int { return 1 }\n"})
+	read := func() *outline {
+		all, err := p.structure(context.Background(), []string{"a.go"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return all["a.go"]
+	}
+	slowestTree = time.Nanosecond
+	if !read().Cut {
+		t.Fatal("it had time")
+	}
+	slowestTree = time.Minute
+	if !read().Cut {
+		t.Fatal("it was tried again at once")
+	}
+	readAgain = 0
+	if read().Cut {
+		t.Fatal("it was never tried again")
 	}
 }

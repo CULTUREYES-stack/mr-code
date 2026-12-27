@@ -54,6 +54,8 @@ type outline struct {
 	Uses     []usage
 	Local    map[string]bool // names that are only this file's own local ones
 	Plain    bool            // no tree could be read: patterns say what it declares, and any word in it counts as used
+	late     time.Time       // when time ran out for its tree
+	Cut      bool            // it has a tree, and there was no time for it or it was broken
 }
 
 // fileStamp tells one state of a file from the next.
@@ -77,15 +79,246 @@ type outlines struct {
 // may take; past these the patterns say what it declares.
 const (
 	largestTree = 1 << 20
-	slowestTree = 2 * time.Second
 	widestError = 1000
 )
 
-// binder is a node that gives a name its value: a parameter or a local one.
-var binder = regexp.MustCompile(`parameter|declarator|variable_def|variable_decl|property_decl|let_decl|short_var_decl|^declaration$`)
+var (
+	slowestTree = 2 * time.Second
+	readAgain   = 30 * time.Second // after this a file that had no time is tried again
+)
 
-// blockKind is a node a local name lives in.
-var blockKind = regexp.MustCompile(`block|body|compound|^statements$|^statement_list$`)
+// step is a node on the way down to a word.
+type step struct {
+	row, end uint32
+	from, to int
+	kind     string
+	node     *syntax.Node
+}
+
+// span is where in the text a local name is meant and no other.
+type span struct{ from, to int }
+
+var (
+	// binder is a node that gives a name its value: a parameter or a local one.
+	binder = regexp.MustCompile(`parameter|declarator|variable_def|variable_decl|property_decl|let_decl|short_var_decl|^declaration$|^var_spec$|^va[lr]_definition$`)
+	// blockKind is a node a local name lives in.
+	blockKind = regexp.MustCompile(`block|body|compound|^statements$|^statement_list$`)
+	// loops give a name each value of a list: what stands before the name in
+	// one, and what follows it.
+	loops      = regexp.MustCompile(`^(for_in_statement|for_statement|for_in_clause|foreach_statement|enhanced_for_statement|for_range_loop|for_expression|range_clause)$`)
+	beforeLoop = regexp.MustCompile(`^(?:[\w\s,(&*\[\]<>?.]|::)*$`)
+	loopWord   = regexp.MustCompile(`\b(?:in|of|range|as)\b`)
+	afterLoop  = regexp.MustCompile(`^\s*(?:[,)\]][\w\s,()\[\]]*?)?\s*(?:\bin\b|\bof\b|:)`)
+	cFamily    = regexp.MustCompile(`^\.(c|h|cc|hh|cpp|hpp|cxx|hxx|m|mm|ino)$`)
+	constWord  = regexp.MustCompile(`\bconst\s+\w+$`)
+)
+
+// constType reports a match of declared that is a type: in the C languages
+// const comes before one, not before a name.
+func constType(file, match string) bool {
+	return cFamily.MatchString(strings.ToLower(path.Ext(file))) && constWord.MatchString(match)
+}
+
+// topValue reports a C constant, variable or array that stands in no block.
+func topValue(data []byte, way []step) bool {
+	leaf := way[len(way)-1]
+	if len(way) < 3 || leaf.kind != "identifier" || bytes.HasPrefix(bytes.TrimLeft(data[leaf.to:min(leaf.to+40, len(data))], " \t"), []byte("(")) {
+		return false
+	}
+	switch up := way[len(way)-2]; up.kind {
+	case "init_declarator", "array_declarator", "pointer_declarator", "declaration", "enumerator":
+		if bytes.ContainsAny(data[up.from:leaf.from], "=({[") {
+			return false
+		}
+	default:
+		return false
+	}
+	for _, up := range way[1:] {
+		if blockKind.MatchString(up.kind) || strings.Contains(up.kind, "parameter") || strings.Contains(up.kind, "initializer") {
+			return false
+		}
+	}
+	return true
+}
+
+// localName reports the word at the end of way getting its value where it
+// stands, and where in the text it then means that value. What is not certain
+// is not local: a real user lost costs more than one too many.
+func localName(data []byte, way []step, language *syntax.Language, typed bool, ext string) (bool, []span) {
+	leaf := way[len(way)-1]
+	up := func(n int) step {
+		if n < len(way) {
+			return way[len(way)-1-n]
+		}
+		return step{}
+	}
+	next := bytes.TrimLeft(data[leaf.to:min(leaf.to+40, len(data))], " \t")
+	follows := func(words ...string) bool {
+		return slices.ContainsFunc(words, func(word string) bool { return bytes.HasPrefix(next, []byte(word)) })
+	}
+	gives := follows("=") && !follows("==", "=~", "=>")
+	kind, parent := leaf.kind, up(1)
+	// A $name is a variable, never a function or a type; a key is neither.
+	if kind == "variable_name" || parent.kind == "variable_name" || kind == "property_identifier" && follows(":") {
+		return true, nil
+	}
+	if strings.Contains(kind, "type") {
+		return false, nil
+	}
+	child := func(of step, n int) step {
+		node := of.node.Child(n)
+		return step{from: int(node.StartByte()), to: int(node.EndByte()), kind: node.Type(language)}
+	}
+	last := func(of step) step { return child(of, of.node.ChildCount()-1) }
+	// In Python a name given a value in a function is its own everywhere there.
+	whole := func() (bool, []span) {
+		for n := 1; n < len(way); n++ {
+			switch of := up(n); of.kind {
+			case "class_definition", "lambda":
+				return false, nil
+			case "function_definition":
+				body := last(of)
+				outer := regexp.MustCompile(`\b(?:global|nonlocal)\b[^\n]*\b` + regexp.QuoteMeta(string(data[leaf.from:leaf.to])) + `\b`)
+				if body.kind != "block" || outer.Match(data[body.from:body.to]) {
+					return false, nil
+				}
+				return true, []span{{body.from, body.to}}
+			}
+		}
+		return false, nil
+	}
+	python := ext == ".py" || ext == ".pyi"
+	switch {
+	case (parent.kind == "lambda_expression" || parent.kind == "arrow_function") && follows("->", "=>"):
+		return true, []span{{leaf.to, parent.to}}
+	case parent.kind == "catch_clause" && !bytes.Contains(data[parent.from:leaf.from], []byte("{")):
+		return true, []span{{leaf.to, parent.to}}
+	case python && (parent.kind == "assignment" || parent.kind == "pattern_list" || parent.kind == "tuple_pattern"):
+		for n := 1; n <= 3; n++ {
+			if up(n).kind == "assignment" && !bytes.Contains(data[up(n).from:leaf.from], []byte("=")) {
+				return whole()
+			}
+		}
+	case python && parent.kind == "as_pattern_target":
+		return whole()
+	case ext == ".rb" && parent.kind == "assignment" && parent.from == leaf.from && gives:
+		for n := 2; n < len(way); n++ {
+			if blockKind.MatchString(up(n).kind) {
+				switch up(n + 1).kind {
+				case "method", "singleton_method", "block", "do_block", "lambda":
+					return true, []span{{parent.to, up(n).to}}
+				}
+				return false, nil
+			}
+		}
+	case (ext == ".ex" || ext == ".exs") && parent.kind == "binary_operator" && parent.from == leaf.from && gives:
+		for n := 2; n < len(way); n++ {
+			if up(n).kind == "do_block" {
+				if bytes.HasPrefix(data[up(n+1).from:], []byte("defmodule")) {
+					return false, nil
+				}
+				return true, []span{{parent.to, up(n).to}}
+			}
+		}
+		return true, []span{{parent.to, way[0].to}}
+	case parent.kind == "let_binding" && up(2).kind == "value_definition" && up(3).kind == "let_expression" && parent.from == leaf.from && gives:
+		return true, []span{{up(2).to, up(3).to}}
+	case ext == ".rs" && strings.HasSuffix(parent.kind, "_pattern") && data[leaf.from] >= 'a' && data[leaf.from] <= 'z' && !follows("(", ":", "{"):
+		for n := 2; n < len(way) && n <= 6; n++ {
+			switch at := up(n); at.kind {
+			case "match_arm":
+				if bytes.Contains(data[at.from:leaf.from], []byte("=>")) {
+					return false, nil
+				}
+				return true, []span{{leaf.to, at.to}}
+			case "let_condition":
+				if bytes.Contains(data[at.from:leaf.from], []byte("=")) {
+					return false, nil
+				}
+				for n++; n < len(way); n++ {
+					if of := up(n); of.kind == "if_expression" || of.kind == "while_expression" {
+						for i := range of.node.ChildCount() {
+							if body := child(of, i); body.from >= at.to && body.kind == "block" {
+								return true, []span{{body.from, body.to}}
+							}
+						}
+					}
+				}
+				return false, nil
+			}
+		}
+	}
+	for n := 1; n <= 3; n++ {
+		at := up(n)
+		if !loops.MatchString(at.kind) {
+			continue
+		}
+		before, after := data[at.from:leaf.from], data[leaf.to:at.to]
+		if !beforeLoop.Match(before) || loopWord.Match(before) || !afterLoop.Match(after[:min(len(after), 200)]) {
+			break
+		}
+		switch {
+		case at.kind == "for_in_clause":
+			return true, []span{{up(n + 1).from, leaf.to}, {at.to, up(n + 1).to}}
+		case python:
+			return whole()
+		case at.kind == "range_clause":
+			at = up(n + 1)
+		}
+		body := last(at)
+		return true, []span{{body.from, body.to}}
+	}
+	// It gets its value here when it stands alone, before any = or type, right
+	// in a node that gives one.
+	at := -1
+	for n := len(way) - 2; n >= max(0, len(way)-4); n-- {
+		if binder.MatchString(way[n].kind) {
+			at = n
+			break
+		}
+		if strings.Contains(way[n].kind, "type") || strings.Contains(way[n].kind, "argument") || strings.Contains(way[n].kind, "generic") || strings.Contains(way[n].kind, "initializer") {
+			break
+		}
+	}
+	from := 0
+	if at >= 0 {
+		// What stands before it in a list of parameters is another one's.
+		if from = way[at].from; strings.Contains(way[at].kind, "parameters") && strings.Contains(way[at+1].kind, "splat") {
+			from = way[at+1].from
+		}
+	}
+	if at < 0 || len(next) > 0 && bytes.IndexByte([]byte(",);=:|]}\r\n"), next[0]) < 0 && !(typed && bytes.IndexByte([]byte("(.<"), next[0]) < 0) || bytes.ContainsAny(data[from:leaf.from], "=:") {
+		return false, nil
+	}
+	given := strings.Contains(way[at].kind, "parameter")
+	in := at
+	for in > 0 && (given && (strings.Contains(way[in].kind, "parameter") || strings.Contains(way[in].kind, "declarator")) || !given && !blockKind.MatchString(way[in].kind)) {
+		in--
+	}
+	if in == 0 {
+		return false, nil
+	}
+	if given {
+		to := way[in].to
+		if strings.HasSuffix(way[in].kind, "_signature") {
+			// Its body stands beside the head, not in it.
+			for i := range way[in-1].node.ChildCount() {
+				if body := child(way[in-1], i); body.from >= to {
+					if strings.Contains(body.kind, "body") {
+						to = body.to
+					}
+					break
+				}
+			}
+		}
+		return true, []span{{way[in].from, to}}
+	}
+	// The value itself is still read with what the name meant before.
+	for at > in+1 && binder.MatchString(way[at-1].kind) {
+		at--
+	}
+	return true, []span{{way[at].to, way[in].to}}
+}
 
 // HasCopyleft reports a build that kept the grammars a release leaves out.
 func HasCopyleft() bool { return grammars.DetectLanguage("a.nim") != nil }
@@ -133,7 +366,7 @@ func (p *Project) outline(ctx context.Context, name string, data []byte, stamp f
 	p.outlines.mu.Lock()
 	kept := p.outlines.of[name]
 	p.outlines.mu.Unlock()
-	if kept != nil && kept.stamp == stamp {
+	if kept != nil && kept.stamp == stamp && (kept.late.IsZero() || time.Since(kept.late) < readAgain) {
 		return kept
 	}
 	made := readOutline(ctx, name, data)
@@ -197,7 +430,7 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 			o.Declares = append(o.Declares, d)
 		}
 	}
-	marks := patternMarks(data)
+	marks := patternMarks(name, data)
 	plain := func() {
 		o.Plain, o.Declares, o.Uses = true, nil, nil
 		clear(told)
@@ -216,6 +449,7 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 	}
 	defer func() {
 		if failed := recover(); failed != nil {
+			o.Cut = true
 			plain()
 		}
 	}()
@@ -224,8 +458,15 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 		plain()
 		return o
 	}
+	// Until the walk ends it counts as cut short.
+	o.Cut = true
 	ctx, stop := context.WithTimeout(ctx, slowestTree)
 	defer stop()
+	defer func() {
+		if o.Cut && ctx.Err() != nil {
+			o.late = time.Now()
+		}
+	}()
 	tree, err := entry.ParseContext(ctx, data)
 	if err != nil || tree == nil || ctx.Err() != nil {
 		plain()
@@ -236,21 +477,16 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 	// One walk finds the names the code uses, and for each mark whether it is
 	// code and where it ends. What the language's own list leaves out, such as a
 	// type given another name, the patterns still find.
-	type step struct {
-		row, end uint32
-		from, to int
-		kind     string
-	}
 	type word struct {
 		usage
 		at            int
 		bound, member bool // it gets its value here; it stands after a dot
 	}
-	// span is where in the text a local name is meant and no other.
-	type span struct{ from, to int }
 	spans := map[string][]span{}
+	ext := strings.ToLower(path.Ext(name))
 	var way []step
 	var words []word
+	var values []mark
 	// typed is a language whose tree marks types, so what stands beside a type
 	// there is a name; without it a name is told by what follows it.
 	_, typed := language.SymbolByName("type_identifier")
@@ -261,7 +497,7 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 		if steps++; broken || steps%1024 == 0 && ctx.Err() != nil {
 			return syntax.WalkStop
 		}
-		way = append(way[:min(depth, len(way))], step{node.StartPoint().Row, node.EndPoint().Row, int(node.StartByte()), int(node.EndByte()), node.Type(language)})
+		way = append(way[:min(depth, len(way))], step{node.StartPoint().Row, node.EndPoint().Row, int(node.StartByte()), int(node.EndByte()), node.Type(language), node})
 		if !node.IsNamed() {
 			return syntax.WalkContinue
 		}
@@ -277,41 +513,15 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 				marks[i].quoted, marks[i].end = quoted, int(end)+1
 			}
 		}
-		if node.ChildCount() == 0 && (strings.Contains(kind, "identifier") || strings.HasSuffix(kind, "_name") || kind == "constant" || kind == "name" || kind == "word") {
+		if node.ChildCount() == 0 && (strings.Contains(kind, "identifier") || strings.HasSuffix(kind, "_name") || kind == "constant" || kind == "name" || kind == "word" || kind == "implicit_parameter" || kind == "value_pattern") {
 			w := word{usage: usage{Name: string(data[from:to]), Line: int(node.StartPoint().Row) + 1}, at: from}
 			w.member = from > 0 && data[from-1] == '.'
-			// It gets its value here when it stands alone, before any = or
-			// type, right in a node that gives one.
-			next := bytes.TrimLeft(data[to:min(to+40, len(data))], " \t")
-			at := -1
-			for up := len(way) - 2; up >= max(0, len(way)-4) && !strings.Contains(kind, "type"); up-- {
-				if binder.MatchString(way[up].kind) {
-					at = up
-					break
-				}
-				if strings.Contains(way[up].kind, "type") || strings.Contains(way[up].kind, "argument") || strings.Contains(way[up].kind, "generic") {
-					break
-				}
+			var local []span
+			if w.bound, local = localName(data, way, language, typed, ext); len(local) > 0 {
+				spans[w.Name] = append(spans[w.Name], local...)
 			}
-			if at >= 0 && (len(next) == 0 || bytes.IndexByte([]byte(",);=:|]}\r\n"), next[0]) >= 0 || typed && bytes.IndexByte([]byte("(.<"), next[0]) < 0) && !bytes.ContainsAny(data[way[at].from:from], "=:") {
-				given := strings.Contains(way[at].kind, "parameter")
-				up := at
-				for up > 0 && (given && (strings.Contains(way[up].kind, "parameter") || strings.Contains(way[up].kind, "declarator")) || !given && !blockKind.MatchString(way[up].kind)) {
-					up--
-				}
-				if up > 0 {
-					w.bound = true
-					// The value itself is still read with what the name meant before.
-					whole := at
-					for whole > up+1 && binder.MatchString(way[whole-1].kind) {
-						whole--
-					}
-					start := way[whole].to
-					if given {
-						start = way[up].from
-					}
-					spans[w.Name] = append(spans[w.Name], span{start, way[up].to})
-				}
+			if cFamily.MatchString(ext) && topValue(data, way) {
+				values = append(values, mark{from: from, to: to, line: w.Line, end: w.Line, kind: "value"})
 			}
 			words = append(words, w)
 		}
@@ -321,6 +531,7 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 		plain()
 		return o
 	}
+	o.Cut = false
 	held, _ := taggers.LoadOrStore(entry.Name, &sync.Pool{New: func() any {
 		tagger, err := syntax.NewTagger(language, grammars.ResolveTagsQuery(*entry))
 		if err != nil {
@@ -336,7 +547,7 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 		}
 		held.(*sync.Pool).Put(tagger)
 	}
-	for _, m := range marks {
+	for _, m := range append(marks, values...) {
 		if !m.quoted {
 			declare(declaration{Name: string(data[m.from:m.to]), Kind: m.kind, Line: m.line, End: max(m.end, m.line)})
 		}
@@ -380,11 +591,14 @@ type mark struct {
 }
 
 // patternMarks finds what the patterns call a declaration, in order.
-func patternMarks(data []byte) (marks []mark) {
+func patternMarks(name string, data []byte) (marks []mark) {
 	for _, m := range declaredIn.FindAllSubmatchIndex(data, -1) {
 		marks = append(marks, mark{from: m[4], to: m[5], kind: string(data[m[2]:m[3]])})
 	}
 	for _, m := range declared.FindAllSubmatchIndex(data, -1) {
+		if constType(name, string(data[m[0]:m[1]])) {
+			continue
+		}
 		marks = append(marks, mark{from: m[2], to: m[3], kind: "value"})
 	}
 	slices.SortStableFunc(marks, func(a, b mark) int { return cmp.Compare(a.from, b.from) })
@@ -515,7 +729,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		}
 		texts[f] = string(data)
 		for _, found := range declared.FindAllStringSubmatch(texts[f], -1) {
-			if name := found[1]; name != "main" && name != "init" {
+			if name := found[1]; name != "main" && name != "init" && !constType(f, found[0]) {
 				owners[path.Dir(f)+"\x00"+path.Ext(f)+"\x00"+name] = append(owners[path.Dir(f)+"\x00"+path.Ext(f)+"\x00"+name], f)
 			}
 		}
@@ -633,8 +847,12 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		uses.Notes = append(uses.Notes, "There was no time to look through every file, so more files can use it.")
 	}
 	declares := declaredBy(read)
+	cut := 0
 	for user, o := range read {
-		if o.Plain || importsByPath(user) {
+		if o.Cut {
+			cut++ // any word in it counts: one user too many costs less than one missed
+		}
+		if o.Plain && !o.Cut || importsByPath(user) {
 			continue
 		}
 		own := map[string]bool{}
@@ -646,6 +864,9 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 				link(in[0], user)
 			}
 		}
+	}
+	if cut > 0 {
+		uses.Notes = append(uses.Notes, fmt.Sprintf("%d file(s) could not be read as syntax trees, so their words were matched instead: one named here can mean another of the same name.", cut))
 	}
 	// reached is everyone who names a changed file, then who names those.
 	reached := func() (direct, further []string) {
@@ -852,7 +1073,7 @@ func (p *Project) projectMap(ctx context.Context, raw json.RawMessage) (agent.To
 			asked = append(asked, name)
 		}
 	}
-	exact := 0 // the declarations with this very name
+	exact, at := 0, "" // the lines that declare this very name, and the last one
 	for _, name := range order {
 		o, headed, last := read[name], false, 0
 		for _, d := range o.Declares {
@@ -865,7 +1086,8 @@ func (p *Project) projectMap(ctx context.Context, raw json.RawMessage) (agent.To
 					break
 				}
 			}
-			if d.Name == filter {
+			if d.Name == filter && at != fmt.Sprint(name, d.Line) {
+				at = fmt.Sprint(name, d.Line)
 				exact++
 			}
 			if d.Line == last {
@@ -893,7 +1115,7 @@ func (p *Project) projectMap(ctx context.Context, raw json.RawMessage) (agent.To
 		}
 		head := "Used by, found by its name"
 		if exact > 1 {
-			head += fmt.Sprintf(" (%d things have it, and a name does not tell which)", exact)
+			head += fmt.Sprintf(" (it is declared in %d places, and a name does not tell which)", exact)
 		}
 		out = append(out, listed(head, by))
 	}

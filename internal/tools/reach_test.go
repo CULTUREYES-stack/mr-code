@@ -396,23 +396,29 @@ func TestALibrarysVersionIsNeverGuessed(t *testing.T) {
 func TestALockFileSpeaksOnlyForWhatFits(t *testing.T) {
 	t.Setenv("VIRTUAL_ENV", "")
 	p := standInProject(t, "", map[string]string{
-		IgnoreFile:                "private/\n",
-		"package.json":            `{"dependencies":{"left-pad":"^9.0.0","semver":"^7.5.0"}}`,
-		"package-lock.json":       `{"packages":{"node_modules/left-pad":{"version":"9.9.9"},"node_modules/semver":{"version":"5.7.2"}}}`,
-		"apps/web/package.json":   `{"dependencies":{"left-pad":"^9.1.0"}}`,
-		"examples/a/package.json": `{"dependencies":{"left-pad":"1.0.0"}}`,
-		"examples/b/package.json": `{"dependencies":{"left-pad":"^2.0.0"}}`,
-		"requirements.txt":        "idna==3.6\n",
-		"requirements-dev.txt":    "idna==2.10\n",
-		"go.mod":                  "module a\n\nrequire example.com/pay v1.0.0\n\nreplace example.com/pay => ./private/lib\n",
-		"private/lib/pay.go":      "package pay\n",
+		IgnoreFile:                 "private/\n",
+		"package.json":             `{"dependencies":{"left-pad":"^9.0.0","semver":"^7.5.0","react":">=16.8.0","debug":"npm:other@4.0.0","local":"file:../local"}}`,
+		"apps/py/uv.lock":          "name = \"certifi\"\nversion = \"3.7\"\n",
+		"apps/py/requirements.txt": "certifi==3.6\n",
+		"package-lock.json":        `{"packages":{"node_modules/left-pad":{"version":"9.9.9"},"node_modules/semver":{"version":"5.7.2"}}}`,
+		"apps/web/package.json":    `{"dependencies":{"left-pad":"^9.1.0"}}`,
+		"examples/a/package.json":  `{"dependencies":{"left-pad":"1.0.0"}}`,
+		"examples/b/package.json":  `{"dependencies":{"left-pad":"^2.0.0"}}`,
+		"requirements.txt":         "idna==3.6\n",
+		"requirements-dev.txt":     "idna==2.10\n",
+		"go.mod":                   "module a\n\nrequire example.com/pay v1.0.0\n\nreplace example.com/pay => ./private/lib\n",
+		"private/lib/pay.go":       "package pay\n",
 	})
 	for _, tc := range []struct{ name, about, says, not string }{
 		{"left-pad", "", "left-pad 9.9.9, from package-lock.json", "in apps/web"},
 		{"left-pad", "", "left-pad 1.0.0, from examples/a/package.json", ""},
 		{"left-pad", "", "asked for as ^2.0.0 in examples/b/package.json", ""},
-		{"semver", "", "semver: package-lock.json holds 5.7.2. Which one this code uses is not known. (asked for as ^7.5.0", "semver 5.7.2"},
-		{"idna", "", "Which one this code uses is not known.", "idna 3.6,"},
+		{"semver", "", "semver: package-lock.json holds 5.7.2, which does not fit. The version this code uses is not known. (asked for as ^7.5.0", "semver 5.7.2"},
+		{"idna", "", "idna: requirements.txt and requirements-dev.txt say 3.6 and 2.10. Which one this code uses is not known.", "idna 3.6,"},
+		{"react", "", "react: asked for as >=16.8.0 in package.json.", ""},
+		{"debug", "", "debug: asked for as npm:other@4.0.0 in package.json.", ""},
+		{"local", "", "local: asked for as file:../local in package.json.", ""},
+		{"certifi", "", "certifi: apps/py/uv.lock holds 3.7, which does not fit.", "certifi 3.7"},
 		{"example.com/pay", "", "Its copy is private, so it is not read.", p.Root},
 		{"example.com/pay", "refund", "Its copy is private, so it is not read.", p.Root},
 		{`os\..\..\private`, "", "is no library's name", ""},
@@ -461,5 +467,16 @@ func TestALibraryNeverOpensWhatTheOwnerHides(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(p.Root, "requirements.txt"), []byte("flask>=2\n"), 0600)
 	if got, err := p.library(context.Background(), "flask", ""); err != nil || strings.Contains(got.Content, "3.0.2") || !strings.Contains(got.Content, "The owner said no") {
 		t.Errorf("%v %s", err, got.Content)
+	}
+}
+
+func TestARangeFitsAsItIsMeant(t *testing.T) {
+	for _, tc := range []struct {
+		asked, version string
+		yes            bool
+	}{{"~4.17.0", "4.17.21", true}, {"~4.17.0", "4.18.0", false}, {"^7.5.0", "7.6.1", true}, {"^7.5.0", "7.4.9", false}, {"^0.2.1", "0.3.0", false}, {"2", "2.9.1", true}, {"~1.2", "1.9.0", true}, {"1.x", "1.4.2", true}} {
+		if yes, judged := fits(tc.asked, tc.version); yes != tc.yes || !judged {
+			t.Errorf("%s, %s: %v %v", tc.asked, tc.version, yes, judged)
+		}
 	}
 }

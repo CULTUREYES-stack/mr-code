@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -359,7 +360,7 @@ var libraryKinds = []libraryKind{
 	{files: []string{"go.mod"}, exact: []string{`(?m)^\s*(?:require\s+)?NAME\s+(v[^\s/]\S*)`}, installed: goCopies, page: "https://pkg.go.dev/NAME@VERSION"},
 	{pins: true, files: []string{"package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock"},
 		exact: []string{`"node_modules/NAME":\s*\{\s*"version":\s*"([^"]+)"`, `(?m)^\s+['"]?NAME['"]?:\n\s+specifier:[^\n]*\n\s+version:\s*['"]?([^('"\s]+)`, `(?m)^"?NAME@[^\n]*:\n\s+version:?\s+"?([^"\s]+)`, `(?m)^\s+['"]?/?NAME@(\d[^:('"\s]*)`, `"NAME":\s*\["NAME@([^"]+)"`},
-		asked: []string{`"NAME":\s*"([~^<>=*]?\s*v?[\dx*][^"]*|latest|next|workspace:[^"]*)"`},
+		asked: []string{`"NAME":\s*"([~^<>=*]{0,2}\s*v?[\dx*][^"]*|latest|next|(?:workspace|npm|file|link|portal|github|git[+\w]*|https?):[^"]*)"`},
 		installed: func(p *Project, dir, name, _ string) []string {
 			typed := "@types/" + strings.ReplaceAll(strings.TrimPrefix(name, "@"), "/", "__")
 			return append(upwards(p, dir, "node_modules", name), upwards(p, dir, "node_modules", typed)...)
@@ -469,18 +470,30 @@ var (
 	goReplaces = `(?m)^\s*(?:replace\s+)?NAME(?:\s+v\S+)?\s+=>\s+(\S+(?:[ \t]+v\S+)?)`
 	goLanguage = regexp.MustCompile(`(?m)^go (\S+)`)
 	pinned     = regexp.MustCompile(`^(?:==?=?\s*)?v?(\d+(?:\.\d+)+[\w.+\-]*)$`)
-	numbers    = regexp.MustCompile(`^[\^~\s=v]*(\d+)(?:\.(\d+))?(?:\.[\w.+\-]*)?$`)
+	numbers    = regexp.MustCompile(`^[\^~\s=v]*(\d+)(?:\.(\d+))?(?:\.(\d*)[\w.+\-*]*)?$`)
 )
 
 // fits reports a version a range such as ^7.5.0 or 2 can mean: the same first
-// number, and the second too while the first is 0. A range said in another way
-// is not judged.
+// number, and the second too while the first is 0 or after ~7.5.0; ^ and ~ mean
+// nothing older. A range said in another way is not judged.
 func fits(asked, version string) (yes, judged bool) {
 	a, v := numbers.FindStringSubmatch(asked), numbers.FindStringSubmatch(version)
 	if a == nil || v == nil {
 		return false, false
 	}
-	return a[1] == v[1] && (a[1] != "0" || a[2] == "" || a[2] == v[2]), true
+	near := strings.HasPrefix(asked, "~") && a[3] != ""
+	if a[1] != v[1] || (a[1] == "0" || near) && a[2] != "" && a[2] != v[2] {
+		return false, true
+	}
+	if strings.HasPrefix(asked, "^") || strings.HasPrefix(asked, "~") {
+		for i := 2; i <= 3; i++ {
+			least, _ := strconv.Atoi(a[i])
+			if has, _ := strconv.Atoi(v[i]); has != least {
+				return has > least, true
+			}
+		}
+	}
+	return true, true
 }
 
 // findLibrary reads the project's own files for a library: the exact version
@@ -618,7 +631,7 @@ func (p *Project) findLibrary(ctx context.Context, files []string, name string) 
 		odd := false
 		if len(lib.several) == 1 && lib.asked != "" {
 			yes, judged := fits(lib.asked, lib.several[0])
-			odd = judged && !yes
+			odd = judged && !yes || pin != "" && lib.several[0] != pin
 		}
 		if len(lib.several) == 1 && !odd {
 			lib.version, lib.several = lib.several[0], nil
@@ -744,7 +757,14 @@ func (p *Project) librarySays(ctx context.Context, lib foundLibrary, about strin
 	case lib.instead != "" && lib.version == "":
 		head = strings.TrimSpace(head) + ": the project uses " + lib.instead + " in its place, says " + lib.file
 	case version == "" && len(lib.several) > 0:
-		head = lib.name + ": " + lib.file + " holds " + strings.Join(lib.several, " and ") + ". Which one this code uses is not known."
+		says, which := " holds ", ". Which one this code uses is not known."
+		if lib.split {
+			says = " say "
+		} else if len(lib.several) == 1 {
+			which = ", which does not fit. The version this code uses is not known."
+		}
+		more := strings.Count(lib.file, " and ") - 1
+		head = lib.name + ": " + strings.Replace(lib.file, " and ", ", ", max(0, more)) + says + strings.Join(lib.several, " and ") + which
 	case version == "" && lib.asked == "":
 		head = lib.name + ": its version is not known."
 	case version == "":
