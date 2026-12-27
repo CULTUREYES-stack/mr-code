@@ -26,8 +26,8 @@ import (
 var fileRefRe = regexp.MustCompile(`(^|[\s("'\[])@([^\s#]+)(?:#(\d+)(?:-(\d+))?)?`)
 
 // imageRefRe matches "@image path" and "@shot.png", whatever punctuation
-// follows.
-var imageRefRe = regexp.MustCompile(`@(?:image\s+)?([^\s@]+\.(?i:png|jpe?g|gif|webp))\b`)
+// follows. A name with spaces goes in quotes.
+var imageRefRe = regexp.MustCompile(`@(?:image\s+)?(?:'([^'\n]+\.(?i:png|jpe?g|gif|webp))'|"([^"\n]+\.(?i:png|jpe?g|gif|webp))"|([^\s@]+\.(?i:png|jpe?g|gif|webp))\b)`)
 
 // contextTokensUnknown is the conversation room for a model whose limit the
 // provider does not report (the context_tokens setting). A smaller model says

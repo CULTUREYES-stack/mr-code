@@ -325,7 +325,7 @@ var slashCommands = []slashCommand{
 	{"loop", "Send a message again and again while Mr. Code is open: /loop 10m <message>, /loop stop"},
 	{"add-dir", "Let Mr. Code read another folder without asking: /add-dir <folder>, /add-dir remove <folder>"},
 	{"changelog", "What is new in the latest releases"},
-	{"remote-control", "Phone remote: your Mr. Code session on your phone. Shows a QR to scan; /remote-control off, /remote-control unlink"},
+	{"remote-control", "Phone remote: your Mr. Code session on your phone. Shows a QR to scan; /remote-control pair adds another phone; off and unlink end it"},
 	{"quit", "Exit Mr. Code"},
 }
 

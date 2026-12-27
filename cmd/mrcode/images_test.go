@@ -76,8 +76,11 @@ func TestImagePaste(t *testing.T) {
 	if !strings.HasSuffix(m.input.Value(), "plain words") {
 		t.Fatal("text paste lost")
 	}
-	if got := m.attachRefs("look at @image 'My shot.png' please"); strings.Contains(got, "[image:") {
-		t.Fatalf("quoted ref attached: %q", got)
+	if err := os.WriteFile(filepath.Join(m.root, "My shot.png"), pngOf(t, 8, false), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.attachRefs(`look at @image 'My shot.png' and @"My shot.png".`); strings.Count(got, "[image: My shot.png") != 2 || strings.Contains(got, "@") {
+		t.Fatalf("a quoted name with a space: %q", got)
 	}
 	if err := os.WriteFile(filepath.Join(m.root, "a.png"), pngOf(t, 8, false), 0o644); err != nil {
 		t.Fatal(err)

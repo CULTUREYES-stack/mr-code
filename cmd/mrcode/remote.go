@@ -256,6 +256,8 @@ type remote struct {
 	// turned it off, so a dropped link is joined again by itself.
 	wanted  bool
 	retries int
+	// showCode: the owner asked for a code for one more phone.
+	showCode bool
 	// starting: /remote-control is connecting in the background.
 	starting  bool
 	cancelled bool // turned off while it was starting
@@ -911,8 +913,12 @@ func (m *model) handleRemote(text string) tea.Cmd {
 		return m.remoteUnlink()
 	case "":
 		return m.remoteStart()
+	case "pair":
+		start := m.remoteStart()
+		m.remote.showCode = true
+		return start
 	default:
-		m.addBlock("notice", "Nod", "Use /remote-control, /remote-control off, or /remote-control unlink.")
+		m.addBlock("notice", "Nod", "Use /remote-control, /remote-control pair, /remote-control off, or /remote-control unlink.")
 		return nil
 	}
 }
@@ -1086,7 +1092,11 @@ func (m *model) remoteShowLink(msg remoteLinkMsg) {
 	if width <= 0 {
 		width = 80
 	}
-	if msg.link.Paired && msg.link.URL != "" && msg.link.Mode != "missing" && msg.link.Mode != "funnel_failed" {
+	pair := m.remote != nil && m.remote.showCode
+	if pair {
+		m.remote.showCode = false
+	}
+	if !pair && msg.link.Paired && msg.link.URL != "" && msg.link.Mode != "missing" && msg.link.Mode != "funnel_failed" {
 		// Already paired: one passing line in the footer, nothing in the chat.
 		m.status = "On your phone · /remote-control off"
 		return

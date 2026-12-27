@@ -251,7 +251,8 @@ func (m *model) modelReadsImages() bool {
 // attachRefs turns "@image path" in a message into an attached image.
 func (m *model) attachRefs(text string) string {
 	return imageRefRe.ReplaceAllStringFunc(text, func(match string) string {
-		path := imageRefRe.FindStringSubmatch(match)[1]
+		at := imageRefRe.FindStringSubmatch(match)
+		path := at[1] + at[2] + at[3]
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(m.root, path)
 		}

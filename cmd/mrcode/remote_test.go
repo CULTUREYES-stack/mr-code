@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1104,6 +1105,15 @@ func TestRemoteControlStartPrintsT1FromDaemon(t *testing.T) {
 	h.deliver(cmd())
 	if len(h.m.blocks) != before || h.m.status != "On your phone · /remote-control off" {
 		t.Fatalf("paired: blocks %d→%d, status %q", before, len(h.m.blocks), h.m.status)
+	}
+	// One more phone gets a code of its own, once, and nobody is unlinked.
+	h.deliver(h.m.handleRemote("/remote-control pair")())
+	if len(h.m.blocks) != before+1 || !strings.Contains(ansi.Strip(h.m.blocks[before].body), "Code: ") || slices.Contains(h.nod.typesSnapshot(), "unlink") {
+		t.Fatalf("one more phone: blocks %d→%d", before, len(h.m.blocks))
+	}
+	h.deliver(h.m.handleRemote("/remote-control")())
+	if len(h.m.blocks) != before+1 {
+		t.Fatal("the code is shown again without being asked for")
 	}
 	// The phone's chat never carries the link's own cards.
 	for _, b := range h.m.remoteBlocksPayload().Blocks {

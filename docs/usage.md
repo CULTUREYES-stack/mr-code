@@ -218,7 +218,7 @@ A phone keeps the Home Screen app's sign-in apart from the browser's, so pair fr
 - Messages and answers go only to the session on screen. A message Mr. Code could not take, such as with no model connected, comes back into the phone's box; what is half typed at the computer stays as it is.
 - The mic beside the box writes what you say, in your phone's language. Nothing goes until you tap Send. The phone's own speech service does the writing, so your voice goes to it (Apple or Google), not through Mr. Code. A browser without one shows no mic; the keyboard's own mic works too.
 - Once a phone is paired, `/remote-control` in another window joins it quietly: one line in the footer, no card and no code. The phone link's own cards never show in the phone's chat.
-- To pair another phone, `/remote-control unlink`, then `/remote-control` shows a new code.
+- To pair another phone, type `/remote-control pair`: it shows a new code, and the phones already paired stay paired. `/remote-control unlink` forgets them all.
 
 ### What the phone needs
 
@@ -416,7 +416,7 @@ The limits on your work are yours. `/settings` lists them with their values and 
 
 ## Images
 
-Paste an image with Ctrl+V, or paste or drop an image file's path (PNG, JPEG, GIF or WebP), or write `@shot.png` in your message: it is attached to your message and shown as `[image: name.png]`. The clipboard is read with what the system already has: osascript on macOS, wl-paste or xclip on Linux, PowerShell on Windows. An image over `image_kb` is made smaller first. When the chosen model cannot read images, Mr. Code says so before sending and opens the model list; your message stays in the prompt. Saved chats keep the image's file, not its bytes. Mr. Code can also open a picture file himself, such as a screenshot a command saved.
+Paste an image with Ctrl+V, or paste or drop an image file's path (PNG, JPEG, GIF or WebP), or write `@shot.png` (`@"my shot.png"` when the name has a space) in your message: it is attached to your message and shown as `[image: name.png]`. The clipboard is read with what the system already has: osascript on macOS, wl-paste or xclip on Linux, PowerShell on Windows. An image over `image_kb` is made smaller first. When the chosen model cannot read images, Mr. Code says so before sending and opens the model list; your message stays in the prompt. Saved chats keep the image's file, not its bytes. Mr. Code can also open a picture file himself, such as a screenshot a command saved.
 
 ## Separate copies
 
@@ -695,7 +695,7 @@ Type `/` to see them as a list; typing narrows it. A command that offers a choic
 | `/loop` | Send a message again and again while Mr. Code is open: /loop 10m <message>, /loop stop |
 | `/add-dir` | Let Mr. Code read another folder without asking: /add-dir <folder>, /add-dir remove <folder> |
 | `/changelog` | What is new in the latest releases |
-| `/remote-control` | Phone remote: your Mr. Code session on your phone. Shows a QR to scan; /remote-control off, /remote-control unlink |
+| `/remote-control` | Phone remote: your Mr. Code session on your phone. Shows a QR to scan; /remote-control pair adds another phone; off and unlink end it |
 | `/quit` | Exit Mr. Code |
 
 Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`, `/exit` is `/quit`, `/judge` is `/advisor`, `/mcps` is `/mcp`, `/models` is `/model`, `/plugin` is `/plugins`, `/providers` is `/model`, `/reset` is `/clear`, `/resume` is `/sessions`, `/schedules` is `/schedule`, `/shell` is `/shells`, `/shortcuts` is `/shortcut`, `/skill` is `/skills`, `/tabs` is `/tab`, `/tasks` is `/todo`, `/worktrees` is `/worktree`.
