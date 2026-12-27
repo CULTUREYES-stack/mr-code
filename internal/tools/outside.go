@@ -114,8 +114,8 @@ func secretPlace(path string) bool {
 	if err != nil {
 		return false
 	}
-	for _, place := range secretPlaces {
-		if within(strings.ToLower(filepath.Join(resolvedPath(home), place)), strings.ToLower(path)) {
+	for _, place := range secretPaths(home) {
+		if within(strings.ToLower(place), strings.ToLower(path)) {
 			return true
 		}
 	}

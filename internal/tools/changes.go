@@ -105,6 +105,7 @@ func (p *Project) applyChange(path string, expected, replacement fileVersion) er
 	if err != nil {
 		return err
 	}
+	OwnWrite(target)
 	if target != filepath.Join(p.Root, filepath.Clean(path)) {
 		return errors.New("file edits through symlinks are unsupported")
 	}

@@ -32,23 +32,22 @@ func (m *model) doctorReport() string {
 	if term := os.Getenv("TERM_PROGRAM"); term != "" {
 		checks = append(checks, "Terminal: "+term)
 	}
-	// The sandbox is on by default, so doctor states which one is actually
-	// protecting commands rather than telling the owner to switch it on.
-	switch runtime.GOOS {
-	case "darwin":
-		if _, err := exec.LookPath("sandbox-exec"); err == nil {
-			checks = append(checks, "Sandbox: on by default — writes limited to the project, temp folders and build caches, network closed")
-		} else {
-			checks = append(checks, "Sandbox: none — sandbox-exec not found; commands run with your full account")
-		}
-	case "linux":
-		if _, err := exec.LookPath("bwrap"); err == nil {
-			checks = append(checks, "Sandbox: on by default — project writable, rest read-only, network closed")
-		} else {
-			checks = append(checks, "Sandbox: none — install bubblewrap (bwrap) to isolate commands")
-		}
-	case "windows":
-		checks = append(checks, "Sandbox: none built into Windows — start with --sandbox-image=IMAGE to run commands in a Docker container")
+	// What a command gets here now, tried, not what is installed.
+	switch mode := tools.SandboxAvailable(); {
+	case m.permissionMode == "trusted" && !m.keepsSandbox() && mode != tools.SandboxNone:
+		checks = append(checks, "Sandbox: works here, and is not used: at trusted, commands run with your full account")
+	case mode == tools.SandboxSeatbelt:
+		checks = append(checks, "Sandbox: on — writes limited to the project, temp folders and build caches, network closed until a card opens it")
+	case mode == tools.SandboxBubblewrap:
+		checks = append(checks, "Sandbox: on — project writable, the rest read-only, network closed until a card opens it")
+	case os.Getenv("MRCODE_SANDBOX") == "off":
+		checks = append(checks, "Sandbox: off (MRCODE_SANDBOX=off) — commands run with your full account")
+	case runtime.GOOS == "darwin":
+		checks = append(checks, "Sandbox: none — sandbox-exec not found; commands run with your full account")
+	case runtime.GOOS == "linux":
+		checks = append(checks, "Sandbox: none — bubblewrap (bwrap) is not installed, or this system refuses it; commands run with your full account")
+	default:
+		checks = append(checks, "Sandbox: none built into this system — start with --sandbox-image=IMAGE to run commands in a Docker container")
 	}
 	if git, err := exec.LookPath("git"); err == nil {
 		checks = append(checks, "Git: "+git)

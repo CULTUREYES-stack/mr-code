@@ -5,6 +5,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -90,9 +92,23 @@ var secretPlaces = append([]string{".ssh", ".gnupg", ".aws", ".azure", ".kube", 
 	// Other agents' sign-ins, model and vault tokens, password managers, and
 	// the shell files where keys are often exported.
 	".codex/auth.json", ".claude/.credentials.json", ".hermes/auth.json", ".hermes/.env", ".config/github-copilot", ".cache/huggingface/token", ".huggingface/token", ".vault-token", ".config/op",
-	".zshrc", ".zshenv", ".zprofile", ".bashrc", ".bash_profile",
+	".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".bash_login", ".profile", ".config/fish/config.fish", ".config/fish/conf.d",
 	// The connected servers, and the phone link with its way in.
 	".mrcode/mcp.json", ".agent-phone"}, browserPlace()...)
+
+// secretPaths are the secretPlaces in full, and where each leads when it is a
+// link, as with settings kept in a repository: a sandbox sees real paths.
+func secretPaths(home string) []string {
+	var paths []string
+	for _, place := range secretPlaces {
+		path := filepath.Join(resolvedPath(home), place)
+		paths = append(paths, path)
+		if to := resolvedPath(path); to != path && !LaunchFolder(to) {
+			paths = append(paths, to)
+		}
+	}
+	return paths
+}
 
 // browserHome holds the profiles of Mr. Code's own browser: the sites the
 // owner signed in to there.
@@ -114,9 +130,9 @@ var mrcodeState = func() string {
 	return filepath.Join(config, "mrcode")
 }
 
-// ownKeys are the files in a project's own box that hold its saved key and
-// its servers: the box stays open to its commands, these never are.
-var ownKeys = []string{"provider.json", "mcps"}
+// ownKeys are what Mr. Code saved of keys, servers and sign-ins, in his own
+// folder and in each project's box: no command and no read opens them.
+var ownKeys = []string{"provider.json", "providers", "mcps", "mcp-sign-in", "backups.json"}
 
 // savedKeys reports a path among the keys and servers Mr. Code saved, its own
 // or any project's: no read opens them, whatever the owner opened beside them.
@@ -135,7 +151,7 @@ func savedKeys(path string) bool {
 	} else if parts[0] == "launch" && len(parts) > 1 {
 		parts = parts[1:]
 	}
-	return slices.Contains([]string{"provider.json", "providers", "mcps", "mcp-sign-in", "backups.json"}, parts[0])
+	return slices.Contains(ownKeys, parts[0])
 }
 
 // otherProjects are the parts of Mr. Code's own folder that a command in this
@@ -148,7 +164,7 @@ func otherProjects(root string) (hidden []string, own string) {
 	if base == "" {
 		return nil, ""
 	}
-	for _, name := range []string{"projects", "launch", "provider.json", "providers", "mcps", "mcp-sign-in", "schedules", "schedules.json"} {
+	for _, name := range append([]string{"projects", "launch", "schedules", "schedules.json"}, ownKeys...) {
 		hidden = append(hidden, filepath.Join(base, name))
 	}
 	switch {
@@ -292,6 +308,28 @@ func gitSettingsFiles(projectRoot string) []string {
 	return gitFiles(projectRoot, "config")
 }
 
+// gitPlaces are the hooks and settings of the git folders among these: a
+// worktree keeps its repository somewhere else.
+func gitPlaces(folders []string) (hooks, settings []string) {
+	for _, dir := range folders {
+		if _, err := os.Lstat(filepath.Join(dir, "HEAD")); err == nil {
+			hooks = append(hooks, filepath.Join(dir, "hooks"))
+			settings = append(settings, filepath.Join(dir, "config"))
+		}
+	}
+	return hooks, settings
+}
+
+// gitPointer is a project's .git when it is a file that names its repository
+// elsewhere, or "".
+func gitPointer(projectRoot string) string {
+	pointer := filepath.Join(projectRoot, ".git")
+	if info, err := os.Lstat(pointer); projectRoot == "" || err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	return pointer
+}
+
 func gitFiles(projectRoot, name string) []string {
 	git := filepath.Join(projectRoot, ".git")
 	if info, err := os.Stat(git); projectRoot == "" || err != nil || !info.IsDir() {
@@ -321,19 +359,39 @@ func gitFiles(projectRoot, name string) []string {
 	return found
 }
 
-// hookGuard remembers git's hooks before a sandboxed command. Where the
-// sandbox can close only the folders that already exist, a new repository's
-// hooks are checked when the command ends.
+// hookGuard remembers git's hooks and the files only the owner changes before
+// a sandboxed command. Where the sandbox can close only what already exists,
+// new ones are checked when the command ends.
 type hookGuard struct {
 	root   string
 	before map[string]string
+	rules  map[string]bool
+}
+
+// ownWrites are the files Mr. Code wrote himself, with the owner's yes or as
+// his record: a command that ran meanwhile did not add them.
+var ownWrites sync.Map
+
+// OwnWrite marks a file Mr. Code is about to write himself.
+func OwnWrite(path string) { ownWrites.Store(realPath(path), true) }
+
+// ownersFiles are the owner's files that are there now.
+func ownersFiles(root string) map[string]bool {
+	there := map[string]bool{}
+	for _, rel := range closedToCommands(root) {
+		if _, err := os.Lstat(filepath.Join(root, rel)); err == nil {
+			there[rel] = true
+		}
+	}
+	return there
 }
 
 func guardHooks(root string, mode SandboxMode) hookGuard {
-	if mode != SandboxBubblewrap && mode != SandboxContainer {
+	// A quote in the path is one the Mac's rules cannot hold.
+	if mode != SandboxBubblewrap && mode != SandboxContainer && (mode != SandboxSeatbelt || !strings.Contains(root, `"`)) {
 		return hookGuard{}
 	}
-	g := hookGuard{root: root, before: map[string]string{}}
+	g := hookGuard{root: root, before: map[string]string{}, rules: ownersFiles(root)}
 	g.each(func(folder *os.Root, rel string) { g.before[rel] = hookText(folder, rel) })
 	return g
 }
@@ -403,6 +461,19 @@ func (g hookGuard) check() (blocked []string) {
 		}
 		blocked = append(blocked, filepath.ToSlash(rel))
 	})
+	if g.root == "" {
+		return blocked
+	}
+	for _, rel := range slices.Sorted(maps.Keys(ownersFiles(g.root))) {
+		full := filepath.Join(g.root, rel)
+		if _, own := ownWrites.Load(realPath(full)); own || g.rules[rel] {
+			continue
+		}
+		if err := os.Rename(full, full+blockedHook); err != nil {
+			rel += " (still there: " + err.Error() + ")"
+		}
+		blocked = append(blocked, filepath.ToSlash(rel))
+	}
 	return blocked
 }
 

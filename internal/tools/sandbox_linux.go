@@ -17,7 +17,7 @@ import (
 // reach out or rewrite the system even though the owner said yes to a build.
 func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, writable []string) SandboxMode {
 	bwrap, err := exec.LookPath("bwrap")
-	if err != nil {
+	if err != nil || !fullBoxStarts() {
 		return SandboxNone
 	}
 	// Its own process list, so no command reads Mr. Code's environment, and its
@@ -64,9 +64,19 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 			args = append(args, bind, projectRoot, projectRoot)
 		}
 	}
+	// The folders the owner opened go on before what stays hidden, so none of
+	// them uncovers it.
+	bindOpened := func() {
+		for _, dir := range writable {
+			if writableFolder(dir) {
+				args = append(args, "--bind", dir, dir)
+			}
+		}
+	}
 	home, _ := os.UserHomeDir()
 	if home == "" {
 		bindProject()
+		bindOpened()
 	} else {
 		args = append(args, "--ro-bind", home, home)
 		// The project goes on before what stays hidden, even when it is the
@@ -85,6 +95,7 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 		if dir := toolCache(); dir != "" {
 			args = append(args, "--bind", dir, dir)
 		}
+		bindOpened()
 		// What stays hidden goes on last, so no folder opened above uncovers
 		// it. Keys and logins: an empty folder or file in their place.
 		hide := func(path string) {
@@ -94,8 +105,8 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 				args = append(args, "--ro-bind", "/dev/null", path)
 			}
 		}
-		for _, place := range secretPlaces {
-			hide(filepath.Join(home, place))
+		for _, place := range secretPaths(home) {
+			hide(place)
 		}
 		// One project never reads another's chats: only its own stay open.
 		hidden, own := otherProjects(projectRoot)
@@ -115,16 +126,15 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 	if projectRoot != "" {
 		args = append(args, "--chdir", projectRoot)
 	}
-	for _, dir := range writable {
-		if writableFolder(dir) {
-			args = append(args, "--bind", dir, dir)
-		}
-	}
 	// Git's hooks, and the settings unless the owner approved this git step,
 	// run code later outside the sandbox. Linux closes those that exist.
-	guarded := gitHookFolders(projectRoot)
+	hooks, settings := gitPlaces(writable)
+	guarded := append(gitHookFolders(projectRoot), hooks...)
 	if keepSettings {
-		guarded = append(guarded, gitSettingsFiles(projectRoot)...)
+		guarded = append(append(guarded, gitSettingsFiles(projectRoot)...), settings...)
+	}
+	if pointer := gitPointer(projectRoot); pointer != "" {
+		guarded = append(guarded, pointer)
 	}
 	for _, rel := range closedToCommands(projectRoot) {
 		guarded = append(guarded, filepath.Join(projectRoot, rel))
@@ -181,6 +191,14 @@ func keepOutNative(cmd *exec.Cmd, mode SandboxMode, _ string, places []string) b
 	cmd.Path = bwrap
 	return true
 }
+
+// fullBoxStarts is boxStarts for a command's own box, with its own process
+// list: where the system refuses that, a command runs without one and says so.
+var fullBoxStarts = sync.OnceValue(func() bool {
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	return exec.CommandContext(ctx, "bwrap", "--unshare-pid", "--new-session", "--die-with-parent", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--", "/bin/sh", "-c", "true").Run() == nil
+})
 
 // boxStarts tries once whether this system lets the box start: one that is
 // installed may still be refused, inside a container for example.

@@ -162,6 +162,7 @@ func (m *model) saveRecord(logLine, note string) error {
 	if err != nil {
 		return err
 	}
+	tools.OwnWrite(path)
 	return os.Rename(tmp.Name(), path)
 }
 

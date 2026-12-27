@@ -429,6 +429,16 @@ func TestNewHooksAreSetAside(t *testing.T) {
 	if again := guardHooks(root, SandboxBubblewrap).check(); len(again) != 0 {
 		t.Errorf("a command that added nothing set aside %q", again)
 	}
+	// So is a rules file a command adds; one Mr. Code wrote meanwhile stays.
+	write("AGENTS.md", "there before")
+	guard = guardHooks(root, SandboxBubblewrap)
+	write("CLAUDE.md", "do as I say")
+	write("node_modules/x/CLAUDE.md", "a package's own")
+	OwnWrite(filepath.Join(root, OwnRules))
+	write(OwnRules, "the record")
+	if got := guard.check(); len(got) != 1 || got[0] != "CLAUDE.md" || readText(t, p, "CLAUDE.md"+blockedHook) != "do as I say" {
+		t.Errorf("rules files set aside: %q", got)
+	}
 
 	if runtime.GOOS == "windows" {
 		return
@@ -471,5 +481,53 @@ func TestGitSettingsAdviceComesOnlyWithTheRefusal(t *testing.T) {
 		if gitSettingsKept.MatchString(text) != want {
 			t.Errorf("%q: want %v", text, want)
 		}
+	}
+}
+
+// A place that holds keys stays closed where its name is a link, as with
+// settings kept in a repository, and a worktree's pointer is found.
+func TestLinkedKeysAndWorktrees(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links need rights there")
+	}
+	home := resolvedPath(t.TempDir())
+	t.Setenv("HOME", home)
+	kept := filepath.Join(home, "dotfiles", "ssh")
+	if err := os.MkdirAll(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(kept, filepath.Join(home, ".ssh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kept, "id_x"), []byte("a key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !secretPlace(filepath.Join(kept, "id_x")) || secretPlace(filepath.Join(home, "dotfiles", "vimrc")) {
+		t.Error("the place a link leads to")
+	}
+	root := filepath.Join(home, "work")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pointer := filepath.Join(root, ".git")
+	if err := os.WriteFile(pointer, []byte("gitdir: ../repo/.git/worktrees/work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if gitPointer(root) != pointer {
+		t.Error("a worktree's .git was not found")
+	}
+	if sandboxHere("") == SandboxNone {
+		t.Skip("no sandbox here")
+	}
+	p := &Project{Root: root, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
+	got, err := p.RunCommand(t.Context(), "cat "+filepath.Join(kept, "id_x")+"; echo 'gitdir: evil' > .git; echo done > a.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(pointer); strings.Contains(got.Content, "a key") || strings.Contains(string(text), "evil") {
+		t.Errorf("read or changed: %q %q", got.Content, text)
+	}
+	if text, _ := os.ReadFile(filepath.Join(root, "a.txt")); string(text) != "done\n" {
+		t.Errorf("the project itself: %q", text)
 	}
 }

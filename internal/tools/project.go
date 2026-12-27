@@ -965,8 +965,24 @@ func ignoredSaid(files []string) string {
 	return fmt.Sprintf("[Mr. Code] This command changed %d file(s) that git ignores: %s. No diff shows them. If the work did not ask for it, put them back; /undo can.", len(files), strings.Join(files[:min(len(files), 5)], ", "))
 }
 
+// noContainer says why the owner's container image was not used.
+func noContainer(root, image string) string {
+	_, err := exec.LookPath("docker")
+	switch {
+	case os.Getenv("MRCODE_SANDBOX") == "off":
+		return "MRCODE_SANDBOX=off turns the container of --sandbox-image off; use one or the other"
+	case err != nil:
+		return "--sandbox-image needs Docker, and no docker program was found"
+	case runtime.GOOS != "windows" && os.Getuid() == 0:
+		return "--sandbox-image does not run as root; start Mr. Code from an ordinary account"
+	case strings.Contains(strings.TrimPrefix(root, filepath.VolumeName(root)), ":"):
+		return "Docker cannot open a project whose path holds a colon"
+	}
+	return "the image " + image + " could not be used"
+}
+
 func hooksAside(hooks []string) string {
-	return "Git runs hooks outside the sandbox, so a command adds none. Set aside with the ending " + blockedHook + ": " + strings.Join(hooks, ", ") + ". Tell the owner, who can rename one to use it."
+	return "Git's hooks and the project's rules files are the owner's: a command adds none. Set aside with the ending " + blockedHook + ": " + strings.Join(hooks, ", ") + ". Tell the owner, who can rename one to use it."
 }
 
 func (p *Project) RunCommand(ctx context.Context, command string, timeout time.Duration) (agent.ToolResult, error) {
@@ -1032,13 +1048,13 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 		if outside {
 			action = OutsideSandboxAction
 			reach = "Why: " + reason + "\n" + OutsideSandboxLine
-		} else if network {
-			reach = "Network: open for this command"
 		} else if sandboxHere(p.SandboxImage) == SandboxNone {
 			reach = "Network: open (no sandbox on this system)"
 			if len(ignoreRules(p.Root)) > 0 {
 				reach += "\nNo sandbox: this command could read the files " + IgnoreFile + " keeps private"
 			}
+		} else if network {
+			reach = "Network: open for this command"
 		}
 		open := outside || network || sandboxHere(p.SandboxImage) == SandboxNone
 		if uses := p.secrets.usedBy(p.Root, command, open); len(uses) > 0 {
@@ -1170,7 +1186,7 @@ fi`
 		mode, container = sandbox(cmd, root, p.SandboxImage, network, open...)
 	}
 	if p.SandboxImage != "" && mode != SandboxContainer && !free {
-		return agent.ToolResult{}, errors.New("requested container is unavailable; check Docker and the sandbox configuration")
+		return agent.ToolResult{}, errors.New("not run: " + noContainer(p.Root, p.SandboxImage))
 	}
 	closed := keptOut(ctx)
 	if IsOwnerCommand(ctx) || mode == SandboxNone && sandboxHere("") == SandboxNone || mode == SandboxContainer && trial != "" {
