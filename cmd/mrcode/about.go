@@ -73,7 +73,10 @@ func (m *model) projectLine() string {
 		case slices.Contains(factOrder, fact.What), strings.HasPrefix(fact.What, "Read partially"):
 			parts = append(parts, fact.What)
 		case fact.What == "Not read":
-			parts = append(parts, "not read: "+strings.Join(fact.Files, ", "))
+			// Folders such as .git are always skipped: no news about this project.
+			if files := slices.DeleteFunc(slices.Clone(fact.Files), func(name string) bool { return strings.HasSuffix(name, "(skipped folder)") }); len(files) > 0 {
+				parts = append(parts, "not read: "+strings.Join(files, ", "))
+			}
 		}
 	}
 	if len(parts) == 0 {

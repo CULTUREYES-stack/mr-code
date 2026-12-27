@@ -209,6 +209,9 @@ func TestWordsFindAFileWhenTheTextDoesNot(t *testing.T) {
 		t.Fatalf("a small project was guessed at: %s", got)
 	}
 	largeProject = 2
+	if near := p.Closest(context.Background(), "retrying failed payments"); !strings.Contains(near, "pay/retry.py") || strings.Contains(near, ".env") {
+		t.Fatalf("the judgement is not told what is closest: %q", near)
+	}
 	got := ask("retrying failed payments")
 	if !strings.Contains(got, "No matches") || !strings.Contains(got, "not checked for meaning:\npay/retry.py:2:def retry_failed_payment(order):") || strings.Contains(got, ".env") {
 		t.Fatal(got)

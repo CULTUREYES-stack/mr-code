@@ -459,3 +459,17 @@ func TestOwnerCommandRunsWithAContainerImage(t *testing.T) {
 		t.Fatalf("docker was told %s", log)
 	}
 }
+
+// The advice on git's settings comes only when git's settings were refused.
+func TestGitSettingsAdviceComesOnlyWithTheRefusal(t *testing.T) {
+	for text, want := range map[string]bool{
+		"error: could not lock config file .git/config: Operation not permitted": true,
+		"sh: .git/config: Operation not permitted":                               true,
+		"error: could not write config file /p/.git/config: Permission denied":   true,
+		"go: cannot find main module, but found .git/config in /p":               false,
+	} {
+		if gitSettingsKept.MatchString(text) != want {
+			t.Errorf("%q: want %v", text, want)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 )
 
 // Main's list holds the same names in talk and in work; what the step does not
@@ -46,8 +47,23 @@ func TestMainsListStaysTheSame(t *testing.T) {
 	if why := turn("", "propose_plan", "write_file").Closed["start_work"].Why; !strings.Contains(why, "when the owner asks") {
 		t.Error(why)
 	}
+	// Only the tools really there are named, and nothing leaves a hole.
+	m.reviewTools = talk.Tools
+	if got := m.asksOthers(); len(got) != 1 {
+		t.Error(got)
+	}
+	m.modelCatalog = []openai.Model{{ID: "x"}}
+	if got := m.asksOthers(); len(got) != 2 {
+		t.Error(got)
+	}
+	if noLane(" ") != "Name the lane." || noLane("c2") != "No such lane now: c2." || !strings.Contains(ownerWords(nil, ""), "The approved plan holds") {
+		t.Error(noLane(" "), noLane("c2"), ownerWords(nil, ""))
+	}
 	m.guided = true
 	if why := turn("", "propose_plan").Closed["write_file"].Why; !strings.Contains(why, "Guided mode") {
+		t.Error(why)
+	}
+	if why := m.whyClosed("git", true); !strings.Contains(why, "The Coder runs it through run_command") {
 		t.Error(why)
 	}
 	if work := turn("", "read_file"); work.Closed != nil {

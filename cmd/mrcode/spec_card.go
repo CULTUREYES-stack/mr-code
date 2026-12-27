@@ -120,6 +120,15 @@ func (m *model) waitingDraft() (specCard, bool) {
 	return m.filledCard(card), true
 }
 
+// draftWaits is whether one waits, without reading the project for its card.
+func (m *model) draftWaits() bool {
+	if _, waiting := m.waitingBegin(); waiting {
+		return true
+	}
+	_, waiting := m.waitingPlan()
+	return waiting
+}
+
 // waitingPlan is a drafted plan in this conversation that the owner has not
 // approved yet.
 func (m *model) waitingPlan() (specCard, bool) {

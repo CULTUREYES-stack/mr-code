@@ -175,7 +175,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		// (or a revised one), and with an open plan it can start the work.
 		canPropose := !build && !discuss && !review
 		openPlan := j != nil && len(j.Tasks) > 0
-		_, draftWaiting := m.waitingDraft()
+		draftWaiting := m.draftWaits()
 		proposed, began := 0, ""
 		if canPropose {
 			offered := append(m.proposeBeginTools(m.ownerHeard, func(kind string) { began = kind }), m.proposePlanTool(func(tasks int) { proposed = tasks }), m.generalRuleTool())

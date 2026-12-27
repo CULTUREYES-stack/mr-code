@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
@@ -313,5 +315,37 @@ func TestAPlansSpendGoesOnThroughARevision(t *testing.T) {
 	m.carryProof(second, first, nil)
 	if got := readSpend(m.planSpendPath(first.ID)); got != 4 {
 		t.Fatalf("back on the first plan it counts %v", got)
+	}
+}
+
+// Without a screen the limit alone decides, and the owner is told it may stop
+// the work: once, and only when the rest does not fit.
+func TestTheRestOfThePlanIsWeighedAgainstTheLimit(t *testing.T) {
+	defer func(a, b int) { spendLimitChat, spendLimitPlan = a, b }(spendLimitChat, spendLimitPlan)
+	spendLimitChat, spendLimitPlan = 0, 10
+	m, _ := workerModel(t, workerBlueprint)
+	m.headless, m.streamQueue = true, make(chan tea.Msg, 64)
+	m.spend = newSpendMeter()
+	defer func() { openai.OnUsage = nil }()
+	plan := m.readSpec()
+	passTask(t, m, plan.ID, "1")
+	board, err := m.evaluateSpec(context.Background(), plan)
+	if err != nil || !board.Pending {
+		t.Fatal(board, err)
+	}
+	weighed := func(spent float64) bool {
+		m.spend.plan, m.spend.planSpent = plan.ID, spent
+		m.weighRest(plan, board)
+		_, err := os.Stat(filepath.Join(m.stateDir, "jobs", plan.ID, "weighed"))
+		return err == nil
+	}
+	if weighed(4) {
+		t.Fatal("told although the rest fits")
+	}
+	if !weighed(6) {
+		t.Fatal("not told that the rest does not fit")
+	}
+	if m.spend.short != "" {
+		t.Fatal("a run without a screen paused to ask")
 	}
 }

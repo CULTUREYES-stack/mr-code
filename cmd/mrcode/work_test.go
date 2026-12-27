@@ -81,7 +81,13 @@ func TestWorkerPicksTheNextOpenTask(t *testing.T) {
 // the instructions stays as it was approved.
 func TestAnAddedFileIsNamedInTheCard(t *testing.T) {
 	m, _ := workerModel(t, workerBlueprint)
-	m.project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
+	asked := ""
+	m.project.ApproveCommand = func(_ context.Context, _, detail string) (bool, error) { asked = detail; return true, nil }
+	for name, text := range map[string]string{"c.txt": "c\n", "user.py": "open('c.txt')\n"} {
+		if err := os.WriteFile(filepath.Join(m.root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var work agent.Agent
 	plan := m.readSpec()
 	m.drivePlan(&work, plan)
@@ -92,6 +98,9 @@ func TestAnAddedFileIsNamedInTheCard(t *testing.T) {
 	task, _ := plan.Task("1")
 	if ok, err := m.openForTask(context.Background(), plan, task, []string{"c.txt"}); !ok || err != nil {
 		t.Fatal(ok, err)
+	}
+	if !strings.Contains(asked, "user.py") {
+		t.Fatalf("the card does not say who uses the file:\n%s", asked)
 	}
 	after, _, err := work.Progress(context.Background(), nil)
 	if err != nil || !strings.Contains(after, "Allowed files: a.txt, c.txt\nAdded since the approval: c.txt\n") {

@@ -860,7 +860,7 @@ func (m *model) welcome() string {
 	} else if sessions, err := m.savedSessions(); err == nil && len(sessions) > 0 && m.sessionPath == "" && !m.launch {
 		// A plan drafted in the last conversation is not lost by a fresh start.
 		last := &model{root: m.root, stateDir: m.stateDir, sessionPath: filepath.Join(m.stateDir, sessions[0].id+".json")}
-		if _, waiting := last.waitingDraft(); waiting {
+		if last.draftWaits() {
 			rows = append(rows, [2]string{"Plan", warn("waits for your yes") + dimStyle.Render(" · /sessions latest")})
 		}
 	}

@@ -8,7 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 )
 
 func writeFiles(t *testing.T, root string, names ...string) {
@@ -341,5 +345,54 @@ func TestDesignScreensFollowTheKindAtProposalAndAtApproval(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("the refusal was not a plain sentence asking Main to fix it: %+v", m.blocks)
+	}
+}
+
+// What the project is made of reaches the talk, the work, the Coder and a run
+// without a screen, not only the study.
+func TestEveryTurnKnowsTheProject(t *testing.T) {
+	has := func(sent []provider.Request, want string) bool {
+		for _, request := range sent {
+			for _, message := range request.Messages {
+				if strings.Contains(message.Content, want) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, act := range []string{"", "work"} {
+		m, root := workerModel(t, workerBlueprint)
+		m.streamQueue, m.coderModel, m.modelCatalog = make(chan tea.Msg, 1024), "coder", []openai.Model{{ID: "coder"}}
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		line := m.projectLine()
+		if line == "" || strings.Contains(line, ".git") {
+			t.Fatalf("a project with go.mod: %q", line)
+		}
+		var replies []provider.Event
+		if act == "work" {
+			replies = []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "d", Name: "delegate_task", Arguments: []byte(`{"task_id":"1","model_id":"","instructions":"Look first."}`)}}}}
+		}
+		sent := roleRequests(t, m, act, replies...)
+		if !has(sent[m.modelName], line) {
+			t.Fatalf("%q: Main is not told %q", act, line)
+		}
+		if act == "work" && !has(sent["coder"], strings.TrimPrefix(line, "\n- ")) {
+			t.Fatalf("the Coder is not told %q", line)
+		}
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	told := false
+	url := localModel(t, func(_ int, body string) []frame {
+		told = told || strings.Contains(body, "Go module")
+		return saysText("The answer.")
+	})
+	if out := runProgram(t, root, url, nil, "run", "a question"); out.code != 0 || !told {
+		t.Fatalf("a run without a screen is not told what the project is: %+v", out)
 	}
 }

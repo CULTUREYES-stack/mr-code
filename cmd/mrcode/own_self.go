@@ -182,10 +182,13 @@ func filesUnder(dir string) map[string]string {
 	return files
 }
 
-// asksOthers names the tool that joins every talk when others can read.
+// asksOthers names the tools that join every talk when others can read.
 func (m *model) asksOthers() []string {
 	if m.reviewTools == nil {
 		return nil
+	}
+	if m.client == nil && len(m.modelCatalog) == 0 {
+		return []string{"consult_specialist"}
 	}
 	return []string{"consult_specialist", "find_team_models"}
 }
