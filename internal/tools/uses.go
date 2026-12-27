@@ -76,7 +76,8 @@ type outlines struct {
 	of        map[string]*outline
 	parts     map[string]fileParts
 	libraries map[string]*Project // installed libraries read in this session, by folder
-	behind    atomic.Bool
+	behind    atomic.Bool         // the parts are being read behind the work
+	trees     atomic.Bool         // the syntax trees are
 }
 
 // largestTree is the largest file read as a tree, slowestTree the longest one
@@ -109,7 +110,7 @@ func languageWords(entry *grammars.LangEntry) map[string]bool {
 	words := map[string]bool{}
 	for _, m := range ownWords.FindAllStringSubmatch(entry.HighlightQuery, -1) {
 		for _, quoted := range quotedOne.FindAllString(m[1], -1) {
-			for _, word := range wordMark.FindAllString(quoted, -1) {
+			for _, word := range wordsIn(quoted) {
 				words[word] = true
 			}
 		}
@@ -124,7 +125,7 @@ func languageWords(entry *grammars.LangEntry) map[string]bool {
 }
 
 var (
-	bringing   = regexp.MustCompile(`^(?:import_statement|import_from_statement|future_import_statement|import_declaration|use_declaration|export_statement|import_or_export|variable_declarator)$`)
+	bringing   = asked(`^(?:import_statement|import_from_statement|future_import_statement|import_declaration|use_declaration|export_statement|import_or_export|variable_declarator)$`)
 	pythonFrom = regexp.MustCompile(`^\s*from\s+(\S+)\s+import\b`)
 	quotedFrom = regexp.MustCompile(`(?:\bfrom|\bimport|\brequire\(|\bimport\()\s*['"]([^'"\n]+)['"]`)
 	allOf      = regexp.MustCompile(`\bimport\s*\*\s*$|::\*\s*;?\s*$`)
@@ -339,12 +340,12 @@ type span struct{ from, to int }
 
 var (
 	// binder is a node that gives a name its value: a parameter or a local one.
-	binder = regexp.MustCompile(`parameter|declarator|variable_def|variable_decl|property_decl|let_decl|short_var_decl|^declaration$|^var_spec$|^va[lr]_definition$`)
+	binder = asked(`parameter|declarator|variable_def|variable_decl|property_decl|let_decl|short_var_decl|^declaration$|^var_spec$|^va[lr]_definition$`)
 	// blockKind is a node a local name lives in.
-	blockKind = regexp.MustCompile(`block|body|compound|^statements$|^statement_list$`)
+	blockKind = asked(`block|body|compound|^statements$|^statement_list$`)
 	// loops give a name each value of a list: what stands before the name in
 	// one, and what follows it.
-	loops      = regexp.MustCompile(`^(for_in_statement|for_statement|for_in_clause|foreach_statement|enhanced_for_statement|for_range_loop|for_expression|range_clause)$`)
+	loops      = asked(`^(for_in_statement|for_statement|for_in_clause|foreach_statement|enhanced_for_statement|for_range_loop|for_expression|range_clause)$`)
 	beforeLoop = regexp.MustCompile(`^(?:[\w\s,(&*\[\]<>?.]|::)*$`)
 	loopWord   = regexp.MustCompile(`\b(?:in|of|range|as)\b`)
 	afterLoop  = regexp.MustCompile(`^\s*(?:[,)\]][\w\s,()\[\]]*?)?\s*(?:\bin\b|\bof\b|:)`)
@@ -353,7 +354,7 @@ var (
 	// ownFolders is a file that names the project's folders and uses none.
 	ownFolders = regexp.MustCompile(`(?:^|/)(?:[^/]+\.(?:jsonc?|rake)|Rakefile|Steepfile)$`)
 	cSource    = regexp.MustCompile(`\.(c|cc|cpp|cxx|m|mm)$`)
-	cFamily    = regexp.MustCompile(`^\.(c|h|cc|hh|cpp|hpp|cxx|hxx|m|mm|ino)$`)
+	cFamily    = asked(`^\.(c|h|cc|hh|cpp|hpp|cxx|hxx|m|mm|ino)$`)
 	constWord  = regexp.MustCompile(`\bconst\s+\w+$`)
 	constName  = regexp.MustCompile(`^(?:<[^=\n]*>)?[?\[\]]*[ \t]+([A-Za-z_][A-Za-z0-9_]{2,})\s*[=:;,({<]`)
 	// pythonValue is a name a Python file gives a value outside any block.
@@ -424,6 +425,44 @@ func topValue(data []byte, way []step) bool {
 		}
 	}
 	return true
+}
+
+// known is a pattern asked about the same few words again and again, such as
+// the kinds of a tree's parts: each word is matched once.
+type known struct {
+	pattern *regexp.Regexp
+	said    sync.Map
+}
+
+func asked(pattern string) *known { return &known{pattern: regexp.MustCompile(pattern)} }
+
+func (k *known) MatchString(word string) bool {
+	if said, ok := k.said.Load(word); ok {
+		return said.(bool)
+	}
+	said := k.pattern.MatchString(word)
+	k.said.Store(strings.Clone(word), said)
+	return said
+}
+
+// wordsIn is every match of wordMark in a text, found without the pattern.
+func wordsIn(text string) []string {
+	var words []string
+	from := -1
+	for i := 0; i <= len(text); i++ {
+		if i < len(text) {
+			if c := text[i]; c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || from >= 0 && c >= '0' && c <= '9' {
+				if from < 0 {
+					from = i
+				}
+				continue
+			}
+		}
+		if from >= 0 {
+			words, from = append(words, text[from:i]), -1
+		}
+	}
+	return words
 }
 
 // localName reports the word at the end of way getting its value where it
@@ -635,12 +674,12 @@ func localName(data []byte, way []step, language *syntax.Language, typed bool, e
 // HasCopyleft reports a build that kept the grammars a release leaves out.
 func HasCopyleft() bool { return grammars.DetectLanguage("a.nim") != nil }
 
-// eachFile runs do on every file that may be read, several at once, with its
+// eachFile runs do on every file that may be read, so many together, with its
 // text. A private file is never opened. left is how many it had no time for.
-func (p *Project) eachFile(ctx context.Context, root *os.Root, files []string, do func(name string, data []byte, stamp fileStamp)) (left int, err error) {
+func (p *Project) eachFile(ctx context.Context, root *os.Root, files []string, together int, do func(name string, data []byte, stamp fileStamp)) (left int, err error) {
 	var reading sync.WaitGroup
 	var short atomic.Int64
-	turns := make(chan struct{}, runtime.GOMAXPROCS(0))
+	turns := make(chan struct{}, together)
 	for i, name := range files {
 		if ctx.Err() != nil {
 			left = len(files) - i
@@ -705,7 +744,8 @@ func (p *Project) structure(ctx context.Context, files []string) (map[string]*ou
 	var mu sync.Mutex
 	all, began := map[string]*outline{}, time.Now()
 	late := map[string][]byte{}
-	_, err = p.eachFile(ctx, root, slices.DeleteFunc(slices.Clone(files), notCode), func(name string, data []byte, stamp fileStamp) {
+	code := slices.DeleteFunc(slices.Clone(files), notCode)
+	_, err = p.eachFile(ctx, root, code, runtime.GOMAXPROCS(0), func(name string, data []byte, stamp fileStamp) {
 		read := p.outline(ctx, name, data, stamp)
 		mu.Lock()
 		defer mu.Unlock()
@@ -714,6 +754,11 @@ func (p *Project) structure(ctx context.Context, files []string) (map[string]*ou
 			late[name] = data
 		}
 	})
+	if errors.Is(err, context.DeadlineExceeded) {
+		p.readBehind(&p.outlines.trees, code, func(ctx context.Context, name string, data []byte, stamp fileStamp) {
+			p.outline(ctx, name, data, stamp)
+		})
+	}
 	// Alone, a file is read faster than beside the others; the small ones first.
 	waiting := slices.Collect(maps.Keys(late))
 	slices.SortFunc(waiting, func(a, b string) int { return cmp.Or(cmp.Compare(len(late[a]), len(late[b])), cmp.Compare(a, b)) })
@@ -766,6 +811,7 @@ func outlineWithin(ctx context.Context, most time.Duration, name string, data []
 			if len(d.Text) > 160 {
 				d.Text = strings.ToValidUTF8(d.Text[:160], "") + " …"
 			}
+			d.Text = strings.Clone(d.Text) // or the line holds the whole file
 			o.Declares = append(o.Declares, d)
 		}
 	}
@@ -778,7 +824,7 @@ func outlineWithin(ctx context.Context, most time.Duration, name string, data []
 		}
 		seen := map[string]bool{}
 		for i, line := range lines {
-			for _, word := range wordMark.FindAllString(line, -1) {
+			for _, word := range wordsIn(line) {
 				if !seen[word] && !told[fmt.Sprint(i+1, word)] {
 					seen[word] = true
 					o.Uses = append(o.Uses, usage{Name: word, Line: i + 1})
@@ -951,7 +997,7 @@ func outlineWithin(ctx context.Context, most time.Duration, name string, data []
 	}
 	for _, line := range lines {
 		if importLine.MatchString(line) {
-			for _, name := range wordMark.FindAllString(line, -1) {
+			for _, name := range wordsIn(line) {
 				brought[name] = true
 			}
 		}
@@ -1180,7 +1226,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 	}
 	read, err := p.structure(half, files)
 	if errors.Is(err, context.DeadlineExceeded) {
-		uses.Gaps = append(uses.Gaps, "There was no time to read all the code as syntax trees, so more files can use it, and a file named here can mean another of the same name.")
+		uses.Gaps = append(uses.Gaps, "There was no time to read all the code as syntax trees, so more files can use it, and a file named here can mean another of the same name. The rest is being read now: asked again later, this says more.")
 	} else if err != nil {
 		return Uses{}, err
 	}
@@ -1252,7 +1298,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 						continue
 					}
 				}
-				for _, word := range wordMark.FindAllString(said, -1) {
+				for _, word := range wordsIn(said) {
 					same := slices.DeleteFunc(slices.Clone(names[word]), func(f string) bool { return endingOf(f) != ext })
 					if len(same) == 0 {
 						continue
@@ -1264,7 +1310,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			}
 		}
 		o := read[user]
-		for _, word := range wordMark.FindAllString(text, -1) {
+		for _, word := range wordsIn(text) {
 			if o != nil && o.Local[word] {
 				continue
 			}
@@ -1331,7 +1377,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 				endings = append(slices.Clone(endings), ".h")
 			}
 			met := map[string]bool{}
-			for _, name := range wordMark.FindAllString(texts[user], -1) {
+			for _, name := range wordsIn(texts[user]) {
 				if met[name] || !tells(name) {
 					continue
 				}

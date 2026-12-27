@@ -10,9 +10,11 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -211,7 +213,7 @@ func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, qu
 		all += at.size
 		places = append(places, at)
 	}
-	left, reading := p.eachFile(ctx, root, files, func(name string, data []byte, stamp fileStamp) {
+	left, reading := p.eachFile(ctx, root, files, runtime.GOMAXPROCS(0), func(name string, data []byte, stamp fileStamp) {
 		whole, lines := &place{name: name}, []string(nil)
 		if len(pieces) > 0 {
 			lines = strings.Split(string(data), "\n")
@@ -230,7 +232,9 @@ func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, qu
 	})
 	if waiting = left; errors.Is(reading, context.DeadlineExceeded) {
 		// The rest is read behind, so the next search has it.
-		p.readBehind(files)
+		p.readBehind(&p.outlines.behind, files, func(ctx context.Context, name string, data []byte, stamp fileStamp) {
+			p.partsOf(ctx, name, data, stamp)
+		})
 	}
 	if len(places) == 0 {
 		return nil, waiting
@@ -301,13 +305,14 @@ func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, qu
 	return found, waiting
 }
 
-// readBehind goes on reading a project too large for one wait.
-func (p *Project) readBehind(files []string) {
-	if !p.outlines.behind.CompareAndSwap(false, true) {
+// readBehind goes on reading a project too large for one wait, on few
+// processors so the computer stays free.
+func (p *Project) readBehind(busy *atomic.Bool, files []string, do func(ctx context.Context, name string, data []byte, stamp fileStamp)) {
+	if !busy.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
-		defer p.outlines.behind.Store(false)
+		defer busy.Store(false)
 		root, err := os.OpenRoot(p.Root)
 		if err != nil {
 			return
@@ -315,7 +320,7 @@ func (p *Project) readBehind(files []string) {
 		defer root.Close()
 		ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer stop()
-		_, _ = p.eachFile(ctx, root, files, func(name string, data []byte, stamp fileStamp) { p.partsOf(ctx, name, data, stamp) })
+		_, _ = p.eachFile(ctx, root, files, max(1, runtime.GOMAXPROCS(0)/4), func(name string, data []byte, stamp fileStamp) { do(ctx, name, data, stamp) })
 	}()
 }
 

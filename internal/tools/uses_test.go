@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -1095,5 +1096,40 @@ func TestWhatIsFurtherAndWhatLeadsOut(t *testing.T) {
 	said, err := p.projectMap(context.Background(), []byte(`{"filter":"hidden_name"}`))
 	if err != nil || !strings.Contains(said.Content, linksOut(1)) || strings.Contains(said.Content, "hidden_name = 1") {
 		t.Errorf("%v %s", err, said.Content)
+	}
+}
+
+// A project too large for one wait is read on behind the work, so asked again
+// the answer is whole. The words of a text are those the pattern finds.
+func TestWhatHadNoTimeIsReadBehindTheWork(t *testing.T) {
+	root := t.TempDir()
+	p := &Project{Root: root, StateDir: t.TempDir()}
+	var names []string
+	for i := range 40 {
+		name := fmt.Sprintf("f%02d.go", i)
+		names = append(names, name)
+		if err := os.WriteFile(filepath.Join(root, name), []byte(fmt.Sprintf("package a\n\nfunc Shared%d() {}\n", i)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	late, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer stop()
+	if _, err := p.structure(late, names); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("there was time: %v", err)
+	}
+	for end := time.Now().Add(30 * time.Second); p.outlines.trees.Load(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("still reading")
+		}
+	}
+	p.outlines.mu.Lock()
+	defer p.outlines.mu.Unlock()
+	if len(p.outlines.of) != len(names) {
+		t.Fatalf("read behind: %d of %d", len(p.outlines.of), len(names))
+	}
+	for _, text := range []string{"", "a", "3abc _x9 9 é_ñb-c", "x\ny", "end_"} {
+		if got, want := wordsIn(text), wordMark.FindAllString(text, -1); !slices.Equal(got, want) {
+			t.Errorf("%q: %q, not %q", text, got, want)
+		}
 	}
 }
