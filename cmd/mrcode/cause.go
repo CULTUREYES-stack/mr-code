@@ -391,9 +391,6 @@ func (m *model) staysAfter(ctx context.Context, plan spec.Spec, cause faultCause
 		}
 	}
 	board, err := m.evaluateSpec(ctx, plan)
-	if err != nil {
-		return ""
-	}
 	var stay []string
 	for _, row := range board.Rows {
 		if row.Passed && !out[row.ID] {
@@ -404,7 +401,9 @@ func (m *model) staysAfter(ctx context.Context, plan spec.Spec, cause faultCause
 	if cause.Where != "owner" {
 		said += " /plan cancel goes on with the plan as it is."
 	}
-	if len(stay) > 0 {
+	if err != nil {
+		said += " What stays proven could not be read: " + err.Error()
+	} else if len(stay) > 0 {
 		said += " Not touched by it: " + strings.Join(stay, ", ") + "."
 	}
 	return said

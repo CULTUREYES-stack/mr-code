@@ -19,11 +19,18 @@ import (
 // Workspace is the project fingerprint recorded with every check. An empty
 // result means the state could not be read, so no proof is recorded against it.
 func (p *Project) Workspace(ctx context.Context) string {
-	digest, _, err := p.fingerprint(ctx)
-	if err != nil {
-		return ""
-	}
+	digest, _, _ := p.WorkspaceFiles(ctx)
 	return digest
+}
+
+// WorkspaceFiles is the fingerprint with the files it was made of, or why it
+// could not be made.
+func (p *Project) WorkspaceFiles(ctx context.Context) (string, map[string]string, error) {
+	digest, sums, err := p.fingerprint(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	return digest, sums, nil
 }
 
 // FileSums returns each project file with its content hash, so two moments can
@@ -119,15 +126,14 @@ func fileSum(ctx context.Context, root *os.Root, name string) (string, error) {
 	}
 	defer file.Close()
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(workspaceReader{ctx, file}, info.Size()+1))
+	// A file that grows meanwhile, such as a log, is taken as it was when its
+	// size was read: the next look at it finds it changed.
+	_, err = io.Copy(h, io.LimitReader(workspaceReader{ctx, file}, info.Size()))
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		return unreadable, nil
-	}
-	if n != info.Size() {
-		return "", fmt.Errorf("%s changed while it was being read", name)
 	}
 	return fmt.Sprintf("%o:%x", info.Mode().Perm(), h.Sum(nil)), nil
 }

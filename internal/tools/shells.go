@@ -470,6 +470,9 @@ func (p *Project) stopShell(_ context.Context, b json.RawMessage) (agent.ToolRes
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
 	}
+	if v, there := p.Shell(a.ID); there && !v.Running {
+		return agent.ToolResult{Content: fmt.Sprintf("Shell %d had already ended.", a.ID)}, nil
+	}
 	if !p.StopShell(a.ID) {
 		return agent.ToolResult{Content: fmt.Sprintf("There is no shell %d. shell_output without id lists them.", a.ID), IsError: true}, nil
 	}

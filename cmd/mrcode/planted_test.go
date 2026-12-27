@@ -107,7 +107,7 @@ func TestTheLeakIsPlantedInEveryLanguage(t *testing.T) {
 		{"ruby, by today's names", "go", ruby, "release/main.go", copies(`p == "app/server/key.rb"`), "go run release/main.go", "app/server", "a new private file, app/server/mrcode_planted.rb", ""},
 		{"ruby, by its folder", "go", ruby, "release/main.go", copies(`strings.HasPrefix(p, "app/server/")`), "go run release/main.go", "app/server", "", "kept it out: a new private file, app/server/mrcode_planted.rb"},
 		{"what ships cannot be read", "go", ruby, "release/main.go", strings.Replace(strings.Replace(copies(`strings.HasPrefix(p, "app/server/")`), "\tos.MkdirAll", reversed+"\tos.MkdirAll", 1), "\t\"strings\"", "\t\"slices\"\n\t\"strings\"", 1),
-			"go run release/main.go", "app/server", "", "Not tried here"},
+			"go run release/main.go", "app/server", "", "Not known here whether it could ship"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if _, err := exec.LookPath(c.tool); err != nil {

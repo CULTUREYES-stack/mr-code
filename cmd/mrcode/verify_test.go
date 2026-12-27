@@ -8,12 +8,12 @@ import (
 	"testing"
 )
 
-// The self-check fails when the sandbox is off.
-func TestVerifyCatchesAFailure(t *testing.T) {
+// A sandbox the owner turned off is told, never counted as passed.
+func TestVerifySaysTheSandboxIsOff(t *testing.T) {
 	t.Setenv("MRCODE_SANDBOX", "off")
 	r := checkSandboxBlocksNetwork()
-	if r.State == checkPassed {
-		t.Fatal("the network check passed with the sandbox turned off")
+	if r.State != checkSkipped {
+		t.Fatal("the network check counted with the sandbox turned off")
 	}
 	if !strings.Contains(r.Detail, "turned the sandbox off") {
 		t.Fatalf("the failure does not say why: %q", r.Detail)

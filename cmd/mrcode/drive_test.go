@@ -931,6 +931,15 @@ func TestFinalProofEndsWhenAFileChangesInPlace(t *testing.T) {
 	}
 }
 
+// A final proof that changes the project's own files names them.
+func TestAFinalProofNamesTheFilesItChanged(t *testing.T) {
+	needsShell(t)
+	m, _ := workerModel(t, "- [ ] **1** first\n  touches a.txt\n  scope: x\n  check: echo ran >> run.txt")
+	if said, _ := m.finalProof(t.Context(), m.readSpec()); !strings.Contains(said, "changed while it ran: run.txt.") {
+		t.Fatalf("it does not say what changed: %s", said)
+	}
+}
+
 // During work, a model the owner has not heard from in update_minutes is
 // told so once, as a fact; words to the owner start the time again.
 func TestTheOwnerIsKeptUpdated(t *testing.T) {

@@ -133,6 +133,20 @@ func TestProjectReadContinuesThroughAnOversizedLine(t *testing.T) {
 	if err != nil || !strings.Contains(crlf.Content, "byte_offset=6") {
 		t.Fatalf("CRLF continuation position was wrong: %+v (%v)", crlf, err)
 	}
+	// The next lines are reached past it, and a page never cuts a letter.
+	if err := os.WriteFile(filepath.Join(root, "mixed.txt"), []byte("\nab\r\n"+strings.Repeat("م", 30)+"\nlast\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.readText(context.Background(), pathArgs{Path: "mixed.txt", Offset: 4}, 10); err != nil || got.Content != "last" {
+		t.Fatalf("after a long line: %+v (%v)", got, err)
+	}
+	if got, err := p.readText(context.Background(), pathArgs{Path: "mixed.txt"}, 10); err != nil || !strings.HasPrefix(got.Content, "\nab\n[Line 3 ") || !strings.Contains(got.Content, "byte_offset=5, or with offset=4") {
+		t.Fatalf("up to a long line: %+v (%v)", got, err)
+	}
+	from := int64(5)
+	if got, err := p.readText(context.Background(), pathArgs{Path: "mixed.txt", ByteOffset: &from}, 11); err != nil || !strings.HasPrefix(got.Content, "مممممم"[:10]+"\n") || !strings.Contains(got.Content, "byte_offset=15") {
+		t.Fatalf("a letter was cut: %+v (%v)", got, err)
+	}
 	zero := int64(0)
 	page, err := p.readText(context.Background(), pathArgs{Path: "long.txt", ByteOffset: &zero}, 10)
 	if err != nil || !strings.Contains(page.Content, "abcdefghij") || !strings.Contains(page.Content, "byte_offset=10") {
@@ -324,5 +338,38 @@ func TestSeveralPartsInOneAnswer(t *testing.T) {
 	}
 	if found.Content != strings.Join(want, "\n") {
 		t.Errorf("around a match:\n%s", found.Content)
+	}
+}
+
+// What a page, a git comparison and a batch leave out is only what they must.
+func TestNothingIsLeftOutUnsaid(t *testing.T) {
+	if got := htmlText("<p>before<svg/><template/>after</p><svg><path/></svg><p>end</p>"); !strings.Contains(got, "after") || !strings.Contains(got, "end") {
+		t.Errorf("the page after an empty drawing is lost: %q", got)
+	}
+	specs := strings.Join(secretPathspecs(), "\n")
+	for name, hidden := range map[string]bool{"token.json": true, "secrets.yaml": true, "token.go": false, "token.*": false} {
+		if strings.Contains(specs, "**/"+name) != hidden {
+			t.Errorf("%s is hidden from git: %v", name, !hidden)
+		}
+	}
+	p, err := NewProject(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for i := range 12 {
+		names = append(names, fmt.Sprintf("f%d.txt", i))
+		if err := os.WriteFile(filepath.Join(p.Root, names[i]), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := use(t, p, "batch_read", map[string]any{"paths": names}); !strings.Contains(got, "more than 10 at once: f10.txt, f11.txt") {
+		t.Errorf("two files were left out unsaid: %q", got)
+	}
+	if err := os.Mkdir(filepath.Join(p.Root, "build"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := use(t, p, "find_files", map[string]any{"pattern": "*.zig"}); !strings.Contains(got, "not listed") || !strings.Contains(got, "build") {
+		t.Errorf("a folder was passed over unsaid: %q", got)
 	}
 }

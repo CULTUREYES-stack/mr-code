@@ -69,7 +69,11 @@ func TestPrivateTextIsFoundInWhatShips(t *testing.T) {
 			p, put := shippingProject(t)
 			put("dist/app.bin", c.data)
 			private := p.PrivateFiles([]string{"src/server"})
-			got := strings.Join(p.Leaks(context.Background(), p.Root, []string{"dist"}, private, nil, nil), "; ")
+			leaks, _, err := p.Leaks(context.Background(), p.Root, []string{"dist"}, private, nil, nil)
+			got := strings.Join(leaks, "; ")
+			if err != nil {
+				t.Fatal(err)
+			}
 			if c.want == "" && got != "" || !strings.Contains(got, c.want) {
 				t.Fatalf("found %q, want %q", got, c.want)
 			}
@@ -86,7 +90,7 @@ func TestThePlansOwnRecordMakesNothingPublic(t *testing.T) {
 	p, put := shippingProject(t)
 	put("MRCODE.md", []byte("check: ! grep -q '"+ledger+"' dist/app.js\n"))
 	put("dist/app.js", []byte("var a='"+ledger+"';"))
-	if got := p.Leaks(context.Background(), p.Root, []string{"dist"}, []string{"src/server/secret.ts"}, nil, nil); len(got) != 1 {
+	if got, _, _ := p.Leaks(context.Background(), p.Root, []string{"dist"}, []string{"src/server/secret.ts"}, nil, nil); len(got) != 1 {
 		t.Errorf("found %q", got)
 	}
 }
@@ -112,7 +116,7 @@ func TestAPrivateTestSharesWordsWithThePage(t *testing.T) {
 			put("tools/test_build.py", []byte(test.String()))
 			put("dist/index.html", []byte(c.shipped))
 			isTest := func(rel string) bool { return strings.HasPrefix(filepath.Base(rel), "test_") }
-			got := p.Leaks(context.Background(), p.Root, []string{"dist"}, []string{"tools/test_build.py"}, nil, isTest)
+			got, _, _ := p.Leaks(context.Background(), p.Root, []string{"dist"}, []string{"tools/test_build.py"}, nil, isTest)
 			if (len(got) > 0) != c.leaks {
 				t.Errorf("found %q", got)
 			}
@@ -151,5 +155,24 @@ func TestACopyOfTheProject(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); err == nil {
 		t.Error("the copy was left behind")
+	}
+}
+
+// What could not be looked into is named, and a stopped look is no clean answer.
+func TestALookThatSawNotEverythingSaysSo(t *testing.T) {
+	p, put := shippingProject(t)
+	put("dist/app.js", []byte("hello"))
+	put("dist/big.bin", nil)
+	put("dist/broken.zip", []byte("PK\x03\x04 cut short"))
+	if err := os.Truncate(filepath.Join(p.Root, "dist/big.bin"), shippedFileMax+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, unseen, err := p.Leaks(t.Context(), p.Root, []string{"dist"}, []string{"src/server/secret.ts"}, nil, nil); err != nil || strings.Join(unseen, " ") != "dist/big.bin dist/broken.zip" {
+		t.Errorf("not looked into: %q %v", unseen, err)
+	}
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if _, _, err := p.Leaks(stopped, p.Root, []string{"dist"}, []string{"src/server/secret.ts"}, nil, nil); err == nil {
+		t.Error("a stopped look came back clean")
 	}
 }

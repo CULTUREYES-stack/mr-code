@@ -376,11 +376,11 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 // shortcut: a line that only moved counts as no change, use git's count if that matters
 func diffStats(old, new string) (add, rem int) {
 	lines := map[string]int{}
-	for _, line := range strings.Split(old, "\n") {
-		lines[line]++
+	for line := range strings.Lines(old) {
+		lines[strings.TrimSuffix(line, "\n")]++
 	}
-	for _, line := range strings.Split(new, "\n") {
-		lines[line]--
+	for line := range strings.Lines(new) {
+		lines[strings.TrimSuffix(line, "\n")]--
 	}
 	for _, n := range lines {
 		add, rem = add+max(-n, 0), rem+max(n, 0)

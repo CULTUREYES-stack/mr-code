@@ -146,8 +146,10 @@ func (p *Project) callersFrom(ctx context.Context, args, changed, near, files []
 	if err != nil {
 		return nil, cmp.Or(ctx.Err(), err)
 	}
-	client.asking.Lock()
-	defer client.asking.Unlock()
+	if err := client.hold(ctx); err != nil {
+		return nil, err
+	}
+	defer client.letGo()
 	p.refresh(client, args[0], files)
 	lines := map[string][]string{}
 	open := func(name string) bool {

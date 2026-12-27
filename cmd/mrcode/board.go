@@ -369,7 +369,9 @@ func (m *model) refreshBoard(ctx context.Context) {
 	}
 	board, err := m.evaluateSpec(ctx, m.readSpec())
 	if err != nil {
-		return
+		// What it said before may no longer hold.
+		logEvent("plan", "the board could not be read", err)
+		board = taskBoard{}
 	}
 	m.board = board
 }

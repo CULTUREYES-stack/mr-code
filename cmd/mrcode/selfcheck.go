@@ -67,7 +67,7 @@ func checkDaily() error {
 	if !strings.Contains(m.View(), "╭") || !strings.Contains(m.View(), "╰") {
 		return fmt.Errorf("daily: the composer is missing from the screen")
 	}
-	fmt.Println("daily: ok — composer present, folds and editor wired")
+	fmt.Println("daily: ok — the composer is on the screen")
 	return nil
 }
 

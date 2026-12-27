@@ -1,9 +1,21 @@
 package tools
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestReleaseChecksDistinguishExpressionsFromPaths(t *testing.T) {
 	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".env", "config/site.pem"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, expression := range []string{
 		`text.matchAll(/([\s\S]*?)/g)`,
 		`text.matchAll(/\b(?:let|const)\s+([A-Za-z_][A-Za-z0-9_]*)/g)`,

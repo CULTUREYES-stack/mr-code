@@ -98,7 +98,7 @@ func (p *Project) findFilesTool() agent.Tool {
 				}
 			}
 			if len(result) == 0 {
-				return agent.ToolResult{Content: "No files matched: " + pattern}, nil
+				return agent.ToolResult{Content: "No files matched: " + pattern + p.notListed()}, nil
 			}
 			out := strings.Join(result, "\n")
 			if matched > len(result) {
@@ -128,8 +128,8 @@ func (p *Project) filesLike(filter string) func(string) bool {
 	return func(name string) bool {
 		return slices.ContainsFunc(patterns, func(one string) bool {
 			folder := strings.TrimSuffix(one, "/")
-			return name == one || one == "." || strings.HasPrefix(name, folder+"/") || globMatch(one, name) || globMatch(folder+"/**", name) && folder != one ||
-				!strings.Contains(one, "/") && globMatch(one, path.Base(name))
+			return name == one || one == "." || strings.HasPrefix(name, folder+"/") || globPath(one, name) || globPath(folder+"/**", name) && folder != one ||
+				!strings.Contains(one, "/") && globPath(one, path.Base(name))
 		})
 	}
 }
@@ -172,35 +172,6 @@ func expandBraces(text string) []string {
 		out = append(out, expandBraces(text[:open]+part+text[end+1:])...)
 	}
 	return out
-}
-
-// globMatch matches a relative path against a pattern supporting * , ? and **
-// (** matches any number of path segments).
-func globMatch(pattern, name string) bool {
-	p := strings.Split(pattern, "/")
-	n := strings.Split(name, "/")
-	return matchParts(p, n)
-}
-
-func matchParts(p, n []string) bool {
-	if len(p) == 0 {
-		return len(n) == 0
-	}
-	if p[0] == "**" {
-		for i := 0; i <= len(n); i++ {
-			if matchParts(p[1:], n[i:]) {
-				return true
-			}
-		}
-		return false
-	}
-	if len(n) == 0 {
-		return false
-	}
-	if ok, _ := filepath.Match(p[0], n[0]); !ok {
-		return false
-	}
-	return matchParts(p[1:], n[1:])
 }
 
 func (p *Project) webSearchTool() agent.Tool {
@@ -1128,7 +1099,9 @@ func (p *Project) webFetchTool() agent.Tool {
 			}
 			defer resp.Body.Close()
 			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-				if moved, err := resp.Location(); err == nil {
+				if moved, err := resp.Location(); err == nil && sameSite(target, moved) {
+					return agent.ToolResult{Content: "The page sends on again and again inside its own site, last to " + moved.Redacted() + ". It was not read.", IsError: true}, nil
+				} else if err == nil {
 					return agent.ToolResult{Content: "The page moved to another site: " + moved.Redacted() + "\nFetch that address to continue; the owner approves it first."}, nil
 				}
 			}
@@ -1218,7 +1191,9 @@ func (p *Project) batchReadTool() agent.Tool {
 			if err := json.Unmarshal(args, &a); err != nil || len(a.Paths) == 0 {
 				return agent.ToolResult{}, errors.New("paths are required")
 			}
+			left := ""
 			if len(a.Paths) > 10 {
+				left = "[Not read, more than 10 at once: " + strings.Join(a.Paths[10:], ", ") + "]\n"
 				a.Paths = a.Paths[:10]
 			}
 			var result strings.Builder
@@ -1240,7 +1215,7 @@ func (p *Project) batchReadTool() agent.Tool {
 				read = read || file.ReadFile
 				pictures = append(pictures, file.Images...)
 			}
-			return agent.ToolResult{Content: result.String(), Images: pictures, ReadFile: read}, nil
+			return agent.ToolResult{Content: result.String() + left, Images: pictures, ReadFile: read}, nil
 		},
 	}
 }
@@ -1627,6 +1602,7 @@ func printsContents(arg string) bool {
 }
 
 // secretPathspecs are git exclusions for every kind of protected file.
+// shortcut: a git exclusion takes no exception, so .env.example is left out too.
 func secretPathspecs() []string {
 	specs := []string{":(exclude,glob,icase)**/.env", ":(exclude,glob,icase)**/.env.*"}
 	for name := range secretExact {
@@ -1636,7 +1612,10 @@ func secretPathspecs() []string {
 		specs = append(specs, ":(exclude,glob,icase)**/*"+ext)
 	}
 	for stem := range secretStem {
-		specs = append(specs, ":(exclude,glob,icase)**/"+stem, ":(exclude,glob,icase)**/"+stem+".*")
+		// On files that hold data, as isSecret says; never on source code.
+		for ext := range secretDataExt {
+			specs = append(specs, ":(exclude,glob,icase)**/"+stem+ext)
+		}
 	}
 	sort.Strings(specs)
 	return specs
@@ -1744,7 +1723,8 @@ func htmlText(page string) string {
 	tokens := html.NewTokenizer(strings.NewReader(page))
 	var href string
 	for {
-		switch tokens.Next() {
+		kind := tokens.Next()
+		switch kind {
 		case html.ErrorToken:
 			lines := strings.Split(out.String(), "\n")
 			var kept []string
@@ -1759,6 +1739,9 @@ func htmlText(page string) string {
 			name, hasAttr := tokens.TagName()
 			switch string(name) {
 			case "script", "style", "noscript", "svg", "template":
+				if kind == html.SelfClosingTagToken && (string(name) == "svg" || string(name) == "template") {
+					continue // nothing is in it, and no end follows
+				}
 				skip++
 			case "br", "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "section", "article", "header", "footer", "table", "ul", "ol":
 				out.WriteString("\n")

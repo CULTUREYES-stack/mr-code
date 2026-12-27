@@ -135,7 +135,7 @@ func TestALargeIgnoredFileIsKeptOrNamed(t *testing.T) {
 		files[fmt.Sprintf("cache/%d.bin", i)] = "x"
 	}
 	p, run, read := keepProject(t, files)
-	run("echo gone > shop.db; echo gone > huge.db")
+	run("echo gone > shop.db; echo gone > huge.db; echo gone > cache/7.bin")
 	steps, err := p.readSteps()
 	if err != nil || len(steps) == 0 {
 		t.Fatal(steps, err)
@@ -144,7 +144,7 @@ func TestALargeIgnoredFileIsKeptOrNamed(t *testing.T) {
 		t.Fatalf("%.40q %v", read("shop.db"), err)
 	}
 	preview, _, err := p.RewindPreview(false)
-	if err != nil || !strings.Contains(preview, "Not covered: huge.db") || !strings.Contains(preview, "cache/ (600 files git ignores)") {
+	if err != nil || !strings.Contains(preview, "Not covered: huge.db") || !strings.Contains(preview, "cache/ (files git ignores)") {
 		t.Fatalf("%.600s %v", preview, err)
 	}
 }

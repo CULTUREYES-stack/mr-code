@@ -405,7 +405,7 @@ func (m *model) reviewEvidence(plan spec.Spec, now string) (gap, details string)
 	if len(m.judgeModels) > 0 {
 		if review, _ := os.ReadFile(m.reviewPath(plan.ID, now)); len(review) == 0 {
 			if unread, _ := os.ReadFile(filepath.Join(m.stateDir, "jobs", plan.ID, "unread")); len(unread) > 0 {
-				return fmt.Sprintf("no advisor could read the finished work: %s. %s asks them again; /team changes or removes one", strings.ReplaceAll(string(unread), "\n", "; "), m.goesOnWith()), details
+				return fmt.Sprintf("not every advisor read the finished work: %s. %s asks them again; /team changes or removes one", strings.ReplaceAll(string(unread), "\n", "; "), m.goesOnWith()), details
 			}
 			return "the advisors have not reviewed these files; " + m.goesOnWith() + " asks them", details
 		}

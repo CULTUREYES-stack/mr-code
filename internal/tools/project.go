@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -146,7 +147,7 @@ func (p *Project) Tools() []agent.Tool {
 	result := []agent.Tool{
 		tool("list_files", "List the project's own files under a folder.\n- A full path looks outside the project, with the owner's yes.", map[string]any{"path": strSchema()}, p.list),
 		tool("read_file", "Read a file, or see a picture.\n- At most "+kbText(Limits.ReadKB)+" at a time; the result says how to go on.\n- Several files, or several parts of one: ask for them all together, with batch_read.\n- A full path reads outside the project, with the owner's yes.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
-		tool("search_files", "Search for words in the project's own files.\n- pattern true: a regular expression.\n- files: only these names, such as src/**/*.ts. path: one folder or file.\n- around: also show this many lines before and after each match.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": strSchema(), "around": map[string]any{"type": "integer", "minimum": 0, "maximum": maxAround}, "pattern": map[string]any{"type": "boolean"}, "files": strSchema()}, "required": []string{"query"}, "additionalProperties": false}, p.search),
+		tool("search_files", "Search for words in the project's own files, in capitals or not.\n- pattern true: a regular expression.\n- files: only these names, such as src/**/*.ts. path: one folder or file.\n- around: also show this many lines before and after each match.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": strSchema(), "around": map[string]any{"type": "integer", "minimum": 0, "maximum": maxAround}, "pattern": map[string]any{"type": "boolean"}, "files": strSchema()}, "required": []string{"query"}, "additionalProperties": false}, p.search),
 		tool("write_file", "Make a new file, or replace a whole one. For a part of a file: edit_file.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one passage of a file, found by its exact text.\n- all true: every place it appears.", map[string]any{"type": "object", "required": []string{"path", "old", "new"}, "additionalProperties": false, "properties": map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema(), "all": map[string]any{"type": "boolean"}}}, p.edit),
 		tool("project_map", "What is declared where, and who uses it.\n- filter: a name or a file; empty shows the whole map, the most used files first.", map[string]any{"filter": strSchema()}, p.projectMap),
@@ -736,10 +737,6 @@ func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (ag
 	if sizeLimit < 1 {
 		return agent.ToolResult{}, errors.New("read limit must be positive")
 	}
-	newlineBytes := int64(1)
-	if bytes.Contains(probe[:n], []byte("\r\n")) {
-		newlineBytes = 2
-	}
 	if a.ByteOffset != nil {
 		if _, err := file.Seek(*a.ByteOffset, io.SeekStart); err != nil {
 			return agent.ToolResult{}, err
@@ -750,69 +747,98 @@ func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (ag
 		}
 		more := int64(len(data)) > sizeLimit
 		if more {
-			data = data[:sizeLimit]
+			// Never through the middle of a letter.
+			end := int(sizeLimit)
+			for end > max(1, int(sizeLimit)-utf8.UTFMax) && !utf8.RuneStart(data[end]) {
+				end--
+			}
+			data = data[:end]
 		}
 		content := strings.ToValidUTF8(string(data), "�")
 		if more {
-			content += fmt.Sprintf("\n[Showing part of a long line. Continue with byte_offset=%d.]", *a.ByteOffset+sizeLimit)
+			content += fmt.Sprintf("\n[Showing part of the file. Continue with byte_offset=%d.]", *a.ByteOffset+int64(len(data)))
 		}
 		return agent.ToolResult{Content: content}, nil
 	}
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, min(int(sizeLimit), 64<<10)), int(sizeLimit))
+	lines := bufio.NewReaderSize(file, 64<<10)
 	start := max(1, a.Offset)
 	var position int64
 	for line := 1; line < start; line++ {
 		if err := ctx.Err(); err != nil {
 			return agent.ToolResult{}, err
 		}
-		if !scanner.Scan() {
-			if err := scanner.Err(); err != nil {
-				return agent.ToolResult{}, err
-			}
+		_, size, err := nextLine(lines, 0)
+		if err == io.EOF {
 			return agent.ToolResult{Content: fmt.Sprintf("# %s (line %d is past end of file)", a.Path, start)}, nil
+		} else if err != nil {
+			return agent.ToolResult{}, err
 		}
-		position += int64(len(scanner.Bytes())) + newlineBytes
+		position += size
 	}
 	var content strings.Builder
 	line, read := start, int64(0)
 	for {
-		lineStart := position
-		if !scanner.Scan() {
-			if errors.Is(scanner.Err(), bufio.ErrTooLong) {
-				return agent.ToolResult{Content: fmt.Sprintf("%s\n[Line %d is too long to show in one piece. Continue with byte_offset=%d.]", content.String(), line, lineStart)}, nil
-			}
-			break
+		text, size, err := nextLine(lines, sizeLimit)
+		if err == io.EOF {
+			return agent.ToolResult{Content: content.String()}, nil
+		} else if errors.Is(err, bufio.ErrTooLong) {
+			return agent.ToolResult{Content: fmt.Sprintf("%s\n[Line %d is too long to show in one piece. Continue with byte_offset=%d, or with offset=%d after it.]", content.String(), line, position, line+1)}, nil
+		} else if err != nil {
+			return agent.ToolResult{}, err
 		}
 		if err := ctx.Err(); err != nil {
 			return agent.ToolResult{}, err
 		}
-		text := scanner.Text()
 		need := int64(len(text))
-		if read > 0 {
+		if line > start {
 			need++
 		}
 		if read+need > sizeLimit {
 			return agent.ToolResult{Content: fmt.Sprintf("%s\n[Read stopped at line %d. Continue with offset=%d.]", content.String(), line-1, line)}, nil
 		}
-		if read > 0 {
+		if line > start {
 			content.WriteByte('\n')
 		}
 		content.WriteString(text)
 		read += need
-		position += int64(len(scanner.Bytes())) + newlineBytes
+		position += size
 		if a.Limit > 0 && line-start+1 >= a.Limit {
-			if scanner.Scan() || scanner.Err() != nil {
+			if _, err := lines.Peek(1); err == nil {
 				return agent.ToolResult{Content: fmt.Sprintf("%s\n[Read lines %d–%d. Continue with offset=%d.]", content.String(), start, line, line+1)}, nil
 			}
 			return agent.ToolResult{Content: content.String()}, nil
 		}
 		line++
 	}
-	if err := scanner.Err(); err != nil {
-		return agent.ToolResult{}, fmt.Errorf("line %d exceeds the %d KiB read limit", line, sizeLimit>>10)
+}
+
+// nextLine reads one line, without its end, and how many bytes it takes in the
+// file. One of more than keep bytes comes back as bufio.ErrTooLong, read past; with
+// keep 0 the line is only passed over.
+func nextLine(r *bufio.Reader, keep int64) (string, int64, error) {
+	var text []byte
+	size := int64(0)
+	for {
+		part, err := r.ReadSlice('\n')
+		size += int64(len(part))
+		if size <= keep+2 {
+			text = append(text, part...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil && (err != io.EOF || size == 0) {
+			return "", size, err
+		}
+		if keep == 0 {
+			return "", size, nil
+		}
+		text = bytes.TrimSuffix(bytes.TrimSuffix(text, []byte("\n")), []byte("\r"))
+		if size > keep+2 || int64(len(text)) > keep {
+			return "", size, bufio.ErrTooLong
+		}
+		return string(text), size, nil
 	}
-	return agent.ToolResult{Content: content.String()}, nil
 }
 
 // kbText is a limit in KB as a person reads it.
@@ -1369,6 +1395,9 @@ fi`
 	}
 	if runCtx.Err() != nil {
 		evidence.Status = "interrupted"
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return result, fmt.Errorf("command stopped: it ran longer than its limit of %s: %w", timeout, runCtx.Err())
+		}
 		return result, fmt.Errorf("command stopped: %w", runCtx.Err())
 	}
 	if cmd.ProcessState != nil {

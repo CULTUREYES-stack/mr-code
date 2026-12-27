@@ -154,7 +154,7 @@ func TestThePlanStaysOpenUntilAnAdvisorReadIt(t *testing.T) {
 	m.judgeModels = []string{"advisor"}
 	m.reviewTools, _ = agent.NewToolRegistry(m.project.Tools()...)
 	closed, why, _ := workToTheEnd(t, m, says("All good, nothing to add."))
-	if closed || !strings.Contains(why, "no advisor could read the finished work: advisor (") || !strings.Contains(strings.Join(*said, "\n"), "was not read by advisor") {
+	if closed || !strings.Contains(why, "not every advisor read the finished work: advisor (") || !strings.Contains(strings.Join(*said, "\n"), "was not read by advisor") {
 		t.Fatalf("closed %t, %q, said %q", closed, why, *said)
 	}
 	closed, why, p := workToTheEnd(t, m, reads("a.txt"), says("The word is there.\nNOTHING OPEN"), held, says("It is finished."))

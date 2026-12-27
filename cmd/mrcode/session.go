@@ -385,7 +385,7 @@ func (m *model) projectDiff(ctx context.Context) (string, error) {
 		if err := git.Start(); err != nil {
 			return "", err
 		}
-		maxBytes := limit - diff.Len()
+		maxBytes := max(0, limit-diff.Len())
 		data, readErr := io.ReadAll(io.LimitReader(pipe, int64(maxBytes)+1))
 		overLimit := len(data) > maxBytes
 		if readErr != nil || overLimit {

@@ -245,6 +245,20 @@ var skippedDirs = []string{".git", ".hg", ".svn", ".mrcode",
 	"dist", "build", "target", "out", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", ".expo", ".gradle", "Pods", "DerivedData",
 	".cache", ".idea", ".vscode-test", "coverage", ".terraform", ".Trash"}
 
+// notListed says which folders of the project were passed over by their name.
+func (p *Project) notListed() string {
+	var there []string
+	for _, name := range skippedDirs {
+		if !strings.HasPrefix(name, ".") && isDir(filepath.Join(p.Root, name)) {
+			there = append(there, name)
+		}
+	}
+	if len(there) == 0 {
+		return ""
+	}
+	return "\n[Folders that builds and installs fill are not listed, but for what git tracks in them: " + strings.Join(there, ", ") + "]"
+}
+
 // harnessPath reports Mr. Code's own folder inside a project.
 func harnessPath(name string) bool {
 	return name == ".mrcode" || strings.HasPrefix(name, ".mrcode/")
@@ -551,7 +565,7 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		if !expression && len(files) > largeProject {
 			said += p.closest(ctx, root, slices.DeleteFunc(files, func(name string) bool { return !wanted(name) }), a.Query)
 		}
-		return agent.ToolResult{Content: said + note}, nil
+		return agent.ToolResult{Content: said + p.notListed() + note}, nil
 	}
 	content := strings.Join(out, "\n")
 	if more {

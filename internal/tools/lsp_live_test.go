@@ -219,7 +219,7 @@ func TestAServerThatCannotStartIsLeftAlone(t *testing.T) {
 	key := args[0] + "\x00" + p.Root
 	for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(20 * time.Millisecond) {
 		languageServers.Lock()
-		done := !languageServers.starting[key]
+		done := languageServers.starting[key] == nil
 		languageServers.Unlock()
 		if done {
 			break
@@ -233,7 +233,7 @@ func TestAServerThatCannotStartIsLeftAlone(t *testing.T) {
 	}
 	p.languageServer(context.Background(), args, false)
 	languageServers.Lock()
-	again := languageServers.starting[key]
+	again := languageServers.starting[key] != nil
 	languageServers.Unlock()
 	if again {
 		t.Fatal("started again")

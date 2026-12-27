@@ -79,6 +79,7 @@ func testFile(rel string) bool {
 	case strings.HasSuffix(base, "_test.go"), base == "conftest.py":
 	case strings.HasSuffix(base, ".py") && (strings.HasPrefix(base, "test_") || strings.HasSuffix(base, "_test.py") || strings.Contains(slash, "/tests/")):
 	case jsTestFile.MatchString(base) || strings.Contains(slash, "/__tests__/"):
+	case scriptFile.MatchString(base) && (strings.Contains(slash, "/test/") || strings.Contains(slash, "/tests/")):
 	case strings.HasSuffix(base, ".java") && (strings.HasSuffix(base, "Test.java") || strings.HasSuffix(base, "Tests.java") || strings.Contains(slash, "/src/test/")):
 	case strings.HasSuffix(base, ".rb") && (strings.HasSuffix(base, "_spec.rb") || strings.HasSuffix(base, "_test.rb") || strings.Contains(slash, "/spec/") || strings.Contains(slash, "/test/")):
 	case strings.HasSuffix(base, ".kt") && (strings.HasSuffix(base, "Test.kt") || strings.HasSuffix(base, "Tests.kt") || strings.Contains(slash, "/src/test/") || strings.Contains(slash, "/src/androidTest/")):
@@ -471,11 +472,14 @@ func (m *model) rememberTestsAtStart(ctx context.Context, planID, taskID string)
 		return
 	}
 	census, err := m.takeCensus(ctx)
-	if err != nil {
-		return
+	if err == nil {
+		var data []byte
+		if data, err = json.Marshal(census); err == nil {
+			err = writeState(path, data, false)
+		}
 	}
-	if data, err := json.Marshal(census); err == nil {
-		_ = writeState(path, data, false)
+	if err != nil && ctx.Err() == nil {
+		m.say("Task " + taskID + ": the tests could not be read as it started, so a test it weakens would go unseen (" + err.Error() + ").")
 	}
 }
 
@@ -496,8 +500,11 @@ func (m *model) carryTestsAtStart(oldPlan, oldTask, plan, task string) {
 func (m *model) weakerTests(ctx context.Context, planID, taskID string) ([]string, testCensus, error) {
 	var before, after testCensus
 	data, err := os.ReadFile(m.censusPath(planID, taskID))
-	if err != nil || m.project == nil || json.Unmarshal(data, &before) != nil {
-		return nil, after, nil
+	if err != nil || m.project == nil {
+		return nil, after, nil // none was kept, which was said then
+	}
+	if err := json.Unmarshal(data, &before); err != nil {
+		return nil, after, fmt.Errorf("the record of the tests as task %s started cannot be read: %w", taskID, err)
 	}
 	if after, err = m.takeCensus(ctx); err != nil {
 		return nil, after, err

@@ -28,7 +28,7 @@ func (m *model) startSession() string {
 	// If this build has never proved itself, say so before anything else. A
 	// person cannot test everything; the product can at least admit when it has
 	// not been checked.
-	if hint := verifyHint(m.stateDir); hint != "" {
+	if hint := verifyHint(); hint != "" {
 		check, fix, _ := strings.Cut(hint, " · ")
 		lines = append(lines, row("!", "Build", check, fix))
 	}
@@ -75,6 +75,8 @@ func (m *model) startSession() string {
 	// 3. What happens next, in one line.
 	next := "One step left: connect a model with /connect."
 	switch {
+	case connected && locked && m.board.SpecID != "" && !m.board.Pending:
+		next = "Ready. Every check of the plan passed: /work finishes it; describe anything new and Mr. Code plans it."
 	case connected && locked:
 		next = "Ready. /work (or just ask) continues the plan; describe anything new and Mr. Code plans it."
 	case connected && waiting:

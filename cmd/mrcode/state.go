@@ -54,17 +54,19 @@ func (m *model) readState() stateOf {
 		}
 	}
 	s.Upstream = m.git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
-	if s.Upstream != "" {
+	if s.Pushed = "unknown: no upstream"; s.Upstream != "" {
+		read := false
 		if counts := m.git("rev-list", "--left-right", "--count", "HEAD...@{u}"); counts != "" {
 			fields := strings.Fields(counts)
 			if len(fields) == 2 {
 				fmt.Sscanf(fields[0], "%d", &s.Ahead)
 				fmt.Sscanf(fields[1], "%d", &s.Behind)
+				read = true
 			}
 		}
 		switch {
-		case s.Upstream == "":
-			s.Pushed = "unknown: no upstream"
+		case !read:
+			s.Pushed = "unknown: git could not compare it with " + s.Upstream
 		case s.Ahead == 0 && s.Behind == 0:
 			s.Pushed = "pushed"
 		case s.Ahead > 0 && s.Behind == 0:

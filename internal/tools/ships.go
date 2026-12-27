@@ -119,48 +119,58 @@ func mostOf(found, quoted, lines []string) bool {
 }
 
 // opened are the texts a shipped file holds: itself, what an archive packs,
-// and data written inline, such as a source map.
-func opened(data []byte, depth int) [][]byte {
-	out := [][]byte{data}
+// and data written inline, such as a source map. Each is let go before the
+// next is read. whole is false when a part could not be read, or not all of it.
+func opened(data []byte, depth int, look func([]byte)) (whole bool) {
+	look(data)
 	if depth == 0 {
-		return out
+		return true
 	}
+	whole = true
 	read := func(r io.Reader) {
-		if inner, err := io.ReadAll(io.LimitReader(r, shippedFileMax)); err == nil {
-			out = append(out, opened(inner, depth-1)...)
+		inner, err := io.ReadAll(io.LimitReader(r, shippedFileMax+1))
+		if !opened(inner, depth-1, look) || err != nil || len(inner) > shippedFileMax {
+			whole = false
 		}
 	}
 	switch {
 	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		if z, err := zip.NewReader(bytes.NewReader(data), int64(len(data))); err == nil {
 			for _, f := range z.File {
-				out = append(out, []byte(f.Name))
+				look([]byte(f.Name))
 				if r, err := f.Open(); err == nil {
 					read(r)
 					r.Close()
+				} else {
+					whole = false
 				}
 			}
+		} else {
+			whole = false
 		}
 	case bytes.HasPrefix(data, []byte{0x1f, 0x8b}):
 		if z, err := gzip.NewReader(bytes.NewReader(data)); err == nil {
 			read(z)
+		} else {
+			whole = false
 		}
 	case len(data) > 262 && string(data[257:262]) == "ustar":
 		for t := tar.NewReader(bytes.NewReader(data)); ; {
 			h, err := t.Next()
 			if err != nil {
+				whole = whole && err == io.EOF
 				break
 			}
-			out = append(out, []byte(h.Name))
+			look([]byte(h.Name))
 			read(t)
 		}
 	}
 	for _, m := range inlineData.FindAllSubmatch(data, -1) {
 		if inner, err := base64.StdEncoding.DecodeString(string(m[1])); err == nil {
-			out = append(out, opened(inner, depth-1)...)
+			whole = opened(inner, depth-1, look) && whole
 		}
 	}
-	return out
+	return whole
 }
 
 // Leaks are the shipped files under root that hold a private file's text or
@@ -169,13 +179,15 @@ func opened(data []byte, depth int) [][]byte {
 // file of the project or a library has openly too is no secret; doubtful
 // names files that prove nothing, such as a test that looks for the leak: they
 // quote what the page says, so such a private file ships when most of it does.
-func (p *Project) Leaks(ctx context.Context, root string, ships, private, marks []string, doubtful func(string) bool) []string {
+// unseen are the files it could not look into, or not whole.
+func (p *Project) Leaks(ctx context.Context, root string, ships, private, marks []string, doubtful func(string) bool) (leaks, unseen []string, err error) {
 	type secret struct{ file, text string }
 	var secrets []secret
 	machinery := map[string][2][]string{}
 	for _, rel := range private {
 		data, err := os.ReadFile(filepath.Join(p.Root, filepath.FromSlash(rel)))
 		if err != nil || len(data) > shippedFileMax {
+			unseen = append(unseen, rel)
 			continue
 		}
 		quoted, lines := phrases(string(data))
@@ -189,12 +201,16 @@ func (p *Project) Leaks(ctx context.Context, root string, ships, private, marks 
 	type hit struct{ shipped, file string }
 	found := map[hit][]string{}
 	sure := map[hit]bool{}
-	_ = filepath.WalkDir(root, func(full string, d os.DirEntry, err error) error {
-		if err != nil || ctx.Err() != nil {
+	err = filepath.WalkDir(root, func(full string, d os.DirEntry, err error) error {
+		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		rel, _ := filepath.Rel(root, full)
 		rel = filepath.ToSlash(rel)
+		if err != nil {
+			unseen = append(unseen, rel)
+			return nil
+		}
 		if d.IsDir() {
 			if slices.Contains(linkedDirs, d.Name()) || d.Name() == ".git" || d.Name() == ".mrcode" {
 				return filepath.SkipDir
@@ -212,13 +228,15 @@ func (p *Project) Leaks(ctx context.Context, root string, ships, private, marks 
 			return nil
 		}
 		if info, err := d.Info(); err != nil || info.Size() > shippedFileMax {
+			unseen = append(unseen, rel)
 			return nil
 		}
 		data, err := os.ReadFile(full)
 		if err != nil {
+			unseen = append(unseen, rel)
 			return nil
 		}
-		for _, text := range opened(data, 3) {
+		if !opened(data, 3, func(text []byte) {
 			for _, name := range private {
 				if strings.Contains(name, "/") && bytes.Contains(text, []byte(name)) {
 					sure[hit{rel, "the name of " + name}] = true
@@ -236,9 +254,14 @@ func (p *Project) Leaks(ctx context.Context, root string, ships, private, marks 
 					found[at] = append(found[at], s.text)
 				}
 			}
+		}) {
+			unseen = append(unseen, rel)
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, unseen, err
+	}
 	if len(found) > 0 {
 		open := p.openTexts(ctx, private, ships, doubtful)
 		for at, texts := range found {
@@ -258,7 +281,7 @@ func (p *Project) Leaks(ctx context.Context, root string, ships, private, marks 
 		out = append(out, at.shipped+": "+at.file)
 	}
 	slices.Sort(out)
-	return out
+	return out, unseen, ctx.Err()
 }
 
 // openTexts answers whether a text is openly in the project or a library.

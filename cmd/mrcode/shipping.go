@@ -69,7 +69,9 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	builders := m.releaseFiles(ctx, plan, b.ShipsBy)
 	doubtful := func(rel string) bool { return testFile(rel) || slices.Contains(builders, rel) }
 	if b.ShipsBy == "" {
-		return m.project.Leaks(ctx, m.root, b.Ships, private, nil, doubtful), nil
+		leaks, unseen, err := m.project.Leaks(ctx, m.root, b.Ships, private, nil, doubtful)
+		m.sayUnseen(unseen)
+		return leaks, err
 	}
 	dir, done, standIns, err := m.releaseCopy(ctx, b.ShipsBy)
 	if err != nil {
@@ -123,14 +125,23 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 			return []string{fmt.Sprintf(notDelivered+"the plan says %s ships, and `%s` made no such file in a clean copy: send the plan again with the right Ships line or command, its finished tasks stay finished", name, b.ShipsBy)}, nil
 		}
 	}
-	leaks := m.project.Leaks(ctx, dir, b.Ships, private, nil, doubtful)
+	leaks, unseen, err := m.project.Leaks(ctx, dir, b.Ships, private, nil, doubtful)
+	if err != nil {
+		return nil, err
+	}
+	m.sayUnseen(unseen)
 	for standIn, files := range standIns {
 		// A key that public files hold openly too is no secret of these.
 		if slices.ContainsFunc(files, func(rel string) bool { return !slices.Contains(private, rel) }) {
 			continue
 		}
-		leaks = append(leaks, naming(m.project.Leaks(ctx, dir, b.Ships, nil, []string{standIn}, nil), "the key in "+files[0])...)
+		keys, _, err := m.project.Leaks(ctx, dir, b.Ships, nil, []string{standIn}, nil)
+		if err != nil {
+			return nil, err
+		}
+		leaks = append(leaks, naming(keys, "the key in "+files[0])...)
 	}
+	slices.Sort(leaks)
 	if len(leaks) > 0 {
 		return m.sayWhatStaysOut(ctx, b, leaks, spare)
 	}
@@ -155,6 +166,13 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 		return nil, nil
 	}
 	return m.plantedLeaks(ctx, b, private, builders)
+}
+
+// sayUnseen names what ships that nobody could look into.
+func (m *model) sayUnseen(files []string) {
+	if len(files) > 0 {
+		m.say("Too large or not readable, so not looked into for private things: " + someOf(files) + ".")
+	}
 }
 
 // spareMost is how many private files are left out one at a time, each with a
@@ -313,16 +331,28 @@ func (m *model) sayWhatStaysOut(ctx context.Context, b spec.Blueprint, leaks, sp
 // sendsOut is a command that hands the release to the world.
 var sendsOut = regexp.MustCompile(`(?i)\b(npm|pnpm|yarn|bun|cargo|twine|gem|vsce|wrangler|vercel|netlify|firebase|fly|gh|docker|aws|gcloud|az|eas|rsync|scp|semantic-release|goreleaser|poetry)\b[^\n&|;]*[\s"'](publish|deploy|push|upload|submit|sync|release create)\b|\b(rsync|scp|semantic-release)\b`)
 
-// scriptText is a command with the text of the package scripts it runs.
+// scriptText is a command with the text of the package scripts it runs, and of
+// the ones those run, before and after them too.
+// shortcut: only the package.json in the project's own folder.
 func (m *model) scriptText(command string) string {
 	var pack struct{ Scripts map[string]string }
 	if data, err := os.ReadFile(filepath.Join(m.root, "package.json")); err == nil {
 		_ = json.Unmarshal(data, &pack)
 	}
-	text := command
-	for _, word := range strings.Fields(command) {
-		if script := pack.Scripts[word]; script != "" {
-			text += "\n" + script
+	text, seen := command, map[string]bool{}
+	for left := []string{command}; len(left) > 0; left = left[1:] {
+		for _, word := range strings.Fields(left[0]) {
+			word = strings.TrimPrefix(strings.Trim(word, `"';&|()`), "npm:")
+			if pack.Scripts[word] == "" {
+				continue
+			}
+			for _, name := range []string{"pre" + word, word, "post" + word} {
+				if script := pack.Scripts[name]; script != "" && !seen[name] {
+					seen[name] = true
+					text += "\n" + script
+					left = append(left, script)
+				}
+			}
 		}
 	}
 	return text

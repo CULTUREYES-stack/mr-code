@@ -474,7 +474,14 @@ func run(args []string) error {
 		if m.modelName == "" {
 			return fmt.Errorf("headless mode requires a configured provider: set MR_CODE_BASE_URL, MR_CODE_MODEL, and MR_CODE_API_KEY")
 		}
-		emit := func(ev map[string]interface{}) {
+		// ends says why the run stops short, to the person and to a program.
+		var emit func(map[string]interface{})
+		ends := func(code int, why string) error {
+			emit(map[string]interface{}{"type": "stopped", "reason": why, "exit_code": code})
+			fmt.Fprintln(os.Stderr, "mrcode: "+why)
+			return exitCode(code)
+		}
+		emit = func(ev map[string]interface{}) {
 			if jsonOut {
 				if data, err := json.Marshal(ev); err == nil {
 					fmt.Println(string(data))
@@ -685,7 +692,7 @@ func run(args []string) error {
 			}
 			history, guard, flowErr := m.prepareProjectFlow(&flow, j, turn.Messages)
 			if flowErr != nil {
-				return flowErr
+				return ends(1, friendlyError(flowErr))
 			}
 			defer guard.Close()
 			turn, err = m.runOrchestra(ctx, &flow, history, agent.NotePrefix+"The owner asked for the work on the approved plan. Continue from the proof board.", events)
@@ -710,36 +717,29 @@ func run(args []string) error {
 			if trusted {
 				how = "It is one that always asks you. Open Mr. Code here with mrcode -c to decide."
 			}
-			fmt.Fprintf(os.Stderr, "mrcode: a step (%s) needed your approval, and a headless run cannot ask. %s\n", refusedStep, how)
-			return exitCode(2)
+			return ends(2, fmt.Sprintf("a step (%s) needed your approval, and a headless run cannot ask. %s", refusedStep, how))
 		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
-				fmt.Fprintln(os.Stderr, "mrcode: stopped")
-				return exitCode(3)
+				return ends(3, "stopped")
 			}
 			if errors.Is(err, errRevisedPlan) {
 				what := "a revised plan"
 				if card, waiting := m.waitingBegin(); waiting {
 					what = "a corrected " + card.Kind
 				} else if m.planOutdated() {
-					fmt.Fprintln(os.Stderr, "mrcode: the design changed, and the plan does not follow it yet. mrcode -p \"continue\" writes the revised plan. What is built stays.")
-					return exitCode(4)
+					return ends(4, "the design changed, and the plan does not follow it yet. mrcode -p \"continue\" writes the revised plan. What is built stays.")
 				}
-				fmt.Fprintln(os.Stderr, "mrcode: "+what+" waits for your approval. Open Mr. Code here with mrcode -c and say continue: its card opens. What is built stays.")
-				return exitCode(4)
+				return ends(4, what+" waits for your approval. Open Mr. Code here with mrcode -c and say continue: its card opens. What is built stays.")
 			}
-			fmt.Fprintf(os.Stderr, "mrcode: %s\n", friendlyError(err))
 			if errors.Is(err, errNotLookedAt) || errors.Is(err, errOpenCheck) {
 				// Not finished and nothing failed: the same run again goes on.
-				return exitCode(5)
+				return ends(5, friendlyError(err))
 			}
-			return exitCode(1)
+			return ends(1, friendlyError(err))
 		}
 		if turn.NeedsOwner {
-			fmt.Fprintln(os.Stderr, "mrcode: the work stopped and needs you. Main's last words:")
-			fmt.Fprintln(os.Stderr, strings.TrimSpace(strings.Replace(turn.Messages[len(turn.Messages)-1].Content, "NEEDS_OWNER:", "", 1)))
-			return exitCode(1)
+			return ends(1, "the work stopped and needs you. Main's last words:\n"+strings.TrimSpace(strings.Replace(turn.Messages[len(turn.Messages)-1].Content, "NEEDS_OWNER:", "", 1)))
 		}
 		if began != "" {
 			text := m.beginText(began + ".draft.md")

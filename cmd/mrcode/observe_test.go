@@ -98,6 +98,36 @@ func TestWorkIsMeasuredBesideItsCheck(t *testing.T) {
 	}
 }
 
+// A "#" that a program prints is a mark like any other, never a number.
+func TestAPrintedMarkIsNoNumber(t *testing.T) {
+	for _, pair := range [][2]string{{"5", "#"}, {"#", "5"}, {"a 1 #", "a # 1"}} {
+		if said, same := compareOutput(measured{text: pair[0]}, measured{text: pair[1]}, spec.Result{Within: 9}); same {
+			t.Errorf("%q and %q are the same: %s", pair[0], pair[1], said)
+		}
+	}
+}
+
+// The scripts a command runs through others are read too.
+func TestAScriptIsReadThroughTheOnesItRuns(t *testing.T) {
+	m := testModel()
+	m.root = t.TempDir()
+	pack := `{"scripts": {"build": "npm run bundle && npm run build", "bundle": "concurrently \"npm:pack-it\"", "pack-it": "tar x", "postbuild": "npm publish", "other": "rm"}}`
+	if err := os.WriteFile(filepath.Join(m.root, "package.json"), []byte(pack), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if text := m.scriptText("npm run build"); !strings.Contains(text, "npm publish") || !strings.Contains(text, "tar x") || strings.Contains(text, "rm") {
+		t.Errorf("read %q", text)
+	}
+}
+
+func TestATestFolderHoldsTests(t *testing.T) {
+	for name, want := range map[string]bool{"test/cart.js": true, "pkg/tests/cart.mjs": true, "src/cart.js": false, "test/data.json": false, "latest/cart.js": false} {
+		if testFile(name) != want {
+			t.Errorf("%s: %v", name, !want)
+		}
+	}
+}
+
 // What cannot be compared is never taken for proven.
 func TestWorkThatCannotBeComparedIsNotProven(t *testing.T) {
 	needsShell(t)

@@ -683,7 +683,7 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 		return "", err
 	}
 	m.step("Final proof: every task's check on the current files.")
-	before := m.project.Workspace(ctx)
+	before, was, unread := m.project.WorkspaceFiles(ctx)
 	var failed []string
 	var report strings.Builder
 	found := "" // the first thing found that is no single task's check
@@ -700,8 +700,16 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 			fmt.Fprintf(&report, "\nFinal proof: task %s failed:\n%s", t.ID, tail(output, checkOutputKB<<10))
 		}
 	}
-	if after := m.project.Workspace(ctx); before == "" || after != before {
+	after, is, err := m.project.WorkspaceFiles(ctx)
+	if err := errors.Join(unread, err); err != nil {
+		failed = append(failed, "the project's files could not be read")
+		found = "\n" + err.Error()
+		fmt.Fprintf(&report, "\nFinal proof: the project's files could not be read: %v", err)
+	} else if after != before {
+		changed := strings.Join(tools.ChangedFiles(was, is), ", ")
 		failed = append(failed, "files changed during the final proof")
+		found = "\n" + changed
+		fmt.Fprintf(&report, "\nFinal proof: these files changed while it ran: %s.\nA check writes outside the project, or into a folder git ignores.", changed)
 	}
 	if stray := m.strayKeys(ctx); len(stray) > 0 {
 		failed = append(failed, "a key in a file that is not for keys")

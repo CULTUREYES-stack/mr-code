@@ -279,8 +279,9 @@ func (m *model) measure(ctx context.Context, plan spec.Spec, task spec.Task, now
 				now.Unseen = side.what != "now"
 				return nil
 			}
-			if side.what == "now" && len(now.Facts) == 0 || got.text != reference.text && side.what == "now" {
-				now.Facts = slices.DeleteFunc(now.Facts, func(f string) bool { return strings.HasPrefix(f, "same result") })
+			told := func(f string) bool { return strings.HasPrefix(f, "same result") }
+			if side.what == "now" && (got.text != reference.text || !slices.ContainsFunc(now.Facts, told)) {
+				now.Facts = slices.DeleteFunc(now.Facts, told)
 				now.Facts = append(now.Facts, "same result as "+against+": "+said)
 			}
 		}
@@ -430,11 +431,14 @@ func compareOutput(reference, got measured, want spec.Result) (string, bool) {
 			b = new[i]
 		}
 		differs := fmt.Sprintf("line %d is %q, not %q", i+1, shortLine(b), shortLine(a))
-		if want.Exact && a != b || aNumber.ReplaceAllString(a, "#") != aNumber.ReplaceAllString(b, "#") {
+		if want.Exact && a != b || aNumber.ReplaceAllString(a, "\x00") != aNumber.ReplaceAllString(b, "\x00") {
 			return differs, false
 		}
-		is := aNumber.FindAllString(b, -1)
-		for at, was := range aNumber.FindAllString(a, -1) {
+		numbered, is := aNumber.FindAllString(a, -1), aNumber.FindAllString(b, -1)
+		if len(numbered) != len(is) {
+			return differs, false
+		}
+		for at, was := range numbered {
 			x, errX := strconv.ParseFloat(was, 64)
 			y, errY := strconv.ParseFloat(is[at], 64)
 			allowed, off := want.Within, math.Abs(x-y)

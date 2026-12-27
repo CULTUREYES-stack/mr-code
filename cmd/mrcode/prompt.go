@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -159,7 +160,7 @@ func (m *model) runShell(cmdText string) tea.Cmd {
 		}
 		m.streamQueue <- streamMsg{kind: "result", text: body, call: call}
 		finish.err = err
-		saved = append(saved, provider.Message{Role: "user", Content: "Command run by the owner: " + command + "\n" + capText(body, 8<<10), Execution: result.Execution})
+		saved = append(saved, provider.Message{Role: "user", Content: "Command run by the owner: " + command + "\n" + headAndTail(body, 8<<10), Execution: result.Execution})
 		finish.err = errors.Join(finish.err, work.Checkpoint(saved))
 		finish.turn = agent.Turn{Messages: saved}
 		if work.Drive {
@@ -267,10 +268,12 @@ func (m *model) cycleModel(next bool) tea.Cmd {
 	return nil
 }
 
-// capText keeps the start of a long text, and says it was cut.
-func capText(text string, limit int) string {
+// headAndTail keeps the start of a long output and more of its end, where the
+// error is.
+func headAndTail(text string, limit int) string {
 	if len(text) <= limit {
 		return text
 	}
-	return text[:limit] + "\n[output cut]"
+	part := func(s string) string { return strings.ToValidUTF8(s, "") }
+	return part(text[:limit/4]) + fmt.Sprintf("\n[%d bytes in the middle are left out]\n", len(text)-limit) + part(text[len(text)-limit*3/4:])
 }
