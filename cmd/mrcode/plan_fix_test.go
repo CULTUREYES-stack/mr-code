@@ -264,6 +264,18 @@ func TestTheWorkWaitsForAChangedCheck(t *testing.T) {
 	}
 	// Another conversation does not build on it either, and shows the same card.
 	first := m.sessionPath
+	// Not even the one where the plan being replaced was approved, whose own
+	// draft is still there.
+	old := m.sessionPath[:len(m.sessionPath)-len("a.json")] + "c.json"
+	for end, text := range map[string]string{".draft.md": one, ".plan": m.readSpec().ID} {
+		if err := os.WriteFile(old+end, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.sessionPath = old
+	if !m.revisedPlanWaits() {
+		t.Fatal("the conversation that approved the old plan goes on building it")
+	}
 	m.sessionPath, m.sessionPlan = filepath.Join(m.stateDir, "session-b.json"), ""
 	card, waits := m.waitingPlan()
 	if !waits || !m.revisedPlanWaits() {
@@ -275,9 +287,38 @@ func TestTheWorkWaitsForAChangedCheck(t *testing.T) {
 	if m.revisedPlanWaits() || m.readSpec().Tasks[0].Check != "git hash-object a.txt" {
 		t.Fatal("the yes in another conversation did not hold")
 	}
+	for _, m.sessionPath = range []string{first, old} {
+		if m.draftWaits() {
+			t.Fatal("what was answered in one conversation still waits in " + m.sessionPath)
+		}
+	}
+}
+
+// The yes given where the old plan was approved leaves nothing waiting there.
+func TestARevisionAnsweredWhereTheOldPlanWas(t *testing.T) {
+	one := fullPlan("- [ ] **1** Note a\n  touches: a.txt\n  scope: the first note\n  check: git hash-object a.txt\n")
+	m, _ := projectWithPlan(t, "")
+	if err := m.saveSession([]provider.Message{{Role: "user", Content: "Make it."}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(m.keepDraft(one), m.approveSpec([]byte(one))); err != nil {
+		t.Fatal(err)
+	}
+	first := m.sessionPath
+	m.sessionPath = filepath.Join(m.stateDir, "session-other.json")
+	if err := m.keepDraft(strings.Replace(one, "the first note", "another note", 1)); err != nil {
+		t.Fatal(err)
+	}
 	m.sessionPath = first
-	if m.draftWaits() {
-		t.Fatal("what was answered in one conversation still waits in the other")
+	card, waits := m.waitingPlan()
+	if !waits {
+		t.Fatal("the revision does not wait where the old plan was approved")
+	}
+	if err := m.approveSpec(card.blueprint); err != nil {
+		t.Fatal(err)
+	}
+	if m.draftWaits() || m.revisedPlanWaits() {
+		t.Fatal("the old plan waits again after its revision was approved")
 	}
 }
 

@@ -75,24 +75,20 @@ func (m *model) filledCard(card specCard) specCard {
 	return card
 }
 
-// draftPath is where the plan that waits is kept: this conversation's own, or
-// the revision of the open plan that another conversation sent. The work is
-// the project's, so its revision waits in every conversation.
+// draftPath is where the plan that waits is kept: the revision of the open
+// plan, whichever conversation sent it, or this conversation's own draft. The
+// work is the project's, so its revision waits in every conversation.
 func (m *model) draftPath() string {
-	own := ""
-	if m.sessionPath != "" {
-		if own = m.sessionPath + ".draft.md"; fileReadable(own) {
-			return own
+	plan, name, _ := strings.Cut(m.beginText("revision"), "\n")
+	if _, open, _, ok := m.openPlan(); ok && name != "" && filepath.Base(name) == name && plan == open.ID {
+		if path := filepath.Join(m.stateDir, name); fileReadable(path) {
+			return path
 		}
 	}
-	plan, name, _ := strings.Cut(m.beginText("revision"), "\n")
-	if _, open, _, ok := m.openPlan(); !ok || name == "" || filepath.Base(name) != name || plan != open.ID {
-		return own
+	if m.sessionPath == "" {
+		return ""
 	}
-	if path := filepath.Join(m.stateDir, name); fileReadable(path) {
-		return path
-	}
-	return own
+	return m.sessionPath + ".draft.md"
 }
 
 func (m *model) buildPlanCard() (specCard, error) {
@@ -735,8 +731,11 @@ func (m *model) approveSpec(blueprint []byte) error {
 		return err
 	}
 	m.sessionPlan = record.ID
-	if draft != m.sessionPath+".draft.md" && draft != "" {
-		_ = os.Remove(draft) // Answered here: it no longer waits where it was written.
+	if own := m.sessionPath + ".draft.md"; draft != own && draft != "" {
+		// Answered here: it no longer waits where it was written, and neither
+		// does an older one of this conversation.
+		_ = os.Remove(draft)
+		_ = os.Remove(own)
 	}
 	// The next plan, or a change to this one, is read by the advisors anew.
 	_ = os.Remove(m.advisedPath())

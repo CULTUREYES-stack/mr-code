@@ -610,10 +610,13 @@ func run(args []string) error {
 					kind = "role"
 				}
 				emit(map[string]interface{}{"type": kind, "role": event.Role, "model": event.Model, "folder": m.root, "state": event.Kind, "text": event.Text})
-			} else {
+			} else if strings.TrimSpace(event.Text) != "" {
 				role := event.Role
 				if role == "" {
 					role = "Advisor"
+					if event.Kind == "start" {
+						role = "Asked of advisor"
+					}
 				}
 				fmt.Fprintf(os.Stderr, "%s %s · %s\n", role, event.Model, event.Text)
 			}
@@ -717,6 +720,7 @@ func run(args []string) error {
 			os.Exit(1)
 		}
 		if turn.NeedsOwner {
+			fmt.Fprintln(os.Stderr, "mrcode: the work stopped and needs you. Main's last words:")
 			fmt.Fprintln(os.Stderr, strings.TrimSpace(strings.Replace(turn.Messages[len(turn.Messages)-1].Content, "NEEDS_OWNER:", "", 1)))
 			os.Exit(1)
 		}
@@ -737,6 +741,9 @@ func run(args []string) error {
 		if proposed > 0 {
 			body, _ := os.ReadFile(m.draftPath())
 			note := fmt.Sprintf("%s · %s. Nothing was changed. The plan waits for your approval: open Mr. Code here with mrcode -c and approve it in the plan card, and the work starts. After that, mrcode -p \"continue\" runs the work headless.", state, tasksWord(proposed))
+			if _, _, _, open := m.openPlan(); open {
+				note = fmt.Sprintf("A revised plan · %s. It waits for your approval: open Mr. Code here with mrcode -c and answer it in its card. What is built stays. After that, mrcode -p \"continue\" goes on with the work headless.", tasksWord(proposed))
+			}
 			if jsonOut {
 				emit(map[string]interface{}{"type": "plan", "plan": string(body), "tasks": proposed, "status": note})
 			} else {
