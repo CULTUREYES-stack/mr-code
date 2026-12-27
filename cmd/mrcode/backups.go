@@ -75,8 +75,13 @@ func backupsPath() string {
 // loadBackups reads the list, also when another window changed it.
 func (m *model) loadBackups() {
 	m.backupList = nil
-	if data, err := os.ReadFile(backupsPath()); err == nil {
-		_ = json.Unmarshal(data, &m.backupList)
+	data, err := os.ReadFile(backupsPath())
+	if err == nil {
+		err = json.Unmarshal(data, &m.backupList)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !m.backupsBad {
+		m.backupsBad = true // said once
+		m.addBlock("notice", "Backup models", "Your list cannot be read, so none is in use: "+err.Error()+"\nIt is in "+backupsPath()+". A new list is saved beside it; yours is kept.")
 	}
 	m.useBackups()
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -115,8 +116,11 @@ func settingsPath() string {
 // silently.
 func loadSettings() string {
 	data, err := os.ReadFile(settingsPath())
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) || settingsPath() == "" {
 		return ""
+	}
+	if err != nil {
+		return "Your settings could not be read, so the usual ones are in use: " + err.Error()
 	}
 	saved := map[string]json.RawMessage{}
 	if err := json.Unmarshal(data, &saved); err != nil {

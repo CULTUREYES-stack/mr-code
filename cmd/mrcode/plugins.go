@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -142,6 +143,31 @@ func loadPlugins(configDir string) pluginState {
 		_ = json.Unmarshal(data, &state)
 	}
 	return state
+}
+
+// pluginsFault says why the list of plugins cannot be read, or "".
+func pluginsFault(configDir string) string {
+	path := filepath.Join(pluginsDir(configDir), "plugins.json")
+	data, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(data, &pluginState{})
+	}
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	return path + " cannot be read, so no plugin is in use: " + err.Error()
+}
+
+// changePlugins changes the list as it is on disk now, one window at a time.
+func changePlugins(configDir string, with func(*pluginState)) error {
+	release, err := holdFile(filepath.Join(pluginsDir(configDir), "plugins.json"))
+	if err != nil {
+		return err
+	}
+	defer release()
+	state := loadPlugins(configDir)
+	with(&state)
+	return savePlugins(configDir, state)
 }
 
 func savePlugins(configDir string, state pluginState) error {
@@ -334,8 +360,7 @@ func addMarketplace(ctx context.Context, configDir, source string) (marketplaceR
 		}
 		record.Path = final
 	}
-	state.Marketplaces = append(state.Marketplaces, record)
-	return record, market, savePlugins(configDir, state)
+	return record, market, changePlugins(configDir, func(state *pluginState) { state.Marketplaces = append(state.Marketplaces, record) })
 }
 
 func download(ctx context.Context, url, path string) error {
@@ -417,32 +442,24 @@ func installPlugin(ctx context.Context, configDir string, market marketplaceReco
 		}
 		plugin.Path, plugin.Own = filepath.Join(dir, source.Path), true
 	}
-	state := loadPlugins(configDir)
-	kept := state.Installed[:0]
-	for _, p := range state.Installed {
-		if p.Name != plugin.Name || p.Marketplace != plugin.Marketplace {
-			kept = append(kept, p)
-		}
-	}
-	state.Installed = append(kept, plugin)
-	return plugin, savePlugins(configDir, state)
+	return plugin, changePlugins(configDir, func(state *pluginState) {
+		state.Installed = append(slices.DeleteFunc(state.Installed, func(p installedPlugin) bool {
+			return p.Name == plugin.Name && p.Marketplace == plugin.Marketplace
+		}), plugin)
+	})
 }
 
 // removePlugin forgets a plugin and deletes the copy Mr. Code fetched.
 func removePlugin(configDir, name, marketplace string) error {
-	state := loadPlugins(configDir)
-	kept := state.Installed[:0]
-	for _, p := range state.Installed {
-		if p.Name == name && p.Marketplace == marketplace {
-			if p.Own {
+	return changePlugins(configDir, func(state *pluginState) {
+		state.Installed = slices.DeleteFunc(state.Installed, func(p installedPlugin) bool {
+			same := p.Name == name && p.Marketplace == marketplace
+			if same && p.Own {
 				os.RemoveAll(filepath.Join(pluginsDir(configDir), "cache", marketplace, name))
 			}
-			continue
-		}
-		kept = append(kept, p)
-	}
-	state.Installed = kept
-	return savePlugins(configDir, state)
+			return same
+		})
+	})
 }
 
 // removeMarketplace forgets a marketplace and the plugins installed from it.
@@ -455,20 +472,15 @@ func removeMarketplace(configDir, name string) error {
 			}
 		}
 	}
-	state = loadPlugins(configDir)
-	kept := state.Marketplaces[:0]
-	for _, mk := range state.Marketplaces {
-		if mk.Name == name {
-			if !mk.Local {
+	os.RemoveAll(filepath.Join(pluginsDir(configDir), "cache", name))
+	return changePlugins(configDir, func(state *pluginState) {
+		state.Marketplaces = slices.DeleteFunc(state.Marketplaces, func(mk marketplaceRecord) bool {
+			if mk.Name == name && !mk.Local {
 				os.RemoveAll(filepath.Join(pluginsDir(configDir), "marketplaces", name))
 			}
-			continue
-		}
-		kept = append(kept, mk)
-	}
-	state.Marketplaces = kept
-	os.RemoveAll(filepath.Join(pluginsDir(configDir), "cache", name))
-	return savePlugins(configDir, state)
+			return mk.Name == name
+		})
+	})
 }
 
 // updateMarketplace pulls a fetched marketplace and refetches the plugins

@@ -230,7 +230,7 @@ func (m *model) setEffort(level string) string {
 		if path == "" {
 			return "No project is open: effort is kept per project."
 		}
-		if err := os.WriteFile(path, []byte(level), 0600); err != nil {
+		if err := writeState(path, []byte(level), false); err != nil {
 			return "Not saved: " + err.Error()
 		}
 		openai.SetEffort(level)
@@ -343,7 +343,7 @@ func (m *model) handleAddDir(arg string) string {
 			list = append(list, arg)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(m.stateDir, "folders"), []byte(strings.Join(list, "\n")+"\n"), 0600); err != nil {
+	if err := writeState(filepath.Join(m.stateDir, "folders"), []byte(strings.Join(list, "\n")+"\n"), false); err != nil {
 		return "Not saved: " + err.Error()
 	}
 	m.project.SetAdded(list)

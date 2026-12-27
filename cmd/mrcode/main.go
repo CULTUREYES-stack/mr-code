@@ -435,6 +435,7 @@ type model struct {
 	// and backupModels are that provider and its list.
 	backups      *provider.Backups
 	backupList   []backupModel
+	backupsBad   bool
 	backupAdding bool
 	backupFrom   *openai.Config
 	backupModels []openai.Model

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	pathpkg "path"
@@ -260,7 +261,10 @@ func (m *model) rewritePlan(revised, said, note string) error {
 	m.say(said)
 	m.writeRecord("Plan changed: "+note, "")
 	path := filepath.Join(m.stateDir, "jobs", m.readSpec().ID, "notes")
-	kept, _ := os.ReadFile(path)
+	kept, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return writeState(path, append(kept, []byte("- "+strings.Join(strings.Fields(note), " ")+"\n")...), false)
 }
 

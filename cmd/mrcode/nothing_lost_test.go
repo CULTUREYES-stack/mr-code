@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -226,5 +228,42 @@ func TestAChoiceThatCouldNotBeSavedSaysSo(t *testing.T) {
 		if said := m.blocks[len(m.blocks)-1].body; !strings.Contains(said, "could not be saved") {
 			t.Errorf("%s: %s", name, said)
 		}
+	}
+}
+
+// Two windows that change one list at the same moment both keep their change,
+// and a chat whose file is damaged is kept whole beside it.
+func TestTwoWindowsKeepBothChanges(t *testing.T) {
+	m := serverModel(t)
+	var wait sync.WaitGroup
+	for i := range 6 {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			if err := m.addRule("run command", fmt.Sprintf("make part%d", i), "allow", true); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wait.Wait()
+	if got := len(m.loadRules()); got != 6 {
+		t.Fatalf("%d rules of 6 are left", got)
+	}
+
+	m.stateDir = t.TempDir()
+	path := filepath.Join(m.stateDir, "session-20260101T000000.000000000-1.json")
+	whole := `[{"role":"user","content":"first"},{"role":"assistant","content":"yes"},{"role":"user","cont`
+	if err := os.WriteFile(path, []byte(whole), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.resume(); err != nil {
+		t.Fatal(err)
+	}
+	copies, _ := filepath.Glob(path + ".damaged-*")
+	if len(copies) != 1 || !strings.Contains(blockText(*m), "breaks off after 2 messages") {
+		t.Fatalf("a damaged chat was not kept: %v %s", copies, blockText(*m))
+	}
+	if data, _ := os.ReadFile(copies[0]); string(data) != whole {
+		t.Fatal("the copy is not whole")
 	}
 }

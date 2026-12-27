@@ -208,8 +208,21 @@ func (m *model) addRule(tool, pattern, action string, global ...bool) error {
 	return m.allowRule(approvalRule{Tool: tool, Pattern: pattern, Action: action, Global: len(global) > 0 && global[0]})
 }
 
+// holdRules keeps the saved rules to this window while it changes them.
+func (m *model) holdRules() (func(), error) {
+	if path := globalRulesPath(); path != "" {
+		return holdFile(path)
+	}
+	return holdFile(filepath.Join(m.settingsDir(), "rules.json"))
+}
+
 // allowRule saves a rule in place of the one for the same step.
 func (m *model) allowRule(rule approvalRule) error {
+	release, err := m.holdRules()
+	if err != nil {
+		return err
+	}
+	defer release()
 	rules := m.loadRules()
 	for i := range rules {
 		if rules[i].Tool == rule.Tool && rules[i].Pattern == rule.Pattern && rules[i].Global == rule.Global {
@@ -882,6 +895,11 @@ func ruleScope(action, detail string) ([]string, string) {
 // removeRule takes a saved rule away: in both places, or only where global
 // says it is kept.
 func (m *model) removeRule(tool, pattern string, global ...bool) bool {
+	release, err := m.holdRules()
+	if err != nil {
+		return false
+	}
+	defer release()
 	rules := m.loadRules()
 	var filtered []approvalRule
 	found := false

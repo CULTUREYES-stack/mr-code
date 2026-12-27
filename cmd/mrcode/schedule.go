@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +46,16 @@ func loadSchedules() []schedule {
 		_ = json.Unmarshal(data, &list)
 	}
 	return list
+}
+
+// changeSchedules changes the list as it is on disk now, one window at a time.
+func changeSchedules(with func([]schedule) []schedule) error {
+	release, err := holdFile(schedulesPath())
+	if err != nil {
+		return err
+	}
+	defer release()
+	return saveSchedules(with(loadSchedules()))
 }
 
 func saveSchedules(list []schedule) error {
@@ -278,7 +289,7 @@ func (m *model) handleSchedule(text string) {
 			show("Schedules", "Not scheduled: "+err.Error())
 			return
 		}
-		if err := saveSchedules(append(list, s)); err != nil {
+		if err := changeSchedules(func(list []schedule) []schedule { return append(list, s) }); err != nil {
 			for _, command := range entry.unregister {
 				_ = runScheduler(command)
 			}
@@ -295,7 +306,7 @@ func (m *model) handleSchedule(text string) {
 		show("Schedules", said)
 	case "remove":
 		id := strings.TrimSpace(rest)
-		for i, s := range list {
+		for _, s := range list {
 			if s.ID != id {
 				continue
 			}
@@ -315,7 +326,9 @@ func (m *model) handleSchedule(text string) {
 					}
 				}
 			}
-			if err := saveSchedules(append(list[:i:i], list[i+1:]...)); err != nil {
+			if err := changeSchedules(func(list []schedule) []schedule {
+				return slices.DeleteFunc(list, func(have schedule) bool { return have.ID == id })
+			}); err != nil {
 				show("Schedules", "Not removed: "+err.Error())
 				return
 			}

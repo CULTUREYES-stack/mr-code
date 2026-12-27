@@ -223,9 +223,13 @@ func (m *model) saveHistory(text string) {
 	m.history = append(m.history, text)
 	if path := m.historyPath(); path != "" {
 		line, _ := json.Marshal(m.project.Hide(text))
-		if file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
-			file.Write(append(line, '\n'))
-			file.Close()
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err == nil {
+			_, err = file.Write(append(line, '\n'))
+			err = errors.Join(err, file.Close())
+		}
+		if err != nil {
+			logEvent("state", "your message was not added to the prompt history", err)
 		}
 	}
 }

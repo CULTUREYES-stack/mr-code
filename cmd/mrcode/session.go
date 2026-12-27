@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -69,7 +70,20 @@ func writeState(path string, data []byte, exclusive bool) error {
 		return err
 	}
 	if exclusive {
-		return os.Link(file.Name(), path)
+		err := os.Link(file.Name(), path)
+		if err == nil || errors.Is(err, os.ErrExist) {
+			return err
+		}
+		// Some disks (exFAT, a network folder) know no links.
+		made, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = made.Write(data)
+		if err = errors.Join(err, made.Sync(), made.Close()); err != nil {
+			_ = os.Remove(path)
+		}
+		return err
 	}
 	if err := setDamagedAside(path); err != nil {
 		return err
@@ -80,7 +94,7 @@ func writeState(path string, data []byte, exclusive bool) error {
 // setDamagedAside keeps a settings or list file that can no longer be read,
 // so saving a new one never destroys what the owner had in it.
 func setDamagedAside(path string) error {
-	if filepath.Ext(path) != ".json" || strings.HasPrefix(filepath.Base(path), "session-") {
+	if filepath.Ext(path) != ".json" && filepath.Base(path) != "causes" || strings.HasPrefix(filepath.Base(path), "session-") {
 		return nil
 	}
 	had, err := os.ReadFile(path)
@@ -93,6 +107,27 @@ func setDamagedAside(path string) error {
 	aside := path + ".damaged-" + time.Now().Format("20060102-150405")
 	logEvent("state", "a damaged file is kept as "+filepath.Base(aside), nil)
 	return os.Rename(path, aside)
+}
+
+// holdFile keeps a list two windows may change to one of them, from reading it
+// until it is saved.
+func holdFile(path string) (release func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for until := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if err = tools.LockFile(lock.Fd()); err == nil {
+			return func() { tools.UnlockFile(lock) }, nil
+		}
+		if time.Now().After(until) {
+			_ = lock.Close()
+			return nil, fmt.Errorf("another Mr. Code window is changing %s; try again", filepath.Base(path))
+		}
+	}
 }
 
 // chatPieces are the files kept beside a chat's own .json, all of them.
@@ -166,6 +201,9 @@ func (m *model) saveSession(messages []provider.Message, target ...string) error
 				return nil
 			}
 			if err := appendSession(path, info.Size(), encoded[kept:]); err != nil {
+				if info, stat := os.Stat(path); stat == nil {
+					m.sessionDigest.size, m.sessionDigest.mod = info.Size(), info.ModTime()
+				}
 				return err
 			}
 			return m.markSession(path, encoded)
@@ -248,10 +286,15 @@ func appendSession(path string, size int64, encoded [][]byte) error {
 	}
 	tail := append([]byte(","), bytes.Join(encoded, []byte(","))...)
 	tail = append(tail, ']')
-	if _, err := file.WriteAt(tail, size-1); err != nil {
-		return err
+	if _, err = file.WriteAt(tail, size-1); err == nil {
+		err = file.Sync()
 	}
-	return file.Sync()
+	if err != nil {
+		// Back to what was whole before.
+		_ = file.Truncate(size - 1)
+		_, _ = file.WriteAt([]byte("]"), size-1)
+	}
+	return err
 }
 
 // readSession reads a saved conversation. If the last write was cut short,
@@ -452,6 +495,13 @@ func (m *model) resume(names ...string) error {
 			m.sessionDigest.hashes = nil
 		}
 		m.restoreTranscript()
+		if !json.Valid(data) {
+			aside := path + ".damaged-" + time.Now().Format("20060102-150405")
+			if err := os.WriteFile(aside, data, 0o600); err != nil {
+				return fmt.Errorf("this chat's file is damaged, and no copy of it could be kept: %w", err)
+			}
+			m.addBlock("notice", "Damaged chat", fmt.Sprintf("Its file breaks off after %d messages; what follows could not be read. The whole file is kept as %s.", len(messages), aside))
+		}
 		if changed != "" {
 			m.addBlock("notice", "Another team", changed)
 		}
@@ -535,9 +585,58 @@ func (m *model) deleteSavedSession(id string) error {
 		_ = os.Remove(staging)
 		return errors.New("no removable conversation files were found")
 	}
+	m.removeOnlyIn(filepath.Join(staging, id+".json"))
+	damaged, _ := filepath.Glob(path + ".damaged-*")
+	for _, copy := range damaged {
+		_ = os.Remove(copy)
+	}
 	tools.UnlockFile(lock)
 	_ = os.Remove(lockPath)
 	return os.RemoveAll(staging)
+}
+
+// removeOnlyIn deletes the pictures, long pastes and saved outputs that only
+// the removed chat holds; one that another chat uses too stays.
+func (m *model) removeOnlyIn(removed string) {
+	gone, err := os.ReadFile(removed)
+	if err != nil {
+		return
+	}
+	var others [][]byte
+	chats, _ := filepath.Glob(filepath.Join(m.stateDir, "session-*.json"))
+	for _, chat := range chats {
+		data, err := os.ReadFile(chat)
+		if err != nil {
+			return // unknown what it uses: everything stays
+		}
+		others = append(others, data)
+	}
+	onlyThere := func(text []byte) bool {
+		return len(text) > 0 && bytes.Contains(gone, text) && !slices.ContainsFunc(others, func(data []byte) bool { return bytes.Contains(data, text) })
+	}
+	for _, folder := range []string{"images", "artifacts", "pastes"} {
+		files, _ := os.ReadDir(filepath.Join(m.stateDir, folder))
+		for _, file := range files {
+			path := filepath.Join(m.stateDir, folder, file.Name())
+			mark := []byte(file.Name())
+			if folder == "images" {
+				place, _ := json.Marshal(filepath.Join(folder, file.Name()))
+				mark = place[1:] // with the closing quote: the whole name
+			}
+			if folder == "pastes" {
+				// The chat holds a paste's words, not its file.
+				data, err := os.ReadFile(path)
+				if err != nil {
+					continue
+				}
+				words, _ := json.Marshal(strings.TrimSpace(string(data)))
+				mark = words[1 : len(words)-1]
+			}
+			if onlyThere(mark) {
+				_ = os.Remove(path)
+			}
+		}
+	}
 }
 
 // forgetTold drops what the owner was asked, and refused, before this work.

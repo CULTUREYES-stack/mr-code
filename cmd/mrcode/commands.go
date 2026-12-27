@@ -1381,9 +1381,6 @@ func (m *model) handleNew(text string) (*model, tea.Cmd) {
 		base = home
 	}
 	target := folderPath(base, folder)
-	if strings.HasPrefix(folder, "~") {
-		target = folderPath(home, folder)
-	}
 	if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) && !homeRoot(target) {
 		if err := os.MkdirAll(target, 0o755); err != nil {
 			m.addBlock("notice", "New project", "Could not make "+target+": "+err.Error())
@@ -1431,10 +1428,12 @@ func (m *model) handleProject(text string) (*model, tea.Cmd) {
 	}
 	carry := func(m *model) tea.Cmd {
 		// The model is told whose choice this was, so it never moves back.
-		m.messages = append(m.messages, provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "The owner opened " + path + " and brought this conversation there from " + m.root + ". The work goes on in " + path + ", whatever folder was agreed before. Open another project only when the owner asks from now on."})
+		messages, waits := m.messages, m.openWaits
+		m.messages = append(slices.Clip(m.messages), provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "The owner opened " + path + " and brought this conversation there from " + m.root + ". The work goes on in " + path + ", whatever folder was agreed before. Open another project only when the owner asks from now on."})
 		m.openWaits = !m.launch
 		name, err := m.carryToProject(path, false)
 		if err != nil {
+			m.messages, m.openWaits = messages, waits // it did not happen
 			m.addBlock("notice", "Project", "Could not open "+path+": "+err.Error())
 			return nil
 		}

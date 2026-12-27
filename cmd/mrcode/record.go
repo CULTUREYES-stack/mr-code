@@ -221,7 +221,11 @@ func (m *model) generalRuleTool() agent.Tool {
 		for i := range lines {
 			lines[i] = strings.TrimRight(lines[i], " ")
 		}
-		if _, err := f.WriteString("- " + strings.Join(lines, "\n  ") + "\n"); err != nil {
+		start := ""
+		if had, err := os.ReadFile(path); err == nil && len(had) > 0 && had[len(had)-1] != '\n' {
+			start = "\n"
+		}
+		if _, err := f.WriteString(start + "- " + strings.Join(lines, "\n  ") + "\n"); err != nil {
 			return agent.ToolResult{}, err
 		}
 		return agent.ToolResult{Content: "Saved for every project. It applies from the next message on."}, nil

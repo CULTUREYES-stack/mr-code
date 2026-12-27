@@ -150,6 +150,9 @@ func run(args []string) error {
 			// The run writes its own log, on every system, starting with when
 			// and what.
 			if err := os.MkdirAll(filepath.Dir(scheduleLog(args[i])), 0o700); err == nil {
+				if info, err := os.Stat(scheduleLog(args[i])); err == nil && info.Size() > 1<<20 {
+					_ = os.Rename(scheduleLog(args[i]), scheduleLog(args[i])+".1")
+				}
 				if log, err := os.OpenFile(scheduleLog(args[i]), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 					os.Stdout, os.Stderr = log, log
 				}
@@ -260,8 +263,13 @@ func run(args []string) error {
 		}
 		m.continueOpened, m.openWaits = !openedWaits, openedWaits
 	} else if chatID != "" {
-		// A chat no longer there starts a new one.
-		_ = m.resume(chatID)
+		// A chat no longer there starts a new one; one that is there and cannot
+		// be opened says why.
+		if err := m.resume(chatID); err != nil {
+			if _, there := os.Stat(filepath.Join(m.stateDir, strings.TrimSuffix(chatID, ".json")+".json")); there == nil {
+				return err
+			}
+		}
 	} else if resume {
 		if sessionPicker {
 			sessions, err := m.savedSessions()
