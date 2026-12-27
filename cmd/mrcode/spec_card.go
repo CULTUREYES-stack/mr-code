@@ -397,7 +397,17 @@ type cardPart struct {
 
 // tellsOwner starts each fact about a change that the owner answers for. The
 // others are Mr. Code's own and stay with him.
-var tellsOwner = []string{cannotUndo, notKnown, dataShown, dataChanged}
+var tellsOwner = []string{cannotUndo, notKnown, "Not said", dataShown, dataChanged}
+
+// ownerFacts keeps those facts of a change.
+func ownerFacts(facts string) (know []string) {
+	for _, fact := range strings.Split(facts, "\n") {
+		if slices.ContainsFunc(tellsOwner, func(start string) bool { return strings.HasPrefix(fact, start) }) {
+			know = append(know, fact)
+		}
+	}
+	return know
+}
 
 func (m *model) cardParts(card specCard) (parts []cardPart) {
 	add := func(head, text string, warn bool) {
@@ -414,12 +424,7 @@ func (m *model) cardParts(card specCard) (parts []cardPart) {
 	add("What changed, and why", strings.TrimSpace(card.Why)+"\n"+strings.TrimSpace(card.Changes), false)
 	short, _ := shortFirst(card.Kind, string(card.blueprint))
 	add("", short, false)
-	var know []string
-	for _, fact := range strings.Split(card.SizeFacts, "\n") {
-		if slices.ContainsFunc(tellsOwner, func(start string) bool { return strings.HasPrefix(fact, start) }) {
-			know = append(know, fact)
-		}
-	}
+	know := ownerFacts(card.SizeFacts)
 	if card.Straight != "" {
 		know = append(know, "It has no study and no design of its own.")
 	}

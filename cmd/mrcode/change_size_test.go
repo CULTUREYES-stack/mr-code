@@ -91,8 +91,9 @@ func TestAChangeIsJudgedByFactsNotByItsTasks(t *testing.T) {
 					t.Fatalf("not kept with the plan: %q\n%s", want, card.SizeFacts)
 				}
 			}
-			if tc.asks && !strings.Contains(asked, tc.facts[0]) {
-				t.Fatalf("the question leaves out the facts: %s", asked)
+			// The owner is told what the yes rests on, and not his own notes.
+			if own := strings.HasPrefix(tc.facts[0], "Makes new files"); tc.asks && strings.Contains(asked, tc.facts[0]) == own {
+				t.Fatalf("the question leaves out what the owner answers for, or shows his notes: %s", asked)
 			}
 			if err := m.approveSpec(card.blueprint); err != nil {
 				t.Fatal(err)

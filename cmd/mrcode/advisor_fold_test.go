@@ -10,7 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// The question to an advisor is not the owner's to read: only that it reads.
+// The question to an advisor is not the owner's to read; the header says it works.
 // Its answer keeps a few lines on screen, opens in place, and folds again.
 func TestLongMessagesToAndFromAnAdvisorFold(t *testing.T) {
 	var plan strings.Builder
@@ -25,7 +25,7 @@ func TestLongMessagesToAndFromAnAdvisorFold(t *testing.T) {
 		m.blocks = nil
 		m.Update(judgeEventMsg{agent.JudgeEvent{Role: role, Model: "provider/advisor", Kind: "start", Text: question}})
 		shown := func() string { return ansi.Strip(m.transcript) }
-		if asked := shown(); strings.Contains(asked, "background line") || strings.Contains(asked, "Does it give the owner") || !strings.Contains(asked, "Reading.") {
+		if asked := shown(); strings.Contains(asked, "background line") || strings.Contains(asked, "Does it give the owner") || strings.Contains(asked, "provider/advisor") {
 			t.Fatalf("the chat shows the question between Mr. Code and the advisor:\n%s", asked)
 		}
 		m.Update(judgeEventMsg{agent.JudgeEvent{Role: role, Model: "provider/advisor", Kind: "say", Text: plan.String()}})
@@ -55,9 +55,12 @@ func TestThePhoneFoldsAdvisorMessagesToo(t *testing.T) {
 	send := func(kind, text string) remoteBlock {
 		m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Advisor", Model: "provider/advisor", Kind: kind, Text: text}})
 		blocks := m.remoteBlocksPayload().Blocks
+		if len(blocks) == 0 {
+			return remoteBlock{}
+		}
 		return blocks[len(blocks)-1]
 	}
-	if asked := send("start", long+askedLine+"Is this safe?"); asked.Body != "Reading." {
+	if asked := send("start", long+askedLine+"Is this safe?"); asked.Body != "" {
 		t.Fatalf("the phone shows the question: %.80q", asked.Body)
 	}
 	if said := send("say", long); !strings.HasPrefix(said.Fold, "a line of background") || len(said.Fold) > 310 || len(said.Body) < 1000 {

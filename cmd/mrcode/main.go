@@ -1304,7 +1304,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.streamBlock = 0
 		switch event := &msg.event; {
 		case event.Kind == "start" && strings.Contains(event.Text, askedLine):
-			event.Text = "Reading." // the question itself is between him and them
+			event.Text = "" // the question is between him and them; the header says who works
 		case event.Kind == "error" && !strings.HasPrefix(event.Role, "Coder"):
 			logEvent("advisors", event.Model+" could not answer: "+event.Text, nil)
 			event.Text = "Could not answer: " + ansi.Truncate(firstLineOf(event.Text), 160, "…")
@@ -1338,9 +1338,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if msg.event.Kind == "say" {
 			prefix = "●"
 		}
-		title := fmt.Sprintf("%s %s (%s)", prefix, msg.event.Model, msg.event.Kind)
-		m.addBlock("notice", title, msg.event.Text)
-		m.foldAdvice(msg.event.Kind)
+		if msg.event.Text != "" {
+			m.addBlock("notice", fmt.Sprintf("%s %s (%s)", prefix, msg.event.Model, msg.event.Kind), msg.event.Text)
+			m.foldAdvice(msg.event.Kind)
+		}
 		switch msg.event.Kind {
 		case "start":
 			m.status = "Waiting for review · Esc cancels"
