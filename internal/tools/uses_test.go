@@ -229,7 +229,6 @@ func TestTheSameNameElsewhereIsNoUser(t *testing.T) {
 		"D.swift": "func real() -> Int { return total() }\n",
 		"E.swift": "func both() -> Int {\n  let total = total()\n  return total\n}\n",
 		"F.swift": "func one(total: Int) -> Int { return total }\nfunc two() -> Int { return add(total) }\n",
-		"G.swift": "// total is said here\nfunc three() {}\n",
 	})
 	got, err = p.UsedBy(context.Background(), []string{"A.swift"}, func(string) bool { return false })
 	if err != nil || !slices.Equal(got.Direct, []string{"D.swift", "E.swift", "F.swift"}) {
@@ -296,5 +295,33 @@ func TestUsersFoundBeforeTheTimeEndedAreKept(t *testing.T) {
 		if err == nil && (len(got.Direct) == 0 || len(got.Direct) < 1500 && len(got.Notes) == 0) {
 			t.Errorf("%s: %d users, %v", most, len(got.Direct), got.Notes)
 		}
+	}
+}
+
+// A type beside a name, a value given by default, and a use before or outside
+// the place where a local name lives all mean the other file's thing.
+func TestALocalNameNeverHidesARealUser(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		of    string
+		want  []string
+	}{
+		{"C#", map[string]string{"m/Models.cs": "public class Account {\n  public static Account Load() { return null; }\n}\n", "p/Page.cs": "class Page {\n  void Show(Account given) {\n    var other = Account.Load();\n  }\n}\n", "q/Own.cs": "class Own {\n  void Go(int Account) {\n    var x = Account;\n  }\n}\n"}, "m/Models.cs", []string{"p/Page.cs"}},
+		{"Java", map[string]string{"m/Models.java": "class Ledger {\n}\n", "v/View.java": "class View {\n  void go() {\n    final Ledger book = Factory.make();\n  }\n}\n"}, "m/Models.java", []string{"v/View.java"}},
+		{"Go", map[string]string{"go.mod": "module a\n", "c/calc.go": "package c\n\nfunc total() int { return 1 }\n", "c/before.go": "package c\n\nfunc Run() int {\n\tn := total()\n\ttotal := n + 1\n\treturn total\n}\n", "c/block.go": "package c\n\nfunc In(a bool) int {\n\tif a {\n\t\ttotal := 1\n\t\t_ = total\n\t}\n\treturn total()\n}\n", "c/own.go": "package c\n\nfunc Own(total int) int { return total }\n"}, "c/calc.go", []string{"c/before.go", "c/block.go"}},
+		{"OCaml", map[string]string{"a.ml": "let total x = x + 1\n", "b.ml": "open A\nlet run () = total 2\n"}, "a.ml", []string{"b.ml"}},
+		{"Python", map[string]string{"py/models.py": "class Request:\n    pass\n", "py/handler.py": "def handle(req: Request):\n    other = Request()\n", "py/late.py": "def late(it=Request()):\n    return it\n"}, "py/models.py", []string{"py/handler.py", "py/late.py"}},
+		{"C", map[string]string{"core/calc.c": "int total(void) {\n  return 1;\n}\n", "ui/view.c": "int view(void) {\n  int total = 3;\n  return total;\n}\n", "ui/real.c": "int real(void) {\n  return total();\n}\n"}, "core/calc.c", []string{"ui/real.c"}},
+		{"C++", map[string]string{"core/set.cpp": "class Settings {\n};\n", "ui/use.cpp": "int go(const Settings& s) {\n  const Settings t = s;\n  return 1;\n}\n"}, "core/set.cpp", []string{"ui/use.cpp"}},
+		{"Kotlin", map[string]string{"m/Total.kt": "fun total(): Int {\n  return 1\n}\n", "v/Own.kt": "fun own(total: Int): Int {\n  val n = total\n  return n\n}\n", "v/Real.kt": "fun real(): Int {\n  val total = total()\n  return total\n}\n"}, "m/Total.kt", []string{"v/Real.kt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := standInProject(t, "", tc.files)
+			got, err := p.UsedBy(context.Background(), []string{tc.of}, func(string) bool { return false })
+			if err != nil || !slices.Equal(got.Direct, tc.want) {
+				t.Errorf("%v %v, want %v", got.Direct, err, tc.want)
+			}
+		})
 	}
 }

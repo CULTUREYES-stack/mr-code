@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 func reachProject(t *testing.T) *model {
@@ -141,5 +144,25 @@ func TestAUserFoundLaterReopensTheStudy(t *testing.T) {
 	after := m.judgeChange(context.Background(), []string{"src/app.js"}, said)
 	if before.Size != smallChange || after.Size != largeChange || contradicted(before, after) == "" || contradicted(after, before) != "" {
 		t.Fatalf("before %s %v, after %s %v", before.Size, before.Uses, after.Size, after.Uses)
+	}
+}
+
+// Every file that uses a change is named before more places in one of them.
+func TestEveryFileComesBeforeMorePlaces(t *testing.T) {
+	var found tools.Uses
+	for i := range 60 {
+		found.Callers = append(found.Callers, tools.Caller{File: "busy.go", Line: i + 1, In: "go", Uses: "x", Read: true})
+	}
+	for i := range 20 {
+		found.Direct = append(found.Direct, fmt.Sprintf("other%d.go", i))
+	}
+	got := reachText(found)
+	if !strings.Contains(got, "and 57 more places in it") || strings.Count(got, "busy.go:") != placesShown {
+		t.Error(got)
+	}
+	for _, f := range found.Direct {
+		if !strings.Contains(got, f+" (by name)") {
+			t.Errorf("%s is left out", f)
+		}
 	}
 }

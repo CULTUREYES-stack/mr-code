@@ -391,6 +391,39 @@ func TestALibrarysVersionIsNeverGuessed(t *testing.T) {
 	}
 }
 
+// A lock file speaks for a folder only with a version that fits it, and two
+// files that disagree are both told.
+func TestALockFileSpeaksOnlyForWhatFits(t *testing.T) {
+	t.Setenv("VIRTUAL_ENV", "")
+	p := standInProject(t, "", map[string]string{
+		IgnoreFile:                "private/\n",
+		"package.json":            `{"dependencies":{"left-pad":"^9.0.0","semver":"^7.5.0"}}`,
+		"package-lock.json":       `{"packages":{"node_modules/left-pad":{"version":"9.9.9"},"node_modules/semver":{"version":"5.7.2"}}}`,
+		"apps/web/package.json":   `{"dependencies":{"left-pad":"^9.1.0"}}`,
+		"examples/a/package.json": `{"dependencies":{"left-pad":"1.0.0"}}`,
+		"examples/b/package.json": `{"dependencies":{"left-pad":"^2.0.0"}}`,
+		"requirements.txt":        "idna==3.6\n",
+		"requirements-dev.txt":    "idna==2.10\n",
+		"go.mod":                  "module a\n\nrequire example.com/pay v1.0.0\n\nreplace example.com/pay => ./private/lib\n",
+		"private/lib/pay.go":      "package pay\n",
+	})
+	for _, tc := range []struct{ name, about, says, not string }{
+		{"left-pad", "", "left-pad 9.9.9, from package-lock.json", "in apps/web"},
+		{"left-pad", "", "left-pad 1.0.0, from examples/a/package.json", ""},
+		{"left-pad", "", "asked for as ^2.0.0 in examples/b/package.json", ""},
+		{"semver", "", "semver: package-lock.json holds 5.7.2. Which one this code uses is not known. (asked for as ^7.5.0", "semver 5.7.2"},
+		{"idna", "", "Which one this code uses is not known.", "idna 3.6,"},
+		{"example.com/pay", "", "Its copy is private, so it is not read.", p.Root},
+		{"example.com/pay", "refund", "Its copy is private, so it is not read.", p.Root},
+		{`os\..\..\private`, "", "is no library's name", ""},
+	} {
+		got, err := p.library(context.Background(), tc.name, tc.about)
+		if err != nil || !strings.Contains(got.Content, tc.says) || tc.not != "" && strings.Contains(got.Content, tc.not) {
+			t.Errorf("%s: %v\n%s\nwant %s, never %q", tc.name, err, got.Content, tc.says, tc.not)
+		}
+	}
+}
+
 // What the owner hides stays hidden when it is a library, and a name is never
 // a way to another folder.
 func TestALibraryNeverOpensWhatTheOwnerHides(t *testing.T) {

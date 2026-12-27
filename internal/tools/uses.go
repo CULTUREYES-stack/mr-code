@@ -52,7 +52,8 @@ type outline struct {
 	stamp    fileStamp
 	Declares []declaration
 	Uses     []usage
-	Plain    bool // no tree could be read: patterns say what it declares, and any word in it counts as used
+	Local    map[string]bool // names that are only this file's own local ones
+	Plain    bool            // no tree could be read: patterns say what it declares, and any word in it counts as used
 }
 
 // fileStamp tells one state of a file from the next.
@@ -80,8 +81,11 @@ const (
 	widestError = 1000
 )
 
-// binds is a word that gives the name after it a value there.
-var binds = regexp.MustCompile(`\b(?:let|var|val|const|final|auto|local|my)(?:\s+mut)?\s+[$@%]?$`)
+// binder is a node that gives a name its value: a parameter or a local one.
+var binder = regexp.MustCompile(`parameter|declarator|variable_def|variable_decl|property_decl|let_decl|short_var_decl|^declaration$`)
+
+// blockKind is a node a local name lives in.
+var blockKind = regexp.MustCompile(`block|body|compound|^statements$|^statement_list$`)
 
 // HasCopyleft reports a build that kept the grammars a release leaves out.
 func HasCopyleft() bool { return grammars.DetectLanguage("a.nim") != nil }
@@ -104,6 +108,10 @@ func (p *Project) eachFile(ctx context.Context, root *os.Root, files []string, d
 		turns <- struct{}{}
 		go func() {
 			defer func() { <-turns; reading.Done() }()
+			if ctx.Err() != nil {
+				short.Add(1)
+				return
+			}
 			info, err := root.Stat(name)
 			if err != nil || !info.Mode().IsRegular() || info.Size() > maxFileBytes() {
 				return
@@ -230,14 +238,22 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 	// type given another name, the patterns still find.
 	type step struct {
 		row, end uint32
+		from, to int
 		kind     string
 	}
 	type word struct {
 		usage
-		bound, given, member bool // it gets its value here; as a parameter; it stands after a dot
+		at            int
+		bound, member bool // it gets its value here; it stands after a dot
 	}
+	// span is where in the text a local name is meant and no other.
+	type span struct{ from, to int }
+	spans := map[string][]span{}
 	var way []step
 	var words []word
+	// typed is a language whose tree marks types, so what stands beside a type
+	// there is a name; without it a name is told by what follows it.
+	_, typed := language.SymbolByName("type_identifier")
 	steps, broken := 0, false
 	syntax.Walk(top, func(node *syntax.Node, depth int) syntax.WalkAction {
 		// A tree that is one wide error says nothing, and is slow to walk.
@@ -245,7 +261,7 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 		if steps++; broken || steps%1024 == 0 && ctx.Err() != nil {
 			return syntax.WalkStop
 		}
-		way = append(way[:min(depth, len(way))], step{node.StartPoint().Row, node.EndPoint().Row, node.Type(language)})
+		way = append(way[:min(depth, len(way))], step{node.StartPoint().Row, node.EndPoint().Row, int(node.StartByte()), int(node.EndByte()), node.Type(language)})
 		if !node.IsNamed() {
 			return syntax.WalkContinue
 		}
@@ -261,14 +277,43 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 				marks[i].quoted, marks[i].end = quoted, int(end)+1
 			}
 		}
-		if node.ChildCount() == 0 && (strings.Contains(kind, "identifier") || kind == "constant" || kind == "name" || kind == "word") {
-			at := word{usage: usage{Name: string(data[from:to]), Line: int(node.StartPoint().Row) + 1}}
-			at.member = from > 0 && data[from-1] == '.'
-			at.bound = bytes.HasPrefix(bytes.TrimLeft(data[to:min(to+8, len(data))], " "), []byte(":=")) || binds.Match(data[max(0, from-16):from])
-			for _, up := range way[max(0, len(way)-3) : len(way)-1] {
-				at.given = at.given || strings.Contains(up.kind, "parameter") && !strings.Contains(kind, "type")
+		if node.ChildCount() == 0 && (strings.Contains(kind, "identifier") || strings.HasSuffix(kind, "_name") || kind == "constant" || kind == "name" || kind == "word") {
+			w := word{usage: usage{Name: string(data[from:to]), Line: int(node.StartPoint().Row) + 1}, at: from}
+			w.member = from > 0 && data[from-1] == '.'
+			// It gets its value here when it stands alone, before any = or
+			// type, right in a node that gives one.
+			next := bytes.TrimLeft(data[to:min(to+40, len(data))], " \t")
+			at := -1
+			for up := len(way) - 2; up >= max(0, len(way)-4) && !strings.Contains(kind, "type"); up-- {
+				if binder.MatchString(way[up].kind) {
+					at = up
+					break
+				}
+				if strings.Contains(way[up].kind, "type") || strings.Contains(way[up].kind, "argument") || strings.Contains(way[up].kind, "generic") {
+					break
+				}
 			}
-			words = append(words, at)
+			if at >= 0 && (len(next) == 0 || bytes.IndexByte([]byte(",);=:|]}\r\n"), next[0]) >= 0 || typed && bytes.IndexByte([]byte("(.<"), next[0]) < 0) && !bytes.ContainsAny(data[way[at].from:from], "=:") {
+				given := strings.Contains(way[at].kind, "parameter")
+				up := at
+				for up > 0 && (given && (strings.Contains(way[up].kind, "parameter") || strings.Contains(way[up].kind, "declarator")) || !given && !blockKind.MatchString(way[up].kind)) {
+					up--
+				}
+				if up > 0 {
+					w.bound = true
+					// The value itself is still read with what the name meant before.
+					whole := at
+					for whole > up+1 && binder.MatchString(way[whole-1].kind) {
+						whole--
+					}
+					start := way[whole].to
+					if given {
+						start = way[up].from
+					}
+					spans[w.Name] = append(spans[w.Name], span{start, way[up].to})
+				}
+			}
+			words = append(words, w)
 		}
 		return syntax.WalkContinue
 	})
@@ -298,29 +343,31 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 	}
 	slices.SortStableFunc(o.Declares, func(a, b declaration) int { return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(b.End, a.End)) })
 	inside := o.places(len(lines))
-	// A name a declaration gives a value itself is its own thing there, not
-	// what another file declares; on that same line the other can still be
-	// meant, as in total := total().
-	own := map[usage]int{}
-	for i := range words {
-		w := &words[i]
-		w.In = inside(w.Line, w.Name)
-		if at := (usage{Name: w.Name, In: w.In}); w.In == "" || w.member {
+	for _, all := range spans {
+		slices.SortFunc(all, func(a, b span) int { return cmp.Compare(a.from, b.from) })
+	}
+	// Words come in order, so each span is met once.
+	met, until := map[string]int{}, map[string]int{}
+	used, real := map[usage]bool{}, map[string]bool{}
+	o.Local = map[string]bool{}
+	slices.SortFunc(words, func(a, b word) int { return cmp.Compare(a.at, b.at) })
+	for _, w := range words {
+		for all := spans[w.Name]; met[w.Name] < len(all) && all[met[w.Name]].from <= w.at; met[w.Name]++ {
+			until[w.Name] = max(until[w.Name], all[met[w.Name]].to)
+		}
+		if !w.member && (w.bound || w.at < until[w.Name]) {
+			o.Local[w.Name] = true
 			continue
-		} else if w.given {
-			own[at] = -1 // its own on every line
-		} else if w.bound && own[at] == 0 {
-			own[at] = w.Line
+		}
+		real[w.Name] = true
+		w.In = inside(w.Line, w.Name)
+		if at := (usage{Name: w.Name, In: w.In}); !used[at] && !told[fmt.Sprint(w.Line, w.Name)] {
+			used[at] = true
+			o.Uses = append(o.Uses, w.usage)
 		}
 	}
-	used := map[usage]bool{}
-	for _, w := range words {
-		at := usage{Name: w.Name, In: w.In}
-		if used[at] || told[fmt.Sprint(w.Line, w.Name)] || own[at] != 0 && !w.member && (w.bound || w.Line != own[at]) {
-			continue
-		}
-		used[at] = true
-		o.Uses = append(o.Uses, w.usage)
+	for name := range real {
+		delete(o.Local, name)
 	}
 	return o
 }
@@ -482,7 +529,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 	}
 	read, err := p.structure(half, files)
 	if errors.Is(err, context.DeadlineExceeded) {
-		uses.Notes = append(uses.Notes, "There was no time to read all the code as syntax trees, so more files can use it.")
+		uses.Notes = append(uses.Notes, "There was no time to read all the code as syntax trees, so more files can use it, and a file named here can mean another of the same name.")
 	} else if err != nil {
 		return Uses{}, err
 	}
@@ -539,21 +586,15 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 				}
 			}
 		}
-		inCode := map[string]bool{}
 		o := read[user]
-		if o != nil {
-			for _, u := range o.Uses {
-				inCode[u.Name] = true
-			}
-		}
 		for _, word := range wordMark.FindAllString(text, -1) {
 			for _, f := range types[word] {
 				if path.Ext(f) == ext {
 					link(f)
 				}
 			}
-			if o != nil && !inCode[word] {
-				continue // only in words for people, or its own name there
+			if o != nil && o.Local[word] {
+				continue
 			}
 			if in := owners[dir+"\x00"+ext+"\x00"+word]; !slices.Contains(in, user) {
 				for _, f := range in {
@@ -813,7 +854,7 @@ func (p *Project) projectMap(ctx context.Context, raw json.RawMessage) (agent.To
 	}
 	exact := 0 // the declarations with this very name
 	for _, name := range order {
-		o, headed := read[name], false
+		o, headed, last := read[name], false, 0
 		for _, d := range o.Declares {
 			if filter == "" && d.Kind == "value" || filter != "" && !slices.Contains(asked, name) && !strings.Contains(strings.ToLower(d.Text), low) {
 				continue
@@ -827,7 +868,10 @@ func (p *Project) projectMap(ctx context.Context, raw json.RawMessage) (agent.To
 			if d.Name == filter {
 				exact++
 			}
-			if !say(fmt.Sprintf("%s:%d:%s", name, d.Line, d.Text)) {
+			if d.Line == last {
+				continue // two names on one line: the line says both
+			}
+			if last = d.Line; !say(fmt.Sprintf("%s:%d:%s", name, d.Line, d.Text)) {
 				break
 			}
 		}

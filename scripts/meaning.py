@@ -16,8 +16,11 @@ import sys
 folder, out = sys.argv[1:3]
 with open(folder + "/model.safetensors", "rb") as f:
     size = struct.unpack("<Q", f.read(8))[0]
-    rows, columns = json.loads(f.read(size))["embeddings"]["shape"]
+    table = json.loads(f.read(size))["embeddings"]
+    rows, columns = table["shape"]
     numbers = f.read()
+assert table["dtype"] == "F16" and table["data_offsets"] == [0, rows * columns * 2]
+assert columns % 2 == 0
 words = [None] * rows
 with open(folder + "/tokenizer.json") as f:
     for word, row in json.load(f)["model"]["vocab"].items():

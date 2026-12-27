@@ -232,27 +232,26 @@ const placesShown = 3
 
 // reachText is every user found, the surest first, each with how it was found.
 func reachText(found tools.Uses) string {
-	var lines []string
+	var lines, rest []string
+	places := map[string]int{}
+	for _, c := range found.Callers {
+		places[c.File]++
+	}
+	// Every file once first, then more places in them.
 	seen := map[string]int{}
 	for _, c := range found.Callers {
-		if seen[c.File]++; seen[c.File] > placesShown {
-			continue
-		}
-		how := " (language server)"
+		line := c.String() + " (language server)"
 		if c.Read {
-			how = " (syntax tree, by name)"
+			line = c.String() + " (syntax tree, by name)"
 		}
-		lines = append(lines, c.String()+how)
-	}
-	for file, places := range seen {
-		if places > placesShown {
-			last := -1
-			for i, line := range lines {
-				if strings.HasPrefix(line, file+":") {
-					last = i
-				}
+		switch seen[c.File]++; {
+		case seen[c.File] == 1:
+			if more := places[c.File] - placesShown; more > 0 {
+				line += fmt.Sprintf(", and %d more places in it", more)
 			}
-			lines[last] += fmt.Sprintf(", and %d more places in it", places-placesShown)
+			lines = append(lines, line)
+		case seen[c.File] <= placesShown:
+			rest = append(rest, line)
 		}
 	}
 	for _, group := range []struct {
@@ -265,6 +264,7 @@ func reachText(found tools.Uses) string {
 			}
 		}
 	}
+	lines = append(lines, rest...)
 	if len(lines) == 0 {
 		return ""
 	}

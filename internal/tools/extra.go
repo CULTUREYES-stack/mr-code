@@ -418,13 +418,14 @@ type foundLibrary struct {
 	kind                     libraryKind
 	name, version, file, dir string
 	asked, askedIn           string
+	split                    bool     // its files disagree
 	several                  []string // versions a lock file holds, when which one is used is not known
 	instead                  string   // what the project puts in its place
 	copy                     string   // its installed copy
 }
 
 func (p *Project) library(ctx context.Context, name, about string) (agent.ToolResult, error) {
-	if !fs.ValidPath(name) || name == "." {
+	if !fs.ValidPath(name) || name == "." || strings.Contains(name, `\`) {
 		return agent.ToolResult{Content: name + " is no library's name. Give it as the project's own files write it.", IsError: true}, nil
 	}
 	files, err := p.projectFiles(ctx, "")
@@ -449,7 +450,7 @@ func (p *Project) library(ctx context.Context, name, about string) (agent.ToolRe
 		if i > 2 {
 			var rest []string
 			for _, lib := range found[i:] {
-				rest = append(rest, cmp.Or(lib.version, "asked for as "+lib.asked)+" in "+lib.dir)
+				rest = append(rest, cmp.Or(lib.version, strings.Join(lib.several, " or "), "asked for as "+lib.asked)+" in "+lib.dir)
 			}
 			out = append(out, "Other folders have it too: "+strings.Join(rest[:min(len(rest), 20)], ", ")+".")
 			break
@@ -468,14 +469,18 @@ var (
 	goReplaces = `(?m)^\s*(?:replace\s+)?NAME(?:\s+v\S+)?\s+=>\s+(\S+(?:[ \t]+v\S+)?)`
 	goLanguage = regexp.MustCompile(`(?m)^go (\S+)`)
 	pinned     = regexp.MustCompile(`^(?:==?=?\s*)?v?(\d+(?:\.\d+)+[\w.+\-]*)$`)
-	numbers    = regexp.MustCompile(`^[\^~\s=v]*(\d+)(?:\.(\d+))?`)
+	numbers    = regexp.MustCompile(`^[\^~\s=v]*(\d+)(?:\.(\d+))?(?:\.[\w.+\-]*)?$`)
 )
 
 // fits reports a version a range such as ^7.5.0 or 2 can mean: the same first
-// number, and the second too while the first is 0.
-func fits(asked, version string) bool {
+// number, and the second too while the first is 0. A range said in another way
+// is not judged.
+func fits(asked, version string) (yes, judged bool) {
 	a, v := numbers.FindStringSubmatch(asked), numbers.FindStringSubmatch(version)
-	return a != nil && v != nil && a[1] == v[1] && (a[1] != "0" || a[2] == "" || a[2] == v[2])
+	if a == nil || v == nil {
+		return false, false
+	}
+	return a[1] == v[1] && (a[1] != "0" || a[2] == "" || a[2] == v[2]), true
 }
 
 // findLibrary reads the project's own files for a library: the exact version
@@ -558,6 +563,14 @@ func (p *Project) findLibrary(ctx context.Context, files []string, name string) 
 				}
 				if exact != nil && lib.file == "" {
 					lib.file, lib.several = file, exact
+				} else if exact != nil && !strings.Contains(strings.ToLower(lib.file), "lock") && !slices.Equal(lib.several, exact) {
+					// Files a person writes say different things; a lock file would decide.
+					lib.file, lib.split = lib.file+" and "+file, true
+					for _, version := range exact {
+						if !slices.Contains(lib.several, version) {
+							lib.several = append(lib.several, version)
+						}
+					}
 				}
 				if asked != nil && lib.asked == "" {
 					lib.asked, lib.askedIn = asked[0], file
@@ -576,23 +589,38 @@ func (p *Project) findLibrary(ctx context.Context, files []string, name string) 
 	})
 	for _, at := range order {
 		lib := *by[at]
-		// A workspace keeps one lock file, in a folder above.
+		pin := ""
+		if m := pinned.FindStringSubmatch(lib.asked); m != nil && (lib.kind.pins || strings.HasPrefix(lib.asked, "==")) {
+			pin = m[1]
+		}
+		// can leaves the versions this folder can mean.
+		can := func(versions []string) []string {
+			return slices.DeleteFunc(slices.Clone(versions), func(version string) bool {
+				yes, _ := fits(lib.asked, version)
+				return pin != "" && version != pin || pin == "" && !yes
+			})
+		}
+		// A workspace keeps one lock file, in a folder above. It speaks for this
+		// folder only with a version that fits.
 		for up := at.dir; lib.file == "" && up != "." && up != "/"; {
 			up = path.Dir(up)
-			if above := by[key{at.kind, up}]; above != nil {
-				lib.file, lib.several = above.file, above.several
+			if above := by[key{at.kind, up}]; above != nil && len(can(above.several)) == 1 {
+				lib.file, lib.several = above.file, can(above.several)
 			}
 		}
-		if len(lib.several) > 1 {
-			fit := slices.DeleteFunc(slices.Clone(lib.several), func(version string) bool { return !fits(lib.asked, version) })
-			if len(fit) == 1 {
-				lib.several = fit
-			}
+		if len(lib.several) > 1 && !lib.split && len(can(lib.several)) == 1 {
+			lib.several = can(lib.several)
 		}
-		if m := pinned.FindStringSubmatch(lib.asked); lib.file == "" && m != nil && (lib.kind.pins || strings.HasPrefix(lib.asked, "==")) {
-			lib.several, lib.file, lib.asked = m[1:], lib.askedIn, ""
+		if lib.file == "" && pin != "" {
+			lib.several, lib.file, lib.asked = []string{pin}, lib.askedIn, ""
 		}
-		if len(lib.several) == 1 {
+		// One version that does not fit what is asked: the lock file is behind.
+		odd := false
+		if len(lib.several) == 1 && lib.asked != "" {
+			yes, judged := fits(lib.asked, lib.several[0])
+			odd = judged && !yes
+		}
+		if len(lib.several) == 1 && !odd {
 			lib.version, lib.several = lib.several[0], nil
 		}
 		if folder, version, _ := strings.Cut(lib.instead, " "); lib.instead != "" && strings.TrimSpace(version) != "" {
@@ -689,11 +717,15 @@ func (p *Project) librarySays(ctx context.Context, lib foundLibrary, about strin
 	}
 	if place != "" {
 		place = realPath(place)
-		switch err := p.mayRead(ctx, place); {
+		err := p.mayRead(ctx, place)
+		if p.hides(place) {
+			err = errPrivatePlace
+		}
+		switch {
 		case errors.Is(err, errOwnerDeclined):
 			lib.copy, closed = "", "The owner said no to reading its copy."
 		case errors.Is(err, errPrivatePlace):
-			lib.copy, closed = "", "Its copy stands where keys are kept, so it is not read."
+			lib.copy, closed = "", "Its copy is private, so it is not read."
 		case err != nil:
 			return "", err
 		}
@@ -713,6 +745,8 @@ func (p *Project) librarySays(ctx context.Context, lib foundLibrary, about strin
 		head = strings.TrimSpace(head) + ": the project uses " + lib.instead + " in its place, says " + lib.file
 	case version == "" && len(lib.several) > 0:
 		head = lib.name + ": " + lib.file + " holds " + strings.Join(lib.several, " and ") + ". Which one this code uses is not known."
+	case version == "" && lib.asked == "":
+		head = lib.name + ": its version is not known."
 	case version == "":
 		head = lib.name + ": asked for as " + lib.asked + " in " + lib.askedIn + ". No file read here says which version that is."
 	case installed != "" && !types && version != lib.version:
@@ -825,11 +859,12 @@ func (p *Project) readLibrary(ctx context.Context, place string, parts []string,
 	if other == nil {
 		return "\nIts copy could not be read.", nil
 	}
+	ours := within(realPath(p.Root), place) || within(p.Root, place)
 	collect := func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || ctx.Err() != nil {
 			return fs.SkipDir
 		}
-		if name != "." && (isSecret(name) || other.linksToPrivate(name) || p.hides(filepath.Join(place, name))) {
+		if name != "." && (isSecret(name) || other.linksToPrivate(name) || ours && p.hides(filepath.Join(place, name))) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
