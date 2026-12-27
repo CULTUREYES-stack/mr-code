@@ -120,7 +120,7 @@ func (r *modelRecords) change(role, place, model string, with func(*modelRecord)
 	if err != nil {
 		return
 	}
-	defer lock.Close()
+	defer unlockWorkFile(lock)
 	if lockWorkFile(lock.Fd()) != nil {
 		return
 	}

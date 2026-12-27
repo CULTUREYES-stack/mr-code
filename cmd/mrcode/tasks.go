@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -67,7 +68,7 @@ func (m *model) recordExecution(run provider.Execution) error {
 
 // lockWork takes the project's work lock, so two sessions cannot write the same
 // files at once. The lock is released by closing the file.
-func (m *model) lockWork() (*os.File, error) {
+func (m *model) lockWork() (io.Closer, error) {
 	if err := os.MkdirAll(m.stateDir, 0700); err != nil {
 		return nil, err
 	}
@@ -79,7 +80,15 @@ func (m *model) lockWork() (*os.File, error) {
 		file.Close()
 		return nil, fmt.Errorf("could not take ownership of the job; check other Mr. Code sessions: %w", err)
 	}
-	return file, nil
+	return workLock{file}, nil
+}
+
+// workLock is the project's work lock: closing it lets go of it.
+type workLock struct{ file *os.File }
+
+func (l workLock) Close() error {
+	unlockWorkFile(l.file)
+	return nil
 }
 
 func (m *model) madePath(planID, taskID string) string {

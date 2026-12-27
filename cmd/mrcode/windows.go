@@ -48,7 +48,7 @@ func (m *model) openWindow() {
 		return
 	}
 	if lockWorkFile(lock.Fd()) != nil {
-		lock.Close()
+		unlockWorkFile(lock)
 		return
 	}
 	m.windowLock = lock
@@ -62,7 +62,7 @@ func (m *model) closeWindow() {
 	}
 	base := strings.TrimSuffix(m.windowLock.Name(), ".lock")
 	_ = os.Remove(base + ".json")
-	m.windowLock.Close()
+	unlockWorkFile(m.windowLock)
 	_ = os.Remove(base + ".lock")
 	m.windowLock = nil
 }
@@ -128,11 +128,11 @@ func (m *model) otherWindows() []window {
 		if lock, err := os.OpenFile(base+".lock", os.O_RDWR, 0o600); err == nil {
 			if lockWorkFile(lock.Fd()) == nil {
 				_ = os.Remove(base + ".json")
-				lock.Close()
+				unlockWorkFile(lock)
 				_ = os.Remove(base + ".lock")
 				continue
 			}
-			lock.Close()
+			unlockWorkFile(lock)
 		}
 		var w window
 		if data, err := os.ReadFile(base + ".json"); err == nil && json.Unmarshal(data, &w) == nil {

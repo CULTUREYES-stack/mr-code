@@ -124,7 +124,7 @@ func putOwnSkills() error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer unlockWorkFile(lock)
 	if lockWorkFile(lock.Fd()) != nil {
 		return nil
 	}

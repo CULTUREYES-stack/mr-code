@@ -145,7 +145,7 @@ func (m *model) saveSession(messages []provider.Message, target ...string) error
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer unlockWorkFile(lock)
 	if err := lockWorkFile(lock.Fd()); err != nil {
 		return fmt.Errorf("session is being saved in another terminal: %w", err)
 	}
@@ -493,10 +493,10 @@ func (m *model) deleteSavedSession(id string) error {
 		return err
 	}
 	if err := lockWorkFile(lock.Fd()); err != nil {
-		lock.Close()
+		unlockWorkFile(lock)
 		return errors.New("that conversation is being saved right now; try again when it finishes")
 	}
-	defer lock.Close()
+	defer unlockWorkFile(lock)
 	staging, err := os.MkdirTemp(m.stateDir, ".remove-session-")
 	if err != nil {
 		return err
@@ -534,9 +534,7 @@ func (m *model) deleteSavedSession(id string) error {
 		_ = os.Remove(staging)
 		return errors.New("no removable conversation files were found")
 	}
-	if err := lock.Close(); err != nil {
-		return err
-	}
+	unlockWorkFile(lock)
 	_ = os.Remove(lockPath)
 	return os.RemoveAll(staging)
 }

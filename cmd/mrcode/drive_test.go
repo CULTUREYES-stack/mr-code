@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1202,5 +1203,34 @@ func TestMainStaysFreeWhileTheAdvisorsRead(t *testing.T) {
 	}
 	if got, waits := m.advisorsFirst(ctx, "study", "x", ""); waits {
 		t.Fatalf("read twice: %+v", got)
+	}
+}
+
+// A command that starts while a lock is let go never keeps it: the next save
+// of the same window would be refused, and its turn would stop.
+func TestALockLetGoIsFreeWhileCommandsStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "chat.lock")
+	stop, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = exec.Command("git", "--version").Run()
+			}
+		}
+	}()
+	defer func() { close(stop); <-ended }()
+	for i := range 20000 {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lockWorkFile(file.Fd()); err != nil {
+			t.Fatalf("lock %d was still held: %v", i, err)
+		}
+		unlockWorkFile(file)
 	}
 }
