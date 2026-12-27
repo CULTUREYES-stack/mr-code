@@ -257,6 +257,7 @@ func cloudKeys(ip netip.Addr) bool {
 // NAME in a pattern is the library; a pattern that gives an exact version is
 // under exact, one that gives a range under asked.
 type libraryKind struct {
+	bare         []string // how a file names it with no version
 	files        []string
 	exact, asked []string
 	pins         bool // a bare number asked for is that very version
@@ -366,20 +367,21 @@ var libraryKinds = []libraryKind{
 			return append(upwards(p, dir, "node_modules", name), upwards(p, dir, "node_modules", typed)...)
 		}, page: "https://www.npmjs.com/package/NAME/v/VERSION"},
 	{files: []string{"uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock", "requirements.txt", "requirements-dev.txt", "constraints.txt", "pyproject.toml", "Pipfile", "setup.py", "setup.cfg"},
+		bare:      []string{`(?im)^\s*(NAME)(?:\[[^\]\n]*\])?\s*(?:[;#@][^\n]*)?$`, `(?i)["'](NAME)(?:\[[^\]\n]*\])?["']\s*[,\]]`},
 		exact:     []string{`(?i)name = "NAME"\nversion = "([^"]+)"`, `(?i)"NAME":\s*\{[^{}]*"version":\s*"==([^"]+)"`, `(?im)^\s*["']?NAME(?:\[[^\]]*\])?\s*==\s*([^\s;"',#]+)`},
 		asked:     []string{`(?im)^(?:[^\n#]*?[^\w.\-\n#])?NAME(?:\[[^\]]*\])?\s*((?:[<>~!]=?|=)[^\n;"'#]+)`, `(?im)^\s*NAME\s*=\s*"([^"]+)"`},
 		installed: pythonCopies, page: "https://pypi.org/project/NAME/VERSION/"},
-	{files: []string{"Cargo.lock", "Cargo.toml"}, exact: []string{`name = "NAME"\nversion = "([^"]+)"`}, asked: []string{`(?m)^NAME\s*=\s*(?:\{[^}\n]*version\s*=\s*)?"([^"]+)"`},
+	{files: []string{"Cargo.lock", "Cargo.toml"}, bare: []string{`(?m)^(NAME)(?:\.workspace)?\s*=`}, exact: []string{`name = "NAME"\nversion = "([^"]+)"`}, asked: []string{`(?m)^NAME\s*=\s*(?:\{[^}\n]*version\s*=\s*)?"([^"]+)"`},
 		installed: func(p *Project, dir, name, version string) []string {
 			return append(upwards(p, dir, "vendor", name), globbed(placeOf("CARGO_HOME", ".cargo"), "registry/src/*/"+name+"-"+version)...)
 		}, page: "https://docs.rs/NAME/VERSION"},
-	{pins: true, files: []string{"Gemfile.lock", "Gemfile"}, exact: []string{`(?m)^    NAME \(([^)]+)\)$`}, asked: []string{`(?m)^\s*gem ["']NAME["'],\s*["']([^"']+)["']`},
+	{pins: true, files: []string{"Gemfile.lock", "Gemfile"}, bare: []string{`(?m)^\s*gem ["'](NAME)["']`}, exact: []string{`(?m)^    NAME \(([^)]+)\)$`}, asked: []string{`(?m)^\s*gem ["']NAME["'],\s*["']([^"']+)["']`},
 		installed: func(p *Project, dir, name, version string) []string {
 			return append(globbed(filepath.Join(p.Root, dir), "vendor/bundle/ruby/*/gems/"+name+"-"+version), globbed(placeOf("GEM_HOME", ".gem"), "gems/"+name+"-"+version, "ruby/*/gems/"+name+"-"+version)...)
 		}, page: "https://rubygems.org/gems/NAME/versions/VERSION"},
 	{pins: true, files: []string{"composer.lock", "composer.json"}, exact: []string{`"name":\s*"NAME",\s*"version":\s*"([^"]+)"`}, asked: []string{`"NAME":\s*"([^"]+)"`},
 		installed: func(p *Project, dir, name, _ string) []string { return upwards(p, dir, "vendor", name) }, page: "https://packagist.org/packages/NAME#VERSION"},
-	{pins: true, files: []string{"pubspec.lock", "pubspec.yaml"}, exact: []string{`(?m)^  NAME:\n(?:    [^\n]*\n)*?    version: "([^"]+)"`}, asked: []string{`(?m)^  NAME:\s*([\^<>\d][^\n]*)`},
+	{pins: true, files: []string{"pubspec.lock", "pubspec.yaml"}, bare: []string{`(?m)^  (NAME):`}, exact: []string{`(?m)^  NAME:\n(?:    [^\n]*\n)*?    version: "([^"]+)"`}, asked: []string{`(?m)^  NAME:\s*([\^<>\d][^\n]*)`},
 		installed: func(_ *Project, _, name, version string) []string {
 			return []string{under(placeOf("PUB_CACHE", ".pub-cache"), "hosted", "pub.dev", name+"-"+version)}
 		}, page: "https://pub.dev/packages/NAME/versions/VERSION"},
@@ -389,11 +391,11 @@ var libraryKinds = []libraryKind{
 		installed: func(p *Project, dir, name, _ string) []string {
 			return upwards(p, dir, ".build", "checkouts", name)
 		}},
-	{files: []string{"*.csproj", "*.fsproj", "Directory.Packages.props"}, exact: []string{`(?i)Include="NAME"\s+Version="([^"]+)"`},
+	{files: []string{"*.csproj", "*.fsproj", "Directory.Packages.props"}, bare: []string{`(?i)<PackageReference\s[^>]*Include="(NAME)"`}, exact: []string{`(?i)Include="NAME"\s+Version="([^"]+)"`},
 		installed: func(_ *Project, _, name, version string) []string {
 			return []string{under(placeOf("NUGET_PACKAGES", ".nuget", "packages"), strings.ToLower(name), strings.ToLower(version))}
 		}, page: "https://www.nuget.org/packages/NAME/VERSION"},
-	{files: []string{"build.gradle", "build.gradle.kts", "pom.xml", "gradle.lockfile"}, exact: []string{`(?m)["']?(?:^|["'])(?:[\w.\-]+:)?NAME:([0-9][\w.\-]*)`, `<artifactId>NAME</artifactId>\s*<version>([^<$]+)</version>`}, page: "https://central.sonatype.com/search?q=NAME"},
+	{files: []string{"build.gradle", "build.gradle.kts", "pom.xml", "gradle.lockfile"}, bare: []string{`["'][\w.\-]+:(NAME)["']`, `<artifactId>(NAME)</artifactId>`}, exact: []string{`(?m)["']?(?:^|["'])(?:[\w.\-]+:)?NAME:([0-9][\w.\-]*)`, `<artifactId>NAME</artifactId>\s*<version>([^<$]+)</version>`}, page: "https://central.sonatype.com/search?q=NAME"},
 }
 
 // libraryTool answers how a library behaves in the version this project has.
@@ -419,6 +421,7 @@ type foundLibrary struct {
 	kind                     libraryKind
 	name, version, file, dir string
 	asked, askedIn           string
+	bare                     string   // the file that names it, when none says a version
 	split                    bool     // its files disagree
 	several                  []string // versions a lock file holds, when which one is used is not known
 	instead                  string   // what the project puts in its place
@@ -451,7 +454,7 @@ func (p *Project) library(ctx context.Context, name, about string) (agent.ToolRe
 		if i > 2 {
 			var rest []string
 			for _, lib := range found[i:] {
-				rest = append(rest, cmp.Or(lib.version, strings.Join(lib.several, " or "), "asked for as "+lib.asked)+" in "+lib.dir)
+				rest = append(rest, cmp.Or(lib.version, strings.Join(lib.several, " or "), strings.TrimSuffix("asked for as "+lib.asked, "asked for as "), "no version said")+" in "+lib.dir)
 			}
 			out = append(out, "Other folders have it too: "+strings.Join(rest[:min(len(rest), 20)], ", ")+".")
 			break
@@ -473,12 +476,15 @@ var (
 	numbers    = regexp.MustCompile(`^[\^~\s=v]*(\d+)(?:\.(\d+))?(?:\.(\d*)[\w.+\-*]*)?$`)
 )
 
-// fits reports a version a range such as ^7.5.0 or 2 can mean: the same first
-// number, and the second too while the first is 0 or after ~7.5.0; ^ and ~ mean
-// nothing older. A range said in another way is not judged.
+// fits reports a version a range such as ^7.5.0, 2 or >=3.0,<4 can mean: the
+// same first number, and the second too while the first is 0 or after ~7.5.0;
+// ^ and ~ mean nothing older. A range said in another way is not judged.
 func fits(asked, version string) (yes, judged bool) {
 	a, v := numbers.FindStringSubmatch(asked), numbers.FindStringSubmatch(version)
-	if a == nil || v == nil {
+	if a == nil {
+		return between(asked, version)
+	}
+	if v == nil {
 		return false, false
 	}
 	near := strings.HasPrefix(asked, "~") && a[3] != ""
@@ -491,6 +497,62 @@ func fits(asked, version string) (yes, judged bool) {
 			if has, _ := strconv.Atoi(v[i]); has != least {
 				return has > least, true
 			}
+		}
+	}
+	return true, true
+}
+
+var (
+	bounds    = regexp.MustCompile(`^(?:\s*,?\s*(?:[<>!]=?|==|~=|~>)\s*v?\d+(?:\.\d+)*)+\s*$`)
+	bound     = regexp.MustCompile(`([<>!=~]+)\s*v?([\d.]+)`)
+	digitsDot = regexp.MustCompile(`^v?(\d+(?:\.\d+)*)`)
+)
+
+// between reports a version every bound of a range allows.
+func between(asked, version string) (yes, judged bool) {
+	has := digitsDot.FindStringSubmatch(version)
+	if has == nil || !bounds.MatchString(asked) {
+		return false, false
+	}
+	order := func(a, b []string) int {
+		for i := range max(len(a), len(b)) {
+			var x, y int
+			if i < len(a) {
+				x, _ = strconv.Atoi(a[i])
+			}
+			if i < len(b) {
+				y, _ = strconv.Atoi(b[i])
+			}
+			if x != y {
+				return cmp.Compare(x, y)
+			}
+		}
+		return 0
+	}
+	own := strings.Split(has[1], ".")
+	for _, m := range bound.FindAllStringSubmatch(asked, -1) {
+		than := strings.Split(m[2], ".")
+		at, ok := order(own, than), false
+		switch m[1] {
+		case ">=":
+			ok = at >= 0
+		case "<=":
+			ok = at <= 0
+		case ">":
+			ok = at > 0
+		case "<":
+			ok = at < 0
+		case "!=":
+			ok = at != 0
+		case "==":
+			ok = at == 0
+		case "~=", "~>":
+			ok = at >= 0 && order(own[:min(len(own), len(than)-1)], than[:len(than)-1]) == 0
+		default:
+			return false, false
+		}
+		if !ok {
+			return false, true
 		}
 	}
 	return true, true
@@ -564,7 +626,8 @@ func (p *Project) findLibrary(ctx context.Context, files []string, name string) 
 					exact = all(text, kind.exact...)
 				}
 				asked := all(text, kind.asked...)
-				if exact == nil && asked == nil {
+				bare := exact == nil && asked == nil
+				if bare && all(text, kind.bare...) == nil {
 					continue
 				}
 				at := key{i, path.Dir(file)}
@@ -585,6 +648,9 @@ func (p *Project) findLibrary(ctx context.Context, files []string, name string) 
 						}
 					}
 				}
+				if bare && lib.bare == "" {
+					lib.bare = file
+				}
 				if asked != nil && lib.asked == "" {
 					lib.asked, lib.askedIn = asked[0], file
 				}
@@ -602,6 +668,13 @@ func (p *Project) findLibrary(ctx context.Context, files []string, name string) 
 	})
 	for _, at := range order {
 		lib := *by[at]
+		// A part of a workspace leaves the version to a folder above.
+		for up := at.dir; lib.bare != "" && lib.asked == "" && lib.file == "" && up != "." && up != "/"; {
+			up = path.Dir(up)
+			if above := by[key{at.kind, up}]; above != nil {
+				lib.asked, lib.askedIn = above.asked, above.askedIn
+			}
+		}
 		pin := ""
 		if m := pinned.FindStringSubmatch(lib.asked); m != nil && (lib.kind.pins || strings.HasPrefix(lib.asked, "==")) {
 			pin = m[1]
@@ -765,6 +838,8 @@ func (p *Project) librarySays(ctx context.Context, lib foundLibrary, about strin
 		}
 		more := strings.Count(lib.file, " and ") - 1
 		head = lib.name + ": " + strings.Replace(lib.file, " and ", ", ", max(0, more)) + says + strings.Join(lib.several, " and ") + which
+	case version == "" && lib.asked == "" && lib.bare != "":
+		head = lib.name + ": " + lib.bare + " names it and says no version."
 	case version == "" && lib.asked == "":
 		head = lib.name + ": its version is not known."
 	case version == "":

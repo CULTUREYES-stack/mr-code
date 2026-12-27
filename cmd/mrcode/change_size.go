@@ -293,10 +293,18 @@ func (m *model) usersOf(ctx context.Context, task spec.Task) string {
 	if err != nil {
 		return "\nWho else uses these files could not be read: look before you change what others may call.\n"
 	}
-	if reach := reachText(found); reach != "" {
-		return reach + "\nEach of them must keep getting what it gets today, unless the task says otherwise.\n"
+	reach, gaps := reachText(found), found.Gaps
+	if len(found.Unread) > 0 {
+		gaps = append(gaps, "Too large to read for who uses this: "+someOf(found.Unread)+".")
 	}
-	return ""
+	keep := ""
+	if reach != "" {
+		keep = "\nEach of them must keep getting what it gets today, unless the task says otherwise.\n"
+	}
+	if len(gaps) > 0 {
+		reach += "\n" + strings.Join(gaps, "\n")
+	}
+	return reach + keep
 }
 
 // namesUser reports whether a text names a file that uses what changes.

@@ -14,6 +14,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 // With a Coder set, Main has no way to edit a file itself.
@@ -237,5 +238,20 @@ func TestClosingReadsTheDataAgain(t *testing.T) {
 	putFile(t, root, "rows/one.csv", "1,2\n")
 	if err, open := finish(); err != nil || open {
 		t.Fatalf("with the data as approved it must close: open %t, %v", open, err)
+	}
+}
+
+// What could not be read is said to the one who builds, also when no user was
+// found.
+func TestTheCoderIsToldWhatWasNotRead(t *testing.T) {
+	was := tools.Limits.FileKB
+	t.Cleanup(func() { tools.Limits.FileKB = was })
+	tools.Limits.FileKB = 1
+	m, root := workerModel(t, "")
+	putFile(t, root, "alone.csv", "1\n")
+	putFile(t, root, "big.py", strings.Repeat("x = 1\n", 400))
+	got := m.usersOf(t.Context(), spec.Task{Touches: []string{"alone.csv"}})
+	if !strings.Contains(got, "Too large to read for who uses this: big.py.") || strings.Contains(got, "Each of them") {
+		t.Fatalf("told: %q", got)
 	}
 }

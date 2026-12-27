@@ -350,8 +350,6 @@ type langCase struct {
 
 // In each language a real user is found, and a local name makes none.
 func TestLocalNamesInEachLanguage(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
 	cases := map[string]langCase{
 		"c": {"c_a/decl.c", map[string]string{
 			"c_b/real.c":   "int show(struct Ledger *given) {\n    struct Ledger other = *given;\n    int n = tallyUp();\n    return n + other.n;\n}\n",
@@ -512,14 +510,19 @@ func TestLocalNamesInEachLanguage(t *testing.T) {
 	} {
 		cases[more.lang].real[more.file] = more.text
 	}
-	files := map[string]string{}
-	for _, c := range cases {
-		files[c.decl] = c.declText
+	findsOnlyRealUsers(t, cases)
+}
+
+// findsOnlyRealUsers asks for the users of each case's own file.
+func findsOnlyRealUsers(t *testing.T, cases map[string]langCase) {
+	t.Helper()
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	for lang, c := range cases {
+		files := map[string]string{c.decl: c.declText}
 		maps.Copy(files, c.real)
 		maps.Copy(files, c.fake)
-	}
-	p := standInProject(t, "", files)
-	for lang, c := range cases {
+		p := standInProject(t, "", files)
 		got, err := p.UsedBy(context.Background(), []string{c.decl}, func(string) bool { return false })
 		if err != nil {
 			t.Fatal(err)
@@ -569,5 +572,204 @@ func TestAFileReadTooSlowlyIsReadAgain(t *testing.T) {
 	readAgain = 0
 	if read().Cut {
 		t.Fatal("it was never tried again")
+	}
+}
+
+// The same, for the ways a real user names a thing and a local one hides it.
+func TestRealUsersInEachLanguage(t *testing.T) {
+	findsOnlyRealUsers(t, map[string]langCase{
+		"c3": {decl: "c_a/limits.c", declText: "#define TALLY_LEN 16\nenum { tallyMax = 8 };\nint tallyTable[4];\nstatic const int tallyStep = 2;\nint tallyUp(void) { return 1; }\n", real: map[string]string{
+			"c_b/macro.c":  "int f(void) {\n    char buf[TALLY_LEN];\n    return sizeof buf;\n}\n",
+			"c_b/idx.c":    "int g(int *a) {\n    return a[tallyMax];\n}\n",
+			"c_b/ext.c":    "extern int tallyTable[];\nint h(void) { return tallyTable[0]; }\n",
+			"c_b/init.c":   "int k(void) {\n    int n = tallyStep, m[2] = { tallyMax, tallyStep };\n    return n + m[0];\n}\n",
+			"c_b/sw.c":     "int s(int x) {\n    switch (x) {\n    case tallyMax: return 1;\n    }\n    return 0;\n}\n",
+			"c_b/cb.c":     "void run(int (*cb)(void));\nvoid go(void) { run(tallyUp); }\n",
+			"c_b/static.c": "int z(void) {\n    static int cache[tallyMax];\n    return cache[0];\n}\n",
+		}, fake: map[string]string{
+			"c_b/fakeenum.c": "enum Other { tallyOther = 1 };\nint q(void) { int tallyStep = 1; return tallyStep; }\n",
+		}},
+		"py3": {decl: "py/decl.py", declText: "def tally_up():\n    return 1\n\nclass Ledger:\n    pass\n\ntally_max = 8\n", real: map[string]string{
+			"py/cls.py":     "class Use:\n    book = Ledger()\n    def go(self):\n        self.tally_up = tally_up\n        return tally_max\n",
+			"py/before.py":  "def before(flag):\n    n = tally_up()\n    if flag:\n        Ledger = None\n    return n\n",
+			"py/inner.py":   "def outer():\n    def inner():\n        tally_max = 1\n        return tally_max\n    return tally_up()\n",
+			"py/glob2.py":   "def setit():\n    global tally_max\n    tally_max = 9\n",
+			"py/modlvl.py":  "tally_max = tally_max + 1\nfor Ledger in []:\n    pass\nx = tally_up\n",
+			"py/comp.py":    "def comp(xs):\n    return [tally_up() for x in xs if x < tally_max]\n",
+			"py/exc.py":     "def exc():\n    try:\n        pass\n    except Ledger as e:\n        raise\n",
+			"py/kwarg.py":   "def kwarg(f):\n    return f(key=tally_up, other=Ledger)\n",
+			"py/loopret.py": "def lr(xs):\n    for x in xs:\n        return tally_max\n",
+		}, fake: map[string]string{
+			"py/fakeaug.py": "def aug():\n    tally_max = 0\n    tally_max += 1\n    return tally_max\n",
+			"py/faketup.py": "def tup(p):\n    tally_up, Ledger = p\n    return tally_up, Ledger\n",
+		}},
+		"js3": {decl: "js/decl.js", declText: "function tallyUp() { return 1 }\nclass Ledger {}\nconst tallyMax = 8\n", real: map[string]string{
+			"js/arrowbody.js": "const f = x => tallyUp\nconst g = () => tallyMax\n",
+			"js/key.js":       "const o = { key: tallyUp, [tallyMax]: 1 }\n",
+			"js/catchuse.js":  "function c() {\n  try { tallyUp() } catch (e) { return new Ledger() }\n}\n",
+			"js/forbody.js":   "function fb(xs) {\n  for (const x of xs) return tallyMax\n  for (let i = tallyMax; i > 0; i--) {}\n}\n",
+			"js/tern.js":      "function tn(a) {\n  return a ? tallyUp : tallyMax\n}\n",
+			"js/label.js":     "function lb(a) {\n  switch (a) { case tallyMax: return 1 }\n}\n",
+			"js/cb.js":        "[1].map(tallyUp)\nsetTimeout(tallyUp, tallyMax)\n",
+			"js/deflt.js":     "function d({ a = tallyMax, b = tallyUp } = {}) { return a }\n",
+		}, fake: map[string]string{
+			"js/fakekey.js": "const o = { tallyUp: 1, tallyMax: 2, Ledger: 3 }\n",
+			"js/fakearr.js": "const f = tallyUp => tallyUp + 1\nconst g = (Ledger, tallyMax) => Ledger + tallyMax\n",
+		}},
+		"rb3": {decl: "rb_a/decl.rb", declText: "def tally_up\n  1\nend\n\nclass Ledger\nend\n", real: map[string]string{
+			"rb_b/before.rb": "def before\n  n = tally_up\n  n\nend\n",
+			"rb_b/top.rb":    "x = tally_up\nputs x\nbook = Ledger.new\n",
+			"rb_b/blk.rb":    "[1].each do |x|\n  puts tally_up + x\nend\n",
+			"rb_b/cond.rb":   "def cond(a)\n  tally_up if a == Ledger\nend\n",
+		}, fake: map[string]string{
+			"rb_b/fakeopt.rb": "def opt(tally_up = 3)\n  tally_up\nend\n",
+		}},
+		"rs3": {decl: "rs/decl.rs", declText: "pub fn tally_up() -> i32 { 1 }\npub struct Ledger { pub n: i32 }\npub const tally_max: i32 = 8;\npub enum Kind { Open }\n", real: map[string]string{
+			"rs/guard.rs":  "fn g(x: i32) -> i32 {\n    match x {\n        n if n == tally_up() => n,\n        _ => tally_max,\n    }\n}\n",
+			"rs/iflet.rs":  "fn il(x: Option<i32>) -> i32 {\n    if let Some(n) = x { n + tally_up() } else { tally_max }\n}\n",
+			"rs/clos.rs":   "fn cl() -> i32 {\n    let f = |a: i32| a + tally_up();\n    f(tally_max)\n}\n",
+			"rs/strct.rs":  "fn st() -> Ledger {\n    let n = 1;\n    Ledger { n }\n}\n",
+			"rs/whilel.rs": "fn wl(mut it: std::vec::IntoIter<i32>) -> i32 {\n    while let Some(v) = it.next() { return v + tally_up(); }\n    0\n}\n",
+		}, fake: map[string]string{
+			"rs/fakearm.rs": "fn fa(x: (i32, i32)) -> i32 {\n    match x {\n        (tally_up, 0) => tally_up,\n        _ => 0,\n    }\n}\n",
+		}},
+		"go3": {decl: "gp/decl.go", declText: "package calc\nconst tallyMax = 8\nvar tallyRunning = true\nfunc tallyUp() int { return 1 }\ntype Ledger struct{ N int }\n", real: map[string]string{
+			"gp/forcond.go": "package calc\nfunc fc() int {\n\tn := 0\n\tfor tallyRunning {\n\t\tn++\n\t}\n\tfor i := tallyMax; i > 0; i-- {\n\t}\n\treturn n\n}\n",
+			"gp/rangefn.go": "package calc\nfunc rf(xs []int) int {\n\tfor range xs {\n\t\treturn tallyMax\n\t}\n\tfor i := range tallyMax {\n\t\t_ = i\n\t}\n\treturn 0\n}\n",
+			"gp/varval.go":  "package calc\nvar keep = tallyUp\nvar size int = tallyMax\nvar book Ledger\n",
+			"gp/sel.go":     "package calc\nfunc sel(ch chan int) int {\n\tselect {\n\tcase v := <-ch:\n\t\treturn v + tallyMax\n\t}\n}\n",
+			"gp/lit.go":     "package calc\nvar table = map[string]func() int{\"a\": tallyUp}\nvar arr = []int{tallyMax}\n",
+			"gp/lbl.go":     "package calc\nfunc lbl(x int) int {\n\tswitch x {\n\tcase tallyMax:\n\t\treturn 1\n\t}\n\treturn 0\n}\n",
+		}, fake: map[string]string{
+			"gp/fakeparm.go": "package calc\nfunc fp(tallyMax, tallyRunning int) (Ledger string) {\n\tLedger = \"x\"\n\treturn\n}\n",
+		}},
+		"kt3": {decl: "kt_a/decl.kt", declText: "class Ledger\nfun tallyUp(): Int = 1\nconst val tallyMax = 8\n", real: map[string]string{
+			"kt_b/prop.kt":  "class Use(val book: Ledger) {\n    var other: Ledger? = null\n}\n",
+			"kt_b/dflt.kt":  "fun dflt(n: Int = tallyMax): Int {\n    return n\n}\n",
+			"kt_b/lam.kt":   "fun lam(): Int {\n    val f = { x: Int -> x + tallyUp() }\n    return f(1)\n}\n",
+			"kt_b/catch.kt": "fun ct(): Int {\n    try { return tallyUp() } catch (e: Exception) { return tallyMax }\n}\n",
+			"kt_b/whenb.kt": "fun wb(x: Int): Int = when (x) {\n    tallyMax -> 1\n    else -> 0\n}\n",
+		}, fake: map[string]string{
+			"kt_b/fake.kt":    "fun fk(xs: List<Int>): Int {\n    var n = 0\n    for (tallyUp in xs) { n += tallyUp }\n    return n\n}\n",
+			"kt_b/fakelam.kt": "fun fl(xs: List<Int>): List<Int> {\n    return xs.map { tallyUp -> tallyUp + 1 }\n}\n",
+		}},
+		"sw3": {decl: "sw_a/decl.swift", declText: "struct Ledger {}\nfunc tallyUp() -> Int { return 1 }\nlet tallyMax = 8\n", real: map[string]string{
+			"sw_b/prop.swift":  "class Use {\n    var book: Ledger?\n    let n = tallyMax\n}\n",
+			"sw_b/dflt.swift":  "func dflt(n: Int = tallyMax) -> Int {\n    return n\n}\n",
+			"sw_b/guard.swift": "func g(x: Any) -> Int {\n    guard let book = x as? Ledger else { return 0 }\n    return 1\n}\n",
+			"sw_b/clo.swift":   "func cl(xs: [Int]) -> [Int] {\n    return xs.map { $0 + tallyUp() }\n}\n",
+		}, fake: map[string]string{
+			"sw_b/fake.swift":    "func fk(xs: [Int]) -> Int {\n    var n = 0\n    for tallyUp in xs { n += tallyUp }\n    return n\n}\n",
+			"sw_b/fakeclo.swift": "func fc(xs: [Int]) -> [Int] {\n    return xs.map { tallyUp in tallyUp + 1 }\n}\n",
+		}},
+		"php3": {decl: "php_a/decl.php", declText: "<?php\nfunction tallyUp() { return 1; }\nclass Ledger {}\nconst TALLY_MAX = 8;\n", real: map[string]string{
+			"php_b/typed.php": "<?php\nclass UseIt {\n    private Ledger $book;\n    public function go(?Ledger $given = null): Ledger { return $given; }\n}\n",
+			"php_b/dflt.php":  "<?php\nfunction dflt($n = TALLY_MAX) { return $n; }\n",
+			"php_b/cb.php":    "<?php\n$r = array_map('tallyUp', [1]);\n$f = tallyUp(...);\n",
+			"php_b/catch.php": "<?php\ntry { tallyUp(); } catch (Ledger $e) { }\n",
+			"php_b/stat.php":  "<?php\n$x = Ledger::class;\n$y = new Ledger;\n",
+		}, fake: map[string]string{
+			"php_b/fakevar.php": "<?php\n$tallyUp = 3;\n$Ledger = [$tallyUp];\necho $Ledger[0];\n",
+		}},
+		"dart3": {decl: "dart/decl.dart", declText: "class Ledger {\n  const Ledger();\n}\nint tallyUp() => 1;\n", real: map[string]string{
+			"dart/on.dart":   "void go() {\n  try {\n    tallyUp();\n  } on Ledger catch (e) {\n    print(e);\n  }\n}\n",
+			"dart/list.dart": "void ls() {\n  final all = <Ledger>[];\n  for (final one in all) { print(one); }\n}\n",
+		}, fake: map[string]string{
+			"dart/fakefor.dart": "void ff(List<int> xs) {\n  for (final tallyUp in xs) { print(tallyUp); }\n}\n",
+		}},
+		"sh3": {decl: "sh_a/decl.sh", declText: "tally_up() { echo 1; }\nTALLY_MAX=8\n", real: map[string]string{
+			"sh_b/sub.sh":  "n=$(tally_up)\necho \"$n\"\n",
+			"sh_b/cond.sh": "if tally_up; then echo ok; fi\n",
+			"sh_b/pipe.sh": "tally_up | cat\n",
+		}, fake: map[string]string{
+			"sh_b/fakevar.sh": "tally_up=3\necho \"$tally_up\"\n",
+		}},
+		"ex3": {decl: "ex/decl.exs", declText: "def tally_up(x), do: x\n", real: map[string]string{
+			"ex/pipe.exs":  "x = 2 |> tally_up()\nIO.puts(x)\n",
+			"ex/after.exs": "y = 3\nIO.puts(tally_up(y))\n",
+		}},
+		"ml3": {decl: "ml/decl.ml", declText: "let tally_up x = x + 1\n", real: map[string]string{
+			"ml/letin.ml": "let run () =\n  let n = tally_up 2 in\n  n\n",
+			"ml/top.ml":   "let again = tally_up 3\n",
+		}},
+		"sc3": {decl: "sc_a/decl.scala", declText: "class Ledger\nobject Tally { def up(): Int = 1 }\n", real: map[string]string{
+			"sc_b/valt.scala": "object Use {\n  val book: Ledger = null\n  var other = new Ledger()\n}\n",
+			"sc_b/gen.scala":  "object Gen {\n  def all(xs: List[Ledger]): Int = xs.size\n}\n",
+			"sc_b/mat.scala":  "object Mat {\n  def m(x: Any): Int = x match {\n    case l: Ledger => 1\n    case _ => 0\n  }\n}\n",
+		}, fake: map[string]string{
+			"sc_b/fakefor.scala": "object FakeFor {\n  def f(xs: List[Int]): Int = {\n    var n = 0\n    for (Ledger <- xs) n += Ledger\n    n\n  }\n}\n",
+		}},
+		"zig3": {decl: "zig_a/decl.zig", declText: "pub fn tallyUp() i32 { return 1; }\npub const tallyMax: i32 = 8;\n", real: map[string]string{
+			"zig_b/c.zig": "fn show() i32 {\n    const n: i32 = tallyMax;\n    var buf: [tallyMax]u8 = undefined;\n    _ = buf;\n    return n + tallyUp();\n}\n",
+		}},
+		"lua3": {decl: "lua_a/decl.lua", declText: "function tallyUp() return 1 end\n", real: map[string]string{
+			"lua_b/assign.lua": "local n = tallyUp()\nlocal f = tallyUp\nreturn n\n",
+			"lua_b/tbl.lua":    "local t = { cb = tallyUp }\nreturn t\n",
+		}, fake: map[string]string{
+			"lua_b/fakefor.lua": "for tallyUp = 1, 3 do print(tallyUp) end\nfor _, tallyUp in ipairs({}) do print(tallyUp) end\n",
+		}},
+		"c array": {decl: "ca/limits.c", declText: "enum { tallyMax = 8 };\n", real: map[string]string{
+			"cb/local.c": "int f(void) {\n    char buf[tallyMax];\n    return sizeof buf;\n}\n",
+			"cb/macro.c": "#define TWICE (tallyMax * 2)\n",
+		}},
+		"objc": {decl: "oa/decl.m", declText: "#import <Foundation/Foundation.h>\nint tallyUp(void) { return 1; }\n@interface Ledger : NSObject\n@end\n", real: map[string]string{
+			"ob/real.m":  "int show(void) {\n    int n = tallyUp();\n    return n;\n}\n",
+			"ob/type.mm": "void show(void) {\n    Ledger *book = [Ledger new];\n}\n",
+		}, fake: map[string]string{
+			"ob/fake.m": "int more(void) {\n    int tallyUp = 3;\n    return tallyUp;\n}\n",
+		}},
+		"perl": {decl: "pa/decl.pl", declText: "sub tally_up { return 1; }\n", real: map[string]string{
+			"pb/mod.pm":  "package Mod;\nsub other { return tally_up(); }\n1;\n",
+			"pb/real.pl": "sub show { return tally_up(); }\n",
+		}, fake: map[string]string{
+			"pb/fake.pl": "sub render { my $tally_up = 3; return $tally_up; }\n",
+		}},
+		"java file": {decl: "ja/Ledger.java", declText: "class Ledger { }\n", real: map[string]string{
+			"jb/Arr.java": "class Arr {\n    Ledger[] all = new Ledger[2];\n}\n",
+		}, fake: map[string]string{
+			"jb/FakeLam.java": "class FakeLam {\n    void go(java.util.List<String> xs) {\n        xs.forEach(Ledger -> System.out.println(Ledger));\n    }\n}\n",
+			"jb/FakeFor.java": "class FakeFor {\n    void go(int[] xs) {\n        for (int Ledger : xs) { System.out.println(Ledger); }\n    }\n}\n",
+		}},
+		"cs file": {decl: "csa/Ledger.cs", declText: "class Ledger {\n    public static Ledger Open() { return null; }\n}\n", real: map[string]string{
+			"csb/Prop.cs": "class Prop {\n    public Ledger Book { get; set; }\n}\n",
+		}, fake: map[string]string{
+			"csb/FakeEach.cs": "class FakeEach {\n    void Go(int[] xs) {\n        foreach (var Ledger in xs) { System.Console.WriteLine(Ledger); }\n    }\n}\n",
+		}},
+		"ts more": {decl: "tsa/decl.ts", declText: "export function tallyUp(): number { return 1 }\nexport const tallyMax = 8\n", real: map[string]string{
+			"tsa/opt.ts": "function opt({ a = tallyMax }, n = tallyUp) { return a + n }\n",
+		}, fake: map[string]string{
+			"tsa/fakedes.ts": "function fd(o: any) {\n  const { tallyUp, x: tallyMax } = o\n  return [tallyUp, tallyMax]\n}\n",
+		}},
+	})
+}
+
+// What stands between const and the name is not what a file declares.
+func TestTheWordAfterConstIsNotAlwaysTheName(t *testing.T) {
+	for _, tc := range []struct{ file, text, want string }{
+		{"a.kt", "const val LIMIT = 8\n", "LIMIT"},
+		{"a.dart", "const double rate = 1.5;\nconst size = 3;\n", "rate size"},
+		{"a.ts", "export const enum Kind { Open }\nexport const total: number = 3\n", "Kind total"},
+		{"a.rs", "pub const fn total() -> i32 { 1 }\npub const LIMIT: i32 = 8;\n", "total LIMIT"},
+		{"a.go", "const limit int = 8\nvar total int\n", "limit total"},
+		{"a.py", "LIMIT = 8\nrate: float = 1.5\n    inner = 3\nif rate == 2:\n", "LIMIT rate"},
+		{"a.c", "const int limit = 8;\n", ""},
+	} {
+		var got []string
+		for _, at := range declaredNames(tc.file, tc.text) {
+			got = append(got, tc.text[at[0]:at[1]])
+		}
+		if strings.Join(got, " ") != tc.want {
+			t.Errorf("%s: %q, want %q", tc.file, got, tc.want)
+		}
+	}
+	o := readOutline(context.Background(), "a.cs", []byte("class Account {\n    public static Account Load() { return null; }\n}\n"))
+	places := 0
+	for _, d := range o.Declares {
+		if d.Name == "Account" {
+			places++
+		}
+	}
+	if places != 1 {
+		t.Errorf("one class, declared in %d places: %v", places, o.Declares)
 	}
 }

@@ -474,9 +474,41 @@ func TestARangeFitsAsItIsMeant(t *testing.T) {
 	for _, tc := range []struct {
 		asked, version string
 		yes            bool
-	}{{"~4.17.0", "4.17.21", true}, {"~4.17.0", "4.18.0", false}, {"^7.5.0", "7.6.1", true}, {"^7.5.0", "7.4.9", false}, {"^0.2.1", "0.3.0", false}, {"2", "2.9.1", true}, {"~1.2", "1.9.0", true}, {"1.x", "1.4.2", true}} {
+	}{{"~4.17.0", "4.17.21", true}, {"~4.17.0", "4.18.0", false}, {"^7.5.0", "7.6.1", true}, {"^7.5.0", "7.4.9", false}, {"^0.2.1", "0.3.0", false}, {"2", "2.9.1", true}, {">=16.8.0", "15.0.0", false}, {">=3.0,<4", "2.9", false}, {">=3.0,<4", "3.7", true}, {">= 1.0 < 2", "2.0.0", false}, {"~=3.6", "3.7", true}, {"~=3.6.1", "3.7", false}, {"~> 7.1", "7.2.0", true}, {"!=2.0", "2.0.0", false}, {"~1.2", "1.9.0", true}, {"1.x", "1.4.2", true}} {
 		if yes, judged := fits(tc.asked, tc.version); yes != tc.yes || !judged {
 			t.Errorf("%s, %s: %v %v", tc.asked, tc.version, yes, judged)
+		}
+	}
+}
+
+// A library a project names with no version is still named, and its installed
+// copy is read.
+func TestALibraryWithNoVersionIsStillNamed(t *testing.T) {
+	t.Setenv("VIRTUAL_ENV", "")
+	t.Setenv("CARGO_HOME", t.TempDir())
+	t.Setenv("GEM_HOME", t.TempDir())
+	p := standInProject(t, "", map[string]string{
+		"requirements.txt": "# web\nflask\nrequests[socks]  # net\nyarl\n",
+		".venv/lib/python3.12/site-packages/yarl-1.9.4.dist-info/METADATA": "Name: yarl\n\nYarl reads addresses.\n",
+		"Gemfile":         "gem 'rails'\n",
+		"Cargo.toml":      "[workspace.dependencies]\nserde = \"1.0\"\n",
+		"part/Cargo.toml": "[dependencies]\nserde = { workspace = true }\nrand.workspace = true\n",
+		"b/package.json":  `{"dependencies":{"react":">=16.8.0"}}`,
+		"b/yarn.lock":     "react@>=16.8.0:\n  version \"15.0.0\"\n",
+	})
+	for name, says := range map[string]string{
+		"flask":    "flask: requirements.txt names it and says no version.\nNo installed copy was found here.",
+		"requests": "requests: requirements.txt names it and says no version.",
+		"yarl":     "yarl 1.9.4, installed",
+		"rails":    "rails: Gemfile names it and says no version.",
+		"serde":    "asked for as 1.0 in Cargo.toml",
+		"rand":     "rand: part/Cargo.toml names it and says no version.",
+		"django":   "django is not named in",
+		"react":    "react: b/yarn.lock holds 15.0.0, which does not fit.",
+	} {
+		got, err := p.library(context.Background(), name, "")
+		if err != nil || !strings.Contains(got.Content, says) {
+			t.Errorf("%s: %v\n%s\nwant %s", name, err, got.Content, says)
 		}
 	}
 }

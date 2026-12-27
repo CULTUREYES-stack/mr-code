@@ -27,9 +27,9 @@ var (
 	wordMark   = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 	pathMark   = regexp.MustCompile(`[A-Za-z0-9_@.~\-]*[./][A-Za-z0-9_@./\-]*[A-Za-z0-9_]`)
 	importLine = regexp.MustCompile(`^\s*(?:import|from|use|using|require|require_relative|include|#include|source|load)\b|\brequire\(|\bimport\(`)
-	declared   = regexp.MustCompile(`(?m)^(?:(?:export|default|pub|public|static|async|final|abstract|open|internal)\s+)*(?:func|def|class|function|const|let|var|type|interface|struct|enum|trait|fn|protocol|object)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_][A-Za-z0-9_]{2,})`)
+	declared   = regexp.MustCompile(`(?m)^(?:(?:export|default|pub|public|static|async|final|abstract|open|internal|const)\s+)*(?:func|def|class|function|const|let|var|val|sub|type|interface|struct|enum|trait|fn|protocol|object)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_][A-Za-z0-9_]{2,})`)
 	// declaredIn is a declaration that may stand inside another one.
-	declaredIn = regexp.MustCompile(`(?m)^[ \t]*(?:(?:export|default|pub|public|private|protected|static|async|final|abstract|open|internal|override|suspend)\s+)*(func|def|class|function|type|interface|struct|enum|trait|fn|protocol|object)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)`)
+	declaredIn = regexp.MustCompile(`(?m)^[ \t]*(?:(?:export|default|pub|public|private|protected|static|async|final|abstract|open|internal|override|suspend)\s+)*@?(func|def|class|function|sub|type|implementation|interface|struct|enum|trait|fn|protocol|object)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)`)
 )
 
 // declaration is one thing a file declares, by line.
@@ -111,12 +111,35 @@ var (
 	afterLoop  = regexp.MustCompile(`^\s*(?:[,)\]][\w\s,()\[\]]*?)?\s*(?:\bin\b|\bof\b|:)`)
 	cFamily    = regexp.MustCompile(`^\.(c|h|cc|hh|cpp|hpp|cxx|hxx|m|mm|ino)$`)
 	constWord  = regexp.MustCompile(`\bconst\s+\w+$`)
+	constName  = regexp.MustCompile(`^(?:<[^=\n]*>)?[?\[\]]*[ \t]+([A-Za-z_][A-Za-z0-9_]{2,})\s*[=:;,({<]`)
+	// pythonValue is a name a Python file gives a value outside any block.
+	pythonValue = regexp.MustCompile(`(?m)^([A-Za-z_][A-Za-z0-9_]{2,})[ \t]*(?::[^=\n]+)?=[^=]`)
+	matlabFile  = regexp.MustCompile(`(?m)^\s*(?:%|function\b|classdef\b)`)
 )
 
-// constType reports a match of declared that is a type: in the C languages
-// const comes before one, not before a name.
-func constType(file, match string) bool {
-	return cFamily.MatchString(strings.ToLower(path.Ext(file))) && constWord.MatchString(match)
+// declaredNames finds what a file declares at the start of a line, by the
+// place of each name.
+func declaredNames(file, text string) (names [][2]int) {
+	ext := strings.ToLower(path.Ext(file))
+	for _, m := range declared.FindAllStringSubmatchIndex(text, -1) {
+		from, to := m[2], m[3]
+		if constWord.MatchString(text[m[0]:to]) && ext != ".go" {
+			if cFamily.MatchString(ext) {
+				continue // the tree tells a C type from its name
+			}
+			// A type or another word can stand between const and the name.
+			if next := constName.FindStringSubmatchIndex(text[to:]); next != nil {
+				from, to = to+next[2], to+next[3]
+			}
+		}
+		names = append(names, [2]int{from, to})
+	}
+	if ext == ".py" || ext == ".pyi" {
+		for _, m := range pythonValue.FindAllStringSubmatchIndex(text, -1) {
+			names = append(names, [2]int{m[2], m[3]})
+		}
+	}
+	return names
 }
 
 // topValue reports a C constant, variable or array that stands in no block.
@@ -126,6 +149,8 @@ func topValue(data []byte, way []step) bool {
 		return false
 	}
 	switch up := way[len(way)-2]; up.kind {
+	case "preproc_def":
+		return !bytes.ContainsAny(bytes.TrimSpace(data[up.from:leaf.from]), " \t") // the name, not its value
 	case "init_declarator", "array_declarator", "pointer_declarator", "declaration", "enumerator":
 		if bytes.ContainsAny(data[up.from:leaf.from], "=({[") {
 			return false
@@ -134,6 +159,9 @@ func topValue(data []byte, way []step) bool {
 		return false
 	}
 	for _, up := range way[1:] {
+		if up.kind == "declaration" && bytes.HasPrefix(data[up.from:], []byte("extern")) && !bytes.Contains(data[up.from:up.to], []byte("=")) {
+			return false // it stands in another file
+		}
 		if blockKind.MatchString(up.kind) || strings.Contains(up.kind, "parameter") || strings.Contains(up.kind, "initializer") {
 			return false
 		}
@@ -187,8 +215,29 @@ func localName(data []byte, way []step, language *syntax.Language, typed bool, e
 		}
 		return false, nil
 	}
+	// inner is what stands between the brackets, or the words, of a node.
+	inner := func(of step) []span {
+		end := last(of)
+		if word := string(data[end.from:end.to]); word != "}" && word != "end" {
+			return []span{{end.from, end.to}}
+		}
+		for n := of.node.ChildCount() - 1; n >= 0; n-- {
+			if open := child(of, n); open.from >= leaf.to && (open.kind == "{" || open.kind == "do") {
+				return []span{{open.from, of.to}}
+			}
+		}
+		return nil
+	}
 	python := ext == ".py" || ext == ".pyi"
 	switch {
+	case parent.kind == "array_declarator" && bytes.Contains(data[parent.from:leaf.from], []byte("[")):
+		return false, nil // the size of an array
+	case parent.kind == "for_numeric_clause" && parent.from == leaf.from:
+		return true, inner(up(2))
+	case parent.kind == "variable_list" && up(2).kind == "for_generic_clause":
+		return true, inner(up(3))
+	case parent.kind == "enumerator" && parent.from == leaf.from && follows("<-") && up(3).kind == "for_expression":
+		return true, []span{{parent.to, up(3).to}}
 	case (parent.kind == "lambda_expression" || parent.kind == "arrow_function") && follows("->", "=>"):
 		return true, []span{{leaf.to, parent.to}}
 	case parent.kind == "catch_clause" && !bytes.Contains(data[parent.from:leaf.from], []byte("{")):
@@ -265,8 +314,7 @@ func localName(data []byte, way []step, language *syntax.Language, typed bool, e
 		case at.kind == "range_clause":
 			at = up(n + 1)
 		}
-		body := last(at)
-		return true, []span{{body.from, body.to}}
+		return true, inner(at)
 	}
 	// It gets its value here when it stands alone, before any = or type, right
 	// in a node that gives one.
@@ -286,6 +334,10 @@ func localName(data []byte, way []step, language *syntax.Language, typed bool, e
 		if from = way[at].from; strings.Contains(way[at].kind, "parameters") && strings.Contains(way[at+1].kind, "splat") {
 			from = way[at+1].from
 		}
+		// In { key: name } the name is what gets the value.
+		if parent.kind == "pair_pattern" && leaf.from > parent.from && !bytes.Contains(data[from:leaf.from], []byte("=")) {
+			from = leaf.from
+		}
 	}
 	if at < 0 || len(next) > 0 && bytes.IndexByte([]byte(",);=:|]}\r\n"), next[0]) < 0 && !(typed && bytes.IndexByte([]byte("(.<"), next[0]) < 0) || bytes.ContainsAny(data[from:leaf.from], "=:") {
 		return false, nil
@@ -299,6 +351,9 @@ func localName(data []byte, way []step, language *syntax.Language, typed bool, e
 		return false, nil
 	}
 	if given {
+		if way[in].kind == "lambda_function_type" && in > 1 {
+			in--
+		}
 		to := way[in].to
 		if strings.HasSuffix(way[in].kind, "_signature") {
 			// Its body stands beside the head, not in it.
@@ -453,7 +508,11 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 			plain()
 		}
 	}()
+	ext := strings.ToLower(path.Ext(name))
 	entry := grammars.DetectLanguage(path.Base(name))
+	if ext == ".mm" || ext == ".m" && !matlabFile.Match(data) {
+		entry = grammars.DetectLanguageByName("objc")
+	}
 	if entry == nil || len(data) > largestTree {
 		plain()
 		return o
@@ -483,7 +542,6 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 		bound, member bool // it gets its value here; it stands after a dot
 	}
 	spans := map[string][]span{}
-	ext := strings.ToLower(path.Ext(name))
 	var way []step
 	var words []word
 	var values []mark
@@ -513,7 +571,7 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 				marks[i].quoted, marks[i].end = quoted, int(end)+1
 			}
 		}
-		if node.ChildCount() == 0 && (strings.Contains(kind, "identifier") || strings.HasSuffix(kind, "_name") || kind == "constant" || kind == "name" || kind == "word" || kind == "implicit_parameter" || kind == "value_pattern") {
+		if node.ChildCount() == 0 && (strings.Contains(kind, "identifier") || strings.HasSuffix(kind, "_name") || kind == "constant" || kind == "name" || kind == "word" || kind == "bareword" || kind == "function" || kind == "implicit_parameter" || kind == "value_pattern") {
 			w := word{usage: usage{Name: string(data[from:to]), Line: int(node.StartPoint().Row) + 1}, at: from}
 			w.member = from > 0 && data[from-1] == '.'
 			var local []span
@@ -524,10 +582,16 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 				values = append(values, mark{from: from, to: to, line: w.Line, end: w.Line, kind: "value"})
 			}
 			words = append(words, w)
+		} else if kind == "preproc_arg" {
+			// What a macro stands for is kept as text.
+			for _, at := range wordMark.FindAllIndex(data[from:to], -1) {
+				words = append(words, word{usage: usage{Name: string(data[from+at[0] : from+at[1]]), Line: int(node.StartPoint().Row) + 1}, at: from + at[0]})
+			}
 		}
 		return syntax.WalkContinue
 	})
-	if broken || ctx.Err() != nil {
+	// A tree without one name in it says nothing of a file that has code.
+	if broken || ctx.Err() != nil || len(words) == 0 && len(marks) > 0 {
 		plain()
 		return o
 	}
@@ -540,8 +604,18 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 		return tagger
 	}})
 	if tagger := held.(*sync.Pool).Get().(*syntax.Tagger); tagger != nil {
-		for _, tag := range tagger.TagTree(tree) {
-			if kind, ok := strings.CutPrefix(tag.Kind, "definition."); ok {
+		tags := tagger.TagTree(tree)
+		// Of two names for one thing, the one before its brackets is its own.
+		called := map[syntax.Range]bool{}
+		opens := func(tag syntax.Tag) bool {
+			rest := bytes.TrimLeft(data[tag.NameRange.EndByte:], " \t")
+			return len(rest) > 0 && (rest[0] == '(' || rest[0] == '<')
+		}
+		for _, tag := range tags {
+			called[tag.Range] = called[tag.Range] || opens(tag)
+		}
+		for _, tag := range tags {
+			if kind, ok := strings.CutPrefix(tag.Kind, "definition."); ok && (!called[tag.Range] || opens(tag)) {
 				declare(declaration{Name: tag.Name, Kind: kind, Line: int(tag.NameRange.StartPoint.Row) + 1, End: int(tag.Range.EndPoint.Row) + 1})
 			}
 		}
@@ -595,11 +669,8 @@ func patternMarks(name string, data []byte) (marks []mark) {
 	for _, m := range declaredIn.FindAllSubmatchIndex(data, -1) {
 		marks = append(marks, mark{from: m[4], to: m[5], kind: string(data[m[2]:m[3]])})
 	}
-	for _, m := range declared.FindAllSubmatchIndex(data, -1) {
-		if constType(name, string(data[m[0]:m[1]])) {
-			continue
-		}
-		marks = append(marks, mark{from: m[2], to: m[3], kind: "value"})
+	for _, at := range declaredNames(name, string(data)) {
+		marks = append(marks, mark{from: at[0], to: at[1], kind: "value"})
 	}
 	slices.SortStableFunc(marks, func(a, b mark) int { return cmp.Compare(a.from, b.from) })
 	marks = slices.CompactFunc(marks, func(a, b mark) bool { return a.from == b.from })
@@ -662,6 +733,7 @@ func (o *outline) places(lines int) (inside func(line int, self string) string) 
 type Uses struct {
 	Direct  []string
 	Further []string // name one of those, or one that does
+	Gaps    []string // the notes that say more files can use it, or fewer
 	Unread  []string // could not be read, so nothing is known of them
 	Callers []Caller // seen by a language server, those of the changed files first
 	Stands  []string // what the changed files use themselves
@@ -728,9 +800,9 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			continue
 		}
 		texts[f] = string(data)
-		for _, found := range declared.FindAllStringSubmatch(texts[f], -1) {
-			if name := found[1]; name != "main" && name != "init" && !constType(f, found[0]) {
-				owners[path.Dir(f)+"\x00"+path.Ext(f)+"\x00"+name] = append(owners[path.Dir(f)+"\x00"+path.Ext(f)+"\x00"+name], f)
+		for _, at := range declaredNames(f, texts[f]) {
+			if name := texts[f][at[0]:at[1]]; name != "main" && name != "init" {
+				owners[path.Dir(f)+"\x00"+endingOf(f)+"\x00"+name] = append(owners[path.Dir(f)+"\x00"+endingOf(f)+"\x00"+name], f)
 			}
 		}
 	}
@@ -743,7 +815,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 	}
 	read, err := p.structure(half, files)
 	if errors.Is(err, context.DeadlineExceeded) {
-		uses.Notes = append(uses.Notes, "There was no time to read all the code as syntax trees, so more files can use it, and a file named here can mean another of the same name.")
+		uses.Gaps = append(uses.Gaps, "There was no time to read all the code as syntax trees, so more files can use it, and a file named here can mean another of the same name.")
 	} else if err != nil {
 		return Uses{}, err
 	}
@@ -764,7 +836,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 				targets[target] = true
 			}
 		}
-		dir, ext := path.Dir(user), path.Ext(user)
+		dir, ext := path.Dir(user), endingOf(user)
 		for _, token := range pathMark.FindAllString(text, -1) {
 			plain := strings.TrimPrefix(path.Clean("/"+strings.TrimPrefix(token, "@/")), "/")
 			spots := []string{plain}
@@ -782,7 +854,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 				}
 				if strings.Contains(token, "/") {
 					for _, f := range folders[last] {
-						if in := path.Dir(f); ends(spot, in) && (path.Ext(f) == ext || in == spot) && in != dir {
+						if in := path.Dir(f); ends(spot, in) && (endingOf(f) == ext || in == spot) && in != dir {
 							link(f)
 						}
 					}
@@ -793,7 +865,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			if importLine.MatchString(line) {
 				for _, word := range wordMark.FindAllString(line, -1) {
 					for _, f := range names[word] {
-						if path.Ext(f) == ext {
+						if endingOf(f) == ext {
 							link(f)
 						}
 					}
@@ -802,13 +874,13 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		}
 		o := read[user]
 		for _, word := range wordMark.FindAllString(text, -1) {
-			for _, f := range types[word] {
-				if path.Ext(f) == ext {
-					link(f)
-				}
-			}
 			if o != nil && o.Local[word] {
 				continue
+			}
+			for _, f := range types[word] {
+				if endingOf(f) == ext {
+					link(f)
+				}
 			}
 			if in := owners[dir+"\x00"+ext+"\x00"+word]; !slices.Contains(in, user) {
 				for _, f := range in {
@@ -844,7 +916,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		return Uses{}, late
 	}
 	if late != nil {
-		uses.Notes = append(uses.Notes, "There was no time to look through every file, so more files can use it.")
+		uses.Gaps = append(uses.Gaps, "There was no time to look through every file, so more files can use it.")
 	}
 	declares := declaredBy(read)
 	cut := 0
@@ -860,13 +932,13 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 			own[d.Name] = true
 		}
 		for _, u := range o.Uses {
-			if in := declares[path.Ext(user)+"\x00"+u.Name]; len(in) == 1 && in[0] != user && len(u.Name) > 3 && !own[u.Name] {
+			if in := declares[endingOf(user)+"\x00"+u.Name]; len(in) == 1 && in[0] != user && len(u.Name) > 3 && !own[u.Name] {
 				link(in[0], user)
 			}
 		}
 	}
 	if cut > 0 {
-		uses.Notes = append(uses.Notes, fmt.Sprintf("%d file(s) could not be read as syntax trees, so their words were matched instead: one named here can mean another of the same name.", cut))
+		uses.Gaps = append(uses.Gaps, fmt.Sprintf("%d file(s) could not be read as syntax trees, so their words were matched instead: one named here can mean another of the same name.", cut))
 	}
 	// reached is everyone who names a changed file, then who names those.
 	reached := func() (direct, further []string) {
@@ -895,7 +967,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 	direct, further := reached()
 	near := slices.Concat(direct, further)
 	seen, notes := p.callers(ctx, changed, near, files, texts, skip)
-	uses.Callers, uses.Notes = seen, append(uses.Notes, notes...)
+	uses.Callers, uses.Notes = seen, slices.Concat(uses.Gaps, notes)
 	uses.Callers = append(uses.Callers, callersRead(changed, uses.Callers, read, users, declares, skip)...)
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return Uses{}, ctx.Err()
@@ -925,13 +997,25 @@ func importsByPath(name string) bool {
 	return false
 }
 
+// endingOf is a file's ending; two endings of one language are one.
+func endingOf(name string) string {
+	switch ext := path.Ext(name); ext {
+	case ".mm":
+		return ".m"
+	case ".pm":
+		return ".pl"
+	default:
+		return ext
+	}
+}
+
 // declaredBy is, for each kind of file and name, the files that declare it at
 // their top.
 func declaredBy(read map[string]*outline) map[string][]string {
 	by := map[string][]string{}
 	for name, o := range read {
 		for _, d := range o.Declares {
-			key := path.Ext(name) + "\x00" + d.Name
+			key := endingOf(name) + "\x00" + d.Name
 			if d.In == "" && !slices.Contains(by[key], name) {
 				by[key] = append(by[key], name)
 			}
@@ -986,7 +1070,7 @@ func callersRead(changed []string, seen []Caller, read map[string]*outline, user
 	told := map[string]bool{}
 	for i := 0; i < len(next) && i < first+followed && len(found) < mostCallers; i++ {
 		at := next[i]
-		if len(declares[path.Ext(at.file)+"\x00"+at.name]) > 2 {
+		if len(declares[endingOf(at.file)+"\x00"+at.name]) > 2 {
 			continue
 		}
 		for _, user := range append(sortedNames(users[at.file]), at.file) {
@@ -1039,7 +1123,7 @@ func (p *Project) projectMap(ctx context.Context, raw json.RawMessage) (agent.To
 	usedIn := map[string]map[string]bool{}
 	for user, o := range read {
 		for _, u := range o.Uses {
-			in := declares[path.Ext(user)+"\x00"+u.Name]
+			in := declares[endingOf(user)+"\x00"+u.Name]
 			if len(in) > 2 {
 				continue // a name many files declare says nothing of which is meant
 			}
