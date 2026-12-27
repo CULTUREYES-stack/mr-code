@@ -4,6 +4,11 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 
 ## Next version
 
+**New**
+- He reads code as code, in about 200 languages: who calls what, what each file declares, and which files matter most. No language server is needed.
+- He finds code by what it does, not only by its words. This runs on your computer and sends nothing out.
+- He reads the documentation of a library in the version your project has.
+
 **Fixed**
 - He no longer stops with "session is being saved in another terminal" when no other terminal is open.
 

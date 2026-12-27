@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +31,12 @@ func TestUsedByFindsWhoNamesAFile(t *testing.T) {
 		{"a type called as its file", "App/Player.swift", map[string]string{
 			"App/Player.swift": "struct Player {}\n", "Screens/Home.swift": "let p = Player()\n", "Screens/Else.swift": "let q = 1\n",
 		}, []string{"Screens/Home.swift"}, nil},
+		{"a type in a file with another name", "App/Models.swift", map[string]string{
+			"App/Models.swift": "struct Account {}\n", "Screens/Home.swift": "let a = Account()\n", "Screens/Else.swift": "// Account\nlet q = \"Account\"\n",
+		}, []string{"Screens/Home.swift"}, nil},
+		{"a C++ function behind its header", "core/draw.cpp", map[string]string{
+			"core/api.h": "void paintAll(int n);\n", "core/draw.cpp": "#include \"api.h\"\nvoid paintAll(int n) { }\n", "app/main.cpp": "#include \"../core/api.h\"\nint main() { paintAll(2); }\n",
+		}, []string{"app/main.cpp"}, nil},
 		{"nobody", "pages/about.html", map[string]string{"pages/about.html": "<p>hi</p>\n", "pages/home.html": "<p>home</p>\n"}, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,5 +85,99 @@ func TestUsedByTellsWhatItCouldNotRead(t *testing.T) {
 	stop()
 	if _, err := p.UsedBy(ctx, []string{"a.csv"}, func(string) bool { return false }); err == nil {
 		t.Fatal("a reading that was stopped looks finished")
+	}
+}
+
+// The tree tells code from words in quotes and comments, and what the
+// language's own list leaves out is still found.
+func TestAnOutlineReadsCodeNotWords(t *testing.T) {
+	for _, tc := range []struct{ file, text, declares, uses string }{
+		{"a.py", "class Shop:\n    def open(self):\n        \"\"\"def fake(): old()\"\"\"\n        return light()\n", "Shop:1-4 open:2-4<Shop", "self<open light<open"},
+		{"a.ts", "export type Price = number\nconst sample = `function fake() {}`\n// old()\nexport function pay(p: Price) { return charge(p) }\n", "Price:1-1 sample:2-2 pay:4-4", "p<pay Price<pay charge<pay"},
+		{"a.rs", "pub type Table = Vec<u8>;\npub fn load() -> Table { read_all() }\n", "Table:1-1 load:2-2", "Vec<Table Table<load read_all<load"},
+		{"A.java", "class Till {\n  int count() {\n    return add();\n  }\n}\n", "Till:1-5 count:2-4<Till", "add<count"},
+		{"a.go", "package a\n\nfunc (t Till) Add() {\n\tpay()\n}\n", "Add:3-5", "a< t<Add Till<Add pay<Add"},
+	} {
+		o := readOutline(context.Background(), tc.file, []byte(tc.text))
+		var declares, uses []string
+		for _, d := range o.Declares {
+			in := ""
+			if d.In != "" {
+				in = "<" + d.In
+			}
+			declares = append(declares, fmt.Sprintf("%s:%d-%d%s", d.Name, d.Line, d.End, in))
+		}
+		for _, u := range o.Uses {
+			uses = append(uses, u.Name+"<"+u.In)
+		}
+		if got := strings.Join(declares, " "); got != tc.declares || o.Broken != "" {
+			t.Errorf("%s declares %s (%s), want %s", tc.file, got, o.Broken, tc.declares)
+		}
+		for _, want := range strings.Fields(tc.uses) {
+			if !slices.Contains(uses, want) {
+				t.Errorf("%s uses %v, want %s", tc.file, uses, want)
+			}
+		}
+		if slices.ContainsFunc(uses, func(u string) bool { return strings.HasPrefix(u, "old") || strings.HasPrefix(u, "fake") }) {
+			t.Errorf("%s takes words for code: %v", tc.file, uses)
+		}
+	}
+	// A file its tree cannot hold whole still tells what the patterns find.
+	if o := readOutline(context.Background(), "a.go", []byte("package a\nfunc open() { ]]] }\nfunc Close() {}\n")); o.Broken == "" || !slices.ContainsFunc(o.Declares, func(d declaration) bool { return d.Name == "Close" }) {
+		t.Errorf("a broken file: %+v", o)
+	}
+}
+
+// A member's name says little by itself: it counts where its type is used.
+func TestAMemberIsAUserOnlyBesideItsType(t *testing.T) {
+	p := standInProject(t, "", map[string]string{
+		"zip.py":  "class Zip:\n    def decode(self):\n        return 1\n",
+		"with.py": "from zip import Zip\ndef load():\n    return Zip().decode()\n",
+		"text.py": "import zip\ndef read(b):\n    return b.decode()\n",
+	})
+	got, err := p.UsedBy(context.Background(), []string{"zip.py"}, func(string) bool { return false })
+	if err != nil || fmt.Sprint(got.Callers) != "[with.py:3 load uses Zip with.py:3 load uses decode]" || fmt.Sprint(got.Direct) != "[text.py with.py]" {
+		t.Fatal(got.Direct, got.Callers, err)
+	}
+}
+
+// The map puts what most files use first, says who uses a name or a file,
+// follows an edit and a removal, and never opens a private file.
+func TestTheMapIsRankedAndOfNow(t *testing.T) {
+	root := t.TempDir()
+	put := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("alone.go", "package a\nfunc alone() {\n\tshared()\n}\n")
+	put("page.go", "package a\nfunc page() {\n\tshared()\n}\n")
+	put("z.go", "package a\nfunc shared() {}\n")
+	put(".env", "shared()\nfunc secretOne() {}\n")
+	p, err := NewProject(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func(filter string) string {
+		raw, _ := json.Marshal(map[string]string{"filter": filter})
+		got, err := p.projectMap(context.Background(), raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Content
+	}
+	if got := ask(""); !strings.HasPrefix(got, "z.go: 2 files use its names\nz.go:2:func shared() {}\n") || strings.Contains(got, "secretOne") {
+		t.Fatal(got)
+	}
+	if got := ask("shared"); got != "z.go:2:func shared() {}\nUsed by, found by its name:\n- alone.go:3 alone uses shared\n- page.go:3 page uses shared" {
+		t.Fatal(got)
+	}
+	if got := ask("alone.go"); !strings.Contains(got, "it declares: none found. A use made by name") || !strings.HasSuffix(got, "It uses:\n- z.go") {
+		t.Fatal(got)
+	}
+	put("page.go", "package a\nfunc page() { }\nfunc fresh() {}\n")
+	_ = os.Remove(filepath.Join(root, "alone.go"))
+	if got := ask(""); !strings.Contains(got, "fresh") || strings.Contains(got, "alone") || strings.Contains(got, "files use") {
+		t.Fatal(got)
 	}
 }

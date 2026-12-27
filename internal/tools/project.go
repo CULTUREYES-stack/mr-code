@@ -68,6 +68,7 @@ type Project struct {
 	// printed nothing and used no processor for stuck_check_minutes.
 	OnCheckStuck func(command string, quiet time.Duration, cardSeen bool)
 	shells       shells
+	outlines     outlines
 	added        atomic.Pointer[[]string]
 	// KeepPicture saves a picture a step brought back and returns its file.
 	KeepPicture func(data []byte, name string) (string, error)
@@ -145,7 +146,7 @@ func (p *Project) Tools() []agent.Tool {
 		tool("search_files", "Search for words in the project's own files.\n- pattern true: a regular expression.\n- files: only these names, such as src/**/*.ts. path: one folder or file.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": strSchema(), "pattern": map[string]any{"type": "boolean"}, "files": strSchema()}, "required": []string{"query"}, "additionalProperties": false}, p.search),
 		tool("write_file", "Make a new file, or replace a whole one. For a part of a file: edit_file.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one passage of a file, found by its exact text.\n- all true: every place it appears.", map[string]any{"type": "object", "required": []string{"path", "old", "new"}, "additionalProperties": false, "properties": map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema(), "all": map[string]any{"type": "boolean"}}}, p.edit),
-		tool("project_map", "What is declared where, with line numbers.\n- filter: a name to look for; empty shows the whole map.", map[string]any{"filter": strSchema()}, p.projectMap),
+		tool("project_map", "What is declared where, and who uses it.\n- filter: a name or a file; empty shows the whole map, the most used files first.", map[string]any{"filter": strSchema()}, p.projectMap),
 		tool("run_command", "Run a command in the project.\n"+sandboxTold(p.SandboxImage)+"- network true: installs, a dev server, tests with a server or a browser.\n- background true: servers, watchers, long builds. It goes on while you do.\n- outside_sandbox true, with reason (one plain sentence for the owner): when the sandbox refused what the work needs.\n- folders: each folder outside the project it changes, as a full path. Undo does not cover them.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema()}, "network": map[string]any{"type": "boolean"}, "outside_sandbox": map[string]any{"type": "boolean"}, "reason": strSchema(), "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Stop it after this long. Set it to wait in the turn for a long command"}, "background": map[string]any{"type": "boolean"}}}, p.runCommand),
 		tool("shell_output", "Read a command in the background.\n- Without id: list them.\n- input, with id: a line to type into it; Enter is added.\n- wait_seconds: wait up to this long, then read.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}, "input": strSchema(), "wait_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 600}}}, p.shellOutput),
 		tool("stop_shell", "Stop a command in the background, and everything it started.", map[string]any{"type": "object", "required": []string{"id"}, "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}}}, p.stopShell),
@@ -159,6 +160,7 @@ func (p *Project) Tools() []agent.Tool {
 		p.findFilesTool(),
 		p.webSearchTool(),
 		p.webFetchTool(),
+		p.libraryTool(),
 		p.askOwnerTool(),
 		p.batchReadTool(),
 		p.gitTool(),
@@ -196,32 +198,6 @@ func (p *Project) lspNav(ctx context.Context, raw json.RawMessage) (agent.ToolRe
 		return agent.ToolResult{Content: err.Error(), IsError: true}, nil
 	}
 	return agent.ToolResult{Content: out}, nil
-}
-
-func (p *Project) projectMap(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
-	var args struct{ Filter string }
-	if err := json.Unmarshal(b, &args); err != nil {
-		return agent.ToolResult{}, err
-	}
-	words := `func|fn|function|def|class|struct|interface|type|trait|enum`
-	filter := strings.TrimSpace(args.Filter)
-	if filter != "" {
-		// A named search may look at values too; the whole map would drown in them.
-		words += `|const|let|var|val|static`
-	}
-	pattern := `^[[:space:]]*(export[[:space:]]+|default[[:space:]]+|pub[[:space:]]+|async[[:space:]]+|public[[:space:]]+)*(` + words + `)[[:space:]]+`
-	if filter != "" {
-		pattern += ".*" + regexp.QuoteMeta(filter)
-	}
-	// The same file list every other tool reads.
-	result, err := p.mapFiles(ctx, pattern)
-	if errors.Is(err, ErrNoProject) {
-		return agent.ToolResult{Content: err.Error(), IsError: true}, nil
-	}
-	if err == nil && result.Content == "" {
-		result.Content = "No declaration found. search_files finds any words."
-	}
-	return result, err
 }
 
 // obj asks for every field, always in the same order: a provider reuses what it

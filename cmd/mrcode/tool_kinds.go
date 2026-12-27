@@ -13,7 +13,7 @@ import (
 
 // readTools read the project or talk to the owner and change no file. Turns
 // that only talk (chat, plan review, advisors) get these.
-var readTools = toolSet("read_file", "batch_read", "list_files", "search_files", "find_files", "project_map", "code_navigation", "search_conversation", "read_imported_chat", "ask_owner", "ask_secret", "web_search", "web_fetch", "use_skill", "shell_output", "find_server_tools")
+var readTools = toolSet("read_file", "batch_read", "list_files", "search_files", "find_files", "project_map", "code_navigation", "library_docs", "search_conversation", "read_imported_chat", "ask_owner", "ask_secret", "web_search", "web_fetch", "use_skill", "shell_output", "find_server_tools")
 
 // workTools steer the work itself (plan, tasks, project, team) and change no file.
 var workTools = toolSet("fresh_start", "save_key", "set_project_kind", "judge_change", tryInCopy, "propose_study", "propose_design", "propose_plan", "start_work", "open_project", "consult_specialist", "find_team_models", "keep_note", causeTool, tryTool, "save_general_rule", "look_at_app", "browser", "computer", "stop_shell", "mcp_servers", "tell_coder", "wait_lane", "pause_lane", "resume_lane", "stop_lane")

@@ -44,7 +44,7 @@ func (m *model) activitySummary(start, end int) string {
 		case "thinking":
 		case "web_search", "web_fetch":
 			web++
-		case "read_file", "batch_read":
+		case "read_file", "batch_read", "library_docs":
 			reads++
 		case "search_files", "find_files":
 			searches++

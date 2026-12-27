@@ -22,7 +22,9 @@ func TestRepositoryHoldsOnlyTheProduct(t *testing.T) {
 	}
 	allowed := map[string]bool{".gitignore": true, ".goreleaser.yaml": true, "LICENSE": true, "Makefile": true, "README.md": true, "CONTRIBUTING.md": true, "CHANGELOG.md": true, "THIRD_PARTY_NOTICES.txt": true, "docs/usage.md": true, "Formula/mrcode.rb": true,
 		// Built into the program: how it uses the screen on macOS and Windows.
-		"internal/tools/computer_darwin.js": true, "internal/tools/computer_windows.ps1": true}
+		"internal/tools/computer_darwin.js": true, "internal/tools/computer_windows.ps1": true,
+		// Built into the program: the small model that finds code by its meaning.
+		"internal/tools/meaning.bin": true}
 	for _, name := range strings.Fields(string(out)) {
 		switch {
 		case allowed[name], strings.HasSuffix(name, ".go"), name == "go.mod", name == "go.sum",

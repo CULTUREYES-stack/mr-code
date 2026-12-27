@@ -48,7 +48,7 @@ func TestThirdPartyNoticesCoverEveryDependency(t *testing.T) {
 		found := false
 		for _, entry := range entries {
 			upper := strings.ToUpper(entry.Name())
-			if entry.IsDir() || !(strings.HasPrefix(upper, "LICENSE") || strings.HasPrefix(upper, "LICENCE") || strings.HasPrefix(upper, "COPYING") || strings.HasPrefix(upper, "NOTICE")) {
+			if entry.IsDir() || !(strings.HasPrefix(upper, "LICENSE") || strings.HasPrefix(upper, "LICENCE") || strings.HasPrefix(upper, "COPYING") || strings.HasPrefix(upper, "NOTICE") || strings.HasPrefix(upper, "THIRD_PARTY_NOTICES")) {
 				continue
 			}
 			text, err := os.ReadFile(filepath.Join(module.Dir, entry.Name()))
@@ -66,6 +66,8 @@ func TestThirdPartyNoticesCoverEveryDependency(t *testing.T) {
 			t.Errorf("%s has no license file", path)
 		}
 	}
+	b.WriteString("\n" + strings.Repeat("=", 72) + "\n\n" + meaningModel + " — MIT (stated in its model card)\n\n" + strings.ReplaceAll(mitText, "HOLDER", "2024 Thomas van Dongen") + "\n")
+	names = append(names, meaningModel)
 	file := filepath.Join("..", "..", "THIRD_PARTY_NOTICES.txt")
 	if os.Getenv("MRCODE_WRITE_NOTICES") == "1" {
 		if err := os.WriteFile(file, []byte(b.String()), 0644); err != nil {
@@ -80,6 +82,19 @@ func TestThirdPartyNoticesCoverEveryDependency(t *testing.T) {
 	for _, path := range names {
 		if !strings.Contains(string(current), "\n"+path+" — ") {
 			t.Errorf("%s is built in but has no notice; run MRCODE_WRITE_NOTICES=1 go test ./cmd/mrcode -run ThirdPartyNotices", path)
+		}
+	}
+}
+
+// meaningModel is internal/tools/meaning.bin.
+const meaningModel = "huggingface.co/minishlab/potion-code-16M-v2"
+
+// A release leaves out the grammars whose licenses bind what is built with
+// them, and so does every build that is checked.
+func TestEveryBuildLeavesOutCopyleft(t *testing.T) {
+	for _, file := range []string{".goreleaser.yaml", ".github/workflows/ci.yml", "Makefile", "CONTRIBUTING.md"} {
+		if text, err := os.ReadFile(filepath.Join("..", "..", file)); err != nil || !strings.Contains(string(text), "gotreesitter_no_copyleft") {
+			t.Errorf("%s builds without the tag: %v", file, err)
 		}
 	}
 }

@@ -17,7 +17,7 @@ Use the **Idea** form: what you want to do, and how it would help.
 ## Send a fix
 
 - One change for one thing, in a fork and a branch of its own.
-- You need Go 1.25 or newer. Build with `go build ./cmd/mrcode`.
+- You need Go 1.25 or newer. Build with `go build -tags gotreesitter_no_copyleft ./cmd/mrcode`: the tag leaves out four grammars with licenses that bind what is built with them.
 - `go vet ./...` and `go test ./...` pass. Anything new comes with a test.
 - Say in the pull request what changed and why.
 

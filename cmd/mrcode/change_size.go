@@ -134,7 +134,7 @@ func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChan
 				for _, c := range found.Callers {
 					seen = append(seen, c.String())
 				}
-				uses += "\nSeen in the code by its language server: " + someOf(seen) + "."
+				uses += "\nSeen in the code: " + someOf(seen) + "."
 			}
 		case len(changed) > 0:
 			facts = append(facts, "No other file was found that uses what changes. It is searched by name, so that is not proof.")
@@ -225,7 +225,11 @@ func reachText(found tools.Uses) string {
 	seen := map[string]bool{}
 	for _, c := range found.Callers {
 		seen[c.File] = true
-		lines = append(lines, c.String()+" (language server)")
+		how := " (language server)"
+		if c.Read {
+			how = " (syntax tree, by name)"
+		}
+		lines = append(lines, c.String()+how)
 	}
 	for _, group := range []struct {
 		files []string

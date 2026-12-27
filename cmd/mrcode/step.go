@@ -19,6 +19,7 @@ var stepIcons = map[string]string{
 	"search_files":    "⌕",
 	"find_files":      "⌕",
 	"project_map":     "⌗",
+	"library_docs":    "▤",
 	"web_fetch":       "↗",
 	"web_search":      "↗",
 	"code_navigation": "⇢",

@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Built and tested as the release is.
+  GOFLAGS: -tags=gotreesitter_no_copyleft
+
 jobs:
   test:
     name: Test on ${{ matrix.os }}

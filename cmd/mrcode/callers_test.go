@@ -44,7 +44,7 @@ func TestAChangeNamesWhoItReachesBeforeTheDesign(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	got := reachOf(t, m, "src/colors.js")
 	for _, want := range []string{"1 file names what changes, or its folder: src/page.js, and 1 more through them: src/app.js.",
-		"are found by name only: typescript-language-server is not installed.",
+		"are found by name, in the syntax tree and the text: typescript-language-server is not installed.",
 		"Who it reaches:\n- src/page.js (by name)\n- src/app.js (through those, by name)"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("lacks %q:\n%s", want, got)
@@ -106,7 +106,7 @@ func TestAnInstalledLanguageServerInformsTheStudy(t *testing.T) {
 			t.Fatalf("lacks %q:\n%s", want, got)
 		}
 	}
-	if card := m.beginText("size"); !strings.Contains(card, "Seen in the code by its language server: src/page.js:2 show uses red, src/app.js:2 start uses show.") {
+	if card := m.beginText("size"); !strings.Contains(card, "Seen in the code: src/page.js:2 show uses red, src/app.js:2 start uses show.") {
 		t.Fatalf("the card does not say it: %s", card)
 	}
 	there := false
