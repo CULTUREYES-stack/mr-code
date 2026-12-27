@@ -33,6 +33,22 @@ func (m *model) activityEnd(start int) int {
 	return end
 }
 
+// ownSteps are Mr. Code's own bookkeeping: nothing in them is the owner's to
+// read or decide. The log and /activity full keep them.
+var ownSteps = toolSet("set_project_kind", "judge_change", "keep_note", causeTool, tryTool, "find_server_tools", "wait_lane")
+
+// ownRun says whether the steps from start to end are only those, all
+// finished, and where they end. A single step is a run of one.
+func (m *model) ownRun(start, end int) (int, bool) {
+	end = max(end, start+1)
+	for _, b := range m.blocks[start:end] {
+		if b.kind != "tool" || !ownSteps[b.toolName] || b.toolState != "Done" && b.toolState != "Saved result" || b.open || b.groupOpen {
+			return start, false
+		}
+	}
+	return end, m.activityMode != "full"
+}
+
 func (m *model) activitySummary(start, end int) string {
 	var reads, searches, skills, scans, commands, changes, web, other int
 	now := ""
@@ -40,6 +56,9 @@ func (m *model) activitySummary(start, end int) string {
 		now = " · now " + b.title + " " + time.Since(b.started).Truncate(time.Second).String()
 	}
 	for _, b := range m.blocks[start:end] {
+		if ownSteps[b.toolName] {
+			continue
+		}
 		switch b.toolName {
 		case "thinking":
 		case "web_search", "web_fetch":

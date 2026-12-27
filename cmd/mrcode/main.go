@@ -1005,7 +1005,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		var output strings.Builder
 		for i := m.inlinePrinted; i < len(m.blocks); i++ {
-			if end := m.activityEnd(i); end > i {
+			end := m.activityEnd(i)
+			if last, own := m.ownRun(i, end); own {
+				i = last - 1
+				continue
+			}
+			if end > i {
 				fmt.Fprintf(&output, "\n%s\n", m.activitySummary(i, end))
 				i = end - 1
 				continue

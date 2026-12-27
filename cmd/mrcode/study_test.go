@@ -238,7 +238,11 @@ func TestATrialRunsInACopy(t *testing.T) {
 	m.specCard, m.draftReady, m.height = &card, true, 0
 	_, ask := m.remoteScreen()
 	view := strings.Join(strings.Fields(strings.Join(m.specCardView(card, 160), " ")), " ")
-	for _, want := range []string{"echo two > a.txt", "exit 0", "short study", "The place is known"} {
+	// What he tried is his own evidence: kept with the change, not on the card.
+	if change, _ := m.judgedChange(); !strings.Contains(strings.Join(change.Tried, "\n"), "echo two > a.txt") || strings.Contains(view, "echo two") {
+		t.Fatalf("what was tried is lost, or on the card: %q", change.Tried)
+	}
+	for _, want := range []string{"short study", "The place is known"} {
 		if want != "short study" && (ask == nil || !strings.Contains(strings.ToLower(ask.Text), strings.ToLower(want))) {
 			t.Fatalf("the phone's card lacks %q: %+v", want, ask)
 		}

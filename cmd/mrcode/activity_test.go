@@ -285,3 +285,34 @@ func TestSmallStepsLeaveNoLineInTheChat(t *testing.T) {
 		}
 	}
 }
+
+// Mr. Code's own bookkeeping leaves no row on either screen; /activity full
+// shows it, and one that failed or stands among other steps is not lost.
+func TestOwnStepsLeaveNoRow(t *testing.T) {
+	m := testModel()
+	m.blocks = nil
+	step := func(name, id, args, result string) {
+		call := provider.ToolCall{Name: name, ID: id, Arguments: []byte(args)}
+		m.handleEvent(uiEvent{kind: "tool", call: call})
+		m.handleEvent(uiEvent{kind: "result", call: call, text: result})
+	}
+	step("judge_change", "1", `{}`, "This change is small.")
+	m.addBlock("assistant", "Mr. Code", "Between.")
+	step("read_file", "2", `{"path":"a.go"}`, "x")
+	step("keep_note", "3", `{"note":"n"}`, "Kept.")
+	phone := func() (all string) {
+		for _, b := range m.remoteBlocksPayload().Blocks {
+			all += b.Title + " " + b.Group + "\n"
+		}
+		return all
+	}
+	for screen, shown := range map[string]string{"terminal": ansi.Strip(m.transcript), "phone": phone()} {
+		if strings.Contains(shown, "How big the change is") || strings.Contains(shown, "other step") || !strings.Contains(shown, "1 read") {
+			t.Errorf("%s:\n%s", screen, shown)
+		}
+	}
+	m.runCommand("/activity full")
+	if !strings.Contains(ansi.Strip(m.transcript), "How big the change is") {
+		t.Errorf("/activity full lost it:\n%s", m.transcript)
+	}
+}

@@ -536,7 +536,12 @@ func (m *model) remoteBlocksPayload() remoteBlocks {
 		}
 		// The same runs of steps the terminal folds, folded on the phone too.
 		if i >= groupEnd {
-			if groupEnd = m.activityEnd(i); groupEnd > i {
+			groupEnd = m.activityEnd(i)
+			if end, own := m.ownRun(i, groupEnd); own {
+				i = end - 1
+				continue
+			}
+			if groupEnd > i {
 				block.Group = strings.TrimSuffix(ansi.Strip(m.activitySummary(i, groupEnd)), " · click or Ctrl+O to open")
 				block.GroupSize = groupEnd - i
 			}

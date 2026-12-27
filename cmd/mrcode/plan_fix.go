@@ -211,8 +211,11 @@ func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task,
 	looking, stop := context.WithTimeout(ctx, usersWait)
 	reach, _, _ := strings.Cut(strings.TrimSpace(m.usersOf(looking, spec.Task{Touches: files})), "\nEach of them")
 	stop()
-	if reach != "" {
-		detail += "\n" + reach
+	if lines := strings.Split(reach, "\n"); reach != "" {
+		if more := len(lines) - 4; more > 0 {
+			lines = append(lines[:4], fmt.Sprintf("- and %d more", more))
+		}
+		detail += "\n" + strings.Join(lines, "\n")
 	}
 	if m.headless && m.decide(scopeAction, detail) != "allow" {
 		return false, nil

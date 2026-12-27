@@ -93,7 +93,7 @@
     orType: 'Or type another answer…',
     sendAnswer: 'Send answer',
     secretTitlePrefix: 'A key is needed · ',
-    secretNote: 'Only dots show. It goes straight to Mr. Code on your computer and the commands that run there use it. It is never shown or sent to the model, and is kept only in the project\'s .env, if the app needs it.',
+    secretNote: 'Only dots show. The commands on your computer use it; the model never sees it. It is kept only in the project\'s .env, if the app needs it.',
     secretType: 'You can also type it in your terminal.',
     useKey: 'Use this key',
     terminalOnly: 'Type it in your terminal.',

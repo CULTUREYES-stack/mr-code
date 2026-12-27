@@ -720,6 +720,10 @@ func (m *model) refreshTranscript() {
 		b := m.blocks[i]
 		if i >= groupEnd {
 			groupEnd = m.activityEnd(i)
+			if end, own := m.ownRun(i, groupEnd); own {
+				i = end - 1
+				continue
+			}
 			if groupEnd > i {
 				id := ^i
 				m.toolRows[row] = id
