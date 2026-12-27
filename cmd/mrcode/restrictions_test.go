@@ -39,6 +39,9 @@ func TestRestrictionsHoldAtEveryLevel(t *testing.T) {
 		movesRow:       {{"Open project", "Folder: " + other + "\nThis conversation, and a plan still waiting, move there from x."}, {"Create folder", "Folder: " + other}},
 		changedDataRow: {{changedDataAction, "rows/a.csv: its content"}, {putDataBackAction, "rows/a.csv: its content"}},
 	}
+	if len(steps) != len(restrictions) {
+		t.Errorf("%d rows, %d tried here", len(restrictions), len(steps))
+	}
 	for name, list := range steps {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())

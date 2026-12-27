@@ -78,8 +78,10 @@ func (m *model) setFooter(name string, on bool) {
 		}
 		b.WriteString(item.name + " " + state + "\n")
 	}
-	_ = os.MkdirAll(filepath.Dir(footerPath()), 0o700)
-	_ = os.WriteFile(footerPath(), []byte(b.String()), 0o600)
+	err := writeState(footerPath(), []byte(b.String()), false)
+	if err != nil {
+		m.addBlock("notice", "Footer", strings.TrimSpace(notKept(err)))
+	}
 	m.refreshBranch()
 }
 

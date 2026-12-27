@@ -347,13 +347,17 @@ func (m *model) saveProvider() error {
 	}
 	// The open chat keeps its own team; the project's is where new chats start.
 	if m.sessionPath != "" {
-		_ = writeState(m.sessionPath+".team", data, false)
+		if err := writeState(m.sessionPath+".team", data, false); err != nil {
+			return err
+		}
 	}
 	// The last choice is also every project's starting point, as in other
 	// agents; a project that chooses its own keeps it. No key is in it. The
 	// home folder is no project: it has no team of its own.
 	if path := lastProviderPath(); path != "" {
-		_ = writeState(path, data, false)
+		if err := writeState(path, data, false); err != nil {
+			return err
+		}
 	}
 	if m.launch {
 		return nil

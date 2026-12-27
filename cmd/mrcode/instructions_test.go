@@ -22,9 +22,20 @@ func TestInstructionRemovalRequiresConfirmationAndStaysWithinProject(t *testing.
 		t.Fatalf("confirmed removal did not remove the instruction file: %v", err)
 	}
 
+	outside := filepath.Join(filepath.Dir(m.root), "AGENTS.md")
+	for _, file := range []string{filepath.Join(m.root, "AGENTS.md"), outside} {
+		if err := os.WriteFile(file, []byte("rules"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.handleInstructions([]string{"/instructions", "remove", "../AGENTS.md"})
+	m.handleInstructions([]string{"/instructions", "remove", "../AGENTS.md", "confirm"})
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatal("a file outside the project was removed")
+	}
 	m.instructionDeletePending = "MRCODE.md"
 	m.handleInstructions([]string{"/instructions", "remove", "AGENTS.md", "confirm"})
-	if _, err := os.Stat(filepath.Join(m.root, "AGENTS.md")); !os.IsNotExist(err) || m.instructionDeletePending != "" {
+	if _, err := os.Stat(filepath.Join(m.root, "AGENTS.md")); err != nil || m.instructionDeletePending != "" {
 		t.Fatalf("confirmation for a different file changed the source: pending=%q err=%v", m.instructionDeletePending, err)
 	}
 }

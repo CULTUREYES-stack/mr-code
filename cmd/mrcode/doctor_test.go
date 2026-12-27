@@ -312,7 +312,9 @@ func TestPermissionModesAndSessionAllow(t *testing.T) {
 	if m.permissionMode != "edits" {
 		t.Fatal("edits mode not set")
 	}
-	m.sessionRules = append(m.sessionRules, approvalRule{Tool: "run command", Pattern: "go test", Action: "allow"})
+	m.width, m.height = 90, 30
+	m.pending = &approvalMsg{prompt: "Run command\nCommand: go test ./...", answer: make(chan bool, 1), tool: "run command", rule: "go test", rules: []string{"go test"}}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
 	if allowed, found := m.checkRule("run command", "go test ./..."); !found || allowed != "allow" {
 		t.Fatalf("session rule not used: %q %v", allowed, found)
 	}
@@ -500,6 +502,11 @@ func TestChangedHookDoesNotRunUntilTrustedAgain(t *testing.T) {
 	m.runHook("after", "run command", "ls", "")
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatal("the hook did not run after the project was trusted again")
+	}
+	_ = os.WriteFile(hook, []byte("echo other\n"), 0700)
+	m.runHook("after", "run command", "ls", "")
+	if len(told) != 2 {
+		t.Fatalf("a second change was not told: %q", told)
 	}
 }
 

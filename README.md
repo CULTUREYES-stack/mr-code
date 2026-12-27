@@ -137,7 +137,7 @@ Mr. Code is free to use for noncommercial work. Model providers bill you separat
 ## Also built in
 
 - **As light or as strict as you want.** An order is done right away, a small fault is fixed once its cause is found, a larger one gets a short plan, and what is new, not known enough or cannot be undone gets the full study, design and plan. Run one model alone, skip the study with **Go straight to the plan**, or just talk with `/discuss`. One thing stays: once a plan runs, a task is done only when its check passes. [How](docs/usage.md#mode-and-permissions-are-two-different-choices)
-- **Your browser, under his own name.** Mr. Code uses websites in his own browser, or in your Chrome, Edge or Brave, where you are already signed in. The first time, he offers his extension: his name on the browser's bar and his own tab group. He still asks you before each site.
+- **Your browser, under his own name.** Mr. Code uses websites in his own browser, or in your Chrome, Edge or Brave, where you are already signed in. The first time, he offers his extension: his name on the browser's bar and his own tab group. Below Trusted, he asks you before each site.
 - **Your whole computer, when you allow it.** Mr. Code sees your screen and uses any app with the mouse and keyboard, on macOS, Windows and Linux, with any model. Besides the picture, he reads the app's buttons and fields as words, so even a model that reads no pictures can work your apps. What a password field holds is never read.
 - **Long jobs in the background.** A server, a deploy or a long build runs on its own while you keep talking. When it ends, he follows up.
 - **Many windows, one view.** Run Mr. Code in several projects at once. When one window waits for you, the others show it in their footer for a moment, by project and chat name. `/windows` lists every open window and what it is doing.
@@ -153,7 +153,7 @@ Mr. Code is free to use for noncommercial work. Model providers bill you separat
 - **Passing every test is not the end.** If you add advisors, they read the whole finished work against what you asked for, and anything that differs from your plan comes back as a task to mend before it is called finished.
 - **One record for each project.** `MRCODE.md` holds your rules on top and, below them, his record: the approved plan, notes and a dated log of each step. Rules for every project stay in your own `INSTRUCTIONS.md`. The two never mix.
 - **Your permissions, kept.** Set trusted and every step goes ahead, in every project that has no level of its own, and it stays that way when you come back; a project you set differently keeps its own. Below trusted, an "always" you give holds.
-- **Your limits, not ours.** Nothing is fixed: `/settings` lists every limit, wait and size (how often a failing step may repeat, how long a check may stay quiet, spend limits and notices, sizes of reads and results) with what it does. You change any of them, and the ones that can be turned off say so (0).
+- **Your limits, not ours.** `/settings` lists the limits on your work (how often a failing step may repeat, how long a check may stay quiet, spend limits and notices, sizes of reads and results) with what it does. You change any of them, and the ones that can be turned off say so (0).
 
 </details>
 

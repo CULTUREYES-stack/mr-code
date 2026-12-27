@@ -55,6 +55,9 @@ func (m *model) setTrust(trusted bool) error {
 	// changes later (a command or an edit can write it) runs only after the
 	// project is trusted again.
 	sums, _ := json.Marshal(hookSums(m.root))
+	hookWarnMu.Lock()
+	m.hookWarned = nil
+	hookWarnMu.Unlock()
 	if !trusted {
 		sums = []byte("{}")
 	}

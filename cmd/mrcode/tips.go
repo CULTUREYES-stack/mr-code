@@ -47,16 +47,15 @@ func currentTip() string {
 }
 
 // saveTips keeps the owner's choice; tips.mu is held.
-func saveTips() {
+func saveTips() error {
 	var choice string
 	if !tipsOn {
 		choice = "off\n"
 	}
-	_ = os.MkdirAll(filepath.Dir(tipsPath()), 0o700)
-	_ = os.WriteFile(tipsPath(), []byte(choice), 0o600)
+	return writeState(tipsPath(), []byte(choice), false)
 }
 
-func setTips(on bool) {
+func setTips(on bool) error {
 	takeTip() // loads the choice first
 	tips.Lock()
 	defer tips.Unlock()
@@ -64,7 +63,7 @@ func setTips(on bool) {
 	if !on {
 		shownTip.Store("")
 	}
-	saveTips()
+	return saveTips()
 }
 
 // tipFor is the tip for a moment, or "" when tips are off or its helper is
@@ -100,8 +99,7 @@ func tipFor(moment string) string {
 func (m *model) tipsMenu() {
 	set := func(on bool) func(*model) {
 		return func(m *model) {
-			setTips(on)
-			m.addBlock("notice", "Tips", "Tips: "+onOff(on)+".")
+			m.addBlock("notice", "Tips", "Tips: "+onOff(on)+"."+notKept(setTips(on)))
 		}
 	}
 	on, off := set(true), set(false)

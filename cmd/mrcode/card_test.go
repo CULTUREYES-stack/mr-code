@@ -11,8 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// TestApprovalCard covers 2.3: the card says what will happen, what will not be
-// touched, and whether it can be undone.
+// The card says what will happen, where, and whether it can be undone.
 func TestApprovalCard(t *testing.T) {
 	m := testModel()
 	m.width, m.height = 90, 30

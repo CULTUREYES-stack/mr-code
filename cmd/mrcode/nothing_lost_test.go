@@ -196,3 +196,35 @@ func TestUninstallEndsTheSchedules(t *testing.T) {
 		t.Errorf("the system was asked: %s", asked)
 	}
 }
+
+// A choice that could not be saved says so, and never says it is kept.
+func TestAChoiceThatCouldNotBeSavedSaysSo(t *testing.T) {
+	ownSettings(t)
+	m := testModel()
+	m.stateDir = t.TempDir()
+	m.handleAuto([]string{"/permissions", "edits"})
+	if said := m.blocks[len(m.blocks)-1].body; strings.Contains(said, "could not be saved") {
+		t.Fatalf("saved, and says it was not: %s", said)
+	}
+	config, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A file where the folder should be: nothing can be written there.
+	_ = os.RemoveAll(filepath.Join(config, "mrcode"))
+	_ = os.MkdirAll(config, 0700)
+	if err := os.WriteFile(filepath.Join(config, "mrcode"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	defer m.setAlerts(alertMode)
+	for name, choose := range map[string]func(){
+		"level":  func() { m.handleAuto([]string{"/permissions", "ask"}) },
+		"mouse":  func() { m.handleMouse("/mouse off") },
+		"alerts": func() { m.setAlerts(alertMode) },
+	} {
+		choose()
+		if said := m.blocks[len(m.blocks)-1].body; !strings.Contains(said, "could not be saved") {
+			t.Errorf("%s: %s", name, said)
+		}
+	}
+}

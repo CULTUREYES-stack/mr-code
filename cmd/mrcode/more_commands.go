@@ -330,6 +330,9 @@ func (m *model) handleAddDir(arg string) string {
 		arg = filepath.Join(m.root, arg)
 	}
 	arg = filepath.Clean(arg)
+	if remove && !slices.Contains(list, arg) {
+		return arg + " is not on the list."
+	}
 	if remove {
 		list = slices.DeleteFunc(list, func(f string) bool { return f == arg })
 	} else {
@@ -345,6 +348,7 @@ func (m *model) handleAddDir(arg string) string {
 	}
 	m.project.SetAdded(list)
 	if remove {
+		m.shellNotes = append(m.shellNotes, agent.NotePrefix+"The owner took the folder "+arg+" off: reading there asks them again.")
 		return "Taken off: " + arg + ". Reading it asks you again."
 	}
 	m.shellNotes = append(m.shellNotes, agent.NotePrefix+"The owner added the folder "+arg+": read files there with full paths, without asking. A change there still asks the owner.")

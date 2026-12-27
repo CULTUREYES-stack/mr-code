@@ -30,9 +30,8 @@ func (m *model) foundKeysMenu() {
 	set := func(hide bool) func(*model) tea.Cmd {
 		return func(m *model) tea.Cmd {
 			tools.HideFoundKeys = hide
-			_ = os.MkdirAll(filepath.Dir(foundKeysPath()), 0o700)
-			_ = os.WriteFile(foundKeysPath(), []byte(foundKeysLabel()+"\n"), 0o600)
-			m.addBlock("notice", "Keys found", "Keys found in files and output: "+foundKeysLabel()+".")
+			err := writeState(foundKeysPath(), []byte(foundKeysLabel()+"\n"), false)
+			m.addBlock("notice", "Keys found", "Keys found in files and output: "+foundKeysLabel()+"."+notKept(err))
 			return nil
 		}
 	}

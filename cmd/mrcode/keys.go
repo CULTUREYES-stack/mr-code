@@ -33,14 +33,13 @@ func loadKeys() {
 	}
 }
 
-func saveShortcuts() {
+func saveShortcuts() error {
 	var lines []string
 	for key, text := range shortcuts {
 		lines = append(lines, key+" "+text)
 	}
 	sort.Strings(lines)
-	_ = os.MkdirAll(filepath.Dir(keysPath("shortcuts")), 0o700)
-	_ = os.WriteFile(keysPath("shortcuts"), []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+	return writeState(keysPath("shortcuts"), []byte(strings.Join(lines, "\n")+"\n"), false)
 }
 
 // A shortcut is a key with Ctrl or Alt, or a function key, so typing is
@@ -48,7 +47,7 @@ func saveShortcuts() {
 var shortcutKey = regexp.MustCompile(`^((ctrl|alt)\+.+|f([1-9]|1[0-2]))$`)
 
 // takenKeys are keys Mr. Code or the message box already answer.
-var takenKeys = strings.Fields("ctrl+a ctrl+b ctrl+c ctrl+d ctrl+e ctrl+f ctrl+g ctrl+h ctrl+i ctrl+j ctrl+k ctrl+l ctrl+m ctrl+n ctrl+o ctrl+p ctrl+r ctrl+s ctrl+u ctrl+v ctrl+w ctrl+up ctrl+down ctrl+home ctrl+end alt+left alt+right alt+b alt+f alt+d alt+backspace alt+enter")
+var takenKeys = strings.Fields("ctrl+a ctrl+b ctrl+c ctrl+d ctrl+e ctrl+f ctrl+g ctrl+h ctrl+i ctrl+j ctrl+k ctrl+l ctrl+m ctrl+n ctrl+o ctrl+p ctrl+r ctrl+s ctrl+u ctrl+v ctrl+w ctrl+up ctrl+down ctrl+home ctrl+end alt+left alt+right alt+b alt+f alt+d alt+backspace alt+enter f2")
 
 // handleShortcut is /shortcut: list them, add one, or take one away.
 func (m *model) handleShortcut(text string) {
@@ -71,12 +70,10 @@ func (m *model) handleShortcut(text string) {
 		m.addBlock("notice", "Shortcuts", key+" is already Mr. Code's or the message box's: pick another, such as ctrl+t, alt+1 or f5.")
 	case typed == "":
 		delete(shortcuts, key)
-		saveShortcuts()
-		m.addBlock("notice", "Shortcuts", key+" is no shortcut now.")
+		m.addBlock("notice", "Shortcuts", key+" is no shortcut now."+notKept(saveShortcuts()))
 	default:
 		shortcuts[key] = typed
-		saveShortcuts()
-		m.addBlock("notice", "Shortcuts", key+" now sends: "+typed)
+		m.addBlock("notice", "Shortcuts", key+" now sends: "+typed+notKept(saveShortcuts()))
 	}
 }
 
@@ -88,9 +85,8 @@ func (m *model) typingMenu() {
 			if vim {
 				mode = "vim"
 			}
-			_ = os.MkdirAll(filepath.Dir(keysPath("typing")), 0o700)
-			_ = os.WriteFile(keysPath("typing"), []byte(mode+"\n"), 0o600)
-			m.addBlock("notice", "Typing", "Typing: "+mode+".")
+			err := writeState(keysPath("typing"), []byte(mode+"\n"), false)
+			m.addBlock("notice", "Typing", "Typing: "+mode+"."+notKept(err))
 			return nil
 		}
 	}

@@ -243,7 +243,9 @@ func (m *model) mcpToggle(parts []string, enable bool) string {
 	}
 	defer func() {
 		m.shareConnected()
-		saveDisabledTools(m.mcpDisabled)
+		if err := saveDisabledTools(m.mcpDisabled); err != nil {
+			m.addBlock("notice", "MCP servers", strings.TrimSpace(notKept(err)))
+		}
 	}()
 	if enable {
 		delete(m.mcpDisabled, toolName)
@@ -268,7 +270,7 @@ func loadDisabledTools() map[string]bool {
 	return off
 }
 
-func saveDisabledTools(off map[string]bool) {
+func saveDisabledTools(off map[string]bool) error {
 	var names []string
 	for name, isOff := range off {
 		if isOff {
@@ -277,7 +279,7 @@ func saveDisabledTools(off map[string]bool) {
 	}
 	slices.Sort(names)
 	data, _ := json.Marshal(names)
-	_ = writeSetting("mcp-tools-off", data)
+	return writeSetting("mcp-tools-off", data)
 }
 
 // withoutDenied leaves out the tools the owner's rules never allow.
@@ -516,13 +518,18 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		if saved, err := os.ReadFile(path); err == nil {
 			known = json.Unmarshal(saved, &off) == nil
 		}
+		said := name + " disconnected. It stays off until you connect it again."
 		if known && m.stateDir != "" {
 			off.Off = true
-			if data, err := json.MarshalIndent(off, "", "  "); err == nil {
-				_ = writeState(path, data, false)
+			data, err := json.MarshalIndent(off, "", "  ")
+			if err == nil {
+				err = writeState(path, data, false)
+			}
+			if err != nil {
+				said = name + " is disconnected now." + notKept(err)
 			}
 		}
-		m.mcpNotice("MCP servers", name+" disconnected. It stays off until you connect it again.")
+		m.mcpNotice("MCP servers", said)
 		return func() tea.Msg { _ = server.session.Close(); return nil }
 	case parts[1] == "connect" && len(parts) == 3, parts[1] == "trust" && len(parts) == 3, parts[1] == "auth" && len(parts) == 4:
 		data, err := os.ReadFile(path)
@@ -919,8 +926,8 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 			qualified = qualified[:min(len(qualified), 51)] + "_" + fmt.Sprintf("%x", sum[:6])
 		}
 		connection.labels[qualified] = name + " · " + tool.Name
-		if len(connection.tools) == 100 {
-			result.err = errors.New("this MCP server exposes more than 100 usable tools")
+		if len(connection.tools) == mcpToolsMost {
+			result.err = fmt.Errorf("this MCP server has more than %d tools; /settings mcp_tools sets how many one server may bring", mcpToolsMost)
 			break
 		}
 		description := []rune(ansi.Strip(tool.Description))

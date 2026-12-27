@@ -332,9 +332,10 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 	}
 	m.specCard, m.specChoice = nil, 0
 	m.tipNow("plan")
+	kept := ""
 	if edits {
 		m.permissionMode = "edits"
-		m.saveLevel()
+		kept = m.saveLevel()
 	}
 	start := "Starting the work."
 	if m.board.Total > 0 {
@@ -346,7 +347,7 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 		}
 	}
 	if edits {
-		start += " File changes go ahead without asking; commands still ask."
+		start += " File changes go ahead without asking; commands still ask." + kept
 	}
 	m.addBlock("notice", "Plan approved", start)
 	return m.startWork("")

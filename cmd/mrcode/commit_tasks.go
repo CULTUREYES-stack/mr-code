@@ -39,9 +39,8 @@ func (m *model) commitTasksMenu() {
 	set := func(on bool) func(*model) tea.Cmd {
 		return func(m *model) tea.Cmd {
 			commitTasks = on
-			_ = os.MkdirAll(filepath.Dir(commitTasksPath()), 0o700)
-			_ = os.WriteFile(commitTasksPath(), []byte(onOff(on)+"\n"), 0o600)
-			m.addBlock("notice", "Commits", "A commit for each proven task: "+onOff(on)+".")
+			err := writeState(commitTasksPath(), []byte(onOff(on)+"\n"), false)
+			m.addBlock("notice", "Commits", "A commit for each proven task: "+onOff(on)+"."+notKept(err))
 			return nil
 		}
 	}
@@ -142,9 +141,8 @@ func (m *model) editErrorsMenu() {
 			if m.project != nil {
 				m.project.CheckEdits = on
 			}
-			_ = os.MkdirAll(filepath.Dir(editErrorsPath()), 0o700)
-			_ = os.WriteFile(editErrorsPath(), []byte(onOff(on)+"\n"), 0o600)
-			m.addBlock("notice", "Errors after edits", "Errors after edits: "+onOff(on)+".")
+			err := writeState(editErrorsPath(), []byte(onOff(on)+"\n"), false)
+			m.addBlock("notice", "Errors after edits", "Errors after edits: "+onOff(on)+"."+notKept(err))
 			return nil
 		}
 	}

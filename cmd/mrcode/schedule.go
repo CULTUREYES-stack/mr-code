@@ -279,6 +279,12 @@ func (m *model) handleSchedule(text string) {
 			return
 		}
 		if err := saveSchedules(append(list, s)); err != nil {
+			for _, command := range entry.unregister {
+				_ = runScheduler(command)
+			}
+			for file := range entry.files {
+				_ = os.Remove(file)
+			}
 			show("Schedules", "Not saved: "+err.Error())
 			return
 		}
@@ -293,21 +299,27 @@ func (m *model) handleSchedule(text string) {
 			if s.ID != id {
 				continue
 			}
+			left := ""
 			w, _, _ := parseWhen(s.When + " x")
 			home, _ := os.UserHomeDir()
 			if entry, err := entryFor(runtime.GOOS, home, s, w, stableBinary(), "", scheduleLog(s.ID)); err == nil {
 				for _, command := range entry.unregister {
-					_ = runScheduler(command)
+					if err := runScheduler(command); err != nil {
+						logEvent("schedule", "the system did not take it off", err)
+						left = "\nThe system answered: " + err.Error() + ". Check that it no longer runs."
+					}
 				}
 				for file := range entry.files {
-					_ = os.Remove(file)
+					if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+						left = "\nThis file is still there: " + file
+					}
 				}
 			}
 			if err := saveSchedules(append(list[:i:i], list[i+1:]...)); err != nil {
 				show("Schedules", "Not removed: "+err.Error())
 				return
 			}
-			show("Schedules", "Removed "+id+": "+s.Task)
+			show("Schedules", "Removed "+id+": "+s.Task+left)
 			return
 		}
 		// The system may still start one whose line here is gone.

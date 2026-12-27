@@ -705,28 +705,28 @@ func (m *model) handleTrust(text string) (*model, tea.Cmd) {
 
 // handleAuto handles /auto.
 func (m *model) handleAuto(parts []string) (*model, tea.Cmd) {
-	arg := ""
+	arg, said := "", ""
 	if len(parts) > 1 {
 		arg = strings.ToLower(parts[1])
 	}
 	switch arg {
 	case "auto", "on", "yes", "true":
 		m.permissionMode = "auto"
-		m.addBlock("notice", "Permissions", "In this project Mr. Code goes ahead without asking, except for a push, a deletion, a publish, using a website, a change in another folder and connected tools (MCP): those still ask. What you never allow stays so.")
+		said = "Mr. Code goes ahead without asking. These still ask: " + autoStillAsks + ". What you never allow stays so."
 	case "edits":
 		m.permissionMode = "edits"
-		m.addBlock("notice", "Permissions", "In this project file changes go ahead without asking; commands and everything else still ask. Your deny rules still hold.")
+		said = "File changes go ahead without asking; commands and everything else still ask. What you never allow stays so."
 	case "trusted":
 		m.permissionMode = "trusted"
-		m.addBlock("notice", "Permissions", "Trusted in this project: every step goes ahead without asking, and commands run with your whole account, outside the sandbox. Only your \"never allow\" rules still refuse. It stays set when you come back to this project.")
+		said = "Trusted: steps go ahead without asking, and commands run with your whole account, outside the sandbox. What you never allow, your restrictions, weaker tests and a key left behind still stop or ask."
 	case "ask", "off", "no", "false":
 		m.permissionMode = ""
-		m.addBlock("notice", "Permissions", "Every change and command asks you again.")
+		said = "Every change and command asks you again."
 	default:
 		m.permissionsMenu()
 		return m, nil
 	}
-	m.saveLevel()
+	m.addBlock("notice", "Permissions", said+m.saveLevel())
 	return m, nil
 }
 
@@ -885,6 +885,9 @@ func (m *model) handleSettings(parts []string) (*model, tea.Cmd) {
 		}
 		if err == nil {
 			err = saveSettings()
+			if m.project != nil {
+				m.project.AutoBackground = time.Duration(backgroundMinutes) * time.Minute
+			}
 		}
 		if err != nil {
 			m.addBlock("notice", "Settings", err.Error())
@@ -958,12 +961,12 @@ func (m *model) handleMouse(text string) (*model, tea.Cmd) {
 	if m.mouseOn {
 		value = "on"
 	}
-	_ = writeSetting("mouse", []byte(value))
+	kept := notKept(writeSetting("mouse", []byte(value)))
 	if m.mouseOn {
-		m.addBlock("notice", "Mouse", "On. Drag across visible text and release to copy. Click a tool to open it or click in the draft to move the cursor.")
+		m.addBlock("notice", "Mouse", "On. Drag across visible text and release to copy. Click a tool to open it or click in the draft to move the cursor."+kept)
 		return m, func() tea.Msg { return tea.EnableMouseCellMotion() }
 	}
-	m.addBlock("notice", "Mouse", "OFF — select and copy text natively. Scroll with PgUp/PgDn. /copy copies the last reply.")
+	m.addBlock("notice", "Mouse", "OFF — select and copy text natively. Scroll with PgUp/PgDn. /copy copies the last reply."+kept)
 	return m, func() tea.Msg { return tea.DisableMouse() }
 }
 

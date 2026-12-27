@@ -115,8 +115,8 @@ func (m *model) permissionsMenu() {
 	m.openMenu("Permissions for this project", []menuItem{
 		{label: "Ask each time", detail: "every change and command waits for your answer", current: m.permissionMode == "", pick: mode("ask")},
 		{label: "Allow file changes", detail: "edits go ahead; commands still ask", current: m.permissionMode == "edits", pick: mode("edits")},
-		{label: "Allow everything that can be undone", detail: "a push, a deletion, a publish, using a website, a change in another folder and connected tools (MCP) still ask", current: m.permissionMode == "auto", pick: mode("auto")},
-		{label: "Trusted: every step goes ahead", detail: "everything in this project goes ahead, commands with your whole account; your never-allow rules and restrictions hold", current: m.permissionMode == "trusted", pick: mode("trusted")},
+		{label: "Allow everything that can be undone", detail: "still asks: " + autoStillAsks, current: m.permissionMode == "auto", pick: mode("auto")},
+		{label: "Trusted: every step goes ahead", detail: "commands run with your whole account; what you never allow, your restrictions, weaker tests and a key left behind still stop or ask", current: m.permissionMode == "trusted", pick: mode("trusted")},
 		{label: "Restrictions…", detail: "what asks you first, or never happens, at every level, trusted too", pick: func(m *model) tea.Cmd { m.restrictionsMenu(); return nil }},
 		{label: "Commands…", detail: "for each command: ask each time, always allow, or never allow", pick: func(m *model) tea.Cmd { m.commandsMenu(); return nil }},
 		{label: "Apps…", detail: "keep an app on this computer from Mr. Code, in every project", pick: func(m *model) tea.Cmd { return openApps }},
@@ -500,7 +500,7 @@ func (m *model) appsMenu(open appsMsg) {
 	}
 	var items []menuItem
 	for _, name := range names {
-		detail := "he asks before he uses the computer"
+		detail := "he asks before he uses the computer, below trusted"
 		if m.keepsApp(name) {
 			detail = "never used, in every project"
 		}
@@ -710,13 +710,20 @@ func oneLine(text string) string {
 // back to it, or resuming one of its chats, sets it as it was. It is also
 // where every project without a level of its own starts; a project that has
 // one keeps it.
-func (m *model) saveLevel() {
-	_ = writeSetting("permission", []byte(m.permissionMode))
+func (m *model) saveLevel() string {
+	err := writeSetting("permission", []byte(m.permissionMode))
 	if m.launch || m.stateDir == "" {
-		return
+		return " Every project that has no level of its own starts with it." + notKept(err)
 	}
-	_ = writeState(filepath.Join(m.settingsDir(), "permission"), []byte(m.permissionMode), false)
+	if own := writeState(filepath.Join(m.settingsDir(), "permission"), []byte(m.permissionMode), false); own != nil {
+		err = own
+	}
+	return " It stays so in this project, and a project that has no level of its own starts with it." + notKept(err)
 }
+
+// autoStillAsks is what the level "everything that can be undone" leaves to
+// the owner, in the same words everywhere.
+const autoStillAsks = "a push, a deletion, a publish, a website, your browser or screen, a change in another folder, a key found in your files, a command in the background, a rules file and connected tools (MCP)"
 
 // savedLevel is the level the owner set in this project, or else the one they
 // set last anywhere; set is false when they never set one.

@@ -33,6 +33,11 @@ func TestHooksRunAtEachMoment(t *testing.T) {
 	if ok, said := m.messageHook("deploy it now"); ok || !strings.Contains(said, "not on friday") {
 		t.Fatalf("message hook did not stop: %v %q", ok, said)
 	}
+	long := strings.Repeat("a line\n", 30) + "deploy\n"
+	folded := m.foldPaste(long)
+	if ok, _ := m.messageHook(folded); ok || strings.Contains(folded, "deploy") {
+		t.Fatalf("the hook did not see what was pasted: %q", folded)
+	}
 	if ok, said := m.messageHook("fix the total"); !ok || said != "ticket 42" {
 		t.Fatalf("message hook did not add: %v %q", ok, said)
 	}
@@ -64,6 +69,7 @@ func TestHooksRunWithoutAScreen(t *testing.T) {
 	m.projectTrusted = true
 	for phase, script := range map[string]string{
 		"start": byShell("echo branch is main\n", "'branch is main'\n"),
+		"after": byShell("cat >> after.seen\n", "[Console]::In.ReadToEnd() | Add-Content after.seen\n"),
 		"stop":  byShell("cat > stop.seen\n", "[Console]::In.ReadToEnd() | Set-Content stop.seen\n"),
 	} {
 		path := filepath.Join(root, ".mrcode", "hooks", phase)
@@ -74,13 +80,19 @@ func TestHooksRunWithoutAScreen(t *testing.T) {
 		t.Fatal(err)
 	}
 	told := false
-	url := localModel(t, func(_ int, body string) []frame {
+	url := localModel(t, func(n int, body string) []frame {
 		told = told || strings.Contains(body, "branch is main")
+		if n == 1 {
+			return callsTool("c1", "list_files", map[string]any{"path": "."})
+		}
 		return saysText("The answer.")
 	})
 	out := runProgram(t, root, url, nil, "run", "a question")
 	seen, _ := os.ReadFile(filepath.Join(root, "stop.seen"))
 	if out.code != 0 || !told || !strings.Contains(string(seen), "The answer.") {
 		t.Fatalf("told=%t stop=%q %+v", told, seen, out)
+	}
+	if after, _ := os.ReadFile(filepath.Join(root, "after.seen")); !strings.Contains(string(after), "list files") {
+		t.Fatalf("the after hook heard: %q", after)
 	}
 }

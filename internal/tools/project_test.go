@@ -190,6 +190,9 @@ func TestCommandDeniedDoesNotExecute(t *testing.T) {
 	if err != nil || !result.IsError {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
+	if _, err := os.Stat(filepath.Join(p.Root, "forbidden")); !os.IsNotExist(err) {
+		t.Fatal("a refused command ran")
+	}
 }
 
 func TestModelCommandDoesNotInheritProviderCredentials(t *testing.T) {

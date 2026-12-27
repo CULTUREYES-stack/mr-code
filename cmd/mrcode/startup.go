@@ -337,7 +337,7 @@ func run(args []string) error {
 	defer project.CloseShells()
 	project.OnShellEnd = func(v tools.ShellView) { m.streamQueue <- shellEndMsg{v} }
 	// A long command frees the conversation by itself; he is told when it ends.
-	project.AutoBackground = time.Minute
+	project.AutoBackground = time.Duration(backgroundMinutes) * time.Minute
 	project.CheckEdits = editErrors
 	project.OnCheckStuck = func(command string, quiet time.Duration, cardSeen bool) {
 		if m.notify != nil {
@@ -601,6 +601,13 @@ func run(args []string) error {
 				default:
 					ev["result"] = r.Content
 					logEvent("tool", "done "+c.Name, nil)
+				}
+				if c.Name != "run_command" {
+					text := r.Content
+					if e != nil {
+						text = "Could not complete this step: " + friendlyError(e)
+					}
+					m.runHook("after", strings.ReplaceAll(c.Name, "_", " "), string(c.Arguments), text)
 				}
 				emit(ev)
 			}

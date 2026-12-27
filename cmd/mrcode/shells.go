@@ -38,8 +38,12 @@ func (m *model) shellEnded(v tools.ShellView) tea.Cmd {
 		default:
 		}
 	}
-	if m.busy || m.working || m.planReviewOpen() || m.pending != nil || m.client == nil || m.modelName == "" || m.selfTurns >= maxSelfTurns {
+	if m.busy || m.working || m.planReviewOpen() || m.pending != nil || m.client == nil || m.modelName == "" || selfTurns > 0 && m.selfTurns >= selfTurns {
 		m.shellNotes = append(m.shellNotes, note)
+		if selfTurns > 0 && m.selfTurns == selfTurns && !m.busy && !m.working && m.pending == nil && !m.planReviewOpen() {
+			m.selfTurns++ // Said once.
+			m.addBlock("notice", "Background work", "Another command ended. Mr. Code reads it with your next message.")
+		}
 		return nil
 	}
 	// Turns Mr. Code starts by himself are counted until the owner writes,
@@ -58,10 +62,6 @@ func shellNews(v tools.ShellView) string {
 	}
 	return agent.NotePrefix + fmt.Sprintf("Shell %d (%s) %s. Its last output:\n%s\nshell_output reads all of it.", v.ID, v.Command, v.Ending(), strings.ToValidUTF8(output, ""))
 }
-
-// maxSelfTurns is how many turns in a row Mr. Code starts for ended shells
-// before the next one waits for the owner.
-const maxSelfTurns = 3
 
 // shellsMenu lists the commands in the background: read one, or stop it.
 func (m *model) shellsMenu() {

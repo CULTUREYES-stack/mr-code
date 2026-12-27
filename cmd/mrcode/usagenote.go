@@ -47,9 +47,8 @@ func usageNoteOn() bool {
 	return err != nil || strings.TrimSpace(string(data)) != "off"
 }
 
-func setUsageNote(on bool) {
-	_ = os.MkdirAll(filepath.Dir(usageNotePath()), 0o700)
-	_ = os.WriteFile(usageNotePath(), []byte(onOff(on)+"\n"), 0o600)
+func setUsageNote(on bool) error {
+	return writeState(usageNotePath(), []byte(onOff(on)+"\n"), false)
 }
 
 // installID is this computer's random install number, made once.
@@ -132,8 +131,7 @@ func sendUsageNote(now time.Time) {
 func (m *model) usageNoteMenu() {
 	set := func(on bool) func(*model) tea.Cmd {
 		return func(m *model) tea.Cmd {
-			setUsageNote(on)
-			m.addBlock("notice", "Daily usage note", "Daily usage note: "+onOff(on)+".")
+			m.addBlock("notice", "Daily usage note", "Daily usage note: "+onOff(on)+"."+notKept(setUsageNote(on)))
 			return nil
 		}
 	}
