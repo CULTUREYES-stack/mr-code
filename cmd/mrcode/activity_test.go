@@ -311,6 +311,20 @@ func TestOwnStepsLeaveNoRow(t *testing.T) {
 			t.Errorf("%s:\n%s", screen, shown)
 		}
 	}
+	// Opened, the group lists the owner's steps only, on both.
+	m.navigateActivity(0)
+	if shown := ansi.Strip(m.transcript); strings.Contains(shown, "Kept for the end") || !strings.Contains(shown, "a.go") {
+		t.Errorf("the opened group:\n%s", shown)
+	}
+	if shown := phone(); strings.Contains(shown, "Kept for the end") || !strings.Contains(shown, "a.go") {
+		t.Errorf("the phone's group:\n%s", shown)
+	}
+	refused := provider.ToolCall{Name: "propose_study", ID: "9", Arguments: []byte(`{}`)}
+	m.handleEvent(uiEvent{kind: "tool", call: refused})
+	m.handleEvent(uiEvent{kind: "result", call: refused, text: "The study was not saved: words for the model", failed: true})
+	if shown := ansi.Strip(m.transcript); strings.Contains(shown, "words for the model") || !strings.Contains(shown, "✗") {
+		t.Errorf("a refusal for the model is previewed, or its row is gone:\n%s", shown)
+	}
 	m.runCommand("/activity full")
 	if !strings.Contains(ansi.Strip(m.transcript), "How big the change is") {
 		t.Errorf("/activity full lost it:\n%s", m.transcript)

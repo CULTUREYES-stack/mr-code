@@ -517,10 +517,30 @@ func (m *model) remoteBlocksPayload() remoteBlocks {
 		start = len(m.blocks) - remoteMaxBlocks
 	}
 	blocks := make([]remoteBlock, 0, len(m.blocks)-start)
+	group, groupSize := "", 0 // of the run that begins, for its first step shown
 	for i, groupEnd := start, start; i < len(m.blocks); i++ {
 		b := m.blocks[i]
 		if b.kind == "notice" && strings.HasPrefix(ansi.Strip(b.title), "Nod") {
 			continue // the phone link's own cards stay in the terminal
+		}
+		// The same runs of steps the terminal folds, folded on the phone too.
+		if i >= groupEnd {
+			groupEnd = m.activityEnd(i)
+			if end, own := m.ownRun(i, groupEnd); own {
+				i = end - 1
+				continue
+			}
+			if groupEnd > i {
+				group = strings.TrimSuffix(ansi.Strip(m.activitySummary(i, groupEnd)), " · click or Ctrl+O to open")
+				for _, step := range m.blocks[i:groupEnd] {
+					if !m.ownStep(step) {
+						groupSize++
+					}
+				}
+			}
+		}
+		if m.ownStep(b) {
+			continue
 		}
 		block := remoteBlock{
 			Kind:      b.kind,
@@ -534,18 +554,7 @@ func (m *model) remoteBlocksPayload() remoteBlocks {
 		if b.folds {
 			block.Fold = remoteFold(ansi.Strip(b.body))
 		}
-		// The same runs of steps the terminal folds, folded on the phone too.
-		if i >= groupEnd {
-			groupEnd = m.activityEnd(i)
-			if end, own := m.ownRun(i, groupEnd); own {
-				i = end - 1
-				continue
-			}
-			if groupEnd > i {
-				block.Group = strings.TrimSuffix(ansi.Strip(m.activitySummary(i, groupEnd)), " · click or Ctrl+O to open")
-				block.GroupSize = groupEnd - i
-			}
-		}
+		block.Group, block.GroupSize, group, groupSize = group, groupSize, "", 0
 		blocks = append(blocks, block)
 	}
 	// What waits its turn is shown where the owner sent it.

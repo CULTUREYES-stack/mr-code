@@ -594,7 +594,8 @@
     } else {
       taskLine.textContent = COPY.noPlan;
     }
-    taskLine.hidden = !planReview.hidden && !(snap && snap.task && snap.task.n > 0);
+    // A plan that waits for an answer is no plan open yet, but not none either.
+    taskLine.hidden = !!(!planReview.hidden || (snap && snap.ask)) && !(snap && snap.task && snap.task.n > 0);
 
     var lost = linkLostOnScreen();
     linkBanner.textContent = COPY.lostBanner;

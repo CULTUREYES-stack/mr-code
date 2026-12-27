@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -37,16 +38,16 @@ func (m *model) activityEnd(start int) int {
 // read or decide. The log and /activity full keep them.
 var ownSteps = toolSet("set_project_kind", "judge_change", "keep_note", causeTool, tryTool, "find_server_tools", "wait_lane")
 
-// ownRun says whether the steps from start to end are only those, all
-// finished, and where they end. A single step is a run of one.
+// ownStep says whether b is one of them, finished, and stays off the screen.
+func (m *model) ownStep(b transcriptBlock) bool {
+	return m.activityMode != "full" && b.kind == "tool" && ownSteps[b.toolName] && (b.toolState == "Done" || b.toolState == "Saved result")
+}
+
+// ownRun says whether the steps from start to end are only those, and where
+// they end. A single step is a run of one.
 func (m *model) ownRun(start, end int) (int, bool) {
 	end = max(end, start+1)
-	for _, b := range m.blocks[start:end] {
-		if b.kind != "tool" || !ownSteps[b.toolName] || b.toolState != "Done" && b.toolState != "Saved result" || b.open || b.groupOpen {
-			return start, false
-		}
-	}
-	return end, m.activityMode != "full"
+	return end, !slices.ContainsFunc(m.blocks[start:end], func(b transcriptBlock) bool { return !m.ownStep(b) })
 }
 
 func (m *model) activitySummary(start, end int) string {

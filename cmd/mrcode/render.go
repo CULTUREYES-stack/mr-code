@@ -744,6 +744,9 @@ func (m *model) refreshTranscript() {
 				}
 			}
 		}
+		if m.ownStep(b) {
+			continue
+		}
 		// A run of tool steps stays together with no gap between them; every
 		// other kind is a new thought and gets space above it.
 		if b.kind != "tool" && len(rows) > 0 {
@@ -792,7 +795,8 @@ func (m *model) refreshTranscript() {
 			if meta != "" {
 				line += "  " + stateStyle.Render(meta)
 			}
-			if !open && b.body != "" && (m.activityMode != "compact" || b.toolState == "Running") {
+			// What a step that steers the work answers is for the model: it opens, and is not previewed.
+			if !open && b.body != "" && !workTools[b.toolName] && (m.activityMode != "compact" || b.toolState == "Running") {
 				preview := strings.TrimSpace(b.body)
 				if b.toolState == "Running" {
 					preview = preview[strings.LastIndex(preview, "\n")+1:]
