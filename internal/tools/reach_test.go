@@ -241,8 +241,8 @@ func TestMeaningFindsWhatWordsDoNot(t *testing.T) {
 		"secrets.pem":  "retry a dropped network link\n",
 		"doc/plain.py": "x = 1\n",
 	})
-	closest := func() string { return p.Closest(context.Background(), "retry when the network drops") }
-	if got := closest(); !strings.Contains(got, "by meaning:\nnet/link.py:") || strings.Contains(got, ".pem") {
+	closest := func() string { return p.Closest(context.Background(), "retry when network drops") }
+	if got := closest(); !strings.Contains(got, "far off:\nnet/link.py:") || strings.Contains(got, ".pem") {
 		t.Fatal(got)
 	}
 	_ = os.Remove(filepath.Join(p.Root, "net/link.py"))
@@ -329,8 +329,8 @@ func TestALibraryAnswersInTheProjectsVersion(t *testing.T) {
 	for _, tc := range []struct{ name, about, says, not string }{
 		{"clock", "hold the time", "clock 2.3.0, installed; package-lock.json says 2.1.0 (asked for as ^2.0.0 in package.json)\n\nnode_modules/clock/README.md, lines 1 to 4:\n# Clock", "TOKEN"},
 		{"clock", "hold the time", "https://www.npmjs.com/package/clock/v/2.3.0", "You are an agent"},
-		{"ghost", "", "ghost: asked for as ~3.1 in package.json. No lock file says which version that is.\nNo installed copy was found here.", "Its page"},
-		{"serde", "", "serde 1.0.200, from back/Cargo.lock\nNo installed copy was found here. Its page for this version: https://docs.rs/serde/1.0.200", ""},
+		{"ghost", "", "ghost: asked for as ~3.1 in package.json. No file read here says which version that is.\nNo installed copy was found here.", "Its page"},
+		{"serde", "", "serde 1.0.200, from back/Cargo.lock\nNo installed copy was found here.\nIts page for this version: https://docs.rs/serde/1.0.200", ""},
 		{"my-lib", "paint a wall", "my-lib 1.2, installed; py/requirements.txt says 0.9", "Name: my-lib"},
 		{"my-lib", "paint", "Declared with that name:\n- py/.venv/lib/python3.12/site-packages/my_lib/__init__.py:1:def paint(wall):", ""},
 		{"example.com/Shop/pay", "Refund", "// Refund gives the money back.", ""},
@@ -347,5 +347,86 @@ func TestALibraryAnswersInTheProjectsVersion(t *testing.T) {
 	allow = false
 	if got, err := p.library(context.Background(), "example.com/Shop/pay", "Refund"); err != nil || strings.Contains(got.Content, "money back") || !strings.Contains(got.Content, "The owner said no") {
 		t.Errorf("after a no: %v %s", err, got.Content)
+	}
+}
+
+// What decides a version is what the project really uses; what cannot be
+// decided is said so, never guessed.
+func TestALibrarysVersionIsNeverGuessed(t *testing.T) {
+	t.Setenv("GOMODCACHE", t.TempDir())
+	t.Setenv("CARGO_HOME", t.TempDir())
+	t.Setenv("VIRTUAL_ENV", "")
+	p := standInProject(t, "", map[string]string{
+		"package.json":                           `{"dependencies":{"semver":"^7.5.0","pad":"1.0.0","react":"^18"}}`,
+		"yarn.lock":                              "semver@^5.0.0:\n  version \"5.7.2\"\n\nsemver@^7.5.0:\n  version \"7.6.0\"\n\ntwo@a:\n  version \"1.0.0\"\n\ntwo@b:\n  version \"2.0.0\"\n",
+		"node_modules/@types/react/package.json": `{"name":"@types/react","version":"17.0.2"}`,
+		"apps/web/package.json":                  `{"dependencies":{"semver":"^7.5.0"}}`,
+		"Cargo.toml":                             "syn = \"2\"\n",
+		"Cargo.lock":                             "name = \"syn\"\nversion = \"1.0.109\"\n\nname = \"syn\"\nversion = \"2.0.48\"\n",
+		"go.mod":                                 "module a\n\nexclude (\n\texample.com/lib v1.0.0\n)\n\nrequire (\n\texample.com/lib v1.2.3\n\texample.com/near v1.0.0\n)\n\nreplace example.com/near => ./near\n",
+		"near/near.go":                           "package near\n\n// Warm heats it.\nfunc Warm() {}\n",
+		"requirements.txt":                       "types-requests>=2.31\n",
+		"build.gradle":                           "implementation 'com.google.guava:guava:33.0.0-jre'\n",
+		"src/helpers/a.go":                       "package helpers\n",
+		"examples/a/pubspec.yaml":                "  tint: 1.0.0\n", "examples/b/pubspec.yaml": "  tint: 1.1.0\n", "examples/c/pubspec.yaml": "  tint: 1.2.0\n", "examples/d/pubspec.yaml": "  tint: 1.3.0\n",
+	})
+	for _, tc := range []struct{ name, says, not string }{
+		{"semver", "semver 7.6.0, from yarn.lock (asked for as ^7.5.0 in package.json)", "5.7.2"},
+		{"two", "two: yarn.lock holds 1.0.0 and 2.0.0. Which one this code uses is not known.", "versions/"},
+		{"pad", "pad 1.0.0, from package.json", "No file read here"},
+		{"react", "react: asked for as ^18 in package.json. No file read here says which version that is.\nOnly its type declarations are installed, version 17.0.2.", "react 17"},
+		{"syn", "syn 2.0.48, from Cargo.lock", "1.0.109"},
+		{"example.com/lib", "example.com/lib v1.2.3, from go.mod", "v1.0.0"},
+		{"example.com/near", "the project uses ./near in its place, says go.mod", "pkg.go.dev"},
+		{"requests", "requests is not named in", "2.31"},
+		{"com.google.guava", "com.google.guava is not named in", ""},
+		{"com.google.guava:guava", "guava 33.0.0-jre, from build.gradle", ""},
+		{"helpers", "helpers is not named in", "pkg.go.dev"},
+		{"tint", "Other folders have it too: 1.3.0 in examples/d.", ""},
+	} {
+		got, err := p.library(context.Background(), tc.name, "")
+		if err != nil || !strings.Contains(got.Content, tc.says) || tc.not != "" && strings.Contains(got.Content, tc.not) {
+			t.Errorf("%s: %v\n%s\nwant %s, never %q", tc.name, err, got.Content, tc.says, tc.not)
+		}
+	}
+}
+
+// What the owner hides stays hidden when it is a library, and a name is never
+// a way to another folder.
+func TestALibraryNeverOpensWhatTheOwnerHides(t *testing.T) {
+	outside := t.TempDir()
+	t.Setenv("GOMODCACHE", outside)
+	secret := "// Refund gives the hidden money back.\n"
+	p := standInProject(t, "", map[string]string{
+		IgnoreFile:                          "node_modules/billing/\nvendor/\nprivate/\nnode_modules/open/inner/\n",
+		"package.json":                      `{"dependencies":{"billing":"^1.0.0","open":"^1.0.0"}}`,
+		"node_modules/billing/package.json": `{"version":"9.9.9"}`,
+		"node_modules/billing/README.md":    secret,
+		"node_modules/open/package.json":    `{"version":"1.1.0"}`,
+		"node_modules/open/README.md":       "Refund is easy.\n",
+		"node_modules/open/inner/a.js":      secret,
+		"go.mod":                            "module a\n\ngo 1.25\n\nrequire example.com/pay v1.0.0\n",
+		"vendor/example.com/pay/pay.go":     "package pay\n\n" + secret + "func Refund() {}\n",
+		"private/notes.md":                  secret,
+	})
+	p.ApproveCommand = func(context.Context, string, string) (bool, error) { return false, nil }
+	up := "os/" + strings.Repeat("../", 30) + strings.TrimPrefix(filepath.ToSlash(p.Root), "/") + "/private"
+	for _, name := range []string{"billing", "open", "example.com/pay", up, "../private", "/etc"} {
+		for _, about := range []string{"", "Refund"} {
+			got, err := p.library(context.Background(), name, about)
+			if err != nil || strings.Contains(got.Content, "hidden") || strings.Contains(got.Content, "9.9.9") {
+				t.Errorf("%s, %q: %v\n%s", name, about, err, got.Content)
+			}
+		}
+	}
+	// The version of a copy outside is not told before the owner's yes.
+	away := filepath.Join(outside, "env", "lib", "python3.12", "site-packages", "flask-3.0.2.dist-info")
+	if err := os.MkdirAll(away, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VIRTUAL_ENV", filepath.Join(outside, "env"))
+	_ = os.WriteFile(filepath.Join(p.Root, "requirements.txt"), []byte("flask>=2\n"), 0600)
+	if got, err := p.library(context.Background(), "flask", ""); err != nil || strings.Contains(got.Content, "3.0.2") || !strings.Contains(got.Content, "The owner said no") {
+		t.Errorf("%v %s", err, got.Content)
 	}
 }

@@ -129,12 +129,19 @@ func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChan
 				uses += fmt.Sprintf(", and %d more through them: %s", len(found.Further), someOf(found.Further))
 			}
 			uses += "."
-			if len(found.Callers) > 0 {
-				var seen []string
-				for _, c := range found.Callers {
+			var seen, named []string
+			for _, c := range found.Callers {
+				if c.Read {
+					named = append(named, c.String())
+				} else {
 					seen = append(seen, c.String())
 				}
-				uses += "\nSeen in the code: " + someOf(seen) + "."
+			}
+			if len(seen) > 0 {
+				uses += "\nSeen in the code by its language server: " + someOf(seen) + "."
+			}
+			if len(named) > 0 {
+				uses += "\nFound in the code by its name: " + someOf(named) + "."
 			}
 		case len(changed) > 0:
 			facts = append(facts, "No other file was found that uses what changes. It is searched by name, so that is not proof.")
@@ -219,24 +226,41 @@ func someOf(files []string) string {
 // reachShown is how many users the model reads by name; the rest are counted.
 const reachShown = 40
 
+// placesShown is how many places of one file are told, so that one file does
+// not push out the others.
+const placesShown = 3
+
 // reachText is every user found, the surest first, each with how it was found.
 func reachText(found tools.Uses) string {
 	var lines []string
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	for _, c := range found.Callers {
-		seen[c.File] = true
+		if seen[c.File]++; seen[c.File] > placesShown {
+			continue
+		}
 		how := " (language server)"
 		if c.Read {
 			how = " (syntax tree, by name)"
 		}
 		lines = append(lines, c.String()+how)
 	}
+	for file, places := range seen {
+		if places > placesShown {
+			last := -1
+			for i, line := range lines {
+				if strings.HasPrefix(line, file+":") {
+					last = i
+				}
+			}
+			lines[last] += fmt.Sprintf(", and %d more places in it", places-placesShown)
+		}
+	}
 	for _, group := range []struct {
 		files []string
 		how   string
 	}{{found.Direct, " (by name)"}, {found.Further, " (through those, by name)"}} {
 		for _, f := range group.files {
-			if !seen[f] {
+			if seen[f] == 0 {
 				lines = append(lines, f+group.how)
 			}
 		}

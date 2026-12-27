@@ -258,6 +258,7 @@ func cloudKeys(ip netip.Addr) bool {
 type libraryKind struct {
 	files        []string
 	exact, asked []string
+	pins         bool // a bare number asked for is that very version
 	installed    func(p *Project, dir, name, version string) []string
 	page         string
 }
@@ -278,11 +279,37 @@ func placeOf(setting string, usual ...string) string {
 	return under(home, usual...)
 }
 
+// goSetting is a setting of Go, from the environment or as "go env -w" keeps it.
+func goSetting(name string) string {
+	if set := os.Getenv(name); set != "" {
+		return set
+	}
+	home, _ := os.UserConfigDir()
+	data, _ := os.ReadFile(cmp.Or(os.Getenv("GOENV"), under(home, "go", "env")))
+	for line := range strings.Lines(string(data)) {
+		if set, ok := strings.CutPrefix(strings.TrimSpace(line), name+"="); ok {
+			return set
+		}
+	}
+	return ""
+}
+
 func goCopies(p *Project, dir, name, version string) []string {
 	places := []string{filepath.Join(p.Root, dir, "vendor", name)}
-	if cache := cmp.Or(os.Getenv("GOMODCACHE"), placeOf("GOPATH", "go")+"/pkg/mod"); version != "" {
-		// The cache writes a capital letter as ! and the small one.
-		places = append(places, filepath.Join(cache, regexp.MustCompile(`[A-Z]`).ReplaceAllStringFunc(name, func(letter string) string { return "!" + strings.ToLower(letter) })+"@"+version))
+	if version == "" {
+		return places
+	}
+	caches := []string{goSetting("GOMODCACHE")}
+	if caches[0] == "" {
+		caches = nil
+		for _, path := range filepath.SplitList(cmp.Or(goSetting("GOPATH"), placeOf("", "go"))) {
+			caches = append(caches, filepath.Join(path, "pkg", "mod"))
+		}
+	}
+	// The cache writes a capital letter as ! and the small one.
+	name = regexp.MustCompile(`[A-Z]`).ReplaceAllStringFunc(name, func(letter string) string { return "!" + strings.ToLower(letter) })
+	for _, cache := range caches {
+		places = append(places, filepath.Join(cache, name+"@"+version))
 	}
 	return places
 }
@@ -303,12 +330,9 @@ func pythonCopies(p *Project, dir, name, _ string) (places []string) {
 		if env == "" {
 			continue
 		}
-		for _, lib := range []string{"lib/python*/site-packages", "Lib/site-packages"} {
-			found, _ := filepath.Glob(filepath.Join(env, lib, "*.dist-info"))
-			for _, info := range found {
-				if own, _, _ := strings.Cut(filepath.Base(info), "-"); pythonName(own) == name {
-					places = append(places, info)
-				}
+		for _, info := range globbed(env, "lib/python*/site-packages/*.dist-info", "Lib/site-packages/*.dist-info") {
+			if own, _, _ := strings.Cut(filepath.Base(info), "-"); pythonName(own) == name {
+				places = append(places, info)
 			}
 		}
 	}
@@ -319,18 +343,22 @@ func pythonName(name string) string {
 	return strings.ToLower(regexp.MustCompile(`[-_.]+`).ReplaceAllString(name, "_"))
 }
 
-func globbed(patterns ...string) (places []string) {
+// globbed are the places in a folder that fit a pattern; the folder's own
+// name is no pattern.
+func globbed(folder string, patterns ...string) (places []string) {
 	for _, pattern := range patterns {
-		found, _ := filepath.Glob(pattern)
-		places = append(places, found...)
+		found, _ := fs.Glob(os.DirFS(folder), pattern)
+		for _, name := range found {
+			places = append(places, filepath.Join(folder, filepath.FromSlash(name)))
+		}
 	}
 	return places
 }
 
 var libraryKinds = []libraryKind{
 	{files: []string{"go.mod"}, exact: []string{`(?m)^\s*(?:require\s+)?NAME\s+(v[^\s/]\S*)`}, installed: goCopies, page: "https://pkg.go.dev/NAME@VERSION"},
-	{files: []string{"package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock"},
-		exact: []string{`"node_modules/NAME":\s*\{\s*"version":\s*"([^"]+)"`, `(?m)^"?NAME@[^\n]*:\n\s+version:?\s+"?([^"\s]+)`, `(?m)^\s+['"]?/?NAME@(\d[^:('"\s]*)`, `"NAME":\s*\["NAME@([^"]+)"`},
+	{pins: true, files: []string{"package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock"},
+		exact: []string{`"node_modules/NAME":\s*\{\s*"version":\s*"([^"]+)"`, `(?m)^\s+['"]?NAME['"]?:\n\s+specifier:[^\n]*\n\s+version:\s*['"]?([^('"\s]+)`, `(?m)^"?NAME@[^\n]*:\n\s+version:?\s+"?([^"\s]+)`, `(?m)^\s+['"]?/?NAME@(\d[^:('"\s]*)`, `"NAME":\s*\["NAME@([^"]+)"`},
 		asked: []string{`"NAME":\s*"([~^<>=*]?\s*v?[\dx*][^"]*|latest|next|workspace:[^"]*)"`},
 		installed: func(p *Project, dir, name, _ string) []string {
 			typed := "@types/" + strings.ReplaceAll(strings.TrimPrefix(name, "@"), "/", "__")
@@ -338,19 +366,19 @@ var libraryKinds = []libraryKind{
 		}, page: "https://www.npmjs.com/package/NAME/v/VERSION"},
 	{files: []string{"uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock", "requirements.txt", "requirements-dev.txt", "constraints.txt", "pyproject.toml", "Pipfile", "setup.py", "setup.cfg"},
 		exact:     []string{`(?i)name = "NAME"\nversion = "([^"]+)"`, `(?i)"NAME":\s*\{[^{}]*"version":\s*"==([^"]+)"`, `(?im)^\s*["']?NAME(?:\[[^\]]*\])?\s*==\s*([^\s;"',#]+)`},
-		asked:     []string{`(?im)^[^\n#]*?["'\s]?\bNAME(?:\[[^\]]*\])?\s*((?:[<>~!]=?|=)[^\n;"'#]+)`, `(?im)^\s*NAME\s*=\s*"([^"]+)"`},
+		asked:     []string{`(?im)^(?:[^\n#]*?[^\w.\-\n#])?NAME(?:\[[^\]]*\])?\s*((?:[<>~!]=?|=)[^\n;"'#]+)`, `(?im)^\s*NAME\s*=\s*"([^"]+)"`},
 		installed: pythonCopies, page: "https://pypi.org/project/NAME/VERSION/"},
 	{files: []string{"Cargo.lock", "Cargo.toml"}, exact: []string{`name = "NAME"\nversion = "([^"]+)"`}, asked: []string{`(?m)^NAME\s*=\s*(?:\{[^}\n]*version\s*=\s*)?"([^"]+)"`},
 		installed: func(p *Project, dir, name, version string) []string {
-			return append(upwards(p, dir, "vendor", name), globbed(filepath.Join(placeOf("CARGO_HOME", ".cargo"), "registry", "src", "*", name+"-"+version))...)
+			return append(upwards(p, dir, "vendor", name), globbed(placeOf("CARGO_HOME", ".cargo"), "registry/src/*/"+name+"-"+version)...)
 		}, page: "https://docs.rs/NAME/VERSION"},
-	{files: []string{"Gemfile.lock", "Gemfile"}, exact: []string{`(?m)^    NAME \(([^)]+)\)$`}, asked: []string{`(?m)^\s*gem ["']NAME["'],\s*["']([^"']+)["']`},
+	{pins: true, files: []string{"Gemfile.lock", "Gemfile"}, exact: []string{`(?m)^    NAME \(([^)]+)\)$`}, asked: []string{`(?m)^\s*gem ["']NAME["'],\s*["']([^"']+)["']`},
 		installed: func(p *Project, dir, name, version string) []string {
-			return globbed(filepath.Join(p.Root, dir, "vendor/bundle/ruby/*/gems", name+"-"+version), filepath.Join(placeOf("GEM_HOME", ".gem/ruby/*"), "gems", name+"-"+version))
+			return append(globbed(filepath.Join(p.Root, dir), "vendor/bundle/ruby/*/gems/"+name+"-"+version), globbed(placeOf("GEM_HOME", ".gem"), "gems/"+name+"-"+version, "ruby/*/gems/"+name+"-"+version)...)
 		}, page: "https://rubygems.org/gems/NAME/versions/VERSION"},
-	{files: []string{"composer.lock", "composer.json"}, exact: []string{`"name":\s*"NAME",\s*"version":\s*"([^"]+)"`}, asked: []string{`"NAME":\s*"([^"]+)"`},
+	{pins: true, files: []string{"composer.lock", "composer.json"}, exact: []string{`"name":\s*"NAME",\s*"version":\s*"([^"]+)"`}, asked: []string{`"NAME":\s*"([^"]+)"`},
 		installed: func(p *Project, dir, name, _ string) []string { return upwards(p, dir, "vendor", name) }, page: "https://packagist.org/packages/NAME#VERSION"},
-	{files: []string{"pubspec.lock", "pubspec.yaml"}, exact: []string{`(?m)^  NAME:\n(?:    [^\n]*\n)*?    version: "([^"]+)"`}, asked: []string{`(?m)^  NAME:\s*([\^<>\d][^\n]*)`},
+	{pins: true, files: []string{"pubspec.lock", "pubspec.yaml"}, exact: []string{`(?m)^  NAME:\n(?:    [^\n]*\n)*?    version: "([^"]+)"`}, asked: []string{`(?m)^  NAME:\s*([\^<>\d][^\n]*)`},
 		installed: func(_ *Project, _, name, version string) []string {
 			return []string{under(placeOf("PUB_CACHE", ".pub-cache"), "hosted", "pub.dev", name+"-"+version)}
 		}, page: "https://pub.dev/packages/NAME/versions/VERSION"},
@@ -364,7 +392,7 @@ var libraryKinds = []libraryKind{
 		installed: func(_ *Project, _, name, version string) []string {
 			return []string{under(placeOf("NUGET_PACKAGES", ".nuget", "packages"), strings.ToLower(name), strings.ToLower(version))}
 		}, page: "https://www.nuget.org/packages/NAME/VERSION"},
-	{files: []string{"build.gradle", "build.gradle.kts", "pom.xml", "gradle.lockfile"}, exact: []string{`(?m)["']?(?:^|["'])(?:[\w.\-]+:)?NAME:([\w.\-]+)`, `<artifactId>NAME</artifactId>\s*<version>([^<$]+)</version>`}, page: "https://central.sonatype.com/search?q=NAME"},
+	{files: []string{"build.gradle", "build.gradle.kts", "pom.xml", "gradle.lockfile"}, exact: []string{`(?m)["']?(?:^|["'])(?:[\w.\-]+:)?NAME:([0-9][\w.\-]*)`, `<artifactId>NAME</artifactId>\s*<version>([^<$]+)</version>`}, page: "https://central.sonatype.com/search?q=NAME"},
 }
 
 // libraryTool answers how a library behaves in the version this project has.
@@ -387,12 +415,18 @@ func (p *Project) libraryTool() agent.Tool {
 
 // foundLibrary is one version of a library a project names.
 type foundLibrary struct {
-	kind                       libraryKind
-	name, version, file, asked string
-	copy                       string // its installed copy
+	kind                     libraryKind
+	name, version, file, dir string
+	asked, askedIn           string
+	several                  []string // versions a lock file holds, when which one is used is not known
+	instead                  string   // what the project puts in its place
+	copy                     string   // its installed copy
 }
 
 func (p *Project) library(ctx context.Context, name, about string) (agent.ToolResult, error) {
+	if !fs.ValidPath(name) || name == "." {
+		return agent.ToolResult{Content: name + " is no library's name. Give it as the project's own files write it.", IsError: true}, nil
+	}
 	files, err := p.projectFiles(ctx, "")
 	if errors.Is(err, ErrNoProject) {
 		return agent.ToolResult{Content: err.Error(), IsError: true}, nil
@@ -400,7 +434,10 @@ func (p *Project) library(ctx context.Context, name, about string) (agent.ToolRe
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
-	found, looked := p.findLibrary(files, name)
+	found, looked := p.findLibrary(ctx, files, name)
+	if err := ctx.Err(); err != nil {
+		return agent.ToolResult{}, err
+	}
 	if len(found) == 0 {
 		if len(looked) == 0 {
 			return agent.ToolResult{Content: "No file here says which libraries the project has, so the version of " + name + " is not known."}, nil
@@ -410,7 +447,11 @@ func (p *Project) library(ctx context.Context, name, about string) (agent.ToolRe
 	var out []string
 	for i, lib := range found {
 		if i > 2 {
-			out = append(out, fmt.Sprintf("[%d more versions in other folders]", len(found)-i))
+			var rest []string
+			for _, lib := range found[i:] {
+				rest = append(rest, cmp.Or(lib.version, "asked for as "+lib.asked)+" in "+lib.dir)
+			}
+			out = append(out, "Other folders have it too: "+strings.Join(rest[:min(len(rest), 20)], ", ")+".")
 			break
 		}
 		said, err := p.librarySays(ctx, lib, about)
@@ -422,9 +463,24 @@ func (p *Project) library(ctx context.Context, name, about string) (agent.ToolRe
 	return agent.ToolResult{Content: strings.Join(out, "\n\n")}, nil
 }
 
+var (
+	goLeftOut  = regexp.MustCompile(`(?ms)^(?:exclude|retract|replace)\s*\(.*?^\)|^(?:exclude|retract|replace)\s[^\n]*`)
+	goReplaces = `(?m)^\s*(?:replace\s+)?NAME(?:\s+v\S+)?\s+=>\s+(\S+(?:[ \t]+v\S+)?)`
+	goLanguage = regexp.MustCompile(`(?m)^go (\S+)`)
+	pinned     = regexp.MustCompile(`^(?:==?=?\s*)?v?(\d+(?:\.\d+)+[\w.+\-]*)$`)
+	numbers    = regexp.MustCompile(`^[\^~\s=v]*(\d+)(?:\.(\d+))?`)
+)
+
+// fits reports a version a range such as ^7.5.0 or 2 can mean: the same first
+// number, and the second too while the first is 0.
+func fits(asked, version string) bool {
+	a, v := numbers.FindStringSubmatch(asked), numbers.FindStringSubmatch(version)
+	return a != nil && v != nil && a[1] == v[1] && (a[1] != "0" || a[2] == "" || a[2] == v[2])
+}
+
 // findLibrary reads the project's own files for a library: the exact version
 // first, then the range it asks for.
-func (p *Project) findLibrary(files []string, name string) (found []foundLibrary, looked []string) {
+func (p *Project) findLibrary(ctx context.Context, files []string, name string) (found []foundLibrary, looked []string) {
 	type key struct {
 		kind int
 		dir  string
@@ -434,7 +490,7 @@ func (p *Project) findLibrary(files []string, name string) (found []foundLibrary
 	for i, kind := range libraryKinds {
 		for _, pattern := range kind.files {
 			for _, file := range files {
-				if ok, _ := path.Match(pattern, path.Base(file)); !ok || isSecret(file) || p.linksToPrivate(file) {
+				if ok, _ := path.Match(pattern, path.Base(file)); !ok || ctx.Err() != nil || p.Private(file) || p.linksToPrivate(file) {
 					continue
 				}
 				full, err := p.resolve(file, false)
@@ -447,78 +503,147 @@ func (p *Project) findLibrary(files []string, name string) (found []foundLibrary
 				}
 				looked = append(looked, file)
 				text := strings.ReplaceAll(string(data), "\r\n", "\n")
-				// A package inside a Go module is asked for by its own path.
 				own := name
-				first := func(patterns []string) string {
+				// all is every value the first pattern that fits finds.
+				all := func(text string, patterns ...string) (values []string) {
+					word := regexp.QuoteMeta(own)
+					if slices.Contains(kind.files, "uv.lock") {
+						word = regexp.MustCompile(`[-_.]+`).ReplaceAllString(own, "[-_.]+")
+					}
 					for _, pattern := range patterns {
-						word := regexp.QuoteMeta(own)
-						if i == 2 {
-							word = regexp.MustCompile(`[-_.]+`).ReplaceAllString(own, "[-_.]+")
-						}
 						re, err := regexp.Compile(strings.ReplaceAll(pattern, "NAME", word))
 						if err != nil {
-							return ""
+							return nil
 						}
-						if m := re.FindStringSubmatch(text); m != nil {
-							return strings.TrimSpace(m[1])
+						for _, m := range re.FindAllStringSubmatch(text, -1) {
+							if value := strings.TrimSpace(m[1]); !slices.Contains(values, value) {
+								values = append(values, value)
+							}
+						}
+						if values != nil {
+							return values
 						}
 					}
-					return ""
+					return nil
 				}
-				exact := first(kind.exact)
-				if i == 0 {
-					for up := name; exact == "" && strings.Contains(up, "/"); {
-						up = path.Dir(up)
+				exact, instead := []string(nil), []string(nil)
+				if path.Base(file) == "go.mod" {
+					required := goLeftOut.ReplaceAllString(text, "")
+					// A package inside a module is asked for by its own path.
+					for up := name; ; up = path.Dir(up) {
 						own = up
-						exact = first(kind.exact)
-					}
-					if exact == "" {
-						// The language's own packages come with the language.
-						if head, _, _ := strings.Cut(name, "/"); !strings.Contains(head, ".") && isDir(filepath.Join(goRoot(), "src", name)) {
-							own, exact = name, strings.TrimSpace(strings.TrimPrefix(regexp.MustCompile(`(?m)^go \S+`).FindString(text), "go "))
+						if exact, instead = all(required, kind.exact...), all(text, goReplaces); exact != nil || !strings.Contains(up, "/") {
+							break
 						}
 					}
+					if exact == nil {
+						own, instead = name, nil
+						if m := goLanguage.FindStringSubmatch(text); m != nil && goSource(name) != "" {
+							exact = m[1:] // the language's own packages come with it
+						}
+					}
+				} else {
+					exact = all(text, kind.exact...)
 				}
-				asked := first(kind.asked)
-				if exact == "" && asked == "" {
+				asked := all(text, kind.asked...)
+				if exact == nil && asked == nil {
 					continue
 				}
 				at := key{i, path.Dir(file)}
 				lib := by[at]
 				if lib == nil {
-					lib = &foundLibrary{kind: kind, name: own}
+					lib = &foundLibrary{kind: kind, name: own, dir: at.dir}
 					by[at] = lib
 					order = append(order, at)
 				}
-				if exact != "" && lib.version == "" {
-					lib.version, lib.file = exact, file
+				if exact != nil && lib.file == "" {
+					lib.file, lib.several = file, exact
 				}
-				if asked != "" && lib.asked == "" {
-					lib.asked = asked + " in " + file
+				if asked != nil && lib.asked == "" {
+					lib.asked, lib.askedIn = asked[0], file
+				}
+				if instead != nil {
+					lib.instead = instead[0]
 				}
 			}
 		}
 	}
+	slices.SortStableFunc(order, func(a, b key) int {
+		deep := func(dir string) int {
+			return strings.Count(strings.TrimPrefix(dir, "."), "/") + min(len(strings.TrimPrefix(dir, ".")), 1)
+		}
+		return cmp.Compare(deep(a.dir), deep(b.dir))
+	})
 	for _, at := range order {
-		lib := by[at]
-		if lib.kind.installed != nil {
+		lib := *by[at]
+		// A workspace keeps one lock file, in a folder above.
+		for up := at.dir; lib.file == "" && up != "." && up != "/"; {
+			up = path.Dir(up)
+			if above := by[key{at.kind, up}]; above != nil {
+				lib.file, lib.several = above.file, above.several
+			}
+		}
+		if len(lib.several) > 1 {
+			fit := slices.DeleteFunc(slices.Clone(lib.several), func(version string) bool { return !fits(lib.asked, version) })
+			if len(fit) == 1 {
+				lib.several = fit
+			}
+		}
+		if m := pinned.FindStringSubmatch(lib.asked); lib.file == "" && m != nil && (lib.kind.pins || strings.HasPrefix(lib.asked, "==")) {
+			lib.several, lib.file, lib.asked = m[1:], lib.askedIn, ""
+		}
+		if len(lib.several) == 1 {
+			lib.version, lib.several = lib.several[0], nil
+		}
+		if folder, version, _ := strings.Cut(lib.instead, " "); lib.instead != "" && strings.TrimSpace(version) != "" {
+			lib.name, lib.version = folder, strings.TrimSpace(version)
+		} else if lib.instead != "" {
+			lib.version, lib.copy = "", folder
+			if !filepath.IsAbs(folder) {
+				lib.copy = filepath.Join(p.Root, at.dir, folder)
+			}
+		}
+		if lib.kind.installed != nil && lib.copy == "" {
 			for _, place := range lib.kind.installed(p, at.dir, lib.name, lib.version) {
-				if place != "" && isDir(place) {
+				if place != "" && isDir(place) && !p.hides(place) {
 					lib.copy = place
 					break
 				}
 			}
 		}
-		if at.kind == 0 && lib.copy == "" && isDir(filepath.Join(goRoot(), "src", lib.name)) {
-			lib.copy = filepath.Join(goRoot(), "src", lib.name)
+		if path.Base(lib.file) == "go.mod" && lib.copy == "" {
+			lib.copy = goSource(lib.name)
 		}
 		if !slices.ContainsFunc(found, func(other foundLibrary) bool {
-			return other.name == lib.name && other.version == lib.version && other.copy == lib.copy
+			return other.name == lib.name && other.version == lib.version && other.copy == lib.copy && (lib.version != "" || other.asked == lib.asked)
 		}) {
-			found = append(found, *lib)
+			found = append(found, lib)
 		}
 	}
 	return found, looked
+}
+
+// hides reports a place in the project the owner keeps private.
+func (p *Project) hides(place string) bool {
+	for _, at := range []string{place, realPath(place)} {
+		for _, root := range []string{p.Root, realPath(p.Root)} {
+			if rel, err := filepath.Rel(root, at); err == nil && rel != "." && within(root, at) && (p.Private(filepath.ToSlash(rel)) || p.Private(filepath.ToSlash(rel)+"/x")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// goSource is where a package of the language itself stands, "" for others.
+func goSource(name string) string {
+	if goRoot() == "" {
+		return ""
+	}
+	if place := filepath.Join(goRoot(), "src", filepath.FromSlash(name)); isDir(place) {
+		return place
+	}
+	return ""
 }
 
 // goRoot is where Go itself is installed, "" when it is not.
@@ -533,21 +658,64 @@ var goRoot = sync.OnceValue(func() string {
 	return filepath.Dir(filepath.Dir(realPath(program)))
 })
 
+// errPrivatePlace is a copy that stands where keys and logins are kept.
+var errPrivatePlace = errors.New("private place")
+
+// mayRead asks the owner before a library outside the project is read.
+func (p *Project) mayRead(ctx context.Context, place string) error {
+	if within(p.Root, place) || p.Added(place) {
+		return nil
+	}
+	if secretPlace(place) {
+		return errPrivatePlace
+	}
+	if p.ApproveCommand == nil {
+		return errors.New("reading another folder needs the owner's approval")
+	}
+	if ok, err := p.ApproveCommand(ctx, ReadFolderAction, "Folder: "+place); err != nil {
+		return err
+	} else if !ok {
+		return errOwnerDeclined
+	}
+	return nil
+}
+
 // librarySays is what the installed copy says about a thing, with its version.
 func (p *Project) librarySays(ctx context.Context, lib foundLibrary, about string) (string, error) {
-	version, page := lib.version, ""
-	copied := lib.copy
-	if copied != "" {
-		// What is installed is what runs, whatever a file asks for.
-		if has := installedVersion(copied); has != "" {
-			version = has
+	// A Python library stands beside its description: one folder holds both.
+	place, only, closed := lib.copy, []string{"."}, ""
+	if strings.HasSuffix(place, ".dist-info") {
+		place, only = filepath.Dir(place), nil
+	}
+	if place != "" {
+		place = realPath(place)
+		switch err := p.mayRead(ctx, place); {
+		case errors.Is(err, errOwnerDeclined):
+			lib.copy, closed = "", "The owner said no to reading its copy."
+		case errors.Is(err, errPrivatePlace):
+			lib.copy, closed = "", "Its copy stands where keys are kept, so it is not read."
+		case err != nil:
+			return "", err
 		}
+	}
+	version, installed := lib.version, ""
+	if lib.copy != "" {
+		installed = installedVersion(lib.copy)
+	}
+	// Type declarations have versions of their own.
+	types := strings.Contains(filepath.ToSlash(lib.copy), "/node_modules/@types/")
+	if installed != "" && !types {
+		version = installed // what is installed is what runs, whatever a file asks for
 	}
 	head := lib.name + " " + version
 	switch {
+	case lib.instead != "" && lib.version == "":
+		head = strings.TrimSpace(head) + ": the project uses " + lib.instead + " in its place, says " + lib.file
+	case version == "" && len(lib.several) > 0:
+		head = lib.name + ": " + lib.file + " holds " + strings.Join(lib.several, " and ") + ". Which one this code uses is not known."
 	case version == "":
-		head = lib.name + ": asked for as " + lib.asked + ". No lock file says which version that is."
-	case lib.version == "" || copied != "" && version != lib.version:
+		head = lib.name + ": asked for as " + lib.asked + " in " + lib.askedIn + ". No file read here says which version that is."
+	case installed != "" && !types && version != lib.version:
 		head += ", installed"
 		if lib.version != "" {
 			head += "; " + lib.file + " says " + lib.version
@@ -555,39 +723,33 @@ func (p *Project) librarySays(ctx context.Context, lib foundLibrary, about strin
 	default:
 		head += ", from " + lib.file
 	}
-	if lib.asked != "" && version != "" {
-		head += " (asked for as " + lib.asked + ")"
+	if lib.asked != "" && (version != "" || len(lib.several) > 0) {
+		head += " (asked for as " + lib.asked + " in " + lib.askedIn + ")"
 	}
+	if types {
+		head += "\nOnly its type declarations are installed, version " + installed + "."
+	}
+	page := ""
 	if lib.kind.page != "" && version != "" {
-		page = strings.NewReplacer("NAME", lib.name, "VERSION", version).Replace(lib.kind.page)
-		if copied != "" && goRoot() != "" && within(realPath(filepath.Join(goRoot(), "src")), realPath(copied)) {
-			page = "https://pkg.go.dev/" + lib.name + "@go" + version
+		page = "\nIts page for this version: " + strings.NewReplacer("NAME", lib.name, "VERSION", version).Replace(lib.kind.page)
+		if goSource(lib.name) != "" && path.Base(lib.file) == "go.mod" {
+			page = "\nIts page for this version: https://pkg.go.dev/" + lib.name + "@go" + version
 		}
 	}
-	if copied == "" {
-		head += "\nNo installed copy was found here."
-		if page != "" {
-			head += " Its page for this version: " + page
-		}
-		return head, nil
+	if lib.copy == "" {
+		return head + "\n" + cmp.Or(closed, "No installed copy was found here.") + page, nil
 	}
-	// A Python library stands beside its description: one folder holds both.
-	place, only := copied, []string{"."}
-	if strings.HasSuffix(copied, ".dist-info") {
-		place, only = filepath.Dir(copied), pythonParts(copied)
+	if only == nil {
+		only = pythonParts(lib.copy)
 	}
 	said, err := p.readLibrary(ctx, place, only, about)
-	if errors.Is(err, errOwnerDeclined) {
-		return head + "\nThe owner said no to reading its copy. Its page for this version: " + page, nil
-	}
 	if err != nil {
 		return "", err
 	}
-	head += said
-	if page != "" {
-		head += "\nIts page for this version: " + page
+	if said == "" && about != "" {
+		said = fmt.Sprintf("\nNothing in its copy is close to %q. Its code is in %s.", about, place)
 	}
-	return head, nil
+	return head + said + page, nil
 }
 
 var writtenVersion = regexp.MustCompile(`"version"\s*:\s*"([^"]+)"`)
@@ -627,27 +789,31 @@ func pythonParts(info string) []string {
 	return parts
 }
 
+// libraryAt keeps what was read of a library, so the next question about it
+// begins from there.
+func (p *Project) libraryAt(place string) *Project {
+	p.outlines.mu.Lock()
+	defer p.outlines.mu.Unlock()
+	if other := p.outlines.libraries[place]; other != nil {
+		return other
+	}
+	other, err := NewProject(place, nil)
+	if err != nil {
+		return nil
+	}
+	if p.outlines.libraries == nil || len(p.outlines.libraries) > 8 {
+		p.outlines.libraries = map[string]*Project{}
+	}
+	p.outlines.libraries[place] = other
+	return other
+}
+
 // largestLibrary is how many files of one library are read.
 const largestLibrary = 3000
 
 // readLibrary finds what a library's own files say about a thing: the parts
-// of place that are its own. A folder outside the project is read with the
-// owner's yes, as any other.
+// of place that are its own. What the owner hides in the project stays hidden.
 func (p *Project) readLibrary(ctx context.Context, place string, parts []string, about string) (string, error) {
-	place = realPath(place)
-	if !within(p.Root, place) && !p.Added(place) {
-		if secretPlace(place) {
-			return "", errOwnerDeclined
-		}
-		if p.ApproveCommand == nil {
-			return "", errors.New("reading another folder needs the owner's approval")
-		}
-		if ok, err := p.ApproveCommand(ctx, ReadFolderAction, "Folder: "+place); err != nil {
-			return "", err
-		} else if !ok {
-			return "", errOwnerDeclined
-		}
-	}
 	root, err := os.OpenRoot(place)
 	if err != nil {
 		return "\nIts copy could not be read: " + err.Error(), nil
@@ -655,9 +821,19 @@ func (p *Project) readLibrary(ctx context.Context, place string, parts []string,
 	defer root.Close()
 	var written, code []string
 	cut := false
+	other := p.libraryAt(place)
+	if other == nil {
+		return "\nIts copy could not be read.", nil
+	}
 	collect := func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || ctx.Err() != nil {
 			return fs.SkipDir
+		}
+		if name != "." && (isSecret(name) || other.linksToPrivate(name) || p.hides(filepath.Join(place, name))) {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		if entry.IsDir() {
 			switch entry.Name() {
@@ -682,10 +858,6 @@ func (p *Project) readLibrary(ctx context.Context, place string, parts []string,
 	}
 	for _, part := range parts {
 		_ = fs.WalkDir(root.FS(), part, collect)
-	}
-	other, err := NewProject(place, nil)
-	if err != nil {
-		return "", err
 	}
 	full := func(name string) string {
 		if within(p.Root, place) {
@@ -726,7 +898,7 @@ func (p *Project) readLibrary(ctx context.Context, place string, parts []string,
 	}
 	read := map[string]*outline{}
 	var mu sync.Mutex
-	_ = other.eachFile(ctx, root, code, func(name string, data []byte, stamp fileStamp) {
+	_, _ = other.eachFile(ctx, root, code, func(name string, data []byte, stamp fileStamp) {
 		if len(data) > largestTree || len(data) > 300*(1+bytes.Count(data, []byte("\n"))) {
 			return // squeezed for a browser: nobody reads it
 		}

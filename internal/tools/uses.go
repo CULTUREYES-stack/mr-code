@@ -52,7 +52,7 @@ type outline struct {
 	stamp    fileStamp
 	Declares []declaration
 	Uses     []usage
-	Broken   string // why the tree is not whole: then the patterns alone say what is declared
+	Plain    bool // no tree could be read: patterns say what it declares, and any word in it counts as used
 }
 
 // fileStamp tells one state of a file from the next.
@@ -65,10 +65,11 @@ func stampOf(info os.FileInfo) fileStamp {
 // outlines keeps each file's reading while the project is open, and only
 // while the file stays as it was. It is never written down.
 type outlines struct {
-	mu     sync.Mutex
-	of     map[string]*outline
-	parts  map[string]fileParts
-	behind atomic.Bool
+	mu        sync.Mutex
+	of        map[string]*outline
+	parts     map[string]fileParts
+	libraries map[string]*Project // installed libraries read in this session, by folder
+	behind    atomic.Bool
 }
 
 // largestTree is the largest file read as a tree, slowestTree the longest one
@@ -79,12 +80,14 @@ const (
 )
 
 // eachFile runs do on every file that may be read, several at once, with its
-// text. A private file is never opened.
-func (p *Project) eachFile(ctx context.Context, root *os.Root, files []string, do func(name string, data []byte, stamp fileStamp)) error {
+// text. A private file is never opened. left is how many it had no time for.
+func (p *Project) eachFile(ctx context.Context, root *os.Root, files []string, do func(name string, data []byte, stamp fileStamp)) (left int, err error) {
 	var reading sync.WaitGroup
+	var short atomic.Int64
 	turns := make(chan struct{}, runtime.GOMAXPROCS(0))
-	for _, name := range files {
+	for i, name := range files {
 		if ctx.Err() != nil {
+			left = len(files) - i
 			break
 		}
 		if isSecret(name) || p.linksToPrivate(name) {
@@ -95,16 +98,19 @@ func (p *Project) eachFile(ctx context.Context, root *os.Root, files []string, d
 		go func() {
 			defer func() { <-turns; reading.Done() }()
 			info, err := root.Stat(name)
-			if err != nil || !info.Mode().IsRegular() || info.Size() > maxFileBytes() || ctx.Err() != nil {
+			if err != nil || !info.Mode().IsRegular() || info.Size() > maxFileBytes() {
 				return
 			}
 			if data, err := root.ReadFile(name); err == nil && bytes.IndexByte(data, 0) < 0 {
 				do(name, data, stampOf(info))
 			}
+			if ctx.Err() != nil {
+				short.Add(1) // it may have been cut short
+			}
 		}()
 	}
 	reading.Wait()
-	return ctx.Err()
+	return left + int(short.Load()), ctx.Err()
 }
 
 // outline is the reading of a file in this state, kept or made now.
@@ -138,7 +144,7 @@ func (p *Project) structure(ctx context.Context, files []string) (map[string]*ou
 	defer root.Close()
 	var mu sync.Mutex
 	all := map[string]*outline{}
-	err = p.eachFile(ctx, root, slices.DeleteFunc(slices.Clone(files), writtenDoc), func(name string, data []byte, stamp fileStamp) {
+	_, err = p.eachFile(ctx, root, slices.DeleteFunc(slices.Clone(files), notCode), func(name string, data []byte, stamp fileStamp) {
 		read := p.outline(ctx, name, data, stamp)
 		mu.Lock()
 		defer mu.Unlock()
@@ -165,67 +171,53 @@ var taggers sync.Map
 func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 	o = &outline{}
 	lines := strings.Split(string(data), "\n")
-	text := func(line int) string {
-		said := strings.TrimSpace(lines[min(max(line, 1), len(lines))-1])
-		if len(said) > 160 {
-			said = strings.ToValidUTF8(said[:160], "") + " …"
-		}
-		return said
-	}
 	told := map[string]bool{}
 	declare := func(d declaration) {
 		if key := fmt.Sprint(d.Line, d.Name); d.Name != "" && !told[key] {
 			told[key] = true
-			d.Text = text(d.Line)
+			d.Text = strings.TrimSpace(lines[min(max(d.Line, 1), len(lines))-1])
+			if len(d.Text) > 160 {
+				d.Text = strings.ToValidUTF8(d.Text[:160], "") + " …"
+			}
 			o.Declares = append(o.Declares, d)
 		}
 	}
-	byPattern := func(place func(from, to int) (end int, code bool)) {
-		for _, m := range declaredIn.FindAllSubmatchIndex(data, -1) {
-			if end, code := place(m[4], m[5]); code {
-				line := bytes.Count(data[:m[4]], []byte("\n")) + 1
-				declare(declaration{Name: string(data[m[4]:m[5]]), Kind: string(data[m[2]:m[3]]), Line: line, End: max(end, line)})
-			}
-		}
-		for _, m := range declared.FindAllSubmatchIndex(data, -1) {
-			if end, code := place(m[2], m[3]); code {
-				line := bytes.Count(data[:m[2]], []byte("\n")) + 1
-				declare(declaration{Name: string(data[m[2]:m[3]]), Kind: "value", Line: line, End: max(end, line)})
-			}
-		}
-	}
-	patternsAlone := func(why string) {
-		o.Broken, o.Declares, o.Uses = why, nil, nil
+	marks := patternMarks(data)
+	plain := func() {
+		o.Plain, o.Declares, o.Uses = true, nil, nil
 		clear(told)
-		byPattern(func(int, int) (int, bool) { return 0, true })
+		for _, m := range marks {
+			declare(declaration{Name: string(data[m.from:m.to]), Kind: m.kind, Line: m.line, End: m.line})
+		}
+		seen := map[string]bool{}
+		for i, line := range lines {
+			for _, word := range wordMark.FindAllString(line, -1) {
+				if !seen[word] && !told[fmt.Sprint(i+1, word)] {
+					seen[word] = true
+					o.Uses = append(o.Uses, usage{Name: word, Line: i + 1})
+				}
+			}
+		}
 	}
 	defer func() {
 		if failed := recover(); failed != nil {
-			patternsAlone("its syntax tree could not be read")
+			plain()
 		}
 	}()
 	entry := grammars.DetectLanguage(path.Base(name))
-	switch {
-	case entry == nil:
-		patternsAlone("no syntax tree is known for it")
-		return o
-	case len(data) > largestTree:
-		patternsAlone("it is too large for a syntax tree")
+	if entry == nil || len(data) > largestTree {
+		plain()
 		return o
 	}
 	ctx, stop := context.WithTimeout(ctx, slowestTree)
 	defer stop()
 	tree, err := entry.ParseContext(ctx, data)
 	if err != nil || tree == nil || ctx.Err() != nil {
-		patternsAlone("its syntax tree could not be read")
+		plain()
 		return o
 	}
 	defer tree.Release()
 	language, top := entry.Language(), tree.RootNode()
-	if top.HasError() {
-		o.Broken = "its syntax tree has errors"
-	}
-	quoted := func(kind string) bool { return strings.Contains(kind, "comment") || strings.Contains(kind, "string") }
 	held, _ := taggers.LoadOrStore(entry.Name, &sync.Pool{New: func() any {
 		tagger, err := syntax.NewTagger(language, grammars.ResolveTagsQuery(*entry))
 		if err != nil {
@@ -241,71 +233,133 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 		}
 		held.(*sync.Pool).Put(tagger)
 	}
-	// What the language's own list leaves out, such as a type given another
-	// name, the patterns still find; the tree says whether it is code.
-	byPattern(func(from, to int) (int, bool) {
-		at := top.NamedDescendantForByteRange(uint32(from), uint32(to))
-		if at == nil || quoted(at.Type(language)) {
-			return 0, false
+	// One walk finds the names the code uses, and for each mark whether it is
+	// code and where it ends. What the language's own list leaves out, such as a
+	// type given another name, the patterns still find.
+	type step struct{ row, end uint32 }
+	var way []step
+	var words []usage
+	steps := 0
+	syntax.Walk(top, func(node *syntax.Node, depth int) syntax.WalkAction {
+		if steps++; steps%1024 == 0 && ctx.Err() != nil {
+			return syntax.WalkStop
 		}
-		row, whole := at.StartPoint().Row, at
-		for up := at.Parent(); up != nil && up.Parent() != nil && up.StartPoint().Row == row; up = up.Parent() {
-			whole = up
-		}
-		return int(whole.EndPoint().Row) + 1, true
-	})
-	slices.SortStableFunc(o.Declares, func(a, b declaration) int { return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(b.End, a.End)) })
-	// One line is asked about many times, and its answer is the same unless
-	// a declaration stands on it.
-	known := map[int]string{}
-	inside := func(line int, self string) string {
-		if in, ok := known[line]; ok {
-			return in
-		}
-		in, here := "", false
-		for _, d := range o.Declares {
-			if d.Line > line {
-				break
-			}
-			here = here || d.Line == line
-			if line <= d.End && (d.Line != line || d.Name != self) {
-				in = d.Name
-			}
-		}
-		if !here {
-			known[line] = in
-		}
-		return in
-	}
-	for i := range o.Declares {
-		d := &o.Declares[i]
-		for _, over := range o.Declares[:i] {
-			if over.Line < d.Line && d.Line <= over.End {
-				d.In = over.Name
-			}
-		}
-	}
-	used := map[usage]bool{}
-	syntax.Walk(top, func(node *syntax.Node, _ int) syntax.WalkAction {
-		if node.ChildCount() > 0 || !node.IsNamed() {
+		way = append(way[:min(depth, len(way))], step{node.StartPoint().Row, node.EndPoint().Row})
+		if !node.IsNamed() {
 			return syntax.WalkContinue
 		}
-		if kind := node.Type(language); !strings.Contains(kind, "identifier") && kind != "constant" && kind != "name" && kind != "word" {
-			return syntax.WalkContinue
+		from, to, kind := int(node.StartByte()), int(node.EndByte()), node.Type(language)
+		quoted := strings.Contains(kind, "comment") || strings.Contains(kind, "string")
+		if quoted || node.ChildCount() == 0 {
+			end := way[len(way)-1].end
+			for up := len(way) - 2; up > 0 && way[up].row == way[len(way)-1].row; up-- {
+				end = way[up].end
+			}
+			first, _ := slices.BinarySearchFunc(marks, from, func(m mark, at int) int { return cmp.Compare(m.from, at) })
+			for i := first; i < len(marks) && marks[i].to <= to; i++ {
+				marks[i].quoted, marks[i].end = quoted, int(end)+1
+			}
 		}
-		word, line := string(data[node.StartByte():node.EndByte()]), int(node.StartPoint().Row)+1
-		if told[fmt.Sprint(line, word)] {
-			return syntax.WalkContinue
-		}
-		u := usage{Name: word, In: inside(line, word)}
-		if !used[u] {
-			used[u] = true
-			u.Line = line
-			o.Uses = append(o.Uses, u)
+		if node.ChildCount() == 0 && (strings.Contains(kind, "identifier") || kind == "constant" || kind == "name" || kind == "word") {
+			words = append(words, usage{Name: string(data[from:to]), Line: int(node.StartPoint().Row) + 1})
 		}
 		return syntax.WalkContinue
 	})
+	if ctx.Err() != nil {
+		plain()
+		return o
+	}
+	for _, m := range marks {
+		if !m.quoted {
+			declare(declaration{Name: string(data[m.from:m.to]), Kind: m.kind, Line: m.line, End: max(m.end, m.line)})
+		}
+	}
+	slices.SortStableFunc(o.Declares, func(a, b declaration) int { return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(b.End, a.End)) })
+	inside := o.places(len(lines))
+	used := map[usage]bool{}
+	for _, u := range words {
+		if told[fmt.Sprint(u.Line, u.Name)] {
+			continue
+		}
+		at := u.Line
+		u.In, u.Line = inside(at, u.Name), 0
+		if !used[u] {
+			used[u] = true
+			u.Line = at
+			o.Uses = append(o.Uses, u)
+		}
+	}
 	return o
+}
+
+// mark is a declaration a pattern found, by its place in the text.
+type mark struct {
+	from, to, line, end int
+	kind                string
+	quoted              bool
+}
+
+// patternMarks finds what the patterns call a declaration, in order.
+func patternMarks(data []byte) (marks []mark) {
+	for _, m := range declaredIn.FindAllSubmatchIndex(data, -1) {
+		marks = append(marks, mark{from: m[4], to: m[5], kind: string(data[m[2]:m[3]])})
+	}
+	for _, m := range declared.FindAllSubmatchIndex(data, -1) {
+		marks = append(marks, mark{from: m[2], to: m[3], kind: "value"})
+	}
+	slices.SortStableFunc(marks, func(a, b mark) int { return cmp.Compare(a.from, b.from) })
+	marks = slices.CompactFunc(marks, func(a, b mark) bool { return a.from == b.from })
+	line, at := 1, 0
+	for i := range marks {
+		line += bytes.Count(data[at:marks[i].from], []byte("\n"))
+		at, marks[i].line = marks[i].from, line
+	}
+	return marks
+}
+
+// receiver is the type a Go method belongs to, which its place does not show.
+var receiver = regexp.MustCompile(`^func \((?:\w+ )?\*?(\w+)`)
+
+// places says which declaration each one stands in, and answers the same for
+// any name on a line. Lines are met once, in order.
+func (o *outline) places(lines int) (inside func(line int, self string) string) {
+	outer, here := make([]string, lines+2), make([][]declaration, lines+2)
+	var open []declaration
+	next := 0
+	for line := 1; line <= lines; line++ {
+		for len(open) > 0 && open[len(open)-1].End < line {
+			open = open[:len(open)-1]
+		}
+		for i := len(open) - 1; i >= 0; i-- {
+			if open[i].End >= line {
+				outer[line] = open[i].Name
+				break
+			}
+		}
+		from := next
+		for next < len(o.Declares) && o.Declares[next].Line <= line {
+			d := &o.Declares[next]
+			if d.In = outer[line]; d.In == "" {
+				if of := receiver.FindStringSubmatch(d.Text); of != nil {
+					d.In = of[1]
+				}
+			}
+			if d.End > line {
+				open = append(open, *d)
+			}
+			next++
+		}
+		here[line] = o.Declares[from:next]
+	}
+	return func(line int, self string) string {
+		line = min(max(line, 1), lines)
+		for i := len(here[line]) - 1; i >= 0; i-- {
+			if d := here[line][i]; d.Name != self {
+				return d.Name
+			}
+		}
+		return outer[line]
+	}
 }
 
 // Uses is who uses the changed files, found by reading the project's text and
@@ -477,13 +531,22 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		return Uses{}, err
 	}
 	read, err := p.structure(ctx, files)
-	if err != nil {
+	if errors.Is(err, context.DeadlineExceeded) {
+		uses.Notes = append(uses.Notes, "There was no time to read all the code as syntax trees, so more files can use it.")
+	} else if err != nil {
 		return Uses{}, err
 	}
 	declares := declaredBy(read)
 	for user, o := range read {
+		if o.Plain || importsByPath(user) {
+			continue
+		}
+		own := map[string]bool{}
+		for _, d := range o.Declares {
+			own[d.Name] = true
+		}
 		for _, u := range o.Uses {
-			if in := declares[path.Ext(user)+"\x00"+u.Name]; len(in) == 1 && in[0] != user && len(u.Name) > 3 && !importsByPath(user) {
+			if in := declares[path.Ext(user)+"\x00"+u.Name]; len(in) == 1 && in[0] != user && len(u.Name) > 3 && !own[u.Name] {
 				link(in[0], user)
 			}
 		}
@@ -514,7 +577,8 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 	}
 	direct, further := reached()
 	near := slices.Concat(direct, further)
-	uses.Callers, uses.Notes = p.callers(ctx, changed, near, files, texts, skip)
+	seen, notes := p.callers(ctx, changed, near, files, texts, skip)
+	uses.Callers, uses.Notes = seen, append(uses.Notes, notes...)
 	uses.Callers = append(uses.Callers, callersRead(changed, uses.Callers, read, users, declares, skip)...)
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return Uses{}, ctx.Err()
@@ -535,7 +599,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 // names it, so the same name elsewhere is another thing.
 func importsByPath(name string) bool {
 	switch path.Ext(name) {
-	case ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".dart", ".vue", ".svelte":
+	case ".go", ".rs", ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".dart", ".vue", ".svelte":
 		return true
 	}
 	return false
@@ -586,9 +650,21 @@ func callersRead(changed []string, seen []Caller, read map[string]*outline, user
 			}
 		}
 	}
+	// by is each file's uses of a name, so that a name is not looked for in
+	// every line again.
+	by := map[string]map[string][]usage{}
+	usesOf := func(user, name string) []usage {
+		if by[user] == nil {
+			by[user] = map[string][]usage{}
+			for _, u := range read[user].Uses {
+				by[user][u.Name] = append(by[user][u.Name], u)
+			}
+		}
+		return by[user][name]
+	}
 	first := len(next)
 	told := map[string]bool{}
-	for i := 0; i < len(next) && i < first+followed; i++ {
+	for i := 0; i < len(next) && i < first+followed && len(found) < mostCallers; i++ {
 		at := next[i]
 		if len(declares[path.Ext(at.file)+"\x00"+at.name]) > 2 {
 			continue
@@ -598,11 +674,11 @@ func callersRead(changed []string, seen []Caller, read map[string]*outline, user
 			if o == nil || skip(user) || user != at.file && slices.ContainsFunc(o.Declares, func(d declaration) bool { return d.In == "" && d.Name == at.name }) {
 				continue
 			}
-			if at.of != "" && user != at.file && !slices.ContainsFunc(o.Uses, func(u usage) bool { return u.Name == at.of }) {
+			if at.of != "" && user != at.file && len(usesOf(user, at.of)) == 0 {
 				continue
 			}
-			for _, u := range o.Uses {
-				if u.Name != at.name || user == at.file && u.In == at.name {
+			for _, u := range usesOf(user, at.name) {
+				if user == at.file && u.In == at.name {
 					continue
 				}
 				add(point{user, u.In, ""})
@@ -616,6 +692,9 @@ func callersRead(changed []string, seen []Caller, read map[string]*outline, user
 	}
 	return withoutImports(found)
 }
+
+// mostCallers is where following names stops: past it a list helps nobody.
+const mostCallers = 2000
 
 // projectMap says what is declared where, the files most others use first.
 // For one name or file it says who uses it and what it uses itself.
@@ -695,7 +774,7 @@ func (p *Project) projectMap(ctx context.Context, raw json.RawMessage) (agent.To
 			}
 		}
 	}
-	if len(out) == 0 {
+	if len(out) == 0 && len(asked) == 0 {
 		return agent.ToolResult{Content: "No declaration found. search_files finds any words."}, nil
 	}
 	if !whole {
@@ -725,6 +804,12 @@ func (p *Project) projectMap(ctx context.Context, raw json.RawMessage) (agent.To
 		}
 		slices.Sort(stands)
 		out = append(out, listed("Used by, found by the names it declares", sortedNames(usedIn[asked[0]])), listed("It uses", stands))
+	} else if len(asked) > 1 {
+		slices.Sort(asked)
+		out = append(out, "Who uses it, and what it uses, is said for one file. These have this name: "+fewOf(asked))
+	}
+	if large := p.unreadFiles(files); len(large) > 0 {
+		out = append(out, "Too large to read, so what they declare and use is not known: "+fewOf(large))
 	}
 	return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
 }
@@ -740,6 +825,24 @@ func listed(head string, lines []string) string {
 		lines, more = lines[:40], fmt.Sprintf("\n- and %d more", len(lines)-40)
 	}
 	return head + ":\n- " + strings.Join(lines, "\n- ") + more
+}
+
+// unreadFiles are the texts too large to read whole.
+func (p *Project) unreadFiles(files []string) (large []string) {
+	root, err := os.OpenRoot(p.Root)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	for _, name := range files {
+		if notCode(name) || isSecret(name) || p.linksToPrivate(name) {
+			continue
+		}
+		if info, err := root.Stat(name); err == nil && info.Mode().IsRegular() && info.Size() > maxFileBytes() && textFile(root, name) {
+			large = append(large, name)
+		}
+	}
+	return large
 }
 
 // textFile reads the start of a file too large to read whole.
@@ -764,4 +867,13 @@ func writtenDoc(name string) bool {
 		return true
 	}
 	return false
+}
+
+// notCode is a text for people or plain data: it declares nothing.
+func notCode(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".json", ".yaml", ".yml", ".toml", ".xml", ".svg", ".csv", ".lock":
+		return true
+	}
+	return writtenDoc(name)
 }

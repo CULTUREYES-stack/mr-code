@@ -5,6 +5,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -25,11 +26,8 @@ var largeProject = 400
 var queryWord = regexp.MustCompile(`[A-Z]?[a-z]+|[A-Z]+|[0-9]+|[^\x00-\x7F]+`)
 
 // Closest names the project's own files closest to these words, so new work in
-// a large project begins from what is there. It gives up after a few
-// seconds: it is a help, never a wait.
+// a large project begins from what is there.
 func (p *Project) Closest(ctx context.Context, words string) string {
-	ctx, stop := context.WithTimeout(ctx, 3*time.Second)
-	defer stop()
 	files, err := p.Files(ctx)
 	if err != nil || len(files) <= largeProject {
 		return ""
@@ -135,18 +133,27 @@ func searchWords(query string) []string {
 type nearFile struct {
 	name, said     string
 	line, from, to int
+	words          bool // it holds a word of the query
 }
 
-// closest names the files nearest to a query.
+// closest names the files nearest to a query. It gives up after a few
+// seconds: it is a help, never a wait.
 func (p *Project) closest(ctx context.Context, root *os.Root, files []string, query string) string {
 	if len(searchWords(query)) < 2 {
 		return ""
 	}
+	ctx, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
 	found, waiting := p.nearest(ctx, root, files, query, 8)
 	if len(found) == 0 {
 		return ""
 	}
 	said := "\nThe closest files, by words and by meaning:"
+	if !slices.ContainsFunc(found, func(at nearFile) bool { return at.words }) {
+		// Meaning always finds something nearest, near or not.
+		found = found[:min(len(found), 3)]
+		said = "\nNo file read holds these words. Closest by meaning alone, so they can be far off:"
+	}
 	for _, at := range found {
 		said += fmt.Sprintf("\n%s:%d:%s", at.name, at.line, at.said)
 	}
@@ -169,7 +176,6 @@ func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, qu
 	}
 	type place struct {
 		name        string
-		text        string
 		times       []float64
 		size, score float64
 		like        float32
@@ -179,10 +185,9 @@ func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, qu
 	var mu sync.Mutex
 	in, all, means := make([]float64, len(words)), 0.0, openMeaning().of(query)
 	files = slices.Clone(files)
-	read := 0
-	add := func(at *place) {
-		at.times, at.size = make([]float64, len(words)), float64(len(at.text))
-		lower, path := strings.ToLower(at.text), strings.ToLower(at.name)
+	add := func(at *place, text string) {
+		at.times, at.size = make([]float64, len(words)), float64(len(text))
+		lower, path := strings.ToLower(text), strings.ToLower(at.name)
 		for i, word := range words {
 			// A word in the file's own name says what the file is about.
 			at.times[i] = float64(strings.Count(lower, word) + 5*strings.Count(path, word))
@@ -197,29 +202,25 @@ func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, qu
 		all += at.size
 		places = append(places, at)
 	}
-	reading := p.eachFile(ctx, root, files, func(name string, data []byte, stamp fileStamp) {
-		whole, lines := &place{name: name, text: string(data)}, []string(nil)
+	left, reading := p.eachFile(ctx, root, files, func(name string, data []byte, stamp fileStamp) {
+		whole, lines := &place{name: name}, []string(nil)
 		if len(pieces) > 0 {
-			lines = strings.Split(whole.text, "\n")
+			lines = strings.Split(string(data), "\n")
 		}
 		for _, piece := range p.partsOf(ctx, name, data, stamp) {
 			like := piece.likeness(means)
 			if lines != nil {
-				add(&place{name: name, text: strings.Join(lines[piece.line-1:piece.end], "\n"), like: like, best: piece})
+				add(&place{name: name, like: like, best: piece}, strings.Join(lines[piece.line-1:piece.end], "\n"))
 			} else if like > whole.like {
 				whole.like, whole.best = like, piece
 			}
 		}
 		if lines == nil {
-			add(whole)
+			add(whole, string(data))
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		read++
 	})
-	if reading != nil {
-		// Out of time: the rest is read behind, so the next search has it.
-		waiting = len(files) - read
+	if waiting = left; errors.Is(reading, context.DeadlineExceeded) {
+		// The rest is read behind, so the next search has it.
 		p.readBehind(files)
 	}
 	if len(places) == 0 {
@@ -260,8 +261,12 @@ func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, qu
 			found = append(found, nearFile{name: at.name, from: at.best.line, to: at.best.end})
 			continue
 		}
+		text, err := root.ReadFile(at.name)
+		if err != nil {
+			continue
+		}
 		number, best, top := 0, "", 0.0
-		for i, line := range strings.Split(at.text, "\n") {
+		for i, line := range strings.Split(string(text), "\n") {
 			held, low := 0.0, strings.ToLower(line)
 			for w, word := range words {
 				if strings.Contains(low, word) {
@@ -282,7 +287,7 @@ func (p *Project) nearest(ctx context.Context, root *os.Root, files []string, qu
 		if len(best) > 160 {
 			best = strings.ToValidUTF8(best[:160], "") + " …"
 		}
-		found = append(found, nearFile{name: at.name, said: best, line: number})
+		found = append(found, nearFile{name: at.name, said: best, line: number, words: at.score > 0})
 	}
 	return found, waiting
 }
@@ -301,7 +306,7 @@ func (p *Project) readBehind(files []string) {
 		defer root.Close()
 		ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer stop()
-		_ = p.eachFile(ctx, root, files, func(name string, data []byte, stamp fileStamp) { p.partsOf(ctx, name, data, stamp) })
+		_, _ = p.eachFile(ctx, root, files, func(name string, data []byte, stamp fileStamp) { p.partsOf(ctx, name, data, stamp) })
 	}()
 }
 

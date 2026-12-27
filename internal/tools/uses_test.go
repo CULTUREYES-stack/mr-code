@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestUsedByFindsWhoNamesAFile(t *testing.T) {
@@ -96,7 +97,7 @@ func TestAnOutlineReadsCodeNotWords(t *testing.T) {
 		{"a.ts", "export type Price = number\nconst sample = `function fake() {}`\n// old()\nexport function pay(p: Price) { return charge(p) }\n", "Price:1-1 sample:2-2 pay:4-4", "p<pay Price<pay charge<pay"},
 		{"a.rs", "pub type Table = Vec<u8>;\npub fn load() -> Table { read_all() }\n", "Table:1-1 load:2-2", "Vec<Table Table<load read_all<load"},
 		{"A.java", "class Till {\n  int count() {\n    return add();\n  }\n}\n", "Till:1-5 count:2-4<Till", "add<count"},
-		{"a.go", "package a\n\nfunc (t Till) Add() {\n\tpay()\n}\n", "Add:3-5", "a< t<Add Till<Add pay<Add"},
+		{"a.go", "package a\n\nfunc (t Till) Add() {\n\tpay()\n}\n", "Add:3-5<Till", "a< t<Add Till<Add pay<Add"},
 	} {
 		o := readOutline(context.Background(), tc.file, []byte(tc.text))
 		var declares, uses []string
@@ -110,8 +111,8 @@ func TestAnOutlineReadsCodeNotWords(t *testing.T) {
 		for _, u := range o.Uses {
 			uses = append(uses, u.Name+"<"+u.In)
 		}
-		if got := strings.Join(declares, " "); got != tc.declares || o.Broken != "" {
-			t.Errorf("%s declares %s (%s), want %s", tc.file, got, o.Broken, tc.declares)
+		if got := strings.Join(declares, " "); got != tc.declares || o.Plain {
+			t.Errorf("%s declares %s, want %s", tc.file, got, tc.declares)
 		}
 		for _, want := range strings.Fields(tc.uses) {
 			if !slices.Contains(uses, want) {
@@ -123,7 +124,7 @@ func TestAnOutlineReadsCodeNotWords(t *testing.T) {
 		}
 	}
 	// A file its tree cannot hold whole still tells what the patterns find.
-	if o := readOutline(context.Background(), "a.go", []byte("package a\nfunc open() { ]]] }\nfunc Close() {}\n")); o.Broken == "" || !slices.ContainsFunc(o.Declares, func(d declaration) bool { return d.Name == "Close" }) {
+	if o := readOutline(context.Background(), "a.go", []byte("package a\nfunc open() { ]]] }\nfunc Close() {}\n")); !slices.ContainsFunc(o.Declares, func(d declaration) bool { return d.Name == "Close" }) {
 		t.Errorf("a broken file: %+v", o)
 	}
 }
@@ -179,5 +180,60 @@ func TestTheMapIsRankedAndOfNow(t *testing.T) {
 	_ = os.Remove(filepath.Join(root, "alone.go"))
 	if got := ask(""); !strings.Contains(got, "fresh") || strings.Contains(got, "alone") || strings.Contains(got, "files use") {
 		t.Fatal(got)
+	}
+}
+
+// A file of many short declarations takes time as it grows, not as its square,
+// and a reading that is stopped ends.
+func TestAFileOfManyDeclarationsIsReadInTime(t *testing.T) {
+	var text strings.Builder
+	text.WriteString("package a\n")
+	for i := range 8000 {
+		fmt.Fprintf(&text, "func f%d() {}\n", i)
+	}
+	began := time.Now()
+	if o := readOutline(context.Background(), "a.go", []byte(text.String())); len(o.Declares) != 8000 {
+		t.Errorf("%d declarations, want 8000", len(o.Declares))
+	}
+	if took := time.Since(began); took > 20*time.Second {
+		t.Errorf("it took %s", took)
+	}
+}
+
+// A name that is only alike makes nobody a user, in a language where using
+// another file takes a line that names it; and a place that could not be read
+// as code is still searched for the name.
+func TestTheSameNameElsewhereIsNoUser(t *testing.T) {
+	p := standInProject(t, "", map[string]string{
+		"go.mod":         "module example.com/a\n",
+		"store/store.go": "package store\n\ntype Store struct{}\n\nfunc (s *Store) Close() {}\n\nfunc total() int { return 1 }\n",
+		"web/web.go":     "package web\n\nimport \"net/http\"\n\nfunc Fetch(r *http.Response) { r.Body.Close() }\n",
+		"cli/cli.go":     "package cli\n\nfunc Run() int {\n\ttotal := 1\n\treturn total\n}\n",
+		"use/use.go":     "package use\n\nimport \"example.com/a/store\"\n\nfunc End(s *store.Store) { s.Close() }\n",
+		"tool.zz":        "def Target\n",
+		"call.zz":        "run Target\n",
+		"main.py":        "import helper\nhelper.go()\n",
+		"helper.py":      "def go():\n    pass\n",
+	})
+	got, err := p.UsedBy(context.Background(), []string{"store/store.go"}, func(string) bool { return false })
+	if err != nil || !slices.Equal(got.Direct, []string{"use/use.go"}) {
+		t.Errorf("%v %v", got.Direct, err)
+	}
+	if len(got.Callers) != 2 || got.Callers[1].Uses != "Close" {
+		t.Errorf("callers: %+v", got.Callers)
+	}
+	ask := func(filter string) string {
+		raw, _ := json.Marshal(map[string]string{"filter": filter})
+		got, err := p.projectMap(context.Background(), raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Content
+	}
+	if got := ask("Target"); !strings.Contains(got, "found by its name:\n- call.zz:1") {
+		t.Error(got)
+	}
+	if got := ask("main.py"); !strings.Contains(got, "It uses:\n- helper.py") {
+		t.Error(got)
 	}
 }

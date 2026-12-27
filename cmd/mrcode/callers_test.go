@@ -106,7 +106,7 @@ func TestAnInstalledLanguageServerInformsTheStudy(t *testing.T) {
 			t.Fatalf("lacks %q:\n%s", want, got)
 		}
 	}
-	if card := m.beginText("size"); !strings.Contains(card, "Seen in the code: src/page.js:2 show uses red, src/app.js:2 start uses show.") {
+	if card := m.beginText("size"); !strings.Contains(card, "Seen in the code by its language server: src/page.js:2 show uses red, src/app.js:2 start uses show.") {
 		t.Fatalf("the card does not say it: %s", card)
 	}
 	there := false
