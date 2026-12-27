@@ -49,6 +49,20 @@ type spendMeter struct {
 	// short says why what is left of a limit may not do for the open tasks,
 	// and shortOf which limit; the next step asks the owner.
 	short, shortOf string
+	// trouble waits to be told once: a cost that is not counted.
+	trouble []string
+	silent  map[string]bool
+}
+
+// tell keeps one line for the owner, once; s.mu is held.
+func (s *spendMeter) tell(line string) {
+	if s.silent[line] {
+		return
+	}
+	if s.silent == nil {
+		s.silent = map[string]bool{}
+	}
+	s.silent[line], s.trouble = true, append(s.trouble, line)
 }
 
 func newSpendMeter() *spendMeter {
@@ -103,6 +117,19 @@ func readSpend(path string) float64 {
 	return v
 }
 
+// spentOn is what a chat's or plan's file holds; one that cannot be read is
+// told, for the limit counts from it. s.mu is held.
+func (s *spendMeter) spentOn(path string) float64 {
+	data, err := os.ReadFile(path)
+	if err == nil {
+		_, err = strconv.ParseFloat(strings.TrimSpace(string(data)), 64)
+	}
+	if path != "" && err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.tell("What was spent before could not be read (" + filepath.Base(path) + "), so the cost and the limit count from now.")
+	}
+	return readSpend(path)
+}
+
 func chatSpendPath(session string) string {
 	if session == "" {
 		return ""
@@ -118,11 +145,11 @@ func (s *spendMeter) follow(chat, plan string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if chat != s.chat || chat == "" {
-		s.chat, s.chatSpent = chat, readSpend(chatSpendPath(chat))
+		s.chat, s.chatSpent = chat, s.spentOn(chatSpendPath(chat))
 		s.models, s.told = readModelSpend(chat), s.steps(s.chatSpent)
 	}
 	if plan != s.plan {
-		s.plan, s.planSpent = plan, readSpend(plan)
+		s.plan, s.planSpent = plan, s.spentOn(plan)
 	}
 }
 
@@ -162,7 +189,9 @@ func (s *spendMeter) saved(chat string) {
 func (s *spendMeter) keep() {
 	for path, spent := range map[string]float64{chatSpendPath(s.chat): s.chatSpent, s.plan: s.planSpent} {
 		if path != "" && spent > 0 {
-			_ = writeState(path, []byte(strconv.FormatFloat(spent, 'f', -1, 64)), false)
+			if err := writeState(path, []byte(strconv.FormatFloat(spent, 'f', -1, 64)), false); err != nil {
+				s.tell("The cost could not be saved, so a later start counts too little: " + err.Error())
+			}
 		}
 	}
 	if path := modelSpendPath(s.chat); path != "" && len(s.models) > 0 {
@@ -228,6 +257,11 @@ func (s *spendMeter) notice() string {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(s.trouble) > 0 {
+		first := s.trouble[0]
+		s.trouble = s.trouble[1:]
+		return first
+	}
 	if warning := s.nearLimit(); warning != "" {
 		return warning
 	}
@@ -312,6 +346,8 @@ func (s *spendMeter) charge(chat, plan, model string, u provider.Usage) {
 	} else if price, ok := s.priceOf(model); ok {
 		cost = (float64(u.PromptTokens)*price[0] + float64(u.CompletionTokens)*price[1]) / 1e6
 		s.estimated = s.estimated || cost > 0
+	} else if u.PromptTokens > 0 && (spendLimitChat > 0 || spendLimitPlan > 0) {
+		s.tell(model + " gives no price, so its cost is not counted and your spending limit does not stop it.")
 	}
 	if cost <= 0 {
 		return
@@ -321,6 +357,13 @@ func (s *spendMeter) charge(chat, plan, model string, u provider.Usage) {
 		s.charged(model, cost)
 	} else {
 		addSpend(chatSpendPath(chat), cost)
+		if path := modelSpendPath(chat); path != "" {
+			models := readModelSpend(chat)
+			models[model] += cost
+			if data, err := json.Marshal(models); err == nil {
+				_ = writeState(path, data, false)
+			}
+		}
 	}
 	if plan != "" && plan == s.plan {
 		s.planSpent += cost
@@ -390,15 +433,25 @@ func (m *model) spendLine() (string, bool) {
 	}
 	m.spend.mu.Lock()
 	defer m.spend.mu.Unlock()
-	switch {
-	case spendLimitPlan > 0 && m.spend.plan != "":
-		return money(m.spend.planSpent) + " / " + money(float64(spendLimitPlan)), m.spend.estimated
-	case spendLimitChat > 0:
-		return money(m.spend.chatSpent) + " / " + money(float64(spendLimitChat)), m.spend.estimated
-	case m.spend.chatSpent > 0:
+	if spent, limit := m.spend.nearer(); limit > 0 {
+		return money(spent) + " / " + money(limit), m.spend.estimated
+	} else if m.spend.chatSpent > 0 {
 		return money(m.spend.chatSpent), m.spend.estimated
 	}
 	return "", false
+}
+
+// nearer is the limit the work reaches first, of the plan's and the chat's,
+// with what is spent of it; s.mu is held.
+func (s *spendMeter) nearer() (spent, limit float64) {
+	chat, plan := float64(spendLimitChat), float64(spendLimitPlan)
+	if s.plan == "" {
+		plan = 0
+	}
+	if plan > 0 && (chat <= 0 || s.planSpent/plan >= s.chatSpent/chat) {
+		return s.planSpent, plan
+	}
+	return s.chatSpent, max(0, chat)
 }
 
 // spendShare is how much of the owner's limit is spent, 0 when none is set.
@@ -408,11 +461,8 @@ func (m *model) spendShare() float64 {
 	}
 	m.spend.mu.Lock()
 	defer m.spend.mu.Unlock()
-	switch {
-	case spendLimitPlan > 0 && m.spend.plan != "":
-		return m.spend.planSpent / float64(spendLimitPlan)
-	case spendLimitChat > 0:
-		return m.spend.chatSpent / float64(spendLimitChat)
+	if spent, limit := m.spend.nearer(); limit > 0 {
+		return spent / limit
 	}
 	return 0
 }
@@ -466,7 +516,7 @@ func (m *model) spendMenu() {
 			m.handleSettings([]string{"/settings", key, "0"})
 			return goOn(m)
 		}},
-		menuItem{label: "Stop here", detail: "the work waits; /work continues it", pick: func(m *model) tea.Cmd { return nil }})
+		menuItem{label: "Stop here", detail: "nothing is lost; say continue to go on", pick: func(m *model) tea.Cmd { return nil }})
 	title := fmt.Sprintf("This %s reached its spending limit (%s spent)", which, money(spent))
 	if within {
 		title = fmt.Sprintf("This %s may pass its spending limit (%s of $%d spent)", which, money(spent), limit)

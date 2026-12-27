@@ -304,3 +304,19 @@ func (b *slowBusyProvider) Stream(context.Context, provider.Request) (provider.S
 	}
 	return &eventStream{events: []provider.Event{{TextDelta: "answer"}}}, nil
 }
+
+// In a chat, a model that only sends empty replies costs money each time: it
+// pauses for the owner in the end.
+func TestEmptyChatRepliesPauseInTheEnd(t *testing.T) {
+	defer func(before int, wait func(int) time.Duration) { Limits.SameStepPause, backoff = before, wait }(Limits.SameStepPause, backoff)
+	Limits.SameStepPause, backoff = 1, func(int) time.Duration { return time.Millisecond }
+	empty := [][]provider.Event{}
+	for range 9 {
+		empty = append(empty, []provider.Event{{FinishReason: "stop"}})
+	}
+	p := &eventProvider{responses: empty}
+	turn, err := (&Agent{Provider: p, Tools: &ToolRegistry{}}).RunTurn(context.Background(), nil, "hello")
+	if err != nil || !turn.Paused || len(p.requests) != 4 {
+		t.Fatalf("%v, paused %t after %d calls", err, turn.Paused, len(p.requests))
+	}
+}

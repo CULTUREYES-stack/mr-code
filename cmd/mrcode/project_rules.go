@@ -167,7 +167,7 @@ func findQuote(text, quote string) int {
 	}
 	lines := strings.Split(text, "\n")
 	for i := range lines {
-		rest := strings.Fields(strings.Join(lines[i:min(len(lines), i+20)], " "))
+		rest := strings.Fields(strings.Join(lines[i:min(len(lines), i+20+len(words))], " "))
 		for start := 0; start+len(words) <= len(rest); start++ {
 			match := true
 			for k, w := range words {

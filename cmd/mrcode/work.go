@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -208,14 +209,11 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if result, waits := m.advisorsFirst(ctx, "plan", body, "- What they say is advice: check it, and you decide.\n- propose_plan sends it again: corrected, or as_read.\n- Advice you leave out goes under \"Not in this plan\", with why."); waits {
 				return result, nil
 			}
-			if err := m.keepDraft(body); err != nil {
-				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
-			}
 			// The card says it when nobody studied this; an owner who already
 			// chose that is not asked twice.
 			straight := m.beginPath("straight")
 			if unstudied && m.beginText("skipped") == "" {
-				err = writeState(straight, []byte(strings.TrimSpace(args.Straight)), false)
+				err = writeState(straight, []byte(cmp.Or(straightWhy, m.builtOn(body, plan))), false)
 			} else if err = os.Remove(straight); errors.Is(err, os.ErrNotExist) {
 				err = nil
 			}
@@ -226,6 +224,10 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
 			if err := writeState(m.whyPath(), []byte(strings.TrimSpace(args.Why)), false); err != nil {
+				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
+			}
+			// Last, so a plan said to be not saved has no card.
+			if err := m.keepDraft(body); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
 			m.forgetAdvised("plan-changed")

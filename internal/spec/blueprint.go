@@ -68,6 +68,15 @@ var (
 
 var partPrefix = regexp.MustCompile(`^(part\s+\d+\s*[—–:.-]\s*|\d+[.)]\s*)`)
 
+// partName reports a heading that is only the name of a part.
+func partName(line string) bool {
+	switch strings.ToLower(strings.Trim(line, "#*: ")) {
+	case "study", "requirements", "design", "tasks", "not in this plan":
+		return true
+	}
+	return false
+}
+
 // sectionOf names the part a heading opens, or "".
 func sectionOf(line string) string {
 	marked := strings.HasPrefix(line, "#") || strings.HasSuffix(line, ":") || strings.HasPrefix(strings.ToLower(line), "part ")
@@ -79,6 +88,10 @@ func sectionOf(line string) string {
 		default:
 			return ""
 		}
+	}
+	if !strings.HasPrefix(line, "#") && !strings.HasPrefix(strings.ToLower(line), "part ") && len(strings.Fields(h)) > 2 &&
+		(strings.HasPrefix(h, "requirement") || strings.HasPrefix(h, "design") || strings.HasPrefix(h, "task")) {
+		return "" // A sentence that ends in a colon, such as "Tasks that exist today:".
 	}
 	switch {
 	case strings.HasPrefix(h, "project rules"):
@@ -110,7 +123,7 @@ func ReadBlueprint(text string) Blueprint {
 	}
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "# ") {
+		if line == "" || strings.HasPrefix(line, "# ") && !partName(line) {
 			continue
 		}
 		if section != "design" || strings.HasPrefix(line, "#") {

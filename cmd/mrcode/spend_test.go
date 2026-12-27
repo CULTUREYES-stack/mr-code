@@ -349,3 +349,37 @@ func TestTheRestOfThePlanIsWeighedAgainstTheLimit(t *testing.T) {
 		t.Fatal("a run without a screen paused to ask")
 	}
 }
+
+// What is not counted is said once, the footer shows the limit reached first,
+// and a cost that comes after the owner moved on still adds up by model.
+func TestTheMeterSaysWhatItCannotCount(t *testing.T) {
+	defer func(chat, plan int) { spendLimitChat, spendLimitPlan = chat, plan }(spendLimitChat, spendLimitPlan)
+	spendLimitChat, spendLimitPlan = 10, 100
+	dir := t.TempDir()
+	first, second, plan := filepath.Join(dir, "a.json"), filepath.Join(dir, "b.json"), filepath.Join(dir, "plan")
+	if err := os.WriteFile(chatSpendPath(second), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := &spendMeter{}
+	s.follow(first, plan)
+	pay, cost := s.payer(), 8.0
+	pay("m", provider.Usage{Cost: &cost})
+	if line, _ := (&model{spend: s}).spendLine(); !strings.Contains(line, "10") || strings.Contains(line, "100") {
+		t.Errorf("the nearer limit is not shown: %s", line)
+	}
+	pay("nameless", provider.Usage{PromptTokens: 5})
+	pay("nameless", provider.Usage{PromptTokens: 5})
+	s.follow(second, plan)
+	pay("m", provider.Usage{Cost: &cost})
+	if got := readModelSpend(first)["m"]; got != 16 {
+		t.Errorf("the first chat's model cost is %v", got)
+	}
+	var said []string
+	for line := s.notice(); line != ""; line = s.notice() {
+		said = append(said, line)
+	}
+	all := strings.Join(said, "\n")
+	if strings.Count(all, "nameless gives no price") != 1 || !strings.Contains(all, "could not be read (b.spend)") {
+		t.Errorf("told: %s", all)
+	}
+}

@@ -413,6 +413,15 @@ func (p beginPart) read(text string) map[string]string {
 // straightAction asks the owner whether new work may go without a study.
 const straightAction = "Skip the study"
 
+// builtOn is why the next plan for the work just finished needs no study of its
+// own: it builds on the approved one.
+func (m *model) builtOn(body string, plan spec.Spec) string {
+	if name := planName(body, plan); name == m.beginText("plan.before") && m.beginText("study.before.md") != "" {
+		return "More work on \"" + name + "\", built on its approved study and design"
+	}
+	return ""
+}
+
 // wayToPlan reports why a plan cannot be sent yet, or "" when it can. straight
 // is the model's one-line reason for going without a study and a design.
 func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, body string, judged changeSize, ask bool) (string, error) {
@@ -435,9 +444,8 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 	if why := m.beginText("reopened"); why != "" && m.beginText("study.md") == "" {
 		return "the approved study is open again: " + why + ". Send the corrected one with propose_study first", nil
 	}
-	// The next plan for the work just finished builds on its approved study.
-	if name := planName(body, plan); straight == "" && name == m.beginText("plan.before") && m.beginText("study.before.md") != "" {
-		straight = "More work on \"" + name + "\", built on its approved study and design"
+	if straight == "" {
+		straight = m.builtOn(body, plan)
 	}
 	if straight == "" {
 		return "the owner has not approved a " + m.beginStage() + " yet.\n- New, not known enough, or cannot be undone: talk, then propose_study and propose_design.\n- Otherwise, or on the owner's word: send it with \"straight\" and why, in a line", nil

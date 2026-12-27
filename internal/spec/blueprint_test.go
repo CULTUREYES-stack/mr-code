@@ -157,3 +157,23 @@ func TestWhatNeverShipsIsReadWhole(t *testing.T) {
 		}
 	}
 }
+
+// A plan reads the same with Windows line ends, a "./" before a path, and its
+// parts under "# "; a sentence that ends in a colon opens no part, and a block
+// left open that hides tasks is said.
+func TestAPlanIsReadAsItWasMeant(t *testing.T) {
+	s := Parse("- [ ] **1** Build it\r\n  touches: ./src/a.go\r\n  check:\r\n  ```sh\r\n  go build\r\n  go test\r\n  ```\r\n")
+	if got := s.Tasks[0]; got.Check != "go build\ngo test" || !got.AllowsPath("src/a.go") || got.AllowsPath("src/b.go") {
+		t.Errorf("%q %q", got.Check, got.Touches)
+	}
+	b := ReadBlueprint("# Shop\n# Requirements\n- **R1** It opens.\nTasks that exist today:\n- **R2** It closes.\n# Design\n- One file.\n")
+	if len(b.Requirements) != 2 || len(b.Design) != 1 {
+		t.Errorf("%+v", b)
+	}
+	if err := Parse("- [ ] **1** A\n  check: `true`\n```\nleft open\n- [ ] **2** B\n").Validate(); err == nil || !strings.Contains(err.Error(), "task 2") {
+		t.Errorf("a hidden task is not said: %v", err)
+	}
+	if err := Parse("- [ ] **1** A\n  check: `true`\n```\nleft open\n").Validate(); err != nil {
+		t.Errorf("nothing is hidden: %v", err)
+	}
+}

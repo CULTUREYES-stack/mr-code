@@ -89,12 +89,17 @@ func (m *model) chooseFree(place, protocol string, models []openai.Model) openai
 		m.saveBackups(append(slices.Clone(m.backupList), group))
 	} else {
 		m.refreshFree(place, models)
-		group = m.backupList[at]
+		// Read again: another window may have changed the list meanwhile.
+		if at = slices.IndexFunc(m.backupList, func(have backupModel) bool { return have.BaseURL == place && len(have.Group) > 0 }); at >= 0 {
+			group = m.backupList[at]
+		}
 	}
 	on := group.members()
 	first := group.Group[0]
 	said := "%s answers. Backups are off, so it is waited for when it stops; /backup turns them on."
-	if len(on) > 0 {
+	if len(on) == 0 && len(group.Without) > 0 && !group.Off && !group.Paused {
+		said = "%s answers. You left every free model out as a backup, so it is waited for when it stops; /backup changes that."
+	} else if len(on) > 0 {
 		first = on[0]
 		said = "%s answers first. When it stops, the next of the " + fmt.Sprint(len(on)) + " free models goes on. /backup shows them."
 	}

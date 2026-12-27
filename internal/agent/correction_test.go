@@ -150,6 +150,8 @@ func TestAnAnswerShowingJSONIsNotACall(t *testing.T) {
 		"Here is the package.json:\n```json\n{\"name\": \"shop\", \"version\": \"1.0.0\"}\n```",
 		"{\"name\": \"shop\", \"private\": true}",
 		"The API returns function_call: {\"name\": \"x\"} when it wants a tool.",
+		"Older clients send `!function_call:{...}` and Qwen writes `<|tool_call|>` first.",
+		"A reply with <|tool_call|> in the middle of a sentence is only talk.",
 		"In the OpenAI format a call looks like this, which is why the client parses it before running anything; the server sends it in pieces, so the client joins them first, then reads the name and the arguments, and only then calls the tool:\n```json\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Dubai\"}}\n```\nThat is all the client needs. The rest of the reply carries the text, and the client shows it as it arrives, piece by piece, while the call waits until it is whole.",
 	} {
 		if name, ok := writtenToolCall(answer); ok {

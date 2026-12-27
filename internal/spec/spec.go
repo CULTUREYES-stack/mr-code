@@ -6,6 +6,7 @@ package spec
 import (
 	"crypto/sha256"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -36,6 +37,8 @@ type Task struct {
 type Spec struct {
 	ID    string // hash of the text, so every turn carries the same one
 	Tasks []Task
+	// hidden is the first task inside a ``` block that never closes.
+	hidden string
 }
 
 var (
@@ -99,6 +102,7 @@ func Parse(text string) Spec {
 	}
 
 	fence := false
+	hidden := "" // the first task inside the open fence
 	// A check may be a script in a fenced block right under "check:".
 	var script []string
 	scriptFor, indent := (*Task)(nil), ""
@@ -117,7 +121,7 @@ func Parse(text string) Spec {
 					indent = raw[:setIn(raw)]
 				}
 				if line != "" || len(script) > 0 {
-					script = append(script, strings.TrimRight(strings.TrimPrefix(raw, indent), " \t"))
+					script = append(script, strings.TrimRight(strings.TrimPrefix(raw, indent), " \t\r"))
 				}
 				block.Check = strings.TrimSpace(strings.Join(script, "\n"))
 				continue
@@ -128,14 +132,14 @@ func Parse(text string) Spec {
 			quoted = nil // never closed: the plan check below says so
 		}
 		if quoted != nil {
-			quoted.Check += "\n" + strings.TrimRight(raw, " \t")
+			quoted.Check += "\n" + strings.TrimRight(raw, " \t\r")
 			if !openQuote(quoted.Check) {
 				quoted = nil
 			}
 			continue
 		}
 		if strings.HasPrefix(line, "```") {
-			fence = !fence
+			fence, hidden = !fence, ""
 			if fence && current != nil && current.Check == "" && lastField == "check" {
 				scriptFor, script = current, nil
 				indent = raw[:len(raw)-len(strings.TrimLeft(raw, " \t"))]
@@ -146,12 +150,15 @@ func Parse(text string) Spec {
 			continue
 		}
 		if fence {
+			if m := taskLine.FindStringSubmatch(line); m != nil && hidden == "" {
+				hidden = m[1]
+			}
 			if scriptFor != nil {
 				if indent == "\x00" {
 					// Opened inline: the first line sets the block's indent.
 					indent = raw[:len(raw)-len(strings.TrimLeft(raw, " \t"))]
 				}
-				script = append(script, strings.TrimRight(strings.TrimPrefix(raw, indent), " \t"))
+				script = append(script, strings.TrimRight(strings.TrimPrefix(raw, indent), " \t\r"))
 			}
 			continue
 		}
@@ -245,6 +252,9 @@ func Parse(text string) Spec {
 		}
 	}
 	flush()
+	if fence {
+		s.hidden = hidden
+	}
 
 	requirements := ReadBlueprint(text).Requirements
 	for i := range s.Tasks {
@@ -410,11 +420,11 @@ func isTaskID(word string) bool {
 
 // pathMatches reports whether a changed path falls under a touched area.
 func pathMatches(touched, changed string) bool {
-	touched = strings.TrimSuffix(strings.TrimSpace(touched), "/")
-	changed = strings.TrimSpace(changed)
+	touched, changed = strings.TrimSpace(touched), strings.TrimSpace(changed)
 	if touched == "" || changed == "" {
 		return false
 	}
+	touched = path.Clean(touched)
 	if touched == changed {
 		return true
 	}
@@ -498,6 +508,9 @@ func AddTouches(text, id string, files []string) string {
 
 // Validate rejects blueprints whose task order cannot be evaluated reliably.
 func (s Spec) Validate() error {
+	if s.hidden != "" {
+		return fmt.Errorf("a ``` block is opened and never closed, so task %s and what follows were not read; close it", s.hidden)
+	}
 	ids := make(map[string]bool, len(s.Tasks))
 	for _, task := range s.Tasks {
 		if ids[task.ID] {

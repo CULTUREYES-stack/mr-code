@@ -71,7 +71,7 @@ func pathFault(path string) string {
 		return ""
 	case strings.ContainsAny(path, "*?<>|"):
 		return "is a pattern; name the files, or the folder that holds them"
-	case filepath.IsAbs(path) || strings.HasPrefix(slashed, "~") || strings.HasPrefix(slashed, "../") || strings.Contains(slashed, "/../"):
+	case filepath.IsAbs(path) || strings.HasPrefix(slashed, "~") || slices.Contains(strings.Split(slashed, "/"), ".."):
 		return "is outside the project"
 	case len(strings.Fields(last)) > 2 || strings.Contains(path, " ") && strings.ContainsAny(path, "();:") || strings.Contains(path, ". "):
 		return "is a sentence, not a path"

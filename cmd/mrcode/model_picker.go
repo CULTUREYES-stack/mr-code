@@ -238,6 +238,8 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 			return m.startConnection(choice.id, false)
 		}
 		if count != 0 {
+			// The list may have become shorter while it was open.
+			m.modelPickerIndex = min(m.modelPickerIndex, len(rows)-1)
 			m.modelPickerStage = 0
 			chosen := rows[m.modelPickerIndex].ID
 			if m.pickerAssignment != "" {
@@ -259,11 +261,13 @@ func (m *model) updateModelPicker(key tea.KeyMsg) tea.Cmd {
 					_, cmd := m.runCommand(assignment + " " + chosen)
 					return tea.Batch(cmd, m.input.Focus())
 				}
+				member := rows[m.modelPickerIndex]
 				if chosen == freeModels && assignment != "/backup add" {
-					chosen = m.chooseFree(m.baseURL, m.protocol, m.modelCatalog).ID
+					member = m.chooseFree(m.baseURL, m.protocol, m.modelCatalog)
+					chosen = member.ID
 				}
 				if teamRole(assignment) {
-					m.placeMember(chosen, m.baseURL, m.protocol, rows[m.modelPickerIndex])
+					m.placeMember(chosen, m.baseURL, m.protocol, member)
 				}
 				if assignment != "/model" {
 					_, cmd := m.runCommand(assignment + " " + chosen)

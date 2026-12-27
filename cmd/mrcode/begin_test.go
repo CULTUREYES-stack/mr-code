@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"os"
 	"path/filepath"
@@ -452,6 +453,20 @@ func TestMoreWorkOnTheSameProductNeedsNoNewStudy(t *testing.T) {
 	}
 	if got := callTool(t, plan, args); got.IsError {
 		t.Fatalf("more work on the same product asked for a new study: %s", got.Content)
+	}
+	// Nothing new or unknown in it: nobody is asked, so its card says why.
+	_ = os.Remove(m.beginPath("skipped"))
+	for _, task := range spec.Parse(sampleDraft).Tasks {
+		for _, name := range task.Touches {
+			full := filepath.Join(m.root, name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(full), 0700), os.WriteFile(full, []byte("x\n"), 0600)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got := callTool(t, plan, map[string]any{"plan": sampleDraft, "unknown": []string{}, "can_undo": true, "undo": "git"})
+	if card, _ := m.waitingPlan(); got.IsError || !strings.Contains(card.Straight, "built on its approved study") {
+		t.Errorf("the card does not say why there is no new study: %q\n%s", card.Straight, got.Content)
 	}
 }
 

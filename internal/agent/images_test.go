@@ -95,3 +95,37 @@ func TestANoteOfSomethingElseStays(t *testing.T) {
 		t.Fatalf("the shell's note was lost: %+v", kept)
 	}
 }
+
+// bigPicture refuses one picture for its size and reads the others.
+type bigPicture struct{ requests []provider.Request }
+
+func (p *bigPicture) Stream(_ context.Context, r provider.Request) (provider.Stream, error) {
+	p.requests = append(p.requests, r)
+	for _, m := range r.Messages {
+		if len(m.Images) > 0 && m.Images[0] == "/huge.png" {
+			return nil, errors.New("provider returned 400: image is too large: 9 MB")
+		}
+	}
+	return &eventStream{events: []provider.Event{{TextDelta: "ok"}}}, nil
+}
+
+// A picture that is too large is left out by itself: the model still gets the
+// others, and is not told it reads none.
+func TestOnePictureRefusedForItsSizeLeavesTheOthers(t *testing.T) {
+	p := &bigPicture{}
+	registry, _ := NewToolRegistry()
+	a := Agent{Provider: p, Model: "seeing", Tools: registry, Images: []string{"/huge.png"}}
+	earlier := []provider.Message{{Role: "user", Content: "first", Images: []string{"/small.png"}}, {Role: "assistant", Content: "Seen."}}
+	turn, err := a.RunTurn(context.Background(), earlier, "and this?")
+	if err != nil || turn.AssistantText != "ok" || len(p.requests) != 2 {
+		t.Fatalf("%+v, %v, %d requests", turn, err, len(p.requests))
+	}
+	sent := p.requests[1].Messages
+	text, pictures := "", 0
+	for _, m := range sent {
+		text, pictures = text+m.Content, pictures+len(m.Images)
+	}
+	if pictures != 1 || !strings.Contains(text, "too large") || strings.Contains(text, "reads no images") || a.textOnly() {
+		t.Fatalf("%d pictures, text only %t:\n%s", pictures, a.textOnly(), text)
+	}
+}

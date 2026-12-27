@@ -67,6 +67,10 @@ func (a *Agent) textOnly() bool {
 	return found
 }
 
+// imageFault is a picture refused for its own size, kind or data; that says
+// nothing about whether the model reads pictures.
+var imageFault = regexp.MustCompile(`too (large|big|small|many)|exceed|maximum|resolution|dimension|pixels|corrupt|could not (process|decode|download)|failed to (process|decode|download)|invalid (image|base64)|media.?type|image format`)
+
 // refusesImages reports a provider error about the image itself, as a
 // model without image input gives.
 func refusesImages(err error) bool {
@@ -75,6 +79,19 @@ func refusesImages(err error) bool {
 	}
 	text := strings.ToLower(err.Error())
 	return strings.Contains(text, "image") || strings.Contains(text, "vision") || strings.Contains(text, "multimodal") || strings.Contains(text, "modalit")
+}
+
+// withoutLastImage takes out the newest picture, the one just refused.
+func withoutLastImage(messages []provider.Message, why string) []provider.Message {
+	out := slices.Clone(messages)
+	for i := len(out) - 1; i >= 0; i-- {
+		if len(out[i].Images) > 0 {
+			out[i].Images = nil
+			out[i].Content += "\n[The picture attached here was refused by the provider (" + why + "), so you have not seen it. Never say or guess what it shows.]"
+			break
+		}
+	}
+	return out
 }
 
 // withoutImages says in words that an image was attached.
@@ -227,7 +244,7 @@ func (r *ToolRegistry) Specs() []provider.ToolSpec {
 // toolsNow is every tool for this step: the turn's own and those connected at
 // this moment.
 func (a *Agent) toolsNow() *ToolRegistry {
-	if a.Connected == nil {
+	if a.Connected == nil || a.Tools == nil {
 		return a.Tools
 	}
 	now := &ToolRegistry{tools: maps.Clone(a.Tools.tools)}
@@ -732,9 +749,10 @@ func (a *Agent) handleContextLimit(budgetBytes, sent int, finish string, readErr
 // check turns back. An empty fault means no fault.
 func (a *Agent) detectFault(text string, order []int, servedBy string) (owner, fault string) {
 	if len(order) == 0 {
+		own := a.toolsNow()
 		name, ok := writtenToolCall(text)
 		if !ok {
-			name, ok = markedToolCall(text, a.Tools)
+			name, ok = markedToolCall(text, own)
 		}
 		if ok {
 			who := a.Model
@@ -742,9 +760,9 @@ func (a *Agent) detectFault(text string, order []int, servedBy string) (owner, f
 				who += " (served by " + servedBy + ")"
 			}
 			owner = strings.TrimSpace(who) + ": the step came as text, not as a call."
-			if a.Tools != nil && a.Tools.Lookup(name) == nil {
+			if own != nil && own.Lookup(name) == nil {
 				var names []string
-				for _, tool := range a.Tools.Specs() {
+				for _, tool := range own.Specs() {
 					names = append(names, tool.Name)
 				}
 				return owner, fmt.Sprintf("your reply ended with a call to %q written as text, and that is not a tool of yours in this work. Yours are: %s.", name, strings.Join(names, ", "))
@@ -766,7 +784,7 @@ func (a *Agent) detectFault(text string, order []int, servedBy string) (owner, f
 func (a *Agent) lostStep(text string, order []int, calls map[int]*provider.ToolCall) bool {
 	if len(order) == 0 {
 		_, written := writtenToolCall(text)
-		_, marked := markedToolCall(text, a.Tools)
+		_, marked := markedToolCall(text, a.toolsNow())
 		return written || marked || strings.TrimSpace(text) == ""
 	}
 	return slices.ContainsFunc(order, func(i int) bool {
@@ -784,6 +802,7 @@ var callMarkup = regexp.MustCompile(`(?:<[^<>\n]{0,40}?invoke\s+name\s*=\s*["']?
 // callEnd is a reply whose last words close a call.
 var callEnd = regexp.MustCompile(`</[^<>\n]{0,40}?(?:invoke|function|tool_call|tool_calls|function_calls)>\s*$`)
 
+var inlineCode = regexp.MustCompile("`[^`\n]+`")
 var fencedCode = regexp.MustCompile("(?s)```.*?(```|$)|`[^`\n]*`")
 
 // markedToolCall says whether a reply holds one of this turn's own tools
@@ -861,8 +880,8 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 			content = "Tool error: " + toolErr.Error() + "\n" + content
 		} else if tr.IsError {
 			content = "Tool error: " + content
-		} else if call.Name == "edit_file" || call.Name == "write_file" {
-			*rejectedFile = ""
+		} else if call.Name == "edit_file" || call.Name == "write_file" || call.Name == "run_command" {
+			*rejectedFile = "" // A command can write the file too.
 		}
 		messages[resultsStart+i].Content = a.capResult(content)
 		fmt.Fprintf(&outcomes, "%s: %s\n", call.Name, strings.TrimSpace(content[:min(len(content), 360)]))
@@ -1163,6 +1182,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	awaiting := false
 	// stopped counts replies in a row that took no step.
 	stopped := 0
+	// cuts and empties count replies cut off in the middle, and empty ones, in
+	// a row; each is a paid call.
+	cuts, empties := 0, 0
 	// begun is the answer so far, when its last reply was cut at the model's
 	// output limit and the next one goes on from there.
 	begun := ""
@@ -1295,9 +1317,20 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		text, calls, order := res.text, res.calls, res.order
 		finish, replay, readErr := res.finish, res.replay, res.readErr
 		if res.images && refusesImages(readErr) {
+			reason, _, _ := strings.Cut(readErr.Error(), "\n")
+			if imageFault.MatchString(strings.ToLower(readErr.Error())) {
+				messages = withoutLastImage(messages, reason)
+				if err := save(messages); err != nil {
+					result.Messages = messages
+					return result, err
+				}
+				if a.OnRecovery != nil {
+					a.OnRecovery("The picture was refused (" + reason + "); going on without it.")
+				}
+				continue
+			}
 			a.TextOnly.Store(a.Model, true)
 			if a.OnRecovery != nil {
-				reason, _, _ := strings.Cut(readErr.Error(), "\n")
 				a.OnRecovery(a.Model + " did not take the image (" + reason + "); asking again without it. Choose a model that reads images with /model.")
 			}
 			continue
@@ -1305,6 +1338,12 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		if readErr == nil {
 			// Retries count one stretch of trouble, not the whole turn.
 			networkRetries = 0
+			if finish != "length" {
+				cuts = 0
+			}
+			if strings.TrimSpace(text) != "" || len(order) > 0 {
+				empties = 0
+			}
 		}
 
 		if readErr == nil && res.thinkingFault != "" {
@@ -1345,6 +1384,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				emptyReply := errors.Is(readErr, ErrEmptyModelReply)
 				var busy *provider.Busy
 				isBusy := errors.As(readErr, &busy)
+				if emptyReply {
+					if empties++; !managed && Limits.SameStepPause > 0 && empties > 3*Limits.SameStepPause {
+						return a.pausedTurn(result, messages, save, empties, "the model sent an empty reply")
+					}
+				}
 				if emptyReply && managed && ctx.Err() == nil {
 					// During work an empty reply is a step to ask for again,
 					// in every role, never the end of the work.
@@ -1408,6 +1452,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				}
 				begun += text
 				correctionNote = "Your reply was cut off at your output limit. Continue exactly where it stopped, without repeating what you already wrote."
+				if cuts++; Limits.SameStepPause > 0 && cuts > 3*Limits.SameStepPause {
+					return a.pausedTurn(result, messages, save, cuts, "the reply was cut off at the model's output limit")
+				}
 			} else {
 				messages = withRejected(messages, text)
 				correctionNote = a.recoverWork("The reply was cut off at the model's output limit; asking for a shorter step.", "The provider cut off the response at its output limit. Send one short tool call, or a short answer.", &lastProblem, &recoveryAttempt)
@@ -1720,15 +1767,16 @@ func (a *Agent) executeTool(ctx context.Context, call provider.ToolCall) (ToolRe
 // `!function_call:{"call": "name", ...}`, a fenced json block with a "name" and
 // "arguments" pair, and the older `{"name": ..., "arguments": ...}` object.
 func writtenToolCall(text string) (string, bool) {
-	t := strings.TrimSpace(text)
+	// Shown as code, a call is talk about one.
+	t := strings.TrimSpace(inlineCode.ReplaceAllString(text, ""))
 	if t == "" {
 		return "", false
 	}
 	for _, marker := range []string{"!function_call:", "function_call:", "<|tool_call|>"} {
 		at := strings.Index(t, marker)
-		// The bare word starts a line when it is a call; inside a sentence
-		// it is only talk about one.
-		if marker == "function_call:" && at > 0 && t[at-1] != '\n' && t[at-1] != '!' {
+		// It starts a line when it is a call; inside a sentence it is only
+		// talk about one.
+		if at > 0 && t[at-1] != '\n' && (t[at-1] != '!' || marker != "function_call:") {
 			at = -1
 		}
 		if at >= 0 {

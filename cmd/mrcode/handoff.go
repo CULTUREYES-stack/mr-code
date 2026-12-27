@@ -101,6 +101,9 @@ func (m *model) importHandoff(path string) (string, error) {
 	if record.Workspace != "" && record.Workspace == m.project.Workspace(context.Background()) {
 		match = "Tracked and unignored files match the export. No code changes were applied."
 	}
+	if record.Blueprint != "" && !open {
+		match += " Its approved plan is now this project's open plan; /unlock files it."
+	}
 	history := append(record.Messages, provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "Session imported from a Mr. Code handoff. " + match})
 	previous, previousPlan := m.sessionPath, m.sessionPlan
 	m.sessionPath, m.sessionPlan = "", ""
