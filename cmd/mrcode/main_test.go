@@ -149,8 +149,8 @@ func TestToolOutputIsCollapsedWithPreviewAndToggle(t *testing.T) {
 	m.handleEvent(uiEvent{kind: "result", call: call, text: "first line\nmore output"})
 	m.handleEvent(uiEvent{kind: "text", text: "The check passed."})
 	view := m.View()
-	// Folded: one row, with the command readable as typed.
-	if !strings.Contains(view, "$ run the check") || !strings.Contains(view, "▸") {
+	// Folded: one row, with the step's name.
+	if !strings.Contains(view, "$ Run ") || !strings.Contains(view, "▸") {
 		t.Fatalf("tool should be collapsed by default and readable: %s", view)
 	}
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})

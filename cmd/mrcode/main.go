@@ -2640,6 +2640,10 @@ func (m *model) handleEvent(e uiEvent) {
 		}
 		block := &m.blocks[i]
 		block.body = plainText(displayToolResult(e.text))
+		if e.kind == "output" && i >= m.chatEnd() {
+			m.drawEnd()
+			return
+		}
 		if e.kind == "result" {
 			block.toolState = "Done"
 			block.ended = time.Now()

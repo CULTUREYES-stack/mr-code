@@ -259,3 +259,16 @@ func TestAStepAskedToBeSentAgainIsNotARepeat(t *testing.T) {
 		t.Fatalf("the plan sent again as asked was blocked: calls=%d err=%v", calls, err)
 	}
 }
+
+// Another name for the same command is not another step; another command is.
+func TestANewNameIsNotANewStep(t *testing.T) {
+	step := func(args string) string {
+		return string(sameStep(provider.ToolCall{Name: "run_command", Arguments: []byte(args)}))
+	}
+	if step(`{"command":"make","description":"Build"}`) != step(`{ "description":"Build once more", "command":"make" }`) {
+		t.Error("a new name made it a new step")
+	}
+	if step(`{"command":"make"}`) == step(`{"command":"make test"}`) {
+		t.Error("two commands read as one step")
+	}
+}

@@ -740,16 +740,18 @@
     return wrap;
   }
 
-  // thinkingEl is the model's thinking: open with its newest words while it
+  // thinkingEl is the model's thinking, or a step that runs and has something
+  // to show: open with its newest words while it
   // thinks, its last lines when it is done. A tap shows all of it.
   function thinkingEl(block, at) {
     var running = toolRowClass(block) === 'running';
+    var thinks = block.tool === 'thinking';
     var key = 'think:' + at;
-    var box = makeEl('div', 'think' + (running ? ' think--running' : ''));
+    var box = makeEl('div', 'think' + (running ? ' think--running' : '') + (thinks ? '' : ' think--step'));
     var head = makeEl('div', 'think__head');
     head.setAttribute('role', 'button');
     head.setAttribute('tabindex', '0');
-    head.appendChild(makeEl('span', 'think__title', running ? 'Thinking' : 'Thought'));
+    head.appendChild(makeEl('span', 'think__title', !thinks ? block.title : running ? 'Thinking' : 'Thought'));
     if (block.clock) head.appendChild(makeEl('span', 'think__took', block.clock));
     var body = makeEl('div', 'think__body');
     var said = String(block.body || '').trim();
@@ -908,7 +910,7 @@
           a.setAttribute('aria-live', 'polite');
         }
         frag.appendChild(a);
-      } else if (b.tool === 'thinking') {
+      } else if (b.tool === 'thinking' || b.kind === 'tool' && !b.group && toolRowClass(b) === 'running' && String(b.body || '').trim()) {
         frag.appendChild(thinkingEl(b, i));
       } else if (b.kind === 'tool' && b.group && b.groupSize > 0) {
         var size = Math.min(b.groupSize, blocks.length - i);

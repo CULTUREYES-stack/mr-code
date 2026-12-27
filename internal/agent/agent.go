@@ -1652,12 +1652,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		var signature [sha256.Size]byte
 		if a.Drive {
 			for _, call := range assistantCalls {
-				var arguments any
-				decoder := json.NewDecoder(bytes.NewReader(call.Arguments))
-				decoder.UseNumber()
-				_ = decoder.Decode(&arguments)
-				normalized, _ := json.Marshal(arguments)
-				fmt.Fprintf(&batch, "%s:%s\n", call.Name, normalized)
+				fmt.Fprintf(&batch, "%s:%s\n", call.Name, sameStep(call))
 			}
 			if attempted == nil || previousProgress != progress {
 				attempted = make(map[[sha256.Size]byte]string)
@@ -1703,7 +1698,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		// as in work.
 		var round strings.Builder
 		for _, call := range assistantCalls {
-			fmt.Fprintf(&round, "%s %s\n", call.Name, call.Arguments)
+			fmt.Fprintf(&round, "%s %s\n", call.Name, sameStep(call))
 		}
 		for _, message := range messages[resultsStart:] {
 			round.WriteString(message.Content + "\n")
@@ -2008,4 +2003,20 @@ func (a *Agent) spendTurn(ctx context.Context) func() {
 		return func() {}
 	}
 	return a.SpendTurn(ctx)
+}
+
+// sameStep is what a call does, however it is written: a command's name for
+// the owner does not make it another step.
+func sameStep(call provider.ToolCall) []byte {
+	var arguments any
+	decoder := json.NewDecoder(bytes.NewReader(call.Arguments))
+	decoder.UseNumber()
+	if decoder.Decode(&arguments) != nil {
+		return call.Arguments
+	}
+	if fields, ok := arguments.(map[string]any); ok && call.Name == "run_command" {
+		delete(fields, "description")
+	}
+	normalized, _ := json.Marshal(arguments)
+	return normalized
 }

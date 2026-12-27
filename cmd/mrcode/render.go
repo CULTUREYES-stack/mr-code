@@ -878,7 +878,9 @@ func (m *model) drawChat() {
 			}
 			arrow := "▸"
 			open := m.toolOutputOpen(b)
-			if open {
+			// A step that runs shows what it says, open, as thinking does.
+			live := b.toolState == "Running" && b.body != "" && m.activityMode != "compact"
+			if open || live {
 				arrow = "▾"
 			}
 			meta := ""
@@ -901,7 +903,7 @@ func (m *model) drawChat() {
 				line += "  " + stateStyle.Render(meta)
 			}
 			// What a step that steers the work answers is for the model: it opens, and is not previewed.
-			if !open && b.body != "" && !workTools[b.toolName] && (m.activityMode != "compact" || b.toolState == "Running") {
+			if !open && !live && b.body != "" && !workTools[b.toolName] && (m.activityMode != "compact" || b.toolState == "Running") {
 				preview := strings.TrimSpace(b.body)
 				if b.toolState == "Running" {
 					preview = preview[strings.LastIndex(preview, "\n")+1:]
@@ -929,28 +931,23 @@ func (m *model) drawChat() {
 			}
 			rows = append(rows, ansi.Truncate(line, w, "…"))
 			row++
-			if open && (b.body != "" || b.detail != "" || b.actor != "") {
+			if live || open && (b.body != "" || b.detail != "" || b.actor != "") {
 				body := b.body
 				if strings.Contains(body, "\n@@ ") || strings.HasPrefix(strings.TrimSpace(body), "diff --git") {
 					body = colorizeDiff(body)
 				}
-				lines := strings.Split(wrapANSI(body, w-8), "\n")
-				// Keep live output compact. Open a finished result to read
-				// all the output retained by the tool.
-				folded := 0
-				if b.toolState == "Running" && len(lines) > runningLines {
-					folded = len(lines) - runningLines
-					lines = lines[folded:]
-				}
+				// Of live output the newest lines stay on screen. Open a finished
+				// result to read all the output retained by the tool.
+				lines, earlier := lastRows(strings.TrimRight(body, "\n"), max(1, w-8), m.liveRows(), true, b.toolState != "Running")
 				gutter := borderStyle.Render("    │  ")
-				if b.detail != "" || b.actor != "" {
+				if open && (b.detail != "" || b.actor != "") {
 					for _, detail := range strings.Split(wrapANSI(strings.TrimSpace(b.actor+"\n"+b.detail), max(1, w-8)), "\n") {
 						rows = append(rows, gutter+detail)
 						row++
 					}
 				}
-				if folded > 0 {
-					rows = append(rows, gutter+dimStyle.Render(fmt.Sprintf("… %d earlier lines", folded)))
+				if earlier && open {
+					rows = append(rows, gutter+dimStyle.Render("… earlier lines"))
 					row++
 				}
 				for _, bl := range lines {
@@ -1092,6 +1089,10 @@ func (m *model) bubble(b transcriptBlock) bool {
 	return b.toolName == "thinking" && thinkingLines > 0 && m.activityMode != "compact"
 }
 
+// liveRows is how many of the newest lines of what goes on now stay on
+// screen, thinking or a command: as many as the window has good room for.
+func (m *model) liveRows() int { return max(thinkingLines, runningLines, m.transcriptHeight()*2/5) }
+
 // thinkingRows are the model's thinking as it reads on screen: while it
 // thinks, the newest lines, as many as the window has good room for; after
 // that its last ones; opened, all of it.
@@ -1100,7 +1101,7 @@ func (m *model) thinkingRows(b transcriptBlock, w int) []string {
 	title, arrow, most, took := "Thought", "▸ ", thinkingLines, b.elapsed()
 	if running {
 		title, took = "Thinking", time.Since(b.started).Truncate(time.Second).String()
-		most = max(thinkingLines, m.transcriptHeight()*2/5)
+		most = m.liveRows()
 	}
 	if running || open {
 		arrow = "▾ "

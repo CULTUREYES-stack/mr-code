@@ -830,6 +830,10 @@ func ruleEverywhere(tool string) bool {
 	return true
 }
 
+// exactCommand names a command covered only as written; the card shows the
+// command itself above.
+const exactCommand = "this exact command"
+
 // ruleScope is what "allow for this session" or "always allow" covers, and
 // its name on the card. For a command it is each program the command runs,
 // with its subcommand ("git status", "go test", "tail"), as other agents
@@ -846,12 +850,9 @@ func ruleScope(action, detail string) ([]string, string) {
 		}
 		return []string{pattern}, pattern
 	}
-	// A command covered only as written is named that way on the card; the
-	// card shows the command itself above.
-	const exact = "this exact command"
 	parts, complex := scanCommand(pattern)
 	if complex || len(parts) == 0 {
-		return []string{pattern}, exact
+		return []string{pattern}, exactCommand
 	}
 	var programs []string
 	seen := map[string]bool{}
@@ -862,7 +863,7 @@ func ruleScope(action, detail string) ([]string, string) {
 		case commandWrappers[program]:
 			// sudo, env, xargs and the like run whatever follows: only the
 			// command as written is ever allowed.
-			return []string{pattern}, exact
+			return []string{pattern}, exactCommand
 		case interpreters[program]:
 			// The script or module is the program; inline code is not.
 			switch {
@@ -871,12 +872,12 @@ func ruleScope(action, detail string) ([]string, string) {
 			case len(words) > 1 && !strings.HasPrefix(words[1], "-"):
 				program += " " + words[1]
 			default:
-				return []string{pattern}, exact
+				return []string{pattern}, exactCommand
 			}
 		case hasSubcommands[program] && len(words) > 1 && strings.HasPrefix(words[1], "-"):
 			// git -C . status: the options hide which command it is, and the
 			// program alone would cover every one of them.
-			return []string{pattern}, exact
+			return []string{pattern}, exactCommand
 		case len(words) > 1 && !strings.ContainsAny(words[1][:1], "-./~$\"'") && !strings.ContainsAny(words[1], "./="):
 			program += " " + words[1]
 		}

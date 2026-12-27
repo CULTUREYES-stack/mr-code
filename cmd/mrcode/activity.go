@@ -22,7 +22,7 @@ func (m *model) activityEnd(start int) int {
 		if b.kind != "tool" || m.bubble(b) || (b.toolState != "Done" && b.toolState != "Saved result") {
 			// The step under way stays on the line of the steps before it, so
 			// the screen holds still while one follows another.
-			if b.kind == "tool" && !m.bubble(b) && b.toolState == "Running" && end > start && end == len(m.blocks)-1 && m.pending == nil {
+			if b.kind == "tool" && !m.bubble(b) && b.toolState == "Running" && b.body == "" && end > start && end == len(m.blocks)-1 && m.pending == nil {
 				end++
 			}
 			break
@@ -136,6 +136,11 @@ func toolDetail(name string, arguments []byte) string {
 				return fmt.Sprintf("%s · first %d lines", label, args.Limit)
 			}
 			return label
+		}
+	case name == "edit_file" || name == "write_file":
+		var args struct{ Path string }
+		if json.Unmarshal(arguments, &args) == nil {
+			return ansi.Strip(args.Path)
 		}
 	case discoveryTool(name) && len(arguments) > 0:
 		return name + " " + ansi.Strip(string(arguments))

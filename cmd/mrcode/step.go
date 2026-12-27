@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -30,6 +31,20 @@ var stepIcons = map[string]string{
 	"batch_read":      "▤",
 	"fresh_start":     "↺",
 	"git":             "⎇",
+}
+
+// stepVerbs are what a step does to the file or words it names.
+var stepVerbs = map[string]string{
+	"edit_file":    "Edit",
+	"write_file":   "Write",
+	"read_file":    "Read",
+	"list_files":   "List",
+	"search_files": "Search",
+	"find_files":   "Find",
+	"project_map":  "Map",
+	"library_docs": "Docs",
+	"web_fetch":    "Open",
+	"web_search":   "Search the web",
 }
 
 // stepNames are the steps that carry no file or command, in plain words.
@@ -64,12 +79,39 @@ var stepNames = map[string]string{
 	"stop_lane":           "■ Stop the work in the background",
 }
 
-// stepTitle names a step the way a person reads it: the command they would type,
-// or the file being touched — never the raw arguments. `command=go test ./...`
-// is a function call; `$ go test ./...` is a line in a terminal.
+// commandTitle names a command: in the words the model gave it, else by the
+// programs it runs. The whole command is in the step, one click away.
+func commandTitle(command, description string) string {
+	if name := firstLineOf(description); name != "" {
+		return name
+	}
+	programs, label := ruleScope("run command", "Command: "+command)
+	if len(programs) > 1 {
+		programs = slices.DeleteFunc(programs, func(p string) bool { return strings.HasPrefix(p, "cd") })
+	}
+	if label == exactCommand || len(programs) == 0 {
+		programs = nil
+		for _, word := range strings.Fields(command) {
+			if !strings.Contains(word, "=") {
+				programs = []string{filepath.Base(word)}
+				break
+			}
+		}
+	}
+	const most = 3
+	more := ""
+	if len(programs) > most {
+		programs, more = programs[:most], " …"
+	}
+	return "Run " + strings.Join(programs, ", ") + more
+}
+
+// stepTitle names a step the way a person reads it: what it does and to what,
+// never the raw arguments.
 func stepTitle(name string, raw json.RawMessage) string {
 	var a struct {
 		Command, Path, Query, URL, Pattern, Kind string
+		Description                              string
 		Role, Address                            string
 		Whose                                    string
 		TaskID                                   string `json:"task_id"`
@@ -130,6 +172,15 @@ func stepTitle(name string, raw json.RawMessage) string {
 	}
 	if name == "read_file" && strings.HasPrefix(a.Path, ".mrcode/artifacts/output-") {
 		return icon + " Saved command output"
+	}
+	if name == "run_command" && strings.TrimSpace(a.Command) != "" {
+		return icon + " " + commandTitle(a.Command, a.Description)
+	}
+	if verb := stepVerbs[name]; verb != "" {
+		icon += " " + verb
+	}
+	if name == "read_file" || name == "edit_file" || name == "write_file" {
+		a.Path = filepath.Base(cmp.Or(a.Path, ".")) // the whole path is in the step
 	}
 	// The first non-empty subject wins, so every tool reads as one line.
 	for _, subject := range []string{a.Command, a.Path, a.Pattern, a.Query, a.URL, a.Kind} {

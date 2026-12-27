@@ -26,7 +26,7 @@ func TestDiscoveryGroupsKeepCommandsAndFailuresVisible(t *testing.T) {
 			m.handleEvent(uiEvent{kind: "result", call: call, text: step.result})
 		}
 	}
-	for _, want := range []string{"1 read · 1 search", "click or Ctrl+O to open", "missing file", "go test ./...", "Running"} {
+	for _, want := range []string{"1 read · 1 search", "click or Ctrl+O to open", "missing file", "$ Run go test", "Running"} {
 		if !strings.Contains(m.transcript, want) {
 			t.Fatalf("missing %q in %s", want, m.transcript)
 		}
@@ -65,8 +65,12 @@ func TestCompletedCommandsFoldIntoOneReadableActivity(t *testing.T) {
 		t.Fatalf("routine command output should stay folded into one activity row: %s", m.transcript)
 	}
 	m.toggleTool(^0)
-	if !strings.Contains(m.transcript, "go test ./internal/agent") || !strings.Contains(m.transcript, "go vet ./...") {
-		t.Fatalf("opening the activity should reveal every command: %s", m.transcript)
+	if !strings.Contains(m.transcript, "$ Run go test") || !strings.Contains(m.transcript, "$ Run go vet") {
+		t.Fatalf("opening the activity should name every command: %s", m.transcript)
+	}
+	m.toggleTool(1)
+	if !strings.Contains(m.transcript, "$ go vet ./...") {
+		t.Fatalf("opening a step should show its whole command: %s", m.transcript)
 	}
 }
 
@@ -328,5 +332,35 @@ func TestOwnStepsLeaveNoRow(t *testing.T) {
 	m.runCommand("/activity full")
 	if !strings.Contains(ansi.Strip(m.transcript), "How big the change is") {
 		t.Errorf("/activity full lost it:\n%s", m.transcript)
+	}
+}
+
+// A command that runs has a bubble of its own with its newest lines, also
+// after finished steps, and folds to its name when it ends. The chat above is
+// not drawn again for each piece.
+func TestARunningCommandIsAnOpenBubble(t *testing.T) {
+	m := testModel()
+	m.width, m.height, m.busy = 100, 40, true
+	m.addBlock("user", "You", "an earlier message")
+	read := provider.ToolCall{ID: "1", Name: "read_file", Arguments: []byte(`{"path":"a.go"}`)}
+	m.handleEvent(uiEvent{kind: "tool", call: read})
+	m.handleEvent(uiEvent{kind: "result", call: read, text: "package a"})
+	run := provider.ToolCall{ID: "2", Name: "run_command", Arguments: []byte(`{"command":"make all","description":"Build it all"}`)}
+	m.handleEvent(uiEvent{kind: "tool", call: run})
+	m.handleEvent(uiEvent{kind: "output", text: "one\ntwo"})
+	m.blocks[0].body, m.blocks[0].cacheOK = "changed above", false
+	m.handleEvent(uiEvent{kind: "output", text: "one\ntwo\nthree"})
+	view := ansi.Strip(m.transcript)
+	for _, want := range []string{"▾ $ Build it all", "│  two", "│  three", "an earlier message"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("no %q while it runs:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "make all") {
+		t.Errorf("the raw command is in the way:\n%s", view)
+	}
+	m.handleEvent(uiEvent{kind: "result", call: run, text: "one\ntwo\nthree\n(exit 0)"})
+	if view = ansi.Strip(m.transcript); strings.Contains(view, "│  two") {
+		t.Errorf("it did not fold when it ended:\n%s", view)
 	}
 }

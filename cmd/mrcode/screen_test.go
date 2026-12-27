@@ -38,8 +38,8 @@ func TestStreamingReadsWell(t *testing.T) {
 	m.refreshTranscript()
 	view := m.transcript
 	shown := strings.Count(view, "building step")
-	if shown > runningLines+1 {
-		t.Fatalf("a running command shows %d lines; it must show only its newest %d", shown, runningLines)
+	if shown > m.liveRows() {
+		t.Fatalf("a running command shows %d lines; it must show only its newest %d", shown, m.liveRows())
 	}
 	if !strings.Contains(view, "building step 39") || strings.Contains(view, "building step 0\n") {
 		t.Fatalf("the newest lines are not the ones shown:\n%s", view)
@@ -235,12 +235,15 @@ func TestStepTitleIsReadable(t *testing.T) {
 		args string
 		want string
 	}{
-		{"run_command", `{"command":"go test ./..."}`, "$ go test ./..."},
-		{"read_file", `{"path":"cmd/mrcode/render.go"}`, "▤ cmd/mrcode/render.go"},
+		{"run_command", `{"command":"go test ./...","description":"Run every test"}`, "$ Run every test"},
+		{"run_command", `{"command":"go test ./..."}`, "$ Run go test"},
+		{"run_command", `{"command":"cd web && npm run build | tail -5"}`, "$ Run npm run, tail"},
+		{"run_command", `{"command":"A=1 python3 -c 'print(1)'"}`, "$ Run python3"},
+		{"read_file", `{"path":"cmd/mrcode/render.go"}`, "▤ Read render.go"},
 		{"read_file", `{"path":".mrcode/artifacts/output-abc123.txt"}`, "▤ Saved command output"},
-		{"edit_file", `{"path":"main.go"}`, "✎ main.go"},
-		{"search_files", `{"query":"TODO"}`, "⌕ TODO"},
-		{"find_files", `{"pattern":"*.go"}`, "⌕ *.go"},
+		{"edit_file", `{"path":"main.go"}`, "✎ Edit main.go"},
+		{"search_files", `{"query":"TODO"}`, "⌕ Search TODO"},
+		{"find_files", `{"pattern":"*.go"}`, "⌕ Find *.go"},
 	} {
 		got := stepTitle(c.name, []byte(c.args))
 		if got != c.want {
