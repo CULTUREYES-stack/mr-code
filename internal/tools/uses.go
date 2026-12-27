@@ -827,7 +827,7 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 		quoted := strings.Contains(kind, "comment") || strings.Contains(kind, "string")
 		if quoted || node.ChildCount() == 0 {
 			end := way[len(way)-1].end
-			for up := len(way) - 2; up > 0 && way[up].row == way[len(way)-1].row; up-- {
+			for up := len(way) - 2; up > 0 && way[up].row == way[len(way)-1].row && !blockKind.MatchString(way[up].kind); up-- {
 				end = way[up].end
 			}
 			first, _ := slices.BinarySearchFunc(marks, from, func(m mark, at int) int { return cmp.Compare(m.from, at) })
@@ -1491,9 +1491,9 @@ func declaredBy(read map[string]*outline) map[string][]string {
 // typeParts are the files that hold a type written in several, as Ruby and C#
 // allow, and those that only open it to put another type inside.
 type typeParts struct {
+	in         string // the type it stands in
 	hold, open []string
 	module     bool                     // often only the roof of a whole library
-	top        bool                     // it stands in nothing: a library, or one of the language like Kernel
 	held       map[string][]declaration // what a module holds itself, by file
 }
 
@@ -1526,7 +1526,7 @@ func splitType(read map[string]*outline, name string, in []string) map[string]*t
 			}
 			parts := places[at.In]
 			if parts == nil {
-				parts = &typeParts{held: map[string][]declaration{}, top: at.In == ""}
+				parts = &typeParts{in: at.In, held: map[string][]declaration{}}
 				places[at.In] = parts
 			}
 			parts.module = parts.module || at.Kind == "module"
@@ -1551,29 +1551,21 @@ func splitType(read map[string]*outline, name string, in []string) map[string]*t
 	return places
 }
 
-// joinedNames are the pairs a text joins, such as Shop::VERSION and Shop.load.
-func joinedNames(text string) map[[2]string]bool {
-	pairs := map[[2]string]bool{}
-	for _, chain := range joinedChain.FindAllString(text, -1) {
-		words := wordMark.FindAllString(chain, -1)
-		for i := 1; i < len(words); i++ {
-			pairs[[2]string{words[i-1], words[i]}] = true
-		}
-	}
-	return pairs
-}
-
 // rubyUser is what a Ruby file names, for the modules that stand in many files.
 type rubyUser struct {
 	*outline
-	joined    map[[2]string]bool
+	joined    map[[2]string]bool // the pairs it joins, such as Shop::VERSION and Shop.load
 	uses, own map[string]bool
-	meets     map[string]bool     // names it does not only pass through, as it does B in B::C
-	whole     map[string]bool     // names it takes as a whole, as in include Words and is_a?(Words), and whether without their place
-	calls     map[string][]string // what it calls on a name
-	alone     map[usage]bool      // where a name stands without its place
+	meets     map[string]bool         // names it does not only pass through, as it does B in B::C
+	whole     map[string][]string     // names it takes as a whole, as in include Words and is_a?(Words), and the place written before each
+	calls     map[string][]joinedCall // what it calls on a name
+	alone     map[usage]bool          // where a name stands without its place
+	top       map[usage]bool          // where it is written ::Name, the one at the top
 	texts     map[string]string
 }
+
+// joinedCall is a call on a name, and the place written before the name.
+type joinedCall struct{ name, place string }
 
 func (r *rubyUser) pairs() map[[2]string]bool {
 	if r == nil {
@@ -1585,7 +1577,7 @@ func (r *rubyUser) pairs() map[[2]string]bool {
 func readRuby(o *outline, text string, texts map[string]string) *rubyUser {
 	// A comment uses nothing, and the name a type is opened by only says where it is.
 	text = opensType.ReplaceAllStringFunc(text, func(opened string) string { return strings.Repeat(" ", len(opened)) })
-	r := &rubyUser{o, joinedNames(text), map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string][]string{}, map[usage]bool{}, texts}
+	r := &rubyUser{o, map[[2]string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string][]string{}, map[string][]joinedCall{}, map[usage]bool{}, map[usage]bool{}, texts}
 	for _, u := range o.Uses {
 		r.uses[u.Name] = true
 	}
@@ -1602,17 +1594,25 @@ func readRuby(o *outline, text string, texts map[string]string) *rubyUser {
 			if !o.Spots[from+at[0]] && !o.Plain && !o.Cut {
 				continue // in quotes or a comment
 			}
-			alone := !insideOther.MatchString(line[:at[0]])
+			place := ""
+			if before := joinedTo.FindStringSubmatch(line[:at[0]]); before != nil {
+				r.joined[[2]string{before[1], word}] = true
+				if before[2] == "::" {
+					place = before[1]
+				}
+			}
+			alone := place == ""
 			if alone {
 				r.alone[spot] = true
+				r.top[spot] = strings.HasSuffix(line[:at[0]], "::")
 			}
 			if len(rest) < 3 || rest[:2] != "::" || rest[2] < 'A' || rest[2] > 'Z' {
 				r.meets[word] = true
 			}
-			if strings.HasPrefix(rest, ".") {
-				r.calls[word] = append(r.calls[word], wordMark.FindString(rest))
+			if call := joinedOn.FindStringSubmatch(rest); call != nil {
+				r.calls[word] = append(r.calls[word], joinedCall{call[1], place})
 			} else if !strings.HasPrefix(rest, "::") && !onlyAsked.MatchString(line[:at[0]]) && (!alone || !strings.HasPrefix(rest, " = ")) {
-				r.whole[word] = r.whole[word] || alone
+				r.whole[word] = append(r.whole[word], place)
 			}
 		}
 	}
@@ -1631,6 +1631,9 @@ func (r *rubyUser) meant(name string, line int, places map[string]*typeParts) (f
 	if r == nil || len(places) == 1 || len(found) > 0 && !r.alone[usage{Name: name, Line: line}] {
 		return found
 	}
+	if top := places[""]; top != nil && r.top[usage{Name: name, Line: line}] {
+		return append(found, top)
+	}
 	var around *typeParts
 	from := 0
 	for _, d := range r.Declares {
@@ -1641,15 +1644,13 @@ func (r *rubyUser) meant(name string, line int, places map[string]*typeParts) (f
 	if around != nil {
 		return append(found, around)
 	}
-	if len(found) > 0 {
-		return found
-	}
+	opened := false
 	for place, parts := range places {
 		if r.own[place] {
-			found = append(found, parts)
+			found, opened = append(found, parts), true
 		}
 	}
-	if top := places[""]; len(found) == 0 && top != nil {
+	if top := places[""]; !opened && top != nil {
 		found = append(found, top)
 	}
 	return found
@@ -1668,15 +1669,17 @@ func (r *rubyUser) partsUsed(name string, one *typeParts) (files []string) {
 	// A call no def answers is made by a line that names it, as attr_accessor
 	// :kept does, or is asked of the whole, as Words.instance_methods is.
 	for _, call := range r.calls[name] {
+		if call.place != "" && call.place != one.in {
+			continue // another type of that name
+		}
 		if slices.ContainsFunc(one.hold, func(file string) bool {
-			return slices.ContainsFunc(one.held[file], func(d declaration) bool { return strings.TrimRight(d.Name, "?!=") == call })
+			return slices.ContainsFunc(one.held[file], func(d declaration) bool { return strings.TrimRight(d.Name, "?!=") == call.name })
 		}) {
 			continue
 		}
-		made := slices.DeleteFunc(slices.Concat(one.hold, one.open), func(file string) bool {
-			return !slices.ContainsFunc([]string{":", "self.", "def " + name + "."}, func(before string) bool { return strings.Contains(r.texts[file], before+call) })
-		})
-		if len(made) == 0 && !one.top {
+		makes := regexp.MustCompile(`(?m)^[ \t]*(?:def ` + name + `\.|[a-z]\w*[ (]+(?:[^#\n]*[ ,(])?:)` + call.name + `\b`)
+		made := slices.DeleteFunc(slices.Concat(one.hold, one.open), func(file string) bool { return !makes.MatchString(r.texts[file]) })
+		if len(made) == 0 && one.in != "" {
 			made = one.hold
 		}
 		files = append(files, made...)
@@ -1690,21 +1693,20 @@ func (r *rubyUser) takesFrom(module string, one *typeParts, file string) bool {
 	if r == nil {
 		return false
 	}
-	alone, whole := r.whole[module]
-	return whole && (alone || !one.top) || slices.ContainsFunc(one.held[file], func(d declaration) bool {
+	return slices.ContainsFunc(r.whole[module], func(place string) bool { return place == "" || place == one.in }) || slices.ContainsFunc(one.held[file], func(d declaration) bool {
 		return r.uses[d.Name] && (r.joined[[2]string{module, strings.TrimRight(d.Name, "?!=")}] || d.Kind == "constant" && !r.own[d.Name])
 	})
 }
 
-// insideOther is what stands before B in A::B; before ::B it stands in nothing.
-var insideOther = regexp.MustCompile(`\w::$`)
+var (
+	joinedTo = regexp.MustCompile(`(\w+)(\.|::)$`)
+	joinedOn = regexp.MustCompile(`^\.(\w+)`)
+)
 
 // onlyAsked is what stands before a name in defined?(Shop): is it loaded.
 var onlyAsked = regexp.MustCompile(`\bdefined\?[ (]*[\w:]*$`)
 
 var opensType = regexp.MustCompile(`(?m)^[ \t]*(?:#.*|(?:class|module)[ \t]+(?:<<[ \t]*)?[\w:]+|def[ \t]+[A-Z]\w*)`)
-
-var joinedChain = regexp.MustCompile(`\w+(?:(?:\.|::)\w+)+`)
 
 // callersRead follows, in the syntax trees, who uses what the changed files
 // declare and who uses those, for the files no language server answered for.
