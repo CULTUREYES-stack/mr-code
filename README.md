@@ -8,7 +8,7 @@
 
 <p align="center"><img src="docs/assets/mrcode-readme-hero.png" alt="Mr. Code — the plan card and a real check in the terminal" width="960" /></p>
 
-<p align="center"><strong>Keep the project decisions when you change models.</strong> A source-available terminal coding agent for macOS, Linux, and Windows (free for noncommercial use). Bring a hosted or local model, lock the requirements for your project, and pick up the work from a saved session.</p>
+<p align="center"><strong>Keep the project decisions when you change models.</strong> A terminal coding agent for macOS, Linux, and Windows. The code is public and free for noncommercial use, with no need to ask. Bring a hosted or local model, lock the requirements for your project, and pick up the work from a saved session.</p>
 
 <p align="center">
   <a href="#see-it-in-action"><strong>Watch the tour</strong></a> &nbsp;·&nbsp;
