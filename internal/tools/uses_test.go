@@ -330,12 +330,12 @@ func TestALocalNameNeverHidesARealUser(t *testing.T) {
 // On a slow computer a file with no time for its tree is still looked through,
 // and the answer says so.
 func TestAFileReadTooSlowlyIsNotLeftOut(t *testing.T) {
-	was := slowestTree
-	t.Cleanup(func() { slowestTree = was })
-	slowestTree = time.Nanosecond
+	was, second := slowestTree, secondTry
+	t.Cleanup(func() { slowestTree, secondTry = was, second })
+	slowestTree, secondTry = time.Nanosecond, 0
 	p := standInProject(t, "", map[string]string{"m/Models.cs": "public class Account {\n  public static int Load() { return 1; }\n}\n", "p/Page.cs": "class Page {\n  void Show(Account given) {\n  }\n}\n", "q/Other.cs": "class Other {\n}\n"})
 	got, err := p.UsedBy(context.Background(), []string{"m/Models.cs"}, func(string) bool { return false })
-	if err != nil || !slices.Equal(got.Direct, []string{"p/Page.cs"}) || !strings.Contains(strings.Join(got.Notes, " "), "could not be read as syntax trees") {
+	if err != nil || !slices.Equal(got.Direct, []string{"p/Page.cs"}) || !strings.Contains(strings.Join(got.Notes, " "), "a user can be missing") {
 		t.Errorf("%v %v %v", got.Direct, got.Notes, err)
 	}
 }
@@ -516,6 +516,16 @@ func TestLocalNamesInEachLanguage(t *testing.T) {
 // findsOnlyRealUsers asks for the users of each case's own file.
 func findsOnlyRealUsers(t *testing.T, cases map[string]langCase) {
 	t.Helper()
+	was, second := slowestTree, secondTry
+	defer func() { slowestTree, secondTry = was, second }()
+	for _, slowestTree = range []time.Duration{time.Minute, time.Nanosecond} { // in time, and all of them late
+		secondTry = time.Minute
+		onlyRealUsers(t, cases)
+	}
+}
+
+func onlyRealUsers(t *testing.T, cases map[string]langCase) {
+	t.Helper()
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	for lang, c := range cases {
@@ -551,8 +561,9 @@ func TestACConstantIsDeclaredByItsName(t *testing.T) {
 
 // A file that had no time for its tree is read again later.
 func TestAFileReadTooSlowlyIsReadAgain(t *testing.T) {
-	was, again := slowestTree, readAgain
-	t.Cleanup(func() { slowestTree, readAgain = was, again })
+	was, second, again := slowestTree, secondTry, readAgain
+	t.Cleanup(func() { slowestTree, secondTry, readAgain = was, second, again })
+	secondTry = 0
 	if again > time.Minute {
 		t.Errorf("a slow file is read again only after %v", again)
 	}

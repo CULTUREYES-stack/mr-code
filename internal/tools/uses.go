@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -87,6 +88,7 @@ const (
 
 var (
 	slowestTree = 2 * time.Second
+	secondTry   = 10 * time.Second // for all that had no time, one after another
 	readAgain   = 30 * time.Second // after this a file that had no time is tried again
 )
 
@@ -701,15 +703,38 @@ func (p *Project) structure(ctx context.Context, files []string) (map[string]*ou
 	}
 	defer root.Close()
 	var mu sync.Mutex
-	all := map[string]*outline{}
+	all, began := map[string]*outline{}, time.Now()
+	late := map[string][]byte{}
 	_, err = p.eachFile(ctx, root, slices.DeleteFunc(slices.Clone(files), notCode), func(name string, data []byte, stamp fileStamp) {
 		read := p.outline(ctx, name, data, stamp)
 		mu.Lock()
 		defer mu.Unlock()
 		all[name] = read
+		if read.late.After(began) {
+			late[name] = data
+		}
 	})
+	// Alone, a file is read faster than beside the others; the small ones first.
+	waiting := slices.Collect(maps.Keys(late))
+	slices.SortFunc(waiting, func(a, b string) int { return cmp.Or(cmp.Compare(len(late[a]), len(late[b])), cmp.Compare(a, b)) })
+	again, stop := context.WithTimeout(ctx, secondTry)
+	defer stop()
+	for _, name := range waiting {
+		if again.Err() != nil {
+			break
+		}
+		if read := outlineWithin(again, secondTry, name, late[name]); !read.Cut {
+			read.stamp = all[name].stamp
+			all[name] = read
+		}
+	}
 	p.outlines.mu.Lock()
 	defer p.outlines.mu.Unlock()
+	for name := range late {
+		if kept := p.outlines.of[name]; kept != nil && kept.stamp == all[name].stamp {
+			p.outlines.of[name] = all[name]
+		}
+	}
 	there := make(map[string]bool, len(files))
 	for _, name := range files {
 		there[name] = true
@@ -726,7 +751,11 @@ func (p *Project) structure(ctx context.Context, files []string) (map[string]*ou
 // taggers holds, for each language, readers of what a tree declares.
 var taggers sync.Map
 
-func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
+func readOutline(ctx context.Context, name string, data []byte) *outline {
+	return outlineWithin(ctx, slowestTree, name, data)
+}
+
+func outlineWithin(ctx context.Context, most time.Duration, name string, data []byte) (o *outline) {
 	o = &outline{}
 	lines := strings.Split(string(data), "\n")
 	told := map[string]bool{}
@@ -774,7 +803,7 @@ func readOutline(ctx context.Context, name string, data []byte) (o *outline) {
 	}
 	// Until the walk ends it counts as cut short.
 	o.Cut = true
-	ctx, stop := context.WithTimeout(ctx, slowestTree)
+	ctx, stop := context.WithTimeout(ctx, most)
 	defer stop()
 	defer func() {
 		if o.Cut && ctx.Err() != nil {
@@ -1372,7 +1401,7 @@ func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string
 		}
 	}
 	if cut > 0 {
-		uses.Gaps = append(uses.Gaps, fmt.Sprintf("%d file(s) could not be read as syntax trees, so their words were matched instead: one named here can mean another of the same name.", cut))
+		uses.Gaps = append(uses.Gaps, fmt.Sprintf("%d file(s) could not be read as syntax trees, so their words were matched instead: a user can be missing, and one named here can mean another of the same name.", cut))
 	}
 	// reached is everyone who names a changed file, then who names those.
 	reached := func() (direct, further []string) {

@@ -338,6 +338,7 @@ func TestStreamingUsageAndMouseScroll(t *testing.T) {
 	m.streamQueue <- streamMsg(uiEvent{kind: "text", text: "second delta"})
 	m.streamQueue <- provider.Usage{PromptTokens: 13}
 	m.streamQueue <- turnDoneMsg{}
+	m.drawn = pace{} // on a slow computer the last drawing would hold this one back
 	_, next := m.Update(streamMsg(uiEvent{kind: "text", text: "first delta "}))
 	if !strings.Contains(ansi.Strip(m.transcript), "first delta second delta") || m.viewport.YOffset < 0 {
 		t.Fatal("batched deltas were lost or scroll changed")
