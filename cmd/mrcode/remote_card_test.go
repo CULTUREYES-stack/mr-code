@@ -678,6 +678,7 @@ func TestRemoteSecretAskCarriesNameOnly(t *testing.T) {
 	}
 	h.nod.waitSent("already_answered", 1)
 	// The card comes back to the phone, and the key given there counts.
+	h.m.remoteAfterUpdate()
 	h.m.remoteApplyAnswer(remoteAnswerMsg{id: h.nod.waitSent("ask", 2)[1]["id"].(string), value: "sk-from-phone"})
 	select {
 	case got := <-reply:
