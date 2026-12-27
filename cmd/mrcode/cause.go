@@ -327,6 +327,8 @@ func (m *model) nameCauseTool() agent.Tool {
 			task, found := plan.Task(cause.Task)
 			place, known := faultPlaces[cause.Where]
 			switch {
+			case cause.Task == "":
+				return refuse("name the task: task_id.")
 			case !found:
 				return refuse("the open plan has no task " + cause.Task + ".")
 			case !known:

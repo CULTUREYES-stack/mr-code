@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -222,6 +223,12 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 	if m.projectKind() != "data" || strings.TrimSpace(m.beginText("kind.by")) != "owner" {
 		t.Fatalf("correction did not stick: %q %q", m.projectKind(), m.beginText("kind.by"))
 	}
+	was := m.specCard
+	m.specCard = &specCard{Straight: "a small change", KindLine: m.kindLine()}
+	if !slices.Contains(m.planChoices(), "kind") {
+		t.Fatalf("a plan with no study before it offers no correction: %v", m.planChoices())
+	}
+	m.specCard = was
 	if again := strings.Join(m.specCardView(card, 120), "\n"); !strings.Contains(again, "Project kind: data (set by you)") {
 		t.Fatalf("corrected kind not on the card:\n%s", again)
 	}

@@ -258,10 +258,16 @@ func (m *model) cardAnswers() []string {
 			return []string{"start", "straight", "talk", "kind"}
 		case m.specCard.Kind == "design":
 			return []string{"start", "talk", "kind"}
-		case m.specCard.Straight != "" && m.permissionMode == "":
-			return []string{"start", "edits", "study", "talk"}
 		case m.specCard.Straight != "":
-			return []string{"start", "study", "talk"}
+			// No study or design card came before it to correct the kind on.
+			answers := []string{"start", "study", "talk"}
+			if m.permissionMode == "" {
+				answers = []string{"start", "edits", "study", "talk"}
+			}
+			if m.specCard.KindLine != "" {
+				answers = append(answers, "kind")
+			}
+			return answers
 		}
 	}
 	if m.permissionMode == "" {
@@ -835,7 +841,7 @@ func (m *model) choosePlan() tea.Cmd {
 		if err := m.setProjectKind(nextKind(m.projectKind()), "owner", ""); err != nil {
 			m.addBlock("notice", "Project kind", err.Error())
 		}
-		if m.specCard != nil && m.specCard.Kind != "" {
+		if m.specCard != nil {
 			m.specCard.KindLine = m.kindLine()
 		}
 		return nil

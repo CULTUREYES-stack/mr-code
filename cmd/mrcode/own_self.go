@@ -187,7 +187,7 @@ func (m *model) asksOthers() []string {
 	if m.reviewTools == nil {
 		return nil
 	}
-	return []string{"consult_specialist"}
+	return []string{"consult_specialist", "find_team_models"}
 }
 
 // asRole gives the Coder or an advisor its own account of itself in place of

@@ -340,7 +340,7 @@ func (p *Project) askOwnerTool() agent.Tool {
 				return agent.ToolResult{}, errors.New("question is required")
 			}
 			if p.AskOwner == nil {
-				return agent.ToolResult{Content: "Owner unavailable in this mode."}, nil
+				return agent.ToolResult{Content: "Nobody is here to answer. Put the question in your reply and end there."}, nil
 			}
 			answer, err := p.AskOwner(ctx, a.Question, a.Options)
 			if err != nil {
@@ -848,6 +848,12 @@ func (p *Project) freshStartTool() agent.ToolFunc {
 			var a struct{ Note string }
 			if err := json.Unmarshal(args, &a); err != nil {
 				return agent.ToolResult{}, err
+			}
+			if strings.TrimSpace(a.Note) == "" {
+				return agent.ToolResult{Content: "Send the note: what the fresh context must know.", IsError: true}, nil
+			}
+			if p.AskOwner == nil {
+				return agent.ToolResult{Content: "Nobody is here to decide. The work goes on in this context.", IsError: true}, nil
 			}
 			return agent.ToolResult{Content: "The owner sees your note. The work goes on here until they decide."}, nil
 		},

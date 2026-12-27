@@ -960,7 +960,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				l := m.laneByID(args.Lane)
 				if l == nil {
-					return agent.ToolResult{Content: "No such lane: " + args.Lane + ". Now at work: " + m.lanesNow() + ".", IsError: true}, nil
+					return agent.ToolResult{Content: noLane(args.Lane) + " Now at work: " + m.lanesNow() + ".", IsError: true}, nil
 				}
 				if l.label != "Coder" {
 					return agent.ToolResult{Content: "Only a Coder can be paused. The " + l.label + " " + l.id + " goes on; stop_lane stops it.", IsError: true}, nil
@@ -975,7 +975,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				l := m.laneByID(args.Lane)
 				if l == nil {
-					return agent.ToolResult{Content: "No such lane now: " + args.Lane + ". Now at work: " + m.lanesNow() + ". One that ended has given its result above.", IsError: true}, nil
+					return agent.ToolResult{Content: noLane(args.Lane) + " Now at work: " + m.lanesNow() + ". One that ended has given its result above.", IsError: true}, nil
 				}
 				if l.resting() {
 					return agent.ToolResult{Content: l.id + " is paused. Call resume_lane first.", IsError: true}, nil
@@ -1005,7 +1005,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				l := m.laneByID(args.Lane)
 				if l == nil {
-					return agent.ToolResult{Content: "No such lane: " + args.Lane + ". Now at work: " + m.lanesNow() + ".", IsError: true}, nil
+					return agent.ToolResult{Content: noLane(args.Lane) + " Now at work: " + m.lanesNow() + ".", IsError: true}, nil
 				}
 				if why := m.mendWaits(); l.label == "Coder" && len(l.tasks) == 0 && why != "" {
 					return agent.ToolResult{Content: why, IsError: true}, nil
@@ -1020,7 +1020,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				l := m.laneByID(args.Lane)
 				if l == nil {
-					return agent.ToolResult{Content: "No such lane: " + args.Lane + ". Now at work: " + m.lanesNow() + ".", IsError: true}, nil
+					return agent.ToolResult{Content: noLane(args.Lane) + " Now at work: " + m.lanesNow() + ".", IsError: true}, nil
 				}
 				l.claim()
 				l.stop()
@@ -1426,8 +1426,18 @@ func ownerWords(history []provider.Message, text string) string {
 		room -= len(said)
 		words = append(words, said)
 	}
+	if len(words) == 0 {
+		return "- Nothing in this chat. The approved plan holds what they asked."
+	}
 	slices.Reverse(words)
 	return "- " + strings.Join(words, "\n- ")
+}
+
+func noLane(name string) string {
+	if strings.TrimSpace(name) == "" {
+		return "Name the lane."
+	}
+	return "No such lane now: " + name + "."
 }
 
 // consult asks the named models at once, each read-only and on its own, and

@@ -272,10 +272,11 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 				ask, apart := "", ""
 				if kind == "design" {
 					beside := apartFromStudy(m.beginText("study.md"), text)
+					told := beside == m.beginText("apart.design") && m.advised(kind) // with what the advisors said
 					if err := writeState(m.beginPath("apart.design"), []byte(beside), false); err != nil {
 						return refuse(err.Error())
 					}
-					if beside != "" {
+					if beside != "" && !told {
 						apart = "\n- Beside the study: " + beside + ". The card says so. Right only where it changes nothing."
 					}
 				}

@@ -69,8 +69,11 @@ func (m *model) projectLine() string {
 		parts = append(parts, kind)
 	}
 	for _, fact := range readProjectFacts(m.root) {
-		if slices.Contains(factOrder, fact.What) {
+		switch {
+		case slices.Contains(factOrder, fact.What), strings.HasPrefix(fact.What, "Read partially"):
 			parts = append(parts, fact.What)
+		case fact.What == "Not read":
+			parts = append(parts, "not read: "+strings.Join(fact.Files, ", "))
 		}
 	}
 	if len(parts) == 0 {

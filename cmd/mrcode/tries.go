@@ -460,12 +460,17 @@ func (m *model) triedFor(plan spec.Spec, named, command, workspace string) (agai
 		if advisorID.MatchString(against) {
 			continue // an advisor may write what another or Main tried
 		}
-		return "", "The same command was tried for " + try.For + ". What could still be wrong with " + against + " needs a try of its own."
+		return "", "The same command was already tried for " + try.For + ". Another way it could be wrong needs its own command."
 	}
 	return against, ""
 }
 
 // goesOnWith is how the owner goes on with a plan that stays open.
+// openGap is what is still open, without the owner's way on.
+func (m *model) openGap(gap string) string {
+	return strings.TrimSuffix(gap, ". "+m.goesOnWith()+" goes on from there")
+}
+
 func (m *model) goesOnWith() string {
 	if m.headless {
 		return "running it again with -c"

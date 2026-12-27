@@ -210,6 +210,15 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				report += "Files changed outside the task by a command and not restored: " + strings.Join(still, ", ") + ". Restore them; no check proves anything until then.\n"
 			}
 		}
+		if !board.Pending && board.Open != "" {
+			// The advisors read next, and the closing says what they said. The
+			// owner's way on is not the model's.
+			still := ""
+			if review, _ := os.ReadFile(m.reviewPath(plan.ID, board.WorkspaceID)); len(m.judgeModels) == 0 || len(review) > 0 {
+				still = "Still open: " + m.openGap(board.Open) + ".\n"
+			}
+			report = strings.Replace(report, "Still open: "+board.Open+"\n", still, 1)
+		}
 		return report, board.Pending, nil
 	}
 	work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
@@ -543,7 +552,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			return ""
 		}
 		reminded++
-		return "Not taken as the closing report yet: " + strings.TrimSuffix(gap, ". "+m.goesOnWith()+" goes on from there") + ". Use try_to_break, or send the plan that fixes what broke; then report."
+		return "Not taken as the closing report yet: " + m.openGap(gap) + ". Use try_to_break, or send the plan that fixes what broke; then report."
 	}
 	work.RecordExecution = func(run provider.Execution) error {
 		if !work.Drive || task.ID == "" || run.Task != task.ID || strings.TrimSpace(run.Command) != task.Check {
@@ -728,7 +737,8 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 	result := finalProof{Workspace: before, At: now, Failed: failed, ProofVersion: currentProofVersion}
 	if len(failed) == 0 {
 		state.Final = &result
-		m.say("Final proof passed: " + strings.TrimSuffix(strings.ToLower(provenLine(len(plan.Tasks))[:1])+provenLine(len(plan.Tasks))[1:], "."))
+		proven := provenLine(countChecks(plan.Tasks))
+		m.say("Final proof passed: " + strings.TrimSuffix(strings.ToLower(proven[:1])+proven[1:], "."))
 		return "\nFinal proof passed.", m.savePass(plan.ID, state)
 	}
 	same := state.LastFailed != nil && state.LastFailed.Workspace == result.Workspace && slices.Equal(state.LastFailed.Failed, result.Failed)

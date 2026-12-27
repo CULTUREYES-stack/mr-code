@@ -510,6 +510,9 @@ func TestAdvisorsReadTheWholeAtTheEndAndNeverEachTask(t *testing.T) {
 			t.Fatalf("the closing report was asked for without %q", want)
 		}
 	}
+	if strings.Contains(sent.String(), "have not reviewed these files") {
+		t.Fatal("above what the advisors said, it is told they have not read")
+	}
 	summary, _ := m.finishPlan(context.Background(), j, &turn, &err)
 	data, readErr := os.ReadFile(filepath.Join(root, "a.txt"))
 	if err != nil || readErr != nil || !strings.Contains(summary, "1/1 proven · closed") || string(data) != "corrected\n" {

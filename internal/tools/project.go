@@ -98,6 +98,9 @@ type Project struct {
 	sawScreen int
 }
 
+// gitSettingsKept is git saying the sandbox kept its settings from a write.
+var gitSettingsKept = regexp.MustCompile(`(?i)could not (lock|write)[^\n]*config|\.git/config[^\n]*(not permitted|permission denied|read-only)`)
+
 func NewProject(root string, approve func(context.Context, string, string) (bool, error)) (*Project, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
@@ -1277,8 +1280,8 @@ fi`
 	if runErr == nil && strings.TrimSpace(result.Content) == "" {
 		result.Content = "(no output; the command succeeded)"
 	}
-	if mode != SandboxNone && runErr != nil && strings.Contains(result.Content, ".git/config") {
-		result.Content += "\nThe sandbox keeps git's settings: change a remote, a branch's upstream or a setting with the git tool, which the owner approves. A Coder tells Main."
+	if mode != SandboxNone && runErr != nil && gitSettingsKept.MatchString(result.Content) {
+		result.Content += "\nThe sandbox keeps git's settings: a remote, a branch's upstream or a setting changes with the git tool, in the talk, with the owner's yes."
 	}
 	if len(blockedHooks) > 0 {
 		result.Content += "\nGit runs hooks outside the sandbox, so a command adds none. Set aside with the ending " + blockedHook + ": " + strings.Join(blockedHooks, ", ") + ". Tell the owner, who can rename one to use it."

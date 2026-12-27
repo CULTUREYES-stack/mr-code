@@ -155,7 +155,7 @@ type sideMsg struct {
 }
 
 const sideRule = "\n\nThis is a side chat" +
-	"\n- The work goes on beside it. The conversation above is the work's, up to this moment." +
+	"\n- The work goes on beside it. The conversation that follows is the work's, up to the owner's words here." +
 	"\n- Read and answer, shortly. Nothing is changed, started or stopped from here." +
 	"\n- Something for the work: the owner sends this chat to it with Ctrl+S."
 

@@ -825,11 +825,10 @@ func (a *Agent) recoverWork(owner, problem string, lastProblem *string, recovery
 	return fmt.Sprintf("\n\nTry %d. Still open after your last step: %s%s", *recoveryAttempt, problem, a.whenStuck())
 }
 
-// whenStuck is who hears that a step cannot be mended here: only the model
-// that leads speaks to the owner.
+// whenStuck is what a role that does not lead does when a step cannot be mended.
 func (a *Agent) whenStuck() string {
 	if a.Drive {
-		return "\n- Only the owner can decide: begin your reply with NEEDS_OWNER: and the question."
+		return "" // Its instructions say how the owner is asked.
 	}
 	return "\n- It cannot be done here: say what stops you."
 }

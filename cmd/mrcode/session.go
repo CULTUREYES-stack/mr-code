@@ -801,7 +801,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 		}
 	}
 	if len(status) > 0 {
-		note += "\n\nGit status when this conversation started (run git status for now)\n" + string(status)
+		note += "\n\nGit status when this conversation started\n" + string(status)
 	}
 	return note, j, nil
 }
