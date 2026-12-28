@@ -949,15 +949,18 @@ func outlineWithin(ctx context.Context, most time.Duration, name string, data []
 	}
 	// Until the walk ends it counts as cut short.
 	o.Cut = true
-	ctx, stop := context.WithTimeout(ctx, most)
+	end := time.Now().Add(most)
+	ctx, stop := context.WithDeadline(ctx, end)
 	defer stop()
+	// A timer can fire late; the clock says whether the time is gone.
+	expired := func() bool { return ctx.Err() != nil || !time.Now().Before(end) }
 	defer func() {
-		if o.Cut && ctx.Err() != nil {
+		if o.Cut && expired() {
 			o.late = time.Now()
 		}
 	}()
 	tree, err := entry.ParseContext(ctx, data)
-	if err != nil || tree == nil || ctx.Err() != nil {
+	if err != nil || tree == nil || expired() {
 		plain()
 		return o
 	}
@@ -991,7 +994,7 @@ func outlineWithin(ctx context.Context, most time.Duration, name string, data []
 	syntax.Walk(top, func(node *syntax.Node, depth int) syntax.WalkAction {
 		// A tree that is one wide error says nothing, and is slow to walk.
 		broken = node.IsError() && node.ChildCount() > widestError
-		if steps++; broken || steps%1024 == 0 && ctx.Err() != nil {
+		if steps++; broken || steps%1024 == 0 && expired() {
 			return syntax.WalkStop
 		}
 		way = append(way[:min(depth, len(way))], step{node.StartPoint().Row, node.EndPoint().Row, int(node.StartByte()), int(node.EndByte()), node.Type(language), node})
@@ -1044,7 +1047,7 @@ func outlineWithin(ctx context.Context, most time.Duration, name string, data []
 		return syntax.WalkContinue
 	})
 	// A tree without one name in it says nothing of a file that has code.
-	if broken || ctx.Err() != nil || len(words) == 0 && len(marks) > 0 {
+	if broken || expired() || len(words) == 0 && len(marks) > 0 {
 		plain()
 		return o
 	}
