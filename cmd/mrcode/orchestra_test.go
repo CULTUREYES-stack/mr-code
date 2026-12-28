@@ -458,11 +458,21 @@ func TestHandingOffADraftOpensThePlanCard(t *testing.T) {
 	}
 	m.reviewTools, _ = agent.NewToolRegistry(m.project.Tools()[0])
 	plan, _ := json.Marshal(map[string]string{"plan": sampleDraft, "straight": "a small change"})
-	work := agent.Agent{Model: "main", Tools: registry, Provider: &scriptProvider{responses: [][]provider.Event{
+	handOff := []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "d", Name: "delegate_task", Arguments: []byte(`{"task_id":"1","model_id":"","instructions":"Go on."}`)}}}}
+	script := &scriptProvider{responses: [][]provider.Event{
 		{{ToolCalls: []provider.ToolCall{{ID: "p", Name: "propose_plan", Arguments: plan}}}},
-		{{ToolCalls: []provider.ToolCall{{ID: "d", Name: "delegate_task", Arguments: []byte(`{"task_id":"1","model_id":"","instructions":"Go on."}`)}}}},
-	}}}
+		handOff,
+		{{TextDelta: "The plan waits for you."}},
+		handOff,
+	}}
+	work := agent.Agent{Model: "main", Tools: registry, Provider: script}
+	// Sent, it waits: he cannot hand it over before the owner answers.
 	turn, err := m.runOrchestra(context.Background(), &work, nil, "add it", nil)
+	if err != nil || started || reviewed || turn.AssistantText != "The plan waits for you." {
+		t.Fatalf("started=%t reviewed=%t err=%v %+v", started, reviewed, err, turn.Messages)
+	}
+	work = agent.Agent{Model: "main", Tools: registry, Provider: script}
+	turn, err = m.runOrchestra(context.Background(), &work, turn.Messages, "go on", nil)
 	if err != nil || started || !reviewed {
 		t.Fatalf("started=%t reviewed=%t err=%v %+v", started, reviewed, err, turn.Messages)
 	}
