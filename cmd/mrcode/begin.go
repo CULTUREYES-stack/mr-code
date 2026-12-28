@@ -55,8 +55,8 @@ func (m *model) beginText(name string) string {
 	return strings.TrimSpace(string(data))
 }
 
-// beginStage is what has to be agreed next before a plan can be sent: "study",
-// "design", or "" when the way to the plan is open. An open plan is already
+// beginStage is what comes next before a plan can be sent: "study", "choose"
+// once the study is closed, "design", or "" when the way to the plan is open. An open plan is already
 // past it, and the owner can skip it.
 func (m *model) beginStage() string {
 	if m.launch || m.beginText("skipped") != "" {
@@ -65,12 +65,17 @@ func (m *model) beginStage() string {
 	if _, _, _, open := m.openPlan(); open {
 		return ""
 	}
-	for _, kind := range []string{"study", "design"} {
-		if m.beginText(kind+".md") == "" {
-			return kind
-		}
+	switch {
+	case m.beginText("design.md") != "":
+		return ""
+	case m.beginText(chosenFile) == fullPlanKind:
+		return "design"
+	case m.beginText(chosenFile) != "":
+		return ""
+	case m.beginText("study.md") != "":
+		return "choose"
 	}
-	return ""
+	return "study"
 }
 
 // waitingBegin is a study or a design the owner has not answered yet.
@@ -115,7 +120,7 @@ func (m *model) clearBegin() {
 		}
 		_ = os.Remove(m.beginPath(kind + ".md"))
 	}
-	for _, name := range []string{"skipped", "reopened", "talk", "judged.json", "ran.json", "rests.json", "redesigned", "design.kept.md", "views.md", "read.study", "read.design", "read.plan", "apart.design"} {
+	for _, name := range []string{"skipped", chosenFile, "talk", "judged.json", "ran.json", "redesigned", "design.kept.md", "views.md", "read.study", "read.design", "read.plan", "apart.design"} {
 		_ = os.Remove(m.beginPath(name))
 	}
 	_ = os.Remove(m.advisedPath())
@@ -131,9 +136,6 @@ func (m *model) beginPart(kind string) string {
 		return fmt.Sprintf("\n\nThe %s the owner approved\n- Hold to it in every step.\n\n%s", name, text)
 	}
 	text := m.beginText(kind + ".before.md")
-	if text != "" && m.beginText("reopened") != "" {
-		return fmt.Sprintf("\n\nThe %s the owner approved, open again\n- It no longer holds: %s.\n- Correct what that changes and keep the rest.\n\n%s", name, m.beginText("reopened"), text)
-	}
 	if text != "" && m.beginStage() != "" {
 		return fmt.Sprintf("\n\nThe %s of the work before this\n- Build the next one on it and correct what changed.\n\n%s", name, text)
 	}
@@ -157,26 +159,31 @@ func (m *model) beginRule() string {
 		if m.launch {
 			return "" // launchNote says it
 		}
-		rule := "\n- The goal is clear: propose_plan."
-		if m.beginText("study.md") == "" {
-			rule += "\n- Not studied yet: judge_change says what to find out." + shortStudy +
-				"\n- The seven: " + strings.Join(beginParts["study"].sections, ", ") + "."
+		switch m.beginText(chosenFile) {
+		case fixPlanKind:
+			return fixPlanShape
+		case openPlanKind:
+			return "\n- Chosen: open. Go on together here, as long as it takes. If it grows into a plan: choose_plan again."
 		}
-		return rule
+		return "\n- Chosen: a full plan. propose_plan."
 	}
 	rule := "\n\nProject kind: " + m.projectKind() + "."
 	if m.projectKind() == "" {
 		rule = "\n\nProject facts\n- Kind: not recorded yet: set_project_kind, from these facts or from the owner.\n" + m.factsForPrompt()
 	}
-	if stage == "study" {
-		rule += "\n\nWhen it is new: talk with the owner" +
+	switch stage {
+	case "study":
+		rule += "\n\nThe study, with the owner" +
 			"\n- Say back what you understood: what it is, who it is for, what must be true when it is done." +
 			"\n- Ask the few questions whose answers would change it, and end there." +
 			"\n- judge_change says what to find out. What would cost most if wrong comes first." +
 			"\n- See it for yourself: read it, try_in_copy, open the page." +
 			"\n- Say what you found and what is still open. Talk as often as it takes." +
-			"\n- The owner is satisfied: propose_study, " + shape
-	} else {
+			"\n- The owner is satisfied: propose_study, " + shape +
+			"\n- It ends there, with what you recommend. Then, apart from it: choose_plan."
+	case "choose":
+		rule += "\n\nThe study is closed\n- Now, apart from it: choose_plan. Not enough is known: say so and look further."
+	default:
 		rule += "\n\nThe map and design, with the owner"
 		if visualKind(m.projectKind()) {
 			rule += "\n- People meet screens here: the skill " + appDesign + ", and the owner's own design skills. Theirs win."
@@ -185,7 +192,7 @@ func (m *model) beginRule() string {
 			"\n- The whole way through comes before any task: what may change, what stays, what each decision rests on." +
 			"\n- It is settled: propose_design, in this shape:\n" + designShape(m.projectKind())
 	}
-	return rule + fixWay
+	return rule
 }
 
 // waitingShape is the shape of the study or design that waits, for sending it
@@ -197,19 +204,157 @@ func (m *model) waitingShape() string {
 		return "\n\nIts shape\n" + studyShape
 	case waits:
 		return "\n\nIts shape\n" + designShape(m.projectKind())
-	case m.beginText("study.md") == "":
-		return shortStudy
+	case m.beginText(chosenFile) == fixPlanKind:
+		return fixPlanShape
 	}
 	return ""
 }
 
-// fixWay is a fix or an edit: the same blueprint, card, proof and live test,
-// only smaller and aimed at one thing.
-const fixWay = "\n\nWhen it goes straight to a short plan" +
-	"\n- The plan names the cause and its files. Only the lines at fault change." +
-	"\n- propose_plan with \"straight\", each task touching only those files." + shortStudy +
-	"\n- The check shows the fault is gone, and the project's own tests still pass." +
+// The plan is chosen after the study and apart from it: Mr. Code proposes one
+// of these, and the owner has the last word.
+const (
+	chosenFile = "chosen"
+
+	fullPlanKind = "full"
+	fixPlanKind  = "fix"
+	openPlanKind = "open"
+)
+
+// planKinds are their names on the owner's card, in the order they are shown.
+var planKinds = []struct{ kind, label string }{
+	{fullPlanKind, "Full plan: requirements, design, tasks"},
+	{fixPlanKind, "Fix: what was found, where it is, only those lines"},
+	{openPlanKind, "Open: go on together here, no plan"},
+}
+
+// fixPlanShape is the plan of a fix: the same card, lock, checks and proof as
+// any plan, only simpler.
+const fixPlanShape = "\n\nChosen: a fix. Its plan, sent with propose_plan, has this shape and no other part" +
+	"\n# Short name of the fix" +
+	"\n## Findings" +
+	"\n- What is wrong, and the `command` or `file` that showed it. The cause, not only the sign." +
+	"\n## Located" +
+	"\n- `path/file:lines` what is at fault there. Also each file made for it, such as its test, and what those who use the place keep getting." +
+	"\n## Tasks" +
+	"\n- [ ] **1** short name" +
+	"\n      needs: —" +
+	"\n      touches: only files named under Located" +
+	"\n      scope: which lines change, and to what. Only the lines at fault; the rest stays." +
+	"\n      check: one command: the fault is gone, and the project's own tests still pass" +
 	"\n- When a person meets it, the last task walks only the part it changed."
+
+// choosePlanTool puts the kind of plan to the owner, with what Mr. Code
+// proposes first. Where nobody is there his proposal stands, and the plan's
+// own card waits for them.
+func (m *model) choosePlanTool() agent.Tool {
+	return agent.ToolFunc{
+		ToolSpec: provider.ToolSpec{
+			Name:        "choose_plan",
+			Description: "After the study: propose which kind of plan this needs. The owner has the last word.\n- full: new or large. Requirements, design, tasks.\n- fix: debugging or a fast fix. Findings, located, tasks that change only those lines.\n- open: no plan. Go on together here, back and forth.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["full","fix","open"]},"found":{"type":"string","description":"For the owner: what the study found and what you recommend, one or two plain lines"},"why":{"type":"string","description":"Why this kind, one plain line"},"owner_said":{"type":"string","description":"Only when the owner already chose: their words that say it, exactly as they wrote them"}},"required":["kind","found","why"],"additionalProperties":false}`),
+		},
+		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			refuse := func(why string) (agent.ToolResult, error) {
+				return agent.ToolResult{Content: "Nothing is chosen: " + why, IsError: true}, nil
+			}
+			var args struct {
+				Kind, Found, Why string
+				OwnerSaid        string `json:"owner_said"`
+			}
+			err := json.Unmarshal(raw, &args)
+			args.Found, args.Why = strings.TrimSpace(args.Found), strings.TrimSpace(args.Why)
+			if err != nil || planLabel(args.Kind) == "" || args.Found == "" || args.Why == "" {
+				return refuse("send kind (full, fix or open), found and why.")
+			}
+			if m.launch {
+				return refuse(noFolderYet)
+			}
+			if _, _, _, open := m.openPlan(); open {
+				return refuse("a plan is open. What it does not cover is added with propose_plan and changes.")
+			}
+			if _, waiting := m.waitingDraft(); waiting {
+				return refuse("the owner has not answered what you already sent them. End your reply and let them read it in its card.")
+			}
+			kind := args.Kind
+			switch {
+			case strings.TrimSpace(args.OwnerSaid) != "":
+				if !ownerWrote(ctx, args.OwnerSaid) {
+					return refuse("the owner did not write owner_said in this chat. Give their exact words, or leave it out and they are asked.")
+				}
+			case m.project == nil || m.project.AskOwner == nil:
+				if kind == openPlanKind {
+					return refuse("nobody is here to go on with. Choose full or fix; its card waits for the owner.")
+				}
+				// Only the owner's standing yes lets new work go on without
+				// their yes to its study.
+				if judged, found := m.judgedChange(); m.beginText("study.md") == "" && (!found || judged.Study) && m.decide(straightAction, "") != "allow" {
+					return refuse("nobody is here to say it may go without a study. judge_change says how big it is; what is not small is studied first, and propose_study waits for the owner.")
+				}
+			default:
+				options := []string{planLabel(kind)}
+				for _, one := range planKinds {
+					if one.kind != kind {
+						options = append(options, one.label)
+					}
+				}
+				answer, err := m.project.AskOwner(ctx, args.Found+"\n\nMr. Code proposes the first: "+args.Why+"\nWhich plan?", options)
+				if err != nil {
+					return agent.ToolResult{}, err
+				}
+				if answer == "" {
+					return agent.ToolResult{Content: "The owner closed the question without choosing. End your reply now, and let them say how to go on.", AwaitOwner: true}, nil
+				}
+				if kind = planKindOf(answer); kind == "" {
+					return agent.ToolResult{Content: "Nothing is chosen yet. Owner answer: " + answer, Owner: true}, nil
+				}
+			}
+			if err := writeState(m.beginPath(chosenFile), []byte(kind), false); err != nil {
+				return refuse(err.Error())
+			}
+			return agent.ToolResult{Content: "Chosen: " + planLabel(kind) + "." + m.beginRule()}, nil
+		},
+	}
+}
+
+func planLabel(kind string) string {
+	for _, one := range planKinds {
+		if one.kind == kind {
+			return one.label
+		}
+	}
+	return ""
+}
+
+func planKindOf(label string) string {
+	for _, one := range planKinds {
+		if one.label == strings.TrimSpace(label) {
+			return one.kind
+		}
+	}
+	return ""
+}
+
+// fixFault holds a fix to what was found: it names its source, and no task
+// changes a file that is not located.
+func fixFault(body string, plan spec.Spec) string {
+	b := spec.ReadBlueprint(body)
+	if !b.IsFix() {
+		return ""
+	}
+	var faults []string
+	if !sourceMark.MatchString(strings.Join(b.Findings, "\n")) {
+		faults = append(faults, "Findings names nothing that showed the fault: the `command`, `file` or address")
+	}
+	located := strings.Join(b.Located, "\n")
+	for _, task := range plan.Tasks {
+		for _, file := range task.Touches {
+			if !strings.Contains(located, file) {
+				faults = append(faults, "task "+task.ID+" may change "+file+", which Located does not name")
+			}
+		}
+	}
+	return strings.Join(faults, ". Also, ")
+}
 
 // proposeBeginTools hand the owner the study and the design, each in its own
 // card. heard says whether the owner has answered since the change was judged; it
@@ -261,8 +406,8 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 						return refuse(strings.Join(lacks, ".\n- And ") + onlyThat(kind))
 					}
 				}
-				if kind == "design" && m.beginText("study.md") == "" && m.beginText("skipped") == "" {
-					return refuse("the owner has not approved a study yet. Send it with propose_study first")
+				if stage := m.beginStage(); kind == "design" && (stage == "study" || stage == "choose") {
+					return refuse(notChosen)
 				}
 				if kind == "design" {
 					var form error
@@ -309,7 +454,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 			},
 		})
 	}
-	out = append(out, m.judgeChangeTool(), m.tryInCopyTool(), agent.ToolFunc{
+	out = append(out, m.choosePlanTool(), m.judgeChangeTool(), m.tryInCopyTool(), agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "set_project_kind",
 			Description: "Record what kind of project this is, one of: " + strings.Join(projectKinds, ", ") + ".\n- app: people meet screens. mixed: screens and a part behind them. A command-line tool is the kind of what it does.\n- The owner says what it is: give their words in owner_said. It then changes only on their words.",
@@ -384,16 +529,6 @@ func (m *model) needsNow() string {
 	return needsText(studyNeeds(judged, m.projectKind()))
 }
 
-// studyPart is what a plan says under its own "## Study".
-func studyPart(body string) string {
-	_, after, found := strings.Cut("\n"+body, "\n## Study\n")
-	if !found {
-		return ""
-	}
-	part, _, _ := strings.Cut(after, "\n## ")
-	return part
-}
-
 // read splits the text at its ## headings.
 func (p beginPart) read(text string) map[string]string {
 	out := map[string]string{}
@@ -415,7 +550,11 @@ func (p beginPart) read(text string) map[string]string {
 	return out
 }
 
-// straightAction asks the owner whether new work may go without a study.
+// notChosen is why neither a design nor a plan goes out yet.
+const notChosen = "no plan is chosen yet. Study first; when it ends, apart from it: choose_plan"
+
+// straightAction asks the owner whether new work may go without a map and
+// design. The name is what their saved answers are kept under.
 const straightAction = "Skip the study"
 
 // builtOn is why the next plan for the work just finished needs no study of its
@@ -428,15 +567,28 @@ func (m *model) builtOn(body string, plan spec.Spec) string {
 }
 
 // wayToPlan reports why a plan cannot be sent yet, or "" when it can. straight
-// is the model's one-line reason for going without a study and a design.
+// is the model's one-line reason for going without a map and design.
 func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, body string, judged changeSize, ask bool) (string, error) {
 	if _, waiting := m.waitingBegin(); waiting {
 		return "the owner has not answered what you already sent them. End your reply and let them read it in its card", nil
 	}
-	if m.beginStage() == "" {
-		if why, err := m.studyHolds(body, judged); why != "" || err != nil {
-			return why, err
+	switch stage := m.beginStage(); {
+	case stage == "study" || stage == "choose":
+		return notChosen, nil
+	case stage == "" && m.beginText(chosenFile) == openPlanKind:
+		return "open was chosen, which has no plan. When it grew into one: choose_plan again", nil
+	}
+	if _, _, _, open := m.openPlan(); !open && !m.launch {
+		switch fix := spec.ReadBlueprint(body).IsFix(); {
+		case fix && m.beginText(chosenFile) != fixPlanKind:
+			return "the plan of a fix was not chosen. A full plan begins with its requirements; for a fix: choose_plan again", nil
+		case !fix && m.beginText(chosenFile) == fixPlanKind:
+			return "a fix was chosen." + fixPlanShape, nil
+		case len(spec.ReadBlueprint(body).Study) > 0:
+			return "the study is no part of a plan. Take \"## Study\" out: a full plan begins with its requirements", nil
 		}
+	}
+	if m.beginStage() == "" {
 		if m.beginText("skipped") == "" && !m.launch {
 			gap := m.planGap(body)
 			if err := m.liveTestFault(body, plan); err != nil {
@@ -446,17 +598,11 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 		}
 		return "", nil
 	}
-	if why := m.beginText("reopened"); why != "" && m.beginText("study.md") == "" {
-		return "the approved study is open again: " + why + ". Correct only what that changes: propose_study with changes, first", nil
-	}
 	if straight == "" {
 		straight = m.builtOn(body, plan)
 	}
 	if straight == "" {
-		return "the owner has not approved a " + m.beginStage() + " yet.\n- New, not known enough, or cannot be undone: talk, then propose_study and propose_design.\n- Otherwise, or on the owner's word: send it with \"straight\" and why, in a line", nil
-	}
-	if why, err := m.studyHolds(body, judged); why != "" || err != nil {
-		return why, err
+		return "the owner has not approved a design yet.\n- New, not known enough, or cannot be undone: propose_design.\n- Otherwise, or on the owner's word: send it with \"straight\" and why, in a line", nil
 	}
 	// An edit whose facts are all known goes on; its card says who uses it,
 	// and offers the study.
@@ -468,24 +614,24 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 		if m.decide(straightAction, "") == "allow" {
 			return "", nil
 		}
-		return "this change is " + judged.Size + ", and nobody is here to say it may go without a study:\n" + judged.Facts + "\nSend the study with propose_study, with your questions for the owner in it. It waits for them", nil
+		return "this change is " + judged.Size + ", and nobody is here to say it may go without a design:\n" + judged.Facts + "\nSend the design with propose_design. It waits for them", nil
 	}
 	if m.project == nil || m.project.ApproveCommand == nil {
-		return "only the owner can skip the study, and there is no one to ask here", nil
+		return "only the owner can skip the design, and there is no one to ask here", nil
 	}
-	ok, err := m.project.ApproveCommand(ctx, straightAction, "Straight to a plan with "+tasksWord(len(plan.Tasks))+", without a study and a design:\n"+strings.Join(append(append([]string{straight}, ownerFacts(judged.Facts)...), notLookedInto(judged, m.projectKind())), "\n"))
+	ok, err := m.project.ApproveCommand(ctx, straightAction, "Straight to a plan with "+tasksWord(len(plan.Tasks))+", without a map and design:\n"+strings.Join(append([]string{straight}, ownerFacts(judged.Facts)...), "\n"))
 	if err != nil {
 		return "", err
 	}
 	if !ok {
-		return "the owner wants it studied and designed first. Begin with the study: say back what you understood and ask what you need to know", nil
+		return "the owner wants it designed first: propose_design", nil
 	}
 	return "", writeState(m.beginPath("skipped"), []byte(straight), false)
 }
 
 // approveBegin records the owner's yes to the study or the design on the card
 // and goes on with the next step.
-func (m *model) approveBegin(straight bool) tea.Cmd {
+func (m *model) approveBegin() tea.Cmd {
 	card := *m.specCard
 	fail := func(err error) tea.Cmd {
 		m.specReview = false
@@ -522,13 +668,9 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 	m.forgetAdvised(card.Kind)
 	was := ""
 	if card.Kind == "study" {
-		_ = os.Remove(m.beginPath("reopened"))
+		_ = os.Remove(m.beginPath(chosenFile))
 		_ = os.Remove(m.beginPath("talk"))     // the next study has a talk of its own
 		_ = os.Remove(m.beginPath("views.md")) // said of the study before this one
-		// The facts the owner approved it on; judging again never moves them.
-		if err := writeState(m.beginPath("rests.json"), []byte(m.beginText("judged.json")), false); err != nil {
-			return fail(err)
-		}
 		// A design drawn for an earlier study no longer holds.
 		if was = m.beginText("design.md"); was != "" {
 			if _, _, _, open := m.openPlan(); open && !m.planOutdated() {
@@ -543,14 +685,8 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 		}
 	}
 	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
-	said, next := "Saved. Next: the map and design, with you.", "The owner approved the study. The map and design comes next, with them."
-	switch {
-	case straight:
-		if err := m.skipBegin("The owner chose to go straight to the plan after the study."); err != nil {
-			return fail(err)
-		}
-		said, next = "Saved. Next: the plan.", "The owner approved the study and wants the plan now, without a separate design. Ask only what would change the plan, then send it with propose_plan."
-	case card.Kind == "design":
+	said, next := "Saved. Next: which plan it needs.", "The owner approved the study, and it is closed. Next, apart from it: propose which plan it needs (choose_plan)."
+	if card.Kind == "design" {
 		said, next = "Saved. Next: the plan.", "The owner approved the map and design. The plan that builds all of it comes next (propose_plan)."+namesToPlan(string(card.blueprint))
 	}
 	m.addBlock("notice", beginParts[card.Kind].title+" approved", said)
@@ -624,7 +760,7 @@ func (m *model) cancelStart() (string, string) {
 		return "Plan", err.Error()
 	}
 	if !open {
-		for _, name := range []string{"study.md", "design.md", "skipped", "reopened", "talk", "judged.json", "ran.json", "rests.json", "views.md"} {
+		for _, name := range []string{"study.md", "design.md", "skipped", chosenFile, "talk", "judged.json", "ran.json", "views.md"} {
 			if err := os.Remove(m.beginPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return "Plan", err.Error()
 			}
@@ -647,9 +783,6 @@ func (m *model) skipBegin(why string) error {
 		if err := os.Remove(m.beginPath(kind + ".draft.md")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-	}
-	if err := os.Remove(m.beginPath("reopened")); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
 	return writeState(m.beginPath("skipped"), []byte(why), false)
 }
@@ -826,8 +959,10 @@ func (m *model) planningLine() string {
 	switch m.beginStage() {
 	case "study":
 		return "Reading, then saying back what was understood before anything is planned…"
+	case "choose":
+		return "The study is closed. Next, which plan it needs…"
 	case "design":
-		return "The study is approved. Next the map and design, then the plan…"
+		return "The map and design comes next, then the plan…"
 	}
 	return "Reading the project, then writing the plan with its requirements and checks…"
 }

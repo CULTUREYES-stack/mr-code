@@ -245,9 +245,9 @@ func TestAnEditorNeverApprovesAPlan(t *testing.T) {
 	model, next, heard := scriptedModel(t)
 	e := newTestEditor(t, model)
 	id := e.ready(root)
-	next(callsTool("k", "set_project_kind", frame{"kind": "data", "why": "one text file"}), callsTool("p", "propose_plan", frame{"plan": plan, "straight": "a one-file plan the owner asked for", "unknown": []string{}, "can_undo": true, "undo": "delete the file"}), saysText("The plan is ready."))
+	next(callsTool("k", "set_project_kind", frame{"kind": "data", "why": "one text file"}), callsTool("w", "choose_plan", frame{"kind": "full", "found": "One file.", "why": "The whole way.", "owner_said": "plan a file"}), callsTool("p", "propose_plan", frame{"plan": plan, "straight": "a one-file plan the owner asked for", "unknown": []string{}, "can_undo": true, "undo": "delete the file"}), saysText("The plan is ready."))
 	said := e.says(id, "plan a file", "end_turn")
-	holds(t, said, "No study, no design", "1. Yes, straight to the plan", "Answer with a number")
+	holds(t, said, "No map and design", "1. Yes, straight to the plan", "Answer with a number")
 	if !strings.Contains(said, "session/request_permission") {
 		said = e.says(id, "1", "end_turn")
 	}

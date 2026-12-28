@@ -521,17 +521,21 @@ const talkWords = readingRule +
 // ways is the one place that says how a message is handled: the same path,
 // as long as the work needs. edits is whether this talk can change files.
 func ways(edits bool) string {
-	order, fault := "", "a short plan."
+	order, fault := "", "choose_plan, fix."
 	if edits {
 		order = "\n- An order, the change itself named: do it, then say what changed. edit_file changes only that passage."
-		fault = "one place in one file is fixed now and shown to be gone; more than that is a short plan."
+		fault = "one place in one file is fixed now and shown to be gone; more than that: choose_plan, fix."
 	}
-	return "\n\nWhich way, chosen with the owner" +
+	return "\n\nStudy first, for whatever is asked" +
+		"\n- It is the talk, the search and the trying: what they mean, what is there, what is needed. It takes what it takes." +
+		"\n- Discuss it with the owner, and with the advisors where there are any." +
+		"\n- It ends with what you recommend. No part of it is a plan." +
+		"\n\nThen, apart from it, decide with the owner" +
 		"\n- Choose again when what you find changes it. The owner's choice wins." +
 		"\n- A question: answer it." + order +
 		"\n- A fault: see it happen, find its cause. Then " + fault +
 		"\n- An experiment: try_in_copy, and say what it showed. Nothing is kept until the owner says." +
-		"\n- New, not known enough, or cannot be undone: talk, study, design, plan."
+		"\n- New, not known enough, or cannot be undone: the study goes to them (propose_study). Then choose_plan: full, fix or open."
 }
 
 // openPlanWords is what can happen with a plan that is open.

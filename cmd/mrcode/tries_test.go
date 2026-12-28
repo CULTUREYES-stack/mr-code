@@ -181,6 +181,7 @@ func TestTheCardSaysWhoDidNotReadIt(t *testing.T) {
 	}
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.setProjectKind("data", "owner", "")
+	chose(t, m, fullPlanKind)
 	asked, reading := 0, agent.Reading{Said: "advisor could not answer: Paused", Unread: []string{"advisor (Paused: the same thing came back 3 times)"}}
 	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(context.Context, string, string) agent.Reading { asked++; return reading })
 	args, _ := json.Marshal(map[string]string{"plan": sampleDraft, "straight": "a small change"})
@@ -432,6 +433,7 @@ func TestWhatWasNotKnownIsAskedForAtTheEnd(t *testing.T) {
 	}
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.setProjectKind("data", "owner", "")
+	chose(t, m, fullPlanKind)
 	got := callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": sampleDraft, "straight": "a small change", "unknown": []string{"who reads the file"}, "can_undo": true, "undo": "git"})
 	card, waiting := m.waitingDraft()
 	if got.IsError || !waiting {

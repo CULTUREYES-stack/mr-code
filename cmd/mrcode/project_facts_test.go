@@ -278,7 +278,7 @@ func TestDesignNeedsAKindOnEveryWayIn(t *testing.T) {
 	}
 	m.specCard, m.draftReady = &card, true
 	os.Remove(m.beginPath("kind"))
-	m.approveBegin(false)
+	m.approveBegin()
 	if m.beginText("design.md") != "" {
 		t.Fatalf("a design was approved without a kind")
 	}
@@ -334,7 +334,7 @@ func TestDesignScreensFollowTheKindAtProposalAndAtApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.width, m.height = 120, 60
-	m.approveBegin(false)
+	m.approveBegin()
 	if m.beginText("design.md") != "" || m.beginText("design.draft.md") == "" {
 		t.Fatalf("a design without screens was approved under app (or the draft was lost)")
 	}

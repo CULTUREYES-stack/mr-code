@@ -375,8 +375,10 @@ func TestAnUnwatchedRunFollowsTheApprovedChange(t *testing.T) {
 				return callsTool("w", "start_work", frame{})
 			case strings.Contains(body, "Plan saved with"):
 				return saysText("It waits for you.")
-			case strings.Contains(body, "no project kind is recorded yet") && !strings.Contains(body, "Project kind recorded"):
+			case !strings.Contains(body, "Project kind recorded"):
 				return callsTool("k", "set_project_kind", frame{"kind": "data", "why": "one text file"})
+			case !strings.Contains(body, "Chosen: Full plan"):
+				return callsTool("w", "choose_plan", frame{"kind": "full", "found": "One file.", "why": "The whole way."})
 			}
 			return callsTool("p", "propose_plan", frame{"plan": askedFor(fullPlan("- [ ] **1** Edit it\n  serves: R1\n  needs: —\n  touches: "+tc.file+"\n  scope: one file\n  check: git grep --no-index -q corrected "+tc.file+"\n"), "change it"), "straight": "a small change", "unknown": "none", "can_undo": true, "undo": "take it back"})
 		})

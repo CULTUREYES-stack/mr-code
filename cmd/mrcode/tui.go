@@ -328,7 +328,7 @@ func approvalCardText(a *approvalMsg, width int) (map[string]string, string) {
 	if a.tool == normalizeTool(straightAction) {
 		question = "Go straight to the plan?"
 		labels["allow"] = "Yes, straight to the plan"
-		labels["decline"] = "No, study and design it with me first"
+		labels["decline"] = "No, design it with me first"
 	}
 	if a.tool == normalizeTool(tools.ReadChatsAction) {
 		question = "May Mr. Code read them?"
@@ -389,7 +389,7 @@ func (a *approvalMsg) title() string {
 	case outsideSandbox:
 		return "Run a command outside the sandbox"
 	case normalizeTool(straightAction):
-		return "No study, no design"
+		return "No map and design"
 	case normalizeTool(scopeAction):
 		return "Change a file this task does not list"
 	case normalizeTool(plannedFileAction):

@@ -138,7 +138,7 @@ func TestAUserFoundLaterReopensTheStudy(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
 	after := m.judgeChange(context.Background(), []string{"src/app.js"}, said)
-	if before.Size != smallChange || after.Size != largeChange || contradicted(before, after) == "" || contradicted(after, before) != "" {
+	if before.Size != smallChange || after.Size != largeChange || len(before.Uses) != 0 || len(after.Uses) == 0 {
 		t.Fatalf("before %s %v, after %s %v", before.Size, before.Uses, after.Size, after.Uses)
 	}
 }

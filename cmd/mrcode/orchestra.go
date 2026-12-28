@@ -1519,10 +1519,7 @@ func (m *model) approvedBefore(what string) string {
 		text, _, _, _ := m.openPlan()
 		return text
 	case "study", "design":
-		if text := m.beginText(what + ".md"); text != "" || m.beginText("reopened") == "" {
-			return text
-		}
-		return m.beginText(what + ".before.md")
+		return m.beginText(what + ".md")
 	}
 	return ""
 }

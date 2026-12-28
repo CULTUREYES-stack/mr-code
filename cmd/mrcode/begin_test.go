@@ -97,12 +97,12 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 			t.Fatalf("want a refusal with %q, got %+v", want, got)
 		}
 	}
-	refused(plan, map[string]string{"plan": sampleDraft}, "has not approved a study")
+	refused(plan, map[string]string{"plan": sampleDraft}, "no plan is chosen yet")
 	refused(study, map[string]string{"text": sampleStudy}, "has not answered what you found")
 	heard = true
 	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "- **Versions today:** None, plain HTML.", "", 1)}, "Versions today")
 	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "None, plain HTML.", "React 18", 1)}, "names no source")
-	refused(design, map[string]string{"text": sampleDesign}, "has not approved a study")
+	refused(design, map[string]string{"text": sampleDesign}, "no plan is chosen yet")
 
 	if got := callTool(t, study, map[string]string{"text": sampleStudy}); got.IsError || sent != "study" {
 		t.Fatalf("%+v %q", got, sent)
@@ -111,15 +111,28 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	m.width, m.height = 100, 60
 	m.Update(turnDoneMsg{taskStatus: "Study ready. " + waitsForYes})
 	view := m.View()
-	for _, want := range []string{"Days for my mother", "a silent page is no use to her", "Yes, go on to the map and design", "Yes, and go straight to the plan", "Not yet, keep talking"} {
+	for _, want := range []string{"Days for my mother", "a silent page is no use to her", "Yes, that is it", "Not yet, keep talking"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("the study card lacks %q:\n%s", want, view)
 		}
 	}
 	m.specSelfOpened = m.specSelfOpened.Add(-cardGrace)
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
-	if m.beginStage() != "design" {
-		t.Fatalf("the owner's yes did not move on: %q", m.beginStage())
+	if m.beginStage() != "choose" {
+		t.Fatalf("the owner's yes did not close the study: %q", m.beginStage())
+	}
+	// The study is one thing and the plan another: nothing is planned or
+	// designed before the owner chose which plan.
+	refused(plan, map[string]string{"plan": sampleDraft}, "no plan is chosen yet")
+	refused(design, map[string]string{"text": sampleDesign}, "no plan is chosen yet")
+	m.project.AskOwner = func(_ context.Context, question string, options []string) (string, error) {
+		if !strings.Contains(question, "Days, in order.") || len(options) != 3 || options[0] != planLabel(fixPlanKind) {
+			t.Fatalf("%q %q", question, options)
+		}
+		return planLabel(fullPlanKind), nil // the owner has the last word
+	}
+	if got, bad := beginTool(t, m, "choose_plan")(map[string]string{"kind": "fix", "found": "Days, in order.", "why": "It is little."}); bad || m.beginStage() != "design" {
+		t.Fatalf("%s %q", got, m.beginStage())
 	}
 	refused(plan, map[string]string{"plan": sampleDraft}, "has not approved a design")
 	refused(design, map[string]string{"text": strings.Replace(sampleDesign, "  states: first time, saved\n", "", 1)}, "S2 does not say")
@@ -377,8 +390,8 @@ func TestApprovingAStudyLeavesTheOpenPlanAlone(t *testing.T) {
 	}
 }
 
-// Only the owner lets new work go without a study. A small change says on its
-// own card that nobody studied it, and the owner can send it back.
+// Only the owner lets new work go without a map and design. A small change says
+// on its own card that it has none, and the owner can send it back.
 func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 	m, root := workerModel(t, "")
 	m.setProjectKind("app", "owner", "")
@@ -390,6 +403,7 @@ func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	chose(t, m, fullPlanKind)
 	plan := m.proposePlanTool(func(int) {})
 	args := map[string]any{"plan": sampleDraft, "straight": "two small tasks", "unknown": []string{}, "can_undo": true, "undo": "undo the edit"}
 	if got := callTool(t, plan, args); got.IsError {
@@ -398,13 +412,14 @@ func TestOnlyTheOwnerSkipsTheStudy(t *testing.T) {
 	card, _ := m.waitingPlan()
 	m.specCard, m.draftReady = &card, true
 	m.height = 0
-	if view := strings.Join(m.specCardView(card, 100), "\n"); !strings.Contains(view, "no study and no design of its own") || !strings.Contains(view, "The short study") || !strings.Contains(view, "study and design it with me first") {
+	if view := strings.Join(m.specCardView(card, 100), "\n"); !strings.Contains(view, "no map and design of its own") || !strings.Contains(view, "design it with me first") {
 		t.Fatal(view)
 	}
 	m.studyFirst()
 	if _, waiting := m.waitingDraft(); waiting || m.beginStage() != "study" {
 		t.Fatal("the plan was not set aside")
 	}
+	chose(t, m, fullPlanKind)
 
 	// Files that are not there yet are something new, so the owner is asked.
 	for _, name := range []string{"days.go", "main.go"} {
@@ -442,9 +457,10 @@ func TestMoreWorkOnTheSameProductNeedsNoNewStudy(t *testing.T) {
 	}
 	plan := m.proposePlanTool(func(int) {})
 	args := map[string]string{"plan": sampleDraft}
-	if got := callTool(t, plan, args); !got.IsError || !strings.Contains(got.Content, "study") {
+	if got := callTool(t, plan, args); !got.IsError || !strings.Contains(got.Content, "no plan is chosen") {
 		t.Fatalf("new work went without a study: %+v", got)
 	}
+	chose(t, m, fullPlanKind)
 	if err := writeState(m.beginPath("study.before.md"), []byte("the study"), false); err != nil {
 		t.Fatal(err)
 	}
@@ -475,5 +491,76 @@ func judged(t *testing.T, m *model) {
 	t.Helper()
 	if got := callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"pages/days.html"}, "unknown": []string{}, "can_undo": true, "undo": "delete the page"}); got.IsError {
 		t.Fatal(got.Content)
+	}
+}
+
+// A fix has a plan of its own: what was found, where it is, and tasks that
+// change nothing else. It is locked and driven like any plan.
+func TestAFixIsFoundLocatedAndOnlyThatChanged(t *testing.T) {
+	m, root := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
+	writeTree(t, root, map[string]string{"days.go": "package main\n", "main.go": "package main\n"})
+	fix := "# Tuesday is missing\n\n## Findings\n- The list skips Tuesday: `days.go` holds six names.\n\n## Located\n- `days.go:4` the list itself. Nothing else changes.\n\n## Tasks\n- [ ] **1** put Tuesday back\n      needs: \u2014\n      touches: days.go\n      scope: line 4 gets its missing name\n      check: grep -c Tuesday days.go\n"
+	send := func(body string) agent.ToolResult {
+		return callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": body, "unknown": []string{}, "can_undo": true, "undo": "git"})
+	}
+	chose(t, m, fullPlanKind)
+	if got := send(fix); !got.IsError || !strings.Contains(got.Content, "was not chosen") {
+		t.Fatalf("a fix nobody chose: %+v", got)
+	}
+	chose(t, m, openPlanKind)
+	if got := send(fix); !got.IsError || !strings.Contains(got.Content, "open was chosen") {
+		t.Fatalf("a plan where none was chosen: %+v", got)
+	}
+	chose(t, m, fixPlanKind)
+	for body, want := range map[string]string{
+		sampleDraft: "a fix was chosen",
+		strings.Replace(fix, "touches: days.go", "touches: main.go", 1):                                 "Located does not name",
+		strings.Replace(fix, "`days.go` holds six names", "it holds six names", 1):                      "nothing that showed the fault",
+		strings.Replace(fix, "## Located\n- `days.go:4` the list itself. Nothing else changes.", "", 1): "a Located part",
+	} {
+		if got := send(body); !got.IsError || !strings.Contains(got.Content, want) {
+			t.Fatalf("want a refusal with %q, got %+v", want, got)
+		}
+	}
+	if got := send(fix); got.IsError {
+		t.Fatal(got.Content)
+	}
+	card, _ := m.waitingPlan()
+	m.specCard, m.draftReady, m.height = &card, true, 0
+	_, ask := m.remoteScreen()
+	view := strings.Join(m.specCardView(card, 160), "\n")
+	for _, want := range []string{"Findings", "Located", "skips Tuesday", "days.go:4"} {
+		if !strings.Contains(view, want) || ask == nil || !strings.Contains(ask.Text, want) {
+			t.Fatalf("a card lacks %q:\n%s\n%+v", want, view, ask)
+		}
+	}
+	if strings.Contains(view, "no map and design") {
+		t.Fatalf("a fix is said to lack a design:\n%s", view)
+	}
+	if err := m.approveSpec(card.blueprint); err != nil {
+		t.Fatal(err)
+	}
+	if _, plan, _, open := m.openPlan(); !open || len(plan.Tasks) != 1 {
+		t.Fatal("the fix is not locked")
+	}
+}
+
+// With nobody there, new work is never chosen past its study.
+func TestNobodyThereMeansTheStudyWaits(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
+	judged(t, m)
+	args := map[string]string{"kind": "full", "found": "x", "why": "y"}
+	choose := beginTool(t, m, "choose_plan")
+	if got, bad := choose(args); !bad || !strings.Contains(got, "propose_study") {
+		t.Fatal(got)
+	}
+	m.permissionMode = "trusted"
+	if got, bad := choose(args); bad || m.beginStage() != "design" {
+		t.Fatalf("%s %q", got, m.beginStage())
+	}
+	if got, bad := choose(map[string]string{"kind": "open", "found": "x", "why": "y"}); !bad {
+		t.Fatal(got)
 	}
 }

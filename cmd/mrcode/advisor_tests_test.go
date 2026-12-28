@@ -398,12 +398,6 @@ func TestACorrectedPieceIsReadForWhatChanged(t *testing.T) {
 	if m.approvedBefore("design") != "old design" || m.approvedBefore("study") != "" {
 		t.Error("the study of closed work was taken for this one's")
 	}
-	if err := writeState(m.beginPath("reopened"), []byte("why"), false); err != nil {
-		t.Fatal(err)
-	}
-	if m.approvedBefore("study") != "old study" {
-		t.Error("the reopened study is not known")
-	}
 	if got := onlyChanged("study", "a\nb", "a\nc"); !strings.Contains(got, "approved this study before") || !strings.Contains(got, "Taken out:\nb\nPut in:\nc") {
 		t.Error(got)
 	}

@@ -61,6 +61,7 @@ func TestAChangeIsJudgedByFactsNotByItsTasks(t *testing.T) {
 			if err := m.saveSession(nil); err != nil {
 				t.Fatal(err)
 			}
+			chose(t, m, fullPlanKind)
 			asked := ""
 			m.project.ApproveCommand = func(_ context.Context, action, detail string) (bool, error) {
 				if action == straightAction {

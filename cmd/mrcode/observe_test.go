@@ -374,6 +374,7 @@ func TestAPlanForSpeedIsNotSavedUnmeasured(t *testing.T) {
 	m, _ := workerModel(t, "")
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.setProjectKind("data", "owner", "")
+	chose(t, m, fullPlanKind)
 	callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"a.txt"}, "unknown": []string{}, "can_undo": true, "undo": "edit it back", "faster": true})
 	send := func(lines string) string {
 		body := strings.Replace(fullPlan("- [ ] **1** Fix it\n  touches: a.txt\n  scope: sooner\n  check: git hash-object a.txt\n"+lines), "- Not observed: there is nothing to start or measure.", "- Nothing.", 1)

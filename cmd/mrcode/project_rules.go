@@ -193,7 +193,7 @@ func (m *model) askedFault(ctx context.Context, body, open string) string {
 	if len(wrong) > 0 {
 		faults = append(faults, "the owner did not write this: "+strings.Join(wrong, "; ")+". Quote them exactly")
 	}
-	if left := unplacedWords(ctx, body); open == "" && left != "" && ctx.Value(wholeReviewKey{}) == nil && !m.advised("asked") {
+	if left := unplacedWords(ctx, body); open == "" && !spec.ReadBlueprint(body).IsFix() && left != "" && ctx.Value(wholeReviewKey{}) == nil && !m.advised("asked") {
 		m.markAdvised("asked")
 		faults = append(faults, strings.TrimSpace(left))
 	}

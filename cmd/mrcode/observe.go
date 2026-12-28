@@ -524,7 +524,7 @@ var notObserved = regexp.MustCompile(`(?i)^not observed:\s*\S`)
 // not show it. Only a plan being drafted is held to it.
 func (m *model) observedFault(body string, plan spec.Spec, judged changeSize) string {
 	needs := m.seenBy(judged)
-	if needs == "" || !judged.Study && !judged.Consequential() && !judged.Faster || slices.ContainsFunc(spec.ReadBlueprint(body).NotInPlan, notObserved.MatchString) {
+	if needs == "" || !judged.Faster && spec.ReadBlueprint(body).IsFix() || !judged.Study && !judged.Consequential() && !judged.Faster || slices.ContainsFunc(spec.ReadBlueprint(body).NotInPlan, notObserved.MatchString) {
 		return ""
 	}
 	for _, task := range plan.Tasks {

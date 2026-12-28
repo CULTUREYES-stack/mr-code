@@ -757,7 +757,7 @@ func (e *editorLink) status(st remoteStatus) {
 
 // isStep reports a question the owner may allow for good. Only these go to the
 // editor as a permission, because it may answer them by itself. What has to be
-// asked each time (a deletion, a push, work without a study) is written out,
+// asked each time (a deletion, a push, work without a design) is written out,
 // and the owner's own message answers it.
 func isStep(ask remoteAsk) bool {
 	return ask.Kind == "approve" && slices.ContainsFunc(ask.Options, func(o remoteOption) bool { return o.Value == "session" || o.Value == "always" })

@@ -51,6 +51,7 @@ var stepVerbs = map[string]string{
 // stepNames are the steps that carry no file or command, in plain words.
 var stepNames = map[string]string{
 	"set_project_kind":    "☰ Project kind noted",
+	"choose_plan":         "☰ Which plan it needs",
 	"judge_change":        "☰ How big the change is",
 	tryInCopy:             "⚒ Tried in a copy",
 	"propose_study":       "☰ Study written",

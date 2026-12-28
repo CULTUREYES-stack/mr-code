@@ -186,7 +186,7 @@ func TestAWrongStudyIsOpenedFromTheWork(t *testing.T) {
 	if want := "Task 1 showed it: The mail job has its own readers."; !strings.Contains(view, want) || ask == nil || !strings.Contains(ask.Text, want) {
 		t.Fatalf("a card does not say why the study is open again:\n%s", view)
 	}
-	m.approveBegin(false)
+	m.approveBegin()
 	if !strings.HasPrefix(card.waits(), "The study") || m.beginText("design.kept.md") == "" {
 		t.Fatal("the design the plan was made for was not kept")
 	}

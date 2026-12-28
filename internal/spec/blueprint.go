@@ -35,12 +35,14 @@ type Rule struct {
 
 // Blueprint is a plan's parts besides its tasks.
 type Blueprint struct {
-	Study        []string
-	Requirements []Requirement
-	Design       []string
-	Rules        []Rule
-	RulesNote    []string
-	NotInPlan    []string
+	Study []string
+	// Findings and Located open the plan of a fix, in place of requirements.
+	Findings, Located []string
+	Requirements      []Requirement
+	Design            []string
+	Rules             []Rule
+	RulesNote         []string
+	NotInPlan         []string
 	// What people are handed, the command that only builds it, and the files
 	// whose content and names never go with it.
 	Ships      []string
@@ -103,6 +105,8 @@ func sectionOf(line string) string {
 		return "not"
 	case h == "study":
 		return "study"
+	case strings.HasPrefix(line, "#") && (h == "findings" || h == "located"):
+		return h
 	case strings.HasPrefix(h, "requirement"):
 		return "requirements"
 	case strings.HasPrefix(h, "design"):
@@ -144,6 +148,10 @@ func ReadBlueprint(text string) Blueprint {
 		switch section {
 		case "study":
 			b.Study = append(b.Study, item)
+		case "findings":
+			b.Findings = append(b.Findings, item)
+		case "located":
+			b.Located = append(b.Located, item)
 		case "requirements":
 			if m := requirementLine.FindStringSubmatch(line); m != nil && !criterionLine.MatchString(line) {
 				b.Requirements = append(b.Requirements, Requirement{ID: m[1], Text: strings.Trim(m[2], "* ")})
@@ -362,15 +370,27 @@ func (b *Blueprint) readShips(item string) {
 	}
 }
 
+// IsFix reports the plan of a fix: what was found, where it is, and its tasks.
+func (b Blueprint) IsFix() bool {
+	return len(b.Requirements) == 0 && len(b.Findings)+len(b.Located) > 0
+}
+
 // Complete says what a drafted blueprint lacks, or nil: every part written,
 // every requirement with criteria and served by a task, every task serving one.
 func Complete(text string) error {
 	b, s := ReadBlueprint(text), Parse(text)
 	var gaps []string
-	if len(b.Requirements) == 0 {
+	fix := b.IsFix()
+	if fix && len(b.Findings) == 0 {
+		gaps = append(gaps, "a Findings part (what is wrong, and what showed it)")
+	}
+	if fix && len(b.Located) == 0 {
+		gaps = append(gaps, "a Located part (each place the fault is in: the file and the lines)")
+	}
+	if len(b.Requirements) == 0 && !fix {
 		gaps = append(gaps, "a Requirements part (each line '- **R1** what must be true', with numbered conditions under it, each '- **C1** WHEN … THEN … because: … proof: 1')")
 	}
-	if len(b.Design) == 0 {
+	if len(b.Design) == 0 && !fix {
 		gaps = append(gaps, "a Design part (every decision taken and why, and what stays unchanged)")
 	}
 	if len(s.Tasks) == 0 {
@@ -390,7 +410,7 @@ func Complete(text string) error {
 	served := map[string]bool{}
 	for _, t := range s.Tasks {
 		ids := t.Serves
-		if len(ids) == 0 {
+		if len(ids) == 0 && !fix {
 			gaps = append(gaps, fmt.Sprintf("a 'serves:' line on task %s naming the requirements it is for", t.ID))
 		}
 		for _, id := range ids {

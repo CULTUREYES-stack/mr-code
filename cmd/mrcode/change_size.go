@@ -332,8 +332,11 @@ func usersFault(b spec.Blueprint, judged changeSize) string {
 			return ""
 		}
 	}
-	if slices.ContainsFunc(b.NotInPlan, names) {
+	if slices.ContainsFunc(slices.Concat(b.NotInPlan, b.Findings, b.Located), names) {
 		return ""
+	}
+	if b.IsFix() {
+		return "Located does not say what those who use this keep getting (" + someOf(judged.Uses) + ")"
 	}
 	return "no condition says what those who use this keep getting (" + someOf(judged.Uses) + "). Add one, such as \"- **C1** WHEN <they use it> THEN <what they get today> because: `" + judged.Uses[0] + "` uses it proof: 1\", or say why not under \"Not in this plan\""
 }

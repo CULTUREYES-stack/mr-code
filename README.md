@@ -134,7 +134,7 @@ Mr. Code is free to use for noncommercial work. Model providers bill you separat
 
 ## Also built in
 
-- **As light or as strict as you want.** An order is done right away, a small fault is fixed once its cause is found, a larger one gets a short plan, and what is new, not known enough or cannot be undone gets the full study, design and plan. Run one model alone, skip the study with **Go straight to the plan**, or just talk with `/discuss`. One thing stays: once a plan runs, a task is done only when its check passes. [How](docs/usage.md#mode-and-permissions-are-two-different-choices)
+- **As light or as strict as you want.** An order is done right away, and everything else is studied first. Then Mr. Code proposes the plan it needs and you choose: a full plan, a fix, or open, going on together with no plan. Run one model alone, type `/plan skip`, or just talk with `/discuss`. One thing stays: once a plan runs, a task is done only when its check passes. [How](docs/usage.md#mode-and-permissions-are-two-different-choices)
 - **Your browser, under his own name.** Mr. Code uses websites in his own browser, or in your Chrome, Edge or Brave, where you are already signed in. The first time, he offers his extension: his name on the browser's bar and his own tab group. Below Trusted, he asks you before each site.
 - **Your phone.** `/remote-control` puts the same session on your phone: read, answer the cards, write or speak. Another phone joins with `/remote-control pair`.
 - **Your code editor.** `mrcode acp` puts him inside Zed, the JetBrains editors and others that support the Agent Client Protocol, with the same rules, plans and chats. [How to set it](docs/usage.md#in-your-code-editor).

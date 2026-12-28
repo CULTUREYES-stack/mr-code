@@ -28,34 +28,22 @@ func draftFor(t *testing.T, m *model, body string) {
 	}
 }
 
-// shortStudyText is a study inside a plan that answers whatever it must find out.
-const shortStudyText = `## Study
-- **What you want:** the work done as asked, the rest unchanged.
-- **What it is made of:** the files it names.
-- **What matters most:** that it does what was asked.
-- **How it was looked into:** ran ` + "`" + `ls` + "`" + `.
-- **What was found:** the place is known.
-- **What it is for:** its notes say it, found with ` + "`" + `ls` + "`" + `.
-- **How it is today:** None could be tried here; read with ` + "`" + `ls` + "`" + `.
-- **Who uses it:** the files ` + "`" + `git grep` + "`" + ` named.
-- **What was not known:** nothing is left open.
-- **If it goes wrong:** the old file is kept first.
-- **What already exists:** None, looked with ` + "`" + `ls` + "`" + `.
-- **Versions today:** None, plain files.
-- **The people and their pains:** the owner, who does this by hand.
-- **Similar products:** None, it is for one person.
-- **Who calls it:** None, found with ` + "`" + `git grep` + "`" + `.
-- **When a part fails:** the old answer stays.
-- **The data itself:** None yet, looked with ` + "`" + `ls` + "`" + `.
-- **Who reads the result:** the owner.
-- **What follows:** go on.
-- **Still open for you:** None.
-
-`
+// chose records which plan the owner chose after the study.
+func chose(t *testing.T, m *model, kind string) {
+	t.Helper()
+	if m.sessionPath == "" {
+		if err := m.saveSession(m.messages); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeState(m.beginPath(chosenFile), []byte(kind), false); err != nil {
+		t.Fatal(err)
+	}
+}
 
 const sampleDraft = `# Days of the week
 
-` + shortStudyText + `## Requirements
+## Requirements
 - **R1** A program prints the days of the week, in order.
   - **C1** WHEN it runs with no argument THEN it prints Monday to Sunday, one per line. because: you asked for the week. proof: 1
 - **R2** It can start from a given day.
@@ -94,7 +82,7 @@ func fullPlan(tasks string) string {
 	for _, id := range regexp.MustCompile(`(?m)^- \[[ x]\] \*\*([0-9.]+)\*\*`).FindAllStringSubmatch(tasks, -1) {
 		proof = append(proof, id[1])
 	}
-	return "# Test plan\n\n" + shortStudyText + "## Requirements\n- **R1** The work is done as asked.\n  - **C1** WHEN the work ends THEN every task's check passes. because: you asked for it. proof: " + strings.Join(proof, ", ") + "\n\n## Design\n- Plain files, nothing else changes.\n- **Approved data:** —\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n" + tasks
+	return "# Test plan\n\n## Requirements\n- **R1** The work is done as asked.\n  - **C1** WHEN the work ends THEN every task's check passes. because: you asked for it. proof: " + strings.Join(proof, ", ") + "\n\n## Design\n- Plain files, nothing else changes.\n- **Approved data:** —\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n" + tasks
 }
 
 // askedFor puts the owner's words under every requirement of a plan.

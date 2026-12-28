@@ -36,7 +36,7 @@ type specCard struct {
 	Why, Changes string
 	// Kind is "study" or "design" for what comes before a plan, "" for a plan.
 	Kind string
-	// Straight says why this plan came without a study and a design.
+	// Straight says why this plan came without a map and design.
 	Straight string
 	// Size is how big the change is, small, new or large, and SizeFacts why.
 	Size, SizeFacts string
@@ -294,7 +294,7 @@ func (m *model) cardAnswers() []string {
 	if m.specCard != nil {
 		switch {
 		case m.specCard.Kind == "study":
-			return []string{"start", "straight", "talk"}
+			return []string{"start", "talk"}
 		case m.specCard.Kind == "design":
 			return []string{"start", "talk"}
 		case m.specCard.Straight != "":
@@ -317,7 +317,7 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 		return nil
 	}
 	if m.specCard.Kind != "" {
-		return m.approveBegin(false)
+		return m.approveBegin()
 	}
 	open, _, _, _ := m.openPlan()
 	fault := m.lockFault(string(m.specCard.blueprint), open)
@@ -353,10 +353,10 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 	return m.startWork("")
 }
 
-// studyFirst sets a plan aside that came without a study: the owner wants the
+// studyFirst sets a plan aside that came without a map and design: the owner wants the
 // work understood and designed before it is planned.
 func (m *model) studyFirst() tea.Cmd {
-	for _, path := range []string{m.draftPath(), m.beginPath("straight"), m.beginPath("skipped")} {
+	for _, path := range []string{m.draftPath(), m.beginPath("straight"), m.beginPath("skipped"), m.beginPath(chosenFile)} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			m.addBlock("notice", "Plan", err.Error())
 			return nil
@@ -427,7 +427,7 @@ func (m *model) cardParts(card specCard) (parts []cardPart) {
 	add("", short, false)
 	know := ownerFacts(card.SizeFacts)
 	if card.Straight != "" {
-		know = append(know, "It has no study and no design of its own.")
+		know = append(know, "It has no map and design of its own.")
 	}
 	if line := m.unpricedLine(m.team()); line != "" {
 		know = append(know, line)
@@ -486,6 +486,8 @@ func (m *model) phoneText(card specCard) string {
 		}
 	}
 	list("The short study", card.Parts.Study)
+	list("Findings", card.Parts.Findings)
+	list("Located", card.Parts.Located)
 	if len(card.Parts.Requirements) > 0 {
 		text = append(text, "## Requirements")
 		for _, r := range card.Parts.Requirements {
@@ -603,6 +605,8 @@ func (m *model) specCardView(card specCard, width int) []string {
 	}
 	plain := func(s ...string) string { return strings.Join(s, "") }
 	bullets("The short study", "•", card.Parts.Study, plain)
+	bullets("Findings", "•", card.Parts.Findings, plain)
+	bullets("Located", "•", card.Parts.Located, plain)
 	if parts := card.Parts; len(parts.Requirements) > 0 {
 		lines = append(lines, section("Requirements"))
 		for _, r := range parts.Requirements {
@@ -872,7 +876,7 @@ func (m *model) planWords(card specCard) (string, map[string]string) {
 	switch {
 	case card.Kind == "study":
 		question = "  Is this what you mean, and who it is for?"
-		labels["start"], labels["straight"] = "Yes, go on to the map and design", "Yes, and go straight to the plan"
+		labels["start"] = "Yes, that is it"
 	case card.Kind == "design":
 		question = "  Is this how it should be?"
 		labels["start"] = "Yes, go on to the plan"
@@ -915,8 +919,6 @@ func (m *model) choosePlan() tea.Cmd {
 		return m.approvePlanCard(false)
 	case "edits":
 		return m.approvePlanCard(true)
-	case "straight":
-		return m.approveBegin(true)
 	case "study":
 		return m.studyFirst()
 	case "back":

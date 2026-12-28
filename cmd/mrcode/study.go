@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -39,12 +38,8 @@ const studyShape = "# Short name\n" +
 	"## What matters most\nThe wrong assumption that would cost most, first.\n" +
 	"## " + lookedInto + "\n- What you ran, opened or read for it: the `command`, `file` or address.\n" +
 	"## What was found\n- **Name:** a line for each thing judge_change says it must find out, with its source, or None and why.\n" +
-	"## What follows\nGo on, look further into a named thing, or wait for the owner; and what would change this.\n" +
+	"## What follows\nWhat you recommend, and what would change it. Recommendations only: the plan is chosen after, apart from this.\n" +
 	"## " + stillOpen + "\nNone, or what they left for later."
-
-// shortStudy is the same study inside the plan of a change that has no study
-// of its own.
-const shortStudy = "\n- A plan without an approved study begins with \"## Study\": its seven headings, one short line each as \"- **What you want:** ...\", and one for each thing it must find out."
 
 // studyNeed is one thing a study must find out. A sourced one names the
 // command, file or address it came from.
@@ -123,18 +118,6 @@ func studyNeeds(judged changeSize, kind string) []studyNeed {
 		}
 	}
 	return needs
-}
-
-// notLookedInto says to the owner what this change skips with its study.
-func notLookedInto(judged changeSize, kind string) string {
-	var names []string
-	for _, need := range studyNeeds(judged, kind) {
-		names = append(names, need.name)
-	}
-	if len(names) == 0 {
-		return "Nobody has looked into it."
-	}
-	return "Nobody has looked into: " + strings.Join(names, ", ") + "."
 }
 
 // needsText lists what has to be found out, for the model.
@@ -366,70 +349,6 @@ func (m *model) keepJudged(judged changeSize) error {
 		return err
 	}
 	return writeState(m.sizePath(), []byte(m.sizeText(judged)), false)
-}
-
-// contradicted says which fact the approved study rests on is not so, now
-// that the plan names its files. Only facts are compared, never words.
-func contradicted(study, now changeSize) string {
-	switch {
-	case len(study.Uses) == 0 && len(now.Uses) > 0:
-		return "it rests on nothing else using what changes, and " + usersWord(len(now.Uses)) + ": " + someOf(now.Uses)
-	case !study.Lasting && now.Lasting:
-		return "it rests on a change that can be undone, and this one cannot"
-	}
-	return ""
-}
-
-// reopenStudy takes back the study, and the design drawn from it, when a fact
-// they rest on turns out wrong. The owner approves the corrected one.
-func (m *model) reopenStudy(why string, now changeSize) error {
-	for _, kind := range []string{"design", "study"} {
-		err := os.Rename(m.beginPath(kind+".md"), m.beginPath(kind+".before.md"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	_ = os.Remove(m.beginPath("skipped"))
-	if err := writeState(m.beginPath("reopened"), []byte(why), false); err != nil {
-		return err
-	}
-	logEvent("study", "open again: "+why, nil)
-	return m.keepJudged(now)
-}
-
-// studyHolds says why the study under a plan does not carry it, or "": the
-// approved one rests on a fact that is not so, or, when nobody approved one,
-// the plan's own short study lacks something.
-func (m *model) studyHolds(body string, judged changeSize) (string, error) {
-	// With no project open there is nothing to study yet. Beside an open plan
-	// only what is new to it is: something unknown, or not to be undone.
-	_, _, _, open := m.openPlan()
-	if m.launch || open && (m.beginText("study.md") != "" || !judged.Unknown && !judged.Lasting) {
-		return "", nil
-	}
-	if m.beginText("study.md") != "" {
-		var before changeSize
-		found := json.Unmarshal([]byte(m.beginText("rests.json")), &before) == nil
-		why := contradicted(before, judged)
-		if !found || why == "" {
-			return "", nil
-		}
-		if err := m.reopenStudy(why, judged); err != nil {
-			return "", err
-		}
-		return "the study the owner approved is open again: " + why + ". Look into that, tell the owner what it changes, and correct only those lines: propose_study with changes" + m.needsNow(), nil
-	}
-	var lacks []string
-	if judged.Study && m.projectKind() == "" {
-		lacks = append(lacks, "no project kind is recorded yet: read the facts and record it with set_project_kind, which adds what the study must find out for it")
-	}
-	if err := studyFault(studyPart(body), studyNeeds(judged, m.projectKind()), m.ran()); err != nil {
-		lacks = append(lacks, fmt.Sprintf("nobody has approved a study, so the plan holds a short one under \"## Study\", and %v. One line for each: - **Name:** ... for %s", err, strings.Join(beginParts["study"].sections, ", ")))
-	}
-	if len(lacks) == 0 {
-		return "", nil
-	}
-	return strings.Join(lacks, ". And "), m.keepJudged(judged)
 }
 
 // studyMethod fits how the study is made to what Main has shown and takes.

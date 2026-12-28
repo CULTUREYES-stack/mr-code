@@ -340,7 +340,7 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 			t.Fatalf("a card lacks %q:\n%s", want, view)
 		}
 	}
-	after.approveBegin(false)
+	after.approveBegin()
 	if _, waiting := after.waitingDraft(); waiting || !strings.Contains(after.beginText("design.md"), "sent to every caller") {
 		t.Fatal("the corrected design was not taken")
 	}
@@ -390,7 +390,7 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 	}
 	begin, _ := after.waitingBegin()
 	after.specCard, after.draftReady = &begin, true
-	after.approveBegin(false)
+	after.approveBegin()
 	card, _ := after.waitingPlan()
 	if err := after.approveSpec(card.blueprint); err != nil {
 		t.Fatal(err)
@@ -430,7 +430,7 @@ func TestTheDesignOfAnOpenPlanIsNeverLost(t *testing.T) {
 				t.Fatalf("the card compares with the wrong design: %q", card.Changes)
 			}
 			m.specCard, m.draftReady = &card, true
-			m.approveBegin(false)
+			m.approveBegin()
 		}
 		put("study.draft.md", sampleStudy)
 		approve()

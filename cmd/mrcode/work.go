@@ -292,7 +292,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 		ToolSpec: provider.ToolSpec{
 			Name:        "propose_plan",
 			Description: "Send a plan for the owner's yes.\n- A new one, the first time: the whole plan.\n- After that, also when it was refused: changes, only the lines that differ. The rest stays.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"plan":{"type":"string","description":"A new plan, the first time it is sent: whole, in the plan format. After that, refused or not: changes"},` + asReadField + `,` + changesField + `,"why":{"type":"string","description":"For a changed plan: at most two plain lines for the owner, why, and what is different for them"},"straight":{"type":"string","description":"Only without an approved study and design: one plain line, which it is: a small change to something that exists, or the owner told you to go straight to the plan"},` + saidFields + `},"required":["unknown","can_undo","undo"]}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"plan":{"type":"string","description":"A new plan, the first time it is sent: whole, in the plan format. After that, refused or not: changes"},` + asReadField + `,` + changesField + `,"why":{"type":"string","description":"For a changed plan: at most two plain lines for the owner, why, and what is different for them"},"straight":{"type":"string","description":"Only for a full plan without an approved design: one plain line, which it is: a small change to something that exists, or the owner told you to go straight to the plan"},` + saidFields + `},"required":["unknown","can_undo","undo"]}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (out agent.ToolResult, _ error) {
 			if m.launch {
@@ -333,9 +333,8 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if err != nil {
 				return agent.ToolResult{}, err
 			}
-			reopened := m.beginText("reopened") != "" && m.beginText("study.md") == ""
-			if _, waiting := m.waitingBegin(); way != "" && (waiting || unstudied && (straightWhy == "" || reopened)) {
-				// The study comes first: the plan's own words wait for it.
+			if _, waiting := m.waitingBegin(); way != "" && (waiting || unstudied && straightWhy == "" || way == notChosen) {
+				// What comes before the plan: its own words wait for it.
 				return unsaved(way + ".")
 			}
 			before, _ := m.judgedChange()
@@ -356,7 +355,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if way != "" && strings.Contains(way, gap) {
 				gap = ""
 			}
-			if why := allFaults(append(faults, m.askedFault(ctx, body, openText), way, m.observedFault(body, plan, judged), dataWhy, usersFault(spec.ReadBlueprint(body), judged), gap)...); why != "" {
+			if why := allFaults(append(faults, m.askedFault(ctx, body, openText), way, fixFault(body, plan), m.observedFault(body, plan, judged), dataWhy, usersFault(spec.ReadBlueprint(body), judged), gap)...); why != "" {
 				return unsaved(why + "." + onlyThat("plan"))
 			}
 			if way, err = m.wayToPlan(ctx, straightWhy, plan, body, judged, true); err != nil {
@@ -371,7 +370,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				m.markAdvised("plan-changed")
 			}
 			left := ""
-			if !revising {
+			if !revising && !spec.ReadBlueprint(body).IsFix() {
 				left = unplacedWords(ctx, body)
 			}
 			if result, waits := m.advisorsFirst(ctx, "plan", body, "- What they say is advice: check it, and you decide.\n- propose_plan sends it again: as_read, or only what differs, as changes.\n- Advice you leave out goes under \"Not in this plan\", with why."+left); waits {

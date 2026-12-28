@@ -169,7 +169,7 @@ func dataChanges(was, now map[string]tools.Input) []string {
 // that is not there, or lets a task change it.
 func (m *model) dataFault(ctx context.Context, body string, plan spec.Spec, judged changeSize) (map[string]tools.Input, string, error) {
 	b := spec.ReadBlueprint(body)
-	if kind := observedKinds[m.projectKind()]; (judged.Study || judged.Consequential()) && !b.SaysData && (kind == "measure" || kind == "either") {
+	if kind := observedKinds[m.projectKind()]; (judged.Study || judged.Consequential()) && !b.SaysData && !b.IsFix() && (kind == "measure" || kind == "either") {
 		return nil, "the Design does not say which data this work reads and never changes. Give it a line of its own" + dataLine, nil
 	}
 	var all map[string]tools.Input

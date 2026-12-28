@@ -568,6 +568,7 @@ func TestAPlanHearsEveryFaultAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.sessionPath = filepath.Join(m.stateDir, "session-1.json")
+	chose(t, m, fullPlanKind)
 	plan := fullPlan(strings.NewReplacer("git hash-object a.txt", "cat .e* | grep -q .", "touches: b.txt", "touches: ../b.txt", "scope: the second note\n", "").Replace(twoTasks))
 	plan = strings.Replace(plan, "## Design\n- Plain files, nothing else changes.\n- **Approved data:** —\n", "## Design\n", 1)
 	got := callTool(t, m.proposePlanTool(func(int) { t.Error("saved") }), map[string]any{"plan": plan, "straight": "two small notes", "unknown": []string{}, "can_undo": true, "undo": "git"}).Content
