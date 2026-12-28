@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,8 @@ type breakTry struct {
 	// For is the requirement the try goes against.
 	For  string `json:",omitempty"`
 	Held bool
+	// Cut says a key was taken out of Command: it cannot be run again.
+	Cut bool `json:",omitempty"`
 	// Before is what an advisor's test that held says of the files as they
 	// were before the work: "failed", "passed", or "" when not compared.
 	Before string `json:",omitempty"`
@@ -153,6 +156,7 @@ func (m *model) tryCommand(ctx context.Context, plan spec.Spec, try breakTry, co
 		return agent.ToolResult{}, nil, err
 	}
 	try.Command, try.Workspace = m.project.Hide(command), m.project.Workspace(ctx)
+	try.Cut = try.Command != command
 	if try.Workspace == "" {
 		return refuse("The current files could not be identified. No try was run.")
 	}
@@ -222,6 +226,34 @@ func (m *model) tryCommand(ctx context.Context, plan spec.Spec, try breakTry, co
 	}
 	result.Content += "\n" + said
 	return result, nil, nil
+}
+
+// tryAgain runs Main's earlier tries on the files as they are now: a repair is
+// judged by what the work does, and no try is made anew for it.
+func (m *model) tryAgain(ctx context.Context, plan spec.Spec) string {
+	if m.project == nil || !m.mustTry {
+		return ""
+	}
+	now, tries := m.project.Workspace(ctx), m.readTries(plan.ID)
+	var out strings.Builder
+	for i, try := range tries {
+		same := func(t breakTry) bool { return t.What == try.What && t.For == try.For }
+		if try.Cut || try.Workspace == now || advisorID.MatchString(try.For) || slices.ContainsFunc(tries[i+1:], same) || slices.ContainsFunc(tries, func(t breakTry) bool { return same(t) && t.Workspace == now }) {
+			continue
+		}
+		result, _, err := m.tryCommand(ctx, plan, breakTry{What: try.What, For: try.For}, try.Command, nil)
+		if ctx.Err() != nil {
+			return ""
+		}
+		if err != nil || !slices.ContainsFunc(m.readTries(plan.ID), func(t breakTry) bool { return same(t) && t.Workspace == now }) {
+			continue // it no longer serves: Main makes another
+		}
+		fmt.Fprintf(&out, "\n- %s: %s\n  %s", cmp.Or(try.For, "the work"), try.What, strings.ReplaceAll(tail(strings.TrimSpace(result.Content), 1<<10), "\n", "\n  "))
+		if m.project.Workspace(ctx) != now {
+			break
+		}
+	}
+	return out.String()
 }
 
 func (t breakTry) verdict() string {

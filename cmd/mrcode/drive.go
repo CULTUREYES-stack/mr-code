@@ -1367,6 +1367,12 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 			return ""
 		}
 	}
+	if again := m.tryAgain(ctx, plan); again != "" {
+		note += "\n\nEarlier tries, run again on these files\n- They count: only what is new, or broke, needs a try." + again
+	}
+	if ctx.Err() != nil {
+		return ""
+	}
 	leftOut, live := "", ""
 	if len(m.judgeModels) > 0 {
 		leftOut = " the advisors' tests leave out"
@@ -1375,7 +1381,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		live = ", through the design's live test as a user"
 	}
 	return note + "\n\nTry to break it (try_to_break)" +
-		"\n- One try for each requirement" + leftOut + ", and for each way it can be wrong that no check covers: what must never happen, wrong or empty input, the second use." +
+		"\n- One try for each requirement not held yet" + leftOut + ", and for each way it can be wrong that no check covers: what must never happen, wrong or empty input, the second use." +
 		"\n- What must never appear or leave: a new example, through the real build, in everything that ships." +
 		"\n- The plan closes when tries were made on these files and every one held." +
 		"\n\nSee it as the owner will" +

@@ -55,7 +55,7 @@ func (m *model) studyShape() string {
 		"## What matters most\nThe wrong assumption that would cost most, first.\n" +
 		"## " + lookedInto + "\n- What you ran, opened or read for it: the `command`, `file` or address.\n" +
 		"## What was found\n" + found +
-		"## What follows\nWhat was found, in short. What you recommend and why; what the advisors recommend, where it differs; what would change it. Recommendations only, not a plan.\n" +
+		"## What follows\nWhat was found, in short. What you recommend and why, and what will show that it worked; what the advisors recommend, where it differs; what would change it. Recommendations only, not a plan.\n" +
 		"## " + stillOpen + "\nNone, or what they left for later."
 }
 

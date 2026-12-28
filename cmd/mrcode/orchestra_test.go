@@ -606,7 +606,7 @@ func TestTheStudysTalkGoesBothWays(t *testing.T) {
 		if !strings.Contains(q, "- A page that says the day.") {
 			t.Errorf("question %d lost the owner's words:\n%s", i+1, clipRunes(q, 300))
 		}
-		if second := i > 1; strings.Contains(q, "The browser speaks.") != second || strings.Contains(q, stillUnsettled) != second || strings.Contains(q, "What was not looked at") == second {
+		if second := i > 1; strings.Contains(q, "The browser speaks.") != second || strings.Contains(q, "It is in .mrcode/artifacts/") != second || strings.Contains(q, "## What it is made of") == second || strings.Contains(q, stillUnsettled) != second || strings.Contains(q, "What was not looked at") == second {
 			t.Errorf("question %d:\n%s", i+1, q)
 		}
 	}
@@ -654,7 +654,43 @@ func TestQuestionsDuringTheWorkClose(t *testing.T) {
 	if _, err := m.runOrchestra(context.Background(), &work, nil, "Go.", nil); err != nil {
 		t.Fatal(err)
 	}
-	if refused == 0 || asked.Load() != 4 || !strings.Contains(last, "- Go.") || !strings.Contains(last, "Look at the other file.") {
+	if refused == 0 || asked.Load() != 4 || !strings.Contains(last, "- Go.") || !strings.Contains(last, "Look at the other file.") || !strings.Contains(last, "The work is at task 1: ") || strings.Contains(last, "the plan's board now") {
 		t.Fatalf("refused %d, asked %d; the last question had:\n%s", refused, asked.Load(), last[max(0, strings.Index(last, "What the owner said")):])
+	}
+}
+
+// The owner's newest words go to the advisors, whatever note came after them.
+func TestTheLastWordsAreTheOwners(t *testing.T) {
+	history := []provider.Message{{Role: "user", Content: "First."}, {Role: "user", Content: "Then blue."}, {Role: "user", Note: true, Content: agent.NotePrefix + "a result"}}
+	for text, want := range map[string]string{agent.NotePrefix + "ended": "Then blue.", "Now red.": "Now red."} {
+		if got := lastWords(history, text); !strings.Contains(got, want) || strings.Contains(got, "First.") {
+			t.Errorf("%q: %q", text, got)
+		}
+	}
+}
+
+// Main hears the words of the work in the work, and not while he studies.
+func TestTheWordsOfTheWorkStayInTheWork(t *testing.T) {
+	for _, plan := range []string{"", workerBlueprint} {
+		m, _ := workerModel(t, plan)
+		m.project.ApproveCommand = approveAll
+		reg, err := agent.NewToolRegistry(append(m.project.Tools(), m.proposePlanTool(func(int) {}))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		heard := ""
+		work := agent.Agent{Model: "main", Tools: reg, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+			heard = requestText(r)
+			return &scriptStream{events: []provider.Event{{TextDelta: "NEEDS_OWNER: which?"}}}, nil
+		})}
+		if plan != "" {
+			m.drivePlan(&work, m.readSpec())
+		}
+		if _, err := m.runOrchestra(context.Background(), &work, nil, "Go.", nil); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(heard, "In the work\n") != (plan != "") {
+			t.Errorf("plan %t:\n%s", plan != "", heard)
+		}
 	}
 }

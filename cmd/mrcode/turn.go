@@ -585,7 +585,7 @@ const planFormat = "\n\nThe shape of a plan\n" +
 	"\nAbout the shape\n" +
 	"- Whole and in detail: it is the owner's main document. Paths are the project's own.\n" +
 	"- Tasks come from what was found and what is needed: every place that must change, nothing else.\n" +
-	"- Checks come from the same: the need is met, and what uses the place keeps what it gets. The project's own tests where they show it.\n" +
+	"- Checks prove the goal the study recommends, by what the work does, not by how it is written: the need is met, and what uses the place keeps what it gets. The project's own tests where they show it.\n" +
 	"- The requirements cover all the owner asked, and what each person meets: screens, words, states.\n" +
 	"- Requirements weigh three: what the owner means, what was found, what can be done. Where they disagree, ask the owner.\n" +
 	"- The owner's clear rules hold. Only the owner gives an exception.\n" +

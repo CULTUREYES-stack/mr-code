@@ -172,7 +172,8 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	asked := map[string]*bgLane{}
 	talks := map[string]int{} // rounds asked about one task since the owner spoke
 	delegating := false
-	work.Instructions += "\n\nThe team\n- You are Main. You lead, you see the whole, and you decide."
+	work.Instructions += "\n\nThe team\n- You are Main. You lead, you see the whole, and you decide." +
+		"\n- The same piece comes back again, refused or failed: stop, look at all of it together, then decide: correct all of it at once, take another way, or ask the owner."
 	switch {
 	case work.Tools.Lookup("propose_plan") == nil: // a talk that only reads
 	case m.coderModel != "":
@@ -186,9 +187,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		work.Instructions += "\n- Stuck, or a hard task ahead: consult_specialist."
 	}
 	work.Instructions += m.teamMethod()
-	if work.Tools.Lookup("propose_plan") != nil && !m.launch {
-		// The same in talk and in work, so the provider's cache holds.
-		work.Instructions += m.workWords()
+	if work.Drive && work.Tools.Lookup("propose_plan") != nil {
+		// Beside the instructions, so they stay the same and the cache holds.
+		work.Here += m.workWords()
 	}
 	work.Effort = m.effortOf("Main", work.Model, work.Drive)
 	if work.Drive {
@@ -306,12 +307,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			question := "What the owner said:\n" + ownerWords(history, said.Load().(string))
 			if work.Drive {
-				// Reading the board only: asking a specialist never runs checks.
-				board, err := m.evaluateSpec(ctx, m.readSpec())
-				if err != nil {
-					return agent.ToolResult{}, err
+				// They have the plan and read the files: only the point goes.
+				question = "What the owner said last:\n" + lastWords(history, said.Load().(string))
+				if work.Part != nil {
+					question += m.taskPoint(m.readSpec(), work.Part())
 				}
-				question += "\n\nBackground, the plan's board now:\n" + ownerJudges.Replace(board.Summary()+"\n"+board.brief())
 			}
 			question += "\n\n" + askedLine + args.Question
 			// The advisors work in a lane: Main stays free while they read, and
@@ -1226,12 +1226,16 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	work.Closed = m.closedTools(work)
 	if len(m.judgeModels) > 0 && m.reviewTools != nil {
 		ctx = context.WithValue(ctx, wholeReviewKey{}, func(ctx context.Context, what, body string) agent.Reading {
-			talk := m.roundsText(what)
-			question := wholeReview(what, body+talk, ownerWords(history, said.Load().(string)))
+			talk := m.roundsText(what, body)
+			question := wholeReview(what, body, ownerWords(history, said.Load().(string)))
 			if talk != "" {
+				// The same form each round; only the open point goes with it.
+				if path, err := m.spillArtifact(body); err == nil {
+					body = "It is in " + path + ". Open it where you need it."
+				}
+				question = wholeReview(what, body+talk, lastWords(history, said.Load().(string)))
 				question = question[:strings.LastIndex(question, askedLine)+len(askedLine)] + stillUnsettled
-			}
-			if before := m.approvedBefore(what); before != "" {
+			} else if before := m.approvedBefore(what); before != "" {
 				question += onlyChanged(what, before, body)
 			}
 			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), question, fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork || what == repairedWork, m.lacksOnFinished(what), emitRole)
@@ -1376,7 +1380,7 @@ func (m *model) adviseOnce(ctx context.Context, what, body string) string {
 		return ""
 	}
 	m.markAdvised(what)
-	if err := m.keepRounds(what, append(m.rounds(what), advisorRound{Said: reading.Said})); err != nil {
+	if err := m.keepRounds(what, append(m.rounds(what), advisorRound{Said: reading.Said, Read: body})); err != nil {
 		logEvent("advisors", "what they said could not be kept", err)
 	}
 	return reading.Said
@@ -1390,8 +1394,9 @@ const weighAdvice = "- What they say is advice: check it, and you decide." +
 // closes the talk.
 const roundsMost = 3
 
-// advisorRound is what the advisors said of a piece, and Main's answer.
-type advisorRound struct{ Said, Answer string }
+// advisorRound is what the advisors read of a piece and said of it, and Main's
+// answer.
+type advisorRound struct{ Read, Said, Answer string }
 
 func (m *model) rounds(what string) (all []advisorRound) {
 	_ = json.Unmarshal([]byte(m.beginText("rounds."+what)), &all)
@@ -1426,18 +1431,43 @@ const stillUnsettled = "What is still not settled?" +
 	"\n- Main's answer and what Main changed: do they hold?" +
 	"\n- What is settled stays settled, unless you have a new fact. Nothing left: say so in one line."
 
-// roundsText is the talk so far, for the advisors' next round.
-func (m *model) roundsText(what string) string {
+// roundsText is what the advisors' next round is about: what Main settled
+// before, what they said last, Main's answer to it, and what changed since.
+func (m *model) roundsText(what, now string) string {
 	all := m.rounds(what)
 	if len(all) == 0 || all[len(all)-1].Answer == "" {
 		return ""
 	}
+	last := all[len(all)-1]
 	var b strings.Builder
-	b.WriteString("\n\nThe talk so far")
-	for i, round := range all {
-		fmt.Fprintf(&b, "\n\nRound %d, the advisors:\n%s\n\nMain:\n%s", i+1, round.Said, orNone(round.Answer))
+	for i, round := range all[:len(all)-1] {
+		fmt.Fprintf(&b, "\n\nSettled in round %d, by Main:\n%s", i+1, round.Answer)
 	}
+	fmt.Fprintf(&b, "\n\nRound %d, the advisors:\n%s\n\nMain:\n%s\n\nChanged since you read it\n%s", len(all), last.Said, last.Answer, changedLines(last.Read, now))
 	return b.String()
+}
+
+// taskPoint says where the work is, and what its check showed when it failed.
+func (m *model) taskPoint(plan spec.Spec, id string) string {
+	task, ok := plan.Task(id)
+	if !ok {
+		return ""
+	}
+	at := "\n\nThe work is at task " + task.ID + ": " + task.Name
+	if _, why := m.lastFailure(plan.ID, task); why != "" {
+		at += "\nIts check did not pass: " + tail(why, 2<<10)
+	}
+	return at
+}
+
+// lastWords are the owner's newest words alone.
+func lastWords(history []provider.Message, text string) string {
+	for i := len(history) - 1; i >= 0 && (strings.HasPrefix(text, agent.NotePrefix) || strings.TrimSpace(text) == ""); i-- {
+		if history[i].Role == "user" && !history[i].Note {
+			text = history[i].Content
+		}
+	}
+	return ownerWords(nil, text)
 }
 
 // roundsLeft tells Main whether the talk can go on.
@@ -1641,13 +1671,17 @@ func (m *model) approvedBefore(what string) string {
 
 // onlyChanged keeps the reading of a corrected piece to what is new in it.
 func onlyChanged(what, before, now string) string {
+	return "\n- The owner approved this " + what + " before. Judge only what changed, and what it touches.\n" + changedLines(before, now)
+}
+
+func changedLines(before, now string) string {
 	lines := func(text, other string) string {
 		had := strings.Split(other, "\n")
 		return strings.Join(slices.DeleteFunc(strings.Split(text, "\n"), func(line string) bool {
 			return strings.TrimSpace(line) == "" || slices.Contains(had, line)
 		}), "\n")
 	}
-	return "\n- The owner approved this " + what + " before. Judge only what changed, and what it touches.\nTaken out:\n" + cmp.Or(lines(before, now), "nothing") + "\nPut in:\n" + cmp.Or(lines(now, before), "nothing")
+	return "Taken out:\n" + cmp.Or(lines(before, now), "nothing") + "\nPut in:\n" + cmp.Or(lines(now, before), "nothing")
 }
 
 // ownerWords are the owner's own messages so far. The newest is whole; an older

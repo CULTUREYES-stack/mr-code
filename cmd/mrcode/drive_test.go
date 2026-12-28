@@ -1231,7 +1231,7 @@ func TestMainClosesTheAdvisorsTalk(t *testing.T) {
 	asked, talk := 0, ""
 	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(_ context.Context, what, _ string) agent.Reading {
 		asked++
-		talk = m.roundsText(what)
+		talk = m.roundsText(what, "x")
 		return agent.Reading{Said: fmt.Sprintf("question %d", asked), Read: 1}
 	})
 	send := func(answer string) (agent.ToolResult, bool) {

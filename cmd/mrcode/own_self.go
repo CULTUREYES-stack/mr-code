@@ -252,7 +252,3 @@ var forTheTeam = strings.NewReplacer(
 	toOwner, "A conflict with it goes to Main.",
 	rulesInPlan, "",
 )
-
-// ownerJudges turns the board's words to the owner into words about them, for
-// a model that reads them.
-var ownerJudges = strings.NewReplacer("you judge", "the owner judges", " (/close when satisfied)", "")

@@ -231,6 +231,7 @@ var planKinds = []struct{ kind, label string }{
 const fixPlanShape = "\n\nChosen: a fix. Its plan, sent with propose_plan, has this shape" +
 	"\n# Short name of the fix" +
 	"\n## Findings" +
+	"\n- Goal: what must be true when it is fixed, and what will show it." +
 	"\n- What is wrong, and the `command` or `file` that showed it. The cause, not only the sign." +
 	"\n## Located" +
 	"\n- `path/file:lines` what is at fault there. Also each file made for it, such as its test, and what those who use the place keep getting." +
@@ -243,7 +244,7 @@ const fixPlanShape = "\n\nChosen: a fix. Its plan, sent with propose_plan, has t
 	"\n      needs: —" +
 	"\n      touches: only files named under Located" +
 	"\n      scope: which lines change, and to what. Only the lines at fault; the rest stays." +
-	"\n      check: one command: the fault is gone, and the project's own tests still pass" +
+	"\n      check: one command: the goal is met, and the project's own tests still pass" +
 	"\n- When a person meets it, the last task walks only the part it changed."
 
 // choosePlanTool puts the kind of plan to the owner, with what Mr. Code

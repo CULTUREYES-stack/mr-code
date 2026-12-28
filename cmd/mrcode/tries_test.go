@@ -503,3 +503,29 @@ func callsFor(name string, args any) []provider.Event {
 	data, _ := json.Marshal(args)
 	return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: name, Name: name, Arguments: data}}}}
 }
+
+// After a repair Mr. Code runs the earlier tries himself: what still works
+// counts, and what the repair broke is shown to Main.
+func TestARepairIsJudgedByWhatTheWorkDoes(t *testing.T) {
+	m, root, _ := noteDone(t)
+	m.mustTry = true
+	plan := m.readSpec()
+	for what, command := range map[string]string{"It says corrected.": "git grep --no-index -q corrected a.txt", "It has a line.": "git grep --no-index -q . a.txt"} {
+		if got, _, err := m.tryCommand(t.Context(), plan, breakTry{What: what}, command, nil); err != nil || !strings.Contains(got.Content, "It held") {
+			t.Fatalf("%+v %v", got, err)
+		}
+	}
+	if again := m.tryAgain(t.Context(), plan); again != "" {
+		t.Fatalf("run again on the same files: %s", again)
+	}
+	for text, broke := range map[string]bool{"corrected, in other words\n": false, "wrong\n": true} {
+		putFile(t, root, "a.txt", text)
+		again := m.tryAgain(t.Context(), plan)
+		if strings.Count(again, "\n- ") != 2 || strings.Contains(again, "It broke.") != broke {
+			t.Errorf("%q: %s", text, again)
+		}
+		if gap, _ := m.reviewEvidence(plan, m.project.Workspace(t.Context())); (gap != "") != broke {
+			t.Errorf("%q leaves %q", text, gap)
+		}
+	}
+}
