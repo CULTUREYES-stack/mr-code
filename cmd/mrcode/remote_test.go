@@ -554,7 +554,7 @@ func TestRemoteApprovalAskSpecialTools(t *testing.T) {
 		{
 			name:      "straight",
 			msg:       approvalMsg{prompt: "straight", answer: make(chan bool, 1), tool: normalizeTool(straightAction)},
-			title:     "No study, no design",
+			title:     "No map and design",
 			question:  "Go straight to the plan?",
 			options:   [][2]string{{"Yes, straight to the plan", "allow"}, {"No, design it with me first", "decline"}},
 			highlight: "allow",

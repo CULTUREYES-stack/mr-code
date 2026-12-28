@@ -287,6 +287,8 @@ func TestHeadlessPendingDraft(t *testing.T) {
 				return callsTool("s", starts, frame{"instructions": "do it"})
 			case strings.Contains(body, "Plan saved with"):
 				return saysText("I drafted it.")
+			case strings.Contains(body, "no project kind is recorded yet") && !strings.Contains(body, "Project kind recorded"):
+				return callsTool("k", "set_project_kind", frame{"kind": "data", "owner_said": "Make a file"})
 			case !strings.Contains(body, "Chosen: Full plan"):
 				return callsTool("w", "choose_plan", frame{"kind": "full", "found": "One file.", "why": "The whole way."})
 			}

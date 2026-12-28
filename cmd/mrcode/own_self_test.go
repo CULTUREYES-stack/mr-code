@@ -215,6 +215,7 @@ func TestTheWorkLeadsToWhatHeHas(t *testing.T) {
 		t.Fatal(err)
 	}
 	putFile(t, m.stateDir, "start/study.md", sampleStudy)
+	chose(t, m, fullPlanKind)
 	for kind, want := range map[string]bool{"app": true, "service": false} {
 		if err := m.setProjectKind(kind, "main", "x"); err != nil {
 			t.Fatal(err)

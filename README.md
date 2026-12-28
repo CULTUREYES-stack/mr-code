@@ -78,18 +78,19 @@ https://github.com/user-attachments/assets/f0cb9d50-f2db-4de6-9d32-4f6a18ed498a
 | **Approve once.** Nothing is built until you say yes, and every task already carries the check that will prove it. | **One model is enough.** Add a Coder, advisors or a reviewer, and each can come from a different provider. |
 
 <details>
-<summary><strong>How it works: study, design, plan, lock, build, prove</strong></summary>
+<summary><strong>How it works: study, choose, design, plan, lock, build, prove</strong></summary>
 
 | Step | What happens |
 |---|---|
-| **Study** | You talk first, in the chat: Mr. Code says back what he understood, looks into it and asks. The study then sums up what you settled. He reads the folder and finds out what this kind of project and this change need: who uses it, how it is today, what already exists. He can try things in a copy. You approve the study. |
+| **Study** | You talk first, in the chat: Mr. Code says back what he understood, looks into it and asks. The study then sums up what you settled. He reads the folder and finds out what this kind of project and this change need: who uses it, how it is today, what already exists. He can try things in a copy. You approve the study; it ends with what he recommends. |
+| **Choose** | Apart from the study, he proposes the plan it needs and you decide: a full plan (the steps below), a fix (what was found, where it is, only those lines), or open, going on together with no plan. |
 | **Map and design** | Shaped by what is made: every screen, its words and the look, or what goes in, what comes out and what happens when something fails. Always what must stay true, and the **live test as a user**. You approve the design. |
 | **Plan** | Requirements with numbered conditions (WHEN … THEN), each with the fact behind it and the task that proves it, the design, what is not in the plan, and tasks with files, scope and a check. Your advisors read it first. |
 | **Lock** | You approve the plan in its card. It is saved and locked in the project's `MRCODE.md`, with a log of each step, and sent to every model on every turn, always whole. |
 | **Build and prove** | The Coder makes the edits; Mr. Code runs each task's check itself. A failing check opens the task again; a passing one proves it, and finished tasks connected to it are tested again. |
 | **Final proof** | Every task's check runs together on the same files. Only then is the plan proven and closed, with the closing report and the one next step. |
 
-Ask a small thing and it is done right away, with no plan. A larger fix gets a short plan. Anything that changes what you get waits for your yes. Your advisors' notes come back as tasks to mend, never as a note.
+Ask a small thing and it is done right away, with no plan. Anything else is studied, and then you choose its plan: full, a fix, or open. Anything that changes what you get waits for your yes. Your advisors' notes come back as tasks to mend, never as a note.
 
 </details>
 

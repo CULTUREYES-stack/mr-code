@@ -454,6 +454,9 @@ func (m *model) wrongDesign() string {
 
 // planShape is the plan's format, with the lines the approved design adds.
 func (m *model) planShape() string {
+	if m.beginText(chosenFile) == fixPlanKind {
+		return fixPlanShape
+	}
 	names, _ := designLines(m.heldDesign())
 	names = slices.DeleteFunc(names, func(name string) bool { return name[0] != 'K' && name[0] != 'F' })
 	if len(names) == 0 {

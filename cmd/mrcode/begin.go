@@ -161,7 +161,7 @@ func (m *model) beginRule() string {
 		}
 		switch m.beginText(chosenFile) {
 		case fixPlanKind:
-			return fixPlanShape
+			return "\n- Chosen: a fix. propose_plan, in the shape of a fix."
 		case openPlanKind:
 			return "\n- Chosen: open. Go on together here, as long as it takes. If it grows into a plan: choose_plan again."
 		}
@@ -276,6 +276,10 @@ func (m *model) choosePlanTool() agent.Tool {
 				return refuse("the owner has not answered what you already sent them. End your reply and let them read it in its card.")
 			}
 			kind := args.Kind
+			// What a full plan must show follows from what the project is.
+			if kind == fullPlanKind && m.projectKind() == "" {
+				return refuse("no project kind is recorded yet: read the facts and record it with set_project_kind.")
+			}
 			switch {
 			case strings.TrimSpace(args.OwnerSaid) != "":
 				if !ownerWrote(ctx, args.OwnerSaid) {
@@ -311,7 +315,11 @@ func (m *model) choosePlanTool() agent.Tool {
 			if err := writeState(m.beginPath(chosenFile), []byte(kind), false); err != nil {
 				return refuse(err.Error())
 			}
-			return agent.ToolResult{Content: "Chosen: " + planLabel(kind) + "." + m.beginRule()}, nil
+			next := m.beginRule()
+			if kind == fixPlanKind {
+				next = fixPlanShape
+			}
+			return agent.ToolResult{Content: "Chosen: " + planLabel(kind) + "." + next}, nil
 		},
 	}
 }

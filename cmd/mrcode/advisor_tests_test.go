@@ -286,6 +286,7 @@ func TestTheirAnswerComesBeforeTheDesignIsRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	chose(t, m, fullPlanKind)
 	var asked []string
 	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(_ context.Context, what, body string) agent.Reading {
 		if what == ownView && strings.Contains(body, "## Design") {

@@ -168,6 +168,7 @@ func TestADesignIsShapedByWhatIsMade(t *testing.T) {
 		if err := writeState(m.beginPath("study.md"), []byte(sampleStudy), false); err != nil {
 			t.Fatal(err)
 		}
+		chose(t, m, fullPlanKind)
 		rule := m.beginRule()
 		if start := strings.Index(rule, "How new work starts"); start >= 0 {
 			rule, _, _ = strings.Cut(rule[start:], "When none of this is needed")

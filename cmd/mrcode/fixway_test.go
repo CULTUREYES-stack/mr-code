@@ -11,7 +11,10 @@ import (
 func TestBeginRuleCarriesTheFixWay(t *testing.T) {
 	m, _ := workerModel(t, "")
 	chose(t, m, fixPlanKind)
-	rule := m.beginRule()
+	rule := m.planShape()
+	if strings.Contains(rule, "## Requirements") {
+		t.Fatal("a fix is shown the shape of a full plan too")
+	}
 	for _, want := range []string{"## Findings", "The cause, not only the sign", "touches: only files named under Located", "walks only the part it changed"} {
 		if !strings.Contains(rule, want) {
 			t.Fatalf("begin rule lacks %q:\n%s", want, rule)

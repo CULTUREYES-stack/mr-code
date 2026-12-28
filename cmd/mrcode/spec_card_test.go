@@ -337,7 +337,7 @@ func TestBothCardsTellTheOwnerOnlyWhatIsTheirs(t *testing.T) {
 		m.specCard, m.draftReady, m.specReview, m.height = &card, true, true, 0
 		_, ask := m.remoteScreen()
 		for where, shown := range map[string]string{"terminal": ansi.Strip(strings.Join(m.specCardView(card, 160), "\n")), "phone": ask.Text} {
-			for _, want := range []string{"ada: no credit", "The colour changes.", "Cannot be undone: it drops the old rows", "Not known yet: who reads it", "Approved data: 2 files", "It has no study", "\"Old\" (1/3 built)"} {
+			for _, want := range []string{"ada: no credit", "The colour changes.", "Cannot be undone: it drops the old rows", "Not known yet: who reads it", "Approved data: 2 files", "It has no map and design", "\"Old\" (1/3 built)"} {
 				if strings.Count(shown, want) != 1 {
 					t.Errorf("%s, %q card: %q is there %d times:\n%s", where, kind, want, strings.Count(shown, want), shown)
 				}
