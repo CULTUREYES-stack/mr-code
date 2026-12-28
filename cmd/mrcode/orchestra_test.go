@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -570,6 +571,15 @@ func TestTheStudysTalkGoesBothWays(t *testing.T) {
 		steer := make(chan string, 16)
 		m.steer = steer
 		work := agent.Agent{Model: "main", Tools: reg, Steer: steer, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+			if r.Model == "main" && len(steps) > 0 {
+				if _, words := steps[0].(string); words {
+					// The advisors' answer may come at any moment: let it land before the words end the turn,
+					// so the next step always follows it.
+					for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && !(m.lanes.unread.Load() > 0 && len(m.lanesActive()) == 0); {
+						time.Sleep(time.Millisecond)
+					}
+				}
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if r.Model != "main" {
