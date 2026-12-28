@@ -244,6 +244,7 @@ func TestAnEditorNeverApprovesAPlan(t *testing.T) {
 	plan := fullPlan("- [ ] **1** Write a.txt\n  needs: —\n  touches: a.txt\n  scope: one file\n  check: git --version\n")
 	model, next, heard := scriptedModel(t)
 	e := newTestEditor(t, model)
+	studied(t, root)
 	id := e.ready(root)
 	next(callsTool("k", "set_project_kind", frame{"kind": "data", "why": "one text file"}), callsTool("w", "choose_plan", frame{"kind": "full", "found": "One file.", "why": "The whole way.", "owner_said": "plan a file"}), callsTool("p", "propose_plan", frame{"plan": plan, "straight": "a one-file plan the owner asked for", "unknown": []string{}, "can_undo": true, "undo": "delete the file"}), saysText("The plan is ready."))
 	said := e.says(id, "plan a file", "end_turn")

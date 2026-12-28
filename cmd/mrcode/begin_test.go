@@ -556,6 +556,28 @@ func TestAFixIsFoundLocatedAndOnlyThatChanged(t *testing.T) {
 	}
 }
 
+// A study under way is closed by the owner, with the advisors' words in it,
+// before any plan is chosen.
+func TestTheStudyHoldsWhatTheAdvisorsSaid(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
+	judged(t, m)
+	choose, study := beginTool(t, m, "choose_plan"), beginTool(t, m, "propose_study")
+	m.markAdvised("study") // they read it, and it was not sent again yet
+	if got, bad := choose(map[string]string{"kind": "fix", "found": "x", "why": "y"}); !bad || !strings.Contains(got, "not closed") {
+		t.Fatal(got)
+	}
+	if got, bad := study(map[string]string{"text": sampleStudy}); !bad || !strings.Contains(got, advisorsSaid) {
+		t.Fatal(got)
+	}
+	if got, bad := study(map[string]string{"text": strings.Replace(sampleStudy, "## What follows", "- **"+advisorsSaid+":** the order was asked, and checked with `ls`.\n## What follows", 1)}); bad {
+		t.Fatal(got)
+	}
+	if card, waits := m.waitingBegin(); !waits || !strings.Contains(string(card.blueprint), "the order was asked") {
+		t.Fatal("their words are not on the owner's card")
+	}
+}
+
 // With nobody there, new work is never chosen past its study.
 func TestNobodyThereMeansTheStudyWaits(t *testing.T) {
 	m, _ := workerModel(t, "")
@@ -567,6 +589,12 @@ func TestNobodyThereMeansTheStudyWaits(t *testing.T) {
 		t.Fatal(got)
 	}
 	m.permissionMode = "trusted"
+	if got, bad := choose(args); !bad {
+		t.Fatalf("trusted goes past the study: %s", got)
+	}
+	if err := writeState(m.beginPath("study.md"), []byte(sampleStudy), false); err != nil {
+		t.Fatal(err)
+	}
 	if got, bad := choose(args); bad || m.beginStage() != "design" {
 		t.Fatalf("%s %q", got, m.beginStage())
 	}

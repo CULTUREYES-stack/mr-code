@@ -295,6 +295,7 @@ func TestHeadlessPendingDraft(t *testing.T) {
 			return callsTool("p", "propose_plan", frame{"plan": asked, "straight": "a one-file change"})
 		})
 		root := t.TempDir()
+		studied(t, root)
 		if out := runProgram(t, root, model, nil, "run", "--trusted", "make a file"); out.code != 4 {
 			t.Fatalf("drafting: %+v", out)
 		}
@@ -532,8 +533,8 @@ func TestHeadlessHookParity(t *testing.T) {
 }
 
 // Nobody can be asked in a run without a screen: new or large work goes out as
-// a study that waits for the owner, a small edit as its plan, and only a run
-// the owner trusts goes straight to a plan for the rest.
+// a study that waits for the owner, a small edit as its plan, in a
+// trusted run too.
 func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 	plan := func(file string) string {
 		return fullPlan("- [ ] **1** Edit it\n  serves: R1\n  needs: —\n  touches: " + file + "\n  scope: one file\n  check: git hash-object a.txt\n")
@@ -543,7 +544,7 @@ func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 		trusted           bool
 	}{
 		{"new work", "b.txt", "study", false},
-		{"new work in a trusted run", "b.txt", "plan", true},
+		{"new work in a trusted run", "b.txt", "study", true},
 		{"a small edit", "a.txt", "plan", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -555,14 +556,12 @@ func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 				switch {
 				case strings.Contains(body, "Study saved") || strings.Contains(body, "Plan saved with"):
 					return saysText("It waits for you.")
-				case refused: // it was judged
-					return callsTool("s", "propose_study", frame{"text": sampleStudy})
-				case strings.Contains(body, "may go without a study"):
+				case strings.Contains(body, "its study is not closed"):
 					refused = true
-					return callsTool("j", "judge_change", frame{"files": []string{tc.file}, "unknown": "none", "can_undo": true, "undo": "take it back"})
+					return callsTool("s", "propose_study", frame{"text": sampleStudy})
 				case !strings.Contains(body, "Project kind recorded"):
 					return callsTool("k", "set_project_kind", frame{"kind": "data", "why": "one text file"})
-				case tc.waits == "plan" && !tc.trusted && !strings.Contains(body, "take it back"):
+				case !strings.Contains(body, "take it back"):
 					return callsTool("j", "judge_change", frame{"files": []string{tc.file}, "unknown": "none", "can_undo": true, "undo": "take it back"})
 				case !strings.Contains(body, "Chosen: Full plan"):
 					return callsTool("w", "choose_plan", frame{"kind": "full", "found": "One file.", "why": "The whole way."})

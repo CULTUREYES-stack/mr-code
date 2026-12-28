@@ -235,6 +235,10 @@ func checkJourney(exe, parent string) (results []verifyResult) {
 	if err != nil {
 		return broke(err)
 	}
+	// The owner's own word to go without a study.
+	if err := writeState(filepath.Join(dir, "start", "skipped"), []byte("a check of Mr. Code itself"), false); err != nil {
+		return broke(err)
+	}
 	if !run(4, "the plan waits for approval", func(string) bool {
 		drafts, _ := filepath.Glob(filepath.Join(dir, "*.draft.md"))
 		_, err := os.Stat(file)

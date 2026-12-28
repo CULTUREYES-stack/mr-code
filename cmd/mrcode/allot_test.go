@@ -395,6 +395,7 @@ func TestAnUnwatchedRunFollowsTheApprovedChange(t *testing.T) {
 			pass.ServeHTTP(w, r)
 		}))
 		defer server.Close()
+		studied(t, root)
 		out := runProgram(t, root, server.URL+target.Path, nil, "run", "--trusted", "change it")
 		drafts, _ := filepath.Glob(filepath.Join(m.stateDir, "session-*.draft.md"))
 		if out.code != 4 || len(drafts) != 1 {

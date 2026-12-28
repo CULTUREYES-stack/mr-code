@@ -28,6 +28,22 @@ func draftFor(t *testing.T, m *model, body string) {
 	}
 }
 
+// studied is a study the owner closed before the run.
+func studied(t *testing.T, root string) {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := sessionDir(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeState(filepath.Join(dir, "start", "study.md"), []byte(sampleStudy), false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // chose records which plan the owner chose after the study.
 func chose(t *testing.T, m *model, kind string) {
 	t.Helper()

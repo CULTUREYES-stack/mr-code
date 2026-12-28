@@ -229,12 +229,16 @@ var planKinds = []struct{ kind, label string }{
 
 // fixPlanShape is the plan of a fix: the same card, lock, checks and proof as
 // any plan, only simpler.
-const fixPlanShape = "\n\nChosen: a fix. Its plan, sent with propose_plan, has this shape and no other part" +
+const fixPlanShape = "\n\nChosen: a fix. Its plan, sent with propose_plan, has this shape" +
 	"\n# Short name of the fix" +
 	"\n## Findings" +
 	"\n- What is wrong, and the `command` or `file` that showed it. The cause, not only the sign." +
 	"\n## Located" +
 	"\n- `path/file:lines` what is at fault there. Also each file made for it, such as its test, and what those who use the place keep getting." +
+	"\n## Design" +
+	"\nOnly when people are handed something:" +
+	"\n- Ships: the folder, made by `the command that only builds it`, used by `what who gets it runs`" +
+	"\n- Never ships: the private files, folders or patterns, separated by commas, or —" +
 	"\n## Tasks" +
 	"\n- [ ] **1** short name" +
 	"\n      needs: —" +
@@ -275,6 +279,9 @@ func (m *model) choosePlanTool() agent.Tool {
 			if _, waiting := m.waitingDraft(); waiting {
 				return refuse("the owner has not answered what you already sent them. End your reply and let them read it in its card.")
 			}
+			if open := m.studyOpen(); open != "" {
+				return refuse(open)
+			}
 			kind := args.Kind
 			// What a full plan must show follows from what the project is.
 			if kind == fullPlanKind && m.projectKind() == "" {
@@ -288,11 +295,6 @@ func (m *model) choosePlanTool() agent.Tool {
 			case m.project == nil || m.project.AskOwner == nil:
 				if kind == openPlanKind {
 					return refuse("nobody is here to go on with. Choose full or fix; its card waits for the owner.")
-				}
-				// Only the owner's standing yes lets new work go on without
-				// their yes to its study.
-				if judged, found := m.judgedChange(); m.beginText("study.md") == "" && (!found || judged.Study) && m.decide(straightAction, "") != "allow" {
-					return refuse("nobody is here to say it may go without a study. judge_change says how big it is; what is not small is studied first, and propose_study waits for the owner.")
 				}
 			default:
 				options := []string{planLabel(kind)}
@@ -322,6 +324,25 @@ func (m *model) choosePlanTool() agent.Tool {
 			return agent.ToolResult{Content: "Chosen: " + planLabel(kind) + "." + next}, nil
 		},
 	}
+}
+
+// studyOpen is why no plan can be chosen yet. A study under way, and one the
+// change needs, is closed by the owner first; only they skip it.
+func (m *model) studyOpen() string {
+	if m.beginText("study.md") != "" || m.beginText("skipped") != "" {
+		return ""
+	}
+	if m.advised("study") || slices.ContainsFunc(m.lanesActive(), func(l *bgLane) bool { return l.label == "Advisors on the study" }) {
+		return "the study is not closed. What the advisors say goes into it first; then propose_study, and the owner closes it."
+	}
+	judged, found := m.judgedChange()
+	if !found {
+		return "nobody has judged this change yet: judge_change first."
+	}
+	if allowed, _ := m.checkRule(straightAction, ""); judged.Study && allowed != "allow" {
+		return "this change is " + judged.Size + ", and its study is not closed: propose_study, and the owner closes it. Only the owner skips it, with /plan skip."
+	}
+	return ""
 }
 
 func planLabel(kind string) string {
@@ -448,8 +469,15 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 				if heard != nil {
 					ask = "\n- What only the owner can settle, ask in the chat and end your reply there; send it after they answer."
 				}
-				if result, waits := m.advisorsFirst(ctx, kind, text, "- What they say is advice: check it, and you decide.\n- propose_"+kind+" sends it again: as_read, or only what differs, as changes."+ask+apart); waits {
+				again := "as_read, or only what differs, as changes."
+				if kind == "study" {
+					again = "with changes. Under What was found, **" + advisorsSaid + ":** each point: taken, checked, or left and why. What they ask, find out yourself."
+				}
+				if result, waits := m.advisorsFirst(ctx, kind, text, "- What they say is advice: check it, and you decide.\n- propose_"+kind+" sends it again: "+again+ask+apart); waits {
 					return result, nil
+				}
+				if kind == "study" && m.advised(kind) && strings.TrimSpace(studyParts(text, append([]string{advisorsSaid}, part.sections...))[advisorsSaid]) == "" {
+					return refuse("what the advisors said is not in it. Under What was found, **" + advisorsSaid + ":** each point: taken, checked, or left and why. What they ask, find out yourself.\nCorrect only that: propose_study with changes.")
 				}
 				if err := writeState(m.beginPath(kind+".draft.md"), []byte(text), false); err != nil {
 					return refuse(err.Error())
@@ -773,6 +801,7 @@ func (m *model) cancelStart() (string, string) {
 				return "Plan", err.Error()
 			}
 		}
+		m.forgetAdvised("study")
 	}
 	m.messages = append(m.messages, provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "The owner cancelled " + strings.Join(gone, ", ") + ". Do not go back to it or build on it; start from what the owner says next."})
 	said := "Thrown away: " + strings.Join(gone, ", ") + ". Say what you want next."

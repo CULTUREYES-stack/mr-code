@@ -59,6 +59,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - After a repair, the advisors read only what it changed. Their earlier tests run again as they are.
 - An advisor's answer that cannot be read is asked for again. It no longer keeps a wrong test standing.
 - A correction sent twice is made once.
+- No plan is chosen before you close the study, in Trusted too. What the advisors said is in it, with what was done about each point. Only you skip it, with `/plan skip`.
 - A plan weighs what you mean, what was found and what can really be done. Its tasks and tests come from that. Only you give an exception to a clear rule of yours.
 - A study says what the place is for: the project's own notes, comments, lists and settings, and what it is joined to.
 - A study names the command that showed how it is today. Mr. Code keeps one record of what really ran, in a copy or not, and checks the name against it.

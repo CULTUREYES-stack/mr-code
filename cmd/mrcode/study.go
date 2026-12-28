@@ -41,6 +41,9 @@ const studyShape = "# Short name\n" +
 	"## What follows\nWhat you recommend, and what would change it. Recommendations only, not a plan.\n" +
 	"## " + stillOpen + "\nNone, or what they left for later."
 
+// advisorsSaid names where the study holds the advisors' words.
+const advisorsSaid = "What the advisors said"
+
 // studyNeed is one thing a study must find out. A sourced one names the
 // command, file or address it came from.
 type studyNeed struct {
