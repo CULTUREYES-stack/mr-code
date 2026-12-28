@@ -190,7 +190,7 @@ func TestAWrongStudyIsOpenedFromTheWork(t *testing.T) {
 	if !strings.HasPrefix(card.waits(), "The study") || m.beginText("design.kept.md") == "" {
 		t.Fatal("the design the plan was made for was not kept")
 	}
-	if said, built := tryWrite(t, m, root); built || !strings.Contains(said, "approved the corrected study. Send the corrected design") {
+	if said, built := tryWrite(t, m, root); built || !strings.Contains(said, "approved the corrected study. Correct only the design's wrong lines: propose_design with changes") {
 		t.Fatalf("built %t: %s", built, said)
 	}
 }

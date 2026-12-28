@@ -257,7 +257,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 						return agent.ToolResult{}, err
 					}
 					if len(lacks) > 0 {
-						return refuse(strings.Join(lacks, ".\n- And "))
+						return refuse(strings.Join(lacks, ".\n- And ") + onlyThat(kind))
 					}
 				}
 				if kind == "design" && m.beginText("study.md") == "" && m.beginText("skipped") == "" {
@@ -277,7 +277,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 						}
 					}
 					if len(lacks) > 0 {
-						return refuse(strings.Join(lacks, ".\n- And "))
+						return refuse(strings.Join(lacks, ".\n- And ") + onlyThat(kind))
 					}
 				}
 				ask, apart := "", ""

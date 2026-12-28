@@ -641,6 +641,9 @@ func TestAPlanIsCorrectedByItsLines(t *testing.T) {
 	if m.lastPiece("plan", "") != whole {
 		t.Fatal("a refused change was kept in part")
 	}
+	if got, err := m.pieceSent("plan", "", true, nil); err != nil || got != whole {
+		t.Fatalf("the last one, unchanged: %q %v", got, err)
+	}
 	m.sessionPath = "another chat"
 	if m.lastPiece("plan", "") != "" {
 		t.Fatal("another chat's plan was changed")

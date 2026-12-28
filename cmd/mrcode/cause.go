@@ -38,9 +38,9 @@ type faultCause struct {
 var faultPlaces = map[string]struct{ named, next string }{
 	"code":   {"the code", ""},
 	"check":  {"the check", "Correct only that check: propose_plan with changes."},
-	"plan":   {"the plan", "Correct only its wrong lines: propose_plan with changes."},
-	"design": {"the design", "Correct only its wrong lines: propose_design with changes; the plan follows the owner's yes."},
-	"study":  {"the study", "Correct only its wrong lines: propose_study with changes; the design and the plan follow the owner's yes."},
+	"plan":   {"the plan", "Correct only the plan's wrong lines: propose_plan with changes."},
+	"design": {"the design", "Correct only the design's wrong lines: propose_design with changes; the plan follows the owner's yes."},
+	"study":  {"the study", "Correct only the study's wrong lines: propose_study with changes; the design and the plan follow the owner's yes."},
 	"owner":  {"a decision for the owner", "Begin your reply with NEEDS_OWNER: and that one question."},
 }
 

@@ -119,9 +119,9 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 	}
 }
 
-// asReadField sends again what the advisors read, with not a word changed, so
+// asReadField sends the last one again, with not a word changed, so
 // a long piece is not written twice.
-const asReadField = `"as_read":{"type":"boolean","description":"In place of the text: what the advisors just read, unchanged"}`
+const asReadField = `"as_read":{"type":"boolean","description":"In place of the text: the one last sent, unchanged"}`
 
 // changesField corrects a piece in place, so one wrong line is one line sent.
 const changesField = `"changes":{"type":"array","description":"In place of the text: only what differs from the one last sent or approved","items":{"type":"object","properties":{"old":{"type":"string","description":"The words that stand there now, exactly, enough of them to be found once"},"new":{"type":"string","description":"What stands there instead"}},"required":["old","new"]}}`
@@ -181,7 +181,7 @@ func (m *model) pieceSent(kind, whole string, asRead bool, changes wordChanges) 
 			whole = strings.Replace(whole, change.Old, change.New, 1)
 		}
 	} else if strings.TrimSpace(whole) == "" && asRead {
-		whole = m.beginText("read." + kind)
+		whole = cmp.Or(m.sentHere(kind, open.ID), m.beginText("read."+kind))
 	}
 	if strings.TrimSpace(whole) != "" {
 		m.keepSent(kind, sentPiece{m.sessionPath, open.ID, whole})
@@ -189,14 +189,26 @@ func (m *model) pieceSent(kind, whole string, asRead bool, changes wordChanges) 
 	return whole, nil
 }
 
+// onlyThat ends a refusal for the words themselves: the rest is kept as sent.
+func onlyThat(kind string) string {
+	return "\nCorrect only that: propose_" + kind + " with changes, or as_read when its words stay."
+}
+
+// sentHere is what was sent last in this chat, for the same open plan.
+func (m *model) sentHere(kind, open string) string {
+	sentMu.Lock()
+	defer sentMu.Unlock()
+	if sent := m.sentPieces[kind]; sent.chat == m.sessionPath && sent.plan == open {
+		return sent.text
+	}
+	return ""
+}
+
 // lastPiece is what a change is made in: what was sent last, or what waits for
 // the owner, or what they approved.
 func (m *model) lastPiece(kind, open string) string {
-	sentMu.Lock()
-	sent := m.sentPieces[kind]
-	sentMu.Unlock()
-	if sent.text != "" && sent.chat == m.sessionPath && sent.plan == open {
-		return sent.text
+	if sent := m.sentHere(kind, open); sent != "" {
+		return sent
 	}
 	if kind != "plan" {
 		return cmp.Or(m.beginText(kind+".draft.md"), m.beginText(kind+".md"), m.beginText(kind+".before.md"))
@@ -239,11 +251,11 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				return agent.ToolResult{Content: "The plan was not saved: it is empty.", IsError: true}, nil
 			}
 			unsaved := func(why string) (agent.ToolResult, error) {
-				return agent.ToolResult{Content: "The plan was not saved: " + why + "\nCorrect only that: propose_plan with changes. The rest stays.", IsError: true}, nil
+				return agent.ToolResult{Content: "The plan was not saved: " + why, IsError: true}, nil
 			}
 			body, tasks, formErr := m.proposedBlueprint(args.Plan, true)
 			if formErr != nil && tasks == 0 {
-				return unsaved(formErr.Error())
+				return unsaved(formErr.Error() + onlyThat("plan"))
 			}
 			if m.sessionPath == "" {
 				return unsaved("this conversation has no saved session yet.")
@@ -281,7 +293,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				gap = ""
 			}
 			if why := allFaults(append(faults, way, m.observedFault(body, plan, judged), dataWhy, usersFault(spec.ReadBlueprint(body), judged), gap)...); why != "" {
-				return unsaved(why + ".")
+				return unsaved(why + "." + onlyThat("plan"))
 			}
 			if way, err = m.wayToPlan(ctx, straightWhy, plan, body, judged, true); err != nil {
 				return agent.ToolResult{}, err
