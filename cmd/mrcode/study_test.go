@@ -210,7 +210,7 @@ func TestATrialRunsInACopy(t *testing.T) {
 		t.Fatal(got)
 	}
 	// A command that names the project's own folder means the copy.
-	if got, _ = try(map[string]any{"command": "echo three > '" + filepath.Join(root, "a.txt") + "' && cat a.txt", "seconds": 30}); !strings.Contains(got, "three") || strings.Contains(got, "project itself changed") {
+	if got, _ = try(map[string]any{"command": "echo three > '" + filepath.Join(m.project.Root, "a.txt") + "' && cat a.txt", "seconds": 30}); !strings.Contains(got, "three") || strings.Contains(got, "project itself changed") {
 		t.Fatal(got)
 	}
 	if data, _ := os.ReadFile(filepath.Join(root, "a.txt")); string(data) != "one\n" {

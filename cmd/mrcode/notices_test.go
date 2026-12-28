@@ -91,7 +91,7 @@ func TestThirdPartyNoticesCoverEveryDependency(t *testing.T) {
 		return
 	}
 	b.WriteString("\n" + strings.Repeat("=", 72) + "\n\n" + string(current[fonts:]))
-	if b.String() != strings.ReplaceAll(string(current), "\r\n", "\n") {
+	if strings.ReplaceAll(b.String(), "\r\n", "\n") != strings.ReplaceAll(string(current), "\r\n", "\n") {
 		t.Error("the notices differ from the licenses of what is built in; run MRCODE_WRITE_NOTICES=1 go test ./cmd/mrcode -run ThirdPartyNotices")
 	}
 	for _, path := range names {

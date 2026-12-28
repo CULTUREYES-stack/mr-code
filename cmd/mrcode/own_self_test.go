@@ -114,7 +114,8 @@ func TestHisOwnSkillsComeWithHim(t *testing.T) {
 // Every line of the guide is in one of its parts, and every part opens.
 func TestTheWholeGuideIsInHim(t *testing.T) {
 	// The plan of your own that the guide shows is one he can read.
-	_, example, _ := strings.Cut(docs.Usage, "in a file of your own")
+	usage := strings.ReplaceAll(docs.Usage, "\r\n", "\n")
+	_, example, _ := strings.Cut(usage, "in a file of your own")
 	_, example, _ = strings.Cut(example, "```markdown\n")
 	example, _, _ = strings.Cut(example, "```")
 	if tasks := spec.Parse(example).Tasks; len(tasks) != 1 || tasks[0].Check != "npm run test:e2e" || len(tasks[0].Touches) != 1 {
@@ -134,7 +135,7 @@ func TestTheWholeGuideIsInHim(t *testing.T) {
 	if strings.Contains(all, "](#") {
 		t.Error("a part holds a link that leads nowhere in it")
 	}
-	for _, line := range strings.Split(docs.Usage, "\n") {
+	for _, line := range strings.Split(usage, "\n") {
 		if line = inPageLink.ReplaceAllString(strings.TrimSpace(line), `"$1"`); line != "" && !strings.HasPrefix(line, "#") && !strings.Contains(all, line) {
 			t.Errorf("lost: %.80s", line)
 		}

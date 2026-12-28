@@ -257,11 +257,12 @@ func TestAPluginSourceStaysInside(t *testing.T) {
 func TestAPluginSourceCannotRunACommand(t *testing.T) {
 	dir := t.TempDir()
 	made := filepath.Join(dir, "made")
+	jsonMade := filepath.ToSlash(made) // a backslash is an escape in JSON
 	market := marketplaceRecord{Name: "m"}
 	for name, source := range map[string]string{
-		"ref":  `{"source":"url","url":"https://example.com/x.git","ref":"--upload-pack=touch ` + made + `"}`,
-		"sha":  `{"source":"url","url":"https://example.com/x.git","sha":"--upload-pack=touch ` + made + `"}`,
-		"dash": `{"source":"git-subdir","url":"--upload-pack=touch ` + made + `"}`,
+		"ref":  `{"source":"url","url":"https://example.com/x.git","ref":"--upload-pack=touch ` + jsonMade + `"}`,
+		"sha":  `{"source":"url","url":"https://example.com/x.git","sha":"--upload-pack=touch ` + jsonMade + `"}`,
+		"dash": `{"source":"git-subdir","url":"--upload-pack=touch ` + jsonMade + `"}`,
 	} {
 		_, err := installPlugin(context.Background(), dir, market, marketEntry{Name: "p" + name, Source: json.RawMessage(source)})
 		if err == nil || !strings.Contains(err.Error(), "dash") {

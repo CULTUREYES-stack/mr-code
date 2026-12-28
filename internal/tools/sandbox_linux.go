@@ -99,9 +99,13 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 		// What stays hidden goes on last, so no folder opened above uncovers
 		// it. Keys and logins: an empty folder or file in their place.
 		hide := func(path string) {
-			if info, err := os.Stat(path); err == nil && info.IsDir() {
+			info, err := os.Lstat(path)
+			if err != nil || info.Mode()&os.ModeSymlink != 0 {
+				return // a link is hidden by what it leads to
+			}
+			if info.IsDir() {
 				args = append(args, "--tmpfs", path)
-			} else if err == nil {
+			} else {
 				args = append(args, "--ro-bind", "/dev/null", path)
 			}
 		}

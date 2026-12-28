@@ -567,13 +567,18 @@ func TestLiveOutputGoesOnPastWhatIsKept(t *testing.T) {
 	}
 	var live string
 	p.OnCommandOutput = func(s string) { live = s }
-	if _, err := p.runCommand(t.Context(), []byte(`{"command":"i=0; while [ $i -lt 400 ]; do echo line-$i-end; i=$((i+1)); done; sleep 0.3; echo the-last"}`)); err != nil {
+	command := `{"command":"i=0; while [ $i -lt 400 ]; do echo line-$i-end; i=$((i+1)); done; sleep 0.3; echo the-last"}`
+	if runtime.GOOS == "windows" {
+		command = `{"command":"for ($i = 0; $i -lt 400; $i++) { Write-Output \"line-$i-end\" }; Start-Sleep -Milliseconds 300; Write-Output \"the-last\""}`
+	}
+	if _, err := p.runCommand(t.Context(), []byte(command)); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(live, "the-last") {
 		t.Errorf("the live output stopped: %q", live)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(live), "\n")[1:] {
+		line = strings.TrimRight(line, "\r")
 		if !strings.HasPrefix(line, "line-") && line != "the-last" {
 			t.Errorf("a cut line is shown: %q", line)
 		}

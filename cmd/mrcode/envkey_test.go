@@ -25,6 +25,7 @@ func TestStartupUsesEnvKey(t *testing.T) {
 
 // A saved credential still wins when the environment has nothing.
 func TestStartupPrefersSavedWhenNoEnv(t *testing.T) {
+	ownSettings(t)
 	for _, name := range []string{"MR_CODE_BASE_URL", "OPENAI_BASE_URL", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "MR_CODE_API_KEY"} {
 		t.Setenv(name, "")
 	}

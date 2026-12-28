@@ -151,7 +151,10 @@ func TestCommandMovesFilesToAnotherFolder(t *testing.T) {
 			t.Fatal("a folder the card did not name was written")
 		}
 		if run("mkdir -p '"+target+"/.git/hooks' && echo x > '"+target+"/.git/hooks/pre-commit'", target) == nil {
-			t.Fatal("a git hook was planted in the other folder")
+			// Where the sandbox closes only what is there, a hook made there is set aside when the command ends.
+			if _, err := os.Stat(filepath.Join(target, ".git", "hooks", "pre-commit")); err == nil {
+				t.Fatal("a git hook was planted in the other folder")
+			}
 		}
 	}
 	home, _ := os.UserHomeDir()

@@ -128,7 +128,11 @@ func TestTheLeakIsPlantedInEveryLanguage(t *testing.T) {
 			m.sessionPath = filepath.Join(m.stateDir, "s.json")
 			var said []string
 			m.notify = func(text string) { said = append(said, text) }
-			files := map[string]string{c.script: strings.Replace(c.text, "MARK", `"mrcode-planted"`, 1), ".gitignore": "dist/\nout/\n"}
+			mark := `"mrcode-planted"`
+			if c.tool == "javac" {
+				mark = `"server/Key"` // the compiled class names the private one
+			}
+			files := map[string]string{c.script: strings.Replace(c.text, "MARK", mark, 1), ".gitignore": "dist/\nout/\n"}
 			for name, text := range c.files {
 				files[name] = text
 			}

@@ -127,14 +127,14 @@ var languages = map[string]language{
 		}},
 	".java": {name: "MrcodePlanted",
 		file: func(neighbour, mark string) string {
-			return strings.TrimSpace(javaPackage.FindString(neighbour)) + "\npublic class MrcodePlanted { public static final String MRCODE_PLANTED = \"" + mark + "\"; }\n"
+			return strings.TrimSpace(javaPackage.FindString(neighbour)) + "\npublic class MrcodePlanted { public static final String MRCODE_PLANTED = \"" + mark + "\"; public static String mrcodeHeld() { return MRCODE_PLANTED; } }\n"
 		},
 		define: func(text, mark string) string {
 			at := javaClass.FindStringIndex(text)
 			if at == nil {
 				return text
 			}
-			return text[:at[1]] + "\n    public static final String MRCODE_PLANTED = \"" + mark + "\";" + text[at[1]:]
+			return text[:at[1]] + "\n    public static final String MRCODE_PLANTED = \"" + mark + "\";\n    public static String mrcodeHeld() { return MRCODE_PLANTED; }" + text[at[1]:]
 		},
 		use: func(p planting, from, to string) string {
 			class := javaClass.FindStringSubmatch(p.read(from))
@@ -145,7 +145,7 @@ var languages = map[string]language{
 			if pack := javaPackage.FindStringSubmatch(p.read(from)); pack != nil {
 				name = pack[1] + "." + name
 			}
-			return addLine(p.read(to), "class MrcodePlantedUse"+strings.TrimSuffix(path.Base(to), ".java")+" { String held() { return "+name+".MRCODE_PLANTED; } }")
+			return addLine(p.read(to), "class MrcodePlantedUse"+strings.TrimSuffix(path.Base(to), ".java")+" { String held() { "+name+".mrcodeHeld(); return "+name+".MRCODE_PLANTED; } }")
 		}},
 	".swift": {name: "MrcodePlanted", file: alone(`public func mrcodePlanted() -> String { return "MARK" }`)},
 	".rb":    {name: "mrcode_planted", file: alone(`MRCODE_PLANTED = "MARK"`)},

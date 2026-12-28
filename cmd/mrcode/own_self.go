@@ -56,7 +56,7 @@ func guideParts() []guidePart {
 		text = inPageLink.ReplaceAllString(text, `"$1"`)
 		parts = append(parts, guidePart{name + ".md", title, "# " + title + "\n\n" + text + "\n"})
 	}
-	for _, line := range strings.Split(docs.Usage, "\n") {
+	for _, line := range strings.Split(strings.ReplaceAll(docs.Usage, "\r\n", "\n"), "\n") {
 		if strings.HasPrefix(line, "```") {
 			fenced = !fenced
 		}

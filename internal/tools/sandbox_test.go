@@ -284,7 +284,11 @@ func TestDockerNetworkContract(t *testing.T) {
 
 	// Without an image the request is the owner's to approve, as before.
 	result, err = project("").runCommand(ctx, json.RawMessage(`{"command":"echo hi","network":true}`))
-	if err != nil || result.IsError || len(asked) != 1 || !strings.Contains(asked[0], "Network: open for this command") {
+	open := "Network: open for this command"
+	if sandboxHere("") == SandboxNone {
+		open = "Network: open (no sandbox on this system)"
+	}
+	if err != nil || result.IsError || len(asked) != 1 || !strings.Contains(asked[0], open) {
 		t.Errorf("without an image: asked=%q %+v %v", asked, result, err)
 	}
 	if got := launches(); got[0] != "" {
