@@ -2,7 +2,7 @@
 
 Every version of Mr. Code, newest first. Earlier versions are on the [releases page](https://github.com/CULTUREYES-stack/mr-code/releases).
 
-## Next version
+## 1.7.0
 
 **New**
 - He reads code as code, in about 200 languages: who calls what, what each file declares, and which files matter most. No language server is needed.
