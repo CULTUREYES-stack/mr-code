@@ -1196,13 +1196,13 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	if len(m.judgeModels) > 0 && m.reviewTools != nil {
 		ctx = context.WithValue(ctx, wholeReviewKey{}, func(ctx context.Context, what, body string) agent.Reading {
 			question := wholeReview(what, body, ownerWords(history, said.Load().(string)))
-			if text, _, _, open := m.openPlan(); open && what == "plan" {
-				question += onlyChanged(text, body)
+			if before := m.approvedBefore(what); before != "" {
+				question += onlyChanged(what, before, body)
 			}
-			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), question, fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork, m.lacksOnFinished(what), emitRole)
+			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), question, fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork || what == repairedWork, m.lacksOnFinished(what), emitRole)
 		})
 		ctx = context.WithValue(ctx, authorKey{}, func(ctx context.Context, author, question string) agent.Reading {
-			return m.consult(ctx, &role, "Advisor", []string{author}, question, fmt.Sprintf("test-%d-", consultations.Add(1)), true, nil, emitRole)
+			return m.consult(ctx, &role, "Advisor", []string{author}, question, fmt.Sprintf("test-%d-", consultations.Add(1)), true, lacksAnswer, emitRole)
 		})
 	}
 	// Main's words do not end the turn while its work runs, and no check looks
@@ -1409,6 +1409,9 @@ const noneShown = "No design is shown: this is your own."
 // finishedWork names the advisors' last reading, of what was built.
 const finishedWork = "finished work"
 
+// repairedWork is their reading after a repair: only what it changed.
+const repairedWork = "repair"
+
 func (m *model) advisedPath() string { return filepath.Join(m.stateDir, "start", "advised") }
 
 func (m *model) advised(what string) bool {
@@ -1440,6 +1443,9 @@ const askedLine = "The question to answer:\n"
 
 // lacksOnFinished holds a reading of the finished work to its tests.
 func (m *model) lacksOnFinished(what string) func(string) error {
+	if what == repairedWork && m.mustTry {
+		return func(reply string) error { return lacksTests(reply, nil) }
+	}
 	if what != finishedWork || !m.mustTry {
 		return nil
 	}
@@ -1475,6 +1481,11 @@ func wholeReview(what, body, words string) string {
 			"\n- For each task: do its files cover its scope and its check? Can the check pass from the project's root with only the earlier tasks done?" +
 			"\n- For each task: a wrong or half-done result its check would still pass, and the check that catches it." +
 			"\n- What must never happen or be shown: is it looked for everywhere it could end up, what ships included?"
+	case repairedWork:
+		return question + "Is the repair right, and does what it touches still work?" +
+			"\n- You read the finished work before. Judge only what changed since, and what that touches." +
+			"\n- One line OPEN: for each thing no test above covers, with its requirement's number. None: NOTHING OPEN." +
+			"\n- Under each, one line TEST: a command. It fails while that is wrong, passes when it is right, runs from the project's root and leaves the files as they are."
 	}
 	return question + "Does the finished work do what the owner's words, the study, the design and the plan ask? Its checks passed." +
 		"\n- Read the files: quote the plan's words beside what the file has." +
@@ -1484,15 +1495,31 @@ func wholeReview(what, body, words string) string {
 		"\n- Last, without OPEN:, what someone using it first should know."
 }
 
-// onlyChanged keeps the reading of a corrected plan to what is new in it.
-func onlyChanged(before, now string) string {
+// approvedBefore is the study, design or plan the owner approved, which the one
+// now sent corrects. "" is a first one.
+func (m *model) approvedBefore(what string) string {
+	switch what {
+	case "plan":
+		text, _, _, _ := m.openPlan()
+		return text
+	case "study", "design":
+		if text := m.beginText(what + ".md"); text != "" || m.beginText("reopened") == "" {
+			return text
+		}
+		return m.beginText(what + ".before.md")
+	}
+	return ""
+}
+
+// onlyChanged keeps the reading of a corrected piece to what is new in it.
+func onlyChanged(what, before, now string) string {
 	lines := func(text, other string) string {
 		had := strings.Split(other, "\n")
 		return strings.Join(slices.DeleteFunc(strings.Split(text, "\n"), func(line string) bool {
 			return strings.TrimSpace(line) == "" || slices.Contains(had, line)
 		}), "\n")
 	}
-	return "\n- The owner approved this plan before. Judge only what changed, and what it touches.\nTaken out:\n" + cmp.Or(lines(before, now), "nothing") + "\nPut in:\n" + cmp.Or(lines(now, before), "nothing")
+	return "\n- The owner approved this " + what + " before. Judge only what changed, and what it touches.\nTaken out:\n" + cmp.Or(lines(before, now), "nothing") + "\nPut in:\n" + cmp.Or(lines(now, before), "nothing")
 }
 
 // ownerWords are the owner's own messages so far. The newest is whole; an older

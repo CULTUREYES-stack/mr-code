@@ -632,6 +632,16 @@ func TestAPlanIsCorrectedByItsLines(t *testing.T) {
 			t.Fatalf("%s: %q %v", sent, got, err)
 		}
 	}
+	// Sent once more, what is in already is not refused and not made twice.
+	for old, text := range map[string]string{"two line": "2", "three": "three and four"} {
+		m.keepSent("plan", sentPiece{m.sessionPath, "", whole})
+		want := strings.Replace(whole, old, text, 1)
+		for range 2 {
+			if got, err := m.pieceSent("plan", "", false, wordChanges{{old, text}}); err != nil || got != want {
+				t.Fatalf("%q sent again: %q %v", text, got, err)
+			}
+		}
+	}
 	m.keepSent("plan", sentPiece{m.sessionPath, "", whole})
 	for _, old := range []string{"line", "four", ""} {
 		if _, err := m.pieceSent("plan", "", false, wordChanges{{"three", "3"}, {old, "x"}}); err == nil {

@@ -55,6 +55,9 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Keys are hidden on more paths: background output, server addresses, commits and one-word passwords.
 - A command that sends something out is known by what it does, however it is written.
 - Built with a newer Go and newer parts, and the build tools are fixed to exact versions.
+- After a repair, the advisors read only what it changed. Their earlier tests run again as they are.
+- An advisor's answer that cannot be read is asked for again. It no longer keeps a wrong test standing.
+- A correction sent twice is made once.
 
 ## 1.6.0
 

@@ -177,6 +177,10 @@ func (m *model) pieceSent(kind, whole string, asRead bool, changes wordChanges) 
 			return "", errors.New("there is no " + kind + " to change yet: send it whole")
 		}
 		for _, change := range changes {
+			// Sent again, a change that is in already is not made twice.
+			if change.New != "" && strings.Count(whole, change.New) == 1 && (!strings.Contains(whole, change.Old) || strings.Contains(change.New, change.Old)) {
+				continue
+			}
 			if n := strings.Count(whole, change.Old); change.Old == "" || n != 1 {
 				return "", fmt.Errorf("nothing was changed. These words stand there %d times, not once: %q. Copy them as they stand, with enough around them", n, clipRunes(change.Old, 200))
 			}
@@ -287,8 +291,8 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "propose_plan",
-			Description: "Send a plan for the owner's yes.\n- A new one: the whole plan.\n- To correct one: changes, only the lines that differ. The rest stays.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"plan":{"type":"string","description":"A new plan, whole, in the plan format"},` + asReadField + `,` + changesField + `,"why":{"type":"string","description":"For a changed plan: at most two plain lines for the owner, why, and what is different for them"},"straight":{"type":"string","description":"Only without an approved study and design: one plain line, which it is: a small change to something that exists, or the owner told you to go straight to the plan"},` + saidFields + `},"required":["unknown","can_undo","undo"]}`),
+			Description: "Send a plan for the owner's yes.\n- A new one, the first time: the whole plan.\n- After that, also when it was refused: changes, only the lines that differ. The rest stays.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"plan":{"type":"string","description":"A new plan, the first time it is sent: whole, in the plan format. After that, refused or not: changes"},` + asReadField + `,` + changesField + `,"why":{"type":"string","description":"For a changed plan: at most two plain lines for the owner, why, and what is different for them"},"straight":{"type":"string","description":"Only without an approved study and design: one plain line, which it is: a small change to something that exists, or the owner told you to go straight to the plan"},` + saidFields + `},"required":["unknown","can_undo","undo"]}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (out agent.ToolResult, _ error) {
 			if m.launch {

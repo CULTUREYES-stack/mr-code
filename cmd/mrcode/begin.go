@@ -227,7 +227,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 			ToolSpec: provider.ToolSpec{
 				Name:        "propose_" + kind,
 				Description: about[kind],
-				Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","description":"The whole ` + kind + `, in the shape from the instructions"},` + asReadField + `,` + changesField + more[kind] + `},"required":[],"additionalProperties":false}`),
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","description":"A new ` + kind + `, the first time it is sent: whole, in the shape from the instructions. After that, refused or not: changes"},` + asReadField + `,` + changesField + more[kind] + `},"required":[],"additionalProperties":false}`),
 			},
 			Run: func(ctx context.Context, raw json.RawMessage) (out agent.ToolResult, _ error) {
 				refuse := func(why string) (agent.ToolResult, error) {

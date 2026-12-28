@@ -341,3 +341,70 @@ func TestAnAdvisorsTestMayBeWhatMainTried(t *testing.T) {
 		t.Error("Main may repeat a try")
 	}
 }
+
+// After a repair the advisors read what it changed, and nothing else: their
+// earlier tests run again as they are, and what was settled stays settled.
+func TestARepairIsReadAlone(t *testing.T) {
+	m, root := workerModel(t, strings.Replace(oneNote, "git hash-object a.txt", "git grep --no-index -q corrected a.txt", 1))
+	m.project.ApproveCommand, m.mustTry = approveAll, true
+	m.judgeModels = []string{"advisor"}
+	m.reviewTools, _ = agent.NewToolRegistry(m.project.Tools()...)
+	var said []string
+	m.notify = func(text string) { said = append(said, text) }
+	plan := m.readSpec()
+	m.rememberFilesAtStart(t.Context(), plan, plan.Tasks[0])
+	putFile(t, root, "a.txt", "corrected\n")
+	if passed, out, err := m.checkTask(t.Context(), plan, plan.Tasks[0], "mrcode"); err != nil || !passed {
+		t.Fatalf("%s %v", out, err)
+	}
+	first := says("OPEN: R1 The word is there.\nTEST: git grep --no-index -q corr a.txt\nOPEN: It is signed.\nTEST: git grep --no-index -q signed a.txt")
+	write := callsFor("write_file", map[string]string{"path": "a.txt", "content": "corrected and signed\n"})
+	closed, why, p := workToTheEnd(t, m, reads("a.txt"), first, write, says("Repaired."), reads("a.txt"), says("NOTHING OPEN"), says("It is finished."))
+	if !closed {
+		t.Fatalf("%q after %d replies\n%s", why, p.i, strings.Join(said, "\n"))
+	}
+	whole, repair := 0, 0
+	for _, line := range said {
+		whole += strings.Count(line, "read the finished work as a whole")
+		repair += strings.Count(line, "read what the repair changed")
+	}
+	if whole != 1 || repair != 1 {
+		t.Errorf("read whole %d times, the repair %d times\n%s", whole, repair, strings.Join(said, "\n"))
+	}
+	points := m.advisorPoints(plan.ID, m.project.Workspace(t.Context()))
+	if len(points) != 2 {
+		t.Fatalf("their earlier tests are gone: %+v", points)
+	}
+	files := map[string]string{"a.txt": "other"}
+	if _, ask := m.readBefore(plan.ID, files); !strings.Contains(ask, "Files changed since you read it: a.txt") || !strings.Contains(ask, "It is signed.") {
+		t.Errorf("asked: %s", ask)
+	}
+	if before, _ := m.readBefore("another plan", files); before != "" {
+		t.Error("another plan's reading was used")
+	}
+}
+
+// A corrected study or design is read for what changed, like a plan.
+func TestACorrectedPieceIsReadForWhatChanged(t *testing.T) {
+	m, _ := workerModel(t, "")
+	if got := m.approvedBefore("study"); got != "" {
+		t.Fatalf("a first study has one before it: %q", got)
+	}
+	for name, text := range map[string]string{"study.before.md": "old study", "design.md": "old design"} {
+		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m.approvedBefore("design") != "old design" || m.approvedBefore("study") != "" {
+		t.Error("the study of closed work was taken for this one's")
+	}
+	if err := writeState(m.beginPath("reopened"), []byte("why"), false); err != nil {
+		t.Fatal(err)
+	}
+	if m.approvedBefore("study") != "old study" {
+		t.Error("the reopened study is not known")
+	}
+	if got := onlyChanged("study", "a\nb", "a\nc"); !strings.Contains(got, "approved this study before") || !strings.Contains(got, "Taken out:\nb\nPut in:\nc") {
+		t.Error(got)
+	}
+}

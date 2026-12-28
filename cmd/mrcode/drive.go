@@ -808,8 +808,12 @@ const noTaskOpen = "every check has passed, so no task is open.\n- The code is w
 // the file. With nothing shown to be broken on these files, none opens.
 func (m *model) openForRepair(ctx context.Context, plan spec.Spec, id, path string) (bool, error) {
 	now := m.project.Workspace(ctx)
-	broke := ""
+	broke, points := "", m.advisorPoints(plan.ID, now)
 	for _, try := range m.readTries(plan.ID) {
+		// A test its author took back or corrected shows nothing broken.
+		if advisorID.MatchString(try.For) && !slices.ContainsFunc(points, func(p advisorPoint) bool { return p.ID == try.For && m.ranAs(try, p) }) {
+			continue
+		}
 		if !try.Held && now != "" && try.Workspace == now {
 			broke += "\n" + try.What + " " + try.Command
 		}
@@ -1310,8 +1314,19 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	reviewed := m.reviewPath(plan.ID, workspace)
 	review, _ := os.ReadFile(reviewed)
 	if ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading); ok && len(review) == 0 {
-		m.step("Every check passed. The advisors now read the finished work as a whole.")
-		reading := ask(ctx, finishedWork, "The approved plan is in your instructions."+m.ownerDecided(plan.ID)+m.unknownThen(plan.ID))
+		_, files, err := m.project.WorkspaceFiles(ctx)
+		if err != nil {
+			return ""
+		}
+		what, body := finishedWork, "The approved plan is in your instructions."
+		earlier, changed := m.readBefore(plan.ID, files)
+		if earlier != "" {
+			what, body = repairedWork, changed
+			m.step("Every check passed. The advisors now read what the repair changed.")
+		} else {
+			m.step("Every check passed. The advisors now read the finished work as a whole.")
+		}
+		reading := ask(ctx, what, body+m.ownerDecided(plan.ID)+m.unknownThen(plan.ID))
 		if ctx.Err() != nil {
 			return ""
 		}
@@ -1328,8 +1343,10 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 			// The plan stays open: see notLookedAt.
 			return ""
 		}
-		review = []byte(withViews(reading.Said, m.viewPoints()))
-		if err := writeState(reviewed, review, false); err != nil {
+		if review = []byte(earlier + reading.Said); earlier == "" {
+			review = []byte(withViews(reading.Said, m.viewPoints()))
+		}
+		if err := m.keepReading(plan.ID, workspace, string(review), earlier != "", files); err != nil {
 			m.say("Could not save the final review: " + err.Error())
 			return ""
 		}
