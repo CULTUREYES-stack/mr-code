@@ -29,6 +29,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - What a model reads at once follows its own room, instead of one size for every model. A number you set in `/settings` still counts.
 - Several files, or parts of files, are read in one step, as many as fit.
 - A correction stays small: one wrong line of a plan, design or study is one line sent, and a repair changes only the lines at fault.
+- A fault in the code found at the very end is repaired in its task, with no new plan. A corrected plan, design or study line is followed to the other lines it touches.
 - When only the release was wrong, only the release is looked at again; every check runs once more at the end.
 - A large project is read ahead as soon as he starts, and a file he knows is not opened again until it changes. The first reading is about twice as fast. What had no time is read on in the background, and he says what is missing.
 - Steps that change nothing are noticed in a study too, not only in the building.

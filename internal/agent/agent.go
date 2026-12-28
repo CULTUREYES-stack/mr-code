@@ -301,6 +301,8 @@ type Agent struct {
 	// While it is prepared the owner can write: interrupted says so, and the
 	// model answers them first.
 	Closing func(context.Context) (note string, interrupted bool)
+	// Reopened reports, once, that a repair opened work again after Closing.
+	Reopened func() bool
 	// Report is asked when the model reports on the whole: what it returns
 	// still has to be done first, "" takes the report.
 	Report          func(context.Context) string
@@ -1280,6 +1282,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 				result.Messages = messages
 				return result, err
 			}
+		}
+		if closing && a.Reopened != nil && a.Reopened() {
+			closing = false
 		}
 		progress := ""
 		if a.Progress != nil && !closing {

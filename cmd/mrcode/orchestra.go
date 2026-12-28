@@ -735,6 +735,15 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				fatal = err
 				return agent.ToolResult{}, err
 			}
+			if work.Drive && !board.Pending {
+				if opened, err := m.openForRepair(ctx, plan, args.ID, ""); err != nil {
+					return agent.ToolResult{}, err
+				} else if opened {
+					if board, err = m.evaluateSpec(ctx, plan); err != nil {
+						return agent.ToolResult{}, err
+					}
+				}
+			}
 			task, found := plan.Task(args.ID)
 			// The owner can want another open task first. It builds alone, held
 			// to its own files and check; what broke is always mended first.
@@ -745,7 +754,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 			}
 			if !work.Drive || !board.Pending {
-				return agent.ToolResult{Content: "Not handed over: no task is open. More work is new lines in the plan: propose_plan with changes.", IsError: true}, nil
+				return agent.ToolResult{Content: "Not handed over: " + noTaskOpen + ".", IsError: true}, nil
 			}
 			if !found || args.ID != board.NextID && !first {
 				return agent.ToolResult{Content: "Not handed over: task " + args.ID + " is not ready. Ready now: " + strings.Join(slices.Compact(append([]string{board.NextID}, board.Ready...)), ", ") + ".", IsError: true}, nil
@@ -1243,7 +1252,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 }
 
 // repairWay keeps a repair to its own lines, for whoever builds.
-const repairWay = "\n- A repair changes only the lines at fault, with edit_file. What works stays as it is."
+const repairWay = "\n- A repair changes only the lines at fault, never the whole file. What works stays as it is."
 
 // workWords are Main's ways out of a task, the same through the whole work.
 func (m *model) workWords() string {

@@ -248,8 +248,19 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if (!board.Pending || task.ID == "") && startsApp(call) {
 			return nil
 		}
+		if !board.Pending && (call.Name == "write_file" || call.Name == "edit_file") {
+			var a struct{ Path string }
+			_ = json.Unmarshal(call.Arguments, &a)
+			if opened, err := m.openForRepair(ctx, plan, "", filepath.ToSlash(filepath.Clean(m.project.ProjectPath(a.Path)))); err != nil {
+				return err
+			} else if opened {
+				if board, err = refresh(ctx); err != nil {
+					return err
+				}
+			}
+		}
 		if !board.Pending {
-			return errors.New("every check has passed, so the plan has no open task. To change more, add its lines to the plan: propose_plan with changes")
+			return errors.New(noTaskOpen)
 		} else if task.ID == "" {
 			return errors.New("every task is built or left open; the final proof runs next, before anything else changes")
 		}
@@ -528,6 +539,12 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		return report, passed, err
 	}
+	m.mending = false
+	work.Reopened = func() bool {
+		was := m.mending
+		m.mending = false
+		return was
+	}
 	work.Closing = func(ctx context.Context) (string, bool) {
 		if ending == nil {
 			whole := plan
@@ -556,7 +573,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			return ""
 		}
 		reminded++
-		return "Not taken as the closing report yet: " + m.openGap(gap) + ". Use try_to_break, or propose_plan with changes for what broke; then report."
+		return "Not taken as the closing report yet: " + m.openGap(gap) + ". Use try_to_break, repair what broke; then report."
 	}
 	work.RecordExecution = func(run provider.Execution) error {
 		if !work.Drive || task.ID == "" || run.Task != task.ID || strings.TrimSpace(run.Command) != task.Check {
@@ -781,6 +798,36 @@ func (m *model) reopenForBreak(plan spec.Spec, failed []string, report, workspac
 		return nil
 	}
 	return m.recordExecution(provider.Execution{Plan: plan.ID, Task: owner.ID, Command: owner.Check, Status: reopenedStatus, Workspace: workspace, By: "final", ProofVersion: currentProofVersion})
+}
+
+// noTaskOpen is the way on once every check passed: a repair is no new plan.
+const noTaskOpen = "every check has passed, so no task is open.\n- The code is wrong: show it with try_to_break, then repair it in its task. The plan stays as it is.\n- The plan lacks something: add its lines, propose_plan with changes"
+
+// openForRepair opens a task again once a try broke the finished work, so the
+// code is mended with no new plan: the task named, or the last one that has
+// the file. With nothing shown to be broken on these files, none opens.
+func (m *model) openForRepair(ctx context.Context, plan spec.Spec, id, path string) (bool, error) {
+	now := m.project.Workspace(ctx)
+	broke := ""
+	for _, try := range m.readTries(plan.ID) {
+		if !try.Held && now != "" && try.Workspace == now {
+			broke += "\n" + try.What + " " + try.Command
+		}
+	}
+	if broke == "" {
+		return false, nil
+	}
+	for _, task := range slices.Backward(plan.Tasks) {
+		if !task.Unproved && (task.ID == id || id == "" && task.AllowsPath(path)) {
+			m.mending = true
+			return true, m.recordExecution(provider.Execution{Plan: plan.ID, Task: task.ID, Command: task.Check, Status: reopenedStatus, Workspace: now, By: "final", ProofVersion: currentProofVersion})
+		}
+	}
+	if id != "" {
+		return false, nil
+	}
+	m.mending = true
+	return true, m.reopenForBreak(plan, nil, broke, now)
 }
 
 // strayKeys are the keys the finished files hold, what was built included,
@@ -1290,7 +1337,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	if len(review) > 0 {
 		note += "\n\nWhat the advisors said about the whole finished work\n- Verify what they say before you repeat it.\n\n" + string(review)
 		if ran := m.runAdvisorTests(ctx, plan); ran != "" {
-			note += "\n\nTheir tests, as Mr. Code ran them\n- What broke goes in the plan that fixes it. Where the test itself is wrong, send try_to_break with its number and your objection." + ran
+			note += "\n\nTheir tests, as Mr. Code ran them\n- What broke is repaired; the plan stays as it is. Where the test itself is wrong, send try_to_break with its number and your objection." + ran
 		}
 		if ctx.Err() != nil {
 			return ""
@@ -1310,7 +1357,9 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		"\n\nSee it as the owner will" +
 		"\n- Live, the way a person gets it" + live + ". Screens: look_at_app, at the size they use." +
 		"\n\nMissing, broken or different from the owner's words or the approved plan" +
-		"\n- One plan fixes all of it (propose_plan), each task with its check. It is fixed, not only reported." +
+		"\n- Broken in the code: try_to_break shows it, then repair only that, in the task it belongs to. The plan stays as it is." +
+		"\n- Missing from the plan: add its lines (propose_plan with changes), each task with its check." +
+		"\n- It is fixed, not only reported." +
 		"\n- What would stop, mislead or cost someone, or keep it from being published, belongs in it too. Say which tasks go beyond the approved plan." +
 		"\n- \"Not in this plan\" is agreed. A choice of yours there that breaks one of their wishes is theirs to settle." +
 		"\n\nNothing missing: the closing report, short, in the owner's language" +

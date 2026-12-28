@@ -676,3 +676,23 @@ func TestAShippingLineSendsNoCoder(t *testing.T) {
 		}
 	}
 }
+
+// A corrected line is followed to what it touches: what it took away and still
+// stands elsewhere, in the plan or in the approved design, is shown.
+func TestAChangedLineIsFollowedToWhatItTouches(t *testing.T) {
+	m, _ := workerModel(t, "")
+	putFile(t, m.stateDir, "start/design.md", "## Parts\nThe build writes dist/app.js for D1.\nNothing else.")
+	whole := "touches: out/app.js\ncheck: node dist/app.js\nscope: small\n"
+	got := m.stillSaid("plan", whole, wordChanges{{"touches: dist/app.js", "touches: out/app.js"}})
+	for _, want := range []string{"dist/app.js · design: The build writes", "dist/app.js · plan: check: node"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("not followed to %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "small") || strings.Contains(got, "Nothing else") {
+		t.Errorf("lines it does not touch: %s", got)
+	}
+	if got := m.stillSaid("plan", whole, wordChanges{{"scope: tiny", "scope: small"}}); got != "" {
+		t.Errorf("nothing it touches: %s", got)
+	}
+}

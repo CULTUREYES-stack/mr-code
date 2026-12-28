@@ -457,3 +457,44 @@ func TestWhatWasNotKnownIsAskedForAtTheEnd(t *testing.T) {
 		}
 	}
 }
+
+// A fault in the code found at the end is a repair: shown by a try, mended in
+// its task, proven again, with the plan as the owner approved it. With nothing
+// shown to be broken, no file changes.
+func TestABreakIsRepairedWithoutAPlan(t *testing.T) {
+	write := callsFor("write_file", map[string]string{"path": "a.txt", "content": "corrected and signed\n"})
+	signed := tryCall("It is not signed.", "git grep --no-index -q signed a.txt")
+	for shown, first := range map[bool][]provider.Event{true: signed, false: reads("a.txt")} {
+		m, root := workerModel(t, strings.Replace(oneNote, "git hash-object a.txt", "git grep --no-index -q corrected a.txt", 1))
+		m.project.ApproveCommand = approveAll
+		var said []string
+		m.notify = func(text string) { said = append(said, text) }
+		open := m.readSpec()
+		plan := open.ID
+		m.rememberFilesAtStart(t.Context(), open, open.Tasks[0])
+		putFile(t, root, "a.txt", "corrected\n")
+		if passed, out, err := m.checkTask(t.Context(), open, open.Tasks[0], "mrcode"); err != nil || !passed {
+			t.Fatalf("%s %v", out, err)
+		}
+		closed, why, p := workToTheEnd(t, m, first, write, says("Repaired."), signed, says("It is finished."), says("Done."), says("Done."), says("Done."))
+		data, _ := os.ReadFile(filepath.Join(root, "a.txt"))
+		if strings.Contains(string(data), "signed") != shown || closed != shown {
+			t.Errorf("shown %t: closed %t, %q, file %q\n%s", shown, closed, why, data, strings.Join(said, "\n"))
+		}
+		if m.readSpec().ID != plan && !closed || m.draftWaits() {
+			t.Errorf("shown %t: the plan was changed", shown)
+		}
+		heard := ""
+		for _, message := range p.last.Messages {
+			heard += message.Content
+		}
+		if !shown && !strings.Contains(heard, "The code is wrong: show it with") {
+			t.Errorf("not told the way:\n%s", heard)
+		}
+	}
+}
+
+func callsFor(name string, args any) []provider.Event {
+	data, _ := json.Marshal(args)
+	return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: name, Name: name, Arguments: data}}}}
+}

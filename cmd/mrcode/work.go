@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -124,7 +126,7 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 const asReadField = `"as_read":{"type":"boolean","description":"In place of the text: the one last sent, unchanged"}`
 
 // changesField corrects a piece in place, so one wrong line is one line sent.
-const changesField = `"changes":{"type":"array","description":"In place of the text: only what differs from the one last sent or approved","items":{"type":"object","properties":{"old":{"type":"string","description":"The words that stand there now, exactly, enough of them to be found once"},"new":{"type":"string","description":"What stands there instead"}},"required":["old","new"]}}`
+const changesField = `"changes":{"type":"array","description":"In place of the text: only what differs from the one last sent or approved. Follow each change to every line it touches, before and after it, and correct those in the same call","items":{"type":"object","properties":{"old":{"type":"string","description":"The words that stand there now, exactly, enough of them to be found once"},"new":{"type":"string","description":"What stands there instead"}},"required":["old","new"]}}`
 
 type wordChange struct{ Old, New string }
 
@@ -189,6 +191,64 @@ func (m *model) pieceSent(kind, whole string, asRead bool, changes wordChanges) 
 	return whole, nil
 }
 
+// namesIn are the words of a text that name something: a file, an ID, a
+// setting, a call.
+func namesIn(text string) []string {
+	var names []string
+	for _, word := range strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("._/-", r)
+	}) {
+		word = strings.Trim(word, "./-")
+		if strings.ContainsFunc(word, unicode.IsLetter) && (strings.ContainsAny(word, "._/") || strings.ContainsFunc(word, unicode.IsDigit)) && !slices.Contains(names, word) {
+			names = append(names, word)
+		}
+	}
+	return names
+}
+
+// stillSaid lists the lines that still name what a correction took away, in the
+// piece itself and in the others the owner approved: a changed line is
+// followed to what it touches, never left alone.
+func (m *model) stillSaid(kind, whole string, changes wordChanges) string {
+	var gone []string
+	for _, change := range changes {
+		kept := namesIn(change.New)
+		for _, name := range namesIn(change.Old) {
+			if !slices.Contains(kept, name) && !slices.Contains(gone, name) {
+				gone = append(gone, name)
+			}
+		}
+	}
+	if len(gone) == 0 {
+		return ""
+	}
+	plan, _, _, _ := m.openPlan()
+	pieces := map[string]string{"study": m.beginText("study.md"), "design": m.beginText("design.md"), "plan": plan}
+	pieces[kind] = whole
+	const most = 12
+	var out []string
+	for _, piece := range []string{"study", "design", "plan"} {
+		for _, line := range strings.Split(pieces[piece], "\n") {
+			has := namesIn(line)
+			for _, name := range gone {
+				if slices.Contains(has, name) {
+					out = append(out, "\n- "+name+" · "+piece+": "+clipRunes(strings.TrimSpace(line), 160))
+					break
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	more := ""
+	if len(out) > most {
+		more = fmt.Sprintf("\n- and %d more", len(out)-most)
+		out = out[:most]
+	}
+	return "\n\nYour change took these away, and they still stand here. Correct each one it touches; leave what is right:" + strings.Join(out, "") + more
+}
+
 // onlyThat ends a refusal for the words themselves: the rest is kept as sent.
 func onlyThat(kind string) string {
 	return "\nCorrect only that: propose_" + kind + " with changes, or as_read when its words stay."
@@ -230,7 +290,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			Description: "Send a plan for the owner's yes.\n- A new one: the whole plan.\n- To correct one: changes, only the lines that differ. The rest stays.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"plan":{"type":"string","description":"A new plan, whole, in the plan format"},` + asReadField + `,` + changesField + `,"why":{"type":"string","description":"For a changed plan: at most two plain lines for the owner, why, and what is different for them"},"straight":{"type":"string","description":"Only without an approved study and design: one plain line, which it is: a small change to something that exists, or the owner told you to go straight to the plan"},` + saidFields + `},"required":["unknown","can_undo","undo"]}`),
 		},
-		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		Run: func(ctx context.Context, raw json.RawMessage) (out agent.ToolResult, _ error) {
 			if m.launch {
 				return agent.ToolResult{Content: "The plan was not saved: " + noFolderYet, IsError: true}, nil
 			}
@@ -247,6 +307,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if args.Plan, err = m.pieceSent("plan", args.Plan, args.AsRead, args.Changes); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
+			defer func() { out.Content += m.stillSaid("plan", args.Plan, args.Changes) }()
 			if strings.TrimSpace(args.Plan) == "" {
 				return agent.ToolResult{Content: "The plan was not saved: it is empty.", IsError: true}, nil
 			}

@@ -589,7 +589,8 @@ const planFormat = "\n\nThe shape of a plan\n" +
 	"- A revised plan keeps every condition. One the owner agreed to drop stands under Not in this plan. A finished task keeps its words and its [x]; the last task walks the whole way again."
 
 // wrongPlan is how a work turn changes the plan it works on.
-const wrongPlan = "- The plan is wrong, or the owner adds something: propose_plan with changes, only the lines that differ, and why. Then begin your reply with NEEDS_OWNER: and what changed.\n"
+const wrongPlan = "- The code is wrong: repair the code. The plan stays as it is.\n" +
+	"- The plan is wrong, or the owner adds something: propose_plan with changes, only the lines that differ and those they touch, and why. Then begin your reply with NEEDS_OWNER: and what changed.\n"
 
 // workToolset is every tool a work turn gets of its own, propose_plan among
 // them: the one way to revise the plan.

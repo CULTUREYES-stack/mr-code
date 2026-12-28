@@ -539,6 +539,8 @@ type model struct {
 	strayTold []string
 	// leaksTold: the same for private content in what ships.
 	leaksTold []string
+	// mending: a repair opened a task after every check had passed.
+	mending bool
 	// buildKeysTold: the same for a release that needs the owner's real keys.
 	buildKeysTold []string
 	// buildKeysNo is the release command the owner refused their keys.

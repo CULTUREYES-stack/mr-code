@@ -229,7 +229,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 				Description: about[kind],
 				Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","description":"The whole ` + kind + `, in the shape from the instructions"},` + asReadField + `,` + changesField + more[kind] + `},"required":[],"additionalProperties":false}`),
 			},
-			Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			Run: func(ctx context.Context, raw json.RawMessage) (out agent.ToolResult, _ error) {
 				refuse := func(why string) (agent.ToolResult, error) {
 					return agent.ToolResult{Content: "The " + kind + " was not saved: " + why, IsError: true}, nil
 				}
@@ -243,6 +243,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 					if args.Text, err = m.pieceSent(kind, args.Text, args.AsRead, args.Changes); err != nil {
 						return refuse(err.Error())
 					}
+					defer func() { out.Content += m.stillSaid(kind, args.Text, args.Changes) }()
 				}
 				if err != nil || strings.TrimSpace(args.Text) == "" {
 					return refuse("send it whole as {\"text\": \"...\"}")

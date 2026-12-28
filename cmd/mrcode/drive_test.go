@@ -507,7 +507,7 @@ func TestAdvisorsReadTheWholeAtTheEndAndNeverEachTask(t *testing.T) {
 	}
 	// What differs from the approved plan is mended, never reported as a gap;
 	// what was never in it is only suggested.
-	for _, want := range []string{"nothing opens the file", "The name is English only.", "One plan fixes all of it (propose_plan)", "belongs in it too", "Live, the way a person gets it. Screens", "Not tried: how someone else gets it."} {
+	for _, want := range []string{"nothing opens the file", "The name is English only.", "then repair only that, in the task it belongs to. The plan stays as it is.", "Missing from the plan: add its lines (propose_plan with changes)", "belongs in it too", "Live, the way a person gets it. Screens", "Not tried: how someone else gets it."} {
 		if !strings.Contains(sent.String(), want) {
 			t.Fatalf("the closing report was asked for without %q", want)
 		}
