@@ -584,6 +584,8 @@ const planFormat = "\n\nThe shape of a plan\n" +
 	"      as a user: the path from the design it walks (last task only, when a design was approved)\n" +
 	"\nAbout the shape\n" +
 	"- Whole and in detail: it is the owner's main document. Paths are the project's own.\n" +
+	"- What you found in the code and what is needed make the tasks: each place that must change is in one, and none is there without a reason you found.\n" +
+	"- They make the checks too: what is needed is there, and what uses the place still gets what it gets today. Use the project's own tests where they show it.\n" +
 	"- The requirements cover all the owner asked, and what each person meets: screens, words, states.\n" +
 	"- The owner's words hold as they wrote them. An exception, or a narrower meaning, is theirs to give: ask before the plan. Without their answer there is none.\n" +
 	"- Ships and Never ships: only when something is built to hand over. The building command needs no real key and publishes nothing.\n" +
