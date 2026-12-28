@@ -9,8 +9,10 @@ import (
 
 // Requirement is what must be true, with the criteria that show it is.
 type Requirement struct {
-	ID       string
-	Text     string
+	ID   string
+	Text string
+	// Asked is the owner's exact words it answers.
+	Asked    string
 	Criteria []string
 	// Conditions are the numbered criteria: what each says, the fact it rests
 	// on and the tasks whose checks show it.
@@ -61,6 +63,7 @@ var (
 	listNumber      = regexp.MustCompile(`^\d+[a-z]?[.)]\s*`)
 	becauseField    = regexp.MustCompile(`(?i)\bbecause:`)
 	proofField      = regexp.MustCompile(`(?i)\bproof:`)
+	askedField      = regexp.MustCompile(`(?i)[\s*(_]*\basked:[\s*]*`)
 	taskNumber      = regexp.MustCompile(`\d+(?:\.\d+)*`)
 	ruleQuote       = regexp.MustCompile("^(?:[-*]\\s*)?[\"“`](.+?)[\"”`]\\s*[—–-]+\\s*([^\\s:]+?):(\\d+)\\s*(.*)$")
 	requirementID   = regexp.MustCompile(`R\d+`)
@@ -150,7 +153,9 @@ func ReadBlueprint(text string) Blueprint {
 				continue
 			}
 			r := &b.Requirements[len(b.Requirements)-1]
-			if conditionLine.MatchString(line) {
+			if at := askedField.FindStringIndex(item); at != nil && at[0] == 0 {
+				r.Asked = strings.TrimSpace(r.Asked + " " + item[at[1]:])
+			} else if conditionLine.MatchString(line) {
 				r.Criteria = append(r.Criteria, line)
 			} else if criterionLine.MatchString(line) {
 				r.Criteria = append(r.Criteria, item)
@@ -192,6 +197,9 @@ func ReadBlueprint(text string) Blueprint {
 	}
 	for i := range b.Requirements {
 		r := &b.Requirements[i]
+		if at := askedField.FindStringIndex(r.Text); at != nil {
+			r.Text, r.Asked = strings.TrimSpace(r.Text[:at[0]]), strings.TrimSpace(r.Text[at[1]:]+" "+r.Asked)
+		}
 		for _, said := range r.Criteria {
 			if c, ok := ReadCondition(said); ok {
 				r.Conditions = append(r.Conditions, c)

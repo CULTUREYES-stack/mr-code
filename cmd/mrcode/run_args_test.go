@@ -279,6 +279,7 @@ func TestHeadlessContinuedAnswer(t *testing.T) {
 // says so the way it does for a new draft, and changes nothing.
 func TestHeadlessPendingDraft(t *testing.T) {
 	const plan = "# One file\n\n" + shortStudyText + "## Requirements\n\n- **R1** The file is there\n  - **C1** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\n\nOne plain file.\n- Approved data: —\n\n### Not in this plan\n- Not observed: there is nothing to measure.\n\n## Tasks\n\n- [ ] **1** Make a file\n  serves: R1\n  needs: —\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"
+	asked := askedFor(plan, "make a file")
 	for _, starts := range []string{"start_work", "delegate_task"} {
 		model := localModel(t, func(_ int, body string) []frame {
 			switch {
@@ -289,7 +290,7 @@ func TestHeadlessPendingDraft(t *testing.T) {
 			case strings.Contains(body, "no project kind is recorded yet") && !strings.Contains(body, "Project kind recorded"):
 				return callsTool("k", "set_project_kind", frame{"kind": "data", "owner_said": "Make a file"})
 			}
-			return callsTool("p", "propose_plan", frame{"plan": plan, "straight": "a one-file change"})
+			return callsTool("p", "propose_plan", frame{"plan": asked, "straight": "a one-file change"})
 		})
 		root := t.TempDir()
 		if out := runProgram(t, root, model, nil, "run", "--trusted", "make a file"); out.code != 4 {
@@ -560,7 +561,7 @@ func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 				case strings.Contains(body, "no project kind is recorded yet") && !strings.Contains(body, "Project kind recorded"):
 					return callsTool("k", "set_project_kind", frame{"kind": "data", "why": "one text file"})
 				}
-				return callsTool("p", "propose_plan", frame{"plan": plan(tc.file), "straight": "a small change", "unknown": "none", "can_undo": true, "undo": "take it back"})
+				return callsTool("p", "propose_plan", frame{"plan": askedFor(plan(tc.file), "change it"), "straight": "a small change", "unknown": "none", "can_undo": true, "undo": "take it back"})
 			})
 			args := []string{"run", "change it"}
 			if tc.trusted {

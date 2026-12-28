@@ -35,6 +35,7 @@ const shortStudyText = `## Study
 - **What matters most:** that it does what was asked.
 - **How it was looked into:** ran ` + "`" + `ls` + "`" + `.
 - **What was found:** the place is known.
+- **What it is for:** its notes say it, found with ` + "`" + `ls` + "`" + `.
 - **How it is today:** None could be tried here; read with ` + "`" + `ls` + "`" + `.
 - **Who uses it:** the files ` + "`" + `git grep` + "`" + ` named.
 - **What was not known:** nothing is left open.
@@ -94,6 +95,11 @@ func fullPlan(tasks string) string {
 		proof = append(proof, id[1])
 	}
 	return "# Test plan\n\n" + shortStudyText + "## Requirements\n- **R1** The work is done as asked.\n  - **C1** WHEN the work ends THEN every task's check passes. because: you asked for it. proof: " + strings.Join(proof, ", ") + "\n\n## Design\n- Plain files, nothing else changes.\n- **Approved data:** —\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n" + tasks
+}
+
+// askedFor puts the owner's words under every requirement of a plan.
+func askedFor(plan, words string) string {
+	return regexp.MustCompile(`(?m)^(- \*\*R\d+\*\* .*)$`).ReplaceAllString(plan, "${1} asked: \""+words+"\"")
 }
 
 // TestSpecCard: the owner sees the whole blueprint: requirements with their

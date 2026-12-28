@@ -557,7 +557,7 @@ const waitsForYes = "Review and approve to go on."
 const planFormat = "\n\nThe shape of a plan\n" +
 	"# Short name of the plan\n" +
 	"## Requirements\n" +
-	"- **R1** what must be true\n" +
+	"- **R1** what must be true asked: \"the owner's exact words it answers\"\n" +
 	"  - **C1** WHEN <situation> THEN <what the person sees and gets, and what the program does> because: <the fact it rests on> proof: <task number>\n" +
 	"## Design\n" +
 	"- Each decision: what, why, where in the code\n" +
@@ -581,6 +581,7 @@ const planFormat = "\n\nThe shape of a plan\n" +
 	"\nAbout the shape\n" +
 	"- Whole and in detail: it is the owner's main document. Paths are the project's own.\n" +
 	"- The requirements cover all the owner asked, and what each person meets: screens, words, states.\n" +
+	"- The owner's words hold as they wrote them. An exception, or a narrower meaning, is theirs to give: ask before the plan. Without their answer there is none.\n" +
 	"- Ships and Never ships: only when something is built to hand over. The building command needs no real key and publishes nothing.\n" +
 	"- A check fails before its task's work and passes after it. Every step in it must succeed; write an expected failure as `! command`.\n" +
 	"- A check starts in the project's root, names no protected file (.env, keys) and leaves the files as they were.\n" +

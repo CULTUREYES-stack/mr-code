@@ -92,6 +92,7 @@ var kindNeeds = map[string][]studyNeed{
 func studyNeeds(judged changeSize, kind string) []studyNeed {
 	var needs []studyNeed
 	if judged.Changes {
+		needs = append(needs, studyNeed{"What it is for", "what the project says of this place in its notes, comments, lists and settings; what it is joined to; what that asks of this change", true, false})
 		// What others use, nobody knows or cannot be undone is seen happening first.
 		today := studyNeed{"How it is today", "read the place, or see it with try_in_copy", true, false}
 		if judged.Consequential() {

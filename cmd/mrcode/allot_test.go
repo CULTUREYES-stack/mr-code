@@ -378,7 +378,7 @@ func TestAnUnwatchedRunFollowsTheApprovedChange(t *testing.T) {
 			case strings.Contains(body, "no project kind is recorded yet") && !strings.Contains(body, "Project kind recorded"):
 				return callsTool("k", "set_project_kind", frame{"kind": "data", "why": "one text file"})
 			}
-			return callsTool("p", "propose_plan", frame{"plan": fullPlan("- [ ] **1** Edit it\n  serves: R1\n  needs: —\n  touches: " + tc.file + "\n  scope: one file\n  check: git grep --no-index -q corrected " + tc.file + "\n"), "straight": "a small change", "unknown": "none", "can_undo": true, "undo": "take it back"})
+			return callsTool("p", "propose_plan", frame{"plan": askedFor(fullPlan("- [ ] **1** Edit it\n  serves: R1\n  needs: —\n  touches: "+tc.file+"\n  scope: one file\n  check: git grep --no-index -q corrected "+tc.file+"\n"), "change it"), "straight": "a small change", "unknown": "none", "can_undo": true, "undo": "take it back"})
 		})
 		target, err := url.Parse(replies)
 		if err != nil {

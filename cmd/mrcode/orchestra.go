@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -1198,6 +1199,8 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			question := wholeReview(what, body, ownerWords(history, said.Load().(string)))
 			if before := m.approvedBefore(what); before != "" {
 				question += onlyChanged(what, before, body)
+			} else if what == "plan" {
+				question += unplacedWords(ctx, body)
 			}
 			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), question, fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork || what == repairedWork, m.lacksOnFinished(what), emitRole)
 		})
@@ -1279,8 +1282,9 @@ type ownerSpokeKey struct{}
 
 // ownerSpoke is what the owner wrote in this chat, the open turn included.
 type ownerSpoke struct {
-	mu   sync.Mutex
-	said []string
+	mu sync.Mutex
+	// said is each message's words alone, wrote the message as it was written.
+	said, wrote []string
 }
 
 func (o *ownerSpoke) add(text string) {
@@ -1289,7 +1293,7 @@ func (o *ownerSpoke) add(text string) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.said = append(o.said, " "+wordsOnly(text)+" ")
+	o.said, o.wrote = append(o.said, " "+wordsOnly(text)+" "), append(o.wrote, text)
 }
 
 // ownerWrote says whether the owner wrote these words in this chat.
@@ -1301,7 +1305,18 @@ func ownerWrote(ctx context.Context, quote string) bool {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return slices.ContainsFunc(o.said, func(s string) bool { return strings.Contains(s, " "+quote+" ") })
+	return slices.ContainsFunc(o.said, func(s string) bool { return strings.Contains(s, wholeWords(quote)) })
+}
+
+// wholeWords is a quote as it stands between other words. A script written
+// without spaces has none to stand between.
+func wholeWords(quote string) string {
+	if strings.ContainsFunc(quote, func(r rune) bool {
+		return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
+	}) {
+		return quote
+	}
+	return " " + quote + " "
 }
 
 // adviseOnce gives a whole piece to the advisors once before the owner sees
@@ -1478,6 +1493,7 @@ func wholeReview(what, body, words string) string {
 	case "plan":
 		return question + "Does it give the owner all they asked for?" +
 			"\n- What is missing against the request, the study and the design." +
+			"\n- Beside each of the owner's words in \"asked:\": where the requirement, the design, a task or its check says less than they do, or makes an exception they did not give." +
 			"\n- For each task: do its files cover its scope and its check? Can the check pass from the project's root with only the earlier tasks done?" +
 			"\n- For each task: a wrong or half-done result its check would still pass, and the check that catches it." +
 			"\n- What must never happen or be shown: is it looked for everywhere it could end up, what ships included?"
@@ -1488,7 +1504,7 @@ func wholeReview(what, body, words string) string {
 			"\n- Under each, one line TEST: a command. It fails while that is wrong, passes when it is right, runs from the project's root and leaves the files as they are."
 	}
 	return question + "Does the finished work do what the owner's words, the study, the design and the plan ask? Its checks passed." +
-		"\n- Read the files: quote the plan's words beside what the file has." +
+		"\n- Read the files: quote the owner's words, and the plan's, beside what the file has." +
 		"\n- One line OPEN: for each requirement, with its number and whether it is met, and for each other thing you found." +
 		"\n- Under each, one line TEST: a command. It fails while that is wrong, passes when it is right, runs from the project's root and leaves the files as they are." +
 		"\n- Also the inputs, files and states the request allows and this project does not hold now." +

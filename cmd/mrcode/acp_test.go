@@ -241,7 +241,7 @@ func TestAnEditorHoldsAWholeConversation(t *testing.T) {
 // permission: it is written out, and only the owner's next message answers it.
 func TestAnEditorNeverApprovesAPlan(t *testing.T) {
 	root := t.TempDir()
-	plan := fullPlan("- [ ] **1** Write a.txt\n  needs: —\n  touches: a.txt\n  scope: one file\n  check: git --version\n")
+	plan := askedFor(fullPlan("- [ ] **1** Write a.txt\n  needs: —\n  touches: a.txt\n  scope: one file\n  check: git --version\n"), "plan a file")
 	model, next, heard := scriptedModel(t)
 	e := newTestEditor(t, model)
 	id := e.ready(root)

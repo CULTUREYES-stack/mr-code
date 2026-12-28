@@ -456,7 +456,7 @@ func TestHandingOffADraftOpensThePlanCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.reviewTools, _ = agent.NewToolRegistry(m.project.Tools()[0])
-	plan, _ := json.Marshal(map[string]string{"plan": sampleDraft, "straight": "a small change"})
+	plan, _ := json.Marshal(map[string]string{"plan": askedFor(sampleDraft, "add it"), "straight": "a small change"})
 	work := agent.Agent{Model: "main", Tools: registry, Provider: &scriptProvider{responses: [][]provider.Event{
 		{{ToolCalls: []provider.ToolCall{{ID: "p", Name: "propose_plan", Arguments: plan}}}},
 		{{ToolCalls: []provider.ToolCall{{ID: "d", Name: "delegate_task", Arguments: []byte(`{"task_id":"1","model_id":"","instructions":"Go on."}`)}}}},
