@@ -262,6 +262,7 @@ func TestDesignNeedsAKindOnEveryWayIn(t *testing.T) {
 		os.RemoveAll(filepath.Join(m.stateDir, "start"))
 		if way == "study approved" {
 			writeState(m.beginPath("study.md"), []byte(sampleStudy), false)
+			chose(t, m, fullPlanKind)
 		} else {
 			writeState(m.beginPath("skipped"), []byte("fix"), false)
 		}
