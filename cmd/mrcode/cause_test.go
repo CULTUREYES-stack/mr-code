@@ -581,3 +581,21 @@ func TestTheCoderWaitsForTheCause(t *testing.T) {
 		t.Fatalf("refused %t, built %v, %+v", refused, err, turn.Messages)
 	}
 }
+
+// Words a check failed on are not handed over again; other words are.
+func TestTheSameWordsAreNotHandedOverTwice(t *testing.T) {
+	m, _ := workerModel(t, "- [ ] **1** Make b\n  touches b.txt\n  scope: create b\n  check: git hash-object b.txt")
+	plan := m.readSpec()
+	task := plan.Tasks[0]
+	m.handOver(plan.ID, "1", "Create  b.txt.")
+	if why := m.failedWords(plan.ID, task, "Create b.txt."); why != "" {
+		t.Fatalf("refused before any check failed: %s", why)
+	}
+	failTask(t, m, task, "one")
+	if m.failedWords(plan.ID, task, "Create b.txt.") == "" {
+		t.Fatal("the words its check failed on go out again")
+	}
+	if why := m.failedWords(plan.ID, task, "Write b.txt in the root, not in src."); why != "" {
+		t.Fatal(why)
+	}
+}

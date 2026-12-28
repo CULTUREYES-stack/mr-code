@@ -164,7 +164,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	switch {
 	case work.Tools.Lookup("propose_plan") == nil: // a talk that only reads
 	case m.coderModel != "":
-		work.Instructions += "\n- During the work the Coder builds what you hand over; files change through the Coder. It knows the plan, its task and your words."
+		work.Instructions += "\n- During the work the Coder builds what you hand over; files change through the Coder. It knows the plan, its task and your words." + conductsCoder
 	default:
 		work.Instructions += "\n- You build." + repairWay
 	}
@@ -760,6 +760,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if !found || args.ID != board.NextID && !first {
 				return agent.ToolResult{Content: "Not handed over: task " + args.ID + " is not ready. Ready now: " + strings.Join(slices.Compact(append([]string{board.NextID}, board.Ready...)), ", ") + ".", IsError: true}, nil
 			}
+			if why := m.failedWords(plan.ID, task, args.Instructions); why != "" {
+				return agent.ToolResult{Content: why, IsError: true}, nil
+			}
 			coderID, err := coderFor(ctx, args.ModelID)
 			if err == nil {
 				err = mayBuild(ctx, coderID)
@@ -773,6 +776,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			delegating = true
 			defer func() { delegating = false }()
 			delete(m.keptWords, plan.ID+"/"+task.ID)
+			m.handOver(plan.ID, task.ID, args.Instructions)
 			handoffs++
 			prefix := fmt.Sprintf("orchestra-%d-", handoffs)
 			emitRole("Coder", coderID, "start", "Task "+task.ID+": "+task.Name)
@@ -846,6 +850,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					if strings.TrimSpace(h.Instructions) == "" {
 						return agent.ToolResult{Content: "Give each task its instructions.", IsError: true}, nil
 					}
+					task, _ := plan.Task(h.ID)
+					if why := m.failedWords(plan.ID, task, h.Instructions); why != "" {
+						return agent.ToolResult{Content: "Task " + h.ID + ": " + why, IsError: true}, nil
+					}
 					ids = append(ids, h.ID)
 				}
 				if !work.Drive || !board.Pending {
@@ -873,6 +881,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				// The batch outlives this call when the owner writes meanwhile.
 				prefixes := make([]string, len(ids))
 				for i := range ids {
+					m.handOver(plan.ID, ids[i], args.Handoffs[i].Instructions)
 					handoffs++
 					prefixes[i] = fmt.Sprintf("orchestra-%d-", handoffs)
 				}
@@ -1200,6 +1209,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if before := m.approvedBefore(what); before != "" {
 				question += onlyChanged(what, before, body)
 			}
+			question += m.roundsText(what)
 			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), question, fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork || what == repairedWork, m.lacksOnFinished(what), emitRole)
 		})
 		ctx = context.WithValue(ctx, authorKey{}, func(ctx context.Context, author, question string) agent.Reading {
@@ -1261,7 +1271,7 @@ func (m *model) workWords() string {
 	if m.coderModel != "" {
 		done = "Already done"
 	}
-	return "\n\nIn the work\n- " + done + ": say so, and the check runs.\n" + wrongPlan + m.wrongDesign() +
+	return "\n\nIn the work\n- " + done + ": say so, and the check runs.\n- What breaks the owner's words is repaired or brought to them, never left in a note. The test that showed it stays.\n" + wrongPlan + m.wrongDesign() +
 		"- A short choice for the owner: ask_owner. Anything else only they can decide, two of their wishes that cannot both hold included: begin your reply with NEEDS_OWNER: and the question."
 }
 
@@ -1270,7 +1280,13 @@ const coderBusy = "A Coder is already working in this project. Wait for its repo
 // advisorsRule is when the owner's advisors are asked: about the whole, at the
 // start and at the end, and in between only when the work needs them.
 const advisorsRule = "\n- Advisors read the study, the design, the plan and the finished work by themselves." +
+	"\n- You lead that talk: answer what they ask, from the code, the plan and the owner's words. One round, three at most; then you close it and decide. Closed stays closed, unless a new fact comes." +
 	"\n- Stuck, or a hard task ahead: consult_specialist, role=advisors. Not to check again what passed."
+
+// conductsCoder is Main's part while the Coder builds: whoever writes sees
+// its own lines, and Main the whole.
+const conductsCoder = "\n- The Coder sees its task; you hold the whole: the owner's words, the study, the plan, what the advisors said. Read what comes back against it, also when its check passed." +
+	"\n- Missed or failed: find why, then tell it where, what is wrong and the way."
 
 // wholeReviewKey carries the advisors' whole review to the tools that put a
 // study, a design or a plan before the owner.
@@ -1339,7 +1355,68 @@ func (m *model) adviseOnce(ctx context.Context, what, body string) string {
 		return ""
 	}
 	m.markAdvised(what)
+	if err := m.keepRounds(what, append(m.rounds(what), advisorRound{Said: reading.Said})); err != nil {
+		logEvent("advisors", "what they said could not be kept", err)
+	}
 	return reading.Said
+}
+
+// roundsMost is how often the advisors speak about one piece before Main
+// closes the talk.
+const roundsMost = 3
+
+// advisorRound is what the advisors said of a piece, and Main's answer.
+type advisorRound struct{ Said, Answer string }
+
+func (m *model) rounds(what string) (all []advisorRound) {
+	_ = json.Unmarshal([]byte(m.beginText("rounds."+what)), &all)
+	return all
+}
+
+func (m *model) keepRounds(what string, all []advisorRound) error {
+	data, err := json.Marshal(all)
+	if err != nil {
+		return err
+	}
+	return writeState(m.beginPath("rounds."+what), data, false)
+}
+
+// answered keeps Main's answer to the advisors and has them read again, while
+// a round is left.
+func (m *model) answered(what, answer string) error {
+	all := m.rounds(what)
+	if strings.TrimSpace(answer) == "" || len(all) == 0 || len(all) >= roundsMost || !m.advised(what) {
+		return nil
+	}
+	all[len(all)-1].Answer = strings.TrimSpace(answer)
+	if err := m.keepRounds(what, all); err != nil {
+		return err
+	}
+	m.readAgain(what)
+	return nil
+}
+
+// roundsText is the talk so far, for the advisors' next round.
+func (m *model) roundsText(what string) string {
+	all := m.rounds(what)
+	if len(all) == 0 || all[len(all)-1].Answer == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\nThe talk so far\n- Answer Main's last words. What is settled stays settled, unless you have a new fact.")
+	for i, round := range all {
+		fmt.Fprintf(&b, "\n\nRound %d, the advisors:\n%s\n\nMain:\n%s", i+1, round.Said, orNone(round.Answer))
+	}
+	return b.String()
+}
+
+// roundsLeft tells Main how the talk goes on, or that it ends here.
+func (m *model) roundsLeft(what string) string {
+	left := roundsMost - len(m.rounds(what))
+	if left <= 0 {
+		return "\n- That was the last round. You decide, and send it."
+	}
+	return fmt.Sprintf("\n- They asked something, or it is not clear yet: send it with \"answer\", and they read once more (%d left).\n- Clear: send it without. That closes the talk.", left)
 }
 
 // readingOf is what a reading already asked for says: asked again before it
@@ -1364,8 +1441,9 @@ func (m *model) readingOf(ctx context.Context, l *bgLane, steer <-chan string, s
 
 // advisorsFirst has the advisors read a whole piece once before the owner sees
 // it, in the background: Main stays free for the owner meanwhile. It reports
-// whether the piece still waits for them. then is what Main does with it.
-func (m *model) advisorsFirst(ctx context.Context, what, body, then string) (agent.ToolResult, bool) {
+// whether the piece still waits for them. answer is Main's word to what they
+// said before; then is what Main does with it.
+func (m *model) advisorsFirst(ctx context.Context, what, body, answer, then string) (agent.ToolResult, bool) {
 	const notYet = "Not shown to the owner yet"
 	label := "Advisors on the " + what
 	for _, l := range m.lanesActive() {
@@ -1384,6 +1462,9 @@ func (m *model) advisorsFirst(ctx context.Context, what, body, then string) (age
 		m.adviseOnce(ctx, what, body) // notes that nobody read it
 		return agent.ToolResult{}, false
 	}
+	if err := m.answered(what, answer); err != nil {
+		return agent.ToolResult{Content: "Your answer to the advisors was not kept: " + err.Error(), IsError: true}, true
+	}
 	if m.advised(what) && (what != "design" || !m.viewsDue()) {
 		return agent.ToolResult{}, false
 	}
@@ -1400,7 +1481,7 @@ func (m *model) advisorsFirst(ctx context.Context, what, body, then string) (age
 			m.markAdvised(what + "-unread")
 			return agent.ToolResult{Content: notYet + ": no advisor could read the " + what + ". Sent again, its card opens and says so."}, nil
 		}
-		return agent.ToolResult{Content: notYet + ". Their advisors read it first:\n" + read + "\n\n" + then, NotRun: true}, nil
+		return agent.ToolResult{Content: notYet + ". Their advisors read it first:\n" + read + "\n\n" + then + m.roundsLeft(what), NotRun: true}, nil
 	})
 	return agent.ToolResult{Content: notYet + ": their advisors are reading it. What they say comes to you.", NotRun: true}, true
 }
@@ -1442,8 +1523,14 @@ func (m *model) markAdvised(what string) {
 	_ = writeState(m.advisedPath(), append(data, []byte(what+"\n")...), false)
 }
 
-// forgetAdvised lets the advisors be asked about this again.
+// forgetAdvised lets the advisors be asked about this again, in a new talk.
 func (m *model) forgetAdvised(what string) {
+	_ = os.Remove(m.beginPath("rounds." + what))
+	m.readAgain(what)
+}
+
+// readAgain has the advisors read this once more, in the same talk.
+func (m *model) readAgain(what string) {
 	advisedMu.Lock()
 	defer advisedMu.Unlock()
 	data, _ := os.ReadFile(m.advisedPath())
@@ -1618,6 +1705,26 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 		team.Judges = append(team.Judges, advisor)
 	}
 	return team.Consult(ctx, nil, question)
+}
+
+// handOver keeps the words a task was last handed over with.
+func (m *model) handOver(planID, taskID, words string) {
+	if m.handedWords == nil {
+		m.handedWords = map[string]string{}
+	}
+	m.handedWords[planID+"/"+taskID] = strings.Join(strings.Fields(words), " ")
+}
+
+// failedWords refuses the very words a task's check failed on: they bring the
+// Coder nothing new.
+func (m *model) failedWords(planID string, task spec.Task, words string) string {
+	if m.handedWords[planID+"/"+task.ID] != strings.Join(strings.Fields(words), " ") {
+		return ""
+	}
+	if run, why := m.lastFailure(planID, task); why == "" || run.Status != "failed" {
+		return ""
+	}
+	return "Not handed over: its check failed on these same words. Find why, then say where it is, what is wrong and the way."
 }
 
 // coderMemory names what one Coder did for one task of a plan, in one chat.

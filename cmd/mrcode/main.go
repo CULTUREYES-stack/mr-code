@@ -561,6 +561,8 @@ type model struct {
 	// keptWords are instructions Main gave for a task before the work ran, by
 	// plan and task, until they are handed over.
 	keptWords map[string]string
+	// handedWords are those each task was last handed over with.
+	handedWords map[string]string
 	// toldNoTools is the Main model the owner was told takes no tools.
 	toldNoTools string
 	// toolsSeen are the tools Main had so far in the conversation toolsSeenIn.

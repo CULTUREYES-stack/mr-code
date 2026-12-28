@@ -125,6 +125,9 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 // a long piece is not written twice.
 const asReadField = `"as_read":{"type":"boolean","description":"In place of the text: the one last sent, unchanged"}`
 
+// answerField is Main's word back to the advisors.
+const answerField = `"answer":{"type":"string","description":"After the advisors spoke, when they need one more round: your answer to what they asked, and what you ask them. Left out: you close the talk"}`
+
 // changesField corrects a piece in place, so one wrong line is one line sent.
 const changesField = `"changes":{"type":"array","description":"In place of the text: only what differs from the one last sent or approved. Follow each change to every line it touches, before and after it, and correct those in the same call","items":{"type":"object","properties":{"old":{"type":"string","description":"The words that stand there now, exactly, enough of them to be found once"},"new":{"type":"string","description":"What stands there instead"}},"required":["old","new"]}}`
 
@@ -292,16 +295,16 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 		ToolSpec: provider.ToolSpec{
 			Name:        "propose_plan",
 			Description: "Send a plan for the owner's yes.\n- A new one, the first time: the whole plan.\n- After that, also when it was refused: changes, only the lines that differ. The rest stays.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"plan":{"type":"string","description":"A new plan, the first time it is sent: whole, in the plan format. After that, refused or not: changes"},` + asReadField + `,` + changesField + `,"why":{"type":"string","description":"For a changed plan: at most two plain lines for the owner, why, and what is different for them"},"straight":{"type":"string","description":"Only for a full plan without an approved design: one plain line, which it is: a small change to something that exists, or the owner told you to go straight to the plan"},` + saidFields + `},"required":["unknown","can_undo","undo"]}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"plan":{"type":"string","description":"A new plan, the first time it is sent: whole, in the plan format. After that, refused or not: changes"},` + asReadField + `,` + changesField + `,` + answerField + `,"why":{"type":"string","description":"For a changed plan: at most two plain lines for the owner, why, and what is different for them"},"straight":{"type":"string","description":"Only for a full plan without an approved design: one plain line, which it is: a small change to something that exists, or the owner told you to go straight to the plan"},` + saidFields + `},"required":["unknown","can_undo","undo"]}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (out agent.ToolResult, _ error) {
 			if m.launch {
 				return agent.ToolResult{Content: "The plan was not saved: " + noFolderYet, IsError: true}, nil
 			}
 			var args struct {
-				Plan, Why, Straight string
-				AsRead              bool `json:"as_read"`
-				Changes             wordChanges
+				Plan, Why, Straight, Answer string
+				AsRead                      bool `json:"as_read"`
+				Changes                     wordChanges
 				saidOfChange
 			}
 			if err := json.Unmarshal(raw, &args); err != nil {
@@ -369,7 +372,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				m.forgetAdvised("plan")
 				m.markAdvised("plan-changed")
 			}
-			if result, waits := m.advisorsFirst(ctx, "plan", body, "- What they say is advice: check it, and you decide.\n- propose_plan sends it again: as_read, or only what differs, as changes.\n- Advice you leave out goes under \"Not in this plan\", with why."); waits {
+			if result, waits := m.advisorsFirst(ctx, "plan", body, args.Answer, "- What they say is advice: check it, and you decide.\n- propose_plan sends it again: as_read, or only what differs, as changes.\n- Advice you leave out goes under \"Not in this plan\", with why."); waits {
 				return result, nil
 			}
 			// The card says it when nobody studied this; an owner who already

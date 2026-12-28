@@ -120,7 +120,7 @@ func (m *model) clearBegin() {
 		}
 		_ = os.Remove(m.beginPath(kind + ".md"))
 	}
-	for _, name := range []string{"skipped", chosenFile, "talk", "judged.json", "ran.json", "redesigned", "design.kept.md", "views.md", "read.study", "read.design", "read.plan", "apart.design"} {
+	for _, name := range []string{"skipped", chosenFile, "talk", "judged.json", "ran.json", "redesigned", "design.kept.md", "views.md", "read.study", "read.design", "read.plan", "rounds.study", "rounds.design", "rounds.plan", "apart.design"} {
 		_ = os.Remove(m.beginPath(name))
 	}
 	_ = os.Remove(m.advisedPath())
@@ -400,16 +400,16 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 			ToolSpec: provider.ToolSpec{
 				Name:        "propose_" + kind,
 				Description: about[kind],
-				Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","description":"A new ` + kind + `, the first time it is sent: whole, in the shape from the instructions. After that, refused or not: changes"},` + asReadField + `,` + changesField + more[kind] + `},"required":[],"additionalProperties":false}`),
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","description":"A new ` + kind + `, the first time it is sent: whole, in the shape from the instructions. After that, refused or not: changes"},` + asReadField + `,` + changesField + `,` + answerField + more[kind] + `},"required":[],"additionalProperties":false}`),
 			},
 			Run: func(ctx context.Context, raw json.RawMessage) (out agent.ToolResult, _ error) {
 				refuse := func(why string) (agent.ToolResult, error) {
 					return agent.ToolResult{Content: "The " + kind + " was not saved: " + why, IsError: true}, nil
 				}
 				var args struct {
-					Text, Why string
-					AsRead    bool `json:"as_read"`
-					Changes   wordChanges
+					Text, Why, Answer string
+					AsRead            bool `json:"as_read"`
+					Changes           wordChanges
 				}
 				err := json.Unmarshal(raw, &args)
 				if err == nil {
@@ -472,7 +472,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 				if kind == "study" {
 					again = "with changes. Under What was found, **" + advisorsSaid + ":** each point: taken, checked, or left and why. What they ask, find out yourself."
 				}
-				if result, waits := m.advisorsFirst(ctx, kind, text, "- What they say is advice: check it, and you decide.\n- propose_"+kind+" sends it again: "+again+ask+apart); waits {
+				if result, waits := m.advisorsFirst(ctx, kind, text, args.Answer, "- What they say is advice: check it, and you decide.\n- propose_"+kind+" sends it again: "+again+ask+apart); waits {
 					return result, nil
 				}
 				if kind == "study" && m.advised(kind) && strings.TrimSpace(studyParts(text, append([]string{advisorsSaid}, part.sections...))[advisorsSaid]) == "" {
@@ -753,6 +753,10 @@ func (m *model) setAside() error {
 			return err
 		}
 	}
+	// What comes next is new to the advisors.
+	for _, what := range []string{"study", "design", "plan", "plan-changed"} {
+		m.forgetAdvised(what)
+	}
 	m.dropDataCopies()
 	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
 	return nil
@@ -800,7 +804,6 @@ func (m *model) cancelStart() (string, string) {
 				return "Plan", err.Error()
 			}
 		}
-		m.forgetAdvised("study")
 	}
 	m.messages = append(m.messages, provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "The owner cancelled " + strings.Join(gone, ", ") + ". Do not go back to it or build on it; start from what the owner says next."})
 	said := "Thrown away: " + strings.Join(gone, ", ") + ". Say what you want next."

@@ -1207,19 +1207,62 @@ func TestMainStaysFreeWhileTheAdvisorsRead(t *testing.T) {
 		<-open
 		return agent.Reading{Said: "one thing is missing", Read: 1}
 	})
-	if got, waits := m.advisorsFirst(ctx, "study", "x", "- Send it again."); !waits || !strings.Contains(got.Content, "advisors are reading it") {
+	if got, waits := m.advisorsFirst(ctx, "study", "x", "", "- Send it again."); !waits || !strings.Contains(got.Content, "advisors are reading it") {
 		t.Fatalf("%+v", got)
 	}
 	m.steer <- "Is it going well?"
-	if got, waits := m.advisorsFirst(ctx, "study", "x", ""); !waits || !got.Owner || !strings.Contains(got.Content, "Is it going well?") {
+	if got, waits := m.advisorsFirst(ctx, "study", "x", "", ""); !waits || !got.Owner || !strings.Contains(got.Content, "Is it going well?") {
 		t.Fatalf("the owner waited for the advisors: %+v", got)
 	}
 	time.AfterFunc(20*time.Millisecond, func() { close(open) })
-	if got, waits := m.advisorsFirst(ctx, "study", "x", ""); !waits || !strings.Contains(got.Content, "one thing is missing") || !strings.Contains(got.Content, "Send it again") {
+	if got, waits := m.advisorsFirst(ctx, "study", "x", "", ""); !waits || !strings.Contains(got.Content, "one thing is missing") || !strings.Contains(got.Content, "Send it again") {
 		t.Fatalf("%+v", got)
 	}
-	if got, waits := m.advisorsFirst(ctx, "study", "x", ""); waits {
+	if got, waits := m.advisorsFirst(ctx, "study", "x", "", ""); waits {
 		t.Fatalf("read twice: %+v", got)
+	}
+}
+
+// Main leads the advisors' talk: his answer goes back to them with what was
+// said, and after the third round it is closed, whatever he sends.
+func TestMainClosesTheAdvisorsTalk(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	asked, talk := 0, ""
+	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(_ context.Context, what, _ string) agent.Reading {
+		asked++
+		talk = m.roundsText(what)
+		return agent.Reading{Said: fmt.Sprintf("question %d", asked), Read: 1}
+	})
+	send := func(answer string) (agent.ToolResult, bool) {
+		got, waits := m.advisorsFirst(ctx, "study", "x", answer, "")
+		if waits {
+			got, _ = m.advisorsFirst(ctx, "study", "x", "", "")
+		}
+		return got, waits
+	}
+	if got, waits := send(""); !waits || !strings.Contains(got.Content, "(2 left)") || talk != "" {
+		t.Fatalf("%+v %q", got, talk)
+	}
+	if got, waits := send("It is in a.go."); !waits || !strings.Contains(got.Content, "question 2") || !strings.Contains(talk, "question 1") || !strings.Contains(talk, "It is in a.go.") {
+		t.Fatalf("%+v %q", got, talk)
+	}
+	if got, waits := send("And b.go."); !waits || !strings.Contains(got.Content, "last round") || !strings.Contains(talk, "question 2") {
+		t.Fatalf("%+v %q", got, talk)
+	}
+	if _, waits := send("Once more."); waits || asked != 3 {
+		t.Fatalf("the talk goes on: asked %d", asked)
+	}
+	m.forgetAdvised("study")
+	if _, waits := send("Old words."); !waits || talk != "" {
+		t.Fatalf("a new talk begins with the old one: %q", talk)
+	}
+	if _, waits := send(""); waits || asked != 4 {
+		t.Fatalf("Main could not close it after one round: asked %d", asked)
+	}
+	m.markAdvised("design")
+	if err := m.setAside(); err != nil || m.advised("study") || m.advised("design") || len(m.rounds("study")) != 0 {
+		t.Fatalf("what comes after a cancelled piece would go out unread: %v", err)
 	}
 }
 
