@@ -308,6 +308,9 @@ func TestScreenStepsSayWhereTheyGo(t *testing.T) {
 	if got := p.withoutKept("- Mail: Your bill\n- Notes: List\n- My bank - Firefox"); got != "- Mail: kept from you by the owner\n- Notes: List\n- Firefox: kept from you by the owner" {
 		t.Errorf("titles of kept apps: %q", got)
 	}
+	if got := p.withoutKept("- \n- a\nX - \n"); got != "- \n- a\nX - \n" {
+		t.Errorf("short or empty titles: %q", got)
+	}
 	if !onThisComputer("0.0.0.0") || onThisComputer("8.8.8.8") {
 		t.Error("the address many servers print")
 	}

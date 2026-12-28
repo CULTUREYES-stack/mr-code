@@ -218,7 +218,14 @@ func (p *Project) withoutKept(windows string) string {
 	for i, line := range lines {
 		name := strings.TrimPrefix(line, "- ")
 		app, _, _ := strings.Cut(name, ": ")
-		last := name[max(strings.LastIndex(name, " - ")+3, strings.LastIndex(name, " — ")+5, 0):]
+		from := 0
+		if at := strings.LastIndex(name, " - "); at >= 0 {
+			from = max(from, at+len(" - "))
+		}
+		if at := strings.LastIndex(name, " — "); at >= 0 {
+			from = max(from, at+len(" — "))
+		}
+		last := name[from:]
 		for _, app := range []string{app, last} {
 			if strings.TrimSpace(app) != "" && p.kept(app) {
 				lines[i] = "- " + app + ": kept from you by the owner"
