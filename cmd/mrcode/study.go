@@ -38,7 +38,7 @@ const studyShape = "# Short name\n" +
 	"## What matters most\nThe wrong assumption that would cost most, first.\n" +
 	"## " + lookedInto + "\n- What you ran, opened or read for it: the `command`, `file` or address.\n" +
 	"## What was found\n- **Name:** a line for each thing judge_change says it must find out, with its source, or None and why.\n" +
-	"## What follows\nWhat you recommend, and what would change it. Recommendations only: the plan is chosen after, apart from this.\n" +
+	"## What follows\nWhat you recommend, and what would change it. Recommendations only, not a plan.\n" +
 	"## " + stillOpen + "\nNone, or what they left for later."
 
 // studyNeed is one thing a study must find out. A sourced one names the

@@ -180,7 +180,7 @@ func (m *model) beginRule() string {
 			"\n- See it for yourself: read it, try_in_copy, open the page." +
 			"\n- Say what you found and what is still open. Talk as often as it takes." +
 			"\n- The owner is satisfied: propose_study, " + shape +
-			"\n- It ends there, with what you recommend. Then, apart from it: choose_plan."
+			"\n- It ends with what you recommend. Next, separate from it: choose_plan."
 	case "choose":
 		rule += "\n\nThe study is closed\n- Now, apart from it: choose_plan. Not enough is known: say so and look further."
 	default:

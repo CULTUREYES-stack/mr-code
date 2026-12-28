@@ -1471,7 +1471,7 @@ func wholeOf(what string) string { return "The whole " + what + ":" }
 
 // wholeReview asks for a reading of the whole piece, not of one step.
 func wholeReview(what, body, words string) string {
-	question := "What the owner wrote, as people talk: take what they mean, not each sentence as an order.\n" + words + "\n\n" + wholeOf(what) + "\n" + body + "\n\n" + askedLine
+	question := "What the owner wrote. Read it for what they mean:\n" + words + "\n\n" + wholeOf(what) + "\n" + body + "\n\n" + askedLine
 	switch what {
 	case ownView:
 		return question + "What would you do, and how would you know it is right? " + noneShown +

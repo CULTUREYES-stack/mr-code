@@ -438,7 +438,7 @@ func TestThePlanStandsOnMeaningAndFindings(t *testing.T) {
 	if err != nil || got.IsError || strings.Contains(got.Content, "a song") {
 		t.Fatalf("%+v %v", got, err)
 	}
-	if asked := wholeReview("plan", sampleDraft, "- "+"Maybe a song one day"); !strings.Contains(asked, "not each sentence as an order") {
+	if asked := wholeReview("plan", sampleDraft, "- "+"Maybe a song one day"); !strings.Contains(asked, "Read it for what they mean") {
 		t.Fatal(asked)
 	}
 }
