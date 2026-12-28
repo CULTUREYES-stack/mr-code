@@ -113,11 +113,13 @@ func TestTheProjectKeepsItsRecordInMRCODE(t *testing.T) {
 	if !strings.Contains(string(data), "Plan closed: Days (proven)") || !strings.Contains(string(data), "### Open plan\nNone open.") {
 		t.Fatalf("closing is not recorded:\n%s", data)
 	}
-	if err := m.removeInstruction(tools.OwnRules); err == nil {
-		data, _ = os.ReadFile(file)
-		if strings.Contains(string(data), "warm") || !strings.Contains(string(data), "Plan closed: Days") {
-			t.Fatalf("removing the rules must keep the record:\n%s", data)
-		}
+	m.projectTrusted = true
+	if err := m.removeInstruction(tools.OwnRules); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = os.ReadFile(file)
+	if strings.Contains(string(data), "warm") || !strings.Contains(string(data), "Plan closed: Days") {
+		t.Fatalf("removing the rules must keep the record:\n%s", data)
 	}
 }
 

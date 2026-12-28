@@ -116,22 +116,20 @@ func TestAFailingCheckIsGivenACause(t *testing.T) {
 	}
 }
 
-// Each fault opens its own step, holds the building, and is let go when the
-// owner answers.
+// Each fault is told to the owner and opens its own step; the building is held
+// until that step is answered or called off.
 func TestAFaultOpensItsOwnStep(t *testing.T) {
 	for fault, next := range map[string]string{"check": "propose_plan", "plan": "propose_plan", "design": "propose_design", "study": "propose_study", "owner": "NEEDS_OWNER"} {
 		t.Run(fault, func(t *testing.T) {
 			m, root := causeModel(t)
+			shown := ""
+			m.notify = func(text string) { shown += text + "\n" }
 			got := callTool(t, m.nameCauseTool(), map[string]string{"task_id": "1", "fault": fault, "line": "D1", "shown": "jobs/mail.py keeps its own copy"})
 			if got.IsError || !strings.Contains(got.Content, next) {
 				t.Fatalf("%+v", got)
 			}
-			shown := ""
-			for _, b := range m.blocks {
-				shown += b.body
-			}
-			if text := shown; text != "" && !strings.Contains(text, "jobs/mail.py keeps its own copy.") {
-				t.Fatalf("the owner is not told: %s", text)
+			if !strings.Contains(shown, "jobs/mail.py keeps its own copy.") {
+				t.Fatalf("the owner is not told: %q", shown)
 			}
 			said, built := tryWrite(t, m, root)
 			if fault == "owner" {
@@ -188,11 +186,11 @@ func TestAWrongStudyIsOpenedFromTheWork(t *testing.T) {
 	if want := "Task 1 showed it: The mail job has its own readers."; !strings.Contains(view, want) || ask == nil || !strings.Contains(ask.Text, want) {
 		t.Fatalf("a card does not say why the study is open again:\n%s", view)
 	}
-	m.approveBegin(false)
+	m.approveBegin()
 	if !strings.HasPrefix(card.waits(), "The study") || m.beginText("design.kept.md") == "" {
 		t.Fatal("the design the plan was made for was not kept")
 	}
-	if said, built := tryWrite(t, m, root); built || !strings.Contains(said, "approved the corrected study. Send the corrected design") {
+	if said, built := tryWrite(t, m, root); built || !strings.Contains(said, "approved the corrected study. Correct only the design's wrong lines: propose_design with changes") {
 		t.Fatalf("built %t: %s", built, said)
 	}
 }
@@ -245,7 +243,7 @@ func TestAChangedDecisionOpensWhatRestedOnIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	changes := m.planChanges(old, old)
+	changes := m.planChanges(old, old) + m.unnamedDecisions()
 	for _, want := range []string{"proven again: 1 (rests on D1, which changed)", "stay finished: 2", "rests on D2, which changed"} {
 		if !strings.Contains(changes, want) {
 			t.Errorf("the card lacks %q: %s", want, changes)
@@ -290,6 +288,9 @@ func TestAnUnwatchedRunStopsAtTheFault(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "locale.json")); err == nil {
 		t.Fatal("it was built past the fault")
+	}
+	if _, held := m.openCause(m.readSpec().ID, time.Time{}); !held {
+		t.Fatal("nothing waits for the owner's yes")
 	}
 }
 
@@ -566,7 +567,10 @@ func TestTheCoderWaitsForTheCause(t *testing.T) {
 	}}
 	work := agent.Agent{Provider: p, Model: "main", Tools: registry}
 	m.drivePlan(&work, m.readSpec())
-	turn, _ := m.runOrchestra(context.Background(), &work, nil, "finish the job", nil)
+	turn, err := m.runOrchestra(context.Background(), &work, nil, "finish the job", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	refused := false
 	for _, message := range turn.Messages {
 		if message.ToolCallID == "d1" {
@@ -575,5 +579,23 @@ func TestTheCoderWaitsForTheCause(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "b.txt")); err != nil || !refused {
 		t.Fatalf("refused %t, built %v, %+v", refused, err, turn.Messages)
+	}
+}
+
+// Words a check failed on are not handed over again; other words are.
+func TestTheSameWordsAreNotHandedOverTwice(t *testing.T) {
+	m, _ := workerModel(t, "- [ ] **1** Make b\n  touches b.txt\n  scope: create b\n  check: git hash-object b.txt")
+	plan := m.readSpec()
+	task := plan.Tasks[0]
+	m.handOver(plan.ID, "1", "Create  b.txt.")
+	if why := m.failedWords(plan.ID, task, "Create b.txt."); why != "" {
+		t.Fatalf("refused before any check failed: %s", why)
+	}
+	failTask(t, m, task, "one")
+	if m.failedWords(plan.ID, task, "Create b.txt.") == "" {
+		t.Fatal("the words its check failed on go out again")
+	}
+	if why := m.failedWords(plan.ID, task, "Write b.txt in the root, not in src."); why != "" {
+		t.Fatal(why)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -78,18 +79,23 @@ func TestTheNextModelGoesOnWhenOneRunsOut(t *testing.T) {
 		{"a moment is waited for", &script{fails: []error{soon}}, 2, []string{"a:x:free", "a:x:free"}, nil},
 		{"the third refusal moves", &script{fails: []error{soon, soon, soon}}, 3, []string{"a:x:free", "a:x:free", "a:x:free", "a:y:free"}, []string{"y:free"}},
 		{"no credit left", &script{fails: []error{errors.New("provider returned HTTP 402: no credit")}}, 1, []string{"a:x:free", "a:y:free"}, []string{"y:free"}},
+		{"a wrong key is the owner's to see", &script{fails: []error{errors.New("provider returned HTTP 401: bad key")}}, 1, []string{"a:x:free"}, nil},
+		{"an unknown model is the owner's to see", &script{fails: []error{errors.New("provider returned HTTP 404: no such model")}}, 1, []string{"a:x:free"}, nil},
 		{"a wrong request is the owner's to see", &script{fails: []error{errors.New("provider returned HTTP 400: bad")}}, 1, []string{"a:x:free"}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var asked, moves []string
 			c.first.name, c.first.asked = "a", &asked
+			shown := strings.Contains(c.name, "to see")
 			b := &Backups{Moved: func(_, to Backup, _ error, _ time.Time) { moves = append(moves, to.Model) }}
 			open := func(name string) func() (Provider, error) {
 				return func() (Provider, error) { return &script{name: name, asked: &asked}, nil }
 			}
 			b.Set([]Backup{{Place: "a", Model: "x:free", Open: open("a")}, {Place: "a", Model: "y:free", Open: open("a")}, {Place: "b", Model: "z", Open: open("b")}})
 			for range c.asks {
-				_ = ask(t, b.Through(c.first, "a"), "x:free")
+				if err := ask(t, b.Through(c.first, "a"), "x:free"); shown && err == nil {
+					t.Error("the refusal was not shown")
+				}
 			}
 			if !slices.Equal(asked, c.want) || !slices.Equal(moves, c.moves) {
 				t.Fatalf("asked %v, told %v", asked, moves)
@@ -257,7 +263,8 @@ func TestABackupIsNotAskedForAnotherModelsLevel(t *testing.T) {
 		b := &Backups{}
 		b.Set([]Backup{{Place: "b", Model: model, Open: func() (Provider, error) { return heard("b"), nil }}})
 		stream, err := b.Through(heard("a", errors.New("provider returned HTTP 402: no credit")), "a").Stream(context.Background(), Request{Model: "x", Effort: "low"})
-		if err != nil || levels["a:x"] != "low" || levels[want] != "" || len(levels) != 2 {
+		level, told := levels[want]
+		if err != nil || levels["a:x"] != "low" || !told || level != "" || len(levels) != 2 {
 			t.Fatalf("%v %v", levels, err)
 		}
 		stream.Close()
@@ -267,3 +274,93 @@ func TestABackupIsNotAskedForAnotherModelsLevel(t *testing.T) {
 type streamed func(Request) (Stream, error)
 
 func (s streamed) Stream(_ context.Context, req Request) (Stream, error) { return s(req) }
+
+// Each model's own refusal is the reason told for it, not the last one of
+// anybody.
+func TestTheReasonToldIsTheModelsOwn(t *testing.T) {
+	var asked []string
+	why := map[string]string{}
+	b := &Backups{Moved: func(model, _ Backup, err error, _ time.Time) { why[model.Model] = err.Error() }}
+	good := &script{name: "good", asked: &asked}
+	b.Set([]Backup{{Place: "good", Model: "g", Open: func() (Provider, error) { return good, nil }}})
+	b.failed(Backup{Place: "p", Model: "one"}, Backup{Place: "p", Model: "one"}, errors.New("HTTP 402: one"))
+	b.failed(Backup{Place: "p", Model: "two"}, Backup{Place: "p", Model: "two"}, errors.New("HTTP 402: two"))
+	for _, model := range []string{"one", "two"} {
+		if err := ask(t, b.Through(good, "p"), model); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if why["one"] != "HTTP 402: one" || why["two"] != "HTTP 402: two" {
+		t.Fatalf("told %v", why)
+	}
+}
+
+// A backup with less room gets the conversation only once it fits, and its
+// room is the one told. A backup that cannot be used is left for the next.
+func TestABackupsRoomAndRefusals(t *testing.T) {
+	var asked []string
+	first := &script{name: "a", asked: &asked, fails: []error{&Busy{Wait: time.Hour, Err: errors.New("HTTP 429")}}}
+	bad := &script{name: "bad", asked: &asked, fails: []error{errors.New("provider returned HTTP 403: not yours")}}
+	b := &Backups{}
+	b.Set([]Backup{{Place: "bad", Model: "w", Open: func() (Provider, error) { return bad, nil }}, {Place: "b", Model: "z", Room: 100, Open: func() (Provider, error) { return &script{name: "b", asked: &asked}, nil }}})
+	p := b.Through(first, "a")
+	room := p.(interface{ Room(string, int) int })
+	if got := room.Room("x", 900); got != 900 {
+		t.Errorf("its own room is %d", got)
+	}
+	long := Request{Model: "x", Messages: []Message{{Role: "user", Content: strings.Repeat("word ", 100)}}}
+	_, err := p.Stream(context.Background(), long)
+	var busy *Busy
+	if !errors.As(err, &busy) || !busy.Next || slices.Contains(asked, "b:z") {
+		t.Fatalf("a conversation too long was sent: %v, asked %v", err, asked)
+	}
+	if got := room.Room("x", 900); got != 100 {
+		t.Errorf("the room told is %d", got)
+	}
+	if err := ask(t, p, "x"); err != nil || !slices.Equal(asked, []string{"a:x", "bad:w", "b:z"}) {
+		t.Fatalf("%v, asked %v", err, asked)
+	}
+}
+
+// A model that stays busy rests twice as long each time, up to a limit.
+func TestABusyModelRestsLongerEachTime(t *testing.T) {
+	m, b := Backup{Place: "a", Model: "x"}, &Backups{}
+	b.Set(nil)
+	var last time.Duration
+	for range 12 {
+		for range busyTries {
+			b.failed(m, m, &Busy{Err: errors.New("HTTP 429")})
+		}
+		rest := time.Until(b.out[m.key()])
+		if rest > restMost || last > 0 && rest < last-time.Second {
+			t.Fatalf("rests %s after %s", rest, last)
+		}
+		if last == 0 && rest > restFirst {
+			t.Fatalf("the first rest is %s", rest)
+		}
+		last = rest
+	}
+	if last < min(restMost, 2*restFirst)-time.Second {
+		t.Fatalf("it never rests longer than %s", last)
+	}
+}
+
+// Many turns share one list of backups.
+func TestBackupsAreSharedBetweenTurns(t *testing.T) {
+	b := &Backups{Moved: func(_, _ Backup, _ error, _ time.Time) {}}
+	good := streamed(func(Request) (Stream, error) { return &reply{}, nil })
+	out := streamed(func(Request) (Stream, error) { return nil, &Busy{Wait: time.Hour, Err: errors.New("HTTP 429")} })
+	b.Set([]Backup{{Place: "b", Model: "z", Open: func() (Provider, error) { return good, nil }}})
+	var wait sync.WaitGroup
+	for range 8 {
+		wait.Go(func() {
+			for range 20 {
+				if err := ask(t, b.Through(out, "a"), "x"); err != nil {
+					t.Error(err)
+				}
+				b.Serving("a", "x")
+			}
+		})
+	}
+	wait.Wait()
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,19 +37,36 @@ func (m *model) queueEnter(text string) tea.Cmd {
 }
 
 func (m *model) sendQueued() tea.Cmd {
-	if len(m.queued) == 0 {
-		return nil
-	}
-	next := m.queued[0]
-	m.queued = m.queued[1:]
-	// A command held for its turn runs as a command, never as words to the model.
-	if strings.HasPrefix(next, "/") {
-		if handled, cmd := m.runCommand(next); handled != nil {
+	// A command that starts nothing and opens nothing leaves the turn to the
+	// next in line.
+	for len(m.queued) > 0 && !m.busy && !m.working && m.menu == nil && m.modelPickerStage == 0 && m.connectionStep == 0 {
+		next := m.queued[0]
+		m.queued = m.queued[1:]
+		// A command held for its turn runs as a command, never as words to the model.
+		if strings.HasPrefix(next, "/") {
+			if handled, cmd := m.runCommand(next); handled != nil {
+				if cmd != nil {
+					return cmd
+				}
+				continue
+			}
+		}
+		m.ownerAnswers()
+		if cmd := m.sendMessage(next); cmd != nil {
 			return cmd
 		}
 	}
-	m.ownerAnswers()
-	return m.sendMessage(next)
+	return nil
+}
+
+// giveBack puts a message that was not sent back in the box, and returns what
+// to tell the owner: a message being typed there is never replaced.
+func (m *model) giveBack(text string) string {
+	if draft := m.input.Value(); draft != "" && draft != text {
+		return "It was not sent:\n" + text
+	}
+	m.input.SetValue(text)
+	return "It is back in the box."
 }
 
 func (m *model) sendMessage(text string) tea.Cmd {
@@ -57,14 +75,12 @@ func (m *model) sendMessage(text string) tea.Cmd {
 	}
 	text = m.attachRefs(text)
 	if len(m.imagesIn(text)) > 0 && !m.modelReadsImages() {
-		m.input.SetValue(text)
-		m.addBlock("notice", "Images", m.modelName+" cannot read images. Choose a model that can, or remove the image from the message; your text is back in the prompt.")
+		m.addBlock("notice", "Images", m.modelName+" cannot read images. Choose a model that can, or remove the image from the message. "+m.giveBack(text))
 		return m.enterPicker(1)
 	}
 	ok, added := m.messageHook(text)
 	if !ok {
-		m.input.SetValue(text)
-		m.addBlock("notice", "Message hook", "Your message hook stopped this message; it is back in the box.\n"+added)
+		m.addBlock("notice", "Message hook", "Your message hook stopped this message. "+m.giveBack(text)+"\n"+added)
 		return nil
 	}
 	if added != "" {
@@ -144,7 +160,7 @@ func (m *model) runShell(cmdText string) tea.Cmd {
 		}
 		m.streamQueue <- streamMsg{kind: "result", text: body, call: call}
 		finish.err = err
-		saved = append(saved, provider.Message{Role: "user", Content: "Command run by the owner: " + command + "\n" + capText(body, 8<<10), Execution: result.Execution})
+		saved = append(saved, provider.Message{Role: "user", Content: "Command run by the owner: " + command + "\n" + headAndTail(body, 8<<10), Execution: result.Execution})
 		finish.err = errors.Join(finish.err, work.Checkpoint(saved))
 		finish.turn = agent.Turn{Messages: saved}
 		if work.Drive {
@@ -186,7 +202,13 @@ func (m *model) loadHistory() {
 
 func (m *model) promptHistory(up bool) {
 	m.loadHistory()
+	if !up && m.historyPos == 0 {
+		return // nothing newer: what is typed stays
+	}
 	if up && m.historyPos < len(m.history) {
+		if m.historyPos == 0 {
+			m.draft = m.input.Value()
+		}
 		m.historyPos++
 	} else if !up && m.historyPos > 0 {
 		m.historyPos--
@@ -195,7 +217,7 @@ func (m *model) promptHistory(up bool) {
 		m.input.SetValue(m.history[len(m.history)-m.historyPos])
 		m.input.CursorEnd()
 	} else if m.historyPos == 0 {
-		m.input.Reset()
+		m.input.SetValue(m.draft)
 	}
 }
 
@@ -208,9 +230,13 @@ func (m *model) saveHistory(text string) {
 	m.history = append(m.history, text)
 	if path := m.historyPath(); path != "" {
 		line, _ := json.Marshal(m.project.Hide(text))
-		if file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
-			file.Write(append(line, '\n'))
-			file.Close()
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err == nil {
+			_, err = file.Write(append(line, '\n'))
+			err = errors.Join(err, file.Close())
+		}
+		if err != nil {
+			logEvent("state", "your message was not added to the prompt history", err)
 		}
 	}
 }
@@ -248,10 +274,12 @@ func (m *model) cycleModel(next bool) tea.Cmd {
 	return nil
 }
 
-// capText keeps the start of a long text, and says it was cut.
-func capText(text string, limit int) string {
+// headAndTail keeps the start of a long output and more of its end, where the
+// error is.
+func headAndTail(text string, limit int) string {
 	if len(text) <= limit {
 		return text
 	}
-	return text[:limit] + "\n[output cut]"
+	part := func(s string) string { return strings.ToValidUTF8(s, "") }
+	return part(text[:limit/4]) + fmt.Sprintf("\n[%d bytes in the middle are left out]\n", len(text)-limit) + part(text[len(text)-limit*3/4:])
 }

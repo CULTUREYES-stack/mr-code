@@ -19,7 +19,7 @@ import (
 
 // A word of many thousand letters, such as a pasted picture, is drawn whole
 // and does not hold up the chat.
-func TestAVeryLongWordIsDrawnWholeAndFast(t *testing.T) {
+func TestAVeryLongWordIsDrawnWholeAndDoesNotHang(t *testing.T) {
 	word := strings.Repeat("abcdefghij", 6000)
 	start := time.Now()
 	out := ansi.Strip(renderMarkdown("Before\n\n"+word+"\n\nafter `"+word+"` end", 100))
@@ -104,10 +104,9 @@ func TestAnotherProjectsChatAsks(t *testing.T) {
 	}
 }
 
-// Every kind of work on a plan carries the tool that tries to break it, a
-// rule against everything included, and the owner's own command never closes
-// a plan.
-func TestNoWayToCloseAPlanSkipsTheTries(t *testing.T) {
+// Work on a plan carries the tool that tries to break it, a rule against
+// everything included, and the owner's own command never closes a plan.
+func TestWorkCanBeTriedAndACommandClosesNoPlan(t *testing.T) {
 	m, _, _ := noteDone(t)
 	m.project.Never = func(string) bool { return true }
 	if !slices.ContainsFunc(m.workToolset(), func(tool agent.Tool) bool { return tool.Spec().Name == tryTool }) {

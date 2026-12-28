@@ -88,7 +88,7 @@ func TestHisOwnBrowserIsUsedAndStaysOpen(t *testing.T) {
 	if said = step(`{"steps":[{"do":"drag","on":"Milk","to":"Done column"},{"do":"drag","on":"Volume","to":"70,0"}]}`); !strings.Contains(said, "Done has milk card") || !strings.Contains(said, "louder") {
 		t.Fatal(said)
 	}
-	if last := (*asked)[len(*asked)-1]; strings.Contains(last, "drag") && !strings.Contains(last, `to "Done column"`) {
+	if last := (*asked)[len(*asked)-1]; !strings.Contains(last, `to "Done column"`) {
 		t.Fatal(last)
 	}
 	if said = step(`{"steps":[{"do":"upload","on":"Attach","text":".env"}]}`); !strings.Contains(said, "Not done") {
@@ -247,7 +247,7 @@ func TestACommandLeavesTheSandboxWithTheOwnersYes(t *testing.T) {
 // Every project opens his browser on the same profile, so a sign-in holds in all.
 func TestEveryProjectSharesHisBrowserProfile(t *testing.T) {
 	one, two := &Project{Root: t.TempDir()}, &Project{Root: t.TempDir()}
-	if one.browserProfile() != two.browserProfile() || one.browserProfile() == "" {
+	if one.browserProfile() != two.browserProfile() || one.browserProfile() != filepath.Join(browserHome(), "profile") || !filepath.IsAbs(one.browserProfile()) {
 		t.Fatalf("%q and %q", one.browserProfile(), two.browserProfile())
 	}
 }

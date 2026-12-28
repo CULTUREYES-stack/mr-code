@@ -27,7 +27,7 @@ type lspClient struct {
 	mu     sync.Mutex
 	nextID int
 	// asking holds one request at a time; opened is each file's version.
-	asking sync.Mutex
+	asking chan struct{}
 	opened map[string]int
 	// One reader takes every message: answers go to the request waiting for
 	// them, and the errors the server publishes for each file are kept.
@@ -60,8 +60,9 @@ type lspProblem struct {
 // call does not wait for a cold start every time.
 var languageServers struct {
 	sync.Mutex
-	running  map[string]*lspClient
-	starting map[string]bool
+	running map[string]*lspClient
+	// starting is closed when the start ends, well or not.
+	starting map[string]chan struct{}
 	// failed: a server that could not start is not started again by edits
 	// in this session.
 	failed map[string]bool
@@ -101,7 +102,7 @@ func newLSPClient(ctx context.Context, args []string, rootPath string, outside b
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	c := &lspClient{cmd: cmd, stdin: stdin, reader: bufio.NewReaderSize(stdout, 1<<20), opened: map[string]int{}, started: time.Now(),
+	c := &lspClient{cmd: cmd, stdin: stdin, reader: bufio.NewReaderSize(stdout, 1<<20), asking: make(chan struct{}, 1), opened: map[string]int{}, started: time.Now(),
 		waiting: map[int]chan map[string]json.RawMessage{}, problems: map[string][]lspProblem{}, published: map[string]int{}}
 	c.changed = sync.NewCond(&c.mu)
 	go c.readAll()
@@ -133,6 +134,25 @@ func newLSPClient(ctx context.Context, args []string, rootPath string, outside b
 	}
 	_ = c.notify("initialized", map[string]any{})
 	return c, nil
+}
+
+// hold takes the server for one request, or gives up when ctx ends.
+func (c *lspClient) hold(ctx context.Context) error {
+	select {
+	case c.asking <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *lspClient) letGo() { <-c.asking }
+
+// ended reports a server that no longer answers.
+func (c *lspClient) ended() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.readErr != nil
 }
 
 // show gives the server the file's current text.
@@ -286,6 +306,9 @@ func (c *lspClient) close() {
 	_ = c.notify("exit", nil)
 	_ = c.stdin.Close()
 	if c.cmd != nil {
+		// One that does not end when asked is ended.
+		late := time.AfterFunc(3*time.Second, func() { _ = c.cmd.Process.Kill() })
+		defer late.Stop()
 		_ = c.cmd.Wait()
 	}
 }
@@ -337,8 +360,10 @@ func (p *Project) lspNavigate(ctx context.Context, path, kind string, line, colu
 	if err != nil {
 		return "", err
 	}
-	client.asking.Lock()
-	defer client.asking.Unlock()
+	if err := client.hold(ctx); err != nil {
+		return "", err
+	}
+	defer client.letGo()
 	if files, err := p.projectFiles(ctx, ""); err == nil {
 		p.refresh(client, args[0], files)
 	}
@@ -379,43 +404,69 @@ func (p *Project) lspNavigate(ctx context.Context, path, kind string, line, colu
 // and nil comes back now: an edit never waits for a cold start.
 func (p *Project) languageServer(ctx context.Context, args []string, wait bool) (*lspClient, error) {
 	key := args[0] + "\x00" + p.Root
-	languageServers.Lock()
-	defer languageServers.Unlock()
-	if client := languageServers.running[key]; client != nil {
-		return client, nil
-	}
-	if languageServers.running == nil {
-		languageServers.running = map[string]*lspClient{}
-		languageServers.starting = map[string]bool{}
-		languageServers.failed = map[string]bool{}
-	}
-	if !wait {
-		if !languageServers.starting[key] && !languageServers.failed[key] {
-			languageServers.starting[key] = true
-			go func() {
-				ctx, cancel := lspTime(context.Background())
-				defer cancel()
-				client, err := newLSPClient(ctx, args, p.Root, p.opened())
-				languageServers.Lock()
-				defer languageServers.Unlock()
-				delete(languageServers.starting, key)
-				if err == nil {
-					languageServers.running[key] = client
-					p.serverStarted(args[0])
-				} else {
-					languageServers.failed[key] = true
-				}
-			}()
+	for {
+		languageServers.Lock()
+		if languageServers.running == nil {
+			languageServers.running = map[string]*lspClient{}
+			languageServers.starting = map[string]chan struct{}{}
+			languageServers.failed = map[string]bool{}
 		}
+		if client := languageServers.running[key]; client != nil {
+			if !client.ended() {
+				languageServers.Unlock()
+				return client, nil
+			}
+			// It ended by itself. One that does so at once is not started
+			// again by every edit.
+			delete(languageServers.running, key)
+			languageServers.failed[key] = time.Since(client.started) < time.Minute
+			go client.close()
+		}
+		if under := languageServers.starting[key]; under != nil {
+			languageServers.Unlock()
+			if !wait {
+				return nil, nil
+			}
+			select {
+			case <-under:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if !wait && languageServers.failed[key] {
+			languageServers.Unlock()
+			return nil, nil
+		}
+		under := make(chan struct{})
+		languageServers.starting[key] = under
+		languageServers.Unlock()
+		// The start is slow, so nobody else is held up by it.
+		start := func(ctx context.Context) (*lspClient, error) {
+			client, err := newLSPClient(ctx, args, p.Root, p.opened())
+			languageServers.Lock()
+			delete(languageServers.starting, key)
+			languageServers.failed[key] = err != nil
+			if err == nil {
+				languageServers.running[key] = client
+			}
+			languageServers.Unlock()
+			close(under)
+			if err == nil {
+				p.serverStarted(args[0])
+			}
+			return client, err
+		}
+		if wait {
+			return start(ctx)
+		}
+		go func() {
+			ctx, cancel := lspTime(context.Background())
+			defer cancel()
+			_, _ = start(ctx)
+		}()
 		return nil, nil
 	}
-	client, err := newLSPClient(ctx, args, p.Root, p.opened())
-	if err != nil {
-		return nil, err
-	}
-	languageServers.running[key] = client
-	p.serverStarted(args[0])
-	return client, nil
 }
 
 // serverStarted tells the owner a language server now runs for the project.
@@ -465,8 +516,10 @@ func (p *Project) editErrors(ctx context.Context, path string) string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(Limits.EditCheckSeconds)*time.Second)
 	defer cancel()
-	client.asking.Lock()
-	defer client.asking.Unlock()
+	if client.hold(ctx) != nil {
+		return ""
+	}
+	defer client.letGo()
 	uri := fileURI(resolved)
 	client.mu.Lock()
 	seen := client.published[uri]
@@ -565,7 +618,11 @@ func parseLocations(raw json.RawMessage) []lspLocation {
 // fileURI is the file URL of a path, escaped, so a path with spaces or other
 // marks reaches the language server intact.
 func fileURI(path string) string {
-	return (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
+	path = filepath.ToSlash(path)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path // C:/…, on Windows
+	}
+	return (&url.URL{Scheme: "file", Path: path}).String()
 }
 
 // installedLanguageServers names the languages whose server is installed.

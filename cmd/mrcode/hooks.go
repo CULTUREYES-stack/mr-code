@@ -29,7 +29,7 @@ func (m *model) summaryHook(covered int) {
 // messageHook runs before an owner's message is sent. It stops the message
 // when it exits non-zero; what it prints on success goes with the message.
 func (m *model) messageHook(text string) (bool, string) {
-	ok, said := m.runHook("message", "message", text, "")
+	ok, said := m.runHook("message", "message", m.expandPastes(text), "")
 	return ok, strings.TrimSpace(said)
 }
 

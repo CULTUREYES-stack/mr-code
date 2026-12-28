@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
@@ -45,7 +47,11 @@ func TestNotesAndSteeringKeepAValidOrder(t *testing.T) {
 			if stream, err := client.Stream(context.Background(), provider.Request{Messages: history}); err == nil {
 				stream.Close()
 			}
-			got := <-body
+			got := within(t, body)
+			calls := map[string]string{"": `"tool_calls":[`, Responses: `"type":"function_call"`, Messages: `"type":"tool_use"`}[protocol]
+			if whole, _ := json.Marshal(got); strings.Count(string(whole), calls) != 1 {
+				t.Fatalf("the tool call was not sent once: %s", whole)
+			}
 			switch protocol {
 			case "":
 				msgs := got["messages"].([]any)
@@ -91,5 +97,17 @@ func TestNotesAndSteeringKeepAValidOrder(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// within is what was sent, or the end of the test when nothing was.
+func within[T any](t *testing.T, sent chan T) T {
+	t.Helper()
+	select {
+	case got := <-sent:
+		return got
+	case <-time.After(20 * time.Second):
+		t.Fatal("nothing was sent")
+		panic("")
 	}
 }

@@ -169,7 +169,7 @@ func dataChanges(was, now map[string]tools.Input) []string {
 // that is not there, or lets a task change it.
 func (m *model) dataFault(ctx context.Context, body string, plan spec.Spec, judged changeSize) (map[string]tools.Input, string, error) {
 	b := spec.ReadBlueprint(body)
-	if kind := observedKinds[m.projectKind()]; (judged.Study || judged.Consequential()) && !b.SaysData && (kind == "measure" || kind == "either") {
+	if kind := observedKinds[m.projectKind()]; (judged.Study || judged.Consequential()) && !b.SaysData && !b.IsFix() && (kind == "measure" || kind == "either") {
 		return nil, "the Design does not say which data this work reads and never changes. Give it a line of its own" + dataLine, nil
 	}
 	var all map[string]tools.Input
@@ -214,10 +214,10 @@ func (m *model) showData(ctx context.Context, body, oldPlan string, known map[st
 	if err != nil {
 		return "", err
 	}
-	text := "\nApproved data: " + kept.size() + ", as it is now." + kept.copied()
+	text := "\n" + dataShown + ": " + kept.size() + ", as it is now." + kept.copied()
 	if was, found := readApprovedData(m.approvedDataPath(oldPlan)); found {
 		if changes := dataChanges(was.Files, kept.Files); len(changes) > 0 {
-			text += "\nChanged since you last approved it: " + someOf(changes) + "."
+			text += "\n" + dataChanged + ": " + someOf(changes) + "."
 		}
 	}
 	return text, nil
@@ -284,7 +284,7 @@ func (m *model) dataHeld(ctx context.Context, plan spec.Spec, whole bool, again 
 	changes := dataChanges(approved.Files, now)
 	if len(changes) == 0 {
 		if whole && len(again) == 0 {
-			m.say("Approved data: " + approved.size() + ", the same as you approved.")
+			m.step("Approved data: " + approved.size() + ", the same as you approved.")
 		}
 		if maps.Equal(approved.Files, now) {
 			return nil
@@ -301,7 +301,7 @@ func (m *model) dataHeld(ctx context.Context, plan spec.Spec, whole bool, again 
 		if err == nil && ok {
 			approved.Files, approved.At = now, time.Now().UTC().Format(time.RFC3339)
 			m.copyData(ctx, &approved)
-			m.say("Taken as the approved data from now on: " + someOf(changes) + "." + approved.copied())
+			m.step("Taken as the approved data from now on: " + someOf(changes) + "." + approved.copied())
 			err := keepData(path, approved)
 			m.dropDataCopies()
 			return err

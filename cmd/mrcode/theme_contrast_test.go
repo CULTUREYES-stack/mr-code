@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -186,28 +187,15 @@ func TestThemeContrastRatiosDocumented(t *testing.T) {
 // TestThemeContrastOtherThemesUnchanged spots the optional themes so nobody
 // changed them while editing the CULTUREYES rows.
 func TestThemeContrastOtherThemesUnchanged(t *testing.T) {
-	checks := []struct {
-		name                    string
-		accent, muted, add, del string
-		tool, text, back        string
-	}{
-		{"monokai", "#BED293", "#AAA89A", "#B2CB84", "#F2777A", "#8FC6D4", "#F8F8F2", "#272822"},
-		{"ocean", "#8ABDE0", "#9CAFC1", "#86C6B0", "#E06C75", "#9FD3D8", "#DCE6EE", "#0F1C28"},
-		{"nord", "#88C0D0", "#8F9BB3", "#A3BE8C", "#BF616A", "#81A1C1", "#E5E9F0", "#2E3440"},
-		{"cyber", "#00FFA3", "#8A8A8A", "#7CFF6B", "#FF5F87", "#00D7FF", "#E0E0E0", "#050505"},
-		{"terminal", "#A07CFB", "#A2ABB5", "#91C0A5", "#E06C75", "#7FB3C8", "", ""},
+	want := []theme{
+		{"monokai", "#BED293", "#AAA89A", "#686855", "#B2CB84", "#F2777A", "#DDB182", "#8FC6D4", "#F8F8F2", "#272822"},
+		{"ocean", "#8ABDE0", "#9CAFC1", "#526B80", "#86C6B0", "#E06C75", "#DFC08A", "#9FD3D8", "#DCE6EE", "#0F1C28"},
+		{"nord", "#88C0D0", "#8F9BB3", "#4C566A", "#A3BE8C", "#BF616A", "#EBCB8B", "#81A1C1", "#E5E9F0", "#2E3440"},
+		{"cyber", "#00FFA3", "#8A8A8A", "#3A3A3A", "#7CFF6B", "#FF5F87", "#FFD75F", "#00D7FF", "#E0E0E0", "#050505"},
+		{"terminal", "#A07CFB", "#A2ABB5", "#58636F", "#91C0A5", "#E06C75", "#DDB47E", "#7FB3C8", "", ""},
 	}
-	if len(themes) != len(checks)+2 {
-		t.Fatalf("themes has %d rows, want %d (dark, light and 5 optional)", len(themes), len(checks)+2)
-	}
-	for _, c := range checks {
-		row := themeRow(t, c.name)
-		if row.accent != lipgloss.Color(c.accent) || row.muted != lipgloss.Color(c.muted) ||
-			row.add != lipgloss.Color(c.add) || row.del != lipgloss.Color(c.del) ||
-			row.tool != lipgloss.Color(c.tool) || row.text != lipgloss.Color(c.text) ||
-			row.back != lipgloss.Color(c.back) {
-			t.Errorf("%s row changed: %+v", c.name, row)
-		}
+	if !slices.Equal(themes[2:], want) {
+		t.Errorf("an optional theme changed: %+v", themes[2:])
 	}
 }
 

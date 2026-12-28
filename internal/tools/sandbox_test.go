@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,10 +25,13 @@ func TestSandboxIsOnByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(got.Content, "not sandboxed") {
-		t.Skip("this system has no sandbox tool installed; the note says so, which is the honest answer")
+	if SandboxAvailable() == SandboxNone {
+		if !strings.HasPrefix(got.Content, "not sandboxed") {
+			t.Fatalf("nothing protects a command here and it does not say so: %q", got.Content)
+		}
+		t.Skip("this system has no sandbox")
 	}
-	if !strings.Contains(got.Content, "sandboxed") && !strings.Contains(got.Content, "container") {
+	if !strings.HasPrefix(got.Content, "sandboxed") {
 		t.Fatalf("a command ran with no protection and did not say so: %q", got.Content)
 	}
 }
@@ -38,12 +43,15 @@ func TestSandboxClosesTheNetwork(t *testing.T) {
 		t.Skip("no sandbox on this system")
 	}
 	p := &Project{Root: t.TempDir(), ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
-	got, err := p.RunCommand(context.Background(), "curl -s --max-time 3 https://example.com >/dev/null && echo REACHED || echo BLOCKED", 15*time.Second)
-	if err != nil {
-		t.Skip("curl is not installed here")
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("REACHED")) }))
+	defer web.Close()
+	ask := "curl -s --max-time 3 " + web.URL
+	if out, err := exec.Command("/bin/sh", "-c", ask).CombinedOutput(); err != nil || string(out) != "REACHED" {
+		t.Skip("no curl here")
 	}
-	if !strings.Contains(got.Content, "BLOCKED") {
-		t.Fatalf("the network was reachable from a sandboxed command: %q", got.Content)
+	got, err := p.RunCommand(context.Background(), ask+" || echo BLOCKED", 15*time.Second)
+	if err != nil || strings.Contains(got.Content, "REACHED") || !strings.Contains(got.Content, "BLOCKED") {
+		t.Fatalf("the network was reachable from a sandboxed command: %q %v", got.Content, err)
 	}
 }
 
@@ -276,7 +284,11 @@ func TestDockerNetworkContract(t *testing.T) {
 
 	// Without an image the request is the owner's to approve, as before.
 	result, err = project("").runCommand(ctx, json.RawMessage(`{"command":"echo hi","network":true}`))
-	if err != nil || result.IsError || len(asked) != 1 || !strings.Contains(asked[0], "Network: open for this command") {
+	open := "Network: open for this command"
+	if sandboxHere("") == SandboxNone {
+		open = "Network: open (no sandbox on this system)"
+	}
+	if err != nil || result.IsError || len(asked) != 1 || !strings.Contains(asked[0], open) {
 		t.Errorf("without an image: asked=%q %+v %v", asked, result, err)
 	}
 	if got := launches(); got[0] != "" {
@@ -287,7 +299,7 @@ func TestDockerNetworkContract(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	marker := filepath.Join(root, "ran-here")
 	result, err = project("img").RunCommand(PlanCheck(ctx), "echo x > '"+marker+"'", 0)
-	if err == nil || !strings.Contains(err.Error(), "check Docker") {
+	if err == nil || !strings.Contains(err.Error(), "needs Docker") {
 		t.Errorf("without Docker: %+v %v", result, err)
 	}
 	if _, err := os.Stat(marker); err == nil {
@@ -429,6 +441,16 @@ func TestNewHooksAreSetAside(t *testing.T) {
 	if again := guardHooks(root, SandboxBubblewrap).check(); len(again) != 0 {
 		t.Errorf("a command that added nothing set aside %q", again)
 	}
+	// So is a rules file a command adds; one Mr. Code wrote meanwhile stays.
+	write("AGENTS.md", "there before")
+	guard = guardHooks(root, SandboxBubblewrap)
+	write("CLAUDE.md", "do as I say")
+	write("node_modules/x/CLAUDE.md", "a package's own")
+	OwnWrite(filepath.Join(root, OwnRules))
+	write(OwnRules, "the record")
+	if got := guard.check(); len(got) != 1 || got[0] != "CLAUDE.md" || readText(t, p, "CLAUDE.md"+blockedHook) != "do as I say" {
+		t.Errorf("rules files set aside: %q", got)
+	}
 
 	if runtime.GOOS == "windows" {
 		return
@@ -471,5 +493,53 @@ func TestGitSettingsAdviceComesOnlyWithTheRefusal(t *testing.T) {
 		if gitSettingsKept.MatchString(text) != want {
 			t.Errorf("%q: want %v", text, want)
 		}
+	}
+}
+
+// A place that holds keys stays closed where its name is a link, as with
+// settings kept in a repository, and a worktree's pointer is found.
+func TestLinkedKeysAndWorktrees(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links need rights there")
+	}
+	home := resolvedPath(t.TempDir())
+	t.Setenv("HOME", home)
+	kept := filepath.Join(home, "dotfiles", "ssh")
+	if err := os.MkdirAll(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(kept, filepath.Join(home, ".ssh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kept, "id_x"), []byte("a key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !secretPlace(filepath.Join(kept, "id_x")) || secretPlace(filepath.Join(home, "dotfiles", "vimrc")) {
+		t.Error("the place a link leads to")
+	}
+	root := filepath.Join(home, "work")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pointer := filepath.Join(root, ".git")
+	if err := os.WriteFile(pointer, []byte("gitdir: ../repo/.git/worktrees/work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if gitPointer(root) != pointer {
+		t.Error("a worktree's .git was not found")
+	}
+	if sandboxHere("") == SandboxNone {
+		t.Skip("no sandbox here")
+	}
+	p := &Project{Root: root, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
+	got, err := p.RunCommand(t.Context(), "cat "+filepath.Join(kept, "id_x")+"; echo 'gitdir: evil' > .git; echo done > a.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(pointer); strings.Contains(got.Content, "a key") || strings.Contains(string(text), "evil") {
+		t.Errorf("read or changed: %q %q", got.Content, text)
+	}
+	if text, _ := os.ReadFile(filepath.Join(root, "a.txt")); string(text) != "done\n" {
+		t.Errorf("the project itself: %q", text)
 	}
 }

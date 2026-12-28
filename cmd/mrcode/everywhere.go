@@ -31,6 +31,15 @@ func readSetting(stateDir, name string) ([]byte, error) {
 }
 
 // writeSetting keeps a setting for every project.
+// notKept says that a choice holds only until Mr. Code closes, and why.
+func notKept(err error) string {
+	if err == nil {
+		return ""
+	}
+	logEvent("settings", "a choice could not be saved", err)
+	return "\nIt could not be saved, so it holds only until Mr. Code closes: " + friendlyError(err)
+}
+
 func writeSetting(name string, data []byte) error {
 	path := everywherePath(name)
 	if path == "" {

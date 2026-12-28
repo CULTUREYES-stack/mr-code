@@ -126,10 +126,11 @@ type scriptProvider struct {
 	responses [][]provider.Event
 	i         int
 	last      provider.Request
+	requests  []provider.Request
 }
 
 func (s *scriptProvider) Stream(_ context.Context, asked provider.Request) (provider.Stream, error) {
-	s.last = asked
+	s.last, s.requests = asked, append(s.requests, asked)
 	if s.i >= len(s.responses) {
 		return nil, fmt.Errorf("the script has no reply %d: an earlier step failed", s.i+1)
 	}

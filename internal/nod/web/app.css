@@ -986,13 +986,6 @@ button:disabled { cursor: not-allowed; }
   font-size: 0.875rem;
 }
 
-.sheet__expired {
-  color: #CF222E;
-  font-weight: 600;
-  font-size: 0.875rem;
-  line-height: 1.4;
-}
-
 .sheet__options { display: flex; flex-direction: column; gap: 0.5rem; }
 
 .opt-btn {
@@ -1378,6 +1371,34 @@ button:disabled { cursor: not-allowed; }
 /* A run of steps folded into one line, as in the terminal. */
 .toolrow--group .toolrow__title { color: #5F6168; }
 /* A long message to or from an advisor: its first lines until it is opened. */
+/* The model's thinking: its newest lines sit at the bottom of the bubble. */
+.think { background: #F3EEFE; border-radius: var(--radius-card); padding: 0 0.8rem 0.65rem; cursor: pointer; min-width: 0; }
+.think__head { display: flex; align-items: center; gap: 0.5rem; min-height: 44px; }
+.think__title { color: #6D22DC; font-weight: 600; }
+.think__took { margin-left: auto; color: #5F6168; font-size: 0.8125rem; }
+.think__body {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: 4.2rem;
+  overflow: hidden;
+  color: #464955;
+  font-size: 0.875rem;
+  line-height: 1.4rem;
+}
+.think--running .think__body { max-height: 33.6vh; }
+.think.think--open .think__body { max-height: none; }
+/* A step that runs has the same bubble, in the colour of work. */
+.think--step { background: #EEF2FF; }
+.think--step .think__title { color: #2F4BD8; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.think--step .think__words { font-family: var(--mono); font-size: 0.8125rem; }
+.think--step:not(.think--running) .think__body { max-height: 8.4rem; }
+.think--failed { background: #FFF1F1; }
+.think--failed .think__title { color: #CF222E; }
+.line--in { color: #1A7F37; }
+.line--out { color: #CF222E; }
+.think__words { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .toolrow--words { white-space: normal; }
 .toolrow--words .toolrow__title {
   white-space: normal;

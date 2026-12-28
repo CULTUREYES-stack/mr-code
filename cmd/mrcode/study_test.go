@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,7 +11,7 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
-	"github.com/charmbracelet/x/ansi"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 )
 
 func writeTree(t *testing.T, root string, files map[string]string) {
@@ -46,18 +47,16 @@ const localeTask = "- [ ] **1** Change the default language\n      needs: —\n 
 // of a preview, and three programs read the file of a service. A run without a
 // screen is held to the same as one with the owner there.
 func TestTheSameRequestIsStudiedByWhatTheProjectShows(t *testing.T) {
-	brief := `## Study
-- **What you want:** Arabic by default; every other language stays.
+	brief := `- **What you want:** Arabic by default; every other language stays.
 - **What it is made of:** one file.
 - **What matters most:** that the file is really the one read.
 - **How it was looked into:** read ` + "`locale.json`" + `.
 - **What was found:** the default is en.
+- **What it is for:** its own words, in ` + "`locale.json`" + `.
 - **How it is today:** en, in ` + "`locale.json`" + `.
 - **What follows:** go on.
 - **Still open for you:** None.
-
 `
-	plan := strings.Replace(fullPlan(localeTask), shortStudyText, brief, 1)
 	for _, tc := range []struct {
 		name, kind string
 		tree       map[string]string
@@ -79,17 +78,6 @@ func TestTheSameRequestIsStudiedByWhatTheProjectShows(t *testing.T) {
 				if err := m.saveSession(nil); err != nil {
 					t.Fatal(err)
 				}
-				args := map[string]any{"plan": plan, "straight": "one edit", "unknown": []string{}, "can_undo": tc.can, "undo": "edit it back; mails already sent stay sent"}
-				got := callTool(t, m.proposePlanTool(func(int) {}), args)
-				if got.IsError != (len(tc.needs) > 0) {
-					t.Fatalf("headless %t: %s", headless, got.Content)
-				}
-				for _, need := range tc.needs {
-					if !strings.Contains(got.Content, need) {
-						t.Fatalf("the study is not asked for %q: %s", need, got.Content)
-					}
-				}
-				said[headless] = got.Content
 				answer, _ := beginTool(t, m, "judge_change")(map[string]any{"files": []string{"locale.json"}, "unknown": []string{}, "can_undo": tc.can, "undo": "edit it back; mails already sent stay sent"})
 				for _, need := range append([]string{"How it is today"}, tc.needs...) {
 					if !strings.Contains(answer, "**"+need+":**") {
@@ -99,6 +87,16 @@ func TestTheSameRequestIsStudiedByWhatTheProjectShows(t *testing.T) {
 				if len(tc.needs) == 0 && strings.Contains(answer, "Similar products") {
 					t.Fatalf("a small edit is sent on a long study: %s", answer)
 				}
+				got, bad := beginTool(t, m, "propose_study")(map[string]string{"text": brief})
+				if bad != (len(tc.needs) > 0) {
+					t.Fatalf("headless %t: %s", headless, got)
+				}
+				for _, need := range tc.needs {
+					if !strings.Contains(got, need) {
+						t.Fatalf("the study is not asked for %q: %s", need, got)
+					}
+				}
+				said[headless] = got
 			}
 			if len(tc.needs) > 0 && said[false] != said[true] {
 				t.Fatalf("not held to the same without a screen:\n%s\n%s", said[false], said[true])
@@ -107,80 +105,72 @@ func TestTheSameRequestIsStudiedByWhatTheProjectShows(t *testing.T) {
 	}
 }
 
-// An approved study that rests on nobody using a file is open again once the
-// files show who does; the corrected one carries the plan, and it ends there.
-func TestAStudyOpensAgainWhenItsFactIsWrong(t *testing.T) {
-	for _, skips := range []bool{false, true} {
-		m, root := workerModel(t, "")
-		m.width, m.height = 100, 60
-		m.setProjectKind("service", "owner", "")
-		if err := m.saveSession(nil); err != nil {
-			t.Fatal(err)
-		}
-		writeTree(t, root, map[string]string{"locale.json": "{\"default\":\"en\"}\n"})
-		judge, study := beginTool(t, m, "judge_change"), beginTool(t, m, "propose_study")
-		facts := map[string]any{"files": []string{"locale.json"}, "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
-		full := strings.Replace(sampleStudy, "## What follows", "- **How it is today:** en, `locale.json`.\n## What follows", 1)
-		approve := func(text string) {
-			t.Helper()
-			if got, bad := study(map[string]string{"text": text}); bad {
-				t.Fatal(got)
-			}
-			card, _ := m.waitingBegin()
-			m.specCard, m.draftReady = &card, true
-			m.approveBegin(true)
-			if m.beginText("study.md") == "" {
-				t.Fatal("the study was not approved")
-			}
-		}
-		if got, bad := judge(facts); bad {
+// An approved study is closed: what the plan shows later is held by the plan
+// itself, and never opens the study again. A corrected study names who uses the
+// file and what showed it.
+func TestAnApprovedStudyStaysClosed(t *testing.T) {
+	m, root := workerModel(t, "")
+	m.width, m.height = 100, 60
+	m.setProjectKind("service", "owner", "")
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	writeTree(t, root, map[string]string{"locale.json": "{\"default\":\"en\"}\n"})
+	judge, study := beginTool(t, m, "judge_change"), beginTool(t, m, "propose_study")
+	facts := map[string]any{"files": []string{"locale.json"}, "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
+	full := strings.Replace(sampleStudy, "## What follows", "- **What it is for:** the languages, `locale.json`.\n- **How it is today:** en, `locale.json`.\n## What follows", 1)
+	approve := func(text string) {
+		t.Helper()
+		if got, bad := study(map[string]string{"text": text}); bad {
 			t.Fatal(got)
 		}
-		approve(full)
-		writeTree(t, root, map[string]string{"api/users.py": "open('locale.json')\n"})
-		// Judging again after the approval never moves what it rests on.
-		if got, bad := judge(facts); bad {
-			t.Fatal(got)
-		}
-		args := map[string]any{"plan": strings.Replace(fullPlan(localeTask), "\n\n## Design", "\n  - **C2** WHEN api/users.py reads it THEN it gets what it gets today. because: `api/users.py` uses it. proof: 1\n\n## Design", 1), "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
-		plan := m.proposePlanTool(func(int) {})
-		got := callTool(t, plan, args)
-		if !got.IsError || !strings.Contains(got.Content, "open again") || !strings.Contains(got.Content, "api/users.py") || !strings.Contains(got.Content, "**Who uses it:**") {
-			t.Fatalf("a wrong fact passed: %+v", got)
-		}
-		if m.beginStage() != "study" || !strings.Contains(m.beginRule()+m.beginNote(), "api/users.py") {
-			t.Fatalf("stage %q; the turn does not say why:\n%s", m.beginStage(), m.beginNote())
-		}
-		if m.beginText("study.md") != "" {
-			t.Fatal("the study still stands")
-		}
-		if got := callTool(t, plan, args); !got.IsError {
-			t.Fatal("the same plan passed the second time")
-		}
-		if skips {
-			if err := m.skipBegin("the owner said so"); err != nil || strings.Contains(m.beginNote(), "open again") {
-				t.Fatalf("skipped, and still said to be open: %v", err)
-			}
-		} else {
-			if got, bad := judge(facts); bad {
-				t.Fatal(got)
-			}
-			if got, bad := study(map[string]string{"text": full}); !bad || !strings.Contains(got, "Who uses it") {
-				t.Fatalf("the corrected study may leave out who uses it: %s", got)
-			}
-			whole := strings.Replace(full, "- **How it is today:**", "- **Who uses it:** `api/users.py` keeps its en.\n- **How it is today:**", 1)
-			if got, bad := study(map[string]string{"text": whole}); !bad || !strings.Contains(got, "nothing was tried") {
-				t.Fatalf("what others use was not tried: %s", got)
-			}
-			if got, bad := beginTool(t, m, tryInCopy)(map[string]any{"command": "git grep --no-index -n en locale.json", "seconds": 30}); bad {
-				t.Fatal(got)
-			}
-			approve(whole)
-		}
-		if got := callTool(t, plan, args); got.IsError {
-			t.Fatalf("skipped %t: the plan is held for nothing: %s", skips, got.Content)
+		card, _ := m.waitingBegin()
+		m.specCard, m.draftReady = &card, true
+		m.approveBegin()
+		if m.beginText("study.md") == "" || m.beginStage() != "choose" {
+			t.Fatal("the study was not approved")
 		}
 	}
+	if got, bad := judge(facts); bad {
+		t.Fatal(got)
+	}
+	approve(full)
+	writeTree(t, root, map[string]string{"api/users.py": "open('locale.json')\n"})
+	chose(t, m, fullPlanKind)
+	whole := strings.Replace(fullPlan(localeTask), "\n\n## Design", "\n  - **C2** WHEN api/users.py reads it THEN it gets what it gets today. because: `api/users.py` uses it. proof: 1\n\n## Design", 1)
+	args := map[string]any{"plan": fullPlan(localeTask), "straight": "one edit", "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
+	plan := m.proposePlanTool(func(int) {})
+	m.project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
+	if got := callTool(t, plan, args); !got.IsError || !strings.Contains(got.Content, "api/users.py") {
+		t.Fatalf("the plan leaves out who uses it: %+v", got)
+	}
+	if m.beginText("study.md") == "" || m.beginStage() != "design" {
+		t.Fatalf("the plan opened the study again: %q", m.beginStage())
+	}
+	args["plan"] = whole
+	if got := callTool(t, plan, args); got.IsError {
+		t.Fatalf("the plan is held for nothing: %s", got.Content)
+	}
+	if err := os.Remove(m.draftPath()); err != nil {
+		t.Fatal(err)
+	}
+	if got, bad := judge(facts); bad {
+		t.Fatal(got)
+	}
+	if got, bad := study(map[string]string{"text": full}); !bad || !strings.Contains(got, "Who uses it") {
+		t.Fatalf("the corrected study may leave out who uses it: %s", got)
+	}
+	used := strings.Replace(full, "- **How it is today:**", "- **Who uses it:** `api/users.py` keeps its en.\n- **How it is today:**", 1)
+	if got, bad := study(map[string]string{"text": used}); !bad || !strings.Contains(got, "nothing was tried") {
+		t.Fatalf("what others use was not tried: %s", got)
+	}
+	if got, bad := beginTool(t, m, tryInCopy)(map[string]any{"command": "git grep --no-index -n en locale.json", "seconds": 30}); bad {
+		t.Fatal(got)
+	}
+	if got, bad := study(map[string]string{"text": used}); !bad || !strings.Contains(got, "names no command you ran") {
+		t.Fatalf("the study does not say what showed it: %s", got)
+	}
+	approve(strings.Replace(used, "en, `locale.json`", "en, `git grep --no-index -n en locale.json`", 1))
 }
 
 // A trial runs in a copy: the project stays as it is, a failure is a finding,
@@ -219,10 +209,12 @@ func TestATrialRunsInACopy(t *testing.T) {
 	if got, _ = try(map[string]any{"command": "sleep 30", "seconds": 1}); !strings.Contains(got, "stopped after its 1 seconds") {
 		t.Fatal(got)
 	}
-	// A command that names the project's own folder can still reach it; then
-	// it is told, never hidden.
-	if got, _ = try(map[string]any{"command": "echo three > '" + filepath.Join(root, "a.txt") + "'", "seconds": 30}); !strings.Contains(got, "project itself changed meanwhile: a.txt") {
+	// A command that names the project's own folder means the copy.
+	if got, _ = try(map[string]any{"command": "echo three > '" + filepath.Join(m.project.Root, "a.txt") + "' && cat a.txt", "seconds": 30}); !strings.Contains(got, "three") || strings.Contains(got, "project itself changed") {
 		t.Fatal(got)
+	}
+	if data, _ := os.ReadFile(filepath.Join(root, "a.txt")); string(data) != "one\n" {
+		t.Fatalf("a full path reached the project: %q", data)
 	}
 	allow = false
 	if got, bad = try(map[string]any{"command": "echo no", "seconds": 5}); !bad {
@@ -231,6 +223,7 @@ func TestATrialRunsInACopy(t *testing.T) {
 	if got, bad := judge(facts); bad {
 		t.Fatal(got)
 	}
+	chose(t, m, fullPlanKind)
 	args := map[string]any{"plan": strings.ReplaceAll(fullPlan(localeTask), "locale.json", "a.txt"), "straight": "one edit", "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
 	if got := callTool(t, m.proposePlanTool(func(int) {}), args); got.IsError {
 		t.Fatal(got.Content)
@@ -239,8 +232,12 @@ func TestATrialRunsInACopy(t *testing.T) {
 	m.specCard, m.draftReady, m.height = &card, true, 0
 	_, ask := m.remoteScreen()
 	view := strings.Join(strings.Fields(strings.Join(m.specCardView(card, 160), " ")), " ")
-	for _, want := range []string{"echo two > a.txt", "exit 0", "short study", "The place is known"} {
-		if want != "short study" && (ask == nil || !strings.Contains(strings.ToLower(ask.Text), strings.ToLower(want))) {
+	// What he tried is his own evidence: kept with the change, not on the card.
+	if kept := m.beginText("size"); !strings.Contains(kept, "echo two > a.txt") || strings.Contains(view, "echo two") {
+		t.Fatalf("what was tried is lost, or on the card: %q", kept)
+	}
+	for _, want := range []string{"no map and design", "The work is done as asked"} {
+		if want != "no map and design" && (ask == nil || !strings.Contains(strings.ToLower(ask.Text), strings.ToLower(want))) {
 			t.Fatalf("the phone's card lacks %q: %+v", want, ask)
 		}
 		if !strings.Contains(strings.ToLower(view), strings.ToLower(want)) {
@@ -285,21 +282,18 @@ func TestTheStudyAsksOnlyWhatThisChangeNeeds(t *testing.T) {
 	if made := names(changeSize{Study: true, Makes: true}); !strings.Contains(made, "Similar products") {
 		t.Fatal(made)
 	}
-	if said := notLookedInto(changeSize{Study: true, Changes: true}, "data"); strings.Contains(said, "people") || !strings.Contains(said, "The data itself") {
-		t.Fatal(said)
+	if data := needsText(studyNeeds(changeSize{Study: true, Changes: true}, "data")); strings.Contains(data, "people") || !strings.Contains(data, "The data itself") {
+		t.Fatal(data)
 	}
 }
 
-// Beside an open plan only what is new to it is studied: something unknown, or
-// not to be undone.
-func TestARevisedPlanIsStudiedOnlyForWhatIsNew(t *testing.T) {
+// Beside an open plan nothing is chosen again: a revision is held by the plan
+// it changes, whatever is new in it.
+func TestARevisedPlanNeedsNoNewChoice(t *testing.T) {
 	m, _ := workerModel(t, oneNote)
-	for _, c := range []struct {
-		judged changeSize
-		held   bool
-	}{{changeSize{Study: true, Changes: true}, false}, {changeSize{Study: true, Unknown: true}, true}, {changeSize{Study: true, Lasting: true}, true}} {
-		if why, err := m.studyHolds("# X\n", c.judged); err != nil || (why != "") != c.held {
-			t.Errorf("%+v: %q %v", c.judged, why, err)
+	for _, judged := range []changeSize{{Study: true, Changes: true}, {Study: true, Unknown: true}, {Study: true, Lasting: true}} {
+		if why, err := m.wayToPlan(t.Context(), "", spec.Parse(oneNote), oneNote, judged, true); err != nil || strings.Contains(why, "chosen") {
+			t.Errorf("%+v: %q %v", judged, why, err)
 		}
 	}
 }
@@ -313,31 +307,6 @@ func TestADesignIsSetBesideItsStudy(t *testing.T) {
 	said := apartFromStudy(study, "- **D1** one table, it is simpler. instead of: two.")
 	if !strings.Contains(said, "Who calls it") || !strings.Contains(said, "D1 names no finding") || strings.Contains(said, "Versions") {
 		t.Fatal(said)
-	}
-}
-
-// What the design and its study do not name of each other stands on the card,
-// on the terminal and the phone, and so does the project's kind on a plan.
-func TestTheCardShowsWhatTheDesignLeavesOfTheStudy(t *testing.T) {
-	m, _ := workerModel(t, "")
-	for name, text := range map[string]string{"design.draft.md": "# X\n## What will be built\nA page.", "apart.design": "D1 names no finding of the study"} {
-		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
-			t.Fatal(err)
-		}
-	}
-	card, err := m.buildSpecCard()
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.specCard, m.specReview, m.draftReady = &card, true, true
-	if shown := ansi.Strip(strings.Join(m.specCardView(card, 100), "\n")); !strings.Contains(shown, "D1 names no finding") || !strings.Contains(card.KindLine, "Project kind") {
-		t.Fatal(shown)
-	}
-	if err := m.setProjectKind("app", "owner", ""); err != nil {
-		t.Fatal(err)
-	}
-	if got := m.filledCard(specCard{}).KindLine; !strings.Contains(got, "app") {
-		t.Fatalf("a plan's card says no kind: %q", got)
 	}
 }
 
@@ -375,5 +344,146 @@ func TestAModelWithNoLimitKeepsTheRoomItShowed(t *testing.T) {
 	}
 	if room := m.contextBytes("no-limit-told"); room >= roomFor(0) {
 		t.Fatalf("the room it showed is forgotten: %d", room)
+	}
+}
+
+// One record of what he really ran answers whether he saw it: in a copy or
+// here, before the change is judged or after, in this chat, until the work is
+// closed. The study names it; what never ran does not count.
+func TestTheStudyNamesACommandThatRan(t *testing.T) {
+	facts := map[string]any{"files": []string{"a.txt"}, "unknown": []string{"how it is read"}, "can_undo": true, "undo": "edit it back"}
+	const copied, here = "git hash-object a.txt && echo one", "git grep --no-index -n one a.txt"
+	for name, coder := range map[string]string{"alone": "", "with a Coder": "coder"} {
+		m, root := workerModel(t, "")
+		m.setProjectKind("data", "owner", "")
+		if err := m.saveSession(nil); err != nil {
+			t.Fatal(err)
+		}
+		writeTree(t, root, map[string]string{"a.txt": "one\n"})
+		m.project.ApproveCommand = approveAll
+		lacks := func(line string) string {
+			judged, _ := m.judgedChange()
+			judged.Changes, judged.Unknown = true, true
+			text := strings.Replace(sampleStudy, "## What follows", "- **What it is for:** its notes, `a.txt`.\n- **What was not known:** it is read whole.\n- **How it is today:** "+line+"\n## What follows", 1)
+			if err := studyFault(text, studyNeeds(judged, ""), m.ran()); err != nil {
+				return err.Error()
+			}
+			return ""
+		}
+		if got := lacks("one, `" + here + "`."); !strings.Contains(got, "nothing was tried") {
+			t.Fatalf("%s: a command that never ran passed: %q", name, got)
+		}
+		if got, bad := beginTool(t, m, tryInCopy)(map[string]any{"command": copied, "seconds": 30}); bad {
+			t.Fatal(got)
+		}
+		registry, err := agent.NewToolRegistry(m.project.Tools()...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.modelName, m.coderModel = "main", coder
+		m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
+		script := &scriptProvider{responses: [][]provider.Event{callsFor("run_command", map[string]string{"command": here}), says("Seen.")}}
+		work := agent.Agent{Model: "main", Tools: registry, Provider: script}
+		if _, err := m.runOrchestra(t.Context(), &work, nil, "look", nil); err != nil {
+			t.Fatal(err)
+		}
+		if ran := m.ran(); len(ran) != 2 || !ran[0].InCopy || ran[1].InCopy || ran[1].Ended != "exit 0" {
+			t.Fatalf("%s: the record: %+v", name, ran)
+		}
+		if _, judged := m.judgedChange(); judged {
+			t.Fatalf("%s: what ran was taken for a judgement", name)
+		}
+		if got, bad := beginTool(t, m, "judge_change")(facts); bad {
+			t.Fatal(got)
+		}
+		for line, passes := range map[string]bool{
+			"one, `" + here + "`.":                        true,
+			"one, `" + copied + "`.":                      true,
+			"one, `git hash-object a.txt` in a copy.":     true,
+			"one, `git grep --no-index`.":                 true,
+			"None: it needs the owner's own machine.":     true,
+			"one, `a.txt`.":                               false,
+			"one, `git`.":                                 false,
+			"one, `go test ./...`.":                       false,
+			"one, `git hash-object a.txt && rm b.txt`.":   false,
+			"one: git hash-object a.txt, in plain words.": false,
+		} {
+			got := lacks(line)
+			if (got == "") != passes || !passes && (!strings.Contains(got, "names no command you ran") || !strings.Contains(got, "`"+here+"`")) {
+				t.Errorf("%s: %s: %q", name, line, got)
+			}
+		}
+		chat := m.sessionPath
+		if m.sessionPath = "another"; len(m.ran()) != 0 {
+			t.Errorf("%s: another chat's commands count", name)
+		}
+		m.sessionPath = chat
+		if m.clearBegin(); len(m.ran()) != 0 {
+			t.Errorf("%s: closed work's commands count", name)
+		}
+	}
+}
+
+// A plan stands on what the owner means and on what was found, weighed by the
+// model: words said in passing are no order, and a need found in the code needs
+// no words of theirs.
+func TestThePlanStandsOnMeaningAndFindings(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
+	chose(t, m, fullPlanKind)
+	spoken := &ownerSpoke{}
+	spoken.add("Print the days. Maybe a song one day, I am only thinking out loud here.")
+	ctx := context.WithValue(t.Context(), ownerSpokeKey{}, spoken)
+	m.project.ApproveCommand = approveAll
+	args, _ := json.Marshal(map[string]any{"plan": sampleDraft, "straight": "small", "unknown": []string{}, "can_undo": true, "undo": "git"})
+	got, err := m.proposePlanTool(func(int) {}).Call(ctx, args)
+	if err != nil || got.IsError || strings.Contains(got.Content, "a song") {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if asked := wholeReview("plan", sampleDraft, "- "+"Maybe a song one day"); !strings.Contains(asked, "Read it for what they mean") {
+		t.Fatal(asked)
+	}
+}
+
+// The study's shape comes whole and once, before it is written: whichever of
+// the two facts is recorded last gives it, and it asks for all that is checked.
+func TestTheStudysShapeComesBeforeIt(t *testing.T) {
+	for _, kindLast := range []bool{true, false} {
+		m, root := workerModel(t, "")
+		writeTree(t, root, map[string]string{"a.txt": "one\n"})
+		if err := m.saveSession(nil); err != nil {
+			t.Fatal(err)
+		}
+		if before := m.beginRule(); strings.Contains(before, "## What follows") {
+			t.Fatalf("a shape goes out before anyone knows what it must hold: %s", before)
+		}
+		kind := func() string {
+			got, _ := beginTool(t, m, "set_project_kind")(map[string]any{"kind": "mixed", "why": "two parts"})
+			return got
+		}
+		judge := func() string {
+			got, _ := beginTool(t, m, "judge_change")(map[string]any{"files": []string{"new.txt"}, "unknown": []string{"who reads it"}, "can_undo": true, "undo": "delete it"})
+			return got
+		}
+		first, last := kind, judge
+		if kindLast {
+			first, last = judge, kind
+		}
+		if early := first(); strings.Contains(early, "## What follows") || strings.Contains(early, "must find out:") {
+			t.Fatalf("half a shape: %s", early)
+		}
+		shape := last()
+		judged, _ := m.judgedChange()
+		for _, need := range studyNeeds(judged, "mixed") {
+			if !strings.Contains(shape, "- **"+need.name+":** ") {
+				t.Errorf("kind last %t: the shape leaves out %q", kindLast, need.name)
+			}
+		}
+		if strings.Count(shape, "## What follows") != 1 || strings.Contains(shape, "Approved data") || !strings.Contains(m.beginRule(), m.studyShape()) {
+			t.Errorf("kind last %t: not one clean shape: %s", kindLast, shape)
+		}
+		if got, bad := beginTool(t, m, "propose_study")(map[string]string{"text": "# X\n## What you want\nIt."}); !bad || strings.Contains(got, "## What follows") {
+			t.Errorf("the refusal says more than what is missing: %s", got)
+		}
 	}
 }

@@ -19,6 +19,7 @@ esac
 if [ "$VERSION" = latest ]; then
   RELEASE_URL="https://github.com/${REPO}/releases/latest/download"
 else
+  VERSION="v${VERSION#v}"
   RELEASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 fi
 ARCHIVE_NAME="mrcode_${OS}_${ARCH}.tar.gz"

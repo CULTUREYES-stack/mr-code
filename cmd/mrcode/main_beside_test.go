@@ -14,10 +14,11 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
-func waitTold(ch chan struct{}) {
+func waitTold(t *testing.T, ch chan struct{}) {
 	select {
 	case <-ch:
 	case <-time.After(20 * time.Second):
+		t.Error("the step this one waits for never came")
 	}
 }
 
@@ -68,7 +69,7 @@ func TestMainsCommandRunsBesideTheCoder(t *testing.T) {
 		return provider.Event{TextDelta: "Both are built."}
 	}, func(n int, said string) provider.Event {
 		if n == 1 {
-			waitTold(free)
+			waitTold(t, free)
 		}
 		coder += said
 		return writes(n, said)
@@ -108,7 +109,7 @@ func TestMainsLongCommandGoesOnByItself(t *testing.T) {
 		}
 		return provider.Event{TextDelta: "That is where it stands."}
 	}, func(n int, said string) provider.Event {
-		waitTold(handed)
+		waitTold(t, handed)
 		return writes(n, said)
 	})
 	if !going || !ended {
@@ -148,7 +149,7 @@ func TestACorrectionReachesTheCoderAtWork(t *testing.T) {
 			return asks("read_file", `{"path":"a.txt"}`)
 		}
 		if n == 2 {
-			waitTold(told)
+			waitTold(t, told)
 			return asks("write_file", `{"path":"a.txt","content":"corrected"}`)
 		}
 		if n == 3 {
@@ -165,9 +166,10 @@ func TestACorrectionReachesTheCoderAtWork(t *testing.T) {
 func TestAnOpenCardHoldsNobodyElse(t *testing.T) {
 	var once sync.Once
 	written := make(chan struct{})
-	alone := false
+	alone, cards := false, 0
 	_, root := togetherStory(t, func(action string) bool {
 		if action == scopeAction {
+			cards++
 			select {
 			case <-written:
 			case <-time.After(8 * time.Second):
@@ -194,6 +196,9 @@ func TestAnOpenCardHoldsNobodyElse(t *testing.T) {
 		}
 		return writes(n-1, said)
 	})
+	if cards == 0 {
+		t.Error("the owner was never asked")
+	}
 	if alone {
 		t.Error("the other Coder waited for the owner's answer")
 	}
@@ -226,13 +231,13 @@ func TestMainsEndlessCommandHoldsNothing(t *testing.T) {
 		}
 		if strings.Contains(said, "1/2 built") {
 			// The task changed: what Main started before is still known.
-			once.Do(func() { known = strings.Contains(said, "lane--Command"); close(seen) })
+			once.Do(func() { known = strings.Contains(said, "lane-Command"); close(seen) })
 		}
 		return provider.Event{TextDelta: "They are being built."}
 	}, func(n int, said string) provider.Event {
-		waitTold(started)
+		waitTold(t, started)
 		if strings.Contains(said, "Write done in b.txt.") {
-			waitTold(seen)
+			waitTold(t, seen)
 		}
 		return writes(n, said)
 	}, func(m *model) { m.headless = true })
@@ -368,7 +373,7 @@ func TestAFileInWorkIsClosedToOtherCommands(t *testing.T) {
 			}
 			return provider.Event{TextDelta: "READY: written."}
 		}
-		waitTold(tried)
+		waitTold(t, tried)
 		if n == 1 {
 			return asks("run_command", `{"command":"echo corrected > a.txt"}`)
 		}

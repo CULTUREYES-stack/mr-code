@@ -39,7 +39,7 @@ func (c *Client) Search(ctx context.Context, model, query string) (string, error
 		body["tools"], body["store"] = []any{map[string]any{"type": "web_search"}}, false
 	case strings.HasPrefix(c.cfg.BaseURL, anthropic):
 		path = "/messages"
-		body = map[string]any{"model": model, "max_tokens": 4096, "messages": []any{map[string]any{"role": "user", "content": ask}},
+		body = map[string]any{"model": model, "max_tokens": c.outputCap(model), "messages": []any{map[string]any{"role": "user", "content": ask}},
 			"tools": []any{map[string]any{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}}}
 	default:
 		return "", ErrNoSearch
@@ -104,6 +104,8 @@ func searchAnswer(data []byte) (string, provider.Usage) {
 	var reply struct {
 		Output  []part
 		Content []part
+		Status  string
+		Stop    string `json:"stop_reason"`
 		Usage   struct {
 			Input  int `json:"input_tokens"`
 			Output int `json:"output_tokens"`
@@ -150,6 +152,9 @@ func searchAnswer(data []byte) (string, provider.Usage) {
 		}
 	}
 	out := strings.TrimSpace(text.String())
+	if out != "" && (reply.Status == "incomplete" || reply.Stop == "max_tokens") {
+		out += "\n(cut here: the provider ended the answer before it was whole)"
+	}
 	if len(pages) > 0 {
 		out = strings.TrimSpace(out + "\n\nPages found:\n" + strings.Join(pages, "\n"))
 	}

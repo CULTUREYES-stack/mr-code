@@ -8,6 +8,8 @@ builds:
     goos: [darwin, linux, windows]
     goarch: [amd64, arm64]
     flags: [-trimpath]
+    # Leaves out the four grammars whose licenses bind what is built with them.
+    tags: [gotreesitter_no_copyleft]
     ldflags:
       - -s -w
       - -X main.version={{ .Version }}
@@ -21,6 +23,9 @@ archives:
         formats: [zip]
 checksum:
   name_template: checksums.txt
+# The words of a release are its part of CHANGELOG.md, given by release.yml.
+changelog:
+  disable: true
 release:
   github:
     owner: CULTUREYES-stack

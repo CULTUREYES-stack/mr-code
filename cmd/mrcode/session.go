@@ -12,8 +12,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -68,7 +70,20 @@ func writeState(path string, data []byte, exclusive bool) error {
 		return err
 	}
 	if exclusive {
-		return os.Link(file.Name(), path)
+		err := os.Link(file.Name(), path)
+		if err == nil || errors.Is(err, os.ErrExist) {
+			return err
+		}
+		// Some disks (exFAT, a network folder) know no links.
+		made, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = made.Write(data)
+		if err = errors.Join(err, made.Sync(), made.Close()); err != nil {
+			_ = os.Remove(path)
+		}
+		return err
 	}
 	if err := setDamagedAside(path); err != nil {
 		return err
@@ -79,7 +94,7 @@ func writeState(path string, data []byte, exclusive bool) error {
 // setDamagedAside keeps a settings or list file that can no longer be read,
 // so saving a new one never destroys what the owner had in it.
 func setDamagedAside(path string) error {
-	if filepath.Ext(path) != ".json" || strings.HasPrefix(filepath.Base(path), "session-") {
+	if filepath.Ext(path) != ".json" && filepath.Base(path) != "causes" || strings.HasPrefix(filepath.Base(path), "session-") {
 		return nil
 	}
 	had, err := os.ReadFile(path)
@@ -94,6 +109,27 @@ func setDamagedAside(path string) error {
 	return os.Rename(path, aside)
 }
 
+// holdFile keeps a list two windows may change to one of them, from reading it
+// until it is saved.
+func holdFile(path string) (release func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for until := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if err = tools.LockFile(lock.Fd()); err == nil {
+			return func() { tools.UnlockFile(lock) }, nil
+		}
+		if time.Now().After(until) {
+			_ = lock.Close()
+			return nil, fmt.Errorf("another Mr. Code window is changing %s; try again", filepath.Base(path))
+		}
+	}
+}
+
 // chatPieces are the files kept beside a chat's own .json, all of them.
 var chatPieces = []string{".json.plan", ".json.draft.md", ".json.team", ".name", ".spend", ".costs"}
 
@@ -106,6 +142,9 @@ func (m *model) saveSession(messages []provider.Message, target ...string) error
 		path = target[0]
 	} else if path == "" {
 		name := fmt.Sprintf("session-%s-%d.json", time.Now().UTC().Format("20060102T150405.000000000"), os.Getpid())
+		if m.newChat != "" {
+			name, m.newChat = m.newChat+".json", ""
+		}
 		path = filepath.Join(m.stateDir, name)
 	}
 	if len(target) > 0 {
@@ -145,8 +184,8 @@ func (m *model) saveSession(messages []provider.Message, target ...string) error
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	if err := lockWorkFile(lock.Fd()); err != nil {
+	defer tools.UnlockFile(lock)
+	if err := tools.LockFile(lock.Fd()); err != nil {
 		return fmt.Errorf("session is being saved in another terminal: %w", err)
 	}
 	if m.sessionPath != "" {
@@ -165,6 +204,9 @@ func (m *model) saveSession(messages []provider.Message, target ...string) error
 				return nil
 			}
 			if err := appendSession(path, info.Size(), encoded[kept:]); err != nil {
+				if info, stat := os.Stat(path); stat == nil {
+					m.sessionDigest.size, m.sessionDigest.mod = info.Size(), info.ModTime()
+				}
 				return err
 			}
 			return m.markSession(path, encoded)
@@ -247,10 +289,15 @@ func appendSession(path string, size int64, encoded [][]byte) error {
 	}
 	tail := append([]byte(","), bytes.Join(encoded, []byte(","))...)
 	tail = append(tail, ']')
-	if _, err := file.WriteAt(tail, size-1); err != nil {
-		return err
+	if _, err = file.WriteAt(tail, size-1); err == nil {
+		err = file.Sync()
 	}
-	return file.Sync()
+	if err != nil {
+		// Back to what was whole before.
+		_ = file.Truncate(size - 1)
+		_, _ = file.WriteAt([]byte("]"), size-1)
+	}
+	return err
 }
 
 // readSession reads a saved conversation. If the last write was cut short,
@@ -341,7 +388,7 @@ func (m *model) projectDiff(ctx context.Context) (string, error) {
 		if err := git.Start(); err != nil {
 			return "", err
 		}
-		maxBytes := limit - diff.Len()
+		maxBytes := max(0, limit-diff.Len())
 		data, readErr := io.ReadAll(io.LimitReader(pipe, int64(maxBytes)+1))
 		overLimit := len(data) > maxBytes
 		if readErr != nil || overLimit {
@@ -437,6 +484,7 @@ func (m *model) resume(names ...string) error {
 			return fmt.Errorf("read saved session: %w", err)
 		}
 		m.messages = messages
+		m.forgetTools()
 		changed := m.useChatTeam(path)
 		encoded := make([][]byte, len(messages))
 		for i := range messages {
@@ -451,6 +499,13 @@ func (m *model) resume(names ...string) error {
 			m.sessionDigest.hashes = nil
 		}
 		m.restoreTranscript()
+		if !json.Valid(data) {
+			aside := path + ".damaged-" + time.Now().Format("20060102-150405")
+			if err := os.WriteFile(aside, data, 0o600); err != nil {
+				return fmt.Errorf("this chat's file is damaged, and no copy of it could be kept: %w", err)
+			}
+			m.addBlock("notice", "Damaged chat", fmt.Sprintf("Its file breaks off after %d messages; what follows could not be read. The whole file is kept as %s.", len(messages), aside))
+		}
 		if changed != "" {
 			m.addBlock("notice", "Another team", changed)
 		}
@@ -462,7 +517,7 @@ func (m *model) resume(names ...string) error {
 		return nil
 	}
 	if len(names) > 0 {
-		return errors.New("no matching session for this project; use /sessions")
+		return errors.New(noSuchChat + "; use /sessions")
 	}
 	return errors.New("no saved session for this project")
 }
@@ -492,11 +547,11 @@ func (m *model) deleteSavedSession(id string) error {
 	if err != nil {
 		return err
 	}
-	if err := lockWorkFile(lock.Fd()); err != nil {
-		lock.Close()
+	if err := tools.LockFile(lock.Fd()); err != nil {
+		tools.UnlockFile(lock)
 		return errors.New("that conversation is being saved right now; try again when it finishes")
 	}
-	defer lock.Close()
+	defer tools.UnlockFile(lock)
 	staging, err := os.MkdirTemp(m.stateDir, ".remove-session-")
 	if err != nil {
 		return err
@@ -534,11 +589,58 @@ func (m *model) deleteSavedSession(id string) error {
 		_ = os.Remove(staging)
 		return errors.New("no removable conversation files were found")
 	}
-	if err := lock.Close(); err != nil {
-		return err
+	m.removeOnlyIn(filepath.Join(staging, id+".json"))
+	damaged, _ := filepath.Glob(path + ".damaged-*")
+	for _, copy := range damaged {
+		_ = os.Remove(copy)
 	}
+	tools.UnlockFile(lock)
 	_ = os.Remove(lockPath)
 	return os.RemoveAll(staging)
+}
+
+// removeOnlyIn deletes the pictures, long pastes and saved outputs that only
+// the removed chat holds; one that another chat uses too stays.
+func (m *model) removeOnlyIn(removed string) {
+	gone, err := os.ReadFile(removed)
+	if err != nil {
+		return
+	}
+	var others [][]byte
+	chats, _ := filepath.Glob(filepath.Join(m.stateDir, "session-*.json"))
+	for _, chat := range chats {
+		data, err := os.ReadFile(chat)
+		if err != nil {
+			return // unknown what it uses: everything stays
+		}
+		others = append(others, data)
+	}
+	onlyThere := func(text []byte) bool {
+		return len(text) > 0 && bytes.Contains(gone, text) && !slices.ContainsFunc(others, func(data []byte) bool { return bytes.Contains(data, text) })
+	}
+	for _, folder := range []string{"images", "artifacts", "pastes"} {
+		files, _ := os.ReadDir(filepath.Join(m.stateDir, folder))
+		for _, file := range files {
+			path := filepath.Join(m.stateDir, folder, file.Name())
+			mark := []byte(file.Name())
+			if folder == "images" {
+				place, _ := json.Marshal(filepath.Join(folder, file.Name()))
+				mark = place[1:] // with the closing quote: the whole name
+			}
+			if folder == "pastes" {
+				// The chat holds a paste's words, not its file.
+				data, err := os.ReadFile(path)
+				if err != nil {
+					continue
+				}
+				words, _ := json.Marshal(strings.TrimSpace(string(data)))
+				mark = words[1 : len(words)-1]
+			}
+			if onlyThere(mark) {
+				_ = os.Remove(path)
+			}
+		}
+	}
 }
 
 // forgetTold drops what the owner was asked, and refused, before this work.
@@ -586,7 +688,7 @@ func (m *model) nextStep() {
 		return
 	}
 	if m.draftReady && m.specCard != nil {
-		note("Plan waiting for you", fmt.Sprintf("A drafted plan with %s is waiting. /plan review opens it; Y approves and starts the work.", tasksWord(len(m.specCard.Tasks))))
+		note("Plan waiting for you", fmt.Sprintf("A drafted plan with %s is waiting. /plan review opens it for your answer.", tasksWord(len(m.specCard.Tasks))))
 		return
 	}
 	if _, _, record, open := m.openPlan(); open && !m.launch {
@@ -609,7 +711,7 @@ func (m *model) restoreTranscript() {
 		switch msg.Role {
 		case "user":
 			if msg.Summary {
-				m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Mr. Code summarized", body: strings.TrimPrefix(body, agent.NotePrefix)})
+				m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Mr. Code summarized", body: "Earlier messages were summarized. Every message is still saved."})
 				continue
 			}
 			if msg.Note {
@@ -633,7 +735,7 @@ func (m *model) restoreTranscript() {
 		case "tool":
 			if i, ok := calls[msg.ToolCallID]; ok {
 				m.blocks[i].toolState = "Saved result"
-				m.blocks[i].body = displayToolResult(body)
+				m.blocks[i].body = withChange(displayToolResult(body), msg.Change)
 				if strings.HasPrefix(body, "Tool error:") {
 					m.blocks[i].toolState = "Failed"
 				}
@@ -651,7 +753,6 @@ func (m *model) restoreTranscript() {
 						m.blocks[i].toolState = "Interrupted"
 					}
 				}
-				m.blocks[i].open = m.blocks[i].toolState == "Failed"
 			}
 		}
 	}
@@ -680,7 +781,7 @@ func projectText(root *os.Root, names []string, fallback bool) (string, error) {
 			return "", err
 		}
 		if contents.Len()+len(data)+len(name)+5 > maxBytes {
-			return "", errors.New("project instructions exceed 128 KiB")
+			return "", fmt.Errorf("project instructions are over %d KB; shorten them, or raise instructions_kb in /settings", maxBytes>>10)
 		}
 		// A file that repeats another (often a link to it) is read once.
 		if sum := sha256.Sum256(data); seen[sum] {
@@ -692,6 +793,9 @@ func projectText(root *os.Root, names []string, fallback bool) (string, error) {
 	}
 	return contents.String(), nil
 }
+
+// gitMu guards gitStatus and gitStatusFor.
+var gitMu sync.Mutex
 
 func (m *model) turnInstructions(ctx context.Context, activeSkills []string, projectWork bool) (string, *job, error) {
 	root, err := os.OpenRoot(m.root)
@@ -727,10 +831,11 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 	} else if m.projectTrusted {
 		instructions = m.rulesNote()
 	} else {
-		instructions += "(project not trusted — its instruction files are not loaded)"
+		instructions += "(the project's own instruction files are not in use)"
 	}
 	// Taken once per conversation, so the instructions stay the same from
 	// turn to turn and providers can reuse their cache.
+	gitMu.Lock() // The side chat may ask while a turn does.
 	if m.gitStatusFor != m.sessionPath || m.gitStatusFor == "" {
 		gitCtx, cancel := context.WithTimeout(ctx, time.Second)
 		git := exec.CommandContext(gitCtx, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--short", "--branch")
@@ -744,6 +849,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 		m.gitStatusFor = m.sessionPath
 	}
 	status := m.gitStatus
+	gitMu.Unlock()
 	note := "You are Mr. Code, a coding agent working in " + m.root + "."
 	if m.launch {
 		note = "You are Mr. Code, a coding agent.\n- " + launchNote
@@ -774,7 +880,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 		"\n- What you do not know, you say."
 	note += m.aboutMrCode()
 	if j != nil {
-		note += "\n\nLocked blueprint\n- The owner approved it. " + toOwner + "\n\n" + j.blueprint
+		note += lockedNote(j.blueprint)
 	}
 	note += m.beginNote()
 	if strings.TrimSpace(shared) != "" {

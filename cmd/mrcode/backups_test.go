@@ -134,6 +134,9 @@ func TestABackupIsChosenFromAnotherProvider(t *testing.T) {
 		t.Fatalf("order %+v", m.backupList)
 	}
 	m.runCommand("/backup remove 1")
+	if len(m.backupList) != 1 || m.backupList[0].Model == "b/free" {
+		t.Fatalf("after removing the first: %+v", m.backupList)
+	}
 	m.runCommand("/backup clear")
 	if len(m.backupList) != 0 {
 		t.Fatal("not removed")

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 // Every window says what it is doing; another window sees it, hears when it
@@ -29,7 +31,7 @@ func TestWindowsSeeEachOther(t *testing.T) {
 	}
 	other("working")
 	held, err := os.OpenFile(filepath.Join(dir, "4242.lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil || lockWorkFile(held.Fd()) != nil {
+	if err != nil || tools.LockFile(held.Fd()) != nil {
 		t.Fatal("could not stand in for another window")
 	}
 	if m.lookAtWindows() == nil {

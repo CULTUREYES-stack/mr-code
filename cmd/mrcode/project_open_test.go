@@ -147,3 +147,111 @@ func TestNoPlanIsApprovedInTheHomeFolder(t *testing.T) {
 		t.Fatal("a blueprint was saved for the home folder")
 	}
 }
+
+// A conversation that goes on with the project's own keeps that one's name and
+// adds the costs; where both hold a waiting plan it goes on beside it, whole.
+func TestAConversationMovesWhole(t *testing.T) {
+	useHome(t.Setenv, t.TempDir())
+	project := t.TempDir()
+	there := testModel()
+	there.stateDir, _ = sessionDir(project)
+	if err := there.saveSession([]provider.Message{{Role: "user", Content: "build the farm screen"}}); err != nil {
+		t.Fatal(err)
+	}
+	put := func(path, text string) {
+		t.Helper()
+		if err := writeState(path, []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(strings.TrimSuffix(there.sessionPath, ".json")+".name", "Farm\nowner")
+	put(chatSpendPath(there.sessionPath), "2")
+	from := func() *model {
+		m := testModel()
+		m.stateDir = t.TempDir()
+		picture := filepath.Join(m.stateDir, "images", "one.png")
+		put(picture, "pixels")
+		m.messages = []provider.Message{{Role: "user", Content: "look at this", Images: []string{picture}}}
+		if err := m.saveSession(m.messages); err != nil {
+			t.Fatal(err)
+		}
+		put(strings.TrimSuffix(m.sessionPath, ".json")+".name", "Home\nowner")
+		put(chatSpendPath(m.sessionPath), "1")
+		return &m
+	}
+	put(filepath.Join(there.stateDir, "images", "one.png"), "another picture")
+	name, err := from().carryToProject(project, true)
+	if err != nil || name+".json" != filepath.Base(there.sessionPath) {
+		t.Fatal(name, err)
+	}
+	if kept, _ := readName(filepath.Join(there.stateDir, name+".name")); kept != "Farm" || readSpend(chatSpendPath(there.sessionPath)) != 3 {
+		t.Fatalf("name %q, spent %v", kept, readSpend(chatSpendPath(there.sessionPath)))
+	}
+	data, _ := os.ReadFile(there.sessionPath)
+	messages, err := readSession(data)
+	if err != nil || len(messages) != 2 || len(messages[1].Images) != 1 {
+		t.Fatal(err, messages)
+	}
+	if picture, _ := os.ReadFile(messages[1].Images[0]); string(picture) != "pixels" || filepath.Dir(messages[1].Images[0]) != filepath.Join(there.stateDir, "images") {
+		t.Fatalf("the chat points at the wrong picture: %s %q", messages[1].Images[0], picture)
+	}
+
+	put(there.sessionPath+".draft.md", "their plan")
+	m := from()
+	put(m.sessionPath+".draft.md", "my plan")
+	name, err = m.carryToProject(project, true)
+	if err != nil || name+".json" == filepath.Base(there.sessionPath) {
+		t.Fatal("two waiting plans were mixed", name, err)
+	}
+	mine, _ := os.ReadFile(filepath.Join(there.stateDir, name+".json.draft.md"))
+	theirs, _ := os.ReadFile(there.sessionPath + ".draft.md")
+	if string(mine) != "my plan" || string(theirs) != "their plan" {
+		t.Fatalf("%q %q", mine, theirs)
+	}
+}
+
+// Removing a chat for good takes its pictures, pastes and outputs with it, but
+// for those another chat uses.
+func TestARemovedChatLeavesNothingBehind(t *testing.T) {
+	useHome(t.Setenv, t.TempDir())
+	m := testModel()
+	m.stateDir = t.TempDir()
+	at := func(folder, name string) string { return filepath.Join(m.stateDir, folder, name) }
+	for path, text := range map[string]string{at("images", "mine.png"): "x", at("images", "both.png"): "x", at("pastes", "paste-1.txt"): "my long \"private\" words\nline two\n", at("pastes", "paste-2.txt"): "someone else's"} {
+		if err := writeState(path, []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := func(messages ...provider.Message) string {
+		m.sessionPath, m.sessionDigest = "", sessionMark{}
+		if err := m.saveSession(messages); err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSuffix(filepath.Base(m.sessionPath), ".json")
+	}
+	id := save(provider.Message{Role: "user", Content: "see: my long \"private\" words\nline two\nthanks", Images: []string{at("images", "mine.png"), at("images", "both.png")}})
+	save(provider.Message{Role: "user", Content: "again", Images: []string{at("images", "both.png")}})
+	if err := m.deleteSavedSession(id); err != nil {
+		t.Fatal(err)
+	}
+	for path, stays := range map[string]bool{at("images", "mine.png"): false, at("images", "both.png"): true, at("pastes", "paste-1.txt"): false, at("pastes", "paste-2.txt"): true} {
+		if _, err := os.Stat(path); (err == nil) != stays {
+			t.Errorf("%s: stays %v", path, err == nil)
+		}
+	}
+}
+
+// A new project folder is never made through a link that leads out of home.
+func TestAProjectFolderStaysInHome(t *testing.T) {
+	home, away := t.TempDir(), t.TempDir()
+	if err := os.Symlink(away, filepath.Join(home, "out")); err != nil {
+		t.Skip("no links here")
+	}
+	yes := func(context.Context, string, string) (bool, error) { return true, nil }
+	if _, err := createProjectFolder(t.Context(), home, "out/shop", yes); err == nil {
+		t.Fatal("made outside the home folder")
+	}
+	if _, err := createProjectFolder(t.Context(), home, "work/shop", yes); err != nil {
+		t.Fatal(err)
+	}
+}

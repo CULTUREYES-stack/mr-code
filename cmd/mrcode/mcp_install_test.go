@@ -9,9 +9,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -19,10 +22,12 @@ import (
 
 // stubKeys keeps kept keys in memory for the test, never in the real store.
 func stubKeys(t *testing.T) map[string][]byte {
-	store := map[string][]byte{}
+	store, lock := map[string][]byte{}, sync.Mutex{}
 	real := secretStore
 	t.Cleanup(func() { secretStore = real })
 	secretStore = func(dir, _ string, value []byte) ([]byte, error) {
+		lock.Lock()
+		defer lock.Unlock()
 		if value != nil {
 			store[dir] = value
 		}
@@ -67,6 +72,28 @@ func TestInstallLinesFromAnyAgentRead(t *testing.T) {
 	}
 	if _, _, err := parseInstall("", "-x"); err == nil {
 		t.Error("nothing to add was accepted")
+	}
+}
+
+// A key in a server's line or address is one too; a flag's plain value is not.
+func TestKeysInALineOrAnAddress(t *testing.T) {
+	made := "abc123" + "def456ghi789"
+	for _, c := range []struct {
+		profile mcpProfile
+		want    string
+	}{
+		{mcpProfile{Command: []string{"npx", "x", "--api-key", made}}, "npx x --api-key ${API_KEY}"},
+		{mcpProfile{Command: []string{"npx", "x", "--token=" + made}}, "npx x --token=${TOKEN}"},
+		{mcpProfile{URL: "https://a.example/mcp?v=1&api_key=" + made}, "https://a.example/mcp?v=1&api_key=${API_KEY}"},
+		{mcpProfile{Command: []string{"npx", "x", "--key", "/etc/certs/server.key", "--api-key", "${API_KEY}", "--auth", "oauth"}}, ""},
+	} {
+		own, keys := splitKeys(c.profile)
+		if writtenKey(c.profile) != (c.want != "") || (len(keys) == 1) != (c.want != "") {
+			t.Errorf("%+v: keys %d", c.profile, len(keys))
+		}
+		if got := strings.Join(own.Command, " ") + own.URL; c.want != "" && got != c.want {
+			t.Errorf("saved as %q, want %q", got, c.want)
+		}
 	}
 }
 
@@ -269,6 +296,13 @@ func TestATurnedOffToolStaysOff(t *testing.T) {
 	if !m.mcpDisabled[full] || !loadDisabledTools()[full] {
 		t.Fatalf("off was not kept: %v", m.mcpDisabled)
 	}
+	next := installModel(t) // the next start
+	next.mcpDisabled, next.mcpLabels = loadDisabledTools(), m.mcpLabels
+	next.mcpClients["aws-mcp"] = mcpConnection{tools: []agent.Tool{agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: full}}, agent.ToolFunc{ToolSpec: provider.ToolSpec{Name: "mcp_aws-mcp_other"}}}}
+	next.shareConnected()
+	if has := next.connectedTools(); len(has) != 1 || has[0].Spec().Name == full {
+		t.Fatalf("after a restart the models have %d tools", len(has))
+	}
 	m.mcpToggle([]string{"enable", "aws-mcp", "call_aws"}, true)
 	if loadDisabledTools()[full] {
 		t.Fatal("on again was not kept")
@@ -455,12 +489,9 @@ func TestARemovedServerStartsNowhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.mcpCommand("/mcp remove notes")
-	if b.reconnectMCP() != nil {
-		for _, block := range b.blocks {
-			if strings.Contains(block.body, "notes") {
-				t.Fatalf("a removed server started in another project: %s", blockText(*b))
-			}
-		}
+	runAll(b, b.reconnectMCP())
+	if _, tried := b.mcpFailed["notes"]; tried || strings.Contains(blockText(*b), "notes") {
+		t.Fatalf("a removed server started in another project: %s", blockText(*b))
 	}
 	if _, err := os.Stat(filepath.Join(b.stateDir, "mcps", "local.json")); err != nil {
 		t.Fatal("a project's own server was taken away")
@@ -475,5 +506,63 @@ func TestARemovedServerStartsNowhere(t *testing.T) {
 	}
 	if _, err := mcpCLI([]string{"add", "docs", "https://docs.example.com/mcp?api_key=abc123secret"}, nil); err == nil || len(sharedMCP()) != 0 {
 		t.Fatal("an address with its key inside was added from the terminal")
+	}
+}
+
+// A setting a server needs is asked for, kept and given to it; a key given
+// for a server that was not added is not kept.
+func TestWhatAServerNeedsIsAskedFor(t *testing.T) {
+	ownSettings(t)
+	stubKeys(t)
+	needs := mcpProfile{Command: []string{"x"}, Needs: []string{"MRCODE_NO_SUCH", "MRCODE_MAYBE?"}}
+	if missing := missingKeys("s", needs); len(missing) != 1 || missing[0] != "MRCODE_NO_SUCH" {
+		t.Fatalf("asked for %v", missing)
+	}
+	m := installModel(t)
+	if got := m.connectMCP("s", needs); got.err == nil || !strings.Contains(got.err.Error(), "needs MRCODE_NO_SUCH") {
+		t.Fatalf("got %v", got.err)
+	}
+	if err := keepMCPKeys("s", map[string]string{"MRCODE_NO_SUCH": "v"}); err != nil {
+		t.Fatal(err)
+	}
+	needs.Command = []string{"no-such-program-here"}
+	if got := m.connectMCP("s", needs); got.err == nil || strings.Contains(got.err.Error(), "MRCODE_NO_SUCH") {
+		t.Fatalf("the kept one was not used: %v", got.err)
+	}
+	line := []string{"add", "keyed", "--url", "https://x.example/mcp", "--bearer-token-env-var", "MRCODE_NO_SUCH_2", "--header", "X-Api-Key: fakesecretvalue1"}
+	if _, err := mcpCLI(line, func(string) (string, error) { return "", nil }); err == nil || len(keptMCPKeys("keyed")) != 0 {
+		t.Fatalf("nothing was added, yet a key is kept: %v", err)
+	}
+}
+
+// A header and a setting whose names make one key keep both values.
+func TestTwoKeysOfOneNameStayTwo(t *testing.T) {
+	own, keys := splitKeys(mcpProfile{Env: map[string]string{"API_KEY": "fakesecretone11"}, Headers: map[string]string{"api-key": "fakesecrettwo22"}})
+	if len(keys) != 2 || own.Env["API_KEY"] == own.Headers["api-key"] {
+		t.Fatalf("%v %v", own, keys)
+	}
+}
+
+// What failed, and a list of the project's that cannot be read, reach the
+// model also when nothing is connected; a tool nobody has is not "disabled".
+func TestServersThatFailedAreSaid(t *testing.T) {
+	ownSettings(t)
+	m := installModel(t)
+	m.mcpFailed["notes"] = "no such program"
+	if note := m.serversNote(false, true); !strings.Contains(note, "notes: did not connect: no such program") {
+		t.Errorf("note %q", note)
+	}
+	delete(m.mcpFailed, "notes")
+	if err := os.MkdirAll(filepath.Join(m.root, ".mrcode"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.root, ".mrcode", "mcp.json"), []byte(`{"mcpServers": {`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if note := m.serversNote(false, true); !strings.Contains(note, ".mrcode/mcp.json could not be read") {
+		t.Errorf("note %q", note)
+	}
+	if said := m.mcpToggle([]string{"disable", "notes", "nothing"}, false); !strings.Contains(said, "No connected server") || len(m.mcpDisabled) != 0 {
+		t.Errorf("said %q", said)
 	}
 }

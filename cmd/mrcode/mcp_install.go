@@ -148,6 +148,43 @@ func keyName(name string) string {
 	return name
 }
 
+var (
+	keySetting = regexp.MustCompile(`(?i)^-{0,2}([a-z0-9_-]*(?:key|token|secret|password|passwd)|auth|authorization)$`)
+	keyInLine  = regexp.MustCompile(`(?i)^-{0,2}([a-z0-9_-]*(?:key|token|secret|password|passwd))=(.+)$`)
+)
+
+// lineKey is a key written out in a program's line: --api-key KEY, NAME=KEY,
+// or a word shaped like one.
+func lineKey(before, word string) (name, key string) {
+	plain := func(value string) bool {
+		return len(value) < 12 || strings.Contains(value, "${") || strings.ContainsAny(value[:1], "-/.~") || strings.Contains(value, "://")
+	}
+	if at := keyInLine.FindStringSubmatch(word); at != nil && !plain(at[2]) {
+		return keyName(at[1]), at[2]
+	}
+	if at := keySetting.FindStringSubmatch(before); at != nil && strings.HasPrefix(before, "-") && !plain(word) {
+		return keyName(at[1]), word
+	}
+	if key = secretLike.FindString(word); key != "" {
+		return "SERVER_KEY", key
+	}
+	return "", ""
+}
+
+// addressKey is a key written out in an address: ?api_key=KEY.
+func addressKey(address string) (name, key string) {
+	_, query, _ := strings.Cut(address, "?")
+	for part := range strings.SplitSeq(query, "&") {
+		if name, key = lineKey("", part); key != "" {
+			return name, key
+		}
+	}
+	if key = secretLike.FindString(address); key != "" {
+		return "SERVER_KEY", key
+	}
+	return "", ""
+}
+
 // splitKeys moves every value written out in full to keys, leaving ${NAME}
 // in its place, so the profile can be saved and the keys kept apart.
 func splitKeys(profile mcpProfile) (mcpProfile, map[string]string) {
@@ -169,10 +206,28 @@ func splitKeys(profile mcpProfile) (mcpProfile, map[string]string) {
 			if !envName.MatchString(name) {
 				name = keyName(name)
 			}
+			if other, taken := keys[name]; taken && other != value {
+				name += "_2" // a header and a setting of the same name
+			}
 			keys[name] = value
 			out[key] = "${" + name + "}"
 		}
 		return out
+	}
+	profile.Command = slices.Clone(profile.Command)
+	for i := range profile.Command {
+		before := ""
+		if i > 0 {
+			before = profile.Command[i-1]
+		}
+		if name, key := lineKey(before, profile.Command[i]); key != "" {
+			keys[name] = key
+			profile.Command[i] = strings.Replace(profile.Command[i], key, "${"+name+"}", 1)
+		}
+	}
+	if name, key := addressKey(profile.URL); key != "" {
+		keys[name] = key
+		profile.URL = strings.Replace(profile.URL, key, "${"+name+"}", 1)
 	}
 	profile.Env = move(profile.Env, false)
 	profile.Headers = move(profile.Headers, true)
@@ -754,9 +809,7 @@ func mcpCLI(args []string, ask func(prompt string) (string, error)) (string, err
 		return "", err
 	}
 	own, keys := splitKeys(profile)
-	if err := keepMCPKeys(name, keys); err != nil {
-		return "", errors.New("this computer's credential store did not keep its key (" + err.Error() + "); set it in your environment and give it as ${NAME} instead")
-	}
+	own.keys = keys // kept once every one is given
 	for _, key := range missingKeys(name, own) {
 		if ask == nil {
 			return "", errors.New(name + " needs " + key + ": set it in your environment, or run this in a terminal to be asked for it")
@@ -768,9 +821,10 @@ func mcpCLI(args []string, ask func(prompt string) (string, error)) (string, err
 		if strings.TrimSpace(value) == "" {
 			return "", errors.New("no key given for " + key + "; nothing was added")
 		}
-		if err := keepMCPKeys(name, map[string]string{key: strings.TrimSpace(value)}); err != nil {
-			return "", errors.New("this computer's credential store did not keep its key (" + err.Error() + "); set " + key + " in your environment instead")
-		}
+		keys[key] = strings.TrimSpace(value)
+	}
+	if err := keepMCPKeys(name, keys); err != nil {
+		return "", errors.New("this computer's credential store did not keep its key (" + err.Error() + "); set it in your environment and give it as ${NAME} instead")
 	}
 	replaced := replaces(name, own)
 	if err := saveSharedMCP(name, own); err != nil {
@@ -793,6 +847,11 @@ func missingKeys(name string, profile mcpProfile) []string {
 	}
 	values = append(values, slices.Collect(maps.Values(profile.Env))...)
 	values = append(values, slices.Collect(maps.Values(profile.Headers))...)
+	for _, need := range profile.Needs {
+		if key, optional := strings.CutSuffix(need, "?"); !optional {
+			values = append(values, "${"+key+"}")
+		}
+	}
 	for _, value := range values {
 		for _, ref := range mcpVariable.FindAllStringSubmatch(value, -1) {
 			key := ref[1]
@@ -868,9 +927,11 @@ func (m *model) serversNote(discussing, setUp bool) string {
 		if _, ok := m.mcpClients[name]; !ok {
 			first, _, _ := strings.Cut(m.mcpFailed[name], "\n")
 			lines = append(lines, "- "+name+": did not connect: "+first)
+			owners = true
 		}
 	}
-	if problem := mcpFileProblem(); problem != "" {
+	if problem := m.serversProblem(); problem != "" {
+		owners = true
 		lines = append(lines, "- "+problem)
 	}
 	// The rest, by where they come from, as the owner's /mcp list shows them.

@@ -109,14 +109,20 @@ func envFiles(root string) []string {
 	if root == "" || LaunchFolder(root) {
 		return nil
 	}
-	for _, pattern := range []string{".env*", "*/.env*", "*/*/.env*"} {
-		matches, _ := filepath.Glob(filepath.Join(root, filepath.FromSlash(pattern)))
-		for _, path := range matches {
-			rel, err := filepath.Rel(root, path)
-			if info, statErr := os.Lstat(path); err == nil && statErr == nil && info.Mode().IsRegular() && isSecret(rel) && !inSkippedDir(rel) {
-				found = append(found, path)
-			}
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
 		}
-	}
+		if d.IsDir() {
+			if path != root && skippedDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type().IsRegular() && strings.HasPrefix(d.Name(), ".env") && isSecret(d.Name()) {
+			found = append(found, path)
+		}
+		return nil
+	})
 	return found
 }

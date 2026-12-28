@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -47,8 +48,8 @@ func (m *model) openWindow() {
 	if err != nil {
 		return
 	}
-	if lockWorkFile(lock.Fd()) != nil {
-		lock.Close()
+	if tools.LockFile(lock.Fd()) != nil {
+		tools.UnlockFile(lock)
 		return
 	}
 	m.windowLock = lock
@@ -62,7 +63,7 @@ func (m *model) closeWindow() {
 	}
 	base := strings.TrimSuffix(m.windowLock.Name(), ".lock")
 	_ = os.Remove(base + ".json")
-	m.windowLock.Close()
+	tools.UnlockFile(m.windowLock)
 	_ = os.Remove(base + ".lock")
 	m.windowLock = nil
 }
@@ -126,13 +127,13 @@ func (m *model) otherWindows() []window {
 		}
 		base := filepath.Join(dir, name)
 		if lock, err := os.OpenFile(base+".lock", os.O_RDWR, 0o600); err == nil {
-			if lockWorkFile(lock.Fd()) == nil {
+			if tools.LockFile(lock.Fd()) == nil {
 				_ = os.Remove(base + ".json")
-				lock.Close()
+				tools.UnlockFile(lock)
 				_ = os.Remove(base + ".lock")
 				continue
 			}
-			lock.Close()
+			tools.UnlockFile(lock)
 		}
 		var w window
 		if data, err := os.ReadFile(base + ".json"); err == nil && json.Unmarshal(data, &w) == nil {
@@ -158,6 +159,10 @@ func (m *model) openElsewhere(path string) bool {
 	})
 }
 
+// saidOf is what the status line says of another window, for as long as it is
+// true.
+type saidOf struct{ state, text string }
+
 // lookAtWindows tells the owner when another window starts waiting for them
 // or stops, and looks again while there are others.
 func (m *model) lookAtWindows() tea.Cmd {
@@ -176,10 +181,22 @@ func (m *model) lookAtWindows() tea.Cmd {
 	seen := map[int]string{}
 	for _, w := range others {
 		seen[w.PID] = w.State
-		if before, known := m.windowsSeen[w.PID]; (known || m.windowsSeen != nil) && before != w.State && (w.State == "waits for you" || w.State == "stopped") {
+		if before := m.windowsSeen[w.PID]; m.windowsSeen != nil && before != w.State && (w.State == "waits for you" || w.State == "stopped") {
 			// The window itself rings; here it only shows, so one card is
 			// one bell, however many windows are open.
 			m.status = windowName(w) + " " + w.State + " · /windows"
+			if m.othersSaid == nil {
+				m.othersSaid = map[int]saidOf{}
+			}
+			m.othersSaid[w.PID] = saidOf{w.State, m.status}
+		}
+	}
+	for pid, line := range m.othersSaid {
+		if line.state != seen[pid] {
+			if m.status == line.text {
+				m.status = "Ready"
+			}
+			delete(m.othersSaid, pid)
 		}
 	}
 	m.windowsSeen = seen

@@ -135,7 +135,7 @@ func TestALargeIgnoredFileIsKeptOrNamed(t *testing.T) {
 		files[fmt.Sprintf("cache/%d.bin", i)] = "x"
 	}
 	p, run, read := keepProject(t, files)
-	run("echo gone > shop.db; echo gone > huge.db")
+	run("echo gone > shop.db; echo gone > huge.db; echo gone > cache/7.bin")
 	steps, err := p.readSteps()
 	if err != nil || len(steps) == 0 {
 		t.Fatal(steps, err)
@@ -144,7 +144,7 @@ func TestALargeIgnoredFileIsKeptOrNamed(t *testing.T) {
 		t.Fatalf("%.40q %v", read("shop.db"), err)
 	}
 	preview, _, err := p.RewindPreview(false)
-	if err != nil || !strings.Contains(preview, "Not covered: huge.db") || !strings.Contains(preview, "cache/ (600 files git ignores)") {
+	if err != nil || !strings.Contains(preview, "Not covered: huge.db") || !strings.Contains(preview, "cache/ (files git ignores)") {
 		t.Fatalf("%.600s %v", preview, err)
 	}
 }
@@ -338,6 +338,25 @@ func TestATrialKeepsTheNetworkShut(t *testing.T) {
 		done()
 		if reached := result.Execution != nil && result.Execution.Status == "passed"; reached == closed {
 			t.Errorf("closed=%v: reached=%v\n%s", closed, reached, result.Content)
+		}
+	}
+}
+
+// A trial's full paths into the project mean the copy; what only looks like
+// the project's path is left alone.
+func TestATrialNamesTheCopy(t *testing.T) {
+	p := &Project{Root: filepath.FromSlash("/work/app")}
+	root := p.Root
+	for command, want := range map[string]string{
+		"cat > " + root + "/a.ts":           "cat > COPY/a.ts",
+		"cd " + root + " && run":            "cd COPY && run",
+		"cp " + root + " " + root:           "cp COPY COPY",
+		"p = Path('" + root + "/a')":        "p = Path('COPY/a')",
+		"ls " + root + "s " + root + "-old": "ls " + root + "s " + root + "-old",
+		"ls /x" + root + "/a":               "ls /x" + root + "/a",
+	} {
+		if got := p.inCopy(command, "COPY"); got != want {
+			t.Errorf("%s\n got %s\nwant %s", command, got, want)
 		}
 	}
 }

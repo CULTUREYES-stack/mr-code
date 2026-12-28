@@ -73,6 +73,12 @@ func RulesFiles(root string) []string {
 					}
 				}
 			}
+			// The owner may keep their rules out of git: they hold all the same.
+			for _, name := range RulesNames {
+				if info, err := os.Lstat(filepath.Join(root, name)); err == nil && info.Mode().IsRegular() && !slices.ContainsFunc(found, func(have string) bool { return strings.EqualFold(have, filepath.ToSlash(name)) }) {
+					found = append(found, filepath.ToSlash(name))
+				}
+			}
 			sortRules(found)
 			return found
 		}
@@ -145,7 +151,11 @@ func OwnersGuard(path string) bool {
 	for _, home := range []string{config, resolvedPath(config)} {
 		if within(strings.ToLower(filepath.Join(home, "mrcode")), path) {
 			switch filepath.Base(path) {
-			case "rules.json", "settings.json", "permission", "trusted", "hooks.trusted", "found-keys", "keys-left", "leaks-left", "keys-in-builds":
+			case "rules.json", "settings.json", "permission", "trusted", "hooks.trusted", "found-keys", "keys-left", "leaks-left":
+				return true
+			}
+			// One of these for each build the owner let use their keys.
+			if strings.HasPrefix(filepath.Base(path), "keys-in-builds") {
 				return true
 			}
 		}

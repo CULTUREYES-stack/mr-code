@@ -26,7 +26,7 @@ func TestDiscoveryGroupsKeepCommandsAndFailuresVisible(t *testing.T) {
 			m.handleEvent(uiEvent{kind: "result", call: call, text: step.result})
 		}
 	}
-	for _, want := range []string{"1 read · 1 search", "click or Ctrl+O to open", "missing file", "go test ./...", "Running"} {
+	for _, want := range []string{"1 read · 1 search", "click or Ctrl+O to open", "missing file", "$ Run go test", "Running"} {
 		if !strings.Contains(m.transcript, want) {
 			t.Fatalf("missing %q in %s", want, m.transcript)
 		}
@@ -53,6 +53,7 @@ func TestDiscoveryGroupsKeepCommandsAndFailuresVisible(t *testing.T) {
 
 func TestCompletedCommandsFoldIntoOneReadableActivity(t *testing.T) {
 	m := testModel()
+	m.activityMode = "compact"
 	for _, step := range []struct{ id, command, output string }{
 		{"1", "go test ./internal/agent", "ok"},
 		{"2", "go vet ./...", "clean"},
@@ -65,8 +66,12 @@ func TestCompletedCommandsFoldIntoOneReadableActivity(t *testing.T) {
 		t.Fatalf("routine command output should stay folded into one activity row: %s", m.transcript)
 	}
 	m.toggleTool(^0)
-	if !strings.Contains(m.transcript, "go test ./internal/agent") || !strings.Contains(m.transcript, "go vet ./...") {
-		t.Fatalf("opening the activity should reveal every command: %s", m.transcript)
+	if !strings.Contains(m.transcript, "$ Run go test") || !strings.Contains(m.transcript, "$ Run go vet") {
+		t.Fatalf("opening the activity should name every command: %s", m.transcript)
+	}
+	m.toggleTool(1)
+	if !strings.Contains(m.transcript, "$ go vet ./...") {
+		t.Fatalf("opening a step should show its whole command: %s", m.transcript)
 	}
 }
 
@@ -133,7 +138,7 @@ func TestPhaseTimeIsSeparateFromTurnTime(t *testing.T) {
 	m.turnStarted = time.Now().Add(-7 * time.Minute)
 	m.Update(streamMsg{kind: "text", text: "The answer is streaming"})
 	view := m.View()
-	for _, want := range []string{"Responding 0s", "Turn 7m0s", "The answer is streaming"} {
+	for _, want := range []string{"Responding ", "Turn 7m", "The answer is streaming"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in %s", want, view)
 		}
@@ -225,7 +230,7 @@ func TestARunningCheckShowsAsMrCodes(t *testing.T) {
 		t.Fatalf("the Coder's work shows as a check: %s", now)
 	}
 	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Mr. Code", Kind: "verify", Text: "Checking task 1: `go test ./...`"}})
-	if now := step(); !strings.Contains(now, "Mr. Code · Verifying 0s") || strings.Contains(now, "Coder") {
+	if now := step(); !strings.Contains(now, "Mr. Code · Verifying ") || strings.Contains(now, "Coder") {
 		t.Fatalf("the running check is not shown as Mr. Code's: %s", now)
 	}
 	if strings.Contains(footerTop(m.View()), "check running") {
@@ -257,5 +262,141 @@ func TestAPlanWithoutRoomAsksOnTheScreen(t *testing.T) {
 		if text = strings.Join(strings.Fields(text), " "); !strings.Contains(text, "does not fit tiny") || !strings.Contains(text, "Which model with more room should do this?") {
 			t.Errorf("the %s does not ask: %s", place, text)
 		}
+	}
+}
+
+// Small steps pass by in the status line; the chat keeps no line of them, and
+// a failed step stays closed until it is opened, also after reopening.
+func TestSmallStepsLeaveNoLineInTheChat(t *testing.T) {
+	m := testModel()
+	before := len(m.blocks)
+	m.handleEvent(uiEvent{kind: "step", text: "Checking task 1:\nmore"})
+	m.handleEvent(uiEvent{kind: "recovery", text: "the step came as text, not as a call."})
+	if len(m.blocks) != before {
+		t.Fatalf("a small step stayed in the chat: %+v", m.blocks[before:])
+	}
+	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Advisor", Model: "a", Kind: "start", Text: "Everything.\n" + askedLine + "Is it right?"}})
+	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Advisor", Model: "a", Kind: "error", Text: "It paused.\nits whole answer"}})
+	for _, block := range m.blocks[before:] {
+		if strings.Contains(block.body, "Everything.") || strings.Contains(block.body, "whole answer") {
+			t.Errorf("the chat shows what is between Mr. Code and an advisor: %q", block.body)
+		}
+	}
+	m.messages = []provider.Message{{Role: "user", Summary: true, Content: "SECRETLY LONG SUMMARY"}, {Role: "assistant", ToolCalls: []provider.ToolCall{{ID: "1", Name: "read_file", Arguments: []byte(`{"path":"x"}`)}}}, {Role: "tool", ToolCallID: "1", Content: "Tool error: words for the model"}}
+	m.restoreTranscript()
+	for _, block := range m.blocks {
+		if strings.Contains(block.body, "SECRETLY") || block.toolState == "Failed" && block.open {
+			t.Errorf("after reopening, the chat shows %q", block.body)
+		}
+	}
+}
+
+// Mr. Code's own bookkeeping leaves no row on either screen; /activity full
+// shows it, and one that failed or stands among other steps is not lost.
+func TestOwnStepsLeaveNoRow(t *testing.T) {
+	m := testModel()
+	m.blocks = nil
+	step := func(name, id, args, result string) {
+		call := provider.ToolCall{Name: name, ID: id, Arguments: []byte(args)}
+		m.handleEvent(uiEvent{kind: "tool", call: call})
+		m.handleEvent(uiEvent{kind: "result", call: call, text: result})
+	}
+	step("judge_change", "1", `{}`, "This change is small.")
+	m.addBlock("assistant", "Mr. Code", "Between.")
+	step("read_file", "2", `{"path":"a.go"}`, "x")
+	step("keep_note", "3", `{"note":"n"}`, "Kept.")
+	phone := func() (all string) {
+		for _, b := range m.remoteBlocksPayload().Blocks {
+			all += b.Title + " " + b.Group + "\n"
+		}
+		return all
+	}
+	for screen, shown := range map[string]string{"terminal": ansi.Strip(m.transcript), "phone": phone()} {
+		if strings.Contains(shown, "How big the change is") || strings.Contains(shown, "other step") || !strings.Contains(shown, "1 read") {
+			t.Errorf("%s:\n%s", screen, shown)
+		}
+	}
+	// Opened, the group lists the owner's steps only, on both.
+	m.navigateActivity(0)
+	if shown := ansi.Strip(m.transcript); strings.Contains(shown, "Kept for the end") || !strings.Contains(shown, "a.go") {
+		t.Errorf("the opened group:\n%s", shown)
+	}
+	if shown := phone(); strings.Contains(shown, "Kept for the end") || !strings.Contains(shown, "a.go") {
+		t.Errorf("the phone's group:\n%s", shown)
+	}
+	refused := provider.ToolCall{Name: "propose_study", ID: "9", Arguments: []byte(`{}`)}
+	m.handleEvent(uiEvent{kind: "tool", call: refused})
+	m.handleEvent(uiEvent{kind: "result", call: refused, text: "The study was not saved: words for the model", failed: true})
+	if shown := ansi.Strip(m.transcript); strings.Contains(shown, "words for the model") || !strings.Contains(shown, "✗") {
+		t.Errorf("a refusal for the model is previewed, or its row is gone:\n%s", shown)
+	}
+	m.runCommand("/activity full")
+	if !strings.Contains(ansi.Strip(m.transcript), "How big the change is") {
+		t.Errorf("/activity full lost it:\n%s", m.transcript)
+	}
+}
+
+// A command that runs has a bubble of its own with its newest lines, also
+// after finished steps, and folds to its name when it ends. The chat above is
+// not drawn again for each piece.
+func TestARunningCommandIsAnOpenBubble(t *testing.T) {
+	m := testModel()
+	m.width, m.height, m.busy = 100, 40, true
+	m.addBlock("user", "You", "an earlier message")
+	read := provider.ToolCall{ID: "1", Name: "read_file", Arguments: []byte(`{"path":"a.go"}`)}
+	m.handleEvent(uiEvent{kind: "tool", call: read})
+	m.handleEvent(uiEvent{kind: "result", call: read, text: "package a"})
+	run := provider.ToolCall{ID: "2", Name: "run_command", Arguments: []byte(`{"command":"make all","description":"Build it all"}`)}
+	m.handleEvent(uiEvent{kind: "tool", call: run})
+	m.handleEvent(uiEvent{kind: "output", text: "one\ntwo"})
+	m.blocks[0].body, m.blocks[0].cacheOK = "changed above", false
+	m.handleEvent(uiEvent{kind: "output", text: "one\ntwo\nthree"})
+	view := ansi.Strip(m.transcript)
+	for _, want := range []string{"▾ $ Build it all", "│  two", "│  three", "an earlier message"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("no %q while it runs:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "make all") {
+		t.Errorf("the raw command is in the way:\n%s", view)
+	}
+	m.handleEvent(uiEvent{kind: "result", call: run, text: "one\ntwo\nthree\n(exit 0)"})
+	view = ansi.Strip(m.transcript)
+	for _, want := range []string{"▸ $ Build it all", "│  two", "│  three"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("no %q when it ended:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "exit 0") || strings.Contains(view, "make all") {
+		t.Errorf("it shows more than its few lines:\n%s", view)
+	}
+	change := provider.ToolCall{ID: "3", Name: "edit_file", Arguments: []byte(`{"path":"a.go"}`)}
+	m.handleEvent(uiEvent{kind: "tool", call: change})
+	m.handleEvent(uiEvent{kind: "result", call: change, text: "Edited a.go\n@@ -3 +3 @@\n same\n-old\n+new"})
+	if view = ansi.Strip(m.transcript); !strings.Contains(view, "+1 −1") || !strings.Contains(view, "│  -old") || !strings.Contains(view, "│  +new") || strings.Contains(view, "same") || strings.Contains(view, "@@") {
+		t.Errorf("a change does not show what went out and what came in:\n%s", view)
+	}
+	defer func(was int) { thinkingLines = was }(thinkingLines)
+	thinkingLines = 0
+	m.refreshTranscript()
+	if view = ansi.Strip(m.transcript); strings.Contains(view, "│  -old") {
+		t.Errorf("folded by the owner, it still shows its lines:\n%s", view)
+	}
+}
+
+// What a finished step came to is a few words that say something.
+func TestAStepSaysWhatItCameTo(t *testing.T) {
+	for _, c := range []struct{ tool, state, body, want string }{
+		{"read_file", "Done", "package a\n\nfunc A() {\n}", "4 lines"},
+		{"edit_file", "Done", "Edited a.go\n@@ -3 +3,2 @@\n-old\n+new\n+more", "+2 −1"},
+		{"run_command", "Done", "not sandboxed: this ran with your account's full access\nbuilt in 3s\n(exit 0)", "built in 3s"},
+		{"read_file", "Failed", "no such file", "no such file"},
+	} {
+		if got := stepPreview(transcriptBlock{toolName: c.tool, toolState: c.state, body: c.body}); got != c.want {
+			t.Errorf("%s %s says %q, want %q", c.tool, c.state, got, c.want)
+		}
+	}
+	if got := plainArguments([]byte(`{"query":"Total(","around":2}`)); got != "around: 2\nquery: Total(" {
+		t.Errorf("a search opened reads %q", got)
 	}
 }

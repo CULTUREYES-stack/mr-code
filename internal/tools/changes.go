@@ -34,6 +34,9 @@ type fileChange struct {
 	UndoneAt      time.Time `json:",omitzero"`
 }
 
+// ChangeCut ends a change too long to show whole.
+const ChangeCut = "(The change is longer than this view shows.)"
+
 func previewChange(ctx context.Context, before, after fileVersion) string {
 	dir, err := os.MkdirTemp("", "mrcode-preview-*")
 	if err != nil {
@@ -55,10 +58,13 @@ func previewChange(ctx context.Context, before, after fileVersion) string {
 	err = git.Run()
 	var exit *exec.ExitError
 	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
-		return ""
+		return "(The changed lines cannot be shown here: git did not answer.)"
 	}
 	// git's header names the two temporary copies, which tell nothing.
 	if _, lines, ok := strings.Cut(output.String(), "\n@@ "); ok {
+		if output.truncated {
+			lines += "\n" + ChangeCut
+		}
 		return "@@ " + lines
 	}
 	return output.String()
@@ -102,6 +108,7 @@ func (p *Project) applyChange(path string, expected, replacement fileVersion) er
 	if err != nil {
 		return err
 	}
+	OwnWrite(target)
 	if target != filepath.Join(p.Root, filepath.Clean(path)) {
 		return errors.New("file edits through symlinks are unsupported")
 	}
@@ -116,7 +123,7 @@ func (p *Project) applyChange(path string, expected, replacement fileVersion) er
 		return err
 	}
 	if current.Exists != expected.Exists || !sameMode(current.Mode, expected.Mode) || !bytes.Equal(current.Contents, expected.Contents) {
-		return fmt.Errorf("%s changed since the preview; no change applied", path)
+		return fmt.Errorf("%s %w", path, errChanged)
 	}
 	if !replacement.Exists {
 		return root.Remove(path)
@@ -135,6 +142,8 @@ func (p *Project) applyChange(path string, expected, replacement fileVersion) er
 		return nil
 	})
 }
+
+var errChanged = errors.New("changed since the preview; no change applied")
 
 // placeFile writes a file whole: to a new file of its own beside it, then in
 // its place. One that exists is replaced only while unchanged says it is still
@@ -159,7 +168,20 @@ func placeFile(root *os.Root, path string, want fileVersion, exists bool, unchan
 		return err
 	}
 	if !exists {
-		return root.Link(tempPath, path)
+		err := root.Link(tempPath, path)
+		if err == nil || errors.Is(err, os.ErrExist) {
+			return err
+		}
+		// Some disks (exFAT, a network folder) know no links.
+		file, err := root.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, want.Mode)
+		if err != nil {
+			return err
+		}
+		_, err = file.Write(want.Contents)
+		if err = errors.Join(err, file.Close()); err != nil {
+			_ = root.Remove(path)
+		}
+		return err
 	}
 	if err := unchanged(); err != nil {
 		return err
@@ -191,8 +213,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		return p.editThere(ctx, other, rel, b)
 	}
 	args.Path = p.ProjectPath(args.Path)
-	first, _, _ := strings.Cut(filepath.ToSlash(filepath.Clean(args.Path)), "/")
-	if strings.EqualFold(first, ".git") {
+	if slices.ContainsFunc(strings.Split(filepath.ToSlash(filepath.Clean(args.Path)), "/"), func(part string) bool { return strings.EqualFold(part, ".git") }) {
 		return agent.ToolResult{}, errors.New("Git metadata cannot be edited with project file tools")
 	}
 	target, err := p.resolve(args.Path, true)
@@ -201,6 +222,10 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	}
 	if target != filepath.Join(p.Root, filepath.Clean(args.Path)) {
 		return agent.ToolResult{}, errors.New("file edits through symlinks are unsupported")
+	}
+	// Before it is read: what an edit answers would tell what is in it.
+	if rel := filepath.Clean(args.Path); !filepath.IsAbs(rel) && p.Private(rel) {
+		return agent.ToolResult{Content: "blocked: the owner keeps this file private", IsError: true}, nil
 	}
 	root, err := os.OpenRoot(p.Root)
 	if err != nil {
@@ -266,9 +291,6 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 	if p.ApproveCommand == nil {
 		return agent.ToolResult{}, errors.New("writes disabled: no owner approval handler configured")
 	}
-	if rel := filepath.Clean(args.Path); !filepath.IsAbs(rel) && p.Private(rel) {
-		return agent.ToolResult{Content: "blocked: the owner keeps this file private", IsError: true}, nil
-	}
 	detail := fmt.Sprintf("Path: %s\nBefore: %d bytes · After: %d bytes", args.Path, len(before.Contents), len(after.Contents))
 	rel := filepath.ToSlash(filepath.Clean(args.Path))
 	var start *stepStart
@@ -291,7 +313,8 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 			detail += "\n" + UncoveredEdit
 		}
 	}
-	if diff := previewChange(ctx, before, after); diff != "" {
+	diff := previewChange(ctx, before, after)
+	if diff != "" {
 		detail += "\n" + diff
 	}
 	ok, err := p.ApproveCommand(ctx, "Edit file", p.secrets.hide(detail))
@@ -343,25 +366,28 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		detail += fmt.Sprintf(" [+%d -%d]", add, rem)
 	}
 	if start != nil {
-		lost := p.keepStep(context.WithoutCancel(ctx), "edit: "+rel, start.before, start.modes, start.unheld, rel)
+		lost := p.keepStep(context.WithoutCancel(ctx), "edit: "+rel, start, rel)
 		if errors.Is(lost, errUncovered) {
 			detail += "\n" + UncoveredEdit
 		} else if lost != nil {
 			return agent.ToolResult{Content: detail + "\n" + undoLost(lost), IsError: true}, nil
 		}
 	}
-	return agent.ToolResult{Content: detail + p.editErrors(ctx, args.Path)}, nil
+	if !strings.HasPrefix(diff, "@@ ") {
+		diff = "" // git's words about a file it cannot show, not its lines
+	}
+	return agent.ToolResult{Content: detail + p.editErrors(ctx, args.Path), Change: p.secrets.hide(diff)}, nil
 }
 
 // diffStats counts the lines a change adds and removes.
 // shortcut: a line that only moved counts as no change, use git's count if that matters
 func diffStats(old, new string) (add, rem int) {
 	lines := map[string]int{}
-	for _, line := range strings.Split(old, "\n") {
-		lines[line]++
+	for line := range strings.Lines(old) {
+		lines[strings.TrimSuffix(line, "\n")]++
 	}
-	for _, line := range strings.Split(new, "\n") {
-		lines[line]--
+	for line := range strings.Lines(new) {
+		lines[strings.TrimSuffix(line, "\n")]--
 	}
 	for _, n := range lines {
 		add, rem = add+max(-n, 0), rem+max(n, 0)
@@ -398,6 +424,9 @@ func (p *Project) RewindPreview(redo bool, candidates ...*[]string) (string, str
 func (p *Project) Rewind(redo bool, confirm string) (string, error) {
 	if p.checkpointsOn() {
 		return p.rewindStep(redo, confirm, nil)
+	}
+	if p.StateDir == "" {
+		return "", errors.New("no recorded file edits in this project")
 	}
 	dir := filepath.Join(p.StateDir, "edits")
 	entries, err := os.ReadDir(dir)
@@ -450,7 +479,9 @@ func (p *Project) Rewind(redo bool, confirm string) (string, error) {
 	if name != confirm {
 		return "", errors.New("the latest edit changed; open a fresh preview")
 	}
-	if err := p.applyChange(change.Path, expected, replacement); err != nil {
+	if err := p.applyChange(change.Path, expected, replacement); errors.Is(err, errChanged) {
+		return "", fmt.Errorf("%s was changed by hand after this edit, so it is left as it is", change.Path)
+	} else if err != nil {
 		return "", err
 	}
 	change.Undone, change.UndoneAt = !redo, time.Now()
@@ -470,11 +501,22 @@ type CopiedFile struct {
 	Data []byte
 	Mode os.FileMode
 	Gone bool
+	// Link says it is a link, and Data where it leads.
+	Link bool
 }
 
 // BringIn writes files from a separate copy into the project as one step,
 // so /undo takes all of them back together.
 func (p *Project) BringIn(ctx context.Context, label string, files map[string]CopiedFile) error {
+	files = maps.Clone(files)
+	maps.DeleteFunc(files, func(rel string, file CopiedFile) bool {
+		path := filepath.Join(p.Root, filepath.FromSlash(rel))
+		data, err := os.ReadFile(path)
+		return err == nil && !file.Gone && !file.Link && bytes.Equal(data, file.Data) && p.modeOf(rel) == file.Mode.Perm()
+	})
+	if len(files) == 0 {
+		return nil // the project has them already
+	}
 	err, lost := p.recordStep(ctx, label, func() error {
 		for rel, file := range files {
 			path := filepath.Join(p.Root, filepath.FromSlash(rel))
@@ -489,6 +531,20 @@ func (p *Project) BringIn(ctx context.Context, label string, files map[string]Co
 			}
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				return err
+			}
+			if file.Link {
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+				if err := os.Symlink(string(file.Data), path); err != nil {
+					return err
+				}
+				continue
+			}
+			if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				if err := os.Remove(path); err != nil {
+					return err
+				}
 			}
 			if err := writeProjectFile(path, file.Data); err != nil {
 				return err

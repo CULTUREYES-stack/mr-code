@@ -2,13 +2,16 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/glamour"
@@ -25,15 +28,6 @@ const runningLines = 6
 
 // foldedLines is how much of a folded message stays on screen.
 const foldedLines = 3
-
-// askedIn is the question in a message to an advisor, without its background.
-func askedIn(body string) (string, bool) {
-	at := strings.LastIndex(body, askedLine)
-	if at < 0 {
-		return "", false
-	}
-	return strings.TrimSpace(body[at+len(askedLine):]), true
-}
 
 func (m *model) View() (frame string) {
 	defer func() {
@@ -72,14 +66,14 @@ func (m *model) View() (frame string) {
 	var connection barItem
 	lowerAPI := strings.ToLower(apiStatus)
 	switch {
-	case strings.Contains(lowerAPI, "fail") || strings.Contains(lowerAPI, "setup") || strings.Contains(lowerAPI, "error"):
+	case strings.Contains(lowerAPI, "fail") || strings.Contains(lowerAPI, "setup") || strings.Contains(lowerAPI, "error") || strings.Contains(lowerAPI, "invalid"):
 		connection = barItem{errorStyle.Render("● " + apiStatus), 0}
 	case strings.Contains(lowerAPI, "connected") && m.modelName == "":
-		connection = barItem{warningStyle.Render("No model · /model"), 0}
+		connection = barItem{warningStyle.Render("●") + dimStyle.Render(" No model · /model"), 0}
 	case strings.Contains(lowerAPI, "connected"):
 		connection = barItem{successStyle.Render("●") + dimStyle.Render(" "+apiStatus), 0}
-	default:
-		connection = barItem{dimStyle.Render(apiStatus), 0}
+	case apiStatus != "":
+		connection = barItem{warningStyle.Render("●") + dimStyle.Render(" "+apiStatus), 0}
 	}
 	var headRight []barItem
 	switch {
@@ -108,7 +102,7 @@ func (m *model) View() (frame string) {
 	case m.planReviewOpen():
 		headRight = append(headRight, barItem{warningStyle.Render("● Waiting for you"), 0})
 	case m.turnStopped:
-		headRight = append(headRight, barItem{warningStyle.Render("Stopped · see chat"), 0})
+		headRight = append(headRight, barItem{warningStyle.Render("● Stopped · see chat"), 0})
 	}
 	if m.working {
 		// The work is the most important thing on the screen while it runs.
@@ -121,7 +115,7 @@ func (m *model) View() (frame string) {
 		headRight = append(headRight, barItem{dimStyle.Render(line), 1})
 	}
 	if m.sessionPlan != "" && !m.working && m.board.Total == 0 {
-		headRight = append(headRight, barItem{dimStyle.Render("Plan locked"), 2})
+		headRight = append(headRight, barItem{dimStyle.Render("Plan approved"), 2})
 	}
 	// The level shows once, here.
 	var permission []barItem
@@ -172,7 +166,7 @@ func (m *model) View() (frame string) {
 		if shown != activeModel {
 			name = "backup: " + shortModel(shown)
 		}
-		model = []barItem{{ansi.Truncate(name, min(40, max(8, width/3)), "…"), 0}}
+		model = []barItem{{dimStyle.Render(ansi.Truncate(name, min(40, max(8, width/3)), "…")), 0}}
 	}
 	if limit := m.contextLimits[activeModel]; limit > 0 && m.lastPromptTokens > 0 && footerShows("context") {
 		pct := int(float64(m.lastPromptTokens) / float64(limit) * 100)
@@ -298,6 +292,36 @@ func (m *model) onLatest(x, y int) bool {
 	return x >= at && x < at+ansi.StringWidth(latestButton)
 }
 
+// airy says a card has room for an empty row under its title and above its
+// keys.
+func (m *model) airy() bool { return m.height >= 24 }
+
+// cardRoom is how many rows of its own a list or a card may show.
+func (m *model) cardRoom() int {
+	if m.airy() {
+		return max(3, m.height/2-6)
+	}
+	return max(3, m.height/2-4)
+}
+
+// card is the one frame of every list and card: its title, its rows, and the
+// keys that work in it.
+func (m *model) card(head string, rows []string, keys string, width int) string {
+	lines := append([]string{head}, rows...)
+	if m.airy() {
+		lines = append(append([]string{head, ""}, rows...), "")
+	}
+	return screenBox(strings.Join(append(lines, dimStyle.Render(keys)), "\n"), width, colAccent)
+}
+
+// rowCursor marks the chosen row of every list.
+func rowCursor(chosen bool) string {
+	if chosen {
+		return accentStyle.Render("❯ ")
+	}
+	return "  "
+}
+
 func screenBox(content string, width int, color lipgloss.Color) string {
 	lines := strings.Split(content, "\n")
 	for i, line := range lines {
@@ -397,9 +421,6 @@ func (m *model) clickFooter(x int) bool {
 // planLineRow is the screen row of the "plan ready" line above the input.
 func (m *model) planLineRow() int {
 	row := m.headerRows() + m.transcriptHeight()
-	if m.coderModel != "" || m.orchestraRole != "" {
-		row++
-	}
 	if m.modelRetry != "" {
 		row++
 	}
@@ -414,9 +435,6 @@ func (m *model) panel() string {
 	width := max(1, m.width)
 	inner := max(1, width-4)
 	var above []string
-	if m.coderModel != "" || m.orchestraRole != "" {
-		above = append(above, dimStyle.Render(ansi.Truncate("  Folder "+m.shortPaths(ansi.Strip(m.root)), width, "…")))
-	}
 	if m.modelRetry != "" {
 		above = append(above, warningStyle.Render(ansi.Truncate("  "+m.modelRetry, width, "…")))
 	}
@@ -461,7 +479,7 @@ func (m *model) panel() string {
 	var body string
 	switch {
 	case m.connectionStep > 0:
-		body = accentStyle.Render(m.connectLabel()) + "\n" + m.connectionInput.View() + "\n" + dimStyle.Render("Enter continues · Esc cancels")
+		body = accentBold.Render(m.connectLabel()) + "\n" + m.connectionInput.View() + "\n" + dimStyle.Render("Enter continues · Esc cancels")
 		if m.connectionStep == 3 && m.connectionDraft.BaseURL == openRouterURL {
 			body += "\n" + dimStyle.Render("Ctrl+B: where to create an OpenRouter key")
 		}
@@ -473,16 +491,16 @@ func (m *model) panel() string {
 		if len(m.fileMatches) > 0 {
 			label = "Files"
 		}
-		items := []string{m.input.View(), dimStyle.Render("  " + label)}
+		items := []string{m.input.View(), "  " + accentBold.Render(label)}
 		if len(m.fileMatches) > 0 {
 			maxItems := min(max(1, (m.height-m.headerRows()-lipgloss.Height(m.input.View())-len(above)-6)/2), len(m.fileMatches))
 			start := max(0, m.commandIndex-maxItems+1)
 			for i := start; i < min(len(m.fileMatches), start+maxItems); i++ {
-				cursor := "  "
+				name := m.fileMatches[i]
 				if i == m.commandIndex {
-					cursor = accentStyle.Render("› ")
+					name = accentBold.Render(name)
 				}
-				items = append(items, ansi.Truncate(cursor+m.fileMatches[i], inner, "…"))
+				items = append(items, ansi.Truncate(rowCursor(i == m.commandIndex)+name, inner, "…"))
 			}
 		} else {
 			maxItems := min(max(1, (m.height-m.headerRows()-lipgloss.Height(m.input.View())-len(above)-6)/2), len(m.commandMatches))
@@ -492,11 +510,11 @@ func (m *model) panel() string {
 			}
 			for i := start; i < min(len(m.commandMatches), start+maxItems); i++ {
 				c := m.commandMatches[i]
-				cursor := "  "
+				name := "/" + c.Name
 				if i == m.commandIndex {
-					cursor = accentStyle.Render("› ")
+					name = accentBold.Render(name)
 				}
-				items = append(items, ansi.Truncate(cursor+"/"+c.Name+"  "+dimStyle.Render(c.Description), inner, "…"))
+				items = append(items, ansi.Truncate(rowCursor(i == m.commandIndex)+name+"  "+dimStyle.Render(c.Description), inner, "…"))
 			}
 		}
 		body = strings.Join(items, "\n")
@@ -504,7 +522,7 @@ func (m *model) panel() string {
 		body = m.input.View()
 	}
 	composerBorder := colFaint
-	if m.input.Value() != "" {
+	if m.input.Value() != "" || m.connectionStep > 0 {
 		composerBorder = colAccent
 	}
 	box := lipgloss.NewStyle().
@@ -526,9 +544,11 @@ func renderMarkdown(body string, width int) string {
 	// is kept whole and folds at the chat's width.
 	var parts []string
 	var text, code []string
-	inCode := false
+	inCode, fence := false, ""
 	for _, line := range strings.Split(body, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+		mark := strings.TrimSpace(line)
+		if mark = mark[:min(3, len(mark))]; (mark == "```" || mark == "~~~") && (!inCode || mark == fence) {
+			fence = mark
 			if inCode {
 				parts = append(parts, codeBlock(code, width))
 				code = nil
@@ -550,6 +570,58 @@ func renderMarkdown(body string, width int) string {
 		parts = append(parts, renderText(strings.Join(text, "\n"), width))
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// grow lays out a reply that is still being written. When it ends, it is laid
+// out whole.
+func (b *transcriptBlock) grow(body string, width int) string {
+	if b.grownWidth != width || !strings.HasPrefix(body, b.grown) {
+		b.grown, b.grownRender, b.grownWidth = "", "", width
+	}
+	rest := body[len(b.grown):]
+	add := func(part string) string {
+		out := markKnown(renderMarkdown(part, width))
+		if out != "" && b.grownRender != "" {
+			return b.grownRender + "\n\n" + out
+		}
+		return b.grownRender + out
+	}
+	if n := settled(rest); n > 0 {
+		b.grownRender = add(rest[:n])
+		b.grown, rest = body[:len(b.grown)+n], rest[n:]
+	}
+	return add(rest)
+}
+
+// settled is how much of text no later word can change the look of: up to the
+// end of a code block, or to a new paragraph.
+func settled(text string) int {
+	end, at := 0, 0
+	fence, blank, heading := "", false, false
+	for {
+		n := strings.IndexByte(text[at:], '\n')
+		if n < 0 {
+			break
+		}
+		line := text[at : at+n]
+		mark := strings.TrimSpace(line)
+		if mark = mark[:min(3, len(mark))]; mark == "```" || mark == "~~~" {
+			switch fence {
+			case "":
+				end, fence = at, mark
+			case mark:
+				end, fence = at+n+1, ""
+			}
+		} else if fence == "" && blank && !heading && line != "" && unicode.IsLetter([]rune(line)[0]) {
+			end = at
+		}
+		// A heading stands right on top of what follows it.
+		if blank = mark == ""; !blank {
+			heading = fence == "" && mark[0] == '#'
+		}
+		at += n + 1
+	}
+	return end
 }
 
 // codeBlock shows code two spaces in, each line whole: one wider than the
@@ -715,20 +787,69 @@ func termRenderer(width int) *glamour.TermRenderer {
 // once and caches its body, so a long session does not redo the work every
 // frame — that caching is what keeps the screen from flickering.
 func (m *model) refreshTranscript() {
+	m.drawn = drawnChat{}
+	m.drawChat()
+	m.stale = false
+}
+
+// drawnChat is the part of the chat above the words that are coming in: the
+// blocks before the one at end, as they were drawn.
+type drawnChat struct {
+	end, width, rows int
+	text             string
+}
+
+// drawEnd draws again only the end of the chat, where a reply grows.
+func (m *model) drawEnd() {
+	m.stale = true // a clock above may have moved: the next tick draws it all
+	m.drawChat()
+}
+
+// chatEnd is where the end of the chat that can still change begins: the last
+// block, with the steps right before it, which fold together.
+func (m *model) chatEnd() int {
+	end := len(m.blocks) - 1
+	if m.streamBlock > 0 {
+		end = min(end, m.streamBlock-1)
+	}
+	for end > 0 && m.blocks[end].kind == "tool" && m.blocks[end-1].kind == "tool" && !m.bubble(m.blocks[end]) {
+		end--
+	}
+	return end
+}
+
+func (m *model) drawChat() {
 	w := max(1, m.width-2)
 	if m.width == 0 {
 		w = 76
 	}
 	var rows []string
-	m.toolRows = make(map[int]int)
-	row := 0
+	row, from, end := 0, 0, m.chatEnd()
+	if m.drawn.width == w && m.drawn.end == end && end > 0 {
+		from, row, rows = end, m.drawn.rows, []string{m.drawn.text}
+		maps.DeleteFunc(m.toolRows, func(at, _ int) bool { return at >= row })
+	} else {
+		m.toolRows = make(map[int]int)
+	}
 	if len(m.blocks) == 0 {
 		rows = append(rows, wrapANSI(m.welcome(), w))
 	}
-	for i, groupEnd := 0, 0; i < len(m.blocks); i++ {
+	for i, groupEnd := from, from; i < len(m.blocks); i++ {
+		if i == end && i > from && len(rows) > 0 {
+			rows = []string{strings.Join(rows, "\n")}
+			m.drawn = drawnChat{end: end, width: w, rows: row, text: rows[0]}
+		}
 		b := m.blocks[i]
 		if i >= groupEnd {
 			groupEnd = m.activityEnd(i)
+			if end, own := m.ownRun(i, groupEnd); own {
+				i = end - 1
+				continue
+			}
+			if len(rows) > 0 && i > 0 && b.kind == "tool" && !m.bubble(b) && m.bubble(m.blocks[i-1]) {
+				rows = append(rows, "") // a line of its own after a bubble
+				row++
+			}
 			if groupEnd > i {
 				id := ^i
 				m.toolRows[row] = id
@@ -748,6 +869,22 @@ func (m *model) refreshTranscript() {
 					continue
 				}
 			}
+		}
+		if m.ownStep(b) {
+			continue
+		}
+		if m.bubble(b) && len(rows) > 0 {
+			rows = append(rows, "")
+			row++
+		}
+		if m.bubble(b) && b.toolName == "thinking" {
+			m.toolRows[row] = i
+			lines := m.thinkingRows(b, w)
+			if m.activityFocus != nil && *m.activityFocus == i {
+				lines[0] = reversedStyle.Render(lines[0])
+			}
+			rows, row = append(rows, lines...), row+len(lines)
+			continue
 		}
 		// A run of tool steps stays together with no gap between them; every
 		// other kind is a new thought and gets space above it.
@@ -769,13 +906,15 @@ func (m *model) refreshTranscript() {
 				// Not "▸": that is the fold arrow next to it.
 				symbol, stateStyle = "●", warningStyle
 			}
-			if b.toolName == "thinking" {
+			if b.toolName == "thinking" { // folded: see bubble
 				// Thinking is not an action that passes or fails.
 				symbol, stateStyle = "·", dimStyle
 			}
 			arrow := "▸"
 			open := m.toolOutputOpen(b)
-			if open {
+			// A step that runs shows what it says, open, as thinking does.
+			live := b.toolState == "Running" && b.body != "" && m.activityMode != "compact"
+			if open || live {
 				arrow = "▾"
 			}
 			meta := ""
@@ -793,31 +932,28 @@ func (m *model) refreshTranscript() {
 					meta += done
 				}
 			}
+			var brief []string
+			more := false
+			if m.bubble(b) && !open && !live {
+				brief, more = briefRows(b, max(1, w-8))
+			}
 			line := "  " + stateStyle.Render(symbol+" ") + accentStyle.Render(arrow+" ") + toolStyle.Render(b.title)
 			if meta != "" {
 				line += "  " + stateStyle.Render(meta)
 			}
-			if !open && b.body != "" && (m.activityMode != "compact" || b.toolState == "Running") {
-				preview := strings.TrimSpace(b.body)
-				if b.toolState == "Running" {
-					preview = preview[strings.LastIndex(preview, "\n")+1:]
-				} else {
-					if first, rest, found := strings.Cut(preview, "\n"); found {
-						if last := rest[strings.LastIndex(rest, "\n")+1:]; last != "" {
-							preview = first + " … " + last
-						} else {
-							preview = first
-						}
-					}
+			// What a step that steers the work answers is for the model: it opens, and is not previewed.
+			if !open && !live && b.body != "" && !workTools[b.toolName] && (m.activityMode != "compact" || b.toolState == "Running") {
+				preview := stepPreview(b)
+				if len(brief) > 0 && !strings.HasPrefix(preview, "+") {
+					preview = "" // its lines are below
 				}
 				if preview != "" {
 					line += "   " + dimStyle.Render(ansi.Truncate(preview, 60, "…"))
 				}
 				// Show a fold hint when there is more output than the preview line,
 				// so the owner knows Ctrl+O or a click will open it.
-				totalLines := strings.Count(b.body, "\n") + 1
-				if totalLines > 1 {
-					line += "  " + dimStyle.Render("▾ "+ansi.Truncate("more output", 40, "…"))
+				if more || len(brief) == 0 && strings.Contains(b.body, "\n") {
+					line += "  " + dimStyle.Render("▸ more output")
 				}
 			}
 			if m.activityFocus != nil && *m.activityFocus == i {
@@ -825,31 +961,33 @@ func (m *model) refreshTranscript() {
 			}
 			rows = append(rows, ansi.Truncate(line, w, "…"))
 			row++
-			if open && (b.body != "" || b.detail != "" || b.actor != "") {
+			for _, bl := range brief {
+				rows = append(rows, accentStyle.Render("    │  ")+bl)
+				row++
+			}
+			if live || open && (b.body != "" || b.detail != "" || b.actor != "") {
 				body := b.body
 				if strings.Contains(body, "\n@@ ") || strings.HasPrefix(strings.TrimSpace(body), "diff --git") {
 					body = colorizeDiff(body)
 				}
-				lines := strings.Split(wrapANSI(body, w-8), "\n")
-				// Keep live output compact. Open a finished result to read
-				// all the output retained by the tool.
-				folded := 0
-				if b.toolState == "Running" && len(lines) > runningLines {
-					folded = len(lines) - runningLines
-					lines = lines[folded:]
-				}
-				gutter := borderStyle.Render("    │  ")
-				if b.detail != "" || b.actor != "" {
+				// Of live output the newest lines stay on screen. Open a finished
+				// result to read all the output retained by the tool.
+				lines, earlier := lastRows(strings.TrimRight(body, "\n"), max(1, w-8), m.liveRows(), true, b.toolState != "Running")
+				gutter := accentStyle.Render("    │  ")
+				if open && (b.detail != "" || b.actor != "") {
 					for _, detail := range strings.Split(wrapANSI(strings.TrimSpace(b.actor+"\n"+b.detail), max(1, w-8)), "\n") {
 						rows = append(rows, gutter+detail)
 						row++
 					}
 				}
-				if folded > 0 {
-					rows = append(rows, gutter+dimStyle.Render(fmt.Sprintf("… %d earlier lines", folded)))
+				if earlier && open {
+					rows = append(rows, gutter+dimStyle.Render("… earlier lines"))
 					row++
 				}
 				for _, bl := range lines {
+					if live {
+						bl = dimStyle.Render(bl)
+					}
 					rows = append(rows, gutter+bl)
 					row++
 				}
@@ -923,7 +1061,9 @@ func (m *model) refreshTranscript() {
 		}
 		bw := max(1, min(86, w-4))
 		rendered := b.cacheRender
-		if !b.cacheOK || b.cacheBody != body || b.cacheWidth != bw {
+		if b.kind == "assistant" && m.busy && i+1 == m.streamBlock {
+			rendered = m.blocks[i].grow(body, bw)
+		} else if !b.cacheOK || b.cacheBody != body || b.cacheWidth != bw {
 			if hasQR {
 				var out []string
 				for _, line := range strings.Split(body, "\n") {
@@ -941,9 +1081,6 @@ func (m *model) refreshTranscript() {
 		}
 		if total := strings.Count(rendered, "\n") + 1; b.folds && !m.toolOutputOpen(b) && total > foldedLines+1 {
 			first := strings.TrimLeft(rendered, "\n")
-			if asked, found := askedIn(body); found {
-				first = wrapANSI(asked, bw)
-			}
 			lines := strings.Split(first, "\n")
 			for _, bl := range lines[:min(foldedLines, len(lines))] {
 				rows = append(rows, "    "+bl)
@@ -982,6 +1119,109 @@ func (m *model) refreshTranscript() {
 	} else {
 		m.viewport.GotoBottom()
 	}
+}
+
+// bubble says whether b keeps a few of its lines on screen: the model's
+// thinking, a command, a change to a file.
+func (m *model) bubble(b transcriptBlock) bool {
+	switch b.toolName {
+	case "thinking", "run_command", "edit_file", "write_file":
+		return thinkingLines > 0 && m.activityMode != "compact"
+	}
+	return false
+}
+
+// briefRows are the few lines a finished step keeps on screen: the lines a
+// change took away and put in, else the last ones a command wrote.
+func briefRows(b transcriptBlock, w int) ([]string, bool) {
+	body := strings.TrimSpace(b.body)
+	if _, diff, ok := strings.Cut(body, "\n@@ "); ok {
+		_, diff, _ = strings.Cut(diff, "\n") // the rest of its own line
+		var rows []string
+		most := 2 * thinkingLines // the old lines and the new ones
+		for line := range strings.SplitSeq(diff, "\n") {
+			if !strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "-") {
+				continue
+			}
+			if len(rows) == most {
+				return rows, true
+			}
+			style := diffAddStyle
+			if line[0] == '-' {
+				style = diffDelStyle
+			}
+			rows = append(rows, style.Render(ansi.Truncate(strings.ReplaceAll(line, "\t", "    "), w, "…")))
+		}
+		return rows, false
+	}
+	if b.toolName != "run_command" && b.toolState != "Failed" {
+		return nil, false // "Wrote a.go" says what the name says
+	}
+	if first, rest, _ := strings.Cut(body, "\n"); strings.HasPrefix(first, "not sandboxed:") {
+		body = rest
+	}
+	body = strings.TrimSpace(strings.TrimSuffix(body, "(exit 0)"))
+	if body == "" {
+		return nil, false
+	}
+	rows, more := lastRows(body, w, thinkingLines, false, false)
+	for i, row := range rows {
+		rows[i] = dimStyle.Render(row)
+	}
+	return rows, more
+}
+
+// liveRows is how many of the newest lines of what goes on now stay on
+// screen, thinking or a command: as many as the window has good room for.
+func (m *model) liveRows() int { return max(thinkingLines, runningLines, m.transcriptHeight()*2/5) }
+
+// thinkingRows are the model's thinking as it reads on screen: while it
+// thinks, the newest lines, as many as the window has good room for; after
+// that its last ones; opened, all of it.
+func (m *model) thinkingRows(b transcriptBlock, w int) []string {
+	running, open := b.toolState == "Running", m.toolOutputOpen(b)
+	title, arrow, most, took := "Thought", "▸ ", thinkingLines, b.elapsed()
+	if running {
+		title, took = "Thinking", time.Since(b.started).Truncate(time.Second).String()
+		most = m.liveRows()
+	}
+	if running || open {
+		arrow = "▾ "
+	}
+	lines, more := lastRows(strings.TrimSpace(b.body), max(1, w-8), most, running, open)
+	line := "  " + accentStyle.Render("· "+arrow) + toolStyle.Render(title)
+	if took != "" {
+		line += "  " + dimStyle.Render(took)
+	}
+	if more && !running {
+		line += dimStyle.Render("  · click or Ctrl+O to open it all")
+	}
+	rows := []string{ansi.Truncate(line, w, "…")}
+	bar := accentStyle.Render("    │  ")
+	for _, line := range lines {
+		rows = append(rows, bar+dimStyle.Render(line))
+	}
+	return rows
+}
+
+// lastRows are the last rows of text, or all of them, and whether there are
+// more above. Only the end of a long text is laid out. Few rows have no room
+// for empty ones, unless spaced.
+func lastRows(text string, width, most int, spaced, all bool) ([]string, bool) {
+	more := false
+	if room := len(text) - 2*most*width*utf8.UTFMax; !all && room > 0 {
+		if at := strings.LastIndexByte(text[:room], '\n'); at >= 0 {
+			text, more = text[at+1:], true
+		}
+	}
+	rows := strings.Split(wrapANSI(text, width), "\n")
+	if !all && !spaced {
+		rows = slices.DeleteFunc(rows, func(row string) bool { return strings.TrimSpace(row) == "" })
+	}
+	if !all && len(rows) > most {
+		rows, more = rows[len(rows)-most:], true
+	}
+	return rows, more
 }
 
 // barItem is one part of the footer; a higher rank leaves first when the
@@ -1106,7 +1346,7 @@ var knownCommand = func() *regexp.Regexp {
 		names = append(names, regexp.QuoteMeta(c.Name))
 	}
 	sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
-	return regexp.MustCompile("(^|[\\s(\"'`]|\x1b\\[[0-9;]*m)(/(?:" + strings.Join(names, "|") + "))([^\\w/.-]|$)")
+	return regexp.MustCompile("(^|[\\s(\"'`]|\x1b\\[[0-9;]*m)(/(?:" + strings.Join(names, "|") + "))([^\\w/.-]|\\.(?:\\s|$)|$)")
 }()
 
 // amount is a sum of money: $12, $0.35, $1,240.50.
@@ -1132,7 +1372,7 @@ func markKnown(text string) string {
 
 // connectLabel names what the current connect step asks for.
 func (m *model) connectLabel() string {
-	labels := [3]string{"API base URL (paste a URL or use the suggested one)", "Model ID (optional before browsing)", "API key (Enter uses an available key)"}
+	labels := [3]string{"API base URL (paste a URL or use the suggested one)", "Model ID (Enter opens the list)", "API key (Enter uses an available key)"}
 	if help, ok := cloudHelp[m.connectionKind]; ok {
 		labels[0] = help.label
 		if m.connectionKind == "azure" {

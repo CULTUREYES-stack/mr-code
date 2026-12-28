@@ -15,6 +15,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 // stepsTaken remembers what a turn changed, whoever on the team did it, so a
@@ -83,9 +84,9 @@ func (s *stepsTaken) note() string {
 
 const plannedFileAction = "Change a planned file"
 
-// askForPlanned keeps building inside the work: a file an unfinished task of
-// the open plan builds changes in conversation only with the owner's yes,
-// once a turn.
+// askForPlanned keeps building inside the work: write_file and edit_file change
+// a file an unfinished task of the open plan builds only with the owner's yes,
+// once a turn. A command has its own card.
 func (m *model) askForPlanned(work *agent.Agent, plan spec.Spec) {
 	accepted := map[string]bool{}
 	before := work.BeforeTool
@@ -173,14 +174,16 @@ func (m *model) lastWorkWords() string {
 	return "\n\nThe last order here, in another conversation (" + last.At + ")\n" + last.Text
 }
 
-// usersWait is the longest a step or a card waits to hear who uses a file.
+// usersWait is the longest a card waits to hear who uses a file.
 const usersWait = 3 * time.Second
 
-// tellUsers says who else uses a file a direct order changes, with the result
-// of the change, once a turn for a file. It is read while the change is made.
+// tellUsers says who else uses a file a direct order changes, once a turn for a
+// file. It is read beside the work, which never waits for it: it comes with the
+// result of the first step that ends after it is known.
 func (m *model) tellUsers(work *agent.Agent) {
 	var mu sync.Mutex
 	found := map[string]chan string{}
+	var due []string // changed, and not told yet
 	changed := func(call provider.ToolCall) string {
 		var a struct{ Path string }
 		if call.Name != "write_file" && call.Name != "edit_file" || json.Unmarshal(call.Arguments, &a) != nil || m.project.Outside(a.Path) {
@@ -211,19 +214,22 @@ func (m *model) tellUsers(work *agent.Agent) {
 		return nil
 	}
 	work.AfterTool = func(ctx context.Context, call provider.ToolCall, result *agent.ToolResult) error {
-		if path := changed(call); path != "" && !result.IsError {
-			mu.Lock()
-			users := found[path]
-			mu.Unlock()
-			select {
-			case said := <-users:
-				if said != "" {
-					result.Content += "\n" + said
-				}
-			case <-time.After(usersWait):
-			case <-ctx.Done():
-			}
+		mu.Lock()
+		if path := changed(call); path != "" && !result.IsError && !slices.Contains(due, path) {
+			due = append(due, path)
 		}
+		due = slices.DeleteFunc(due, func(path string) bool {
+			select {
+			case said := <-found[path]:
+				if said != "" {
+					result.Content += "\n" + agent.NotePrefix + said
+				}
+				return true
+			default:
+				return false
+			}
+		})
+		mu.Unlock()
 		if after != nil {
 			return after(ctx, call, result)
 		}
@@ -238,7 +244,7 @@ func (m *model) holdWhileChanging(work *agent.Agent) func() {
 	var held io.Closer
 	before := work.BeforeTool
 	work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
-		if held == nil && (slices.Contains([]string{"write_file", "edit_file", "run_command"}, call.Name) || startsApp(call)) {
+		if held == nil && (slices.Contains([]string{"write_file", "edit_file", "run_command"}, call.Name) || call.Name == "git" && !tools.GitReads(call.Arguments) || startsApp(call)) {
 			lock, err := m.lockWork()
 			if err != nil {
 				return err

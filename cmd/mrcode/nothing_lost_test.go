@@ -1,11 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -98,14 +99,26 @@ func TestAnUntrustedSkillDoesNotHideTheOwners(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The project's one-file skill is named "project"; the owner has one too.
+	dir := filepath.Join(home, ".mrcode", "skills", "project")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(dir, "SKILL.md"), filepath.Join(m.root, "skills.md")} {
+		if err := os.WriteFile(path, []byte("---\ndescription: d\n---\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for trusted, want := range map[bool]string{false: "device", true: "project"} {
 		m.projectTrusted = trusted
 		paths, done, err := m.findSkills()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := paths["deploy"].source; got != want {
-			t.Errorf("trusted %t: the skill is the %s's, want the %s's", trusted, got, want)
+		for _, name := range []string{"deploy", "project"} {
+			if got := paths[name].source; got != want {
+				t.Errorf("trusted %t: %s is the %s's, want the %s's", trusted, name, got, want)
+			}
 		}
 		done()
 	}
@@ -155,44 +168,114 @@ func TestASiteRuleNamesItsPort(t *testing.T) {
 	}
 }
 
-// Removing Mr. Code also ends the schedules that would start it.
+// Removing Mr. Code also ends the schedules that would start it, and keeps
+// what the owner did not ask to lose.
 func TestUninstallEndsTheSchedules(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("a script for sh")
-	}
-	home := t.TempDir()
-	bin := filepath.Join(home, "bin")
-	files := map[string]bool{
-		"Library/LaunchAgents/ae.cultureyes.mrcode.0a1b2c3d.plist": false, "Library/LaunchAgents/com.other.app.plist": true,
-		".config/systemd/user/mrcode-0a1b2c3d.timer": false, ".config/systemd/user/mrcode-0a1b2c3d.service": false, ".config/systemd/user/other.timer": true,
-		"bin/mrcode": false,
-	}
-	for rel := range files {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(home, rel)), 0700); err != nil {
+	defer func(f func([]string) error, g func() bool) { runScheduler, systemdHere = f, g }(runScheduler, systemdHere)
+	for _, purge := range []bool{false, true} {
+		ownSettings(t)
+		var asked []string
+		runScheduler = func(args []string) error { asked = append(asked, strings.Join(args, " ")); return nil }
+		systemdHere = func() bool { return true }
+		m := testModel()
+		m.root = t.TempDir()
+		m.handleSchedule("/schedule add daily 08:00 run the tests")
+		list := loadSchedules()
+		if len(list) != 1 {
+			t.Fatalf("not scheduled: %s", blockText(m))
+		}
+		data := filepath.Dir(settingsPath())
+		target := filepath.Join(t.TempDir(), "mrcode")
+		if err := os.WriteFile(target, nil, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(home, rel), nil, 0700); err != nil {
+		asked = nil
+		if err := removeProgram(target, data, true, purge); err != nil || len(asked) != 0 || len(loadSchedules()) != 1 {
+			t.Fatalf("a dry run did something: %v %v", asked, err)
+		}
+		if _, err := os.Stat(target); err != nil {
+			t.Fatal("a dry run removed the program")
+		}
+		if err := removeProgram(target, data, false, purge); err != nil {
 			t.Fatal(err)
 		}
-	}
-	// Stand-ins, so the test never speaks to the real system.
-	fake := t.TempDir()
-	for _, name := range []string{"launchctl", "systemctl"} {
-		if err := os.WriteFile(filepath.Join(fake, name), []byte("#!/bin/sh\necho \"$@\" >> "+filepath.Join(fake, "asked")+"\n"), 0700); err != nil {
-			t.Fatal(err)
+		if len(loadSchedules()) != 0 || !strings.Contains(strings.Join(asked, "\n"), list[0].ID) {
+			t.Errorf("the schedule stays: asked %v", asked)
+		}
+		if _, err := os.Stat(target); err == nil {
+			t.Error("the program is still there")
+		}
+		if _, err := os.Stat(data); (err == nil) == purge {
+			t.Errorf("purge %t: the chats and settings there: %t", purge, err == nil)
 		}
 	}
-	cmd := exec.Command("sh", filepath.Join("..", "..", "scripts", "uninstall.sh"))
-	cmd.Env = []string{"HOME=" + home, "PATH=" + fake + ":/usr/bin:/bin", "MRCODE_INSTALL_DIR=" + bin}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
+}
+
+// A choice that could not be saved says so, and never says it is kept.
+func TestAChoiceThatCouldNotBeSavedSaysSo(t *testing.T) {
+	ownSettings(t)
+	m := testModel()
+	m.stateDir = t.TempDir()
+	m.handleAuto([]string{"/permissions", "edits"})
+	if said := m.blocks[len(m.blocks)-1].body; strings.Contains(said, "could not be saved") {
+		t.Fatalf("saved, and says it was not: %s", said)
 	}
-	for rel, stays := range files {
-		if _, err := os.Stat(filepath.Join(home, rel)); (err == nil) != stays {
-			t.Errorf("%s: there %t, want %t", rel, err == nil, stays)
+	config, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A file where the folder should be: nothing can be written there.
+	_ = os.RemoveAll(filepath.Join(config, "mrcode"))
+	_ = os.MkdirAll(config, 0700)
+	if err := os.WriteFile(filepath.Join(config, "mrcode"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	defer m.setAlerts(alertMode)
+	for name, choose := range map[string]func(){
+		"level":  func() { m.handleAuto([]string{"/permissions", "ask"}) },
+		"mouse":  func() { m.handleMouse("/mouse off") },
+		"alerts": func() { m.setAlerts(alertMode) },
+	} {
+		choose()
+		if said := m.blocks[len(m.blocks)-1].body; !strings.Contains(said, "could not be saved") {
+			t.Errorf("%s: %s", name, said)
 		}
 	}
-	if asked, _ := os.ReadFile(filepath.Join(fake, "asked")); !strings.Contains(string(asked), "ae.cultureyes.mrcode.0a1b2c3d") || !strings.Contains(string(asked), "mrcode-0a1b2c3d.timer") {
-		t.Errorf("the system was asked: %s", asked)
+}
+
+// Two windows that change one list at the same moment both keep their change,
+// and a chat whose file is damaged is kept whole beside it.
+func TestTwoWindowsKeepBothChanges(t *testing.T) {
+	m := serverModel(t)
+	var wait sync.WaitGroup
+	for i := range 6 {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			if err := m.addRule("run command", fmt.Sprintf("make part%d", i), "allow", true); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wait.Wait()
+	if got := len(m.loadRules()); got != 6 {
+		t.Fatalf("%d rules of 6 are left", got)
+	}
+
+	m.stateDir = t.TempDir()
+	path := filepath.Join(m.stateDir, "session-20260101T000000.000000000-1.json")
+	whole := `[{"role":"user","content":"first"},{"role":"assistant","content":"yes"},{"role":"user","cont`
+	if err := os.WriteFile(path, []byte(whole), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.resume(); err != nil {
+		t.Fatal(err)
+	}
+	copies, _ := filepath.Glob(path + ".damaged-*")
+	if len(copies) != 1 || !strings.Contains(blockText(*m), "breaks off after 2 messages") {
+		t.Fatalf("a damaged chat was not kept: %v %s", copies, blockText(*m))
+	}
+	if data, _ := os.ReadFile(copies[0]); string(data) != whole {
+		t.Fatal("the copy is not whole")
 	}
 }

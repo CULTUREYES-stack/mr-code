@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -37,11 +38,16 @@ func qrBlock(url string, width int) (lines []string, ok bool) {
 	}
 	on := lipgloss.NewStyle()
 	off := lipgloss.NewStyle()
-	colored := colBack != "" && colText != ""
-	if colored {
-		on = on.Foreground(colBack).Background(colText)
-		off = off.Background(colText)
+	// Dark on light in every theme: some cameras read nothing else.
+	const colored = true
+	module, card := colBack, colText
+	if module == "" || card == "" {
+		module, card = "#000000", "#FFFFFF"
+	} else if lighter(module, card) {
+		module, card = card, module
 	}
+	on = on.Foreground(module).Background(card)
+	off = off.Background(card)
 	rows := (n + 1) / 2
 	lines = make([]string, 0, rows)
 	for r := 0; r < rows; r++ {
@@ -69,6 +75,16 @@ func qrBlock(url string, width int) (lines []string, ok bool) {
 		lines = append(lines, b.String())
 	}
 	return lines, true
+}
+
+// lighter compares two #RRGGBB colours by how bright the eye sees them.
+func lighter(a, b lipgloss.Color) bool {
+	bright := func(c lipgloss.Color) int {
+		var r, g, b int
+		_, _ = fmt.Sscanf(string(c), "#%02x%02x%02x", &r, &g, &b)
+		return 299*r + 587*g + 114*b
+	}
+	return bright(a) > bright(b)
 }
 
 // cellChar is the half-block character for one cell of the QR block: the

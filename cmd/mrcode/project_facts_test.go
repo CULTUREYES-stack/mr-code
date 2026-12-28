@@ -1,14 +1,16 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -157,6 +159,9 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 	if m.projectKind() != "" {
 		t.Fatalf("a kind existed before Main chose one: %q", m.projectKind())
 	}
+	if rule := m.beginRule(); !strings.Contains(rule, "go.mod") {
+		t.Fatalf("nothing to choose the kind from:\n%s", rule)
+	}
 	tools := m.proposeBeginTools(nil, func(string) {})
 	var set agent.Tool
 	for _, tool := range tools {
@@ -188,8 +193,8 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 		}
 	}
 	judged(t, m)
-	if rule := m.beginRule(); !strings.Contains(rule, "go.mod") || !strings.Contains(rule, "Kind: service") {
-		t.Fatalf("the model does not get the facts and the kind:\n%s", rule)
+	if rule := m.beginRule(); strings.Contains(rule, "Project facts") || !strings.Contains(rule, "Project kind: service") {
+		t.Fatalf("a recorded kind goes alone, without the files it came from:\n%s", rule)
 	}
 	for _, tool := range tools {
 		if tool.Spec().Name == "propose_study" {
@@ -202,45 +207,41 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 	if !waiting || card.Kind != "study" {
 		t.Fatalf("no study card: %+v", card)
 	}
+	// The owner sees the study; what kind of project it is stays with Mr. Code.
 	m.specCard, m.draftReady, m.width, m.height = &card, true, 120, 60
-	view := strings.Join(m.specCardView(card, 120), "\n")
-	for _, want := range []string{"Project kind: service (chosen by Mr. Code: go.mod and a Dockerfile, no screens)", "go.mod", "Dockerfile", "This change is new", "pages/days.html"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("terminal card lacks %q:\n%s", want, view)
-		}
-	}
+	view := ansi.Strip(strings.Join(m.specCardView(card, 120), "\n"))
 	_, ask := m.remoteScreen()
-	if ask == nil || !strings.Contains(ask.Text, "Project kind: service") || !strings.Contains(ask.Text, "go.mod") || !strings.Contains(ask.Text, "This change is new") {
-		t.Fatalf("phone card lacks the kind and its files: %+v", ask)
-	}
-	choice := -1
-	for i, c := range m.planChoices() {
-		if c == "kind" {
-			choice = i
+	for where, shown := range map[string]string{"terminal": view, "phone": ask.Text} {
+		if !strings.Contains(shown, "What you want") {
+			t.Fatalf("%s: no study on the card:\n%s", where, shown)
+		}
+		for _, own := range []string{"Project kind", "chosen by", "go.mod", "Not read:", "This change is", "How it is worked on", "The team", "no advisor is set", "says Mr. Code"} {
+			if strings.Contains(shown, own) {
+				t.Errorf("%s shows Mr. Code's own note %q:\n%s", where, own, shown)
+			}
 		}
 	}
-	if choice < 0 {
-		t.Fatalf("the card offers no correction: %v", m.planChoices())
+	if err := m.setProjectKind("data", "owner", ""); err != nil {
+		t.Fatal(err)
 	}
-	m.specChoice = choice
-	m.choosePlan()
-	if m.projectKind() != "data" || strings.TrimSpace(m.beginText("kind.by")) != "owner" {
-		t.Fatalf("correction did not stick: %q %q", m.projectKind(), m.beginText("kind.by"))
-	}
-	was := m.specCard
-	m.specCard = &specCard{Straight: "a small change", KindLine: m.kindLine()}
-	if !slices.Contains(m.planChoices(), "kind") {
-		t.Fatalf("a plan with no study before it offers no correction: %v", m.planChoices())
-	}
-	m.specCard = was
-	if again := strings.Join(m.specCardView(card, 120), "\n"); !strings.Contains(again, "Project kind: data (set by you)") {
-		t.Fatalf("corrected kind not on the card:\n%s", again)
-	}
-	if got := callTool(t, set, map[string]string{"kind": "service", "why": "changed my mind"}); !got.IsError || !strings.Contains(got.Content, "owner set the project kind") {
-		t.Fatalf("Main overwrote the owner's kind: %+v", got)
-	}
-	if m.projectKind() != "data" {
-		t.Fatalf("owner's kind changed: %q", m.projectKind())
+	// A kind the owner set changes only on words they wrote.
+	spoken := &ownerSpoke{}
+	spoken.add("No, this is a SERVICE: nobody opens it.")
+	spoken.add(agent.NotePrefix + "make it an app")
+	ctx := context.WithValue(t.Context(), ownerSpokeKey{}, spoken)
+	for _, try := range []struct{ kind, said, want string }{
+		{"service", "", "data"},
+		{"service", "it should be a service", "data"},
+		{"app", "make it an app", "data"},
+		{"service", "this is a service", "service"},
+		{"service", "", "service"},
+		{"app", "", "service"},
+	} {
+		raw, _ := json.Marshal(map[string]string{"kind": try.kind, "owner_said": try.said})
+		got, err := set.Call(ctx, raw)
+		if err != nil || m.projectKind() != try.want || got.IsError != (try.kind != try.want) {
+			t.Fatalf("%+v: %q %+v %v", try, m.projectKind(), got, err)
+		}
 	}
 }
 
@@ -261,6 +262,7 @@ func TestDesignNeedsAKindOnEveryWayIn(t *testing.T) {
 		os.RemoveAll(filepath.Join(m.stateDir, "start"))
 		if way == "study approved" {
 			writeState(m.beginPath("study.md"), []byte(sampleStudy), false)
+			chose(t, m, fullPlanKind)
 		} else {
 			writeState(m.beginPath("skipped"), []byte("fix"), false)
 		}
@@ -277,13 +279,13 @@ func TestDesignNeedsAKindOnEveryWayIn(t *testing.T) {
 	}
 	m.specCard, m.draftReady = &card, true
 	os.Remove(m.beginPath("kind"))
-	m.approveBegin(false)
+	m.approveBegin()
 	if m.beginText("design.md") != "" {
 		t.Fatalf("a design was approved without a kind")
 	}
 	refused := false
 	for _, b := range m.blocks {
-		if strings.Contains(b.body, "no project kind") {
+		if strings.Contains(b.body, "Not approved yet") {
 			refused = true
 		}
 	}
@@ -333,13 +335,13 @@ func TestDesignScreensFollowTheKindAtProposalAndAtApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.width, m.height = 120, 60
-	m.approveBegin(false)
+	m.approveBegin()
 	if m.beginText("design.md") != "" || m.beginText("design.draft.md") == "" {
 		t.Fatalf("a design without screens was approved under app (or the draft was lost)")
 	}
 	found := false
 	for _, b := range m.blocks {
-		if strings.Contains(b.body, "is not approved because") && strings.Contains(b.body, "Mr. Code will fix it") {
+		if strings.Contains(b.body, "Not approved yet; Mr. Code is fixing it: ") {
 			found = true
 		}
 	}
@@ -395,4 +397,17 @@ func TestEveryTurnKnowsTheProject(t *testing.T) {
 	if out := runProgram(t, root, url, nil, "run", "a question"); out.code != 0 || !told {
 		t.Fatalf("a run without a screen is not told what the project is: %+v", out)
 	}
+}
+
+// factsLine is the facts in one line, for these tests.
+func factsLine(facts []projectFact) string {
+	var parts []string
+	for _, f := range facts {
+		line := f.What
+		if len(f.Files) > 0 {
+			line += ": " + strings.Join(f.Files, ", ")
+		}
+		parts = append(parts, line)
+	}
+	return strings.Join(parts, " · ")
 }

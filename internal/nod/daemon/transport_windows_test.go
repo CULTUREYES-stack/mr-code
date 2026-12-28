@@ -14,7 +14,7 @@ import (
 
 // TestBridgeTCPFallbackWritesBridgeJSONAndNeedsTheToken: when AF_UNIX is not
 // available, the daemon listens on a loopback TCP port, writes the address
-// and a 64-hex token into the state folder's bridge.json (mode 0600), and
+// and a 64-hex token into the state folder's bridge.json, and
 // refuses a bridge line that does not carry the token.
 func TestBridgeTCPFallbackWritesBridgeJSONAndNeedsTheToken(t *testing.T) {
 	dir := shortTempDir(t)

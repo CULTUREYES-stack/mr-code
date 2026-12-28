@@ -30,8 +30,8 @@ func TestPairCodeSingleUse(t *testing.T) {
 		t.Fatalf("first Check(%q): %v", code, err)
 	}
 	// The same code can never be used again.
-	if err := pm.Check(code, ""); !errors.Is(err, ErrCodeExpired) && !errors.Is(err, ErrWrongCode) {
-		t.Fatalf("second Check(%q) = %v, want expired or wrong", code, err)
+	if err := pm.Check(code, ""); !errors.Is(err, ErrCodeExpired) {
+		t.Fatalf("second Check(%q) = %v, want expired", code, err)
 	}
 }
 
@@ -59,7 +59,10 @@ func TestPairCodeExpires(t *testing.T) {
 		t.Fatalf("Issue: %v", err)
 	}
 	now = now.Add(PairCodeTTL - time.Second)
-	now = now.Add(2 * time.Second) // past the 10 minute life
+	if err := pm.Check("x", ""); !errors.Is(err, ErrWrongCode) {
+		t.Fatalf("just before its end the code is already gone: %v", err)
+	}
+	now = now.Add(2 * time.Second)
 	if err := pm.Check(code, ""); !errors.Is(err, ErrCodeExpired) {
 		t.Fatalf("Check(expired) = %v, want ErrCodeExpired", err)
 	}
@@ -177,8 +180,7 @@ func TestPairHTTPErrorCodes(t *testing.T) {
 	if code == wrong {
 		wrong = "111111"
 	}
-	// 4 wrong tries are just wrong; the 5th wrong try hits the rate limit on
-	// the next attempt.
+	// The wrong tries are just wrong; the next one, right or not, is held.
 	for i := 1; i <= PairMaxWrong; i++ {
 		status, e := post(wrong)
 		now = now.Add(time.Second)

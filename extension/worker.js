@@ -19,9 +19,9 @@ function connect() {
     if (reply && port) port.postMessage(reply);
   });
   // Without Mr. Code nothing stays attached; the alarm tries again.
-  port.onDisconnect.addListener(() => { port = null; release(); });
+  port.onDisconnect.addListener(() => { void chrome.runtime.lastError; port = null; release(); });
 }
-chrome.runtime.onInstalled.addListener(() => chrome.alarms.create("connect", { periodInMinutes: 1 }));
+chrome.alarms.get("connect", (alarm) => { if (!alarm) chrome.alarms.create("connect", { periodInMinutes: 1 }); });
 chrome.runtime.onStartup.addListener(connect);
 chrome.alarms.onAlarm.addListener(connect);
 connect();
@@ -55,7 +55,7 @@ async function browser(method, params) {
     }
     case "Target.createTarget": {
       const tab = await call(chrome.tabs.create, { url: params.url || "about:blank" });
-      await gather(tab.id);
+      await gather(tab.id).catch(() => {}); // it works without its group too
       return { targetId: await targetOf(tab.id) };
     }
     case "Target.attachToTarget":
@@ -82,6 +82,8 @@ async function browser(method, params) {
 
 // gather puts a tab Mr. Code opened into his own group.
 async function gather(tabId) {
+  // The worker may have been stopped since it made the group.
+  if (group === null) group = (await call(chrome.tabGroups.query, { title: "Mr. Code" }).catch(() => []))[0]?.id ?? null;
   if (group !== null) {
     try { return await call(chrome.tabs.group, { groupId: group, tabIds: tabId }); } catch { group = null; }
   }
@@ -111,6 +113,8 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 
 async function release() {
   heard.clear();
-  for (const id of attached) await call(chrome.debugger.detach, { targetId: id }).catch(() => {});
-  attached.clear();
+  for (const id of [...attached]) {
+    attached.delete(id);
+    await call(chrome.debugger.detach, { targetId: id }).catch(() => {});
+  }
 }

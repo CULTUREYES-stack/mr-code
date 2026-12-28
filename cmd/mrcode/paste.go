@@ -30,7 +30,8 @@ func (m *model) expandPastes(text string) string {
 		}
 		data, err := os.ReadFile(m.foldedPastes[index-1])
 		if err != nil {
-			return row
+			m.addBlock("notice", "Paste not read", "The model did not get the pasted text: its file is gone. Paste it again.")
+			return "[The owner pasted text here, and its file is gone: say so and ask for it again.]"
 		}
 		return string(data)
 	})
@@ -140,7 +141,9 @@ func (m *model) hidePastedKeys(text string) {
 			for _, secret := range secrets {
 				hidden = strings.ReplaceAll(hidden, secret, "[key]")
 			}
-			_ = os.WriteFile(m.foldedPastes[index-1], []byte(hidden), 0600)
+			if err := os.WriteFile(m.foldedPastes[index-1], []byte(hidden), 0600); err != nil {
+				m.addBlock("notice", "Pasted text", "The key is still in the kept copy of what you pasted: "+err.Error()+"\nDelete that file: "+m.foldedPastes[index-1])
+			}
 		}
 	}
 }

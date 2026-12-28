@@ -15,15 +15,13 @@ import (
 	"github.com/muesli/termenv"
 )
 
-// The terminal approval card's exact output (true-colour ANSI included) as it
-// was drawn before the card's pieces were extracted into approvalCard. The
-// terminal card must stay byte-identical; these goldens were captured from
-// approvalView before the refactor.
+// The terminal approval card's exact output (true-colour ANSI included) .
+// The card's look is the owner's: a change here needs their yes.
 var approvalGoldenEdit = "\x1b[38;2;182;139;255m╭──────────────────────────────────────────────────────────────────────────────╮\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m \x1b[1;38;2;182;139;255m● Change a file\x1b[0m                                              \x1b[38;2;63;185;80mcan be undone\x1b[0m   \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m                                                                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   \x1b[38;2;182;139;255m✎ cmd/mrcode/tui.go\x1b[0m                                                        \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   Replace one passage                                                        \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   \x1b[38;2;63;185;80m+added line\x1b[0m                                                                \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   \x1b[38;2;243;112;103m-removed line\x1b[0m                                                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   \x1b[38;2;162;171;181m@@ -1 +1 @@\x1b[0m                                                                \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m    text line                                                                 \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m                                                                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   \x1b[38;2;162;171;181min project · touches cmd/mrcode · /undo takes it back\x1b[0m                      \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m                                                                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   Go ahead?                                                                  \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   \x1b[38;2;182;139;255m❯ 1. \x1b[0m\x1b[1;38;2;182;139;255mYes, once\x1b[0m                                                             \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m     \x1b[38;2;162;171;181m2. \x1b[0mYes, and allow cmd/mrcode for this session                            \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m     \x1b[38;2;162;171;181m3. \x1b[0mYes, and always allow cmd/mrcode in this project                      \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m     \x1b[38;2;162;171;181m4. \x1b[0mNo, and tell Mr. Code what to do instead                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m                                                                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m \x1b[38;2;162;171;181m  ↑↓ or 1–4 · Space adds your words · Enter confirms · Esc stops\x1b[0m             \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m╰──────────────────────────────────────────────────────────────────────────────╯\x1b[0m"
 
 var approvalGoldenIrrev = "\x1b[38;2;221;179;126m╭──────────────────────────────────────────────────────────────────────────────╮\x1b[0m\n\x1b[38;2;221;179;126m│\x1b[0m \x1b[1;38;2;182;139;255m● Run a command\x1b[0m                                         \x1b[1;38;2;221;179;126m⚠ cannot be undone\x1b[0m   \x1b[38;2;221;179;126m│\x1b[0m\n\x1b[38;2;221;179;126m│\x1b[0m                                                                              \x1b[38;2;221;179;126m│\x1b[0m\n\x1b[38;2;221;179;126m│\x1b[0m   \x1b[1;38;2;182;139;255m$ rm -rf build\x1b[0m                                                             \x1b[38;2;221;179;126m│\x1b[0m\n\x1b[38;2;221;179;126m│\x1b[0m                                                                              \x1b[38;2;221;179;126m│\x1b[0m\n\x1b[38;2;221;179;126m│\x1b[0m   \x1b[38;2;162;171;181min project · network example.com\x1b[0m                                           \x1b[38;2;221;179;126m│\x1b[0m\n\x1b[38;2;221;179;126m│\x1b[0m                                                                              \x1b[38;2;221;179;126m│\x1b[0m\n\x1b[38;2;221;179;126m│\x1b[0m   Go ahead?                                                                  \x1b[38;2;221;179;126m│\x1b[0m\n\x1b[38;2;221;179;126m│\x1b[0m     \x1b[38;2;162;171;181m1. \x1b[0mYes, once                                                             \x1b[38;2;221;179;126m│\x1b[0m\n\x1b[38;2;221;179;126m│\x1b[0m   \x1b[38;2;182;139;255m❯ 2. \x1b[0m\x1b[1;38;2;182;139;255mNo, and tell Mr. Code what to do instead\x1b[0m                              \x1b[38;2;221;179;126m│\x1b[0m\n\x1b[38;2;221;179;126m│\x1b[0m                                                                              \x1b[38;2;221;179;126m│\x1b[0m\n\x1b[38;2;221;179;126m│\x1b[0m \x1b[38;2;162;171;181m  ↑↓ or 1–2 · Space adds your words · Enter confirms · Esc stops\x1b[0m             \x1b[38;2;221;179;126m│\x1b[0m\n\x1b[38;2;221;179;126m╰──────────────────────────────────────────────────────────────────────────────╯\x1b[0m"
 
-var approvalGoldenAskedBy = "\x1b[38;2;182;139;255m╭──────────────────────────────────────────────────────────────────────────────╮\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m \x1b[1;38;2;182;139;255m● Look in another folder\x1b[0m                                        \x1b[38;2;63;185;80monly reads\x1b[0m   \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m                                                                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   /tmp/other                                                                 \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   List its files                                                             \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m                                                                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   \x1b[38;2;162;171;181masked by Coder · deepseek/coder · touches /tmp/other\x1b[0m                       \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m                                                                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   Go ahead?                                                                  \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   \x1b[38;2;182;139;255m❯ 1. \x1b[0m\x1b[1;38;2;182;139;255mYes, look in it for this session\x1b[0m                                      \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m     \x1b[38;2;162;171;181m2. \x1b[0mYes, and always, from every project                                   \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m     \x1b[38;2;162;171;181m3. \x1b[0mNo, and tell Mr. Code what to do instead                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m                                                                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m \x1b[38;2;162;171;181m  ↑↓ or 1–3 · Space adds your words · Enter confirms · Esc stops\x1b[0m             \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m╰──────────────────────────────────────────────────────────────────────────────╯\x1b[0m"
+var approvalGoldenFolder = "\x1b[38;2;182;139;255m╭──────────────────────────────────────────────────────────────────────────────╮\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m \x1b[1;38;2;182;139;255m● Look in another folder\x1b[0m                                        \x1b[38;2;63;185;80monly reads\x1b[0m   \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m                                                                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   /tmp/other                                                                 \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   List its files                                                             \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m                                                                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   \x1b[38;2;162;171;181min project · touches /tmp/other\x1b[0m                                            \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m                                                                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   Go ahead?                                                                  \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m   \x1b[38;2;182;139;255m❯ 1. \x1b[0m\x1b[1;38;2;182;139;255mYes, look in it for this session\x1b[0m                                      \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m     \x1b[38;2;162;171;181m2. \x1b[0mYes, and always, from every project                                   \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m     \x1b[38;2;162;171;181m3. \x1b[0mNo, and tell Mr. Code what to do instead                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m                                                                              \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m│\x1b[0m \x1b[38;2;162;171;181m  ↑↓ or 1–3 · Space adds your words · Enter confirms · Esc stops\x1b[0m             \x1b[38;2;182;139;255m│\x1b[0m\n\x1b[38;2;182;139;255m╰──────────────────────────────────────────────────────────────────────────────╯\x1b[0m"
 
 // approvalShapes is one card shape per kind of step the terminal can offer.
 type approvalShape struct {
@@ -46,7 +44,7 @@ func approvalShapes() []approvalShape {
 		{
 			name: "run command",
 			msg: approvalMsg{
-				prompt: "run command\nCommand: go test ./...\nWorking directory: ROOT",
+				prompt: "run command\nWorking directory: ROOT\nCommand: go test ./...",
 				tool:   "run command",
 				scope:  "go test ./...",
 				rule:   "go test commands",
@@ -113,7 +111,7 @@ func approvalShapes() []approvalShape {
 		{
 			name: "irreversible command",
 			msg: approvalMsg{
-				prompt:       "run command\nCommand: rm -rf build\nWorking directory: ROOT\nNetwork: example.com",
+				prompt:       "run command\nWorking directory: ROOT\nNetwork: example.com\nCommand: rm -rf build",
 				tool:         "run command",
 				scope:        "rm -rf build",
 				irreversible: true,
@@ -290,10 +288,11 @@ func TestTerminalApprovalViewUnchanged(t *testing.T) {
 	}
 
 	m2 := testModel()
+	m2.root = "/tmp/project"
 	m2.applyTheme("dark")
 	m2.width, m2.height = 80, 24
 	m2.pending = &approvalMsg{
-		prompt:       "run command\nCommand: rm -rf build\nWorking directory: /tmp/project\nNetwork: example.com",
+		prompt:       "run command\nWorking directory: /tmp/project\nNetwork: example.com\nCommand: rm -rf build",
 		answer:       make(chan bool, 1),
 		tool:         "run command",
 		scope:        "rm -rf build",
@@ -318,8 +317,8 @@ func TestTerminalApprovalViewUnchanged(t *testing.T) {
 		rule:   "/tmp/other",
 		rules:  []string{"/tmp/other"},
 	}
-	if got := m3.approvalView(80); got != approvalGoldenAskedBy {
-		t.Fatalf("asked-by read-folder card output changed:\nGOT:\n%q\nWANT:\n%q", got, approvalGoldenAskedBy)
+	if got := m3.approvalView(80); got != approvalGoldenFolder {
+		t.Fatalf("read-folder card output changed:\nGOT:\n%q\nWANT:\n%q", got, approvalGoldenFolder)
 	}
 }
 
@@ -620,6 +619,13 @@ func TestRemoteDisallowedSessionRepliesAlreadyAnswered(t *testing.T) {
 		if aa["id"] != id {
 			t.Fatalf("already_answered id = %v, want %q", aa["id"], id)
 		}
+		// The card still waits, so the phone gets it again under a new name.
+		h.m.remoteAfterUpdate()
+		again := h.nod.waitSent("ask", i+2)[i+1]["id"].(string)
+		if again == id {
+			t.Fatal("the card came back under the answered name, which the phone hides")
+		}
+		id = again
 	}
 	if h.m.pending == nil || len(answer) != 0 || len(h.m.sessionRules) != 0 {
 		t.Fatal("a disallowed answer cleared the card or changed the rules")
@@ -630,8 +636,8 @@ func TestRemoteDisallowedSessionRepliesAlreadyAnswered(t *testing.T) {
 }
 
 // TestRemoteSecretAskCarriesNameOnly proves that a secret ask carries the key's
-// name and why text only (never an answer channel or options), and every
-// answer value is refused with already_answered.
+// name and why text only (no options), an empty answer is refused, and a typed key
+// goes to the window without being shown.
 func TestRemoteSecretAskCarriesNameOnly(t *testing.T) {
 	m := newBridgeModel(t)
 	m.width, m.height = 100, 30
@@ -671,7 +677,9 @@ func TestRemoteSecretAskCarriesNameOnly(t *testing.T) {
 		t.Fatal("an empty key was accepted")
 	}
 	h.nod.waitSent("already_answered", 1)
-	h.m.remoteApplyAnswer(remoteAnswerMsg{id: id, value: "sk-from-phone"})
+	// The card comes back to the phone, and the key given there counts.
+	h.m.remoteAfterUpdate()
+	h.m.remoteApplyAnswer(remoteAnswerMsg{id: h.nod.waitSent("ask", 2)[1]["id"].(string), value: "sk-from-phone"})
 	select {
 	case got := <-reply:
 		if got != "sk-from-phone" {

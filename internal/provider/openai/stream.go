@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -99,6 +100,20 @@ func (c *Client) outputCap(model string) int {
 	return DefaultOutputCap
 }
 
+// ownCap is that room where a provider asks for none: 0, so nothing is sent,
+// unless the owner set one or the model named its own.
+func (c *Client) ownCap(model string) int {
+	if room := c.outputCap(model); room != standardOutputCap {
+		return room
+	}
+	return 0
+}
+
+// goneImage stands in a request for a picture that can no longer be read.
+func goneImage(path string) string {
+	return "[The picture " + filepath.Base(path) + " was here; its file can no longer be read.]"
+}
+
 func (c *Client) setOutputCap(model string, cap int) {
 	c.capsMu.Lock()
 	defer c.capsMu.Unlock()
@@ -112,12 +127,12 @@ func (c *Client) setOutputCap(model string, cap int) {
 // 32000, which is the maximum allowed number of output tokens", or Bedrock's
 // "The maximum tokens you requested exceeds the model limit of 8192".
 func outputCapFrom(message string) int {
-	if !strings.Contains(message, "max_tokens") && !strings.Contains(message, "maximum tokens you requested") {
+	if !strings.Contains(message, "max_tokens") && !strings.Contains(message, "max_completion_tokens") && !strings.Contains(message, "max_output_tokens") && !strings.Contains(message, "maximum tokens you requested") {
 		return 0
 	}
 	match := regexp.MustCompile(`>\s*(\d+)`).FindStringSubmatch(message)
 	if match == nil {
-		match = regexp.MustCompile(`(?i)maximum[^0-9]{0,60}(\d+)`).FindStringSubmatch(message)
+		match = regexp.MustCompile(`(?i)(?:maximum|at most)[^0-9]{0,60}(\d+)`).FindStringSubmatch(message)
 	}
 	if match == nil {
 		return 0
@@ -239,7 +254,7 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 		check, err := c.cfg.Client.Do(req)
 		if err != nil {
-			return nil, errors.New("could not verify the OpenRouter key")
+			return nil, fmt.Errorf("could not verify the OpenRouter key: %w", err)
 		}
 		check.Body.Close()
 		if check.StatusCode != http.StatusOK {
@@ -260,7 +275,7 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 	c.authorize(req)
 	resp, err := c.cfg.Client.Do(req)
 	if err != nil {
-		return nil, errors.New("could not reach the provider")
+		return nil, fmt.Errorf("could not reach the provider: %w", err)
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
@@ -272,7 +287,7 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
-		return nil, errors.New("could not read the provider's model list")
+		return nil, fmt.Errorf("could not read the provider's model list: %w", err)
 	}
 	listed, err := decodeModels(data)
 	if err != nil {
@@ -297,10 +312,11 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	if model == "" {
 		return nil, errors.New("choose a provider model before sending a prompt")
 	}
-	path, scope := "/chat/completions", ""
+	path, scope := "/chat/completions", c.scope(model)
+	req.Messages = c.thinkingBack(model, scope, req.Messages)
 	var body map[string]any
 	if c.cfg.Protocol != "" {
-		body, path, scope = c.nativePayload(model, req)
+		body, path = c.nativePayload(model, req)
 	} else {
 		messages := make([]map[string]any, 0, len(req.Messages))
 		for _, msg := range req.Messages {
@@ -313,6 +329,8 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 				for _, path := range msg.Images {
 					if media, data, err := provider.ImageData(path); err == nil {
 						parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:" + media + ";base64," + data}})
+					} else {
+						parts = append(parts, map[string]any{"type": "text", "text": goneImage(path)})
 					}
 				}
 				wire["content"] = parts
@@ -326,6 +344,14 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 					calls = append(calls, map[string]any{"id": call.ID, "type": "function", "function": map[string]string{"name": call.Name, "arguments": string(call.Arguments)}})
 				}
 				wire["tool_calls"] = calls
+				if msg.Replay == nil && c.turnedDown(model, "no thinking") {
+					wire["reasoning_content"] = " " // it wants the field at every step
+				}
+			}
+			if msg.Replay != nil {
+				for _, item := range msg.Replay.Items {
+					_ = json.Unmarshal(item, &wire)
+				}
 			}
 			messages = append(messages, wire)
 		}
@@ -336,6 +362,9 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 				tools = append(tools, map[string]any{"type": "function", "function": map[string]any{"name": t.Name, "description": t.Description, "parameters": t.Parameters}})
 			}
 			body["tools"] = tools
+		}
+		if room := c.ownCap(model); room > 0 {
+			body[map[bool]string{true: "max_completion_tokens", false: "max_tokens"}[c.cfg.BaseURL == openAI]] = room
 		}
 	}
 	if req.SessionID != "" {
@@ -353,13 +382,11 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	if by := CurrentRoute(); by != "" && c.cfg.BaseURL == openRouter {
 		body["provider"] = map[string]string{"sort": by}
 	}
-	if level := effortFor(req); level != "" {
+	if level := effortFor(req); level != "" && !c.turnedDown(model, "effort") {
 		// Each kind of endpoint names it its own way.
 		switch {
 		case c.cfg.Protocol == Converse:
-			if !c.turnedDown(model, "effort") {
-				body["outputConfig"] = map[string]any{"effort": level}
-			}
+			body["outputConfig"] = map[string]any{"effort": level}
 		case c.cfg.Protocol == Messages:
 			body["output_config"] = map[string]any{"effort": level}
 		case c.cfg.Protocol == Responses || c.cfg.BaseURL == openRouter:
@@ -404,12 +431,13 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 			message = strings.ReplaceAll(message, c.cfg.APIKey, "[redacted]")
 		}
 		err := fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, message)
-		if cap := outputCapFrom(message); resp.StatusCode == http.StatusBadRequest && (c.cfg.Protocol == Messages || c.cfg.Protocol == Converse) && cap > 0 && cap < c.outputCap(model) {
+		if cap := outputCapFrom(message); resp.StatusCode == http.StatusBadRequest && (c.cfg.Protocol == Messages || c.cfg.Protocol == Converse || c.ownCap(model) > 0) && cap > 0 && cap < c.outputCap(model) {
 			// The model's real output limit is in the refusal: send again with it.
 			c.setOutputCap(model, cap)
 			return c.Stream(ctx, req)
 		}
-		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden) && c.cfg.Protocol == Converse && c.sendsLess(model, message, body) {
+		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusForbidden && c.cfg.Protocol == Converse) &&
+			(c.sendsLess(model, message, body) || c.sendsThinkingLess(model, message, req.Messages)) {
 			return c.Stream(ctx, req)
 		}
 		if busyStatus(resp.StatusCode) && !strings.Contains(message, "enforced_spend_limit_reached") {
@@ -434,6 +462,7 @@ type sseStream struct {
 	client                  *Client
 	usage                   provider.Usage
 	toolInput               map[int]json.RawMessage
+	thought                 thought
 	// total is the reply's latest usage, not passed on yet; end is what
 	// followed it; hear is who counts it.
 	total *provider.Usage
@@ -455,7 +484,9 @@ type chunk struct {
 			// reasoning (OpenRouter).
 			ReasoningContent string `json:"reasoning_content"`
 			Reasoning        string `json:"reasoning"`
-			ToolCalls        []struct {
+			// Details is the same with what the model needs to know it again.
+			Details   []map[string]any `json:"reasoning_details"`
+			ToolCalls []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Function struct {
@@ -564,14 +595,15 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 				message = strings.ReplaceAll(message, s.apiKey, "[redacted]")
 			}
 			code := strings.Trim(string(ch.Error.Code), "\"")
-			switch code {
-			case "429", "500", "502", "503", "504", "529":
+			status, _ := strconv.Atoi(code)
+			switch {
+			case busyStatus(status):
 				var meta struct {
 					Headers map[string]string `json:"headers"`
 				}
 				_ = json.Unmarshal(ch.Error.Meta, &meta)
 				return provider.Event{}, s.client.refusal("", func(name string) string { return meta.Headers[name] }, fmt.Errorf("provider returned HTTP %s: %s", code, message))
-			case "401", "402", "403", "404":
+			case status >= 401 && status <= 404:
 				return provider.Event{}, fmt.Errorf("provider returned HTTP %s: %s", code, message)
 			default:
 				return provider.Event{}, fmt.Errorf("provider reported a stream error: %s %s", code, message)
@@ -586,13 +618,29 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 		event := provider.Event{ServedBy: strings.Trim(string(ch.Provider), `"`), Model: ch.Model}
 		if len(ch.Choices) > 0 {
 			d := ch.Choices[0].Delta
-			if text, ok := d.Content.(string); ok {
-				event.TextDelta = text
+			switch content := d.Content.(type) {
+			case string:
+				event.TextDelta = content
+			case []any: // Mistral and others send it in parts
+				for _, each := range content {
+					part, _ := each.(map[string]any)
+					said, _ := part["text"].(string)
+					event.TextDelta += said
+				}
 			}
-			event.ThinkingDelta = d.ReasoningContent + d.Reasoning
+			event.ThinkingDelta = d.ReasoningContent
+			if d.Reasoning != d.ReasoningContent { // some send it under both names
+				event.ThinkingDelta += d.Reasoning
+			}
+			s.thought.content.WriteString(d.ReasoningContent)
+			s.thought.reasoning.WriteString(d.Reasoning)
+			s.thought.add(d.Details)
 			if fr := ch.Choices[0].FinishReason; fr != nil {
 				event.FinishReason = *fr
-				s.finished = s.finished || *fr != ""
+				if *fr != "" {
+					s.finished = true
+					event.Replay = s.thought.fields(s.scope)
+				}
 			}
 			for _, call := range d.ToolCalls {
 				event.ToolCalls = append(event.ToolCalls, provider.ToolCall{Index: &call.Index, ID: call.ID, Name: call.Function.Name, Arguments: json.RawMessage(call.Function.Arguments)})

@@ -24,15 +24,20 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
 type Project struct {
-	Root         string
-	StateDir     string
-	SandboxImage string
+	Root     string
+	StateDir string
+	sums     knownSums
+	// attributesFile is the owner's own git attributes, looked up once.
+	attributesFile string
+	attributesOnce sync.Once
+	SandboxImage   string
 	// Trusted reports the owner's trusted level: commands then run outside
 	// the sandbox.
 	Trusted func() bool
@@ -68,6 +73,7 @@ type Project struct {
 	// printed nothing and used no processor for stuck_check_minutes.
 	OnCheckStuck func(command string, quiet time.Duration, cardSeen bool)
 	shells       shells
+	outlines     outlines
 	added        atomic.Pointer[[]string]
 	// KeepPicture saves a picture a step brought back and returns its file.
 	KeepPicture func(data []byte, name string) (string, error)
@@ -141,12 +147,12 @@ func sandboxTold(image string) string {
 func (p *Project) Tools() []agent.Tool {
 	result := []agent.Tool{
 		tool("list_files", "List the project's own files under a folder.\n- A full path looks outside the project, with the owner's yes.", map[string]any{"path": strSchema()}, p.list),
-		tool("read_file", "Read a file, or see a picture.\n- At most "+kbText(Limits.ReadKB)+" at a time; the result says how to go on.\n- A full path reads outside the project, with the owner's yes.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
-		tool("search_files", "Search for words in the project's own files.\n- pattern true: a regular expression.\n- files: only these names, such as src/**/*.ts. path: one folder or file.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": strSchema(), "pattern": map[string]any{"type": "boolean"}, "files": strSchema()}, "required": []string{"query"}, "additionalProperties": false}, p.search),
-		tool("write_file", "Make a new file, or replace a whole one. For a part of a file: edit_file.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
+		tool("read_file", "Read a file, or see a picture.\n- A file too long for one read says how to go on.\n- Several files, or several parts of one: ask for them all together, with batch_read.\n- A full path reads outside the project, with the owner's yes.", map[string]any{"type": "object", "properties": map[string]any{"path": strSchema(), "offset": map[string]any{"type": "integer", "minimum": 1, "description": "Start reading at this line number"}, "limit": map[string]any{"type": "integer", "minimum": 1, "description": "Read at most this many lines"}, "byte_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Continue from the byte position shown when a single line is too long"}}, "required": []string{"path"}, "additionalProperties": false}, p.read),
+		tool("search_files", "Search for words in the project's own files, in capitals or not.\n- pattern true: a regular expression.\n- files: only these names, such as src/**/*.ts. path: one folder or file.\n- around: also show this many lines before and after each match.", map[string]any{"type": "object", "properties": map[string]any{"query": strSchema(), "path": strSchema(), "around": map[string]any{"type": "integer", "minimum": 0, "maximum": maxAround}, "pattern": map[string]any{"type": "boolean"}, "files": strSchema()}, "required": []string{"query"}, "additionalProperties": false}, p.search),
+		tool("write_file", "Make a new file. One that exists is replaced whole: to change it, edit_file.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one passage of a file, found by its exact text.\n- all true: every place it appears.", map[string]any{"type": "object", "required": []string{"path", "old", "new"}, "additionalProperties": false, "properties": map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema(), "all": map[string]any{"type": "boolean"}}}, p.edit),
-		tool("project_map", "What is declared where, with line numbers.\n- filter: a name to look for; empty shows the whole map.", map[string]any{"filter": strSchema()}, p.projectMap),
-		tool("run_command", "Run a command in the project.\n"+sandboxTold(p.SandboxImage)+"- network true: installs, a dev server, tests with a server or a browser.\n- background true: servers, watchers, long builds. It goes on while you do.\n- outside_sandbox true, with reason (one plain sentence for the owner): when the sandbox refused what the work needs.\n- folders: each folder outside the project it changes, as a full path. Undo does not cover them.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema()}, "network": map[string]any{"type": "boolean"}, "outside_sandbox": map[string]any{"type": "boolean"}, "reason": strSchema(), "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Stop it after this long. Set it to wait in the turn for a long command"}, "background": map[string]any{"type": "boolean"}}}, p.runCommand),
+		tool("project_map", "What is declared where, and who uses it.\n- filter: a name or a file; empty shows the whole map, the most used files first.", map[string]any{"filter": strSchema()}, p.projectMap),
+		tool("run_command", "Run a command in the project.\n- description: what it does, in a few words for the owner.\n"+sandboxTold(p.SandboxImage)+"- network true: installs, a dev server, tests with a server or a browser.\n- background true: servers, watchers, long builds. It goes on while you do.\n- outside_sandbox true, with reason (one plain sentence for the owner): when the sandbox refused what the work needs.\n- folders: each folder outside the project it changes, as a full path. Undo does not cover them.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "description": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema()}, "network": map[string]any{"type": "boolean"}, "outside_sandbox": map[string]any{"type": "boolean"}, "reason": strSchema(), "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Stop it after this long. Set it to wait in the turn for a long command"}, "background": map[string]any{"type": "boolean"}}}, p.runCommand),
 		tool("shell_output", "Read a command in the background.\n- Without id: list them.\n- input, with id: a line to type into it; Enter is added.\n- wait_seconds: wait up to this long, then read.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}, "input": strSchema(), "wait_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 600}}}, p.shellOutput),
 		tool("stop_shell", "Stop a command in the background, and everything it started.", map[string]any{"type": "object", "required": []string{"id"}, "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}}}, p.stopShell),
 	}
@@ -159,6 +165,7 @@ func (p *Project) Tools() []agent.Tool {
 		p.findFilesTool(),
 		p.webSearchTool(),
 		p.webFetchTool(),
+		p.libraryTool(),
 		p.askOwnerTool(),
 		p.batchReadTool(),
 		p.gitTool(),
@@ -196,32 +203,6 @@ func (p *Project) lspNav(ctx context.Context, raw json.RawMessage) (agent.ToolRe
 		return agent.ToolResult{Content: err.Error(), IsError: true}, nil
 	}
 	return agent.ToolResult{Content: out}, nil
-}
-
-func (p *Project) projectMap(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
-	var args struct{ Filter string }
-	if err := json.Unmarshal(b, &args); err != nil {
-		return agent.ToolResult{}, err
-	}
-	words := `func|fn|function|def|class|struct|interface|type|trait|enum`
-	filter := strings.TrimSpace(args.Filter)
-	if filter != "" {
-		// A named search may look at values too; the whole map would drown in them.
-		words += `|const|let|var|val|static`
-	}
-	pattern := `^[[:space:]]*(export[[:space:]]+|default[[:space:]]+|pub[[:space:]]+|async[[:space:]]+|public[[:space:]]+)*(` + words + `)[[:space:]]+`
-	if filter != "" {
-		pattern += ".*" + regexp.QuoteMeta(filter)
-	}
-	// The same file list every other tool reads.
-	result, err := p.mapFiles(ctx, pattern)
-	if errors.Is(err, ErrNoProject) {
-		return agent.ToolResult{Content: err.Error(), IsError: true}, nil
-	}
-	if err == nil && result.Content == "" {
-		result.Content = "No declaration found. search_files finds any words."
-	}
-	return result, err
 }
 
 // obj asks for every field, always in the same order: a provider reuses what it
@@ -439,10 +420,8 @@ func commandSecretRef(root, command string) (string, bool) {
 			continue
 		}
 		if strings.ContainsAny(base, "*?[") {
-			for _, name := range secretSamples {
-				if ok, _ := filepath.Match(base, name); ok {
-					return strings.ToLower(base), true
-				}
+			if name := secretMatch(root, tok, base, moves); name != "" {
+				return name, true
 			}
 			continue
 		}
@@ -465,8 +444,35 @@ func commandSecretRef(root, command string) (string, bool) {
 	return "", false
 }
 
+// secretMatch names a protected file a pattern stands for. A pattern the shell
+// or a program fills in from elsewhere counts by what it could name.
+func secretMatch(root, pattern, base string, moves bool) string {
+	matches := func(name string) bool { ok, _ := filepath.Match(base, name); return ok }
+	if !slices.ContainsFunc(secretSamples, matches) {
+		return ""
+	}
+	if root == "" || moves || strings.ContainsAny(pattern, "$~") || filepath.IsAbs(pattern) || strings.HasPrefix(pattern, "..") {
+		return strings.ToLower(base)
+	}
+	found := ""
+	_ = filepath.WalkDir(root, func(full string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !d.IsDir() && isSecret(d.Name()) && matches(d.Name()) {
+			found = strings.ToLower(d.Name())
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
 // namesOnly are programs that never print what is in a file they are given.
 var namesOnly = map[string]bool{"ls": true, "test": true, "[": true, "[[": true, "stat": true, "touch": true, "echo": true}
+
+// takesNames are programs that act on the names they are handed.
+var takesNames = regexp.MustCompile(`(?m)(^|[\s/])(xargs|parallel|while|sh|bash|zsh|python3?|node|perl|ruby|tar|cpio|rsync)(\s|$)`)
 
 var commandBreak = regexp.MustCompile(`&&|\|\||[;|&\n]`)
 
@@ -492,8 +498,14 @@ func withoutNamesOnly(root, command string) string {
 		return errors.Is(err, fs.ErrNotExist)
 	}
 	var kept []string
-	for _, part := range commandBreak.Split(command, -1) {
+	parts, ends := commandBreak.Split(command, -1), commandBreak.FindAllString(command, -1)
+	for i, part := range parts {
 		words := strings.Fields(part)
+		// ls .env | xargs cat reads what the first part only names.
+		if i < len(ends) && ends[i] == "|" && takesNames.MatchString(strings.Join(parts[i+1:], "\n")) {
+			kept = append(kept, part)
+			continue
+		}
 		if len(words) > 0 && !strings.ContainsAny(part, "\"'`$<>\\(){}") {
 			if namesOnly[words[0]] || len(words) > 2 && words[0] == "git" && words[1] == "check-ignore" {
 				continue
@@ -559,9 +571,8 @@ func (p *Project) read(ctx context.Context, b json.RawMessage) (agent.ToolResult
 			return p.list(ctx, b)
 		}
 	}
-	// One result holds at most Limits.ReadKB: a long file is read in parts
-	// with offset, so a single read can never flood the conversation.
-	result, err := p.readText(ctx, a, min(maxFileBytes(), int64(Limits.ReadKB)<<10))
+	// A file longer than the model's room for one result is read in parts.
+	result, err := p.readText(ctx, a, int64(agent.ResultRoom(ctx, Limits.ReadKB)))
 	if errors.Is(err, fs.ErrNotExist) {
 		return agent.ToolResult{Content: p.missingPath(a.Path)}, nil
 	}
@@ -726,10 +737,6 @@ func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (ag
 	if sizeLimit < 1 {
 		return agent.ToolResult{}, errors.New("read limit must be positive")
 	}
-	newlineBytes := int64(1)
-	if bytes.Contains(probe[:n], []byte("\r\n")) {
-		newlineBytes = 2
-	}
 	if a.ByteOffset != nil {
 		if _, err := file.Seek(*a.ByteOffset, io.SeekStart); err != nil {
 			return agent.ToolResult{}, err
@@ -740,69 +747,98 @@ func (p *Project) readText(ctx context.Context, a pathArgs, sizeLimit int64) (ag
 		}
 		more := int64(len(data)) > sizeLimit
 		if more {
-			data = data[:sizeLimit]
+			// Never through the middle of a letter.
+			end := int(sizeLimit)
+			for end > max(1, int(sizeLimit)-utf8.UTFMax) && !utf8.RuneStart(data[end]) {
+				end--
+			}
+			data = data[:end]
 		}
 		content := strings.ToValidUTF8(string(data), "�")
 		if more {
-			content += fmt.Sprintf("\n[Showing part of a long line. Continue with byte_offset=%d.]", *a.ByteOffset+sizeLimit)
+			content += fmt.Sprintf("\n[Showing part of the file. Continue with byte_offset=%d.]", *a.ByteOffset+int64(len(data)))
 		}
 		return agent.ToolResult{Content: content}, nil
 	}
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, min(int(sizeLimit), 64<<10)), int(sizeLimit))
+	lines := bufio.NewReaderSize(file, 64<<10)
 	start := max(1, a.Offset)
 	var position int64
 	for line := 1; line < start; line++ {
 		if err := ctx.Err(); err != nil {
 			return agent.ToolResult{}, err
 		}
-		if !scanner.Scan() {
-			if err := scanner.Err(); err != nil {
-				return agent.ToolResult{}, err
-			}
+		_, size, err := nextLine(lines, 0)
+		if err == io.EOF {
 			return agent.ToolResult{Content: fmt.Sprintf("# %s (line %d is past end of file)", a.Path, start)}, nil
+		} else if err != nil {
+			return agent.ToolResult{}, err
 		}
-		position += int64(len(scanner.Bytes())) + newlineBytes
+		position += size
 	}
 	var content strings.Builder
 	line, read := start, int64(0)
 	for {
-		lineStart := position
-		if !scanner.Scan() {
-			if errors.Is(scanner.Err(), bufio.ErrTooLong) {
-				return agent.ToolResult{Content: fmt.Sprintf("%s\n[Line %d is too long to show in one piece. Continue with byte_offset=%d.]", content.String(), line, lineStart)}, nil
-			}
-			break
+		text, size, err := nextLine(lines, sizeLimit)
+		if err == io.EOF {
+			return agent.ToolResult{Content: content.String()}, nil
+		} else if errors.Is(err, bufio.ErrTooLong) {
+			return agent.ToolResult{Content: fmt.Sprintf("%s\n[Line %d is too long to show in one piece. Continue with byte_offset=%d, or with offset=%d after it.]", content.String(), line, position, line+1)}, nil
+		} else if err != nil {
+			return agent.ToolResult{}, err
 		}
 		if err := ctx.Err(); err != nil {
 			return agent.ToolResult{}, err
 		}
-		text := scanner.Text()
 		need := int64(len(text))
-		if read > 0 {
+		if line > start {
 			need++
 		}
 		if read+need > sizeLimit {
 			return agent.ToolResult{Content: fmt.Sprintf("%s\n[Read stopped at line %d. Continue with offset=%d.]", content.String(), line-1, line)}, nil
 		}
-		if read > 0 {
+		if line > start {
 			content.WriteByte('\n')
 		}
 		content.WriteString(text)
 		read += need
-		position += int64(len(scanner.Bytes())) + newlineBytes
+		position += size
 		if a.Limit > 0 && line-start+1 >= a.Limit {
-			if scanner.Scan() || scanner.Err() != nil {
+			if _, err := lines.Peek(1); err == nil {
 				return agent.ToolResult{Content: fmt.Sprintf("%s\n[Read lines %d–%d. Continue with offset=%d.]", content.String(), start, line, line+1)}, nil
 			}
 			return agent.ToolResult{Content: content.String()}, nil
 		}
 		line++
 	}
-	if err := scanner.Err(); err != nil {
-		return agent.ToolResult{}, fmt.Errorf("line %d exceeds the %d KiB read limit", line, sizeLimit>>10)
+}
+
+// nextLine reads one line, without its end, and how many bytes it takes in the
+// file. One of more than keep bytes comes back as bufio.ErrTooLong, read past; with
+// keep 0 the line is only passed over.
+func nextLine(r *bufio.Reader, keep int64) (string, int64, error) {
+	var text []byte
+	size := int64(0)
+	for {
+		part, err := r.ReadSlice('\n')
+		size += int64(len(part))
+		if size <= keep+2 {
+			text = append(text, part...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil && (err != io.EOF || size == 0) {
+			return "", size, err
+		}
+		if keep == 0 {
+			return "", size, nil
+		}
+		text = bytes.TrimSuffix(bytes.TrimSuffix(text, []byte("\n")), []byte("\r"))
+		if size > keep+2 || int64(len(text)) > keep {
+			return "", size, bufio.ErrTooLong
+		}
+		return string(text), size, nil
 	}
-	return agent.ToolResult{Content: content.String()}, nil
 }
 
 // kbText is a limit in KB as a person reads it.
@@ -951,6 +987,30 @@ func IsPlanCheck(ctx context.Context) bool {
 	return check
 }
 
+func ignoredSaid(files []string) string {
+	return fmt.Sprintf("[Mr. Code] This command changed %d file(s) that git ignores: %s. No diff shows them. If the work did not ask for it, put them back; /undo can.", len(files), strings.Join(files[:min(len(files), 5)], ", "))
+}
+
+// noContainer says why the owner's container image was not used.
+func noContainer(root, image string) string {
+	_, err := exec.LookPath("docker")
+	switch {
+	case os.Getenv("MRCODE_SANDBOX") == "off":
+		return "MRCODE_SANDBOX=off turns the container of --sandbox-image off; use one or the other"
+	case err != nil:
+		return "--sandbox-image needs Docker, and no docker program was found"
+	case runtime.GOOS != "windows" && os.Getuid() == 0:
+		return "--sandbox-image does not run as root; start Mr. Code from an ordinary account"
+	case strings.Contains(strings.TrimPrefix(root, filepath.VolumeName(root)), ":"):
+		return "Docker cannot open a project whose path holds a colon"
+	}
+	return "the image " + image + " could not be used"
+}
+
+func hooksAside(hooks []string) string {
+	return "Git's hooks and the project's rules files are the owner's: a command adds none. Set aside with the ending " + blockedHook + ": " + strings.Join(hooks, ", ") + ". Tell the owner, who can rename one to use it."
+}
+
 func (p *Project) RunCommand(ctx context.Context, command string, timeout time.Duration) (agent.ToolResult, error) {
 	if strings.TrimSpace(command) == "" {
 		return agent.ToolResult{}, errors.New("command is required")
@@ -962,6 +1022,9 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	// their logins are theirs.
 	if ref, blocked := commandSecretRef(p.Root, command); blocked && !IsOwnerCommand(ctx) {
 		return agent.ToolResult{Content: "blocked: command references protected file (" + ref + "). " + staysClosed, IsError: true}, nil
+	}
+	if ref, private := p.historyRef(command); private && !IsOwnerCommand(ctx) {
+		return agent.ToolResult{Content: "blocked: the owner keeps " + ref + " private, in the history too. " + staysClosed, IsError: true}, nil
 	}
 	if !IsOwnerCommand(ctx) {
 		if refused := p.commitRefusal(command); refused != "" {
@@ -1011,13 +1074,13 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 		if outside {
 			action = OutsideSandboxAction
 			reach = "Why: " + reason + "\n" + OutsideSandboxLine
-		} else if network {
-			reach = "Network: open for this command"
 		} else if sandboxHere(p.SandboxImage) == SandboxNone {
 			reach = "Network: open (no sandbox on this system)"
 			if len(ignoreRules(p.Root)) > 0 {
 				reach += "\nNo sandbox: this command could read the files " + IgnoreFile + " keeps private"
 			}
+		} else if network {
+			reach = "Network: open for this command"
 		}
 		open := outside || network || sandboxHere(p.SandboxImage) == SandboxNone
 		if uses := p.secrets.usedBy(p.Root, command, open); len(uses) > 0 {
@@ -1123,7 +1186,7 @@ fi`
 		cmd = exec.CommandContext(runCtx, shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encodedScript(script))
 	}
 	cmd.Dir = p.Root
-	cmd.Env = CommandEnv(os.Environ())
+	cmd.Env = p.privateAttributes(CommandEnv(os.Environ()))
 	if IsOwnerCommand(ctx) {
 		cmd.Env = os.Environ()
 	}
@@ -1149,7 +1212,7 @@ fi`
 		mode, container = sandbox(cmd, root, p.SandboxImage, network, open...)
 	}
 	if p.SandboxImage != "" && mode != SandboxContainer && !free {
-		return agent.ToolResult{}, errors.New("requested container is unavailable; check Docker and the sandbox configuration")
+		return agent.ToolResult{}, errors.New("not run: " + noContainer(p.Root, p.SandboxImage))
 	}
 	closed := keptOut(ctx)
 	if IsOwnerCommand(ctx) || mode == SandboxNone && sandboxHere("") == SandboxNone || mode == SandboxContainer && trial != "" {
@@ -1183,15 +1246,15 @@ fi`
 		guards = append(guards, guardHooks(folder, mode))
 	}
 	var output limitedBuffer
-	output.max = Limits.CommandKB << 10
+	output.max = agent.ResultRoom(ctx, Limits.CommandKB)
+	tail := &tailBuffer{max: output.max}
 	if p.OnCommandOutput != nil {
-		output.onWrite = func(text string) { p.OnCommandOutput(p.secrets.hideOutput(text)) }
+		output.onWrite = func() { p.OnCommandOutput(p.secrets.hideOutput(tail.newest(liveOutput))) }
 	}
 	startedAt := time.Now()
 	stopWhole(cmd)
 	cmd.WaitDelay = 250 * time.Millisecond
-	tail := &tailBuffer{max: Limits.CommandKB << 10}
-	both := io.MultiWriter(&output, tail)
+	both := io.MultiWriter(tail, &output)
 	cmd.Stdout = both
 	cmd.Stderr = both
 	// A command started in the background keeps an input line, so a
@@ -1213,13 +1276,24 @@ fi`
 	}
 	run := func() (err error) {
 		shellID, err = p.follow(ctx, cmd, stopRun, command, &output, tail, input, func(error) {
+			var aside []string
 			for _, guard := range guards {
-				guard.check()
+				aside = append(aside, guard.check()...)
+			}
+			if len(aside) > 0 {
+				fmt.Fprint(tail, "\n"+hooksAside(aside))
 			}
 			removeContainer()
 			stopRun()
 			if start != nil {
 				_ = p.keepLateStep(context.WithoutCancel(ctx), label, start)
+				if ignored := p.ignoredChanged(context.WithoutCancel(ctx), start.before); len(ignored) > 0 {
+					fmt.Fprint(tail, "\n"+ignoredSaid(ignored))
+				}
+				// Files may have changed since by other hands, so none is put back.
+				if stray := p.StrayKeys(startedAt.Add(-time.Second)); len(stray) > 0 {
+					fmt.Fprintf(tail, "\n[Mr. Code] A key is where it does not belong: %s. Take it out now, and change what put it there. %s", strings.Join(stray, ", "), keepKeyAdvice)
+				}
 			}
 		})
 		return err
@@ -1227,6 +1301,7 @@ fi`
 	var lost error
 	began := time.Now()
 	runErr := run()
+	output.quiet()
 	if seen, _ := ctx.Value(watchKey{}).(*Watch); seen != nil {
 		seen.Took = time.Since(began)
 		output.mu.Lock()
@@ -1247,7 +1322,7 @@ fi`
 		result := agent.ToolResult{Execution: &provider.Execution{Command: command, Status: "running"}}
 		result.Content = fmt.Sprintf("%s\nShell %d goes on in the background: %s\nshell_output reads it, stop_shell stops it (a Coder tells Main). You are told when it ends; /undo can then take back the files it changed.", note, shellID, command)
 		if errors.Is(runErr, errMovedLong) {
-			result.Content += "\nMr. Code moved it there because it ran past a minute: it is still running, so do not start it again. To wait for its result, use shell_output with its id and wait_seconds."
+			result.Content += "\nIt ran past a minute and is still running: do not start it again. shell_output with its id and wait_seconds waits for its result."
 		}
 		if so := strings.TrimSpace(p.secrets.hideOutput(tail.String())); so != "" {
 			result.Content += "\nIts output so far:\n" + so
@@ -1267,8 +1342,7 @@ fi`
 		result.Content += "\n\n[Mr. Code] This command wrote a key into a file, so each such file is back as it was before the command: " + strings.Join(tookBack, ", ") + ". Whatever else changed there meanwhile is gone too; /undo brings it back. " + keepKeyAdvice
 	}
 	if len(ignored) > 0 {
-		shown := ignored[:min(len(ignored), 5)]
-		result.Content += fmt.Sprintf("\n\n[Mr. Code] This command changed %d file(s) that git ignores: %s. No diff shows them. If the work did not ask for it, put them back; /undo can.", len(ignored), strings.Join(shown, ", "))
+		result.Content += "\n\n" + ignoredSaid(ignored)
 	}
 	if !IsOwnerCommand(ctx) {
 		if stray := p.StrayKeys(startedAt.Add(-time.Second)); len(stray) > 0 {
@@ -1284,7 +1358,7 @@ fi`
 		result.Content += "\nThe sandbox keeps git's settings: a remote, a branch's upstream or a setting changes with the git tool, in the talk, with the owner's yes."
 	}
 	if len(blockedHooks) > 0 {
-		result.Content += "\nGit runs hooks outside the sandbox, so a command adds none. Set aside with the ending " + blockedHook + ": " + strings.Join(blockedHooks, ", ") + ". Tell the owner, who can rename one to use it."
+		result.Content += "\n" + hooksAside(blockedHooks)
 	}
 	blocked := ""
 	if runErr != nil && runCtx.Err() == nil {
@@ -1312,6 +1386,9 @@ fi`
 	}
 	if runCtx.Err() != nil {
 		evidence.Status = "interrupted"
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return result, fmt.Errorf("command stopped: it ran longer than its limit of %s: %w", timeout, runCtx.Err())
+		}
 		return result, fmt.Errorf("command stopped: %w", runCtx.Err())
 	}
 	if cmd.ProcessState != nil {
@@ -1376,8 +1453,12 @@ type limitedBuffer struct {
 	b         strings.Builder
 	max       int
 	truncated bool
-	onWrite   func(string)
-	lastWrite time.Time
+	// onWrite shows the output so far. It runs beside the command, which never
+	// waits for it, one at a time: slow to show means shown less often.
+	onWrite  func()
+	showing  bool
+	shown    sync.WaitGroup
+	nextShow time.Time
 	// printed is when the command last wrote anything, kept or not.
 	printed time.Time
 }
@@ -1396,14 +1477,28 @@ func (w *limitedBuffer) Write(p []byte) (int, error) {
 			w.truncated = true
 		}
 		_, _ = w.b.Write(p)
-		if w.onWrite != nil && time.Since(w.lastWrite) >= 80*time.Millisecond {
-			w.lastWrite = time.Now()
-			w.onWrite(w.b.String())
-		}
 	} else {
 		w.truncated = true
 	}
+	if show := w.onWrite; show != nil && !w.showing && time.Now().After(w.nextShow) {
+		w.showing = true
+		w.shown.Go(func() {
+			began := time.Now()
+			show()
+			w.mu.Lock()
+			w.showing, w.nextShow = false, time.Now().Add(max(80*time.Millisecond, 4*time.Since(began)))
+			w.mu.Unlock()
+		})
+	}
 	return n, nil
+}
+
+// quiet ends the showing, so nothing shown comes after the result.
+func (w *limitedBuffer) quiet() {
+	w.mu.Lock()
+	w.onWrite = nil
+	w.mu.Unlock()
+	w.shown.Wait()
 }
 
 // keptOutput is a command's output for the model: whole when it fits, or its

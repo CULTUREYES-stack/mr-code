@@ -44,8 +44,10 @@ func TestASeparateCopyComesBack(t *testing.T) {
 	run("init", "-q")
 	write(root, "a.txt", "one\n")
 	write(root, "MRCODE.md", "Be brief.\n\n"+tools.RecordStart+"\nplan A\n"+tools.RecordEnd+"\n")
+	write(root, ".gitignore", "*.log\n")
 	run("add", ".")
 	run("commit", "-qm", "start")
+	links := os.Symlink("a.txt", filepath.Join(root, "link")) == nil
 	write(root, "a.txt", "two\n")     // not committed
 	write(root, "new.txt", "fresh\n") // not added
 	box, err := sessionDir(root)
@@ -124,6 +126,25 @@ func TestASeparateCopyComesBack(t *testing.T) {
 	write(dir, "a.txt", "three\n")
 	write(dir, "b.txt", "added\n")
 	_ = os.Remove(filepath.Join(dir, "new.txt"))
+	if to, _ := os.Readlink(filepath.Join(dir, "link")); links && to != "a.txt" {
+		t.Fatalf("the copy has no link: %q", to)
+	}
+	m.handleWorktree("/worktree back")
+	if m.menu == nil {
+		t.Fatalf("no card: %s", m.blocks[len(m.blocks)-1].body)
+	}
+	if links {
+		_ = os.Remove(filepath.Join(dir, "link"))
+		_ = os.Symlink("b.txt", filepath.Join(dir, "link"))
+	} else {
+		write(dir, "b.txt", "added, later\n")
+	}
+	m.menu.items[0].pick(&m)
+	if said := m.blocks[len(m.blocks)-1].body; !strings.Contains(said, "changed since this list opened") || read(root, "a.txt") != "two\n" {
+		t.Fatalf("an old list was brought back: %s", said)
+	}
+	write(dir, "b.txt", "added\n")
+	m.menu = nil
 	m.handleWorktree("/worktree back")
 	if m.menu == nil {
 		t.Fatalf("no card: %s", m.blocks[len(m.blocks)-1].body)
@@ -134,6 +155,9 @@ func TestASeparateCopyComesBack(t *testing.T) {
 	}
 	if read(root, "a.txt") != "three\n" || read(root, "b.txt") != "added\n" || read(root, "new.txt") != "" {
 		t.Fatalf("not brought back: %s", m.blocks[len(m.blocks)-1].body)
+	}
+	if to, _ := os.Readlink(filepath.Join(root, "link")); links && to != "b.txt" {
+		t.Fatalf("a link did not come back as one: %q", to)
 	}
 	home2, _ := tools.NewProject(root, nil)
 	home2.StateDir = box
@@ -149,7 +173,11 @@ func TestASeparateCopyComesBack(t *testing.T) {
 		t.Fatalf("a file changed in both came back: %s", m.blocks[len(m.blocks)-1].body)
 	}
 
+	write(dir, "debug.log", "kept nowhere else")
 	m.handleWorktree("/worktree drop")
+	if detail := m.menu.items[0].detail; !strings.Contains(detail, "debug.log") {
+		t.Fatalf("what git ignores is not named: %q", detail)
+	}
 	m.menu.items[0].pick(&m)
 	if _, err := os.Stat(dir); !os.IsNotExist(err) || m.nextProject != root {
 		t.Fatalf("not removed: %v %q", err, m.nextProject)

@@ -33,12 +33,14 @@ type Rule struct {
 
 // Blueprint is a plan's parts besides its tasks.
 type Blueprint struct {
-	Study        []string
-	Requirements []Requirement
-	Design       []string
-	Rules        []Rule
-	RulesNote    []string
-	NotInPlan    []string
+	Study []string
+	// Findings and Located open the plan of a fix, in place of requirements.
+	Findings, Located []string
+	Requirements      []Requirement
+	Design            []string
+	Rules             []Rule
+	RulesNote         []string
+	NotInPlan         []string
 	// What people are handed, the command that only builds it, and the files
 	// whose content and names never go with it.
 	Ships      []string
@@ -68,6 +70,15 @@ var (
 
 var partPrefix = regexp.MustCompile(`^(part\s+\d+\s*[—–:.-]\s*|\d+[.)]\s*)`)
 
+// partName reports a heading that is only the name of a part.
+func partName(line string) bool {
+	switch strings.ToLower(strings.Trim(line, "#*: ")) {
+	case "study", "requirements", "design", "tasks", "not in this plan":
+		return true
+	}
+	return false
+}
+
 // sectionOf names the part a heading opens, or "".
 func sectionOf(line string) string {
 	marked := strings.HasPrefix(line, "#") || strings.HasSuffix(line, ":") || strings.HasPrefix(strings.ToLower(line), "part ")
@@ -80,6 +91,10 @@ func sectionOf(line string) string {
 			return ""
 		}
 	}
+	if !strings.HasPrefix(line, "#") && !strings.HasPrefix(strings.ToLower(line), "part ") && len(strings.Fields(h)) > 2 &&
+		(strings.HasPrefix(h, "requirement") || strings.HasPrefix(h, "design") || strings.HasPrefix(h, "task")) {
+		return "" // A sentence that ends in a colon, such as "Tasks that exist today:".
+	}
 	switch {
 	case strings.HasPrefix(h, "project rules"):
 		return "rules"
@@ -87,6 +102,8 @@ func sectionOf(line string) string {
 		return "not"
 	case h == "study":
 		return "study"
+	case strings.HasPrefix(line, "#") && (h == "findings" || h == "located"):
+		return h
 	case strings.HasPrefix(h, "requirement"):
 		return "requirements"
 	case strings.HasPrefix(h, "design"):
@@ -101,10 +118,20 @@ func sectionOf(line string) string {
 func ReadBlueprint(text string) Blueprint {
 	var b Blueprint
 	section := ""
+	// ships is the line in the Design on what is handed over, with the lines
+	// that go on from it; deep is how far in it begins.
+	ships, deep := "", 0
+	closeShips := func() {
+		b.readShips(ships)
+		ships = ""
+	}
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "# ") {
+		if line == "" || strings.HasPrefix(line, "# ") && !partName(line) {
 			continue
+		}
+		if section != "design" || strings.HasPrefix(line, "#") {
+			closeShips()
 		}
 		if s := sectionOf(line); s != "" {
 			section = s
@@ -118,6 +145,10 @@ func ReadBlueprint(text string) Blueprint {
 		switch section {
 		case "study":
 			b.Study = append(b.Study, item)
+		case "findings":
+			b.Findings = append(b.Findings, item)
+		case "located":
+			b.Located = append(b.Located, item)
 		case "requirements":
 			if m := requirementLine.FindStringSubmatch(line); m != nil && !criterionLine.MatchString(line) {
 				b.Requirements = append(b.Requirements, Requirement{ID: m[1], Text: strings.Trim(m[2], "* ")})
@@ -137,7 +168,19 @@ func ReadBlueprint(text string) Blueprint {
 				r.Text = strings.TrimSpace(r.Text + " " + line)
 			}
 		case "design":
-			b.readShips(item)
+			in := len(raw) - len(strings.TrimLeft(raw, " \t"))
+			bullet := item != line && !strings.HasPrefix(line, "**")
+			switch {
+			case shipsLine.MatchString(item) || dataNames.MatchString(item):
+				closeShips()
+				ships, deep = item, in
+			case ships != "" && bullet && in > deep:
+				ships += ", " + item
+			case ships != "" && !bullet && !namedLine.MatchString(line):
+				ships += " " + item
+			default:
+				closeShips()
+			}
 			if strings.HasPrefix(line, "-") || strings.HasPrefix(line, "*") || strings.HasPrefix(line, "•") || len(b.Design) == 0 {
 				b.Design = append(b.Design, item)
 			} else {
@@ -163,6 +206,7 @@ func ReadBlueprint(text string) Blueprint {
 			}
 		}
 	}
+	closeShips()
 	return b
 }
 
@@ -244,6 +288,8 @@ func Unproven(b Blueprint, s Spec) []string {
 
 var (
 	shipsLine = regexp.MustCompile(`(?i)^\**(never ships|ships)\s*:?\**\s*:?\s*(.*)$`)
+	// namedLine begins a line of its own, such as "Storage: one file".
+	namedLine = regexp.MustCompile(`^\**\p{L}[\p{L} ]{0,40}\**:`)
 	dataNames = regexp.MustCompile(`(?i)^\**approved data\s*:?\**\s*:?\s*(.*)$`)
 	madeBy    = regexp.MustCompile("(?i)[,;]?\\s*\\(?(?:is |are )?(?:made|built|created|produced|generated|packed|written)\\b[^`]*\\b(?:by|with|using)\\b[^`]*`([^`]+)`.*$")
 	usedBy    = regexp.MustCompile("(?i)[,;]?\\s*(?:and\\s+)?\\bused\\s+(?:by|with)\\b[^`]*`([^`]+)`")
@@ -306,6 +352,9 @@ func (b *Blueprint) readShips(item string) {
 		b.ShipsUnread = cmd[1]
 	}
 	paths := namedPaths(value, never)
+	if never && strings.Trim(value, "*: ") == "" {
+		return // Named and left empty says nothing.
+	}
 	if never {
 		b.NeverShips, b.SaysShips = append(b.NeverShips, paths...), true
 	} else {
@@ -313,15 +362,27 @@ func (b *Blueprint) readShips(item string) {
 	}
 }
 
+// IsFix reports the plan of a fix: what was found, where it is, and its tasks.
+func (b Blueprint) IsFix() bool {
+	return len(b.Requirements) == 0 && len(b.Findings)+len(b.Located) > 0
+}
+
 // Complete says what a drafted blueprint lacks, or nil: every part written,
 // every requirement with criteria and served by a task, every task serving one.
 func Complete(text string) error {
 	b, s := ReadBlueprint(text), Parse(text)
 	var gaps []string
-	if len(b.Requirements) == 0 {
+	fix := b.IsFix()
+	if fix && len(b.Findings) == 0 {
+		gaps = append(gaps, "a Findings part (what is wrong, and what showed it)")
+	}
+	if fix && len(b.Located) == 0 {
+		gaps = append(gaps, "a Located part (each place the fault is in: the file and the lines)")
+	}
+	if len(b.Requirements) == 0 && !fix {
 		gaps = append(gaps, "a Requirements part (each line '- **R1** what must be true', with numbered conditions under it, each '- **C1** WHEN … THEN … because: … proof: 1')")
 	}
-	if len(b.Design) == 0 {
+	if len(b.Design) == 0 && !fix {
 		gaps = append(gaps, "a Design part (every decision taken and why, and what stays unchanged)")
 	}
 	if len(s.Tasks) == 0 {
@@ -341,7 +402,7 @@ func Complete(text string) error {
 	served := map[string]bool{}
 	for _, t := range s.Tasks {
 		ids := t.Serves
-		if len(ids) == 0 {
+		if len(ids) == 0 && !fix {
 			gaps = append(gaps, fmt.Sprintf("a 'serves:' line on task %s naming the requirements it is for", t.ID))
 		}
 		for _, id := range ids {

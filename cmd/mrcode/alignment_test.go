@@ -91,6 +91,8 @@ func TestEveryToolIsWiredThroughEveryLayer(t *testing.T) {
 		}
 		if title := stepTitle(name, nil); title == "• "+strings.ReplaceAll(name, "_", " ") {
 			t.Errorf("%s has no plain name on screen (step.go stepNames or stepIcons)", name)
+		} else if len(strings.Fields(title)) < 2 {
+			t.Errorf("%s shows only %q: a sign is not a name", name, title)
 		}
 	}
 	real := map[string]bool{}
@@ -111,7 +113,7 @@ func TestEveryToolIsWiredThroughEveryLayer(t *testing.T) {
 	}
 }
 
-// handledCommands reads the names runCommand answers, from its switch.
+// handledCommands reads the names runCommandNow answers, from its switch.
 func handledCommands(t *testing.T) []string {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), "commands.go", nil, 0)
@@ -121,7 +123,7 @@ func handledCommands(t *testing.T) []string {
 	var names []string
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "runCommand" {
+		if !ok || fn.Name.Name != "runCommandNow" {
 			continue
 		}
 		for _, stmt := range fn.Body.List {
@@ -138,6 +140,9 @@ func handledCommands(t *testing.T) []string {
 				}
 			}
 		}
+	}
+	if len(names) < 40 {
+		t.Fatalf("only %d commands found in the switch", len(names))
 	}
 	return names
 }
@@ -235,10 +240,13 @@ func TestCommandsThatTookArgumentsOpenLists(t *testing.T) {
 	}
 }
 
-// Every choice in every list a command opens can be picked without a crash.
+// Every choice in every list a command opens can be picked without a crash,
+// but for those that end the program or need a provider.
 func TestEveryListChoiceCanBePicked(t *testing.T) {
 	ownSettings(t)
+	defer func(mode string) { alertMode = mode }(alertMode)
 	skip := map[string]bool{"quit": true, "exit": true, "update": true, "connect": true, "providers": true, "model": true, "models": true}
+	picked := map[string]int{}
 	for _, c := range slashCommands {
 		if skip[c.Name] {
 			continue
@@ -266,9 +274,13 @@ func TestEveryListChoiceCanBePicked(t *testing.T) {
 				m.closeMenu()
 				if item.pick != nil {
 					item.pick(&m)
+					picked[c.Name]++
 				}
 			}()
 		}
+	}
+	if len(picked) < 10 {
+		t.Errorf("few menus open here, so little was tried: %v", picked)
 	}
 }
 

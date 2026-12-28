@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +46,16 @@ func loadSchedules() []schedule {
 		_ = json.Unmarshal(data, &list)
 	}
 	return list
+}
+
+// changeSchedules changes the list as it is on disk now, one window at a time.
+func changeSchedules(with func([]schedule) []schedule) error {
+	release, err := holdFile(schedulesPath())
+	if err != nil {
+		return err
+	}
+	defer release()
+	return saveSchedules(with(loadSchedules()))
 }
 
 func saveSchedules(list []schedule) error {
@@ -120,7 +131,8 @@ func stableBinary() string {
 }
 
 // schedulerEntry is the system's entry for a schedule: a file to write, if
-// any, and the commands that register and remove it. PATH goes with it so
+// any, and the commands that register and remove it. On macOS and
+// Linux PATH goes with it, so
 // the run finds the same programs; no key is ever written there.
 type schedulerEntry struct {
 	files                map[string]string
@@ -211,6 +223,28 @@ func entryFor(goos, home string, s schedule, w when, binary, path, logFile strin
 	return schedulerEntry{}, fmt.Errorf("Mr. Code cannot schedule on %s", goos)
 }
 
+// endSchedule takes a schedule off the system and says what stayed.
+func endSchedule(s schedule) (left string) {
+	w, _, _ := parseWhen(s.When + " x")
+	home, _ := os.UserHomeDir()
+	entry, err := entryFor(runtime.GOOS, home, s, w, stableBinary(), "", scheduleLog(s.ID))
+	if err != nil {
+		return ""
+	}
+	for _, command := range entry.unregister {
+		if err := runScheduler(command); err != nil {
+			logEvent("schedule", "the system did not take it off", err)
+			left = "\nThe system answered: " + err.Error() + ". Check that it no longer runs."
+		}
+	}
+	for file := range entry.files {
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			left = "\nThis file is still there: " + file
+		}
+	}
+	return left
+}
+
 // runScheduler runs one of the system scheduler's commands; tests replace it.
 var runScheduler = func(args []string) error {
 	out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
@@ -241,7 +275,7 @@ func (m *model) handleSchedule(text string) {
 		if len(lines) == 0 {
 			lines = append(lines, "No schedule in this project.")
 		}
-		show("Schedules", strings.Join(lines, "\n")+"\n\n/schedule add weekdays 09:00 <task> runs a task at set times, also while Mr. Code is closed; /schedule add daily 02:00 continue works on the approved plan. /schedule remove <id> ends one. Each run is a chat of its own in this project, at your permission level here: a step that would ask you is held and named in its log.")
+		show("Schedules", strings.Join(lines, "\n")+"\n\n/schedule add weekdays 09:00 <task> runs a task at set times, also while Mr. Code is closed; /schedule add daily 02:00 continue works on the approved plan. /schedule remove <id> ends one. Each run is a chat of its own in this project, at your permission level here: a run stops at a step that would ask you, and its log names it.")
 	case "add":
 		if m.launch {
 			show("Schedules", "Open a project first: a schedule runs in its project.")
@@ -278,7 +312,13 @@ func (m *model) handleSchedule(text string) {
 			show("Schedules", "Not scheduled: "+err.Error())
 			return
 		}
-		if err := saveSchedules(append(list, s)); err != nil {
+		if err := changeSchedules(func(list []schedule) []schedule { return append(list, s) }); err != nil {
+			for _, command := range entry.unregister {
+				_ = runScheduler(command)
+			}
+			for file := range entry.files {
+				_ = os.Remove(file)
+			}
 			show("Schedules", "Not saved: "+err.Error())
 			return
 		}
@@ -289,25 +329,18 @@ func (m *model) handleSchedule(text string) {
 		show("Schedules", said)
 	case "remove":
 		id := strings.TrimSpace(rest)
-		for i, s := range list {
+		for _, s := range list {
 			if s.ID != id {
 				continue
 			}
-			w, _, _ := parseWhen(s.When + " x")
-			home, _ := os.UserHomeDir()
-			if entry, err := entryFor(runtime.GOOS, home, s, w, stableBinary(), "", scheduleLog(s.ID)); err == nil {
-				for _, command := range entry.unregister {
-					_ = runScheduler(command)
-				}
-				for file := range entry.files {
-					_ = os.Remove(file)
-				}
-			}
-			if err := saveSchedules(append(list[:i:i], list[i+1:]...)); err != nil {
+			left := endSchedule(s)
+			if err := changeSchedules(func(list []schedule) []schedule {
+				return slices.DeleteFunc(list, func(have schedule) bool { return have.ID == id })
+			}); err != nil {
 				show("Schedules", "Not removed: "+err.Error())
 				return
 			}
-			show("Schedules", "Removed "+id+": "+s.Task)
+			show("Schedules", "Removed "+id+": "+s.Task+left)
 			return
 		}
 		// The system may still start one whose line here is gone.
@@ -352,7 +385,7 @@ func lastRun(id string) string {
 	if len(lines) > 1 {
 		last = strings.TrimSpace(lines[len(lines)-1])
 		if len(last) > 160 {
-			last = last[:160] + "…"
+			last = strings.ToValidUTF8(last[:160], "") + "…"
 		}
 	}
 	return "last run " + when + ": " + last

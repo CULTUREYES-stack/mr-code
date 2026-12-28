@@ -1,10 +1,10 @@
 .PHONY: test build fmt
 
 test:
-	go test ./...
+	go test -tags gotreesitter_no_copyleft ./...
 
 build:
-	go build ./cmd/mrcode
+	go build -tags gotreesitter_no_copyleft ./cmd/mrcode
 
 fmt:
-	gofmt -w ./cmd ./internal
+	gofmt -w .

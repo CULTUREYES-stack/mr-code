@@ -127,14 +127,14 @@ var languages = map[string]language{
 		}},
 	".java": {name: "MrcodePlanted",
 		file: func(neighbour, mark string) string {
-			return strings.TrimSpace(javaPackage.FindString(neighbour)) + "\npublic class MrcodePlanted { public static final String MRCODE_PLANTED = \"" + mark + "\"; }\n"
+			return strings.TrimSpace(javaPackage.FindString(neighbour)) + "\npublic class MrcodePlanted { public static final String MRCODE_PLANTED = \"" + mark + "\"; public static String mrcodeHeld() { return MRCODE_PLANTED; } }\n"
 		},
 		define: func(text, mark string) string {
 			at := javaClass.FindStringIndex(text)
 			if at == nil {
 				return text
 			}
-			return text[:at[1]] + "\n    public static final String MRCODE_PLANTED = \"" + mark + "\";" + text[at[1]:]
+			return text[:at[1]] + "\n    public static final String MRCODE_PLANTED = \"" + mark + "\";\n    public static String mrcodeHeld() { return MRCODE_PLANTED; }" + text[at[1]:]
 		},
 		use: func(p planting, from, to string) string {
 			class := javaClass.FindStringSubmatch(p.read(from))
@@ -145,7 +145,7 @@ var languages = map[string]language{
 			if pack := javaPackage.FindStringSubmatch(p.read(from)); pack != nil {
 				name = pack[1] + "." + name
 			}
-			return addLine(p.read(to), "class MrcodePlantedUse"+strings.TrimSuffix(path.Base(to), ".java")+" { String held() { return "+name+".MRCODE_PLANTED; } }")
+			return addLine(p.read(to), "class MrcodePlantedUse"+strings.TrimSuffix(path.Base(to), ".java")+" { String held() { "+name+".mrcodeHeld(); return "+name+".MRCODE_PLANTED; } }")
 		}},
 	".swift": {name: "MrcodePlanted", file: alone(`public func mrcodePlanted() -> String { return "MARK" }`)},
 	".rb":    {name: "mrcode_planted", file: alone(`MRCODE_PLANTED = "MARK"`)},
@@ -198,6 +198,9 @@ func (m *model) plantedLeaks(ctx context.Context, b spec.Blueprint, private, bui
 		return out
 	}
 	var held, refused, untried []string
+	// Each needs builds of its own, so a few stand for the rest; what they do
+	// not stand for is named.
+	const kindsMost, usedMost = 2, 3
 	added, used, tried := map[string]bool{}, 0, map[string]bool{}
 	for _, secret := range private {
 		if !slices.Contains(files, secret) || notSource.MatchString(secret) || testFile(secret) {
@@ -206,7 +209,10 @@ func (m *model) plantedLeaks(ctx context.Context, b spec.Blueprint, private, bui
 		l, users := languageOf(secret), public(secret)
 		beside := func(rel string) string { return path.Join(path.Dir(rel), l.name+path.Ext(rel)) }
 		// A private file added tomorrow, where a folder or a pattern is private.
-		if fresh, kind := beside(secret), path.Dir(secret)+path.Ext(secret); tools.NamedBy(b.NeverShips, fresh) && !added[kind] && len(added) < 2 {
+		if fresh, kind := beside(secret), path.Dir(secret)+path.Ext(secret); tools.NamedBy(b.NeverShips, fresh) && !added[kind] && len(added) >= kindsMost {
+			added[kind] = true
+			untried = append(untried, "a new private file, "+fresh)
+		} else if tools.NamedBy(b.NeverShips, fresh) && !added[kind] {
 			added[kind] = true
 			plant := func(like string) func(planting, string) (bool, error) {
 				return func(p planting, mark string) (bool, error) {
@@ -232,7 +238,11 @@ func (m *model) plantedLeaks(ctx context.Context, b spec.Blueprint, private, bui
 			}
 		}
 		// Public code that uses it.
-		if used >= 3 || tried[secret] || l.use == nil || len(users) == 0 {
+		if tried[secret] || l.use == nil || len(users) == 0 {
+			continue
+		}
+		if used >= usedMost {
+			untried = append(untried, "public code that uses "+secret)
 			continue
 		}
 		if scriptFile.MatchString(secret) && strings.Contains(secret, "/") {
@@ -288,13 +298,17 @@ func (m *model) plantedLeaks(ctx context.Context, b spec.Blueprint, private, bui
 		}
 	}
 	if len(held) > 0 {
-		m.say("Planted in a copy, and the release kept it out: " + strings.Join(held, "; ") + ".")
+		m.step("Planted in a copy, and the release kept it out: " + strings.Join(held, "; ") + ".")
 	}
 	if len(refused) > 0 {
-		m.say("Planted in a copy, and the release stopped rather than ship it: " + strings.Join(refused, "; ") + ".")
+		m.step("Planted in a copy, and the release stopped rather than ship it: " + strings.Join(refused, "; ") + ".")
 	}
 	if len(untried) > 0 {
-		m.say("Could not be tried here, because the same thing done with a public file does not show in what ships: " + strings.Join(untried, "; ") + ".")
+		more := ""
+		if len(untried) > 4 {
+			more = fmt.Sprintf("; and %d more", len(untried)-4)
+		}
+		m.say("Not known here whether it could ship: " + strings.Join(untried[:min(4, len(untried))], "; ") + more + ".")
 	}
 	return nil, nil
 }
@@ -359,7 +373,8 @@ func (m *model) plant(ctx context.Context, b spec.Blueprint, used string, mistak
 			why, _, err := m.received(ctx, b, dir, done)
 			return nil, why != "" || b.UsedBy == "", err
 		}
-		return m.project.Leaks(ctx, dir, b.Ships, nil, []string{mark}, nil), !ran, nil
+		leaks, _, err = m.project.Leaks(ctx, dir, b.Ships, nil, []string{mark}, nil)
+		return leaks, !ran, err
 	}
 	leaks, stopped, err := try(mistake, "")
 	if err != nil || len(leaks) > 0 {

@@ -77,7 +77,7 @@ func laneStory(t *testing.T, plan, coder string, main func(step int, said string
 func laneStoryAt(t *testing.T, most, at int, plan, coder string, main func(step int, said string) (provider.Stream, error), build func(step int) (provider.Stream, error)) (asked []string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("sleep is not a Windows command")
+		t.Skip("the stories are written for sh")
 	}
 	before := parallelTasks
 	parallelTasks = most
@@ -222,8 +222,8 @@ func TestLaneWordsWithNoCoderSet(t *testing.T) {
 	}, nil)
 }
 
-// Main answers the owner, then waits for the Coder: when the task passes, the
-// count on screen says so before the turn is over.
+// Main answers the owner, holds the Coder and lets it go on, then waits for it:
+// when the task passes, the proof counts it before the turn is over.
 func TestLaneWaitShowsTheBuiltTask(t *testing.T) {
 	m, _ := workerModel(t, laneBlueprint)
 	m.project.ApproveCommand = approveAll
@@ -236,7 +236,7 @@ func TestLaneWaitShowsTheBuiltTask(t *testing.T) {
 	m.turnStarted = time.Now()
 	m.streamQueue, m.steer = make(chan tea.Msg, 256), make(chan string, 16)
 	waiting := make(chan struct{})
-	mainSteps, coderSteps := 0, 0
+	mainSteps, coderSteps, lane, held := 0, 0, "", 0
 	work := agent.Agent{Model: "main", Tools: projectTools, Steer: m.steer, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
 		if request.Model == "coder" {
 			coderSteps++
@@ -252,13 +252,21 @@ func TestLaneWaitShowsTheBuiltTask(t *testing.T) {
 		case 1:
 			return toolStep("delegate_task", `{"task_id":"1","instructions":"Write corrected to a.txt."}`)
 		case 2:
+			lane = `{"lane":"` + laneIDOf(requestText(request)) + `"}`
+			return toolStep("pause_lane", lane)
+		case 3:
 			close(waiting)
-			return toolStep("wait_lane", `{"lane":"`+laneIDOf(requestText(request))+`"}`)
+			return toolStep("resume_lane", lane)
+		case 4:
+			return toolStep("wait_lane", lane)
 		}
 		return sayStep("Built.")
 	})}
 	shown := 0
-	work.OnToolResult = func(call provider.ToolCall, _ agent.ToolResult, _ error) {
+	work.OnToolResult = func(call provider.ToolCall, result agent.ToolResult, _ error) {
+		if (call.Name == "pause_lane" || call.Name == "resume_lane") && !result.IsError {
+			held++
+		}
 		// The screen reads the proof at each step that can change it.
 		if projectChange(call) {
 			if board, err := m.evaluateSpec(context.Background(), m.readSpec()); err == nil {
@@ -278,7 +286,10 @@ func TestLaneWaitShowsTheBuiltTask(t *testing.T) {
 	if _, err := m.runOrchestra(context.Background(), &work, nil, "Go on with the plan.", nil); err != nil {
 		t.Fatal(err)
 	}
-	if mainSteps != 3 || shown != 1 {
+	if held != 2 {
+		t.Errorf("pausing and resuming worked %d times of 2", held)
+	}
+	if mainSteps != 5 || shown != 1 {
 		t.Fatalf("after %d of Main's steps the screen shows %d built, want 1", mainSteps, shown)
 	}
 }

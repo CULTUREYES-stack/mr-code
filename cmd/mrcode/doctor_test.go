@@ -26,6 +26,7 @@ import (
 // /doctor names each leftover with its size and /doctor clean removes those
 // and nothing else: a live project's chat stays.
 func TestDoctorFindsAndCleansOnlyLeftovers(t *testing.T) {
+	ownSettings(t)
 	home, _ := os.UserHomeDir()
 	config, _ := os.UserConfigDir()
 	boxes := filepath.Join(config, "mrcode", "projects")
@@ -171,6 +172,7 @@ func TestApprovedPlanNamesTheChat(t *testing.T) {
 // The model chosen in one project is where a new project starts; a project's
 // own choice is kept.
 func TestLastModelIsANewProjectsStart(t *testing.T) {
+	ownSettings(t)
 	a := testModel()
 	a.stateDir, a.baseURL, a.modelName = t.TempDir(), openRouterURL, "maker/model-a"
 	if err := a.saveProvider(); err != nil {
@@ -192,6 +194,7 @@ func TestLastModelIsANewProjectsStart(t *testing.T) {
 // In the home folder the model is told the projects the owner has worked on,
 // newest first, with each one's latest chat name; a folder that is gone is not.
 func TestHomeKnowsTheOwnersProjects(t *testing.T) {
+	ownSettings(t)
 	config, _ := os.UserConfigDir()
 	older, newer := t.TempDir(), t.TempDir()
 	for i, folder := range []string{older, newer, filepath.Join(t.TempDir(), "gone")} {
@@ -213,10 +216,11 @@ func TestHomeKnowsTheOwnersProjects(t *testing.T) {
 // Every limit is a setting: /settings changes one, it is kept for the next
 // start, "default" puts it back, and a wrong name or value is said plainly.
 func TestEveryLimitIsASetting(t *testing.T) {
+	ownSettings(t)
 	m := testModel()
 	defer func() {
 		_ = setSetting("tries_per_task", 0)
-		_ = setSetting("search_matches", 200)
+		_ = setSetting("search_matches", 0)
 		_ = os.Remove(settingsPath())
 	}()
 	m.handleSettings(strings.Fields("/settings tries_per_task 5"))
@@ -224,7 +228,7 @@ func TestEveryLimitIsASetting(t *testing.T) {
 	if maxTries != 5 || tools.Limits.SearchMatches != 1000 {
 		t.Fatalf("not applied: %d %d", maxTries, tools.Limits.SearchMatches)
 	}
-	maxTries, tools.Limits.SearchMatches = 2, 200
+	maxTries, tools.Limits.SearchMatches = 2, 0
 	if note := loadSettings(); note != "" || maxTries != 5 || tools.Limits.SearchMatches != 1000 {
 		t.Fatalf("not kept: %q %d", note, maxTries)
 	}
@@ -232,7 +236,7 @@ func TestEveryLimitIsASetting(t *testing.T) {
 	if maxTries != 0 {
 		t.Fatal("0 = never set aside was refused")
 	}
-	m.handleSettings(strings.Fields("/settings search_matches 0"))
+	m.handleSettings(strings.Fields("/settings file_kb 0"))
 	m.handleSettings(strings.Fields("/settings no_such 3"))
 	last := m.blocks[len(m.blocks)-1].body + m.blocks[len(m.blocks)-2].body
 	if tools.Limits.SearchMatches != 1000 || !strings.Contains(last, "must be 1 or more") || !strings.Contains(last, "no_such is not a setting") {
@@ -312,7 +316,9 @@ func TestPermissionModesAndSessionAllow(t *testing.T) {
 	if m.permissionMode != "edits" {
 		t.Fatal("edits mode not set")
 	}
-	m.sessionRules = append(m.sessionRules, approvalRule{Tool: "run command", Pattern: "go test", Action: "allow"})
+	m.width, m.height = 90, 30
+	m.pending = &approvalMsg{prompt: "Run command\nCommand: go test ./...", answer: make(chan bool, 1), tool: "run command", rule: "go test", rules: []string{"go test"}}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
 	if allowed, found := m.checkRule("run command", "go test ./..."); !found || allowed != "allow" {
 		t.Fatalf("session rule not used: %q %v", allowed, found)
 	}
@@ -501,6 +507,11 @@ func TestChangedHookDoesNotRunUntilTrustedAgain(t *testing.T) {
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatal("the hook did not run after the project was trusted again")
 	}
+	_ = os.WriteFile(hook, []byte("echo other\n"), 0700)
+	m.runHook("after", "run command", "ls", "")
+	if len(told) != 2 {
+		t.Fatalf("a second change was not told: %q", told)
+	}
 }
 
 // Each permission level lets through only what it says on the list.
@@ -590,7 +601,7 @@ func TestDoctorPreservesMissingProjects(t *testing.T) {
 	late := filepath.Join(boxes, "empty", "session-9.json")
 	keep(late, "[9]")
 	kept[filepath.Join(boxes, "empty", "folder")] = away
-	if said := removeLeftovers(found); !strings.Contains(said, "Removed 1 leftovers ") {
+	if said := removeLeftovers(found); !strings.Contains(said, "Removed 1 leftover ") {
 		t.Errorf("counted what it did not remove: %s", said)
 	}
 	_ = os.Remove(late)
@@ -614,6 +625,7 @@ func TestDoctorPreservesMissingProjects(t *testing.T) {
 // The numbers the running work uses do not change under it: typed, reset or
 // picked, a change waits, and nothing is saved until the work is done.
 func TestSettingsDuringWork(t *testing.T) {
+	ownSettings(t)
 	m, _ := workerModel(t, "- [ ] **1** first\n  touches a.txt\n  scope: x\n  check: git hash-object a.txt")
 	plan := m.readSpec()
 	defer func() { _ = setSetting("tries_per_task", 0); _ = os.Remove(settingsPath()) }()

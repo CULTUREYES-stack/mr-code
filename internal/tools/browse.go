@@ -96,7 +96,7 @@ func (p *Project) browse(ctx context.Context, raw json.RawMessage) (agent.ToolRe
 			continue
 		}
 		file, err := p.resolve(step.Text, false)
-		if err != nil || p.Private(filepath.ToSlash(step.Text)) || p.linksToPrivate(step.Text) || !isFile(file) {
+		if err != nil || p.privateAt(file) || p.privateAt(filepath.Join(p.Root, step.Text)) || !isFile(file) {
 			return refuse("Not done: upload gives a file of the open project that is not private, by its path there.")
 		}
 		a.Steps[i].file = file
@@ -116,6 +116,9 @@ func (p *Project) browse(ctx context.Context, raw json.RawMessage) (agent.ToolRe
 		}
 		if !website(site) {
 			return "The open page is " + site.Scheme + "://" + site.Host + ", not a website. Give the address of a website.", nil
+		}
+		if handsOutKeys(ctx, site.Hostname()) {
+			return "Not opened: this address hands out a cloud machine's keys; it is never read.", nil
 		}
 		action, detail := siteStep(site, owner, steps)
 		host := strings.TrimPrefix(site.Host, "www.")
@@ -248,6 +251,8 @@ func (p *Project) browse(ctx context.Context, raw json.RawMessage) (agent.ToolRe
 		over.session = ""
 		_ = over.call("Target.closeTarget", map[string]any{"targetId": b.target}, nil)
 		b.target = ""
+	} else if err == nil && a.Close && b.target != "" {
+		result.Content += "\nNot closed: this tab was open before you came, so it stays the owner's to close."
 	}
 	return result, err
 }
@@ -428,7 +433,7 @@ func (p *Project) reachPages(ctx context.Context, owner bool) (*pages, string, e
 		if ctx.Err() != nil {
 			return nil, "", ctx.Err()
 		}
-		return nil, "The browser closed at once: it is open in another Mr. Code window.\nThe owner closes it there, or you work in their own browser.", nil
+		return nil, "The browser ended as it started (" + err.Error() + "). Most often it is open in another Mr. Code window.\nThe owner closes it there, or you work in their own browser.", nil
 	}
 	p.myPages = &pages{wire: started.wire, run: started}
 	return p.myPages, "", nil
@@ -500,7 +505,8 @@ const inspectPage = "chrome://inspect/#remote-debugging"
 const extensionsPage = "chrome://extensions"
 
 // openInBrowser opens one of the browser's own pages in the owner's browser.
-func openInBrowser(b ownerBrowser, page string) {
+// Tests replace it.
+var openInBrowser = func(b ownerBrowser, page string) {
 	open := exec.Command(b.program, page)
 	switch runtime.GOOS {
 	case "darwin":
@@ -517,8 +523,17 @@ func openInBrowser(b ownerBrowser, page string) {
 // Code's extension, which the owner is offered once a session, or else
 // through the browser's own door, where it asks them once more itself.
 func (p *Project) reachOwnerBrowser(ctx context.Context) (*wire, string, error) {
-	browsers := ownerBrowsers()
-	if extensionInstalled(browsers) {
+	all := ownerBrowsers()
+	browsers := slices.DeleteFunc(slices.Clone(all), func(b ownerBrowser) bool { return p.kept(b.name) })
+	if len(all) > 0 && len(browsers) == 0 {
+		return nil, "The owner keeps their browser from you. Use your own browser (whose mine), or say why theirs is needed.", nil
+	}
+	installed := extensionInstalled(browsers)
+	if installed {
+		// The one added from a folder is as new as this Mr. Code.
+		if isDir(filepath.Join(browserHome(), "extension")) {
+			_, _ = unpackExtension()
+		}
 		installHosts(browsers)
 		if w := reachExtension(ctx); w != nil {
 			return w, "", nil
@@ -567,6 +582,9 @@ func (p *Project) reachOwnerBrowser(ctx context.Context) (*wire, string, error) 
 		return nil, "The owner has no Chrome, Edge, Brave or Chromium here, and no other browser lets a program in. Use your own browser (whose mine); the owner can sign in there.", nil
 	}
 	b := browsers[0]
+	if installed {
+		return nil, "Mr. Code's extension is in the owner's browser, and it did not answer.\nWith ask_owner (a Coder tells Main): they open the browser and see on " + extensionsPage + " that the extension is on, then call browser again. Or use your own browser (whose mine).", nil
+	}
 	openInBrowser(b, inspectPage)
 	return nil, b.name + " lets a program in only after its owner allows it, once. Its page " + inspectPage + " was opened; if not, the owner types it.\nWith ask_owner (a Coder tells Main), in their language: tick \"Allow remote debugging for this browser instance\", then call browser again and they press Allow. It needs version 144 or newer.\nThey would rather not: use your own browser (whose mine).", nil
 }

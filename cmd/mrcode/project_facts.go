@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -12,13 +11,10 @@ import (
 
 // Project facts: what is already on disk, each with its file. The software
 // gives no label; Main reads these facts and says what kind of project it is,
-// and the owner can correct that on the card.
+// and the owner can correct it in the chat.
 
 // projectKinds are the words for what kind of project this is.
 var projectKinds = []string{"app", "service", "data", "calculation", "ML", "library", "mixed"}
-
-// errOwnerSetKind says the owner's correction stands and Main must ask them.
-var errOwnerSetKind = errors.New("the owner set the project kind; ask them if it should change")
 
 // visualKind reports whether people meet screens in this kind of project.
 func visualKind(kind string) bool {
@@ -33,16 +29,6 @@ func validKind(word string) bool {
 		}
 	}
 	return false
-}
-
-// nextKind is the kind after the current one, for the card's correction.
-func nextKind(current string) string {
-	for i, k := range projectKinds {
-		if strings.EqualFold(k, current) {
-			return projectKinds[(i+1)%len(projectKinds)]
-		}
-	}
-	return projectKinds[0]
 }
 
 type projectFact struct {
@@ -278,19 +264,6 @@ func totalFiles(groups map[string][]string) int {
 	return n
 }
 
-// factsLine renders the facts as one plain line per group, for the card.
-func factsLine(facts []projectFact) string {
-	var parts []string
-	for _, f := range facts {
-		line := f.What
-		if len(f.Files) > 0 {
-			line += ": " + strings.Join(f.Files, ", ")
-		}
-		parts = append(parts, line)
-	}
-	return strings.Join(parts, " · ")
-}
-
 // projectKind is the kind Main decided (or the owner corrected), or "".
 func (m *model) projectKind() string {
 	kind := strings.TrimSpace(m.beginText("kind"))
@@ -300,14 +273,10 @@ func (m *model) projectKind() string {
 	return ""
 }
 
-// setProjectKind records the kind, who set it and why. The owner's correction
-// stands: Main may not overwrite it and is told to ask the owner instead.
+// setProjectKind records the kind, who set it and why.
 func (m *model) setProjectKind(kind, by, why string) error {
 	if !validKind(kind) {
 		return os.ErrInvalid
-	}
-	if by != "owner" && strings.TrimSpace(m.beginText("kind.by")) == "owner" {
-		return errOwnerSetKind
 	}
 	for _, k := range projectKinds {
 		if strings.EqualFold(k, kind) {
@@ -328,28 +297,6 @@ func (m *model) setProjectKind(kind, by, why string) error {
 		why = ""
 	}
 	return writeState(m.beginPath("kind.why"), []byte(why), false)
-}
-
-// kindLine is what the card shows: the kind, who chose it and why, and the files.
-func (m *model) kindLine() string {
-	kind := m.projectKind()
-	if kind == "" {
-		return "Project kind: not chosen yet — Mr. Code decides it from the facts below."
-	}
-	by := strings.TrimSpace(m.beginText("kind.by"))
-	who := "chosen by Mr. Code"
-	if by == "owner" {
-		who = "set by you"
-	} else if why := strings.TrimSpace(m.beginText("kind.why")); why != "" {
-		who = "chosen by Mr. Code: " + why
-	}
-	line := "Project kind: " + kind + " (" + who + ")"
-	if facts := factsLine(readProjectFacts(m.root)); facts != "" {
-		line += " — " + facts
-	} else {
-		line += " — no files yet; taken from the request"
-	}
-	return line
 }
 
 // factsForPrompt is the facts as the model reads them, each with its file.

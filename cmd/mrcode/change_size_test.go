@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,10 +39,10 @@ func TestAChangeIsJudgedByFactsNotByItsTasks(t *testing.T) {
 		{"the same with its users in the plan", task(1, "data/languages.json, web"), []string{}, &yes, "put the old line back", largeChange, []string{"2 files name what changes"}, false},
 		{"a new page alone", task(1, "pages/about.html"), []string{}, &yes, "delete the page", newWork, []string{"Makes new files: pages/about.html"}, true},
 		{"twenty small edits to a file nobody uses", twenty, []string{}, &yes, "undo the edits", smallChange, []string{"No other file was found", "not proof"}, false},
-		{"something not known", task(1, "notes/alone.csv"), []string{"who reads the export"}, &yes, "undo the edit", largeChange, []string{"Not known yet, says Mr. Code: who reads the export"}, true},
+		{"something not known", task(1, "notes/alone.csv"), []string{"who reads the export"}, &yes, "undo the edit", largeChange, []string{"Not known yet: who reads the export"}, true},
 		{"not known, in one line", task(1, "notes/alone.csv"), "who reads the export", &yes, "undo the edit", largeChange, []string{"Not known yet"}, true},
-		{"cannot be undone, in any words", task(1, "notes/alone.csv"), []string{}, &no, "It drops the old rows", largeChange, []string{"Cannot be undone, says Mr. Code: It drops the old rows"}, true},
-		{"not said", task(1, "notes/alone.csv"), nil, nil, "It cannot be undone", largeChange, []string{"did not say what is still unknown", "did not say whether it can be undone"}, true},
+		{"cannot be undone, in any words", task(1, "notes/alone.csv"), []string{}, &no, "It drops the old rows", largeChange, []string{"Cannot be undone: It drops the old rows"}, true},
+		{"not said", task(1, "notes/alone.csv"), nil, nil, "It cannot be undone", largeChange, []string{"Not said: what is still unknown", "Not said: whether it can be undone"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, root := workerModel(t, "")
@@ -60,6 +61,7 @@ func TestAChangeIsJudgedByFactsNotByItsTasks(t *testing.T) {
 			if err := m.saveSession(nil); err != nil {
 				t.Fatal(err)
 			}
+			chose(t, m, fullPlanKind)
 			asked := ""
 			m.project.ApproveCommand = func(_ context.Context, action, detail string) (bool, error) {
 				if action == straightAction {
@@ -86,18 +88,14 @@ func TestAChangeIsJudgedByFactsNotByItsTasks(t *testing.T) {
 				t.Fatalf("waiting %t, size %q: %s", waiting, card.Size, card.SizeFacts)
 			}
 			m.specCard, m.draftReady, m.height = &card, true, 0
-			view := strings.Join(strings.Fields(strings.Join(m.specCardView(card, 160), " ")), " ")
-			_, ask := m.remoteScreen()
-			for _, want := range append([]string{"This change is " + tc.size}, tc.facts...) {
-				if !strings.Contains(view, want) {
-					t.Fatalf("the card does not say %q:\n%s", want, view)
-				}
-				if ask == nil || !strings.Contains(ask.Text, want) {
-					t.Fatalf("the phone does not say %q", want)
+			for _, want := range tc.facts {
+				if !strings.Contains(card.SizeFacts, want) {
+					t.Fatalf("not kept with the plan: %q\n%s", want, card.SizeFacts)
 				}
 			}
-			if tc.asks && !strings.Contains(asked, tc.facts[0]) {
-				t.Fatalf("the question leaves out the facts: %s", asked)
+			// The owner is told what the yes rests on, and not his own notes.
+			if own := strings.HasPrefix(tc.facts[0], "Makes new files"); tc.asks && strings.Contains(asked, tc.facts[0]) == own {
+				t.Fatalf("the question leaves out what the owner answers for, or shows his notes: %s", asked)
 			}
 			if err := m.approveSpec(card.blueprint); err != nil {
 				t.Fatal(err)
@@ -153,7 +151,7 @@ func TestWhatTheProjectStandsOnIsNeverSmall(t *testing.T) {
 	}
 }
 
-// A direct order on a file others use hears who, with the change itself.
+// A direct order on a file others use hears who, once, and no step waits for it.
 func TestADirectOrderHearsWhoUsesTheFile(t *testing.T) {
 	m, root := workerModel(t, oneNote)
 	for name, text := range map[string]string{"price.py": "def price():\n    return 1\n", "shop.py": "from price import price\n"} {
@@ -164,18 +162,25 @@ func TestADirectOrderHearsWhoUsesTheFile(t *testing.T) {
 	work := agent.Agent{}
 	m.tellUsers(&work)
 	call := provider.ToolCall{Name: "edit_file", Arguments: json.RawMessage(`{"path":"price.py"}`)}
-	for i, want := range []bool{true, false} {
-		began := time.Now()
-		result := agent.ToolResult{Content: "Edited."}
+	told := 0
+	step := func(call provider.ToolCall) {
+		result := agent.ToolResult{Content: "Done."}
 		if err := errors.Join(work.BeforeTool(context.Background(), call), func() error { return work.AfterTool(context.Background(), call, &result) }()); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(result.Content, "shop.py") != want {
-			t.Errorf("change %d: %q", i+1, result.Content)
-		}
-		if i == 1 && time.Since(began) >= usersWait {
-			t.Error("the second change to the file waited again")
-		}
+		told += strings.Count(result.Content, "shop.py")
+	}
+	step(call)
+	look := provider.ToolCall{Name: "list_files", Arguments: json.RawMessage(`{}`)}
+	for until := time.Now().Add(10 * time.Second); told == 0 && time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+		step(look)
+	}
+	if told != 1 {
+		t.Fatalf("told %d times who uses the file", told)
+	}
+	step(call)
+	if step(look); told != 1 {
+		t.Error("told again after the second change")
 	}
 }
 
@@ -198,6 +203,15 @@ func TestTheNextConversationKnowsTheLastOrder(t *testing.T) {
 	for _, want := range []string{"Fix the price", "price.py", "pytest (failed)", "the provider went away"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("without %q: %q", want, got)
+		}
+	}
+}
+
+// Reading with git never takes the project from another window; changing does.
+func TestGitThatOnlyReadsHoldsNothing(t *testing.T) {
+	for raw, reads := range map[string]bool{`{"action":"status"}`: true, `{"action":"git log -3"}`: true, `{"action":"commit","args":["-m","x"]}`: false, `{"action":"checkout main"}`: false, `{}`: false} {
+		if tools.GitReads([]byte(raw)) != reads {
+			t.Errorf("%s: reads is not %t", raw, reads)
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -38,6 +39,9 @@ var chatPlaces = []struct{ agent, place string }{
 	{"Cursor", "Library/Application Support/Cursor/User/globalStorage"},
 	{"Cursor", ".config/Cursor/User/workspaceStorage"},
 	{"Cursor", ".config/Cursor/User/globalStorage"},
+	{"Cursor", "AppData/Roaming/Cursor/User/workspaceStorage"},
+	{"Cursor", "AppData/Roaming/Cursor/User/globalStorage"},
+	{"Claude", "AppData/Roaming/Claude"},
 	{"Claude", "Library/Application Support/Claude"},
 	{"Claude", ".config/Claude"},
 }
@@ -135,8 +139,12 @@ func (p *Project) askChats(ctx context.Context, raw json.RawMessage) (string, er
 		}
 	}
 	if a.Command != "" {
+		named := strings.ReplaceAll(a.Command, `\ `, " ")
+		if runtime.GOOS == "windows" {
+			named = filepath.ToSlash(a.Command)
+		}
 		for _, c := range chatPlaces {
-			if _, open := allowedChats.Load(c.agent); !open && strings.Contains(strings.ReplaceAll(a.Command, `\ `, " "), "/"+c.place) && !within(filepath.Join(home, filepath.FromSlash(c.place)), p.Root) {
+			if _, open := allowedChats.Load(c.agent); !open && strings.Contains(named, "/"+c.place) && !within(filepath.Join(home, filepath.FromSlash(c.place)), p.Root) {
 				need[c.agent] = true
 			}
 		}

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 )
 
@@ -58,11 +59,11 @@ func TestOnlyWhatChecksShowedIsKept(t *testing.T) {
 	}
 
 	// It is given where these files are worked on again, and nowhere else.
-	if got := m.learnedFor([]string{"page"}, false); !strings.Contains(got, "`"+task.Check+"` failed") || !strings.Contains(got, "changed: page (1 outside its task changed too)") {
+	if got := m.learnedFor([]string{"page"}, "", false); !strings.Contains(got, "`"+task.Check+"` failed") || !strings.Contains(got, "changed: page (1 outside its task changed too)") {
 		t.Errorf("not given for its file: %q", got)
 	}
 	for name, got := range map[string]string{
-		"another file": m.learnedFor([]string{"other"}, false),
+		"another file": m.learnedFor([]string{"other"}, "", false),
 	} {
 		if got != "" {
 			t.Errorf("%s: %q", name, got)
@@ -71,7 +72,7 @@ func TestOnlyWhatChecksShowedIsKept(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "page")); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.learnedFor([]string{"page"}, false); got != "" {
+	if got := m.learnedFor([]string{"page"}, "", false); got != "" {
 		t.Errorf("its file is gone: %q", got)
 	}
 }
@@ -92,14 +93,14 @@ func TestTheOwnersCardWordsAreKept(t *testing.T) {
 		t.Fatalf("kept: %+v", facts)
 	}
 	m.answerPlan("")
-	for _, words := range []string{"two", "three", "four " + strings.Repeat("long ", 100)} {
+	for _, words := range []string{"two", "three sk-" + strings.Repeat("a1", 12), "four " + strings.Repeat("long ", 100)} {
 		m.learnOwner("plan", words)
 	}
 	got := callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"page"}, "unknown": []string{}, "can_undo": true, "undo": "git"}).Content
-	if strings.Count(got, "the owner wrote on the") != learnedGiven || strings.Contains(got, "laptop") || !strings.Contains(got, `on the plan card: "three"`) || strings.Contains(got, strings.Repeat("long ", 80)) {
+	if strings.Count(got, "the owner wrote on the") != learnedGiven || strings.Contains(got, "laptop") || !strings.Contains(got, `on the plan card: "three `) || strings.Contains(got, "a1a1a1") || strings.Contains(got, strings.Repeat("long ", 80)) {
 		t.Errorf("given: %s", got)
 	}
-	if got := m.learnedFor([]string{"page"}, false); got != "" {
+	if got := m.learnedFor([]string{"page"}, "", false); got != "" {
 		t.Errorf("a Coder is given: %q", got)
 	}
 }
@@ -229,5 +230,62 @@ func TestWhatAPlanShowedWaitsForItsProof(t *testing.T) {
 	was.Plan = "a later plan"
 	if err := m.keepLearned(was); err != nil || len(m.learnedFacts()) != 1 {
 		t.Fatalf("seen again in an open plan, the proven lesson was lost: %v", err)
+	}
+}
+
+// The owner sees all that was learned, newest first, and removes one of it.
+func TestTheOwnerRemovesWhatWasLearned(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.learnOwner("plan", "keep it blue")
+	m.learnOwner("plan", "no pop-ups")
+	m.learnedMenu()
+	if m.menu == nil || len(m.menu.items) != 2 || !strings.Contains(m.menu.items[0].label, "no pop-ups") {
+		t.Fatalf("the list: %+v", m.menu)
+	}
+	m.menu.items[0].pick(m)
+	if m.menu.index != 1 {
+		t.Fatal("removing is chosen before the owner chose it")
+	}
+	m.menu.items[0].pick(m)
+	if given := m.learnedFor(nil, "", true); strings.Contains(given, "no pop-ups") || !strings.Contains(given, "keep it blue") {
+		t.Fatalf("after removing: %q", given)
+	}
+}
+
+// It says which lines mended it, reaches a failure that says nearly the same in
+// other files and no other, and goes when the same failure comes back twice.
+func TestWhatWasLearnedSaysHowAndGoesWhenItDoesNotHelp(t *testing.T) {
+	m, root := projectWithPlan(t, "- [ ] **1** Save orders\n  touches: page, .env\n  scope: the page\n  check: git grep --no-index -q en page\n")
+	plan := m.readSpec()
+	task := plan.Tasks[0]
+	m.rememberFilesAtStart(t.Context(), plan, task)
+	run := func(status, page string) {
+		t.Helper()
+		putFile(t, root, "page", "top\n"+page+"\nend\n")
+		m.learnFrom(provider.Execution{Plan: plan.ID, Task: "1", Command: task.Check, Status: status, Said: "database is locked", ProofVersion: currentProofVersion})
+	}
+	putFile(t, root, ".env", "TOKEN=abc")
+	run("failed", "open twice")
+	if data, _ := os.ReadFile(m.failedPath(task)); strings.Contains(string(data), "TOKEN") || !strings.Contains(string(data), "open twice") {
+		t.Fatalf("what is kept of the files: %s", data)
+	}
+	run("passed", "open once")
+	if facts := m.learnedFacts(); len(facts) != 1 || facts[0].How != `in page "open twice" became "open once"` {
+		t.Fatalf("kept: %+v", facts)
+	}
+	if got := m.learnedFor([]string{"other"}, "sqlite: database is locked while saving an order", false); !strings.Contains(got, "open once") {
+		t.Errorf("a failure like it hears nothing: %q", got)
+	}
+	if got := m.learnedFor([]string{"other"}, "the header has the wrong colour", false); got != "" {
+		t.Errorf("another failure hears it: %q", got)
+	}
+	run("failed", "open twice again")
+	run("failed", "open twice again") // Nothing changed: the same failure, seen once more.
+	if len(m.learnedFacts()) != 1 {
+		t.Fatal("dropped after one failure")
+	}
+	run("failed", "open three times")
+	if facts := m.learnedFacts(); len(facts) != 0 {
+		t.Errorf("it did not help and stays: %+v", facts)
 	}
 }

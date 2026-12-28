@@ -99,7 +99,7 @@ func ownRulesText(root string) string {
 			continue
 		}
 		if limit := instructionsKB << 10; len(text) > limit {
-			text = text[:limit] + "\n[The rest did not fit. Read it with read_file.]"
+			text = strings.ToValidUTF8(text[:limit], "") + "\n[The rest did not fit. Read it with read_file.]"
 		}
 		out += "The project's rules, from " + rel + ". Follow them in every step; when another file disagrees, these win.\n" + text + "\n\n"
 	}
@@ -167,7 +167,7 @@ func findQuote(text, quote string) int {
 	}
 	lines := strings.Split(text, "\n")
 	for i := range lines {
-		rest := strings.Fields(strings.Join(lines[i:min(len(lines), i+20)], " "))
+		rest := strings.Fields(strings.Join(lines[i:min(len(lines), i+20+len(words))], " "))
 		for start := 0; start+len(words) <= len(rest); start++ {
 			match := true
 			for k, w := range words {
@@ -183,18 +183,6 @@ func findQuote(text, quote string) int {
 		}
 	}
 	return 0
-}
-
-// unusedRuleLines is how many lines of the rules files the plan does not quote.
-func unusedRuleLines(root, text string) int {
-	total := 0
-	for _, rel := range tools.OtherRules(root) {
-		total += countLines(filepath.Join(root, filepath.FromSlash(rel)))
-	}
-	for _, rule := range spec.ReadBlueprint(text).Rules {
-		total -= max(1, len(strings.Split(strings.TrimSpace(rule.Quote), "\n")))
-	}
-	return max(0, total)
 }
 
 // rulesEdit reports an edit to a rules file: it asks the owner at

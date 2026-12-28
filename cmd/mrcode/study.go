@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -31,27 +31,47 @@ func saysNone(body string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimLeft(body, "-*_ \n")), "none")
 }
 
-// studyShape is the seven steps, in the words the owner reads.
-const studyShape = "# Short name\n" +
-	"## What you want\nIn the owner's terms: what must be true when it is done, and what must not change.\n" +
-	"## What it is made of\nIts parts, and who or what meets each.\n" +
-	"## What matters most\nThe wrong assumption that would cost most, first.\n" +
-	"## " + lookedInto + "\n- What you ran, opened or read for it: the `command`, `file` or address.\n" +
-	"## What was found\n- **Name:** a line for each thing judge_change says it must find out, with its source, or None and why.\n" +
-	"## What follows\nGo on, look further into a named thing, or wait for the owner; and what would change this.\n" +
-	"## " + stillOpen + "\nNone, or what they left for later."
+// studyShape is the seven steps, in the words the owner reads, with a line for
+// each thing the study of this change must find out.
+func (m *model) studyShape() string {
+	judged, _ := m.judgedChange()
+	found := ""
+	for _, need := range studyNeeds(judged, m.projectKind()) {
+		found += "- **" + need.name + ":** " + need.ask
+		if need.sourced && !need.seen {
+			found += "; the `command`, `file` or address it came from, or None and why"
+		}
+		found += "\n"
+	}
+	if found == "" {
+		found = "- **Name:** a line for each thing judge_change says it must find out, with its source, or None and why.\n"
+	}
+	if len(m.judgeModels) > 0 {
+		found += "- **" + advisorsSaid + ":** once they read it, each point: taken, checked, or left and why\n"
+	}
+	return "# Short name\n" +
+		"## What you want\nIn the owner's terms: what must be true when it is done, and what must not change.\n" +
+		"## What it is made of\nIts parts, and who or what meets each.\n" +
+		"## What matters most\nThe wrong assumption that would cost most, first.\n" +
+		"## " + lookedInto + "\n- What you ran, opened or read for it: the `command`, `file` or address.\n" +
+		"## What was found\n" + found +
+		"## What follows\nWhat was found, in short. What you recommend and why, and what will show that it worked; what the advisors recommend, where it differs; what would change it. Recommendations only, not a plan.\n" +
+		"## " + stillOpen + "\nNone, or what they left for later."
+}
 
-// shortStudy is the same study inside the plan of a change that has no study
-// of its own.
-const shortStudy = "\n- A plan without an approved study begins with \"## Study\": its seven headings, one short line each as \"- **What you want:** ...\", and one for each thing it must find out."
+// advisorsSaid names where the study holds the advisors' words.
+const advisorsSaid = "What the advisors said"
+
+// discussed names where it holds what the talk with the owner came to.
+const discussed = "What was discussed"
 
 // studyNeed is one thing a study must find out. A sourced one names the
 // command, file or address it came from.
 type studyNeed struct {
 	name, ask string
 	sourced   bool
-	// untried is a finding that must be seen happening, and nothing was tried.
-	untried bool
+	// seen is a finding that must be seen happening: it names a command that ran.
+	seen bool
 }
 
 // kindNeeds are what each kind of project must find out before something new,
@@ -91,10 +111,11 @@ var kindNeeds = map[string][]studyNeed{
 func studyNeeds(judged changeSize, kind string) []studyNeed {
 	var needs []studyNeed
 	if judged.Changes {
+		needs = append(needs, studyNeed{"What it is for", "what the project says of this place in its notes, comments, lists and settings; what it is joined to; what that asks of this change", true, false})
 		// What others use, nobody knows or cannot be undone is seen happening first.
 		today := studyNeed{"How it is today", "read the place, or see it with try_in_copy", true, false}
 		if judged.Consequential() {
-			today = studyNeed{"How it is today", "reproduce or measure it with try_in_copy, or begin with None and why it cannot be tried", true, len(judged.Tried) == 0}
+			today = studyNeed{"How it is today", "reproduce or measure it, with try_in_copy or a command, and name the `command` you ran; or begin with None and why it cannot be tried", true, true}
 		}
 		needs = append(needs, today)
 	}
@@ -113,6 +134,7 @@ func studyNeeds(judged changeSize, kind string) []studyNeed {
 			studyNeed{"Versions today", "of what it stands on, looked up now", true, false})
 	}
 	if judged.Study {
+		needs = append(needs, studyNeed{discussed, "with the owner: what they said, what was settled, what was dropped; or None and why", false, false})
 		for _, need := range kindNeeds[kind] {
 			// A change to what is there is not compared with other products.
 			if need.name != "Similar products" || judged.Makes {
@@ -121,18 +143,6 @@ func studyNeeds(judged changeSize, kind string) []studyNeed {
 		}
 	}
 	return needs
-}
-
-// notLookedInto says to the owner what this change skips with its study.
-func notLookedInto(judged changeSize, kind string) string {
-	var names []string
-	for _, need := range studyNeeds(judged, kind) {
-		names = append(names, need.name)
-	}
-	if len(names) == 0 {
-		return "Nobody has looked into it."
-	}
-	return "Nobody has looked into: " + strings.Join(names, ", ") + "."
 }
 
 // needsText lists what has to be found out, for the model.
@@ -178,8 +188,9 @@ func studyParts(text string, names []string) map[string]string {
 	return parts
 }
 
-// studyFault says what a study still lacks, or nil.
-func studyFault(text string, needs []studyNeed) error {
+// studyFault says what a study still lacks, or nil. What must be seen happening
+// names a command that ran.
+func studyFault(text string, needs []studyNeed, ran []ranCommand) error {
 	names := append([]string{}, beginParts["study"].sections...)
 	for _, need := range needs {
 		names = append(names, need.name)
@@ -200,7 +211,7 @@ func studyFault(text string, needs []studyNeed) error {
 		switch body := strings.TrimSpace(parts[need.name]); {
 		case body == "":
 			missing = append(missing, need.name+" ("+need.ask+")")
-		case need.untried && !none(body):
+		case need.seen && !none(body) && !namesRun(body, ran):
 			untried = append(untried, need.name)
 		case need.sourced && !none(body) && !sourceMark.MatchString(body):
 			unsourced = append(unsourced, need.name)
@@ -217,7 +228,11 @@ func studyFault(text string, needs []studyNeed) error {
 		faults = append(faults, "it names no source for: "+strings.Join(unsourced, "; ")+". Look it up now and give the `command`, `file` or address, or begin it with None and say why")
 	}
 	if len(untried) > 0 {
-		faults = append(faults, "nothing was tried for: "+strings.Join(untried, "; ")+". Reproduce or measure it with try_in_copy, or begin it with None and why it cannot be tried")
+		if names := ranNames(ran); names != "" {
+			faults = append(faults, "it names no command you ran for: "+strings.Join(untried, "; ")+". Name the one that showed it, in backticks as it ran: "+names+". Or reproduce or measure it now, or begin it with None and why it cannot be tried")
+		} else {
+			faults = append(faults, "nothing was tried for: "+strings.Join(untried, "; ")+". Reproduce or measure it, with try_in_copy or a command, and name the `command`; or begin it with None and why it cannot be tried")
+		}
 	}
 	if len(faults) > 0 {
 		return errors.New(strings.Join(faults, ". And "))
@@ -233,6 +248,122 @@ func (m *model) judgedChange() (judged changeSize, found bool) {
 	return judged, err == nil
 }
 
+// ranCommand is a command Main really ran, in a copy or here, and how it ended.
+type ranCommand struct {
+	Command, Ended string
+	InCopy         bool
+}
+
+// ranHere is the one record of them, in one conversation. It goes when the
+// work closes or is cancelled.
+type ranHere struct {
+	Chat string
+	Ran  []ranCommand
+}
+
+var ranLock sync.Mutex
+
+func (m *model) ran() []ranCommand {
+	var kept ranHere
+	if json.Unmarshal([]byte(m.beginText("ran.json")), &kept) != nil || kept.Chat != m.sessionPath {
+		return nil
+	}
+	return kept.Ran
+}
+
+// keepRan records one. The same command ending the same way is kept once.
+func (m *model) keepRan(run ranCommand) error {
+	ranLock.Lock()
+	defer ranLock.Unlock()
+	run.Command = strings.TrimSpace(m.project.Hide(run.Command))
+	kept := m.ran()
+	if slices.Contains(kept, run) {
+		return nil
+	}
+	data, err := json.Marshal(ranHere{m.sessionPath, append(kept, run)})
+	if err != nil {
+		return err
+	}
+	return writeState(m.beginPath("ran.json"), data, false)
+}
+
+// noteRun records a command of Main's own that ran to an end here.
+func (m *model) noteRun(play func(context.Context) (agent.ToolResult, error)) func(context.Context) (agent.ToolResult, error) {
+	return func(ctx context.Context) (agent.ToolResult, error) {
+		result, err := play(ctx)
+		if run := result.Execution; run != nil && run.ExitCode != nil {
+			if keepErr := m.keepRan(ranCommand{Command: run.Command, Ended: fmt.Sprintf("exit %d", *run.ExitCode)}); keepErr != nil {
+				logEvent("study", "command not recorded", keepErr)
+			}
+		}
+		return result, err
+	}
+}
+
+var (
+	commandParts = regexp.MustCompile(`\n|&&|\|\||;|\|`)
+	quotedText   = regexp.MustCompile("`([^`]+)`")
+)
+
+// partsOf are the single commands in one command line.
+func partsOf(command string) []string {
+	var parts []string
+	for _, part := range commandParts.Split(command, -1) {
+		if part = strings.Join(strings.Fields(part), " "); part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
+// namesRun says whether the text names, in backticks, a command that is on the
+// record: each of its parts, whole or without its last arguments.
+func namesRun(text string, ran []ranCommand) bool {
+	for _, quoted := range quotedText.FindAllStringSubmatch(text, -1) {
+		named := partsOf(quoted[1])
+		for _, run := range ran {
+			real := partsOf(run.Command)
+			if len(named) > 0 && !slices.ContainsFunc(named, func(part string) bool {
+				return !slices.ContainsFunc(real, func(one string) bool {
+					return one == part || strings.Contains(part, " ") && strings.HasPrefix(one, part+" ")
+				})
+			}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ranNames lists the last recorded commands as the study can name them.
+func ranNames(ran []ranCommand) string {
+	var names []string
+	for _, run := range slices.Backward(ran) {
+		for _, part := range partsOf(run.Command) {
+			if !strings.Contains(part, "`") && !slices.Contains(names, "`"+part+"`") {
+				names = append(names, "`"+part+"`")
+				break
+			}
+		}
+		if len(names) == 6 {
+			break
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
+// sizeText is what is kept of how big the change is, with what was tried in a
+// copy.
+func (m *model) sizeText(judged changeSize) string {
+	text := judged.card()
+	for _, run := range m.ran() {
+		if run.InCopy {
+			text += "\nTried in a copy: `" + strings.Join(strings.Fields(run.Command), " ") + "`, " + run.Ended + "."
+		}
+	}
+	return text
+}
+
 // keepJudged saves it for the study and its card.
 func (m *model) keepJudged(judged changeSize) error {
 	data, err := json.Marshal(judged)
@@ -242,80 +373,14 @@ func (m *model) keepJudged(judged changeSize) error {
 	if err := writeState(m.judgedPath(), data, false); err != nil {
 		return err
 	}
-	return writeState(m.sizePath(), []byte(judged.card()), false)
-}
-
-// contradicted says which fact the approved study rests on is not so, now
-// that the plan names its files. Only facts are compared, never words.
-func contradicted(study, now changeSize) string {
-	switch {
-	case len(study.Uses) == 0 && len(now.Uses) > 0:
-		return "it rests on nothing else using what changes, and " + usersWord(len(now.Uses)) + ": " + someOf(now.Uses)
-	case !study.Lasting && now.Lasting:
-		return "it rests on a change that can be undone, and this one cannot"
-	}
-	return ""
-}
-
-// reopenStudy takes back the study, and the design drawn from it, when a fact
-// they rest on turns out wrong. The owner approves the corrected one.
-func (m *model) reopenStudy(why string, now changeSize) error {
-	for _, kind := range []string{"design", "study"} {
-		err := os.Rename(m.beginPath(kind+".md"), m.beginPath(kind+".before.md"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	_ = os.Remove(m.beginPath("skipped"))
-	if err := writeState(m.beginPath("reopened"), []byte(why), false); err != nil {
-		return err
-	}
-	logEvent("study", "open again: "+why, nil)
-	return m.keepJudged(now)
-}
-
-// studyHolds says why the study under a plan does not carry it, or "": the
-// approved one rests on a fact that is not so, or, when nobody approved one,
-// the plan's own short study lacks something.
-func (m *model) studyHolds(body string, judged changeSize) (string, error) {
-	// With no project open there is nothing to study yet. Beside an open plan
-	// only what is new to it is: something unknown, or not to be undone.
-	_, _, _, open := m.openPlan()
-	if m.launch || open && (m.beginText("study.md") != "" || !judged.Unknown && !judged.Lasting) {
-		return "", nil
-	}
-	latest, _ := m.judgedChange()
-	judged.Tried = latest.Tried
-	if m.beginText("study.md") != "" {
-		var before changeSize
-		found := json.Unmarshal([]byte(m.beginText("rests.json")), &before) == nil
-		why := contradicted(before, judged)
-		if !found || why == "" {
-			return "", nil
-		}
-		if err := m.reopenStudy(why, judged); err != nil {
-			return "", err
-		}
-		return "the study the owner approved is open again: " + why + ". Look into that, tell the owner what it changes, and send the corrected study with propose_study" + m.needsNow(), nil
-	}
-	var lacks []string
-	if judged.Study && m.projectKind() == "" {
-		lacks = append(lacks, "no project kind is recorded yet: read the facts and record it with set_project_kind, which adds what the study must find out for it")
-	}
-	if err := studyFault(studyPart(body), studyNeeds(judged, m.projectKind())); err != nil {
-		lacks = append(lacks, fmt.Sprintf("nobody has approved a study, so the plan holds a short one under \"## Study\", and %v. One line for each: - **Name:** ... for %s", err, strings.Join(beginParts["study"].sections, ", ")))
-	}
-	if len(lacks) == 0 {
-		return "", nil
-	}
-	return strings.Join(lacks, ". And "), m.keepJudged(judged)
+	return writeState(m.sizePath(), []byte(m.sizeText(judged)), false)
 }
 
 // studyMethod fits how the study is made to what Main has shown and takes.
 func (m *model) studyMethod() string {
 	main, said := m.capabilityOf("Main", m.modelName), ""
 	if main.seen.losesSteps() {
-		said += "\nSome of your own steps were lost lately: look into one thing at a time, and keep each line of the study short."
+		said += "\nLook into one thing at a time, and keep each line of the study short."
 	}
 	if len(main.says.Inputs) > 0 && !slices.Contains(main.says.Inputs, "image") && visualKind(m.projectKind()) {
 		said += "\nYou take no pictures: read what a screen shows as text, and ask the owner what only a look can tell."
@@ -379,11 +444,8 @@ func (m *model) tryInCopyTool() agent.Tool {
 				ended += "; files of the project itself changed meanwhile: " + someOf(changed)
 				result.Content += "\nFiles of the project itself changed meanwhile: " + strings.Join(changed, ", ") + ". If the command did it, tell the owner and put them back; /undo can."
 			}
-			if judged, found := m.judgedChange(); found {
-				judged.Tried = append(judged.Tried, "Tried in a copy: `"+strings.Join(strings.Fields(m.project.Hide(command)), " ")+"`, "+ended+".")
-				if err := m.keepJudged(judged); err != nil {
-					return agent.ToolResult{}, err
-				}
+			if err := m.keepRan(ranCommand{command, ended, true}); err != nil {
+				return agent.ToolResult{}, err
 			}
 			// A failure is a finding here: the command did what it was asked.
 			result.IsError, result.Execution = false, nil

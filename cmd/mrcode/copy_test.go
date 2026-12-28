@@ -65,9 +65,9 @@ func TestNoColor(t *testing.T) {
 	} else if !strings.Contains(frame, "\x1b[7m") {
 		t.Fatal("the cursor is not drawn")
 	}
-	for state, mark := range map[string]string{"proven": "✓", "built": "✓", "aside": "!", "open": "▸"} {
+	for state, said := range map[string][2]string{"proven": {"✓", "proven"}, "built": {"✓", "built"}, "aside": {"!", "open"}, "open": {"▸", "open"}} {
 		line := rowLine(taskRow{ID: "1", State: state})
-		if !strings.Contains(line, mark) || !strings.Contains(line, state) && state != "open" && state != "aside" || strings.Contains(line, "0 times") {
+		if !strings.Contains(line, said[0]) || !strings.Contains(line, said[1]) || strings.Contains(line, "0 times") {
 			t.Errorf("%s reads %q", state, line)
 		}
 	}

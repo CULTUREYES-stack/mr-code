@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 func reachProject(t *testing.T) *model {
@@ -44,13 +45,13 @@ func TestAChangeNamesWhoItReachesBeforeTheDesign(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	got := reachOf(t, m, "src/colors.js")
 	for _, want := range []string{"1 file names what changes, or its folder: src/page.js, and 1 more through them: src/app.js.",
-		"are found by name only: typescript-language-server is not installed.",
-		"Who it reaches:\n- src/page.js (by name)\n- src/app.js (through those, by name)"} {
+		"are found by name, in the syntax tree and the text: typescript-language-server is not installed.",
+		"Who it reaches:\n- src/page.js:2 show uses red (syntax tree, by name)\n- src/app.js:2 start uses show (syntax tree, by name)"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("lacks %q:\n%s", want, got)
 		}
 	}
-	if card := m.beginText("size"); !strings.Contains(card, "src/app.js") || !strings.Contains(card, "by name only") {
+	if card := m.beginText("size"); !strings.Contains(card, "src/app.js") || !strings.Contains(card, "are found by name, in the syntax tree") {
 		t.Fatalf("the card does not say it: %s", card)
 	}
 	// Nobody found is never said as nobody.
@@ -90,9 +91,8 @@ while True:
 // An installed language server's callers inform the study and its card, and
 // the model that studies can follow a name with code_navigation itself.
 func TestAnInstalledLanguageServerInformsTheStudy(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil || runtime.GOOS == "windows" {
-		t.Skip("no python3 to stand in for a language server")
-	}
+	needsShell(t)
+	needsPython(t)
 	m := reachProject(t)
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "typescript-language-server"), []byte(languageServerScript), 0700); err != nil {
@@ -121,9 +121,8 @@ func TestAnInstalledLanguageServerInformsTheStudy(t *testing.T) {
 // A user only the server sees, found once it had read the project, opens a
 // study that rested on nobody using the change; it never does the opposite.
 func TestAUserFoundLaterReopensTheStudy(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil || runtime.GOOS == "windows" {
-		t.Skip("no python3 to stand in for a language server")
-	}
+	needsShell(t)
+	needsPython(t)
 	m := reachProject(t)
 	m.project.Trusted = func() bool { return true }
 	if err := os.WriteFile(filepath.Join(m.root, "late.js"), []byte("function late() { return start() }\n"), 0600); err != nil {
@@ -139,7 +138,27 @@ func TestAUserFoundLaterReopensTheStudy(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
 	after := m.judgeChange(context.Background(), []string{"src/app.js"}, said)
-	if before.Size != smallChange || after.Size != largeChange || contradicted(before, after) == "" || contradicted(after, before) != "" {
+	if before.Size != smallChange || after.Size != largeChange || len(before.Uses) != 0 || len(after.Uses) == 0 {
 		t.Fatalf("before %s %v, after %s %v", before.Size, before.Uses, after.Size, after.Uses)
+	}
+}
+
+// Every file that uses a change is named before more places in one of them.
+func TestEveryFileComesBeforeMorePlaces(t *testing.T) {
+	var found tools.Uses
+	for i := range 60 {
+		found.Callers = append(found.Callers, tools.Caller{File: "busy.go", Line: i + 1, In: "go", Uses: "x", Read: true})
+	}
+	for i := range 20 {
+		found.Direct = append(found.Direct, fmt.Sprintf("other%d.go", i))
+	}
+	got := reachText(found)
+	if !strings.Contains(got, "and 57 more places in it") || strings.Count(got, "busy.go:") != placesShown {
+		t.Error(got)
+	}
+	for _, f := range found.Direct {
+		if !strings.Contains(got, f+" (by name)") {
+			t.Errorf("%s is left out", f)
+		}
 	}
 }

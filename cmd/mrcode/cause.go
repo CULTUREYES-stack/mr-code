@@ -37,10 +37,10 @@ type faultCause struct {
 // faultPlaces are the steps a fault can be in, with what comes next.
 var faultPlaces = map[string]struct{ named, next string }{
 	"code":   {"the code", ""},
-	"check":  {"the check", "Send the plan with that check corrected with propose_plan."},
-	"plan":   {"the plan", "Send the corrected plan with propose_plan."},
-	"design": {"the design", "Send the corrected design with propose_design; the revised plan follows the owner's yes."},
-	"study":  {"the study", "Send the corrected study with propose_study; the design and the plan follow the owner's yes."},
+	"check":  {"the check", "Correct only that check: propose_plan with changes."},
+	"plan":   {"the plan", "Correct only the plan's wrong lines: propose_plan with changes."},
+	"design": {"the design", "Correct only the design's wrong lines: propose_design with changes; the plan follows the owner's yes."},
+	"study":  {"the study", "Correct only the study's wrong lines: propose_study with changes; the design and the plan follow the owner's yes."},
 	"owner":  {"a decision for the owner", "Begin your reply with NEEDS_OWNER: and that one question."},
 }
 
@@ -170,13 +170,13 @@ func (m *model) causeDue(plan spec.Spec, tasks []string, turnBegan time.Time) (s
 			continue
 		}
 		var out strings.Builder
-		fmt.Fprintf(&out, "Task %s failed its proof %d times, each time on changed files. Before it is built again, find where the fault is and say it with %s: code, check, plan, design, study or owner. What is on record:", task.ID, times, causeTool)
+		fmt.Fprintf(&out, "Task %s failed its proof %d times, each time on changed files. Say where the fault is with %s before it is built again: code, check, plan, design, study or owner. On record:", task.ID, times, causeTool)
 		run, why := m.lastFailure(plan.ID, task)
 		if why != "" {
 			out.WriteString("\n- It last said: " + tail(why, 600))
 		}
 		if run.ExitCode != nil && *run.ExitCode == 0 {
-			out.WriteString("\n- The command itself ended well; what Mr. Code looked at beside it did not hold.")
+			out.WriteString("\n- The command itself ended well; what was looked at beside it did not hold.")
 		}
 		for _, line := range m.wrongIfs(task.ID) {
 			out.WriteString("\n- The design: " + line)
@@ -363,11 +363,11 @@ func (m *model) nameCauseTool() agent.Tool {
 			}
 			said += ": " + sentence(cause.Shown)
 			if cause.Where == "code" {
-				m.say(said)
+				m.step(said)
 				return agent.ToolResult{Content: "Recorded. The work goes on."}, nil
 			}
-			said += " " + m.staysAfter(ctx, plan, cause)
 			m.say(said)
+			said += " " + m.staysAfter(ctx, plan, cause)
 			m.writeRecord(said, "")
 			return agent.ToolResult{Content: "Recorded, and the owner sees it. " + place.next}, nil
 		},
@@ -391,9 +391,6 @@ func (m *model) staysAfter(ctx context.Context, plan spec.Spec, cause faultCause
 		}
 	}
 	board, err := m.evaluateSpec(ctx, plan)
-	if err != nil {
-		return ""
-	}
 	var stay []string
 	for _, row := range board.Rows {
 		if row.Passed && !out[row.ID] {
@@ -404,7 +401,9 @@ func (m *model) staysAfter(ctx context.Context, plan spec.Spec, cause faultCause
 	if cause.Where != "owner" {
 		said += " /plan cancel goes on with the plan as it is."
 	}
-	if len(stay) > 0 {
+	if err != nil {
+		said += " What stays proven could not be read: " + err.Error()
+	} else if len(stay) > 0 {
 		said += " Not touched by it: " + strings.Join(stay, ", ") + "."
 	}
 	return said
@@ -422,7 +421,7 @@ func (m *model) restudyTool() agent.Tool {
 		if m.beginText("size") == "" {
 			// Judged before the plan was approved; the card shows it again.
 			if judged, found := m.judgedChange(); found {
-				if err := writeState(m.sizePath(), []byte(judged.card()), false); err != nil {
+				if err := writeState(m.sizePath(), []byte(m.sizeText(judged)), false); err != nil {
 					return agent.ToolResult{}, err
 				}
 			}

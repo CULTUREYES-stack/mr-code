@@ -197,7 +197,7 @@ func TestUndoCommandSelection(t *testing.T) {
 		t.Fatal(r, err)
 	}
 	m.runCommandNow("/rewind code")
-	if m.menu == nil || len(m.menu.items) != 4 || m.menu.index != 0 || !strings.Contains(m.menu.items[0].label, "Keep") {
+	if m.menu == nil || len(m.menu.items) != 5 || m.menu.index != 0 || !strings.Contains(m.menu.items[0].label, "Keep") {
 		t.Fatal("undo should offer to keep both files first")
 	}
 	m.menu.items[1].pick(m)

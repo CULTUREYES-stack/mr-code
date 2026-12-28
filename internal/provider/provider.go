@@ -39,7 +39,9 @@ type Message struct {
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	Execution  *Execution `json:"execution,omitempty"`
-	Replay     *Replay    `json:"replay,omitempty"`
+	// Change is the lines a step changed, for the screen; never sent.
+	Change string  `json:"change,omitempty"`
+	Replay *Replay `json:"replay,omitempty"`
 	// Note marks Mr. Code's own message to the model (the proof board, the
 	// current task, a correction), sent as a user turn. It is not the owner's.
 	Note bool `json:"note,omitempty"`
@@ -86,6 +88,9 @@ func ImageData(path string) (string, string, error) {
 type Replay struct {
 	Scope string            `json:"scope"`
 	Items []json.RawMessage `json:"items"`
+	// Beside says the items are the model's thinking, which goes with the
+	// message; without it they stand in place of the message.
+	Beside bool `json:"beside,omitempty"`
 }
 
 type Execution struct {
@@ -137,7 +142,7 @@ const DeepSeekTrailer = "<ds_safety>"
 type Event struct {
 	TextDelta string
 	// ThinkingDelta is the model's reasoning text, where the provider shares
-	// it. It is shown folded, never sent back as the answer.
+	// it. It is never sent back as the answer: see Replay.
 	ThinkingDelta string
 	ToolCalls     []ToolCall
 	FinishReason  string

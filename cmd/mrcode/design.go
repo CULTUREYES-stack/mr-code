@@ -281,7 +281,7 @@ func (m *model) lockFault(body, before string) string {
 			gaps = append(gaps, "no condition for "+strings.Join(lost, ", ")+" of the design. Write each under its requirement, such as \"- **"+lost[0]+"** proof: 1\"; the approved words are filled in")
 		}
 		if m.fromDesign(body) != body {
-			gaps = append(gaps, "it words a line of the approved design differently. Send it with propose_plan, and Mr. Code writes in the approved words")
+			gaps = append(gaps, "it words a line of the approved design differently. Send it with propose_plan; the approved words are filled in")
 		}
 		for _, c := range b.Conditions() {
 			for _, name := range designName.FindAllString(c.Because, -1) {
@@ -407,7 +407,7 @@ func namesToPlan(design string) string {
 		said += " Name each of " + strings.Join(screens, ", ") + " in the task that makes it."
 	}
 	if len(promised) > 0 {
-		said += " Carry each of " + strings.Join(promised, ", ") + " as a condition under the requirement it belongs to, only its name and proof, such as \"- **" + promised[0] + "** proof: 1\"; Mr. Code writes in the approved words."
+		said += " Carry each of " + strings.Join(promised, ", ") + " as a condition under the requirement it belongs to, only its name and proof, such as \"- **" + promised[0] + "** proof: 1\"; The approved words are filled in."
 	}
 	return said
 }
@@ -442,7 +442,7 @@ func (m *model) planOutdated() bool {
 }
 
 // followDesign is what comes after a corrected design.
-const followDesign = "The owner approved a corrected design, and the open plan was made for the one before. Send the revised plan with propose_plan; the work goes on after the owner's yes."
+const followDesign = "The owner approved a corrected design, and the open plan was made for the one before. Correct the plan's lines that this changes, with propose_plan and changes; the work goes on after the owner's yes."
 
 // wrongDesign is how the work goes back to a design it shows wrong.
 func (m *model) wrongDesign() string {
@@ -454,12 +454,15 @@ func (m *model) wrongDesign() string {
 
 // planShape is the plan's format, with the lines the approved design adds.
 func (m *model) planShape() string {
+	if m.beginText(chosenFile) == fixPlanKind {
+		return fixPlanShape
+	}
 	names, _ := designLines(m.heldDesign())
 	names = slices.DeleteFunc(names, func(name string) bool { return name[0] != 'K' && name[0] != 'F' })
 	if len(names) == 0 {
 		return planFormat + m.observedShape()
 	}
-	return planFormat + m.observedShape() + "\n- The approved design's " + strings.Join(names, ", ") + " are conditions too, each under the requirement it belongs to, only its name and proof: \"- **" + names[0] + "** proof: 1\". Mr. Code writes in the approved words."
+	return planFormat + m.observedShape() + "\n- The approved design's " + strings.Join(names, ", ") + " are conditions too, each under the requirement it belongs to, only its name and proof: \"- **" + names[0] + "** proof: 1\". The approved words are filled in."
 }
 
 // planGap holds a drafted plan to the one the owner has open and to the one

@@ -53,6 +53,7 @@ func TestAlertSequence(t *testing.T) {
 // The alert names the project and the chat; focus and typing stop the
 // desktop part; the choice is kept for every project.
 func TestAlertWiring(t *testing.T) {
+	ownSettings(t)
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("TMUX", "")
 	var out bytes.Buffer
@@ -87,7 +88,8 @@ func TestAlertWiring(t *testing.T) {
 func TestAlertAtTheEndOfATurn(t *testing.T) {
 	var out bytes.Buffer
 	alertOut = &out
-	defer func() { alertOut = io.Discard }()
+	defer func(mode string) { alertOut, alertMode = io.Discard, mode }(alertMode)
+	alertMode = "both"
 	for _, c := range []struct {
 		name string
 		set  func(*model)

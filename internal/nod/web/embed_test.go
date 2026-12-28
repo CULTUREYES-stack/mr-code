@@ -266,7 +266,6 @@ func TestScreensCopyIsInTheEmbeddedAssets(t *testing.T) {
 			"You answered from your phone: ",
 			"Answered at the terminal",
 			"This was already answered.",
-			"This request is old — answer it in your terminal.",
 			"Couldn't send your answer. It is still waiting — check your terminal.",
 		},
 		"S4 question": {
@@ -277,7 +276,7 @@ func TestScreensCopyIsInTheEmbeddedAssets(t *testing.T) {
 		},
 		"S5 secret": {
 			"A key is needed",
-			"Only dots show. It goes straight to Mr. Code on your computer and the commands that run there use it. It is never shown or sent to the model, and is kept only in the project's .env, if the app needs it.",
+			"Only dots show. The commands on your computer use it; the model never sees it. It is kept only in the project's .env, if the app needs it.",
 			"Paste the key here",
 			"Use this key",
 			"You can also type it in your terminal.",
@@ -368,8 +367,11 @@ func TestScreensCopyIsInTheEmbeddedAssets(t *testing.T) {
 	if got := strings.Count(html, `inputmode="numeric"`); got != 6 {
 		t.Errorf("index.html has %d numeric digit inputs, want 6", got)
 	}
-	secretTpl := html[strings.Index(html, `id="tpl-secret"`):]
-	secretTpl = secretTpl[:strings.Index(secretTpl, "</template>")]
+	_, secretTpl, found := strings.Cut(html, `id="tpl-secret"`)
+	if !found {
+		t.Fatal("index.html has no secret card")
+	}
+	secretTpl, _, _ = strings.Cut(secretTpl, "</template>")
 	if !strings.Contains(secretTpl, `type="password"`) || !strings.Contains(secretTpl, `autocomplete="off"`) {
 		t.Errorf("the secret card's key field is not a hidden, non-remembered field")
 	}
@@ -593,7 +595,11 @@ func TestSessionMarkupAndStyles(t *testing.T) {
 	}
 
 	// --- Reduced motion covers the mark breathing and the caret ---
-	rm := css[strings.Index(css, "prefers-reduced-motion: reduce"):]
+	_, rm, found := strings.Cut(css, "prefers-reduced-motion: reduce")
+	if !found {
+		t.Fatal("app.css has no reduced-motion rule")
+	}
+	rm, _, _ = strings.Cut(rm, "\n}\n")
 	if !strings.Contains(rm, ".brand-mark--working") || !strings.Contains(rm, ".msg__caret") {
 		t.Errorf("the prefers-reduced-motion block does not cover the mark breathing and the caret")
 	}
@@ -628,7 +634,7 @@ func TestSessionMarkupAndStyles(t *testing.T) {
 // S3/S4/S5: white sheets with a grab handle, stacked header, screen-reader
 // summary, ink prompt block with the gradient rail (red for irreversible),
 // radio + "default" mark on the highlighted choice, caption block, quiet OK
-// on S5 and the expired note above the controls.
+// on S5.
 func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 	html := readFS(t, "index.html")
 	css := readFS(t, "app.css")
@@ -673,9 +679,6 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		if !strings.Contains(s, `<div class="sheet__caption">`) {
 			t.Errorf("%s sheet lacks the caption block", name)
 		}
-		if !strings.Contains(s, `data-expired-note`) {
-			t.Errorf("%s sheet lacks the expired note above the controls", name)
-		}
 	}
 
 	// --- Stacked header: chip on its own line after the heading ---
@@ -691,8 +694,8 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		t.Errorf("approve header does not stack the chip below the heading")
 	}
 
-	// --- Approve card order: body, where, tag, irreversible note, expired note, options, caption ---
-	order := []string{`data-body`, `data-where`, `data-tag`, `data-irreversible-note`, `data-expired-note`, `data-words`, `data-options`, `class="sheet__caption"`, `data-status`, `data-terminal`}
+	// --- Approve card order: body, where, tag, irreversible note, options, caption ---
+	order := []string{`data-body`, `data-where`, `data-tag`, `data-irreversible-note`, `data-words`, `data-options`, `class="sheet__caption"`, `data-status`, `data-terminal`}
 	last := -1
 	for _, k := range order {
 		i := strings.Index(approve, k)
@@ -761,11 +764,6 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 	}
 	if strings.Contains(question, `<span class="qmark">?`) {
 		t.Errorf("the ? span must be aria-hidden")
-	}
-	qExp := strings.Index(question, `data-expired-note`)
-	qOpts := strings.Index(question, `data-options`)
-	if qExp < 0 || qOpts < 0 || qExp > qOpts {
-		t.Errorf("question sheet does not show the expired note above the options")
 	}
 
 	// --- Secret sheet: the key's name, the why text, a hidden field ---
@@ -844,7 +842,6 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		".sheet__caption {",
 		".sheet__status--red { color: #CF222E; }",
 		".sheet__status--ok { color: #1A7F37; }",
-		".sheet__expired {",
 		// S4: the "?" glyph and the numbered options.
 		".qmark {",
 		"color: #4161FB;",
@@ -900,7 +897,6 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		"Default choice: ",
 		"Warning: this step cannot be undone.",
 		"This can be undone with /undo.",
-		"data-expired-note",
 		// S4 renders the terminal's numbered question card: a muted number
 		// span beside the label, the radio and default word on the
 		// highlighted one.
@@ -911,7 +907,7 @@ func TestSheetMarkupStylesAndSummaries(t *testing.T) {
 		// the heading, the why text, the terminal's note and the phone line.
 		"data-secret-name",
 		"secretTitlePrefix",
-		"Only dots show. It goes straight to Mr. Code on your computer and the commands that run there use it. It is never shown or sent to the model, and is kept only in the project\\'s .env, if the app needs it.",
+		"Only dots show. The commands on your computer use it; the model never sees it. It is kept only in the project\\'s .env, if the app needs it.",
 		"secretNote",
 		"You can also type it in your terminal.",
 		"secretType",
@@ -971,7 +967,7 @@ func TestAppScriptAPIUsage(t *testing.T) {
 		}
 	}
 	// The reconnect backoff and the 30 s silence rule are in the script.
-	for _, want := range []string{"1000, 2000, 4000, 8000, 10000", "30000"} {
+	for _, want := range []string{"1000, 2000, 4000, 8000, 10000", "state.lastSeen > 30000"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}
@@ -1151,7 +1147,7 @@ func TestServerServesShellWithoutCookieAndProtectsSession(t *testing.T) {
 
 func TestServerServesFromCustomFS(t *testing.T) {
 	// The daemon's Handler takes a file system; the embedded one is the
-	// default, and a test FS can stand in (the daemon tests use this).
+	// default, and another can stand in.
 	d := startDaemon(t)
 	srv := httptest.NewServer(d.Handler(os.DirFS(t.TempDir())))
 	t.Cleanup(srv.Close)
@@ -1174,21 +1170,14 @@ func TestServerServesFromCustomFS(t *testing.T) {
 	}
 }
 
-func TestEmbeddedIndexAndFSIndexAgree(t *testing.T) {
-	// The store's "/" is index.html.
-	data, err := fs.ReadFile(web.FS(), "index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "<!doctype html>") {
-		t.Fatalf("index.html is not an HTML document")
-	}
-	// No placeholder text remains.
-	if strings.Contains(string(data), "Phone remote for Mr. Code.</p>") && !strings.Contains(string(data), "Pair this phone") {
-		t.Fatalf("the placeholder shell is still being served")
-	}
-	// The web files live beside embed.go (the package embeds its own dir).
-	if _, err := os.Stat("app.js"); err != nil {
-		t.Fatalf("web/app.js missing: %v", err)
+func TestTheEmbeddedPageIsWhole(t *testing.T) {
+	for name, holds := range map[string]string{"index.html": "Pair this phone", "app.js": "function sendMessage", "app.css": ".sheet"} {
+		data, err := fs.ReadFile(web.FS(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), holds) {
+			t.Errorf("%s lacks %q", name, holds)
+		}
 	}
 }

@@ -11,11 +11,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -367,8 +370,8 @@ func TestWSInitialSnapshotAndBridgeUpdates(t *testing.T) {
 		t.Fatalf("task = %+v, want 3 Build pairing of 7", snap.Task)
 	}
 
-	// Mr. Code's header and footer facts reach the page as sent; a line
-	// too big is dropped.
+	// Mr. Code's header and footer facts reach the page as sent; when
+	// they are too big to carry it shows none, not old ones.
 	bridge.send(map[string]any{"type": "facts", "connection": map[string]any{"text": "Connected", "tone": "ok"}, "model": "test-model", "planWaiting": true})
 	snap = phone.waitFor("facts applied", 3*time.Second, func(s Snapshot) bool { return len(s.Facts) > 0 })
 	var facts struct {
@@ -382,8 +385,8 @@ func TestWSInitialSnapshotAndBridgeUpdates(t *testing.T) {
 	bridge.send(map[string]any{"type": "facts", "model": strings.Repeat("x", maxFacts)})
 	bridge.send(map[string]any{"type": "status", "busy": true, "status": "After the big line", "task": map[string]any{"n": 3, "title": "Build pairing", "total": 7}, "board": "2/7"})
 	snap = phone.waitFor("status after a big line", 3*time.Second, func(s Snapshot) bool { return s.Status == "After the big line" })
-	if !strings.Contains(string(snap.Facts), `"test-model"`) {
-		t.Fatalf("a line over the cap replaced the facts: %d bytes", len(snap.Facts))
+	if len(snap.Facts) != 0 {
+		t.Fatalf("old facts stayed: %d bytes", len(snap.Facts))
 	}
 	if !snap.Busy || snap.Task.N != 3 {
 		t.Fatal("the facts wiped the status")
@@ -598,20 +601,10 @@ func TestBridgeQuestionAndSecret(t *testing.T) {
 	}
 }
 
-func TestExpiredAskIsRefusedAndCleared(t *testing.T) {
-	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	var mu sync.Mutex
-	clock := func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-		return now
-	}
-	tick := func(dur time.Duration) {
-		mu.Lock()
-		now = now.Add(dur)
-		mu.Unlock()
-	}
-	d := startTestDaemon(t, &Options{Now: clock, AskTTL: 10 * time.Minute})
+// A card stays answerable for as long as the terminal waits on it.
+func TestAnAskStaysWhileTheTerminalWaits(t *testing.T) {
+	var ahead atomic.Int64
+	d := startTestDaemon(t, &Options{Now: func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }})
 	srv := httptest.NewServer(d.Handler(nil))
 	t.Cleanup(srv.Close)
 
@@ -643,16 +636,13 @@ func TestExpiredAskIsRefusedAndCleared(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	tick(10*time.Minute + time.Second)
+	ahead.Store(int64(3 * time.Hour))
 	status, out := postJSON(t, client, srv.URL+"/api/answer", `{"session":"`+onlySession(t, d)+`","id":"old-1","value":"allow"}`)
-	if status != http.StatusConflict || out["error"] != "already_answered" {
-		t.Fatalf("expired answer: status=%d body=%v, want 409 already_answered", status, out)
+	if status != http.StatusOK {
+		t.Fatalf("answered after hours: status=%d body=%v, want 200", status, out)
 	}
-	if d.Snapshot().Ask != nil {
-		t.Fatalf("expired ask was not cleared")
-	}
-	if m, ok := bridge.next(200 * time.Millisecond); ok {
-		t.Fatalf("expired answer reached the bridge: %+v", m)
+	if got := bridge.expect("answer", 3*time.Second); got.ID != "old-1" || got.Value != "allow" {
+		t.Fatalf("the terminal got %+v", got)
 	}
 }
 
@@ -841,8 +831,8 @@ func TestUnlinkDeletesHashAndBroadcasts(t *testing.T) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatalf("state.json: %v", err)
 	}
-	if st.TokenHash != "" {
-		t.Fatalf("state.json still holds tokenHash %q after unlink", st.TokenHash)
+	if st.TokenHash != "" || len(st.Devices) != 0 {
+		t.Fatalf("state.json still holds a phone after unlink: %+v", st)
 	}
 	// The phone's own unlink forgets that phone only: the window stays on
 	// the link for the other phones.
@@ -894,7 +884,7 @@ func TestEnsureLinkRawReply(t *testing.T) {
 	d := startTestDaemon(t, &Options{})
 	srv := httptest.NewServer(d.Handler(nil))
 	t.Cleanup(srv.Close)
-	if err := d.Store().SetPublicURL("https://machine.tailnet.ts.net"); err != nil {
+	if err := d.Store().SetPublicURL("https://machine.example.com"); err != nil {
 		t.Fatalf("SetPublicURL: %v", err)
 	}
 
@@ -926,7 +916,7 @@ func TestEnsureLinkRawReply(t *testing.T) {
 	if link.Type != "link" {
 		t.Fatalf("type = %q, want link", link.Type)
 	}
-	if link.URL != "https://machine.tailnet.ts.net" {
+	if link.URL != "https://machine.example.com" {
 		t.Fatalf("url = %q, want config public_url", link.URL)
 	}
 	if link.Paired {
@@ -974,7 +964,7 @@ func TestEnsureLinkRawReply(t *testing.T) {
 	}
 }
 
-func TestPingSocketAndEnsure(t *testing.T) {
+func TestPingLeavesTheWindowAlone(t *testing.T) {
 	d := startTestDaemon(t, nil)
 	if !PingSocket(d.SocketPath()) {
 		t.Fatalf("PingSocket on a live daemon = false, want true")
@@ -1034,31 +1024,48 @@ func TestPillMapping(t *testing.T) {
 func TestConcurrentSnapshotsRaceFree(t *testing.T) {
 	d := startTestDaemon(t, nil)
 	fb := dialBridge(t, d)
+	write := func(v map[string]any) {
+		line, _ := json.Marshal(v)
+		if err := (&bridgeWriter{c: fb.conn, token: fb.token}).write(string(line)); err != nil {
+			t.Error(err)
+		}
+	}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 50; i++ {
-			fb.send(map[string]any{"type": "blocks", "blocks": []map[string]any{{"kind": "assistant", "body": "x"}}})
-			fb.send(map[string]any{"type": "status", "busy": i%2 == 0, "status": "Working"})
-			fb.send(map[string]any{"type": "ask", "id": fmt.Sprintf("a%d", i), "kind": "approve", "title": "T"})
-			fb.send(map[string]any{"type": "ask_closed", "id": fmt.Sprintf("a%d", i)})
+			write(map[string]any{"type": "blocks", "blocks": []map[string]any{{"kind": "assistant", "body": "x"}}})
+			write(map[string]any{"type": "status", "busy": i%2 == 0, "status": "Working"})
+			write(map[string]any{"type": "ask", "id": fmt.Sprintf("a%d", i), "kind": "approve", "title": "T"})
+			write(map[string]any{"type": "ask_closed", "id": fmt.Sprintf("a%d", i)})
 		}
 	}()
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 100; i++ {
 			_ = d.Snapshot()
-			_, _ = http.Get("http://127.0.0.1:" + fmt.Sprint(d.Port()) + "/")
+			resp, err := http.Get("http://127.0.0.1:" + fmt.Sprint(d.Port()) + "/")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+			_ = d.SubmitAnswer("", fmt.Sprintf("a%d", i/2), "allow", "")
 		}
 	}()
 	wg.Wait()
+	write(map[string]any{"type": "status", "status": "last"})
+	for end := time.Now().Add(3 * time.Second); d.Snapshot().Status != "last" || d.Snapshot().Ask != nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("after it all: %+v", d.Snapshot())
+		}
+	}
 }
 
-// TestAskBodyWhereSecretReachSnapshot: the phone receives the cleaned body
-// lines, the where line and the key name exactly as Mr. Code sent them, in
-// order, and the snapshot JSON never carries the retired moreChoices field.
-func TestAskBodyWhereSecretReachSnapshot(t *testing.T) {
+// TestAskBodyAndWhereReachSnapshot: the phone receives the cleaned body
+// lines and the where line exactly as Mr. Code sent them, in order, and the snapshot JSON never carries the retired moreChoices field.
+func TestAskBodyAndWhereReachSnapshot(t *testing.T) {
 	d, srv, token, _ := pairedDaemon(t)
 	phone := dialPhone(t, srv, token)
 	phone.read(3 * time.Second) // initial
@@ -1164,8 +1171,8 @@ func TestAskBodyWhereSecretReachSnapshot(t *testing.T) {
 }
 
 // TestAskSecretNameOnly: a secret ask carries the key's name and why text
-// (never the value or an answer channel), and any phone answer is refused
-// with already_answered without reaching the bridge.
+// (never the value), and from a window that takes no key from the phone, any
+// answer is refused with already_answered without reaching the bridge.
 func TestAskSecretNameOnly(t *testing.T) {
 	d, srv, token, _ := pairedDaemon(t)
 	phone := dialPhone(t, srv, token)
@@ -1373,7 +1380,7 @@ func TestLastingAskStaysAndCarriesRows(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	var mu sync.Mutex
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
-	d := startTestDaemon(t, &Options{Now: clock, AskTTL: 10 * time.Minute})
+	d := startTestDaemon(t, &Options{Now: clock})
 	srv := httptest.NewServer(d.Handler(nil))
 	t.Cleanup(srv.Close)
 	code, _ := d.PairManager().Issue()
@@ -1492,6 +1499,119 @@ func TestQuietLinkSendsABeat(t *testing.T) {
 		}
 		if msg["type"] == "beat" {
 			return
+		}
+	}
+}
+
+// The internet address closes when the last window leaves or the phones are
+// forgotten, not while another window is still on the link.
+func TestTheAddressClosesWithTheLastWindow(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in is a shell script")
+	}
+	d := startTestDaemon(t, nil)
+	folder := t.TempDir()
+	log, bin := filepath.Join(folder, "log"), filepath.Join(folder, "tailscale")
+	script := fmt.Sprintf(`#!/bin/sh
+echo "$*" >> '%s'
+echo '{"Web":{"a:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:%d"}}}}}'
+`, log, d.Port())
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(tailscale.BinEnv, bin)
+	closes := func() int {
+		data, _ := os.ReadFile(log)
+		return strings.Count(string(data), "--https=443 off")
+	}
+	open := func() int {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return len(d.sessions)
+	}
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal(what)
+			}
+		}
+	}
+	one, two := dialBridge(t, d), dialBridge(t, d)
+	one.send(map[string]any{"type": "hello", "project": "a", "window": "1"})
+	two.send(map[string]any{"type": "hello", "project": "b", "window": "2"})
+	until("both did not join", func() bool { return open() == 2 })
+	one.send(map[string]any{"type": "off"})
+	until("one did not leave", func() bool { return open() == 1 })
+	time.Sleep(200 * time.Millisecond)
+	if closes() != 0 {
+		t.Fatal("closed while a window was still on")
+	}
+	two.send(map[string]any{"type": "off"})
+	until("not closed with the last window", func() bool { return closes() == 1 })
+	dialBridge(t, d).send(map[string]any{"type": "unlink"})
+	until("not closed when the phones were forgotten", func() bool { return closes() == 2 })
+}
+
+// What the phone is not shown is said, and what is too much to carry is left
+// out rather than kept old.
+func TestWhatIsCutIsSaid(t *testing.T) {
+	long := strings.Repeat("م", maxBlockBody)
+	if got := capBlocks([]Block{{Body: long}})[0].Body; len(got) > maxBlockBody || !strings.HasSuffix(got, cutMark) || !utf8.ValidString(got) {
+		t.Errorf("a long message: %d bytes, ends %q", len(got), got[len(got)-60:])
+	}
+	rows := []TableRow{{Label: "a"}, {Label: strings.Repeat("b", maxScreenText)}, {Label: "c"}}
+	if got := capTable(rows); len(got) != 2 || got[1].Label != "…" || rows[1].Label == "…" {
+		t.Errorf("a long table: %d rows", len(got))
+	}
+	d := startTestDaemon(t, &Options{})
+	bridge := dialBridge(t, d)
+	bridge.send(map[string]any{"type": "hello", "project": "p", "window": "7"})
+	seen := func(want bool) {
+		t.Helper()
+		for end := time.Now().Add(3 * time.Second); (len(d.Snapshot().Facts) > 0) != want; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("facts there: %t", !want)
+			}
+		}
+	}
+	bridge.send(map[string]any{"type": "facts", "x": "y"})
+	seen(true)
+	bridge.send(map[string]any{"type": "facts", "x": strings.Repeat("y", maxFacts)})
+	seen(false)
+
+	// An open list waits for nobody; a plan does.
+	for kind, waits := range map[string]bool{"menu": false, "plan": true} {
+		bridge.send(map[string]any{"type": "ask", "id": kind, "kind": kind, "lasting": true})
+		for end := time.Now().Add(3 * time.Second); d.Snapshot().Ask == nil || d.Snapshot().Ask.ID != kind; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("no card")
+			}
+		}
+		if got := d.Snapshot().Sessions[0].Waiting; got != waits {
+			t.Errorf("%s waits: %t", kind, got)
+		}
+	}
+}
+
+// A plan that waits for the owner says so in the label; an open list does not.
+func TestAWaitingPlanSaysSoInTheLabel(t *testing.T) {
+	d := startTestDaemon(t, &Options{})
+	bridge := dialBridge(t, d)
+	bridge.send(map[string]any{"type": "hello", "project": "p", "window": "7"})
+	for _, c := range []struct{ kind, want string }{{"menu", "Ready"}, {"plan", "Waiting for you"}} {
+		bridge.send(map[string]any{"type": "ask", "id": c.kind, "kind": c.kind, "title": "T", "lasting": true, "rows": []map[string]any{{"label": "One"}}})
+		deadline := time.Now().Add(3 * time.Second)
+		snap := d.Snapshot()
+		for snap.Ask == nil || snap.Ask.Kind != c.kind {
+			if time.Now().After(deadline) {
+				t.Fatalf("the %s never appeared", c.kind)
+			}
+			time.Sleep(10 * time.Millisecond)
+			snap = d.Snapshot()
+		}
+		if snap.Pill != c.want {
+			t.Errorf("%s: the label says %q, want %q", c.kind, snap.Pill, c.want)
 		}
 	}
 }

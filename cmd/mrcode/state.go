@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os/exec"
@@ -35,7 +36,7 @@ type stateOf struct {
 func (m *model) readState() stateOf {
 	// It only reads: the side chat reads the model's folders at the same time.
 	s := stateOf{Folder: m.root}
-	s.Branch = m.git("rev-parse", "--abbrev-ref", "HEAD")
+	s.Branch = m.branch()
 	s.Commit = m.git("rev-parse", "--short", "HEAD")
 	s.Subject = m.git("log", "-1", "--pretty=%s")
 	if at := m.git("log", "-1", "--pretty=%cI"); at != "" {
@@ -54,17 +55,19 @@ func (m *model) readState() stateOf {
 		}
 	}
 	s.Upstream = m.git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
-	if s.Upstream != "" {
+	if s.Pushed = "unknown: no upstream"; s.Upstream != "" {
+		read := false
 		if counts := m.git("rev-list", "--left-right", "--count", "HEAD...@{u}"); counts != "" {
 			fields := strings.Fields(counts)
 			if len(fields) == 2 {
 				fmt.Sscanf(fields[0], "%d", &s.Ahead)
 				fmt.Sscanf(fields[1], "%d", &s.Behind)
+				read = true
 			}
 		}
 		switch {
-		case s.Upstream == "":
-			s.Pushed = "unknown: no upstream"
+		case !read:
+			s.Pushed = "unknown: git could not compare it with " + s.Upstream
 		case s.Ahead == 0 && s.Behind == 0:
 			s.Pushed = "pushed"
 		case s.Ahead > 0 && s.Behind == 0:
@@ -99,4 +102,9 @@ func (m *model) git(args ...string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// branch is the branch the project is on, also before its first commit.
+func (m *model) branch() string {
+	return cmp.Or(m.git("rev-parse", "--abbrev-ref", "HEAD"), m.git("symbolic-ref", "--short", "HEAD"))
 }

@@ -45,8 +45,8 @@ func TestNodDaemonVersionLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run nod-daemon --version: %v", err)
 	}
-	if out != "mrcode nod 0.2.8\n" {
-		t.Fatalf("--version printed %q, want %q", out, "mrcode nod 0.2.8\n")
+	if out != "mrcode nod 0.2.9\n" {
+		t.Fatalf("--version printed %q, want %q", out, "mrcode nod 0.2.9\n")
 	}
 }
 
@@ -154,11 +154,8 @@ func TestNodDaemonUnknownSubcommandIsAnError(t *testing.T) {
 	}
 }
 
-// TestNodDaemonRejectsExtraArguments: setup takes no positional arguments.
+// TestNodDaemonRejectsExtraArguments: the mode takes flags only.
 func TestNodDaemonRejectsExtraArguments(t *testing.T) {
-	if err := runNodDaemon([]string{"setup", "extra"}); err == nil {
-		t.Fatal("runNodDaemon(setup extra) = nil, want an error")
-	}
 	if err := runNodDaemon([]string{"--ensure", "extra"}); err == nil {
 		t.Fatal("runNodDaemon(--ensure extra) = nil, want an error")
 	}

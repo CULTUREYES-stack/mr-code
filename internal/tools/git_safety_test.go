@@ -65,8 +65,9 @@ func TestReadOnlyGitCannotRunWriteOrLeak(t *testing.T) {
 		{"blame", "--contents", "../outside.txt", "a.txt"},
 		{"blame", "--ignore-revs-file", outside, "a.txt"},
 	} {
-		if _, failed := callGit(t, p, probe[0], probe[1:]...); !failed {
-			t.Errorf("git %v was not refused", probe)
+		// Refused by Mr. Code, not failed inside git.
+		if out, failed := callGit(t, p, probe[0], probe[1:]...); !failed || strings.Contains(out, "exit ") || strings.Contains(out, "fatal:") {
+			t.Errorf("git %v was not refused: %s", probe, out)
 		}
 	}
 	// A search pattern that looks like a path names no file.

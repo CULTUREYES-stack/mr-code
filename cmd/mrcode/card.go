@@ -24,7 +24,7 @@ func approvalScope(action, detail string) string {
 		}
 		return "one file"
 	case "run command":
-		if cmd, ok := strings.CutPrefix(firstLine(detail, "Command: "), ""); ok {
+		if cmd := firstLine(detail, "Command: "); cmd != "" {
 			return short(cmd)
 		}
 		return "one command"
@@ -71,6 +71,13 @@ func approvalScope(action, detail string) string {
 	return "nothing outside this project"
 }
 
+// takesAway finds what takes something away for good anywhere in a step, also
+// inside a quoted script; harmlessDevice is output thrown away or shown.
+var (
+	takesAway      = regexp.MustCompile(`(?i)(?:^|[^\w-])(?:rm -r|git reset --hard|git clean|drop table|truncate\b|git push|git branch -d|git tag -d|git stash (?:drop|clear))|push --force|>\s*/dev/`)
+	harmlessDevice = regexp.MustCompile(`(?:[0-9&]?>>?)\s*/dev/(?:null|stdout|stderr|tty)\b`)
+)
+
 // isIrreversible reports whether a step cannot be taken back. Deleting is the
 // clear case; a plain edit can be undone, so it is not.
 func isIrreversible(action, detail string) bool {
@@ -82,11 +89,8 @@ func isIrreversible(action, detail string) bool {
 		// The words below are commands; in a file they are only text.
 		return false
 	}
-	lower := strings.ToLower(detail)
-	for _, word := range []string{"rm -rf", "rm -r", "git reset --hard", "git clean", "drop table", "truncate", "push --force", "> /dev/", "git push", "git branch -d", "git branch -D", "git tag -d", "git stash drop", "git stash clear"} {
-		if strings.Contains(lower, strings.ToLower(word)) {
-			return true
-		}
+	if normalizeTool(action) != "web" && takesAway.MatchString(harmlessDevice.ReplaceAllString(detail, "")) {
+		return true
 	}
 	// A command that deletes files: rm, rmdir, unlink, or find -delete.
 	if normalizeTool(action) == "run command" {
@@ -169,7 +173,7 @@ func isIrreversible(action, detail string) bool {
 					return true
 				}
 			case "git":
-				if gitIrreversible(words[1:]) || i < len(typedParts) && checkoutOverFile(strings.Fields(bareCommand(typedParts[i]))) {
+				if gitIrreversible(words[1:]) || i < len(typedParts) && checkoutOverFile(firstLine(detail, "Working directory: "), strings.Fields(bareCommand(typedParts[i]))) {
 					return true
 				}
 			case "npm", "pnpm", "yarn", "cargo", "gem", "twine", "poetry", "flit":
@@ -262,7 +266,7 @@ func gitIrreversible(args []string) bool {
 
 // checkoutOverFile reports a git checkout that names a file, so git's copy
 // replaces the one on disk; moving to a branch or starting one does not.
-func checkoutOverFile(words []string) bool {
+func checkoutOverFile(dir string, words []string) bool {
 	at := slices.Index(words, "checkout")
 	if at < 0 {
 		return false
@@ -283,7 +287,14 @@ func checkoutOverFile(words []string) bool {
 	if len(named) == 0 {
 		return false
 	}
-	_, err := os.Stat(named[0])
+	if c := slices.Index(words, "-C"); c >= 0 && c+1 < at {
+		if other := strings.Trim(words[c+1], `"'`); filepath.IsAbs(other) {
+			dir = other
+		} else {
+			dir = filepath.Join(dir, other)
+		}
+	}
+	_, err := os.Stat(filepath.Join(dir, named[0]))
 	return err == nil
 }
 
@@ -302,5 +313,5 @@ func short(text string) string {
 	if len(text) <= 48 {
 		return text
 	}
-	return text[:45] + "…"
+	return strings.ToValidUTF8(text[:45], "") + "…"
 }

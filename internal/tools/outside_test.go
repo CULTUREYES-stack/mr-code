@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -94,7 +93,7 @@ func TestKeysAndLoginsAreNeverReadInAnotherFolder(t *testing.T) {
 	p, _ := NewProject(t.TempDir(), approveAll)
 	for _, path := range []string{"~/.ssh/config", filepath.Join(home, ".ssh", "config"), "~/.SSH/config"} {
 		raw, _ := json.Marshal(map[string]string{"path": path})
-		if got, _ := p.read(context.Background(), raw); !got.IsError && strings.Contains(got.Content, "Host private") {
+		if got, _ := p.read(context.Background(), raw); !got.IsError || strings.Contains(got.Content, "Host private") {
 			t.Fatalf("%s was read: %+v", path, got)
 		}
 	}
@@ -147,12 +146,15 @@ func TestCommandMovesFilesToAnotherFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "app")); err == nil {
 		t.Fatal("something was left behind")
 	}
-	if _, err := exec.LookPath("sandbox-exec"); err == nil {
+	if SandboxAvailable() != SandboxNone {
 		if run("echo x > '"+third+"/x'", target) == nil {
 			t.Fatal("a folder the card did not name was written")
 		}
 		if run("mkdir -p '"+target+"/.git/hooks' && echo x > '"+target+"/.git/hooks/pre-commit'", target) == nil {
-			t.Fatal("a git hook was planted in the other folder")
+			// Where the sandbox closes only what is there, a hook made there is set aside when the command ends.
+			if _, err := os.Stat(filepath.Join(target, ".git", "hooks", "pre-commit")); err == nil {
+				t.Fatal("a git hook was planted in the other folder")
+			}
 		}
 	}
 	home, _ := os.UserHomeDir()
@@ -188,8 +190,11 @@ func TestStoppingACommandStopsWhatItStarted(t *testing.T) {
 	}
 	ctx, stop := context.WithTimeout(context.Background(), time.Second)
 	defer stop()
-	_, _ = p.runCommand(ctx, json.RawMessage(`{"command":"(sleep 3; echo late > late.txt) | cat; true"}`))
+	_, _ = p.runCommand(ctx, json.RawMessage(`{"command":"echo began > began.txt; (sleep 3; echo late > late.txt) | cat; true"}`))
 	time.Sleep(3 * time.Second)
+	if _, err := os.Stat(filepath.Join(p.Root, "began.txt")); err != nil {
+		t.Fatalf("the command never began: %v", err)
+	}
 	if _, err := os.Stat(filepath.Join(p.Root, "late.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a program went on after the owner stopped the command: %v", err)
 	}

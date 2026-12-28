@@ -23,12 +23,7 @@ func (m *model) passOn(text string) bool {
 	}
 	ok, added := m.messageHook(text)
 	if !ok {
-		if m.input.Value() == "" {
-			m.input.SetValue(text)
-			m.addBlock("notice", "Message hook", "Your message hook stopped this message; it is back in the box.\n"+added)
-		} else {
-			m.addBlock("notice", "Message hook", "Your message hook stopped this message:\n"+text+"\n\n"+added)
-		}
+		m.addBlock("notice", "Message hook", "Your message hook stopped this message. "+m.giveBack(text)+"\n"+added)
 		return true
 	}
 	if added != "" {
@@ -66,7 +61,12 @@ func (m *model) takeBack() (string, bool) {
 		}
 	}
 	for _, text := range kept {
-		m.steer <- text
+		select {
+		case m.steer <- text:
+		default:
+			// Another note took its place meanwhile: the next turn reads it.
+			m.shellNotes = append(m.shellNotes, text)
+		}
 	}
 	if !dropped {
 		// The model read it a moment ago.
@@ -159,7 +159,19 @@ const sideRule = "\n\nThis is a side chat" +
 	"\n- Read and answer, shortly. Nothing is changed, started or stopped from here." +
 	"\n- Something for the work: the owner sends this chat to it with Ctrl+S."
 
-func waitSide(chat *sideChat) tea.Cmd { return func() tea.Msg { return <-chat.events } }
+// waitSide hands over all the words there are, so an answer that comes fast is
+// drawn once for many and never waits for the drawing.
+func waitSide(chat *sideChat) tea.Cmd {
+	return func() tea.Msg {
+		msg := <-chat.events
+		for !msg.done && len(chat.events) > 0 {
+			next := <-chat.events
+			next.text = msg.text + next.text
+			msg = next
+		}
+		return msg
+	}
+}
 
 // askSide sends the owner's words to the side chat.
 func (m *model) askSide(text string) tea.Cmd {
@@ -187,7 +199,7 @@ func (m *model) askSide(text string) tea.Cmd {
 	offScreen(&side)
 	side.OnToolCall, side.OnToolResult, side.OnRecovery, side.OnRetry, side.OnHeard = nil, nil, nil, nil, nil
 	side.SessionID = nil
-	side.SpendOK = m.spendOK
+	side.SpendOK, side.SpendTurn = m.spendOK, m.spend.turn
 	side.ContextBytes = m.contextBytes(side.Model)
 	side.OnText = func(s string) { chat.events <- sideMsg{chat: chat, text: s} }
 	ask := m.expandPastes(text)
@@ -209,7 +221,7 @@ func (m *model) askSide(text string) tea.Cmd {
 		}
 		instructions, _, err := m.turnInstructions(ctx, skills, false)
 		if err == nil {
-			side.Instructions = m.asRole(instructions, "- You are Mr. Code, talking with the owner beside the work.", side.Tools) + sideRule
+			side.Instructions = m.asRole(instructions, "- You are Mr. Code, talking with the owner beside the work."+ownGuide, side.Tools) + sideRule
 			_, err = side.RunTurn(ctx, history, m.expandFileRefs(ask))
 		}
 		chat.events <- sideMsg{chat: chat, done: true, err: err}
@@ -307,6 +319,9 @@ func (m *model) sideView(width int) []string {
 		if line.who == "You" {
 			who = userStyle.Render("You")
 		}
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
 		lines = append(lines, who)
 		text := strings.TrimSpace(line.text)
 		if text == "" {
@@ -319,7 +334,7 @@ func (m *model) sideView(width int) []string {
 	if len(lines) == 0 {
 		lines = []string{dimStyle.Render("Ask anything about the work. It goes on beside this.")}
 	}
-	room := max(3, m.height/2-5)
+	room := m.cardRoom()
 	chat.up = min(chat.up, max(0, len(lines)-room))
 	end := len(lines) - chat.up
 	foot := "Type to go on here · Ctrl+S sends this to the work · Esc closes"
@@ -329,9 +344,7 @@ func (m *model) sideView(width int) []string {
 	if len(lines) > room {
 		foot += " · PgUp/PgDn"
 	}
-	body := append([]string{accentBold.Render("Side chat")}, lines[max(0, end-room):end]...)
-	body = append(body, dimStyle.Render(foot))
-	return strings.Split(screenBox(strings.Join(body, "\n"), width, colAccent), "\n")
+	return strings.Split(m.card(accentBold.Render("Side chat"), lines[max(0, end-room):end], foot, width), "\n")
 }
 
 // scrollCard moves the open card's text by n lines; it reports whether a card

@@ -175,7 +175,8 @@ func onThisComputer(host string) bool {
 		return true
 	}
 	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	// Many servers print 0.0.0.0, which leads here.
+	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 
 // answers reports whether an app replies at an address, whatever it replies.

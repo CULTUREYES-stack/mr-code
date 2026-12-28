@@ -65,12 +65,11 @@ func verify() error {
 	}
 	results = append(results, checkJourney(exe, root)...)
 
-	dir, _ := sessionDir(mustGetwd())
-	return report(results, dir)
+	return report(results)
 }
 
 // report prints what each check showed and records a run with no failure.
-func report(results []verifyResult, stateDir string) error {
+func report(results []verifyResult) error {
 	count := map[checkState]int{}
 	fmt.Println("Mr. Code — checking itself")
 	fmt.Println()
@@ -86,7 +85,9 @@ func report(results []verifyResult, stateDir string) error {
 		fmt.Println("This build does not behave as promised.")
 		return fmt.Errorf("%d check(s) failed", failures)
 	}
-	recordSelfCheck(stateDir)
+	if err := recordSelfCheck(); err != nil {
+		return fmt.Errorf("everything passed, but that could not be saved: %w", err)
+	}
 	return nil
 }
 
@@ -105,13 +106,13 @@ func checkSandboxBlocksNetwork() verifyResult { return checkSandboxOn(runtime.GO
 
 func checkSandboxOn(system string) verifyResult {
 	if os.Getenv("MRCODE_SANDBOX") == "off" {
-		return verifyResult{"sandbox closes the network", checkFailed, "the owner turned the sandbox off"}
+		return verifyResult{"sandbox closes the network", checkSkipped, "skipped: you turned the sandbox off"}
 	}
 	if system == "windows" {
 		return verifyResult{"sandbox closes the network", checkSkipped, "skipped: Windows has no sandbox yet"}
 	}
 	if _, err := exec.LookPath("curl"); err != nil {
-		return verifyResult{"sandbox closes the network", checkFailed, "curl is unavailable"}
+		return verifyResult{"sandbox closes the network", checkSkipped, "skipped: curl is not installed here"}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -139,7 +140,7 @@ func checkSandboxOn(system string) verifyResult {
 // uses, and reports what protection that build had.
 func checkRealBuild(root string) verifyResult {
 	if _, err := exec.LookPath("go"); err != nil {
-		return verifyResult{"a real build runs", checkFailed, "Go is unavailable"}
+		return verifyResult{"a real build runs", checkSkipped, "skipped: Go is not installed here"}
 	}
 	dir, err := os.MkdirTemp(root, "build-")
 	if err != nil {
@@ -168,7 +169,7 @@ func checkJourney(exe, parent string) (results []verifyResult) {
 	if runtime.GOOS == "windows" {
 		check = "Get-Item b.txt"
 	}
-	plan := "# One file\n\n## Study\n\n- **What you want:** b.txt is there\n- **What it is made of:** one file\n- **What matters most:** that it holds the text\n- **How it was looked into:** `ls`\n- **What was found:** no b.txt\n- **What already exists:** None, looked with `ls`\n- **Versions today:** None, a plain file\n- **The data itself:** None yet, looked with `ls`\n- **Who reads the result:** this check\n- **What follows:** go on\n- **Still open for you:** None\n\n## Requirements\n\n- **R1** The file is there\n  - **C1** WHEN the work ends THEN b.txt exists because: you asked for it proof: 1\n\n## Design\n\nOne plain file.\n- Approved data: —\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n\n- [ ] **1** Write b.txt\n  serves: R1\n  needs: —\n  touches: b.txt\n  scope: one file\n  check: " + check + "\n"
+	plan := "# One file\n\n## Requirements\n\n- **R1** The file is there\n  - **C1** WHEN the work ends THEN b.txt exists because: you asked for it proof: 1\n\n## Design\n\nOne plain file.\n- Approved data: —\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n\n- [ ] **1** Write b.txt\n  serves: R1\n  needs: —\n  touches: b.txt\n  scope: one file\n  check: " + check + "\n"
 
 	step := "a draft changes nothing"
 	broke := func(err error) []verifyResult {
@@ -234,11 +235,15 @@ func checkJourney(exe, parent string) (results []verifyResult) {
 	if err != nil {
 		return broke(err)
 	}
+	// The owner's own word to go without a study.
+	if err := writeState(filepath.Join(dir, "start", "skipped"), []byte("a check of Mr. Code itself"), false); err != nil {
+		return broke(err)
+	}
 	if !run(4, "the plan waits for approval", func(string) bool {
 		drafts, _ := filepath.Glob(filepath.Join(dir, "*.draft.md"))
 		_, err := os.Stat(file)
 		return len(drafts) == 1 && os.IsNotExist(err)
-	}, []string{callReply("set_project_kind", map[string]any{"kind": "data", "why": "one text file"}), callReply("propose_plan", map[string]any{"plan": plan, "straight": "a one-file check of Mr. Code itself", "unknown": []string{}, "can_undo": true, "undo": "delete the file"}), textReply("The plan is ready.")}, "run", "--trusted", "plan a file") {
+	}, []string{callReply("set_project_kind", map[string]any{"kind": "data", "why": "one text file"}), callReply("choose_plan", map[string]any{"kind": "full", "found": "One new file.", "why": "It shows the whole way."}), callReply("propose_plan", map[string]any{"plan": plan, "straight": "a one-file check of Mr. Code itself", "unknown": []string{}, "can_undo": true, "undo": "delete the file"}), textReply("The plan is ready.")}, "run", "--trusted", "plan a file") {
 		return results
 	}
 
@@ -354,32 +359,29 @@ func describe(err error, output string) string {
 // verifyHint is the one line a session should end with, when the product has not
 // checked itself since the last change. Silence would be the invention of
 // confidence; a line in the transcript is a fact the owner can act on.
-func verifyHint(stateDir string) string {
-	checked, err := os.Stat(filepath.Join(stateDir, "verified"))
-	if err != nil {
+func verifyHint() string {
+	data, _ := os.ReadFile(selfCheckPath())
+	build, when, _ := strings.Cut(string(data), " ")
+	checked, err := time.Parse(time.RFC3339, when)
+	if err != nil || build != version {
 		return "this build has never checked itself · run `mrcode verify`"
 	}
-	age := time.Since(checked.ModTime()).Truncate(time.Hour)
+	age := time.Since(checked).Truncate(time.Hour)
 	if age > 24*time.Hour {
-		return fmt.Sprintf("last self-check was %v ago · run `mrcode verify`", age)
+		return fmt.Sprintf("last self-check was %d days ago · run `mrcode verify`", max(1, int(age.Hours()/24)))
 	}
 	return ""
 }
 
+// selfCheckPath is one for this computer: it is the program that was checked,
+// not a project.
+func selfCheckPath() string { return filepath.Join(filepath.Dir(settingsPath()), "verified") }
+
 // recordSelfCheck stamps a real run, so a later hint can tell the truth about
 // when the product last proved itself.
-func recordSelfCheck(stateDir string) {
-	if stateDir == "" {
-		return
+func recordSelfCheck() error {
+	if settingsPath() == "" {
+		return errors.New("no settings folder here")
 	}
-	_ = writeState(filepath.Join(stateDir, "verified"), []byte(time.Now().UTC().Format(time.RFC3339)), false)
-}
-
-// mustGetwd is the folder the command was run in.
-func mustGetwd() string {
-	dir, err := os.Getwd()
-	if err != nil {
-		return ""
-	}
-	return dir
+	return writeState(selfCheckPath(), []byte(version+" "+time.Now().UTC().Format(time.RFC3339)), false)
 }

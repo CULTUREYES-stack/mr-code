@@ -33,13 +33,21 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 		return Reading{}
 	}
 	var wg sync.WaitGroup
+	var shown sync.Mutex
 	outcomes := make([]JudgeEvent, len(t.Judges))
 	for i, judge := range t.Judges {
 		if t.OnJudgeEvent != nil {
+			shown.Lock()
 			t.OnJudgeEvent(JudgeEvent{Model: judge.Model, Kind: "start", Text: question})
+			shown.Unlock()
 		}
 		if judge.Tools == nil {
 			outcomes[i] = JudgeEvent{Model: judge.Model, Kind: "error", Text: "No read-only tools are available."}
+			if t.OnJudgeEvent != nil {
+				shown.Lock()
+				t.OnJudgeEvent(outcomes[i])
+				shown.Unlock()
+			}
 			continue
 		}
 		wg.Go(func() {
@@ -75,15 +83,18 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 				}
 			}
 			outcomes[i] = event
+			// Shown as each ends, not when the slowest does.
+			if t.OnJudgeEvent != nil {
+				shown.Lock()
+				defer shown.Unlock()
+				t.OnJudgeEvent(event)
+			}
 		})
 	}
 	wg.Wait()
 	var findings []string
 	var reading Reading
 	for _, event := range outcomes {
-		if t.OnJudgeEvent != nil {
-			t.OnJudgeEvent(event)
-		}
 		switch event.Kind {
 		case "say":
 			findings = append(findings, event.Model+": "+event.Text)

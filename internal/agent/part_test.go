@@ -129,6 +129,10 @@ func TestOnlyWhatStillHoldsIsSent(t *testing.T) {
 	history = append(history, step("b", "propose_plan", `{"plan":"y"}`, "Plan saved.")...)
 	history = append(history, step("c", "edit_file", `{"path":"a"}`, "Tool error: open refusal")...)
 	history = append(history, step("d", "edit_file", `{"path":"b"}`, "Edited b.")...)
+	history = append(history, step("k", "edit_file", `{"path":"d","old":"1","new":"first change"}`, "Tool error: first change refused")...)
+	history = append(history, step("l", "edit_file", `{"path":"d","old":"2","new":"other change"}`, "Edited d.")...)
+	history = append(history, step("m", "edit_file", `{"path":"e","old":"wrong","new":"same change"}`, "Tool error: settled edit")...)
+	history = append(history, step("n", "edit_file", `{"path":"e","old":"right","new":"same change"}`, "Edited e.")...)
 	history = append(history, step("e", "run_command", `{"command":"one"}`, "Tool error: command refused")...)
 	history = append(history, step("f", "run_command", `{"command":"two"}`, "fine")...)
 	history = append(history, step("g", "delegate_task", `{"task_id":"3"}`, "Tool error: task 3 waits")...)
@@ -149,7 +153,7 @@ func TestOnlyWhatStillHoldsIsSent(t *testing.T) {
 	for _, m := range turn.Messages {
 		saved.WriteString(m.Content + "\n")
 	}
-	for _, gone := range []string{"old list", "old board", "solved refusal", "board of last turn", "turned back"} {
+	for _, gone := range []string{"old list", "old board", "solved refusal", "settled edit", "board of last turn", "turned back"} {
 		if strings.Contains(sent.String(), gone) {
 			t.Errorf("still sent: %s", gone)
 		}
@@ -157,7 +161,7 @@ func TestOnlyWhatStillHoldsIsSent(t *testing.T) {
 			t.Errorf("not saved any more: %s", gone)
 		}
 	}
-	for _, stays := range []string{"build it", "Plan saved.", "open refusal", "command refused", "task 3 waits", "still refused", "refused again", "Shell 1 ended", "new list", "go on"} {
+	for _, stays := range []string{"build it", "Plan saved.", "open refusal", "first change refused", "command refused", "task 3 waits", "still refused", "refused again", "Shell 1 ended", "new list", "go on"} {
 		if strings.Count(sent.String(), stays) != 1 {
 			t.Errorf("sent %d times: %s", strings.Count(sent.String(), stays), stays)
 		}

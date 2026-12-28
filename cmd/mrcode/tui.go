@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
@@ -42,7 +43,7 @@ func (m *model) approvalView(width int) string {
 		m.approvalOffset = min(m.approvalOffset, max(0, len(lines)-page))
 		start := m.approvalOffset
 		end := min(len(lines), start+page)
-		body := strings.Join(lines[start:end], "\n")
+		body := "  " + strings.Join(lines[start:end], "\n  ")
 		if len(lines) > page {
 			// More of the question is below or above: say so, and how to read it.
 			body += "\n\n" + dimStyle.Render(fmt.Sprintf("  lines %d–%d of %d · PgUp/PgDn", start+1, end, len(lines)))
@@ -70,7 +71,7 @@ func (m *model) approvalView(width int) string {
 			keys = strings.Join(rows, "\n") + "\n\n" + m.questionInput.View() + "\n\n" + dimStyle.Render("  ↑↓ choose, or type your own answer · Enter answers · Esc skips")
 		}
 		if m.pending.secret != "" {
-			keys = m.questionInput.View() + "\n\n" + dimStyle.Render(wrapANSI("  Only dots show. The commands that run here use it. It is never shown or sent to the model, and is kept only in this project's .env, if the app needs it.", max(1, width-8))) + "\n\n" + dimStyle.Render("  Enter gives it · Esc skips")
+			keys = m.questionInput.View() + "\n\n" + dimStyle.Render("  "+strings.ReplaceAll(wrapANSI("Only dots show. The commands that run here use it; the model never sees it. It is kept only in this project's .env, if the app needs it.", max(1, width-8)), "\n", "\n  ")) + "\n\n" + dimStyle.Render("  Enter gives it · Esc skips")
 			return screenBox(assistantStyle.Render("⚿ A key is needed · "+m.pending.secret)+"\n\n"+body+"\n\n"+keys, width, colAccent)
 		}
 		return screenBox(assistantStyle.Render("? Mr. Code asks")+"\n\n"+body+"\n\n"+keys, width, colAccent)
@@ -182,6 +183,14 @@ func (m *model) approvalCard(a *approvalMsg, width int) approvalCardData {
 	}
 	// A diff reads as its changed lines; git's own header lines are noise.
 	var kept []string
+	// A command is shown as it is, every line of it, and a character that
+	// would move the cursor or turn the text around is shown, not obeyed.
+	prompt, script := strings.Map(shownMark, prompt), ""
+	if at := strings.Index("\n"+prompt, "\nCommand: "); at >= 0 {
+		if end := strings.IndexByte(prompt[at:], '\n'); end >= 0 {
+			prompt, script = prompt[:at+end], prompt[at+end+1:]
+		}
+	}
 	for _, line := range strings.Split(prompt, "\n") {
 		if strings.HasPrefix(line, "diff --git ") || strings.HasPrefix(line, "index ") || strings.HasPrefix(line, "--- a/") || strings.HasPrefix(line, "+++ b/") || line == "--- /dev/null" || line == "+++ /dev/null" {
 			continue
@@ -215,9 +224,13 @@ func (m *model) approvalCard(a *approvalMsg, width int) approvalCardData {
 			d.Body = append(d.Body, cardLine{"text", line})
 		}
 	}
-	if (m.coderModel != "" || m.orchestraRole != "") && m.busy {
-		role, model := m.activeOrchestraRole()
-		d.Where = append([]string{"asked by " + role + " · " + ansi.Strip(model)}, d.Where...)
+	if script != "" {
+		for _, line := range strings.Split(script, "\n") {
+			d.Body = append(d.Body, cardLine{"text", line})
+		}
+	}
+	if len(a.rule) > max(10, width-50) && slices.Contains(a.approvalChoices(), "always") {
+		d.Body = append(d.Body, cardLine{"text", "\n\"Always allow\" would save: " + a.rule})
 	}
 	if len(d.Where) == 0 {
 		d.Where = append(d.Where, "in "+filepath.Base(m.root))
@@ -234,6 +247,19 @@ func (m *model) approvalCard(a *approvalMsg, width int) approvalCardData {
 		d.Options = append(d.Options, cardOption{Label: labels[choice], Value: choice})
 	}
 	return d
+}
+
+// shownMark gives a control character a visible sign, for a card.
+func shownMark(r rune) rune {
+	switch {
+	case r == '\n' || r == '\t':
+		return r
+	case r < 0x20:
+		return 0x2400 + r
+	case r == 0x7f || r >= 0x80 && r < 0xa0 || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069:
+		return '␦'
+	}
+	return r
 }
 
 // approvalCardText is the card's own words in one place: the answer labels
@@ -302,7 +328,7 @@ func approvalCardText(a *approvalMsg, width int) (map[string]string, string) {
 	if a.tool == normalizeTool(straightAction) {
 		question = "Go straight to the plan?"
 		labels["allow"] = "Yes, straight to the plan"
-		labels["decline"] = "No, study and design it with me first"
+		labels["decline"] = "No, design it with me first"
 	}
 	if a.tool == normalizeTool(tools.ReadChatsAction) {
 		question = "May Mr. Code read them?"
@@ -363,7 +389,7 @@ func (a *approvalMsg) title() string {
 	case outsideSandbox:
 		return "Run a command outside the sandbox"
 	case normalizeTool(straightAction):
-		return "No study, no design"
+		return "No map and design"
 	case normalizeTool(scopeAction):
 		return "Change a file this task does not list"
 	case normalizeTool(plannedFileAction):

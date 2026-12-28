@@ -13,8 +13,8 @@ import (
 // left alone.
 func TestAModelLostInItsThinkingIsAskedAgain(t *testing.T) {
 	for name, c := range map[string]struct{ piece, want string }{
-		"circles":     {"invoke call\nwrite the file now\n", "over and over"},
-		"one line":    {"I will write it now. ", "over and over"},
+		"circles":     {"invoke call\nwrite the file now\n", "repeated itself"},
+		"one line":    {"I will write it now. ", "repeated itself"},
 		"wrong place": {`function_call:{"call": "write_file"}`, "inside your thinking"},
 	} {
 		times := 4000
@@ -46,7 +46,10 @@ func TestAModelLostInItsThinkingIsAskedAgain(t *testing.T) {
 	for i := range 400 {
 		honest.WriteString("\tcase " + strings.Repeat("x", i%37) + ": return value, nil\n\t}\n")
 	}
-	if repeating(honest.String()[:repeatWindow]) {
-		t.Error("ordinary thinking was called a loop")
+	p := &eventProvider{responses: [][]provider.Event{{{ThinkingDelta: honest.String()}, {TextDelta: "Done."}, {FinishReason: "stop"}}}}
+	registry, _ := NewToolRegistry()
+	turn, err := (&Agent{Provider: p, Model: "m", Tools: registry}).RunTurn(context.Background(), nil, "go")
+	if err != nil || turn.AssistantText != "Done." || len(p.requests) != 1 || honest.Len() < repeatWindow {
+		t.Errorf("ordinary thinking was called a loop: %v, %d requests", err, len(p.requests))
 	}
 }

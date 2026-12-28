@@ -49,9 +49,6 @@ func TestPlanRulesMustBeQuotedExactly(t *testing.T) {
 	if err := checkRuleQuotes(root, strings.Replace(planWithRules(""), "### Project rules for this plan\n", "", 1)); err == nil || !strings.Contains(err.Error(), "AGENTS.md, api/CLAUDE.md") {
 		t.Errorf("a plan without its rules section passed: %v", err)
 	}
-	if n := unusedRuleLines(root, planWithRules("- \"Use pytest for every test.\" — AGENTS.md:3\n")); n != 4 {
-		t.Errorf("unused lines = %d, want 4", n)
-	}
 }
 
 // Changing a rules file asks the owner below trusted.
@@ -96,6 +93,10 @@ func TestUntrustedProjectsAndTheIgnoreFile(t *testing.T) {
 	draft := strings.Replace(planWithRules(""), "### Project rules for this plan\n", "", 1)
 	if _, _, err := m.proposedBlueprint(draft, true); err != nil && strings.Contains(err.Error(), "Project rules") {
 		t.Fatalf("an untrusted project asked for rule quotes: %v", err)
+	}
+	m.projectTrusted = true
+	if _, _, err := m.proposedBlueprint(draft, true); err == nil || !strings.Contains(err.Error(), "missing 'Project rules") {
+		t.Fatalf("a trusted project's rules were not asked for: %v", err)
 	}
 	m.permissionMode = "auto"
 	if got := m.decide("Edit file", "Path: .mrcodeignore\nBefore: 1 bytes · After: 0 bytes"); got != "ask" {

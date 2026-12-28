@@ -3,11 +3,14 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -18,10 +21,10 @@ func (m *model) activityEnd(start int) int {
 	end := start
 	for ; end < len(m.blocks); end++ {
 		b := m.blocks[end]
-		if b.kind != "tool" || (b.toolState != "Done" && b.toolState != "Saved result") {
+		if b.kind != "tool" || m.bubble(b) || (b.toolState != "Done" && b.toolState != "Saved result") {
 			// The step under way stays on the line of the steps before it, so
 			// the screen holds still while one follows another.
-			if b.kind == "tool" && b.toolState == "Running" && end > start && end == len(m.blocks)-1 && m.pending == nil {
+			if b.kind == "tool" && !m.bubble(b) && b.toolState == "Running" && b.body == "" && end > start && end == len(m.blocks)-1 && m.pending == nil {
 				end++
 			}
 			break
@@ -33,6 +36,22 @@ func (m *model) activityEnd(start int) int {
 	return end
 }
 
+// ownSteps are Mr. Code's own bookkeeping: nothing in them is the owner's to
+// read or decide. The log and /activity full keep them.
+var ownSteps = toolSet("set_project_kind", "judge_change", "keep_note", causeTool, tryTool, "find_server_tools", "wait_lane")
+
+// ownStep says whether b is one of them, finished, and stays off the screen.
+func (m *model) ownStep(b transcriptBlock) bool {
+	return m.activityMode != "full" && b.kind == "tool" && ownSteps[b.toolName] && (b.toolState == "Done" || b.toolState == "Saved result")
+}
+
+// ownRun says whether the steps from start to end are only those, and where
+// they end. A single step is a run of one.
+func (m *model) ownRun(start, end int) (int, bool) {
+	end = max(end, start+1)
+	return end, !slices.ContainsFunc(m.blocks[start:end], func(b transcriptBlock) bool { return !m.ownStep(b) })
+}
+
 func (m *model) activitySummary(start, end int) string {
 	var reads, searches, skills, scans, commands, changes, web, other int
 	now := ""
@@ -40,11 +59,14 @@ func (m *model) activitySummary(start, end int) string {
 		now = " · now " + b.title + " " + time.Since(b.started).Truncate(time.Second).String()
 	}
 	for _, b := range m.blocks[start:end] {
+		if ownSteps[b.toolName] {
+			continue
+		}
 		switch b.toolName {
 		case "thinking":
 		case "web_search", "web_fetch":
 			web++
-		case "read_file", "batch_read":
+		case "read_file", "batch_read", "library_docs":
 			reads++
 		case "search_files", "find_files":
 			searches++
@@ -117,8 +139,21 @@ func toolDetail(name string, arguments []byte) string {
 			}
 			return label
 		}
+	case name == "git":
+		var args struct {
+			Action string
+			Args   []string
+		}
+		if json.Unmarshal(arguments, &args) == nil {
+			return ansi.Strip("git " + strings.Join(append([]string{strings.TrimPrefix(args.Action, "git ")}, args.Args...), " "))
+		}
+	case name == "edit_file" || name == "write_file":
+		var args struct{ Path string }
+		if json.Unmarshal(arguments, &args) == nil {
+			return ansi.Strip(args.Path)
+		}
 	case discoveryTool(name) && len(arguments) > 0:
-		return name + " " + ansi.Strip(string(arguments))
+		return plainArguments(arguments)
 	case name == "consult_specialist" || name == "delegate_task":
 		var args struct{ Question, Instructions string }
 		if json.Unmarshal(arguments, &args) == nil {
@@ -128,15 +163,74 @@ func toolDetail(name string, arguments []byte) string {
 	return ""
 }
 
+// plainArguments says what a step was asked, one thing a line, as words.
+func plainArguments(arguments []byte) string {
+	var asked map[string]any
+	if json.Unmarshal(arguments, &asked) != nil {
+		return ansi.Strip(string(arguments))
+	}
+	var lines []string
+	for _, name := range slices.Sorted(maps.Keys(asked)) {
+		value := asked[name]
+		if list, ok := value.([]any); ok {
+			value = strings.Trim(fmt.Sprintln(list...), "\n")
+		}
+		lines = append(lines, ansi.Strip(fmt.Sprintf("%s: %v", strings.ReplaceAll(name, "_", " "), value)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// withChange puts the lines a step changed under its result, on screen only.
+func withChange(text, change string) string {
+	if change == "" {
+		return text
+	}
+	return text + "\n" + change
+}
+
+// stepPreview is what a finished step came to, in a few words beside its name.
+func stepPreview(b transcriptBlock) string {
+	body := strings.TrimSpace(b.body)
+	if b.toolState != "Failed" {
+		switch {
+		case b.toolName == "read_file" || b.toolName == "batch_read":
+			return tasksWordAs(strings.Count(body, "\n")+1, "line")
+		case strings.Contains(body, "\n@@ "):
+			added, removed := 0, 0
+			for _, line := range strings.Split(body, "\n") {
+				switch {
+				case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+					added++
+				case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
+					removed++
+				}
+			}
+			if _, counted, ok := strings.Cut(body, "[+"); ok && strings.HasSuffix(body, tools.ChangeCut) {
+				counted, _, _ = strings.Cut(counted, "]")
+				return "+" + strings.Replace(counted, "-", "−", 1) // not all of it is here
+			}
+			return fmt.Sprintf("+%d −%d", added, removed)
+		}
+	}
+	// The newest line that says something: how a command ran and its exit are told elsewhere.
+	last := ""
+	for line := range strings.SplitSeq(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && line != "(exit 0)" && !strings.HasPrefix(line, "not sandboxed:") {
+			last = line
+		}
+	}
+	return last
+}
+
 func (m *model) toolOutputOpen(b transcriptBlock) bool {
 	return b.open || (m.activityMode == "full" && !b.foldedInFull)
 }
 
-// foldAdvice folds what was just said to an advisor or by one: either can be
-// long enough to push the chat off the screen. Only an advisor's answer is a
-// "say"; an error stays open.
+// foldAdvice folds an advisor's answer, which can be long enough to push the
+// chat off the screen. Only its answer is a "say"; an error stays open.
 func (m *model) foldAdvice(kind string) {
-	if n := len(m.blocks); n > 0 && (kind == "say" || kind == "start" && strings.Contains(m.blocks[n-1].body, askedLine)) {
+	if n := len(m.blocks); n > 0 && kind == "say" {
 		m.blocks[n-1].folds, m.blocks[n-1].open = true, false
 		m.refreshTranscript()
 	}
@@ -215,7 +309,7 @@ func (m *model) turnPhase() string {
 		return "Thinking"
 	case strings.HasPrefix(m.status, "Writing"):
 		return "Responding"
-	case strings.HasPrefix(m.status, "Running locked check"):
+	case strings.HasPrefix(m.status, "Running the check"):
 		return "Verifying"
 	case strings.HasPrefix(m.status, "Running"):
 		return "Running tool"
@@ -223,7 +317,7 @@ func (m *model) turnPhase() string {
 		return "Reworking"
 	case strings.HasPrefix(m.status, "Waiting to retry"):
 		return "Retrying"
-	case strings.HasPrefix(m.status, "Stream stalled"):
+	case strings.HasPrefix(m.status, "Reconnecting"):
 		return "Reconnecting"
 	default:
 		return "Working"

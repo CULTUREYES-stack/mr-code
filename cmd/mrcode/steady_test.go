@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +42,9 @@ func TestTheScreenHoldsStill(t *testing.T) {
 			lines := strings.Split(first, "\n")
 			if len(lines) != size.h {
 				t.Fatalf("%s at %dx%d: the frame has %d rows, not %d:\n%s", name, size.w, size.h, len(lines), size.h, first)
+			}
+			if !strings.Contains(ansi.Strip(lines[0]+lines[1]), "Mr. Code") {
+				t.Fatalf("%s at %dx%d: the header is not at the top:\n%s", name, size.w, size.h, first)
 			}
 			for _, line := range lines {
 				if w := widthOf(line); w > size.w {

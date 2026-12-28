@@ -188,19 +188,24 @@ func TestAnotherAgentsSkillWorks(t *testing.T) {
 		t.Fatal(got)
 	}
 	if runtime.GOOS == "windows" {
-		return
+		t.Skip("its script is a shell script")
 	}
 	command := regexp.MustCompile("`(sh [^`]+)`").FindStringSubmatch(text)
 	if command == nil {
 		t.Fatalf("no command to run:\n%s", text)
 	}
 	args, _ := json.Marshal(map[string]any{"command": command[1], "timeout_seconds": 20})
+	ran := false
 	for _, tool := range m.project.Tools() {
 		if tool.Spec().Name == "run_command" {
+			ran = true
 			if got, err := tool.Call(t.Context(), args); err != nil || !strings.Contains(got.Content, "COUNTED 2.0") {
 				t.Fatalf("its script does not run: %v\n%s", err, got.Content)
 			}
 		}
+	}
+	if !ran {
+		t.Fatal("there is no run_command to run it with")
 	}
 }
 
@@ -215,6 +220,9 @@ func TestTheNamesInASkillAreRealTools(t *testing.T) {
 				source += string(data)
 			}
 		}
+	}
+	if len(otherNames) == 0 {
+		t.Fatal("no names to turn")
 	}
 	for _, n := range otherNames {
 		for _, name := range regexp.MustCompile(`\b[a-z]+_[a-z_]+\b`).FindAllString(n.mine, -1) {

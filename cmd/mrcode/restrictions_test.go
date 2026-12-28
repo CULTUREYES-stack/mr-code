@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,6 +38,9 @@ func TestRestrictionsHoldAtEveryLevel(t *testing.T) {
 		shipsRow:       {{shipPrivateAction, "Ships: a"}},
 		movesRow:       {{"Open project", "Folder: " + other + "\nThis conversation, and a plan still waiting, move there from x."}, {"Create folder", "Folder: " + other}},
 		changedDataRow: {{changedDataAction, "rows/a.csv: its content"}, {putDataBackAction, "rows/a.csv: its content"}},
+	}
+	if len(steps) != len(restrictions) {
+		t.Errorf("%d rows, %d tried here", len(restrictions), len(steps))
 	}
 	for name, list := range steps {
 		t.Run(name, func(t *testing.T) {
@@ -171,5 +175,65 @@ func TestMovingToAnotherProjectAsksAtEveryLevel(t *testing.T) {
 	m.root, m.permissionMode = home, "trusted"
 	if got := m.decide("Create folder", "Folder: /other"); got != "allow" {
 		t.Errorf("a first project from the home folder = %s", got)
+	}
+}
+
+// A rule holds wherever its command runs, and taking it back takes it back.
+func TestARuleIsKeptAndTakenBackWhole(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("AppData", t.TempDir())
+	m := testModel()
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	m.handleRules([]string{"/rules", "add", "run", "command", "make", "ship", "deny"})
+	if got := m.decide("Run command", "Command: make ship"); got != "deny" {
+		t.Fatalf("never allow, written in two words: %s", got)
+	}
+	if ran, _, _ := m.release(context.Background(), m.root, "make ship"); ran {
+		t.Error("a command that is never allowed made the release")
+	}
+	m.handleRules([]string{"/rules", "remove", "command", "make", "ship"})
+	if len(m.loadRules()) != 0 {
+		t.Errorf("still there: %+v", m.loadRules())
+	}
+	m.sessionRules = []approvalRule{{Tool: "run command", Pattern: "make ship", Action: "allow"}}
+	m.commandChoice("make ship")
+	if m.menu.items[0].current {
+		t.Error("a command allowed for the session is shown as asked each time")
+	}
+	m.menu.items[0].pick(&m)
+	if got := m.decide("Run command", "Command: make ship"); got != "ask" {
+		t.Errorf("ask each time: %s", got)
+	}
+	r := restrictionNamed(t, "Deleting or overwriting")
+	if !r.covers(&m, "Run command", "Command: rm -rf build && git push") || r.covers(&m, "Run command", "Command: git push") {
+		t.Error("a delete beside a push is judged by the push")
+	}
+	m.permissionMode = "auto"
+	if got := m.decide("Assign model", "Role: Coder\nModel: x"); got != "ask" {
+		t.Errorf("a new model for a role: %s", got)
+	}
+}
+
+// A check that a rule asks about is the owner's to answer, not refused.
+func TestACheckUnderARuleAsksTheOwner(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("AppData", t.TempDir())
+	m := testModel()
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	if err := m.addRule("run command", "make", "deny", true); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	m.project = &tools.Project{Root: m.root, ApproveCommand: func(context.Context, string, string) (bool, error) { asked++; return true, nil }}
+	if stopped, _ := m.ruleStops(context.Background(), "Command: make"); !stopped || asked != 0 {
+		t.Error("never allowed, and it was asked about or let through")
+	}
+	if stopped, _ := m.ruleStops(context.Background(), "Command: $(cat x) && ls"); stopped {
+		t.Error("the owner's yes did not count")
+	}
+	if asked != 1 {
+		t.Errorf("asked %d times", asked)
 	}
 }

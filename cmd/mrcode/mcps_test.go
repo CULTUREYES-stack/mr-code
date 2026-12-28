@@ -121,7 +121,7 @@ func TestMCPStdio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := m.connectMCP("local", mcpProfile{Command: []string{executable, "-test.run=^TestMCPStdioServer$"}, Env: map[string]string{"FIXTURE_SERVICE_TOKEN": "${FIXTURE_SERVICE_TOKEN}"}})
+	result := m.connectMCP("local", mcpProfile{Command: []string{executable, "stdio"}, Env: map[string]string{"FIXTURE_SERVICE_TOKEN": "${FIXTURE_SERVICE_TOKEN}"}})
 	if result.err != nil {
 		t.Fatal(result.err)
 	}
@@ -147,7 +147,7 @@ func TestMCPStdioRetriesLegacyInitialization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := m.connectMCP("legacy", mcpProfile{Command: []string{executable, "-test.run=^TestMCPStdioServer$"}})
+	result := m.connectMCP("legacy", mcpProfile{Command: []string{executable, "stdio"}})
 	if result.err != nil {
 		t.Fatal(result.err)
 	}
@@ -157,7 +157,8 @@ func TestMCPStdioRetriesLegacyInitialization(t *testing.T) {
 	}
 }
 
-func TestMCPStdioServer(t *testing.T) {
+// stdioFixture is the server a test starts: this program again (see TestMain).
+func stdioFixture() {
 	if os.Getenv("MR_CODE_TEST_STDIO") == "legacy" {
 		input := bufio.NewScanner(os.Stdin)
 		for input.Scan() {
@@ -186,9 +187,6 @@ func TestMCPStdioServer(t *testing.T) {
 		}
 		os.Exit(0)
 	}
-	if os.Getenv("MR_CODE_TEST_STDIO") != "1" {
-		return
-	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "stdio-fixture"}, nil)
 	server.AddTool(&mcp.Tool{Name: "lookup", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		text := "stdio connected"
@@ -209,7 +207,8 @@ func TestMCPStdioServer(t *testing.T) {
 // A project's own server shows what it runs and starts only after the owner
 // trusts it; its settings come from the project's config (with ${NAME} filled
 // from the environment) and are never copied into Mr. Code's files; a
-// disconnected server stays off at the next start; a preset connects by name.
+// disconnected server stays off at the next start; a known
+// server is found by its name.
 func TestMCPProjectServerTrustSettingsAndRestart(t *testing.T) {
 	ownSettings(t)
 	t.Setenv("MRCODE_TEST_FLAG", "1")
@@ -229,7 +228,7 @@ func TestMCPProjectServerTrustSettingsAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"local": map[string]any{
-		"command": executable, "args": []string{"-test.run=^TestMCPStdioServer$"}, "env": map[string]string{"MR_CODE_TEST_STDIO": "${MRCODE_TEST_FLAG}"},
+		"command": executable, "args": []string{"stdio"}, "env": map[string]string{"MR_CODE_TEST_STDIO": "${MRCODE_TEST_FLAG}"},
 	}}})
 	if err := os.WriteFile(filepath.Join(m.root, ".mcp.json"), config, 0600); err != nil {
 		t.Fatal(err)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -67,7 +68,7 @@ func (m *model) recordExecution(run provider.Execution) error {
 
 // lockWork takes the project's work lock, so two sessions cannot write the same
 // files at once. The lock is released by closing the file.
-func (m *model) lockWork() (*os.File, error) {
+func (m *model) lockWork() (io.Closer, error) {
 	if err := os.MkdirAll(m.stateDir, 0700); err != nil {
 		return nil, err
 	}
@@ -75,11 +76,19 @@ func (m *model) lockWork() (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := lockWorkFile(file.Fd()); err != nil {
+	if err := tools.LockFile(file.Fd()); err != nil {
 		file.Close()
 		return nil, fmt.Errorf("could not take ownership of the job; check other Mr. Code sessions: %w", err)
 	}
-	return file, nil
+	return workLock{file}, nil
+}
+
+// workLock is the project's work lock: closing it lets go of it.
+type workLock struct{ file *os.File }
+
+func (l workLock) Close() error {
+	tools.UnlockFile(l.file)
+	return nil
 }
 
 func (m *model) madePath(planID, taskID string) string {
@@ -92,17 +101,25 @@ func (m *model) noteMade(planID, taskID string) {
 	if !found || m.readSpec().ID != planID || m.project == nil {
 		return
 	}
+	save := func(id string, files []string) {
+		data, err := json.Marshal(files)
+		if err == nil {
+			err = writeState(m.madePath(planID, id), data, false)
+		}
+		if err != nil {
+			logEvent("plan", "the files task "+id+" made were not noted", err)
+		}
+	}
 	files, err := m.project.Files(context.Background())
 	if err != nil {
+		logEvent("plan", "the files task "+taskID+" made were not noted", err)
 		return
 	}
 	files = slices.DeleteFunc(files, func(rel string) bool {
 		_, err := os.Lstat(filepath.Join(m.root, rel))
 		return err != nil || !task.AllowsPath(rel)
 	})
-	if data, err := json.Marshal(files); err == nil {
-		_ = writeState(m.madePath(planID, taskID), data, false)
-	}
+	save(taskID, files)
 	// A file this task was allowed to move or remove is no longer missing
 	// from the task that made it.
 	for _, other := range m.readSpec().Tasks {
@@ -115,9 +132,7 @@ func (m *model) noteMade(planID, taskID string) {
 			return errors.Is(err, os.ErrNotExist) && task.AllowsPath(rel)
 		})
 		if len(kept) < len(made) {
-			if data, err := json.Marshal(kept); err == nil {
-				_ = writeState(m.madePath(planID, other.ID), data, false)
-			}
+			save(other.ID, kept)
 		}
 	}
 }

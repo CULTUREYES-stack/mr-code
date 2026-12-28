@@ -134,7 +134,7 @@ func TestServersToolReachesTheMainTurns(t *testing.T) {
 		{"helper", "helper", "other", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			m, p, _ := connectedModel(t, say("Done."))
+			m, p, _ := connectedModel(t, says("Done."))
 			m.serversTool = m.serversToolOf(func(context.Context, string, string) (bool, error) { return true, nil })
 			m.busy = true
 			if c.action == "helper" {
@@ -151,7 +151,7 @@ func TestServersToolReachesTheMainTurns(t *testing.T) {
 		})
 	}
 
-	m, p, _ := connectedModel(t, use("mcp_servers", `{"action":"list","filter":"github"}`), say("Listed."))
+	m, p, _ := connectedModel(t, use("mcp_servers", `{"action":"list","filter":"github"}`), says("Listed."))
 	m.serversTool = m.serversToolOf(func(context.Context, string, string) (bool, error) { return true, nil })
 	m.busy = true
 	turn := m.runTurn("what servers do you have")
@@ -188,6 +188,10 @@ func TestANewChatIsToldItsServersOnce(t *testing.T) {
 	}
 	if m.sessionPath == "" || m.serversSaidIn != m.sessionPath {
 		t.Fatalf("the note would be given again: %q %q", m.sessionPath, m.serversSaidIn)
+	}
+	m.mcpFailed = map[string]string{"notes": "gone"}
+	if first, second := m.serversNote(false, true), m.serversNote(false, true); first == "" || second != "" {
+		t.Fatalf("news is said once: %q then %q", first, second)
 	}
 }
 

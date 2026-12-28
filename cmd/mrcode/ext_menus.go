@@ -142,7 +142,7 @@ func (m *model) mcpEntriesOf(needs bool) ([]mcpEntry, error) {
 			add(mcpEntry{name: preset.Name, detail: preset.Description, group: groupPreset})
 		}
 	}
-	if problem := mcpFileProblem(); problem != "" {
+	if problem := m.serversProblem(); problem != "" {
 		entries = append([]mcpEntry{{name: "mcp.json needs fixing", detail: problem, group: groupConnected, problem: true}}, entries...)
 	}
 	if elsewhere > 0 {
@@ -275,6 +275,9 @@ func (m *model) skillsMenu() {
 	var items []menuItem
 	if n := len(m.activeSkills); n > 0 {
 		items = append(items, menuItem{label: "Turn off the skills you turned on", detail: tasksWordAs(n, "skill") + " on for this session", pick: runChoice("/skills off")})
+	}
+	if fault := pluginsFault(pluginConfigDir()); fault != "" {
+		m.addBlock("notice", "Plugins", fault)
 	}
 	state := loadPlugins(pluginConfigDir())
 	groups := pluginGroups(state)

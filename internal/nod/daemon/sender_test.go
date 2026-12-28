@@ -28,9 +28,10 @@ func TestAStrangerCannotBlockPairing(t *testing.T) {
 	if err := p.Check(code, "owner"); err != nil {
 		t.Errorf("the owner is held up: %v", err)
 	}
-	code, _ = p.Issue()
+	for code, _ = p.Issue(); code == wrong; code, _ = p.Issue() {
+	}
 	for i := range PairMaxGuesses {
-		_ = p.Check(map[bool]string{true: "222222", false: wrong}[code == wrong], strconv.Itoa(i))
+		_ = p.Check(wrong, strconv.Itoa(i))
 	}
 	if err := p.Check(code, "owner"); !errors.Is(err, ErrCodeExpired) {
 		t.Errorf("the code outlived %d guesses: %v", PairMaxGuesses, err)

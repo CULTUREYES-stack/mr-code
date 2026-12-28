@@ -15,12 +15,23 @@ import (
 	"time"
 )
 
+// noTypeScript passes the test over where the server has no TypeScript to read
+// with; any other error is a failure.
+func noTypeScript(t *testing.T, err error) {
+	t.Helper()
+	if strings.Contains(err.Error(), "valid TypeScript installation") {
+		t.Skip("typescript is not installed")
+	}
+}
+
 // With a language server installed, navigation finds a definition in a
 // folder whose name has a space, twice, on one running server.
 func TestCodeNavigationOnARunningServer(t *testing.T) {
 	if _, err := exec.LookPath("typescript-language-server"); err != nil {
 		t.Skip("typescript-language-server is not installed")
 	}
+	stopLanguageServers()
+	t.Cleanup(stopLanguageServers)
 	root := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(root, "my lib"), 0700)
 	_ = os.WriteFile(filepath.Join(root, "my lib", "a.js"), []byte("function greet() { return 1 }\nmodule.exports = { greet }\n"), 0600)
@@ -32,9 +43,10 @@ func TestCodeNavigationOnARunningServer(t *testing.T) {
 	for range 2 {
 		out, err := p.lspNavigate(context.Background(), "b.js", "definition", 2, 1)
 		if err != nil {
-			t.Skipf("the language server could not answer here: %v", err)
+			noTypeScript(t, err)
+			t.Fatalf("the language server could not answer: %v", err)
 		}
-		if !strings.Contains(out, "my lib/a.js:1:") && !strings.Contains(out, "b.js:1:") {
+		if !strings.Contains(out, "my lib/a.js:1:") {
 			t.Fatalf("definition: %q", out)
 		}
 	}
@@ -58,14 +70,15 @@ func TestAnEditBringsBackTheServersErrors(t *testing.T) {
 	}
 	p.CheckEdits = true
 	if _, err := p.languageServer(context.Background(), []string{"typescript-language-server", "--stdio"}, true); err != nil {
-		t.Skipf("the language server did not start here: %v", err)
+		noTypeScript(t, err)
+		t.Fatalf("the language server did not start: %v", err)
 	}
 	result, err := p.edit(context.Background(), []byte(`{"path":"a.ts","content":"const total: number = \"ten\"\nexport { total }\n"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(result.Content, "finds errors") {
-		t.Skipf("the server sent no errors here (is typescript installed?): %s", result.Content)
+		t.Fatalf("the server sent no errors: %s", result.Content)
 	}
 	if !strings.Contains(result.Content, "a.ts:1:") {
 		t.Fatalf("errors not placed: %s", result.Content)
@@ -219,7 +232,7 @@ func TestAServerThatCannotStartIsLeftAlone(t *testing.T) {
 	key := args[0] + "\x00" + p.Root
 	for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(20 * time.Millisecond) {
 		languageServers.Lock()
-		done := !languageServers.starting[key]
+		done := languageServers.starting[key] == nil
 		languageServers.Unlock()
 		if done {
 			break
@@ -233,7 +246,7 @@ func TestAServerThatCannotStartIsLeftAlone(t *testing.T) {
 	}
 	p.languageServer(context.Background(), args, false)
 	languageServers.Lock()
-	again := languageServers.starting[key]
+	again := languageServers.starting[key] != nil
 	languageServers.Unlock()
 	if again {
 		t.Fatal("started again")

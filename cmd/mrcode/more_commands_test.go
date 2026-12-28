@@ -38,7 +38,7 @@ func TestExportAndHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := m.hooksText()
-	if !strings.Contains(text, "stop     set · does not run: the project is not trusted") || !strings.Contains(text, "start    not set") {
+	if !strings.Contains(text, "stop     set · does not run: the project's own files are not in use") || !strings.Contains(text, "start    not set") {
 		t.Fatalf("hooks list is wrong:\n%s", text)
 	}
 }
@@ -90,6 +90,9 @@ func TestEffortAddDirAndLoop(t *testing.T) {
 
 	if cmd := m.handleLoop("5m"); cmd != nil || m.loopPrompt != "" {
 		t.Fatal("a loop without words started")
+	}
+	if cmd := m.handleLoop("check the deploy"); cmd != nil || m.loopPrompt != "" {
+		t.Fatal("a loop without a time started")
 	}
 	if cmd := m.handleLoop("5m check the deploy"); cmd == nil || m.loopPrompt != "check the deploy" || m.loopEvery != 5*time.Minute {
 		t.Fatal("the loop did not start")
@@ -144,7 +147,7 @@ func TestEffortComesWithTheModel(t *testing.T) {
 	// A provider whose list says nothing: the levels its docs name.
 	m.baseURL = "https://api.together.ai/v1"
 	m.effortMenu(openai.Model{ID: "x/silent"})
-	if m.menu == nil || len(m.menu.items) != 5 || !strings.Contains(m.menu.title, "api.together.ai's docs") {
+	if m.menu == nil || len(m.menu.items) != 5 || !strings.Contains(m.menu.title, "the usual levels") {
 		t.Fatalf("a silent provider's levels: %+v", m.menu)
 	}
 }

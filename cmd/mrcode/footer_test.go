@@ -10,9 +10,7 @@ import (
 // The owner picks what the footer shows; the choice is kept for every
 // project, and the model and Esc stop always stay.
 func TestTheOwnerChoosesTheFooter(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("APPDATA", t.TempDir())
+	ownSettings(t)
 	defer func() { footerShown = map[string]bool{} }()
 	m := demoModel()
 	m.width, m.height = 160, 30
@@ -26,6 +24,17 @@ func TestTheOwnerChoosesTheFooter(t *testing.T) {
 	if strings.Contains(view, "/help") || !strings.Contains(view, "shop") {
 		t.Fatalf("footer did not follow the choice:\n%s", view)
 	}
+	for _, part := range footerItems {
+		m.setFooter(part.name, false)
+	}
+	name := m.modelName[strings.LastIndex(m.modelName, "/")+1:]
+	m.busy = true
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "Esc") || !strings.Contains(view, name) {
+		t.Fatalf("the model or Esc left the footer:\n%s", view)
+	}
+	m.busy = false
+	m.setFooter("folder", true)
+	m.setFooter("cost", true)
 	footerShown = map[string]bool{}
 	loadFooter()
 	if footerShows("keys") || !footerShows("folder") || !footerShows("cost") {

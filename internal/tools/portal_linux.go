@@ -271,7 +271,10 @@ func (d *portal) picture(ctx context.Context, file string) error {
 	d.many = !near(float64(size.X)/float64(size.Y), d.area.Width/d.area.Height)
 	cut := full.Bounds()
 	if d.many {
-		cut = d.area.rectangle()
+		// The whole picture would show screens the owner did not choose.
+		if cut = d.area.rectangle(); !cut.In(full.Bounds()) {
+			return errors.New("this desktop gave a picture of every screen, and the one the owner chose could not be cut out of it. With one screen, or in an X11 or Sway session, it works")
+		}
 	}
 	return savePart(full, cut, file)
 }

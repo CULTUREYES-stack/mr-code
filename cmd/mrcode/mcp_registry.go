@@ -28,8 +28,10 @@ type registryServer struct {
 		Type    string `json:"type"`
 		URL     string `json:"url"`
 		Headers []struct {
-			Name     string `json:"name"`
-			IsSecret bool   `json:"isSecret"`
+			Name       string `json:"name"`
+			Value      string `json:"value"`
+			IsSecret   bool   `json:"isSecret"`
+			IsRequired bool   `json:"isRequired"`
 		} `json:"headers"`
 	} `json:"remotes"`
 	Packages []struct {
@@ -92,6 +94,9 @@ func searchRegistry(ctx context.Context, query string) ([]registryServer, error)
 
 var aliasChar = regexp.MustCompile(`[^a-z0-9_-]+`)
 
+// headerBlank is the part of a header the owner fills in.
+var headerBlank = regexp.MustCompile(`\{[^{}]*\}`)
+
 // alias is the short name the server gets here, from its title or the last
 // part of its registry name.
 func (s registryServer) alias() string {
@@ -124,11 +129,28 @@ func (s registryServer) profile() (mcpProfile, string, error) {
 				p.Transport = "sse"
 			}
 			note := "connects to " + p.where()
+			signsIn := false
 			for _, header := range remote.Headers {
-				if header.IsSecret {
-					note += "; signs in through the browser, or /mcps auth " + s.alias() + " <TOKEN_ENV> with a token"
-					break
+				value := header.Value
+				switch {
+				case value != "" && !strings.Contains(value, "{"):
+				case !header.IsRequired || value == "" && strings.EqualFold(header.Name, "Authorization"):
+					signsIn = signsIn || header.IsSecret
+					continue
+				default:
+					key := keyName(header.Name)
+					if value = headerBlank.ReplaceAllLiteralString(value, "${"+key+"}"); value == "" {
+						value = "${" + key + "}"
+					}
+					note += "; needs " + key + ", asked for once"
 				}
+				if p.Headers == nil {
+					p.Headers = map[string]string{}
+				}
+				p.Headers[header.Name] = value
+			}
+			if signsIn {
+				note += "; signs in through the browser, or /mcp auth " + s.alias() + " <TOKEN_ENV> with a token"
 			}
 			return p, note, nil
 		}
@@ -175,7 +197,7 @@ func (s registryServer) profile() (mcpProfile, string, error) {
 		}
 		note := p.where()
 		if len(p.Needs) > 0 {
-			note += "; reads " + strings.Join(p.Needs, ", ") + " from your environment (? = optional)"
+			note += "; needs " + strings.Join(p.Needs, ", ") + " (? = optional): from your environment, or asked for once"
 		}
 		return p, note, nil
 	}
@@ -205,8 +227,7 @@ func (m *model) registryResult(msg registryMsg) tea.Cmd {
 			m.mcpNotice("MCP servers", "Connecting "+name+" from the MCP Registry: "+note+"…")
 			return func() tea.Msg { return m.connectMCP(name, profile) }
 		}
-		m.mcpNotice("MCP Registry", "No server named "+msg.add+" in the registry.")
-		return nil
+		msg.query = msg.add // a short name: the ones found are shown to pick from
 	}
 	if len(msg.servers) == 0 {
 		m.mcpNotice("MCP Registry", "Nothing found for "+msg.query+".")

@@ -2,7 +2,10 @@ param([string]$Version)
 $ErrorActionPreference = 'Stop'
 $Repo = if ($env:MRCODE_REPOSITORY) { $env:MRCODE_REPOSITORY } else { 'CULTUREYES-stack/mr-code' }
 if (-not $Version) { $Version = if ($env:MRCODE_VERSION) { $env:MRCODE_VERSION } else { 'latest' } }
-if ($Version -ne 'latest' -and $Version -notmatch '^v\d+\.\d+\.\d+$') { throw 'Use a release tag such as v0.1.5.' }
+if ($Version -ne 'latest') {
+  $Version = 'v' + ($Version -replace '^v', '')
+  if ($Version -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { throw 'Use a release tag such as v1.6.0.' }
+}
 $InstallDir = if ($env:MRCODE_INSTALL_DIR) { $env:MRCODE_INSTALL_DIR } else { Join-Path $HOME '.local\bin' }
 $Api = "https://api.github.com/repos/$Repo/releases"
 $Release = if ($Version -eq 'latest') { Invoke-RestMethod "$Api/latest" } else { Invoke-RestMethod "$Api/tags/$Version" }
@@ -61,6 +64,12 @@ try {
     $Action = 'Updated'
   } else {
     [IO.File]::Move($Staged, $Target)
+    $Started = $false
+    try { & $Target --version | Out-Null; $Started = $LASTEXITCODE -eq 0 } catch { }
+    if (-not $Started) {
+      Remove-Item $Target -Force
+      throw "The program did not start from $InstallDir; nothing was installed."
+    }
     $Action = 'Installed'
   }
   Write-Host "$Action $Candidate at $Target. Add $InstallDir to PATH if needed."

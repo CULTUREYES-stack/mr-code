@@ -87,3 +87,33 @@ func TestTipLineHasItsColours(t *testing.T) {
 		t.Fatalf("tip words = %q", plain)
 	}
 }
+
+// Each list of a setting turns it on and off, not only opens.
+func TestOnOffListsDoWhatTheySay(t *testing.T) {
+	ownSettings(t)
+	defer func(was bool) { tipsOn = was }(tipsOn)
+	m := testModel()
+	m.stateDir = t.TempDir()
+	for name, one := range map[string]struct {
+		open func()
+		on   func() bool
+	}{
+		"mouse": {m.mouseMenu, func() bool { return m.mouseOn }},
+		"tips":  {m.tipsMenu, func() bool { return tipsOn }},
+		"usage": {m.usageNoteMenu, usageNoteOn},
+	} {
+		for i, want := range []bool{true, false} {
+			one.open()
+			m.menu.items[i].pick(&m)
+			if one.on() != want {
+				t.Errorf("%s: row %d left it %t", name, i, one.on())
+			}
+		}
+	}
+	m.themeMenu()
+	m.menu.items[2].pick(&m)
+	if m.themeName != themes[2].name {
+		t.Errorf("the theme is %q", m.themeName)
+	}
+	m.applyTheme("dark")
+}

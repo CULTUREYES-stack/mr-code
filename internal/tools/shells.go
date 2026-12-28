@@ -26,6 +26,7 @@ type shell struct {
 	stop    context.CancelFunc
 	mu      sync.Mutex
 	ended   time.Time
+	kept    bool // what it changed is in the undo history
 	exit    int
 	failed  string
 	asked   bool // stopped with stop_shell, by the owner or with Mr. Code
@@ -160,9 +161,7 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 			moved = errMovedLong
 		}
 	}
-	output.mu.Lock()
-	output.onWrite = nil
-	output.mu.Unlock()
+	output.quiet()
 	p.shells.mu.Lock()
 	p.shells.next++
 	origin, _ := ctx.Value(originKey{}).(string)
@@ -184,6 +183,9 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 		}
 		s.mu.Unlock()
 		done(err)
+		s.mu.Lock()
+		s.kept = true
+		s.mu.Unlock()
 		if p.OnShellEnd != nil {
 			view, _ := p.Shell(s.id)
 			p.OnShellEnd(view)
@@ -195,7 +197,7 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 func (p *Project) view(s *shell) ShellView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return ShellView{ID: s.id, Command: s.command, Started: s.started, Ended: s.ended, Running: s.ended.IsZero(), Exit: s.exit, Failed: s.failed, Output: p.secrets.hide(s.out.String()), Origin: s.origin, Task: s.task, Input: s.in != nil}
+	return ShellView{ID: s.id, Command: s.command, Started: s.started, Ended: s.ended, Running: s.ended.IsZero(), Exit: s.exit, Failed: s.failed, Output: p.secrets.hideOutput(s.out.String()), Origin: s.origin, Task: s.task, Input: s.in != nil}
 }
 
 // Shells lists this project's shells, the newest last.
@@ -249,14 +251,16 @@ func (p *Project) CloseShells() {
 	for _, s := range all {
 		s.end()
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	// Its end first, then what undo keeps of it, which a large project makes slower.
+	ending, keeping := time.Now().Add(3*time.Second), time.Now().Add(15*time.Second)
 	for _, s := range all {
-		for time.Now().Before(deadline) {
-			if s.mu.Lock(); !s.ended.IsZero() {
-				s.mu.Unlock()
+		for {
+			s.mu.Lock()
+			ended, kept := !s.ended.IsZero(), s.kept
+			s.mu.Unlock()
+			if kept || time.Now().After(keeping) || !ended && time.Now().After(ending) {
 				break
 			}
-			s.mu.Unlock()
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
@@ -295,19 +299,41 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.b = append(t.b, p...)
-	if len(t.b) > t.max {
-		t.b = append([]byte(nil), t.b[len(t.b)-t.max:]...)
+	// Twice the room before the old half goes, so a line costs its own length.
+	if len(t.b) > 2*t.max {
+		t.b = t.b[:copy(t.b, t.b[len(t.b)-t.max:])]
 		t.cut = true
 	}
 	return len(p), nil
 }
 
+const earlierNotKept = "… (earlier output not kept)\n"
+
 func (t *tailBuffer) String() string {
+	text, cut := t.last(t.max)
+	if cut {
+		text = earlierNotKept + text
+	}
+	return text
+}
+
+func (t *tailBuffer) last(most int) (text string, cut bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	text := strings.ToValidUTF8(string(t.b), "")
-	if t.cut {
-		text = "… (earlier output not kept)\n" + text
+	b := t.b[max(0, len(t.b)-most):]
+	return strings.ToValidUTF8(string(b), ""), t.cut || len(b) < len(t.b)
+}
+
+// liveOutput is how much of a running command's output the screen is given.
+const liveOutput = 64 << 10
+
+// newest is the end of the output for the screen. The first line of a cut text
+// may be the end of a secret: it is left out.
+func (t *tailBuffer) newest(most int) string {
+	text, cut := t.last(most)
+	if cut {
+		_, text, _ = strings.Cut(text, "\n")
+		text = earlierNotKept + text
 	}
 	return text
 }
@@ -365,6 +391,23 @@ func (p *Project) shellOutput(ctx context.Context, b json.RawMessage) (agent.Too
 // runsLines are programs that run each line typed to them.
 var runsLines = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true, "pwsh": true, "powershell": true, "cmd": true, "ssh": true, "docker": true, "su": true, "sudo": true}
 
+// codeLines are programs that run what is typed when no file is given to
+// them; the ones marked true do so always.
+var codeLines = map[string]bool{"python": false, "python3": false, "node": false, "irb": true, "ruby": false, "php": false, "lua": false, "perl": false, "deno": false, "bun": false, "ghci": true, "iex": true, "R": true, "psql": true, "mysql": true, "sqlite3": true, "mongosh": true, "redis-cli": true}
+
+// readsCode reports a program waiting for code or queries to run.
+func readsCode(words []string) bool {
+	for i, word := range words {
+		always, known := codeLines[filepath.Base(word)]
+		if !known {
+			continue
+		}
+		rest := words[i+1:]
+		return always || slices.Contains(rest, "-i") || !slices.ContainsFunc(rest, func(w string) bool { return !strings.HasPrefix(w, "-") })
+	}
+	return false
+}
+
 // typedRefusal holds a line the model types into a shell to the same rules as
 // a command: never allowed is refused, and one that a shell would run asks as
 // a command does. An answer to a program's question goes in as it is.
@@ -379,9 +422,12 @@ func (p *Project) typedRefusal(ctx context.Context, id int, text string) (string
 	if ref, blocked := commandSecretRef(p.Root, line); blocked {
 		return "blocked: command references protected file (" + ref + ")", nil
 	}
+	if ref, private := p.historyRef(line); private {
+		return "blocked: the owner keeps " + ref + " private, in the history too", nil
+	}
 	v, ok := p.Shell(id)
 	words := strings.Fields(v.Command)
-	if !ok || !slices.ContainsFunc(words, func(w string) bool { return runsLines[filepath.Base(w)] }) || p.ApproveCommand == nil {
+	if !ok || !slices.ContainsFunc(words, func(w string) bool { return runsLines[filepath.Base(w)] }) && !readsCode(words) || p.ApproveCommand == nil {
 		return "", nil
 	}
 	if p.BeforeHook != nil {
@@ -443,6 +489,9 @@ func (p *Project) stopShell(_ context.Context, b json.RawMessage) (agent.ToolRes
 	var a struct{ ID int }
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
+	}
+	if v, there := p.Shell(a.ID); there && !v.Running {
+		return agent.ToolResult{Content: fmt.Sprintf("Shell %d had already ended.", a.ID)}, nil
 	}
 	if !p.StopShell(a.ID) {
 		return agent.ToolResult{Content: fmt.Sprintf("There is no shell %d. shell_output without id lists them.", a.ID), IsError: true}, nil

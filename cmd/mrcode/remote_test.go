@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -553,9 +554,9 @@ func TestRemoteApprovalAskSpecialTools(t *testing.T) {
 		{
 			name:      "straight",
 			msg:       approvalMsg{prompt: "straight", answer: make(chan bool, 1), tool: normalizeTool(straightAction)},
-			title:     "No study, no design",
+			title:     "No map and design",
 			question:  "Go straight to the plan?",
-			options:   [][2]string{{"Yes, straight to the plan", "allow"}, {"No, study and design it with me first", "decline"}},
+			options:   [][2]string{{"Yes, straight to the plan", "allow"}, {"No, design it with me first", "decline"}},
 			highlight: "allow",
 		},
 		{
@@ -782,7 +783,7 @@ func TestRemoteQuestionAnswerFillsReply(t *testing.T) {
 	}
 }
 
-func TestRemoteSecretIsNeverAnswerable(t *testing.T) {
+func TestTheKeyFromThePhoneReachesTheWindow(t *testing.T) {
 	h := connectRemote(t, linkFor(t, testLinkReply))
 	reply := make(chan string, 1)
 	h.m.Update(approvalMsg{prompt: "Connects your shop.", reply: reply, secret: "SHOP_API_KEY"})
@@ -1014,7 +1015,7 @@ func TestRemoteT1CardWords(t *testing.T) {
 		"1. Install Tailscale (free): https://tailscale.com/download",
 		"2. Sign in on this computer, then type /remote-control again.",
 		"",
-		"On this computer only (not from a phone): http://127.0.0.1:8790",
+		"On this computer only (not from a phone): http://127.0.0.1:8790 · code: 482913",
 		"Stop it with /remote-control off.",
 	}
 	if len(lines) != len(wantMissing) {
@@ -1104,6 +1105,15 @@ func TestRemoteControlStartPrintsT1FromDaemon(t *testing.T) {
 	h.deliver(cmd())
 	if len(h.m.blocks) != before || h.m.status != "On your phone · /remote-control off" {
 		t.Fatalf("paired: blocks %d→%d, status %q", before, len(h.m.blocks), h.m.status)
+	}
+	// One more phone gets a code of its own, once, and nobody is unlinked.
+	h.deliver(h.m.handleRemote("/remote-control pair")())
+	if len(h.m.blocks) != before+1 || !strings.Contains(ansi.Strip(h.m.blocks[before].body), "Code: ") || slices.Contains(h.nod.typesSnapshot(), "unlink") {
+		t.Fatalf("one more phone: blocks %d→%d", before, len(h.m.blocks))
+	}
+	h.deliver(h.m.handleRemote("/remote-control")())
+	if len(h.m.blocks) != before+1 {
+		t.Fatal("the code is shown again without being asked for")
 	}
 	// The phone's chat never carries the link's own cards.
 	for _, b := range h.m.remoteBlocksPayload().Blocks {
@@ -1200,14 +1210,49 @@ func TestRemoteControlOffAndUnlink(t *testing.T) {
 	if len(unl) != 1 {
 		t.Fatalf("unlink lines = %v", unl)
 	}
-	b, ok = findBlock(h.m, "Nod")
-	if !ok || b.body != "The phone is unlinked. Type /remote-control to pair again." {
+	// It is said when it is done, and when it could not be.
+	h.m.Update(remoteUnlinkedMsg{failed: "disk full"})
+	if b, ok = findBlock(h.m, "Nod"); !ok || b.body != "The phone is still linked: disk full" {
+		t.Fatalf("unlink failed = %+v ok=%v", b, ok)
+	}
+	h.m.Update(remoteUnlinkedMsg{})
+	if b, ok = findBlock(h.m, "Nod"); !ok || b.body != "The phone is unlinked. Type /remote-control to pair again." {
 		t.Fatalf("unlink notice = %+v ok=%v", b, ok)
 	}
-	// The daemon answers unlinked: the bridge drops its socket cleanly.
-	h.m.Update(remoteUnlinkedMsg{})
 	if h.remote.connected() {
 		t.Fatal("unlinked left the socket open")
+	}
+}
+
+// A word it does not know is answered with the ones it does, and an older
+// link's answer still becomes the right card.
+func TestRemoteControlUnknownWordAndOlderLink(t *testing.T) {
+	m := newBridgeModel(t)
+	if cmd := m.handleRemote("/remote-control sideways"); cmd != nil || !strings.Contains(lastBlock(m).body, "/remote-control unlink") {
+		t.Fatalf("%q", lastBlock(m).body)
+	}
+	for want, link := range map[string]remoteLink{
+		"Nod · phone remote needs Tailscale": {Mode: "ready"},
+		"Nod · phone remote is on":           {URL: "https://a.example", Code: "123456"},
+	} {
+		if title, _ := remoteCard(link, "http://127.0.0.1:1", 100); title != want {
+			t.Errorf("%+v: %q", link, title)
+		}
+	}
+}
+
+// Turned off while it was still starting, it stays off.
+func TestOffWhileStartingStaysOff(t *testing.T) {
+	h := connectRemote(t, linkFor(t, testLinkReply))
+	h.m.handleRemote("/remote-control off")
+	start := h.m.handleRemote("/remote-control")
+	h.m.handleRemote("/remote-control off")
+	if _, next := h.m.Update(start()); next != nil || h.remote.connected() || h.remote.wanted {
+		t.Fatal("the phone was connected after off")
+	}
+	// Words that begin like a key's name reach the phone.
+	if got := phoneWords("Tables made · Esc cancels · Entering text"); got != "Tables made · Entering text" {
+		t.Errorf("status on the phone: %q", got)
 	}
 }
 
@@ -1234,7 +1279,7 @@ func TestRemoteControlCompanionFailedIsOneLine(t *testing.T) {
 		t.Fatalf("blocks grew by %d, want exactly one notice", len(m.blocks)-before)
 	}
 	b := lastBlock(m)
-	if b.body != "Nod is off (nod is not installed). Mr. Code works as normal." {
+	if b.body != "Nod is off (the program NOD_BIN names is not there). Mr. Code works as normal." {
 		t.Fatalf("failure line = %q", b.body)
 	}
 	if m.remote.connected() {
@@ -1498,10 +1543,21 @@ func TestOpenedProjectRejoinsThePhone(t *testing.T) {
 	t.Setenv("NOD_DIR", nod.dir)
 	m := newBridgeModel(t)
 	m.rejoinPhone = true
-	m.Init()
+	cmds, _ := m.Init()().(tea.BatchMsg)
 	if m.rejoinPhone || m.remote == nil {
 		t.Fatalf("rejoinPhone=%v remote=%v, want the link started once", m.rejoinPhone, m.remote)
 	}
+	started := false
+	for _, cmd := range cmds[len(cmds)-1:] { // the phone's comes last
+		msg, ok := cmd().(remoteStartedMsg)
+		if started = ok; ok {
+			m.Update(msg)
+		}
+	}
+	if !started {
+		t.Fatal("the link was not started")
+	}
+	nod.waitSent("hello", 1)
 	plain := newBridgeModel(t)
 	plain.Init()
 	if plain.remote != nil {
@@ -1517,15 +1573,44 @@ func TestThePhoneFoldsStepsAndShowsWhatEachDid(t *testing.T) {
 	m.blocks = []transcriptBlock{
 		{kind: "user", body: "Fix it.", at: at},
 		{kind: "tool", title: "Read a.go", toolName: "read_file", toolState: "Done", at: at},
-		{kind: "tool", title: "Run go test", toolName: "run_command", toolState: "Done", detail: "$ go test ./...", at: at},
+		{kind: "tool", title: "Search Total(", toolName: "search_files", toolState: "Done", detail: "query: Total(", at: at},
 		{kind: "tool", title: "Coder · task 1", toolName: "delegate_task", toolState: "Done", actor: "Coder · qwen", detail: "Write corrected to a.txt.", at: at},
+		{kind: "tool", title: "Run go test", toolName: "run_command", toolState: "Done", detail: "$ go test ./...", body: "one\ntwo\nthree\nfour\n(exit 0)", at: at},
 		{kind: "assistant", title: "Mr. Code", body: "Done.", at: at},
 	}
 	got := m.remoteBlocksPayload().Blocks
 	if got[1].GroupSize != 3 || !strings.Contains(got[1].Group, "1 read") || strings.Contains(got[1].Group, "Ctrl+O") {
 		t.Fatalf("fold: %q size %d", got[1].Group, got[1].GroupSize)
 	}
-	if got[2].Group != "" || got[2].Detail != "$ go test ./..." || got[3].Detail != "Coder · qwen\nWrite corrected to a.txt." {
+	if got[2].Group != "" || got[2].Detail != "query: Total(" || got[3].Detail != "Coder · qwen\nWrite corrected to a.txt." {
 		t.Fatalf("details: %q %q", got[2].Detail, got[3].Detail)
 	}
+	if got[4].Group != "" || got[4].Detail != "$ go test ./..." || got[4].Fold != "two\nthree\nfour" {
+		t.Fatalf("a command keeps its last lines: %q %q", got[4].Detail, got[4].Fold)
+	}
+}
+
+// While he works, a chat that is slow to send waits for its turn, and the end
+// of the work sends what is left.
+func TestThePhoneIsNotSentEachWord(t *testing.T) {
+	h := connectRemote(t, map[string]any{"type": "link", "url": "https://mac.tail.ts.net", "code": "123456", "paired": true, "mode": "ready"})
+	h.m.remoteAfterUpdate()
+	h.nod.waitSent("blocks", 1)
+	n := h.nod.settled("blocks")
+	h.m.busy, h.remote.sent = true, pace{at: time.Now(), cost: time.Hour}
+	h.m.addBlock("assistant", "Mr. Code", "new words")
+	h.m.remoteAfterUpdate()
+	if got := h.nod.settled("blocks"); got != n {
+		t.Fatalf("sent %d times at once", got-n)
+	}
+	h.m.busy = false
+	h.m.remoteAfterUpdate()
+	h.nod.waitSent("blocks", n+1)
+}
+
+// Turning it off says so to the phone.
+func TestThePhoneHearsThatItIsOff(t *testing.T) {
+	h := connectRemote(t, map[string]any{"type": "link", "url": "https://mac.tail.ts.net", "code": "123456", "paired": true, "mode": "ready"})
+	h.m.handleRemote("/remote-control off")
+	h.nod.waitSent("off", 1)
 }

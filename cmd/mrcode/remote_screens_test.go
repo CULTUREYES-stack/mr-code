@@ -59,7 +59,7 @@ func TestRemotePlanCardReachesThePhoneAndATapAnswers(t *testing.T) {
 	if ask["kind"] != "plan" || !strings.Contains(ask["question"].(string), "Approve this plan?") || len(rows) != len(h.m.planChoices()) {
 		t.Fatalf("plan ask = %v", ask)
 	}
-	if text, _ := ask["text"].(string); !strings.Contains(text, string(card.blueprint)[:20]) {
+	if text, _ := ask["text"].(string); !strings.Contains(text, "## Requirements") || !strings.Contains(text, card.Tasks[0].Check) || strings.Contains(text, ":** ") {
 		t.Fatalf("plan text does not carry the blueprint: %q", text)
 	}
 	talk := -1
@@ -108,7 +108,7 @@ func TestRemoteConnectStepTakesTypedWords(t *testing.T) {
 	h := connectRemote(t, linkFor(t, testLinkReply))
 	h.m.runCommand("/connect")
 	if h.m.connectionStep == 0 {
-		t.Skip("connect opens a provider list first here")
+		t.Fatal("/connect did not open its first step")
 	}
 	h.m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
 	ask := h.nod.waitSent("ask", 1)[0]
@@ -201,7 +201,7 @@ func TestRemoteModelPickerProviderTap(t *testing.T) {
 	h := connectRemote(t, linkFor(t, testLinkReply))
 	h.m.runCommand("/model")
 	if h.m.modelPickerStage != 1 {
-		t.Skipf("/model opened stage %d here", h.m.modelPickerStage)
+		t.Fatalf("/model opened stage %d", h.m.modelPickerStage)
 	}
 	h.m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
 	ask := h.nod.waitSent("ask", 1)[0]
@@ -421,6 +421,10 @@ func TestRemoteFactsMatchTheTerminal(t *testing.T) {
 		set(m)
 		f := m.remoteFacts()
 		view := ansi.Strip(m.View())
+		if f.Connection.Text == "" || f.Permission == "" || (f.Model == "") != (name == "no model") ||
+			(name == "thinking" || name == "running tool") && f.Activity == nil || name == "notice" && f.Notice == nil {
+			t.Errorf("%s: the phone is told too little: %+v", name, f)
+		}
 		words := []string{f.Connection.Text, f.Permission, f.Model}
 		if f.Activity != nil {
 			words = append(words, f.Activity.Text)

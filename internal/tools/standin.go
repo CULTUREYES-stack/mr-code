@@ -13,9 +13,9 @@ import (
 // in a copy of the project, so a command tried there can act on no account.
 // It returns the files that held each, by its stand-in.
 // shortcut: files over 4 MB and packages the copy links to stay as they are.
-func (p *Project) StandIns(dir string) map[string][]string {
+func (p *Project) StandIns(dir string) (map[string][]string, error) {
 	if !HideFoundKeys {
-		return nil
+		return nil, nil
 	}
 	p.secrets.learnEnv(p.Root)
 	guarded := p.secrets.guarded(true)
@@ -26,7 +26,7 @@ func (p *Project) StandIns(dir string) map[string][]string {
 	}
 	p.secrets.mu.Unlock()
 	made := map[string][]string{}
-	_ = filepath.WalkDir(dir, func(full string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(full string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
@@ -67,13 +67,13 @@ func (p *Project) StandIns(dir string) map[string][]string {
 		}
 		if linked {
 			// The link leads to the owner's own file.
-			if os.Remove(full) != nil {
-				return nil
+			if err := os.Remove(full); err != nil {
+				return err
 			}
 		}
 		return os.WriteFile(full, []byte(text), info.Mode().Perm()|0o600)
 	})
-	return made
+	return made, err
 }
 
 // standIn is a made-up key of the same length and shape: what names its kind

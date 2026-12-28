@@ -47,7 +47,7 @@ func TestScheduleEntriesForEachSystem(t *testing.T) {
 	if err != nil || !strings.Contains(strings.Join(windows.register[0], " "), `/SC WEEKLY /D MON,TUE,WED,THU,FRI /ST 09:00`) || len(windows.files) != 0 {
 		t.Fatalf("windows: %v %v", err, windows.register)
 	}
-	for _, text := range []string{plist, timer, service} {
+	for _, text := range []string{plist, timer, service, strings.Join(windows.register[0], " ")} {
 		if upper := strings.ToUpper(text); strings.Contains(upper, "_KEY") || strings.Contains(upper, "TOKEN") || strings.Contains(upper, "SECRET") {
 			t.Fatal("a key went into a scheduler entry")
 		}
@@ -156,5 +156,28 @@ func TestAScheduledRunRunsAndHolds(t *testing.T) {
 	out = runProgram(t, t.TempDir(), model, nil, "--scheduled", "gone0000")
 	if out.code == 0 || !strings.Contains(out.stderr, "no schedule gone0000") {
 		t.Fatalf("a removed schedule: %+v", out)
+	}
+}
+
+// The path the system's scheduler keeps is one that lasts through an update.
+func TestAScheduleKeepsThePathThatLasts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses links")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	if got := stableBinary(); got != self {
+		t.Errorf("not on PATH: %s", got)
+	}
+	link := filepath.Join(bin, "mrcode")
+	if err := os.Symlink(self, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := stableBinary(); got != link {
+		t.Errorf("the link on PATH: %s", got)
 	}
 }

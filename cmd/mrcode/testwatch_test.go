@@ -307,17 +307,18 @@ func TestRejectedTestsStayUnproven(t *testing.T) {
 	again.root, again.stateDir, again.sessionPlan, again.project = m.root, m.stateDir, m.sessionPlan, m.project
 	unproven(t, &again, "in the next window")
 
-	// Put back, the same plan closes without a question.
+	// Put back with another message: the owner is asked once about the message,
+	// and with their yes the same plan closes.
 	if err := os.WriteFile(filepath.Join(root, "calc_test.go"), []byte(fixed), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	spec := m.readSpec()
+	if passed, out, err := m.checkTask(ctx, spec, spec.Tasks[0], "mrcode"); passed || err != nil || *asked != 3 || !strings.Contains(out, "BROKEN") {
+		t.Fatalf("a changed message: %t %v, asked %d times: %s", passed, err, *asked, out)
+	}
+	m.project.ApproveCommand = approveAll
 	if passed, out, err := m.checkTask(ctx, spec, spec.Tasks[0], "mrcode"); !passed || err != nil {
-		// The message changed with the fix, so the owner is asked and accepts.
-		m.project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
-		if passed, out, err = m.checkTask(ctx, spec, spec.Tasks[0], "mrcode"); !passed || err != nil {
-			t.Fatalf("restored: %t %v %s", passed, err, out)
-		}
+		t.Fatalf("restored: %t %v %s", passed, err, out)
 	}
 	if _, err := m.finalProof(ctx, spec); err != nil {
 		t.Fatal(err)
@@ -503,5 +504,14 @@ func TestAProvenNeighbourIsNotCheckedAgainOnTheSameFiles(t *testing.T) {
 	}
 	if _, err := m.finalProof(ctx, plan); err != nil || ran() != before+2 {
 		t.Fatalf("the final proof skipped a check: %d then %d, %v", before, ran(), err)
+	}
+	// Both proven by one command: passing for the second says it for the first.
+	put("b.txt", "three\n")
+	plan.Tasks[1].Check = plan.Tasks[0].Check
+	if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[1], "neighbour"); !passed || err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if _, err := m.checkNeighbours(ctx, plan, plan.Tasks[1]); err != nil || ran() != before+2 {
+		t.Fatalf("one check ran twice on the same files: %d then %d, %v", before, ran(), err)
 	}
 }

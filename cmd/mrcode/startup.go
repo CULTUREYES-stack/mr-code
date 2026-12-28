@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	legal "github.com/CULTUREYES-stack/mr-code"
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
@@ -71,7 +73,8 @@ func run(args []string) error {
 		}
 		return err
 	}
-	var sandboxImage, execTask, directory, chatID string
+	var sandboxImage, execTask, directory, chatID, editorChat string
+	acp := false
 	// headless is run, -p or exec: the task is the first argument after it
 	// that is not a flag, wherever the flags are and whatever it says.
 	headless := ""
@@ -87,10 +90,18 @@ func run(args []string) error {
 		switch {
 		case arg == "version" || arg == "--version" || arg == "-v":
 			fmt.Printf("mrcode %s\n", version)
+			if tools.HasCopyleft() {
+				fmt.Println("Built without -tags gotreesitter_no_copyleft: it holds grammars with licenses that bind whoever hands it out.")
+			}
 			return nil
 		case arg == "help" || arg == "--help" || arg == "-h":
-			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c | -r] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n-C opens a workspace folder. -c resumes its last conversation; -r picks one.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands and a plan's checks in a local Docker image without network access.\n--trusted lets every step go ahead for this launch; commands run outside the sandbox.\nmrcode mcp add|list|remove manages MCP servers; mrcode mcp shows how.\nA headless run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, 4 when a study, design or plan waits for your approval, and 5 when the plan is not finished.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
+			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c | -r] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n-C opens a workspace folder. -c resumes its last conversation; -r picks one.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\nmrcode acp is what a code editor starts to show Mr. Code inside it (Agent Client Protocol).\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands and a plan's checks in a local Docker image without network access.\n--trusted lets every step go ahead for this launch; commands run outside the sandbox.\nmrcode mcp add|list|remove manages MCP servers; mrcode mcp shows how.\nmrcode doctor looks at your setup; mrcode verify tries him on this computer; mrcode --demo shows him with no model; mrcode --version.\nmrcode update installs the newest version; mrcode uninstall removes the program and its schedules (--dry-run shows it, --purge takes chats, plans and settings too); mrcode licenses prints the licenses.\nA headless run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, 4 when a study, design or plan waits for your approval, and 5 when the plan is not finished.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
 			return nil
+		case arg == "licenses":
+			fmt.Print(legal.License, "\n\n", legal.Notices)
+			return nil
+		case (arg == "update" || arg == "verify") && i+1 < len(args):
+			return fmt.Errorf("mrcode %s takes nothing after it", arg)
 		case arg == "update":
 			output, err := installUpdate()
 			fmt.Print(output)
@@ -103,6 +114,11 @@ func run(args []string) error {
 			}
 			return selfCheck(args[i+1])
 		case arg == "verify":
+			if directory != "" {
+				if err := os.Chdir(directory); err != nil {
+					return err
+				}
+			}
 			return verify()
 		case arg == "--demo":
 			return runDemo()
@@ -134,6 +150,10 @@ func run(args []string) error {
 			inline = true
 		case arg == "--trusted":
 			trusted = true
+		case arg == "acp":
+			acp = true
+		case strings.HasPrefix(arg, "--editor="):
+			editorChat = arg[9:]
 		case arg == "--scheduled":
 			// The system's scheduler starts a schedule by its id.
 			if i+1 == len(args) {
@@ -147,6 +167,9 @@ func run(args []string) error {
 			// The run writes its own log, on every system, starting with when
 			// and what.
 			if err := os.MkdirAll(filepath.Dir(scheduleLog(args[i])), 0o700); err == nil {
+				if info, err := os.Stat(scheduleLog(args[i])); err == nil && info.Size() > 1<<20 {
+					_ = os.Rename(scheduleLog(args[i]), scheduleLog(args[i])+".1")
+				}
 				if log, err := os.OpenFile(scheduleLog(args[i]), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 					os.Stdout, os.Stderr = log, log
 				}
@@ -164,11 +187,28 @@ func run(args []string) error {
 	if headless != "" && execTask == "" {
 		return fmt.Errorf("usage: mrcode %s \"task\"", headless)
 	}
+	if acp {
+		if term.IsTerminal(int(os.Stdin.Fd())) {
+			return errors.New("mrcode acp is started by your code editor, not by hand; the guide says how to set it (docs/usage.md, In your code editor)")
+		}
+		serveACP(os.Stdin, os.Stdout, startACPChat)
+		return nil
+	}
+	if editorChat != "" && editor == nil {
+		// Only the editor's lines go out this way; whatever else is printed
+		// goes to the log.
+		editor = newEditorLink(editorChat, resume, os.Stdout)
+		os.Stdout, alertOut = os.Stderr, io.Discard
+		go editor.read(os.Stdin)
+		if !resume {
+			carriedName = editorChat
+		}
+	}
 	moveToHome()
 	if err := putOwnSkills(); err != nil {
 		fmt.Fprintln(os.Stderr, "Mr. Code's own skills could not be written:", err)
 	}
-	if !doctor && execTask == "" && (!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd()))) {
+	if !doctor && execTask == "" && editorChat == "" && (!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd()))) {
 		return errors.New("mrcode needs an interactive terminal; run it directly in your terminal, or use --exec=\"task\" for headless mode")
 	}
 	if directory != "" {
@@ -185,6 +225,7 @@ func run(args []string) error {
 		return err
 	}
 	m := model{streamQueue: make(chan tea.Msg, 128), spend: newSpendMeter(), textOnly: &sync.Map{}, root: root, status: "Ready", apiStatus: "Setup required", approvalQueue: make(chan approvalMsg), inline: inline}
+	m.newChat, carriedName = carriedName, ""
 	var cancelMCP context.CancelFunc
 	m.mcpContext, cancelMCP = context.WithCancel(context.Background())
 	m.mcpClients = make(map[string]mcpConnection)
@@ -257,8 +298,13 @@ func run(args []string) error {
 		}
 		m.continueOpened, m.openWaits = !openedWaits, openedWaits
 	} else if chatID != "" {
-		// A chat no longer there starts a new one.
-		_ = m.resume(chatID)
+		// A chat no longer there starts a new one; one that is there and cannot
+		// be opened says why.
+		if err := m.resume(chatID); err != nil {
+			if _, there := os.Stat(filepath.Join(m.stateDir, strings.TrimSuffix(chatID, ".json")+".json")); there == nil {
+				return err
+			}
+		}
 	} else if resume {
 		if sessionPicker {
 			sessions, err := m.savedSessions()
@@ -269,6 +315,10 @@ func run(args []string) error {
 				return errors.New("no saved sessions for this project")
 			}
 			m.resumeMenu(sessions)
+		} else if editorChat != "" {
+			if err := m.resume(editorChat); err != nil {
+				return err
+			}
 		} else {
 			if err := m.resume(); err != nil {
 				// From home, -c continues where the last hand-over went.
@@ -287,7 +337,7 @@ func run(args []string) error {
 		// no instruction files, hooks or project servers from it, ever.
 		m.projectTrusted = false
 	} else if !trustedNow && decided {
-		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Project not trusted", body: "Its hooks, skills and rules files are not used. /trust to change.", open: true, at: time.Now()})
+		m.blocks = append(m.blocks, transcriptBlock{kind: "notice", title: "Project's own files not in use", body: "Its hooks, skills and rules files stay unread. /trust to change.", open: true, at: time.Now()})
 	}
 	askTrust := !m.launch && !decided
 	if m.modelName != "" || m.apiKey != "" || m.baseURL != openAIURL {
@@ -334,7 +384,7 @@ func run(args []string) error {
 	defer project.CloseShells()
 	project.OnShellEnd = func(v tools.ShellView) { m.streamQueue <- shellEndMsg{v} }
 	// A long command frees the conversation by itself; he is told when it ends.
-	project.AutoBackground = time.Minute
+	project.AutoBackground = time.Duration(backgroundMinutes) * time.Minute
 	project.CheckEdits = editErrors
 	project.OnCheckStuck = func(command string, quiet time.Duration, cardSeen bool) {
 		if m.notify != nil {
@@ -342,9 +392,7 @@ func run(args []string) error {
 		}
 	}
 	project.OnServerStart = func(program string) {
-		if m.notify != nil {
-			m.notify("Started " + program + ", the language server for this project. It stops when Mr. Code closes.")
-		}
+		m.step("Started " + program + ", the language server for this project.")
 	}
 	project.OnCommandOutput = func(output string) {
 		select {
@@ -398,6 +446,7 @@ func run(args []string) error {
 	}
 	m.workTool = m.startWorkTool(func() { m.workAfterTurn = true }, func() { m.reviewAfterTurn = true })
 	m.notify = func(text string) { m.streamQueue <- streamMsg{kind: "mrcode", text: text} }
+	m.passing = func(text string) { m.streamQueue <- streamMsg{kind: "step", text: text} }
 	m.showBoard = func(board taskBoard) { m.streamQueue <- boardMsg{board} }
 	m.reviewTools, err = agent.NewToolRegistry(talkTools...)
 	if err != nil {
@@ -436,7 +485,7 @@ func run(args []string) error {
 		if c.Name != "run_command" {
 			m.runHook("after", strings.ReplaceAll(c.Name, "_", " "), string(c.Arguments), text)
 		}
-		m.streamQueue <- streamMsg{kind: "result", text: text, call: c, failed: e != nil || r.IsError}
+		m.streamQueue <- streamMsg{kind: "result", text: withChange(text, r.Change), call: c, failed: e != nil || r.IsError}
 		if (c.Name == "edit_file" || c.Name == "write_file") && e == nil && !r.IsError {
 			m.tipNow("edit")
 		}
@@ -464,7 +513,14 @@ func run(args []string) error {
 		if m.modelName == "" {
 			return fmt.Errorf("headless mode requires a configured provider: set MR_CODE_BASE_URL, MR_CODE_MODEL, and MR_CODE_API_KEY")
 		}
-		emit := func(ev map[string]interface{}) {
+		// ends says why the run stops short, to the person and to a program.
+		var emit func(map[string]interface{})
+		ends := func(code int, why string) error {
+			emit(map[string]interface{}{"type": "stopped", "reason": why, "exit_code": code})
+			fmt.Fprintln(os.Stderr, "mrcode: "+why)
+			return exitCode(code)
+		}
+		emit = func(ev map[string]interface{}) {
 			if jsonOut {
 				if data, err := json.Marshal(ev); err == nil {
 					fmt.Println(string(data))
@@ -493,7 +549,7 @@ func run(args []string) error {
 		})
 		// Headless has no TUI consuming streamQueue, so bypass it: emit JSON
 		// events directly (or drop them) instead of blocking on the channel.
-		m.showBoard = nil
+		m.showBoard, m.passing = nil, nil
 		project.OnCommandOutput = func(output string) { emit(map[string]interface{}{"type": "output", "text": output}) }
 		project.AutoBackground = 0
 		project.OnShellEnd = func(v tools.ShellView) {
@@ -559,7 +615,7 @@ func run(args []string) error {
 			a.Checkpoint = func(messages []provider.Message) error { return m.saveSession(messages) }
 			a.ContextBytes = m.contextBytes(a.Model)
 			a.SessionID = m.conversationID
-			a.SpendOK = m.spendOK
+			a.SpendOK, a.SpendTurn = m.spendOK, m.spend.turn
 			m.spend.follow(m.sessionPath, "")
 			offScreen(a)
 			a.OnSummary = m.summaryHook
@@ -599,6 +655,13 @@ func run(args []string) error {
 				default:
 					ev["result"] = r.Content
 					logEvent("tool", "done "+c.Name, nil)
+				}
+				if c.Name != "run_command" {
+					text := r.Content
+					if e != nil {
+						text = "Could not complete this step: " + friendlyError(e)
+					}
+					m.runHook("after", strings.ReplaceAll(c.Name, "_", " "), string(c.Arguments), text)
 				}
 				emit(ev)
 			}
@@ -645,7 +708,7 @@ func run(args []string) error {
 		}
 		if drafting {
 			work.Here += "\n- No approved plan has open work. Files change only in work on one." +
-				"\n- A question: read and answer. A change: it is planned first." + m.lastWorkWords() + m.beginRule()
+				"\n- A question: read and answer. A change: study it; the owner closes the study; then choose_plan." + m.lastWorkWords() + m.beginRule()
 		} else {
 			work.Here += "\n\nThe open plan: " + board.Count() + ". " + m.progressWords(j.Spec, board, false) + "\n" + board.Review +
 				"\n- Files change only in its work. A question: read and answer." + m.openPlanWay()
@@ -668,7 +731,7 @@ func run(args []string) error {
 			}
 			history, guard, flowErr := m.prepareProjectFlow(&flow, j, turn.Messages)
 			if flowErr != nil {
-				return flowErr
+				return ends(1, friendlyError(flowErr))
 			}
 			defer guard.Close()
 			turn, err = m.runOrchestra(ctx, &flow, history, agent.NotePrefix+"The owner asked for the work on the approved plan. Continue from the proof board.", events)
@@ -693,36 +756,30 @@ func run(args []string) error {
 			if trusted {
 				how = "It is one that always asks you. Open Mr. Code here with mrcode -c to decide."
 			}
-			fmt.Fprintf(os.Stderr, "mrcode: a step (%s) needed your approval, and a headless run cannot ask. %s\n", refusedStep, how)
-			os.Exit(2)
+			return ends(2, fmt.Sprintf("a step (%s) needed your approval, and a headless run cannot ask. %s", refusedStep, how))
 		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
-				fmt.Fprintln(os.Stderr, "mrcode: stopped")
-				os.Exit(3)
+				return ends(3, "stopped")
 			}
 			if errors.Is(err, errRevisedPlan) {
 				what := "a revised plan"
 				if card, waiting := m.waitingBegin(); waiting {
 					what = "a corrected " + card.Kind
 				} else if m.planOutdated() {
-					fmt.Fprintln(os.Stderr, "mrcode: the design changed, and the plan does not follow it yet. mrcode -p \"continue\" writes the revised plan. What is built stays.")
-					os.Exit(4)
+					return ends(4, "the design changed, and the plan does not follow it yet. mrcode -p \"continue\" writes the revised plan. What is built stays.")
 				}
-				fmt.Fprintln(os.Stderr, "mrcode: "+what+" waits for your approval. Open Mr. Code here with mrcode -c and say continue: its card opens. What is built stays.")
-				os.Exit(4)
+				return ends(4, what+" waits for your approval. Open Mr. Code here with mrcode -c and say continue: its card opens. What is built stays.")
 			}
-			fmt.Fprintf(os.Stderr, "mrcode: %s\n", friendlyError(err))
 			if errors.Is(err, errNotLookedAt) || errors.Is(err, errOpenCheck) {
 				// Not finished and nothing failed: the same run again goes on.
-				os.Exit(5)
+				return ends(5, friendlyError(err))
 			}
-			os.Exit(1)
+			return ends(1, friendlyError(err))
 		}
-		if turn.NeedsOwner {
-			fmt.Fprintln(os.Stderr, "mrcode: the work stopped and needs you. Main's last words:")
-			fmt.Fprintln(os.Stderr, strings.TrimSpace(strings.Replace(turn.Messages[len(turn.Messages)-1].Content, "NEEDS_OWNER:", "", 1)))
-			os.Exit(1)
+		// A card that waits says so below, with its own exit code.
+		if turn.NeedsOwner && began == "" && proposed == 0 {
+			return ends(1, "the work stopped and needs you. Main's last words:\n"+strings.TrimSpace(strings.Replace(turn.Messages[len(turn.Messages)-1].Content, "NEEDS_OWNER:", "", 1)))
 		}
 		if began != "" {
 			text := m.beginText(began + ".draft.md")
@@ -736,7 +793,7 @@ func run(args []string) error {
 				fmt.Println(text)
 			}
 			fmt.Fprintln(os.Stderr, note)
-			os.Exit(4)
+			return exitCode(4)
 		}
 		if proposed > 0 {
 			body, _ := os.ReadFile(m.draftPath())
@@ -753,7 +810,7 @@ func run(args []string) error {
 				fmt.Println(string(body))
 			}
 			fmt.Fprintln(os.Stderr, note)
-			os.Exit(4)
+			return exitCode(4)
 		}
 		if jsonOut {
 			data, _ := json.Marshal(map[string]interface{}{
@@ -812,8 +869,18 @@ func run(args []string) error {
 	if m.mouseOn {
 		opts = append(opts, tea.WithMouseCellMotion())
 	}
+	if editor != nil {
+		opts = editorOptions(context.Background())
+	}
+	m.arrived = relay(m.streamQueue)
 	p := tea.NewProgram(&m, opts...)
 	m.setProgram(p)
+	if editor != nil {
+		m.remote.editor = true
+		m.remote.attach(editor.join(), "")
+		m.remoteHello()
+		go p.Send(tea.WindowSizeMsg{Width: 120, Height: 40})
+	}
 	_, err = p.Run()
 	if m.cancelTurn != nil {
 		m.cancelTurn()
@@ -936,9 +1003,9 @@ func carriedLevel(launch bool, level string) string {
 
 // quietCheck tells the owner about a check that shows no work.
 func quietCheck(command string, quiet time.Duration, cardSeen bool) string {
-	idle := "no processor used; a graphics card cannot be seen from here"
+	idle := "no output yet and no processor used"
 	if cardSeen {
-		idle = "no processor and no graphics card used"
+		idle = "no output yet, no processor and no graphics card used"
 	}
-	return fmt.Sprintf("The check `%s` is running · %d min · no output yet, %s. Esc stops it.", command, int(quiet.Minutes()), idle)
+	return fmt.Sprintf("Still checking: `%s` · %d min · %s.\nYour work is saved, and nothing is needed from you. To stop it: Esc; /work goes on later.", command, int(quiet.Minutes()), idle)
 }

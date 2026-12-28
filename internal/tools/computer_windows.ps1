@@ -28,7 +28,7 @@ public static class Screen1 {
     if (SendInput(1, new Input[] { input }, Marshal.SizeOf(typeof(Input))) != 1) throw new Exception("Windows did not take the step; the window in front may belong to an administrator's program");
   }
   public static void Button(uint flags, int data) { Input i = new Input(); i.Kind = 0; i.What.M.Flags = flags; i.What.M.Data = unchecked((uint)data); Send(i); }
-  public static void Press(ushort code, bool up) { Input i = new Input(); i.Kind = 1; i.What.K.Code = code; i.What.K.Flags = up ? 2u : 0u; Send(i); }
+  public static void Press(ushort code, bool up) { Input i = new Input(); i.Kind = 1; i.What.K.Code = code; i.What.K.Flags = (up ? 2u : 0u) | ((code >= 0x21 && code <= 0x28) || code == 0x2E ? 1u : 0u); Send(i); }
   public static void Letter(char letter) {
     foreach (uint flags in new uint[] { 4u, 6u }) { Input i = new Input(); i.Kind = 1; i.What.K.Scan = letter; i.What.K.Flags = flags; Send(i); }
   }
@@ -109,7 +109,7 @@ switch ($ask.do) {
     if ($null -ne $step.to_x) { $found += [Screen1]::At([int]$step.to_x, [int]$step.to_y) }
     if (-not $found.Count) { $found = @([Screen1]::GetForegroundWindow()) }
     $out.programs = @()
-    $theirs = '^(WindowsTerminal|OpenConsole|conhost|cmd|powershell|pwsh|mrcode|wezterm-gui|alacritty|mintty|hyper|tabby|warp)$'
+    $theirs = '^(WindowsTerminal|OpenConsole|conhost|cmd|powershell|pwsh|mrcode|wezterm-gui|alacritty|mintty|hyper|tabby|warp|rio|wt)$'
     foreach ($window in $found) {
       $owner = [int][Screen1]::Owner($window)
       $process = Get-Process -Id $owner -ErrorAction SilentlyContinue
@@ -120,7 +120,13 @@ switch ($ask.do) {
       if ($out.host -or -not $program) { break }
     }
   }
-  'open' { Start-Process -FilePath $step.text }
+  'open' {
+    # Only what the Start menu holds: a name alone could be any program.
+    $apps = @(Get-StartApps | Where-Object { $_.Name -eq $step.text })
+    if (-not $apps.Count) { $apps = @(Get-StartApps | Where-Object { $_.Name -like ('*' + [WildcardPattern]::Escape($step.text) + '*') }) }
+    if (-not $apps.Count) { throw ('no app is called ' + $step.text + ' in the Start menu') }
+    Start-Process ('shell:AppsFolder\' + $apps[0].AppID)
+  }
   'move' { Go $step.x $step.y }
   'click' { Go $step.x $step.y; Click 2 4 }
   'right_click' { Go $step.x $step.y; Click 8 16 }

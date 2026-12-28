@@ -56,3 +56,19 @@ func TestACallIsReadAsItsToolDeclaresIt(t *testing.T) {
 		}
 	}
 }
+
+// A change that lacks a part is refused by name, before anyone is asked.
+func TestAnEditThatLacksAPartIsRefused(t *testing.T) {
+	for _, c := range []struct{ tool, sent, want string }{
+		{"edit_file", `{"path":"a","old":"x","new":""}`, ""}, {"edit_file", `{"path":"a","old":"x","new":"y","all":true}`, ""},
+		{"write_file", `{"path":"a","content":""}`, ""}, {"read_file", `{}`, ""},
+		{"edit_file", `{"old":"x","new":"y"}`, "needs path"}, {"edit_file", `{"path":"a","new":"y"}`, "needs path, old"},
+		{"edit_file", `{"path":"a","old":"x"}`, "and new"}, {"edit_file", `{"path":"a","old":"x","new":"y","all":"yes"}`, "all (boolean)"},
+		{"edit_file", `{"path":"a","old":"x","new":"y","line":3}`, "has no line"}, {"write_file", `{"path":"a"}`, "needs content"},
+	} {
+		err := ValidateFileCall(c.tool, []byte(c.sent))
+		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s %s: %v", c.tool, c.sent, err)
+		}
+	}
+}

@@ -75,8 +75,13 @@ func backupsPath() string {
 // loadBackups reads the list, also when another window changed it.
 func (m *model) loadBackups() {
 	m.backupList = nil
-	if data, err := os.ReadFile(backupsPath()); err == nil {
-		_ = json.Unmarshal(data, &m.backupList)
+	data, err := os.ReadFile(backupsPath())
+	if err == nil {
+		err = json.Unmarshal(data, &m.backupList)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !m.backupsBad {
+		m.backupsBad = true // said once
+		m.addBlock("notice", "Backup models", "Your list cannot be read, so none is in use: "+err.Error()+"\nIt is in "+backupsPath()+". A new list is saved beside it; yours is kept.")
 	}
 	m.useBackups()
 }
@@ -162,6 +167,8 @@ func (m *model) backupRefused(model provider.Backup, why error) {
 	}
 	reason := "its provider does not accept it"
 	switch text := why.Error(); {
+	case !strings.Contains(text, "HTTP "):
+		reason = "it could not be reached: " + strings.TrimSpace(text)
 	case strings.Contains(text, "HTTP 402"):
 		reason = "no credit left there"
 	case strings.Contains(text, "HTTP 401"):
@@ -169,7 +176,7 @@ func (m *model) backupRefused(model provider.Backup, why error) {
 	case strings.Contains(text, "HTTP 422"):
 		reason = "its provider refused this conversation"
 	}
-	m.notify(fmt.Sprintf("Backup %s was passed over: %s (%s).", shortModel(model.Model), reason, hostOf(model.Place)))
+	m.step(fmt.Sprintf("Backup %s was passed over: %s (%s).", shortModel(model.Model), reason, hostOf(model.Place)))
 }
 
 func ranOut(why error, until time.Time) string {
@@ -204,7 +211,7 @@ func (m *model) backupMenu(focus string) {
 	}
 	on := backupsOn(m.backupList)
 	if len(m.backupList) > 0 {
-		switchRow := menuItem{label: "Backups are on", detail: fmt.Sprintf("%d models go on when one runs out; choose it to turn them all off", on), state: "on", pick: change("/backup off")}
+		switchRow := menuItem{label: "Backups are on", detail: fmt.Sprintf("%s when one runs out; choose it to turn them all off", map[bool]string{true: "1 model goes on", false: fmt.Sprint(on, " models go on")}[on == 1]), state: "on", pick: change("/backup off")}
 		if on == 0 {
 			switchRow = menuItem{label: "Backups are off", detail: "a model that runs out is waited for; choose it to turn them on", state: "off", pick: change("/backup on")}
 		}

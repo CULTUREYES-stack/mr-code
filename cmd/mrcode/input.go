@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -74,7 +75,8 @@ func (m *model) inputTop() (int, bool) {
 	if !(m.inline && !m.busy && len(m.blocks) > 0) {
 		top += m.transcriptViewport(panel).Height
 	}
-	for i, line := range strings.Split(panel, "\n") {
+	// The box is the last frame: an open card has its own above it.
+	for i, line := range slices.Backward(strings.Split(panel, "\n")) {
 		if strings.HasPrefix(ansi.Strip(line), "╭") {
 			return top + i + 1, true
 		}
@@ -134,7 +136,8 @@ func (m *model) inputAt(x, y int) (int, bool) {
 		return 0, false
 	}
 	row := y - top
-	inside := row >= 0 && row < m.input.Height() && x >= 1 && x < m.width-1
+	// Its frame counts too: a drag over the whole message starts there.
+	inside := row >= -1 && row <= m.input.Height()
 	rows, first := m.inputRows()
 	at := rows[min(max(0, first+min(max(-1, row), m.input.Height())), len(rows)-1)]
 	target, col := x-2-lipgloss.Width(m.input.Prompt), 0
@@ -165,6 +168,48 @@ func (m *model) setInputCursor(at int) {
 	m.input, _ = m.input.Update(nil) // brings the cursor's row into the box
 }
 
+// inputEdge says that the cursor is on the message's first row, or its last:
+// only from there do the arrows leave the message for an older or newer one.
+func (m *model) inputEdge(up bool) bool {
+	info := m.input.LineInfo()
+	if up {
+		return m.input.Line() == 0 && info.RowOffset == 0
+	}
+	return m.input.Line() == m.input.LineCount()-1 && info.RowOffset+1 >= info.Height
+}
+
+// wheeledInput is where the cursor was before the wheel moved a long message,
+// and in which text: typing goes on there.
+type wheeledInput struct {
+	at   int
+	text string
+}
+
+// wheelInput scrolls a message longer than its box when the wheel turns over
+// it; it reports whether the box took the wheel.
+func (m *model) wheelInput(x, y int, up bool) bool {
+	if _, inside := m.inputAt(x, y); !inside {
+		return false
+	}
+	rows, first := m.inputRows()
+	if len(rows) <= m.input.Height() {
+		return false
+	}
+	if text := m.input.Value(); m.wheeled == nil || m.wheeled.text != text {
+		at, info := 0, m.input.LineInfo()
+		for _, line := range strings.Split(text, "\n")[:m.input.Line()] {
+			at += len([]rune(line)) + 1
+		}
+		m.wheeled = &wheeledInput{at + info.StartColumn + info.ColumnOffset, text}
+	}
+	row := first - 3
+	if !up {
+		row = first + m.input.Height() + 2
+	}
+	m.setInputCursor(rows[min(max(0, row), len(rows)-1)].at)
+	return true
+}
+
 // pressInput starts a selection in the message: a second press at once takes
 // the word, a third the whole message.
 func (m *model) pressInput(at int) {
@@ -173,6 +218,7 @@ func (m *model) pressInput(at int) {
 	if was.text == text && was.at == at && time.Since(was.clicked) < 400*time.Millisecond {
 		clicks = was.clicks + 1
 	}
+	m.wheeled = nil
 	m.inputSel = inputSelection{dragging: true, anchor: at, focus: at, at: at, text: text, clicks: clicks, clicked: time.Now()}
 	m.setInputCursor(at)
 }
@@ -221,6 +267,15 @@ func (m *model) selectionKeys(msg tea.KeyMsg) bool {
 		return false
 	}
 	start, end, ok := m.inputSelected()
+	if back := m.wheeled; back != nil {
+		m.wheeled = nil
+		switch msg.Type {
+		case tea.KeyRunes, tea.KeySpace, tea.KeyBackspace, tea.KeyDelete, tea.KeyCtrlJ, tea.KeyCtrlV:
+			if !ok && !m.vimNormal && back.text == m.input.Value() {
+				m.setInputCursor(back.at)
+			}
+		}
+	}
 	text := []rune(m.input.Value())
 	if !ok {
 		info := m.input.LineInfo()

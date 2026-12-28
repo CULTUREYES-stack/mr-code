@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -19,8 +23,8 @@ func TestRegistryLive(t *testing.T) {
 			t.Fatalf("%s: %d results, %v", query, len(servers), err)
 		}
 		for _, s := range servers[:min(3, len(servers))] {
-			p, note, _ := s.profile()
-			if !mcpAlias.MatchString(s.alias()) || (p.URL == "" && len(p.Command) == 0) {
+			p, note, err := s.profile()
+			if err != nil || !mcpAlias.MatchString(s.alias()) || (p.URL == "" && len(p.Command) == 0) {
 				t.Errorf("%s did not become a usable profile: %+v", s.Name, p)
 			}
 			t.Logf("%s → %s · %s", s.Name, s.alias(), note)
@@ -61,5 +65,41 @@ func TestRegistryEntryBecomesAProfile(t *testing.T) {
 	}
 	if s.alias() != "weather" {
 		t.Fatalf("alias: %q", s.alias())
+	}
+}
+
+// A header a remote server requires is asked for once; a plain sign-in stays
+// one, and a short name shows what was found.
+func TestARemotesHeadersAreAskedFor(t *testing.T) {
+	var s registryServer
+	entry := `{"name":"io.github.x/notes","remotes":[{"type":"streamable-http","url":"https://n.example/mcp","headers":[
+		{"name":"X-Api-Key","isRequired":true,"isSecret":true},{"name":"X-Auth","value":"Token {t}","isRequired":true},{"name":"X-Client","value":"agent"},{"name":"X-Extra","isSecret":true}]}]}`
+	if err := json.Unmarshal([]byte(entry), &s); err != nil {
+		t.Fatal(err)
+	}
+	p, _, err := s.profile()
+	if err != nil || len(p.Headers) != 3 || p.Headers["X-Api-Key"] != "${X_API_KEY}" || p.Headers["X-Auth"] != "Token ${X_AUTH}" || p.Headers["X-Client"] != "agent" {
+		t.Fatalf("%v %v", p.Headers, err)
+	}
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("search") != "my notes" {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		_, _ = io.WriteString(w, `{"servers":[{"server":`+entry+`},{"server":{"name":"io.github.x/empty"}}]}`)
+	}))
+	defer site.Close()
+	defer func(real string) { registryURL = real }(registryURL)
+	registryURL = site.URL
+	if got, err := searchRegistry(t.Context(), "my notes"); err != nil || len(got) != 1 || got[0].Name != "io.github.x/notes" {
+		t.Fatalf("the Registry's answer read as %+v, %v", got, err)
+	}
+	if _, err := searchRegistry(t.Context(), "x"); err == nil {
+		t.Fatal("a refusal of the Registry was not said")
+	}
+	m := testModel()
+	m.registryResult(registryMsg{query: "notes", add: "notes", servers: []registryServer{s}})
+	if m.menu == nil {
+		t.Fatal("the servers found for a short name are not shown")
 	}
 }

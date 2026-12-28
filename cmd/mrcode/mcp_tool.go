@@ -332,12 +332,28 @@ func (m *model) installPluginStep(ctx context.Context, id string, approve askFun
 	} else {
 		text += " It brings nothing Mr. Code uses."
 	}
+	if unused := pluginUnused(plugin.Path); unused != "" {
+		text += " " + unused
+	}
 	return agent.ToolResult{Content: text}, nil
 }
 
-// writtenKey reports a key written in full in a server's settings: any header
+// writtenKey reports a key written in full in a server's line, address or
+// settings: any header
 // that is not a ${NAME}, and a setting named or shaped like a key.
 func writtenKey(profile mcpProfile) bool {
+	if _, key := addressKey(profile.URL); key != "" {
+		return true
+	}
+	for i, word := range profile.Command {
+		before := ""
+		if i > 0 {
+			before = profile.Command[i-1]
+		}
+		if _, key := lineKey(before, word); key != "" {
+			return true
+		}
+	}
 	for key, value := range profile.Headers {
 		if _, named := onlyReferences(map[string]string{key: value})[key]; !named {
 			return true

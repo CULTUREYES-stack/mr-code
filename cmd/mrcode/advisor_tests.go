@@ -14,6 +14,7 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 // The advisors, who built nothing, write the tests of the finished work. Mr.
@@ -21,11 +22,12 @@ import (
 
 var (
 	// An answer's first line has the advisor's name before it.
-	openLine      = regexp.MustCompile(`(?i)^(?:\S+: )?[\s>*_#\d.)-]*OPEN:[\s*_]*(\S.*)$`)
-	testLine      = regexp.MustCompile(`(?i)^(?:\S+: )?[\s>*_#\d.)-]*TEST:[\s*_]*(.*)$`)
+	openLine      = regexp.MustCompile(`(?i)^(?:\S+: )?[\s>*_#\d.)-]*OPEN[*_]*:[\s*_]*(\S.*)$`)
+	testLine      = regexp.MustCompile(`(?i)^(?:\S+: )?[\s>*_#\d.)-]*TEST[*_]*:[\s*_]*(.*)$`)
 	dropLine      = regexp.MustCompile(`(?im)^(?:\S+: )?[\s>*_#-]*WITHDRAWN\b`)
 	advisorID     = regexp.MustCompile(`^A\d+$`)
 	requirementIn = regexp.MustCompile(`\bR\d+\b`)
+	keepLine      = regexp.MustCompile(`(?im)^(?:\S+: )?[\s>*_#-]*KEEP\b`)
 	viewIn        = regexp.MustCompile(`\bE\d+\b`)
 )
 
@@ -38,7 +40,9 @@ type pointAnswer struct {
 	Test    string
 	Dropped bool
 	// Kept is the files on which the author let the test stand.
-	Kept           string
+	Kept string
+	// Rounds is how often Main objected to its test.
+	Rounds         int    `json:",omitempty"`
 	Unfit, Decided string `json:",omitempty"`
 }
 
@@ -177,6 +181,110 @@ func lacksTests(reply string, requirements []string) error {
 	return errors.New(why)
 }
 
+// testIn is the first test an answer holds.
+func testIn(answer string) string {
+	for _, line := range saidLines(answer) {
+		if test, _ := line.test(); test != "" {
+			return test
+		}
+	}
+	return ""
+}
+
+// lacksAnswer says what an answer to an objection still lacks. One that
+// cannot be read is asked for again, never taken as "the test stands".
+func lacksAnswer(reply string) error {
+	if testIn(reply) != "" || keepLine.MatchString(reply) || dropLine.MatchString(reply) {
+		return nil
+	}
+	return errors.New("begin a line with TEST: and the command itself on that line or in a code block right under it, or with KEEP: or WITHDRAWN: and why")
+}
+
+// lastReading is the files the advisors read the finished work on.
+type lastReading struct {
+	Workspace string
+	Files     map[string]string
+	Round     int // how many readings there were, this one included
+}
+
+// readings is how often the advisors read this plan's finished work.
+func (m *model) readings(planID string) int {
+	var last lastReading
+	data, err := os.ReadFile(m.lastReadingPath(planID))
+	if err != nil || json.Unmarshal(data, &last) != nil {
+		return 0
+	}
+	return max(1, last.Round)
+}
+
+func (m *model) lastReadingPath(planID string) string {
+	return filepath.Join(m.stateDir, "jobs", planID, "reviewed.json")
+}
+
+// readBefore is what the advisors said of this plan's finished work before a
+// repair, and what to ask them now: only what changed since. "" is a first reading.
+func (m *model) readBefore(planID string, files map[string]string) (said, question string) {
+	var last lastReading
+	data, err := os.ReadFile(m.lastReadingPath(planID))
+	if err != nil || json.Unmarshal(data, &last) != nil {
+		return "", ""
+	}
+	review, _ := os.ReadFile(m.reviewPath(planID, last.Workspace))
+	changed := tools.ChangedFiles(last.Files, files)
+	if len(review) == 0 || len(changed) == 0 {
+		return "", ""
+	}
+	question = "Files changed since you read it: " + strings.Join(changed, ", ")
+	for _, try := range m.readTries(planID) {
+		if try.Workspace == last.Workspace && !try.Held {
+			question += "\n- It broke then: " + try.What
+		}
+	}
+	for _, point := range m.advisorPoints(planID, last.Workspace) {
+		question += "\n- Tested already, and run again as it is: " + point.Text
+	}
+	return string(review) + "\n", question
+}
+
+// keepReading keeps a reading with the answers given before it. An answer
+// about the files as they were then does not count for these.
+func (m *model) keepReading(planID, workspace, said string, again bool, files map[string]string) error {
+	path := m.reviewPath(planID, workspace)
+	if again {
+		var last lastReading
+		data, err := os.ReadFile(m.lastReadingPath(planID))
+		if err == nil {
+			err = json.Unmarshal(data, &last)
+		}
+		if err != nil {
+			return err
+		}
+		answers := readAnswers(m.reviewPath(planID, last.Workspace) + ".answers")
+		for id, answer := range answers {
+			answer.Kept, answer.Unfit = "", ""
+			answers[id] = answer
+		}
+		if data, err = json.Marshal(answers); err == nil {
+			err = writeState(path+".answers", data, false)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := writeState(path, []byte(said), false); err != nil {
+		return err
+	}
+	round := 1
+	if again {
+		round += m.readings(planID)
+	}
+	data, err := json.Marshal(lastReading{workspace, files, round})
+	if err != nil {
+		return err
+	}
+	return writeState(m.lastReadingPath(planID), data, false)
+}
+
 // runAdvisorTests runs every test not yet run on these files.
 func (m *model) runAdvisorTests(ctx context.Context, plan spec.Spec) string {
 	if m.project == nil || !m.mustTry {
@@ -290,6 +398,36 @@ func (m *model) ownerDecided(planID string) string {
 	return "\n\nThe owner already closed these themself:\n" + string(kept)
 }
 
+func (m *model) unknownPath(planID string) string {
+	return filepath.Join(m.stateDir, "jobs", planID, "unknown")
+}
+
+// keepUnknown keeps what the card said was not known yet, for the last look.
+func (m *model) keepUnknown(planID string) error {
+	size, _ := os.ReadFile(m.sizePath())
+	var lines []string
+	for _, line := range strings.Split(string(size), "\n") {
+		if what, found := strings.CutPrefix(line, notKnown+": "); found {
+			lines = append(lines, "- "+what+"\n")
+		}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(m.unknownPath(planID)), 0700); err != nil {
+		return err
+	}
+	return writeState(m.unknownPath(planID), []byte(strings.Join(lines, "")), false)
+}
+
+func (m *model) unknownThen(planID string) string {
+	kept, _ := os.ReadFile(m.unknownPath(planID))
+	if len(kept) == 0 {
+		return ""
+	}
+	return "\n\nNot known when the owner approved the plan. For each: what shows it now, or that it is still not known.\n" + strings.TrimSpace(string(kept))
+}
+
 func (m *model) keepAnswer(planID, workspace, id string, answer pointAnswer) error {
 	path := m.reviewPath(planID, workspace) + ".answers"
 	answers := readAnswers(path)
@@ -314,7 +452,10 @@ func (m *model) objectTo(ctx context.Context, plan spec.Spec, point advisorPoint
 	now := m.project.Workspace(ctx)
 	answers := readAnswers(m.reviewPath(plan.ID, now) + ".answers")
 	if fault == nil && point.Test != "" && answers[point.ID].Kept == now {
-		return refuse(point.Author + " already answered: the test for " + point.ID + " stands on these files. Fix the work with a plan.")
+		return refuse(point.Author + " already answered: the test for " + point.ID + " stands on these files. Repair the code in its task; the plan stays as it is.")
+	}
+	if fault == nil && answers[point.ID].Rounds >= roundsMost {
+		return refuse(fmt.Sprintf("Not asked: %d rounds about the test for %s are over, and it stands. Repair the work, or bring it to the owner.", roundsMost, point.ID))
 	}
 	for _, try := range m.readTries(plan.ID) {
 		if try.For == point.ID && try.Workspace == now && try.Held && m.ranAs(try, point) {
@@ -338,15 +479,13 @@ func (m *model) objectTo(ctx context.Context, plan spec.Spec, point advisorPoint
 		return refuse(point.ID + " stays open, its author did not answer: " + strings.Join(reading.Unread, "; "))
 	}
 	answer, said := answers[point.ID], ""
-	test := ""
-	for _, line := range saidLines(reading.Said) {
-		if test, _ = line.test(); test != "" {
-			break
-		}
+	test := testIn(reading.Said)
+	if fault == nil {
+		answer.Rounds++
 	}
 	switch {
 	case test != "" && test != point.Test:
-		answer, said = pointAnswer{Test: test}, "has a new test"
+		answer, said = pointAnswer{Test: test, Rounds: answer.Rounds}, "has a new test"
 	case test == "" && dropLine.MatchString(reading.Said):
 		answer.Dropped, said = true, "was withdrawn"
 	default:
@@ -387,13 +526,13 @@ func (m *model) ownViews(ctx context.Context) string {
 	if !ok || !m.viewsDue() {
 		return ""
 	}
-	m.say("Before they see the design, the advisors give their own answer and how they would test it.")
-	reading := ask(ctx, ownView, m.beginText("study.md"))
+	m.step("Before they see the design, the advisors give their own answer and how they would test it.")
+	reading := ask(ctx, ownView, "The approved study is in your instructions.")
 	if ctx.Err() != nil {
 		return ""
 	}
 	if reading.Read == 0 {
-		m.say("No advisor gave an answer of its own before seeing the design.")
+		m.step("No advisor gave an answer of its own before seeing the design.")
 		return ""
 	}
 	if err := writeState(m.beginPath("views.md"), []byte(reading.Said), false); err != nil {

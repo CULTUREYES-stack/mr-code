@@ -1,19 +1,19 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"fmt"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/charmbracelet/x/ansi"
+	"unicode/utf8"
 )
 
-// TestShowRenderedBlocks prints how each block type actually looks, so the
-// design can be judged from the screen rather than assumed from the code.
+// TestShowRenderedBlocks holds what each block type shows, in order and within the window.
 func TestShowRenderedBlocks(t *testing.T) {
 	m := testModel()
 	m.width = 76
@@ -26,7 +26,19 @@ func TestShowRenderedBlocks(t *testing.T) {
 		{kind: "notice", title: "Project diff", body: "diff --git a/x b/x\n@@ -1,2 +1,3 @@\n keep\n-old line\n+new line\n+another", at: time.Now()},
 	}
 	m.refreshTranscript()
-	fmt.Println(m.transcript)
+	seen, last := ansi.Strip(m.transcript), -1
+	for _, want := range []string{"make the test pass", "I'll run the suite first.", "Running it now.", "go test ./...", "main.go", "no match", "further steps here will not ask", "-old line", "+new line", "+another"} {
+		at := strings.Index(seen, want)
+		if at < 0 || at < last {
+			t.Errorf("%q is missing or out of order:\n%s", want, seen)
+		}
+		last = max(last, at)
+	}
+	for _, line := range strings.Split(m.transcript, "\n") {
+		if ansi.StringWidth(line) > m.width {
+			t.Errorf("wider than the window: %q", ansi.Strip(line))
+		}
+	}
 }
 
 // Each message of the owner and of Mr. Code shows when it was written, the
@@ -36,9 +48,10 @@ func TestMessagesShowTheirTime(t *testing.T) {
 	m := testModel()
 	m.width = 76
 	m.stateDir = t.TempDir()
-	m.blocks = []transcriptBlock{{kind: "assistant", title: "Mr. Code", body: "Done.", at: time.Now()}}
+	now := time.Now()
+	m.blocks = []transcriptBlock{{kind: "assistant", title: "Mr. Code", body: "Done.", at: now}}
 	m.refreshTranscript()
-	if !strings.Contains(ansi.Strip(m.transcript), "Mr. Code · "+time.Now().Format("15:04")) {
+	if !strings.Contains(ansi.Strip(m.transcript), "Mr. Code · "+now.Format("15:04")) {
 		t.Fatalf("no time beside the name:\n%s", ansi.Strip(m.transcript))
 	}
 	if got := messageClock(transcriptBlock{kind: "assistant", at: time.Date(2025, 3, 4, 9, 5, 0, 0, time.Local)}); got != "Mar 4 2025 09:05" {
@@ -113,5 +126,32 @@ func TestNoticesAndFinishedStepsShowTheirTime(t *testing.T) {
 	got := m.remoteBlocksPayload().Blocks
 	if got[0].Clock != at.Format("15:04") || got[1].Clock != "done at "+end.Format("15:04") || got[3].Clock != "" {
 		t.Fatalf("phone clocks: %q %q %q", got[0].Clock, got[1].Clock, got[3].Clock)
+	}
+}
+
+// With many small groups, the marked row is still on screen; Arabic is never
+// cut in the middle of a letter, and a list that names one thing says one.
+func TestListsAndCutsAreDrawnWhole(t *testing.T) {
+	m := demoModel()
+	m.height, m.width = 24, 80
+	var items []menuItem
+	for i := range 30 {
+		items = append(items, menuItem{label: fmt.Sprint("row ", i), group: fmt.Sprint("group ", i)})
+	}
+	m.openMenu("Many", items)
+	for at := range items {
+		m.menu.index = at
+		if view := ansi.Strip(m.menuView(80)); !strings.Contains(view, fmt.Sprint("❯ row ", at)) {
+			t.Fatalf("row %d is marked and not shown:\n%s", at, view)
+		}
+	}
+	arabic := strings.Repeat("مرحبا ", 40)
+	for name, got := range map[string]string{"command": short(arabic), "end": tail("a"+arabic, 100), "name": cleanName(`Name: "دفتر"`)} {
+		if !utf8.ValidString(got) || strings.Contains(got, `"`) {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	if got := renderMarkdown("~~~\n```\na  b\n~~~\nafter", 60); !strings.Contains(ansi.Strip(got), "a  b") || !strings.Contains(ansi.Strip(got), "after") {
+		t.Errorf("a ~~~ block: %q", got)
 	}
 }

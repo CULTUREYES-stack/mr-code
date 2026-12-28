@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -213,8 +214,8 @@ func TestTheOwnersCommandRunsAsThem(t *testing.T) {
 		t.Fatal("the model read .env")
 	}
 	model, _ = p.RunCommand(context.Background(), "echo token=$DEPLOY_TOKEN", 0)
-	if strings.Contains(model.Content, "token-fixture") {
-		t.Fatal("the model's command got the owner's token")
+	if strings.Contains(model.Content, "token-fixture") || !strings.Contains(model.Content, "token=") {
+		t.Fatalf("the model's command got the owner's token, or did not run: %s", model.Content)
 	}
 }
 
@@ -297,7 +298,8 @@ func TestAStoppedCommandLeavesNothingRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	marker := "317"
+	// A length no other program on this computer waits for.
+	marker := fmt.Sprintf("317.%d", os.Getpid())
 	p.RunCommand(context.Background(), "sleep "+marker+" & sleep "+marker, time.Second)
 	time.Sleep(500 * time.Millisecond)
 	out, _ := exec.Command("pgrep", "-f", "sleep "+marker).Output()
@@ -529,7 +531,7 @@ func TestACheckWorkingOnTheCardIsNotQuiet(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			bin := t.TempDir()
-			script := "#!/bin/sh\necho '# gpu pid type sm mem enc dec jpg ofa command'\necho '# Idx # C/G % % % % % % name'\nfor p in $(pgrep -f 'sleep 2.417'); do echo \"" + c.row + "\"; done\n"
+			script := "#!/bin/sh\necho '# gpu pid type sm mem enc dec jpg ofa command'\necho '# Idx # C/G % % % % % % name'\nfor p in $(pgrep -f 'sleep 2\\.417$'); do echo \"" + c.row + "\"; done\n"
 			if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -551,5 +553,58 @@ func TestACheckWorkingOnTheCardIsNotQuiet(t *testing.T) {
 				t.Fatalf("told %d times, card seen %t", told, seen)
 			}
 		})
+	}
+}
+
+// Live output goes on past what is kept, and a first line cut in the middle is
+// left out, for it may be the end of a secret.
+func TestLiveOutputGoesOnPastWhatIsKept(t *testing.T) {
+	defer func(kb int) { Limits.CommandKB = kb }(Limits.CommandKB)
+	Limits.CommandKB = 1
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var live string
+	p.OnCommandOutput = func(s string) { live = s }
+	command := `{"command":"i=0; while [ $i -lt 400 ]; do echo line-$i-end; i=$((i+1)); done; sleep 0.3; echo the-last"}`
+	if runtime.GOOS == "windows" {
+		command = `{"command":"for ($i = 0; $i -lt 400; $i++) { Write-Output \"line-$i-end\" }; Start-Sleep -Milliseconds 300; Write-Output \"the-last\""}`
+	}
+	if _, err := p.runCommand(t.Context(), []byte(command)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(live, "the-last") {
+		t.Errorf("the live output stopped: %q", live)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(live), "\n")[1:] {
+		line = strings.TrimRight(line, "\r")
+		if !strings.HasPrefix(line, "line-") && line != "the-last" {
+			t.Errorf("a cut line is shown: %q", line)
+		}
+	}
+}
+
+// Showing a command's output never holds the command, and nothing is shown
+// after its result.
+func TestShowingOutputNeverHoldsTheCommand(t *testing.T) {
+	var shows atomic.Int32
+	w := &limitedBuffer{max: 1 << 10}
+	w.onWrite = func() { time.Sleep(200 * time.Millisecond); shows.Add(1) }
+	began := time.Now()
+	for range 1000 {
+		if _, err := w.Write([]byte("line\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if took := time.Since(began); took > 150*time.Millisecond {
+		t.Fatalf("writing waited for the screen: %s", took)
+	}
+	w.quiet()
+	shown := shows.Load()
+	_, _ = w.Write([]byte("late\n"))
+	time.Sleep(250 * time.Millisecond)
+	if shown != 1 || shows.Load() != shown {
+		t.Fatalf("shown %d times, then %d", shown, shows.Load())
 	}
 }

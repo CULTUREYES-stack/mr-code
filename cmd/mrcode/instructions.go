@@ -78,12 +78,12 @@ func (m *model) instructionReport() string {
 		}
 		switch {
 		case !m.projectTrusted:
-			status = "not loaded until the project is trusted (/trust)"
+			status = "not loaded until the project's own files are in use (/trust)"
 		}
 		lines = append(lines, fmt.Sprintf("This project · %s · %s · %d KiB", status, path, (info.Size()+1023)/1024))
 	}
 	if !found {
-		lines = append(lines, "This project · no rules of its own yet · tell Mr. Code a rule and it writes MRCODE.md, after your yes")
+		lines = append(lines, "This project · no rules of its own yet · tell Mr. Code a rule and he writes MRCODE.md, after your yes")
 	}
 	if notes := m.projectNotes(); notes != "" {
 		lines = append(lines, fmt.Sprintf("Your notes for this project · loaded · /memory · %d lines", strings.Count(notes, "\n")+1))

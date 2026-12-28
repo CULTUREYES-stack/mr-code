@@ -181,41 +181,54 @@ func (m *model) updateMenu(key tea.KeyMsg) tea.Cmd {
 func (m *model) menuView(width int) string {
 	u := m.menu
 	items := u.shown()
-	room := max(3, m.height/2-4)
+	room := m.cardRoom()
 	start := min(max(0, u.index-room/2), max(0, len(items)-room))
+	// Group names take rows too: the marked one always stays in sight.
+	for ; start < u.index; start++ {
+		rows, group := 0, ""
+		for _, item := range items[start : u.index+1] {
+			if rows++; item.group != group {
+				if group = item.group; group != "" {
+					rows++
+				}
+			}
+		}
+		if rows <= room {
+			break
+		}
+	}
 	head := accentBold.Render(u.title)
 	if u.filter != "" {
 		head += dimStyle.Render("  · " + u.filter)
 	}
-	lines := []string{head}
+	var lines []string
 	group := ""
-	for i := start; i < len(items) && len(lines) <= room; i++ {
+	for i := start; i < len(items) && len(lines) < room; i++ {
 		item := items[i]
 		if item.group != group {
 			if group = item.group; group != "" {
-				if len(lines) >= room && i > u.index {
+				if len(lines) >= room-1 && i > u.index {
 					break
 				}
 				lines = append(lines, accentStyle.Render(group))
 			}
 		}
 		label := item.label
+		now := ""
 		if item.current {
-			label += "  ✓"
+			now = "  " + successStyle.Render("✓")
 		}
-		text := label
+		text := label + now
 		if item.detail != "" {
 			text += dimStyle.Render("  " + item.detail)
 		}
-		marker := "  "
 		if i == u.index {
-			marker = accentStyle.Render("❯ ")
-			text = accentBold.Render(label) + dimStyle.Render("  "+item.detail)
-			if item.detail == "" {
-				text = accentBold.Render(label)
+			text = accentBold.Render(label) + now
+			if item.detail != "" {
+				text += dimStyle.Render("  " + item.detail)
 			}
 		}
-		lines = append(lines, ansi.Truncate(marker+stateMark(item.state)+text, max(1, width-2), "…"))
+		lines = append(lines, ansi.Truncate(rowCursor(i == u.index)+stateMark(item.state)+text, max(1, width-2), "…"))
 	}
 	if len(items) == 0 {
 		lines = append(lines, dimStyle.Render("  Nothing matches; Esc clears what you typed."))
@@ -224,8 +237,7 @@ func (m *model) menuView(width int) string {
 	if u.number != nil {
 		help = "↑↓ choose · Enter picks · type a number for your own value · Esc back"
 	}
-	lines = append(lines, dimStyle.Render(help))
-	return screenBox(strings.Join(lines, "\n"), width+4, colAccent)
+	return m.card(head, lines, help, width+4)
 }
 
 // stateMark shows what a row is now, in a shape and a color, so neither is
@@ -234,7 +246,7 @@ func stateMark(state string) string {
 	switch state {
 	case "connected":
 		return successStyle.Render("● ")
-	case "installed":
+	case "installed", "imported":
 		return toolStyle.Render("◆ ")
 	case "available", "off":
 		return dimStyle.Render("○ ")

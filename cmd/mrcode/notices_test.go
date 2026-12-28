@@ -48,7 +48,7 @@ func TestThirdPartyNoticesCoverEveryDependency(t *testing.T) {
 		found := false
 		for _, entry := range entries {
 			upper := strings.ToUpper(entry.Name())
-			if entry.IsDir() || !(strings.HasPrefix(upper, "LICENSE") || strings.HasPrefix(upper, "LICENCE") || strings.HasPrefix(upper, "COPYING") || strings.HasPrefix(upper, "NOTICE")) {
+			if entry.IsDir() || !(strings.HasPrefix(upper, "LICENSE") || strings.HasPrefix(upper, "LICENCE") || strings.HasPrefix(upper, "COPYING") || strings.HasPrefix(upper, "NOTICE") || strings.HasPrefix(upper, "THIRD_PARTY_NOTICES")) {
 				continue
 			}
 			text, err := os.ReadFile(filepath.Join(module.Dir, entry.Name()))
@@ -59,27 +59,59 @@ func TestThirdPartyNoticesCoverEveryDependency(t *testing.T) {
 			found = true
 		}
 		if holder, ok := mitWithoutFile[path]; ok && !found {
-			b.WriteString("\n" + strings.Repeat("=", 72) + "\n\n" + path + " — MIT (stated in its README; it ships no license file)\n\n" + strings.ReplaceAll(mitText, "HOLDER", holder) + "\n")
+			b.WriteString("\n" + strings.Repeat("=", 72) + "\n\n" + path + " — MIT (stated in its README; it ships no license file)\n\n" + strings.Replace(mitText, "HOLDER", holder, 1) + "\n")
 			found = true
 		}
 		if !found {
 			t.Errorf("%s has no license file", path)
 		}
 	}
+	b.WriteString("\n" + strings.Repeat("=", 72) + "\n\n" + meaningModel + " — MIT (stated in its model card)\n\n" + strings.Replace(mitText, "HOLDER", "2024 Thomas van Dongen", 1) + "\n")
+	names = append(names, meaningModel)
 	file := filepath.Join("..", "..", "THIRD_PARTY_NOTICES.txt")
+	current, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fonts are no library: their notices stand last and stay as they are.
+	fonts := strings.Index(string(current), pageFonts[0])
+	for _, font := range pageFonts {
+		if !strings.Contains(string(current), font) {
+			t.Fatalf("%s has no notice", font)
+		}
+	}
+	if strings.Contains(b.String(), "OR COPYRIGHT 2") {
+		t.Error("a holder stands inside the text of a license")
+	}
 	if os.Getenv("MRCODE_WRITE_NOTICES") == "1" {
+		b.WriteString("\n" + strings.Repeat("=", 72) + "\n\n" + string(current[fonts:]))
 		if err := os.WriteFile(file, []byte(b.String()), 0644); err != nil {
 			t.Fatal(err)
 		}
 		return
 	}
-	current, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
+	b.WriteString("\n" + strings.Repeat("=", 72) + "\n\n" + string(current[fonts:]))
+	if strings.ReplaceAll(b.String(), "\r\n", "\n") != strings.ReplaceAll(string(current), "\r\n", "\n") {
+		t.Error("the notices differ from the licenses of what is built in; run MRCODE_WRITE_NOTICES=1 go test ./cmd/mrcode -run ThirdPartyNotices")
 	}
 	for _, path := range names {
 		if !strings.Contains(string(current), "\n"+path+" — ") {
 			t.Errorf("%s is built in but has no notice; run MRCODE_WRITE_NOTICES=1 go test ./cmd/mrcode -run ThirdPartyNotices", path)
+		}
+	}
+}
+
+var pageFonts = []string{"Instrument Sans (font in the phone remote page) — ", "Geist Mono (font in the phone remote page) — "}
+
+// meaningModel is internal/tools/meaning.bin.
+const meaningModel = "huggingface.co/minishlab/potion-code-16M-v2"
+
+// A release leaves out the grammars whose licenses bind what is built with
+// them, and so does every build that is checked.
+func TestEveryBuildLeavesOutCopyleft(t *testing.T) {
+	for _, file := range []string{".goreleaser.yaml", ".github/workflows/ci.yml", "Makefile", "CONTRIBUTING.md"} {
+		if text, err := os.ReadFile(filepath.Join("..", "..", file)); err != nil || !strings.Contains(string(text), "gotreesitter_no_copyleft") {
+			t.Errorf("%s builds without the tag: %v", file, err)
 		}
 	}
 }

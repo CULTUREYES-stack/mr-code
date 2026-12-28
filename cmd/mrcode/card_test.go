@@ -1,16 +1,17 @@
 package main
 
 import (
-	"github.com/charmbracelet/bubbles/textinput"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// TestApprovalCard covers 2.3: the card says what will happen, what will not be
-// touched, and whether it can be undone.
+// The card says what will happen, where, and whether it can be undone.
 func TestApprovalCard(t *testing.T) {
 	m := testModel()
 	m.width, m.height = 90, 30
@@ -287,5 +288,64 @@ func TestTheWheelOverTheChatScrollsTheChatUnderACard(t *testing.T) {
 	m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Y: m.height - 2})
 	if m.transcriptScrolled {
 		t.Fatal("the wheel over the card scrolled the chat")
+	}
+}
+
+// A rule for every project is the owner's to save below Trusted.
+func TestARuleForEveryProjectAsksBelowTrusted(t *testing.T) {
+	m := testModel()
+	for mode, goes := range map[string]bool{"auto": false, "edits": false, "trusted": true} {
+		m.permissionMode = mode
+		if m.modeAllows(generalRuleAction, "x") != goes {
+			t.Error(mode)
+		}
+	}
+}
+
+// What takes something away for good is told from words that only look alike.
+func TestWhatCannotBeTakenBackIsJudgedByWhatItDoes(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for detail, want := range map[string]bool{
+		"Command: go test ./... 2> /dev/null":                             false,
+		"Command: make > /dev/null 2>&1":                                  false,
+		"Command: ls --no-truncate":                                       false,
+		"Command: echo hi > /dev/disk2":                                   true,
+		"Command: bash -c 'rm -rf build'":                                 true,
+		"Command: git push --force":                                       true,
+		"Command: psql -c 'TRUNCATE users'":                               true,
+		"Working directory: " + dir + "\nCommand: git checkout notes.txt": true,
+		"Working directory: " + dir + "\nCommand: git checkout main":      false,
+	} {
+		if got := isIrreversible("Run command", detail); got != want {
+			t.Errorf("%q: cannot be undone = %v", detail, got)
+		}
+	}
+	if isIrreversible("Search the web", "Search: how does git push work") {
+		t.Error("a search was called final")
+	}
+}
+
+// The card shows every line of a script, and marks what would hide one.
+func TestTheCardHidesNothingOfACommand(t *testing.T) {
+	m := testModel()
+	m.width, m.height = 60, 60
+	long := "deploy --to " + strings.Repeat("a", 80) + " --wipe"
+	m.pending = &approvalMsg{
+		prompt: "Run command\nWorking directory: " + m.root + "\nCommand: cat <<X\n--- a/one\nindex two\nNetwork: three\nsafe\rgone\u202e",
+		answer: make(chan bool, 1), tool: "run command", rule: long, rules: []string{long},
+	}
+	d := m.approvalCard(m.pending, m.width)
+	var body []string
+	for _, line := range d.Body {
+		body = append(body, line.Text)
+	}
+	text := strings.Join(body, "\n")
+	for _, want := range []string{"--- a/one", "index two", "Network: three", "safe␍gone␦", "--wipe"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("not on the card: %q\n%s", want, text)
+		}
 	}
 }

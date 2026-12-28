@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -25,7 +28,7 @@ func testModel() model {
 	input.Prompt = "› "
 	input.ShowLineNumbers = false
 	v := viewport.New(80, 20)
-	return model{clipboardWrite: func(string) error { return nil }, modelName: "test-model", root: "/tmp/project", input: input, viewport: v, width: 80, height: 24, status: "Ready", apiStatus: "Setup required", streamQueue: make(chan tea.Msg, 8), approvalQueue: make(chan approvalMsg)}
+	return model{clipboardWrite: func(string) error { return nil }, modelName: "test-model", root: filepath.Join(testHome, "project"), input: input, viewport: v, width: 80, height: 24, status: "Ready", apiStatus: "Setup required", streamQueue: make(chan tea.Msg, 8), approvalQueue: make(chan approvalMsg)}
 }
 
 func TestMissingProjectPathIsExplainedWithoutSystemErrorText(t *testing.T) {
@@ -40,7 +43,7 @@ func TestTUILayoutShowsProjectComposerAndStatus(t *testing.T) {
 	m.transcript = m.welcome()
 	m.viewport.SetContent(m.transcript)
 	view := m.View()
-	for _, want := range []string{"Mr. Code", "project", "test-model", "/help"} {
+	for _, want := range []string{"Mr. Code", "· project", "test-model", "/help"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("view lacks %q: %s", want, view)
 		}
@@ -53,7 +56,7 @@ func TestProvidersOpensActionablePicker(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	view := m.View()
 	if m.modelPickerStage != 1 || !strings.Contains(view, "Choose a provider") ||
-		!strings.Contains(view, "OpenRouter") || !strings.Contains(view, "Together AI") || strings.Contains(view, "retired") || len(m.blocks) != 0 {
+		!strings.Contains(view, "OpenRouter") || !strings.Contains(view, "Together AI") || len(m.blocks) != 0 {
 		t.Fatalf("expected the supported provider picker, got %s", view)
 	}
 }
@@ -78,7 +81,7 @@ func TestToolAndStreamEventsAreVisibleInViewport(t *testing.T) {
 	m.handleEvent(uiEvent{kind: "tool", call: provider.ToolCall{Name: "read_file", Arguments: []byte(`{"path":"README.md"}`)}})
 	m.handleEvent(uiEvent{kind: "result", call: provider.ToolCall{Name: "read_file"}, text: "read contents"})
 	// The row reads like a line in a terminal, not a function call.
-	if !strings.Contains(m.viewport.View(), "README.md") || !strings.Contains(m.viewport.View(), "read contents") {
+	if !strings.Contains(m.viewport.View(), "README.md") || !strings.Contains(m.viewport.View(), "1 line") {
 		t.Fatalf("tool activity absent: %s", m.viewport.View())
 	}
 }
@@ -112,7 +115,13 @@ func TestNarrowTerminalViewDoesNotPanic(t *testing.T) {
 	m.width = 20
 	m.height = 10
 	m.viewport = viewport.New(20, 3)
-	_ = m.View()
+	lines := strings.Split(m.View(), "\n")
+	t.Logf("%d lines", len(lines))
+	for _, line := range lines {
+		if ansi.StringWidth(line) > 20 {
+			t.Errorf("wider than the window: %q", ansi.Strip(line))
+		}
+	}
 }
 
 func TestSlashCommandPickerFiltersAndShowsActions(t *testing.T) {
@@ -140,8 +149,8 @@ func TestToolOutputIsCollapsedWithPreviewAndToggle(t *testing.T) {
 	m.handleEvent(uiEvent{kind: "result", call: call, text: "first line\nmore output"})
 	m.handleEvent(uiEvent{kind: "text", text: "The check passed."})
 	view := m.View()
-	// Folded: one row, with the command readable as typed.
-	if !strings.Contains(view, "$ run the check") || !strings.Contains(view, "▸") {
+	// Folded: one row, with the step's name.
+	if !strings.Contains(view, "$ Run ") || !strings.Contains(view, "▸") {
 		t.Fatalf("tool should be collapsed by default and readable: %s", view)
 	}
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
@@ -197,9 +206,6 @@ func TestSlashModelCommandChangesModelForNextTurn(t *testing.T) {
 	if got := updated.(*model).modelName; got != "openrouter/new-model" {
 		t.Fatalf("model not updated: %q", got)
 	}
-	if m.agent != nil {
-		t.Fatal("test fixture unexpectedly initialized agent")
-	}
 }
 
 func TestConnectChecksProviderAndKeepsLastWorkingConnection(t *testing.T) {
@@ -218,6 +224,7 @@ func TestConnectChecksProviderAndKeepsLastWorkingConnection(t *testing.T) {
 	m := testModel()
 	m.agent = &agent.Agent{}
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	var working any
 	for _, key := range []string{"fixture-key", "bad-key"} {
 		m.input.SetValue("/connect")
 		m.Update(enter)
@@ -250,6 +257,12 @@ func TestConnectChecksProviderAndKeepsLastWorkingConnection(t *testing.T) {
 		if !received || m.client == nil || m.agent.Provider != m.provider() ||
 			m.modelName != "working-model" || len(m.models) != 1 || !strings.Contains(m.View(), "Connected") {
 			t.Fatalf("working provider missing: %s", m.View())
+		}
+		if key == "fixture-key" {
+			working = m.client
+		}
+		if m.client != working || m.apiKey != "fixture-key" {
+			t.Fatal("a rejected key replaced the working connection")
 		}
 	}
 	if !strings.Contains(m.transcript, "Authentication failed") || strings.Contains(m.transcript, "bad-key") {
@@ -324,24 +337,22 @@ func TestStreamingUsageAndMouseScroll(t *testing.T) {
 	m.busy = true
 	m.addBlock("assistant", "Mr. Code", "earlier line\n"+strings.Repeat("more lines\n", 35))
 	_, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
-	_ = m.viewport.YOffset
 	if !m.transcriptScrolled {
 		t.Fatal("scroll did not pause following output")
 	}
+	m.arrived = relay(m.streamQueue)
+	m.streamQueue <- streamMsg(uiEvent{kind: "text", text: "first delta "})
 	m.streamQueue <- streamMsg(uiEvent{kind: "text", text: "second delta"})
 	m.streamQueue <- provider.Usage{PromptTokens: 13}
 	m.streamQueue <- turnDoneMsg{}
-	_, next := m.Update(streamMsg(uiEvent{kind: "text", text: "first delta "}))
+	for m.busy {
+		m.Update(m.waitStream()())
+	}
 	if !strings.Contains(ansi.Strip(m.transcript), "first delta second delta") || m.viewport.YOffset < 0 {
 		t.Fatal("batched deltas were lost or scroll changed")
 	}
-	_, next = m.Update(next())
-	if next == nil || m.promptTokens != 13 {
+	if m.promptTokens != 13 {
 		t.Fatal("usage interrupted stream delivery")
-	}
-	m.Update(next())
-	if m.busy {
-		t.Fatal("turn could not finish after usage")
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
 	if m.transcriptScrolled {
@@ -608,5 +619,81 @@ func TestAProviderRefusalReadsPlainly(t *testing.T) {
 	}
 	if got := friendlyError(errors.New("provider returned HTTP 500: upstream gone")); got != "provider returned HTTP 500: upstream gone" {
 		t.Fatalf("a non-JSON answer changed: %q", got)
+	}
+}
+
+// The model is never held up by the screen: every word is taken at once, none
+// is lost or out of order, and what waits is one piece.
+func TestWordsNeverWaitForTheScreen(t *testing.T) {
+	in := make(chan tea.Msg)
+	out := relay(in)
+	want := ""
+	for i := range 5000 {
+		in <- streamMsg{kind: "text", text: fmt.Sprintf("%d ", i)}
+		want += fmt.Sprintf("%d ", i)
+	}
+	call := provider.ToolCall{ID: "1", Name: "run_command"}
+	in <- streamMsg{kind: "tool", call: call}
+	in <- streamMsg{kind: "output", text: "one"}
+	in <- streamMsg{kind: "output", text: "one\ntwo"}
+	in <- streamMsg{kind: "result", call: call}
+	in <- streamMsg{kind: "thinking", text: "so"}
+	in <- streamMsg{kind: "text", text: "Done."}
+	in <- turnDoneMsg{}
+	got := ""
+	for _, kind := range []string{"text", "tool", "output", "result", "thinking", "text"} {
+		msg := (<-out).(streamMsg)
+		if msg.kind != kind {
+			t.Fatalf("%q came where %q belongs", msg.kind, kind)
+		}
+		got += msg.text
+	}
+	if got != want+"one\ntwosoDone." {
+		t.Fatalf("%d letters came of %d", len(got), len(want))
+	}
+	if _, ok := (<-out).(turnDoneMsg); !ok {
+		t.Fatal("the end was lost")
+	}
+}
+
+// Drawing only the end of the chat gives the same chat as drawing it all.
+func TestTheEndIsDrawnAsTheWhole(t *testing.T) {
+	m := testModel()
+	m.busy = true
+	m.addBlock("user", "You", "Look at it")
+	for i := range 6 {
+		call := provider.ToolCall{ID: fmt.Sprint(i), Name: "read_file", Arguments: json.RawMessage(`{"path":"a.go"}`)}
+		m.handleEvent(uiEvent{kind: "tool", call: call})
+		m.handleEvent(uiEvent{kind: "result", call: call, text: "one\ntwo"})
+		if i%2 == 0 {
+			m.handleEvent(uiEvent{kind: "response"})
+		}
+		for _, kind := range []string{"thinking", "text"}[i%2:] {
+			for range 4 {
+				m.handleEvent(uiEvent{kind: kind, text: "some **more** words\n\n"})
+				got, rows := m.transcript, maps.Clone(m.toolRows)
+				m.refreshTranscript()
+				if got != m.transcript || !maps.Equal(rows, m.toolRows) {
+					t.Fatalf("step %d, %s:\n%s\n--- whole:\n%s", i, kind, got, m.transcript)
+				}
+			}
+		}
+	}
+}
+
+// A reply looks the same while it is written as when it is done.
+func TestAGrowingReplyLooksAsWhenDone(t *testing.T) {
+	reply := "First **words** of it, with `code` and /tasks.\n\n## A heading\n\nText under it\non two lines.\n\n- one\n- two\n\n  more of two\n\n- three\n\nA paragraph.\n\n1. first\n\n2. second\n\n```go\nfunc a() {\n\n}\n```\nRight after the code.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n> said\n\nمرحبا بك\n\nThe end, which cost $1.20."
+	var b transcriptBlock
+	for i := 1; i <= len(reply); i++ {
+		if !utf8.ValidString(reply[:i]) {
+			continue
+		}
+		if got, want := b.grow(reply[:i], 60), markKnown(renderMarkdown(reply[:i], 60)); strings.TrimRight(got, "\n") != strings.TrimRight(want, "\n") {
+			t.Fatalf("after %q:\n%s\n--- whole:\n%s", reply[max(0, i-40):i], got, want)
+		}
+	}
+	if len(b.grown) < len(reply)/2 {
+		t.Fatalf("only %d of %d letters are kept", len(b.grown), len(reply))
 	}
 }

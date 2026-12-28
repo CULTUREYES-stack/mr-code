@@ -347,7 +347,7 @@ func (l *bgLane) about() []string {
 func (s *laneSet) nextID(task, label string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	base := "lane-" + strings.TrimSpace(task+"-"+label)
+	base := "lane-" + strings.Trim(strings.TrimSpace(task+"-"+label), "-")
 	if base == "lane-" {
 		base = "lane"
 	}
@@ -584,7 +584,7 @@ func checkGate(ctx context.Context, m *model, call provider.ToolCall) error {
 	if tools.IsOwnerCommand(ctx) || markedForCheck(ctx) || call.Role == "Mr. Code" {
 		return nil
 	}
-	return fmt.Errorf("Mr. Code's own check is running, so %s waits until it ends. Reading goes on, and its result comes to you", call.Name)
+	return fmt.Errorf("A check is running, so %s waits until it ends. Reading goes on", call.Name)
 }
 
 // ownCheckLane labels the lane Mr. Code's own check runs in.

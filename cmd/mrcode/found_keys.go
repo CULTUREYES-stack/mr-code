@@ -30,14 +30,13 @@ func (m *model) foundKeysMenu() {
 	set := func(hide bool) func(*model) tea.Cmd {
 		return func(m *model) tea.Cmd {
 			tools.HideFoundKeys = hide
-			_ = os.MkdirAll(filepath.Dir(foundKeysPath()), 0o700)
-			_ = os.WriteFile(foundKeysPath(), []byte(foundKeysLabel()+"\n"), 0o600)
-			m.addBlock("notice", "Keys found", "Keys found in files and output: "+foundKeysLabel()+".")
+			err := writeState(foundKeysPath(), []byte(foundKeysLabel()+"\n"), false)
+			m.addBlock("notice", "Keys found", "Keys found in files and output: "+foundKeysLabel()+"."+notKept(err))
 			return nil
 		}
 	}
 	m.openMenu("Keys found in files and output", []menuItem{
 		{label: "Hidden", detail: "models, the screen and saved chats see a name; no key goes into code, a build or a commit", current: tools.HideFoundKeys, pick: set(true)},
-		{label: "Shown", detail: "as they are, and nothing keeps them out of files", current: !tools.HideFoundKeys, pick: set(false)},
+		{label: "Shown", detail: "as they are; nothing keeps them out of files, and a build of what ships uses the real ones", current: !tools.HideFoundKeys, pick: set(false)},
 	})
 }

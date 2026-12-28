@@ -110,12 +110,12 @@ func TestProtectedNamesInCommands(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "server.key"), []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, command := range []string{"cp .env.example .env", "[ -f .env ] || cp -n .env.example .env", "ls -la .env", "git check-ignore .env", "node -e 'console.log(process.env.KEY)'", "jq .key a.json", "grep -rn item.key src", "openssl genrsa -out dev.key 2048"} {
+	for _, command := range []string{"cp .env.example .env", "[ -f .env ] || cp -n .env.example .env", "ls -la .env", "git check-ignore .env", "node -e 'console.log(process.env.KEY)'", "jq .key a.json", "grep -rn item.key src", "openssl genrsa -out dev.key 2048", "jq . *.json", "prettier --check '**/*.yaml'", "ls -la .env | head -1"} {
 		if word, blocked := commandSecretRef(root, command); blocked {
 			t.Errorf("%s refused for %s", command, word)
 		}
 	}
-	for _, command := range []string{"cat .env", "ls .env; cat .env", "cp .env x", "cp .env .env.example", "cp a .env.example .env", "cat server.key", "cd sub && cat other.key", "cat certs/x.key", `cat "a; ls" .env`, "cat $(ls .env)", "test -f .env && source .env", "echo x > .env", "git add .env"} {
+	for _, command := range []string{"cat .env", "ls .env; cat .env", "cp .env x", "cp .env .env.example", "cp a .env.example .env", "cat server.key", "cd sub && cat other.key", "cat certs/x.key", `cat "a; ls" .env`, "cat $(ls .env)", "test -f .env && source .env", "echo x > .env", "git add .env", "cat *.key", "cat '**/*.key'", "cd sub && cat *.pem", "cat ~/x/*.pem", "ls .env | xargs cat"} {
 		if _, blocked := commandSecretRef(root, command); !blocked {
 			t.Errorf("%s went ahead", command)
 		}

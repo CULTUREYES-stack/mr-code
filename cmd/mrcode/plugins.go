@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -142,6 +143,31 @@ func loadPlugins(configDir string) pluginState {
 		_ = json.Unmarshal(data, &state)
 	}
 	return state
+}
+
+// pluginsFault says why the list of plugins cannot be read, or "".
+func pluginsFault(configDir string) string {
+	path := filepath.Join(pluginsDir(configDir), "plugins.json")
+	data, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(data, &pluginState{})
+	}
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	return path + " cannot be read, so no plugin is in use: " + err.Error()
+}
+
+// changePlugins changes the list as it is on disk now, one window at a time.
+func changePlugins(configDir string, with func(*pluginState)) error {
+	release, err := holdFile(filepath.Join(pluginsDir(configDir), "plugins.json"))
+	if err != nil {
+		return err
+	}
+	defer release()
+	state := loadPlugins(configDir)
+	with(&state)
+	return savePlugins(configDir, state)
 }
 
 func savePlugins(configDir string, state pluginState) error {
@@ -334,9 +360,12 @@ func addMarketplace(ctx context.Context, configDir, source string) (marketplaceR
 		}
 		record.Path = final
 	}
-	state.Marketplaces = append(state.Marketplaces, record)
-	return record, market, savePlugins(configDir, state)
+	return record, market, changePlugins(configDir, func(state *pluginState) { state.Marketplaces = append(state.Marketplaces, record) })
 }
+
+// marketLimit is the most a marketplace's listing may weigh; the largest
+// known ones are under 1 MB.
+const marketLimit = 32 << 20
 
 func download(ctx context.Context, url, path string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -354,9 +383,12 @@ func download(ctx context.Context, url, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, marketLimit+1))
 	if err != nil {
 		return err
+	}
+	if len(data) > marketLimit {
+		return fmt.Errorf("%s is larger than %d MB: that is not a marketplace listing", url, marketLimit>>20)
 	}
 	return os.WriteFile(path, data, 0600)
 }
@@ -409,6 +441,9 @@ func installPlugin(ctx context.Context, configDir string, market marketplaceReco
 		if err := gitFetch(ctx, url, source.Ref, source.SHA, source.Path, fresh); err != nil {
 			return plugin, err
 		}
+		if info, err := os.Stat(filepath.Join(fresh, source.Path)); err != nil || !info.IsDir() {
+			return plugin, fmt.Errorf("plugin %s: folder %s is missing in %s", entry.Name, source.Path, url)
+		}
 		if err := os.RemoveAll(dir); err != nil {
 			return plugin, err
 		}
@@ -417,32 +452,24 @@ func installPlugin(ctx context.Context, configDir string, market marketplaceReco
 		}
 		plugin.Path, plugin.Own = filepath.Join(dir, source.Path), true
 	}
-	state := loadPlugins(configDir)
-	kept := state.Installed[:0]
-	for _, p := range state.Installed {
-		if p.Name != plugin.Name || p.Marketplace != plugin.Marketplace {
-			kept = append(kept, p)
-		}
-	}
-	state.Installed = append(kept, plugin)
-	return plugin, savePlugins(configDir, state)
+	return plugin, changePlugins(configDir, func(state *pluginState) {
+		state.Installed = append(slices.DeleteFunc(state.Installed, func(p installedPlugin) bool {
+			return p.Name == plugin.Name && p.Marketplace == plugin.Marketplace
+		}), plugin)
+	})
 }
 
 // removePlugin forgets a plugin and deletes the copy Mr. Code fetched.
 func removePlugin(configDir, name, marketplace string) error {
-	state := loadPlugins(configDir)
-	kept := state.Installed[:0]
-	for _, p := range state.Installed {
-		if p.Name == name && p.Marketplace == marketplace {
-			if p.Own {
+	return changePlugins(configDir, func(state *pluginState) {
+		state.Installed = slices.DeleteFunc(state.Installed, func(p installedPlugin) bool {
+			same := p.Name == name && p.Marketplace == marketplace
+			if same && p.Own {
 				os.RemoveAll(filepath.Join(pluginsDir(configDir), "cache", marketplace, name))
 			}
-			continue
-		}
-		kept = append(kept, p)
-	}
-	state.Installed = kept
-	return savePlugins(configDir, state)
+			return same
+		})
+	})
 }
 
 // removeMarketplace forgets a marketplace and the plugins installed from it.
@@ -455,20 +482,15 @@ func removeMarketplace(configDir, name string) error {
 			}
 		}
 	}
-	state = loadPlugins(configDir)
-	kept := state.Marketplaces[:0]
-	for _, mk := range state.Marketplaces {
-		if mk.Name == name {
-			if !mk.Local {
+	os.RemoveAll(filepath.Join(pluginsDir(configDir), "cache", name))
+	return changePlugins(configDir, func(state *pluginState) {
+		state.Marketplaces = slices.DeleteFunc(state.Marketplaces, func(mk marketplaceRecord) bool {
+			if mk.Name == name && !mk.Local {
 				os.RemoveAll(filepath.Join(pluginsDir(configDir), "marketplaces", name))
 			}
-			continue
-		}
-		kept = append(kept, mk)
-	}
-	state.Marketplaces = kept
-	os.RemoveAll(filepath.Join(pluginsDir(configDir), "cache", name))
-	return savePlugins(configDir, state)
+			return mk.Name == name
+		})
+	})
 }
 
 // updateMarketplace pulls a fetched marketplace and refetches the plugins
@@ -520,20 +542,27 @@ func updateMarketplace(ctx context.Context, configDir, name string) (string, err
 		return "", err
 	}
 	updated := 0
+	var left []string
 	for _, p := range state.Installed {
 		if p.Marketplace != name || !p.Own {
 			continue
 		}
-		for _, entry := range listing.Plugins {
-			if entry.Name == p.Name {
-				if _, err := installPlugin(ctx, configDir, *market, entry); err != nil {
-					return "", err
-				}
-				updated++
-			}
+		at := slices.IndexFunc(listing.Plugins, func(entry marketEntry) bool { return entry.Name == p.Name })
+		if at < 0 {
+			left = append(left, p.Name+": no longer in the listing; yours stays as it is")
+			continue
 		}
+		if _, err := installPlugin(ctx, configDir, *market, listing.Plugins[at]); err != nil {
+			left = append(left, p.Name+": "+err.Error())
+			continue
+		}
+		updated++
 	}
-	return fmt.Sprintf("%s is up to date; %d plugin(s) fetched again.", name, updated), nil
+	text := fmt.Sprintf("%s has its newest listing; %s fetched again.", name, tasksWordAs(updated, "plugin"))
+	if len(left) > 0 {
+		text += " Not updated:\n" + strings.Join(left, "\n")
+	}
+	return text, nil
 }
 
 // pluginParts says what a plugin brings: what Mr. Code uses and what it does not.
@@ -659,6 +688,37 @@ func (m *model) pluginsCommand(parts []string) tea.Cmd {
 	return nil
 }
 
+// pluginUnused says which parts of a plugin Mr. Code has no use for.
+func pluginUnused(dir string) string {
+	if _, unused := pluginParts(dir); len(unused) > 0 {
+		return "Mr. Code does not use its " + strings.Join(unused, ", ") + "."
+	}
+	return ""
+}
+
+// dropPluginServers takes the servers that came with these plugins out of the
+// owner's list and closes the ones connected.
+func (m *model) dropPluginServers(plugins ...installedPlugin) {
+	for name, profile := range sharedMCP() {
+		if profile.Source == "" || !slices.ContainsFunc(plugins, func(p installedPlugin) bool { return inside(p.Path, profile.Source) }) {
+			continue
+		}
+		if err := removeSharedMCP(name); err != nil {
+			m.addBlock("notice", "Plugins", name+" stays in your server list: "+err.Error())
+		}
+		if server, ok := m.mcpClients[name]; ok {
+			delete(m.mcpClients, name)
+			for qualified := range server.labels {
+				delete(m.mcpLabels, qualified)
+			}
+			m.shareConnected()
+			if server.session != nil {
+				go server.session.Close()
+			}
+		}
+	}
+}
+
 func (m *model) installCmd(market marketplaceRecord, entry marketEntry) tea.Cmd {
 	m.addBlock("notice", "Plugins", "Installing "+entry.Name+" from "+market.Name+"…")
 	configDir := pluginConfigDir()
@@ -669,15 +729,15 @@ func (m *model) installCmd(market marketplaceRecord, entry marketEntry) tea.Cmd 
 		if err != nil {
 			return pluginsMsg{title: "Plugin not installed", text: err.Error()}
 		}
-		used, unused := pluginParts(plugin.Path)
+		used, _ := pluginParts(plugin.Path)
 		text := plugin.Name + " is installed."
 		if len(used) > 0 {
 			text += " It brings " + strings.Join(used, " and ") + "."
 		} else {
 			text += " It brings nothing Mr. Code uses."
 		}
-		if len(unused) > 0 {
-			text += " Mr. Code does not use its " + strings.Join(unused, ", ") + "."
+		if unused := pluginUnused(plugin.Path); unused != "" {
+			text += " " + unused
 		}
 		return pluginsMsg{title: "Plugin installed", text: text}
 	}
@@ -722,6 +782,7 @@ func (m *model) pluginsMenu() {
 						if err := removePlugin(configDir, plugin.Name, plugin.Marketplace); err != nil {
 							m.addBlock("notice", "Plugins", err.Error())
 						} else {
+							m.dropPluginServers(plugin)
 							m.addBlock("notice", "Plugin removed", plugin.Name+" is removed.")
 						}
 					})
@@ -801,9 +862,11 @@ func (m *model) marketMenu(market marketplaceRecord) {
 		}},
 		menuItem{label: "Remove " + market.Name, detail: "and every plugin installed from it", pick: func(m *model) tea.Cmd {
 			m.confirmMenu("Remove "+market.Name+" and its plugins?", "Remove it", "Keep it", func(m *model) {
+				theirs := slices.DeleteFunc(loadPlugins(configDir).Installed, func(p installedPlugin) bool { return p.Marketplace != market.Name })
 				if err := removeMarketplace(configDir, market.Name); err != nil {
 					m.addBlock("notice", "Plugins", err.Error())
 				} else {
+					m.dropPluginServers(theirs...)
 					m.addBlock("notice", "Marketplace removed", market.Name+" and its plugins are removed.")
 				}
 			})
@@ -819,6 +882,7 @@ type installAllMsg struct {
 	next    int
 	done    int
 	failed  []string
+	unused  []string
 }
 
 func installAllCmd(configDir string, msg installAllMsg) tea.Cmd {
@@ -826,11 +890,15 @@ func installAllCmd(configDir string, msg installAllMsg) tea.Cmd {
 		entry := msg.entries[msg.next]
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		if _, err := installPlugin(ctx, configDir, msg.market, entry); err != nil {
+		plugin, err := installPlugin(ctx, configDir, msg.market, entry)
+		if err != nil {
 			reason, _, _ := strings.Cut(err.Error(), "\n")
 			msg.failed = append(msg.failed, entry.Name+": "+reason)
 		} else {
 			msg.done++
+			if unused := pluginUnused(plugin.Path); unused != "" {
+				msg.unused = append(msg.unused, plugin.Name+": "+unused)
+			}
 		}
 		msg.next++
 		return msg
@@ -840,13 +908,20 @@ func installAllCmd(configDir string, msg installAllMsg) tea.Cmd {
 // installAllStep shows the progress and runs the next install, or reports.
 func (m *model) installAllStep(msg installAllMsg) tea.Cmd {
 	if msg.next < len(msg.entries) {
-		m.status = fmt.Sprintf("Installing plugins · %d of %d · %s", msg.next+1, len(msg.entries), msg.entries[msg.next].Name)
+		if !m.busy { // the line is the turn's while one runs
+			m.status = fmt.Sprintf("Installing plugins · %d of %d · %s", msg.next+1, len(msg.entries), msg.entries[msg.next].Name)
+		}
 		return installAllCmd(pluginConfigDir(), msg)
 	}
-	m.status = ""
+	if !m.busy {
+		m.status = ""
+	}
 	text := fmt.Sprintf("%d of %d plugins from %s are installed.", msg.done, len(msg.entries), msg.market.Name)
 	if len(msg.failed) > 0 {
 		text += fmt.Sprintf(" %d could not be installed:\n%s", len(msg.failed), strings.Join(msg.failed, "\n"))
+	}
+	if len(msg.unused) > 0 {
+		text += "\n" + strings.Join(msg.unused, "\n")
 	}
 	m.addBlock("notice", "Plugins installed", text)
 	return nil

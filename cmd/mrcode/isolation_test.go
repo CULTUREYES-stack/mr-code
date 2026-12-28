@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -33,9 +34,7 @@ func ownGoCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := os.Getenv("GOCACHE")
-	os.Setenv("GOCACHE", filepath.Join(home, ".cache", "go-build"))
-	t.Cleanup(func() { os.Setenv("GOCACHE", before) })
+	t.Setenv("GOCACHE", filepath.Join(home, ".cache", "go-build"))
 }
 
 // holdsCorrected passes when a.txt holds the line "corrected".
@@ -49,8 +48,8 @@ var testHome string
 func TestMain(m *testing.M) {
 	// A test MCP server started by a test is this program again; it runs in
 	// the home its parent made and is stopped from outside, so it makes none.
-	if os.Getenv("MR_CODE_TEST_STDIO") != "" {
-		os.Exit(m.Run())
+	if os.Getenv("MR_CODE_TEST_STDIO") != "" && slices.Contains(os.Args[1:], "stdio") {
+		stdioFixture()
 	}
 	// Go keeps its module and build caches under HOME, and makes modules
 	// read-only. A test that runs go would fill the temporary home with
@@ -68,7 +67,16 @@ func TestMain(m *testing.M) {
 	testHome = home
 	useHome(func(name, value string) { os.Setenv(name, value) }, home)
 	keychainOn = false
-	// No test starts a language server this machine happens to have.
+	// Nor is a model, a key or a setting of the owner's terminal ever used,
+	// but in a live run. A mark one test copy leaves for the next one stays.
+	for _, set := range os.Environ() {
+		name, _, _ := strings.Cut(set, "=")
+		if !strings.HasPrefix(name, "MR_CODE_TEST_") && os.Getenv("MRCODE_LIVE") == "" && (strings.HasPrefix(name, "MR_CODE_") || strings.HasPrefix(name, "OPENAI_") || strings.HasPrefix(name, "AWS_") || strings.HasSuffix(name, "_API_KEY") || name == "OLLAMA_BASE_URL") {
+			os.Unsetenv(name)
+		}
+	}
+	// No test starts a language server this machine happens to have (on
+	// Windows, one installed there can start).
 	if runtime.GOOS != "windows" {
 		none := filepath.Join(home, "no-servers")
 		err := os.Mkdir(none, 0700)

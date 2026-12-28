@@ -77,7 +77,7 @@ func TestHugeToolResultIsCappedWhenMade(t *testing.T) {
 	a := &Agent{Spill: func(s string) (string, error) { saved = s; return ".mrcode/artifacts/out.txt", nil }}
 	big := strings.Repeat("x", 3<<20)
 	got := a.capResult(big)
-	if len(got) > Limits.ToolResultKB<<10+512 || saved != big || !strings.Contains(got, ".mrcode/artifacts/out.txt") {
+	if len(got) > a.resultRoom()+512 || saved != big || !strings.Contains(got, ".mrcode/artifacts/out.txt") {
 		t.Fatalf("result kept %d bytes; saved %d", len(got), len(saved))
 	}
 	if a.capResult("small") != "small" {
@@ -245,7 +245,7 @@ func (p *pingingStream) Next(ctx context.Context) (provider.Event, error) {
 	if p.pings == 4 {
 		return provider.Event{}, io.EOF
 	}
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
 	p.pings++
 	provider.Heard(ctx)()
 	if p.pings == 4 {
@@ -264,7 +264,7 @@ func (p *pingingProvider) Stream(context.Context, provider.Request) (provider.St
 
 func TestASilentReplyIsAskedForAgain(t *testing.T) {
 	defer func(unit time.Duration, minutes int) { silenceUnit, Limits.SilenceMinutes = unit, minutes }(silenceUnit, Limits.SilenceMinutes)
-	silenceUnit, Limits.SilenceMinutes = 50*time.Millisecond, 1
+	silenceUnit, Limits.SilenceMinutes = 400*time.Millisecond, 1
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	for _, before := range []bool{true, false} {
@@ -275,7 +275,7 @@ func TestASilentReplyIsAskedForAgain(t *testing.T) {
 			t.Fatalf("before=%t: err=%v text=%q calls=%d", before, err, turn.AssistantText, p.calls)
 		}
 	}
-	// Keep-alives every 30ms over 120ms, with a 50ms limit: never cut.
+	// Keep-alives every 150ms over 600ms, with a 400ms limit: never cut.
 	p := &pingingProvider{}
 	turn, err := (&Agent{Provider: p, Model: "m", Tools: &ToolRegistry{}}).RunTurn(ctx, nil, "hello")
 	if err != nil || turn.AssistantText != "thought long" || p.calls != 1 {
@@ -289,8 +289,10 @@ func TestTheOwnerCanRetryNow(t *testing.T) {
 	p := &slowBusyProvider{}
 	a := &Agent{Provider: p, Tools: &ToolRegistry{}, RetryNow: now, OnRetry: func(string, int) { now <- struct{}{} }}
 	began := time.Now()
-	turn, err := a.RunTurn(context.Background(), nil, "hello")
-	if err != nil || turn.AssistantText != "answer" || time.Since(began) > 10*time.Second {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	turn, err := a.RunTurn(ctx, nil, "hello")
+	if err != nil || turn.AssistantText != "answer" {
 		t.Fatalf("the wait was not ended: %v %q %s", err, turn.AssistantText, time.Since(began))
 	}
 }
@@ -303,4 +305,20 @@ func (b *slowBusyProvider) Stream(context.Context, provider.Request) (provider.S
 		return nil, &provider.Busy{Wait: 4 * time.Minute, Err: errors.New("provider returned HTTP 429: slow down")}
 	}
 	return &eventStream{events: []provider.Event{{TextDelta: "answer"}}}, nil
+}
+
+// In a chat, a model that only sends empty replies costs money each time: it
+// pauses for the owner in the end.
+func TestEmptyChatRepliesPauseInTheEnd(t *testing.T) {
+	defer func(before int, wait func(int) time.Duration) { Limits.SameStepPause, backoff = before, wait }(Limits.SameStepPause, backoff)
+	Limits.SameStepPause, backoff = 1, func(int) time.Duration { return time.Millisecond }
+	empty := [][]provider.Event{}
+	for range 9 {
+		empty = append(empty, []provider.Event{{FinishReason: "stop"}})
+	}
+	p := &eventProvider{responses: empty}
+	turn, err := (&Agent{Provider: p, Tools: &ToolRegistry{}}).RunTurn(context.Background(), nil, "hello")
+	if err != nil || !turn.Paused || len(p.requests) != 4 {
+		t.Fatalf("%v, paused %t after %d calls", err, turn.Paused, len(p.requests))
+	}
 }

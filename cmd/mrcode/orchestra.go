@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -42,12 +43,21 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	}
 	ctx, fail := context.WithCancelCause(ctx)
 	defer fail(nil)
+	spoken := &ownerSpoke{}
+	for _, message := range history {
+		if message.Role == "user" && !message.Note {
+			spoken.add(message.Content)
+		}
+	}
+	spoken.add(text)
+	ctx = context.WithValue(ctx, ownerSpokeKey{}, spoken)
 	if work.Steer != nil && m.steer != nil {
 		defer m.lanes.listen(&laneTurn{ctx: ctx, fail: fail, steer: m.steer})()
 		work.About = m.lanes.aboutNote
 		onSteer := work.OnSteer
 		work.OnSteer = func(text string) {
 			m.lanes.read(text)
+			spoken.add(text)
 			if onSteer != nil {
 				onSteer(text)
 			}
@@ -76,7 +86,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		if shown != nil {
 			shown(call, result, err)
 		}
-		if work.Drive && call.Role == "" && !m.lanes.working() {
+		if call.Role == "" && !m.lanes.working() {
 			idle(call, err)
 		}
 	}
@@ -134,7 +144,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	role := *work
 	role.SessionID = teamSession
 	// How a plan is written and revised is Main's alone.
-	role.Instructions = forTheTeam.Replace(strings.Replace(role.Instructions, m.planShape(), "", 1))
+	role.Instructions = withoutGuide(forTheTeam.Replace(strings.Replace(role.Instructions, m.planShape(), "", 1)))
 	// The verifier holds the original tools and callbacks from the shared driver.
 	// Only Main's verification call can run a shell command in an Orchestra turn.
 	// mainCommand readies a command of Main's own to run beside the Coders;
@@ -143,20 +153,33 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	var fatal error
 	handoffs := 0
 	var consultations atomic.Int64
-	// What the owner said last, also read by advisors at work beside this turn.
+	// What the owner said in this turn, also read by advisors at work beside it.
 	var said atomic.Value
 	said.Store(text)
+	steered := work.OnSteer
+	work.OnSteer = func(words string) {
+		if before := said.Load().(string); strings.HasPrefix(before, agent.NotePrefix) {
+			said.Store(words)
+		} else if !strings.HasPrefix(words, agent.NotePrefix) {
+			said.Store(before + "\n\n" + words)
+		}
+		if steered != nil {
+			steered(words)
+		}
+	}
 	// The questions the advisors have, so none is read twice on the same files.
 	var askedMu sync.Mutex
 	asked := map[string]*bgLane{}
+	talks := map[string]int{} // rounds asked about one task since the owner spoke
 	delegating := false
-	work.Instructions += "\n\nThe team\n- You are Main. You lead, you see the whole, and you decide."
+	work.Instructions += "\n\nThe team\n- You are Main. You lead, you see the whole, and you decide." +
+		"\n- The same piece comes back again, refused or failed: stop, look at all of it together, then decide: correct all of it at once, take another way, or ask the owner."
 	switch {
 	case work.Tools.Lookup("propose_plan") == nil: // a talk that only reads
 	case m.coderModel != "":
-		work.Instructions += "\n- During the work the Coder builds what you hand over; files change through the Coder. It knows the plan, its task and your words."
+		work.Instructions += "\n- During the work the Coder builds what you hand over; files change through the Coder. It knows the plan, its task and your words." + conductsCoder
 	default:
-		work.Instructions += "\n- You build."
+		work.Instructions += "\n- You build." + repairWay
 	}
 	if len(m.judgeModels) > 0 {
 		work.Instructions += advisorsRule
@@ -164,9 +187,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		work.Instructions += "\n- Stuck, or a hard task ahead: consult_specialist."
 	}
 	work.Instructions += m.teamMethod()
-	if work.Tools.Lookup("propose_plan") != nil && !m.launch {
-		// The same in talk and in work, so the provider's cache holds.
-		work.Instructions += m.workWords()
+	if work.Drive && work.Tools.Lookup("propose_plan") != nil {
+		// Beside the instructions, so they stay the same and the cache holds.
+		work.Here += m.workWords()
 	}
 	work.Effort = m.effortOf("Main", work.Model, work.Drive)
 	if work.Drive {
@@ -282,14 +305,13 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				ids = []string{id}
 			}
-			question := "What the owner said:\n" + ownerWords(history, text)
+			question := "What the owner said:\n" + ownerWords(history, said.Load().(string))
 			if work.Drive {
-				// Reading the board only: asking a specialist never runs checks.
-				board, err := m.evaluateSpec(ctx, m.readSpec())
-				if err != nil {
-					return agent.ToolResult{}, err
+				// They have the plan and read the files: only the point goes.
+				question = "What the owner said last:\n" + lastWords(history, said.Load().(string))
+				if work.Part != nil {
+					question += m.taskPoint(m.readSpec(), work.Part())
 				}
-				question += "\n\nBackground, the plan's board now:\n" + board.Summary() + "\n" + board.brief()
 			}
 			question += "\n\n" + askedLine + args.Question
 			// The advisors work in a lane: Main stays free while they read, and
@@ -302,6 +324,15 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				askedMu.Unlock()
 				return m.readingOf(ctx, l, role.Steer, "The "+label+" is still reading it."), nil
 			}
+			about := label + "\x00" + said.Load().(string)
+			if work.Drive && work.Part != nil {
+				about += "\x00" + work.Part()
+			}
+			if talks[about] >= roundsMost {
+				askedMu.Unlock()
+				return agent.ToolResult{Content: fmt.Sprintf("Not asked: this talk had its %d rounds. You have their answers: decide, and go on. What only the owner can settle goes to them.", roundsMost), IsError: true}, nil
+			}
+			talks[about]++
 			l = m.openLane(context.WithoutCancel(ctx), label, "", false, func(ctx context.Context) (agent.ToolResult, error) {
 				reading := m.consult(ctx, &role, label, ids, question, prefix, false, nil, emitRole)
 				return agent.ToolResult{Content: reading.Said}, nil
@@ -312,7 +343,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if work.Tools != nil && work.Tools.Lookup("wait_lane") != nil {
 				waits = " wait_lane with \"" + l.id + "\" waits for it."
 			}
-			return agent.ToolResult{Content: "The " + label + " " + l.id + " is reading beside you; the answer comes to you by itself." + waits}, nil
+			return agent.ToolResult{Content: "The " + label + " " + l.id + " is reading; the answer comes to you." + waits}, nil
 		}))
 	}
 	plan := m.readSpec()
@@ -449,6 +480,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		coderTools := slices.DeleteFunc(slices.Clone(talkTools), func(t agent.Tool) bool {
 			return t.Spec().Name == "ask_owner" || t.Spec().Name == "ask_secret"
 		})
+		for i, t := range coderTools {
+			if t.Spec().Name == "use_skill" {
+				coderTools[i] = m.skillsFor(false)
+			}
+		}
 		building := []string{"write_file", "edit_file", "run_command"}
 		if kind := m.projectKind(); kind == "" || visualKind(kind) {
 			building = append(building, "look_at_app", "browser", "computer")
@@ -529,9 +565,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				// The same steps as Main's tools: the plan's own check runs as
 				// approved with the plan, and a large result is saved, not sent.
 				Spill: role.Spill,
-				Instructions: m.asRole(role.Instructions, "- You are Mr. Code's Coder. Main leads and talks with the owner. You build one task."+screens, coderRegistry, servers...) + "\n\nYou are the Coder" +
-					"\n- Do what Main asks, in the files your task lists. Main speaks for the owner, also in a note while you work." +
-					"\n- End with READY: and what you changed, or NEEDS_MAIN: and what stops you, a file you need or a question." +
+				Instructions: m.asRole(role.Instructions, "- You are Mr. Code's Coder. Main leads and talks with the owner. You build one task."+screens, coderRegistry, servers...) + "\n\nYour work" +
+					"\n- Do what Main asks, in the files your task lists, also in a note while you work." + repairWay +
+					"\n- End with READY: and what you changed, with anything you saw that breaks the plan or the owner's words, or NEEDS_MAIN: and what stops you, a file you need or a question." +
 					"\n- The check runs after READY." + m.coderServers() + m.coderMethod(coderID)}
 			besideOthers(&coder, gate, &task)
 			reminded := false
@@ -697,7 +733,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			return agent.ToolResult{Content: report + "\nMr. Code's check: " + result.Content, IsError: result.IsError}, nil
 		}
-		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. The check runs after its report.\n- model_id: empty, for the owner's Coder. Another model: only when none is set, with their yes.", []string{"task_id", "instructions", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. The check runs after its report.\n- A repair: say what was found and where, not the whole task again.\n- model_id: empty, for the owner's Coder. Another model: only when none is set, with their yes.", []string{"task_id", "instructions?", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {
 				ID           string `json:"task_id"`
 				Instructions string
@@ -709,15 +745,27 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if delegating {
 				return agent.ToolResult{Content: "Not handed over: another handoff is being made.", IsError: true}, nil
 			}
+			plan := m.readSpec()
+			if strings.TrimSpace(args.Instructions) == "" {
+				args.Instructions = m.keptWords[plan.ID+"/"+args.ID]
+			}
 			if strings.TrimSpace(args.Instructions) == "" {
 				return agent.ToolResult{Content: "Not handed over: it has no instructions.", IsError: true}, nil
 			}
-			board, err := m.evaluateSpec(ctx, m.readSpec())
+			board, err := m.evaluateSpec(ctx, plan)
 			if err != nil {
 				fatal = err
 				return agent.ToolResult{}, err
 			}
-			plan := m.readSpec()
+			if work.Drive && !board.Pending {
+				if opened, err := m.openForRepair(ctx, plan, args.ID, ""); err != nil {
+					return agent.ToolResult{}, err
+				} else if opened {
+					if board, err = m.evaluateSpec(ctx, plan); err != nil {
+						return agent.ToolResult{}, err
+					}
+				}
+			}
 			task, found := plan.Task(args.ID)
 			// The owner can want another open task first. It builds alone, held
 			// to its own files and check; what broke is always mended first.
@@ -728,10 +776,13 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 			}
 			if !work.Drive || !board.Pending {
-				return agent.ToolResult{Content: "Not handed over: no task is open. More work is a revised plan: propose_plan.", IsError: true}, nil
+				return agent.ToolResult{Content: "Not handed over: " + noTaskOpen + ".", IsError: true}, nil
 			}
 			if !found || args.ID != board.NextID && !first {
 				return agent.ToolResult{Content: "Not handed over: task " + args.ID + " is not ready. Ready now: " + strings.Join(slices.Compact(append([]string{board.NextID}, board.Ready...)), ", ") + ".", IsError: true}, nil
+			}
+			if why := m.failedWords(plan.ID, task, args.Instructions); why != "" {
+				return agent.ToolResult{Content: why, IsError: true}, nil
 			}
 			coderID, err := coderFor(ctx, args.ModelID)
 			if err == nil {
@@ -745,6 +796,8 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			delegating = true
 			defer func() { delegating = false }()
+			delete(m.keptWords, plan.ID+"/"+task.ID)
+			m.handOver(plan.ID, task.ID, args.Instructions)
 			handoffs++
 			prefix := fmt.Sprintf("orchestra-%d-", handoffs)
 			emitRole("Coder", coderID, "start", "Task "+task.ID+": "+task.Name)
@@ -818,6 +871,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					if strings.TrimSpace(h.Instructions) == "" {
 						return agent.ToolResult{Content: "Give each task its instructions.", IsError: true}, nil
 					}
+					task, _ := plan.Task(h.ID)
+					if why := m.failedWords(plan.ID, task, h.Instructions); why != "" {
+						return agent.ToolResult{Content: "Task " + h.ID + ": " + why, IsError: true}, nil
+					}
 					ids = append(ids, h.ID)
 				}
 				if !work.Drive || !board.Pending {
@@ -845,6 +902,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				// The batch outlives this call when the owner writes meanwhile.
 				prefixes := make([]string, len(ids))
 				for i := range ids {
+					m.handOver(plan.ID, ids[i], args.Handoffs[i].Instructions)
 					handoffs++
 					prefixes[i] = fmt.Sprintf("orchestra-%d-", handoffs)
 				}
@@ -1075,9 +1133,24 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	// as start_work, which opens the plan card when the plan still waits.
 	if start := slices.IndexFunc(mainTools, func(t agent.Tool) bool { return t.Spec().Name == "start_work" }); start >= 0 && work.PlanID == "" {
 		begin := mainTools[start]
-		mainTools = append(mainTools, orchestraTool("delegate_task", "From chat this only starts or continues the plan's work, as start_work does.", []string{"task_id", "instructions", "model_id?"}, func(ctx context.Context, _ json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("delegate_task", "From chat this only starts or continues the plan's work, as start_work does.", []string{"task_id", "instructions", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			result, err := begin.Call(ctx, json.RawMessage("{}"))
 			if err == nil && !result.IsError {
+				var args struct {
+					ID           string `json:"task_id"`
+					Instructions string
+				}
+				_, waiting := m.waitingDraft()
+				plan := m.readSpec()
+				unread := json.Unmarshal(raw, &args)
+				if _, known := plan.Task(args.ID); unread == nil && known && !waiting && strings.TrimSpace(args.Instructions) != "" {
+					if m.keptWords == nil {
+						m.keptWords = map[string]string{}
+					}
+					m.keptWords[plan.ID+"/"+args.ID] = args.Instructions
+					result.Content += " These instructions are kept, and nothing in them ran yet: once the work runs, delegate_task for task " + args.ID + " without instructions sends them."
+					return result, nil
+				}
 				result.Content += " These instructions were not passed on and nothing in them ran: hand the task over again once the work runs."
 			}
 			return result, err
@@ -1116,10 +1189,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if command == "" {
 					return tool.Call(ctx, raw)
 				}
-				play := func(ctx context.Context) (agent.ToolResult, error) { return tool.Call(ctx, raw) }
+				play := m.noteRun(func(ctx context.Context) (agent.ToolResult, error) { return tool.Call(ctx, raw) })
 				var most []time.Duration
 				if mainCommand != nil {
-					play = mainCommand(raw)
+					play = m.noteRun(mainCommand(raw))
 					if m.coderLaneActive() {
 						// Beside a Coder, a long one goes on by itself.
 						most = append(most, besideWait)
@@ -1153,10 +1226,22 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	work.Closed = m.closedTools(work)
 	if len(m.judgeModels) > 0 && m.reviewTools != nil {
 		ctx = context.WithValue(ctx, wholeReviewKey{}, func(ctx context.Context, what, body string) agent.Reading {
-			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), wholeReview(what, body, ownerWords(history, said.Load().(string))), fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork, m.lacksOnFinished(what), emitRole)
+			talk := m.roundsText(what, body)
+			question := wholeReview(what, body, ownerWords(history, said.Load().(string)))
+			if talk != "" {
+				// The same form each round; only the open point goes with it.
+				if path, err := m.spillArtifact(body); err == nil {
+					body = "It is in " + path + ". Open it where you need it."
+				}
+				question = wholeReview(what, body+talk, lastWords(history, said.Load().(string)))
+				question = question[:strings.LastIndex(question, askedLine)+len(askedLine)] + stillUnsettled
+			} else if before := m.approvedBefore(what); before != "" {
+				question += onlyChanged(what, before, body)
+			}
+			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), question, fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork || what == repairedWork, m.lacksOnFinished(what), emitRole)
 		})
 		ctx = context.WithValue(ctx, authorKey{}, func(ctx context.Context, author, question string) agent.Reading {
-			return m.consult(ctx, &role, "Advisor", []string{author}, question, fmt.Sprintf("test-%d-", consultations.Add(1)), true, nil, emitRole)
+			return m.consult(ctx, &role, "Advisor", []string{author}, question, fmt.Sprintf("test-%d-", consultations.Add(1)), true, lacksAnswer, emitRole)
 		})
 	}
 	// Main's words do not end the turn while its work runs, and no check looks
@@ -1179,10 +1264,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	for err == nil && turn.AssistantText != "" && m.nextNews(ctx, work.Steer) {
 		select {
 		case text = <-work.Steer:
-			said.Store(text)
-			if work.OnSteer != nil {
-				work.OnSteer(text)
-			}
+			work.OnSteer(text)
 		default:
 			continue // the owner took it back
 		}
@@ -1205,13 +1287,16 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	return turn, err
 }
 
+// repairWay keeps a repair to its own lines, for whoever builds.
+const repairWay = "\n- A repair changes only the lines at fault, never the whole file. What works stays as it is."
+
 // workWords are Main's ways out of a task, the same through the whole work.
 func (m *model) workWords() string {
 	done := "Built, or already done"
 	if m.coderModel != "" {
 		done = "Already done"
 	}
-	return "\n\nIn the work\n- " + done + ": say so, and the check runs.\n" + wrongPlan + m.wrongDesign() +
+	return "\n\nIn the work\n- " + done + ": say so, and the check runs.\n- What breaks the owner's words is repaired or brought to them, never left in a note. The test that showed it stays.\n" + wrongPlan + m.wrongDesign() +
 		"- A short choice for the owner: ask_owner. Anything else only they can decide, two of their wishes that cannot both hold included: begin your reply with NEEDS_OWNER: and the question."
 }
 
@@ -1220,11 +1305,58 @@ const coderBusy = "A Coder is already working in this project. Wait for its repo
 // advisorsRule is when the owner's advisors are asked: about the whole, at the
 // start and at the end, and in between only when the work needs them.
 const advisorsRule = "\n- Advisors read the study, the design, the plan and the finished work by themselves." +
+	"\n- You lead that talk: answer what they ask. One round, three at most; then you close it and decide. Closed stays closed, unless a new fact comes." +
 	"\n- Stuck, or a hard task ahead: consult_specialist, role=advisors. Not to check again what passed."
+
+// conductsCoder is Main's part while the Coder builds: whoever writes sees
+// its own lines, and Main the whole.
+const conductsCoder = "\n- The Coder sees its task; you hold the whole: the owner's words, the study, the plan, what the advisors said. Read what comes back against it, also when its check passed." +
+	"\n- Missed or failed: find why, then tell it where, what is wrong and the way."
 
 // wholeReviewKey carries the advisors' whole review to the tools that put a
 // study, a design or a plan before the owner.
 type wholeReviewKey struct{}
+
+type ownerSpokeKey struct{}
+
+// ownerSpoke is what the owner wrote in this chat, the open turn included.
+type ownerSpoke struct {
+	mu sync.Mutex
+	// said is each message's words alone.
+	said []string
+}
+
+func (o *ownerSpoke) add(text string) {
+	if strings.HasPrefix(text, agent.NotePrefix) {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.said = append(o.said, " "+wordsOnly(text)+" ")
+}
+
+// ownerWrote says whether the owner wrote these words in this chat.
+func ownerWrote(ctx context.Context, quote string) bool {
+	o, _ := ctx.Value(ownerSpokeKey{}).(*ownerSpoke)
+	quote = wordsOnly(quote)
+	if o == nil || quote == "" {
+		return false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.ContainsFunc(o.said, func(s string) bool { return strings.Contains(s, wholeWords(quote)) })
+}
+
+// wholeWords is a quote as it stands between other words. A script written
+// without spaces has none to stand between.
+func wholeWords(quote string) string {
+	if strings.ContainsFunc(quote, func(r rune) bool {
+		return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
+	}) {
+		return quote
+	}
+	return " " + quote + " "
+}
 
 // adviseOnce gives a whole piece to the advisors once before the owner sees
 // it. It returns what they said, or "" when there are none, they already read
@@ -1233,11 +1365,7 @@ type wholeReviewKey struct{}
 func (m *model) adviseOnce(ctx context.Context, what, body string) string {
 	ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading)
 	if !ok {
-		var unread []string
-		if len(m.judgeModels) == 0 {
-			unread = []string{"anyone but Main: no advisor is set"}
-		}
-		m.noteUnread(m.beginPath("unread."+what), unread)
+		m.noteUnread(m.beginPath("unread."+what), nil)
 		return ""
 	}
 	if m.advised(what) {
@@ -1252,7 +1380,103 @@ func (m *model) adviseOnce(ctx context.Context, what, body string) string {
 		return ""
 	}
 	m.markAdvised(what)
+	if err := m.keepRounds(what, append(m.rounds(what), advisorRound{Said: reading.Said, Read: body})); err != nil {
+		logEvent("advisors", "what they said could not be kept", err)
+	}
 	return reading.Said
+}
+
+// weighAdvice is what Main does with what the advisors say.
+const weighAdvice = "- What they say is advice: check it, and you decide." +
+	"\n- What they ask, you answer, from the files, the chat and the owner's words."
+
+// roundsMost is how often the advisors speak about one piece before Main
+// closes the talk.
+const roundsMost = 3
+
+// advisorRound is what the advisors read of a piece and said of it, and Main's
+// answer.
+type advisorRound struct{ Read, Said, Answer string }
+
+func (m *model) rounds(what string) (all []advisorRound) {
+	_ = json.Unmarshal([]byte(m.beginText("rounds."+what)), &all)
+	return all
+}
+
+func (m *model) keepRounds(what string, all []advisorRound) error {
+	data, err := json.Marshal(all)
+	if err != nil {
+		return err
+	}
+	return writeState(m.beginPath("rounds."+what), data, false)
+}
+
+// answered keeps Main's answer to the advisors and has them read again, while
+// a round is left.
+func (m *model) answered(what, answer string) error {
+	all := m.rounds(what)
+	if strings.TrimSpace(answer) == "" || len(all) == 0 || len(all) >= roundsMost || !m.advised(what) {
+		return nil
+	}
+	all[len(all)-1].Answer = strings.TrimSpace(answer)
+	if err := m.keepRounds(what, all); err != nil {
+		return err
+	}
+	m.readAgain(what)
+	return nil
+}
+
+// stillUnsettled is what every round after the first asks.
+const stillUnsettled = "What is still not settled?" +
+	"\n- Main's answer and what Main changed: do they hold?" +
+	"\n- What is settled stays settled, unless you have a new fact. Nothing left: say so in one line."
+
+// roundsText is what the advisors' next round is about: what Main settled
+// before, what they said last, Main's answer to it, and what changed since.
+func (m *model) roundsText(what, now string) string {
+	all := m.rounds(what)
+	if len(all) == 0 || all[len(all)-1].Answer == "" {
+		return ""
+	}
+	last := all[len(all)-1]
+	var b strings.Builder
+	for i, round := range all[:len(all)-1] {
+		fmt.Fprintf(&b, "\n\nSettled in round %d, by Main:\n%s", i+1, round.Answer)
+	}
+	fmt.Fprintf(&b, "\n\nRound %d, the advisors:\n%s\n\nMain:\n%s\n\nChanged since you read it\n%s", len(all), last.Said, last.Answer, changedLines(last.Read, now))
+	return b.String()
+}
+
+// taskPoint says where the work is, and what its check showed when it failed.
+func (m *model) taskPoint(plan spec.Spec, id string) string {
+	task, ok := plan.Task(id)
+	if !ok {
+		return ""
+	}
+	at := "\n\nThe work is at task " + task.ID + ": " + task.Name
+	if _, why := m.lastFailure(plan.ID, task); why != "" {
+		at += "\nIts check did not pass: " + tail(why, 2<<10)
+	}
+	return at
+}
+
+// lastWords are the owner's newest words alone.
+func lastWords(history []provider.Message, text string) string {
+	for i := len(history) - 1; i >= 0 && (strings.HasPrefix(text, agent.NotePrefix) || strings.TrimSpace(text) == ""); i-- {
+		if history[i].Role == "user" && !history[i].Note {
+			text = history[i].Content
+		}
+	}
+	return ownerWords(nil, text)
+}
+
+// roundsLeft tells Main whether the talk can go on.
+func (m *model) roundsLeft(what string) string {
+	left := roundsMost - len(m.rounds(what))
+	if left <= 0 {
+		return "\n- That was the last round."
+	}
+	return fmt.Sprintf("\n- Not settled: one more round (%d left). Send it as_read or with changes, and your word to them in \"answer\".", left)
 }
 
 // readingOf is what a reading already asked for says: asked again before it
@@ -1277,8 +1501,9 @@ func (m *model) readingOf(ctx context.Context, l *bgLane, steer <-chan string, s
 
 // advisorsFirst has the advisors read a whole piece once before the owner sees
 // it, in the background: Main stays free for the owner meanwhile. It reports
-// whether the piece still waits for them. then is what Main does with it.
-func (m *model) advisorsFirst(ctx context.Context, what, body, then string) (agent.ToolResult, bool) {
+// whether the piece still waits for them. answer is Main's word to what they
+// said before; then is how Main closes it.
+func (m *model) advisorsFirst(ctx context.Context, what, body, answer, then string) (agent.ToolResult, bool) {
 	const notYet = "Not shown to the owner yet"
 	label := "Advisors on the " + what
 	for _, l := range m.lanesActive() {
@@ -1297,6 +1522,9 @@ func (m *model) advisorsFirst(ctx context.Context, what, body, then string) (age
 		m.adviseOnce(ctx, what, body) // notes that nobody read it
 		return agent.ToolResult{}, false
 	}
+	if err := m.answered(what, answer); err != nil {
+		return agent.ToolResult{Content: "Your answer to the advisors was not kept: " + err.Error(), IsError: true}, true
+	}
 	if m.advised(what) && (what != "design" || !m.viewsDue()) {
 		return agent.ToolResult{}, false
 	}
@@ -1313,9 +1541,9 @@ func (m *model) advisorsFirst(ctx context.Context, what, body, then string) (age
 			m.markAdvised(what + "-unread")
 			return agent.ToolResult{Content: notYet + ": no advisor could read the " + what + ". Sent again, its card opens and says so."}, nil
 		}
-		return agent.ToolResult{Content: notYet + ". Their advisors read it first:\n" + read + "\n\n" + then, NotRun: true}, nil
+		return agent.ToolResult{Content: notYet + ". Their advisors read it first:\n" + read + "\n\n" + weighAdvice + m.roundsLeft(what) + "\n" + then, NotRun: true}, nil
 	})
-	return agent.ToolResult{Content: notYet + ": their advisors are reading it beside you. What they say comes to you by itself.", NotRun: true}, true
+	return agent.ToolResult{Content: notYet + ": their advisors are reading it. What they say comes to you.", NotRun: true}, true
 }
 
 // noteUnread keeps who could not read a piece, and why, beside it.
@@ -1335,6 +1563,9 @@ const noneShown = "No design is shown: this is your own."
 // finishedWork names the advisors' last reading, of what was built.
 const finishedWork = "finished work"
 
+// repairedWork is their reading after a repair: only what it changed.
+const repairedWork = "repair"
+
 func (m *model) advisedPath() string { return filepath.Join(m.stateDir, "start", "advised") }
 
 func (m *model) advised(what string) bool {
@@ -1352,8 +1583,14 @@ func (m *model) markAdvised(what string) {
 	_ = writeState(m.advisedPath(), append(data, []byte(what+"\n")...), false)
 }
 
-// forgetAdvised lets the advisors be asked about this again.
+// forgetAdvised lets the advisors be asked about this again, in a new talk.
 func (m *model) forgetAdvised(what string) {
+	_ = os.Remove(m.beginPath("rounds." + what))
+	m.readAgain(what)
+}
+
+// readAgain has the advisors read this once more, in the same talk.
+func (m *model) readAgain(what string) {
 	advisedMu.Lock()
 	defer advisedMu.Unlock()
 	data, _ := os.ReadFile(m.advisedPath())
@@ -1366,6 +1603,9 @@ const askedLine = "The question to answer:\n"
 
 // lacksOnFinished holds a reading of the finished work to its tests.
 func (m *model) lacksOnFinished(what string) func(string) error {
+	if what == repairedWork && m.mustTry {
+		return func(reply string) error { return lacksTests(reply, nil) }
+	}
 	if what != finishedWork || !m.mustTry {
 		return nil
 	}
@@ -1373,9 +1613,12 @@ func (m *model) lacksOnFinished(what string) func(string) error {
 	return func(reply string) error { return lacksTests(reply, required) }
 }
 
+// wholeOf heads the piece itself in the question.
+func wholeOf(what string) string { return "The whole " + what + ":" }
+
 // wholeReview asks for a reading of the whole piece, not of one step.
 func wholeReview(what, body, words string) string {
-	question := "What the owner asked for, in their own words:\n" + words + "\n\nThe whole " + what + ":\n" + body + "\n\n" + askedLine
+	question := "What the owner wrote. Read it for what they mean:\n" + words + "\n\n" + wholeOf(what) + "\n" + body + "\n\n" + askedLine
 	switch what {
 	case ownView:
 		return question + "What would you do, and how would you know it is right? " + noneShown +
@@ -1383,41 +1626,80 @@ func wholeReview(what, body, words string) string {
 			"\n- Then up to three lines OPEN: what must be true of any right result, each with a line TEST: how to see it fail."
 	case "study":
 		return question + "Is this what the owner means, and who and what will use it?" +
-			"\n- What is wrong, old or without a source." +
+			"\n- What holds, and what does not: wrong, old or without a source." +
 			"\n- What was not looked at, or exists already." +
 			"\n- What must be asked of the owner before a design."
 	case "design":
 		return question + "Does it work for everyone and everything it serves?" +
 			"\n- Which decision rests on something not shown." +
 			"\n- Which path, state, failure or person is missing." +
-			"\n- What breaks for those who rely on it today." +
+			"\n- What it changes for those who rely on it today." +
 			"\n- Whether the owner can see it running."
 	case "plan":
 		return question + "Does it give the owner all they asked for?" +
 			"\n- What is missing against the request, the study and the design." +
+			"\n- An exception to a clear rule of theirs that they did not give." +
 			"\n- For each task: do its files cover its scope and its check? Can the check pass from the project's root with only the earlier tasks done?" +
 			"\n- For each task: a wrong or half-done result its check would still pass, and the check that catches it." +
 			"\n- What must never happen or be shown: is it looked for everywhere it could end up, what ships included?"
+	case repairedWork:
+		return question + "Is the repair right, and does what it touches still work?" +
+			"\n- You read the finished work before. Judge only what changed since, and what that touches." +
+			"\n- One line OPEN: for each thing no test above covers, with its requirement's number. None: NOTHING OPEN." +
+			"\n- Under each, one line TEST: a command. It fails while that is wrong, passes when it is right, runs from the project's root and leaves the files as they are."
 	}
-	return question + "The checks all passed. What is missing, different or untested, against the owner's words, the study, the design and the plan?" +
-		"\n- Read the files. A passing test is not proof: quote the plan's words beside what the file has." +
-		"\n- One line OPEN: for each requirement, right or not, with its number, and for each other thing missing, wrong or untested." +
+	return question + "Does the finished work do what the owner's words, the study, the design and the plan ask? Its checks passed." +
+		"\n- Read the files: quote the plan's words beside what the file has." +
+		"\n- One line OPEN: for each requirement, with its number and whether it is met, and for each other thing you found." +
 		"\n- Under each, one line TEST: a command. It fails while that is wrong, passes when it is right, runs from the project's root and leaves the files as they are." +
 		"\n- Also the inputs, files and states the request allows and this project does not hold now." +
-		"\n- Last, without OPEN:, what would stop, mislead or cost someone using it first."
+		"\n- Last, without OPEN:, what someone using it first should know."
 }
 
-// ownerWords are the owner's own messages so far, the newest kept whole first.
+// approvedBefore is the study, design or plan the owner approved, which the one
+// now sent corrects. "" is a first one.
+func (m *model) approvedBefore(what string) string {
+	switch what {
+	case "plan":
+		text, _, _, _ := m.openPlan()
+		return text
+	case "study", "design":
+		return m.beginText(what + ".md")
+	}
+	return ""
+}
+
+// onlyChanged keeps the reading of a corrected piece to what is new in it.
+func onlyChanged(what, before, now string) string {
+	return "\n- The owner approved this " + what + " before. Judge only what changed, and what it touches.\n" + changedLines(before, now)
+}
+
+func changedLines(before, now string) string {
+	lines := func(text, other string) string {
+		had := strings.Split(other, "\n")
+		return strings.Join(slices.DeleteFunc(strings.Split(text, "\n"), func(line string) bool {
+			return strings.TrimSpace(line) == "" || slices.Contains(had, line)
+		}), "\n")
+	}
+	return "Taken out:\n" + cmp.Or(lines(before, now), "nothing") + "\nPut in:\n" + cmp.Or(lines(now, before), "nothing")
+}
+
+// ownerWords are the owner's own messages so far. The newest is whole; an older
+// one over 4 KB keeps its two ends, and what does not fit is said.
 func ownerWords(history []provider.Message, text string) string {
 	words := []string{}
 	if !strings.HasPrefix(text, agent.NotePrefix) && strings.TrimSpace(text) != "" {
 		words = append(words, text)
 	}
 	room := 16<<10 - len(text)
-	for i := len(history) - 1; i >= 0 && room > 0; i-- {
+	for i := len(history) - 1; i >= 0; i-- {
 		message := history[i]
 		if message.Role != "user" || message.Note || strings.TrimSpace(message.Content) == "" {
 			continue
+		}
+		if room <= 0 {
+			words = append(words, "(What they wrote before this is not here; it did not fit.)")
+			break
 		}
 		said := message.Content
 		if len(said) > 4<<10 {
@@ -1446,18 +1728,31 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 	team := agent.Team{MustOpen: mustOpen, Validate: lacks, OnJudgeEvent: func(event agent.JudgeEvent) {
 		emitRole(label, event.Model, event.Kind, event.Text)
 	}}
-	reads := withoutTools(m.reviewTools, "ask_owner", "ask_secret", "shell_output")
-	right := "\n- If it is right, say so in one line, and name the biggest risk."
+	reads := withoutTools(m.reviewTools, "ask_owner", "ask_secret", "shell_output", "use_skill")
+	if m.reviewTools.Lookup("use_skill") != nil {
+		reads = withTool(m.skillsFor(false), reads)
+	}
+	right := "\n- If it is right, say so in one line, and what that rests on."
 	if lacks != nil || strings.HasPrefix(prefix, "test-") || strings.Contains(question, noneShown) {
 		right = "" // these are answered in the form the question asks for
 	}
+	inherited := main.Instructions
+	if alone := strings.Contains(question, wholeOf(ownView)); alone || strings.Contains(question, wholeOf("design")) {
+		inherited = strings.Replace(inherited, m.beginPart("design"), "", 1)
+		if text, _, _, open := m.openPlan(); alone && open {
+			inherited = strings.Replace(inherited, lockedNote(text), "", 1)
+		}
+	}
 	for i, id := range ids {
 		advisor := &agent.Agent{Effort: m.effortOf("Advisor", id, main.Drive), Provider: m.memberProvider(id, main.Provider), Model: id, Tools: reads, ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID, Lock: main.Lock,
-			Instructions: m.asRole(main.Instructions, "- You advise Mr. Code's Main ("+label+"). You read, and change nothing. A closed file stays closed: name it and go on."+
-				"\n- What you want run or tried goes in your answer.", reads) + "\n\nHow you advise" +
-				"\n- Answer the question at the end: what goes wrong, what you would do, why." +
+			Instructions: m.asRole(inherited, "- You advise Mr. Code's Main ("+label+"). You read, and change nothing. A closed file stays closed: name it and go on."+
+				"\n- You write no file and run no command. What should be changed, run or tried, you say in your answer.", reads) + "\n\nHow you advise" +
+				"\n- Answer the question at the end: what you see, what you would do, why." +
 				"\n- Name files and facts. No status report." +
 				right}
+		if strings.Contains(question, wholeOf(finishedWork)) {
+			advisor.Instructions += viewsText(slices.DeleteFunc(m.viewPoints(), func(p advisorPoint) bool { return p.Author != id }))
+		}
 		if lacks != nil {
 			reminded := false
 			advisor.CheckResponse = func(reply string) error {
@@ -1476,13 +1771,33 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 	return team.Consult(ctx, nil, question)
 }
 
+// handOver keeps the words a task was last handed over with.
+func (m *model) handOver(planID, taskID, words string) {
+	if m.handedWords == nil {
+		m.handedWords = map[string]string{}
+	}
+	m.handedWords[planID+"/"+taskID] = strings.Join(strings.Fields(words), " ")
+}
+
+// failedWords refuses the very words a task's check failed on: they bring the
+// Coder nothing new.
+func (m *model) failedWords(planID string, task spec.Task, words string) string {
+	if m.handedWords[planID+"/"+task.ID] != strings.Join(strings.Fields(words), " ") {
+		return ""
+	}
+	if run, why := m.lastFailure(planID, task); why == "" || run.Status != "failed" {
+		return ""
+	}
+	return "Not handed over: its check failed on these same words. Find why, then say where it is, what is wrong and the way."
+}
+
 // coderMemory names what one Coder did for one task of a plan, in one chat.
 func coderMemory(coder, plan, chat, task string) string {
 	return strings.Join([]string{coder, plan, chat, task}, "\x00")
 }
 
 func observeOrchestraAgent(child, main *agent.Agent, label, prefix string) {
-	child.OnResponse, child.OnRecovery, child.OnRetry, child.OnUsage, child.SpendOK, child.TextOnly = main.OnResponse, main.OnRecovery, main.OnRetry, main.OnUsage, main.SpendOK, main.TextOnly
+	child.OnResponse, child.OnRecovery, child.OnRetry, child.OnUsage, child.SpendOK, child.SpendTurn, child.TextOnly = main.OnResponse, main.OnRecovery, main.OnRetry, main.OnUsage, main.SpendOK, main.SpendTurn, main.TextOnly
 	child.OnHeard, child.RetryNow = main.OnHeard, main.RetryNow
 	if main.OnReply != nil {
 		child.OnReply = func(r agent.ReplyEnd) {

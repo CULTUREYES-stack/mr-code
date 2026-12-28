@@ -241,8 +241,8 @@ func TestLaneCoderResultDeliveredOnce(t *testing.T) {
 			handoffs++
 		}
 	}
-	for _, block := range m.blocks {
-		if strings.Contains(block.body, "Background work") {
+	for len(m.streamQueue) > 0 {
+		if _, note := (<-m.streamQueue).(laneDoneMsg); note {
 			notes++
 		}
 	}
@@ -483,7 +483,6 @@ func TestLaneStopOneLaneKeepsMainTurn(t *testing.T) {
 	}
 	lanes.streamQueue = make(chan tea.Msg, 8)
 	lanes.steer = make(chan string, 4)
-	gate := make(chan struct{})
 	l := lanes.startLane(context.Background(), "Coder", "1", func(ctx context.Context) (agent.ToolResult, error) {
 		<-ctx.Done()
 		return agent.ToolResult{}, ctx.Err()
@@ -504,16 +503,14 @@ func TestLaneStopOneLaneKeepsMainTurn(t *testing.T) {
 	if !lanes.busy {
 		t.Fatal("Main's turn ended when a lane was stopped")
 	}
-	var notice string
-	for _, block := range lanes.blocks {
-		if block.title == "Background work" {
-			notice = block.body
-		}
-	}
-	if notice == "" {
+	if len(lanes.steer) == 0 && len(lanes.shellNotes) == 0 {
 		t.Fatal("Main was not told the lane stopped")
 	}
-	close(gate)
+	for _, block := range lanes.blocks {
+		if strings.Contains(block.body, laneNews) {
+			t.Fatalf("the owner's chat shows Main's note: %q", block.body)
+		}
+	}
 	// A real failure still stops the turn, with its reason.
 	real := laneTestModel(t)
 	real.busy = true
@@ -547,8 +544,8 @@ func TestLaneStopOneLaneKeepsMainTurn(t *testing.T) {
 }
 
 // Two Coders build two tasks beside each other in one lane: both run, each
-// check runs in plan order after they report, and a second handoff is refused
-// while the Coder lane is active. Tasks that share files are still refused.
+// check runs after they report, and a task can be handed over again once the
+// batch is over. Tasks that share a file are refused.
 func TestLaneSeveralCoders(t *testing.T) {
 	blueprint := laneTwoTaskBlueprint()
 	m, _ := workerModel(t, blueprint)
@@ -570,11 +567,7 @@ func TestLaneSeveralCoders(t *testing.T) {
 	// Each Coder writes its own file, then reports READY.
 	coderProvider := func(request provider.Request) (provider.Stream, error) {
 		coderRuns.Add(1)
-		var text strings.Builder
-		for _, message := range request.Messages {
-			text.WriteString(message.Content)
-		}
-		said := text.String()
+		said := requestText(request)
 		mine, content := "a.txt", "corrected\n"
 		if strings.Contains(said, "Write done in b.txt.") {
 			mine, content = "b.txt", "done\n"
@@ -590,11 +583,7 @@ func TestLaneSeveralCoders(t *testing.T) {
 			return coderProvider(request)
 		}
 		mainStep++
-		var text strings.Builder
-		for _, message := range request.Messages {
-			text.WriteString(message.Content)
-		}
-		said := text.String()
+		said := requestText(request)
 		if mainStep == 1 {
 			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "b", Name: "delegate_tasks", Arguments: json.RawMessage(`{"handoffs":[{"task_id":"1","instructions":"Write corrected in a.txt."},{"task_id":"2","instructions":"Write done in b.txt."}]}`)}}}}}, nil
 		}
@@ -629,7 +618,7 @@ func TestLaneSeveralCoders(t *testing.T) {
 		t.Fatalf("the Coders ran %d times, want at least 2", coderRuns.Load())
 	}
 	if checks.Load() != 2 {
-		t.Fatalf("the checks ran %d times, want 2 in plan order", checks.Load())
+		t.Fatalf("the checks ran %d times, want 2", checks.Load())
 	}
 	board, err := m.evaluateSpec(context.Background(), m.readSpec())
 	if err != nil || board.Built != 2 {
@@ -650,14 +639,21 @@ func TestLaneSeveralCoders(t *testing.T) {
 	m2.reviewTools, _ = agent.NewToolRegistry(tools2.Lookup("read_file"))
 	m2.streamQueue = make(chan tea.Msg, 64)
 	m2.steer = make(chan string, 16)
-	asked := false
+	asked, refused := 0, ""
 	work2 := agent.Agent{Model: "main", Tools: tools2, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
 		if request.Model == "coder" {
 			return &scriptStream{events: []provider.Event{{TextDelta: "READY: done."}, {FinishReason: "stop"}}}, nil
 		}
-		asked = true
-		return &scriptStream{events: []provider.Event{{TextDelta: "They cannot be built at once."}}}, nil
+		if asked++; asked == 1 {
+			return toolStep("delegate_tasks", `{"handoffs":[{"task_id":"1","instructions":"Write it."},{"task_id":"2","instructions":"Write it too."}]}`)
+		}
+		return &scriptStream{events: []provider.Event{{TextDelta: "One after the other, then."}}}, nil
 	})}
+	work2.OnToolResult = func(call provider.ToolCall, result agent.ToolResult, _ error) {
+		if call.Name == "delegate_tasks" {
+			refused = result.Content
+		}
+	}
 	job2, err := m2.loadJob()
 	if err != nil {
 		t.Fatal(err)
@@ -670,8 +666,8 @@ func TestLaneSeveralCoders(t *testing.T) {
 	if _, err := m2.runOrchestra(context.Background(), &work2, nil, "Build both at once.", nil); err != nil {
 		t.Fatalf("the shared-file batch failed: %v", err)
 	}
-	if !asked {
-		t.Fatal("Main was never asked about the shared-file batch")
+	if !strings.Contains(refused, "cannot be built at once") {
+		t.Fatalf("two tasks that change one file were not refused: %q", refused)
 	}
 }
 
@@ -708,23 +704,20 @@ func TestLaneAdvisor(t *testing.T) {
 	m.steer = steer
 	var advisorRuns atomic.Int32
 	var ownerOnce atomic.Bool
+	mainAsked, last := 0, ""
 	work := agent.Agent{Model: "main", Tools: projectTools, Steer: steer, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
 		if request.Model == "advisor" {
 			advisorRuns.Add(1)
-			if !ownerOnce.CompareAndSwap(false, true) {
+			if ownerOnce.CompareAndSwap(false, true) {
 				steer <- "also check the closing report wording"
 			}
 			return &scriptStream{events: []provider.Event{{TextDelta: "Use the exact word corrected."}, {FinishReason: "stop"}}}, nil
 		}
-		var text strings.Builder
-		for _, message := range request.Messages {
-			text.WriteString(message.Content)
+		last = requestText(request)
+		if mainAsked++; mainAsked == 1 {
+			return toolStep("consult_specialist", `{"role":"advisors","question":"What should the content be?"}`)
 		}
-		said := text.String()
-		if !strings.Contains(said, "consult_specialist") {
-			return &scriptStream{events: []provider.Event{{TextDelta: "Done."}}}, nil
-		}
-		return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "c", Name: "consult_specialist", Arguments: json.RawMessage(`{"role":"advisors","question":"What should the content be?"}`)}}}}}, nil
+		return &scriptStream{events: []provider.Event{{TextDelta: "Done."}}}, nil
 	})}
 	job, err := m.loadJob()
 	if err != nil {
@@ -741,6 +734,12 @@ func TestLaneAdvisor(t *testing.T) {
 	if advisorRuns.Load() == 0 {
 		t.Fatal("the advisor never ran")
 	}
+	if n := strings.Count(last, "Use the exact word corrected."); n != 1 {
+		t.Fatalf("Main has the advisor's answer %d times:\n%s", n, last)
+	}
+	if n := strings.Count(last, "also check the closing report wording"); n != 1 {
+		t.Fatalf("Main has the owner's words %d times:\n%s", n, last)
+	}
 	// The owner's words were read by the waiting lane: they are off the
 	// waiting list and the turn does not send them again.
 	if n := len(m.waiting); n != 0 {
@@ -750,8 +749,7 @@ func TestLaneAdvisor(t *testing.T) {
 
 // While Mr. Code's own check runs, a model's file-changing tool is refused;
 // the check's own proof-marked command is exempt, the owner's own command is
-// never refused, and an owner command that changes files makes the check not
-// count.
+// never refused.
 func TestLaneCheck(t *testing.T) {
 	m, _ := workerModel(t, laneBlueprint)
 	m.project.ApproveCommand = approveAll
@@ -767,7 +765,7 @@ func TestLaneCheck(t *testing.T) {
 	atomic.AddInt32(&m.ownChecks, 1)
 	defer func() { atomic.AddInt32(&m.ownChecks, -1) }()
 	err = checkGate(laneCtx(), m, provider.ToolCall{Name: "write_file", Arguments: json.RawMessage(`{"path":"a.txt","content":"x"}`)})
-	if err == nil || !strings.Contains(err.Error(), "own check is running") {
+	if err == nil || !strings.Contains(err.Error(), "A check is running") {
 		t.Fatalf("a model's write_file was not refused during a check: %v", err)
 	}
 	err = checkGate(laneCtx(), m, provider.ToolCall{Name: "run_command", Arguments: json.RawMessage(`{"command":"echo hi"}`)})
@@ -827,7 +825,7 @@ func TestLaneCheck(t *testing.T) {
 }
 
 // Main's long command runs as a lane: the owner's words reach Main while it
-// runs, the result returns once, and pause and stop work on it.
+// runs, and the result returns with every setting it was asked with.
 func TestLaneLongCommand(t *testing.T) {
 	m, _ := workerModel(t, laneBlueprint)
 	m.project.ApproveCommand = approveAll
@@ -842,7 +840,7 @@ func TestLaneLongCommand(t *testing.T) {
 	m.steer = steer
 	// The command Main runs: its own time limit, network and a folder outside
 	// the project, none of which may be lost on the way to the real tool.
-	commandArgs := `{"command":"sleep 3","timeout_seconds":30,"network":true,"folders":["` + filepath.ToSlash(laneOtherFolder(t)) + `"],"reason":"waiting for the build"}`
+	commandArgs := `{"command":"sleep 3","timeout_seconds":30,"network":true,"folders":["` + filepath.ToSlash(t.TempDir()) + `"],"reason":"waiting for the build"}`
 	var words atomic.Bool
 	var callArgs atomic.Value
 	var mainStep int
@@ -877,18 +875,12 @@ func TestLaneLongCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.reviewTools, _ = agent.NewToolRegistry(projectTools.Lookup("read_file"))
-	var mainSteps int
 	work := agent.Agent{Model: "main", Tools: projectTools, Steer: steer, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
 		if request.Model == "coder" {
 			return &scriptStream{events: []provider.Event{{TextDelta: "READY: nothing to do."}, {FinishReason: "stop"}}}, nil
 		}
 		mainStep++
-		mainSteps = mainStep
-		var text strings.Builder
-		for _, message := range request.Messages {
-			text.WriteString(message.Content)
-		}
-		said := text.String()
+		said := requestText(request)
 		if mainStep == 1 {
 			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "r", Name: "run_command", Arguments: json.RawMessage(commandArgs)}}}}}, nil
 		}
@@ -927,8 +919,8 @@ func TestLaneLongCommand(t *testing.T) {
 		t.Fatalf("the turn failed: %v", err)
 	}
 	// The command ran to its end and its result came back; no lane is left.
-	if mainSteps < 3 {
-		t.Fatalf("Main only got %d steps after the command", mainSteps)
+	if mainStep < 3 {
+		t.Fatalf("Main only got %d steps after the command", mainStep)
 	}
 	if len(m.lanesActive()) != 0 {
 		t.Fatalf("the command lane stayed active: %d", len(m.lanesActive()))
@@ -942,13 +934,6 @@ func TestLaneLongCommand(t *testing.T) {
 	}
 }
 
-// laneOtherFolder is a folder outside the project for a command's folders.
-func laneOtherFolder(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	return dir
-}
-
 // Stopping a lane leaves nothing running: the command's process is gone and
 // no live shell remains, within a bounded wait.
 func TestLaneStopLeavesNothingRunning(t *testing.T) {
@@ -957,38 +942,13 @@ func TestLaneStopLeavesNothingRunning(t *testing.T) {
 	m.project.AutoBackground = 0
 	m.streamQueue = make(chan tea.Msg, 8)
 	m.steer = make(chan string, 4)
-	started := make(chan struct{})
-	var once sync.Once
 	l := m.startLane(context.Background(), "Command", "", func(ctx context.Context) (agent.ToolResult, error) {
-		// A real command that would run for a minute. It goes to the
-		// background after a moment, so the lane can be stopped while it
-		// still runs; the lane's stop cancels it.
-		once.Do(func() { close(started) })
-		return m.project.RunCommand(tools.Background(ctx), "sleep 60", 0)
+		return m.project.RunCommand(ctx, byShell("sleep 60", "Start-Sleep 60"), 0)
 	})
-	<-started
-	// The command is running in the project's shell list.
-	waitFor(t, func() bool {
-		for _, shell := range m.project.Shells() {
-			if shell.Running && strings.Contains(shell.Command, "sleep 60") {
-				return true
-			}
-		}
-		return false
-	})
+	waitFor(t, m.project.CommandRunning)
 	l.stop()
 	waitFor(t, func() bool { return len(m.lanesActive()) == 0 })
-	// The lane's stop cancels its command; the shell is stopped too, so no
-	// live shell remains.
-	m.project.CloseShells()
-	waitFor(t, func() bool {
-		for _, shell := range m.project.Shells() {
-			if shell.Running && strings.Contains(shell.Command, "sleep 60") {
-				return false
-			}
-		}
-		return true
-	})
+	waitFor(t, func() bool { return !m.project.CommandRunning() })
 	if _, err := os.Stat(root); err != nil {
 		t.Fatalf("the project folder is gone: %v", err)
 	}
@@ -1489,6 +1449,15 @@ func TestRemoteCardWords(t *testing.T) {
 		if len(h.m.steer) != 1 || <-h.m.steer != "and use blue" {
 			t.Fatalf("%s: Main did not get the words once", value)
 		}
+	}
+
+	h = connectRemote(t, linkFor(t, testLinkReply))
+	h.m.busy, h.m.steer = true, make(chan string, 4)
+	key := make(chan string, 1)
+	h.m.Update(approvalMsg{prompt: "Connects your shop.", reply: key, secret: "SHOP_API_KEY"})
+	h.m.remoteApplyAnswer(remoteAnswerMsg{id: h.nod.waitSent("ask", 1)[0]["id"].(string), value: "made-up", text: "and use blue"})
+	if <-key != "made-up" || len(h.m.steer) != 0 {
+		t.Fatal("words went along with a key")
 	}
 
 	h = connectRemote(t, linkFor(t, testLinkReply))

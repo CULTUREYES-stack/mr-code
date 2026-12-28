@@ -10,8 +10,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// The question sent to an advisor carries a whole plan. It keeps a few lines
-// on screen, opens in place, and folds again. So does the answer.
+// The question to an advisor is not the owner's to read; the header says it works.
+// Its answer keeps a few lines on screen, opens in place, and folds again.
 func TestLongMessagesToAndFromAnAdvisorFold(t *testing.T) {
 	var plan strings.Builder
 	for i := 1; i <= 60; i++ {
@@ -25,26 +25,8 @@ func TestLongMessagesToAndFromAnAdvisorFold(t *testing.T) {
 		m.blocks = nil
 		m.Update(judgeEventMsg{agent.JudgeEvent{Role: role, Model: "provider/advisor", Kind: "start", Text: question}})
 		shown := func() string { return ansi.Strip(m.transcript) }
-		folded := shown()
-		if strings.Contains(folded, "background line") || !strings.Contains(folded, "Does it give the owner") || !strings.Contains(folded, "Ctrl+O to open") {
-			t.Fatalf("the question is not folded to what is asked:\n%s", folded)
-		}
-		if lines := strings.Count(folded, "\n") + 1; lines > foldedLines+2 {
-			t.Fatalf("a folded question takes %d lines:\n%s", lines, folded)
-		}
-		// The row that opens it is the row the owner sees and clicks.
-		for row, i := range m.toolRows {
-			if !strings.Contains(strings.Split(folded, "\n")[row], "Ctrl+O to open") || i != 0 {
-				t.Fatalf("row %d opens block %d:\n%s", row, i, folded)
-			}
-		}
-		m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
-		if open := shown(); !strings.Contains(open, "background line 1\n") || !strings.Contains(open, "background line 60") {
-			t.Fatalf("Ctrl+O did not open the whole question:\n%s", open)
-		}
-		m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-		if again := shown(); strings.Contains(again, "background line") || m.cancelRequested {
-			t.Fatalf("Esc did not fold it again, or stopped the work:\n%s", again)
+		if asked := shown(); strings.Contains(asked, "background line") || strings.Contains(asked, "Does it give the owner") || strings.Contains(asked, "provider/advisor") {
+			t.Fatalf("the chat shows the question between Mr. Code and the advisor:\n%s", asked)
 		}
 		m.Update(judgeEventMsg{agent.JudgeEvent{Role: role, Model: "provider/advisor", Kind: "say", Text: plan.String()}})
 		if answer := shown(); !strings.Contains(answer, "background line 1") || strings.Contains(answer, "background line 60") {
@@ -59,13 +41,13 @@ func TestLongMessagesToAndFromAnAdvisorFold(t *testing.T) {
 			t.Fatal("Esc did not fold the answer again, or stopped the work")
 		}
 		m.Update(judgeEventMsg{agent.JudgeEvent{Role: role, Model: "provider/advisor", Kind: "error", Text: plan.String()}})
-		if !strings.Contains(shown(), "background line 60") {
-			t.Fatal("an advisor's error was folded")
+		if failed := shown(); !strings.Contains(failed, "Could not answer: background line 1") || strings.Contains(failed, "background line 60") {
+			t.Fatalf("an advisor's error is not one line:\n%s", failed)
 		}
 	}
 }
 
-// The phone gets the same fold: the question alone, or an answer's start.
+// The phone gets the same: no question, and an answer's start.
 func TestThePhoneFoldsAdvisorMessagesToo(t *testing.T) {
 	m := testModel()
 	m.busy, m.streamQueue, m.blocks = true, make(chan tea.Msg, 1), nil
@@ -73,10 +55,13 @@ func TestThePhoneFoldsAdvisorMessagesToo(t *testing.T) {
 	send := func(kind, text string) remoteBlock {
 		m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Advisor", Model: "provider/advisor", Kind: kind, Text: text}})
 		blocks := m.remoteBlocksPayload().Blocks
+		if len(blocks) == 0 {
+			return remoteBlock{}
+		}
 		return blocks[len(blocks)-1]
 	}
-	if asked := send("start", long+askedLine+"Is this safe?"); asked.Fold != "Is this safe?" {
-		t.Fatalf("the question folds to %q", asked.Fold)
+	if asked := send("start", long+askedLine+"Is this safe?"); asked.Body != "" {
+		t.Fatalf("the phone shows the question: %.80q", asked.Body)
 	}
 	if said := send("say", long); !strings.HasPrefix(said.Fold, "a line of background") || len(said.Fold) > 310 || len(said.Body) < 1000 {
 		t.Fatalf("the answer folds to %q", said.Fold)

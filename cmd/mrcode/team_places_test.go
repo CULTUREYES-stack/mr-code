@@ -186,3 +186,49 @@ func TestATeamModelTheProviderLacksIsSaidOnce(t *testing.T) {
 		t.Fatalf("a team the provider offers was reported")
 	}
 }
+
+// One model has one place: chosen for a second role at another provider, the
+// first role keeps its own and the owner is told.
+func TestOneModelHasOnePlace(t *testing.T) {
+	m := testModel()
+	m.baseURL, m.coderModel = "https://main.example/v1", "same"
+	const other = "https://other.example/v1"
+	if m.placedElsewhere("same", "/orchestra", other, "") != "" || m.placedElsewhere("same", "/advisor", m.baseURL, "") != "" {
+		t.Error("a free choice was refused")
+	}
+	if why := m.placedElsewhere("same", "/advisor", other, ""); !strings.Contains(why, "main.example") {
+		t.Errorf("told %q", why)
+	}
+	m.placeMember("same", other, "", openai.Model{})
+	if m.placedElsewhere("same", "/specialist design", m.baseURL, "") == "" || m.placedElsewhere("same", "/advisor", other, "") != "" {
+		t.Error("the place of its own provider does not hold")
+	}
+}
+
+// A member whose own provider cannot be opened is never asked at Main's.
+func TestAMemberIsNeverMovedToMainsProvider(t *testing.T) {
+	m := testModel()
+	m.stateDir, m.baseURL = t.TempDir(), "https://main.example/v1"
+	m.coderModel = "far"
+	m.teamPlaces = map[string]backupModel{"far": {BaseURL: "not an address", Model: "far"}}
+	if _, err := m.memberProvider("far", m.provider()).Stream(context.Background(), provider.Request{Model: "far"}); err == nil || !strings.Contains(err.Error(), "far at") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// Words are not a model's ID, and a list is searched by all that was typed.
+func TestModelCommandsReadWhatWasTyped(t *testing.T) {
+	m := testModel()
+	m.stateDir, m.client = t.TempDir(), &openai.Client{}
+	m.models = []string{"gpt 5 mini", "other 5"}
+	m.runCommand("/advisor foo bar")
+	if len(m.judgeModels) != 0 {
+		t.Errorf("advisors %q", m.judgeModels)
+	}
+	for _, command := range []string{"/model gpt 5", "/model list gpt 5"} {
+		m.runCommand(command)
+		if last := m.blocks[len(m.blocks)-1].body; !strings.Contains(last, "gpt 5 mini") || strings.Contains(last, "other 5") {
+			t.Errorf("%s: %s", command, last)
+		}
+	}
+}

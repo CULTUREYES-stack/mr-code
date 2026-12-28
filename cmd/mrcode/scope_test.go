@@ -117,7 +117,7 @@ func TestTheFileCardOffersEveryAnswer(t *testing.T) {
 	m.stateDir, m.root = t.TempDir(), t.TempDir()
 	m.width, m.height = 100, 40
 	m.permissionMode = "auto"
-	detail := "Path: src/turn.ts\nTask 4 (Voice) does not list this in the approved plan. A yes adds it to the task."
+	detail := "Path: src/turn.ts\nTask 4 (Voice) does not list this in the approved plan. A yes adds it."
 	if got := m.decide(scopeAction, detail); got != "ask" {
 		t.Fatalf("auto level: %s", got)
 	}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,18 @@ func needsShell(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX shell")
+	}
+}
+
+// needsPython lets a computer without python3 pass the test over; the build
+// servers have it, so there it is a failure.
+func needsPython(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		if os.Getenv("CI") != "" && runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		t.Skip("uses python3")
 	}
 }
 
@@ -98,6 +111,36 @@ func TestWorkIsMeasuredBesideItsCheck(t *testing.T) {
 	}
 }
 
+// A "#" that a program prints is a mark like any other, never a number.
+func TestAPrintedMarkIsNoNumber(t *testing.T) {
+	for _, pair := range [][2]string{{"5", "#"}, {"#", "5"}, {"a 1 #", "a # 1"}} {
+		if said, same := compareOutput(measured{text: pair[0]}, measured{text: pair[1]}, spec.Result{Within: 9}); same {
+			t.Errorf("%q and %q are the same: %s", pair[0], pair[1], said)
+		}
+	}
+}
+
+// The scripts a command runs through others are read too.
+func TestAScriptIsReadThroughTheOnesItRuns(t *testing.T) {
+	m := testModel()
+	m.root = t.TempDir()
+	pack := `{"scripts": {"build": "npm run bundle && npm run build", "bundle": "concurrently \"npm:pack-it\"", "pack-it": "tar x", "postbuild": "npm publish", "other": "rm"}}`
+	if err := os.WriteFile(filepath.Join(m.root, "package.json"), []byte(pack), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if text := m.scriptText("npm run build"); !strings.Contains(text, "npm publish") || !strings.Contains(text, "tar x") || strings.Contains(text, "rm") {
+		t.Errorf("read %q", text)
+	}
+}
+
+func TestATestFolderHoldsTests(t *testing.T) {
+	for name, want := range map[string]bool{"test/cart.js": true, "pkg/tests/cart.mjs": true, "src/cart.js": false, "test/data.json": false, "latest/cart.js": false} {
+		if testFile(name) != want {
+			t.Errorf("%s: %v", name, !want)
+		}
+	}
+}
+
 // What cannot be compared is never taken for proven.
 func TestWorkThatCannotBeComparedIsNotProven(t *testing.T) {
 	needsShell(t)
@@ -141,19 +184,20 @@ func TestWorkThatCannotBeComparedIsNotProven(t *testing.T) {
 func TestAClaimOnTheGPUIsSeenOrUnproven(t *testing.T) {
 	needsShell(t)
 	path := os.Getenv("PATH")
+	nap := fmt.Sprintf("1.%d", os.Getpid()) // this run's own process, and no other
 	for card, want := range map[string]string{"": "No graphics card", "?": "No graphics card", "0 0": "was not seen working", "87 40": ""} {
 		bin := t.TempDir()
 		script := "#!/bin/sh\nexit 9\n"
 		if card == "?" {
 			script = "#!/bin/sh\necho 'another table'; echo '1 2 3 4 5 6'\n"
 		} else if card != "" {
-			script = "#!/bin/sh\necho '# gpu pid type sm mem command'\nfor p in $(pgrep -f 'sleep 1.713'); do echo \"0 $p C " + card + " python\"; done\n"
+			script = "#!/bin/sh\necho '# gpu pid type sm mem command'\nfor p in $(pgrep -f 'sleep " + nap + "'); do echo \"0 $p C " + card + " python\"; done\n"
 		}
 		if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
-		m, plan, _ := measuredWork(t, "echo 1\n", "#now\necho 1\nsleep 1.713\n", "exactly, on the GPU")
+		m, plan, _ := measuredWork(t, "echo 1\n", "#now\necho 1\nsleep "+nap+"\n", "exactly, on the GPU")
 		passed, out, err := m.checkTask(context.Background(), plan, plan.Tasks[0], "mrcode")
 		run, _, _ := m.lastCheck(plan.ID, "1")
 		if err != nil || passed != (want == "") || !passed && (run.Status != unprovenStatus || !strings.Contains(out, want)) || passed && !strings.Contains(out, "seen working on the graphics card") {
@@ -177,12 +221,7 @@ func openPort(t *testing.T) string {
 // claim on a graphics card that is not here.
 func TestAnUnwatchedRunSeesTheWork(t *testing.T) {
 	needsShell(t)
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("uses python3")
-	}
-	if _, err := exec.LookPath("nvidia-smi"); err == nil {
-		t.Skip("this computer has a graphics card")
-	}
+	needsPython(t)
 	at := openPort(t)
 	host, port, _ := net.SplitHostPort(at)
 	serve := "  runs: python3 -m http.server --bind " + host + " " + port + "\n  answers: http://" + at + "/page is well\n"
@@ -195,6 +234,9 @@ func TestAnUnwatchedRunSeesTheWork(t *testing.T) {
 		"no card":       {"  measure: wc -w page\n  result: exactly, on the GPU\n", "all is well", "so the task is unproven", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if _, err := exec.LookPath("nvidia-smi"); err == nil && name == "no card" {
+				t.Skip("this computer has a graphics card")
+			}
 			ownSettings(t)
 			m, root := projectWithPlan(t, "- [ ] **1** Serve a page\n  touches: page\n  scope: the page says how it is\n  check: grep -q all page\n"+c.seen)
 			if err := os.WriteFile(filepath.Join(root, "page"), []byte("nothing was here\n"), 0o600); err != nil {
@@ -332,6 +374,7 @@ func TestAPlanForSpeedIsNotSavedUnmeasured(t *testing.T) {
 	m, _ := workerModel(t, "")
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.setProjectKind("data", "owner", "")
+	chose(t, m, fullPlanKind)
 	callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"a.txt"}, "unknown": []string{}, "can_undo": true, "undo": "edit it back", "faster": true})
 	send := func(lines string) string {
 		body := strings.Replace(fullPlan("- [ ] **1** Fix it\n  touches: a.txt\n  scope: sooner\n  check: git hash-object a.txt\n"+lines), "- Not observed: there is nothing to start or measure.", "- Nothing.", 1)
@@ -349,9 +392,7 @@ func TestAPlanForSpeedIsNotSavedUnmeasured(t *testing.T) {
 // what could not be seen is told apart from what is wrong.
 func TestAServiceIsSeenAsPartOfItsProof(t *testing.T) {
 	needsShell(t)
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("uses python3")
-	}
+	needsPython(t)
 	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("all is well")) }))
 	defer busy.Close()
 	key := "sk-" + strings.Repeat("a1", 12)

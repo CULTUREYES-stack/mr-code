@@ -39,9 +39,8 @@ func (m *model) commitTasksMenu() {
 	set := func(on bool) func(*model) tea.Cmd {
 		return func(m *model) tea.Cmd {
 			commitTasks = on
-			_ = os.MkdirAll(filepath.Dir(commitTasksPath()), 0o700)
-			_ = os.WriteFile(commitTasksPath(), []byte(onOff(on)+"\n"), 0o600)
-			m.addBlock("notice", "Commits", "A commit for each proven task: "+onOff(on)+".")
+			err := writeState(commitTasksPath(), []byte(onOff(on)+"\n"), false)
+			m.addBlock("notice", "Commits", "A commit for each proven task: "+onOff(on)+"."+notKept(err))
 			return nil
 		}
 	}
@@ -78,25 +77,36 @@ func (m *model) commitTask(ctx context.Context, plan spec.Spec, task spec.Task, 
 	folder, _ := git("rev-parse", "--show-prefix")
 	folder = strings.TrimSpace(folder)
 	mine := allowedNow(plan, task, reopened)
-	var files []string
+	var files, add []string
 	entries := strings.Split(status, "\x00")
 	for i := 0; i < len(entries); i++ {
 		entry := entries[i]
 		if len(entry) < 4 {
 			continue
 		}
+		old := ""
 		if entry[0] == 'R' || entry[0] == 'C' {
-			i++ // the old name follows a renamed file
+			if i++; i < len(entries) && entry[0] == 'R' {
+				old = entries[i] // the old name follows a renamed file
+			}
 		}
 		if path, here := strings.CutPrefix(filepath.ToSlash(entry[3:]), folder); here && mine(path) {
 			files = append(files, path)
+			if entry[:2] != "D " { // git has taken note of that one already
+				add = append(add, path)
+			}
+			if old, here := strings.CutPrefix(filepath.ToSlash(old), folder); here && old != "" {
+				files = append(files, old)
+			}
 		}
 	}
 	if len(files) == 0 {
 		return ""
 	}
-	if out, err := git(append([]string{"add", "--"}, files...)...); err != nil {
-		return "\nNot committed: " + gitSaid(out)
+	if len(add) > 0 {
+		if out, err := git(append([]string{"add", "--"}, add...)...); err != nil {
+			return "\nNot committed: " + gitSaid(out)
+		}
 	}
 	proven, _ := git("write-tree")
 	message := strings.TrimSpace("Task " + task.ID + ": " + task.Name)
@@ -142,9 +152,8 @@ func (m *model) editErrorsMenu() {
 			if m.project != nil {
 				m.project.CheckEdits = on
 			}
-			_ = os.MkdirAll(filepath.Dir(editErrorsPath()), 0o700)
-			_ = os.WriteFile(editErrorsPath(), []byte(onOff(on)+"\n"), 0o600)
-			m.addBlock("notice", "Errors after edits", "Errors after edits: "+onOff(on)+".")
+			err := writeState(editErrorsPath(), []byte(onOff(on)+"\n"), false)
+			m.addBlock("notice", "Errors after edits", "Errors after edits: "+onOff(on)+"."+notKept(err))
 			return nil
 		}
 	}

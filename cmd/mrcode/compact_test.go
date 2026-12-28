@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -22,10 +23,14 @@ func TestCompactCommand(t *testing.T) {
 	m.sessionPath = m.stateDir + "/chat.json"
 	m.busy = true
 	m.runCommandNow("/compact keep the API decisions")
-	if m.busy != true || len(m.messages) != 0 {
-		t.Fatal("compact ran during work")
+	if said := blockText(m); !strings.Contains(said, "/compact") || strings.Contains(said, "Not summarized") {
+		t.Fatalf("/compact during work: %q", said)
 	}
 	m.busy = false
+	m.Update(compactMsg{err: errors.New("no answer")})
+	if said := blockText(m); !strings.Contains(said, "Not summarized") {
+		t.Fatalf("a summary that failed was not told: %q", said)
+	}
 	summary := []provider.Message{{Role: "user", Note: true, Summary: true, Content: "Mr. Code: Summary"}, {Role: "user", Content: "Now the docs."}}
 	m.Update(compactMsg{messages: summary, covered: 4})
 	last := m.blocks[len(m.blocks)-1]

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestMCPDiscoveryDoesNotImportOtherClientsSecrets(t *testing.T) {
+func TestAnotherAgentsServersAreFoundAndTheirKeysNotWritten(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	files := map[string]string{
 		filepath.Join(root, ".mcp.json"):             `{"mcpServers":{"private_docs":{"url":"https://docs.example/mcp","headers":{"Authorization":"Bearer other-client-secret"}},"local":{"command":"local-server","args":["one two"]}}}`,

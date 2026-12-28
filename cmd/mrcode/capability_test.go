@@ -154,7 +154,7 @@ func TestAnOrdinaryCoderAddsNothingToTheInstructions(t *testing.T) {
 	}
 	// One that holds less costs one short line.
 	m.modelCatalog = []openai.Model{{ID: "main", ContextLength: 1000000}, {ID: "new", ContextLength: 200000}}
-	if got := m.teamMethod(); !strings.Contains(got, "holds less") || len(got) > 200 {
+	if got := m.teamMethod(); !strings.Contains(got, "only the files and lines it needs") || len(got) > 200 {
 		t.Fatalf("%d characters: %s", len(got), got)
 	}
 }
@@ -245,10 +245,6 @@ func TestTheSameProofForASmallAndALargeModel(t *testing.T) {
 func TestTheRecordIsShownWhereModelsAreChosenAndUsed(t *testing.T) {
 	m := &model{modelName: "main", coderModel: "coder", judgeModels: []string{"main"}, baseURL: "https://a.test/v1", seen: ownRecords(t), busy: true}
 	m.heardReply(agent.ReplyEnd{Role: "Coder", Model: "coder", Reported: "coder-0901", ServedBy: "Acme", Calls: 1})
-	team := strings.Join(m.teamShown(), "\n")
-	if !strings.Contains(team, "Coder coder: 0 of its last 1 steps lost") || !strings.Contains(team, "Main main: not seen at work yet") || !strings.Contains(team, "no second opinion") {
-		t.Fatal(team)
-	}
 	m.pickerAssignment = "/orchestra"
 	if got := m.pickerDetail(openai.Model{ID: "coder"}); !strings.Contains(got, "0 of its last 1 steps lost") {
 		t.Fatal(got)
@@ -259,12 +255,12 @@ func TestTheRecordIsShownWhereModelsAreChosenAndUsed(t *testing.T) {
 	}
 	board := taskBoard{Total: 1, NextID: "1", Pending: true, Rows: []taskRow{{ID: "1", Name: "Go", State: "open"}}}
 	for _, view := range [][]string{m.taskLines(board, 200, 9), m.boardView(board, 200)} {
-		if got := strings.Join(view, "\n"); !strings.Contains(got, "Coder: coder · answered as coder-0901 · served by Acme") {
+		if got := strings.Join(view, "\n"); !strings.Contains(got, "Coder: coder") || strings.Contains(got, "Acme") {
 			t.Fatal(got)
 		}
 	}
 	m.board, m.blueprintLocked = board, true
-	if got := m.remoteTask().Served; got != "Coder: coder · answered as coder-0901 · served by Acme" {
+	if got := m.remoteTask().Served; got != "Coder: coder" {
 		t.Fatalf("the phone's task says %q", got)
 	}
 	m.teamMenu()

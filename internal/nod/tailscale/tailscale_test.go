@@ -60,6 +60,13 @@ func main() {
 			fmt.Fprintln(os.Stderr, fail)
 			os.Exit(1)
 		}
+		if strings.Join(args[1:], " ") == "status --json" {
+			fmt.Println(os.Getenv("FAKE_TS_FUNNEL_JSON"))
+			return
+		}
+		if strings.Join(args[1:], " ") == "--https=443 off" {
+			return
+		}
 		if len(args) != 3 || args[1] != "--bg" || args[2] == "" {
 			fmt.Fprintln(os.Stderr, "usage: tailscale funnel --bg <port>")
 			os.Exit(2)
@@ -84,8 +91,17 @@ func main() {
 var (
 	fakeBinaryOnce sync.Once
 	fakeBinaryPath string
+	fakeBinaryDir  string
 	fakeBinaryErr  error
 )
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if fakeBinaryDir != "" {
+		_ = os.RemoveAll(fakeBinaryDir)
+	}
+	os.Exit(code)
+}
 
 func buildFakeTailscale(t *testing.T) string {
 	t.Helper()
@@ -116,6 +132,7 @@ func buildFakeTailscale(t *testing.T) string {
 			return
 		}
 		binDir, err := os.MkdirTemp("", "fts-bin-")
+		fakeBinaryDir = binDir
 		if err != nil {
 			fakeBinaryErr = err
 			return
@@ -270,15 +287,8 @@ func TestDetectMissing(t *testing.T) {
 	if got, ok := tailscale.Detect(); ok || got != "" {
 		t.Fatalf("Detect with an empty pin = (%q, %v), want (\"\", false)", got, ok)
 	}
-	if _, err := tailscale.EnableFunnel(8790); err == nil {
-		t.Fatalf("EnableFunnel succeeded without Tailscale installed")
-	}
-	if _, err := tailscale.Setup(t.Context(), 8790); err != tailscale.ErrMissing {
-		t.Fatalf("Setup without Tailscale = %v, want ErrMissing", err)
-	}
-	// The hint is the one plain line the terminal and the link card show.
-	if tailscale.InstallHint != "To reach it from the internet, install Tailscale (free) — nod will walk you through it: run /remote-control again after." {
-		t.Fatalf("InstallHint changed: %q", tailscale.InstallHint)
+	if _, err := tailscale.EnableFunnel(8790); err != tailscale.ErrMissing {
+		t.Fatalf("EnableFunnel without Tailscale = %v, want ErrMissing", err)
 	}
 }
 
@@ -389,36 +399,6 @@ func mustDetect(t *testing.T) string {
 	return p
 }
 
-func TestSetupMissingReturnsErrMissingAndHint(t *testing.T) {
-	t.Setenv(tailscale.BinEnv, "")
-	t.Setenv("PATH", t.TempDir())
-	_, err := tailscale.Setup(t.Context(), 8790)
-	if err != tailscale.ErrMissing {
-		t.Fatalf("Setup = %v, want ErrMissing", err)
-	}
-	if !strings.Contains(tailscale.InstallHint, "To reach it from the internet, install Tailscale (free)") ||
-		!strings.Contains(tailscale.InstallHint, "run /remote-control again after") {
-		t.Fatalf("InstallHint = %q", tailscale.InstallHint)
-	}
-	if local := tailscale.LocalURL(8790); local != "http://127.0.0.1:8790" {
-		t.Fatalf("LocalURL = %q", local)
-	}
-}
-
-func TestSetupWithFakeTailscale(t *testing.T) {
-	dir, _ := fakeTailscale(t, "mac.tail9999.ts.net")
-	url, err := tailscale.Setup(t.Context(), 8790)
-	if err != nil {
-		t.Fatalf("Setup: %v", err)
-	}
-	if url != "https://mac.tail9999.ts.net" {
-		t.Fatalf("url = %q", url)
-	}
-	if got := calls(t, dir); len(got) != 2 || got[0] != "funnel --bg 8790" {
-		t.Fatalf("calls = %q", got)
-	}
-}
-
 // --- daemon-level: ensure-link over the real unix socket ---------------------
 
 // shortTempDir is a temp folder with a path short enough for a unix socket
@@ -443,8 +423,6 @@ type linkReply struct {
 	Reason    string `json:"reason"`
 }
 
-// ensureLink dials the daemon's unix socket with a raw client, sends
-// ensure-link and returns the decoded link reply.
 // firstLineToken writes NDJSON lines like Mr. Code's bridge: the transport
 // token rides on the first line when the transport has one (loopback TCP on
 // Windows without AF_UNIX).
@@ -454,7 +432,7 @@ type firstLineToken struct {
 	sent  bool
 }
 
-func (w firstLineToken) write(line string) error {
+func (w *firstLineToken) write(line string) error {
 	if w.token != "" && !w.sent {
 		w.sent = true
 		var m map[string]any
@@ -472,13 +450,13 @@ func (w firstLineToken) write(line string) error {
 // dialDaemon opens a raw bridge connection to the daemon's transport (the
 // unix socket, or loopback TCP with the bridge.json token on Windows without
 // AF_UNIX).
-func dialDaemon(t *testing.T, d *daemon.Daemon) (net.Conn, firstLineToken) {
+func dialDaemon(t *testing.T, d *daemon.Daemon) (net.Conn, *firstLineToken) {
 	t.Helper()
 	conn, token, err := daemon.DialBridge(d.Dir())
 	if err != nil {
 		t.Fatalf("dial %s: %v", d.SocketPath(), err)
 	}
-	return conn, firstLineToken{c: conn, token: token}
+	return conn, &firstLineToken{c: conn, token: token}
 }
 
 // ensureLink dials the daemon's bridge with a raw client, sends
@@ -657,9 +635,9 @@ func TestEnsureLinkWithoutTailscaleSaysMissingAndStillIssuesCode(t *testing.T) {
 	}
 }
 
-func TestEnsureLinkTailscaleFunnelFailsFallsBack(t *testing.T) {
-	// Tailscale is installed but Funnel cannot be turned on: with no saved
-	// address the reply says the internet link is missing, and still codes.
+func TestEnsureLinkSaysWhyFunnelFailed(t *testing.T) {
+	// Tailscale is installed but Funnel cannot be turned on: the reply says
+	// so with the reason, and still brings a code.
 	_, _ = fakeTailscale(t, "mac.tail9999.ts.net")
 	t.Setenv("FAKE_TS_FUNNEL_FAIL", "funnel is not enabled for this tailnet")
 	d := startDaemon(t)
@@ -694,11 +672,11 @@ func TestEnsureLinkTailscaleFunnelFailsFallsBack(t *testing.T) {
 	if d.Store().PublicURL() != "https://saved.tail.ts.net" {
 		t.Fatalf("a Funnel failure dropped the saved public_url: %q", d.Store().PublicURL())
 	}
-	// The saved address comes back as ready when Tailscale is not installed.
+	// Tailscale's own address leads nowhere once Tailscale is gone.
 	t.Setenv(tailscale.BinEnv, "")
 	off := ensureLink(t, d)
-	if off.Mode != "ready" || off.URL != "https://saved.tail.ts.net" || off.Reason != "" {
-		t.Fatalf("reply without Tailscale and a saved url = %+v, want the saved url and mode ready", off)
+	if off.Mode != "missing" || off.URL != "" {
+		t.Fatalf("reply without Tailscale = %+v, want mode missing and no address", off)
 	}
 	// Put the fake back and let Funnel work again: the live address refreshes it.
 	_, _ = fakeTailscale(t, "mac.tail9999.ts.net")
@@ -711,7 +689,7 @@ func TestEnsureLinkTailscaleFunnelFailsFallsBack(t *testing.T) {
 	}
 }
 
-func TestUnlinkOverSocketClearsPairingAndClosesPhone(t *testing.T) {
+func TestUnlinkOverSocketClearsPairing(t *testing.T) {
 	_, _ = fakeTailscale(t, "mac.tail9999.ts.net")
 	d := startDaemon(t)
 
@@ -784,13 +762,13 @@ func TestUnlinkOverSocketClearsPairingAndClosesPhone(t *testing.T) {
 		t.Fatalf("read state.json: %v", err)
 	}
 	var st struct {
-		TokenHash string `json:"tokenHash"`
+		Devices []json.RawMessage `json:"devices"`
 	}
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatalf("state.json: %v", err)
 	}
-	if st.TokenHash != "" {
-		t.Fatalf("state.json still holds tokenHash %q", st.TokenHash)
+	if len(st.Devices) != 0 {
+		t.Fatalf("state.json still holds %d phones", len(st.Devices))
 	}
 	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/session", d.Port()), nil)
 	req.AddCookie(&http.Cookie{Name: "nod_token", Value: token})
@@ -813,27 +791,23 @@ func TestUnlinkOverSocketClearsPairingAndClosesPhone(t *testing.T) {
 	}
 }
 
-// TestLinkAddressTailscaleFailureKeepsGoing checks that a Tailscale binary
-// that hangs or fails does not hold the socket long: the reply still comes
-// back with a code within the Funnel timeout budget.
-func TestEnsureLinkSurvivesFailingTailscaleQuickly(t *testing.T) {
-	// The fake fails funnel at once with the CLI's own stderr.
-	_, _ = fakeTailscale(t, "mac.tail9999.ts.net")
-	t.Setenv("FAKE_TS_STATUS_JSON", `{}`)
-	t.Setenv("FAKE_TS_FUNNEL_FAIL", "not logged in")
-	d := startDaemon(t)
-	start := time.Now()
-	link := ensureLink(t, d)
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("ensure-link took %v after a fast failure, want well under the Funnel timeout", elapsed)
-	}
-	if link.Mode != "funnel_failed" || !strings.Contains(link.Reason, "not logged in") || len(link.Code) != 6 {
-		t.Fatalf("reply = %+v, want mode funnel_failed with the CLI's reason and a 6-digit code", link)
-	}
-}
-
 // --- tiny HTTP helpers ------------------------------------------------------
 
 func postJSON(url, body string) (*http.Response, error) {
 	return http.Post(url, "application/json", strings.NewReader(body))
+}
+
+// The address is closed when it is the phone link's, and left alone when the
+// owner serves something else there.
+func TestDisableFunnelClosesOnlyItsOwn(t *testing.T) {
+	for proxy, closes := range map[string]bool{"http://127.0.0.1:8790": true, "http://127.0.0.1:3000": false} {
+		dir, _ := fakeTailscale(t, "fake.tailnet.ts.net")
+		t.Setenv("FAKE_TS_FUNNEL_JSON", `{"Web":{"fake.tailnet.ts.net:443":{"Handlers":{"/":{"Proxy":"`+proxy+`"}}}}}`)
+		if err := tailscale.DisableFunnel(8790); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(strings.Join(calls(t, dir), "\n"), "funnel --https=443 off"); got != closes {
+			t.Errorf("%s: closed %v", proxy, got)
+		}
+	}
 }

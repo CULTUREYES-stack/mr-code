@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	pathpkg "path"
@@ -71,7 +72,7 @@ func pathFault(path string) string {
 		return ""
 	case strings.ContainsAny(path, "*?<>|"):
 		return "is a pattern; name the files, or the folder that holds them"
-	case filepath.IsAbs(path) || strings.HasPrefix(slashed, "~") || strings.HasPrefix(slashed, "../") || strings.Contains(slashed, "/../"):
+	case filepath.IsAbs(path) || strings.HasPrefix(slashed, "~") || slices.Contains(strings.Split(slashed, "/"), ".."):
 		return "is outside the project"
 	case len(strings.Fields(last)) > 2 || strings.Contains(path, " ") && strings.ContainsAny(path, "();:") || strings.Contains(path, ". "):
 		return "is a sentence, not a path"
@@ -131,7 +132,7 @@ func (m *model) planHints(plan spec.Spec, body string) string {
 	if len(hints) == 0 {
 		return ""
 	}
-	return "\nLook again at these, and send the plan once more if one is a mistake:\n- " + strings.Join(hints, "\n- ")
+	return "\nLook again at these. One is a mistake: correct only that, propose_plan with changes:\n- " + strings.Join(hints, "\n- ")
 }
 
 // dataNames finds the names of files that hold data, not work.
@@ -207,12 +208,15 @@ func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task,
 		return false, nil
 	}
 	names := strings.Join(files, ", ")
-	detail := "Path: " + names + "\nTask " + task.ID + " (" + task.Name + ") does not list this in the approved plan. A yes adds it to the task." + strings.Join(why, "")
+	detail := "Path: " + names + "\nTask " + task.ID + " (" + task.Name + ") does not list this in the approved plan. A yes adds it." + strings.Join(why, "")
 	looking, stop := context.WithTimeout(ctx, usersWait)
 	reach, _, _ := strings.Cut(strings.TrimSpace(m.usersOf(looking, spec.Task{Touches: files})), "\nEach of them")
 	stop()
-	if reach != "" {
-		detail += "\n" + reach
+	if lines := strings.Split(reach, "\n"); reach != "" {
+		if more := len(lines) - 4; more > 0 {
+			lines = append(lines[:4], fmt.Sprintf("- and %d more", more))
+		}
+		detail += "\n" + strings.Join(lines, "\n")
 	}
 	if m.headless && m.decide(scopeAction, detail) != "allow" {
 		return false, nil
@@ -257,14 +261,19 @@ func (m *model) rewritePlan(revised, said, note string) error {
 	m.say(said)
 	m.writeRecord("Plan changed: "+note, "")
 	path := filepath.Join(m.stateDir, "jobs", m.readSpec().ID, "notes")
-	kept, _ := os.ReadFile(path)
+	kept, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return writeState(path, append(kept, []byte("- "+strings.Join(strings.Fields(note), " ")+"\n")...), false)
 }
 
 // carryProof keeps finished tasks finished under a newly approved plan: a
 // task as it was, or one left ticked with the same check in other words,
 // brings its receipt. The final proof still runs every check again.
-func (m *model) carryProof(old, plan spec.Spec, fallen map[string]string) {
+// ships says the plan now tells differently what is handed over: a task the
+// final proof opened for that alone has nothing to build, and stays finished.
+func (m *model) carryProof(old, plan spec.Spec, fallen map[string]string, ships ...bool) {
 	if old.ID == "" {
 		return
 	}
@@ -291,8 +300,15 @@ func (m *model) carryProof(old, plan spec.Spec, fallen map[string]string) {
 		if whyAgain(old, plan, task, fallen) != "" {
 			continue
 		}
-		run, ran, err := m.lastCheck(old.ID, task.ID)
-		if err != nil || !ran || run.Status != "passed" || run.ProofVersion != currentProofVersion || run.ExitCode == nil || *run.ExitCode != 0 {
+		runs, err := m.taskReceipts(old.ID, task.ID)
+		for slices.Contains(ships, true) && len(runs) > 0 && runs[0].Status == reopenedStatus && runs[0].By == "final" {
+			runs = runs[1:]
+		}
+		if err != nil || len(runs) == 0 {
+			continue
+		}
+		run := runs[0]
+		if run.Status != "passed" || run.ProofVersion != currentProofVersion || run.ExitCode == nil || *run.ExitCode != 0 {
 			continue
 		}
 		run.Plan = plan.ID
@@ -357,10 +373,12 @@ func whyAgain(old, plan spec.Spec, task spec.Task, fallen map[string]string) str
 
 // sameWords compares two texts by their words alone.
 func sameWords(a, b string) bool {
-	words := func(s string) string {
-		return strings.Join(strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), " ")
-	}
-	return words(a) == words(b)
+	return wordsOnly(a) == wordsOnly(b)
+}
+
+// wordsOnly are the words alone, without case or signs.
+func wordsOnly(s string) string {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), " ")
 }
 
 // tickedWrongly are the tasks a new plan ticks as finished that the open one
@@ -426,7 +444,7 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 	for _, row := range board.Rows {
 		built[row.ID] = row.Passed
 	}
-	fallen, unnamed := m.fallenDesign()
+	fallen, _ := m.fallenDesign()
 	var added, changed, again, kept []string
 	seen := map[string]bool{}
 	for _, task := range plan.Tasks {
@@ -458,10 +476,16 @@ func (m *model) planChanges(old, plan spec.Spec) string {
 			parts = append(parts, part.word+": "+strings.Join(part.ids, ", "))
 		}
 	}
-	if len(unnamed) > 0 {
-		parts = append(parts, "no task says it rests on "+strings.Join(unnamed, ", ")+", which changed, so nothing finished was opened for it")
-	}
 	return strings.Join(parts, " · ")
+}
+
+// unnamedDecisions tells Main which changed decisions no task rests on.
+func (m *model) unnamedDecisions() string {
+	_, unnamed := m.fallenDesign()
+	if len(unnamed) == 0 {
+		return ""
+	}
+	return "\nNo task says it rests on " + strings.Join(unnamed, ", ") + ", which changed, so nothing finished was opened for it."
 }
 
 // planDetails shows the owner what a new plan asks for differently in a task it

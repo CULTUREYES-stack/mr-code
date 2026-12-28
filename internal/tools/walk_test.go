@@ -324,3 +324,39 @@ func TestAMissStaysAMiss(t *testing.T) {
 		t.Errorf("a sign in two halves: %s", got)
 	}
 }
+
+// A file nobody touched is not read again; one changed to the same size and the
+// same time is, also long after it was read.
+func TestOnlyATouchedFileIsReadAgain(t *testing.T) {
+	root := t.TempDir()
+	p := &Project{Root: root, StateDir: t.TempDir()}
+	file := filepath.Join(root, "a.txt")
+	if err := os.WriteFile(file, []byte("aaaa\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if touchedAt(file, info) == 0 {
+		t.Skip("this disk does not say when a file was changed: it is read each time")
+	}
+	time.Sleep(settledFor + 100*time.Millisecond)
+	before := p.Workspace(t.Context())
+	kept := p.sums.known["a.txt"]
+	if kept.sum == "" {
+		t.Fatal("an untouched file's fingerprint was not kept")
+	}
+	// A mark in the kept fingerprint shows whether the file is read.
+	p.sums.known["a.txt"] = knownSum{kept.state, "kept"}
+	if p.Workspace(t.Context()) == before {
+		t.Fatal("an untouched file was read again")
+	}
+	if err := errors.Join(os.WriteFile(file, []byte("bbbb\n"), 0o600), os.Chtimes(file, info.ModTime(), info.ModTime())); err != nil {
+		t.Fatal(err)
+	}
+	_, sums, err := p.WorkspaceFiles(t.Context())
+	if err != nil || sums["a.txt"] == "kept" || sums["a.txt"] == kept.sum {
+		t.Fatalf("a change that keeps size and time was missed: %v %v", sums, err)
+	}
+}

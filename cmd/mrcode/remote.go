@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,6 +60,11 @@ type remoteLine struct {
 	Mode      string `json:"mode"`
 	Reason    string `json:"reason"`
 	Error     string `json:"error"`
+	// From an editor: the number of the line, more than one picture, and the
+	// servers it gives the chat.
+	N       int64           `json:"n"`
+	Images  []string        `json:"images"`
+	Servers json.RawMessage `json:"servers"`
 }
 
 // remoteLink is the daemon's reply to ensure-link. Mode is how the internet
@@ -83,6 +90,7 @@ type remoteAnswerMsg struct {
 	id    string
 	value string
 	text  string
+	n     int64
 }
 
 // remoteMessageMsg is a chat message typed on the phone.
@@ -91,6 +99,18 @@ type remoteMessageMsg struct {
 	text  string
 	image []byte
 	name  string
+	more  [][]byte
+	n     int64
+}
+
+// remoteStopMsg stops the work, as Esc does; leaving only leaves a question
+// with no answer.
+type remoteStopMsg struct{ leaving bool }
+
+// remoteServersMsg are the MCP servers an editor gives its chat.
+type remoteServersMsg struct {
+	servers json.RawMessage
+	n       int64
 }
 
 // remoteLinkMsg carries the daemon's link reply to the Update loop.
@@ -103,7 +123,9 @@ type remoteLinkMsg struct {
 type remoteClosedMsg struct{}
 
 // remoteUnlinkedMsg says the daemon forgot the paired phone.
-type remoteUnlinkedMsg struct{}
+type remoteUnlinkedMsg struct {
+	failed string // why it could not
+}
 
 // remoteRejoinMsg carries a fresh connection made after the link dropped
 // (or the reason none could be made).
@@ -191,6 +213,11 @@ type remoteBlock struct {
 	// Fold is what stays on screen of a long message to or from an advisor
 	// until it is opened.
 	Fold string `json:"fold,omitempty"`
+	// ID is for an editor, which gets each block once.
+	ID string `json:"id,omitempty"`
+	// Tool names a step for an editor; the phone gets only "thinking", which
+	// it shows open.
+	Tool string `json:"tool,omitempty"`
 }
 
 type remoteBlocks struct {
@@ -214,6 +241,22 @@ type remoteStatus struct {
 	// Back is what the phone wrote and Mr. Code did not take: it goes back
 	// into the phone's own box, once for each N.
 	Back remoteBack `json:"back"`
+	// For an editor: the last line it sent that was taken, the card that is
+	// open, the plan's tasks, and what the chat holds and has cost.
+	Took     int64        `json:"took,omitempty"`
+	Card     string       `json:"card,omitempty"`
+	Starting bool         `json:"starting,omitempty"` // servers are connecting
+	Steps    []remoteStep `json:"steps,omitempty"`
+	Used     int          `json:"used,omitempty"`
+	Size     int          `json:"size,omitempty"`
+	Spent    float64      `json:"spent,omitempty"`
+}
+
+// remoteStep is one task of the plan, in an editor's words.
+type remoteStep struct {
+	Content  string `json:"content"`
+	Priority string `json:"priority"`
+	Status   string `json:"status"`
 }
 
 type remoteBack struct {
@@ -247,16 +290,35 @@ type remote struct {
 	// changes nothing sends nothing.
 	factsSig        string
 	lastFingerprint uint64
+	sent            pace
 	mirrored        bool
 	// wanted: /remote-control turned the link on and neither off nor unlink
 	// turned it off, so a dropped link is joined again by itself.
 	wanted  bool
 	retries int
+	// showCode: the owner asked for a code for one more phone.
+	showCode bool
 	// starting: /remote-control is connecting in the background.
-	starting       bool
-	expectUnlinked bool
+	starting  bool
+	cancelled bool // turned off while it was starting
 	// unlinking: the connection being made is only to forget the phones.
 	unlinking bool
+	// editor: the other end is a code editor, not the phone link.
+	editor bool
+	took   int64
+}
+
+// inEditor reports a chat shown by a code editor.
+func (m *model) inEditor() bool { return m.remote != nil && m.remote.editor }
+
+// answeredFrom is the line in the chat for an answer given elsewhere.
+func answeredFrom(place string) string { return "Answered from your " + place }
+
+func (m *model) answeredHere() string {
+	if m.inEditor() {
+		return answeredFrom("editor")
+	}
+	return answeredFrom("phone")
 }
 
 // setProgram keeps the screen handle so a phone answer or message can reach
@@ -342,14 +404,27 @@ func (r *remote) readLoop(c net.Conn) {
 			default:
 			}
 		case "answer":
-			r.deliver(remoteAnswerMsg{id: l.ID, value: l.Value, text: l.Text})
+			r.deliver(remoteAnswerMsg{id: l.ID, value: l.Value, text: l.Text, n: l.N})
 		case "message":
 			image, _ := base64.StdEncoding.DecodeString(l.Image)
-			r.deliver(remoteMessageMsg{text: l.Text, image: image, name: l.Name})
+			msg := remoteMessageMsg{text: l.Text, image: image, name: l.Name, n: l.N}
+			for _, picture := range l.Images {
+				if data, err := base64.StdEncoding.DecodeString(picture); err == nil {
+					msg.more = append(msg.more, data)
+				}
+			}
+			r.deliver(msg)
+		case "stop", "leave":
+			r.deliver(remoteStopMsg{leaving: l.Type == "leave"})
+		case "servers":
+			r.deliver(remoteServersMsg{servers: l.Servers, n: l.N})
 		case "unlinked":
 			r.deliver(remoteUnlinkedMsg{})
+		case "unlink_failed":
+			r.deliver(remoteUnlinkedMsg{failed: cmp.Or(l.Reason, "no reason given")})
 		}
 	}
+	_ = c.Close() // a line too long to read leaves it open
 	r.mu.Lock()
 	wasActive := r.conn == c
 	if wasActive {
@@ -397,8 +472,14 @@ func (m *model) remoteAfterUpdate() {
 		if sig, err := json.Marshal(ask); err == nil && string(sig) != r.askSig {
 			r.askSig = string(sig)
 			r.sendJSON(ask)
+			// An editor shows a card at the status that follows it.
+			r.mirrored = r.mirrored && !r.editor
 		}
 	}
+	if (m.busy || m.working) && !r.sent.due() {
+		return // a tick or the end of the turn sends it
+	}
+	defer r.sent.took(time.Now())
 	if facts, err := json.Marshal(m.remoteFacts()); err == nil && string(facts) != r.factsSig {
 		r.factsSig = string(facts)
 		r.sendJSON(json.RawMessage(facts))
@@ -484,6 +565,10 @@ func (m *model) remoteFingerprint() uint64 {
 		}
 	}
 	write(m.queued...)
+	if m.inEditor() {
+		write(strconv.FormatInt(m.remote.took, 10), m.remote.askID, strconv.Itoa(m.lastPromptTokens), strconv.Itoa(m.mcpPending))
+	}
+	write(strconv.FormatInt(m.phoneBack.N, 10))
 	write(strconv.Itoa(len(m.blocks)), strconv.FormatBool(m.busy), strconv.FormatBool(m.working), ansi.Strip(m.status), strconv.Itoa(m.streamBlock))
 	for i, b := range m.blocks {
 		write(b.kind, b.title, b.toolState, strconv.Itoa(len(b.body)))
@@ -508,14 +593,36 @@ func (m *model) remoteFingerprint() uint64 {
 // 8 KB per body, the streaming reply marked.
 func (m *model) remoteBlocksPayload() remoteBlocks {
 	start := 0
-	if len(m.blocks) > remoteMaxBlocks {
+	whole := m.inEditor() // its lines have no size, and it is sent each block once
+	if len(m.blocks) > remoteMaxBlocks && !whole {
 		start = len(m.blocks) - remoteMaxBlocks
 	}
 	blocks := make([]remoteBlock, 0, len(m.blocks)-start)
+	ids := map[string]bool{}
+	group, groupSize := "", 0 // of the run that begins, for its first step shown
 	for i, groupEnd := start, start; i < len(m.blocks); i++ {
 		b := m.blocks[i]
 		if b.kind == "notice" && strings.HasPrefix(ansi.Strip(b.title), "Nod") {
 			continue // the phone link's own cards stay in the terminal
+		}
+		// The same runs of steps the terminal folds, folded on the phone too.
+		if i >= groupEnd {
+			groupEnd = m.activityEnd(i)
+			if end, own := m.ownRun(i, groupEnd); own {
+				i = end - 1
+				continue
+			}
+			if groupEnd > i {
+				group = strings.TrimSuffix(ansi.Strip(m.activitySummary(i, groupEnd)), " · click or Ctrl+O to open")
+				for _, step := range m.blocks[i:groupEnd] {
+					if !m.ownStep(step) {
+						groupSize++
+					}
+				}
+			}
+		}
+		if m.ownStep(b) {
+			continue
 		}
 		block := remoteBlock{
 			Kind:      b.kind,
@@ -526,27 +633,44 @@ func (m *model) remoteBlocksPayload() remoteBlocks {
 			Clock:     messageClock(b) + doneClock(b),
 			Detail:    remoteCapBody(strings.TrimSpace(ansi.Strip(b.actor + "\n" + b.detail))),
 		}
+		if m.bubble(b) && b.toolName == "thinking" {
+			block.Tool = b.toolName
+			block.Clock = b.elapsed()
+		} else if m.bubble(b) && b.toolState != "Running" && !whole {
+			lines, _ := briefRows(b, remoteBriefWidth)
+			block.Fold = remoteCapBody(ansi.Strip(strings.Join(lines, "\n")))
+		}
+		if whole {
+			block.Tool = b.toolName
+			block.Clock = messageClock(b) + doneClock(b)
+			block.ID = fmt.Sprintf("%s-%d-%s", b.kind, b.at.UnixNano(), b.toolID)
+			for n := 2; ids[block.ID]; n++ {
+				block.ID = fmt.Sprintf("%s-%d-%s-%d", b.kind, b.at.UnixNano(), b.toolID, n)
+			}
+			ids[block.ID] = true
+			if b.kind != "tool" || b.toolName == "thinking" {
+				block.Body = ansi.Strip(b.body)
+			}
+		}
 		if b.folds {
 			block.Fold = remoteFold(ansi.Strip(b.body))
 		}
-		// The same runs of steps the terminal folds, folded on the phone too.
-		if i >= groupEnd {
-			if groupEnd = m.activityEnd(i); groupEnd > i {
-				block.Group = strings.TrimSuffix(ansi.Strip(m.activitySummary(i, groupEnd)), " · click or Ctrl+O to open")
-				block.GroupSize = groupEnd - i
-			}
-		}
+		block.Group, block.GroupSize, group, groupSize = group, groupSize, "", 0
 		blocks = append(blocks, block)
 	}
 	// What waits its turn is shown where the owner sent it.
 	for _, text := range m.queued {
 		blocks = append(blocks, remoteBlock{Kind: "user", Title: waitingTitle, Body: remoteCapBody(ansi.Strip(text))})
 	}
-	for len(blocks) > 1 && remoteSize(blocks) > remoteMaxLine {
+	for !whole && len(blocks) > 1 && remoteSize(blocks) > remoteMaxLine {
 		blocks = blocks[len(blocks)/4+1:]
 	}
 	return remoteBlocks{Type: "blocks", Blocks: blocks}
 }
+
+// remoteBriefWidth is how much of one long line the phone gets of the few a
+// step keeps on screen; it wraps them itself.
+const remoteBriefWidth = 200
 
 // remoteMaxLine keeps a chat under what the link takes in one line (8 MB).
 const remoteMaxLine = 6 << 20
@@ -572,8 +696,8 @@ func remoteSize(blocks []remoteBlock) int {
 	return size
 }
 
-// remoteFold is the start of a message the terminal folds: the question of
-// one sent to an advisor, the first words of an answer. A short one is whole.
+// remoteFold is the start of a message the terminal folds, an advisor's
+// answer. A short one is whole.
 func remoteFold(body string) string {
 	const most = 300
 	body = strings.TrimSpace(body)
@@ -581,9 +705,6 @@ func remoteFold(body string) string {
 		return ""
 	}
 	first := body
-	if asked, found := askedIn(body); found {
-		first = asked
-	}
 	if len(first) > most {
 		first = strings.ToValidUTF8(first[:most], "") + "…"
 	}
@@ -604,16 +725,17 @@ func remoteBody(kind, s string) string {
 	return mark + s[cut:]
 }
 
-// remoteCapBody keeps a block's body to 8 KB on a rune boundary.
+// remoteCapBody keeps a block's body to 8 KB, and says when it is cut.
 func remoteCapBody(s string) string {
 	if len(s) <= remoteMaxBody {
 		return s
 	}
-	cut := remoteMaxBody
+	const mark = "\n… (cut; the rest is in the terminal)"
+	cut := remoteMaxBody - len(mark)
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut]
+	return s[:cut] + mark
 }
 
 // remoteStatus is the status line: busy, status words and the plan's current
@@ -625,6 +747,26 @@ func (m *model) remoteStatus() remoteStatus {
 		Status: ansi.Strip(m.status),
 		Task:   m.remoteTask(),
 		Back:   m.phoneBack,
+	}
+	if m.inEditor() {
+		st.Starting = m.mcpPending > 0
+		st.Took, st.Card, st.Used, st.Size = m.remote.took, m.remote.askID, m.lastPromptTokens, m.contextLimits[m.modelName]
+		if m.spend != nil {
+			m.spend.mu.Lock()
+			st.Spent = m.spend.chatSpent
+			m.spend.mu.Unlock()
+		}
+		if m.blueprintLocked {
+			for _, row := range m.board.Rows {
+				state := "pending"
+				if row.Passed {
+					state = "completed"
+				} else if row.ID == m.board.NextID {
+					state = "in_progress"
+				}
+				st.Steps = append(st.Steps, remoteStep{Content: row.Name, Priority: "medium", Status: state})
+			}
+		}
 	}
 	return st
 }
@@ -639,7 +781,7 @@ func (m *model) remoteTask() remoteTask {
 	if b.NextID != "" {
 		for i, row := range b.Rows {
 			if row.ID == b.NextID {
-				return remoteTask{N: i + 1, Title: row.Name, Total: b.Total, Served: m.builderServed()}
+				return remoteTask{N: i + 1, Title: row.Name, Total: b.Total, Served: m.builderNow()}
 			}
 		}
 		return remoteTask{N: 1, Title: b.NextName, Total: b.Total}
@@ -663,6 +805,10 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 	}
 	refuse := func() tea.Cmd {
 		r.sendJSON(map[string]any{"type": "already_answered", "id": msg.id})
+		if m.pending != nil && r.askFor == m.pending && r.askID == msg.id {
+			// The card still waits: the phone gets it again, as a new one.
+			r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
+		}
 		return nil
 	}
 	if m.pending == nil && r.askKey != nil && r.askID == msg.id {
@@ -711,7 +857,7 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 		m.pending = nil
 		m.questionInput.Reset()
 		m.status = "Continuing"
-		m.addBlock("notice", "Answered from your phone", answer)
+		m.addBlock("notice", m.answeredHere(), answer)
 		select {
 		case a.reply <- answer:
 		default:
@@ -732,7 +878,7 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 			}
 		}
 		r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
-		m.addBlock("notice", "Answered from your phone", label)
+		m.addBlock("notice", m.answeredHere(), label)
 		m.keepCardWords()
 		said := m.sayWords(msg.text)
 		m.pending = nil
@@ -764,7 +910,7 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 			label = labels[value]
 		}
 		r.askFor, r.askID, r.askOptions, r.askKey, r.askSig = nil, "", nil, nil, ""
-		m.addBlock("notice", "Answered from your phone", label)
+		m.addBlock("notice", m.answeredHere(), label)
 		m.keepCardWords()
 		said := m.sayWords(msg.text)
 		var cmd tea.Cmd
@@ -859,7 +1005,11 @@ func (m *model) remoteMessage(text string, image []byte, name string) tea.Cmd {
 	m.unsent, m.phoneBack.Text = "", ""
 	// The same path as Enter at the terminal: a command, a side question,
 	// a shell line or a message.
+	waiting := len(m.waiting)
 	_, cmd := m.submitLine(text)
+	if len(m.waiting) > waiting {
+		m.phoneWaiting = append(m.phoneWaiting, m.waiting[waiting:]...)
+	}
 	if back := m.input.Value(); back != "" {
 		m.phoneBack = remoteBack{N: time.Now().UnixMilli(), Text: back}
 	}
@@ -869,13 +1019,41 @@ func (m *model) remoteMessage(text string, image []byte, name string) tea.Cmd {
 	return cmd
 }
 
+// backToPhone returns unread messages to the phone that wrote them, and gives
+// the rest, or all of them when no phone is linked.
+func (m *model) backToPhone(drafts []string) []string {
+	if m.remote == nil || !m.remote.connected() {
+		return drafts
+	}
+	var here, there []string
+	for _, text := range drafts {
+		if i := slices.Index(m.phoneWaiting, text); i >= 0 {
+			m.phoneWaiting = slices.Delete(m.phoneWaiting, i, i+1)
+			there = append(there, text)
+		} else {
+			here = append(here, text)
+		}
+	}
+	if len(there) > 0 {
+		m.phoneBack = remoteBack{N: time.Now().UnixMilli(), Text: strings.Join(there, "\n")}
+	}
+	return here
+}
+
 // handleRemote runs /remote-control and its off and unlink subcommands.
 func (m *model) handleRemote(text string) tea.Cmd {
+	if m.inEditor() {
+		m.addBlock("notice", "Nod", "This chat is in your editor. Open it in a terminal to use the phone: mrcode -r.")
+		return nil
+	}
 	arg := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(text, "/remote-control")))
 	switch arg {
 	case "off":
 		if m.remote != nil {
-			m.remote.wanted = false
+			m.remote.wanted, m.remote.cancelled = false, m.remote.starting
+			if m.remote.connected() {
+				m.remote.sendJSON(map[string]any{"type": "off"})
+			}
 			m.remote.close()
 		}
 		m.addBlock("notice", "Nod", "Nod is off. This session stays in the terminal only.")
@@ -884,8 +1062,12 @@ func (m *model) handleRemote(text string) tea.Cmd {
 		return m.remoteUnlink()
 	case "":
 		return m.remoteStart()
+	case "pair":
+		start := m.remoteStart()
+		m.remote.showCode = true
+		return start
 	default:
-		m.addBlock("notice", "Nod", "Use /remote-control, /remote-control off, or /remote-control unlink.")
+		m.addBlock("notice", "Nod", "Use /remote-control, /remote-control pair, /remote-control off, or /remote-control unlink.")
 		return nil
 	}
 }
@@ -900,7 +1082,7 @@ func (m *model) remoteStart() tea.Cmd {
 		m.remote = &remote{m: m, linkCh: make(chan remoteLink, 1)}
 	}
 	r := m.remote
-	r.unlinking = false
+	r.unlinking, r.cancelled = false, false
 	return m.remoteOpen(sock, dir)
 }
 
@@ -939,6 +1121,13 @@ func (m *model) remoteStarted(msg remoteStartedMsg) tea.Cmd {
 		return nil
 	}
 	r.starting = false
+	if r.cancelled {
+		r.cancelled = false
+		if msg.conn != nil {
+			_ = msg.conn.Close()
+		}
+		return nil
+	}
 	if msg.conn == nil {
 		m.remoteFailed(msg.reason)
 		return nil
@@ -1052,7 +1241,11 @@ func (m *model) remoteShowLink(msg remoteLinkMsg) {
 	if width <= 0 {
 		width = 80
 	}
-	if msg.link.Paired && msg.link.URL != "" && msg.link.Mode != "missing" && msg.link.Mode != "funnel_failed" {
+	pair := m.remote != nil && m.remote.showCode
+	if pair {
+		m.remote.showCode = false
+	}
+	if !pair && msg.link.Paired && msg.link.URL != "" && msg.link.Mode != "missing" && msg.link.Mode != "funnel_failed" {
 		// Already paired: one passing line in the footer, nothing in the chat.
 		m.status = "On your phone · /remote-control off"
 		return
@@ -1148,7 +1341,7 @@ func remoteCard(link remoteLink, local string, width int) (string, string) {
 			"1. Install Tailscale (free): https://tailscale.com/download",
 			"2. Sign in on this computer, then type /remote-control again.",
 			"",
-			"On this computer only (not from a phone): " + local,
+			"On this computer only (not from a phone): " + local + " · code: " + link.Code,
 		}
 		if link.Paired {
 			lines = append(lines, "Your phone was linked before — after Tailscale is on, type /remote-control again and open the same address.")
@@ -1182,7 +1375,7 @@ func remoteCard(link remoteLink, local string, width int) (string, string) {
 	lines = append(lines,
 		"",
 		"Or open: "+accentBold.Render(url),
-		"Code: "+accentBold.Render(link.Code)+" · works once, 10 minutes",
+		"Code: "+accentBold.Render(link.Code)+" · works once, "+strconv.Itoa(cmp.Or(link.ExpiresIn, 600)/60)+" minutes",
 		"Add the page to your Home Screen, then type the code there.",
 	)
 	return "Nod · phone remote is on", strings.Join(lines, "\n")
@@ -1211,27 +1404,25 @@ func (m *model) remoteUnlink() tea.Cmd {
 		dir := nodStateDir()
 		return m.remoteOpen(filepath.Join(dir, "nod.sock"), dir)
 	}
-	r.expectUnlinked = true
 	r.wanted = false
 	r.sendJSON(map[string]any{"type": "unlink"})
-	m.addBlock("notice", "Nod", "The phone is unlinked. Type /remote-control to pair again.")
-	return nil
+	return nil // said when the link answers that it is done
 }
 
 // remoteUnlinked handles the daemon's unlinked line: the bridge drops its
 // connection and the session stays in the terminal.
-func (m *model) remoteUnlinked() {
+func (m *model) remoteUnlinked(msg remoteUnlinkedMsg) {
 	r := m.remote
 	if r == nil {
 		return
 	}
-	expected := r.expectUnlinked
-	r.expectUnlinked = false
+	if msg.failed != "" {
+		m.addBlock("notice", "Nod", "The phone is still linked: "+msg.failed)
+		return
+	}
 	r.wanted = false
 	r.close()
-	if !expected {
-		m.addBlock("notice", "Nod", "The phone is unlinked. Type /remote-control to pair again.")
-	}
+	m.addBlock("notice", "Nod", "The phone is unlinked. Type /remote-control to pair again.")
 }
 
 // remoteLost handles a socket the daemon closed while it was in use. While
@@ -1329,7 +1520,7 @@ func remoteDial(dir string) (net.Conn, string, error) {
 func ensureNod(sock, dir string) (string, bool) {
 	bin := nodBinary()
 	if bin == "" {
-		return "nod is not installed", false
+		return "the program NOD_BIN names is not there", false
 	}
 	// A test binary never launches a background daemon.
 	if strings.HasSuffix(os.Args[0], ".test") || strings.HasSuffix(os.Args[0], ".test.exe") {
@@ -1337,17 +1528,35 @@ func ensureNod(sock, dir string) (string, bool) {
 	}
 	cmd := exec.Command(bin, "nod-daemon", "--ensure", "--dir", dir)
 	cmd.Env = append(os.Environ(), "NOD_DIR="+dir)
-	if err := cmd.Start(); err != nil {
-		return "nod could not start", false
+	said, err := os.CreateTemp("", "mrcode-nod-*")
+	if err != nil {
+		return "nod could not start: " + err.Error(), false
 	}
-	go func() { _ = cmd.Wait() }()
+	defer os.Remove(said.Name())
+	defer said.Close()
+	cmd.Stderr = said
+	if err := cmd.Start(); err != nil {
+		return "nod could not start: " + err.Error(), false
+	}
+	ended := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(ended) }()
 	deadline := time.Now().Add(remoteDialWait)
 	for time.Now().Before(deadline) {
 		if c, _, err := remoteDial(dir); err == nil {
 			_ = c.Close()
 			return "", true
 		}
-		time.Sleep(remoteDialStep)
+		select {
+		case <-ended:
+			// It ended: with a link of another window there, or a reason.
+			if c, _, err := remoteDial(dir); err == nil {
+				_ = c.Close()
+				return "", true
+			}
+			why, _ := os.ReadFile(said.Name())
+			return strings.TrimSuffix("nod did not start: "+strings.Join(strings.Fields(string(why)), " "), ": "), false
+		case <-time.After(remoteDialStep):
+		}
 	}
 	return "nod did not start", false
 }

@@ -25,13 +25,19 @@ func TestStartupUsesEnvKey(t *testing.T) {
 
 // A saved credential still wins when the environment has nothing.
 func TestStartupPrefersSavedWhenNoEnv(t *testing.T) {
-	t.Setenv("MR_CODE_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
-	t.Setenv("OPENROUTER_API_KEY", "")
+	ownSettings(t)
+	for _, name := range []string{"MR_CODE_BASE_URL", "OPENAI_BASE_URL", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "MR_CODE_API_KEY"} {
+		t.Setenv(name, "")
+	}
+	store := stubKeys(t)
 	m := testModel()
 	m.stateDir = t.TempDir()
 	if got := m.startupProvider(); got.Key != "" {
 		t.Fatalf("invented a key from nothing: %q", got.Key)
+	}
+	store[sharedProviderDir("default")] = []byte(`{"BaseURL":"https://kept.example.com/v1","Key":"kept-test-value"}`)
+	if got := m.startupProvider(); got.Key != "kept-test-value" || got.BaseURL != "https://kept.example.com/v1" {
+		t.Fatalf("the saved one was not used: %+v", got.BaseURL)
 	}
 }
 
@@ -61,6 +67,7 @@ func TestKeysGoOnlyToTheirOwnProvider(t *testing.T) {
 // A key typed on /connect is kept for every project without a separate step.
 func TestTypedKeyIsKeptForEveryProject(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "")
+	stubKeys(t)
 	m := testModel()
 	m.stateDir = t.TempDir()
 	m.agent = &agent.Agent{}
@@ -68,8 +75,13 @@ func TestTypedKeyIsKeptForEveryProject(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("the typed key was not kept")
 	}
-	if saved, ok := cmd().(keySavedMsg); !ok || saved.err == nil {
+	if saved, ok := cmd().(keySavedMsg); !ok || saved.err != nil {
 		t.Fatalf("keeping the key did not report back: %#v", saved)
+	}
+	other := testModel()
+	other.stateDir = t.TempDir()
+	if got := other.rememberedProvider("https://llm.example.com/v1"); got.Key != "typed" {
+		t.Fatal("another project does not have the key")
 	}
 }
 

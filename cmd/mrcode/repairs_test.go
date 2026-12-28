@@ -83,6 +83,7 @@ func TestABrokenRulesFileIsNotWrittenOver(t *testing.T) {
 }
 
 func TestRulesHoldForSlashesNamesAndTheirPlace(t *testing.T) {
+	ownSettings(t)
 	deny := func(pattern, command string) bool {
 		verdict, _ := commandRule([]approvalRule{{Tool: "run command", Pattern: pattern, Action: "deny"}}, command)
 		return verdict == "deny"
@@ -221,8 +222,8 @@ func TestPluginsUpdateAndSurviveAFailedFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit(list("new"))
-	if _, err := updateMarketplace(t.Context(), config, "shop"); err != nil {
-		t.Fatalf("update: %v", err)
+	if said, err := updateMarketplace(t.Context(), config, "shop"); err != nil || !strings.Contains(said, "1 plugin fetched again") {
+		t.Fatalf("update: %s %v", said, err)
 	}
 	if now, _ := readMarket(market.Path, "shop"); len(now.Plugins) != 1 || now.Plugins[0].Description != "new" {
 		t.Fatalf("the list is still %+v", now.Plugins)
@@ -234,6 +235,14 @@ func TestPluginsUpdateAndSurviveAFailedFetch(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(made.Path, "SKILL.md")); err != nil {
 		t.Fatalf("the working plugin is gone: %v", err)
+	}
+	gone.Source = json.RawMessage(`{"source":"git-subdir","url":"` + plugin + `","path":"no/such"}`)
+	if _, err := installPlugin(t.Context(), config, market, gone); err == nil || !strings.Contains(err.Error(), "no/such is missing") {
+		t.Fatalf("a folder that is not there was installed: %v", err)
+	}
+	commit(map[string]string{".claude-plugin/marketplace.json": `{"name":"shop","plugins":[]}`})
+	if said, err := updateMarketplace(t.Context(), config, "shop"); err != nil || !strings.Contains(said, "helper: no longer in the listing") {
+		t.Fatalf("a plugin no longer listed: %s %v", said, err)
 	}
 	if !localSource(`.\market`) || localSource("owner/repo") {
 		t.Fatal("a folder is read as an address")
@@ -333,12 +342,12 @@ func TestChoosingAFileDoesNotSend(t *testing.T) {
 
 func TestSearchOfAChatKeepsWholeLetters(t *testing.T) {
 	long := provider.Message{Role: "user", Content: strings.Repeat("مرحبا بك ", 200) + "needle " + strings.Repeat("شكرا ", 300)}
-	text, found := excerpt(long, []string{"needle"})
+	text, found := excerpt(long, []string{"needle"}, false)
 	if !found || !strings.Contains(text, "needle") || !utf8.ValidString(text) {
 		t.Fatalf("found=%t %q", found, text)
 	}
 	long.Note = true
-	if _, found := excerpt(long, []string{"needle"}); found {
+	if _, found := excerpt(long, []string{"needle"}, false); found {
 		t.Fatal("a note is not part of what was said")
 	}
 }

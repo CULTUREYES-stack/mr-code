@@ -187,7 +187,7 @@ func TestAPhoneIsNeverMovedToAnotherWindow(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	// A phone that chose nothing sees the only window.
+	// A phone that chose nothing is given none while there are two.
 	if got := d.SnapshotFor(""); got.SessionID != "" {
 		t.Fatalf("with two windows a phone that chose none was given %q", got.SessionID)
 	}

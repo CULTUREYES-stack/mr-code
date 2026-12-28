@@ -58,6 +58,7 @@ func (m *model) importHandoff(path string) (string, error) {
 	if path == "" {
 		return "", errors.New("use /import <path to a handoff file>")
 	}
+	path = m.typedPath(path)
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", err
@@ -100,6 +101,9 @@ func (m *model) importHandoff(path string) (string, error) {
 	match := "The workspace differs or could not be verified. Imported checks are historical. No code changes were applied."
 	if record.Workspace != "" && record.Workspace == m.project.Workspace(context.Background()) {
 		match = "Tracked and unignored files match the export. No code changes were applied."
+	}
+	if record.Blueprint != "" && !open {
+		match += " Its approved plan is now this project's open plan; /unlock files it."
 	}
 	history := append(record.Messages, provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "Session imported from a Mr. Code handoff. " + match})
 	previous, previousPlan := m.sessionPath, m.sessionPlan

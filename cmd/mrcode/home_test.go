@@ -155,7 +155,9 @@ func TestOtherAgentsSkillsComeInWhenPicked(t *testing.T) {
 	if err := m.bringSkill(others[0]); err != nil {
 		t.Fatal(err)
 	}
-	if !has("their-skill") || len(m.otherAgentsSkills()) != 0 {
+	paths, done, _ := m.findSkills()
+	defer done()
+	if paths["their-skill"].source != "device" || len(m.otherAgentsSkills()) != 0 {
 		t.Fatal("the skill was not brought in")
 	}
 	if _, err := os.Stat(filepath.Join(home, ".mrcode", "skills", "their-skill", "SKILL.md")); err != nil {
@@ -253,4 +255,54 @@ func TestALinkedSkillIsBroughtIn(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".mrcode", "skills", "linked-skill", "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A server kept to one project is not started in another that once started it by itself.
+func TestAServerKeptHereStartsOnlyHere(t *testing.T) {
+	ownSettings(t)
+	stubKeys(t)
+	t.Setenv("MRCODE_TEST_KEY", "k-123456")
+	site := keyServer(t, "X-Api-Key", "k-123456")
+	if err := saveSharedMCP("keyed", mcpProfile{URL: site.URL, Headers: map[string]string{"X-Api-Key": "${MRCODE_TEST_KEY}"}}); err != nil {
+		t.Fatal(err)
+	}
+	other, here := installModel(t), installModel(t)
+	other.stateDir = t.TempDir()
+	runAll(other, other.reconnectMCP())
+	here.runCommand("/mcp here keyed")
+	other.mcpClients, here.mcpClients = map[string]mcpConnection{}, map[string]mcpConnection{}
+	runAll(other, other.reconnectMCP())
+	runAll(here, here.reconnectMCP())
+	if len(other.mcpClients) != 0 || len(here.mcpClients) != 1 {
+		t.Fatalf("there %d, here %d", len(other.mcpClients), len(here.mcpClients))
+	}
+}
+
+// A server another project kept to itself starts again in one that had it
+// before, once the owner connects it there.
+func TestAServerKeptElsewhereGoesOnWhereItIsConnected(t *testing.T) {
+	ownSettings(t)
+	stubKeys(t)
+	site := keyServer(t, "X-Api-Key", "")
+	if err := saveSharedMCP("keyed", mcpProfile{URL: site.URL}); err != nil {
+		t.Fatal(err)
+	}
+	m, other := installModel(t), installModel(t)
+	again := func(want int, why string) {
+		t.Helper()
+		m.mcpClients = map[string]mcpConnection{}
+		runAll(m, m.reconnectMCP())
+		if len(m.mcpClients) != want {
+			t.Fatalf("%s: %d started\n%s", why, len(m.mcpClients), blockText(*m))
+		}
+	}
+	runAll(m, m.mcpCommand("/mcp connect keyed"))
+	again(1, "connected here")
+	other.runCommand("/mcp here keyed")
+	again(0, "kept to the other project")
+	runAll(m, m.mcpCommand("/mcp connect keyed"))
+	again(1, "connected here again")
+	delete(m.mcpClients, "keyed")
+	runAll(m, m.mcpCommand("/mcp connect keyed "+site.URL+"/"))
+	again(1, "connected here at a new address")
 }

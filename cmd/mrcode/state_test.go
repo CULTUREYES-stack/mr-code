@@ -16,10 +16,19 @@ func TestStateTellsTheTruth(t *testing.T) {
 	for _, args := range [][]string{{"init"}, {"-c", "user.name=T", "-c", "user.email=t@t", "add", "-A"}, {"-c", "user.name=T", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "first"}} {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = m.root
-		_ = cmd.Run()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	git := func(args ...string) string {
+		out, err := exec.Command("git", append([]string{"-C", m.root}, args...)...).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
 	}
 	report := ansi.Strip(infoRows(m.stateRows()))
-	if !strings.Contains(report, "Branch") || !strings.Contains(report, "Commit") {
+	if !strings.Contains(report, git("symbolic-ref", "--short", "HEAD")) || !strings.Contains(report, git("rev-parse", "--short", "HEAD")) {
 		t.Fatalf("the state does not name the commit:\n%s", report)
 	}
 	// A repo with no upstream says so; it does not claim to be pushed.

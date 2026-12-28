@@ -142,11 +142,11 @@ func TestTheModelKnowsItsOwnProgram(t *testing.T) {
 	}
 	guide += strings.ToLower(string(work))
 	for _, c := range slashCommands {
-		if !strings.Contains(guide, "/"+c.Name) {
+		if !strings.Contains(guide, "| `/"+c.Name+"` |") {
 			t.Errorf("the guide lacks /%s", c.Name)
 		}
 	}
-	for _, want := range []string{"different", "locked", "proof"} {
+	for _, want := range []string{"**understand first.**", "**one locked blueprint.**", "**proof, not promises.**", "**the owner decides.**"} {
 		if !strings.Contains(guide, want) {
 			t.Errorf("the guide lacks %q", want)
 		}

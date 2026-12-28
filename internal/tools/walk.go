@@ -245,6 +245,20 @@ var skippedDirs = []string{".git", ".hg", ".svn", ".mrcode",
 	"dist", "build", "target", "out", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", ".expo", ".gradle", "Pods", "DerivedData",
 	".cache", ".idea", ".vscode-test", "coverage", ".terraform", ".Trash"}
 
+// notListed says which folders of the project were passed over by their name.
+func (p *Project) notListed() string {
+	var there []string
+	for _, name := range skippedDirs {
+		if !strings.HasPrefix(name, ".") && isDir(filepath.Join(p.Root, name)) {
+			there = append(there, name)
+		}
+	}
+	if len(there) == 0 {
+		return ""
+	}
+	return "\n[Folders that builds and installs fill are not listed, but for what git tracks in them: " + strings.Join(there, ", ") + "]"
+}
+
 // harnessPath reports Mr. Code's own folder inside a project.
 func harnessPath(name string) bool {
 	return name == ".mrcode" || strings.HasPrefix(name, ".mrcode/")
@@ -392,12 +406,16 @@ const (
 	searchLineBytes = 300
 )
 
+// maxAround is the most lines a search shows on each side of a match.
+const maxAround = 40
+
 func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var a struct {
 		Query   string `json:"query"`
 		Path    string `json:"path"`
 		Pattern any    `json:"pattern"`
 		Files   string `json:"files"`
+		Around  int    `json:"around"`
 	}
 	if err := json.Unmarshal(b, &a); err != nil {
 		return agent.ToolResult{}, err
@@ -457,7 +475,9 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 	}
 	looked, closed, unread := 0, 0, 0
 	var out []string
-	size, found, filesWith := 0, 0, 0
+	size, found, filesWith, shown := 0, 0, 0, 0
+	room := agent.ResultRoom(ctx, Limits.SearchKB)
+	full := func() bool { return size >= room || Limits.SearchMatches > 0 && shown >= Limits.SearchMatches }
 	more := false
 	for _, name := range files {
 		if err := ctx.Err(); err != nil {
@@ -465,7 +485,7 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		}
 		// Counting every match of a common word would read the whole
 		// project; past this many the count says "more than".
-		if found >= Limits.SearchMatches*5 {
+		if full() && found >= 5*shown {
 			more = true
 			break
 		}
@@ -488,21 +508,37 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		}
 		looked++
 		hit := false
-		for i, line := range strings.Split(string(data), "\n") {
+		lines := strings.Split(string(data), "\n")
+		near, next := min(max(0, a.Around), maxAround), 0
+		add := func(i int, mark string) {
+			line := lines[i]
+			if len(line) > searchLineBytes {
+				line = ansi.Truncate(line, searchLineBytes, " …")
+			}
+			entry := fmt.Sprintf("%s%s%d%s%s", name, mark, i+1, mark, strings.TrimRight(line, "\r"))
+			out = append(out, entry)
+			size += len(entry) + 1
+			next = i + 1
+		}
+		until := 0 // The lines after a match, as far as this one.
+		for i, line := range lines {
 			if !matches(line) {
+				if i < until {
+					add(i, "-")
+				}
 				continue
 			}
 			found++
 			hit = true
-			if len(out) >= Limits.SearchMatches || size >= Limits.SearchKB<<10 {
+			if full() {
 				continue
 			}
-			if len(line) > searchLineBytes {
-				line = ansi.Truncate(line, searchLineBytes, " …")
+			for before := max(next, i-near); before < i; before++ {
+				add(before, "-")
 			}
-			entry := fmt.Sprintf("%s:%d:%s", name, i+1, strings.TrimRight(line, "\r"))
-			out = append(out, entry)
-			size += len(entry) + 1
+			add(i, ":")
+			shown++
+			until = i + 1 + near
 		}
 		if hit {
 			filesWith++
@@ -513,7 +549,7 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		// nothing, which reads as if the words were not there.
 		// One that matches an empty line would answer with every line.
 		if re, err := readExpression(other); err == nil && !re.MatchString("") {
-			again, _ := json.Marshal(map[string]any{"query": other, "path": under, "pattern": true, "files": a.Files})
+			again, _ := json.Marshal(map[string]any{"query": other, "path": under, "pattern": true, "files": a.Files, "around": a.Around})
 			if result, err := p.search(ctx, again); err == nil && !strings.HasPrefix(result.Content, "No matches for ") {
 				result.Content = "[The exact words are nowhere. These lines match them read as the expression " + other + "]\n" + result.Content
 				return result, nil
@@ -531,13 +567,13 @@ func (p *Project) search(ctx context.Context, b json.RawMessage) (agent.ToolResu
 		if !expression && len(files) > largeProject {
 			said += p.closest(ctx, root, slices.DeleteFunc(files, func(name string) bool { return !wanted(name) }), a.Query)
 		}
-		return agent.ToolResult{Content: said + note}, nil
+		return agent.ToolResult{Content: said + p.notListed() + note}, nil
 	}
 	content := strings.Join(out, "\n")
 	if more {
-		content += fmt.Sprintf("\n[More than %d matches; %d shown. Narrow the query, or give a folder in path.]", found, len(out))
-	} else if found > len(out) {
-		content += fmt.Sprintf("\n[%d matches in %d files; %d shown. Narrow the query, or give a folder in path.]", found, filesWith, len(out))
+		content += fmt.Sprintf("\n[More than %d matches; %d shown. Narrow the query, or give a folder in path.]", found, shown)
+	} else if found > shown {
+		content += fmt.Sprintf("\n[%d matches in %d files; %d shown. Narrow the query, or give a folder in path.]", found, filesWith, shown)
 	}
 	return agent.ToolResult{Content: content + note}, nil
 }
@@ -600,50 +636,4 @@ func (p *Project) searchNothing(ctx context.Context, place string) (agent.ToolRe
 		result.Content = "[No words were given to look for. This is " + place + ".]\n" + result.Content
 	}
 	return result, err
-}
-
-// mapFiles is the project map: it reads
-// the project's own source files and reports declarations.
-func (p *Project) mapFiles(ctx context.Context, pattern string) (agent.ToolResult, error) {
-	re, err := readExpression(pattern)
-	if err != nil {
-		re = regexp.MustCompile("(?i)" + regexp.QuoteMeta(pattern))
-	}
-	files, err := p.projectFiles(ctx, "")
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	root, err := os.OpenRoot(p.Root)
-	if err != nil {
-		return agent.ToolResult{}, err
-	}
-	defer root.Close()
-	var out []string
-	for _, name := range files {
-		if err := ctx.Err(); err != nil {
-			return agent.ToolResult{}, err
-		}
-		switch filepath.Ext(name) {
-		case ".go", ".py", ".ts", ".tsx", ".js", ".jsx", ".rs", ".java":
-		default:
-			continue
-		}
-		if isSecret(name) || p.linksToPrivate(name) {
-			continue
-		}
-		data, err := root.ReadFile(name)
-		if err != nil {
-			continue
-		}
-		for n, line := range strings.Split(string(data), "\n") {
-			if re.MatchString(line) {
-				out = append(out, fmt.Sprintf("%s:%d:%s", name, n+1, strings.TrimSpace(line)))
-				if len(out) >= Limits.SearchMatches {
-					out = append(out, "[Size budget reached. Narrow the filter for more results.]")
-					return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
-				}
-			}
-		}
-	}
-	return agent.ToolResult{Content: strings.Join(out, "\n")}, nil
 }

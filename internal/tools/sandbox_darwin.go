@@ -64,8 +64,9 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 		}
 		// Keys and logins are never read, from files or from the keychain.
 		// The sandbox sees real paths, so links in the home path are resolved.
-		for _, place := range secretPlaces {
-			profile += `(deny file-read* (subpath ` + sbplString(filepath.Join(resolvedPath(home), place)) + `))` + "\n"
+		// Nor changed, where the owner opened a folder above them.
+		for _, place := range secretPaths(home) {
+			profile += `(deny file-read* file-write* (subpath ` + sbplString(place) + `))` + "\n"
 		}
 		// One project never reads another's chats: only its own stay open.
 		hidden, own := otherProjects(projectRoot)
@@ -125,6 +126,16 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 	for _, path := range envFiles(resolvedPath(projectRoot)) {
 		profile += `(deny file-write* (literal ` + sbplString(path) + `))` + "\n"
 	}
+	if pointer := gitPointer(projectRoot); pointer != "" {
+		profile += `(deny file-write* (literal ` + sbplString(pointer) + `) (literal ` + sbplString(resolvedPath(pointer)) + `))` + "\n"
+	}
+	hooks, settings := gitPlaces(writable)
+	if !keepSettings {
+		settings = nil
+	}
+	for _, place := range append(hooks, settings...) {
+		profile += `(deny file-write* (subpath ` + sbplString(resolvedPath(place)) + `))` + "\n"
+	}
 	// An existing repository cannot be moved aside, changed and put back.
 	if files := gitSettingsFiles(projectRoot); len(files) > 0 {
 		for _, path := range []string{filepath.Join(projectRoot, ".git"), filepath.Join(resolvedPath(projectRoot), ".git")} {
@@ -160,6 +171,10 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 		profile += "(allow network*)\n"
 		// The way into the owner's browser stays shut: only Mr. Code goes there.
 		profile += `(deny network-outbound (remote unix-socket (subpath ` + sbplString(resolvedPath(hostsFolder())) + `)))` + "\n"
+		if home, err := os.UserHomeDir(); err == nil {
+			// So does the way into the phone link.
+			profile += `(deny network-outbound (remote unix-socket (subpath ` + sbplString(filepath.Join(resolvedPath(home), ".agent-phone")) + `)))` + "\n"
+		}
 	} else {
 		profile += "(deny network*)\n"
 	}

@@ -55,6 +55,9 @@ func (m *model) setTrust(trusted bool) error {
 	// changes later (a command or an edit can write it) runs only after the
 	// project is trusted again.
 	sums, _ := json.Marshal(hookSums(m.root))
+	hookWarnMu.Lock()
+	m.hookWarned = nil
+	hookWarnMu.Unlock()
 	if !trusted {
 		sums = []byte("{}")
 	}
@@ -205,8 +208,21 @@ func (m *model) addRule(tool, pattern, action string, global ...bool) error {
 	return m.allowRule(approvalRule{Tool: tool, Pattern: pattern, Action: action, Global: len(global) > 0 && global[0]})
 }
 
+// holdRules keeps the saved rules to this window while it changes them.
+func (m *model) holdRules() (func(), error) {
+	if path := globalRulesPath(); path != "" {
+		return holdFile(path)
+	}
+	return holdFile(filepath.Join(m.settingsDir(), "rules.json"))
+}
+
 // allowRule saves a rule in place of the one for the same step.
 func (m *model) allowRule(rule approvalRule) error {
+	release, err := m.holdRules()
+	if err != nil {
+		return err
+	}
+	defer release()
 	rules := m.loadRules()
 	for i := range rules {
 		if rules[i].Tool == rule.Tool && rules[i].Pattern == rule.Pattern && rules[i].Global == rule.Global {
@@ -814,6 +830,10 @@ func ruleEverywhere(tool string) bool {
 	return true
 }
 
+// exactCommand names a command covered only as written; the card shows the
+// command itself above.
+const exactCommand = "this exact command"
+
 // ruleScope is what "allow for this session" or "always allow" covers, and
 // its name on the card. For a command it is each program the command runs,
 // with its subcommand ("git status", "go test", "tail"), as other agents
@@ -830,12 +850,9 @@ func ruleScope(action, detail string) ([]string, string) {
 		}
 		return []string{pattern}, pattern
 	}
-	// A command covered only as written is named that way on the card; the
-	// card shows the command itself above.
-	const exact = "this exact command"
 	parts, complex := scanCommand(pattern)
 	if complex || len(parts) == 0 {
-		return []string{pattern}, exact
+		return []string{pattern}, exactCommand
 	}
 	var programs []string
 	seen := map[string]bool{}
@@ -846,7 +863,7 @@ func ruleScope(action, detail string) ([]string, string) {
 		case commandWrappers[program]:
 			// sudo, env, xargs and the like run whatever follows: only the
 			// command as written is ever allowed.
-			return []string{pattern}, exact
+			return []string{pattern}, exactCommand
 		case interpreters[program]:
 			// The script or module is the program; inline code is not.
 			switch {
@@ -855,12 +872,12 @@ func ruleScope(action, detail string) ([]string, string) {
 			case len(words) > 1 && !strings.HasPrefix(words[1], "-"):
 				program += " " + words[1]
 			default:
-				return []string{pattern}, exact
+				return []string{pattern}, exactCommand
 			}
 		case hasSubcommands[program] && len(words) > 1 && strings.HasPrefix(words[1], "-"):
 			// git -C . status: the options hide which command it is, and the
 			// program alone would cover every one of them.
-			return []string{pattern}, exact
+			return []string{pattern}, exactCommand
 		case len(words) > 1 && !strings.ContainsAny(words[1][:1], "-./~$\"'") && !strings.ContainsAny(words[1], "./="):
 			program += " " + words[1]
 		}
@@ -879,11 +896,16 @@ func ruleScope(action, detail string) ([]string, string) {
 // removeRule takes a saved rule away: in both places, or only where global
 // says it is kept.
 func (m *model) removeRule(tool, pattern string, global ...bool) bool {
+	release, err := m.holdRules()
+	if err != nil {
+		return false
+	}
+	defer release()
 	rules := m.loadRules()
 	var filtered []approvalRule
 	found := false
 	for _, r := range rules {
-		if r.Tool == tool && r.Pattern == pattern && (len(global) == 0 || r.Global == global[0]) {
+		if normalizeTool(r.Tool) == normalizeTool(tool) && r.Pattern == pattern && (len(global) == 0 || r.Global == global[0]) {
 			found = true
 			continue
 		}
@@ -1082,8 +1104,11 @@ func shellFields(part string) []string {
 	return words
 }
 
+// lengthOfTime is a number or a length of time: 5, 0.5, 30s.
+var lengthOfTime = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?[smhd]?$`)
+
 func isNumberish(word string) bool {
-	return word != "" && strings.Trim(word, "0123456789.smhd") == ""
+	return lengthOfTime.MatchString(word)
 }
 
 func hasDenyRule(rules []approvalRule) bool {

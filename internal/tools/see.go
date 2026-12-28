@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,15 +79,22 @@ type devtools struct {
 
 func (t *tab) report(text string) {
 	text = strings.Join(strings.Fields(text), " ")
-	if text == "" || len(t.reported) >= 20 {
+	if text == "" || len(t.reported) > 20 {
 		return
+	}
+	if len(t.reported) == 20 {
+		t.reported = append(t.reported, "(more followed; these are the first 20)")
+		return
+	}
+	if len(text) > 400 {
+		text = strings.ToValidUTF8(text[:400], "") + "…"
 	}
 	for _, old := range t.reported {
 		if old == text {
 			return
 		}
 	}
-	t.reported = append(t.reported, text[:min(len(text), 400)])
+	t.reported = append(t.reported, text)
 }
 
 // call sends one command and waits for its answer, hearing what the page
@@ -358,7 +366,7 @@ func (t *tab) do(step lookStep) error {
 		}
 		key, known := lookKeys[step.Text]
 		if !known {
-			return fmt.Errorf("the key %q is not one of Enter, Tab, Escape, Backspace, Space and the arrows", step.Text)
+			return fmt.Errorf("the key %q is not one of Enter, Tab, Escape, Backspace, Space and the arrows, nor keys held together such as ctrl+a", step.Text)
 		}
 		name := step.Text
 		if name == "Space" {
@@ -486,7 +494,7 @@ func (p *Project) see(ctx context.Context, browser, address string, phone bool, 
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
-	t := &tab{ctx: ctx, wire: opened.wire}
+	t := &tab{ctx: ctx, wire: opened.wire, careful: true}
 	var made struct{ TargetID string }
 	if err := t.call("Target.createTarget", map[string]any{"url": "about:blank"}, &made); err != nil {
 		return agent.ToolResult{}, err
@@ -504,7 +512,23 @@ func (p *Project) see(ctx context.Context, browser, address string, phone bool, 
 	if failed, err := t.open(address); err != nil || failed != "" {
 		return agent.ToolResult{Content: "The app did not open: " + failed, IsError: true}, err
 	}
-	did, stuck, err := t.take(steps, nil)
+	// A link or a redirect may lead away; nothing is done or read there.
+	here := func([]lookStep) (string, error) {
+		var at string
+		if err := t.run("location.href", &at); err != nil {
+			return "", err
+		}
+		if site, err := url.Parse(at); err == nil && website(site) && !onThisComputer(site.Hostname()) {
+			return "The app led to " + site.Host + ", which is not on this computer, so nothing was done there. " + WebsiteBrowser, nil
+		}
+		return "", nil
+	}
+	did, stuck, err := t.take(steps, here)
+	if err == nil {
+		if away, _ := here(nil); away != "" {
+			return agent.ToolResult{Content: fmt.Sprintf("Steps done: %d of %d\n%s", did, len(steps), away), IsError: true}, nil
+		}
+	}
 	if err != nil {
 		return agent.ToolResult{}, err
 	}

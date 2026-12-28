@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -25,8 +26,8 @@ import (
 var fileRefRe = regexp.MustCompile(`(^|[\s("'\[])@([^\s#]+)(?:#(\d+)(?:-(\d+))?)?`)
 
 // imageRefRe matches "@image path" and "@shot.png", whatever punctuation
-// follows.
-var imageRefRe = regexp.MustCompile(`@(?:image\s+)?([^\s@]+\.(?i:png|jpe?g|gif|webp))\b`)
+// follows. A name with spaces goes in quotes.
+var imageRefRe = regexp.MustCompile(`@(?:image\s+)?(?:'([^'\n]+\.(?i:png|jpe?g|gif|webp))'|"([^"\n]+\.(?i:png|jpe?g|gif|webp))"|([^\s@]+\.(?i:png|jpe?g|gif|webp))\b)`)
 
 // contextTokensUnknown is the conversation room for a model whose limit the
 // provider does not report (the context_tokens setting). A smaller model says
@@ -67,7 +68,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	}
 	logEvent("turn", fmt.Sprintf("start model=%s action=%s", m.modelName, act), nil)
 	m.loadBackups()
-	m.steer, m.waiting = make(chan string, 16), nil
+	m.steer, m.waiting, m.phoneWaiting = make(chan string, 16), nil, nil
 	// What ended in the background meanwhile is read at the first step, also
 	// what this chat started and ended while another chat was open.
 	m.shellNotes = append(m.shellNotes, m.chatNotes[m.sessionPath]...)
@@ -82,13 +83,12 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		m.addBlock("notice", "MRCODE.md", drift)
 	}
 	delete(m.chatNotes, m.sessionPath)
-	for _, note := range m.shellNotes {
-		select {
-		case m.steer <- note:
-		default:
-		}
+	// What does not fit waits for the next turn.
+	fit := min(len(m.shellNotes), cap(m.steer))
+	for _, note := range m.shellNotes[:fit] {
+		m.steer <- note
 	}
-	m.shellNotes = nil
+	m.shellNotes = slices.Clone(m.shellNotes[fit:])
 	history, steer, review := m.messages, m.steer, m.reviewing
 	activeSkills := m.activeSkills
 	// A plain request is the normal path. The model reads the whole message and
@@ -115,6 +115,9 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		if m.project != nil {
 			// A key in an @file the owner added reaches the model by name.
 			text = m.project.Hide(text)
+			if !m.launch {
+				m.project.ReadAhead()
+			}
 		}
 		work := *m.agent
 		work.Images = m.imagesIn(text)
@@ -130,7 +133,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			m.streamQueue <- streamMsg{kind: "read"}
 		}
 		work.OnUsage = func(usage provider.Usage) { m.streamQueue <- usage }
-		work.SpendOK = m.spendOK
+		work.SpendOK, work.SpendTurn = m.spendOK, m.spend.turn
 		m.spend.follow(m.sessionPath, "")
 		// The project's open plan is the truth; a work turn links this
 		// conversation to it, also when another conversation approved it.
@@ -219,28 +222,21 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				release := m.holdWhileChanging(&work)
 				defer release()
 			}
-			work.Tools, _ = agent.NewToolRegistry(offered...)
+			registry, err := agent.NewToolRegistry(offered...)
+			if err != nil {
+				m.streamQueue <- turnDoneMsg{err: err}
+				return nil
+			}
+			work.Tools = registry
 		}
 		// The main conversation can open the folder the owner names, from the
 		// home folder as from inside a project.
 		if m.openTool != nil && !review && work.Tools != nil && work.Tools.Lookup("open_project") == nil {
-			offered := []agent.Tool{m.openTool}
-			for _, one := range work.Tools.Specs() {
-				offered = append(offered, work.Tools.Lookup(one.Name))
-			}
-			if registry, regErr := agent.NewToolRegistry(offered...); regErr == nil {
-				work.Tools = registry
-			}
+			work.Tools = withTool(m.openTool, work.Tools)
 		}
 		// Servers and plugins are set up from the main conversation only.
 		if m.serversTool != nil && !review && !discuss && !m.headless && work.Tools != nil && work.Tools.Lookup("mcp_servers") == nil {
-			offered := []agent.Tool{m.serversTool}
-			for _, one := range work.Tools.Specs() {
-				offered = append(offered, work.Tools.Lookup(one.Name))
-			}
-			if registry, regErr := agent.NewToolRegistry(offered...); regErr == nil {
-				work.Tools = registry
-			}
+			work.Tools = withTool(m.serversTool, work.Tools)
 		}
 		if draft && work.Tools != nil && work.Tools.Lookup("propose_plan") != nil {
 			// A plan has one way to its card, where it is checked: written as
@@ -281,7 +277,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				if review {
 					others = nil
 				}
-				work.Instructions = m.asRole(work.Instructions, "- You are Mr. Code, talking with the owner.", work.Tools, others...)
+				work.Instructions = m.asRole(work.Instructions, "- You are Mr. Code, talking with the owner."+ownGuide, work.Tools, others...)
 			}
 			if !review {
 				work.Here = m.setNow()
@@ -303,7 +299,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				}
 				if draftWaiting {
 					work.Here += "\n- A yes, start or go on from the owner: start_work, first and alone. It opens the card." +
-						"\n- A change from them: send it again, corrected." + m.waitingShape()
+						"\n- A change from them: send only what differs, as changes." + m.waitingShape()
 				}
 				if openPlan {
 					// The conversation answers from the current proof, not
@@ -500,7 +496,13 @@ func (m *model) expandFileRefs(text string) string {
 				limit = max(1, end-offset+1)
 			}
 		}
-		body, err := m.project.ReadMention(context.Background(), path, offset, limit)
+		body, err := m.project.ReadMention(agent.ForModel(context.Background(), m.contextBytes(m.modelName)), path, offset, limit)
+		if _, missing := os.Lstat(filepath.Join(m.root, path)); errors.Is(missing, os.ErrNotExist) {
+			if strings.Contains(body, "Close matches") {
+				return match + " (" + body + ")"
+			}
+			return match // "@types/node" or a person's name, not a file here.
+		}
 		if err != nil {
 			return match + " (" + err.Error() + ")"
 		}
@@ -519,22 +521,26 @@ const talkWords = readingRule +
 // ways is the one place that says how a message is handled: the same path,
 // as long as the work needs. edits is whether this talk can change files.
 func ways(edits bool) string {
-	order, fault := "", "a short plan."
+	order, fault := "", "choose_plan, fix."
 	if edits {
 		order = "\n- An order, the change itself named: do it, then say what changed. edit_file changes only that passage."
-		fault = "one place in one file is fixed now and shown to be gone; more than that is a short plan."
+		fault = "one place in one file is fixed now and shown to be gone; more than that: choose_plan, fix."
 	}
-	return "\n\nWhich way, chosen with the owner" +
+	return "\n\nStudy first, for whatever is asked" +
+		"\n- Talk, search, try, as long as it takes: what they mean, what is there, what is needed." +
+		"\n- Discuss it with the owner, and with the advisors where there are any." +
+		"\n- It ends with what you recommend, not a plan." +
+		"\n\nThen, apart from it, decide with the owner" +
 		"\n- Choose again when what you find changes it. The owner's choice wins." +
 		"\n- A question: answer it." + order +
 		"\n- A fault: see it happen, find its cause. Then " + fault +
 		"\n- An experiment: try_in_copy, and say what it showed. Nothing is kept until the owner says." +
-		"\n- New, not known enough, or cannot be undone: talk, study, design, plan."
+		"\n- New, not known enough, or cannot be undone: the study goes to them (propose_study). Then choose_plan: full, fix or open."
 }
 
 // openPlanWords is what can happen with a plan that is open.
 const openPlanWords = "\n- The owner asks for its work: start_work." +
-	"\n- Something it does not cover: propose_plan, the whole plan revised. On their yes it replaces this one, which is kept with its proof." + changedIdea
+	"\n- Something it does not cover: propose_plan with changes, only the lines that differ or are new. On their yes it replaces this one, which is kept with its proof." + changedIdea
 
 // openPlanWay is openPlanWords, or what comes first when the design it was made
 // for changed.
@@ -578,7 +584,11 @@ const planFormat = "\n\nThe shape of a plan\n" +
 	"      as a user: the path from the design it walks (last task only, when a design was approved)\n" +
 	"\nAbout the shape\n" +
 	"- Whole and in detail: it is the owner's main document. Paths are the project's own.\n" +
+	"- Tasks come from what was found and what is needed: every place that must change, nothing else.\n" +
+	"- Checks prove the goal the study recommends, by what the work does, not by how it is written: the need is met, and what uses the place keeps what it gets. The project's own tests where they show it.\n" +
 	"- The requirements cover all the owner asked, and what each person meets: screens, words, states.\n" +
+	"- Requirements weigh three: what the owner means, what was found, what can be done. Where they disagree, ask the owner.\n" +
+	"- The owner's clear rules hold. Only the owner gives an exception.\n" +
 	"- Ships and Never ships: only when something is built to hand over. The building command needs no real key and publishes nothing.\n" +
 	"- A check fails before its task's work and passes after it. Every step in it must succeed; write an expected failure as `! command`.\n" +
 	"- A check starts in the project's root, names no protected file (.env, keys) and leaves the files as they were.\n" +
@@ -587,7 +597,8 @@ const planFormat = "\n\nThe shape of a plan\n" +
 	"- A revised plan keeps every condition. One the owner agreed to drop stands under Not in this plan. A finished task keeps its words and its [x]; the last task walks the whole way again."
 
 // wrongPlan is how a work turn changes the plan it works on.
-const wrongPlan = "- The plan is wrong, or the owner adds something: propose_plan, the whole plan corrected, and why. Then begin your reply with NEEDS_OWNER: and what changed.\n"
+const wrongPlan = "- The code is wrong: repair the code. The plan stays as it is.\n" +
+	"- The plan is wrong, or the owner adds something: propose_plan with changes, only the lines that differ and those they touch, and why. Then begin your reply with NEEDS_OWNER: and what changed.\n"
 
 // workToolset is every tool a work turn gets of its own, propose_plan among
 // them: the one way to revise the plan.
@@ -639,4 +650,16 @@ func (m *model) liveTestFault(body string, plan spec.Spec) error {
 		return fmt.Errorf("the live test, task %s, must serve every requirement; add %s to its 'serves:' line", last.ID, strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+// withTool is the tools with one more in front.
+func withTool(tool agent.Tool, have *agent.ToolRegistry) *agent.ToolRegistry {
+	all := []agent.Tool{tool}
+	for _, one := range have.Specs() {
+		all = append(all, have.Lookup(one.Name))
+	}
+	if registry, err := agent.NewToolRegistry(all...); err == nil {
+		return registry
+	}
+	return have
 }

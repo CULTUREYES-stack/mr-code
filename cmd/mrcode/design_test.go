@@ -83,7 +83,7 @@ func TestAConditionNeverLeavesInSilence(t *testing.T) {
 		}
 		m.specCard, m.draftReady, m.specReview = &card, true, true
 		_, ask := m.remoteScreen()
-		for _, want := range []string{"Gone: C2 WHEN it is read", "**C1** WHEN the work ends", "because: you asked for it", "proof: 1"} {
+		for _, want := range []string{"Gone: C2 WHEN it is read", "C1 WHEN the work ends", "because you asked for it", "proof: task 1"} {
 			if ask == nil || !strings.Contains(ask.Text, want) {
 				t.Fatalf("the phone lacks %q: %+v", want, ask)
 			}
@@ -168,6 +168,7 @@ func TestADesignIsShapedByWhatIsMade(t *testing.T) {
 		if err := writeState(m.beginPath("study.md"), []byte(sampleStudy), false); err != nil {
 			t.Fatal(err)
 		}
+		chose(t, m, fullPlanKind)
 		rule := m.beginRule()
 		if start := strings.Index(rule, "How new work starts"); start >= 0 {
 			rule, _, _ = strings.Cut(rule[start:], "When none of this is needed")
@@ -270,7 +271,7 @@ func TestThePlanTestsWhatTheDesignPromised(t *testing.T) {
 	for _, b := range m.blocks {
 		said += b.body
 	}
-	if _, _, _, open := m.openPlan(); open || !strings.Contains(said, "This plan is not approved") {
+	if _, _, _, open := m.openPlan(); open || !strings.Contains(said, "Not approved yet") {
 		t.Fatalf("open=%v %s", open, said)
 	}
 	if err := m.approveSpec([]byte(whole)); err != nil {
@@ -340,7 +341,7 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 			t.Fatalf("a card lacks %q:\n%s", want, view)
 		}
 	}
-	after.approveBegin(false)
+	after.approveBegin()
 	if _, waiting := after.waitingDraft(); waiting || !strings.Contains(after.beginText("design.md"), "sent to every caller") {
 		t.Fatal("the corrected design was not taken")
 	}
@@ -351,7 +352,7 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 	after.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "main"})
 	after.startWork("")
 	after.busy = false
-	if after.working || !strings.Contains(after.blocks[len(after.blocks)-1].body+after.blocks[max(0, len(after.blocks)-2)].body, "does not follow it yet") {
+	if after.working || !strings.Contains(after.blocks[len(after.blocks)-1].body+after.blocks[max(0, len(after.blocks)-2)].body, "the plan is revised first") {
 		t.Fatalf("/work went on under the old plan: %+v", after.blocks[len(after.blocks)-1])
 	}
 	started := false
@@ -390,7 +391,7 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 	}
 	begin, _ := after.waitingBegin()
 	after.specCard, after.draftReady = &begin, true
-	after.approveBegin(false)
+	after.approveBegin()
 	card, _ := after.waitingPlan()
 	if err := after.approveSpec(card.blueprint); err != nil {
 		t.Fatal(err)
@@ -430,7 +431,7 @@ func TestTheDesignOfAnOpenPlanIsNeverLost(t *testing.T) {
 				t.Fatalf("the card compares with the wrong design: %q", card.Changes)
 			}
 			m.specCard, m.draftReady = &card, true
-			m.approveBegin(false)
+			m.approveBegin()
 		}
 		put("study.draft.md", sampleStudy)
 		approve()

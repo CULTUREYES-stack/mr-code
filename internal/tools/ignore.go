@@ -1,9 +1,14 @@
 package tools
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -124,6 +129,12 @@ func (p *Project) Private(rel string) bool {
 	return isSecret(rel) || ignoredBy(ignoreRules(p.Root), rel)
 }
 
+// privateAt is Private for a full path, however it was written.
+func (p *Project) privateAt(full string) bool {
+	rel, err := filepath.Rel(p.Root, full)
+	return isSecret(full) || err == nil && p.Private(filepath.ToSlash(rel))
+}
+
 // linksToPrivate reports a link in the project that leads to a private file.
 func (p *Project) linksToPrivate(rel string) bool {
 	full := filepath.Join(p.Root, rel)
@@ -194,4 +205,126 @@ func IgnoredPaths(root string) []string {
 		return nil
 	})
 	return out
+}
+
+// historyShown are git commands that print what a file held.
+var historyShown = regexp.MustCompile(`\bgit\b[^|;&\n]*\s(?:show|cat-file|diff|log|archive|blame|annotate|checkout|restore)\b`)
+
+// historyRef reports a git command that names a private file in the history,
+// such as HEAD:private/plan.txt. It need not exist any more.
+func (p *Project) historyRef(command string) (string, bool) {
+	if !historyShown.MatchString(command) {
+		return "", false
+	}
+	rules := ignoreRules(p.Root)
+	for _, word := range strings.FieldsFunc(command, func(r rune) bool { return strings.ContainsRune(" \t\n|&;()<>\"'`", r) }) {
+		_, name, ok := strings.Cut(word, ":")
+		if !ok || strings.HasPrefix(name, "//") {
+			continue
+		}
+		// :0:name is the file as staged.
+		if len(name) > 2 && name[1] == ':' && name[0] >= '0' && name[0] <= '3' {
+			name = name[2:]
+		}
+		if name = path.Clean(name); name == "." {
+			continue
+		}
+		if isSecret(name) {
+			return path.Base(name), true
+		}
+		// The project can be a folder of the repository, whose names start above it.
+		for rest := name; rest != ""; {
+			if ignoredBy(rules, rest) || ignoredBy(rules, rest+"/x") {
+				return name, true
+			}
+			_, rest, _ = strings.Cut(rest, "/")
+		}
+	}
+	return "", false
+}
+
+// privateAttributes tells git, through its own settings, not to print what a
+// private file held: show, log, diff and grep then name it and no more, in a
+// script too.
+// shortcut: --text, the project's own .gitattributes and a copy of the whole
+// repository (archive, clone, worktree) still hold it; closing those needs a
+// repository without the file.
+func (p *Project) privateAttributes(env []string) []string {
+	dir := toolCache()
+	if dir == "" {
+		return env
+	}
+	var b strings.Builder
+	// The owner's own attributes stay: git reads one such file.
+	p.attributesOnce.Do(func() {
+		cmd := exec.Command("git", "config", "--path", "--get", "core.attributesFile")
+		cmd.Dir = p.Root
+		out, _ := cmd.Output()
+		p.attributesFile = strings.TrimSpace(string(out))
+		if home, err := os.UserHomeDir(); p.attributesFile == "" && err == nil {
+			p.attributesFile = filepath.Join(home, ".config", "git", "attributes")
+			if config := os.Getenv("XDG_CONFIG_HOME"); config != "" {
+				p.attributesFile = filepath.Join(config, "git", "attributes")
+			}
+		}
+	})
+	if own, err := os.ReadFile(p.attributesFile); err == nil {
+		b.Write(own)
+		b.WriteString("\n")
+	}
+	line := func(pattern, says string) {
+		if !strings.Contains(pattern, "[") {
+			pattern = anyLetterCase(pattern)
+		}
+		if strings.ContainsAny(pattern, " \t\"\\") {
+			pattern = strconv.Quote(pattern)
+		}
+		fmt.Fprintf(&b, "%s %s\n", pattern, says)
+	}
+	for _, spec := range secretPathspecs() {
+		_, pattern, _ := strings.Cut(spec, ")")
+		line(pattern, "-diff")
+	}
+	for name := range envTemplate {
+		line("**/"+name, "!diff")
+	}
+	for _, r := range ignoreRules(p.Root) {
+		says := "-diff"
+		if r.negate {
+			says = "!diff"
+		}
+		line("**/"+r.pattern+"/**", says)
+		if !r.dirOnly {
+			line("**/"+r.pattern, says)
+		}
+	}
+	text := b.String()
+	file := filepath.Join(dir, fmt.Sprintf("private-%x", sha256.Sum256([]byte(p.Root)))[:24])
+	if have, err := os.ReadFile(file); err != nil || string(have) != text {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			return env
+		}
+	}
+	n, out := 0, make([]string, 0, len(env)+3)
+	for _, entry := range env {
+		if count, ok := strings.CutPrefix(entry, "GIT_CONFIG_COUNT="); ok {
+			n, _ = strconv.Atoi(count)
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n+1), fmt.Sprintf("GIT_CONFIG_KEY_%d=core.attributesFile", n), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, filepath.ToSlash(file)))
+}
+
+// anyLetterCase is a pattern that matches its letters in either case.
+func anyLetterCase(pattern string) string {
+	var b strings.Builder
+	for _, r := range pattern {
+		if lower, upper := strings.ToLower(string(r)), strings.ToUpper(string(r)); lower != upper {
+			b.WriteString("[" + lower + upper + "]")
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }

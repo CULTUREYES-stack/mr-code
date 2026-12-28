@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -75,8 +74,9 @@ func TestTheAppIsOpenedUsedAndSeen(t *testing.T) {
 // The app's own command is started for the look, with its own approval, and
 // stopped after it.
 func TestTheAppIsStartedForTheLookAndStopped(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil || findBrowser() == "" {
-		t.Skip("needs python3 and a browser")
+	needsPython(t)
+	if findBrowser() == "" {
+		t.Skip("needs a browser")
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

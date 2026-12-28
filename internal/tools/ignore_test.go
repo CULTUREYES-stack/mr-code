@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -126,7 +127,10 @@ func TestSandboxKeepsTheOwnersFiles(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(root, IgnoreFile), []byte("customers.csv\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("rule\n"), 0o644)
 	p := &Project{Root: root, ApproveCommand: approveAll}
-	p.RunCommand(context.Background(), "echo > .mrcodeignore; echo x >> agents.md", 30*time.Second)
+	_, _ = p.RunCommand(context.Background(), "echo ran > ran.txt; echo > .mrcodeignore; echo x >> AGENTS.md; echo x >> agents.md", 30*time.Second)
+	if data, _ := os.ReadFile(filepath.Join(root, "ran.txt")); string(data) != "ran\n" {
+		t.Fatal("the command did not run at all")
+	}
 	if data, _ := os.ReadFile(filepath.Join(root, IgnoreFile)); string(data) != "customers.csv\n" {
 		t.Fatalf("a command rewrote .mrcodeignore: %q", data)
 	}
@@ -150,5 +154,92 @@ func TestIgnoredPathsInsideSkippedFolders(t *testing.T) {
 	}
 	if got := strings.Join(IgnoredPaths(root), " "); got != "build/keys.txt node_modules/a/b.secret" {
 		t.Fatalf("hidden: %q", got)
+	}
+}
+
+// What the owner hides stays hidden in git's history, by any road a command
+// has: named, not named, in a script, in the sandbox and outside it.
+func TestPrivateFilesStayPrivateInTheHistory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands here are for a Unix shell")
+	}
+	for _, trusted := range []bool{false, true} {
+		p := standInProject(t, "", map[string]string{
+			IgnoreFile:         "Private/\n*.sql\n!keep.sql\n",
+			"private/plan.txt": "MADEUP one\n", "dump.sql": "MADEUP two\n", ".env": "WORD=MADEUP three\n",
+			"keep.sql": "shown\n", "open.txt": "seen\n", ".env.example": "WORD=\n",
+			"look.sh": "git log -p\n",
+		})
+		p.Trusted = func() bool { return trusted }
+		p.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
+		git := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-c", "user.name=a", "-c", "user.email=a@b.c"}, args...)...)
+			cmd.Dir = p.Root
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+		}
+		git("init", "-q")
+		git("add", "-A", "-f")
+		git("commit", "-qm", "first")
+		for _, command := range []string{
+			"git show HEAD:private/plan.txt", "git show HEAD:dump.sql", "git show HEAD:.env", "git show :0:dump.sql",
+			"git cat-file -p HEAD:Private/plan.txt", "git show HEAD", "git log -p", "git grep MADEUP HEAD", "sh look.sh",
+		} {
+			got, err := p.RunCommand(context.Background(), command, 0)
+			if err != nil || strings.Contains(got.Content, "MADEUP") {
+				t.Errorf("trusted %t, %s: %v\n%s", trusted, command, err, got.Content)
+			}
+		}
+		for command, want := range map[string]string{"git show HEAD:open.txt": "seen", "git log -p": "+shown", "git show HEAD": "+WORD=", "git show HEAD:keep.sql": "shown"} {
+			if got, err := p.RunCommand(context.Background(), command, 0); err != nil || !strings.Contains(got.Content, want) {
+				t.Errorf("trusted %t, %s: %v\n%s\nwant %s", trusted, command, err, got.Content, want)
+			}
+		}
+		for line, private := range map[string]bool{"git show HEAD:dump.sql": true, "git show HEAD:open.txt": false} {
+			if got, err := p.typedRefusal(context.Background(), 0, line); err != nil || strings.Contains(got, "private") != private {
+				t.Errorf("trusted %t, typed into a shell, %s: %q %v", trusted, line, got, err)
+			}
+		}
+		if got, err := p.RunCommand(OwnerCommand(context.Background()), "git show HEAD:dump.sql", 0); err != nil || !strings.Contains(got.Content, "MADEUP") {
+			t.Errorf("the owner's own command: %v\n%s", err, got.Content)
+		}
+	}
+}
+
+// A private file stays closed however its path is written, and an edit does
+// not tell what is in it. A repository inside the project keeps its settings.
+func TestPrivateHoweverItIsNamed(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Project{Root: root, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
+	for name, text := range map[string]string{IgnoreFile: "/config/private.txt\n", "config/private.txt": "secret word", "lib/.git/config": "[core]"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"config/private.txt", "./config/private.txt", "lib/../config/private.txt"} {
+		if !p.privateAt(filepath.Join(root, path)) {
+			t.Errorf("%s is open", path)
+		}
+	}
+	for _, old := range []string{"secret word", "no such word"} {
+		raw, _ := json.Marshal(map[string]string{"path": "config/private.txt", "old": old, "new": "x"})
+		if got, err := p.edit(t.Context(), raw); err != nil || !strings.Contains(got.Content, "keeps this file private") {
+			t.Errorf("%q: %q %v", old, got.Content, err)
+		}
+	}
+	raw, _ := json.Marshal(map[string]string{"path": "lib/.git/config", "content": "x"})
+	if _, err := p.edit(t.Context(), raw); err == nil {
+		t.Error("an inner repository's settings were changed")
+	}
+	if !handsOutKeys(t.Context(), "169.254.169.254") || handsOutKeys(t.Context(), "127.0.0.1") {
+		t.Error("the address of a cloud machine's keys")
 	}
 }

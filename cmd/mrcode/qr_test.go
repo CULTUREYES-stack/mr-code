@@ -565,7 +565,7 @@ func TestT1States(t *testing.T) {
 			"1. Install Tailscale (free): https://tailscale.com/download",
 			"2. Sign in on this computer, then type /remote-control again.",
 			"",
-			"On this computer only (not from a phone): http://127.0.0.1:8790",
+			"On this computer only (not from a phone): http://127.0.0.1:8790 · code: 123456",
 			"Stop it with /remote-control off.",
 		}
 		lines := t1Lines(body)
@@ -781,5 +781,12 @@ func TestCardViewKeepsQRWhole(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("card lacks %q:\n%s", want, text)
 		}
+	}
+}
+
+// A light theme's code is dark on light too: some cameras read nothing else.
+func TestTheCodeIsDarkOnLightInEveryTheme(t *testing.T) {
+	if !lighter("#FFFFFF", "#0B0C14") || lighter("#0B0C14", "#EDEEF7") {
+		t.Fatal("the lighter colour is not told apart")
 	}
 }

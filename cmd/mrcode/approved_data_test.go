@@ -57,7 +57,9 @@ func TestChangedDataStopsTheWorkBeforeItCosts(t *testing.T) {
 			return callsTool("s", "start_work", frame{})
 		case 2:
 			if change != "" {
-				putFile(t, root, "rows/two.csv", change)
+				if err := os.WriteFile(filepath.Join(root, "rows", "two.csv"), []byte(change), 0o644); err != nil {
+					t.Error(err)
+				}
 			}
 			return callsTool("w", "write_file", frame{"path": "a.txt", "content": "2 rows"})
 		case 4:

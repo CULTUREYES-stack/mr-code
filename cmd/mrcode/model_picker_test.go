@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -133,6 +135,9 @@ func TestTerminalKeepsBordersAndScrollPosition(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 30, Height: 12})
 	m.pending = &approvalMsg{prompt: strings.Join(lines, "\n")}
 	assertBounds()
+	if !regexp.MustCompile(`(?m)^│.*row-00.*│$`).MatchString(ansi.Strip(m.View())) {
+		t.Fatal("the card's own words are not inside its box")
+	}
 	m.pending = nil
 	m.enterPicker(1)
 	assertBounds()
@@ -179,6 +184,20 @@ func TestConnectLetsTheOwnerReplaceAKeptKey(t *testing.T) {
 	if m.connectionStep != 3 || m.connectionDraft.Model != "some/model" || strings.Contains(m.View(), "fixture-old") {
 		t.Fatalf("the key field did not open: step=%d %+v", m.connectionStep, m.connectionDraft.Model)
 	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture-new" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":"some/model"}]}`)
+	}))
+	defer server.Close()
+	m.agent, m.connectionDraft.BaseURL = &agent.Agent{}, server.URL
+	m.connectionInput.SetValue("fixture-new")
+	press(&m, tea.KeyEnter)
+	if m.apiKey != "fixture-new" {
+		t.Fatal("the new key is not in use")
+	}
 }
 
 // A custom address needs nothing else known: its list opens by itself, with
@@ -209,7 +228,7 @@ func TestACustomProviderOpensItsListOrAsksForTheModel(t *testing.T) {
 	m := connect("/v1")
 	var screen string
 	for _, line := range strings.Split(ansi.Strip(m.View()), "\n") {
-		screen += strings.TrimRight(line, " ") + "\n"
+		screen += strings.TrimRight(line, " │") + "\n"
 	}
 	at := -1
 	for _, want := range []string{"deepseek\n", "x/deepseek-v4", "y/DeepSeek-V4.1", "qwen\n", "Qwen/Qwen4-35B", "262144 context", "qwen/qwen3.8-flash", "others", "zed/solo-1"} {
@@ -247,7 +266,7 @@ func TestTheChosenModelIsAlwaysOnScreen(t *testing.T) {
 	for i, entry := range m.modelCatalog {
 		m.modelPickerIndex = i
 		view := ansi.Strip(m.modelPickerView(76))
-		if !strings.Contains(view, "› "+entry.ID) || strings.Count(view, "\n") > 3+2*max(1, (m.height-12)/2) {
+		if !strings.Contains(view, "❯ "+entry.ID) || strings.Count(view, "\n") > 3+2*max(1, (m.height-12)/2) {
 			t.Fatalf("row %d:\n%s", i, view)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -153,15 +154,18 @@ func makeCopy(ctx context.Context, root, box string) (string, error) {
 		}
 		from := filepath.Join(root, filepath.FromSlash(rel))
 		info, err := os.Lstat(from)
-		if err != nil || !info.Mode().IsRegular() {
+		link := err == nil && info.Mode()&os.ModeSymlink != 0
+		if err != nil || !link && !info.Mode().IsRegular() {
 			continue
 		}
-		data, err := os.ReadFile(from)
+		data, err := fileOrLink(from)
 		to := filepath.Join(dir, filepath.FromSlash(rel))
 		if err == nil {
 			err = os.MkdirAll(filepath.Dir(to), 0o755)
 		}
-		if err == nil {
+		if err == nil && link {
+			err = os.Symlink(string(data), to)
+		} else if err == nil {
 			err = os.WriteFile(to, data, info.Mode().Perm())
 		}
 		if err != nil {
@@ -176,6 +180,15 @@ func makeCopy(ctx context.Context, root, box string) (string, error) {
 		return undo(err)
 	}
 	return dir, nil
+}
+
+// fileOrLink is what git keeps of a path: a file's contents, or where a link
+// leads.
+func fileOrLink(path string) ([]byte, error) {
+	if to, err := os.Readlink(path); err == nil {
+		return []byte(to), nil
+	}
+	return os.ReadFile(path)
 }
 
 // copiesOf is the folder that holds a project's copies.
@@ -224,11 +237,12 @@ func (m *model) copyChanges(ctx context.Context) ([]copyChange, string, error) {
 			change.file.Gone = true
 		} else {
 			path := filepath.Join(m.root, filepath.FromSlash(rel))
-			info, err := os.Stat(path)
+			info, err := os.Lstat(path)
 			if err != nil {
 				return nil, "", err
 			}
-			if change.file.Data, err = os.ReadFile(path); err != nil {
+			change.file.Link = info.Mode()&os.ModeSymlink != 0
+			if change.file.Data, err = fileOrLink(path); err != nil {
 				return nil, "", err
 			}
 			change.file.Mode = info.Mode()
@@ -242,7 +256,7 @@ func (m *model) copyChanges(ctx context.Context) ([]copyChange, string, error) {
 			}
 			base = []byte(out)
 		}
-		theirs, err := os.ReadFile(filepath.Join(m.copyOf, filepath.FromSlash(rel)))
+		theirs, err := fileOrLink(filepath.Join(m.copyOf, filepath.FromSlash(rel)))
 		has := err == nil
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, "", err
@@ -326,12 +340,20 @@ func (m *model) handleWorktree(text string) tea.Cmd {
 			return nil
 		}
 		if len(conflicts) > 0 {
-			m.copyNotice("Not brought back: these files changed in " + m.copyOf + " too, so one would undo the other:\n" + strings.Join(conflicts, "\n") + "\n\nMerge them by hand, or bring the copy's version of each with care.")
+			m.copyNotice("Not brought back: these files changed in " + m.copyOf + " too, so one would undo the other:\n" + strings.Join(conflicts, "\n") + "\n\nAsk for them to be merged here: each file as it should be with both changes. Then put that same version in " + filepath.Base(m.copyOf) + " too, and /worktree back brings the rest.")
 			return nil
 		}
 		m.openMenu("Bring back "+tasksWordAs(len(changes), "file")+" into "+filepath.Base(m.copyOf), []menuItem{
 			{label: "Bring them back", detail: strings.Join(names, ", "), pick: func(m *model) tea.Cmd {
-				parent, err := tools.NewProject(m.copyOf, nil)
+				// Either side may have changed while the list was open.
+				changes, later, err := m.copyChanges(context.Background())
+				if err == nil && (later != now || slices.ContainsFunc(changes, func(c copyChange) bool { return c.conflict })) {
+					err = errors.New("files changed since this list opened. /worktree back shows them as they are now")
+				}
+				var parent *tools.Project
+				if err == nil {
+					parent, err = tools.NewProject(m.copyOf, nil)
+				}
 				if err == nil {
 					parent.StateDir = m.copyBox
 					files := map[string]tools.CopiedFile{}
@@ -356,6 +378,17 @@ func (m *model) handleWorktree(text string) tea.Cmd {
 		detail := "nothing in it is left out"
 		if len(changes) > 0 {
 			detail = tasksWordAs(len(changes), "changed file") + " not brought back go with it"
+		}
+		if out, err := gitIn(ctx, m.root, nil, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"); err != nil || strings.Trim(out, "\x00") != "" {
+			ignored := strings.Split(strings.Trim(out, "\x00"), "\x00")
+			more := ""
+			if len(ignored) > 5 {
+				more = fmt.Sprintf(" and %d more", len(ignored)-5)
+			}
+			if len(changes) == 0 {
+				detail = "every change was brought back"
+			}
+			detail += "; what git ignores here goes too: " + strings.Join(ignored[:min(5, len(ignored))], ", ") + more
 		}
 		m.openMenu("Remove this copy and its chats", []menuItem{
 			{label: "Remove it", detail: detail, pick: func(m *model) tea.Cmd {

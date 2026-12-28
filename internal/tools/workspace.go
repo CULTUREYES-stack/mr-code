@@ -6,24 +6,38 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // One fingerprint answers one question for every caller: has anything in the
 // project changed since a check ran? It reads the project's own files (the
-// list every tool shares), hashing every file's contents and permissions each
-// time, so a change that keeps a file's size and time is still seen. The
-// result is the same with or without Git.
+// list every tool shares), by every file's contents and permissions. A file is
+// read again when the system says anything was done to it, which it also says of
+// a change that keeps the file's size and time. The result is the same with or
+// without Git.
 
 // Workspace is the project fingerprint recorded with every check. An empty
 // result means the state could not be read, so no proof is recorded against it.
 func (p *Project) Workspace(ctx context.Context) string {
-	digest, _, err := p.fingerprint(ctx)
-	if err != nil {
-		return ""
-	}
+	digest, _, _ := p.WorkspaceFiles(ctx)
 	return digest
+}
+
+// WorkspaceFiles is the fingerprint with the files it was made of, or why it
+// could not be made.
+func (p *Project) WorkspaceFiles(ctx context.Context) (string, map[string]string, error) {
+	digest, sums, err := p.fingerprint(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	return digest, sums, nil
 }
 
 // FileSums returns each project file with its content hash, so two moments can
@@ -68,27 +82,79 @@ func (p *Project) fingerprint(ctx context.Context) (string, map[string]string, e
 	defer root.Close()
 	hash := sha256.New()
 	sums := make(map[string]string, len(names))
-	for _, name := range names {
-		if err := ctx.Err(); err != nil {
-			return "", nil, err
+	names = slices.DeleteFunc(slices.Clone(names), isSecret)
+	read, faults := make([]string, len(names)), make([]error, len(names))
+	p.sums.mu.Lock()
+	known := p.sums.known
+	p.sums.mu.Unlock()
+	now := make([]knownSum, len(names))
+	var next atomic.Int64
+	var readers sync.WaitGroup
+	for range min(len(names), runtime.GOMAXPROCS(0)) {
+		readers.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(names) && ctx.Err() == nil; i = int(next.Add(1)) - 1 {
+				read[i], now[i], faults[i] = p.sumOf(ctx, root, names[i], known)
+			}
+		})
+	}
+	readers.Wait()
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	fresh := make(map[string]knownSum, len(names))
+	for i, name := range names {
+		if faults[i] != nil {
+			return "", nil, faults[i]
 		}
-		if isSecret(name) {
-			continue
+		if now[i].sum != "" {
+			fresh[name] = now[i]
 		}
-		sum, err := fileSum(ctx, root, name)
-		if IsRecordFile(name) {
-			sum, err = recordSum(ctx, root, name)
-		}
-		if err != nil {
-			return "", nil, err
-		}
+		sum := read[i]
 		if sum == "" {
 			continue
 		}
 		sums[name] = sum
 		fmt.Fprintf(hash, "%q:%s\n", name, sum)
 	}
+	p.sums.mu.Lock()
+	p.sums.known = fresh
+	p.sums.mu.Unlock()
 	return fmt.Sprintf("%x", hash.Sum(nil)), sums, nil
+}
+
+// knownSums are the fingerprints of files as they were last read.
+type knownSums struct {
+	mu    sync.Mutex
+	known map[string]knownSum
+}
+
+type knownSum struct{ state, sum string }
+
+// settledFor is how long a file must have been left alone before its state
+// stands for its contents: two changes in one tick of a disk's clock look alike.
+const settledFor = 2 * time.Second
+
+// sumOf is a file's fingerprint: the known one while the file is untouched.
+func (p *Project) sumOf(ctx context.Context, root *os.Root, name string, known map[string]knownSum) (string, knownSum, error) {
+	of := fileSum
+	if IsRecordFile(name) {
+		of = recordSum
+	}
+	state := ""
+	if info, err := root.Lstat(name); err == nil && info.Mode().IsRegular() {
+		// Where the system does not say when, the file is read each time.
+		if changed := touchedAt(filepath.Join(p.Root, filepath.FromSlash(name)), info); changed != 0 && time.Since(time.Unix(0, changed)) > settledFor {
+			state = fmt.Sprintf("%d:%d:%d:%o", changed, info.Size(), info.ModTime().UnixNano(), info.Mode())
+			if was, held := known[name]; held && was.state == state {
+				return was.sum, was, nil
+			}
+		}
+	}
+	sum, err := of(ctx, root, name)
+	if err != nil || state == "" || strings.HasPrefix(sum, "unreadable:") {
+		return sum, knownSum{}, err
+	}
+	return sum, knownSum{state, sum}, nil
 }
 
 // fileSum returns a file's fingerprint, or nothing for one that no longer
@@ -119,15 +185,14 @@ func fileSum(ctx context.Context, root *os.Root, name string) (string, error) {
 	}
 	defer file.Close()
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(workspaceReader{ctx, file}, info.Size()+1))
+	// A file that grows meanwhile, such as a log, is taken as it was when its
+	// size was read: the next look at it finds it changed.
+	_, err = io.Copy(h, io.LimitReader(workspaceReader{ctx, file}, info.Size()))
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		return unreadable, nil
-	}
-	if n != info.Size() {
-		return "", fmt.Errorf("%s changed while it was being read", name)
 	}
 	return fmt.Sprintf("%o:%x", info.Mode().Perm(), h.Sum(nil)), nil
 }

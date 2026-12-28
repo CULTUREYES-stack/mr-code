@@ -83,6 +83,32 @@ func TestApprovedDataComesBackFromItsCopy(t *testing.T) {
 		if got, _ := os.ReadFile(filepath.Join(aside, asideName(filepath.ToSlash(outside)))); string(got) != "8,8" {
 			t.Errorf("what was replaced outside the project is not kept: %q", got)
 		}
+		// A file added since is set aside, and changed rights come back.
+		added := filepath.Join(root, "added.csv")
+		put(added, "7,7")
+		if err := os.Chmod(a, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if now, err = p.Inputs(ctx, names, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.PutBackInputs(ctx, dir, aside, was, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(added); !os.IsNotExist(err) {
+			t.Error("a file added since is still among the data")
+		}
+		if got, _ := os.ReadFile(filepath.Join(aside, asideName("added.csv"))); string(got) != "7,7" {
+			t.Errorf("a file added since is lost: %q", got)
+		}
+		if back, err = p.Inputs(ctx, names, nil); err != nil || back["a.csv"].Rights != was["a.csv"].Rights {
+			t.Errorf("rights: %+v, were %+v %v", back["a.csv"], was["a.csv"], err)
+		}
+		// One that changes between the reading and the copy is refused.
+		put(a, "4,4")
+		if err := p.KeepInputs(ctx, t.TempDir(), was, 1<<20); err == nil || !strings.Contains(err.Error(), "changed while") {
+			t.Errorf("a file that changed was kept as approved: %v", err)
+		}
 		// A spoiled copy is never put back, and nothing is touched.
 		put(a, "9,9")
 		put(filepath.Join(dir, was["a.csv"].Sum), "spoiled")

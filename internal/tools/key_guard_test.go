@@ -109,7 +109,7 @@ func TestAKeyGoesNowhereButTheEnvironment(t *testing.T) {
 		t.Errorf(".env is %q", env)
 	}
 	if info, err := os.Stat(filepath.Join(p.Root, ".env")); err != nil || info.Mode().Perm() != 0600 {
-		t.Errorf(".env mode: %v %v", info.Mode(), err)
+		t.Errorf(".env: %v %v", info, err)
 	}
 	if exec.Command("git", "-C", p.Root, "check-ignore", "-q", ".env").Run() != nil {
 		t.Error("git does not leave .env out")
@@ -204,5 +204,88 @@ func TestNoModelIsSentAKey(t *testing.T) {
 	}
 	if gate.(interface{ Room(string, int) int }).Room("m", 7) != 7 {
 		t.Error("the room of a provider without backups changed")
+	}
+}
+
+// A password that is one plain word is hidden wherever it is printed; a word
+// that is also a user's name, or a default everyone knows, is not.
+func TestAOneWordPasswordIsHidden(t *testing.T) {
+	h := &heldSecrets{settings: map[string]string{"DB_PASSWORD": "sunshine", "PG_PASSWORD": "postgres", "API_SECRET": "falcon", "APP_NAME": "falcon"}}
+	if got := h.hideOutput("sunshine postgres falcon sunshines"); got != "[DB_PASSWORD] postgres falcon sunshines" {
+		t.Fatal(got)
+	}
+}
+
+// What a command may not read includes the connected servers, the phone link
+// and the runs other projects scheduled.
+func TestMrCodesOwnPlacesAreClosedToCommands(t *testing.T) {
+	hidden, _ := otherProjects(t.TempDir())
+	all := strings.Join(append(hidden, secretPlaces...), "\n") + "\n"
+	for _, place := range []string{"schedules\n", "schedules.json\n", ".mrcode/mcp.json\n", ".agent-phone\n"} {
+		if !strings.Contains(all, place) {
+			t.Errorf("%q is open", place)
+		}
+	}
+}
+
+// A key left behind by a command that ended in the background is told too.
+func TestAKeyLeftInTheBackgroundIsTold(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands here are for sh")
+	}
+	p := gitProject(t, map[string]string{"app.js": "start()\n"})
+	p.StateDir = t.TempDir()
+	p.AskSecret = func(context.Context, string, string) (string, error) { return fakeKey, nil }
+	use(t, p, "ask_secret", map[string]any{"name": "STRIPE_SECRET_KEY", "why": "payments"})
+	ended := make(chan ShellView, 1)
+	p.OnShellEnd = func(v ShellView) { ended <- v }
+	use(t, p, "run_command", map[string]any{"command": "sleep 1; mkdir -p dist; echo \"k='$STRIPE_SECRET_KEY'\" > dist/main.js", "background": true})
+	select {
+	case v := <-ended:
+		if !strings.Contains(v.Output, "dist/main.js: STRIPE_SECRET_KEY") || strings.Contains(v.Output, fakeKey) {
+			t.Fatalf("not told, or the key itself is shown: %q", v.Output)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("it never ended")
+	}
+}
+
+// A commit is read for what it takes in: all that changed, or what it names.
+func TestACommitTakesInWhatItNames(t *testing.T) {
+	for command, want := range map[string]string{
+		"git commit -qa -m x": "all", "git commit -am 'a b'": "all", "git commit --all": "all", "git commit -m 'add a'": "",
+		"git commit -m x src/a.js 'b c.js'": "src/a.js,b c.js", "git add a; git commit -qm x && ls b": "", "git commit -maa": "",
+	} {
+		all, named := committedToo(command)
+		if got := strings.Join(named, ","); all != (want == "all") || !all && got != want {
+			t.Errorf("%s: all=%t named=%q", command, all, got)
+		}
+	}
+	if gitAdds.MatchString(quotedWords.ReplaceAllString(`git commit -m "please git add it"`, "''")) {
+		t.Error("words of a message counted as a git add")
+	}
+}
+
+// Keys are found in every environment file of the project, however deep, and a
+// changed one is hidden in what was read before.
+func TestKeysOfDeepAndChangedFiles(t *testing.T) {
+	root := t.TempDir()
+	deep := filepath.Join(root, "apps", "web", "server", "api")
+	for _, dir := range []string{deep, filepath.Join(root, "node_modules", "x")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("SERVICE_TOKEN=q8w7e6r5t4y3u2i1\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := envFiles(root); len(got) != 1 || filepath.Dir(got[0]) != deep {
+		t.Fatalf("environment files: %q", got)
+	}
+	h := &heldSecrets{values: map[string]string{"SERVICE_TOKEN": "q8w7e6r5t4y3u2i1"}}
+	h.hideKept("p0o9i8u7y6t5r4e3")
+	h.values["SERVICE_TOKEN"] = "p0o9i8u7y6t5r4e3"
+	if got := h.hideKept("p0o9i8u7y6t5r4e3"); strings.Contains(got, "p0o9") {
+		t.Errorf("the new key is shown: %q", got)
 	}
 }

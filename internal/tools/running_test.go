@@ -43,9 +43,10 @@ func TestAStoppedCheckEnds(t *testing.T) {
 }
 
 func TestAServiceIsSeenRunning(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil || runtime.GOOS == "windows" {
-		t.Skip("uses python3")
+	if runtime.GOOS == "windows" {
+		t.Skip("written for sh")
 	}
+	needsPython(t)
 	defer func(wait time.Duration) { answerWait = wait }(answerWait)
 	answerWait = time.Second
 	root := t.TempDir()
@@ -107,7 +108,7 @@ func TestACheckIsWatched(t *testing.T) {
 	for use, want := range map[string]Watch{"87 40": {CardSeen: true, CardWorked: true}, "0 0": {CardSeen: true}, "none": {}} {
 		bin := t.TempDir()
 		if use != "none" {
-			script := "#!/bin/sh\necho '# gpu pid type sm mem command'\nfor p in $(pgrep -f 'sleep 1.317'); do echo \"0 $p C " + use + " python\"; done\n"
+			script := "#!/bin/sh\necho '# gpu pid type sm mem command'\nfor p in $(pgrep -f 'sleep 1\\.317$'); do echo \"0 $p C " + use + " python\"; done\n"
 			if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -120,5 +121,17 @@ func TestACheckIsWatched(t *testing.T) {
 		if seen.Output != "42\n" || seen.Took < 1300*time.Millisecond || seen.Took > time.Minute || seen.CardSeen != want.CardSeen || seen.CardWorked != want.CardWorked {
 			t.Errorf("%s: %+v", use, seen)
 		}
+	}
+}
+
+// needsPython lets a computer without python3 pass the test over; the build
+// servers have it, so there it is a failure.
+func needsPython(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		if os.Getenv("CI") != "" && runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		t.Skip("uses python3")
 	}
 }

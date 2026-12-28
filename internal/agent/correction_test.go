@@ -115,7 +115,7 @@ func TestRepeatedActionFindsAnotherWayWithoutExecutingTwice(t *testing.T) {
 			return "Open check", calls < 2, nil
 		}}
 	if _, err := work.RunTurn(context.Background(), nil, "finish"); err != nil || calls != 2 ||
-		!strings.Contains(lastNote(p.requests[2]), "Choose a different action") {
+		!strings.Contains(lastNote(p.requests[2]), "Their last results:") {
 		t.Fatalf("did not recover from duplicate action: calls=%d err=%v", calls, err)
 	}
 }
@@ -150,6 +150,8 @@ func TestAnAnswerShowingJSONIsNotACall(t *testing.T) {
 		"Here is the package.json:\n```json\n{\"name\": \"shop\", \"version\": \"1.0.0\"}\n```",
 		"{\"name\": \"shop\", \"private\": true}",
 		"The API returns function_call: {\"name\": \"x\"} when it wants a tool.",
+		"Older clients send `!function_call:{...}` and Qwen writes `<|tool_call|>` first.",
+		"A reply with <|tool_call|> in the middle of a sentence is only talk.",
 		"In the OpenAI format a call looks like this, which is why the client parses it before running anything; the server sends it in pieces, so the client joins them first, then reads the name and the arguments, and only then calls the tool:\n```json\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Dubai\"}}\n```\nThat is all the client needs. The rest of the reply carries the text, and the client shows it as it arrives, piece by piece, while the call waits until it is whole.",
 	} {
 		if name, ok := writtenToolCall(answer); ok {
@@ -255,5 +257,18 @@ func TestAStepAskedToBeSentAgainIsNotARepeat(t *testing.T) {
 		Progress: func(context.Context, []provider.Message) (string, bool, error) { return "Open plan", calls < 2, nil }}
 	if _, err := work.RunTurn(context.Background(), nil, "mend it"); err != nil || calls != 2 {
 		t.Fatalf("the plan sent again as asked was blocked: calls=%d err=%v", calls, err)
+	}
+}
+
+// Another name for the same command is not another step; another command is.
+func TestANewNameIsNotANewStep(t *testing.T) {
+	step := func(args string) string {
+		return string(sameStep(provider.ToolCall{Name: "run_command", Arguments: []byte(args)}))
+	}
+	if step(`{"command":"make","description":"Build"}`) != step(`{ "description":"Build once more", "command":"make" }`) {
+		t.Error("a new name made it a new step")
+	}
+	if step(`{"command":"make"}`) == step(`{"command":"make test"}`) {
+		t.Error("two commands read as one step")
 	}
 }

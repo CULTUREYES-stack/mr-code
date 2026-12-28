@@ -17,7 +17,7 @@ import (
 func TestAStalledProviderCanBeLeft(t *testing.T) {
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("x") == "" && r.Header.Get("X-Stall") == "before" {
+		if r.Header.Get("X-Stall") == "before" {
 			select {
 			case <-release:
 			case <-r.Context().Done():
@@ -25,7 +25,7 @@ func TestAStalledProviderCanBeLeft(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, ": keep-alive\n\n: keep-alive\n\n")
+		fmt.Fprint(w, ": keep-alive\n: keep-alive\n: keep-alive\n\n")
 		w.(http.Flusher).Flush()
 		select {
 		case <-release:
@@ -50,7 +50,7 @@ func TestAStalledProviderCanBeLeft(t *testing.T) {
 		if err == nil || time.Since(began) > 5*time.Second {
 			t.Fatalf("%s: a stalled provider held on: %v after %s", stall, err, time.Since(began))
 		}
-		if stall == "after" && heard.Load() < 2 {
+		if stall == "after" && heard.Load() < 4 {
 			t.Fatalf("keep-alives were not heard: %d", heard.Load())
 		}
 	}

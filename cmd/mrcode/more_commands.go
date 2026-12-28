@@ -67,9 +67,9 @@ func (m *model) hooksText() string {
 		if info, err := os.Stat(filepath.Join(dir, h.name)); err == nil && info.Mode().IsRegular() {
 			switch {
 			case !m.projectTrusted:
-				state = "set · does not run: the project is not trusted (/trust)"
+				state = "set · does not run: the project's own files are not in use (/trust)"
 			case !m.hookTrusted(h.name):
-				state = "set · does not run: new or changed since you trusted the project (/trust)"
+				state = "set · does not run: new or changed since you said yes to it (/trust)"
 			default:
 				state = "set · runs"
 			}
@@ -230,7 +230,7 @@ func (m *model) setEffort(level string) string {
 		if path == "" {
 			return "No project is open: effort is kept per project."
 		}
-		if err := os.WriteFile(path, []byte(level), 0600); err != nil {
+		if err := writeState(path, []byte(level), false); err != nil {
 			return "Not saved: " + err.Error()
 		}
 		openai.SetEffort(level)
@@ -263,7 +263,7 @@ func (m *model) handleLoop(arg string) tea.Cmd {
 	every, prompt, _ := strings.Cut(arg, " ")
 	d, err := time.ParseDuration(every)
 	if err != nil || strings.TrimSpace(prompt) == "" {
-		m.addBlock("notice", "Loop", "Write how often, then the message: /loop 10m check the deploy")
+		m.addBlock("notice", "Loop", "Write how often (a minute or more), then the message: /loop 10m check the deploy")
 		return nil
 	}
 	if d < time.Minute {
@@ -330,6 +330,9 @@ func (m *model) handleAddDir(arg string) string {
 		arg = filepath.Join(m.root, arg)
 	}
 	arg = filepath.Clean(arg)
+	if remove && !slices.Contains(list, arg) {
+		return arg + " is not on the list."
+	}
 	if remove {
 		list = slices.DeleteFunc(list, func(f string) bool { return f == arg })
 	} else {
@@ -340,11 +343,12 @@ func (m *model) handleAddDir(arg string) string {
 			list = append(list, arg)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(m.stateDir, "folders"), []byte(strings.Join(list, "\n")+"\n"), 0600); err != nil {
+	if err := writeState(filepath.Join(m.stateDir, "folders"), []byte(strings.Join(list, "\n")+"\n"), false); err != nil {
 		return "Not saved: " + err.Error()
 	}
 	m.project.SetAdded(list)
 	if remove {
+		m.shellNotes = append(m.shellNotes, agent.NotePrefix+"The owner took the folder "+arg+" off: reading there asks them again.")
 		return "Taken off: " + arg + ". Reading it asks you again."
 	}
 	m.shellNotes = append(m.shellNotes, agent.NotePrefix+"The owner added the folder "+arg+": read files there with full paths, without asking. A change there still asks the owner.")
@@ -384,7 +388,7 @@ func fetchChangelog() tea.Msg {
 		}
 		body := strings.TrimSpace(r.Body)
 		if len(body) > 1500 {
-			body = body[:1500] + "…"
+			body = strings.ToValidUTF8(body[:1500], "") + "…"
 		}
 		fmt.Fprintf(&b, "%s\n%s\n\n", head, body)
 	}
@@ -400,7 +404,7 @@ func (m *model) effortMenu(entry openai.Model) tea.Cmd {
 	source := "its own levels"
 	if !listed {
 		// The list says nothing: the levels this provider's docs name.
-		levels, source = []string{"low", "medium", "high"}, "levels from "+hostOf(m.baseURL)+"'s docs"
+		levels, source = []string{"low", "medium", "high"}, "the usual levels"
 		if m.protocol == openai.Messages || strings.Contains(m.baseURL, "anthropic.com") || strings.HasSuffix(m.baseURL, ".amazonaws.com") {
 			levels = []string{"low", "medium", "high", "xhigh", "max"}
 		}

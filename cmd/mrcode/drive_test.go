@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -237,6 +239,7 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.setProjectKind("data", "owner", "")
+	chose(t, &m, fullPlanKind)
 	plan, _ := json.Marshal(map[string]string{"plan": fullPlan("- [ ] **1** Write the note\n  touches: note.txt\n  scope: Create the note.\n  check: git hash-object note.txt\n"), "straight": "a one-line note"})
 	script := &scriptProvider{responses: [][]provider.Event{
 		{{TextDelta: "Would you like me to draft a blueprint?"}},
@@ -278,7 +281,7 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(m.root, "note.txt")); !os.IsNotExist(err) {
 		t.Fatalf("work happened before approval: %v", err)
 	}
-	_, start := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	_, start := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
 	if start == nil || !m.blueprintLocked || !m.working {
 		t.Fatal("approval did not start the existing driver")
 	}
@@ -298,7 +301,7 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 	}
 	// Nobody tried to break it here, so it is built and not yet proven.
 	if m.board.Built != 1 || m.board.Proven != 0 || m.board.Open == "" || m.board.Pending || m.working || script.i != 5 {
-		t.Fatalf("automatic work did not finish with recorded proof: %+v", m.board)
+		t.Fatalf("the work did not end built, and unproven until it is tried: %+v", m.board)
 	}
 }
 
@@ -505,7 +508,7 @@ func TestAdvisorsReadTheWholeAtTheEndAndNeverEachTask(t *testing.T) {
 	}
 	// What differs from the approved plan is mended, never reported as a gap;
 	// what was never in it is only suggested.
-	for _, want := range []string{"nothing opens the file", "The name is English only.", "One plan fixes all of it (propose_plan)", "belongs in it too", "Live, the way a person gets it. Screens", "Not tried: how someone else gets it."} {
+	for _, want := range []string{"nothing opens the file", "The name is English only.", "then repair only that, in the task it belongs to. The plan stays as it is.", "Missing from the plan: add its lines (propose_plan with changes)", "belongs in it too", "Live, the way a person gets it. Screens", "Not tried: how someone else gets it."} {
 		if !strings.Contains(sent.String(), want) {
 			t.Fatalf("the closing report was asked for without %q", want)
 		}
@@ -526,7 +529,7 @@ func readBeside(t *testing.T, m *model, tool agent.Tool, ctx context.Context, ar
 	t.Helper()
 	m.streamQueue = nil
 	at, err := tool.Call(ctx, args)
-	if err != nil || !at.NotRun || !strings.Contains(at.Content, "reading it beside you") {
+	if err != nil || !at.NotRun || !strings.Contains(at.Content, "advisors are reading it") {
 		t.Fatalf("Main waited for the advisors: %+v %v", at, err)
 	}
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
@@ -550,15 +553,21 @@ func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
 	}
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.setProjectKind("data", "owner", "")
+	chose(t, m, fullPlanKind)
 	asked := 0
 	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(_ context.Context, what, body string) agent.Reading {
 		asked++
 		return agent.Reading{Said: "task 1 cannot be seen by the owner", Read: 1}
 	})
+	// What the owner said in passing holds nothing up: Main weighs it.
+	spoken := &ownerSpoke{}
+	spoken.add("Hmm maybe Tuesday could be a song one day, I am only thinking out loud here.")
+	ctx = context.WithValue(ctx, ownerSpokeKey{}, spoken)
+	draft := sampleDraft
 	tool := m.proposePlanTool(func(int) {})
-	args, _ := json.Marshal(map[string]string{"plan": sampleDraft, "straight": "a small change"})
+	args, _ := json.Marshal(map[string]string{"plan": draft, "straight": "a small change"})
 	first, err := readBeside(t, m, tool, ctx, args)
-	if err != nil || !strings.Contains(first.Content, "cannot be seen by the owner") {
+	if err != nil || !strings.Contains(first.Content, "cannot be seen by the owner") || strings.Contains(first.Content, "a song") {
 		t.Fatalf("%+v %v", first, err)
 	}
 	if !first.NotRun {
@@ -579,7 +588,7 @@ func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
 	if _, err := tool.Call(ctx, args); err != nil || asked != 1 {
 		t.Fatalf("an unchanged plan was read again: asked=%d %v", asked, err)
 	}
-	args, _ = json.Marshal(map[string]string{"plan": sampleDraft + "\n- [ ] **9** One more thing\n  serves: R1\n  needs: —\n  touches: nine.txt\n  scope: add it\n  check: `test -f nine.txt`\n", "straight": "a small change"})
+	args, _ = json.Marshal(map[string]string{"plan": draft + "\n- [ ] **9** One more thing\n  serves: R1\n  needs: —\n  touches: nine.txt\n  scope: add it\n  check: `test -f nine.txt`\n", "straight": "a small change"})
 	changed, err := readBeside(t, m, tool, ctx, args)
 	if err != nil || asked != 2 || !strings.Contains(changed.Content, "cannot be seen by the owner") {
 		t.Fatalf("a changed plan reached the owner unread: asked=%d %+v %v", asked, changed, err)
@@ -929,6 +938,15 @@ func TestFinalProofEndsWhenAFileChangesInPlace(t *testing.T) {
 	}
 }
 
+// A final proof that changes the project's own files names them.
+func TestAFinalProofNamesTheFilesItChanged(t *testing.T) {
+	needsShell(t)
+	m, _ := workerModel(t, "- [ ] **1** first\n  touches a.txt\n  scope: x\n  check: echo ran >> run.txt")
+	if said, _ := m.finalProof(t.Context(), m.readSpec()); !strings.Contains(said, "changed while it ran: run.txt.") {
+		t.Fatalf("it does not say what changed: %s", said)
+	}
+}
+
 // During work, a model the owner has not heard from in update_minutes is
 // told so once, as a fact; words to the owner start the time again.
 func TestTheOwnerIsKeptUpdated(t *testing.T) {
@@ -1189,18 +1207,90 @@ func TestMainStaysFreeWhileTheAdvisorsRead(t *testing.T) {
 		<-open
 		return agent.Reading{Said: "one thing is missing", Read: 1}
 	})
-	if got, waits := m.advisorsFirst(ctx, "study", "x", "- Send it again."); !waits || !strings.Contains(got.Content, "reading it beside you") {
+	if got, waits := m.advisorsFirst(ctx, "study", "x", "", "- Send it again."); !waits || !strings.Contains(got.Content, "advisors are reading it") {
 		t.Fatalf("%+v", got)
 	}
 	m.steer <- "Is it going well?"
-	if got, waits := m.advisorsFirst(ctx, "study", "x", ""); !waits || !got.Owner || !strings.Contains(got.Content, "Is it going well?") {
+	if got, waits := m.advisorsFirst(ctx, "study", "x", "", ""); !waits || !got.Owner || !strings.Contains(got.Content, "Is it going well?") {
 		t.Fatalf("the owner waited for the advisors: %+v", got)
 	}
 	time.AfterFunc(20*time.Millisecond, func() { close(open) })
-	if got, waits := m.advisorsFirst(ctx, "study", "x", ""); !waits || !strings.Contains(got.Content, "one thing is missing") || !strings.Contains(got.Content, "Send it again") {
+	if got, waits := m.advisorsFirst(ctx, "study", "x", "", ""); !waits || !strings.Contains(got.Content, "one thing is missing") || !strings.Contains(got.Content, "Send it again") {
 		t.Fatalf("%+v", got)
 	}
-	if got, waits := m.advisorsFirst(ctx, "study", "x", ""); waits {
+	if got, waits := m.advisorsFirst(ctx, "study", "x", "", ""); waits {
 		t.Fatalf("read twice: %+v", got)
+	}
+}
+
+// Main leads the advisors' talk: his answer goes back to them with what was
+// said, and after the third round it is closed, whatever he sends.
+func TestMainClosesTheAdvisorsTalk(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	asked, talk := 0, ""
+	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(_ context.Context, what, _ string) agent.Reading {
+		asked++
+		talk = m.roundsText(what, "x")
+		return agent.Reading{Said: fmt.Sprintf("question %d", asked), Read: 1}
+	})
+	send := func(answer string) (agent.ToolResult, bool) {
+		got, waits := m.advisorsFirst(ctx, "study", "x", answer, "")
+		if waits {
+			got, _ = m.advisorsFirst(ctx, "study", "x", "", "")
+		}
+		return got, waits
+	}
+	if got, waits := send(""); !waits || !strings.Contains(got.Content, "(2 left)") || talk != "" {
+		t.Fatalf("%+v %q", got, talk)
+	}
+	if got, waits := send("It is in a.go."); !waits || !strings.Contains(got.Content, "question 2") || !strings.Contains(talk, "question 1") || !strings.Contains(talk, "It is in a.go.") {
+		t.Fatalf("%+v %q", got, talk)
+	}
+	if got, waits := send("And b.go."); !waits || !strings.Contains(got.Content, "last round") || !strings.Contains(talk, "question 2") {
+		t.Fatalf("%+v %q", got, talk)
+	}
+	if _, waits := send("Once more."); waits || asked != 3 {
+		t.Fatalf("the talk goes on: asked %d", asked)
+	}
+	m.forgetAdvised("study")
+	if _, waits := send("Old words."); !waits || talk != "" {
+		t.Fatalf("a new talk begins with the old one: %q", talk)
+	}
+	if _, waits := send(""); waits || asked != 4 {
+		t.Fatalf("Main could not close it after one round: asked %d", asked)
+	}
+	m.markAdvised("design")
+	if err := m.setAside(); err != nil || m.advised("study") || m.advised("design") || len(m.rounds("study")) != 0 {
+		t.Fatalf("what comes after a cancelled piece would go out unread: %v", err)
+	}
+}
+
+// A command that starts while a lock is let go never keeps it: the next save
+// of the same window would be refused, and its turn would stop.
+func TestALockLetGoIsFreeWhileCommandsStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "chat.lock")
+	stop, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = exec.Command("git", "--version").Run()
+			}
+		}
+	}()
+	defer func() { close(stop); <-ended }()
+	for i := range 20000 {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tools.LockFile(file.Fd()); err != nil {
+			t.Fatalf("lock %d was still held: %v", i, err)
+		}
+		tools.UnlockFile(file)
 	}
 }

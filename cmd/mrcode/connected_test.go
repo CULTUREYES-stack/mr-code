@@ -29,8 +29,6 @@ func (p *offeredProvider) Stream(ctx context.Context, req provider.Request) (pro
 	return p.scriptProvider.Stream(ctx, req)
 }
 
-func say(text string) []provider.Event { return []provider.Event{{TextDelta: text}} }
-
 func use(name, args string) []provider.Event {
 	return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: name, Name: name, Arguments: json.RawMessage(args)}}}}
 }
@@ -60,7 +58,7 @@ func connectedModel(t *testing.T, replies ...[]provider.Event) (*model, *offered
 		if err != nil {
 			t.Fatal(err)
 		}
-		result := m.connectMCP("helper", mcpProfile{Command: []string{executable, "-test.run=^TestMCPStdioServer$"}})
+		result := m.connectMCP("helper", mcpProfile{Command: []string{executable, "stdio"}})
 		if result.err != nil {
 			t.Fatal(result.err)
 		}
@@ -79,13 +77,13 @@ func TestAConnectedServerReachesEveryTurn(t *testing.T) {
 		replies             [][]provider.Event
 		offered, withheld   []string
 	}{
-		{name: "conversation", replies: [][]provider.Event{say("Hello.")}, offered: []string{"main"}},
-		{name: "planning", action: "plan", replies: [][]provider.Event{say("Which folder?")}, offered: []string{"main"}},
-		{name: "work alone", action: "work", replies: [][]provider.Event{say("NEEDS_OWNER: which word?")}, offered: []string{"main"}},
+		{name: "conversation", replies: [][]provider.Event{says("Hello.")}, offered: []string{"main"}},
+		{name: "planning", action: "plan", replies: [][]provider.Event{says("Which folder?")}, offered: []string{"main"}},
+		{name: "work alone", action: "work", replies: [][]provider.Event{says("NEEDS_OWNER: which word?")}, offered: []string{"main"}},
 		{name: "work with a Coder", action: "work", coder: "coder", replies: [][]provider.Event{
-			use("delegate_task", `{"task_id":"1","model_id":"","instructions":"Look first."}`), say("NEEDS_MAIN: which word?"), say("NEEDS_OWNER: which word?"),
+			use("delegate_task", `{"task_id":"1","model_id":"","instructions":"Look first."}`), says("NEEDS_MAIN: which word?"), says("NEEDS_OWNER: which word?"),
 		}, offered: []string{"main", "coder"}},
-		{name: "discussion", action: "discuss", replies: [][]provider.Event{say("It depends.")}, withheld: []string{"main"}},
+		{name: "discussion", action: "discuss", replies: [][]provider.Event{says("It depends.")}, withheld: []string{"main"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m, p, connect := connectedModel(t, c.replies...)
@@ -111,7 +109,7 @@ func TestAConnectedServerReachesEveryTurn(t *testing.T) {
 // A server connected while a turn runs is there for its next step, asks the
 // owner before it is used, and is gone once switched off.
 func TestAServerConnectedDuringATurnIsThereForTheNextStep(t *testing.T) {
-	m, p, connect := connectedModel(t, use("read_file", `{"path":"a.txt"}`), use(connectedTool, `{}`), say("Done."))
+	m, p, connect := connectedModel(t, use("read_file", `{"path":"a.txt"}`), use(connectedTool, `{}`), says("Done."))
 	m.agent.OnToolResult = func(call provider.ToolCall, _ agent.ToolResult, _ error) {
 		if call.Name == "read_file" {
 			connect()

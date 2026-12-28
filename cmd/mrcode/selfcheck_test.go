@@ -57,16 +57,30 @@ func TestSelfCheckUnknown(t *testing.T) {
 // A check counts as passed only when what it names was seen here: one that
 // cannot run is skipped, and Ollama is proven by an answer.
 func TestSelfCheckEvidence(t *testing.T) {
-	out := captureOutput(t, func() {
-		if err := report([]verifyResult{{Name: "starts", State: checkPassed}, checkSandboxOn("windows")}, ""); err != nil {
-			t.Errorf("a skipped check failed the run: %v", err)
+	t.Run("a run with no failure is kept for this build", func(t *testing.T) {
+		useHome(t.Setenv, t.TempDir())
+		if verifyHint() == "" {
+			t.Error("a build nobody checked says nothing")
+		}
+		out := captureOutput(t, func() {
+			if err := report([]verifyResult{{Name: "starts", State: checkPassed}, checkSandboxOn("windows")}); err != nil {
+				t.Errorf("a skipped check failed the run: %v", err)
+			}
+		})
+		if !strings.Contains(out, "1 passed, 0 failed, 1 skipped") || strings.Contains(strings.ToLower(out), "all ") {
+			t.Errorf("a skipped check was reported as:\n%s", out)
+		}
+		if hint := verifyHint(); hint != "" {
+			t.Errorf("a checked build says %q", hint)
+		}
+		defer func(was string) { version = was }(version)
+		version = "another"
+		if verifyHint() == "" {
+			t.Error("another build passes for the checked one")
 		}
 	})
-	if !strings.Contains(out, "1 passed, 0 failed, 1 skipped") || strings.Contains(strings.ToLower(out), "all ") {
-		t.Errorf("a skipped check was reported as:\n%s", out)
-	}
-	out = captureOutput(t, func() {
-		if report([]verifyResult{{Name: "starts", State: checkPassed}, {Name: "builds", State: checkFailed}}, "") == nil {
+	out := captureOutput(t, func() {
+		if report([]verifyResult{{Name: "starts", State: checkPassed}, {Name: "builds", State: checkFailed}}) == nil {
 			t.Error("a failed check passed the run")
 		}
 	})
@@ -74,6 +88,9 @@ func TestSelfCheckEvidence(t *testing.T) {
 		t.Errorf("a failed check was reported as:\n%s", out)
 	}
 
+	if err := checkDaily(); err != nil {
+		t.Error(err)
+	}
 	if tools.SandboxAvailable() != tools.SandboxNone {
 		if r := checkSandboxOn(runtime.GOOS); r.State != checkPassed || !strings.Contains(r.Detail, "network closed") {
 			t.Errorf("a working sandbox: %+v", r)
@@ -97,7 +114,7 @@ func TestSelfCheckEvidence(t *testing.T) {
 	t.Run("off", func(t *testing.T) {
 		t.Setenv("MRCODE_SANDBOX", "off")
 		for _, system := range []string{runtime.GOOS, "windows"} {
-			if r := checkSandboxOn(system); r.State != checkFailed {
+			if r := checkSandboxOn(system); r.State != checkSkipped {
 				t.Errorf("a sandbox turned off on %s: %+v", system, r)
 			}
 		}
@@ -106,8 +123,8 @@ func TestSelfCheckEvidence(t *testing.T) {
 		}
 	})
 
+	defer func(was time.Duration) { ollamaWait = was }(ollamaWait)
 	ollamaWait = time.Second
-	defer func() { ollamaWait = 2 * time.Minute }()
 	models := `{"data":[{"id":"small"}]}`
 	answer := "data: {\"choices\":[{\"delta\":{\"content\":\"ready\"}}]}\n\n"
 	done := "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"

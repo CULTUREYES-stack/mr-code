@@ -105,10 +105,29 @@ func createProjectFolder(ctx context.Context, home, path string, approve func(co
 	if err != nil || !filepath.IsLocal(rel) || strings.ContainsAny(filepath.ToSlash(path), "\"\\\n\r") {
 		return "", fmt.Errorf("a new project folder is made inside the home folder, with a plain name; %s is not", path)
 	}
+	// A link inside the home folder may lead out of it.
+	above := filepath.Dir(path)
+	for above != filepath.Dir(above) {
+		if _, err := os.Lstat(above); err == nil {
+			break
+		}
+		above = filepath.Dir(above)
+	}
+	real, err := filepath.EvalSymlinks(above)
+	if err != nil {
+		return "", err
+	}
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(realHome, real); err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%s leads out of the home folder, to %s", path, real)
+	}
 	if approve == nil {
 		return "", errors.New("creating a folder needs the owner's approval")
 	}
-	ok, err := approve(ctx, "Create folder", "Folder: "+path)
+	ok, err := approve(ctx, "Create folder", "Folder: "+path+"\nThis conversation, and a plan still waiting, move there.")
 	if err != nil {
 		return "", err
 	}
@@ -180,15 +199,30 @@ func (m *model) carryToProject(project string, continueLast bool) (string, error
 	name := fmt.Sprintf("session-%s-%d", time.Now().UTC().Format("20060102T150405.000000000"), os.Getpid())
 	messages := m.messages
 	fresh := true
+	draft, draftErr := os.ReadFile(m.sessionPath + ".draft.md")
+	waiting := draftErr == nil && m.sessionPath != ""
 	if continueLast {
-		there := &model{stateDir: dir}
+		there := &model{root: project, stateDir: dir, windowLock: m.windowLock}
 		if sessions, err := there.savedSessions(); err == nil && len(sessions) > 0 {
-			data, err := os.ReadFile(filepath.Join(dir, sessions[0].id+".json"))
+			last := filepath.Join(dir, sessions[0].id+".json")
+			data, err := os.ReadFile(last)
 			var earlier []provider.Message
 			if err == nil {
 				earlier, err = readSession(data)
 			}
-			if err == nil {
+			_, theirs := os.Stat(last + ".draft.md")
+			why := ""
+			switch {
+			case err != nil:
+				why = "could not be read"
+			case there.openElsewhere(last):
+				why = "is open in another window"
+			case waiting && theirs == nil:
+				why = "has a plan of its own waiting, as this one does"
+			}
+			if why != "" {
+				messages = append(slices.Clip(messages), provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "The project's latest conversation " + why + ", so this one goes on beside it. /sessions opens that one."})
+			} else {
 				name, messages, fresh = sessions[0].id, append(earlier, m.messages...), false
 			}
 		}
@@ -197,24 +231,36 @@ func (m *model) carryToProject(project string, continueLast bool) (string, error
 	if err != nil {
 		return "", err
 	}
+	data = picturesHere(data, m.stateDir, dir)
+	data, err = bringAlong(data, m.stateDir, dir)
+	if err != nil {
+		return "", err
+	}
 	if err := writeState(filepath.Join(dir, name+".json"), data, fresh); err != nil {
 		return "", err
 	}
 	// A plan drafted before the project was open moves with the conversation.
-	if draft, err := os.ReadFile(m.sessionPath + ".draft.md"); err == nil && m.sessionPath != "" {
+	if waiting {
 		if err := writeState(filepath.Join(dir, name+".json.draft.md"), draft, true); err != nil {
 			return "", err
 		}
 	}
-	for _, suffix := range []string{".json.team", ".name", ".spend", ".costs"} {
-		if data, err := os.ReadFile(strings.TrimSuffix(m.sessionPath, ".json") + suffix); err == nil && m.sessionPath != "" {
-			_ = writeState(filepath.Join(dir, name+suffix), data, false)
+	// A chat that goes on keeps its own team and name; what both cost adds up.
+	pieces := []string{".json.team", ".name", ".spend", ".costs"}
+	if !fresh {
+		pieces = nil
+		if m.sessionPath != "" {
+			target := filepath.Join(dir, name+".json")
+			meter := &spendMeter{chat: target, chatSpent: readSpend(chatSpendPath(target)) + readSpend(chatSpendPath(m.sessionPath)), models: readModelSpend(target)}
+			for model, spent := range readModelSpend(m.sessionPath) {
+				meter.charged(model, spent)
+			}
+			meter.keep()
 		}
 	}
-	// Saved outputs the conversation points at go with it.
-	for _, saved := range savedOutput.FindAllString(string(data), -1) {
-		if output, err := os.ReadFile(filepath.Join(m.stateDir, "artifacts", saved)); err == nil {
-			_ = writeState(filepath.Join(dir, "artifacts", saved), output, false)
+	for _, suffix := range pieces {
+		if data, err := os.ReadFile(strings.TrimSuffix(m.sessionPath, ".json") + suffix); err == nil && m.sessionPath != "" {
+			_ = writeState(filepath.Join(dir, name+suffix), data, false)
 		}
 	}
 	if m.sessionPath != "" && filepath.Dir(m.sessionPath) == m.stateDir {

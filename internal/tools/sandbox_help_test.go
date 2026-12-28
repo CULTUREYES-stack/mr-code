@@ -26,7 +26,10 @@ func TestPackagesInstallWhileTheOwnersFilesStayLocked(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(root, rel), []byte(text), 0o644)
 	}
 	p := &Project{Root: root, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
-	result, _ := p.RunCommand(context.Background(), "echo a > node_modules/pkg/AGENTS.md; echo b > node_modules/pkg/CLAUDE.md; echo c > .env.example; echo x >> MRCODE.md; cd app; n=.e; echo x >> ${n}nv; exit 1", 30*time.Second)
+	result, err := p.RunCommand(context.Background(), "echo a > node_modules/pkg/AGENTS.md; echo b > node_modules/pkg/CLAUDE.md; echo c > .env.example; echo x >> MRCODE.md; cd app; n=.e; echo x >> ${n}nv; exit 1", 30*time.Second)
+	if result.Execution == nil || result.Execution.ExitCode == nil || *result.Execution.ExitCode != 1 {
+		t.Fatalf("the command did not run to its end: %v %s", err, result.Content)
+	}
 	for _, rel := range []string{"node_modules/pkg/AGENTS.md", "node_modules/pkg/CLAUDE.md", ".env.example"} {
 		if _, err := os.Stat(filepath.Join(root, rel)); err != nil {
 			t.Errorf("%s was refused: %s", rel, result.Content)
@@ -156,19 +159,7 @@ func TestAnotherAgentsChatsAlwaysAsk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := func(tool string, args map[string]any) string {
-		for _, candidate := range p.Tools() {
-			if candidate.Spec().Name == tool {
-				raw, _ := json.Marshal(args)
-				result, err := candidate.Call(context.Background(), raw)
-				if err != nil {
-					return result.Content + err.Error()
-				}
-				return result.Content
-			}
-		}
-		return ""
-	}
+	call := func(tool string, args map[string]any) string { return use(t, p, tool, args) }
 	for name, got := range map[string]string{
 		"read":   call("read_file", map[string]any{"path": chat}),
 		"batch":  call("batch_read", map[string]any{"paths": []string{"~/.claude/projects/shop/a.jsonl"}}),
@@ -225,7 +216,7 @@ func TestAHiddenBrowserFailureIsStillSaid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(result.Content, "sandboxed") {
+	if SandboxAvailable() == SandboxNone {
 		t.Skip("no sandbox on this computer")
 	}
 	if !strings.Contains(result.Content, "stopped the browser this command started") {

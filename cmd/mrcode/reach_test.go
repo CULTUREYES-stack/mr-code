@@ -13,6 +13,7 @@ import (
 // What reaches past the project's box asks below trusted until the owner's
 // own yes covers it, and that yes covers only what its card named.
 func TestReachingPastTheBoxWaitsForTheOwner(t *testing.T) {
+	ownSettings(t)
 	outside := func(command string) string {
 		return "Working directory: /p\nWhy: it needs the keychain\nOutside the sandbox: all\nCommand: " + command
 	}
@@ -112,7 +113,7 @@ func TestPagesAreSeenInEveryTalk(t *testing.T) {
 		"plan":         func(*model) []string { return []string{"plan"} },
 	} {
 		t.Run(name, func(t *testing.T) {
-			m, p, _ := connectedModel(t, use("look_at_app", `{"address":"http://localhost:1","start":"touch started"}`), say("Done."))
+			m, p, _ := connectedModel(t, use("look_at_app", `{"address":"http://localhost:1","start":"touch started"}`), says("Done."))
 			action := set(m)
 			m.busy = true
 			var said string

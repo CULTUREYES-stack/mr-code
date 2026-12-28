@@ -76,8 +76,11 @@ func TestImagePaste(t *testing.T) {
 	if !strings.HasSuffix(m.input.Value(), "plain words") {
 		t.Fatal("text paste lost")
 	}
-	if got := m.attachRefs("look at @image 'My shot.png' please"); strings.Contains(got, "[image:") {
-		t.Fatalf("quoted ref attached: %q", got)
+	if err := os.WriteFile(filepath.Join(m.root, "My shot.png"), pngOf(t, 8, false), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.attachRefs(`look at @image 'My shot.png' and @"My shot.png".`); strings.Count(got, "[image: My shot.png") != 2 || strings.Contains(got, "@") {
+		t.Fatalf("a quoted name with a space: %q", got)
 	}
 	if err := os.WriteFile(filepath.Join(m.root, "a.png"), pngOf(t, 8, false), 0o644); err != nil {
 		t.Fatal(err)
@@ -149,5 +152,24 @@ func TestLargeWebP(t *testing.T) {
 	data, _ := os.ReadFile(m.imagesIn(token)[0])
 	if len(data) > 1<<10 || http.DetectContentType(data) != "image/jpeg" {
 		t.Fatalf("%d bytes, %s", len(data), http.DetectContentType(data))
+	}
+}
+
+// A picture with clear parts, made smaller as a JPEG, has them white.
+func TestAClearPictureTurnsWhite(t *testing.T) {
+	var clear bytes.Buffer
+	if err := png.Encode(&clear, image.NewNRGBA(image.Rect(0, 0, 100, 100))); err != nil {
+		t.Fatal(err)
+	}
+	small, err := shrinkImage(clear.Bytes(), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := image.Decode(bytes.NewReader(small))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _, _ := got.At(50, 50).RGBA(); r < 0xf000 {
+		t.Fatalf("the clear part is dark: %x", r)
 	}
 }

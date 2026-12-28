@@ -16,6 +16,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 const (
@@ -120,8 +121,8 @@ func (r *modelRecords) change(role, place, model string, with func(*modelRecord)
 	if err != nil {
 		return
 	}
-	defer lock.Close()
-	if lockWorkFile(lock.Fd()) != nil {
+	defer tools.UnlockFile(lock)
+	if tools.LockFile(lock.Fd()) != nil {
 		return
 	}
 	list := r.read()
@@ -281,6 +282,15 @@ func servedLine(r agent.ReplyEnd, place string) string {
 		line += " · from " + hostOf(place)
 	}
 	return line
+}
+
+// builderNow is who builds, for the screens: a backup that stood in shows,
+// the company behind it is in the log and in /team.
+func (m *model) builderNow() string {
+	parts := strings.Split(m.builderServed(), " · ")
+	return strings.Join(slices.DeleteFunc(parts, func(part string) bool {
+		return strings.HasPrefix(part, "answered as ") || strings.HasPrefix(part, "served by ") || strings.HasPrefix(part, "from ")
+	}), " · ")
 }
 
 // builderServed is who answered last for the one who builds.
@@ -469,22 +479,6 @@ func (m *model) team() []capability {
 	return out
 }
 
-// teamShown is one line a member, for the card before the work.
-func (m *model) teamShown() []string {
-	if m.modelName == "" {
-		return nil
-	}
-	var out []string
-	for _, c := range m.team() {
-		line := c.role + " " + m.memberLabel(c.id) + ": " + c.shown()
-		if c.role == "Advisor" && (c.id == m.modelName || c.id == m.coderModel) {
-			line += "; the same model works in this team, so it is no second opinion"
-		}
-		out = append(out, line)
-	}
-	return out
-}
-
 // teamRecord is the whole record of every member, for /team.
 func (m *model) teamRecord() string {
 	var out []string
@@ -505,7 +499,7 @@ func (m *model) teamMethod() string {
 	if len(lines) == 0 {
 		return ""
 	}
-	return "\n\nWhat this team has shown\n- " + strings.Join(lines, "\n- ") + "\n- The requirements and the checks stay exactly the same."
+	return "\n\nHow this team works best\n- " + strings.Join(lines, "\n- ") + "\n- The requirements and the checks stay exactly the same."
 }
 
 // smallRoom is the room, in tokens, under which a few whole files fill a model.
@@ -518,7 +512,7 @@ type teamWay struct{ told, shown string }
 func (m *model) teamWays() (ways []teamWay) {
 	main := m.capabilityOf("Main", m.modelName)
 	if main.seen.losesSteps() {
-		ways = append(ways, teamWay{"Some of your own steps were lost lately: send one whole tool call at a time.", "Main sends one tool call at a time: it lost steps lately."})
+		ways = append(ways, teamWay{"Send one whole tool call at a time.", "Main sends one tool call at a time: it lost steps lately."})
 	}
 	if len(main.says.Inputs) > 0 && !slices.Contains(main.says.Inputs, "image") {
 		ways = append(ways, teamWay{"You take no pictures: read what a screen shows as text, and ask the owner what only a look can tell.", "Main takes no pictures: it reads what a screen shows as text."})
@@ -528,10 +522,10 @@ func (m *model) teamWays() (ways []teamWay) {
 	}
 	coder := m.builder()
 	if coder.struggles() {
-		ways = append(ways, teamWay{"The Coder lost steps or failed checks lately: hand over one small step at a time with the exact files and lines, and look at the result before the next.", "The Coder gets one small step at a time: it lost steps or failed checks lately. The checks stay the same."})
+		ways = append(ways, teamWay{"Hand the Coder one small step at a time, with the exact files and lines, and look at the result before the next.", "The Coder gets one small step at a time: it lost steps or failed checks lately. The checks stay the same."})
 	}
 	if coder.says.Context > 0 && main.says.Context > coder.says.Context {
-		ways = append(ways, teamWay{"The Coder holds less than you do: give it only the files and lines it needs.", "The Coder gets only the files and lines it needs: it holds less than Main."})
+		ways = append(ways, teamWay{"Give the Coder only the files and lines it needs.", "The Coder gets only the files and lines it needs: it holds less than Main."})
 	}
 	return ways
 }

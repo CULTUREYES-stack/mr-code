@@ -15,7 +15,7 @@ import (
 
 // Two tasks that need nothing from each other and change different files are
 // built by two Coders at once; each is then checked alone, through the same
-// gates, and red first holds for both.
+// gates.
 func TestTwoCodersBuildAtOnceAndEachTaskIsCheckedAlone(t *testing.T) {
 	blueprint := `- [ ] **1** Fix a
   touches: a.txt

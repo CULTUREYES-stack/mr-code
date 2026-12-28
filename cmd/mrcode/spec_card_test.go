@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"github.com/charmbracelet/x/ansi"
 	"os"
 	"path/filepath"
@@ -10,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -28,33 +28,38 @@ func draftFor(t *testing.T, m *model, body string) {
 	}
 }
 
-// shortStudyText is a study inside a plan that answers whatever it must find out.
-const shortStudyText = `## Study
-- **What you want:** the work done as asked, the rest unchanged.
-- **What it is made of:** the files it names.
-- **What matters most:** that it does what was asked.
-- **How it was looked into:** ran ` + "`" + `ls` + "`" + `.
-- **What was found:** the place is known.
-- **How it is today:** None could be tried here; read with ` + "`" + `ls` + "`" + `.
-- **Who uses it:** the files ` + "`" + `git grep` + "`" + ` named.
-- **What was not known:** nothing is left open.
-- **If it goes wrong:** the old file is kept first.
-- **What already exists:** None, looked with ` + "`" + `ls` + "`" + `.
-- **Versions today:** None, plain files.
-- **The people and their pains:** the owner, who does this by hand.
-- **Similar products:** None, it is for one person.
-- **Who calls it:** None, found with ` + "`" + `git grep` + "`" + `.
-- **When a part fails:** the old answer stays.
-- **The data itself:** None yet, looked with ` + "`" + `ls` + "`" + `.
-- **Who reads the result:** the owner.
-- **What follows:** go on.
-- **Still open for you:** None.
+// studied is a study the owner closed before the run.
+func studied(t *testing.T, root string) {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := sessionDir(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeState(filepath.Join(dir, "start", "study.md"), []byte(sampleStudy), false); err != nil {
+		t.Fatal(err)
+	}
+}
 
-`
+// chose records which plan the owner chose after the study.
+func chose(t *testing.T, m *model, kind string) {
+	t.Helper()
+	if m.sessionPath == "" {
+		if err := m.saveSession(m.messages); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeState(m.beginPath(chosenFile), []byte(kind), false); err != nil {
+		t.Fatal(err)
+	}
+}
 
 const sampleDraft = `# Days of the week
 
-` + shortStudyText + `## Requirements
+## Requirements
 - **R1** A program prints the days of the week, in order.
   - **C1** WHEN it runs with no argument THEN it prints Monday to Sunday, one per line. because: you asked for the week. proof: 1
 - **R2** It can start from a given day.
@@ -93,7 +98,7 @@ func fullPlan(tasks string) string {
 	for _, id := range regexp.MustCompile(`(?m)^- \[[ x]\] \*\*([0-9.]+)\*\*`).FindAllStringSubmatch(tasks, -1) {
 		proof = append(proof, id[1])
 	}
-	return "# Test plan\n\n" + shortStudyText + "## Requirements\n- **R1** The work is done as asked.\n  - **C1** WHEN the work ends THEN every task's check passes. because: you asked for it. proof: " + strings.Join(proof, ", ") + "\n\n## Design\n- Plain files, nothing else changes.\n- **Approved data:** —\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n" + tasks
+	return "# Test plan\n\n## Requirements\n- **R1** The work is done as asked.\n  - **C1** WHEN the work ends THEN every task's check passes. because: you asked for it. proof: " + strings.Join(proof, ", ") + "\n\n## Design\n- Plain files, nothing else changes.\n- **Approved data:** —\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n" + tasks
 }
 
 // TestSpecCard: the owner sees the whole blueprint: requirements with their
@@ -139,7 +144,7 @@ func TestApproveThenStart(t *testing.T) {
 	m.specReview = true
 
 	draftFor(t, &m, "newer draft")
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
 	reopened := testModel()
 	reopened.root, reopened.stateDir = m.root, m.stateDir
 	if text, _, record, ok := reopened.openPlan(); !ok || text != sampleDraft || record.Project != m.root || record.Name == "" {
@@ -164,24 +169,6 @@ func TestApproveThenStart(t *testing.T) {
 	// Nothing started: the model was never asked to work.
 	if m.busy {
 		t.Fatal("approving started the work; starting must be separate")
-	}
-}
-
-// TestOwnerSpecCardIsReadable covers the owner's own blueprint: the card can be
-// built from the locked TASKS.md and shows the tasks in order.
-func TestOwnerSpecCardIsReadable(t *testing.T) {
-	data, err := os.ReadFile("../../TASKS.md")
-	if err != nil {
-		t.Skip("TASKS.md not present")
-	}
-	objective, decisions, _ := readSpecSections(string(data))
-	if objective == "" {
-		t.Log("the owner's blueprint has no objective line; the card still shows the tasks")
-	}
-	_ = decisions
-	parsed := spec.Parse(string(data)).Tasks
-	if len(parsed) < 20 {
-		t.Fatalf("read %d tasks from the owner's blueprint", len(parsed))
 	}
 }
 
@@ -275,7 +262,7 @@ func TestPlanCardShowsAScriptCheckLineByLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	view := ansi.Strip(strings.Join(m.specCardView(card, 120), "\n"))
-	for _, want := range []string{"check sh -e -c '", "  [ \"$(python3 wc.py a)\" = 2 ]", "  test -x wc.py"} {
+	for _, want := range []string{"check  sh -e -c '", "  [ \"$(python3 wc.py a)\" = 2 ]", "  test -x wc.py"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("the card lost %q:\n%s", want, view)
 		}
@@ -345,16 +332,82 @@ func TestAClosedPlanCardStaysClosed(t *testing.T) {
 	}
 }
 
-// Every card that waits for a yes says who works on it, and says it when
-// nobody but Main read it.
-func TestEveryCardNamesTheTeamAndWhoReadIt(t *testing.T) {
+// Both screens tell the owner the same things before a yes, and nothing of how
+// Mr. Code works.
+func TestBothCardsTellTheOwnerOnlyWhatIsTheirs(t *testing.T) {
 	m, _ := workerModel(t, oneNote)
-	m.height = 80
+	m.judgeModels = nil
 	m.adviseOnce(context.Background(), "study", "x")
+	if m.beginText("unread.study") != "" {
+		t.Fatal("a team without advisors is shown as a warning")
+	}
+	facts := "2 files name what changes: a.go\nCannot be undone: it drops the old rows\nNot known yet: who reads it\nApproved data: 2 files\nMakes new files: b.go"
 	for _, kind := range []string{"study", "design", ""} {
-		card := specCard{Kind: kind, blueprint: []byte("# X\n"), Unread: m.beginText("unread.study")}
-		if view := strings.Join(m.specCardView(card, 96), "\n"); !strings.Contains(view, "The team") || !strings.Contains(view, "no advisor is set") {
-			t.Errorf("%q card:\n%s", kind, view)
+		card := specCard{Kind: kind, blueprint: []byte(sampleDraft), Parts: spec.ReadBlueprint(sampleDraft), Tasks: spec.Parse(sampleDraft).Tasks, Size: largeChange, SizeFacts: facts,
+			Unread: "ada: no credit", Why: "The colour changes.", Straight: "it is small", Replaces: "\"Old\" (1/3 built)"}
+		m.specCard, m.draftReady, m.specReview, m.height = &card, true, true, 0
+		_, ask := m.remoteScreen()
+		for where, shown := range map[string]string{"terminal": ansi.Strip(strings.Join(m.specCardView(card, 160), "\n")), "phone": ask.Text} {
+			for _, want := range []string{"ada: no credit", "The colour changes.", "Cannot be undone: it drops the old rows", "Not known yet: who reads it", "Approved data: 2 files", "It has no map and design", "\"Old\" (1/3 built)"} {
+				if strings.Count(shown, want) != 1 {
+					t.Errorf("%s, %q card: %q is there %d times:\n%s", where, kind, want, strings.Count(shown, want), shown)
+				}
+			}
+			for _, own := range []string{"2 files name", "Makes new files", "This change is", "The team", "How it is worked on", "it is small", "Project kind"} {
+				if strings.Contains(shown, own) {
+					t.Errorf("%s, %q card shows %q", where, kind, own)
+				}
+			}
+			if kind == "" {
+				for _, want := range []string{"Requirements", "Design", "Not in this plan", "Tasks", "R1", "C2", "go run . monday"} {
+					if !strings.Contains(shown, want) {
+						t.Errorf("%s: the plan lacks %q:\n%s", where, want, shown)
+					}
+				}
+				if where == "phone" && (strings.Contains(shown, "- [ ]") || strings.Contains(shown, "touches:")) {
+					t.Errorf("the phone shows the plan's file as written:\n%s", shown)
+				}
+			}
 		}
+	}
+}
+
+// A letter begins a message and never approves the plan, however its card was opened.
+func TestALetterNeverApprovesThePlan(t *testing.T) {
+	m := testModel()
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	draftFor(t, &m, sampleDraft)
+	card, err := m.buildSpecCard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.specCard, m.draftReady, m.specReview = &card, true, true
+	m.input.Focus()
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if _, _, _, ok := m.openPlan(); ok || m.input.Value() != "y" {
+		t.Fatalf("approved %v, typed %q", ok, m.input.Value())
+	}
+}
+
+// The card shows what is there: a check with its own spaces, a pattern with
+// its stars, a goal that begins with "Task", and Arabic across the whole line.
+func TestTheCardShowsWordsAsTheyAre(t *testing.T) {
+	for in, want := range map[string]string{"**Bold** and **more**": "Bold and more", "src/**/x and lib/**": "src/**/x and lib/**", "**/*.go": "**/*.go", "**C1**: `go`": "C1: go"} {
+		if got := plainMarks(in); got != want {
+			t.Errorf("%q is shown as %q", in, got)
+		}
+	}
+	if lines := wrapText(strings.Repeat("كلمة ", 12), 60); len(lines) != 1 {
+		t.Errorf("Arabic is cut early: %q", lines)
+	}
+	if goal, _, _ := readSpecSections("## Objective\nTask manager for my shop\n## Tasks\n- [ ] **1** x"); goal != "Task manager for my shop" {
+		t.Errorf("the goal is lost: %q", goal)
+	}
+	m, _ := workerModel(t, oneNote)
+	m.height = 0 // the whole card
+	check := "if true; then\n    echo 'a   b'\nfi"
+	view := ansi.Strip(strings.Join(m.specCardView(specCard{Tasks: []spec.Task{{ID: "1", Name: "x", Check: check}}}, 100), "\n"))
+	if !strings.Contains(view, "    echo 'a   b'") {
+		t.Errorf("the check is not shown as it runs:\n%s", view)
 	}
 }

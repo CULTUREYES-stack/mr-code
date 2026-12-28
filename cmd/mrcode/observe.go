@@ -49,11 +49,11 @@ func seenBeside(task spec.Task) string {
 	if task.Observed() == "" {
 		return ""
 	}
-	return "When it passes, Mr. Code also sees the work himself:\n" + task.Observed() + "\n"
+	return "When it passes, the work is also seen running:\n" + task.Observed() + "\n"
 }
 
 // onlyOwnerSettles ends the reason of what cannot be seen here.
-const onlyOwnerSettles = " Nothing here proves it, and nothing says it is wrong. Do not work around it: begin your reply with NEEDS_OWNER: and what would let it be seen."
+const onlyOwnerSettles = " It cannot be proved here. Do not work around it: begin your reply with NEEDS_OWNER: and what would let it be seen."
 
 // seePrinting runs a program that ends by itself in a copy, and reads what it
 // prints.
@@ -97,12 +97,16 @@ func (m *model) observe(ctx context.Context, plan spec.Spec, task spec.Task) (si
 		if command == "" {
 			continue
 		}
-		if rule, found := m.checkRule("run command", fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, command)); found && rule != "allow" {
-			now.Why, now.Unseen = "The owner's rules stop `"+command+"` ("+rule+").", true
+		stopped, err := m.ruleStops(ctx, fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, command))
+		if err != nil {
+			return now, err
+		}
+		if stopped {
+			now.Why, now.Unseen = "The owner's rules stop `"+command+"`.", true
 		}
 	}
 	if now.Why == "" && task.Runs != "" {
-		m.say("Task " + task.ID + ": starting it, to see it answer.")
+		m.step("Task " + task.ID + ": starting it, to see it answer.")
 		var asks []tools.Ask
 		for _, line := range task.Answers {
 			address, says, err := spec.ReadAnswer(line)
@@ -145,10 +149,10 @@ func (m *model) observe(ctx context.Context, plan spec.Spec, task spec.Task) (si
 		err = writeState(m.sightingPath(plan.ID, task.ID), data, false)
 	}
 	for _, fact := range now.Facts {
-		m.say("Task " + task.ID + ": " + fact)
+		m.step("Task " + task.ID + ": " + fact)
 	}
 	if why, _, _ := strings.Cut(now.Why, "\n"); why != "" {
-		m.say("Task " + task.ID + ": " + why)
+		m.step("Task " + task.ID + ": " + why)
 	}
 	return now, err
 }
@@ -202,7 +206,7 @@ func (m *model) measure(ctx context.Context, plan spec.Spec, task spec.Task, now
 	if want.Faster > 0 {
 		rounds = speedRounds
 	}
-	m.say(fmt.Sprintf("Task %s: measuring `%s`%s.", task.ID, task.Measure, map[bool]string{true: ", before this work and now", false: ""}[before != ""]))
+	m.step(fmt.Sprintf("Task %s: measuring `%s`%s.", task.ID, task.Measure, map[bool]string{true: ", before this work and now", false: ""}[before != ""]))
 
 	var was, is []measured
 	card := tools.Watch{}
@@ -275,8 +279,9 @@ func (m *model) measure(ctx context.Context, plan spec.Spec, task spec.Task, now
 				now.Unseen = side.what != "now"
 				return nil
 			}
-			if side.what == "now" && len(now.Facts) == 0 || got.text != reference.text && side.what == "now" {
-				now.Facts = slices.DeleteFunc(now.Facts, func(f string) bool { return strings.HasPrefix(f, "same result") })
+			told := func(f string) bool { return strings.HasPrefix(f, "same result") }
+			if side.what == "now" && (got.text != reference.text || !slices.ContainsFunc(now.Facts, told)) {
+				now.Facts = slices.DeleteFunc(now.Facts, told)
 				now.Facts = append(now.Facts, "same result as "+against+": "+said)
 			}
 		}
@@ -426,11 +431,14 @@ func compareOutput(reference, got measured, want spec.Result) (string, bool) {
 			b = new[i]
 		}
 		differs := fmt.Sprintf("line %d is %q, not %q", i+1, shortLine(b), shortLine(a))
-		if want.Exact && a != b || aNumber.ReplaceAllString(a, "#") != aNumber.ReplaceAllString(b, "#") {
+		if want.Exact && a != b || aNumber.ReplaceAllString(a, "\x00") != aNumber.ReplaceAllString(b, "\x00") {
 			return differs, false
 		}
-		is := aNumber.FindAllString(b, -1)
-		for at, was := range aNumber.FindAllString(a, -1) {
+		numbered, is := aNumber.FindAllString(a, -1), aNumber.FindAllString(b, -1)
+		if len(numbered) != len(is) {
+			return differs, false
+		}
+		for at, was := range numbered {
 			x, errX := strconv.ParseFloat(was, 64)
 			y, errY := strconv.ParseFloat(is[at], 64)
 			allowed, off := want.Within, math.Abs(x-y)
@@ -516,7 +524,7 @@ var notObserved = regexp.MustCompile(`(?i)^not observed:\s*\S`)
 // not show it. Only a plan being drafted is held to it.
 func (m *model) observedFault(body string, plan spec.Spec, judged changeSize) string {
 	needs := m.seenBy(judged)
-	if needs == "" || !judged.Study && !judged.Consequential() && !judged.Faster || slices.ContainsFunc(spec.ReadBlueprint(body).NotInPlan, notObserved.MatchString) {
+	if needs == "" || !judged.Faster && spec.ReadBlueprint(body).IsFix() || !judged.Study && !judged.Consequential() && !judged.Faster || slices.ContainsFunc(spec.ReadBlueprint(body).NotInPlan, notObserved.MatchString) {
 		return ""
 	}
 	for _, task := range plan.Tasks {
@@ -549,11 +557,11 @@ func (m *model) observedShape() string {
 	judged, _ := m.judgedChange()
 	switch m.seenBy(judged) {
 	case "runs":
-		return "\n- Beside its check, the task that finishes the work says how Mr. Code sees it run; he starts it, asks and stops it himself:" + runsLines
+		return "\n- Beside its check, the task that finishes the work says how it is seen running. It is started, asked and stopped for you:" + runsLines
 	case "measure":
-		return "\n- Beside its check, the task that finishes the work says how Mr. Code compares it; he runs it before and after himself:" + measureLines + "\n- The Design says on a line of its own which data the work reads and never changes" + dataLine
+		return "\n- Beside its check, the task that finishes the work says how it is compared. It is run before and after for you:" + measureLines + "\n- The Design says on a line of its own which data the work reads and never changes" + dataLine
 	case "either":
-		return "\n- Beside its check, the task that finishes the work says how Mr. Code sees it himself. What people start and ask:" + runsLines + "\n  What gives a result, run before and after:" + measureLines + "\n- The Design says on a line of its own which data the work reads and never changes" + dataLine
+		return "\n- Beside its check, the task that finishes the work says how it is seen working. What people start and ask:" + runsLines + "\n  What gives a result, run before and after:" + measureLines + "\n- The Design says on a line of its own which data the work reads and never changes" + dataLine
 	}
 	return ""
 }

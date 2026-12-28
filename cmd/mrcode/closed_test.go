@@ -47,6 +47,17 @@ func TestMainsListStaysTheSame(t *testing.T) {
 	if why := turn("", "propose_plan", "write_file").Closed["start_work"].Why; !strings.Contains(why, "when the owner asks") {
 		t.Error(why)
 	}
+	// One the owner never allows is gone, not closed.
+	m.stateDir = t.TempDir()
+	if err := m.saveRules([]approvalRule{{Tool: "write_file", Pattern: "*", Action: "deny"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, there := turn("plan", "propose_plan", "delegate_task").Closed["write_file"]; there {
+		t.Error("a tool never allowed is still named")
+	}
+	if err := m.saveRules(nil); err != nil {
+		t.Fatal(err)
+	}
 	// Only the tools really there are named, and nothing leaves a hole.
 	m.reviewTools = talk.Tools
 	if got := m.asksOthers(); len(got) != 1 {

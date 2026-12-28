@@ -2,6 +2,75 @@
 
 Every version of Mr. Code, newest first. Earlier versions are on the [releases page](https://github.com/CULTUREYES-stack/mr-code/releases).
 
+## 1.7.0
+
+**New**
+- He reads code as code, in about 200 languages: who calls what, what each file declares, and which files matter most. No language server is needed.
+- He finds code by what it does, not only by its words. This runs on your computer and sends nothing out.
+- He reads the documentation of a library in the version your project has.
+- He learns which lines mended a failed check, uses that again when a check fails in nearly the same words, and drops it when it does not help. See it or remove it under `/memory`.
+- Another phone can join with `/remote-control pair`, without unlinking the first.
+- `/work` with a message gives the work your instructions, also before it starts.
+- You see the model think, open and live, on the terminal and the phone. Click it to read all of it, or fold it with `/settings thinking_lines 0`.
+- He works inside code editors that support the Agent Client Protocol, such as Zed and the JetBrains editors: `mrcode acp`.
+- The study stands apart from the plan. It holds what you discussed, what was found and what the advisors said, and he gets its whole shape before he writes it. It ends with what he recommends; then he proposes which plan it needs and you choose: a full plan, a fix (what was found, where it is, only those lines), or open, going on together with no plan.
+
+**Better**
+- Cleaner screens, on the terminal and the phone: the plan, what changed, what you decide and real warnings. His own notes stay with him.
+- Every list and card in the terminal has the same frame, arrow and spacing, and a color means the same everywhere: green is done, amber is careful, red is broken or left open.
+- The message box is one box: ↑ and ↓ move through its lines, the wheel scrolls a long message, and what you selected is deleted at once. The arrows no longer replace or empty what you are typing.
+- Shorter approval cards that say only what is asked, and always show the whole command.
+- A model gets its own thinking back with every step, so it goes on from where it was instead of thinking it all again. This holds for every provider, in the form each one uses.
+- The screen no longer holds the model up. Every word is taken when it arrives, and only what is new is drawn, also in a very long chat or a very long answer.
+- Every step has a name: a command in the words of the model that runs it, or by its program. While it runs its newest lines are open, as the thinking is; when it ends a few stay, and a change shows in red and green what went out and came in. The whole command is one click away, and always on the approval card.
+- Commands run at nearly their own speed: showing the output no longer holds them, and only files that changed are read again around each one. Undo stays.
+- An edit no longer waits to hear who else uses the file: it comes with a later step.
+- The first undo record of a large project is made much faster.
+- Reads and searches asked for together run together. Edits and commands stay in order.
+- What a model reads at once follows its own room, instead of one size for every model. A number you set in `/settings` still counts.
+- Several files, or parts of files, are read in one step, as many as fit.
+- A correction stays small: one wrong line of a plan, design or study is one line sent, and a repair changes only the lines at fault.
+- A fault in the code found at the very end is repaired in its task, with no new plan. A corrected plan, design or study line is followed to the other lines it touches.
+- When only the release was wrong, only the release is looked at again; every check runs once more at the end.
+- A large project is read ahead as soon as he starts, and a file he knows is not opened again until it changes. The first reading is about twice as fast. What had no time is read on in the background, and he says what is missing.
+- Steps that change nothing are noticed in a study too, not only in the building.
+- Main leads the team: he answers the advisors, closes the talk after three rounds at most, and decides. This holds for the study, the design, the plan, the work and its last reading. Every round has the same form. After the first, the advisors get only the open point, his answer and what changed, and open the files themselves.
+- After a repair Mr. Code runs his earlier tries to break the work again by himself: what the work does decides, not which lines changed.
+- The goal, and what will show it, starts in the study's recommendation and leads the tasks and their checks, in a fix too.
+- While the Coder builds, he holds the whole and tells it what is wrong, where, and the way.
+- When several helpers work at once near your spending limit, they take turns, so it is passed by one call at most.
+- An undo can take back one file of a step.
+
+**Fixed**
+- The advisors always have what you wrote, also what you write while the work runs. After a background result they could be told there was nothing.
+- He no longer stops with "session is being saved in another terminal" when no other terminal is open.
+- Two windows on one project keep both changes to the saved lists.
+- A provider's error is shown in its own words, and a stopped reply is counted in the cost.
+- What must never ship is read whole from the plan, also when the line wraps.
+- `/fresh` works without a plan, and `/tasks` opens the task list.
+- A failed server, plugin, skill or import says what failed.
+- A card on the phone stays for as long as the terminal waits for your answer. Before, it went away after ten minutes, or when an answer did not fit.
+- On the phone, words still waiting when you stop come back to the phone's own box, a plan that waits says so in the label, and the side chat no longer flashes while it answers.
+- A git project with no commit yet is shown as one, with its branch.
+- Uninstalling also ends the schedules, and an update cannot hang.
+
+**Safer**
+- Commands on your computer can no longer reach the phone link or read your list of connected servers.
+- The phone's internet address closes when you turn the phone link off in the last window or unlink the phones.
+- Git commands no longer print private files from the project's history.
+- Keys are hidden on more paths: background output, server addresses, commits and one-word passwords.
+- A command that sends something out is known by what it does, however it is written.
+- Built with a newer Go and newer parts, and the build tools are fixed to exact versions.
+- After a repair, the advisors read only what it changed. Their earlier tests run again as they are.
+- An advisor's answer that cannot be read is asked for again. It no longer keeps a wrong test standing.
+- A correction sent twice is made once.
+- No plan is chosen before you close the study, in Trusted too. What the advisors said is in it, with what was done about each point. Only you skip it, with `/plan skip`.
+- A study, design or plan sent to you stops him there: nothing more runs until you answer, alone or with a team, in Trusted too.
+- A command tried in a copy stays in the copy, also when it names your project by its full path.
+- A plan weighs what you mean, what was found and what can really be done. Its tasks and tests come from that. Only you give an exception to a clear rule of yours.
+- A study says what the place is for: the project's own notes, comments, lists and settings, and what it is joined to.
+- A study names the command that showed how it is today. Mr. Code keeps one record of what really ran, in a copy or not, and checks the name against it.
+
 ## 1.6.0
 
 **New**
@@ -21,7 +90,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 **Better**
 - Much shorter instructions to the models, and old notes are no longer sent again.
 - Each Coder gets the whole plan and only its own task.
-- Finished work is not checked again when nothing in it changed. The final proof still checks everything.
+- Checking while building is light: a task runs its own check, and only the finished tasks right before and after it are looked at again, never twice on the same files. The final proof still checks everything together.
 - A server with many tools is searched when needed, not sent whole with every message.
 - Messages say what is true: running and for how long, stopped and why, waiting for you.
 - His tools take a request the way each model writes it: other names for a field, other kinds of search pattern, other languages.

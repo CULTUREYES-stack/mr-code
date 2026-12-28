@@ -12,7 +12,8 @@ import (
 // nothing in that folder can be read or verified.
 func TestProjectMapWithoutGit(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := NewProject(dir, nil); err != nil {
+	p, err := NewProject(dir, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	write := func(rel, body string) {
@@ -23,7 +24,6 @@ func TestProjectMapWithoutGit(t *testing.T) {
 		}
 	}
 	write("main.go", "package main\n\nfunc main() {}\nfunc helper() {}\n")
-	p := &Project{Root: dir}
 	got, err := p.projectMap(context.Background(), []byte(`{"filter":"helper"}`))
 	if err != nil {
 		t.Fatalf("project map failed without Git: %v", err)

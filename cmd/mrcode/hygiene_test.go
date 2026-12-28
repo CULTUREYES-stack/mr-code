@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,9 +21,11 @@ func TestRepositoryHoldsOnlyTheProduct(t *testing.T) {
 	if err != nil {
 		t.Skip("not a git checkout")
 	}
-	allowed := map[string]bool{".gitignore": true, ".goreleaser.yaml": true, "LICENSE": true, "Makefile": true, "README.md": true, "CONTRIBUTING.md": true, "CHANGELOG.md": true, "THIRD_PARTY_NOTICES.txt": true, "docs/usage.md": true, "Formula/mrcode.rb": true,
+	allowed := map[string]bool{".gitignore": true, ".goreleaser.yaml": true, "LICENSE": true, "Makefile": true, "README.md": true, "CONTRIBUTING.md": true, "SECURITY.md": true, "CODE_OF_CONDUCT.md": true, ".github/CODEOWNERS": true, ".github/dependabot.yml": true, ".github/pull_request_template.md": true, "CHANGELOG.md": true, "THIRD_PARTY_NOTICES.txt": true, "legal.go": true, "docs/usage.md": true, "Formula/mrcode.rb": true,
 		// Built into the program: how it uses the screen on macOS and Windows.
-		"internal/tools/computer_darwin.js": true, "internal/tools/computer_windows.ps1": true}
+		"internal/tools/computer_darwin.js": true, "internal/tools/computer_windows.ps1": true,
+		// Built into the program: the small model that finds code by its meaning.
+		"internal/tools/meaning.bin": true}
 	for _, name := range strings.Fields(string(out)) {
 		switch {
 		case allowed[name], strings.HasSuffix(name, ".go"), name == "go.mod", name == "go.sum",
@@ -31,7 +34,7 @@ func TestRepositoryHoldsOnlyTheProduct(t *testing.T) {
 			strings.HasPrefix(name, "internal/nod/web/"),
 			// His own skills, built into the program.
 			strings.HasPrefix(name, "ownskills/"),
-			// The animated README demos: light and dark SVG, and the live player page.
+			// The animated README demos: light and dark SVG.
 			strings.HasPrefix(name, "docs/demos/"),
 			// The README's brand lockups, hero and real screen captures.
 			strings.HasPrefix(name, "docs/assets/"):
@@ -41,37 +44,17 @@ func TestRepositoryHoldsOnlyTheProduct(t *testing.T) {
 	}
 }
 
-// TestRepositoryIsClean: no stray binary or build folder in the checkout.
-func TestRepositoryIsClean(t *testing.T) {
-	root := "../.."
-	// Things that must never live in the tree, whether or not they are ignored.
-	forbidden := []string{
-		"mrcode",       // the built binary
-		"dist",         // release output
-		"bin",          // build output
-		".DS_Store",    // macOS litter
-		"__pycache__",  // stray python
-		".mrcode-test", // a probe file left behind
+// What a build or a system leaves, and two documents that described work long
+// done, are never committed.
+func TestNothingLeftOverIsCommitted(t *testing.T) {
+	out, err := exec.Command("git", "-C", "../..", "ls-files").Output()
+	if err != nil {
+		t.Skip("not a git checkout")
 	}
-	for _, name := range forbidden {
-		path := filepath.Join(root, name)
-		if _, err := os.Stat(path); err == nil {
-			t.Errorf("%s is in the working tree; it must never be here", name)
-		}
-	}
-}
-
-// TestNoStaleDocuments covers the other half: a document that describes a state
-// the code no longer has is worse than no document, because it is believed.
-func TestNoStaleDocuments(t *testing.T) {
-	root := "../.."
-	gone := []string{
-		"PHASES.md",  // a second task list that contradicted the locked spec
-		"REMARKS.md", // a fix list whose every item is now fixed
-	}
-	for _, name := range gone {
-		if _, err := os.Stat(filepath.Join(root, name)); err == nil {
-			t.Errorf("%s is back; it described work that no longer exists", name)
+	for _, name := range strings.Split(string(out), "\n") {
+		top, _, _ := strings.Cut(name, "/")
+		if slices.Contains([]string{"mrcode", "dist", "bin", ".mrcode-test", "PHASES.md", "REMARKS.md"}, top) || strings.Contains(name, "__pycache__/") || strings.HasSuffix(name, ".DS_Store") {
+			t.Errorf("%s is committed; it must never be", name)
 		}
 	}
 }
@@ -85,7 +68,7 @@ func TestGitignoreCoversBuildOutput(t *testing.T) {
 	}
 	ignored := string(data)
 	for _, want := range []string{"/mrcode", "/dist/"} {
-		if !strings.Contains(ignored, want) {
+		if !slices.Contains(strings.Fields(ignored), want) {
 			t.Errorf(".gitignore does not cover %s", want)
 		}
 	}

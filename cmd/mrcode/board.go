@@ -131,7 +131,7 @@ func (b taskBoard) Summary() string {
 	case b.Open != "":
 		line = fmt.Sprintf("%d/%d built · last look next", b.Built, checked)
 	case b.FinalDue:
-		line = fmt.Sprintf("%d/%d built · final proof next", b.Built, checked)
+		line = fmt.Sprintf("%d/%d built · final check next", b.Built, checked)
 	default:
 		line = fmt.Sprintf("%d/%d built", b.Built, checked)
 		if b.Next != "" {
@@ -369,7 +369,9 @@ func (m *model) refreshBoard(ctx context.Context) {
 	}
 	board, err := m.evaluateSpec(ctx, m.readSpec())
 	if err != nil {
-		return
+		// What it said before may no longer hold.
+		logEvent("plan", "the board could not be read", err)
+		board = taskBoard{}
 	}
 	m.board = board
 }

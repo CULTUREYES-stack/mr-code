@@ -40,7 +40,12 @@ func TestEveryTeamToolOffersWhatItReads(t *testing.T) {
 			}
 			var offered []string
 			for _, item := range list.Elts {
-				field, _ := strconv.Unquote(item.(*ast.BasicLit).Value)
+				word, ok := item.(*ast.BasicLit)
+				if !ok {
+					t.Errorf("%s: a field's name is not written out", set.Position(item.Pos()))
+					continue
+				}
+				field, _ := strconv.Unquote(word.Value)
 				offered = append(offered, strings.TrimSuffix(field, "?"))
 			}
 			ast.Inspect(call.Args[3], func(n ast.Node) bool {

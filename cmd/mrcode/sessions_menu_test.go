@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -132,7 +133,7 @@ func TestAnOpenChatIsNotRemoved(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { lock.Close() })
-		if err := lockWorkFile(lock.Fd()); err != nil {
+		if err := tools.LockFile(lock.Fd()); err != nil {
 			t.Fatal(err)
 		}
 		data, _ := json.Marshal(said)

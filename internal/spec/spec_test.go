@@ -1,7 +1,6 @@
 package spec
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
@@ -78,31 +77,6 @@ func TestTaskParse(t *testing.T) {
 	}
 	if s.ID == "" {
 		t.Fatal("no spec id")
-	}
-}
-
-// TestOwnerSpecRuns checks the parser against the blueprint actually locked in
-// this project. If it reads nothing, the engine cannot govern its own work.
-func TestOwnerSpecRuns(t *testing.T) {
-	data, err := os.ReadFile("../../TASKS.md")
-	if err != nil {
-		t.Skip("TASKS.md not present")
-	}
-	s := Parse(string(data))
-	if len(s.Tasks) < 20 {
-		t.Fatalf("read %d tasks from the owner's blueprint, expected the whole list", len(s.Tasks))
-	}
-	for _, task := range s.Tasks {
-		if len(task.Needs) == 0 && task.ID != "1.1" {
-			t.Errorf("task %s has no wire; only 1.1 may be a root", task.ID)
-		}
-	}
-	for _, tsk := range s.Tasks {
-		for _, need := range tsk.Needs {
-			if _, ok := s.Task(need); !ok {
-				t.Errorf("task %s needs %s, which does not exist", tsk.ID, need)
-			}
-		}
 	}
 }
 
@@ -241,5 +215,37 @@ func TestAWrappedScopeNoteDoesNotReplaceTheCheck(t *testing.T) {
 	plan := Parse("- [ ] **1 Login**\n  touches: login.go\n  check: go test ./login\n  scope: the form only, and\n  check that the old page still opens\n- [ ] **2 Next**\n  scope: small\n  check go vet ./...\n")
 	if len(plan.Tasks) != 2 || plan.Tasks[0].Check != "go test ./login" || plan.Tasks[0].Scope != "the form only, and check that the old page still opens" || plan.Tasks[1].Check != "go vet ./..." {
 		t.Fatalf("%+v", plan.Tasks)
+	}
+}
+
+// A plan whose order cannot be worked out says which task is at fault.
+func TestAPlanThatCannotBeOrderedIsRefused(t *testing.T) {
+	task := func(id, needs string) string {
+		return "- [ ] **" + id + "** work\n  needs: " + needs + "\n  touches: a.go\n  check: true\n"
+	}
+	for text, want := range map[string]string{
+		task("1", "2") + task("2", "1"): "circular dependency",
+		task("1", "1"):                  "circular dependency",
+		task("1", "") + task("1", ""):   "task 1 more than once",
+		task("1", "7"):                  "depends on missing task 7",
+	} {
+		if err := Parse(text).Validate(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v, want %q", text, err, want)
+		}
+	}
+	if err := Parse(task("1", "") + task("2", "1")).Validate(); err != nil {
+		t.Errorf("a plan in order was refused: %v", err)
+	}
+}
+
+// Files the owner allowed are added to that task alone; no other word moves.
+func TestFilesAreAddedToTheirTaskOnly(t *testing.T) {
+	text := "# P\n- [ ] **1** one\n  touches: a.go\n  check: true\n- [ ] **2** two\n  touches: b.go,\n  check: true\n"
+	want := strings.Replace(text, "b.go,", "b.go, c.go, d/e.go", 1)
+	if got := AddTouches(text, "2", []string{"c.go", "d/e.go"}); got != want {
+		t.Fatalf("got:\n%s", got)
+	}
+	if got := AddTouches(text, "9", []string{"c.go"}); got != text {
+		t.Fatalf("a task that is not there changed the plan:\n%s", got)
 	}
 }

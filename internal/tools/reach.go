@@ -17,13 +17,15 @@ import (
 	"unicode/utf16"
 )
 
-// Caller is one place that uses a declaration, as a language server sees it.
+// Caller is one place that uses a declaration, as a language server sees it or
+// as the syntax tree reads it.
 type Caller struct {
 	File string
 	Line int
 	In   string // the declaration it stands in, "" at the top of the file
 	Uses string // the declaration it uses
 	Of   string // the file that one is in
+	Read bool   // read from the syntax tree, by its name
 }
 
 func (c Caller) String() string {
@@ -97,7 +99,7 @@ func (p *Project) callers(ctx context.Context, changed, near, files []string, te
 	servers, missing := map[string]*server{}, map[string][]string{}
 	var order []string
 	for _, f := range changed {
-		if !declared.MatchString(texts[f]) {
+		if len(onLines(declared, "", texts[f])) == 0 {
 			continue // data and pages are found by name
 		}
 		args, _, ok := lspServerFor(strings.ToLower(path.Ext(f)))
@@ -118,7 +120,7 @@ func (p *Project) callers(ctx context.Context, changed, near, files []string, te
 		servers[args[0]].files = append(servers[args[0]].files, f)
 	}
 	for _, why := range sortedNames(missing) {
-		notes = append(notes, "Users of "+fewOf(missing[why])+" are found by name only: "+why+".")
+		notes = append(notes, "Users of "+fewOf(missing[why])+" are found by name, in the syntax tree and the text: "+why+".")
 	}
 	for _, name := range order {
 		s := servers[name]
@@ -131,7 +133,7 @@ func (p *Project) callers(ctx context.Context, changed, near, files []string, te
 		case errors.Is(err, context.DeadlineExceeded):
 			notes = append(notes, program+" did not finish in time, so there can be more users than these.")
 		case err != nil:
-			notes = append(notes, "Users of "+fewOf(s.files)+" are found by name only: "+program+" could not answer ("+lspReason(err)+").")
+			notes = append(notes, "Users of "+fewOf(s.files)+" are found by name, in the syntax tree and the text: "+program+" could not answer ("+lspReason(err)+").")
 		case len(seen) == 0:
 			notes = append(notes, program+" named no user of "+fewOf(s.files)+". That is not proof: it can still be reading, and it does not see a use made by name while the program runs.")
 		}
@@ -144,8 +146,10 @@ func (p *Project) callersFrom(ctx context.Context, args, changed, near, files []
 	if err != nil {
 		return nil, cmp.Or(ctx.Err(), err)
 	}
-	client.asking.Lock()
-	defer client.asking.Unlock()
+	if err := client.hold(ctx); err != nil {
+		return nil, err
+	}
+	defer client.letGo()
 	p.refresh(client, args[0], files)
 	lines := map[string][]string{}
 	open := func(name string) bool {

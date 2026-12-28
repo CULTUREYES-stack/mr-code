@@ -119,7 +119,7 @@ func (p *Project) computer(ctx context.Context, raw json.RawMessage) (agent.Tool
 			return refuse(fmt.Sprintf("Nothing was done: x and y belong to the last picture, of screen %d. Look at screen %d first, with no steps.", p.sawScreen, a.Screen))
 		}
 	}
-	if a.Screen == 0 {
+	if a.Screen < 1 {
 		a.Screen = max(1, p.sawScreen)
 	}
 	detail := "Look at the screen: the picture goes to your model, with everything that is open on it"
@@ -207,8 +207,33 @@ func (p *Project) computer(ctx context.Context, raw json.RawMessage) (agent.Tool
 		out += "\n" + stuck
 	}
 	out += p.keep(&result, picture, "screen.jpg")
-	result.Content = out + "\nOpen windows, the front one first:\n" + windows + "\n" + wordList(ctx, may, area, scale)
+	result.Content = out + "\nOpen windows, the front one first:\n" + p.withoutKept(windows) + "\n" + wordList(ctx, may, area, scale)
 	return result, ctx.Err()
+}
+
+// withoutKept leaves out the titles of the apps the owner keeps. A line is
+// "- App: title", or on some desktops the title alone, which ends in the app.
+func (p *Project) withoutKept(windows string) string {
+	lines := strings.Split(windows, "\n")
+	for i, line := range lines {
+		name := strings.TrimPrefix(line, "- ")
+		app, _, _ := strings.Cut(name, ": ")
+		from := 0
+		if at := strings.LastIndex(name, " - "); at >= 0 {
+			from = max(from, at+len(" - "))
+		}
+		if at := strings.LastIndex(name, " — "); at >= 0 {
+			from = max(from, at+len(" — "))
+		}
+		last := name[from:]
+		for _, app := range []string{app, last} {
+			if strings.TrimSpace(app) != "" && p.kept(app) {
+				lines[i] = "- " + app + ": kept from you by the owner"
+				break
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // kept reports an app the owner keeps from Mr. Code.
@@ -346,6 +371,12 @@ func (s screenStep) problem(seen bool) string {
 		if s.X != nil || s.Y != nil {
 			return "give on, or x and y, not both."
 		}
+	}
+	if s.On != "" && strings.TrimSpace(s.On) == "" {
+		return "on needs the words of the button or field."
+	}
+	if (s.Do == "type" || s.Do == "press") && (s.X != nil || s.Y != nil || s.ToX != nil || s.ToY != nil) {
+		return s.Do + " goes to the app in front, not to a point: click there first, or name the field in on."
 	}
 	switch s.Do {
 	case "click", "double_click", "right_click", "move", "drag":

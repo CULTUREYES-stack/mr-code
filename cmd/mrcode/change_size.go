@@ -63,11 +63,11 @@ type changeSize struct {
 	Study       bool
 	// The facts on their own, for what the study must find out: files that
 	// exist change, new ones are made, something is unknown, it cannot be
-	// undone; who uses it; and what was tried in a copy.
+	// undone; and who uses it.
 	Changes, Makes, Unknown, Lasting bool
 	// Faster is work asked for to gain speed: it is measured.
-	Faster      bool `json:",omitempty"`
-	Uses, Tried []string
+	Faster bool `json:",omitempty"`
+	Uses   []string
 	// Reach names every user found and how it was found, for the model.
 	Reach string `json:"-"`
 }
@@ -78,8 +78,16 @@ func (c changeSize) Consequential() bool { return c.Unknown || c.Lasting || len(
 
 // card is the judgement as the owner reads it: the word, then its facts.
 func (c changeSize) card() string {
-	return strings.Join(append([]string{c.Size, c.Facts}, c.Tried...), "\n")
+	return c.Size + "\n" + c.Facts
 }
+
+// The facts the owner reads before a yes begin with these.
+const (
+	cannotUndo  = "Cannot be undone"
+	notKnown    = "Not known yet"
+	dataShown   = "Approved data"
+	dataChanged = "Changed since you last approved it"
+)
 
 // judgeChange judges a change to these files or folders. What could not be
 // found out never makes it small, and a longer list never makes it smaller.
@@ -129,12 +137,19 @@ func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChan
 				uses += fmt.Sprintf(", and %d more through them: %s", len(found.Further), someOf(found.Further))
 			}
 			uses += "."
-			if len(found.Callers) > 0 {
-				var seen []string
-				for _, c := range found.Callers {
+			var seen, named []string
+			for _, c := range found.Callers {
+				if c.Read {
+					named = append(named, c.String())
+				} else {
 					seen = append(seen, c.String())
 				}
+			}
+			if len(seen) > 0 {
 				uses += "\nSeen in the code by its language server: " + someOf(seen) + "."
+			}
+			if len(named) > 0 {
+				uses += "\nFound in the code by its name: " + someOf(named) + "."
 			}
 		case len(changed) > 0:
 			facts = append(facts, "No other file was found that uses what changes. It is searched by name, so that is not proof.")
@@ -155,24 +170,24 @@ func (m *model) judgeChange(ctx context.Context, areas []string, said saidOfChan
 	}
 	// The model's own answers, marked as its own.
 	if said.Unknown == nil && !said.owner {
-		study("Mr. Code did not say what is still unknown.")
+		study("Not said: what is still unknown.")
 	}
 	for _, unknown := range said.Unknown {
 		if unknown = strings.Join(strings.Fields(unknown), " "); !saysNothing(unknown) {
 			judged.Unknown = true
-			study("Not known yet, says Mr. Code: " + unknown)
+			study(notKnown + ": " + unknown)
 		}
 	}
 	undo := strings.Join(strings.Fields(said.Undo), " ")
 	switch {
 	case said.CanUndo == nil && said.owner:
 	case said.CanUndo == nil:
-		study("Mr. Code did not say whether it can be undone.")
+		study("Not said: whether it can be undone.")
 	case !*said.CanUndo:
 		judged.Lasting = true
-		study("Cannot be undone, says Mr. Code: " + undo)
+		study(cannotUndo + ": " + undo)
 	default:
-		facts = append(facts, strings.TrimSuffix("Can be undone, says Mr. Code: "+undo, ": "))
+		facts = append(facts, strings.TrimSuffix("Can be undone: "+undo, ": "))
 	}
 	judged.Size, judged.Study = smallChange, len(why)+len(made) > 0
 	judged.Changes, judged.Makes, judged.Faster = len(changed) > 0, len(made) > 0, said.Faster
@@ -219,24 +234,45 @@ func someOf(files []string) string {
 // reachShown is how many users the model reads by name; the rest are counted.
 const reachShown = 40
 
+// placesShown is how many places of one file are told, so that one file does
+// not push out the others.
+const placesShown = 3
+
 // reachText is every user found, the surest first, each with how it was found.
 func reachText(found tools.Uses) string {
-	var lines []string
-	seen := map[string]bool{}
+	var lines, rest []string
+	places := map[string]int{}
 	for _, c := range found.Callers {
-		seen[c.File] = true
-		lines = append(lines, c.String()+" (language server)")
+		places[c.File]++
+	}
+	// Every file once first, then more places in them.
+	seen := map[string]int{}
+	for _, c := range found.Callers {
+		line := c.String() + " (language server)"
+		if c.Read {
+			line = c.String() + " (syntax tree, by name)"
+		}
+		switch seen[c.File]++; {
+		case seen[c.File] == 1:
+			if more := places[c.File] - placesShown; more > 0 {
+				line += fmt.Sprintf(", and %d more places in it", more)
+			}
+			lines = append(lines, line)
+		case seen[c.File] <= placesShown:
+			rest = append(rest, line)
+		}
 	}
 	for _, group := range []struct {
 		files []string
 		how   string
 	}{{found.Direct, " (by name)"}, {found.Further, " (through those, by name)"}} {
 		for _, f := range group.files {
-			if !seen[f] {
+			if seen[f] == 0 {
 				lines = append(lines, f+group.how)
 			}
 		}
 	}
+	lines = append(lines, rest...)
 	if len(lines) == 0 {
 		return ""
 	}
@@ -265,10 +301,18 @@ func (m *model) usersOf(ctx context.Context, task spec.Task) string {
 	if err != nil {
 		return "\nWho else uses these files could not be read: look before you change what others may call.\n"
 	}
-	if reach := reachText(found); reach != "" {
-		return reach + "\nEach of them must keep getting what it gets today, unless the task says otherwise.\n"
+	reach, gaps := reachText(found), found.Gaps
+	if len(found.Unread) > 0 {
+		gaps = append(gaps, "Too large to read for who uses this: "+someOf(found.Unread)+".")
 	}
-	return ""
+	keep := ""
+	if reach != "" {
+		keep = "\nEach of them must keep getting what it gets today, unless the task says otherwise.\n"
+	}
+	if len(gaps) > 0 {
+		reach += "\n" + strings.Join(gaps, "\n")
+	}
+	return reach + keep
 }
 
 // namesUser reports whether a text names a file that uses what changes.
@@ -288,8 +332,11 @@ func usersFault(b spec.Blueprint, judged changeSize) string {
 			return ""
 		}
 	}
-	if slices.ContainsFunc(b.NotInPlan, names) {
+	if slices.ContainsFunc(slices.Concat(b.NotInPlan, b.Findings, b.Located), names) {
 		return ""
+	}
+	if b.IsFix() {
+		return "Located does not say what those who use this keep getting (" + someOf(judged.Uses) + ")"
 	}
 	return "no condition says what those who use this keep getting (" + someOf(judged.Uses) + "). Add one, such as \"- **C1** WHEN <they use it> THEN <what they get today> because: `" + judged.Uses[0] + "` uses it proof: 1\", or say why not under \"Not in this plan\""
 }
@@ -315,7 +362,7 @@ func kindFirst(kind string) string {
 	if kind != "" {
 		return ""
 	}
-	return "\nRecord the project kind with set_project_kind: it decides part of what the study must find out."
+	return "\nRecord the project kind with set_project_kind: it gives you the shape of the study."
 }
 
 // judgeChangeTool gives the model the facts on what it is about to change,
@@ -340,8 +387,6 @@ func (m *model) judgeChangeTool() agent.Tool {
 				return agent.ToolResult{Content: "No project is open. Open the folder the work will be made in with open_project first.", IsError: true}, nil
 			}
 			judged := m.judgeChange(ctx, args.Files, args.saidOfChange)
-			before, _ := m.judgedChange()
-			judged.Tried = before.Tried
 			if err := errors.Join(m.keepJudged(judged), m.awaitOwner(args.Files)); err != nil {
 				return agent.ToolResult{Content: "Not saved: " + err.Error(), IsError: true}, nil
 			}
@@ -349,7 +394,7 @@ func (m *model) judgeChangeTool() agent.Tool {
 			if judged.Makes && m.project != nil {
 				near = m.project.Closest(ctx, args.KnowHow+" "+strings.Join(args.Files, " "))
 			}
-			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + judged.Reach + near + kindFirst(m.projectKind()) + m.needsNow() + m.studyMethod() + "\n" + m.knowHow(args.KnowHow) + m.learnedFor(args.Files, true)}, nil
+			return agent.ToolResult{Content: "This change is " + judged.Size + ".\n" + judged.Facts + judged.Reach + near + kindFirst(m.projectKind()) + m.needsNow() + m.studyMethod() + "\n" + m.knowHow(args.KnowHow) + m.learnedFor(args.Files, "", true)}, nil
 		},
 	}
 }

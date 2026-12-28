@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,6 +26,7 @@ func TestAnAdvisorsWholeTestIsRead(t *testing.T) {
 		"- **TEST:**\n  ```sh\n  if a; then\n    b\n  fi\n  ```":                           "if a; then\n  b\nfi",
 		"TEST: ```\ntrue\n```":                    "true",
 		"TEST: ~~~":                               "~~~",
+		"**TEST**: `make`":                        "make",
 		"TEST: a\n~~~\necho '```'\n~~~":           "echo '```'",
 		"TEST: a\nmore words\n```\nnot this\n```": "a",
 	} {
@@ -32,6 +34,9 @@ func TestAnAdvisorsWholeTestIsRead(t *testing.T) {
 		if len(points) != 1 || points[0].Test != want {
 			t.Errorf("%q: %+v, want %q", answer, points, want)
 		}
+	}
+	if points := openPoints("1. **OPEN**: it.", nil); len(points) != 1 || points[0].Text != "it." {
+		t.Errorf("%+v", points)
 	}
 	points := openPoints("m: OPEN: one.\nTEST: x\n```\ncat <<E\nOPEN: no\nTEST: no\nn: hi\nE\n```\nOPEN: two.\nTEST: y", []string{"m", "n"})
 	if len(points) != 2 || points[1].Author != "m" || points[1].Test != "y" || !strings.Contains(points[0].Test, "OPEN: no") {
@@ -193,7 +198,7 @@ func TestTheAdvisorsAnswerBeforeTheDesign(t *testing.T) {
 		if name == "plain" {
 			continue
 		}
-		if asked[0] != ownView+"|What was found." || strings.Contains(wholeReview(ownView, "x", "y"), "design:") {
+		if asked[0] != ownView+"|The approved study is in your instructions." || strings.Contains(wholeReview(ownView, "x", "y"), "design:") {
 			t.Errorf("%q", asked)
 		}
 		views := m.viewPoints()
@@ -282,6 +287,7 @@ func TestTheirAnswerComesBeforeTheDesignIsRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	chose(t, m, fullPlanKind)
 	var asked []string
 	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(_ context.Context, what, body string) agent.Reading {
 		if what == ownView && strings.Contains(body, "## Design") {
@@ -335,5 +341,114 @@ func TestAnAdvisorsTestMayBeWhatMainTried(t *testing.T) {
 	}
 	if _, refused := m.triedFor(plan, "", command, now); refused == "" {
 		t.Error("Main may repeat a try")
+	}
+}
+
+// After a repair the advisors read what it changed, and nothing else: their
+// earlier tests run again as they are, and what was settled stays settled.
+func TestARepairIsReadAlone(t *testing.T) {
+	m, root := workerModel(t, strings.Replace(oneNote, "git hash-object a.txt", "git grep --no-index -q corrected a.txt", 1))
+	m.project.ApproveCommand, m.mustTry = approveAll, true
+	m.judgeModels = []string{"advisor"}
+	m.reviewTools, _ = agent.NewToolRegistry(m.project.Tools()...)
+	var said []string
+	m.notify = func(text string) { said = append(said, text) }
+	plan := m.readSpec()
+	m.rememberFilesAtStart(t.Context(), plan, plan.Tasks[0])
+	putFile(t, root, "a.txt", "corrected\n")
+	if passed, out, err := m.checkTask(t.Context(), plan, plan.Tasks[0], "mrcode"); err != nil || !passed {
+		t.Fatalf("%s %v", out, err)
+	}
+	first := says("OPEN: R1 The word is there.\nTEST: git grep --no-index -q corr a.txt\nOPEN: It is signed.\nTEST: git grep --no-index -q signed a.txt")
+	write := callsFor("write_file", map[string]string{"path": "a.txt", "content": "corrected and signed\n"})
+	closed, why, p := workToTheEnd(t, m, reads("a.txt"), first, write, says("Repaired."), reads("a.txt"), says("NOTHING OPEN"), says("It is finished."))
+	if !closed {
+		t.Fatalf("%q after %d replies\n%s", why, p.i, strings.Join(said, "\n"))
+	}
+	whole, repair := 0, 0
+	for _, line := range said {
+		whole += strings.Count(line, "read the finished work as a whole")
+		repair += strings.Count(line, "read what the repair changed")
+	}
+	if whole != 1 || repair != 1 {
+		t.Errorf("read whole %d times, the repair %d times\n%s", whole, repair, strings.Join(said, "\n"))
+	}
+	points := m.advisorPoints(plan.ID, m.project.Workspace(t.Context()))
+	if len(points) != 2 {
+		t.Fatalf("their earlier tests are gone: %+v", points)
+	}
+	files := map[string]string{"a.txt": "other"}
+	if _, ask := m.readBefore(plan.ID, files); !strings.Contains(ask, "Files changed since you read it: a.txt") || !strings.Contains(ask, "It is signed.") {
+		t.Errorf("asked: %s", ask)
+	}
+	if before, _ := m.readBefore("another plan", files); before != "" {
+		t.Error("another plan's reading was used")
+	}
+}
+
+// A corrected study or design is read for what changed, like a plan.
+func TestACorrectedPieceIsReadForWhatChanged(t *testing.T) {
+	m, _ := workerModel(t, "")
+	if got := m.approvedBefore("study"); got != "" {
+		t.Fatalf("a first study has one before it: %q", got)
+	}
+	for name, text := range map[string]string{"study.before.md": "old study", "design.md": "old design"} {
+		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m.approvedBefore("design") != "old design" || m.approvedBefore("study") != "" {
+		t.Error("the study of closed work was taken for this one's")
+	}
+	if got := onlyChanged("study", "a\nb", "a\nc"); !strings.Contains(got, "approved this study before") || !strings.Contains(got, "Taken out:\nb\nPut in:\nc") {
+		t.Error(got)
+	}
+}
+
+// The finished work is read three times at most; what a later repair changed
+// is said to be unread, and what they said before stays.
+func TestTheReadingOfTheFinishedWorkEnds(t *testing.T) {
+	m, root := workerModel(t, workerBlueprint)
+	plan := m.readSpec()
+	asked := 0
+	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(context.Context, string, string) agent.Reading {
+		asked++
+		return agent.Reading{Said: fmt.Sprintf("one: reading %d", asked), Read: 1}
+	})
+	note := ""
+	for i := range 4 {
+		writeTree(t, root, map[string]string{"a.txt": fmt.Sprintf("repair %d\n", i)})
+		note = m.closing(ctx, plan)
+		if unread := strings.Contains(note, "did not read the last repair"); unread != (i == 3) {
+			t.Fatalf("round %d says unread: %t\n%s", i+1, unread, note)
+		}
+	}
+	if asked != 3 || !strings.Contains(note, "reading 1") || !strings.Contains(note, "reading 3") {
+		t.Fatalf("asked %d\n%s", asked, note)
+	}
+}
+
+// Main argues with an advisor's test three times at most: then it stands.
+func TestAnObjectionEnds(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	plan := m.readSpec()
+	now := m.project.Workspace(context.Background())
+	point := advisorPoint{ID: "A1", Text: "It is signed.", Test: "false", Author: "one"}
+	if err := m.keepAnswer(plan.ID, now, "A1", pointAnswer{Test: "false", Rounds: roundsMost}); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	ctx := context.WithValue(context.Background(), authorKey{}, func(context.Context, string, string) agent.Reading {
+		asked++
+		return agent.Reading{Said: "KEEP: it is right.", Read: 1}
+	})
+	if got, _, err := m.objectTo(ctx, plan, point, "No.", nil); err != nil || !got.IsError || asked != 0 || !strings.Contains(got.Content, "it stands") {
+		t.Fatalf("%+v %v, asked %d", got, err, asked)
+	}
+	if err := m.keepAnswer(plan.ID, now, "A1", pointAnswer{Test: "false"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.objectTo(ctx, plan, point, "No.", nil); err != nil || asked != 1 || readAnswers(m.reviewPath(plan.ID, now) + ".answers")["A1"].Rounds != 1 {
+		t.Fatalf("%v, asked %d", err, asked)
 	}
 }

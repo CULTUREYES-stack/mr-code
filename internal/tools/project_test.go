@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 )
 
 func TestProjectReadWriteApprovalAndTraversal(t *testing.T) {
@@ -133,6 +135,20 @@ func TestProjectReadContinuesThroughAnOversizedLine(t *testing.T) {
 	if err != nil || !strings.Contains(crlf.Content, "byte_offset=6") {
 		t.Fatalf("CRLF continuation position was wrong: %+v (%v)", crlf, err)
 	}
+	// The next lines are reached past it, and a page never cuts a letter.
+	if err := os.WriteFile(filepath.Join(root, "mixed.txt"), []byte("\nab\r\n"+strings.Repeat("م", 30)+"\nlast\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.readText(context.Background(), pathArgs{Path: "mixed.txt", Offset: 4}, 10); err != nil || got.Content != "last" {
+		t.Fatalf("after a long line: %+v (%v)", got, err)
+	}
+	if got, err := p.readText(context.Background(), pathArgs{Path: "mixed.txt"}, 10); err != nil || !strings.HasPrefix(got.Content, "\nab\n[Line 3 ") || !strings.Contains(got.Content, "byte_offset=5, or with offset=4") {
+		t.Fatalf("up to a long line: %+v (%v)", got, err)
+	}
+	from := int64(5)
+	if got, err := p.readText(context.Background(), pathArgs{Path: "mixed.txt", ByteOffset: &from}, 11); err != nil || !strings.HasPrefix(got.Content, "مممممم"[:10]+"\n") || !strings.Contains(got.Content, "byte_offset=15") {
+		t.Fatalf("a letter was cut: %+v (%v)", got, err)
+	}
 	zero := int64(0)
 	page, err := p.readText(context.Background(), pathArgs{Path: "long.txt", ByteOffset: &zero}, 10)
 	if err != nil || !strings.Contains(page.Content, "abcdefghij") || !strings.Contains(page.Content, "byte_offset=10") {
@@ -190,6 +206,9 @@ func TestCommandDeniedDoesNotExecute(t *testing.T) {
 	if err != nil || !result.IsError {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
+	if _, err := os.Stat(filepath.Join(p.Root, "forbidden")); !os.IsNotExist(err) {
+		t.Fatal("a refused command ran")
+	}
 }
 
 func TestModelCommandDoesNotInheritProviderCredentials(t *testing.T) {
@@ -207,20 +226,6 @@ func TestModelCommandDoesNotInheritProviderCredentials(t *testing.T) {
 	result, err := p.RunCommand(context.Background(), command, 0)
 	if err != nil || result.Execution == nil || result.Execution.ExitCode == nil || *result.Execution.ExitCode != 0 {
 		t.Fatalf("command did not preserve the build variable while stripping credentials: %s (%v)", result.Content, err)
-	}
-}
-
-// Computer control comes through MCP servers the owner connects; there are no
-// built-in computer tools.
-func TestNoBuiltInComputerTools(t *testing.T) {
-	p, err := NewProject(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range p.Tools() {
-		if strings.HasPrefix(tool.Spec().Name, "computer_") {
-			t.Fatalf("built-in computer tool %s is offered", tool.Spec().Name)
-		}
 	}
 }
 
@@ -292,5 +297,105 @@ func TestWebFetchFollowsTheSiteAndReadsText(t *testing.T) {
 		if _, err := fetch.Call(context.Background(), []byte(`{"url":"`+page+`"}`)); err == nil || !strings.Contains(err.Error(), "hands out a cloud machine's keys") {
 			t.Errorf("%s: %v", page, err)
 		}
+	}
+}
+
+// Several parts of files come in one answer, and a search can show what is
+// around a match, so one reply does what took many.
+func TestSeveralPartsInOneAnswer(t *testing.T) {
+	root := t.TempDir()
+	p, err := NewProject(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&text, "line%02d\n", i)
+	}
+	_ = os.WriteFile(filepath.Join(root, "a.txt"), []byte(text.String()), 0600)
+	_ = os.WriteFile(filepath.Join(root, "b.txt"), []byte("only\n"), 0600)
+	got, err := p.batchReadTool().Call(context.Background(), []byte(`{"paths":["a.txt:3-4","a.txt:30-31","b.txt"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"line03", "line04", "line30", "line31", "only"} {
+		if !strings.Contains(got.Content, want) {
+			t.Errorf("%s is missing", want)
+		}
+	}
+	if strings.Contains(got.Content, "line05") || strings.Contains(got.Content, "line32") {
+		t.Error("more than the parts asked for")
+	}
+	found, err := p.search(context.Background(), []byte(`{"query":"line1[05]","pattern":true,"around":3}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for i := 7; i <= 18; i++ {
+		mark := "-"
+		if i == 10 || i == 15 {
+			mark = ":"
+		}
+		want = append(want, fmt.Sprintf("a.txt%s%d%sline%02d", mark, i, mark, i))
+	}
+	if found.Content != strings.Join(want, "\n") {
+		t.Errorf("around a match:\n%s", found.Content)
+	}
+}
+
+// What a page, a git comparison and a batch leave out is only what they must.
+func TestNothingIsLeftOutUnsaid(t *testing.T) {
+	if got := htmlText("<p>before<svg/><template/>after</p><svg><path/></svg><p>end</p>"); !strings.Contains(got, "after") || !strings.Contains(got, "end") {
+		t.Errorf("the page after an empty drawing is lost: %q", got)
+	}
+	specs := strings.Join(secretPathspecs(), "\n")
+	for name, hidden := range map[string]bool{"token.json": true, "secrets.yaml": true, "token.go": false, "token.*": false} {
+		if strings.Contains(specs, "**/"+name) != hidden {
+			t.Errorf("%s is hidden from git: %v", name, !hidden)
+		}
+	}
+	p, err := NewProject(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for i := range 12 {
+		names = append(names, fmt.Sprintf("f%d.txt", i))
+		if err := os.WriteFile(filepath.Join(p.Root, names[i]), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := use(t, p, "batch_read", map[string]any{"paths": names}); !strings.Contains(got, "--- f11.txt ---\nx") {
+		t.Errorf("not every file was read: %q", got)
+	}
+	// What the model has no room for is named.
+	raw, _ := json.Marshal(map[string]any{"paths": names})
+	if got, err := p.batchReadTool().Call(agent.WithRoom(t.Context(), 1<<10+30), raw); err != nil || !strings.Contains(got.Content, "no room left in this result: f2.txt, f3.txt") {
+		t.Errorf("files were left out unsaid: %q %v", got.Content, err)
+	}
+	if err := os.Mkdir(filepath.Join(p.Root, "build"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := use(t, p, "find_files", map[string]any{"pattern": "*.zig"}); !strings.Contains(got, "not listed") || !strings.Contains(got, "build") {
+		t.Errorf("a folder was passed over unsaid: %q", got)
+	}
+}
+
+// The lines a change took out and put in go to the screen, not to the model.
+func TestAChangeShowsItsLinesToTheOwnerOnly(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("one\nold\nthree\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := &Project{Root: root, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
+	result, err := p.edit(context.Background(), json.RawMessage(`{"path":"a.txt","old":"old","new":"new"}`))
+	if err != nil || result.IsError {
+		t.Fatalf("%v %+v", err, result)
+	}
+	if !strings.HasPrefix(result.Change, "@@ ") || !strings.Contains(result.Change, "\n-old\n+new\n") {
+		t.Errorf("the owner's lines: %q", result.Change)
+	}
+	if strings.Contains(result.Content, "@@") || strings.Contains(result.Content, "-old") {
+		t.Errorf("the model got them too: %q", result.Content)
 	}
 }

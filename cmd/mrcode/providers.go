@@ -107,7 +107,13 @@ func (m *model) connectKey(kind string, askKey bool) tea.Cmd {
 		note = "Paste a Bedrock API key below. You make one in the Amazon Bedrock console, under API keys."
 	}
 	m.transcriptScrolled = false
-	m.addBlock("notice", "Connect "+kind, note)
+	name := kind
+	for _, one := range pickerProviders {
+		if one.id == kind {
+			name = one.label
+		}
+	}
+	m.addBlock("notice", "Connect "+name, note)
 	m.connectionInput.EchoMode = textinput.EchoPassword
 	m.connectionInput.Placeholder = "Paste API key"
 	m.connectionInput.CursorEnd()
@@ -341,13 +347,17 @@ func (m *model) saveProvider() error {
 	}
 	// The open chat keeps its own team; the project's is where new chats start.
 	if m.sessionPath != "" {
-		_ = writeState(m.sessionPath+".team", data, false)
+		if err := writeState(m.sessionPath+".team", data, false); err != nil {
+			return err
+		}
 	}
 	// The last choice is also every project's starting point, as in other
 	// agents; a project that chooses its own keeps it. No key is in it. The
 	// home folder is no project: it has no team of its own.
 	if path := lastProviderPath(); path != "" {
-		_ = writeState(path, data, false)
+		if err := writeState(path, data, false); err != nil {
+			return err
+		}
 	}
 	if m.launch {
 		return nil
@@ -405,8 +415,12 @@ func (m *model) useChatTeam(chat string) string {
 		maps.Copy(keys, m.providerKeys)
 		to := openai.Config{BaseURL: place, Protocol: team.Protocol, Model: team.Model, APIKey: keyFor(keys, m.stateDir, place)}
 		client, err := openai.New(to)
-		if err != nil || to.APIKey == "" && needsKey(place) {
-			logEvent("provider", "chat stays at "+hostOf(m.baseURL)+": no key kept for "+hostOf(place), err)
+		if err != nil {
+			logEvent("provider", "chat stays at "+hostOf(m.baseURL), err)
+			return fmt.Sprintf("This chat worked with %s at %s, which cannot be opened: %s. It goes on with %s and the team set now.", team.Model, hostOf(place), err, cmp.Or(m.modelName, "no model"))
+		}
+		if to.APIKey == "" && needsKey(place) {
+			logEvent("provider", "chat stays at "+hostOf(m.baseURL)+": no key kept for "+hostOf(place), nil)
 			return fmt.Sprintf("This chat worked with %s at %s, and no key is kept for it. It goes on with %s and the team set now. /connect brings its own back.", team.Model, hostOf(place), cmp.Or(m.modelName, "no model"))
 		}
 		logEvent("provider", fmt.Sprintf("chat resumed with main %q at %s", team.Model, hostOf(place)), nil)
@@ -421,7 +435,10 @@ func (m *model) useChatTeam(chat string) string {
 			m.agent.Provider = m.provider()
 		}
 	}
-	m.modelName, m.reviewModel = team.Model, team.ReviewModel
+	if firstEnv("MR_CODE_MODEL", "OPENAI_MODEL") == "" { // one set for this launch stays
+		m.modelName = team.Model
+	}
+	m.reviewModel = team.ReviewModel
 	m.judgeModels = strings.Fields(team.Judges)
 	m.coderModel, m.specialists, m.teamPlaces = team.CoderModel, team.Specialists, team.Places
 	if m.agent != nil {

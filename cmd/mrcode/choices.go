@@ -47,7 +47,7 @@ func (m *model) settingsMenu() {
 		{label: "Keys found in files", detail: foundKeysLabel(), pick: func(m *model) tea.Cmd { m.foundKeysMenu(); return nil }},
 		{label: "A commit for each proven task", detail: onOff(commitTasks), pick: func(m *model) tea.Cmd { m.commitTasksMenu(); return nil }},
 		{label: "Daily usage note", detail: onOff(usageNoteOn()), pick: func(m *model) tea.Cmd { m.usageNoteMenu(); return nil }},
-		{label: "Tips", detail: onOff(tipsOn), pick: func(m *model) tea.Cmd { m.tipsMenu(); return nil }},
+		{label: "Tips", detail: onOff(takeTip()), pick: func(m *model) tea.Cmd { m.tipsMenu(); return nil }},
 		{label: "Errors after edits", detail: onOff(editErrors), pick: func(m *model) tea.Cmd { m.editErrorsMenu(); return nil }},
 		{label: "Shortcuts", detail: fmt.Sprintf("%d", len(shortcuts)), pick: func(m *model) tea.Cmd { m.shortcutsMenu(); return nil }},
 		{label: "Typing", detail: map[bool]string{false: "normal", true: "vim"}[vimTyping], pick: func(m *model) tea.Cmd { m.typingMenu(); return nil }},
@@ -115,11 +115,11 @@ func (m *model) permissionsMenu() {
 	m.openMenu("Permissions for this project", []menuItem{
 		{label: "Ask each time", detail: "every change and command waits for your answer", current: m.permissionMode == "", pick: mode("ask")},
 		{label: "Allow file changes", detail: "edits go ahead; commands still ask", current: m.permissionMode == "edits", pick: mode("edits")},
-		{label: "Allow everything that can be undone", detail: "a push, a deletion, a publish, using a website, a change in another folder and connected tools (MCP) still ask", current: m.permissionMode == "auto", pick: mode("auto")},
-		{label: "Trusted: every step goes ahead", detail: "everything in this project goes ahead, commands with your whole account; your never-allow rules and restrictions hold", current: m.permissionMode == "trusted", pick: mode("trusted")},
+		{label: "Allow everything that can be undone", detail: "still asks: " + autoStillAsks, current: m.permissionMode == "auto", pick: mode("auto")},
+		{label: "Trusted: every step goes ahead", detail: "commands run with your whole account; what you never allow, your restrictions, weaker tests and a key left behind still stop or ask", current: m.permissionMode == "trusted", pick: mode("trusted")},
 		{label: "Restrictions…", detail: "what asks you first, or never happens, at every level, trusted too", pick: func(m *model) tea.Cmd { m.restrictionsMenu(); return nil }},
 		{label: "Commands…", detail: "for each command: ask each time, always allow, or never allow", pick: func(m *model) tea.Cmd { m.commandsMenu(); return nil }},
-		{label: "Apps…", detail: "keep an app on this computer from Mr. Code, in every project", pick: func(m *model) tea.Cmd { return openApps }},
+		{label: "Apps…", detail: "he never clicks, types or reads words in an app you keep; a picture of the whole screen still shows it", pick: func(m *model) tea.Cmd { return openApps }},
 		{label: "Saved approval rules…", detail: "see or remove what you allowed before", pick: func(m *model) tea.Cmd { m.rulesMenu(); return nil }},
 		{label: "Where Mr. Code can reach", detail: "files, commands and sandbox", pick: func(m *model) tea.Cmd { m.permissionFacts(); return nil }},
 	})
@@ -238,7 +238,15 @@ func (m *model) rewindMenu(redo bool) {
 				return nil
 			}})
 		}
+		items = append(items, menuItem{label: "Keep this step for good", detail: "undo then goes on with the step before it", pick: func(m *model) tea.Cmd {
+			m.runCommand(command + " " + id + ".leave")
+			return nil
+		}})
 		m.openMenu("Which change should be undone?", items)
+		return
+	}
+	if !redo && strings.Contains(preview, "No file can be put back.") {
+		m.confirmMenu("Pass over this step?", "Pass over it; undo goes on with the step before", "Close", func(m *model) { m.runCommand(command + " " + id + ".leave") })
 		return
 	}
 	m.confirmMenu(word+" this step?", word+" it", "Keep the files as they are", func(m *model) { m.runCommand(command + " " + id) })
@@ -251,6 +259,9 @@ func (m *model) rewindChoices() {
 		{label: "Redo what was undone", detail: "shows it first", pick: func(m *model) tea.Cmd { m.rewindMenu(true); return nil }},
 		{label: "Clear the undo history", detail: m.undoHistorySize(), pick: func(m *model) tea.Cmd {
 			m.confirmMenu("Clear the undo history?", "Clear it", "Keep it", func(m *model) {
+				if m.project == nil {
+					return
+				}
 				guard, err := m.lockWork()
 				if err == nil {
 					defer guard.Close()
@@ -276,9 +287,9 @@ func (m *model) undoHistorySize() string {
 }
 
 func (m *model) trustMenu() {
-	m.openMenu("Trust this project?", []menuItem{
-		{label: "Trust it", detail: "its hooks and skills run; its rules files are read, and each plan quotes the ones you agree to", current: m.projectTrusted, pick: func(m *model) tea.Cmd { m.handleTrust("/trust yes"); return nil }},
-		{label: "Do not trust it", detail: "hooks, skills and rules files stay unread", current: !m.projectTrusted, pick: func(m *model) tea.Cmd { m.handleTrust("/trust no"); return nil }},
+	m.openMenu("Use this project's own files?", []menuItem{
+		{label: "Use them", detail: "its hooks and skills run; its rules files are read, and each plan quotes the ones you agree to", current: m.projectTrusted, pick: func(m *model) tea.Cmd { m.handleTrust("/trust yes"); return nil }},
+		{label: "Do not use them", detail: "hooks, skills and rules files stay unread", current: !m.projectTrusted, pick: func(m *model) tea.Cmd { m.handleTrust("/trust no"); return nil }},
 	})
 }
 
@@ -290,7 +301,30 @@ func (m *model) memoryMenu() {
 			m.input.CursorEnd()
 			return nil
 		}},
+		{label: "What he learned here", detail: "from failed checks that passed, and your words on cards", pick: func(m *model) tea.Cmd { m.learnedMenu(); return nil }},
 	})
+}
+
+// learnedMenu lists what this project taught, newest first; a pick can remove it.
+func (m *model) learnedMenu() {
+	var items []menuItem
+	for _, fact := range slices.Backward(m.learnedAll()) {
+		items = append(items, menuItem{label: fact.words(), pick: func(m *model) tea.Cmd {
+			m.confirmMenu("Remove this? "+fact.words(), "Remove it", "Keep it", func(m *model) {
+				said := "Removed. He is not given it again."
+				if err := m.forgetLearned(fact); err != nil {
+					said = "Not removed: " + err.Error()
+				}
+				m.addBlock("notice", "What he learned here", said)
+			})
+			return nil
+		}})
+	}
+	if len(items) == 0 {
+		m.addBlock("notice", "What he learned here", "Nothing yet.")
+		return
+	}
+	m.openMenu("What he learned here", items).back = func(m *model) { m.memoryMenu() }
 }
 
 func (m *model) instructionsMenu() {
@@ -500,7 +534,7 @@ func (m *model) appsMenu(open appsMsg) {
 	}
 	var items []menuItem
 	for _, name := range names {
-		detail := "he asks before he uses the computer"
+		detail := "he asks before he uses the computer, below trusted"
 		if m.keepsApp(name) {
 			detail = "never used, in every project"
 		}
@@ -517,10 +551,11 @@ func (m *model) commandChoice(command string) {
 	set := func(action string) func(m *model) tea.Cmd {
 		return func(m *model) tea.Cmd {
 			var err error
-			if action == "" {
-				m.removeRule("run command", command)
-			} else {
-				m.removeRule("run command", command)
+			m.sessionRules = slices.DeleteFunc(slices.Clone(m.sessionRules), func(r approvalRule) bool {
+				return normalizeTool(r.Tool) == "run command" && r.Pattern == command
+			})
+			m.removeRule("run command", command)
+			if action != "" {
 				err = m.addRule("run command", command, action, true)
 			}
 			if err != nil {
@@ -537,12 +572,19 @@ func (m *model) commandChoice(command string) {
 			current = rule.Action
 		}
 	}
+	session := current == "" && slices.ContainsFunc(m.sessionRules, func(r approvalRule) bool {
+		return normalizeTool(r.Tool) == "run command" && r.Pattern == command
+	})
+	ask := "you answer allow once, allow for the session, or no"
+	if session {
+		ask = "now it runs without asking until Mr. Code closes; this takes that back"
+	}
 	always := "runs without asking, in every project"
 	if isIrreversible("run command", "Command: "+command) {
 		always += " · ⚠ it cannot be undone"
 	}
 	menu := m.openMenu(command, []menuItem{
-		{label: "Ask each time", detail: "you answer allow once, allow for the session, or no", current: current == "", pick: set("")},
+		{label: "Ask each time", detail: ask, current: current == "" && !session, pick: set("")},
 		{label: "Always allow", detail: always, current: current == "allow", pick: set("allow")},
 		{label: "Never allow", detail: "refused without asking", current: current == "deny", pick: set("deny")},
 	})
@@ -569,7 +611,7 @@ func (m *model) modeAllows(action, detail string) bool {
 		// Past the project's box, the first yes is always the owner's own.
 		return false
 	}
-	if action == straightAction || action == tools.ReadChatsAction || action == otherChatsAction || action == scopeAction {
+	if action == straightAction || action == tools.ReadChatsAction || action == otherChatsAction || action == scopeAction || action == generalRuleAction || action == "Assign model" || normalizeTool(action) == "install plugin" {
 		return false
 	}
 	if isIrreversible(action, detail) || normalizeTool(action) == "mcp" || normalizeTool(action) == useSite || action == plannedFileAction || strings.Contains(detail, "\n"+tools.BackgroundLine) || usesKey(detail) {
@@ -702,13 +744,20 @@ func oneLine(text string) string {
 // back to it, or resuming one of its chats, sets it as it was. It is also
 // where every project without a level of its own starts; a project that has
 // one keeps it.
-func (m *model) saveLevel() {
-	_ = writeSetting("permission", []byte(m.permissionMode))
+func (m *model) saveLevel() string {
+	err := writeSetting("permission", []byte(m.permissionMode))
 	if m.launch || m.stateDir == "" {
-		return
+		return " Every project that has no level of its own starts with it." + notKept(err)
 	}
-	_ = writeState(filepath.Join(m.settingsDir(), "permission"), []byte(m.permissionMode), false)
+	if own := writeState(filepath.Join(m.settingsDir(), "permission"), []byte(m.permissionMode), false); own != nil {
+		err = own
+	}
+	return " It stays so in this project, and a project that has no level of its own starts with it." + notKept(err)
 }
+
+// autoStillAsks is what the level "everything that can be undone" leaves to
+// the owner, in the same words everywhere.
+const autoStillAsks = "a push, a deletion, a publish, a website, your browser or screen, a change in another folder, a key found in your files, a command in the background, a rules file and connected tools (MCP)"
 
 // savedLevel is the level the owner set in this project, or else the one they
 // set last anywhere; set is false when they never set one.

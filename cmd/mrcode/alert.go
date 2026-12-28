@@ -37,9 +37,8 @@ func loadAlerts() {
 
 func (m *model) setAlerts(value string) {
 	alertMode = value
-	_ = os.MkdirAll(filepath.Dir(alertsPath()), 0o700)
-	_ = os.WriteFile(alertsPath(), []byte(value+"\n"), 0o600)
-	m.addBlock("notice", "Alerts", "Alerts: "+value+".")
+	err := writeState(alertsPath(), []byte(value+"\n"), false)
+	m.addBlock("notice", "Alerts", "Alerts: "+value+"."+notKept(err))
 }
 
 func (m *model) alertsMenu() {

@@ -7,11 +7,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/CULTUREYES-stack/mr-code/docs"
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 )
 
 func ownHome(t *testing.T) (*model, string) {
@@ -111,6 +113,14 @@ func TestHisOwnSkillsComeWithHim(t *testing.T) {
 
 // Every line of the guide is in one of its parts, and every part opens.
 func TestTheWholeGuideIsInHim(t *testing.T) {
+	// The plan of your own that the guide shows is one he can read.
+	usage := strings.ReplaceAll(docs.Usage, "\r\n", "\n")
+	_, example, _ := strings.Cut(usage, "in a file of your own")
+	_, example, _ = strings.Cut(example, "```markdown\n")
+	example, _, _ = strings.Cut(example, "```")
+	if tasks := spec.Parse(example).Tasks; len(tasks) != 1 || tasks[0].Check != "npm run test:e2e" || len(tasks[0].Touches) != 1 {
+		t.Errorf("the guide's example plan is read as %+v", tasks)
+	}
 	m, _ := ownHome(t)
 	index, all := useSkill(t, m, `{"name":"about-mr-code"}`), ""
 	for _, part := range guideParts() {
@@ -122,8 +132,11 @@ func TestTheWholeGuideIsInHim(t *testing.T) {
 			t.Errorf("%s does not open", part.file)
 		}
 	}
-	for _, line := range strings.Split(docs.Usage, "\n") {
-		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") && !strings.Contains(all, line) {
+	if strings.Contains(all, "](#") {
+		t.Error("a part holds a link that leads nowhere in it")
+	}
+	for _, line := range strings.Split(usage, "\n") {
+		if line = inPageLink.ReplaceAllString(strings.TrimSpace(line), `"$1"`); line != "" && !strings.HasPrefix(line, "#") && !strings.Contains(all, line) {
 			t.Errorf("lost: %.80s", line)
 		}
 	}
@@ -203,6 +216,7 @@ func TestTheWorkLeadsToWhatHeHas(t *testing.T) {
 		t.Fatal(err)
 	}
 	putFile(t, m.stateDir, "start/study.md", sampleStudy)
+	chose(t, m, fullPlanKind)
 	for kind, want := range map[string]bool{"app": true, "service": false} {
 		if err := m.setProjectKind(kind, "main", "x"); err != nil {
 			t.Fatal(err)
@@ -216,22 +230,35 @@ func TestTheWorkLeadsToWhatHeHas(t *testing.T) {
 // An advisor is told of the tools it has, not of Main's.
 func TestAnAdvisorKnowsItsLimits(t *testing.T) {
 	m, _ := workerModel(t, "")
-	registry, err := agent.NewToolRegistry(m.project.Tools()...)
+	registry, err := agent.NewToolRegistry(append(m.project.Tools(), m.skillTool())...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"), registry.Lookup("search_files"))
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"), registry.Lookup("search_files"), registry.Lookup("use_skill"))
 	seen := ""
 	main := &agent.Agent{Model: "main", Instructions: "RULES" + m.aboutMrCode() + "\n\nBLUEPRINT", Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
 		seen = requestText(r)
 		return sayStep("Fine.")
 	})}
 	m.consult(context.Background(), main, "advisor", []string{"judge"}, "Is it right?", "x", false, nil, func(string, string, string, string) {})
-	if !strings.Contains(seen, "Your tools: read_file, search_files.") || !strings.Contains(seen, "change nothing") {
+	if !strings.Contains(seen, "Your tools: read_file, search_files, use_skill.") || !strings.Contains(seen, "change nothing") {
 		t.Fatalf("not told its limits:\n%.900s", seen)
 	}
-	if strings.Contains(seen, "use_skill search finds") {
-		t.Fatal("sent to a tool it does not have")
+	if !strings.Contains(seen, "use_skill search finds") || !strings.Contains(seen, "You write no file and run no command") {
+		t.Fatalf("not told how it finds a skill, or that it only answers:\n%.900s", seen)
+	}
+	if strings.Contains(seen, aboutSelf) || strings.Contains(seen, "Your guide") || strings.Contains(seen, "page of your guide") {
+		t.Fatal("handed Mr. Code's own guide")
+	}
+	if list := "- " + aboutSelf + ": how he works\n- other: more"; withoutGuide(list) != "- other: more" {
+		t.Fatalf("the skills list still names the guide: %q", withoutGuide(list))
+	}
+	home, _ := ownHome(t)
+	for guide, want := range map[bool]bool{true: false, false: true} {
+		got, err := home.skillsFor(guide).Call(context.Background(), json.RawMessage(`{"name":"`+aboutSelf+`"}`))
+		if err != nil || got.IsError != want {
+			t.Fatalf("guide %t: %+v %v", guide, got, err)
+		}
 	}
 	if got := m.asRole("OTHER WORDS", "- You are x.", m.reviewTools); !strings.Contains(got, "OTHER WORDS") || !strings.Contains(got, "You are x.") {
 		t.Fatalf("the card is lost: %s", got)
@@ -279,8 +306,48 @@ func TestTheTeamHearsItsOwnWords(t *testing.T) {
 		t.Errorf("one account of itself: %s", twice)
 	}
 	for _, verdict := range []string{checkCannotTell, checkTooWeak, askFirst, onlyOwnerSettles} {
-		if got := forTheCoder.Replace("x" + verdict); strings.Contains(got, "NEEDS_OWNER") || strings.Contains(got, "send the plan again") || strings.Contains(got, "Ask the owner") {
+		if got := forTheCoder.Replace("x" + verdict); strings.Contains(got, "NEEDS_OWNER") || strings.Contains(got, "propose_plan") || strings.Contains(got, "Ask the owner") {
 			t.Errorf("Main's verdict reached the Coder: %s", got)
 		}
+	}
+}
+
+// Each advisor of the finished work gets its own early points and no other's,
+// and one that answers alone has no earlier design or plan in front of it.
+func TestAnAdvisorSeesNoOtherAdvisorsWords(t *testing.T) {
+	m, _ := workerModel(t, oneNote)
+	m.judgeModels = []string{"first", "second"}
+	putFile(t, m.stateDir, "start/views.md", "first: mine\nOPEN: Early point one.\nTEST: a\nsecond: other\nOPEN: Early point two.\nTEST: b\n")
+	putFile(t, m.stateDir, "start/design.md", "THE OLD DESIGN")
+	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
+	plan, _, _, open := m.openPlan()
+	if !open {
+		t.Fatal("no plan is open")
+	}
+	seen := map[string]string{}
+	var mu sync.Mutex
+	main := &agent.Agent{Model: "main", Instructions: "RULES" + m.aboutMrCode() + lockedNote(plan) + m.beginNote(), Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		mu.Lock()
+		seen[r.Model] = requestText(r)
+		mu.Unlock()
+		return sayStep("Fine.")
+	})}
+	ask := func(what string) {
+		m.consult(context.Background(), main, "Advisor", m.judgeModels, wholeReview(what, "BODY", "- words"), "x", false, nil, func(string, string, string, string) {})
+	}
+	ask(finishedWork)
+	if !strings.Contains(seen["first"], "Early point one") || strings.Contains(seen["first"], "Early point two") || !strings.Contains(seen["second"], "Early point two") || strings.Contains(seen["second"], "Early point one") {
+		t.Fatalf("an advisor lacks its own early point or has the other's:\n%s", seen["first"])
+	}
+	if !strings.Contains(seen["first"], "Locked blueprint") || !strings.Contains(seen["first"], "THE OLD DESIGN") {
+		t.Fatal("the finished work is read without its plan and design")
+	}
+	ask(ownView)
+	if strings.Contains(seen["first"], "Locked blueprint") || strings.Contains(seen["first"], "THE OLD DESIGN") || strings.Contains(seen["first"], "Early point") {
+		t.Fatalf("asked for its own answer with an earlier one in front of it:\n%s", seen["first"])
+	}
+	if strings.Contains(seen["first"], "You are Mr. Code") {
+		t.Fatal("told it is Mr. Code and his advisor at once")
 	}
 }

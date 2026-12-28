@@ -294,6 +294,11 @@ func installHosts(browsers []ownerBrowser) {
 	}
 	keys := map[string]string{"Google Chrome": `Google\Chrome`, "Microsoft Edge": `Microsoft\Edge`, "Brave Browser": `BraveSoftware\Brave-Browser`, "Chromium": `Chromium`}
 	for _, b := range browsers {
-		_ = exec.Command("reg", "add", `HKCU\Software\`+keys[b.name]+`\NativeMessagingHosts\`+extensionHost, "/ve", "/t", "REG_SZ", "/d", file, "/f").Run()
+		register(`HKCU\Software\`+keys[b.name]+`\NativeMessagingHosts\`+extensionHost, file)
 	}
+}
+
+// register writes one place in Windows' registry; tests replace it.
+var register = func(key, file string) {
+	_ = exec.Command("reg", "add", key, "/ve", "/t", "REG_SZ", "/d", file, "/f").Run()
 }

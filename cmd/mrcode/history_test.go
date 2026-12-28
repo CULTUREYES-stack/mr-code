@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestSearchConversationFindsOlderPlanAndOwnerDecisions(t *testing.T) {
@@ -77,8 +79,13 @@ func TestRunTurnActuallyUsesSavedConversationSearch(t *testing.T) {
 	m.reviewTools = registry
 	m.agent = &agent.Agent{Provider: &conversationHistoryProvider{t: t}, Tools: registry}
 	m.runTurn("what did we agree?", "discuss")()
-	for {
-		message := <-m.streamQueue
+	for late := time.After(30 * time.Second); ; {
+		var message tea.Msg
+		select {
+		case message = <-m.streamQueue:
+		case <-late:
+			t.Fatal("the turn never ended")
+		}
 		if done, ok := message.(turnDoneMsg); ok {
 			if done.err != nil || !strings.Contains(done.turn.AssistantText, "blueprint") {
 				t.Fatalf("conversation lookup did not complete: %+v", done)
@@ -99,5 +106,20 @@ func TestLockedBlueprintIsIncludedWithoutConversationPlanLink(t *testing.T) {
 	instructions, job, err := m.turnInstructions(context.Background(), nil, false)
 	if err != nil || job == nil || !strings.Contains(instructions, "Prove the whole project") {
 		t.Fatalf("project plan not available to a session without a sidecar link: job=%v err=%v", job, err)
+	}
+}
+
+// A search brings what fits, newest first, and says when older ones are left.
+func TestASearchSaysWhenThereIsMore(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 30 {
+		said, _ := json.Marshal([]provider.Message{{Role: "user", Content: fmt.Sprintf("kite %d ", i) + strings.Repeat("word ", 250)}})
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("session-%d.json", i)), said, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found := searchSavedSessions(t.Context(), dir, "", "kite")
+	if n := strings.Count(found, "Saved session"); n < 5 || n == 30 || len(found) > foundRoom+2000 || !strings.Contains(found, moreFound) {
+		t.Fatalf("%d found, %d bytes", n, len(found))
 	}
 }

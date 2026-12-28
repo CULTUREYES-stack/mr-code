@@ -112,6 +112,9 @@ func (t Task) observedFault() error {
 	if err != nil {
 		return fmt.Errorf("result: %w", err)
 	}
+	if want.Of != "" && len(t.Touches) == 0 {
+		return fmt.Errorf("touches: is missing, so the task may change any file, the reference %s too; name the files it changes", want.Of)
+	}
 	if want.Of != "" && t.AllowsPath(want.Of) {
 		return fmt.Errorf("reference %s is a file the task itself may change, so it would compare the work with itself; take it from what was there before, or from an earlier task", want.Of)
 	}

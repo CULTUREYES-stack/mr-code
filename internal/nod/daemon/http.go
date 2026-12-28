@@ -89,12 +89,10 @@ func (d *Daemon) Handler(fsys fs.FS) http.Handler {
 // carries session data.
 func isPublicStaticPath(path string) bool {
 	switch path {
-	case "/", "/index.html", "/app.js", "/app.css", "/manifest.webmanifest", "/sw.js":
+	case "/", "/index.html", "/app.js", "/app.css", "/manifest.webmanifest":
 		return true
 	}
-	return strings.HasPrefix(path, "/icons/") ||
-		strings.HasPrefix(path, "/fonts/") ||
-		strings.HasPrefix(path, "/static/")
+	return strings.HasPrefix(path, "/icons/") || strings.HasPrefix(path, "/fonts/")
 }
 
 // staticContentType names the content type of the embedded app files
@@ -279,6 +277,8 @@ func (d *Daemon) handleSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 		return
 	}
+	// Browsers drop a cookie after a year at most: each visit starts it again.
+	setTokenCookie(w, tokenFromRequest(r))
 	writeJSON(w, http.StatusOK, d.SnapshotFor(r.URL.Query().Get("s")))
 }
 

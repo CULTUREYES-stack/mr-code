@@ -2,8 +2,11 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -98,5 +101,42 @@ func TestRequestAndEventFieldsRoundTrip(t *testing.T) {
 	evt := Event{TextDelta: "delta", FinishReason: "tool_calls"}
 	if evt.TextDelta != "delta" || evt.FinishReason != "tool_calls" {
 		t.Fatal("event fields not preserved")
+	}
+}
+
+// A picture is told by what it holds, never by its name.
+func TestImageDataReadsWhatTheFileIs(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{"a.txt": "\x89PNG\r\n\x1a\nrest", "b.png": "words"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if media, data, err := ImageData(filepath.Join(dir, "a.txt")); err != nil || media != "image/png" || data == "" {
+		t.Errorf("a picture: %s %v", media, err)
+	}
+	for _, name := range []string{"b.png", "none.png"} {
+		if _, _, err := ImageData(filepath.Join(dir, name)); err == nil {
+			t.Errorf("%s was read as a picture", name)
+		}
+	}
+}
+
+// Only a picture is sent as one, with its own kind, byte for byte.
+func TestOnlyAPictureIsSentAsOne(t *testing.T) {
+	picture := []byte("\x89PNG\r\n\x1a\nrest")
+	path := filepath.Join(t.TempDir(), "a.png")
+	if err := os.WriteFile(path, picture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	media, data, err := ImageData(path)
+	if back, _ := base64.StdEncoding.DecodeString(data); err != nil || media != "image/png" || string(back) != string(picture) {
+		t.Fatalf("%q %q %v", media, data, err)
+	}
+	if err := os.WriteFile(path, []byte("only words"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ImageData(path); err == nil {
+		t.Fatal("words were sent as a picture")
 	}
 }

@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,9 +42,12 @@ func (m *model) releaseCopy(ctx context.Context, command string) (dir string, do
 	if dir, done, err = m.project.Copy(ctx); err != nil {
 		return "", nil, nil, err
 	}
-	allowed, _ := os.ReadFile(filepath.Join(m.stateDir, "keys-in-builds"))
+	allowed, _ := os.ReadFile(filepath.Join(m.stateDir, "keys-in-builds-"+m.madeFrom(ctx, command)))
 	if !slices.Contains(strings.Split(string(allowed), "\n"), command) {
-		standIns = m.project.StandIns(dir)
+		if standIns, err = m.project.StandIns(dir); err != nil {
+			done()
+			return "", nil, nil, fmt.Errorf("a made-up key could not be put in the copy: %w", err)
+		}
 	}
 	return dir, done, standIns, nil
 }
@@ -54,7 +60,7 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	private := m.project.PrivateFiles(b.NeverShips)
 	if len(private) == 0 {
 		if len(b.NeverShips) > 0 {
-			m.say("The plan keeps " + strings.Join(b.NeverShips, ", ") + " out of what ships. No such file is in the project now, so there was nothing to look for.")
+			m.step("The plan keeps " + strings.Join(b.NeverShips, ", ") + " out of what ships. No such file is in the project now, so there was nothing to look for.")
 		}
 		if b.ShipsBy == "" || len(b.Ships) == 0 {
 			return nil, nil
@@ -63,7 +69,9 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	builders := m.releaseFiles(ctx, plan, b.ShipsBy)
 	doubtful := func(rel string) bool { return testFile(rel) || slices.Contains(builders, rel) }
 	if b.ShipsBy == "" {
-		return m.project.Leaks(ctx, m.root, b.Ships, private, nil, doubtful), nil
+		leaks, unseen, err := m.project.Leaks(ctx, m.root, b.Ships, private, nil, doubtful)
+		m.sayUnseen(unseen)
+		return leaks, err
 	}
 	dir, done, standIns, err := m.releaseCopy(ctx, b.ShipsBy)
 	if err != nil {
@@ -71,9 +79,9 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	}
 	defer done()
 	if len(private) > 0 {
-		m.say("Building what ships in a copy, to look for what must stay private.")
+		m.step("Building what ships in a copy, to look for what must stay private.")
 	} else {
-		m.say("Building what ships in a clean copy, the way who gets it would.")
+		m.step("Building what ships in a clean copy, the way who gets it would.")
 	}
 	ran, out, err := m.release(ctx, dir, b.ShipsBy)
 	if err != nil {
@@ -91,16 +99,19 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	}
 	if !ran && len(standIns) > 0 {
 		asked := slices.Equal(m.buildKeysTold, []string{b.ShipsBy}) && !m.headless
-		if m.buildKeysNo != b.ShipsBy && len(m.letStay(ctx, []string{b.ShipsBy}, "keys-in-builds", buildKeysAction, "Mr. Code builds it a few times in a copy, to look for private things in it. What it does with your keys is real: it can change things or spend money in your accounts.\nCommand: ", &m.buildKeysTold)) == 0 {
+		if m.buildKeysNo != b.ShipsBy && len(m.letStay(ctx, []string{b.ShipsBy}, "keys-in-builds-"+m.madeFrom(ctx, b.ShipsBy), buildKeysAction, "Built a few times in a copy, to look for private things in it. Your keys are used for real: it can change things or spend money in your accounts. Your yes holds until this command or its scripts change.\nCommand: ", &m.buildKeysTold)) == 0 {
 			return m.privateShipped(ctx, plan)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err // Stopped before an answer: that is no "no".
 		}
 		if asked {
 			m.buildKeysNo = b.ShipsBy
 		}
 		if m.buildKeysNo == b.ShipsBy {
-			return []string{fmt.Sprintf("%s: `%s` needs the owner's real keys, and they said no.\nSend the plan again with only the 'made by' command changed, to one that builds without them:\n%s", needsRealKeys, b.ShipsBy, tail(out, 4<<10))}, nil
+			return []string{fmt.Sprintf("%s: `%s` needs the owner's real keys, and they said no.\nCorrect only the 'made by' command, to one that builds without them (propose_plan with changes):\n%s", needsRealKeys, b.ShipsBy, tail(out, 4<<10))}, nil
 		}
-		return []string{fmt.Sprintf(needsRealKeys+": what ships could not be built in a clean copy with `%s`. The copy holds stand-ins, never the real keys.\nWhen that is why, send the plan again with a 'made by' command that builds without them:\n%s", b.ShipsBy, tail(out, 4<<10))}, nil
+		return []string{fmt.Sprintf(needsRealKeys+": what ships could not be built in a clean copy with `%s`. The copy holds stand-ins, never the real keys.\nWhen that is why, correct only the 'made by' command, to one that builds without them (propose_plan with changes):\n%s", b.ShipsBy, tail(out, 4<<10))}, nil
 	}
 	if !ran {
 		return []string{fmt.Sprintf(notDelivered+"what ships could not be built in a clean copy with `%s`, so nobody can say what is in it:\n%s", b.ShipsBy, tail(out, 4<<10))}, nil
@@ -111,17 +122,26 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 			continue
 		}
 		if !tools.Holds(dir, name) {
-			return []string{fmt.Sprintf(notDelivered+"the plan says %s ships, and `%s` made no such file in a clean copy: send the plan again with the right Ships line or command, its finished tasks stay finished", name, b.ShipsBy)}, nil
+			return []string{fmt.Sprintf(notDelivered+"the plan says %s ships, and `%s` made no such file in a clean copy: correct only the Ships line or its command: propose_plan with changes. Its finished tasks stay finished", name, b.ShipsBy)}, nil
 		}
 	}
-	leaks := m.project.Leaks(ctx, dir, b.Ships, private, nil, doubtful)
+	leaks, unseen, err := m.project.Leaks(ctx, dir, b.Ships, private, nil, doubtful)
+	if err != nil {
+		return nil, err
+	}
+	m.sayUnseen(unseen)
 	for standIn, files := range standIns {
 		// A key that public files hold openly too is no secret of these.
 		if slices.ContainsFunc(files, func(rel string) bool { return !slices.Contains(private, rel) }) {
 			continue
 		}
-		leaks = append(leaks, naming(m.project.Leaks(ctx, dir, b.Ships, nil, []string{standIn}, nil), "the key in "+files[0])...)
+		keys, _, err := m.project.Leaks(ctx, dir, b.Ships, nil, []string{standIn}, nil)
+		if err != nil {
+			return nil, err
+		}
+		leaks = append(leaks, naming(keys, "the key in "+files[0])...)
 	}
+	slices.Sort(leaks)
 	if len(leaks) > 0 {
 		return m.sayWhatStaysOut(ctx, b, leaks, spare)
 	}
@@ -140,12 +160,19 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 		if len(private) > 0 {
 			text += " Left out: " + someOf(private) + "."
 		}
-		m.say(text)
+		m.step(text)
 	}
 	if len(builders) == 0 {
 		return nil, nil
 	}
 	return m.plantedLeaks(ctx, b, private, builders)
+}
+
+// sayUnseen names what ships that nobody could look into.
+func (m *model) sayUnseen(files []string) {
+	if len(files) > 0 {
+		m.say("Too large or not readable, so not looked into for private things: " + someOf(files) + ".")
+	}
 }
 
 // spareMost is how many private files are left out one at a time, each with a
@@ -291,7 +318,10 @@ func (m *model) sayWhatStaysOut(ctx context.Context, b spec.Blueprint, leaks, sp
 			m.leaksWhy += "Whether what ships works without " + rel + " was not tried.\n"
 		default:
 			m.leaksWhy += rel + " cannot be left out"
-			if uses, err := m.project.UsedBy(ctx, []string{rel}, testFile); err == nil && len(uses.Direct) > 0 {
+			reading, stop := context.WithTimeout(ctx, readUsesFor)
+			uses, err := m.project.UsedBy(reading, []string{rel}, testFile)
+			stop()
+			if err == nil && len(uses.Direct) > 0 {
 				m.leaksWhy += ": " + someOf(uses.Direct) + " uses it"
 			}
 			m.leaksWhy += ".\n"
@@ -302,18 +332,36 @@ func (m *model) sayWhatStaysOut(ctx context.Context, b spec.Blueprint, leaks, sp
 }
 
 // sendsOut is a command that hands the release to the world.
-var sendsOut = regexp.MustCompile(`(?i)\b(npm|pnpm|yarn|bun|cargo|twine|gem|vsce|wrangler|vercel|netlify|firebase|fly|gh|docker|aws|gcloud|az|eas|rsync|scp|semantic-release|goreleaser|poetry)\b[^\n&|;]*\b(publish|deploy|push|upload|submit|sync|release create)\b|\b(rsync|scp|semantic-release)\b`)
+var sendsOut = regexp.MustCompile(`(?i)\b(npm|pnpm|yarn|bun|cargo|twine|gem|vsce|wrangler|vercel|netlify|firebase|fly|gh|docker|aws|gcloud|az|eas|rsync|scp|semantic-release|goreleaser|poetry)\b[^\n&|;]*[\s"'](publish|deploy|push|upload|submit|sync|release create)\b|\b(rsync|scp|semantic-release)\b`)
 
-// scriptText is a command with the text of the package scripts it runs.
+var gitPush = regexp.MustCompile(`(?i)\bgit(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+push\b`)
+
+// namedByOption is a part of the project an option names; `--features sync`
+// sends nothing.
+var namedByOption = regexp.MustCompile(`--(?:features|bin|example|test|bench|package|filter|target)[= ][^\s;&|]+`)
+
+// scriptText is a command with the text of the package scripts it runs, and of
+// the ones those run, before and after them too.
+// shortcut: only the package.json in the project's own folder.
 func (m *model) scriptText(command string) string {
 	var pack struct{ Scripts map[string]string }
 	if data, err := os.ReadFile(filepath.Join(m.root, "package.json")); err == nil {
 		_ = json.Unmarshal(data, &pack)
 	}
-	text := command
-	for _, word := range strings.Fields(command) {
-		if script := pack.Scripts[word]; script != "" {
-			text += "\n" + script
+	text, seen := command, map[string]bool{}
+	for left := []string{command}; len(left) > 0; left = left[1:] {
+		for _, word := range strings.Fields(left[0]) {
+			word = strings.TrimPrefix(strings.Trim(word, `"';&|()`), "npm:")
+			if pack.Scripts[word] == "" {
+				continue
+			}
+			for _, name := range []string{"pre" + word, word, "post" + word} {
+				if script := pack.Scripts[name]; script != "" && !seen[name] {
+					seen[name] = true
+					text += "\n" + script
+					left = append(left, script)
+				}
+			}
 		}
 	}
 	return text
@@ -325,10 +373,15 @@ func (m *model) shipsFault(body string, plan spec.Spec) error {
 	if b.ShipsUnread != "" {
 		return fmt.Errorf("the Ships line names `%s` without saying it makes what ships: write '- Ships: <folder>, made by `<command>`', and only the paths and that command on the line", b.ShipsUnread)
 	}
-	if runs := m.scriptText(b.ShipsBy); isIrreversible("run command", "Command: "+runs) || sendsOut.MatchString(runs) {
+	for _, command := range []string{b.ShipsBy, b.UsedBy} {
+		if rule, found := m.checkRule("run command", "Working directory: "+m.root+"\nCommand: "+command); command != "" && found && rule == "deny" {
+			return fmt.Errorf("the owner's rules never allow `%s`, which the Ships line names", command)
+		}
+	}
+	if runs := m.scriptText(b.ShipsBy); isIrreversible("run command", "Command: "+runs) || sends(runs) {
 		return fmt.Errorf("'made by' names `%s`, which does more than build: Mr. Code runs it in a copy to look inside, so name the command that only builds what ships", b.ShipsBy)
 	}
-	if runs := m.scriptText(b.UsedBy); isIrreversible("run command", "Command: "+runs) || sendsOut.MatchString(runs) {
+	if runs := m.scriptText(b.UsedBy); isIrreversible("run command", "Command: "+runs) || sends(runs) {
 		return fmt.Errorf("'used by' names `%s`, which does more than use it: Mr. Code runs it in a folder of its own, so name a command that only uses what ships", b.UsedBy)
 	}
 	if b.ShipsBy != "" && len(b.Ships) > 0 && !slices.ContainsFunc(b.Ships, func(name string) bool {
@@ -351,7 +404,27 @@ func (m *model) shipsFault(body string, plan spec.Spec) error {
 	return nil
 }
 
+// madeFrom names a build by its command and the scripts it runs.
+func (m *model) madeFrom(ctx context.Context, command string) string {
+	sum := sha256.New()
+	made, _ := os.ReadFile(filepath.Join(m.root, "Makefile"))
+	runs := m.scriptText(command) + "\n" + string(made)
+	_, _ = io.WriteString(sum, runs)
+	files, _ := m.project.Files(ctx)
+	for _, rel := range files {
+		if strings.Contains(runs, rel) {
+			data, _ := os.ReadFile(filepath.Join(m.root, rel))
+			_, _ = sum.Write(append([]byte("\n"+rel+"\n"), data...))
+		}
+	}
+	return hex.EncodeToString(sum.Sum(nil))[:12]
+}
+
 func (m *model) release(ctx context.Context, dir, command string) (bool, string, error) {
+	// A rule set after the plan was approved holds too.
+	if rule, found := m.checkRule("run command", "Working directory: "+m.root+"\nCommand: "+command); found && rule == "deny" {
+		return false, "The owner's rules never allow this command.", nil
+	}
 	result, err := m.project.RunInCopy(ctx, dir, command)
 	if result.Execution != nil {
 		// It ran: a failing release is an answer, not an error.

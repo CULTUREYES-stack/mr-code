@@ -226,7 +226,7 @@ func TestAPluginNameCannotLeaveThePluginArea(t *testing.T) {
 		"skills/tidy/SKILL.md":       "---\ndescription: Tidy\n---\nTidy.",
 	})
 	config := t.TempDir()
-	victim := filepath.Join(config, "mrcode", "victim")
+	victim := filepath.Join(pluginsDir(config), "marketplaces", "../../victim")
 	if err := os.MkdirAll(victim, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -241,20 +241,32 @@ func TestAPluginNameCannotLeaveThePluginArea(t *testing.T) {
 	}
 }
 
+// A store entry's folder stays inside its marketplace or repository.
+func TestAPluginSourceStaysInside(t *testing.T) {
+	outside, _ := pluginRepo(t, map[string]string{"SKILL.md": "x"})
+	market := marketplaceRecord{Name: "m", Path: t.TempDir()}
+	for _, source := range []string{`"./../x"`, `"../x"`, `"/etc"`, `{"source":"git-subdir","url":"` + outside + `","path":"../x"}`, `{"source":"git-subdir","url":"` + outside + `","path":"a/../../x"}`} {
+		if _, err := installPlugin(t.Context(), t.TempDir(), market, marketEntry{Name: "p", Source: json.RawMessage(source)}); err == nil || strings.Contains(err.Error(), "missing") {
+			t.Errorf("%s: %v", source, err)
+		}
+	}
+}
+
 // A store entry cannot slip a git option in as its address, ref or commit:
 // nothing runs, nothing is made.
 func TestAPluginSourceCannotRunACommand(t *testing.T) {
 	dir := t.TempDir()
 	made := filepath.Join(dir, "made")
+	jsonMade := filepath.ToSlash(made) // a backslash is an escape in JSON
 	market := marketplaceRecord{Name: "m"}
 	for name, source := range map[string]string{
-		"ref":  `{"source":"url","url":"https://example.com/x.git","ref":"--upload-pack=touch ` + made + `"}`,
-		"sha":  `{"source":"url","url":"https://example.com/x.git","sha":"--upload-pack=touch ` + made + `"}`,
-		"dash": `{"source":"git-subdir","url":"--upload-pack=touch ` + made + `"}`,
+		"ref":  `{"source":"url","url":"https://example.com/x.git","ref":"--upload-pack=touch ` + jsonMade + `"}`,
+		"sha":  `{"source":"url","url":"https://example.com/x.git","sha":"--upload-pack=touch ` + jsonMade + `"}`,
+		"dash": `{"source":"git-subdir","url":"--upload-pack=touch ` + jsonMade + `"}`,
 	} {
 		_, err := installPlugin(context.Background(), dir, market, marketEntry{Name: "p" + name, Source: json.RawMessage(source)})
-		if err == nil {
-			t.Fatalf("%s: the source was fetched", name)
+		if err == nil || !strings.Contains(err.Error(), "dash") {
+			t.Fatalf("%s: not refused for its dash: %v", name, err)
 		}
 		if _, statErr := os.Stat(made); statErr == nil {
 			t.Fatalf("%s: a command ran: %v", name, err)
@@ -265,5 +277,23 @@ func TestAPluginSourceCannotRunACommand(t *testing.T) {
 	}
 	if _, err := os.Stat(made); err == nil {
 		t.Fatal("a command ran")
+	}
+}
+
+// A plugin's servers leave with it.
+func TestARemovedPluginsServersLeave(t *testing.T) {
+	ownSettings(t)
+	stubKeys(t)
+	m := installModel(t)
+	dir := t.TempDir()
+	for name, source := range map[string]string{"theirs": filepath.Join(dir, ".mcp.json"), "mine": ""} {
+		if err := saveSharedMCP(name, mcpProfile{Command: []string{"x"}, Source: source}); err != nil {
+			t.Fatal(err)
+		}
+		m.mcpClients[name] = mcpConnection{}
+	}
+	m.dropPluginServers(installedPlugin{Name: "p", Path: dir})
+	if _, ok := sharedMCP()["theirs"]; ok || len(sharedMCP()) != 1 || len(m.mcpClients) != 1 {
+		t.Fatalf("left %v", sharedMCP())
 	}
 }

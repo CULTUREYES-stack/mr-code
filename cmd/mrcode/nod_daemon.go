@@ -9,26 +9,21 @@ package main
 // Usage:
 //
 //	mrcode nod-daemon [--dir DIR] [--port PORT] [--ensure] [--version]
-//	mrcode nod-daemon setup [--dir DIR] [--port PORT]
 
 import (
-	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/nod/daemon"
-	"github.com/CULTUREYES-stack/mr-code/internal/nod/tailscale"
 )
 
 // runNodDaemon runs the hidden nod-daemon mode and returns nil when it did
-// its work (the version line, --ensure finding a healthy daemon, setup, or
-// a clean stop after a signal).
+// its work (the version line, --ensure finding a healthy daemon, or a clean
+// stop after a signal).
 func runNodDaemon(args []string) error {
 	fs := flag.NewFlagSet("mrcode nod-daemon", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -38,39 +33,17 @@ func runNodDaemon(args []string) error {
 	version := fs.Bool("version", false, "print version and exit")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage:\n"+
-			"  mrcode nod-daemon [--dir DIR] [--port PORT] [--ensure] [--version]\n"+
-			"  mrcode nod-daemon setup [--dir DIR] [--port PORT]   turn on the internet link (Tailscale Funnel)\n")
+			"  mrcode nod-daemon [--dir DIR] [--port PORT] [--ensure] [--version]\n")
 		fs.PrintDefaults()
 	}
-	sub := ""
-	if len(args) > 0 && args[0] == "setup" {
-		// `nod-daemon setup --dir DIR --port PORT`: the subcommand comes
-		// before its flags, so parse them without it.
-		if err := fs.Parse(args[1:]); err != nil {
-			return err
-		}
-		sub = "setup"
-	} else if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *version {
 		fmt.Printf("mrcode nod %s\n", daemon.Version)
 		return nil
 	}
-	if sub == "" {
-		if fs.NArg() == 1 {
-			sub = fs.Arg(0)
-			if sub != "setup" {
-				fmt.Fprintf(os.Stderr, "mrcode nod-daemon: unknown subcommand %q\n", sub)
-				fs.Usage()
-				return fmt.Errorf("mrcode nod-daemon: unknown subcommand %q", sub)
-			}
-		} else if fs.NArg() > 1 {
-			fmt.Fprintf(os.Stderr, "mrcode nod-daemon: unexpected argument %q\n", fs.Arg(1))
-			fs.Usage()
-			return fmt.Errorf("mrcode nod-daemon: unexpected argument %q", fs.Arg(1))
-		}
-	} else if fs.NArg() > 0 {
+	if fs.NArg() > 0 {
 		fmt.Fprintf(os.Stderr, "mrcode nod-daemon: unexpected argument %q\n", fs.Arg(0))
 		fs.Usage()
 		return fmt.Errorf("mrcode nod-daemon: unexpected argument %q", fs.Arg(0))
@@ -79,10 +52,6 @@ func runNodDaemon(args []string) error {
 	stateDir := *dir
 	if stateDir == "" {
 		stateDir = daemon.DefaultDir()
-	}
-
-	if sub == "setup" {
-		return runNodSetup(stateDir, *port)
 	}
 
 	// A healthy daemon already answering on the socket means nothing to do:
@@ -113,6 +82,10 @@ func runNodDaemon(args []string) error {
 	signal.Notify(sig, daemon.StopSignals()...)
 	select {
 	case <-sig:
+		// A window still open starts the link again; with none left, the
+		// address on the internet is not left standing over an empty port.
+		time.Sleep(500 * time.Millisecond)
+		d.CloseIdleAddress()
 	case <-d.Quit(): // a newer Mr. Code takes over
 	}
 	if err := d.Close(); err != nil {
@@ -120,87 +93,6 @@ func runNodDaemon(args []string) error {
 		return err
 	}
 	return nil
-}
-
-// runNodSetup turns on the internet link: it ensures the daemon is running,
-// finds Tailscale and turns Funnel on for the daemon's port, saves the
-// https address in config.json, and prints either
-// "Nod is ready at https://machine.tailnet.ts.net" or the plain install
-// hint with the local address. A missing Tailscale is not an error: setup
-// exits 0 and Nod keeps working on the loopback address.
-func runNodSetup(stateDir string, port int) error {
-	// Ensure the daemon: start `nod-daemon --ensure` in the background
-	// unless one already answers on the socket.
-	if !daemon.PingSocket(nodSockPath(stateDir)) {
-		spawnErr := startNodDaemon(stateDir, port)
-		deadline := time.Now().Add(10 * time.Second)
-		for !daemon.PingSocket(nodSockPath(stateDir)) && time.Now().Before(deadline) {
-			if spawnErr != nil {
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
-
-	store, err := daemon.OpenStore(stateDir)
-	if err != nil {
-		return err
-	}
-	if port > 0 {
-		if err := store.SetPort(port); err != nil {
-			return err
-		}
-	}
-	// The daemon may have been started with a bound port already; otherwise
-	// the configured port is the one Funnel publishes.
-	usePort := store.Port()
-	if port > 0 {
-		usePort = port
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), tailscale.FunnelTimeout+tailscale.StatusTimeout)
-	defer cancel()
-	url, err := tailscale.Setup(ctx, usePort)
-	if err != nil {
-		if !errors.Is(err, tailscale.ErrMissing) {
-			// Tailscale is there but Funnel could not be turned on (off,
-			// logged out, not allowed on this tailnet): say it plainly, keep
-			// the local address, and keep any earlier saved public address.
-			fmt.Printf("Not reachable from the internet right now (%v).\n", err)
-			if saved := store.PublicURL(); saved != "" {
-				fmt.Printf("Last known address: %s\n", saved)
-			}
-		}
-		fmt.Println(tailscale.InstallHint)
-		fmt.Printf("On this computer: %s\n", tailscale.LocalURL(usePort))
-		return nil
-	}
-	url = strings.TrimRight(url, "/")
-	if err := store.SetPublicURL(url); err != nil {
-		return err
-	}
-	fmt.Printf("Nod is ready at %s\n", url)
-	fmt.Printf("On this computer: %s\n", tailscale.LocalURL(usePort))
-	return nil
-}
-
-// startNodDaemon launches `mrcode nod-daemon --ensure --dir DIR [--port N]`
-// in the background, detached from this terminal. A nil error means it was
-// started; the caller waits for the socket to answer.
-func startNodDaemon(stateDir string, port int) error {
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	// In tests (go test binary), never spawn anything.
-	if len(os.Args) > 0 && (strings.HasSuffix(os.Args[0], ".test") || strings.HasSuffix(os.Args[0], ".test.exe")) {
-		return errors.New("test binary")
-	}
-	args := []string{"nod-daemon", "--ensure", "--dir", stateDir}
-	if port > 0 {
-		args = append(args, "--port", fmt.Sprint(port))
-	}
-	return daemon.SpawnDetached(self, args, append(os.Environ(), "NOD_DIR="+stateDir))
 }
 
 // nodSockPath is the socket path the daemon listens on for a state folder.

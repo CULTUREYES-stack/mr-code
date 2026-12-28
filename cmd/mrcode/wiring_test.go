@@ -44,7 +44,7 @@ func TestEveryFunctionIsWiredIn(t *testing.T) {
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok && !own[id] {
-				used[id.Name]++
+				used[id.Name]++ // by name only: two things of one name count for each other
 			}
 			return true
 		})

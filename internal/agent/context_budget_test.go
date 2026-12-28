@@ -41,6 +41,9 @@ func TestContextCeiling(t *testing.T) {
 	if !hasTask {
 		t.Fatalf("request carries no user instruction: the model was asked to work on nothing")
 	}
+	if len(request) >= len(history) {
+		t.Fatal("nothing was cut: the ceiling was not tried")
+	}
 	if sent > a.ContextBytes {
 		t.Fatalf("sent %d bytes, ceiling is %d", sent, a.ContextBytes)
 	}
@@ -61,6 +64,9 @@ func TestContextKeepsNewestTurn(t *testing.T) {
 		if strings.Contains(m.Content, "the newest instruction") {
 			found = true
 		}
+	}
+	if size := provider.Size(p.requests[0].Messages); size > a.ContextBytes {
+		t.Fatalf("%d bytes went out, the limit is %d", size, a.ContextBytes)
 	}
 	if !found {
 		t.Fatal("the newest instruction was dropped from the request")
@@ -83,6 +89,9 @@ func TestContextCarriesEarlierRequestsWhenHistoryIsTrimmed(t *testing.T) {
 		carried = carried || strings.Contains(message.Content, "Keep the original account mapping")
 		current = current || strings.Contains(message.Content, "Continue with the new request")
 	}
+	if size := provider.Size(p.requests[0].Messages); size > a.ContextBytes {
+		t.Fatalf("%d bytes went out, the limit is %d", size, a.ContextBytes)
+	}
 	if !carried || !current || len(turn.Messages) < len(history) {
 		t.Fatalf("request lost prior context or current ask (carried=%t current=%t); saved messages=%d", carried, current, len(turn.Messages))
 	}
@@ -102,7 +111,7 @@ func (p *overflowProvider) Stream(ctx context.Context, request provider.Request)
 
 func TestOverflowRetryKeepsLockedInstructions(t *testing.T) {
 	p := &overflowProvider{eventProvider{responses: [][]provider.Event{nil, {{TextDelta: "ok"}}}}}
-	a := &Agent{Provider: p, Tools: &ToolRegistry{}, ContextBytes: 16 << 10, Instructions: "Locked blueprint"}
+	a := &Agent{Provider: p, Tools: &ToolRegistry{}, ContextBytes: 16 << 10, Instructions: "Locked blueprint", Lock: "Locked blueprint"}
 	history := []provider.Message{
 		{Role: "user", Content: strings.Repeat("older ", 1700)},
 		{Role: "assistant", Content: "old reply"},
@@ -153,5 +162,37 @@ func TestNoDeclaredLimitLetsTheModelSay(t *testing.T) {
 	}
 	if room, ok := learnedRoom.Load("undeclared/model"); !ok || room.(int) <= 0 || a.ContextBytes != 0 {
 		t.Fatal("the room the model showed was not kept for it")
+	}
+}
+
+// A request that never started is logged too.
+func TestARequestThatNeverStartedIsHeard(t *testing.T) {
+	var ends []ReplyEnd
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &Agent{Provider: refusing{errors.New("provider returned HTTP 401: no")}, Model: "m", Tools: &ToolRegistry{}, OnReply: func(r ReplyEnd) { ends = append(ends, r); cancel() }}
+	if _, err := a.RunTurn(ctx, nil, "go"); err == nil || len(ends) != 1 || ends[0].Err == nil {
+		t.Fatalf("%v, heard %+v", err, ends)
+	}
+}
+
+type refusing struct{ err error }
+
+func (r refusing) Stream(context.Context, provider.Request) (provider.Stream, error) {
+	return nil, r.err
+}
+
+// Less is sent after each refusal, down to 8 KB; then the refusal is told.
+func TestLessIsSentDownToAFloor(t *testing.T) {
+	a := &Agent{}
+	budget, tries := 100<<10, 0
+	for retry := true; retry; tries++ {
+		before := budget
+		if budget, retry = a.handleContextLimit(budget, 0, "context_limit", nil); retry && (budget >= before || budget < 8192) {
+			t.Fatalf("%d after %d", budget, before)
+		}
+	}
+	if budget != 8192 || tries != 5 {
+		t.Fatalf("ended at %d after %d", budget, tries)
 	}
 }

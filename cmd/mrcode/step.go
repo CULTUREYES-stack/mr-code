@@ -3,8 +3,10 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -19,6 +21,7 @@ var stepIcons = map[string]string{
 	"search_files":    "⌕",
 	"find_files":      "⌕",
 	"project_map":     "⌗",
+	"library_docs":    "▤",
 	"web_fetch":       "↗",
 	"web_search":      "↗",
 	"code_navigation": "⇢",
@@ -31,9 +34,24 @@ var stepIcons = map[string]string{
 	"git":             "⎇",
 }
 
+// stepVerbs are what a step does to the file or words it names.
+var stepVerbs = map[string]string{
+	"edit_file":    "Edit",
+	"write_file":   "Write",
+	"read_file":    "Read",
+	"list_files":   "List",
+	"search_files": "Search",
+	"find_files":   "Find",
+	"project_map":  "Map",
+	"library_docs": "Docs",
+	"web_fetch":    "Open",
+	"web_search":   "Search the web",
+}
+
 // stepNames are the steps that carry no file or command, in plain words.
 var stepNames = map[string]string{
 	"set_project_kind":    "☰ Project kind noted",
+	"choose_plan":         "☰ Which plan it needs",
 	"judge_change":        "☰ How big the change is",
 	tryInCopy:             "⚒ Tried in a copy",
 	"propose_study":       "☰ Study written",
@@ -63,14 +81,42 @@ var stepNames = map[string]string{
 	"stop_lane":           "■ Stop the work in the background",
 }
 
-// stepTitle names a step the way a person reads it: the command they would type,
-// or the file being touched — never the raw arguments. `command=go test ./...`
-// is a function call; `$ go test ./...` is a line in a terminal.
+// commandTitle names a command: in the words the model gave it, else by the
+// programs it runs. The whole command is in the step, one click away.
+func commandTitle(command, description string) string {
+	if name := firstLineOf(description); name != "" {
+		return name
+	}
+	programs, label := ruleScope("run command", "Command: "+command)
+	if len(programs) > 1 {
+		programs = slices.DeleteFunc(programs, func(p string) bool { return strings.HasPrefix(p, "cd") })
+	}
+	if label == exactCommand || len(programs) == 0 {
+		programs = nil
+		for _, word := range strings.Fields(command) {
+			if !strings.Contains(word, "=") {
+				programs = []string{filepath.Base(word)}
+				break
+			}
+		}
+	}
+	const most = 3
+	more := ""
+	if len(programs) > most {
+		programs, more = programs[:most], " …"
+	}
+	return "Run " + strings.Join(programs, ", ") + more
+}
+
+// stepTitle names a step the way a person reads it: what it does and to what,
+// never the raw arguments.
 func stepTitle(name string, raw json.RawMessage) string {
 	var a struct {
 		Command, Path, Query, URL, Pattern, Kind string
+		Description                              string
 		Role, Address                            string
-		Whose                                    string
+		Whose, Action                            string
+		Paths                                    []string
 		TaskID                                   string `json:"task_id"`
 		Steps                                    []struct{ Do, On, Text string }
 		Handoffs                                 []struct {
@@ -80,7 +126,7 @@ func stepTitle(name string, raw json.RawMessage) string {
 	_ = json.Unmarshal(raw, &a)
 	switch name {
 	case "consult_specialist":
-		return "Consult " + firstLineOf(a.Role)
+		return "Consult " + cmp.Or(firstLineOf(a.Role), "a specialist")
 	case "look_at_app":
 		return "◉ Look at the app · " + firstLineOf(a.Address)
 	case "browser", "computer":
@@ -104,6 +150,17 @@ func stepTitle(name string, raw json.RawMessage) string {
 			title += " · look"
 		}
 		return title
+	case "batch_read":
+		var names []string
+		for _, path := range a.Paths[:min(3, len(a.Paths))] {
+			names = append(names, filepath.Base(path))
+		}
+		if len(a.Paths) > len(names) {
+			names = append(names, fmt.Sprintf("%d more", len(a.Paths)-len(names)))
+		}
+		return strings.TrimSpace("▤ Read " + strings.Join(names, ", "))
+	case "git":
+		return strings.TrimSpace("⎇ Git " + strings.TrimPrefix(firstLineOf(a.Action), "git "))
 	case "delegate_task":
 		return "Coder · task " + firstLineOf(a.TaskID)
 	case "delegate_tasks":
@@ -113,9 +170,9 @@ func stepTitle(name string, raw json.RawMessage) string {
 		}
 		return "Coders · tasks " + strings.Join(ids, ", ") + " at once"
 	case "use_skill":
-		var s struct{ Name string }
+		var s struct{ Name, Search string }
 		_ = json.Unmarshal(raw, &s)
-		return "✦ Skill " + firstLineOf(s.Name)
+		return "✦ Skill " + firstLineOf(cmp.Or(s.Name, s.Search))
 	}
 	if plain, ok := stepNames[name]; ok && a.Command == "" && a.Path == "" && a.Query == "" {
 		return plain
@@ -124,11 +181,26 @@ func stepTitle(name string, raw json.RawMessage) string {
 		return "⇄ " + server + " · " + strings.ReplaceAll(tool, "_", " ")
 	}
 	icon, known := stepIcons[name]
+	if name == "code_navigation" && a.Path == "" && a.Query == "" {
+		return icon + " Follow the code"
+	}
+	if name == "run_command" && strings.TrimSpace(a.Command) == "" {
+		return icon + " Run a command"
+	}
 	if !known {
 		icon = "•"
 	}
 	if name == "read_file" && strings.HasPrefix(a.Path, ".mrcode/artifacts/output-") {
 		return icon + " Saved command output"
+	}
+	if name == "run_command" && strings.TrimSpace(a.Command) != "" {
+		return icon + " " + commandTitle(a.Command, a.Description)
+	}
+	if verb := stepVerbs[name]; verb != "" {
+		icon += " " + verb
+	}
+	if name == "read_file" || name == "edit_file" || name == "write_file" {
+		a.Path = filepath.Base(cmp.Or(a.Path, ".")) // the whole path is in the step
 	}
 	// The first non-empty subject wins, so every tool reads as one line.
 	for _, subject := range []string{a.Command, a.Path, a.Pattern, a.Query, a.URL, a.Kind} {

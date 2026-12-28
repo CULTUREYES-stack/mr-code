@@ -34,11 +34,20 @@ func TestOnlyChangedLinesRedraw(t *testing.T) {
 		t.Fatal("no block was cached: a long transcript re-renders every frame, which is the flicker")
 	}
 
-	// An unchanged frame produces the same bytes, without redoing the work.
+	// An unchanged frame produces the same bytes, without redoing the work: a
+	// mark left in what is kept shows.
 	m.refreshTranscript()
 	if m.transcript != first {
 		t.Fatal("an unchanged frame produced different output")
 	}
+	kept := m.blocks[0].cacheRender
+	m.blocks[0].cacheRender = "KEPT"
+	m.refreshTranscript()
+	if !strings.Contains(m.transcript, "KEPT") {
+		t.Fatal("an unchanged block was drawn again")
+	}
+	m.blocks[0].cacheRender = kept
+	m.refreshTranscript()
 
 	// One new block changes the output, and only near the end.
 	m.addBlock("notice", "New", "one more line")

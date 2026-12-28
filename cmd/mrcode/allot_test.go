@@ -149,16 +149,12 @@ func TestAStudyIsNeverThoughtAboutLess(t *testing.T) {
 				t.Errorf("%s: a model whose own level is not known was asked for %q", size, got)
 			}
 		}
-		card := specCard{Kind: "study", Size: size, SizeFacts: "Facts."}
-		if view := strings.Join(m.sizeLines(card, 200), "\n"); !strings.Contains(view, "How it is worked on") || strings.Contains(view, "main at high") != (size == largeChange) {
-			t.Errorf("the study card: %s", view)
-		}
 	}
 }
 
 // A small change and one others rely on are recorded as worked on in their own
-// ways, and the card, the phone and the plan's record say the same.
-func TestTheAllotmentIsShownAndKeptWithThePlan(t *testing.T) {
+// ways, and the plan's record says how.
+func TestTheAllotmentIsKeptWithThePlan(t *testing.T) {
 	said := map[string]string{}
 	for _, change := range []changeSize{{Size: smallChange, Changes: true}, {Size: largeChange, Lasting: true}} {
 		m, _ := workerModel(t, workerBlueprint)
@@ -168,22 +164,12 @@ func TestTheAllotmentIsShownAndKeptWithThePlan(t *testing.T) {
 		if err := writeState(m.planChangePath(), data, false); err != nil {
 			t.Fatal(err)
 		}
-		m.height = 90
-		card := specCard{Size: change.Size, SizeFacts: "Facts.", blueprint: []byte(workerBlueprint)}
-		view := strings.Join(m.specCardView(card, 160), "\n")
-		m.specCard, m.draftReady = &card, true
-		_, phone := m.remoteScreen()
 		if err := m.closePlan("test"); err != nil {
 			t.Fatal(err)
 		}
 		record, err := m.lockPlan([]byte(workerBlueprint))
 		if err != nil || len(record.Allotted) != 2 || record.Change == nil || record.Change.Lasting != change.Lasting {
 			t.Fatalf("%+v %v", record, err)
-		}
-		for _, line := range record.Allotted {
-			if first, _, _ := strings.Cut(line, ","); !strings.Contains(view, first) || phone == nil || !strings.Contains(phone.Text, first) {
-				t.Errorf("the card or the phone does not say %q:\n%s\n%+v", line, view, phone)
-			}
 		}
 		said[change.Size] = strings.Join(record.Allotted, "\n")
 	}
@@ -252,7 +238,7 @@ func TestTasksAtOnceFollowTheChangeAndTheOwner(t *testing.T) {
 // there, or no limit, nothing is held.
 func TestWorkThatWouldPassTheLimitAsksFirst(t *testing.T) {
 	defer func(a, b int) { spendLimitChat, spendLimitPlan = a, b }(spendLimitChat, spendLimitPlan)
-	defer func() { openai.OnUsage = nil }()
+	defer func(was func(string, provider.Usage)) { openai.OnUsage = was }(openai.OnUsage)
 	for name, tc := range map[string]struct {
 		limit    int
 		headless bool
@@ -283,7 +269,7 @@ func TestWorkThatWouldPassTheLimitAsksFirst(t *testing.T) {
 		run := func() agent.Turn {
 			work := agent.Agent{Model: "x", Tools: registry, SpendOK: m.spendOK, Provider: orchestraScript(func(provider.Request) (provider.Stream, error) {
 				calls++
-				return &scriptStream{events: say("NEEDS_OWNER: which file?")}, nil
+				return &scriptStream{events: says("NEEDS_OWNER: which file?")}, nil
 			})}
 			m.drivePlan(&work, s)
 			turn, err := work.RunTurn(context.Background(), nil, "go on")
@@ -326,7 +312,7 @@ func TestAnUnchangedChangeKeepsTheInstructions(t *testing.T) {
 		work := agent.Agent{Model: "main", Tools: registry, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
 			tools, _ := json.Marshal(r.Tools)
 			asked = append(asked, r.Messages[0].Content+string(tools))
-			return &scriptStream{events: say("NEEDS_OWNER: which file?")}, nil
+			return &scriptStream{events: says("NEEDS_OWNER: which file?")}, nil
 		})}
 		m.drivePlan(&work, m.readSpec())
 		if _, err := m.runOrchestra(context.Background(), &work, nil, "go on", nil); err != nil {
@@ -389,8 +375,10 @@ func TestAnUnwatchedRunFollowsTheApprovedChange(t *testing.T) {
 				return callsTool("w", "start_work", frame{})
 			case strings.Contains(body, "Plan saved with"):
 				return saysText("It waits for you.")
-			case strings.Contains(body, "no project kind is recorded yet") && !strings.Contains(body, "Project kind recorded"):
+			case !strings.Contains(body, "Project kind recorded"):
 				return callsTool("k", "set_project_kind", frame{"kind": "data", "why": "one text file"})
+			case !strings.Contains(body, "Chosen: Full plan"):
+				return callsTool("w", "choose_plan", frame{"kind": "full", "found": "One file.", "why": "The whole way."})
 			}
 			return callsTool("p", "propose_plan", frame{"plan": fullPlan("- [ ] **1** Edit it\n  serves: R1\n  needs: —\n  touches: " + tc.file + "\n  scope: one file\n  check: git grep --no-index -q corrected " + tc.file + "\n"), "straight": "a small change", "unknown": "none", "can_undo": true, "undo": "take it back"})
 		})
@@ -407,6 +395,7 @@ func TestAnUnwatchedRunFollowsTheApprovedChange(t *testing.T) {
 			pass.ServeHTTP(w, r)
 		}))
 		defer server.Close()
+		studied(t, root)
 		out := runProgram(t, root, server.URL+target.Path, nil, "run", "--trusted", "change it")
 		drafts, _ := filepath.Glob(filepath.Join(m.stateDir, "session-*.draft.md"))
 		if out.code != 4 || len(drafts) != 1 {

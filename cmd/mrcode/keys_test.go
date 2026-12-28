@@ -9,9 +9,7 @@ import (
 // A shortcut the owner made sends its text as Enter does; a plain letter
 // can never be one.
 func TestAShortcutSendsItsText(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("APPDATA", t.TempDir())
+	ownSettings(t)
 	defer func() { shortcuts = map[string]string{} }()
 	m := demoModel()
 	m.handleShortcut("/shortcut x /help")
@@ -25,12 +23,11 @@ func TestAShortcutSendsItsText(t *testing.T) {
 	if shortcuts["ctrl+t"] != "/windows" {
 		t.Fatalf("not kept: %v", shortcuts)
 	}
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
-	if cmd == nil || m.input.Value() != "/windows" {
-		t.Fatalf("box %q", m.input.Value())
-	}
-	if key, ok := cmd().(tea.KeyMsg); !ok || key.Type != tea.KeyEnter {
-		t.Fatal("not sent")
+	m.input.SetValue("half a sentence")
+	before := len(m.blocks)
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	if m.input.Value() != "half a sentence" || len(m.blocks) == before && m.menu == nil && m.infoCard == nil {
+		t.Fatalf("not sent, or the message being written is gone: box %q", m.input.Value())
 	}
 }
 

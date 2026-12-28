@@ -21,7 +21,10 @@ const twoTasks = "- [ ] **1** Note a\n  touches: a.txt\n  scope: the first note\
 
 // A plan that could never be worked comes back to the model, not to the owner.
 func TestAPlanThatCannotRunIsSentBack(t *testing.T) {
-	m, _ := workerModel(t, "")
+	m, root := workerModel(t, "")
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for name, c := range map[string]struct{ from, to, want string }{
 		"a pattern that could match a secret": {"git hash-object a.txt", "cat .e* | grep -q .", "can never run"},
 		"a secret file in the list":           {"touches: a.txt", "touches: a.txt, .env", "protected file"},
@@ -171,7 +174,9 @@ func TestAFinishedTaskIsTheOneThatWasBuilt(t *testing.T) {
 			if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode"); err != nil || passed {
 				t.Errorf("%s: the old work proved the new scope: %s %v", name, out, err)
 			}
-			_, _ = m.finalProof(ctx, plan)
+			if _, err := m.finalProof(ctx, plan); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
 			if board, _ := m.evaluateSpec(ctx, plan); board.Proven != 0 {
 				t.Errorf("%s: the final proof took the old work: %s", name, board.Summary())
 			}
@@ -558,8 +563,12 @@ func TestACheckTheOwnerNeverSawGoesByTheirLevel(t *testing.T) {
 // A plan with several faults hears them all in one answer, so one new version
 // can mend them.
 func TestAPlanHearsEveryFaultAtOnce(t *testing.T) {
-	m, _ := workerModel(t, "")
+	m, root := workerModel(t, "")
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	m.sessionPath = filepath.Join(m.stateDir, "session-1.json")
+	chose(t, m, fullPlanKind)
 	plan := fullPlan(strings.NewReplacer("git hash-object a.txt", "cat .e* | grep -q .", "touches: b.txt", "touches: ../b.txt", "scope: the second note\n", "").Replace(twoTasks))
 	plan = strings.Replace(plan, "## Design\n- Plain files, nothing else changes.\n- **Approved data:** —\n", "## Design\n", 1)
 	got := callTool(t, m.proposePlanTool(func(int) { t.Error("saved") }), map[string]any{"plan": plan, "straight": "two small notes", "unknown": []string{}, "can_undo": true, "undo": "git"}).Content
@@ -599,5 +608,102 @@ func TestWhatTheOwnerClosedStaysClosed(t *testing.T) {
 	m.carryProof(old, spec.Spec{ID: "next"}, nil)
 	if got := m.ownerDecided("next"); !strings.Contains(got, "the wide logo") {
 		t.Fatalf("%q", got)
+	}
+}
+
+// One wrong line is one line sent: the rest of the plan stays as it was, and
+// words that are not there, or there twice, change nothing.
+func TestAPlanIsCorrectedByItsLines(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "s.json")
+	if _, err := m.pieceSent("plan", "", false, wordChanges{{"a", "b"}}); err == nil {
+		t.Fatal("changed a plan that was never sent")
+	}
+	whole := "one line\ntwo line\nthree\n"
+	if got, err := m.pieceSent("plan", whole, false, nil); err != nil || got != whole {
+		t.Fatalf("%q %v", got, err)
+	}
+	for _, sent := range []string{`[{"old":"two line","new":"2"}]`, `{"old":"two line","new":"2"}`, `"[{\"old\":\"two line\",\"new\":\"2\"}]"`} {
+		var changes wordChanges
+		if err := json.Unmarshal([]byte(sent), &changes); err != nil {
+			t.Fatal(sent, err)
+		}
+		m.keepSent("plan", sentPiece{m.sessionPath, "", whole})
+		if got, err := m.pieceSent("plan", "", false, changes); err != nil || got != "one line\n2\nthree\n" {
+			t.Fatalf("%s: %q %v", sent, got, err)
+		}
+	}
+	// Sent once more, what is in already is not refused and not made twice.
+	for old, text := range map[string]string{"two line": "2", "three": "three and four"} {
+		m.keepSent("plan", sentPiece{m.sessionPath, "", whole})
+		want := strings.Replace(whole, old, text, 1)
+		for range 2 {
+			if got, err := m.pieceSent("plan", "", false, wordChanges{{old, text}}); err != nil || got != want {
+				t.Fatalf("%q sent again: %q %v", text, got, err)
+			}
+		}
+	}
+	m.keepSent("plan", sentPiece{m.sessionPath, "", whole})
+	for _, old := range []string{"line", "four", ""} {
+		if _, err := m.pieceSent("plan", "", false, wordChanges{{"three", "3"}, {old, "x"}}); err == nil {
+			t.Fatalf("%q was taken", old)
+		}
+	}
+	if m.lastPiece("plan", "") != whole {
+		t.Fatal("a refused change was kept in part")
+	}
+	if got, err := m.pieceSent("plan", "", true, nil); err != nil || got != whole {
+		t.Fatalf("the last one, unchanged: %q %v", got, err)
+	}
+	m.sessionPath = "another chat"
+	if m.lastPiece("plan", "") != "" {
+		t.Fatal("another chat's plan was changed")
+	}
+}
+
+// A task the final proof opened only for what ships has nothing to build once
+// the plan tells that differently; one whose own check failed stays open.
+func TestAShippingLineSendsNoCoder(t *testing.T) {
+	for _, c := range []struct{ ships, broken, built bool }{{true, false, true}, {false, false, false}, {true, true, false}} {
+		m, _ := workerModel(t, oneNote)
+		old, zero := m.readSpec(), 0
+		task := old.Tasks[0]
+		note := func(status, by string, code *int) {
+			if err := m.recordExecution(provider.Execution{Plan: old.ID, Task: task.ID, Command: task.Check, Status: status, By: by, ExitCode: code, ProofVersion: currentProofVersion}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		note("passed", "mrcode", &zero)
+		if c.broken {
+			one := 1
+			note("failed", "final", &one)
+		}
+		note(reopenedStatus, "final", nil)
+		revised := old
+		revised.ID = "next"
+		m.carryProof(old, revised, nil, c.ships)
+		if run, ran, _ := m.lastCheck("next", task.ID); (ran && run.Status == "passed") != c.built {
+			t.Errorf("%+v: %t %s", c, ran, run.Status)
+		}
+	}
+}
+
+// A corrected line is followed to what it touches: what it took away and still
+// stands elsewhere, in the plan or in the approved design, is shown.
+func TestAChangedLineIsFollowedToWhatItTouches(t *testing.T) {
+	m, _ := workerModel(t, "")
+	putFile(t, m.stateDir, "start/design.md", "## Parts\nThe build writes dist/app.js for D1.\nNothing else.")
+	whole := "touches: out/app.js\ncheck: node dist/app.js\nscope: small\n"
+	got := m.stillSaid("plan", whole, wordChanges{{"touches: dist/app.js", "touches: out/app.js"}})
+	for _, want := range []string{"dist/app.js · design: The build writes", "dist/app.js · plan: check: node"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("not followed to %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "small") || strings.Contains(got, "Nothing else") {
+		t.Errorf("lines it does not touch: %s", got)
+	}
+	if got := m.stillSaid("plan", whole, wordChanges{{"scope: tiny", "scope: small"}}); got != "" {
+		t.Errorf("nothing it touches: %s", got)
 	}
 }

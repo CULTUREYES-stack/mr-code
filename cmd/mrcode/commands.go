@@ -183,7 +183,7 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.askSide(strings.TrimSpace(strings.TrimPrefix(text, "/btw")))
-	case "proof", "tasks", "fresh":
+	case "proof", "fresh":
 		return m.handleProof(command, text)
 	case "review":
 		return m.handleReview()
@@ -270,7 +270,9 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 		return m, nil
 	case "shells", "shell":
 		if len(parts) > 2 {
-			m.typeIntoShell(parts[1], strings.TrimSpace(strings.SplitN(strings.TrimSpace(text), " ", 3)[2]))
+			_, rest, _ := strings.Cut(text, parts[0])
+			_, words, _ := strings.Cut(rest, parts[1])
+			m.typeIntoShell(parts[1], strings.TrimSpace(words))
 			return m, nil
 		}
 		m.shellsMenu()
@@ -683,18 +685,18 @@ func (m *model) handleTrust(text string) (*model, tea.Cmd) {
 	switch answer {
 	case "yes":
 		if err := m.setTrust(true); err != nil {
-			m.addBlock("notice", "Trust", err.Error())
+			m.addBlock("notice", "Project's own files", err.Error())
 			return m, nil
 		}
 		m.projectTrusted = true
-		m.addBlock("notice", "Trust", "Project trusted. Its hooks and skills are used, and its rules files are read from the next turn; each plan quotes the rules you agree to.")
+		m.addBlock("notice", "Project's own files", "This project's own files are in use: its hooks and skills now, its rules files from the next turn. Each plan quotes the rules you agree to.")
 	case "no":
 		if err := m.setTrust(false); err != nil {
-			m.addBlock("notice", "Trust", err.Error())
+			m.addBlock("notice", "Project's own files", err.Error())
 			return m, nil
 		}
 		m.projectTrusted = false
-		m.addBlock("notice", "Trust", "Project not trusted. Instruction files and hooks stay unloaded. /trust to change.")
+		m.addBlock("notice", "Project's own files", "This project's own rules files and hooks are not used, and its skills are not offered to the models; /skills use still turns one on. /trust to change.")
 	default:
 		m.trustMenu()
 	}
@@ -703,28 +705,28 @@ func (m *model) handleTrust(text string) (*model, tea.Cmd) {
 
 // handleAuto handles /auto.
 func (m *model) handleAuto(parts []string) (*model, tea.Cmd) {
-	arg := ""
+	arg, said := "", ""
 	if len(parts) > 1 {
 		arg = strings.ToLower(parts[1])
 	}
 	switch arg {
 	case "auto", "on", "yes", "true":
 		m.permissionMode = "auto"
-		m.addBlock("notice", "Permissions", "In this project Mr. Code goes ahead without asking, except for a push, a deletion, a publish, using a website, a change in another folder and connected tools (MCP): those still ask. What you never allow stays so.")
+		said = "Mr. Code goes ahead without asking. These still ask: " + autoStillAsks + ". What you never allow stays so."
 	case "edits":
 		m.permissionMode = "edits"
-		m.addBlock("notice", "Permissions", "In this project file changes go ahead without asking; commands and everything else still ask. Your deny rules still hold.")
+		said = "File changes go ahead without asking; commands and everything else still ask. What you never allow stays so."
 	case "trusted":
 		m.permissionMode = "trusted"
-		m.addBlock("notice", "Permissions", "Trusted in this project: every step goes ahead without asking, and commands run with your whole account, outside the sandbox. Only your \"never allow\" rules still refuse. It stays set when you come back to this project.")
+		said = "Trusted: steps go ahead without asking, and commands run with your whole account, outside the sandbox. What you never allow, your restrictions, weaker tests and a key left behind still stop or ask."
 	case "ask", "off", "no", "false":
 		m.permissionMode = ""
-		m.addBlock("notice", "Permissions", "Every change and command asks you again.")
+		said = "Every change and command asks you again."
 	default:
 		m.permissionsMenu()
 		return m, nil
 	}
-	m.saveLevel()
+	m.addBlock("notice", "Permissions", said+m.saveLevel())
 	return m, nil
 }
 
@@ -733,6 +735,10 @@ func (m *model) handleRules(parts []string) (*model, tea.Cmd) {
 	if len(parts) == 1 {
 		m.rulesMenu()
 		return m, nil
+	}
+	// "run command" and the like are one name in two words.
+	if len(parts) >= 5 && normalizeTool(parts[2]+" "+parts[3]) != strings.ToLower(parts[2]+" "+parts[3]) || len(parts) >= 5 && slices.Contains([]string{"run command", "edit file", "read folder"}, strings.ToLower(parts[2]+" "+parts[3])) {
+		parts = append([]string{parts[0], parts[1], parts[2] + " " + parts[3]}, parts[4:]...)
 	}
 	if parts[1] == "remove" && len(parts) >= 4 {
 		if m.removeRule(parts[2], strings.Join(parts[3:], " ")) {
@@ -865,7 +871,11 @@ func (m *model) handleSettings(parts []string) (*model, tea.Cmd) {
 		if parts[2] == "default" {
 			if s := findSetting(parts[1]); s != nil {
 				value, err = s.start, nil
+			} else {
+				err = errors.New("There is no setting named " + parts[1] + ". /settings lists them.")
 			}
+		} else if err != nil {
+			err = errors.New("A setting takes a whole number, or the word default.")
 		}
 		if err == nil {
 			err = setSetting(parts[1], value)
@@ -875,6 +885,9 @@ func (m *model) handleSettings(parts []string) (*model, tea.Cmd) {
 		}
 		if err == nil {
 			err = saveSettings()
+			if m.project != nil {
+				m.project.AutoBackground = time.Duration(backgroundMinutes) * time.Minute
+			}
 		}
 		if err != nil {
 			m.addBlock("notice", "Settings", err.Error())
@@ -948,12 +961,12 @@ func (m *model) handleMouse(text string) (*model, tea.Cmd) {
 	if m.mouseOn {
 		value = "on"
 	}
-	_ = writeSetting("mouse", []byte(value))
+	kept := notKept(writeSetting("mouse", []byte(value)))
 	if m.mouseOn {
-		m.addBlock("notice", "Mouse", "On. Drag across visible text and release to copy. Click a tool to open it or click in the draft to move the cursor.")
+		m.addBlock("notice", "Mouse", "On. Drag across visible text and release to copy. Click a tool to open it or click in the draft to move the cursor."+kept)
 		return m, func() tea.Msg { return tea.EnableMouseCellMotion() }
 	}
-	m.addBlock("notice", "Mouse", "OFF — select and copy text natively. Scroll with PgUp/PgDn. /copy copies the last reply.")
+	m.addBlock("notice", "Mouse", "OFF — select and copy text natively. Scroll with PgUp/PgDn. /copy copies the last reply."+kept)
 	return m, func() tea.Msg { return tea.DisableMouse() }
 }
 
@@ -1027,12 +1040,17 @@ func (m *model) handleOrchestra(command, text string, parts []string) (*model, t
 		status = err.Error()
 	}
 	m.addBlock("notice", "Team", status)
+	m.sayMissingMembers()
 	return m, nil
 }
 
 // handleAdvisor handles /advisor, /judge, /team.
 func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea.Cmd) {
 	if command == "team" && len(parts) == 2 && parts[1] == "solo" {
+		if m.busy || m.working {
+			m.waitsForWork("team solo")
+			return m, nil
+		}
 		previousCoder, previousJudges, previousSpecialists := m.coderModel, m.judgeModels, m.specialists
 		m.coderModel, m.judgeModels, m.specialists = "", nil, nil
 		if err := m.saveProvider(); err != nil {
@@ -1117,7 +1135,11 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 		m.addBlock("notice", "Advisor", said+" It holds from the next question to the advisors.")
 		return m, nil
 	}
-	modelID := strings.Join(parts[1:], " ")
+	if len(parts) > 2 {
+		m.addBlock("notice", "Advisor", "One model at a time, by its ID: /advisor <model-id>. /team shows them to pick from.")
+		return m, nil
+	}
+	modelID := parts[1]
 	if m.modelName == "" {
 		m.addBlock("notice", "Advisor", "Choose the main model first with /model <id>.")
 		return m, nil
@@ -1140,6 +1162,7 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 		return m, nil
 	}
 	m.addBlock("notice", "Advisor", "Added advisor: "+modelID)
+	m.sayMissingMembers()
 	return m, nil
 }
 
@@ -1169,24 +1192,27 @@ func (m *model) handleMode(parts []string) (*model, tea.Cmd) {
 	return m, nil
 }
 
-// handleProof handles /proof, /tasks, /fresh.
+// handleProof handles /proof and /fresh.
 func (m *model) handleProof(command, text string) (*model, tea.Cmd) {
 	if command == "fresh" && (m.busy || m.working) {
 		m.waitsForWork("fresh")
 		return m, nil
 	}
 	// The one evaluator: the same answer the header and the cards read.
-	if !m.blueprintLocked {
+	if !m.blueprintLocked && command != "fresh" {
 		m.addBlock("notice", "Proof", "No plan is approved yet. Describe what you want and approve the plan, or /lock to take a snapshot.")
 		return m, nil
 	}
-	board, err := m.evaluateSpec(context.Background(), m.readSpec())
-	if err != nil {
-		m.addBlock("notice", "Proof", err.Error())
-		return m, nil
+	body := ""
+	if m.blueprintLocked {
+		board, err := m.evaluateSpec(context.Background(), m.readSpec())
+		if err != nil {
+			m.addBlock("notice", "Proof", err.Error())
+			return m, nil
+		}
+		m.board = board
+		body = strings.TrimSpace(board.Summary() + "\n\n" + board.Details)
 	}
-	m.board = board
-	body := strings.TrimSpace(board.Summary() + "\n\n" + board.Details)
 	if notes, _ := os.ReadFile(filepath.Join(m.stateDir, "jobs", m.sessionPlan, "notes")); len(notes) > 0 {
 		body += "\n\nKept for the end:\n" + strings.TrimSpace(string(notes))
 	}
@@ -1202,10 +1228,14 @@ func (m *model) handleProof(command, text string) (*model, tea.Cmd) {
 	}
 	note := strings.TrimSpace(strings.TrimPrefix(text, "/fresh"))
 	if note == "" {
+		note = m.freshNote()
+	}
+	if note == "" {
 		m.addBlock("notice", "Fresh context", "Use /fresh <what to carry forward>. The old session stays on disk.")
 		return m, nil
 	}
-	fresh := []provider.Message{{Role: "user", Content: "Context carried forward by the owner:\n" + note + "\n\n" + body}}
+	carried := strings.TrimSpace(note + "\n\n" + body)
+	fresh := []provider.Message{{Role: "user", Content: "Context carried forward by the owner:\n" + carried}}
 	previous := m.sessionPath
 	m.sessionPath = ""
 	if err := m.saveSession(fresh); err != nil {
@@ -1215,8 +1245,21 @@ func (m *model) handleProof(command, text string) (*model, tea.Cmd) {
 	}
 	m.messages = fresh
 	m.restoreTranscript()
-	m.addBlock("notice", "Fresh context", note+"\n\n"+body)
+	m.addBlock("notice", "Fresh context", carried)
 	return m, nil
+}
+
+// freshNote is the note Mr. Code last asked for a fresh context with, in this chat.
+func (m *model) freshNote() string {
+	for _, message := range slices.Backward(m.messages) {
+		for _, call := range slices.Backward(message.ToolCalls) {
+			var a struct{ Note string }
+			if call.Name == "fresh_start" && json.Unmarshal(call.Arguments, &a) == nil && strings.TrimSpace(a.Note) != "" {
+				return strings.TrimSpace(a.Note)
+			}
+		}
+	}
+	return ""
 }
 
 // handleReview handles /review.
@@ -1308,6 +1351,7 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 					err = m.saveSession(m.messages)
 				}
 				if err == nil {
+					m.keepSent("plan", sentPiece{}) // the owner's own words are the latest
 					err = m.keepDraft(draft)
 				}
 				if err == nil {
@@ -1344,9 +1388,6 @@ func (m *model) handleNew(text string) (*model, tea.Cmd) {
 		base = home
 	}
 	target := folderPath(base, folder)
-	if strings.HasPrefix(folder, "~") {
-		target = folderPath(home, folder)
-	}
 	if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) && !homeRoot(target) {
 		if err := os.MkdirAll(target, 0o755); err != nil {
 			m.addBlock("notice", "New project", "Could not make "+target+": "+err.Error())
@@ -1394,10 +1435,12 @@ func (m *model) handleProject(text string) (*model, tea.Cmd) {
 	}
 	carry := func(m *model) tea.Cmd {
 		// The model is told whose choice this was, so it never moves back.
-		m.messages = append(m.messages, provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "The owner opened " + path + " and brought this conversation there from " + m.root + ". The work goes on in " + path + ", whatever folder was agreed before. Open another project only when the owner asks from now on."})
+		messages, waits := m.messages, m.openWaits
+		m.messages = append(slices.Clip(m.messages), provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "The owner opened " + path + " and brought this conversation there from " + m.root + ". The work goes on in " + path + ", whatever folder was agreed before. Open another project only when the owner asks from now on."})
 		m.openWaits = !m.launch
 		name, err := m.carryToProject(path, false)
 		if err != nil {
+			m.messages, m.openWaits = messages, waits // it did not happen
 			m.addBlock("notice", "Project", "Could not open "+path+": "+err.Error())
 			return nil
 		}
@@ -1597,7 +1640,10 @@ func (m *model) handleModel(command string, parts []string) (*model, tea.Cmd) {
 	} else {
 		filter := ""
 		if len(parts) > 2 {
-			filter = strings.ToLower(strings.Join(parts[2:], " "))
+			if parts = parts[1:]; parts[0] == "list" {
+				parts = parts[1:]
+			}
+			filter = strings.ToLower(strings.Join(parts, " "))
 		}
 		var matches []string
 		for _, id := range m.models {
@@ -1663,12 +1709,12 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 	return m, nil
 }
 
-// howItWorks is the journey in five lines, for someone using Mr. Code for the
+// howItWorks is the journey in short, for someone using Mr. Code for the
 // first time.
 const howItWorks = `How it works
   1. Talk in your own words. Mr. Code reads the project and answers.
-  2. Ask for something small (move, delete, fix a line, look something up) and it is done. Ask for something to build and Mr. Code says back what it understood, studies it and talks it through with you, draws the map and design, and only then writes a plan with tasks and a check for each.
-  3. The study, the design and the plan each open in a card: approve it, or say what to change. /plan skip goes straight to the plan; /plan cancel throws away what is not approved yet. A fix or an edit to what already works skips the study and design: Mr. Code finds the cause first, then a short plan touches only those files. After the plan, the work starts; tasks tick off as their checks pass.
+  2. Ask for something small (move, delete, fix a line, look something up) and it is done. Ask for something to build and Mr. Code says back what he understood, studies it and talks it through with you, draws the map and design, and only then writes a plan with tasks and a check for each.
+  3. The study, the design and the plan each open in a card: approve it, or say what to change. The study ends with what he recommends. Then, apart from it, he proposes which plan it needs and you choose: a full plan (requirements, design, tasks), a fix (what was found, where it is, only those lines), or open, going on together with no plan. /plan skip goes straight to the plan; /plan cancel throws away what is not approved yet. After the plan, the work starts; tasks tick off as their checks pass.
   4. When every check passes together, the plan is proven and closed.
   Type while it works: your message reaches it at the next step.
   Esc stops at any time. /work continues; -c (or /sessions) picks up where you left off.
