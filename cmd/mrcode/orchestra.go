@@ -1158,10 +1158,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if command == "" {
 					return tool.Call(ctx, raw)
 				}
-				play := func(ctx context.Context) (agent.ToolResult, error) { return tool.Call(ctx, raw) }
+				play := m.noteRun(func(ctx context.Context) (agent.ToolResult, error) { return tool.Call(ctx, raw) })
 				var most []time.Duration
 				if mainCommand != nil {
-					play = mainCommand(raw)
+					play = m.noteRun(mainCommand(raw))
 					if m.coderLaneActive() {
 						// Beside a Coder, a long one goes on by itself.
 						most = append(most, besideWait)

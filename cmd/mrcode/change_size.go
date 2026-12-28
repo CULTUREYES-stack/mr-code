@@ -63,11 +63,11 @@ type changeSize struct {
 	Study       bool
 	// The facts on their own, for what the study must find out: files that
 	// exist change, new ones are made, something is unknown, it cannot be
-	// undone; who uses it; and what was tried in a copy.
+	// undone; and who uses it.
 	Changes, Makes, Unknown, Lasting bool
 	// Faster is work asked for to gain speed: it is measured.
-	Faster      bool `json:",omitempty"`
-	Uses, Tried []string
+	Faster bool `json:",omitempty"`
+	Uses   []string
 	// Reach names every user found and how it was found, for the model.
 	Reach string `json:"-"`
 }
@@ -78,7 +78,7 @@ func (c changeSize) Consequential() bool { return c.Unknown || c.Lasting || len(
 
 // card is the judgement as the owner reads it: the word, then its facts.
 func (c changeSize) card() string {
-	return strings.Join(append([]string{c.Size, c.Facts}, c.Tried...), "\n")
+	return c.Size + "\n" + c.Facts
 }
 
 // The facts the owner reads before a yes begin with these.
@@ -384,8 +384,6 @@ func (m *model) judgeChangeTool() agent.Tool {
 				return agent.ToolResult{Content: "No project is open. Open the folder the work will be made in with open_project first.", IsError: true}, nil
 			}
 			judged := m.judgeChange(ctx, args.Files, args.saidOfChange)
-			before, _ := m.judgedChange()
-			judged.Tried = before.Tried
 			if err := errors.Join(m.keepJudged(judged), m.awaitOwner(args.Files)); err != nil {
 				return agent.ToolResult{Content: "Not saved: " + err.Error(), IsError: true}, nil
 			}

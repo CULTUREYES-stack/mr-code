@@ -115,7 +115,7 @@ func (m *model) clearBegin() {
 		}
 		_ = os.Remove(m.beginPath(kind + ".md"))
 	}
-	for _, name := range []string{"skipped", "reopened", "talk", "judged.json", "tried.json", "rests.json", "redesigned", "design.kept.md", "views.md", "read.study", "read.design", "read.plan", "apart.design"} {
+	for _, name := range []string{"skipped", "reopened", "talk", "judged.json", "ran.json", "rests.json", "redesigned", "design.kept.md", "views.md", "read.study", "read.design", "read.plan", "apart.design"} {
 		_ = os.Remove(m.beginPath(name))
 	}
 	_ = os.Remove(m.advisedPath())
@@ -369,7 +369,7 @@ func (m *model) beginFault(part beginPart, text string) error {
 		return part.complete(text, m.projectKind())
 	}
 	judged, _ := m.judgedChange()
-	if err := studyFault(text, studyNeeds(judged, m.projectKind())); err != nil {
+	if err := studyFault(text, studyNeeds(judged, m.projectKind()), m.ran()); err != nil {
 		return fmt.Errorf("%w. The whole shape:\n%s", err, studyShape)
 	}
 	return nil
@@ -624,7 +624,7 @@ func (m *model) cancelStart() (string, string) {
 		return "Plan", err.Error()
 	}
 	if !open {
-		for _, name := range []string{"study.md", "design.md", "skipped", "reopened", "talk", "judged.json", "tried.json", "rests.json", "views.md"} {
+		for _, name := range []string{"study.md", "design.md", "skipped", "reopened", "talk", "judged.json", "ran.json", "rests.json", "views.md"} {
 			if err := os.Remove(m.beginPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return "Plan", err.Error()
 			}

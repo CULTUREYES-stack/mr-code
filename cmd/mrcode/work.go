@@ -339,7 +339,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				return unsaved(way + ".")
 			}
 			before, _ := m.judgedChange()
-			judged.Tried, judged.Faster = before.Tried, judged.Faster || before.Faster
+			judged.Faster = judged.Faster || before.Faster
 			data, dataWhy, err := m.dataFault(ctx, body, plan, judged)
 			if err != nil {
 				return unsaved("its approved data could not be read: " + err.Error())
@@ -431,7 +431,7 @@ func (m *model) showJudged(ctx context.Context, body, oldPlan string, judged cha
 	if err != nil {
 		return err
 	}
-	return errors.Join(writeState(m.sizePath(), []byte(judged.card()+dataLines), false), writeState(m.planChangePath(), change, false))
+	return errors.Join(writeState(m.sizePath(), []byte(m.sizeText(judged)+dataLines), false), writeState(m.planChangePath(), change, false))
 }
 
 // planFileMsg is a plan the owner wrote by hand, judged for its card.

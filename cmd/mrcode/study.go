@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -50,8 +51,8 @@ const shortStudy = "\n- A plan without an approved study begins with \"## Study\
 type studyNeed struct {
 	name, ask string
 	sourced   bool
-	// untried is a finding that must be seen happening, and nothing was tried.
-	untried bool
+	// seen is a finding that must be seen happening: it names a command that ran.
+	seen bool
 }
 
 // kindNeeds are what each kind of project must find out before something new,
@@ -94,7 +95,7 @@ func studyNeeds(judged changeSize, kind string) []studyNeed {
 		// What others use, nobody knows or cannot be undone is seen happening first.
 		today := studyNeed{"How it is today", "read the place, or see it with try_in_copy", true, false}
 		if judged.Consequential() {
-			today = studyNeed{"How it is today", "reproduce or measure it with try_in_copy, or begin with None and why it cannot be tried", true, len(judged.Tried) == 0}
+			today = studyNeed{"How it is today", "reproduce or measure it, with try_in_copy or a command, and name the `command` you ran; or begin with None and why it cannot be tried", true, true}
 		}
 		needs = append(needs, today)
 	}
@@ -178,8 +179,9 @@ func studyParts(text string, names []string) map[string]string {
 	return parts
 }
 
-// studyFault says what a study still lacks, or nil.
-func studyFault(text string, needs []studyNeed) error {
+// studyFault says what a study still lacks, or nil. What must be seen happening
+// names a command that ran.
+func studyFault(text string, needs []studyNeed, ran []ranCommand) error {
 	names := append([]string{}, beginParts["study"].sections...)
 	for _, need := range needs {
 		names = append(names, need.name)
@@ -200,7 +202,7 @@ func studyFault(text string, needs []studyNeed) error {
 		switch body := strings.TrimSpace(parts[need.name]); {
 		case body == "":
 			missing = append(missing, need.name+" ("+need.ask+")")
-		case need.untried && !none(body):
+		case need.seen && !none(body) && !namesRun(body, ran):
 			untried = append(untried, need.name)
 		case need.sourced && !none(body) && !sourceMark.MatchString(body):
 			unsourced = append(unsourced, need.name)
@@ -217,7 +219,11 @@ func studyFault(text string, needs []studyNeed) error {
 		faults = append(faults, "it names no source for: "+strings.Join(unsourced, "; ")+". Look it up now and give the `command`, `file` or address, or begin it with None and say why")
 	}
 	if len(untried) > 0 {
-		faults = append(faults, "nothing was tried for: "+strings.Join(untried, "; ")+". Reproduce or measure it with try_in_copy, or begin it with None and why it cannot be tried")
+		if names := ranNames(ran); names != "" {
+			faults = append(faults, "it names no command you ran for: "+strings.Join(untried, "; ")+". Name the one that showed it, in backticks as it ran: "+names+". Or reproduce or measure it now, or begin it with None and why it cannot be tried")
+		} else {
+			faults = append(faults, "nothing was tried for: "+strings.Join(untried, "; ")+". Reproduce or measure it, with try_in_copy or a command, and name the `command`; or begin it with None and why it cannot be tried")
+		}
 	}
 	if len(faults) > 0 {
 		return errors.New(strings.Join(faults, ". And "))
@@ -227,37 +233,126 @@ func studyFault(text string, needs []studyNeed) error {
 
 func (m *model) judgedPath() string { return m.beginPath("judged.json") }
 
-// judgedChange is the last judgement the study rests on. Before there is one,
-// it still holds what was tried in this chat.
+// judgedChange is the last judgement the study rests on.
 func (m *model) judgedChange() (judged changeSize, found bool) {
-	if json.Unmarshal([]byte(m.beginText("judged.json")), &judged) == nil {
-		return judged, true
-	}
-	var early triedEarly
-	if json.Unmarshal([]byte(m.beginText("tried.json")), &early) == nil && early.Chat == m.sessionPath {
-		return changeSize{Tried: early.Tried}, false
-	}
-	return changeSize{}, false
+	err := json.Unmarshal([]byte(m.beginText("judged.json")), &judged)
+	return judged, err == nil
 }
 
-// triedEarly is what was tried before the change was judged, and in which chat.
-type triedEarly struct {
-	Chat  string
-	Tried []string
+// ranCommand is a command Main really ran, in a copy or here, and how it ended.
+type ranCommand struct {
+	Command, Ended string
+	InCopy         bool
 }
 
-// keepTried notes a try in a copy, whether the change is judged yet or not.
-func (m *model) keepTried(line string) error {
-	judged, found := m.judgedChange()
-	judged.Tried = append(judged.Tried, line)
-	if found {
-		return m.keepJudged(judged)
+// ranHere is the one record of them, in one conversation. It goes when the
+// work closes or is cancelled.
+type ranHere struct {
+	Chat string
+	Ran  []ranCommand
+}
+
+var ranLock sync.Mutex
+
+func (m *model) ran() []ranCommand {
+	var kept ranHere
+	if json.Unmarshal([]byte(m.beginText("ran.json")), &kept) != nil || kept.Chat != m.sessionPath {
+		return nil
 	}
-	data, err := json.Marshal(triedEarly{m.sessionPath, judged.Tried})
+	return kept.Ran
+}
+
+// keepRan records one. The same command ending the same way is kept once.
+func (m *model) keepRan(run ranCommand) error {
+	ranLock.Lock()
+	defer ranLock.Unlock()
+	run.Command = strings.TrimSpace(m.project.Hide(run.Command))
+	kept := m.ran()
+	if slices.Contains(kept, run) {
+		return nil
+	}
+	data, err := json.Marshal(ranHere{m.sessionPath, append(kept, run)})
 	if err != nil {
 		return err
 	}
-	return writeState(m.beginPath("tried.json"), data, false)
+	return writeState(m.beginPath("ran.json"), data, false)
+}
+
+// noteRun records a command of Main's own that ran to an end here.
+func (m *model) noteRun(play func(context.Context) (agent.ToolResult, error)) func(context.Context) (agent.ToolResult, error) {
+	return func(ctx context.Context) (agent.ToolResult, error) {
+		result, err := play(ctx)
+		if run := result.Execution; run != nil && run.ExitCode != nil {
+			if keepErr := m.keepRan(ranCommand{Command: run.Command, Ended: fmt.Sprintf("exit %d", *run.ExitCode)}); keepErr != nil {
+				logEvent("study", "command not recorded", keepErr)
+			}
+		}
+		return result, err
+	}
+}
+
+var (
+	commandParts = regexp.MustCompile(`\n|&&|\|\||;|\|`)
+	quotedText   = regexp.MustCompile("`([^`]+)`")
+)
+
+// partsOf are the single commands in one command line.
+func partsOf(command string) []string {
+	var parts []string
+	for _, part := range commandParts.Split(command, -1) {
+		if part = strings.Join(strings.Fields(part), " "); part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
+// namesRun says whether the text names, in backticks, a command that is on the
+// record: each of its parts, whole or without its last arguments.
+func namesRun(text string, ran []ranCommand) bool {
+	for _, quoted := range quotedText.FindAllStringSubmatch(text, -1) {
+		named := partsOf(quoted[1])
+		for _, run := range ran {
+			real := partsOf(run.Command)
+			if len(named) > 0 && !slices.ContainsFunc(named, func(part string) bool {
+				return !slices.ContainsFunc(real, func(one string) bool {
+					return one == part || strings.Contains(part, " ") && strings.HasPrefix(one, part+" ")
+				})
+			}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ranNames lists the last recorded commands as the study can name them.
+func ranNames(ran []ranCommand) string {
+	var names []string
+	for _, run := range slices.Backward(ran) {
+		for _, part := range partsOf(run.Command) {
+			if !strings.Contains(part, "`") && !slices.Contains(names, "`"+part+"`") {
+				names = append(names, "`"+part+"`")
+				break
+			}
+		}
+		if len(names) == 6 {
+			break
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
+// sizeText is what is kept of how big the change is, with what was tried in a
+// copy.
+func (m *model) sizeText(judged changeSize) string {
+	text := judged.card()
+	for _, run := range m.ran() {
+		if run.InCopy {
+			text += "\nTried in a copy: `" + strings.Join(strings.Fields(run.Command), " ") + "`, " + run.Ended + "."
+		}
+	}
+	return text
 }
 
 // keepJudged saves it for the study and its card.
@@ -269,7 +364,7 @@ func (m *model) keepJudged(judged changeSize) error {
 	if err := writeState(m.judgedPath(), data, false); err != nil {
 		return err
 	}
-	return writeState(m.sizePath(), []byte(judged.card()), false)
+	return writeState(m.sizePath(), []byte(m.sizeText(judged)), false)
 }
 
 // contradicted says which fact the approved study rests on is not so, now
@@ -311,8 +406,6 @@ func (m *model) studyHolds(body string, judged changeSize) (string, error) {
 	if m.launch || open && (m.beginText("study.md") != "" || !judged.Unknown && !judged.Lasting) {
 		return "", nil
 	}
-	latest, _ := m.judgedChange()
-	judged.Tried = latest.Tried
 	if m.beginText("study.md") != "" {
 		var before changeSize
 		found := json.Unmarshal([]byte(m.beginText("rests.json")), &before) == nil
@@ -329,7 +422,7 @@ func (m *model) studyHolds(body string, judged changeSize) (string, error) {
 	if judged.Study && m.projectKind() == "" {
 		lacks = append(lacks, "no project kind is recorded yet: read the facts and record it with set_project_kind, which adds what the study must find out for it")
 	}
-	if err := studyFault(studyPart(body), studyNeeds(judged, m.projectKind())); err != nil {
+	if err := studyFault(studyPart(body), studyNeeds(judged, m.projectKind()), m.ran()); err != nil {
 		lacks = append(lacks, fmt.Sprintf("nobody has approved a study, so the plan holds a short one under \"## Study\", and %v. One line for each: - **Name:** ... for %s", err, strings.Join(beginParts["study"].sections, ", ")))
 	}
 	if len(lacks) == 0 {
@@ -406,7 +499,7 @@ func (m *model) tryInCopyTool() agent.Tool {
 				ended += "; files of the project itself changed meanwhile: " + someOf(changed)
 				result.Content += "\nFiles of the project itself changed meanwhile: " + strings.Join(changed, ", ") + ". If the command did it, tell the owner and put them back; /undo can."
 			}
-			if err := m.keepTried("Tried in a copy: `" + strings.Join(strings.Fields(m.project.Hide(command)), " ") + "`, " + ended + "."); err != nil {
+			if err := m.keepRan(ranCommand{command, ended, true}); err != nil {
 				return agent.ToolResult{}, err
 			}
 			// A failure is a finding here: the command did what it was asked.

@@ -174,7 +174,10 @@ func TestAStudyOpensAgainWhenItsFactIsWrong(t *testing.T) {
 			if got, bad := beginTool(t, m, tryInCopy)(map[string]any{"command": "git grep --no-index -n en locale.json", "seconds": 30}); bad {
 				t.Fatal(got)
 			}
-			approve(whole)
+			if got, bad := study(map[string]string{"text": whole}); !bad || !strings.Contains(got, "names no command you ran") {
+				t.Fatalf("the study does not say what showed it: %s", got)
+			}
+			approve(strings.Replace(whole, "en, `locale.json`", "en, `git grep --no-index -n en locale.json`", 1))
 		}
 		if got := callTool(t, plan, args); got.IsError {
 			t.Fatalf("skipped %t: the plan is held for nothing: %s", skips, got.Content)
@@ -239,8 +242,8 @@ func TestATrialRunsInACopy(t *testing.T) {
 	_, ask := m.remoteScreen()
 	view := strings.Join(strings.Fields(strings.Join(m.specCardView(card, 160), " ")), " ")
 	// What he tried is his own evidence: kept with the change, not on the card.
-	if change, _ := m.judgedChange(); !strings.Contains(strings.Join(change.Tried, "\n"), "echo two > a.txt") || strings.Contains(view, "echo two") {
-		t.Fatalf("what was tried is lost, or on the card: %q", change.Tried)
+	if kept := m.beginText("size"); !strings.Contains(kept, "echo two > a.txt") || strings.Contains(view, "echo two") {
+		t.Fatalf("what was tried is lost, or on the card: %q", kept)
 	}
 	for _, want := range []string{"short study", "The place is known"} {
 		if want != "short study" && (ask == nil || !strings.Contains(strings.ToLower(ask.Text), strings.ToLower(want))) {
@@ -356,18 +359,13 @@ func TestAModelWithNoLimitKeepsTheRoomItShowed(t *testing.T) {
 	}
 }
 
-// He looks first and says how big the change is after: what he tried counts
-// either way, in this chat, until the work is closed or cancelled.
-func TestATryBeforeTheJudgementCounts(t *testing.T) {
+// One record of what he really ran answers whether he saw it: in a copy or
+// here, before the change is judged or after, in this chat, until the work is
+// closed. The study names it; what never ran does not count.
+func TestTheStudyNamesACommandThatRan(t *testing.T) {
 	facts := map[string]any{"files": []string{"a.txt"}, "unknown": []string{"how it is read"}, "can_undo": true, "undo": "edit it back"}
-	for name, c := range map[string]struct {
-		between func(m *model)
-		counts  bool
-	}{
-		"judged after":  {func(*model) {}, true},
-		"another chat":  {func(m *model) { m.sessionPath = "another" }, false},
-		"closed before": {func(m *model) { m.clearBegin() }, false},
-	} {
+	const copied, here = "git hash-object a.txt && echo one", "git grep --no-index -n one a.txt"
+	for name, coder := range map[string]string{"alone": "", "with a Coder": "coder"} {
 		m, root := workerModel(t, "")
 		m.setProjectKind("data", "owner", "")
 		if err := m.saveSession(nil); err != nil {
@@ -375,26 +373,65 @@ func TestATryBeforeTheJudgementCounts(t *testing.T) {
 		}
 		writeTree(t, root, map[string]string{"a.txt": "one\n"})
 		m.project.ApproveCommand = approveAll
-		for _, command := range []string{"git hash-object a.txt", "git grep --no-index -n one a.txt"} {
-			if got, bad := beginTool(t, m, tryInCopy)(map[string]any{"command": command, "seconds": 30}); bad {
-				t.Fatal(got)
+		lacks := func(line string) string {
+			judged, _ := m.judgedChange()
+			judged.Changes, judged.Unknown = true, true
+			text := strings.Replace(sampleStudy, "## What follows", "- **What was not known:** it is read whole.\n- **How it is today:** "+line+"\n## What follows", 1)
+			if err := studyFault(text, studyNeeds(judged, ""), m.ran()); err != nil {
+				return err.Error()
 			}
+			return ""
+		}
+		if got := lacks("one, `" + here + "`."); !strings.Contains(got, "nothing was tried") {
+			t.Fatalf("%s: a command that never ran passed: %q", name, got)
+		}
+		if got, bad := beginTool(t, m, tryInCopy)(map[string]any{"command": copied, "seconds": 30}); bad {
+			t.Fatal(got)
+		}
+		registry, err := agent.NewToolRegistry(m.project.Tools()...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.modelName, m.coderModel = "main", coder
+		m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
+		script := &scriptProvider{responses: [][]provider.Event{callsFor("run_command", map[string]string{"command": here}), says("Seen.")}}
+		work := agent.Agent{Model: "main", Tools: registry, Provider: script}
+		if _, err := m.runOrchestra(t.Context(), &work, nil, "look", nil); err != nil {
+			t.Fatal(err)
+		}
+		if ran := m.ran(); len(ran) != 2 || !ran[0].InCopy || ran[1].InCopy || ran[1].Ended != "exit 0" {
+			t.Fatalf("%s: the record: %+v", name, ran)
 		}
 		if _, judged := m.judgedChange(); judged {
-			t.Fatalf("%s: a try was taken for a judgement", name)
+			t.Fatalf("%s: what ran was taken for a judgement", name)
 		}
-		c.between(m)
 		if got, bad := beginTool(t, m, "judge_change")(facts); bad {
 			t.Fatal(got)
 		}
-		judged, _ := m.judgedChange()
-		if tried := len(judged.Tried) == 2; tried != c.counts || !judged.Consequential() {
-			t.Fatalf("%s: %+v", name, judged)
-		}
-		for _, need := range studyNeeds(judged, "data") {
-			if need.name == "How it is today" && need.untried == c.counts {
-				t.Errorf("%s: said untried %t", name, need.untried)
+		for line, passes := range map[string]bool{
+			"one, `" + here + "`.":                        true,
+			"one, `" + copied + "`.":                      true,
+			"one, `git hash-object a.txt` in a copy.":     true,
+			"one, `git grep --no-index`.":                 true,
+			"None: it needs the owner's own machine.":     true,
+			"one, `a.txt`.":                               false,
+			"one, `git`.":                                 false,
+			"one, `go test ./...`.":                       false,
+			"one, `git hash-object a.txt && rm b.txt`.":   false,
+			"one: git hash-object a.txt, in plain words.": false,
+		} {
+			got := lacks(line)
+			if (got == "") != passes || !passes && (!strings.Contains(got, "names no command you ran") || !strings.Contains(got, "`"+here+"`")) {
+				t.Errorf("%s: %s: %q", name, line, got)
 			}
+		}
+		chat := m.sessionPath
+		if m.sessionPath = "another"; len(m.ran()) != 0 {
+			t.Errorf("%s: another chat's commands count", name)
+		}
+		m.sessionPath = chat
+		if m.clearBegin(); len(m.ran()) != 0 {
+			t.Errorf("%s: closed work's commands count", name)
 		}
 	}
 }
