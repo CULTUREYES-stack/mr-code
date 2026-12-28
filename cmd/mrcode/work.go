@@ -343,7 +343,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if err != nil {
 				return unsaved("its approved data could not be read: " + err.Error())
 			}
-			openText, old, _, revising := m.openPlan()
+			_, old, _, revising := m.openPlan()
 			var faults []string
 			if formErr != nil {
 				faults = append(faults, strings.TrimPrefix(formErr.Error(), "\n- "))
@@ -355,7 +355,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if way != "" && strings.Contains(way, gap) {
 				gap = ""
 			}
-			if why := allFaults(append(faults, m.askedFault(ctx, body, openText), way, fixFault(body, plan), m.observedFault(body, plan, judged), dataWhy, usersFault(spec.ReadBlueprint(body), judged), gap)...); why != "" {
+			if why := allFaults(append(faults, way, fixFault(body, plan), m.observedFault(body, plan, judged), dataWhy, usersFault(spec.ReadBlueprint(body), judged), gap)...); why != "" {
 				return unsaved(why + "." + onlyThat("plan"))
 			}
 			if way, err = m.wayToPlan(ctx, straightWhy, plan, body, judged, true); err != nil {
@@ -369,11 +369,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				m.forgetAdvised("plan")
 				m.markAdvised("plan-changed")
 			}
-			left := ""
-			if !revising && !spec.ReadBlueprint(body).IsFix() {
-				left = unplacedWords(ctx, body)
-			}
-			if result, waits := m.advisorsFirst(ctx, "plan", body, "- What they say is advice: check it, and you decide.\n- propose_plan sends it again: as_read, or only what differs, as changes.\n- Advice you leave out goes under \"Not in this plan\", with why."+left); waits {
+			if result, waits := m.advisorsFirst(ctx, "plan", body, "- What they say is advice: check it, and you decide.\n- propose_plan sends it again: as_read, or only what differs, as changes.\n- Advice you leave out goes under \"Not in this plan\", with why."); waits {
 				return result, nil
 			}
 			// The card says it when nobody studied this; an owner who already

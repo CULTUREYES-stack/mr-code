@@ -169,7 +169,7 @@ func checkJourney(exe, parent string) (results []verifyResult) {
 	if runtime.GOOS == "windows" {
 		check = "Get-Item b.txt"
 	}
-	plan := "# One file\n\n## Requirements\n\n- **R1** The file is there asked: \"plan a file\"\n  - **C1** WHEN the work ends THEN b.txt exists because: you asked for it proof: 1\n\n## Design\n\nOne plain file.\n- Approved data: —\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n\n- [ ] **1** Write b.txt\n  serves: R1\n  needs: —\n  touches: b.txt\n  scope: one file\n  check: " + check + "\n"
+	plan := "# One file\n\n## Requirements\n\n- **R1** The file is there\n  - **C1** WHEN the work ends THEN b.txt exists because: you asked for it proof: 1\n\n## Design\n\nOne plain file.\n- Approved data: —\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n\n- [ ] **1** Write b.txt\n  serves: R1\n  needs: —\n  touches: b.txt\n  scope: one file\n  check: " + check + "\n"
 
 	step := "a draft changes nothing"
 	broke := func(err error) []verifyResult {

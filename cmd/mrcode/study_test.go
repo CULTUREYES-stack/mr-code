@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -422,71 +422,23 @@ func TestTheStudyNamesACommandThatRan(t *testing.T) {
 	}
 }
 
-// Every requirement stands on the owner's exact words, from this chat, from
-// what they approved or from a file they gave. What the plan quotes nowhere
-// comes back once, and Main decides.
-func TestThePlanStandsOnTheOwnersWords(t *testing.T) {
-	m, root := workerModel(t, "")
-	writeTree(t, root, map[string]string{"notes.txt": "Each day has its colour.\n"})
+// A plan stands on what the owner means and on what was found, weighed by the
+// model: words said in passing are no order, and a need found in the code needs
+// no words of theirs.
+func TestThePlanStandsOnMeaningAndFindings(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
+	chose(t, m, fullPlanKind)
 	spoken := &ownerSpoke{}
-	spoken.add("Hi. Print the days of the week, \"Monday\" first. Never show the private list, whatever folder it is in; see a.txt for the names.")
-	spoken.add("ok go")
-	spoken.add("曜日を印刷してください。非公開の一覧は絶対に表示しないでください。")
+	spoken.add("Print the days. Maybe a song one day, I am only thinking out loud here.")
 	ctx := context.WithValue(t.Context(), ownerSpokeKey{}, spoken)
-	plan := func(asked ...string) string {
-		out := "# Days\n\n## Requirements\n"
-		for i, a := range asked {
-			out += fmt.Sprintf("- **R%d** it is so%s\n  - **C%d** WHEN x THEN y because: z proof: 1\n", i+1, a, i+1)
-		}
-		return out
+	m.project.ApproveCommand = approveAll
+	args, _ := json.Marshal(map[string]any{"plan": sampleDraft, "straight": "small", "unknown": []string{}, "can_undo": true, "undo": "git"})
+	got, err := m.proposePlanTool(func(int) {}).Call(ctx, args)
+	if err != nil || got.IsError || strings.Contains(got.Content, "a song") {
+		t.Fatalf("%+v %v", got, err)
 	}
-	const days, list, names, print, hidden = ` asked: "Print the days of the week, "Monday" first"`, "\n  asked: “never show the private list, whatever folder it is in”", "\n  - asked: \"see a.txt for the names\"", ` asked: "曜日を印刷"`, ` asked: "非公開の一覧は絶対に表示しないでください"`
-	for name, c := range map[string]struct {
-		body, says string
-	}{
-		"whole":          {plan(days, list, names, print, hidden), ""},
-		"from a file":    {plan(days, list, names, print, hidden, ` asked: "each day has its colour" — notes.txt:1`), ""},
-		"no words":       {plan(days, "", list, names, print, hidden), "no owner's words under R2"},
-		"other words":    {plan(days, ` asked: "never show the private list outside the client folder"`, list, names, print, hidden), "the owner did not write this: R2"},
-		"not in a file":  {plan(days, list, names, print, hidden, ` asked: "each day has a sound" — notes.txt`), "the owner did not write this: R6"},
-		"a point left":   {plan(days, names, print, hidden), "Never show the private list, whatever folder it is in"},
-		"an end cut off": {plan(days, ` asked: "never show the private list"`, names, print, hidden), "Never show the private list, whatever folder it is in"},
-		"left out, said": {plan(days, names, print, hidden) + "### Not in this plan\n- \"Never show the private list, whatever folder it is in\": there is none yet.\n", ""},
-	} {
-		_ = os.Remove(m.advisedPath())
-		got := m.askedFault(ctx, c.body, "")
-		if (got == "") != (c.says == "") || !strings.Contains(got, c.says) {
-			t.Errorf("%s: %q", name, got)
-		}
-		if strings.Contains(got, "ok go") {
-			t.Errorf("%s: a yes is taken for a wish: %q", name, got)
-		}
-	}
-	left := plan(days, names, print, hidden)
-	_ = os.Remove(m.advisedPath())
-	if m.askedFault(ctx, left, "") == "" || m.askedFault(ctx, left, "") != "" {
-		t.Error("what is quoted nowhere comes back once")
-	}
-	if !strings.Contains(unplacedWords(ctx, left), "private list") {
-		t.Error("the advisors are not told what the plan left out")
-	}
-	// With advisors it goes with their reading, not as a step of its own.
-	_ = os.Remove(m.advisedPath())
-	if got := m.askedFault(context.WithValue(ctx, wholeReviewKey{}, true), left, ""); got != "" {
-		t.Errorf("a step of its own beside the advisors: %q", got)
-	}
-	// A plan approved before keeps its requirements as they are; a new one is held.
-	open := plan("", "")
-	if got := m.askedFault(ctx, open, open); got != "" {
-		t.Errorf("an approved requirement is asked for its words: %q", got)
-	}
-	if got := m.askedFault(ctx, plan("", "", ""), open); !strings.Contains(got, "under R3") {
-		t.Errorf("a new requirement in an open plan is not held: %q", got)
-	}
-	if got := m.askedFault(ctx, plan("", "", ` asked: "it is so"`), open); got != "" {
-		t.Errorf("in the work the approved plan's own words are not taken: %q", got)
-	}
-	if b := spec.ReadBlueprint(plan(days, list, names)); b.Requirements[0].Text != "it is so" || b.Requirements[1].Text != "it is so" || len(b.Requirements[2].Criteria) != 1 || b.Requirements[2].Asked == "" {
-		t.Errorf("the card would show the quote as the requirement: %+v", b.Requirements)
+	if asked := wholeReview("plan", sampleDraft, "- "+"Maybe a song one day"); !strings.Contains(asked, "not each sentence as an order") {
+		t.Fatal(asked)
 	}
 }

@@ -445,7 +445,7 @@ func TestAStudiedDataPlanCarriesItsLines(t *testing.T) {
 	if err := m.keepJudged(changeSize{Size: "large", Facts: "It reads every row.", Study: true}); err != nil {
 		t.Fatal(err)
 	}
-	whole := askedFor(carry(dataPlan("`rows/`\n- **Ships:** a.txt, never `rows/`, made by `git hash-object -w a.txt`, used by `git hash-object a.txt`"), "K1", "F1"), "send the plan")
+	whole := carry(dataPlan("`rows/`\n- **Ships:** a.txt, never `rows/`, made by `git hash-object -w a.txt`, used by `git hash-object a.txt`"), "K1", "F1")
 	var mu sync.Mutex
 	told, sent := false, 0
 	server := localModel(t, func(_ int, body string) []frame {

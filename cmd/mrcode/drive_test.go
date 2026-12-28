@@ -178,7 +178,7 @@ func TestDraftRecoveryAndPersistence(t *testing.T) {
 	}
 	p := &scriptProvider{responses: [][]provider.Event{
 		{propose("a", "Objective: fix it\n- [ ] **1** fix it\n  check: go test ./...")},
-		{propose("b", askedFor(sampleDraft, "the entire change"))},
+		{propose("b", sampleDraft)},
 		{{TextDelta: "The plan is in the card."}},
 	}}
 	registry, err := agent.NewToolRegistry()
@@ -202,7 +202,7 @@ func TestDraftRecoveryAndPersistence(t *testing.T) {
 // and reaches its card the one way every plan does.
 func TestAPlanWrittenAsWordsIsSentTheOneWay(t *testing.T) {
 	m, _ := workerModel(t, workerBlueprint)
-	args, _ := json.Marshal(map[string]string{"plan": askedFor(sampleDraft, "the entire change"), "why": "The first plan was too small."})
+	args, _ := json.Marshal(map[string]string{"plan": sampleDraft, "why": "The first plan was too small."})
 	p := &scriptProvider{responses: [][]provider.Event{
 		{{TextDelta: sampleDraft}},
 		{{ToolCalls: []provider.ToolCall{{ID: "a", Name: "propose_plan", Arguments: args}}}},
@@ -240,7 +240,7 @@ func TestChatUsesApprovalCardAndExistingProofDriver(t *testing.T) {
 	}
 	m.setProjectKind("data", "owner", "")
 	chose(t, &m, fullPlanKind)
-	plan, _ := json.Marshal(map[string]string{"plan": askedFor(fullPlan("- [ ] **1** Write the note\n  touches: note.txt\n  scope: Create the note.\n  check: git hash-object note.txt\n"), `Could you help with a note", "make a note that says hello`), "straight": "a one-line note"})
+	plan, _ := json.Marshal(map[string]string{"plan": fullPlan("- [ ] **1** Write the note\n  touches: note.txt\n  scope: Create the note.\n  check: git hash-object note.txt\n"), "straight": "a one-line note"})
 	script := &scriptProvider{responses: [][]provider.Event{
 		{{TextDelta: "Would you like me to draft a blueprint?"}},
 		{{ToolCalls: []provider.ToolCall{{ID: "plan", Name: "propose_plan", Arguments: plan}}}},
@@ -559,14 +559,15 @@ func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
 		asked++
 		return agent.Reading{Said: "task 1 cannot be seen by the owner", Read: 1}
 	})
+	// What the owner said in passing holds nothing up: Main weighs it.
 	spoken := &ownerSpoke{}
-	spoken.add("Print the days of the week. Never show the private list, whatever folder it is in.")
+	spoken.add("Hmm maybe Tuesday could be a song one day, I am only thinking out loud here.")
 	ctx = context.WithValue(ctx, ownerSpokeKey{}, spoken)
-	draft := askedFor(sampleDraft, "Print the days of the week")
+	draft := sampleDraft
 	tool := m.proposePlanTool(func(int) {})
 	args, _ := json.Marshal(map[string]string{"plan": draft, "straight": "a small change"})
 	first, err := readBeside(t, m, tool, ctx, args)
-	if err != nil || !strings.Contains(first.Content, "cannot be seen by the owner") || !strings.Contains(first.Content, "whatever folder it is in") {
+	if err != nil || !strings.Contains(first.Content, "cannot be seen by the owner") || strings.Contains(first.Content, "a song") {
 		t.Fatalf("%+v %v", first, err)
 	}
 	if !first.NotRun {

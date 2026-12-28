@@ -85,11 +85,6 @@ func fullPlan(tasks string) string {
 	return "# Test plan\n\n## Requirements\n- **R1** The work is done as asked.\n  - **C1** WHEN the work ends THEN every task's check passes. because: you asked for it. proof: " + strings.Join(proof, ", ") + "\n\n## Design\n- Plain files, nothing else changes.\n- **Approved data:** —\n\n### Not in this plan\n- Not observed: there is nothing to start or measure.\n\n## Tasks\n" + tasks
 }
 
-// askedFor puts the owner's words under every requirement of a plan.
-func askedFor(plan, words string) string {
-	return regexp.MustCompile(`(?m)^(- \*\*R\d+\*\* .*)$`).ReplaceAllString(plan, "${1} asked: \""+words+"\"")
-}
-
 // TestSpecCard: the owner sees the whole blueprint: requirements with their
 // criteria, the design, what is not in the plan, and every task with its wires,
 // scope and check.

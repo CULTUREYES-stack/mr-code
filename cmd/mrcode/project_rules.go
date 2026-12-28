@@ -1,16 +1,12 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
@@ -125,129 +121,6 @@ func countLines(path string) int {
 		}
 	}
 	return n
-}
-
-var (
-	quoteMarks = regexp.MustCompile(`["“”«»„…]|\.\.\.`)
-	askedPlace = regexp.MustCompile(`\s[—–-]+\s*` + "`?" + `([^\s:` + "`" + `]+)(?::\d+)?` + "`?" + `\s*$`)
-	// A full stop inside a name (a.txt) does not end what someone says.
-	saysEnd = regexp.MustCompile(`[.!?;؟。！？]+(?:\s+|$)|[。！？]|\n+`)
-)
-
-// askedPieces are the words a requirement says the owner wrote, one for each
-// quote, and the file it names for them, when it names one.
-func askedPieces(asked string) (pieces []string, file string) {
-	if at := askedPlace.FindStringSubmatchIndex(asked); at != nil {
-		asked, file = asked[:at[0]], asked[at[2]:at[3]]
-	}
-	quoted := quoteMarks.MatchString(asked)
-	for i, piece := range quoteMarks.Split(asked, -1) {
-		// Between two quotes stands nothing, a comma or an "and".
-		if piece = wordsOnly(piece); piece != "" && !(quoted && i > 0 && len(strings.Fields(piece)) == 1 && len(piece) < 4) {
-			pieces = append(pieces, piece)
-		}
-	}
-	return pieces, file
-}
-
-// askedFault holds every new requirement to the owner's own words: quoted as
-// they wrote them in this chat, in what they approved (the open plan too, when
-// the work corrects it), or in a file they gave.
-// What no requirement quotes comes back once, with the advisors' reading when
-// there are any; after that Main has decided.
-func (m *model) askedFault(ctx context.Context, body, open string) string {
-	if o, _ := ctx.Value(ownerSpokeKey{}).(*ownerSpoke); o == nil {
-		return ""
-	}
-	approved := wordsOnly(m.beginText("study.md") + "\n" + m.beginText("design.md") + "\n" + open)
-	had := map[string]string{}
-	for _, r := range spec.ReadBlueprint(open).Requirements {
-		had[r.ID] = r.Text
-	}
-	var without, wrong []string
-	for _, r := range spec.ReadBlueprint(body).Requirements {
-		if text, was := had[r.ID]; was && text == r.Text {
-			continue
-		}
-		pieces, file := askedPieces(r.Asked)
-		if len(pieces) == 0 {
-			without = append(without, r.ID)
-			continue
-		}
-		given := ""
-		if file != "" && filepath.IsLocal(filepath.FromSlash(file)) {
-			if data, err := os.ReadFile(filepath.Join(m.root, filepath.FromSlash(file))); err == nil {
-				given = wordsOnly(string(data))
-			}
-		}
-		for _, piece := range pieces {
-			if !ownerWrote(ctx, piece) && !strings.Contains(approved, piece) && !strings.Contains(given, piece) {
-				wrong = append(wrong, fmt.Sprintf("%s: %q", r.ID, piece))
-			}
-		}
-	}
-	var faults []string
-	if len(without) > 0 {
-		faults = append(faults, "no owner's words under "+strings.Join(without, ", ")+". End each with asked: and their exact words in quotes; words from a file they gave you end with — FILE. In another chat: the words of the plan they approved")
-	}
-	if len(wrong) > 0 {
-		faults = append(faults, "the owner did not write this: "+strings.Join(wrong, "; ")+". Quote them exactly")
-	}
-	if left := unplacedWords(ctx, body); open == "" && !spec.ReadBlueprint(body).IsFix() && left != "" && ctx.Value(wholeReviewKey{}) == nil && !m.advised("asked") {
-		m.markAdvised("asked")
-		faults = append(faults, strings.TrimSpace(left))
-	}
-	return allFaults(faults...)
-}
-
-// unplacedWords lists what the owner wrote in this chat that the plan quotes
-// nowhere.
-func unplacedWords(ctx context.Context, body string) string {
-	o, _ := ctx.Value(ownerSpokeKey{}).(*ownerSpoke)
-	if o == nil {
-		return ""
-	}
-	b := spec.ReadBlueprint(body)
-	var quoted []string
-	for _, r := range b.Requirements {
-		pieces, _ := askedPieces(r.Asked)
-		quoted = append(quoted, pieces...)
-	}
-	for _, line := range b.NotInPlan {
-		if quoteMarks.MatchString(line) {
-			pieces, _ := askedPieces(line)
-			quoted = append(quoted, pieces...)
-		}
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	var left []string
-	for _, message := range o.wrote {
-		for _, said := range saysEnd.Split(message, -1) {
-			rest := " " + wordsOnly(said) + " "
-			for _, piece := range quoted {
-				if strings.Contains(" "+piece+" ", rest) {
-					rest = ""
-				}
-				rest = strings.ReplaceAll(rest, wholeWords(piece), " | ")
-			}
-			// A word or two left beside a quote, or a short "yes, go on", asks for nothing.
-			if slices.ContainsFunc(strings.Split(rest, "|"), func(part string) bool { return len(strings.Fields(part)) > 3 || utf8.RuneCountInString(part) > 24 }) {
-				left = append(left, "- "+strings.TrimSpace(said))
-			}
-		}
-	}
-	if len(left) == 0 {
-		return ""
-	}
-	more := ""
-	for size, i := 0, 0; i < len(left); i++ {
-		if size += len(left[i]); size > 8<<10 {
-			left, more = left[:i], fmt.Sprintf("\n- And %d more.", len(left)-i)
-		}
-	}
-	return "\n\nThe owner wrote this, and the plan quotes it nowhere:\n" + strings.Join(left, "\n") + more +
-		"\nEach that asks for something goes under a requirement, or under \"Not in this plan\" in quotes with why. The rest stays out."
 }
 
 // checkRuleQuotes makes sure every rule a plan quotes is in its file, word

@@ -1199,8 +1199,6 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			question := wholeReview(what, body, ownerWords(history, said.Load().(string)))
 			if before := m.approvedBefore(what); before != "" {
 				question += onlyChanged(what, before, body)
-			} else if what == "plan" {
-				question += unplacedWords(ctx, body)
 			}
 			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), question, fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork || what == repairedWork, m.lacksOnFinished(what), emitRole)
 		})
@@ -1283,8 +1281,8 @@ type ownerSpokeKey struct{}
 // ownerSpoke is what the owner wrote in this chat, the open turn included.
 type ownerSpoke struct {
 	mu sync.Mutex
-	// said is each message's words alone, wrote the message as it was written.
-	said, wrote []string
+	// said is each message's words alone.
+	said []string
 }
 
 func (o *ownerSpoke) add(text string) {
@@ -1293,7 +1291,7 @@ func (o *ownerSpoke) add(text string) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.said, o.wrote = append(o.said, " "+wordsOnly(text)+" "), append(o.wrote, text)
+	o.said = append(o.said, " "+wordsOnly(text)+" ")
 }
 
 // ownerWrote says whether the owner wrote these words in this chat.
@@ -1473,7 +1471,7 @@ func wholeOf(what string) string { return "The whole " + what + ":" }
 
 // wholeReview asks for a reading of the whole piece, not of one step.
 func wholeReview(what, body, words string) string {
-	question := "What the owner asked for, in their own words:\n" + words + "\n\n" + wholeOf(what) + "\n" + body + "\n\n" + askedLine
+	question := "What the owner wrote, as people talk: take what they mean, not each sentence as an order.\n" + words + "\n\n" + wholeOf(what) + "\n" + body + "\n\n" + askedLine
 	switch what {
 	case ownView:
 		return question + "What would you do, and how would you know it is right? " + noneShown +
@@ -1493,7 +1491,7 @@ func wholeReview(what, body, words string) string {
 	case "plan":
 		return question + "Does it give the owner all they asked for?" +
 			"\n- What is missing against the request, the study and the design." +
-			"\n- Beside each of the owner's words in \"asked:\": where the requirement, the design, a task or its check says less than they do, or makes an exception they did not give." +
+			"\n- An exception to a clear rule of theirs that they did not give." +
 			"\n- For each task: do its files cover its scope and its check? Can the check pass from the project's root with only the earlier tasks done?" +
 			"\n- For each task: a wrong or half-done result its check would still pass, and the check that catches it." +
 			"\n- What must never happen or be shown: is it looked for everywhere it could end up, what ships included?"
@@ -1504,7 +1502,7 @@ func wholeReview(what, body, words string) string {
 			"\n- Under each, one line TEST: a command. It fails while that is wrong, passes when it is right, runs from the project's root and leaves the files as they are."
 	}
 	return question + "Does the finished work do what the owner's words, the study, the design and the plan ask? Its checks passed." +
-		"\n- Read the files: quote the owner's words, and the plan's, beside what the file has." +
+		"\n- Read the files: quote the plan's words beside what the file has." +
 		"\n- One line OPEN: for each requirement, with its number and whether it is met, and for each other thing you found." +
 		"\n- Under each, one line TEST: a command. It fails while that is wrong, passes when it is right, runs from the project's root and leaves the files as they are." +
 		"\n- Also the inputs, files and states the request allows and this project does not hold now." +

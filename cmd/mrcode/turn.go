@@ -561,7 +561,7 @@ const waitsForYes = "Review and approve to go on."
 const planFormat = "\n\nThe shape of a plan\n" +
 	"# Short name of the plan\n" +
 	"## Requirements\n" +
-	"- **R1** what must be true asked: \"the owner's exact words it answers\"\n" +
+	"- **R1** what must be true\n" +
 	"  - **C1** WHEN <situation> THEN <what the person sees and gets, and what the program does> because: <the fact it rests on> proof: <task number>\n" +
 	"## Design\n" +
 	"- Each decision: what, why, where in the code\n" +
@@ -587,7 +587,8 @@ const planFormat = "\n\nThe shape of a plan\n" +
 	"- What you found in the code and what is needed make the tasks: each place that must change is in one, and none is there without a reason you found.\n" +
 	"- They make the checks too: what is needed is there, and what uses the place still gets what it gets today. Use the project's own tests where they show it.\n" +
 	"- The requirements cover all the owner asked, and what each person meets: screens, words, states.\n" +
-	"- The owner's words hold as they wrote them. An exception, or a narrower meaning, is theirs to give: ask before the plan. Without their answer there is none.\n" +
+	"- Weigh what the owner means, what you found, and what can really be done, and bring them together. People talk plainly: a sentence is not an order. Where the three pull apart, tell the owner and ask.\n" +
+	"- A clear rule or list of theirs holds. An exception to it is theirs to give, before the plan.\n" +
 	"- Ships and Never ships: only when something is built to hand over. The building command needs no real key and publishes nothing.\n" +
 	"- A check fails before its task's work and passes after it. Every step in it must succeed; write an expected failure as `! command`.\n" +
 	"- A check starts in the project's root, names no protected file (.env, keys) and leaves the files as they were.\n" +
