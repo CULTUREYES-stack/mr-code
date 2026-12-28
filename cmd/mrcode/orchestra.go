@@ -143,7 +143,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	role := *work
 	role.SessionID = teamSession
 	// How a plan is written and revised is Main's alone.
-	role.Instructions = forTheTeam.Replace(strings.Replace(role.Instructions, m.planShape(), "", 1))
+	role.Instructions = withoutGuide(forTheTeam.Replace(strings.Replace(role.Instructions, m.planShape(), "", 1)))
 	// The verifier holds the original tools and callbacks from the shared driver.
 	// Only Main's verification call can run a shell command in an Orchestra turn.
 	// mainCommand readies a command of Main's own to run beside the Coders;
@@ -165,7 +165,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	case m.coderModel != "":
 		work.Instructions += "\n- During the work the Coder builds what you hand over; files change through the Coder. It knows the plan, its task and your words."
 	default:
-		work.Instructions += "\n- You build."
+		work.Instructions += "\n- You build." + repairWay
 	}
 	if len(m.judgeModels) > 0 {
 		work.Instructions += advisorsRule
@@ -458,6 +458,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		coderTools := slices.DeleteFunc(slices.Clone(talkTools), func(t agent.Tool) bool {
 			return t.Spec().Name == "ask_owner" || t.Spec().Name == "ask_secret"
 		})
+		for i, t := range coderTools {
+			if t.Spec().Name == "use_skill" {
+				coderTools[i] = m.skillsFor(false)
+			}
+		}
 		building := []string{"write_file", "edit_file", "run_command"}
 		if kind := m.projectKind(); kind == "" || visualKind(kind) {
 			building = append(building, "look_at_app", "browser", "computer")
@@ -539,7 +544,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				// approved with the plan, and a large result is saved, not sent.
 				Spill: role.Spill,
 				Instructions: m.asRole(role.Instructions, "- You are Mr. Code's Coder. Main leads and talks with the owner. You build one task."+screens, coderRegistry, servers...) + "\n\nYour work" +
-					"\n- Do what Main asks, in the files your task lists, also in a note while you work." +
+					"\n- Do what Main asks, in the files your task lists, also in a note while you work." + repairWay +
 					"\n- End with READY: and what you changed, or NEEDS_MAIN: and what stops you, a file you need or a question." +
 					"\n- The check runs after READY." + m.coderServers() + m.coderMethod(coderID)}
 			besideOthers(&coder, gate, &task)
@@ -706,7 +711,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			return agent.ToolResult{Content: report + "\nMr. Code's check: " + result.Content, IsError: result.IsError}, nil
 		}
-		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. The check runs after its report.\n- model_id: empty, for the owner's Coder. Another model: only when none is set, with their yes.", []string{"task_id", "instructions?", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. The check runs after its report.\n- A repair: say what was found and where, not the whole task again.\n- model_id: empty, for the owner's Coder. Another model: only when none is set, with their yes.", []string{"task_id", "instructions?", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {
 				ID           string `json:"task_id"`
 				Instructions string
@@ -740,7 +745,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 			}
 			if !work.Drive || !board.Pending {
-				return agent.ToolResult{Content: "Not handed over: no task is open. More work is a revised plan: propose_plan.", IsError: true}, nil
+				return agent.ToolResult{Content: "Not handed over: no task is open. More work is new lines in the plan: propose_plan with changes.", IsError: true}, nil
 			}
 			if !found || args.ID != board.NextID && !first {
 				return agent.ToolResult{Content: "Not handed over: task " + args.ID + " is not ready. Ready now: " + strings.Join(slices.Compact(append([]string{board.NextID}, board.Ready...)), ", ") + ".", IsError: true}, nil
@@ -1181,7 +1186,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	work.Closed = m.closedTools(work)
 	if len(m.judgeModels) > 0 && m.reviewTools != nil {
 		ctx = context.WithValue(ctx, wholeReviewKey{}, func(ctx context.Context, what, body string) agent.Reading {
-			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), wholeReview(what, body, ownerWords(history, said.Load().(string))), fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork, m.lacksOnFinished(what), emitRole)
+			question := wholeReview(what, body, ownerWords(history, said.Load().(string)))
+			if text, _, _, open := m.openPlan(); open && what == "plan" {
+				question += onlyChanged(text, body)
+			}
+			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), question, fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork, m.lacksOnFinished(what), emitRole)
 		})
 		ctx = context.WithValue(ctx, authorKey{}, func(ctx context.Context, author, question string) agent.Reading {
 			return m.consult(ctx, &role, "Advisor", []string{author}, question, fmt.Sprintf("test-%d-", consultations.Add(1)), true, nil, emitRole)
@@ -1232,6 +1241,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	}
 	return turn, err
 }
+
+// repairWay keeps a repair to its own lines, for whoever builds.
+const repairWay = "\n- A repair changes only the lines at fault, with edit_file. What works stays as it is."
 
 // workWords are Main's ways out of a task, the same through the whole work.
 func (m *model) workWords() string {
@@ -1463,6 +1475,17 @@ func wholeReview(what, body, words string) string {
 		"\n- Last, without OPEN:, what someone using it first should know."
 }
 
+// onlyChanged keeps the reading of a corrected plan to what is new in it.
+func onlyChanged(before, now string) string {
+	lines := func(text, other string) string {
+		had := strings.Split(other, "\n")
+		return strings.Join(slices.DeleteFunc(strings.Split(text, "\n"), func(line string) bool {
+			return strings.TrimSpace(line) == "" || slices.Contains(had, line)
+		}), "\n")
+	}
+	return "\n- The owner approved this plan before. Judge only what changed, and what it touches.\nTaken out:\n" + cmp.Or(lines(before, now), "nothing") + "\nPut in:\n" + cmp.Or(lines(now, before), "nothing")
+}
+
 // ownerWords are the owner's own messages so far. The newest is whole; an older
 // one over 4 KB keeps its two ends, and what does not fit is said.
 func ownerWords(history []provider.Message, text string) string {
@@ -1507,7 +1530,10 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 	team := agent.Team{MustOpen: mustOpen, Validate: lacks, OnJudgeEvent: func(event agent.JudgeEvent) {
 		emitRole(label, event.Model, event.Kind, event.Text)
 	}}
-	reads := withoutTools(m.reviewTools, "ask_owner", "ask_secret", "shell_output")
+	reads := withoutTools(m.reviewTools, "ask_owner", "ask_secret", "shell_output", "use_skill")
+	if m.reviewTools.Lookup("use_skill") != nil {
+		reads = withTool(m.skillsFor(false), reads)
+	}
 	right := "\n- If it is right, say so in one line, and what that rests on."
 	if lacks != nil || strings.HasPrefix(prefix, "test-") || strings.Contains(question, noneShown) {
 		right = "" // these are answered in the form the question asks for
@@ -1522,7 +1548,7 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 	for i, id := range ids {
 		advisor := &agent.Agent{Effort: m.effortOf("Advisor", id, main.Drive), Provider: m.memberProvider(id, main.Provider), Model: id, Tools: reads, ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID, Lock: main.Lock,
 			Instructions: m.asRole(inherited, "- You advise Mr. Code's Main ("+label+"). You read, and change nothing. A closed file stays closed: name it and go on."+
-				"\n- What you want run or tried goes in your answer.", reads) + "\n\nHow you advise" +
+				"\n- You write no file and run no command. What should be changed, run or tried, you say in your answer.", reads) + "\n\nHow you advise" +
 				"\n- Answer the question at the end: what you see, what you would do, why." +
 				"\n- Name files and facts. No status report." +
 				right}

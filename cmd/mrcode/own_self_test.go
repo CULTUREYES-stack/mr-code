@@ -228,22 +228,35 @@ func TestTheWorkLeadsToWhatHeHas(t *testing.T) {
 // An advisor is told of the tools it has, not of Main's.
 func TestAnAdvisorKnowsItsLimits(t *testing.T) {
 	m, _ := workerModel(t, "")
-	registry, err := agent.NewToolRegistry(m.project.Tools()...)
+	registry, err := agent.NewToolRegistry(append(m.project.Tools(), m.skillTool())...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"), registry.Lookup("search_files"))
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"), registry.Lookup("search_files"), registry.Lookup("use_skill"))
 	seen := ""
 	main := &agent.Agent{Model: "main", Instructions: "RULES" + m.aboutMrCode() + "\n\nBLUEPRINT", Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
 		seen = requestText(r)
 		return sayStep("Fine.")
 	})}
 	m.consult(context.Background(), main, "advisor", []string{"judge"}, "Is it right?", "x", false, nil, func(string, string, string, string) {})
-	if !strings.Contains(seen, "Your tools: read_file, search_files.") || !strings.Contains(seen, "change nothing") {
+	if !strings.Contains(seen, "Your tools: read_file, search_files, use_skill.") || !strings.Contains(seen, "change nothing") {
 		t.Fatalf("not told its limits:\n%.900s", seen)
 	}
-	if strings.Contains(seen, "use_skill search finds") {
-		t.Fatal("sent to a tool it does not have")
+	if !strings.Contains(seen, "use_skill search finds") || !strings.Contains(seen, "You write no file and run no command") {
+		t.Fatalf("not told how it finds a skill, or that it only answers:\n%.900s", seen)
+	}
+	if strings.Contains(seen, aboutSelf) || strings.Contains(seen, "Your guide") || strings.Contains(seen, "page of your guide") {
+		t.Fatal("handed Mr. Code's own guide")
+	}
+	if list := "- " + aboutSelf + ": how he works\n- other: more"; withoutGuide(list) != "- other: more" {
+		t.Fatalf("the skills list still names the guide: %q", withoutGuide(list))
+	}
+	home, _ := ownHome(t)
+	for guide, want := range map[bool]bool{true: false, false: true} {
+		got, err := home.skillsFor(guide).Call(context.Background(), json.RawMessage(`{"name":"`+aboutSelf+`"}`))
+		if err != nil || got.IsError != want {
+			t.Fatalf("guide %t: %+v %v", guide, got, err)
+		}
 	}
 	if got := m.asRole("OTHER WORDS", "- You are x.", m.reviewTools); !strings.Contains(got, "OTHER WORDS") || !strings.Contains(got, "You are x.") {
 		t.Fatalf("the card is lost: %s", got)
@@ -291,7 +304,7 @@ func TestTheTeamHearsItsOwnWords(t *testing.T) {
 		t.Errorf("one account of itself: %s", twice)
 	}
 	for _, verdict := range []string{checkCannotTell, checkTooWeak, askFirst, onlyOwnerSettles} {
-		if got := forTheCoder.Replace("x" + verdict); strings.Contains(got, "NEEDS_OWNER") || strings.Contains(got, "send the plan again") || strings.Contains(got, "Ask the owner") {
+		if got := forTheCoder.Replace("x" + verdict); strings.Contains(got, "NEEDS_OWNER") || strings.Contains(got, "propose_plan") || strings.Contains(got, "Ask the owner") {
 			t.Errorf("Main's verdict reached the Coder: %s", got)
 		}
 	}

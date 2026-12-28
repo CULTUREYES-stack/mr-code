@@ -609,3 +609,67 @@ func TestWhatTheOwnerClosedStaysClosed(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+// One wrong line is one line sent: the rest of the plan stays as it was, and
+// words that are not there, or there twice, change nothing.
+func TestAPlanIsCorrectedByItsLines(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "s.json")
+	if _, err := m.pieceSent("plan", "", false, wordChanges{{"a", "b"}}); err == nil {
+		t.Fatal("changed a plan that was never sent")
+	}
+	whole := "one line\ntwo line\nthree\n"
+	if got, err := m.pieceSent("plan", whole, false, nil); err != nil || got != whole {
+		t.Fatalf("%q %v", got, err)
+	}
+	for _, sent := range []string{`[{"old":"two line","new":"2"}]`, `{"old":"two line","new":"2"}`, `"[{\"old\":\"two line\",\"new\":\"2\"}]"`} {
+		var changes wordChanges
+		if err := json.Unmarshal([]byte(sent), &changes); err != nil {
+			t.Fatal(sent, err)
+		}
+		m.keepSent("plan", sentPiece{m.sessionPath, "", whole})
+		if got, err := m.pieceSent("plan", "", false, changes); err != nil || got != "one line\n2\nthree\n" {
+			t.Fatalf("%s: %q %v", sent, got, err)
+		}
+	}
+	m.keepSent("plan", sentPiece{m.sessionPath, "", whole})
+	for _, old := range []string{"line", "four", ""} {
+		if _, err := m.pieceSent("plan", "", false, wordChanges{{"three", "3"}, {old, "x"}}); err == nil {
+			t.Fatalf("%q was taken", old)
+		}
+	}
+	if m.lastPiece("plan", "") != whole {
+		t.Fatal("a refused change was kept in part")
+	}
+	m.sessionPath = "another chat"
+	if m.lastPiece("plan", "") != "" {
+		t.Fatal("another chat's plan was changed")
+	}
+}
+
+// A task the final proof opened only for what ships has nothing to build once
+// the plan tells that differently; one whose own check failed stays open.
+func TestAShippingLineSendsNoCoder(t *testing.T) {
+	for _, c := range []struct{ ships, broken, built bool }{{true, false, true}, {false, false, false}, {true, true, false}} {
+		m, _ := workerModel(t, oneNote)
+		old, zero := m.readSpec(), 0
+		task := old.Tasks[0]
+		note := func(status, by string, code *int) {
+			if err := m.recordExecution(provider.Execution{Plan: old.ID, Task: task.ID, Command: task.Check, Status: status, By: by, ExitCode: code, ProofVersion: currentProofVersion}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		note("passed", "mrcode", &zero)
+		if c.broken {
+			one := 1
+			note("failed", "final", &one)
+		}
+		note(reopenedStatus, "final", nil)
+		revised := old
+		revised.ID = "next"
+		m.carryProof(old, revised, nil, c.ships)
+		if run, ran, _ := m.lastCheck("next", task.ID); (ran && run.Status == "passed") != c.built {
+			t.Errorf("%+v: %t %s", c, ran, run.Status)
+		}
+	}
+}

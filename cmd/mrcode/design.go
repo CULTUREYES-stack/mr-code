@@ -442,7 +442,7 @@ func (m *model) planOutdated() bool {
 }
 
 // followDesign is what comes after a corrected design.
-const followDesign = "The owner approved a corrected design, and the open plan was made for the one before. Send the revised plan with propose_plan; the work goes on after the owner's yes."
+const followDesign = "The owner approved a corrected design, and the open plan was made for the one before. Correct the plan's lines that this changes, with propose_plan and changes; the work goes on after the owner's yes."
 
 // wrongDesign is how the work goes back to a design it shows wrong.
 func (m *model) wrongDesign() string {

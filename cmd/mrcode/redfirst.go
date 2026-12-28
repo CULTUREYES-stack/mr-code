@@ -259,8 +259,8 @@ func (m *model) workMissing(ctx context.Context, plan spec.Spec, task spec.Task)
 
 // What Main does about a check that proves nothing.
 const (
-	checkCannotTell = "\n- The check cannot tell: send the plan again with only this check corrected.\n- No file needs a change: begin your reply with NEEDS_OWNER: and why."
-	checkTooWeak    = "\n- Send the plan again with only this check corrected, so it fails without the work.\n- Nothing can tell the difference: begin your reply with NEEDS_OWNER: and why."
+	checkCannotTell = "\n- The check cannot tell: correct only this check, propose_plan with changes.\n- No file needs a change: begin your reply with NEEDS_OWNER: and why."
+	checkTooWeak    = "\n- Correct only this check, so it fails without the work: propose_plan with changes.\n- Nothing can tell the difference: begin your reply with NEEDS_OWNER: and why."
 	askFirst        = "Ask the owner before relying on this check."
 )
 

@@ -37,10 +37,10 @@ type faultCause struct {
 // faultPlaces are the steps a fault can be in, with what comes next.
 var faultPlaces = map[string]struct{ named, next string }{
 	"code":   {"the code", ""},
-	"check":  {"the check", "Send the plan with that check corrected with propose_plan."},
-	"plan":   {"the plan", "Send the corrected plan with propose_plan."},
-	"design": {"the design", "Send the corrected design with propose_design; the revised plan follows the owner's yes."},
-	"study":  {"the study", "Send the corrected study with propose_study; the design and the plan follow the owner's yes."},
+	"check":  {"the check", "Correct only that check: propose_plan with changes."},
+	"plan":   {"the plan", "Correct only its wrong lines: propose_plan with changes."},
+	"design": {"the design", "Correct only its wrong lines: propose_design with changes; the plan follows the owner's yes."},
+	"study":  {"the study", "Correct only its wrong lines: propose_study with changes; the design and the plan follow the owner's yes."},
 	"owner":  {"a decision for the owner", "Begin your reply with NEEDS_OWNER: and that one question."},
 }
 

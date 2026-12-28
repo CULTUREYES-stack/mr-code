@@ -277,7 +277,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				if review {
 					others = nil
 				}
-				work.Instructions = m.asRole(work.Instructions, "- You are Mr. Code, talking with the owner.", work.Tools, others...)
+				work.Instructions = m.asRole(work.Instructions, "- You are Mr. Code, talking with the owner."+ownGuide, work.Tools, others...)
 			}
 			if !review {
 				work.Here = m.setNow()
@@ -299,7 +299,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 				}
 				if draftWaiting {
 					work.Here += "\n- A yes, start or go on from the owner: start_work, first and alone. It opens the card." +
-						"\n- A change from them: send it again, corrected." + m.waitingShape()
+						"\n- A change from them: send only what differs, as changes." + m.waitingShape()
 				}
 				if openPlan {
 					// The conversation answers from the current proof, not
@@ -536,7 +536,7 @@ func ways(edits bool) string {
 
 // openPlanWords is what can happen with a plan that is open.
 const openPlanWords = "\n- The owner asks for its work: start_work." +
-	"\n- Something it does not cover: propose_plan, the whole plan revised. On their yes it replaces this one, which is kept with its proof." + changedIdea
+	"\n- Something it does not cover: propose_plan with changes, only the lines that differ or are new. On their yes it replaces this one, which is kept with its proof." + changedIdea
 
 // openPlanWay is openPlanWords, or what comes first when the design it was made
 // for changed.
@@ -589,7 +589,7 @@ const planFormat = "\n\nThe shape of a plan\n" +
 	"- A revised plan keeps every condition. One the owner agreed to drop stands under Not in this plan. A finished task keeps its words and its [x]; the last task walks the whole way again."
 
 // wrongPlan is how a work turn changes the plan it works on.
-const wrongPlan = "- The plan is wrong, or the owner adds something: propose_plan, the whole plan corrected, and why. Then begin your reply with NEEDS_OWNER: and what changed.\n"
+const wrongPlan = "- The plan is wrong, or the owner adds something: propose_plan with changes, only the lines that differ, and why. Then begin your reply with NEEDS_OWNER: and what changed.\n"
 
 // workToolset is every tool a work turn gets of its own, propose_plan among
 // them: the one way to revise the plan.

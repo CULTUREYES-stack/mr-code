@@ -1351,6 +1351,7 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 					err = m.saveSession(m.messages)
 				}
 				if err == nil {
+					m.keepSent("plan", sentPiece{}) // the owner's own words are the latest
 					err = m.keepDraft(draft)
 				}
 				if err == nil {

@@ -132,7 +132,7 @@ func (m *model) planHints(plan spec.Spec, body string) string {
 	if len(hints) == 0 {
 		return ""
 	}
-	return "\nLook again at these, and send the plan once more if one is a mistake:\n- " + strings.Join(hints, "\n- ")
+	return "\nLook again at these. One is a mistake: correct only that, propose_plan with changes:\n- " + strings.Join(hints, "\n- ")
 }
 
 // dataNames finds the names of files that hold data, not work.
@@ -271,7 +271,9 @@ func (m *model) rewritePlan(revised, said, note string) error {
 // carryProof keeps finished tasks finished under a newly approved plan: a
 // task as it was, or one left ticked with the same check in other words,
 // brings its receipt. The final proof still runs every check again.
-func (m *model) carryProof(old, plan spec.Spec, fallen map[string]string) {
+// ships says the plan now tells differently what is handed over: a task the
+// final proof opened for that alone has nothing to build, and stays finished.
+func (m *model) carryProof(old, plan spec.Spec, fallen map[string]string, ships ...bool) {
 	if old.ID == "" {
 		return
 	}
@@ -298,8 +300,15 @@ func (m *model) carryProof(old, plan spec.Spec, fallen map[string]string) {
 		if whyAgain(old, plan, task, fallen) != "" {
 			continue
 		}
-		run, ran, err := m.lastCheck(old.ID, task.ID)
-		if err != nil || !ran || run.Status != "passed" || run.ProofVersion != currentProofVersion || run.ExitCode == nil || *run.ExitCode != 0 {
+		runs, err := m.taskReceipts(old.ID, task.ID)
+		for slices.Contains(ships, true) && len(runs) > 0 && runs[0].Status == reopenedStatus && runs[0].By == "final" {
+			runs = runs[1:]
+		}
+		if err != nil || len(runs) == 0 {
+			continue
+		}
+		run := runs[0]
+		if run.Status != "passed" || run.ProofVersion != currentProofVersion || run.ExitCode == nil || *run.ExitCode != 0 {
 			continue
 		}
 		run.Plan = plan.ID

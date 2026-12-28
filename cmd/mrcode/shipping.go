@@ -109,9 +109,9 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 			m.buildKeysNo = b.ShipsBy
 		}
 		if m.buildKeysNo == b.ShipsBy {
-			return []string{fmt.Sprintf("%s: `%s` needs the owner's real keys, and they said no.\nSend the plan again with only the 'made by' command changed, to one that builds without them:\n%s", needsRealKeys, b.ShipsBy, tail(out, 4<<10))}, nil
+			return []string{fmt.Sprintf("%s: `%s` needs the owner's real keys, and they said no.\nCorrect only the 'made by' command, to one that builds without them (propose_plan with changes):\n%s", needsRealKeys, b.ShipsBy, tail(out, 4<<10))}, nil
 		}
-		return []string{fmt.Sprintf(needsRealKeys+": what ships could not be built in a clean copy with `%s`. The copy holds stand-ins, never the real keys.\nWhen that is why, send the plan again with a 'made by' command that builds without them:\n%s", b.ShipsBy, tail(out, 4<<10))}, nil
+		return []string{fmt.Sprintf(needsRealKeys+": what ships could not be built in a clean copy with `%s`. The copy holds stand-ins, never the real keys.\nWhen that is why, correct only the 'made by' command, to one that builds without them (propose_plan with changes):\n%s", b.ShipsBy, tail(out, 4<<10))}, nil
 	}
 	if !ran {
 		return []string{fmt.Sprintf(notDelivered+"what ships could not be built in a clean copy with `%s`, so nobody can say what is in it:\n%s", b.ShipsBy, tail(out, 4<<10))}, nil
@@ -122,7 +122,7 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 			continue
 		}
 		if !tools.Holds(dir, name) {
-			return []string{fmt.Sprintf(notDelivered+"the plan says %s ships, and `%s` made no such file in a clean copy: send the plan again with the right Ships line or command, its finished tasks stay finished", name, b.ShipsBy)}, nil
+			return []string{fmt.Sprintf(notDelivered+"the plan says %s ships, and `%s` made no such file in a clean copy: correct only the Ships line or its command: propose_plan with changes. Its finished tasks stay finished", name, b.ShipsBy)}, nil
 		}
 	}
 	leaks, unseen, err := m.project.Leaks(ctx, dir, b.Ships, private, nil, doubtful)

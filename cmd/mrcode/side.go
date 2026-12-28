@@ -221,7 +221,7 @@ func (m *model) askSide(text string) tea.Cmd {
 		}
 		instructions, _, err := m.turnInstructions(ctx, skills, false)
 		if err == nil {
-			side.Instructions = m.asRole(instructions, "- You are Mr. Code, talking with the owner beside the work.", side.Tools) + sideRule
+			side.Instructions = m.asRole(instructions, "- You are Mr. Code, talking with the owner beside the work."+ownGuide, side.Tools) + sideRule
 			_, err = side.RunTurn(ctx, history, m.expandFileRefs(ask))
 		}
 		chat.events <- sideMsg{chat: chat, done: true, err: err}

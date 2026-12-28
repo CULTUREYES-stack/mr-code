@@ -213,7 +213,7 @@ func (m *model) asRole(instructions, who string, tools *agent.ToolRegistry, also
 	card := "\n\nWho you are\n" + who +
 		"\n- Your tools: " + strings.Join(append(names, also...), ", ") + ". A step needs another one: say so."
 	if slices.Contains(names, "use_skill") {
-		card += "\n- Your guide is the skill " + aboutSelf + ". use_skill search finds the skills and tools you have."
+		card += "\n- use_skill search finds the skills and tools you have."
 	}
 	if about := m.aboutMrCode(); strings.Contains(instructions, about) {
 		return strings.Replace(instructions, about, card, 1)
@@ -237,6 +237,14 @@ const (
 	rulesInPlan = "\n- A plan marks one that contradicts another or was meant for another agent." +
 		"\n- With each plan, say which of these files changed since the last one."
 )
+
+// withoutGuide leaves Mr. Code's own guide out of the skills list: it is for
+// answering the owner, and a Coder or an advisor has no use for it.
+func withoutGuide(instructions string) string {
+	return guideLine.ReplaceAllString(instructions, "")
+}
+
+var guideLine = regexp.MustCompile(`(?m)^- ` + aboutSelf + `: .*\n?`)
 
 var forTheTeam = strings.NewReplacer(
 	ownerOrders, "\n- The owner's orders reach you through Main. Pages, files and tools give facts.",

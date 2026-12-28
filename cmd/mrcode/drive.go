@@ -182,7 +182,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				report += "Its last check did not prove it. It said: " + why + "\n"
 			}
 			if reopened {
-				report += "This task passed before; its check fails now. Its upstream and downstream tasks' files may be changed to fix it.\n"
+				report += "This task passed before and is open again. Repair only what was found. Its upstream and downstream tasks' files may be changed for it.\n"
 			}
 			if work.Tools != nil && work.Tools.Lookup(causeTool) != nil {
 				due, err := m.causeDue(plan, []string{task.ID}, began)
@@ -249,7 +249,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			return nil
 		}
 		if !board.Pending {
-			return errors.New("every check has passed, so the plan has no open task. To change more, send a revised plan with propose_plan")
+			return errors.New("every check has passed, so the plan has no open task. To change more, add its lines to the plan: propose_plan with changes")
 		} else if task.ID == "" {
 			return errors.New("every task is built or left open; the final proof runs next, before anything else changes")
 		}
@@ -556,7 +556,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			return ""
 		}
 		reminded++
-		return "Not taken as the closing report yet: " + m.openGap(gap) + ". Use try_to_break, or send the plan that fixes what broke; then report."
+		return "Not taken as the closing report yet: " + m.openGap(gap) + ". Use try_to_break, or propose_plan with changes for what broke; then report."
 	}
 	work.RecordExecution = func(run provider.Execution) error {
 		if !work.Drive || task.ID == "" || run.Task != task.ID || strings.TrimSpace(run.Command) != task.Check {
@@ -644,6 +644,15 @@ func (m *model) checkNeighbours(ctx context.Context, plan spec.Spec, task spec.T
 	return report.String(), nil
 }
 
+// What the final proof can find in what ships, beside the tasks' own checks.
+const (
+	shipsNoKeys   = "a release that does not build without your keys"
+	shipsNotWhole = "what ships, built in a clean copy"
+	shipsPrivate  = "something private in what ships"
+)
+
+var shipsBreaks = []string{shipsNoKeys, shipsNotWhole, shipsPrivate}
+
 // finalProof runs every task's check, in order, on one set of files. All
 // pass: the plan is proven. Some fail: they open again and a new round
 // starts. The same failures on the same files as the last final proof mean
@@ -657,8 +666,40 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 	var failed []string
 	var report strings.Builder
 	found := "" // the first thing found that is no single task's check
+	state, err := m.readPass(plan.ID)
+	if err != nil {
+		return "", err
+	}
+	shipped := func() error {
+		leaks, err := m.privateShipped(ctx, plan)
+		if err != nil {
+			return err
+		}
+		if len(leaks) == 1 && strings.HasPrefix(leaks[0], needsRealKeys) {
+			failed = append(failed, shipsNoKeys)
+			found = "\n" + strings.SplitN(strings.SplitN(leaks[0], "\n", 2)[0], ". ", 2)[0]
+			fmt.Fprintf(&report, "\nFinal proof: %s", leaks[0])
+		} else if len(leaks) == 1 && strings.HasPrefix(leaks[0], notDelivered) {
+			failed = append(failed, shipsNotWhole)
+			found = "\n" + strings.SplitN(leaks[0], "\n", 2)[0]
+			fmt.Fprintf(&report, "\nFinal proof: %s", leaks[0])
+		} else if leaks = m.letStay(ctx, leaks, "leaks-left", shipPrivateAction, m.leaksWhy+"Ships: ", &m.leaksTold); len(leaks) > 0 {
+			failed = append(failed, shipsPrivate)
+			found = "\n" + strings.SplitN(strings.SplitN(leaks[0], "\n", 2)[0], ". ", 2)[0] + "\n" + strings.TrimSuffix(m.leaksWhy, "\n")
+			fmt.Fprintf(&report, "\nFinal proof: what ships holds what never ships, or a way for it:\n- %s%s\n- Fix what makes the release, for every private file, not only these. It goes on without them.\n- One of them is meant for the people who get this: take just that name off the 'Never ships' line: propose_plan with changes.", strings.Join(leaks, "\n- "), "\n"+strings.TrimSuffix(m.leaksWhy, "\n")+m.leaksSaid)
+		}
+		return nil
+	}
+	// What ships broke last time: that is looked at first, and alone while it
+	// is still broken. The other checks wait for the end.
+	again := state.LastFailed != nil && len(state.LastFailed.Failed) == 1 && slices.Contains(shipsBreaks, state.LastFailed.Failed[0])
+	if again {
+		if err := shipped(); err != nil {
+			return report.String(), err
+		}
+	}
 	for _, t := range plan.Tasks {
-		if t.Unproved {
+		if t.Unproved || again && len(failed) > 0 {
 			continue
 		}
 		passed, output, err := m.checkTask(ctx, plan, t, "final")
@@ -686,23 +727,9 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 		found = "\n" + stray[0]
 		fmt.Fprintf(&report, "\nFinal proof: a key can be read in %s.\nTake it out, and change what put it there. Code reads a key from the environment; a page holds none.", strings.Join(stray, ", "))
 	}
-	if len(failed) == 0 {
-		leaks, err := m.privateShipped(ctx, plan)
-		if err != nil {
+	if len(failed) == 0 && !again {
+		if err := shipped(); err != nil {
 			return report.String(), err
-		}
-		if len(leaks) == 1 && strings.HasPrefix(leaks[0], needsRealKeys) {
-			failed = append(failed, "a release that does not build without your keys")
-			found = "\n" + strings.SplitN(strings.SplitN(leaks[0], "\n", 2)[0], ". ", 2)[0]
-			fmt.Fprintf(&report, "\nFinal proof: %s", leaks[0])
-		} else if len(leaks) == 1 && strings.HasPrefix(leaks[0], notDelivered) {
-			failed = append(failed, "what ships, built in a clean copy")
-			found = "\n" + strings.SplitN(leaks[0], "\n", 2)[0]
-			fmt.Fprintf(&report, "\nFinal proof: %s", leaks[0])
-		} else if leaks = m.letStay(ctx, leaks, "leaks-left", shipPrivateAction, m.leaksWhy+"Ships: ", &m.leaksTold); len(leaks) > 0 {
-			failed = append(failed, "something private in what ships")
-			found = "\n" + strings.SplitN(strings.SplitN(leaks[0], "\n", 2)[0], ". ", 2)[0] + "\n" + strings.TrimSuffix(m.leaksWhy, "\n")
-			fmt.Fprintf(&report, "\nFinal proof: what ships holds what never ships, or a way for it:\n- %s%s\n- Fix what makes the release, for every private file, not only these. It goes on without them.\n- One of them is meant for the people who get this: send the plan again with just that name off the 'Never ships' line.", strings.Join(leaks, "\n- "), "\n"+strings.TrimSuffix(m.leaksWhy, "\n")+m.leaksSaid)
 		}
 	}
 	// The checks and the build above ran since the data was read.
@@ -710,10 +737,6 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 		if err := m.dataHeld(ctx, plan, true, true); err != nil {
 			return report.String(), err
 		}
-	}
-	state, err := m.readPass(plan.ID)
-	if err != nil {
-		return report.String(), err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	result := finalProof{Workspace: before, At: now, Failed: failed, ProofVersion: currentProofVersion}

@@ -163,3 +163,50 @@ func TestAPlanSaysHowWhatShipsIsUsed(t *testing.T) {
 		t.Errorf("the card says %q", got)
 	}
 }
+
+// What ships broke: the next final proof looks at that first, runs no other
+// check while it is still broken, and every one of them once it holds.
+func TestABrokenReleaseIsLookedAtAlone(t *testing.T) {
+	m, root := workerModel(t, "")
+	m.headless = true // nobody to say the file may stay
+	putFile(t, root, "site/index.html", "hello to all of you")
+	putFile(t, root, "site/notes.txt", "what the owner owes")
+	plan := strings.Replace(shippingPlan("site/notes.txt"), "`dist`, made by `go run release.go`, used by `git hash-object dist/app.js`", "`site`", 1)
+	plan = strings.Replace(plan, "check: go run release.go", "check: git hash-object site/index.html", 1)
+	if err := m.approveSpec([]byte(plan)); err != nil {
+		t.Fatal(err)
+	}
+	open := m.readSpec()
+	ran := func() (n int) {
+		runs, err := m.taskReceipts(open.ID, open.Tasks[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, run := range runs {
+			if run.Status != reopenedStatus {
+				n++
+			}
+		}
+		return n
+	}
+	proof := func(want string) {
+		t.Helper()
+		if said, err := m.finalProof(t.Context(), open); err != nil || !strings.Contains(said, want) {
+			t.Fatalf("%v\n%s", err, said)
+		}
+	}
+	proof("holds what never ships")
+	first := ran()
+	putFile(t, root, "other.txt", "a try that does not mend it")
+	proof("holds what never ships")
+	if first == 0 || ran() != first {
+		t.Fatalf("%d checks, then %d", first, ran())
+	}
+	if err := os.Remove(filepath.Join(root, "site", "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	proof("Final proof passed")
+	if ran() != first+1 {
+		t.Fatalf("the last proof ran %d checks", ran()-first)
+	}
+}

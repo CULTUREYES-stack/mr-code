@@ -328,7 +328,7 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 			return nil
 		}
 		m.addBlock("notice", "Plan", "Not approved yet: something you had accepted is missing from it, or nothing would show it. Mr. Code is fixing it.")
-		return m.goOn("The owner tried to approve the plan, and it was refused: " + fault + ". Fix it and send it again with propose_plan.")
+		return m.goOn("The owner tried to approve the plan, and it was refused: " + fault + ". Correct only that: propose_plan with changes.")
 	}
 	m.specCard, m.specChoice = nil, 0
 	m.tipNow("plan")
@@ -759,7 +759,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 			return err
 		}
 	}
-	_, old, _, _ := m.openPlan()
+	before, old, _, _ := m.openPlan()
 	fallen, _ := m.fallenDesign()
 	draft, asked := m.draftPath(), spec.Parse(string(blueprint)).ID
 	blueprint = []byte(openTicked(string(blueprint), m.tickedWrongly(old, spec.Parse(string(blueprint)))))
@@ -791,7 +791,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 	_ = os.Remove(m.beginPath("skipped"))
 	_ = os.Remove(m.beginPath("redesigned"))
 	_ = os.Remove(m.beginPath("design.kept.md"))
-	m.carryProof(old, m.readSpec(), fallen)
+	m.carryProof(old, m.readSpec(), fallen, shipsChange(before, string(blueprint)) != "")
 	if err := m.approveData(m.readSpec(), string(blueprint)); err != nil {
 		// The plan is locked by now; dataHeld records the data as the work starts.
 		m.addBlock("notice", "Approved data", "The plan is approved. Its data could not be recorded yet: "+err.Error()+"\nMr. Code tries again as the work starts, and stops there if it still cannot.")

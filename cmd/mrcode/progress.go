@@ -174,7 +174,7 @@ func (m *model) taskBrief(plan spec.Spec, board taskBoard, task spec.Task) strin
 		b.WriteString("\n")
 	}
 	if board.Reopened && task.ID == board.NextID {
-		b.WriteString("It passed before; its check fails now. The files of the tasks before and after it may be changed to fix it.\n")
+		b.WriteString("It passed before and is open again. Repair only what was found. The files of the tasks before and after it may be changed for it.\n")
 	}
 	failed := ""
 	if run, _, _ := m.lastCheck(plan.ID, task.ID); run.Said != "" && run.Status != "passed" {

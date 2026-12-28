@@ -296,7 +296,7 @@ func (m *model) studyHolds(body string, judged changeSize) (string, error) {
 		if err := m.reopenStudy(why, judged); err != nil {
 			return "", err
 		}
-		return "the study the owner approved is open again: " + why + ". Look into that, tell the owner what it changes, and send the corrected study with propose_study" + m.needsNow(), nil
+		return "the study the owner approved is open again: " + why + ". Look into that, tell the owner what it changes, and correct only those lines: propose_study with changes" + m.needsNow(), nil
 	}
 	var lacks []string
 	if judged.Study && m.projectKind() == "" {

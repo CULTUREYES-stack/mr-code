@@ -106,6 +106,7 @@ func (c specCard) waits() string {
 // clearBegin files what was agreed at the start once its work has closed. The
 // texts stay beside the next start as what it grows from.
 func (m *model) clearBegin() {
+	m.keepSent("", sentPiece{})
 	for _, kind := range []string{"study", "design"} {
 		if text := m.beginText(kind + ".md"); text != "" {
 			if writeState(m.beginPath(kind+".before.md"), []byte(text), false) != nil {
@@ -205,7 +206,7 @@ func (m *model) waitingShape() string {
 // fixWay is a fix or an edit: the same blueprint, card, proof and live test,
 // only smaller and aimed at one thing.
 const fixWay = "\n\nWhen it goes straight to a short plan" +
-	"\n- The plan names the cause and its files." +
+	"\n- The plan names the cause and its files. Only the lines at fault change." +
 	"\n- propose_plan with \"straight\", each task touching only those files." + shortStudy +
 	"\n- The check shows the fault is gone, and the project's own tests still pass." +
 	"\n- When a person meets it, the last task walks only the part it changed."
@@ -226,7 +227,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 			ToolSpec: provider.ToolSpec{
 				Name:        "propose_" + kind,
 				Description: about[kind],
-				Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","description":"The whole ` + kind + `, in the shape from the instructions"},` + asReadField + more[kind] + `},"required":[],"additionalProperties":false}`),
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","description":"The whole ` + kind + `, in the shape from the instructions"},` + asReadField + `,` + changesField + more[kind] + `},"required":[],"additionalProperties":false}`),
 			},
 			Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 				refuse := func(why string) (agent.ToolResult, error) {
@@ -235,10 +236,13 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 				var args struct {
 					Text, Why string
 					AsRead    bool `json:"as_read"`
+					Changes   wordChanges
 				}
 				err := json.Unmarshal(raw, &args)
-				if args.AsRead && strings.TrimSpace(args.Text) == "" {
-					args.Text = m.beginText("read." + kind)
+				if err == nil {
+					if args.Text, err = m.pieceSent(kind, args.Text, args.AsRead, args.Changes); err != nil {
+						return refuse(err.Error())
+					}
 				}
 				if err != nil || strings.TrimSpace(args.Text) == "" {
 					return refuse("send it whole as {\"text\": \"...\"}")
@@ -290,7 +294,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 				if heard != nil {
 					ask = "\n- What only the owner can settle, ask in the chat and end your reply there; send it after they answer."
 				}
-				if result, waits := m.advisorsFirst(ctx, kind, text, "- What they say is advice: check it, and you decide.\n- propose_"+kind+" sends it again: corrected, or as_read."+ask+apart); waits {
+				if result, waits := m.advisorsFirst(ctx, kind, text, "- What they say is advice: check it, and you decide.\n- propose_"+kind+" sends it again: as_read, or only what differs, as changes."+ask+apart); waits {
 					return result, nil
 				}
 				if err := writeState(m.beginPath(kind+".draft.md"), []byte(text), false); err != nil {
@@ -442,7 +446,7 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 		return "", nil
 	}
 	if why := m.beginText("reopened"); why != "" && m.beginText("study.md") == "" {
-		return "the approved study is open again: " + why + ". Send the corrected one with propose_study first", nil
+		return "the approved study is open again: " + why + ". Correct only what that changes: propose_study with changes, first", nil
 	}
 	if straight == "" {
 		straight = m.builtOn(body, plan)
@@ -501,7 +505,7 @@ func (m *model) approveBegin(straight bool) tea.Cmd {
 			missing = missing[:at]
 		}
 		m.addBlock("notice", beginParts[card.Kind].title, "Not approved yet; Mr. Code is fixing it: "+missing+".")
-		return m.goOn("The owner tried to approve the " + card.Kind + ", and it was refused: " + err.Error() + " Fix it and send it again with propose_" + card.Kind + ".")
+		return m.goOn("The owner tried to approve the " + card.Kind + ", and it was refused: " + err.Error() + " Correct only that: propose_" + card.Kind + " with changes.")
 	}
 	if card.Kind == "design" {
 		if err := m.holdForDesign(); err != nil {

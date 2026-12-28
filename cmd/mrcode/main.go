@@ -486,6 +486,7 @@ type model struct {
 	agent            *agent.Agent
 	project          *tools.Project
 	reviewTools      *agent.ToolRegistry
+	sentPieces       map[string]sentPiece // the study, design and plan as last sent, under sentMu
 	reviewing        bool
 	stale            bool // only the end of the chat was drawn; the next tick draws it all
 	drawn            drawnChat

@@ -413,9 +413,17 @@ func (m *model) skills(parts []string) (string, error) {
 }
 
 // skillTool lets the model load a skill from the list it was given.
-func (m *model) skillTool() agent.Tool {
+func (m *model) skillTool() agent.Tool { return m.skillsFor(true) }
+
+// skillsFor is the same tool with or without Mr. Code's own guide, which is
+// for whoever talks with the owner.
+func (m *model) skillsFor(guide bool) agent.Tool {
+	page := ""
+	if guide {
+		page = " or a page of your guide"
+	}
 	return agent.ToolFunc{
-		ToolSpec: provider.ToolSpec{Name: "use_skill", Description: "Load a skill by name, and work by it.\n- file: another file in the skill's folder.\n- search: find a skill, tool, server, command or a page of your guide.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}, "file": map[string]any{"type": "string", "description": "Optional: a file in the skill's folder, such as reference.md or scripts/run.py"}, "search": map[string]any{"type": "string", "description": "What the task needs, in English words; the best matches come first"}}}},
+		ToolSpec: provider.ToolSpec{Name: "use_skill", Description: "Load a skill by name, and work by it.\n- file: another file in the skill's folder.\n- search: find a skill, tool, server, command" + page + ".", Parameters: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}, "file": map[string]any{"type": "string", "description": "Optional: a file in the skill's folder, such as reference.md or scripts/run.py"}, "search": map[string]any{"type": "string", "description": "What the task needs, in English words; the best matches come first"}}}},
 		Run: func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
 			var a struct{ Name, File, Search string }
 			if json.Unmarshal(args, &a) != nil || (a.Name == "" && a.Search == "") {
@@ -425,6 +433,9 @@ func (m *model) skillTool() agent.Tool {
 			defer done()
 			if err != nil {
 				return agent.ToolResult{}, err
+			}
+			if !guide && paths[aboutSelf].source == ownSource {
+				delete(paths, aboutSelf)
 			}
 			if a.Name == "" {
 				found := rankThings(m.ownThings(paths), a.Search)
