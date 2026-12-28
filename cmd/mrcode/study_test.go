@@ -209,10 +209,12 @@ func TestATrialRunsInACopy(t *testing.T) {
 	if got, _ = try(map[string]any{"command": "sleep 30", "seconds": 1}); !strings.Contains(got, "stopped after its 1 seconds") {
 		t.Fatal(got)
 	}
-	// A command that names the project's own folder can still reach it; then
-	// it is told, never hidden.
-	if got, _ = try(map[string]any{"command": "echo three > '" + filepath.Join(root, "a.txt") + "'", "seconds": 30}); !strings.Contains(got, "project itself changed meanwhile: a.txt") {
+	// A command that names the project's own folder means the copy.
+	if got, _ = try(map[string]any{"command": "echo three > '" + filepath.Join(root, "a.txt") + "' && cat a.txt", "seconds": 30}); !strings.Contains(got, "three") || strings.Contains(got, "project itself changed") {
 		t.Fatal(got)
+	}
+	if data, _ := os.ReadFile(filepath.Join(root, "a.txt")); string(data) != "one\n" {
+		t.Fatalf("a full path reached the project: %q", data)
 	}
 	allow = false
 	if got, bad = try(map[string]any{"command": "echo no", "seconds": 5}); !bad {

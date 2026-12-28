@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -137,8 +138,45 @@ func (p *Project) TryInCopy(ctx context.Context, dir, command string, network bo
 		ctx = context.WithValue(ctx, networkKey{}, true)
 	}
 	defer p.clearPlace(dir)
-	return p.RunCommand(context.WithValue(context.WithValue(ctx, copyKey{}, dir), trialKey{}, dir), command, limit)
+	return p.RunCommand(context.WithValue(context.WithValue(ctx, copyKey{}, dir), trialKey{}, dir), p.inCopy(command, dir), limit)
 }
+
+// inCopy points a command's full paths into the project at the copy.
+// shortcut: a path the command puts together while it runs is not seen here;
+// the sandbox stops that one, and with none it is only told afterwards.
+func (p *Project) inCopy(command, dir string) string {
+	roots := []string{p.Root, filepath.ToSlash(p.Root)}
+	if short, linked := strings.CutPrefix(p.Root, "/private/"); linked && runtime.GOOS == "darwin" {
+		roots = append(roots, "/"+short) // /tmp and /var are links there
+	}
+	for _, root := range roots {
+		if filepath.Dir(root) == root {
+			continue // a whole disk: every path would match
+		}
+		out, rest := "", command
+		for {
+			at := strings.Index(rest, root)
+			if at < 0 {
+				break
+			}
+			end := at + len(root)
+			if pathGoesOn.MatchString(rest[end:]) || pathBefore.MatchString(out+rest[:at]) {
+				out += rest[:end]
+			} else {
+				out += rest[:at] + dir
+			}
+			rest = rest[end:]
+		}
+		command = out + rest
+	}
+	return command
+}
+
+// Another path that only begins or ends like the project's.
+var (
+	pathGoesOn = regexp.MustCompile(`^[\w.-]`)
+	pathBefore = regexp.MustCompile(`[\w./\\-]$`)
+)
 
 // Received puts only what ships from a copy in a new folder, where the account
 // that made it has no more rights than any other: what others cannot read there

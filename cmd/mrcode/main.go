@@ -1696,7 +1696,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		m.busy = false
 		m.modelRetry = ""
-		m.turnStopped = msg.err != nil || msg.turn.NeedsOwner
+		// A card that waits says so itself: nothing stopped.
+		m.turnStopped = msg.err != nil || msg.turn.NeedsOwner && (m.working || !m.draftWaits())
 		m.reviewing = false
 		if m.initing {
 			m.initing = false

@@ -341,3 +341,22 @@ func TestATrialKeepsTheNetworkShut(t *testing.T) {
 		}
 	}
 }
+
+// A trial's full paths into the project mean the copy; what only looks like
+// the project's path is left alone.
+func TestATrialNamesTheCopy(t *testing.T) {
+	p := &Project{Root: filepath.FromSlash("/work/app")}
+	root := p.Root
+	for command, want := range map[string]string{
+		"cat > " + root + "/a.ts":           "cat > COPY/a.ts",
+		"cd " + root + " && run":            "cd COPY && run",
+		"cp " + root + " " + root:           "cp COPY COPY",
+		"p = Path('" + root + "/a')":        "p = Path('COPY/a')",
+		"ls " + root + "s " + root + "-old": "ls " + root + "s " + root + "-old",
+		"ls /x" + root + "/a":               "ls /x" + root + "/a",
+	} {
+		if got := p.inCopy(command, "COPY"); got != want {
+			t.Errorf("%s\n got %s\nwant %s", command, got, want)
+		}
+	}
+}

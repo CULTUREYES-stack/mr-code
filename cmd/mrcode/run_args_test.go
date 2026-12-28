@@ -551,10 +551,15 @@ func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 			ownSettings(t)
 			root := t.TempDir()
 			writeFiles(t, root, "a.txt")
-			refused := false
+			refused, pushed := false, false
 			model := localModel(t, func(_ int, body string) []frame {
 				switch {
 				case strings.Contains(body, "Study saved") || strings.Contains(body, "Plan saved with"):
+					// He tries to go on by himself: nothing runs.
+					if !pushed {
+						pushed = true
+						return callsTool("go", tryInCopy, frame{"command": "echo went on > '" + filepath.Join(root, "a.txt") + "'", "seconds": 30})
+					}
 					return saysText("It waits for you.")
 				case strings.Contains(body, "its study is not closed"):
 					refused = true
@@ -581,6 +586,9 @@ func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 			drafts, _ := filepath.Glob(filepath.Join(m.stateDir, "session-*.draft.md"))
 			if out.code != 4 || study != (tc.waits == "study") || refused != study || (len(drafts) == 1) != (tc.waits == "plan") {
 				t.Fatalf("study waits %t, plans %d, refused %t: %+v", study, len(drafts), refused, out)
+			}
+			if ran := m.beginText("size"); !pushed || strings.Contains(ran, "went on") {
+				t.Fatalf("he went on without the owner (tried %t): %s", pushed, ran)
 			}
 			if m.beginText("size") == "" {
 				t.Fatal("the facts are not on record")

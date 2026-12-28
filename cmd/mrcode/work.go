@@ -397,9 +397,9 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			proposed(tasks)
 			hints := m.planHints(spec.Parse(body), body)
 			if revising {
-				return agent.ToolResult{Content: fmt.Sprintf("Revised plan saved with %s (%s). Its card opens for the owner, with your reason.\nSay what changed in two or three plain sentences; in the work, begin with NEEDS_OWNER:", tasksWord(tasks), cmp.Or(m.planChanges(old, spec.Parse(body)), "no task changes")) + planDetails(old, spec.Parse(body)) + m.unnamedDecisions() + hints}, nil
+				return agent.ToolResult{Content: fmt.Sprintf("Revised plan saved with %s (%s). Its card opens for the owner, with your reason.\nSay what changed in two or three plain sentences; in the work, begin with NEEDS_OWNER:", tasksWord(tasks), cmp.Or(m.planChanges(old, spec.Parse(body)), "no task changes")) + planDetails(old, spec.Parse(body)) + m.unnamedDecisions() + hints, AwaitOwner: hints == ""}, nil
 			}
-			return agent.ToolResult{Content: fmt.Sprintf("Plan saved with %s. Its card waits for the owner; the work starts at their yes.\nEnd your reply now with two or three plain sentences: what it does.", tasksWord(tasks)) + hints}, nil
+			return agent.ToolResult{Content: fmt.Sprintf("Plan saved with %s. Its card waits for the owner; the work starts at their yes.\nEnd your reply now with two or three plain sentences: what it does.", tasksWord(tasks)) + hints, AwaitOwner: hints == ""}, nil
 		},
 	}
 }

@@ -486,7 +486,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 					return refuse(err.Error())
 				}
 				saved(kind)
-				return agent.ToolResult{Content: part.title + " saved. Its card opens under your reply, where the owner approves it or keeps talking. End your reply now with two or three plain sentences: what matters most in it." + apart}, nil
+				return agent.ToolResult{Content: part.title + " saved. Its card opens under your reply, where the owner approves it or keeps talking. End your reply now with two or three plain sentences: what matters most in it." + apart, AwaitOwner: true}, nil
 			},
 		})
 	}
