@@ -149,10 +149,9 @@ func lockedNote(blueprint string) string {
 
 // beginRule tells the model where the start stands and what comes next.
 func (m *model) beginRule() string {
-	shape := "in this shape:\n" + studyShape
-	if m.beginText("study.before.md") != "" {
-		// One was written here before; the names of its parts are enough.
-		shape = "with its parts: " + strings.Join(beginParts["study"].sections, ", ") + "."
+	shape := "whole, in the shape you get once judge_change and set_project_kind are done."
+	if _, judged := m.judgedChange(); judged && m.projectKind() != "" {
+		shape = "whole, every line of this shape filled:\n" + m.studyShape()
 	}
 	stage := m.beginStage()
 	if stage == "" {
@@ -201,7 +200,7 @@ func (m *model) waitingShape() string {
 	card, waits := m.waitingBegin()
 	switch {
 	case waits && card.Kind == "study":
-		return "\n\nIts shape\n" + studyShape
+		return "\n\nIts shape\n" + m.studyShape()
 	case waits:
 		return "\n\nIts shape\n" + designShape(m.projectKind())
 	case m.beginText(chosenFile) == fixPlanKind:
@@ -254,7 +253,7 @@ func (m *model) choosePlanTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "choose_plan",
-			Description: "After the study: propose which kind of plan this needs. The owner has the last word.\n- full: new or large. Requirements, design, tasks.\n- fix: debugging or a fast fix. Findings, located, tasks that change only those lines.\n- open: no plan. Go on together here, back and forth.",
+			Description: "Once the owner closed the study, and apart from it: propose which kind of plan this needs. The owner has the last word.\n- full: new or large. Requirements, design, tasks.\n- fix: debugging or a fast fix. Findings, located, tasks that change only those lines.\n- open: no plan. Go on together here, back and forth.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["full","fix","open"]},"found":{"type":"string","description":"For the owner: what the study found and what you recommend, one or two plain lines"},"why":{"type":"string","description":"Why this kind, one plain line"},"owner_said":{"type":"string","description":"Only when the owner already chose: their words that say it, exactly as they wrote them"}},"required":["kind","found","why"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
@@ -337,7 +336,7 @@ func (m *model) studyOpen() string {
 	}
 	judged, found := m.judgedChange()
 	if !found {
-		return "nobody has judged this change yet: judge_change first."
+		return "the way here is judge_change, set_project_kind, propose_study, and the owner closes the study. Nobody has judged this change yet."
 	}
 	if allowed, _ := m.checkRule(straightAction, ""); judged.Study && allowed != "allow" {
 		return "this change is " + judged.Size + ", and its study is not closed: propose_study, and the owner closes it. Only the owner skips it, with /plan skip."
@@ -524,7 +523,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 			if err := m.setProjectKind(strings.TrimSpace(args.Kind), by, args.Why); err != nil {
 				return agent.ToolResult{Content: "The kind was not saved: " + err.Error(), IsError: true}, nil
 			}
-			return agent.ToolResult{Content: "Project kind recorded as " + m.projectKind() + ". " + m.needsNow() + m.observedShape()}, nil
+			return agent.ToolResult{Content: "Project kind recorded as " + m.projectKind() + ". " + m.needsNow()}, nil
 		},
 	})
 	return out
@@ -550,17 +549,17 @@ func (m *model) beginFault(part beginPart, text string) error {
 		return part.complete(text, m.projectKind())
 	}
 	judged, _ := m.judgedChange()
-	if err := studyFault(text, studyNeeds(judged, m.projectKind()), m.ran()); err != nil {
-		return fmt.Errorf("%w. The whole shape:\n%s", err, studyShape)
-	}
-	return nil
+	return studyFault(text, studyNeeds(judged, m.projectKind()), m.ran())
 }
 
 // needsNow lists what the study of the judged change must find out.
 func (m *model) needsNow() string {
 	judged, found := m.judgedChange()
-	if !found {
+	switch {
+	case !found || judged.Study && m.projectKind() == "":
 		return ""
+	case judged.Study:
+		return "\nLook first at what you have for it: use_skill with search. Then its study, sent whole, every line of this shape filled:\n" + m.studyShape()
 	}
 	return needsText(studyNeeds(judged, m.projectKind()))
 }

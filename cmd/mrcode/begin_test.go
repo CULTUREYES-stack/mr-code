@@ -26,6 +26,7 @@ That she can hear it: a silent page is no use to her.
 ## How it was looked into
 - Opened https://example.com/clock.
 ## What was found
+- **What was discussed:** the slow voice was settled, a second page dropped.
 - **The people and their pains:** she is alone at home and mixes up the days.
 - **Similar products:** a day clock, https://example.com/clock: silent.
 - **What already exists:** the browser speaks text, https://example.com/speech.

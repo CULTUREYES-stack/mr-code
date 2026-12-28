@@ -13,7 +13,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - `/work` with a message gives the work your instructions, also before it starts.
 - You see the model think, open and live, on the terminal and the phone. Click it to read all of it, or fold it with `/settings thinking_lines 0`.
 - He works inside code editors that support the Agent Client Protocol, such as Zed and the JetBrains editors: `mrcode acp`.
-- The study stands apart from the plan. It ends with what he recommends; then he proposes which plan it needs and you choose: a full plan, a fix (what was found, where it is, only those lines), or open, going on together with no plan.
+- The study stands apart from the plan. It holds what you discussed, what was found and what the advisors said, and he gets its whole shape before he writes it. It ends with what he recommends; then he proposes which plan it needs and you choose: a full plan, a fix (what was found, where it is, only those lines), or open, going on together with no plan.
 
 **Better**
 - Cleaner screens, on the terminal and the phone: the plan, what changed, what you decide and real warnings. His own notes stay with him.

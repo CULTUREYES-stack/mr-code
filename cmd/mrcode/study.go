@@ -31,18 +31,39 @@ func saysNone(body string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimLeft(body, "-*_ \n")), "none")
 }
 
-// studyShape is the seven steps, in the words the owner reads.
-const studyShape = "# Short name\n" +
-	"## What you want\nIn the owner's terms: what must be true when it is done, and what must not change.\n" +
-	"## What it is made of\nIts parts, and who or what meets each.\n" +
-	"## What matters most\nThe wrong assumption that would cost most, first.\n" +
-	"## " + lookedInto + "\n- What you ran, opened or read for it: the `command`, `file` or address.\n" +
-	"## What was found\n- **Name:** a line for each thing judge_change says it must find out, with its source, or None and why.\n" +
-	"## What follows\nWhat you recommend, and what would change it. Recommendations only, not a plan.\n" +
-	"## " + stillOpen + "\nNone, or what they left for later."
+// studyShape is the seven steps, in the words the owner reads, with a line for
+// each thing the study of this change must find out.
+func (m *model) studyShape() string {
+	judged, _ := m.judgedChange()
+	found := ""
+	for _, need := range studyNeeds(judged, m.projectKind()) {
+		found += "- **" + need.name + ":** " + need.ask
+		if need.sourced && !need.seen {
+			found += "; the `command`, `file` or address it came from, or None and why"
+		}
+		found += "\n"
+	}
+	if found == "" {
+		found = "- **Name:** a line for each thing judge_change says it must find out, with its source, or None and why.\n"
+	}
+	if len(m.judgeModels) > 0 {
+		found += "- **" + advisorsSaid + ":** once they read it, each point: taken, checked, or left and why\n"
+	}
+	return "# Short name\n" +
+		"## What you want\nIn the owner's terms: what must be true when it is done, and what must not change.\n" +
+		"## What it is made of\nIts parts, and who or what meets each.\n" +
+		"## What matters most\nThe wrong assumption that would cost most, first.\n" +
+		"## " + lookedInto + "\n- What you ran, opened or read for it: the `command`, `file` or address.\n" +
+		"## What was found\n" + found +
+		"## What follows\nWhat was found, in short. What you recommend and why; what the advisors recommend, where it differs; what would change it. Recommendations only, not a plan.\n" +
+		"## " + stillOpen + "\nNone, or what they left for later."
+}
 
 // advisorsSaid names where the study holds the advisors' words.
 const advisorsSaid = "What the advisors said"
+
+// discussed names where it holds what the talk with the owner came to.
+const discussed = "What was discussed"
 
 // studyNeed is one thing a study must find out. A sourced one names the
 // command, file or address it came from.
@@ -113,6 +134,7 @@ func studyNeeds(judged changeSize, kind string) []studyNeed {
 			studyNeed{"Versions today", "of what it stands on, looked up now", true, false})
 	}
 	if judged.Study {
+		needs = append(needs, studyNeed{discussed, "with the owner: what they said, what was settled, what was dropped; or None and why", false, false})
 		for _, need := range kindNeeds[kind] {
 			// A change to what is there is not compared with other products.
 			if need.name != "Similar products" || judged.Makes {

@@ -708,7 +708,7 @@ func run(args []string) error {
 		}
 		if drafting {
 			work.Here += "\n- No approved plan has open work. Files change only in work on one." +
-				"\n- A question: read and answer. A change: study it, then choose_plan." + m.lastWorkWords() + m.beginRule()
+				"\n- A question: read and answer. A change: study it; the owner closes the study; then choose_plan." + m.lastWorkWords() + m.beginRule()
 		} else {
 			work.Here += "\n\nThe open plan: " + board.Count() + ". " + m.progressWords(j.Spec, board, false) + "\n" + board.Review +
 				"\n- Files change only in its work. A question: read and answer." + m.openPlanWay()

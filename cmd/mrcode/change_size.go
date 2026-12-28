@@ -362,7 +362,7 @@ func kindFirst(kind string) string {
 	if kind != "" {
 		return ""
 	}
-	return "\nRecord the project kind with set_project_kind: it decides part of what the study must find out."
+	return "\nRecord the project kind with set_project_kind: it gives you the shape of the study."
 }
 
 // judgeChangeTool gives the model the facts on what it is about to change,

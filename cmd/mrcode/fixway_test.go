@@ -58,7 +58,7 @@ func TestAWaitingCardIsTheOnlyNextStep(t *testing.T) {
 	if err := writeState(m.beginPath("study.draft.md"), []byte("## Study\nA waiting one."), false); err != nil {
 		t.Fatal(err)
 	}
-	if got := here(); !strings.Contains(got, "waits for the owner's yes") || !strings.Contains(got, studyShape) || strings.Contains(got, ": propose_study") {
+	if got := here(); !strings.Contains(got, "waits for the owner's yes") || !strings.Contains(got, m.studyShape()) || strings.Contains(got, ": propose_study") {
 		t.Fatalf("another step beside the waiting card:\n%s", got)
 	}
 }

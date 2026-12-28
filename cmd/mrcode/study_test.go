@@ -444,3 +444,46 @@ func TestThePlanStandsOnMeaningAndFindings(t *testing.T) {
 		t.Fatal(asked)
 	}
 }
+
+// The study's shape comes whole and once, before it is written: whichever of
+// the two facts is recorded last gives it, and it asks for all that is checked.
+func TestTheStudysShapeComesBeforeIt(t *testing.T) {
+	for _, kindLast := range []bool{true, false} {
+		m, root := workerModel(t, "")
+		writeTree(t, root, map[string]string{"a.txt": "one\n"})
+		if err := m.saveSession(nil); err != nil {
+			t.Fatal(err)
+		}
+		if before := m.beginRule(); strings.Contains(before, "## What follows") {
+			t.Fatalf("a shape goes out before anyone knows what it must hold: %s", before)
+		}
+		kind := func() string {
+			got, _ := beginTool(t, m, "set_project_kind")(map[string]any{"kind": "mixed", "why": "two parts"})
+			return got
+		}
+		judge := func() string {
+			got, _ := beginTool(t, m, "judge_change")(map[string]any{"files": []string{"new.txt"}, "unknown": []string{"who reads it"}, "can_undo": true, "undo": "delete it"})
+			return got
+		}
+		first, last := kind, judge
+		if kindLast {
+			first, last = judge, kind
+		}
+		if early := first(); strings.Contains(early, "## What follows") || strings.Contains(early, "must find out:") {
+			t.Fatalf("half a shape: %s", early)
+		}
+		shape := last()
+		judged, _ := m.judgedChange()
+		for _, need := range studyNeeds(judged, "mixed") {
+			if !strings.Contains(shape, "- **"+need.name+":** ") {
+				t.Errorf("kind last %t: the shape leaves out %q", kindLast, need.name)
+			}
+		}
+		if strings.Count(shape, "## What follows") != 1 || strings.Contains(shape, "Approved data") || !strings.Contains(m.beginRule(), m.studyShape()) {
+			t.Errorf("kind last %t: not one clean shape: %s", kindLast, shape)
+		}
+		if got, bad := beginTool(t, m, "propose_study")(map[string]string{"text": "# X\n## What you want\nIt."}); !bad || strings.Contains(got, "## What follows") {
+			t.Errorf("the refusal says more than what is missing: %s", got)
+		}
+	}
+}
