@@ -544,6 +544,16 @@ func TestAFixIsFoundLocatedAndOnlyThatChanged(t *testing.T) {
 	if _, plan, _, open := m.openPlan(); !open || len(plan.Tasks) != 1 {
 		t.Fatal("the fix is not locked")
 	}
+	// Built, proved and closed the way every plan is.
+	m.project.ApproveCommand = approveAll
+	writeTree(t, root, map[string]string{"days.go": "package main\n\n// Tuesday\n"})
+	if passed, out, err := m.checkTask(context.Background(), m.readSpec(), m.readSpec().Tasks[0], "mrcode"); err != nil || !passed {
+		t.Fatalf("%s %v", out, err)
+	}
+	closed, why, _ := workToTheEnd(t, m, tryCall("It is there twice.", "test $(grep -c Tuesday days.go) -eq 1"), says("It is finished."), says("It is finished."))
+	if !closed || m.beginText(chosenFile) != "" || m.beginStage() != "study" {
+		t.Fatalf("the fix did not close, or the next work begins on its choice: closed %t, %q, stage %q", closed, why, m.beginStage())
+	}
 }
 
 // With nobody there, new work is never chosen past its study.
