@@ -338,9 +338,8 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				// The study comes first: the plan's own words wait for it.
 				return unsaved(way + ".")
 			}
-			if before, found := m.judgedChange(); found {
-				judged.Tried, judged.Faster = before.Tried, judged.Faster || before.Faster
-			}
+			before, _ := m.judgedChange()
+			judged.Tried, judged.Faster = before.Tried, judged.Faster || before.Faster
 			data, dataWhy, err := m.dataFault(ctx, body, plan, judged)
 			if err != nil {
 				return unsaved("its approved data could not be read: " + err.Error())

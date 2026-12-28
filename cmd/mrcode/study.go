@@ -227,10 +227,37 @@ func studyFault(text string, needs []studyNeed) error {
 
 func (m *model) judgedPath() string { return m.beginPath("judged.json") }
 
-// judgedChange is the last judgement the study rests on.
+// judgedChange is the last judgement the study rests on. Before there is one,
+// it still holds what was tried in this chat.
 func (m *model) judgedChange() (judged changeSize, found bool) {
-	err := json.Unmarshal([]byte(m.beginText("judged.json")), &judged)
-	return judged, err == nil
+	if json.Unmarshal([]byte(m.beginText("judged.json")), &judged) == nil {
+		return judged, true
+	}
+	var early triedEarly
+	if json.Unmarshal([]byte(m.beginText("tried.json")), &early) == nil && early.Chat == m.sessionPath {
+		return changeSize{Tried: early.Tried}, false
+	}
+	return changeSize{}, false
+}
+
+// triedEarly is what was tried before the change was judged, and in which chat.
+type triedEarly struct {
+	Chat  string
+	Tried []string
+}
+
+// keepTried notes a try in a copy, whether the change is judged yet or not.
+func (m *model) keepTried(line string) error {
+	judged, found := m.judgedChange()
+	judged.Tried = append(judged.Tried, line)
+	if found {
+		return m.keepJudged(judged)
+	}
+	data, err := json.Marshal(triedEarly{m.sessionPath, judged.Tried})
+	if err != nil {
+		return err
+	}
+	return writeState(m.beginPath("tried.json"), data, false)
 }
 
 // keepJudged saves it for the study and its card.
@@ -379,11 +406,8 @@ func (m *model) tryInCopyTool() agent.Tool {
 				ended += "; files of the project itself changed meanwhile: " + someOf(changed)
 				result.Content += "\nFiles of the project itself changed meanwhile: " + strings.Join(changed, ", ") + ". If the command did it, tell the owner and put them back; /undo can."
 			}
-			if judged, found := m.judgedChange(); found {
-				judged.Tried = append(judged.Tried, "Tried in a copy: `"+strings.Join(strings.Fields(m.project.Hide(command)), " ")+"`, "+ended+".")
-				if err := m.keepJudged(judged); err != nil {
-					return agent.ToolResult{}, err
-				}
+			if err := m.keepTried("Tried in a copy: `" + strings.Join(strings.Fields(m.project.Hide(command)), " ") + "`, " + ended + "."); err != nil {
+				return agent.ToolResult{}, err
 			}
 			// A failure is a finding here: the command did what it was asked.
 			result.IsError, result.Execution = false, nil

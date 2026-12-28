@@ -355,3 +355,46 @@ func TestAModelWithNoLimitKeepsTheRoomItShowed(t *testing.T) {
 		t.Fatalf("the room it showed is forgotten: %d", room)
 	}
 }
+
+// He looks first and says how big the change is after: what he tried counts
+// either way, in this chat, until the work is closed or cancelled.
+func TestATryBeforeTheJudgementCounts(t *testing.T) {
+	facts := map[string]any{"files": []string{"a.txt"}, "unknown": []string{"how it is read"}, "can_undo": true, "undo": "edit it back"}
+	for name, c := range map[string]struct {
+		between func(m *model)
+		counts  bool
+	}{
+		"judged after":  {func(*model) {}, true},
+		"another chat":  {func(m *model) { m.sessionPath = "another" }, false},
+		"closed before": {func(m *model) { m.clearBegin() }, false},
+	} {
+		m, root := workerModel(t, "")
+		m.setProjectKind("data", "owner", "")
+		if err := m.saveSession(nil); err != nil {
+			t.Fatal(err)
+		}
+		writeTree(t, root, map[string]string{"a.txt": "one\n"})
+		m.project.ApproveCommand = approveAll
+		for _, command := range []string{"git hash-object a.txt", "git grep --no-index -n one a.txt"} {
+			if got, bad := beginTool(t, m, tryInCopy)(map[string]any{"command": command, "seconds": 30}); bad {
+				t.Fatal(got)
+			}
+		}
+		if _, judged := m.judgedChange(); judged {
+			t.Fatalf("%s: a try was taken for a judgement", name)
+		}
+		c.between(m)
+		if got, bad := beginTool(t, m, "judge_change")(facts); bad {
+			t.Fatal(got)
+		}
+		judged, _ := m.judgedChange()
+		if tried := len(judged.Tried) == 2; tried != c.counts || !judged.Consequential() {
+			t.Fatalf("%s: %+v", name, judged)
+		}
+		for _, need := range studyNeeds(judged, "data") {
+			if need.name == "How it is today" && need.untried == c.counts {
+				t.Errorf("%s: said untried %t", name, need.untried)
+			}
+		}
+	}
+}

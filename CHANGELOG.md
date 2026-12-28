@@ -58,6 +58,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - After a repair, the advisors read only what it changed. Their earlier tests run again as they are.
 - An advisor's answer that cannot be read is asked for again. It no longer keeps a wrong test standing.
 - A correction sent twice is made once.
+- What was tried before the change was judged counts for its study.
 
 ## 1.6.0
 
