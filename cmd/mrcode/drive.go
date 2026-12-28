@@ -1320,13 +1320,20 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		}
 		what, body := finishedWork, "The approved plan is in your instructions."
 		earlier, changed := m.readBefore(plan.ID, files)
-		if earlier != "" {
+		closed := earlier != "" && m.readings(plan.ID) >= roundsMost
+		switch {
+		case closed:
+			m.say(fmt.Sprintf("The advisors read the finished work %d times. The last repair goes without another reading; their tests run on it again.", roundsMost))
+		case earlier != "":
 			what, body = repairedWork, changed
 			m.step("Every check passed. The advisors now read what the repair changed.")
-		} else {
+		default:
 			m.step("Every check passed. The advisors now read the finished work as a whole.")
 		}
-		reading := ask(ctx, what, body+m.ownerDecided(plan.ID)+m.unknownThen(plan.ID))
+		reading := agent.Reading{Read: 1, Said: "Their talk is closed. They did not read the last repair: say so in the report."}
+		if !closed {
+			reading = ask(ctx, what, body+m.ownerDecided(plan.ID)+m.unknownThen(plan.ID))
+		}
 		if ctx.Err() != nil {
 			return ""
 		}

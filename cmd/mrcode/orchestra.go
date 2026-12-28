@@ -153,12 +153,24 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	var fatal error
 	handoffs := 0
 	var consultations atomic.Int64
-	// What the owner said last, also read by advisors at work beside this turn.
+	// What the owner said in this turn, also read by advisors at work beside it.
 	var said atomic.Value
 	said.Store(text)
+	steered := work.OnSteer
+	work.OnSteer = func(words string) {
+		if before := said.Load().(string); strings.HasPrefix(before, agent.NotePrefix) {
+			said.Store(words)
+		} else if !strings.HasPrefix(words, agent.NotePrefix) {
+			said.Store(before + "\n\n" + words)
+		}
+		if steered != nil {
+			steered(words)
+		}
+	}
 	// The questions the advisors have, so none is read twice on the same files.
 	var askedMu sync.Mutex
 	asked := map[string]*bgLane{}
+	talks := map[string]int{} // rounds asked about one task since the owner spoke
 	delegating := false
 	work.Instructions += "\n\nThe team\n- You are Main. You lead, you see the whole, and you decide."
 	switch {
@@ -292,7 +304,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				ids = []string{id}
 			}
-			question := "What the owner said:\n" + ownerWords(history, text)
+			question := "What the owner said:\n" + ownerWords(history, said.Load().(string))
 			if work.Drive {
 				// Reading the board only: asking a specialist never runs checks.
 				board, err := m.evaluateSpec(ctx, m.readSpec())
@@ -312,6 +324,15 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				askedMu.Unlock()
 				return m.readingOf(ctx, l, role.Steer, "The "+label+" is still reading it."), nil
 			}
+			about := label + "\x00" + said.Load().(string)
+			if work.Drive && work.Part != nil {
+				about += "\x00" + work.Part()
+			}
+			if talks[about] >= roundsMost {
+				askedMu.Unlock()
+				return agent.ToolResult{Content: fmt.Sprintf("Not asked: this talk had its %d rounds. You have their answers: decide, and go on. What only the owner can settle goes to them.", roundsMost), IsError: true}, nil
+			}
+			talks[about]++
 			l = m.openLane(context.WithoutCancel(ctx), label, "", false, func(ctx context.Context) (agent.ToolResult, error) {
 				reading := m.consult(ctx, &role, label, ids, question, prefix, false, nil, emitRole)
 				return agent.ToolResult{Content: reading.Said}, nil
@@ -546,7 +567,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				Spill: role.Spill,
 				Instructions: m.asRole(role.Instructions, "- You are Mr. Code's Coder. Main leads and talks with the owner. You build one task."+screens, coderRegistry, servers...) + "\n\nYour work" +
 					"\n- Do what Main asks, in the files your task lists, also in a note while you work." + repairWay +
-					"\n- End with READY: and what you changed, or NEEDS_MAIN: and what stops you, a file you need or a question." +
+					"\n- End with READY: and what you changed, with anything you saw that breaks the plan or the owner's words, or NEEDS_MAIN: and what stops you, a file you need or a question." +
 					"\n- The check runs after READY." + m.coderServers() + m.coderMethod(coderID)}
 			besideOthers(&coder, gate, &task)
 			reminded := false
@@ -1205,11 +1226,14 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	work.Closed = m.closedTools(work)
 	if len(m.judgeModels) > 0 && m.reviewTools != nil {
 		ctx = context.WithValue(ctx, wholeReviewKey{}, func(ctx context.Context, what, body string) agent.Reading {
-			question := wholeReview(what, body, ownerWords(history, said.Load().(string)))
+			talk := m.roundsText(what)
+			question := wholeReview(what, body+talk, ownerWords(history, said.Load().(string)))
+			if talk != "" {
+				question = question[:strings.LastIndex(question, askedLine)+len(askedLine)] + stillUnsettled
+			}
 			if before := m.approvedBefore(what); before != "" {
 				question += onlyChanged(what, before, body)
 			}
-			question += m.roundsText(what)
 			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), question, fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork || what == repairedWork, m.lacksOnFinished(what), emitRole)
 		})
 		ctx = context.WithValue(ctx, authorKey{}, func(ctx context.Context, author, question string) agent.Reading {
@@ -1236,10 +1260,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	for err == nil && turn.AssistantText != "" && m.nextNews(ctx, work.Steer) {
 		select {
 		case text = <-work.Steer:
-			said.Store(text)
-			if work.OnSteer != nil {
-				work.OnSteer(text)
-			}
+			work.OnSteer(text)
 		default:
 			continue // the owner took it back
 		}
@@ -1280,7 +1301,7 @@ const coderBusy = "A Coder is already working in this project. Wait for its repo
 // advisorsRule is when the owner's advisors are asked: about the whole, at the
 // start and at the end, and in between only when the work needs them.
 const advisorsRule = "\n- Advisors read the study, the design, the plan and the finished work by themselves." +
-	"\n- You lead that talk: answer what they ask, from the code, the plan and the owner's words. One round, three at most; then you close it and decide. Closed stays closed, unless a new fact comes." +
+	"\n- You lead that talk: answer what they ask. One round, three at most; then you close it and decide. Closed stays closed, unless a new fact comes." +
 	"\n- Stuck, or a hard task ahead: consult_specialist, role=advisors. Not to check again what passed."
 
 // conductsCoder is Main's part while the Coder builds: whoever writes sees
@@ -1361,6 +1382,10 @@ func (m *model) adviseOnce(ctx context.Context, what, body string) string {
 	return reading.Said
 }
 
+// weighAdvice is what Main does with what the advisors say.
+const weighAdvice = "- What they say is advice: check it, and you decide." +
+	"\n- What they ask, you answer, from the files, the chat and the owner's words."
+
 // roundsMost is how often the advisors speak about one piece before Main
 // closes the talk.
 const roundsMost = 3
@@ -1396,6 +1421,11 @@ func (m *model) answered(what, answer string) error {
 	return nil
 }
 
+// stillUnsettled is what every round after the first asks.
+const stillUnsettled = "What is still not settled?" +
+	"\n- Main's answer and what Main changed: do they hold?" +
+	"\n- What is settled stays settled, unless you have a new fact. Nothing left: say so in one line."
+
 // roundsText is the talk so far, for the advisors' next round.
 func (m *model) roundsText(what string) string {
 	all := m.rounds(what)
@@ -1403,20 +1433,20 @@ func (m *model) roundsText(what string) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("\n\nThe talk so far\n- Answer Main's last words. What is settled stays settled, unless you have a new fact.")
+	b.WriteString("\n\nThe talk so far")
 	for i, round := range all {
 		fmt.Fprintf(&b, "\n\nRound %d, the advisors:\n%s\n\nMain:\n%s", i+1, round.Said, orNone(round.Answer))
 	}
 	return b.String()
 }
 
-// roundsLeft tells Main how the talk goes on, or that it ends here.
+// roundsLeft tells Main whether the talk can go on.
 func (m *model) roundsLeft(what string) string {
 	left := roundsMost - len(m.rounds(what))
 	if left <= 0 {
-		return "\n- That was the last round. You decide, and send it."
+		return "\n- That was the last round."
 	}
-	return fmt.Sprintf("\n- They asked something, or it is not clear yet: send it with \"answer\", and they read once more (%d left).\n- Clear: send it without. That closes the talk.", left)
+	return fmt.Sprintf("\n- Not settled: one more round (%d left). Send it as_read or with changes, and your word to them in \"answer\".", left)
 }
 
 // readingOf is what a reading already asked for says: asked again before it
@@ -1442,7 +1472,7 @@ func (m *model) readingOf(ctx context.Context, l *bgLane, steer <-chan string, s
 // advisorsFirst has the advisors read a whole piece once before the owner sees
 // it, in the background: Main stays free for the owner meanwhile. It reports
 // whether the piece still waits for them. answer is Main's word to what they
-// said before; then is what Main does with it.
+// said before; then is how Main closes it.
 func (m *model) advisorsFirst(ctx context.Context, what, body, answer, then string) (agent.ToolResult, bool) {
 	const notYet = "Not shown to the owner yet"
 	label := "Advisors on the " + what
@@ -1481,7 +1511,7 @@ func (m *model) advisorsFirst(ctx context.Context, what, body, answer, then stri
 			m.markAdvised(what + "-unread")
 			return agent.ToolResult{Content: notYet + ": no advisor could read the " + what + ". Sent again, its card opens and says so."}, nil
 		}
-		return agent.ToolResult{Content: notYet + ". Their advisors read it first:\n" + read + "\n\n" + then + m.roundsLeft(what), NotRun: true}, nil
+		return agent.ToolResult{Content: notYet + ". Their advisors read it first:\n" + read + "\n\n" + weighAdvice + m.roundsLeft(what) + "\n" + then, NotRun: true}, nil
 	})
 	return agent.ToolResult{Content: notYet + ": their advisors are reading it. What they say comes to you.", NotRun: true}, true
 }

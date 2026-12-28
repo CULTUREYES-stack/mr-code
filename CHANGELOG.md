@@ -34,11 +34,12 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - When only the release was wrong, only the release is looked at again; every check runs once more at the end.
 - A large project is read ahead as soon as he starts, and a file he knows is not opened again until it changes. The first reading is about twice as fast. What had no time is read on in the background, and he says what is missing.
 - Steps that change nothing are noticed in a study too, not only in the building.
-- Main leads the team: he answers the advisors, closes the talk after three rounds at most, and decides. While the Coder builds, he holds the whole and tells it what is wrong, where, and the way.
+- Main leads the team: he answers the advisors, closes the talk after three rounds at most, and decides. This holds for the study, the design, the plan, the work and its last reading. While the Coder builds, he holds the whole and tells it what is wrong, where, and the way.
 - When several helpers work at once near your spending limit, they take turns, so it is passed by one call at most.
 - An undo can take back one file of a step.
 
 **Fixed**
+- The advisors always have what you wrote, also what you write while the work runs. After a background result they could be told there was nothing.
 - He no longer stops with "session is being saved in another terminal" when no other terminal is open.
 - Two windows on one project keep both changes to the saved lists.
 - A provider's error is shown in its own words, and a stopped reply is counted in the cost.

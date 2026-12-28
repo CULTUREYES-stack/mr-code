@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -401,5 +402,53 @@ func TestACorrectedPieceIsReadForWhatChanged(t *testing.T) {
 	}
 	if got := onlyChanged("study", "a\nb", "a\nc"); !strings.Contains(got, "approved this study before") || !strings.Contains(got, "Taken out:\nb\nPut in:\nc") {
 		t.Error(got)
+	}
+}
+
+// The finished work is read three times at most; what a later repair changed
+// is said to be unread, and what they said before stays.
+func TestTheReadingOfTheFinishedWorkEnds(t *testing.T) {
+	m, root := workerModel(t, workerBlueprint)
+	plan := m.readSpec()
+	asked := 0
+	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(context.Context, string, string) agent.Reading {
+		asked++
+		return agent.Reading{Said: fmt.Sprintf("one: reading %d", asked), Read: 1}
+	})
+	note := ""
+	for i := range 4 {
+		writeTree(t, root, map[string]string{"a.txt": fmt.Sprintf("repair %d\n", i)})
+		note = m.closing(ctx, plan)
+		if unread := strings.Contains(note, "did not read the last repair"); unread != (i == 3) {
+			t.Fatalf("round %d says unread: %t\n%s", i+1, unread, note)
+		}
+	}
+	if asked != 3 || !strings.Contains(note, "reading 1") || !strings.Contains(note, "reading 3") {
+		t.Fatalf("asked %d\n%s", asked, note)
+	}
+}
+
+// Main argues with an advisor's test three times at most: then it stands.
+func TestAnObjectionEnds(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	plan := m.readSpec()
+	now := m.project.Workspace(context.Background())
+	point := advisorPoint{ID: "A1", Text: "It is signed.", Test: "false", Author: "one"}
+	if err := m.keepAnswer(plan.ID, now, "A1", pointAnswer{Test: "false", Rounds: roundsMost}); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	ctx := context.WithValue(context.Background(), authorKey{}, func(context.Context, string, string) agent.Reading {
+		asked++
+		return agent.Reading{Said: "KEEP: it is right.", Read: 1}
+	})
+	if got, _, err := m.objectTo(ctx, plan, point, "No.", nil); err != nil || !got.IsError || asked != 0 || !strings.Contains(got.Content, "it stands") {
+		t.Fatalf("%+v %v, asked %d", got, err, asked)
+	}
+	if err := m.keepAnswer(plan.ID, now, "A1", pointAnswer{Test: "false"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.objectTo(ctx, plan, point, "No.", nil); err != nil || asked != 1 || readAnswers(m.reviewPath(plan.ID, now) + ".answers")["A1"].Rounds != 1 {
+		t.Fatalf("%v, asked %d", err, asked)
 	}
 }

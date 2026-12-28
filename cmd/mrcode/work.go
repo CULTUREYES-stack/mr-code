@@ -372,7 +372,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				m.forgetAdvised("plan")
 				m.markAdvised("plan-changed")
 			}
-			if result, waits := m.advisorsFirst(ctx, "plan", body, args.Answer, "- What they say is advice: check it, and you decide.\n- propose_plan sends it again: as_read, or only what differs, as changes.\n- Advice you leave out goes under \"Not in this plan\", with why."); waits {
+			if result, waits := m.advisorsFirst(ctx, "plan", body, args.Answer, "- Clear: you close it. propose_plan without \"answer\", as_read or with changes. Advice you leave out goes under \"Not in this plan\", with why."); waits {
 				return result, nil
 			}
 			// The card says it when nobody studied this; an owner who already

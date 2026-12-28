@@ -468,15 +468,20 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 				if heard != nil {
 					ask = "\n- What only the owner can settle, ask in the chat and end your reply there; send it after they answer."
 				}
-				again := "as_read, or only what differs, as changes."
+				again := "as_read or with changes."
 				if kind == "study" {
-					again = "with changes. Under What was found, **" + advisorsSaid + ":** each point: taken, checked, or left and why. What they ask, find out yourself."
+					again = "with changes. Under What was found, **" + advisorsSaid + ":** each point: taken, checked, or left and why."
 				}
-				if result, waits := m.advisorsFirst(ctx, kind, text, args.Answer, "- What they say is advice: check it, and you decide.\n- propose_"+kind+" sends it again: "+again+ask+apart); waits {
+				// Changed on the owner's word, it is a new one for the advisors too.
+				if card, waits := m.waitingBegin(); waits && card.Kind == kind && strings.TrimSpace(string(card.blueprint)) != text && !m.advised(kind+"-changed") {
+					m.forgetAdvised(kind)
+					m.markAdvised(kind + "-changed")
+				}
+				if result, waits := m.advisorsFirst(ctx, kind, text, args.Answer, "- Clear: you close it. propose_"+kind+" without \"answer\", "+again+ask+apart); waits {
 					return result, nil
 				}
 				if kind == "study" && m.advised(kind) && strings.TrimSpace(studyParts(text, append([]string{advisorsSaid}, part.sections...))[advisorsSaid]) == "" {
-					return refuse("what the advisors said is not in it. Under What was found, **" + advisorsSaid + ":** each point: taken, checked, or left and why. What they ask, find out yourself.\nCorrect only that: propose_study with changes.")
+					return refuse("what the advisors said is not in it. Under What was found, **" + advisorsSaid + ":** each point: taken, checked, or left and why.\nCorrect only that: propose_study with changes.")
 				}
 				if err := writeState(m.beginPath(kind+".draft.md"), []byte(text), false); err != nil {
 					return refuse(err.Error())
@@ -484,6 +489,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 				if err := writeState(m.beginPath(kind+".why"), []byte(strings.TrimSpace(m.project.Hide(args.Why))), false); err != nil {
 					return refuse(err.Error())
 				}
+				m.forgetAdvised(kind + "-changed")
 				saved(kind)
 				return agent.ToolResult{Content: part.title + " saved. Its card opens under your reply, where the owner approves it or keeps talking. End your reply now with two or three plain sentences: what matters most in it." + apart, AwaitOwner: true}, nil
 			},
@@ -754,7 +760,7 @@ func (m *model) setAside() error {
 		}
 	}
 	// What comes next is new to the advisors.
-	for _, what := range []string{"study", "design", "plan", "plan-changed"} {
+	for _, what := range []string{"study", "study-changed", "design", "design-changed", "plan", "plan-changed"} {
 		m.forgetAdvised(what)
 	}
 	m.dropDataCopies()

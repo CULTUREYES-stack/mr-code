@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -544,5 +546,115 @@ func TestMainCannotReplaceTheOwnersCoderOrAdvisors(t *testing.T) {
 	data, _ := os.ReadFile(filepath.Join(root, "a.txt"))
 	if len(refusals) != 3 || string(data) != "corrected\n" {
 		t.Fatalf("refusals=%d %q, file=%q", len(refusals), refusals, data)
+	}
+}
+
+// The study's talk runs both ways: the advisors get Main's answer and are
+// asked only what is left, Main closes it, and the owner's change is read too.
+func TestTheStudysTalkGoesBothWays(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
+	judged(t, m)
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	m.project.ApproveCommand = approveAll
+	saved := 0
+	reg, err := agent.NewToolRegistry(append(m.project.Tools(), m.proposeBeginTools(func() bool { return true }, func(string) { saved++ })...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reviewTools, _ = agent.NewToolRegistry(reg.Lookup("read_file"))
+	m.judgeModels, m.modelCatalog = []string{"one", "two"}, []openai.Model{{ID: "one"}, {ID: "two"}}
+	var mu sync.Mutex
+	var asked []string
+	run := func(steps ...any) (heard string) {
+		steer := make(chan string, 16)
+		m.steer = steer
+		work := agent.Agent{Model: "main", Tools: reg, Steer: steer, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if r.Model != "main" {
+				asked = append(asked, r.Messages[len(r.Messages)-1].Content)
+				return &scriptStream{events: []provider.Event{{TextDelta: "ASKED: where is the voice?"}}}, nil
+			}
+			heard = requestText(r)
+			if len(steps) == 0 { // its closing words, under the card
+				return &scriptStream{events: []provider.Event{{TextDelta: "It is a page."}}}, nil
+			}
+			step := steps[0]
+			steps = steps[1:]
+			if words, ok := step.(string); ok {
+				return &scriptStream{events: []provider.Event{{TextDelta: words}}}, nil
+			}
+			raw, _ := json.Marshal(step)
+			return toolStep("propose_study", string(raw))
+		})}
+		if _, err := m.runOrchestra(context.Background(), &work, nil, "A page that says the day.", nil); err != nil {
+			t.Fatal(err)
+		}
+		return heard
+	}
+	change := func(old, new string) map[string]any {
+		return map[string]any{"changes": []map[string]string{{"old": old, "new": new}}}
+	}
+	heard := run(map[string]any{"text": sampleStudy}, "They read.",
+		map[string]any{"as_read": true, "answer": "The browser speaks."}, "They read.",
+		change("## What follows", "- **"+advisorsSaid+":** the voice: checked.\n## What follows"))
+	if saved != 1 || len(asked) != 4 || !strings.Contains(heard, "ASKED: where is the voice?") {
+		t.Fatalf("saved %d, asked %d\n%s", saved, len(asked), heard)
+	}
+	for i, q := range asked {
+		if !strings.Contains(q, "- A page that says the day.") {
+			t.Errorf("question %d lost the owner's words:\n%s", i+1, clipRunes(q, 300))
+		}
+		if second := i > 1; strings.Contains(q, "The browser speaks.") != second || strings.Contains(q, stillUnsettled) != second || strings.Contains(q, "What was not looked at") == second {
+			t.Errorf("question %d:\n%s", i+1, q)
+		}
+	}
+	// The owner's change on the card goes to them before the card opens again.
+	run(change("None: she likes the slow voice.", "None: a loud voice."), "They read.", map[string]any{"as_read": true})
+	if saved != 2 || len(asked) != 6 || !strings.Contains(asked[5], "a loud voice") || strings.Contains(asked[5], "The browser speaks.") {
+		t.Fatalf("saved %d, asked %d", saved, len(asked))
+	}
+}
+
+// Questions during the work close after three rounds too; the owner's next
+// words open a new talk.
+func TestQuestionsDuringTheWorkClose(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	m.project.ApproveCommand = approveAll
+	reg, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reviewTools, _ = agent.NewToolRegistry(reg.Lookup("read_file"))
+	m.judgeModels, m.modelCatalog = []string{"one"}, []openai.Model{{ID: "one"}}
+	steer := make(chan string, 16)
+	m.steer = steer
+	var asked atomic.Int32
+	turns, refused, last := 0, 0, ""
+	work := agent.Agent{Model: "main", Tools: reg, Steer: steer, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		if r.Model == "one" {
+			asked.Add(1)
+			last = requestText(r)
+			return &scriptStream{events: []provider.Event{{TextDelta: "This way."}}}, nil
+		}
+		turns++
+		if heard := r.Messages[len(r.Messages)-1]; strings.Contains(heard.Content, "this talk had its 3 rounds") {
+			refused++
+			if refused == 1 {
+				steer <- "Look at the other file."
+			}
+		}
+		if turns > 6 {
+			return &scriptStream{events: []provider.Event{{TextDelta: "NEEDS_OWNER: which?"}}}, nil
+		}
+		return toolStep("consult_specialist", fmt.Sprintf(`{"role":"advisors","question":"Question %d?"}`, turns))
+	})}
+	m.drivePlan(&work, m.readSpec())
+	if _, err := m.runOrchestra(context.Background(), &work, nil, "Go.", nil); err != nil {
+		t.Fatal(err)
+	}
+	if refused == 0 || asked.Load() != 4 || !strings.Contains(last, "- Go.") || !strings.Contains(last, "Look at the other file.") {
+		t.Fatalf("refused %d, asked %d; the last question had:\n%s", refused, asked.Load(), last[max(0, strings.Index(last, "What the owner said")):])
 	}
 }

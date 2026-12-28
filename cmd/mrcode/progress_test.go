@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -117,7 +118,7 @@ func TestEachTaskGetsWhatItNeedsAndNoMore(t *testing.T) {
 				t.Errorf("Main on task %s lost the owner's answer", task)
 			}
 			handoffs[task]++
-			event = call("delegate_task", `{"task_id":"`+task+`","model_id":"","instructions":"main-mark-`+task+` go"}`)
+			event = call("delegate_task", `{"task_id":"`+task+`","model_id":"","instructions":"main-mark-`+task+` go, try `+fmt.Sprint(handoffs[task])+`"}`)
 			return &scriptStream{events: []provider.Event{event}}, nil
 		}
 		task := coderTask.FindStringSubmatch(body[strings.LastIndex(body, "Your task now"):])[1]

@@ -40,7 +40,9 @@ type pointAnswer struct {
 	Test    string
 	Dropped bool
 	// Kept is the files on which the author let the test stand.
-	Kept           string
+	Kept string
+	// Rounds is how often Main objected to its test.
+	Rounds         int    `json:",omitempty"`
 	Unfit, Decided string `json:",omitempty"`
 }
 
@@ -202,6 +204,17 @@ func lacksAnswer(reply string) error {
 type lastReading struct {
 	Workspace string
 	Files     map[string]string
+	Round     int // how many readings there were, this one included
+}
+
+// readings is how often the advisors read this plan's finished work.
+func (m *model) readings(planID string) int {
+	var last lastReading
+	data, err := os.ReadFile(m.lastReadingPath(planID))
+	if err != nil || json.Unmarshal(data, &last) != nil {
+		return 0
+	}
+	return max(1, last.Round)
 }
 
 func (m *model) lastReadingPath(planID string) string {
@@ -261,7 +274,11 @@ func (m *model) keepReading(planID, workspace, said string, again bool, files ma
 	if err := writeState(path, []byte(said), false); err != nil {
 		return err
 	}
-	data, err := json.Marshal(lastReading{workspace, files})
+	round := 1
+	if again {
+		round += m.readings(planID)
+	}
+	data, err := json.Marshal(lastReading{workspace, files, round})
 	if err != nil {
 		return err
 	}
@@ -437,6 +454,9 @@ func (m *model) objectTo(ctx context.Context, plan spec.Spec, point advisorPoint
 	if fault == nil && point.Test != "" && answers[point.ID].Kept == now {
 		return refuse(point.Author + " already answered: the test for " + point.ID + " stands on these files. Repair the code in its task; the plan stays as it is.")
 	}
+	if fault == nil && answers[point.ID].Rounds >= roundsMost {
+		return refuse(fmt.Sprintf("Not asked: %d rounds about the test for %s are over, and it stands. Repair the work, or bring it to the owner.", roundsMost, point.ID))
+	}
 	for _, try := range m.readTries(plan.ID) {
 		if try.For == point.ID && try.Workspace == now && try.Held && m.ranAs(try, point) {
 			return refuse("The test for " + point.ID + " held. There is nothing to object to.")
@@ -460,9 +480,12 @@ func (m *model) objectTo(ctx context.Context, plan spec.Spec, point advisorPoint
 	}
 	answer, said := answers[point.ID], ""
 	test := testIn(reading.Said)
+	if fault == nil {
+		answer.Rounds++
+	}
 	switch {
 	case test != "" && test != point.Test:
-		answer, said = pointAnswer{Test: test}, "has a new test"
+		answer, said = pointAnswer{Test: test, Rounds: answer.Rounds}, "has a new test"
 	case test == "" && dropLine.MatchString(reading.Said):
 		answer.Dropped, said = true, "was withdrawn"
 	default:
