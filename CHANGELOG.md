@@ -90,7 +90,8 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Choosing a model says what its provider gives it, and where you set your own limits.
 - No limit of Mr. Code's own on how many tools a connected server brings.
 - A key nobody has seen yet is known by its shape: no commit takes it in, and a file a script wrote it into is put back.
-- A limit that starts again within a minute is waited for, whatever words the provider uses for it.
+- A limit is waited for when the provider says how long, whatever words it uses for the limit. No money left is still no wait.
+- A command's time limit counts the command alone, not the looks for undo and keys around it.
 - The skill check also finds a file that is downloaded first and run after.
 
 ## 1.7.0

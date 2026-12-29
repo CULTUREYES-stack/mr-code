@@ -329,3 +329,10 @@ func TestAnUnseenKeyIsNotCommitted(t *testing.T) {
 	}
 	clean("already there", got)
 }
+
+// An organisation's ID is no key: a file a command writes it into stays.
+func TestAnAccountsIDIsNoKey(t *testing.T) {
+	if got := shapedKeys("org: org_2abcdefghijklmnopqrstuvwxyz"); len(got) != 0 {
+		t.Fatal(got)
+	}
+}

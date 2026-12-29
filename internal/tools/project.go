@@ -1207,10 +1207,8 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	}
 	// The command's life is its own, so the owner can move it to the
 	// background; follow stops it with the turn until then.
-	runCtx, stopRun := context.WithCancel(context.WithoutCancel(ctx))
-	if timeout > 0 {
-		runCtx, stopRun = context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	}
+	runCtx, endRun := context.WithCancelCause(context.WithoutCancel(ctx))
+	stopRun := func() { endRun(nil) }
 	kept := false
 	defer func() {
 		if !kept {
@@ -1354,6 +1352,15 @@ fi`
 		}
 	}
 	run := func() (err error) {
+		if timeout > 0 {
+			// Its limit counts the command alone, not the looks before and after.
+			limit := time.AfterFunc(timeout, func() { endRun(context.DeadlineExceeded) })
+			defer func() {
+				if !errors.Is(err, errDetached) {
+					limit.Stop()
+				}
+			}()
+		}
 		shellID, err = p.follow(ctx, cmd, stopRun, command, &output, tail, input, func(error) {
 			var aside []string
 			for _, guard := range guards {
@@ -1465,10 +1472,10 @@ fi`
 	if lost != nil {
 		result.Content += "\n" + undoLost(lost)
 	}
-	if runCtx.Err() != nil {
+	if runErr != nil && runCtx.Err() != nil {
 		evidence.Status = "interrupted"
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return result, fmt.Errorf("command stopped: it ran longer than its limit of %s: %w", timeout, runCtx.Err())
+		if why := context.Cause(runCtx); errors.Is(why, context.DeadlineExceeded) {
+			return result, fmt.Errorf("command stopped: it ran longer than its limit of %s: %w", timeout, why)
 		}
 		return result, fmt.Errorf("command stopped: %w", runCtx.Err())
 	}

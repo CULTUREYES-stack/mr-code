@@ -46,3 +46,17 @@ func TestCheckRunsLikeCI(t *testing.T) {
 		}
 	}
 }
+
+// The limit counts the command alone: a copy for undo that takes longer than
+// it stops nothing.
+func TestTheLimitCountsTheCommandAlone(t *testing.T) {
+	p := gitProject(t, map[string]string{"a.txt": "a\n"})
+	release, err := p.holdHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(700*time.Millisecond, release)
+	if result, err := p.RunCommand(t.Context(), "echo done", 500*time.Millisecond); err != nil || result.Execution.Status != "passed" {
+		t.Fatalf("%v %+v", err, result)
+	}
+}

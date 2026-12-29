@@ -17,9 +17,11 @@ import (
 var (
 	// spent is money, a free allowance or a set spending limit used up: no
 	// wait of minutes brings it back.
-	spent = regexp.MustCompile(`(?i)credit_balance_exhausted|credit balance is too low|insufficient (?:balance|credits?|funds)|billing_(?:not_active|error)|payment[ _]required|(?:spend|usage)_limit_(?:exceeded|reached)|(?:spend|usage) limits?\b.{0,40}(?:reached|exceeded)|freetieronly|free (?:tier|quota).{0,60}exhausted|arrearage|overdue[ -]payment|exceeded_current_quota|reached your (?:specified )?.{0,20}usage limits`)
+	spent = regexp.MustCompile(`(?i)credit_balance_exhausted|credit balance is too low|insufficient (?:balance|credits?|funds)|billing_(?:not_active|error)|payment[ _]required|spend_limit_(?:exceeded|reached)|spend limits?\b.{0,40}(?:reached|exceeded)|freetieronly|free (?:tier|quota).{0,60}exhausted|arrearage|overdue[ -]payment|exceeded_current_quota`)
+	// used is an allowance used up: out, unless the refusal says when it is back.
+	used = regexp.MustCompile(`(?i)usage_limit_(?:exceeded|reached)|usage limits?\b.{0,40}(?:reached|exceeded)|reached your (?:specified )?.{0,20}usage limits`)
 	// soon is a limit that starts again by itself within minutes.
-	soon = regexp.MustCompile(`(?i)\bper[ -](?:second|minute)\b|\b(?:rpm|tpm|rps)\b`)
+	soon = regexp.MustCompile(`(?i)\bper[ -](?:second|minute)\b|\b(?:rpm|tpm|rps)\b|\b(?:retry|try again) (?:in|after) [\d.]+ ?(?:ms|s|sec|seconds?|m|min|minutes?)\b`)
 	// closed is a model or an account that is not open to this key.
 	closed = regexp.MustCompile(`(?i)model_?not_?found|model_(?:decommissioned|deprecated|retired)|decommissioned|unpurchased|(?:does not|do not|don't) have access to (?:the |this )?model`)
 )
@@ -30,9 +32,7 @@ func (c *Client) whyRefused(status int, message string, header func(string) stri
 	switch {
 	case status == http.StatusPaymentRequired && header("Retry-After") != "":
 		return c.refusal(header, err) // costs still settling, not an empty account
-	case status == http.StatusTooManyRequests && soon.MatchString(message):
-		return c.refusal(header, err)
-	case spent.MatchString(message) && status != http.StatusUnprocessableEntity:
+	case (spent.MatchString(message) || used.MatchString(message) && !c.saysWhen(status, message, header)) && status != http.StatusUnprocessableEntity:
 		return &provider.Out{Why: "has no credit or allowance left", Err: err}
 	case busyStatus(status) && !strings.EqualFold(header("X-Should-Retry"), "false"):
 		return c.refusal(header, err)
@@ -46,6 +46,11 @@ func (c *Client) whyRefused(status int, message string, header func(string) stri
 		return &provider.Out{Why: "is not open to this key", Err: err}
 	}
 	return err
+}
+
+// saysWhen reports a refusal for now that names its own wait.
+func (c *Client) saysWhen(status int, message string, header func(string) string) bool {
+	return status == http.StatusTooManyRequests && (soon.MatchString(message) || c.refusal(header, nil).Wait > 0)
 }
 
 // waits are the names providers give an allowance; the first used up counts.
@@ -113,7 +118,7 @@ func (c *Client) streamRefusal(code, message string, meta json.RawMessage) error
 	status, _ := strconv.Atoi(code)
 	if status < 400 {
 		err := fmt.Errorf("provider reported a stream error: %s %s", code, message)
-		if spent.MatchString(code + " " + message) {
+		if said := code + " " + message; spent.MatchString(said) || used.MatchString(said) && !soon.MatchString(said) {
 			return &provider.Out{Why: "has no credit or allowance left", Err: err}
 		}
 		return err

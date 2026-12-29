@@ -25,7 +25,7 @@ import (
 // environment file holds, where a password may be words or have symbols.
 var (
 	moreKeys = regexp.MustCompile(`\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|\b[0-9]{8,10}:[A-Za-z0-9_\-]{33,}|\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{16,}` +
-		`|\b(?:sbp_[A-Za-z0-9]{30,}|rqsty-[A-Za-z0-9_\-+/=]{20,}|gsk_[A-Za-z0-9]{30,}|tgp_v1_[A-Za-z0-9_\-]{20,}|xai-[A-Za-z0-9]{30,}|pplx-[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{30,}|dckr_pat_[A-Za-z0-9_\-]{20,}|shp(?:at|ss|ca)_[A-Fa-f0-9]{30,}|tskey-[A-Za-z0-9\-]{20,}|org_[A-Za-z0-9]{24,}|ya29\.[A-Za-z0-9_\-]{30,})`)
+		`|\b(?:sbp_[A-Za-z0-9]{30,}|rqsty-[A-Za-z0-9_\-+/=]{20,}|gsk_[A-Za-z0-9]{30,}|tgp_v1_[A-Za-z0-9_\-]{20,}|xai-[A-Za-z0-9]{30,}|pplx-[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{30,}|dckr_pat_[A-Za-z0-9_\-]{20,}|shp(?:at|ss|ca)_[A-Fa-f0-9]{30,}|tskey-[A-Za-z0-9\-]{20,}|api_org_[A-Za-z0-9]{30,}|ya29\.[A-Za-z0-9_\-]{30,})`)
 	bearerKey   = regexp.MustCompile(`(?i:\bbearer\s+)([A-Za-z0-9._~+/=\-]{20,})`)
 	addressKey  = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s/:@"']*:([^\s/@"']{6,})@`)
 	settingLine = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?([A-Z][A-Z0-9_]*)=["']?([^\s"']{8,})`)
