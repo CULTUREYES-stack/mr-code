@@ -286,10 +286,15 @@ func (m *model) lastPiece(kind, open string) string {
 	}
 	next := m.forNext(kind)
 	switch {
-	case kind != "plan" && next:
-		return cmp.Or(m.workText(kind+".draft.md", next), m.workText(kind+".md", next))
 	case kind != "plan":
-		return cmp.Or(m.beginText(kind+".draft.md"), m.beginText(kind+".md"), m.beginText(kind+".before.md"))
+		text := cmp.Or(m.workText(kind+".draft.md", next), m.workText(kind+".md", next))
+		if text == "" && kind == "design" {
+			text = m.workText(replacedDesign, next)
+		}
+		if text == "" && !next {
+			text = m.beginText(kind + ".before.md")
+		}
+		return text
 	case next:
 		return m.workText("plan.draft.md", next)
 	}

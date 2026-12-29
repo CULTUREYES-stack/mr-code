@@ -483,7 +483,7 @@ var skillRisks = []struct {
 	words string // one of them is in every line it finds, so others are passed fast
 	line  *regexp.Regexp
 }{
-	{"runs a program straight from the internet", "curl wget irm iwr invoke-webrequest", regexp.MustCompile(`(?i)\b(curl|wget|irm|iwr|invoke-webrequest)\b[^|]*\|\s*(sudo\s+)?(env\s+)?(ba|z|da)?sh\b|\b(curl|wget|irm|iwr|invoke-webrequest)\b[^|]*\|\s*(sudo\s+)?((python3?|node|perl|ruby)(\s+-)?\s*([;&)"'\x60]|$)|(iex|invoke-expression)\b)|\b(eval|sh -c|bash -c|source|\.)\s+["'<]*[$(\x60]*\(?\s*(curl|wget)\b`)},
+	{"runs a program straight from the internet", "curl wget irm iwr invoke-webrequest invoke-restmethod downloadstring", regexp.MustCompile(`(?i)\b(curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b[^|]*\|\s*(sudo(\s+-\S+(\s+\w+)?)*\s+)?(\S*/)?(env\s+)?(\S*/)?((ba|z|da|k)?sh\b|(python3?|node|perl|ruby)(\s+-)?\s*([;&)"'\x60]|$)|(iex|invoke-expression)\b)|\b(iex|invoke-expression)\b[^|;]*\b(curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b|\b((ba|z|da|k)?sh|python3?|node|perl|ruby)\s+(-\S+\s+)*<\(\s*(curl|wget)\b|\b(eval|sh -c|bash -c|source|\.)\s+["'<]*[$(\x60]*\(?\s*(curl|wget)\b`)},
 	{"runs hidden text", "base64 exec", regexp.MustCompile(`(?i)base64\s+(-d|-D|--decode)[^|]*\|\s*(sudo\s+)?(ba|z)?sh\b|\bexec\s*\(\s*(base64|zlib|codecs|bytes\.fromhex)`)},
 	{readsKeys, ".ssh .aws/ -password keychain .netrc login cookies", regexp.MustCompile(`(?i)\b(cat|head|tail|less|cp|mv|scp|rsync|tar|zip|base64|open|read_text|read_bytes|readFile\w*|Get-Content)\b[^|;]{0,80}(\.ssh(/(id_[a-z0-9]+|identity)([^a-z0-9.]|$)|/?(\*|["'\s]|$))|\.aws/credentials|\.netrc\b|login\.keychain|Login Data|logins\.json|(Chrome|Firefox)[^"']*Cookies)|\bsecurity\s+(find-(generic|internet)-password|dump-keychain)\b`)},
 	{"sends your settings or files out", "curl wget nc", regexp.MustCompile(`(?i)\b(env|printenv)\b\s*(\|[^|]*)*\|\s*(curl|wget|nc)\b|\b(curl|wget)\b[^|]*(-d|-F|-T|--data\S*|--form|--upload-file|--post-file)[= ]*\S*@?(~|\$HOME|\$\{HOME\})/`)},
@@ -621,13 +621,28 @@ func (c skillCheck) rating() string {
 	if len(c.found) > 0 {
 		return "Be careful"
 	}
+	if len(c.unread) > 0 {
+		return "Not all read"
+	}
 	return "Looks fine"
+}
+
+// first is the check in one line for a list of many, or "" when all of it was
+// read and nothing stood out.
+func (c skillCheck) first() string {
+	switch {
+	case len(c.found) > 0:
+		return c.found[0]
+	case len(c.unread) > 0:
+		return "not read (too large, or not text): " + someOf(c.unread)
+	}
+	return ""
 }
 
 func (c skillCheck) String() string {
 	text := "Skill check · " + c.rating()
 	if len(c.found) == 0 {
-		text += ": nothing in its files stood out."
+		text += ": nothing stood out in what was read."
 	}
 	for i, one := range c.found {
 		if i == 5 {

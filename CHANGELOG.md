@@ -5,7 +5,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 ## Next version
 
 **New**
-- Skills are checked as they come in: "Looks fine", or "Be careful" with the exact line and what it does. It is read on your computer, stops nothing, and shows for each skill in `/skills`.
+- Skills are checked as they come in: "Looks fine", "Not all read", or "Be careful" with the exact line and what it does. It is read on your computer, stops nothing, and shows for each skill in `/skills`.
 - A connected service can have more than one account. `/mcp account <name> work` uses another one in this project, and the others keep theirs. The list shows which is in use, and `/mcp signout <name>` signs out. A sign-in the service no longer accepts is asked for again; before, only removing the server helped.
 - A new version shows on the start screen, once in an open chat, and in every new session, with how to install it. `/update later` puts it off until the next one.
 - Alibaba Cloud Model Studio is a provider of its own: `/connect alibaba`, with only your key. Its prices and context sizes show, also for a workspace's own address connected before.

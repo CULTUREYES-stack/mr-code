@@ -1046,7 +1046,10 @@ func (m *model) Init() tea.Cmd {
 	} else if ask := m.askToGoOn(); ask != nil {
 		resume = ask
 	}
-	if q := m.chooseQuestionWaiting(); q != nil && !m.inEditor() {
+	if q := m.chooseQuestionWaiting(); q != nil && m.inEditor() {
+		// An editor takes questions only within a turn: the answer is written.
+		m.addBlock("notice", "Which plan waits for your answer", q.Question+"\n- "+strings.Join(q.Options, "\n- ")+"\nWrite the one you want.")
+	} else if q != nil {
 		resume = tea.Batch(resume, m.askChooseQuestion(q))
 	}
 	var phone tea.Cmd

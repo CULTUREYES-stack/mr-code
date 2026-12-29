@@ -559,21 +559,28 @@ func updateMarketplace(ctx context.Context, configDir, name string) (string, err
 		text += " Not updated:\n" + strings.Join(left, "\n")
 	}
 	var careful []string
+	checked := 0
 	for _, p := range loadPlugins(configDir).Installed {
 		if p.Marketplace != name {
 			continue
 		}
-		if check, _ := pluginSkillCheck(p); len(check.found) > 0 {
-			careful = append(careful, p.Name+": "+check.found[0])
+		if check, skills := pluginSkillCheck(p); skills {
+			if checked++; check.first() != "" {
+				careful = append(careful, p.Name+": "+check.first())
+			}
 		}
 	}
-	return text + carefulText(careful, "\nEach skill's own check is in /skills."), nil
+	return text + carefulText(checked, careful, "\nEach skill's own check is in /skills."), nil
 }
 
-// carefulText names the skills whose check found something.
-func carefulText(careful []string, more string) string {
-	if len(careful) == 0 {
+// carefulText is the skill check of many at once: the ones to look at, or that
+// all looked fine.
+func carefulText(checked int, careful []string, more string) string {
+	if checked == 0 {
 		return ""
+	}
+	if len(careful) == 0 {
+		return "\n" + skillCheck{}.String()
 	}
 	return "\nSkill check · Be careful with:\n- " + strings.Join(careful, "\n- ") + more
 }
@@ -926,6 +933,7 @@ type installAllMsg struct {
 	failed  []string
 	unused  []string
 	careful []string
+	checked int // plugins that bring skills
 }
 
 func installAllCmd(configDir string, msg installAllMsg) tea.Cmd {
@@ -942,8 +950,10 @@ func installAllCmd(configDir string, msg installAllMsg) tea.Cmd {
 			if unused := pluginUnused(plugin.Path); unused != "" {
 				msg.unused = append(msg.unused, plugin.Name+": "+unused)
 			}
-			if check, _ := pluginSkillCheck(plugin); len(check.found) > 0 {
-				msg.careful = append(msg.careful, plugin.Name+": "+check.found[0])
+			if check, skills := pluginSkillCheck(plugin); skills {
+				if msg.checked++; check.first() != "" {
+					msg.careful = append(msg.careful, plugin.Name+": "+check.first())
+				}
 			}
 		}
 		msg.next++
@@ -969,7 +979,7 @@ func (m *model) installAllStep(msg installAllMsg) tea.Cmd {
 	if len(msg.unused) > 0 {
 		text += "\n" + strings.Join(msg.unused, "\n")
 	}
-	text += carefulText(msg.careful, "\nEach skill's own check is in /skills.")
+	text += carefulText(msg.checked, msg.careful, "\nEach skill's own check is in /skills.")
 	m.addBlock("notice", "Plugins installed", text)
 	return nil
 }

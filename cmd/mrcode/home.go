@@ -505,8 +505,8 @@ func (m *model) importSkillsMenu() {
 					continue
 				}
 				done = append(done, s.name)
-				if check := checkSkill(s.dir); len(check.found) > 0 {
-					careful = append(careful, s.name+": "+check.found[0])
+				if first := checkSkill(s.dir).first(); first != "" {
+					careful = append(careful, s.name+": "+first)
 				}
 			}
 			body := ""
@@ -515,11 +515,7 @@ func (m *model) importSkillsMenu() {
 				if len(done) <= 12 {
 					body += "\n- " + strings.Join(done, "\n- ")
 				}
-				if len(careful) > 0 {
-					body += carefulText(careful, "")
-				} else {
-					body += "\nSkill check · Looks fine: nothing in the files stood out."
-				}
+				body += carefulText(len(done), careful, "")
 			}
 			if len(failed) > 0 {
 				body = strings.TrimSpace(body + "\nNot brought in:\n- " + strings.Join(failed, "\n- "))

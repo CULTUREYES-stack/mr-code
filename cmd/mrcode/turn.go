@@ -612,6 +612,11 @@ func (m *model) openPlanWay() string {
 	if m.planOutdated() {
 		return "\n- " + followDesign
 	}
+	if m.correcting() {
+		if due, err := m.causeDue(m.readSpec(), nil, time.Now()); err == nil && due != "" {
+			return "\n- " + due + "\n- What comes next waits for that. /plan cancel leaves the open plan as it is."
+		}
+	}
 	const itsWork = "\n- The owner asks for the open plan's work: start_work with open_plan. What comes next stays for after it."
 	switch way := m.nextWay(); {
 	case way == fixPlanKind:
