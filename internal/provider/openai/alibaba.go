@@ -99,6 +99,10 @@ func (c *Client) getJSON(ctx context.Context, address string, into any) error {
 	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(into)
 }
 
+// alibabaMillion is the one unit read: "Per 1M tokens" as it answers, "per
+// million tokens" in its guide.
+var alibabaMillion = regexp.MustCompile(`(?i)^per (1m|million) tokens$`)
+
 // alibabaLonger reads a price's range, such as 32k<Input<=128k.
 var alibabaLonger = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*([km]?)\s*<\s*(?:input|token)`)
 
@@ -129,7 +133,7 @@ func (m *Model) alibaba(facts []alibabaModel, dollars bool) bool {
 			at := prices[over]
 			for _, p := range part.Prices {
 				each, ok := number(p.Price)
-				if !ok || !dollars || !strings.Contains(strings.ToLower(p.Unit), "million") {
+				if !ok || !dollars || !alibabaMillion.MatchString(p.Unit) {
 					continue // a guessed unit would count a wrong price
 				}
 				kind := strings.ToLower(p.Type)
@@ -138,9 +142,9 @@ func (m *Model) alibaba(facts []alibabaModel, dollars bool) bool {
 				case strings.Contains(kind, "batch"), strings.Contains(kind, "creat"), strings.Contains(kind, "write"):
 				case strings.Contains(kind, "cache"):
 					into = &at.Cached
-				case kind == "input_token":
+				case kind == "input_token", kind == "thinking_input_token":
 					into = &at.Prompt
-				case kind == "output_token":
+				case kind == "output_token", kind == "thinking_output_token":
 					into = &at.Completion
 				}
 				if into == nil {

@@ -19,12 +19,12 @@ const alibabaNames = `{"data":[{"id":"deepseek-v4.1-flash"},{"id":"qwen3-coder-f
 
 const alibabaPrices = `{"code":null,"success":true,"output":{"total":3,"page_no":1,"page_size":100,"models":[
 {"model":"deepseek-v4.1-flash","name":"DeepSeek V4.1 Flash","prices":[
- {"range_name":"Off-peak","prices":[{"type":"input_token","price":"0.15","price_unit":"per million tokens"},{"type":"output_token","price":"0.6","price_unit":"per million tokens"},{"type":"input_token_cache","price":"0.003","price_unit":"per million tokens"}]},
- {"range_name":"Peak","prices":[{"type":"input_token","price":"0.3","price_unit":"per million tokens"},{"type":"output_token","price":"1.2","price_unit":"per million tokens"},{"type":"input_token_cache","price":"0.006","price_unit":"per million tokens"},{"type":"input_token_cache_creation","price":"9","price_unit":"per million tokens"}]}],
+ {"range_name":"Off-peak","prices":[{"type":"input_token","price":"0.15","price_unit":"Per 1M tokens"},{"type":"output_token","price":"0.6","price_unit":"Per 1M tokens"},{"type":"input_token_cache","price":"0.003","price_unit":"Per 1M tokens"}]},
+ {"range_name":"Peak","prices":[{"type":"input_token","price":"0.3","price_unit":"Per 1M tokens"},{"type":"output_token","price":"1.2","price_unit":"Per 1M tokens"},{"type":"input_token_cache","price":"0.006","price_unit":"Per 1M tokens"},{"type":"input_token_cache_creation_5m","price":"9","price_unit":"Per 1M tokens"},{"type":"input_token","price":"7","price_unit":"Per 1K tokens"}]}],
  "inference_metadata":{"request_modality":["Text","Image"],"response_modality":["Text"]},"model_info":{"context_window":1000000,"max_output_tokens":65536}},
 {"model":"qwen3-coder-flash","prices":[
  {"range_name":"32k<Input<=128k","prices":[{"type":"input_token","price":0.5,"price_unit":"per million tokens"},{"type":"output_token","price":2.5,"price_unit":"per million tokens"}]},
- {"range_name":"0<Input<=32k","prices":[{"type":"input_token","price":0.3,"price_unit":"per million tokens"},{"type":"output_token","price":1.5,"price_unit":"per million tokens"}]}],
+ {"range_name":"Input<=32k","prices":[{"type":"input_token","price":0.3,"price_unit":"per million tokens"},{"type":"output_token","price":1.5,"price_unit":"per million tokens"}]}],
  "model_info":{"context_window":null,"max_output_tokens":null}},
 {"model":"wan-image","prices":[],"inference_metadata":{"response_modality":["Image"]}}]}}`
 
