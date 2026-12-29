@@ -112,6 +112,11 @@ func TestCommandMovesFilesToAnotherFolder(t *testing.T) {
 	}
 	base, _ = filepath.Abs(base)
 	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	for _, temp := range []string{"/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"} {
+		if strings.HasPrefix(base, temp) {
+			t.Skip("this copy of the source is in a temp folder")
+		}
+	}
 	root, target, third := filepath.Join(base, "old"), filepath.Join(base, "new"), filepath.Join(base, "third")
 	for _, dir := range []string{filepath.Join(root, "app"), filepath.Join(target, ".git"), third} {
 		if err := os.MkdirAll(dir, 0755); err != nil {

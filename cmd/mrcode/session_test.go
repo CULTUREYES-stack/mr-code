@@ -211,7 +211,7 @@ func TestNewConversationFindsProjectPlanWithoutAttachingOldSession(t *testing.T)
 	if err := os.WriteFile(m.sessionPath, []byte("[]"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(m.sessionPath+".draft.md", []byte(strings.Replace(sampleDraft, "days of the week", "weekdays", 1)), 0600); err != nil {
+	if err := m.keepDraft(strings.Replace(sampleDraft, "days of the week", "weekdays", 1)); err != nil {
 		t.Fatal(err)
 	}
 	m.restoreSessionPlan()
@@ -407,6 +407,16 @@ func TestNewChatIsolatedFromProjectAndOtherDrafts(t *testing.T) {
 		t.Fatal("missed live model's bold headings", err)
 	}
 	draftFor(t, m, first)
+	// A chat's first draft waits while another plan is open, and comes back after it.
+	if _, waits := m.waitingPlan(); waits {
+		t.Fatal("a first draft is taken as a change to the open plan")
+	}
+	if err := m.closePlan("unlocked by the owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, waits := m.waitingPlan(); !waits {
+		t.Fatal("the draft was lost with the plan that closed")
+	}
 	m.runCommand("/plan review")
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m.initTabs()
