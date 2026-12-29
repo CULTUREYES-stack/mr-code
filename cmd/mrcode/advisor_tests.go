@@ -399,9 +399,8 @@ func (m *model) unknownPath(planID string) string {
 
 // keepUnknown keeps what the card said was not known yet, for the last look.
 func (m *model) keepUnknown(planID string) error {
-	size, _ := os.ReadFile(m.beginPath("size"))
 	var lines []string
-	for _, line := range strings.Split(string(size), "\n") {
+	for _, line := range strings.Split(m.planSizeText(), "\n") {
 		if what, found := strings.CutPrefix(line, notKnown+": "); found {
 			lines = append(lines, "- "+what+"\n")
 		}

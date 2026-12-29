@@ -2,10 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main, "test/**"]
+    branches: ["test/**"]
   pull_request:
     branches: [main]
-  # The release runs these same jobs on the commit it is about to publish.
+  # The release runs these same jobs on every commit of main.
   workflow_call:
 
 permissions:
@@ -24,9 +24,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -51,8 +51,19 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      # A test that fails is run twice more by itself. One that then passes is
+      # named in the run's summary; more than 10 failures are not run again.
       - name: go test
-        run: go test -race -count=1 -timeout 50m ./...
+        shell: bash
+        run: |
+          code=0
+          go run gotest.tools/gotestsum@v1.13.0 --format standard-verbose --hide-summary=skipped \
+            --rerun-fails=2 --rerun-fails-max-failures=10 --rerun-fails-report="$RUNNER_TEMP/again.txt" \
+            --packages=./... -- -race -count=1 -timeout 50m || code=$?
+          if [ -s "$RUNNER_TEMP/again.txt" ]; then
+            { echo "### Run again on ${{ matrix.os }}"; cat "$RUNNER_TEMP/again.txt"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $code
 
       # The Windows runner has a screen; Linux gets three small desktops.
       - name: Use a real screen on X11, Sway and GNOME

@@ -135,6 +135,9 @@ func scriptedModel(t *testing.T) (url string, next func(replies ...[]frame), hea
 	url = localModel(t, func(_ int, body string) []frame {
 		mu.Lock()
 		defer mu.Unlock()
+		if strings.Contains(body, namePrompt[:40]) { // asked in the background, at any moment
+			return saysText("A short name")
+		}
 		bodies.WriteString(body)
 		if len(script) == 0 {
 			return saysText("Hello from the model.")

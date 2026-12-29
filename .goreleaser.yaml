@@ -27,6 +27,8 @@ checksum:
 changelog:
   disable: true
 release:
+  name_template: "Mr. Code {{ .Version }}"
+  replace_existing_artifacts: true
   github:
     owner: CULTUREYES-stack
     name: mr-code

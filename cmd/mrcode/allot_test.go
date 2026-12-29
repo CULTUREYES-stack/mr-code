@@ -411,6 +411,7 @@ func TestAnUnwatchedRunFollowsTheApprovedChange(t *testing.T) {
 			t.Fatalf("no plan was proposed: %+v", out)
 		}
 		plan, _ := os.ReadFile(drafts[0])
+		m.sessionPath = strings.TrimSuffix(drafts[0], ".draft.md") // the chat it waits in
 		m.messages = []provider.Message{{Role: "user", Content: "Make it."}, {Role: "assistant", Content: "Here is the plan."}}
 		if err := m.approveSpec(plan); err != nil {
 			t.Fatal(err)

@@ -23,7 +23,7 @@
   <a href="https://github.com/CULTUREYES-stack/mr-code/stargazers"><img src="https://img.shields.io/github/stars/CULTUREYES-stack/mr-code?style=flat-square&logo=github&label=Stars" alt="GitHub stars" /></a>
   <a href="https://github.com/CULTUREYES-stack/mr-code/releases"><img src="https://img.shields.io/github/v/release/CULTUREYES-stack/mr-code?style=flat-square&label=Release" alt="Latest release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue?style=flat-square" alt="PolyForm Noncommercial 1.0.0" /></a>
-  <a href="https://github.com/CULTUREYES-stack/mr-code/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/CULTUREYES-stack/mr-code/ci.yml?style=flat-square&label=CI" alt="CI" /></a>
+  <a href="https://github.com/CULTUREYES-stack/mr-code/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/CULTUREYES-stack/mr-code/release.yml?style=flat-square&label=CI" alt="CI" /></a>
   <a href="https://github.com/CULTUREYES-stack/mr-code/releases"><img src="https://img.shields.io/github/downloads/CULTUREYES-stack/mr-code/total?style=flat-square&label=Downloads" alt="Downloads" /></a>
   <a href="#install-or-update"><img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-informational?style=flat-square" alt="macOS, Linux and Windows" /></a>
   <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/CULTUREYES-stack/mr-code?style=flat-square&logo=go&label=Go" alt="Go version" /></a>
