@@ -743,6 +743,14 @@ func (m *model) installCmd(market marketplaceRecord, entry marketEntry) tea.Cmd 
 	}
 }
 
+// knownMarkets are public marketplaces offered from the start. Nothing is
+// fetched from one before the owner picks it.
+var knownMarkets = []struct{ label, source, detail string }{
+	{"Anthropic's official plugins", "anthropics/claude-plugins-official", "plugins from many makers, for coding, data, design and more"},
+	{"Anthropic's skills", "anthropics/skills", "documents, design and examples"},
+	{"NVIDIA's skills", "NVIDIA/skills", "NVIDIA's own tools and libraries"},
+}
+
 func (m *model) pluginsMenu() {
 	configDir := pluginConfigDir()
 	state := loadPlugins(configDir)
@@ -750,6 +758,14 @@ func (m *model) pluginsMenu() {
 	for _, mk := range state.Marketplaces {
 		market := mk
 		items = append(items, menuItem{label: "Marketplace " + market.Name, detail: market.Source + " · browse, install all, update or remove", pick: func(m *model) tea.Cmd { m.marketMenu(market); return nil }})
+	}
+	for _, known := range knownMarkets {
+		if slices.ContainsFunc(state.Marketplaces, func(mk marketplaceRecord) bool { return strings.EqualFold(mk.Source, known.source) }) {
+			continue
+		}
+		items = append(items, menuItem{label: "Add " + known.label, detail: known.source + " on GitHub · " + known.detail, pick: func(m *model) tea.Cmd {
+			return m.pluginsCommand([]string{"/plugins", "add", known.source})
+		}})
 	}
 	groups := pluginGroups(state)
 	var installed []menuItem

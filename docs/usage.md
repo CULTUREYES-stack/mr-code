@@ -552,7 +552,7 @@ Each gets JSON on stdin with `hook`, `action`, `detail`, `output` and `project`,
 
 ## Plugins
 
-`/plugins` adds plugin marketplaces and installs plugins in the format Claude Code uses, so the marketplaces and plugins already published for it work here. Pick "Add a marketplace…" and give a GitHub `owner/repo` (optionally `#branch`), any git URL, a folder on this computer, or an `https://` link to a `marketplace.json`. The plugins themselves come through git, which may take up to 10 minutes. Its plugins are then a list: pick one to install it. A repository with no marketplace file is read as one plugin, so a repository of skills can be added the same way.
+`/plugins` adds plugin marketplaces and installs plugins in the format Claude Code uses, so the marketplaces and plugins already published for it work here. Three public ones are offered from the start, one press each: Anthropic's official plugins, Anthropic's skills and NVIDIA's skills. They are made by others; nothing is fetched before you pick one. For any other, pick "Add a marketplace…" and give a GitHub `owner/repo` (optionally `#branch`), any git URL, a folder on this computer, or an `https://` link to a `marketplace.json`. The plugins themselves come through git, which may take up to 10 minutes. Its plugins are then a list: pick one to install it. A repository with no marketplace file is read as one plugin, so a repository of skills can be added the same way.
 
 git runs with your own sign-in, as it does in your terminal: a private repository works once git can reach it (for GitHub, `gh auth login` and then `gh auth setup-git`, or an SSH key). Mr. Code never asks for a password itself.
 

@@ -7,6 +7,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 **New**
 - A new version shows on the start screen, once in an open chat, and in every new session, with how to install it. `/update later` puts it off until the next one.
 - Alibaba Cloud Model Studio is a provider of its own: `/connect alibaba`, with only your key. Its prices and context sizes show, also for a workspace's own address connected before.
+- `/plugins` offers Anthropic's official plugins, Anthropic's skills and NVIDIA's skills from the start, one press each. Nothing is fetched before you pick one.
 
 **Better**
 - Something new while a plan is open is studied and chosen like any work: a full plan replaces the open one, a fix goes into it, and open leaves it as it is. Before, the choice was refused as long as any plan was open. The open plan keeps its own study and design, and `/plan cancel` goes back to it.
