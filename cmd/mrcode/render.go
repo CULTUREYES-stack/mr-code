@@ -344,12 +344,12 @@ type footerLink struct {
 	open  func(*model)
 }
 
-// footerLinks are the plan waiting for the owner and the commands running in
+// footerLinks are the card waiting for the owner and the commands running in
 // the background, first in the footer.
 func (m *model) footerLinks() []footerLink {
 	var links []footerLink
 	if m.planReviewReady() && !m.planReviewOpen() && m.pending == nil {
-		links = append(links, footerLink{"Plan ready", func(m *model) {
+		links = append(links, footerLink{m.specCard.ready(), func(m *model) {
 			m.specReview, m.specSelfOpened = true, time.Time{}
 			m.approvalOffset = 0
 		}})

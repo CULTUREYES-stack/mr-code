@@ -142,9 +142,17 @@ func (p *Project) look(ctx context.Context, raw json.RawMessage) (agent.ToolResu
 	for _, step := range a.Steps {
 		detail += "\n- " + step.String()
 	}
-	ok, err := p.ApproveCommand(ctx, LookAction, detail)
+	// Shown to the owner, it opens in their own browser: that is what they answer.
+	action, showing := LookAction, a.Show && p.ShowOwner != nil && !p.hidden()
+	if showing {
+		action, detail = OwnerBrowserAction, detail+"\nIt opens in your own browser too"
+	}
+	ok, err := p.ApproveCommand(ctx, action, detail)
 	if err != nil {
 		return agent.ToolResult{}, err
+	}
+	if !ok && showing {
+		return refuse("Not opened: the owner does not want it in their browser. Look without show, and give them the address: " + shown)
 	}
 	if !ok {
 		return refuse("The owner said no to opening the app. Nobody has seen it on a screen.")
@@ -177,7 +185,7 @@ func (p *Project) look(ctx context.Context, raw json.RawMessage) (agent.ToolResu
 	}
 	seen, err := p.see(ctx, browser, address, a.Size == "phone", a.Steps)
 	if a.Show && err == nil && !seen.IsError {
-		if p.ShowOwner == nil || p.hidden() {
+		if !showing {
 			seen.Content += "\nNot opened for the owner: there is no screen here. Give them the address: " + shown
 		} else {
 			p.ShowOwner(shown)

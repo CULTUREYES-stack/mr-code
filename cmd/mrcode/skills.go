@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -581,7 +582,43 @@ func checkSkill(path string) (check skillCheck) {
 	return check
 }
 
+var (
+	fetchesWith = regexp.MustCompile(`(?i)\b(?:curl|wget)\b`)
+	savedAs     = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^;|&]*?\s(?:-[a-z]*o|--output(?:-document)?|>)[= ]*["']?([^\s"'\x60;|&]+)`)
+	linkEnd     = regexp.MustCompile(`https?://[^\s"'\x60;|&)]+`)
+	runsAFile   = regexp.MustCompile(`(?i)(?:\b(?:(?:ba|z|da|k)?sh|python3?|node|perl|ruby|source)\s+(?:-\S+\s+)*|\bchmod\s+\S*[x7]\S*\s+|(?:^|[\s;&|])\.\s+)["']?([^\s"'\x60;|&]+)`)
+)
+
+// runsFetched reports a line that runs a file it or a line before downloaded,
+// and remembers what this one downloads.
+func runsFetched(line string, fetched map[string]bool) []int {
+	from := 0
+	if fetch := fetchesWith.FindStringIndex(line); fetch != nil {
+		if len(fetched) == 0 {
+			from = fetch[1]
+		}
+		names := linkEnd.FindAllString(line, -1)
+		for _, saved := range savedAs.FindAllStringSubmatch(line, -1) {
+			names = append(names, saved[1])
+		}
+		for _, name := range names {
+			if name = path.Base(name); name != "." && name != "/" && name != "-" {
+				fetched[name] = true
+			}
+		}
+	}
+	if len(fetched) > 0 {
+		for _, run := range runsAFile.FindAllStringSubmatchIndex(line, -1) {
+			if run[0] >= from && fetched[path.Base(line[run[2]:run[3]])] {
+				return run[:2]
+			}
+		}
+	}
+	return nil
+}
+
 func riskyLines(name, text string) (found []string) {
+	fetched := map[string]bool{}
 	// A command over several lines is one line, as the shell reads it.
 	number := 1
 	lines := strings.Split(text, "\n")
@@ -596,6 +633,13 @@ func riskyLines(name, text string) (found []string) {
 		if strings.ContainsAny(line, "\u202d\u202e") || !strings.Contains(line, "\U0001F3F4") && strings.ContainsFunc(line, func(r rune) bool { return r >= 0xE0000 && r <= 0xE007F }) {
 			found = append(found, "holds letters that do not show · "+where)
 		}
+		quote := func(does string, hit []int) {
+			words := strings.Join(strings.Fields(ansi.Strip(strings.ToValidUTF8(line[max(0, hit[0]-40):], ""))), " ")
+			found = append(found, does+" · "+where+": "+clipRunes(words, 140))
+		}
+		if hit := runsFetched(line, fetched); hit != nil {
+			quote("runs a file it downloads", hit)
+		}
 		small := strings.ToLower(line)
 		for _, risk := range skillRisks {
 			if !slices.ContainsFunc(strings.Fields(risk.words), func(word string) bool { return strings.Contains(small, word) }) {
@@ -606,9 +650,7 @@ func riskyLines(name, text string) (found []string) {
 					risk.does == setsAside && quotedAs.MatchString(before) { // quoted, as an example of it
 					continue
 				}
-				from := max(0, hit[0]-40)
-				quote := strings.Join(strings.Fields(ansi.Strip(strings.ToValidUTF8(line[from:], ""))), " ")
-				found = append(found, risk.does+" · "+where+": "+clipRunes(quote, 140))
+				quote(risk.does, hit)
 			}
 		}
 	}

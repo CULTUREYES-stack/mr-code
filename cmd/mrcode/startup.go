@@ -863,6 +863,10 @@ func run(args []string) error {
 		} else {
 			fmt.Println(turn.AssistantText)
 		}
+		if m.draftWaits() {
+			fmt.Fprintln(os.Stderr, "A card still waits for your approval: open Mr. Code here with mrcode -c and answer it.")
+			return exitCode(4)
+		}
 		return nil
 	}
 	project.AskSecret = func(ctx context.Context, name, why string) (string, error) {

@@ -319,6 +319,12 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return agent.ToolResult{Content: "Send the plan as {\"plan\": \"...\", \"unknown\": [], \"can_undo\": true, \"undo\": \"...\"}.", IsError: true}, nil
 			}
+			// Something new goes into the open plan; a whole one would replace it.
+			_, open, _, _ := m.openPlan()
+			into := m.newWay() != "" && m.beginText(chosenFile) != ""
+			if into && strings.TrimSpace(args.Plan) != "" {
+				return agent.ToolResult{Content: "The plan was not saved: a plan is open and this goes into it. Send changes: only the lines that differ or are new.", IsError: true}, nil
+			}
 			var err error
 			if args.Plan, err = m.pieceSent("plan", args.Plan, args.AsRead, args.Changes); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
@@ -364,6 +370,18 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			}
 			if revising && strings.TrimSpace(args.Why) == "" {
 				faults = append(faults, "the owner has an open plan, so say in \"why\", in at most two plain lines, why it changes and what is different for them. Their card opens with it")
+			}
+			if into {
+				for _, was := range open.Tasks {
+					if _, stays := plan.Task(was.ID); stays {
+						continue
+					}
+					if run, ran, err := m.lastCheck(open.ID, was.ID); err != nil {
+						return agent.ToolResult{}, err
+					} else if was.Done || ran && run.Status == "passed" {
+						faults = append(faults, "task "+was.ID+" is built and stays in the plan: new work is a task of its own")
+					}
+				}
 			}
 			gap := m.planGap(body)
 			if way != "" && strings.Contains(way, gap) {

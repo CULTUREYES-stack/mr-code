@@ -434,8 +434,12 @@ func (m *model) handleUpdate(parts []string) (*model, tea.Cmd) {
 		return m, nil
 	}
 	if len(parts) == 2 && parts[1] == "later" {
+		if m.updateVersion == "" {
+			m.addBlock("notice", "Update", "No newer version is waiting. /update looks for one.")
+			return m, nil
+		}
+		m.addBlock("notice", "Update put off", m.updateVersion+" is not shown again in this window. /update brings it back.")
 		m.updatePutOff, m.updateVersion = m.updateVersion, ""
-		m.addBlock("notice", "Update deferred", "Use /update whenever you want to check again.")
 		return m, nil
 	}
 	if len(parts) == 1 && m.updateVersion != "" {
@@ -1318,7 +1322,7 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 		defer guard.Close()
 		waited := m.changeFiled()
 		if err = m.closePlan("unlocked by the owner"); err == nil {
-			m.sessionPlan = ""
+			m.dropAnsweredCard()
 			m.addBlock("notice", "Plan unlocked", "It is filed with its proof."+waited+" Describe the next work, or use /lock to lock a new plan.")
 			return m, nil
 		}
@@ -1703,6 +1707,13 @@ func (m *model) changeFiled() string {
 	return " The change that waited for your answer is filed with it."
 }
 
+// dropAnsweredCard takes a card off the screen once nothing waits behind it.
+func (m *model) dropAnsweredCard() {
+	if !m.draftWaits() {
+		m.draftReady, m.specReview, m.specCard = false, false, nil
+	}
+}
+
 // handleClose files the plan when the owner has judged the tasks no command
 // can check. Checked tasks must have passed the final proof first.
 func (m *model) handleClose() (*model, tea.Cmd) {
@@ -1739,7 +1750,7 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 		m.addBlock("notice", "Plan", err.Error())
 		return m, nil
 	}
-	m.draftReady, m.specReview, m.specCard = false, false, nil
+	m.dropAnsweredCard()
 	m.addBlock("notice", "Plan closed", "Filed with its proof and your judgment."+waited+" Describe the next work whenever you like.")
 	return m, nil
 }

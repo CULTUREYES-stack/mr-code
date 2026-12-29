@@ -163,6 +163,15 @@ func TestTheOwnerIsShownTheFinishedWork(t *testing.T) {
 	} else if len(shown) != 1 || !strings.HasSuffix(shown[0], "index.html") {
 		t.Fatalf("%q %s", shown, got.Content)
 	}
+	if p.hidden() {
+		return
+	}
+	// Their own browser has its own answer, and a no keeps it shut.
+	var action string
+	p.ApproveCommand = func(_ context.Context, asked, _ string) (bool, error) { action = asked; return false, nil }
+	if got := look(`{"address":"index.html","show":true}`); action != OwnerBrowserAction || !got.IsError || len(shown) != 1 {
+		t.Fatalf("%q %q %s", action, shown, got.Content)
+	}
 }
 
 // One walk brings a picture of each screen it stops at, and of the last.

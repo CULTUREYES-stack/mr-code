@@ -280,22 +280,30 @@ const notInProject = "/plan study"
 // fileStudy keeps an approved study as a document of the project. It belongs to
 // no plan, and nothing removes it. Git leaves it out unless the owner says so.
 func (m *model) fileStudy(text string) (string, error) {
-	dir := filepath.Join(m.root, filepath.FromSlash(studiesDir))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// Opened as a root, so no link in the project leads it out.
+	root, err := os.OpenRoot(m.root)
+	if err != nil {
 		return "", err
 	}
-	if ignore := filepath.Join(dir, ".gitignore"); !fileReadable(ignore) {
-		if err := os.WriteFile(ignore, []byte("*\n"), 0o644); err != nil {
+	defer root.Close()
+	if err := root.MkdirAll(studiesDir, 0o755); err != nil {
+		return "", err
+	}
+	if _, err := root.Stat(studiesDir + "/.gitignore"); errors.Is(err, os.ErrNotExist) {
+		err = root.WriteFile(studiesDir+"/.gitignore", []byte("*\n"), 0o644)
+		if err != nil {
 			return "", err
 		}
+	} else if err != nil {
+		return "", err
 	}
-	name := time.Now().Format("2006-01-02") + "-" + studySlug(text)
+	name := studiesDir + "/" + time.Now().Format("2006-01-02") + "-" + studySlug(text)
 	for n := 1; ; n++ {
 		file := name + ".md"
 		if n > 1 {
 			file = fmt.Sprintf("%s-%d.md", name, n)
 		}
-		out, err := os.OpenFile(filepath.Join(dir, file), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		out, err := root.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if errors.Is(err, os.ErrExist) {
 			continue
 		}
@@ -303,7 +311,7 @@ func (m *model) fileStudy(text string) (string, error) {
 			return "", err
 		}
 		_, err = out.WriteString(strings.TrimSpace(text) + "\n")
-		return studiesDir + "/" + file, errors.Join(err, out.Close())
+		return file, errors.Join(err, out.Close())
 	}
 }
 
@@ -609,7 +617,7 @@ const fixPlanShape = "\n\nChosen: a fix. Its plan, sent with propose_plan, has t
 	"\n- When a person meets it, the last task walks only the part it changed."
 
 // notTheirWords refuses owner_said that the owner did not write.
-const notTheirWords = "the owner did not write owner_said in this chat. Give their exact words, or leave it out and they are asked."
+const notTheirWords = "owner_said is not a whole sentence the owner wrote in this chat. Give the whole sentence, exactly as they wrote it, or leave it out and they are asked."
 
 // choosePlanTool puts the kind of plan to the owner, with what Mr. Code
 // proposes first. Where nobody is there his proposal stands, and the plan's
@@ -619,7 +627,7 @@ func (m *model) choosePlanTool() agent.Tool {
 		ToolSpec: provider.ToolSpec{
 			Name:        "choose_plan",
 			Description: "Once the owner closed the study, and apart from it: propose which kind of plan this needs. The owner has the last word.\n- full: new or large. Requirements, design, tasks.\n- fix: debugging or a fast fix. Findings, located, tasks that change only those lines.\n- open: no plan. Go on together here, back and forth.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["full","fix","open"]},"found":{"type":"string","description":"For the owner: what the study found and what you recommend, one or two plain lines"},"why":{"type":"string","description":"Why this kind, one plain line"},"owner_said":{"type":"string","description":"Only when the owner already chose: their words that say it, exactly as they wrote them"}},"required":["kind","found","why"],"additionalProperties":false}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["full","fix","open"]},"found":{"type":"string","description":"For the owner: what the study found and what you recommend, one or two plain lines"},"why":{"type":"string","description":"Why this kind, one plain line"},"owner_said":{"type":"string","description":"Only when the owner already chose: the whole sentence of theirs that says it, exactly as they wrote it"}},"required":["kind","found","why"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			refuse := func(why string) (agent.ToolResult, error) {
@@ -915,7 +923,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 		ToolSpec: provider.ToolSpec{
 			Name:        "set_project_kind",
 			Description: "Record what kind of project this is, one of: " + strings.Join(projectKinds, ", ") + ".\n- app: people meet screens. mixed: screens and a part behind them. A command-line tool is the kind of what it does.\n- The owner says what it is: give their words in owner_said. It then changes only on their words.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string"},"why":{"type":"string","description":"One sentence naming the facts it rests on"},"owner_said":{"type":"string","description":"The owner's words that say it, exactly as they wrote them"}},"required":["kind"],"additionalProperties":false}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string"},"why":{"type":"string","description":"One sentence naming the facts it rests on"},"owner_said":{"type":"string","description":"The whole sentence of the owner's that says it, exactly as they wrote it"}},"required":["kind"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			if m.launch {
@@ -1380,7 +1388,7 @@ func (m *model) setAsideTool(agreed func(agreedAside)) agent.Tool {
 		ToolSpec: provider.ToolSpec{
 			Name:        "set_aside",
 			Description: "Suggest to the owner what is no longer needed on the way to a plan. They decide.\n- cancel: drop what waits and the way to a plan, when it no longer fits what they want. A closed study stays.\n- skip: go straight to the plan, when a study or design would add nothing.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"what":{"type":"string","enum":["cancel","skip"]},"why":{"type":"string","description":"For the owner: why, one plain line"},"owner_said":{"type":"string","description":"Only when the owner already asked for it: their words that say it, exactly as they wrote them"}},"required":["what","why"],"additionalProperties":false}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"what":{"type":"string","enum":["cancel","skip"]},"why":{"type":"string","description":"For the owner: why, one plain line"},"owner_said":{"type":"string","description":"Only when the owner already asked for it: the whole sentence of theirs that says it, exactly as they wrote it"}},"required":["what","why"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			refuse := func(why string) (agent.ToolResult, error) {

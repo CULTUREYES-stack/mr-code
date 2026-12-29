@@ -231,6 +231,7 @@ func exitNote(output string) string {
 }
 
 func displayToolResult(text string) string {
+	text, _, _ = strings.Cut(text, "End your reply now") // said to the model alone
 	text = strings.TrimSpace(text)
 	for _, prefix := range []string{"ERROR:", "Tool error:"} {
 		if strings.HasPrefix(text, prefix) {
@@ -1905,7 +1906,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case msg.board.SpecID != "" && !msg.board.Pending:
 				m.addBlock("notice", "Your judgment", "Every check passed. "+m.board.Summary())
 			case msg.turn.NeedsOwner:
-				m.addBlock("notice", "Waiting for you", "Your decision, in the message above.")
+				m.addBlock("notice", "Waiting for you", "Mr. Code stopped at the message above. Answer it, or /work goes on.")
 			default:
 				m.addBlock("notice", "Stopped", m.board.Summary()+" · /work goes on")
 			}

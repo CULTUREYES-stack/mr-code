@@ -1461,3 +1461,74 @@ func TestTheDesignCardKeepsItsDecisions(t *testing.T) {
 		t.Fatalf("%s\n---\n%s", short, rest)
 	}
 }
+
+// Something new goes into the open plan: it never takes the plan's place, and
+// what is built is not taken out.
+func TestNewWorkLeavesWhatIsBuilt(t *testing.T) {
+	m, root := workerModel(t, fullPlan(twoTasks))
+	m.setProjectKind("app", "owner", "")
+	m.project.ApproveCommand = approveAll
+	_, plan, _, _ := m.openPlan()
+	putFile(t, root, "a.txt", "corrected\n")
+	if err := m.recordExecution(provider.Execution{Plan: plan.ID, Task: plan.Tasks[0].ID, Command: plan.Tasks[0].Check, Status: "passed", ProofVersion: currentProofVersion}); err != nil {
+		t.Fatal(err)
+	}
+	chose(t, m, fixPlanKind)
+	if m.newWay() != fixPlanKind {
+		t.Fatalf("way %q", m.newWay())
+	}
+	send := func(args map[string]any) string {
+		raw, _ := json.Marshal(args)
+		got, err := m.proposePlanTool(func(int) {}).Call(t.Context(), raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Content
+	}
+	whole := map[string]any{"plan": sampleDraft, "why": "new", "unknown": []string{}, "can_undo": true, "undo": "git"}
+	if said := send(whole); !strings.Contains(said, "Send changes") {
+		t.Fatal(said)
+	}
+	text, _, _, _ := m.openPlan()
+	at := strings.Index(text, "- [ ] **1**")
+	next := strings.Index(text, "- [ ] **2**")
+	if at < 0 || next < at {
+		t.Fatal(text)
+	}
+	if said := send(map[string]any{"changes": []map[string]string{{"old": text[at:next], "new": ""}}, "why": "new", "unknown": []string{}, "can_undo": true, "undo": "git"}); !strings.Contains(said, "task 1 is built and stays") {
+		t.Fatal(said)
+	}
+}
+
+// A link in the project does not lead the study out of it.
+func TestAStudyStaysInTheProject(t *testing.T) {
+	m, root := workerModel(t, "")
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".mrcode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, ".mrcode", "studies")); err != nil {
+		t.Skip("no links here")
+	}
+	place, err := m.fileStudy(sampleStudy)
+	if left, _ := os.ReadDir(outside); err == nil || len(left) != 0 {
+		t.Fatalf("%q %v: %v", place, err, left)
+	}
+}
+
+// With the plan filed, no line calls the owner to a card that is gone.
+func TestUnlockTakesTheCardWithIt(t *testing.T) {
+	m, _ := workerModel(t, fullPlan(twoTasks))
+	if err := errors.Join(m.saveSession(nil), m.keepDraft(strings.Replace(fullPlan(twoTasks), "scope: ", "scope: now ", 1))); err != nil {
+		t.Fatal(err)
+	}
+	m.restoreSessionPlan()
+	m.specReview = false
+	if !m.planReviewReady() {
+		t.Fatal("no change waits")
+	}
+	m.runCommand("/unlock")
+	if m.planReviewReady() || strings.Contains(m.panel(), "/plan review") {
+		t.Fatal(m.panel())
+	}
+}

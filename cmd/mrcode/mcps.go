@@ -455,7 +455,11 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		m.mcpNotice("MCP servers", strings.Join(lines, "\n"))
 		return nil
 	}
-	if len(parts) < 3 || !mcpAlias.MatchString(parts[2]) {
+	if len(parts) == 2 {
+		m.mcpNotice("MCP servers", "Name the server: /mcp "+parts[1]+" <server>. /mcp lists yours.")
+		return nil
+	}
+	if !mcpAlias.MatchString(parts[2]) {
 		m.mcpNotice("MCP servers", "Use /mcp to list commands. Server names use lowercase letters, digits, hyphens, and underscores.")
 		return nil
 	}

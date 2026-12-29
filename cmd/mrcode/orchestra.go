@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -1353,8 +1352,8 @@ type ownerSpokeKey struct{}
 // ownerSpoke is what the owner wrote in this chat, the open turn included.
 type ownerSpoke struct {
 	mu sync.Mutex
-	// said is each message's words alone.
-	said []string
+	// said is each message as its sentences, the words alone.
+	said [][]string
 }
 
 func (o *ownerSpoke) add(text string) {
@@ -1363,10 +1362,19 @@ func (o *ownerSpoke) add(text string) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.said = append(o.said, " "+wordsOnly(text)+" ")
+	var sentences []string
+	for _, one := range sentenceEnd.Split(text, -1) {
+		if one = wordsOnly(one); one != "" {
+			sentences = append(sentences, one)
+		}
+	}
+	o.said = append(o.said, sentences)
 }
 
-// ownerWrote says whether the owner wrote these words in this chat.
+var sentenceEnd = regexp.MustCompile(`[.!?؟]+(\s|$)|[。！？]|\n`)
+
+// ownerWrote says whether the owner wrote this in this chat: one whole sentence
+// or several that follow each other. A part could leave out their "not".
 func ownerWrote(ctx context.Context, quote string) bool {
 	o, _ := ctx.Value(ownerSpokeKey{}).(*ownerSpoke)
 	quote = wordsOnly(quote)
@@ -1375,18 +1383,22 @@ func ownerWrote(ctx context.Context, quote string) bool {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return slices.ContainsFunc(o.said, func(s string) bool { return strings.Contains(s, wholeWords(quote)) })
-}
-
-// wholeWords is a quote as it stands between other words. A script written
-// without spaces has none to stand between.
-func wholeWords(quote string) string {
-	if strings.ContainsFunc(quote, func(r rune) bool {
-		return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
-	}) {
-		return quote
+	for _, sentences := range o.said {
+		for i := range sentences {
+			rest := quote
+			for _, one := range sentences[i:] {
+				after, found := strings.CutPrefix(rest, one)
+				if !found {
+					break
+				}
+				if after == "" {
+					return true
+				}
+				rest = strings.TrimPrefix(after, " ")
+			}
+		}
 	}
-	return " " + quote + " "
+	return false
 }
 
 // adviseOnce gives a whole piece to the advisors once before the owner sees

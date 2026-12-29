@@ -77,6 +77,12 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - **Faster, less reading twice.** A reader searches for Main and brings back only the places. Step after step for one thing each is pointed out, for every role.
 - **Slow checks are seen.** A check that takes a minute or more says so, and is left for the final proof instead of running beside every task.
 - **Team members at another provider answer at their model's full length**, also over Anthropic's protocol, where 64,000 tokens was the limit.
+- **Your own browser opens only on your yes.** Showing you the finished work in your browser is asked as that, and follows what you set for your browser under Restrictions.
+- New work sent into an open plan adds to it: it cannot take the plan's place or remove a task that is built.
+- What you said counts as your yes only as a whole sentence of yours, so a "do not" is never left out.
+- `/unlock` takes the card of the change it filed with it, and the footer names the card that waits: a study is not called a plan.
+- `mrcode run` ends with code 4 also when a card from an earlier run still waits.
+- The skill check also finds a file that is downloaded first and run after.
 
 ## 1.7.0
 

@@ -233,7 +233,8 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 		{"service", "", "data"},
 		{"service", "it should be a service", "data"},
 		{"app", "make it an app", "data"},
-		{"service", "this is a service", "service"},
+		{"service", "this is a service", "data"}, // a part could leave out a "not"
+		{"service", "no this is a service nobody opens it", "service"},
 		{"service", "", "service"},
 		{"app", "", "service"},
 	} {
