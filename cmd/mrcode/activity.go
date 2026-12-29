@@ -318,14 +318,14 @@ func (m *model) turnPhase() string {
 		return "Cancelling"
 	case m.pending != nil:
 		return "Waiting for you"
+	case strings.HasPrefix(m.status, "Writing"):
+		return "Responding" // also while a check runs beside it
 	case atomic.LoadInt32(&m.ownChecks) > 0:
 		return "Verifying"
 	case strings.HasPrefix(m.status, "Waiting for review"):
 		return "Advisor reviewing"
 	case strings.HasPrefix(m.status, "Waiting for model"):
 		return "Thinking"
-	case strings.HasPrefix(m.status, "Writing"):
-		return "Responding"
 	case strings.HasPrefix(m.status, "Running the check"):
 		return "Verifying"
 	case strings.HasPrefix(m.status, "Running"):
@@ -377,8 +377,13 @@ func (m *model) stepBy(call provider.ToolCall) {
 }
 
 func (m *model) activeOrchestraRole() (string, string) {
-	if m.orchestraRole != "" && m.teamWaitedFor() {
-		return m.orchestraRole, m.orchestraModel
+	if m.teamWaitedFor() {
+		if m.orchestraRole != "" {
+			return m.orchestraRole, m.orchestraModel
+		}
+		if n := len(m.atWork); n > 0 {
+			return m.atWork[n-1].role, m.atWork[n-1].model
+		}
 	}
 	return "Main", m.modelName
 }

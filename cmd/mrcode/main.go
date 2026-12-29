@@ -1499,8 +1499,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			// Back to Main, which has no label of its own when it works alone.
 			m.memberEvent(msg.event)
-			if msg.event.Kind != "verify" && !m.teamWaitedFor() {
-				return m, m.waitStream() // beside Main: what Main does stays on the screen
+			if !m.teamWaitedFor() { // beside Main: what Main does stays on the screen
+				if msg.event.Kind == "verify" {
+					m.checkStarted = time.Now()
+				}
+				return m, m.waitStream()
 			}
 			m.lastPromptTokens = 0
 			m.status = "Waiting for model · Esc cancels"
@@ -2646,9 +2649,10 @@ func (m *model) handleEvent(e uiEvent) {
 	case "summary":
 		m.streamBlock = 0
 		// The servers note may be in what was summarized: it is given again.
+		discussing := strings.Contains(m.serversSaid, inDiscussion)
 		m.serversSaid = ""
 		if m.busy && !m.reviewing && m.steer != nil {
-			if note := m.serversNote(false, !m.headless); note != "" {
+			if note := m.serversNote(discussing, !m.headless); note != "" {
 				select {
 				case m.steer <- note:
 				default:

@@ -902,6 +902,8 @@ func (m *model) askMissingKeys(name string, profile *mcpProfile) error {
 	return nil
 }
 
+const inDiscussion = "a discussion does not use them"
+
 // serversNote tells the model every server it has: those connected, with
 // their tools, those that did not connect and why, and those it can connect
 // itself, by where they come from; and the plugins installed. It is given
@@ -963,7 +965,7 @@ func (m *model) serversNote(discussing, setUp bool) string {
 	}
 	// A long list is only counted: every request carries this note.
 	room := 400
-	named := map[bool]string{true: "mcp_servers list names them", false: "the owner sees them in /mcp"}[setUp]
+	named := map[bool]string{true: "mcp_servers list names them", false: "the owner sees them in /mcp"}[setUp && !discussing]
 	for _, label := range order {
 		list := names[label]
 		slices.Sort(list)
@@ -998,7 +1000,7 @@ func (m *model) serversNote(discussing, setUp bool) string {
 	case !owners:
 		note = agent.NotePrefix + "No MCP server is connected now."
 	case discussing:
-		note = agent.NotePrefix + "Your MCP servers and plugins, as of now (a discussion does not use them):\n" + strings.Join(lines, "\n")
+		note = agent.NotePrefix + "Your MCP servers and plugins, as of now (" + inDiscussion + "):\n" + strings.Join(lines, "\n")
 	case !setUp:
 		note = agent.NotePrefix + "Your MCP servers and plugins, as of now:\n" + strings.Join(lines, "\n") + "\n- " + m.useServers() + "\n- Setting one up: the owner, with /mcp."
 	default:

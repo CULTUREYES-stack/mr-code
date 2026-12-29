@@ -76,6 +76,12 @@ func TestWorkerPicksTheNextOpenTask(t *testing.T) {
 	if err != nil || !strings.Contains(prompt, "Current task 1:") || !strings.Contains(prompt, "git hash-object a.txt") || !strings.Contains(prompt, "keep it simple") || !strings.Contains(prompt, "Allowed files: a.txt") {
 		t.Fatalf("shared work path did not carry the check and scope: %s, %v", prompt, err)
 	}
+	// With the blueprint in every request, its scope and files are not told again.
+	work.Lock = workerBlueprint
+	prompt, _, err = work.Progress(context.Background(), nil)
+	if err != nil || !strings.Contains(prompt, "in the locked blueprint") || strings.Contains(prompt, "Allowed files") || !strings.Contains(prompt, "git hash-object a.txt") {
+		t.Fatalf("told again: %s, %v", prompt, err)
+	}
 }
 
 // A file a yes added after the approval is named as added: the plan's text in

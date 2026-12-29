@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -213,32 +214,18 @@ func TestMainHearsWhenManyStepsChangeNothing(t *testing.T) {
 	}
 }
 
-// A task's scope and files are told once in a turn, and again after a summary.
-func TestATaskIsToldOnce(t *testing.T) {
-	const details = "Scope: the login page\nAllowed files: a.js\n"
-	board := func(state string) string {
-		return "Recorded proof:\n" + state + "\n" + details + "Exact check: npm test\n"
+// A check's long output keeps its first error and its end, and the rest is in a
+// file: a cut one is never all that is left of it.
+func TestALongCheckOutputKeepsItsStart(t *testing.T) {
+	m, _ := workerModel(t, "")
+	output := "first error\n" + strings.Repeat("noise\n", 12<<10) + "last line"
+	said := m.shorten(output, m.checkRoom(1))
+	path := regexp.MustCompile(`output-\w+\.txt`).FindString(said)
+	if len(said) > 17<<10 || !strings.HasPrefix(said, "first error") || !strings.HasSuffix(said, "last line") || path == "" {
+		t.Fatalf("%d bytes: %.80q", len(said), said)
 	}
-	note := func(text string) provider.Message {
-		return provider.Message{Role: "user", Note: true, Content: "[Mr. Code] " + strings.TrimSpace(text)}
-	}
-	earlier := []provider.Message{note(board("0/2"))}
-	if got := toldOnce(earlier, 1, board("0/2"), details); got != board("0/2") {
-		t.Fatalf("an earlier turn's board is not sent any more: %q", got)
-	}
-	told := append(earlier, note(board("0/2")))
-	if got := toldOnce(told, 1, board("0/2"), details); got != board("0/2") {
-		t.Fatalf("the same board would be sent again: %q", got)
-	}
-	short := toldOnce(told, 1, board("1/2"), details)
-	if strings.Contains(short, "a.js") || !strings.Contains(short, "1/2") || !strings.Contains(short, "npm test") {
-		t.Fatalf("told again: %q", short)
-	}
-	if got := toldOnce(append(told, note(short)), 1, board("1/2"), details); got != short {
-		t.Fatalf("the short board does not hold: %q", got)
-	}
-	if got := toldOnce(append(told, provider.Message{Role: "user", Note: true, Summary: true}), 1, board("1/2"), details); got != board("1/2") {
-		t.Fatalf("lost with the summary: %q", got)
+	if whole, err := os.ReadFile(filepath.Join(m.stateDir, "artifacts", path)); err != nil || len(whole) < len(output) {
+		t.Fatalf("the file holds %d of %d bytes: %v", len(whole), len(output), err)
 	}
 }
 

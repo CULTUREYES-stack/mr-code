@@ -223,7 +223,7 @@ func TestTheCheckBeingRunShowsExactly(t *testing.T) {
 func TestARunningCheckShowsAsMrCodes(t *testing.T) {
 	m := testModel()
 	m.width, m.coderModel = 120, "provider/coder"
-	m.busy = true
+	m.busy, m.askedDirectly = true, 1 // Main waits for the Coder
 	step := func() string { return ansi.Strip(strings.Split(m.View(), "\n")[1]) }
 	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Coder", Model: m.coderModel, Kind: "start", Text: "Task 1"}})
 	if now := step(); strings.Contains(now, "Verifying") || !strings.Contains(now, "Coder") {
@@ -455,6 +455,12 @@ func TestWorkBesideMainKeepsMainOnTheScreen(t *testing.T) {
 			t.Errorf("the Coder's %s beside Main shows %s, %q, retry %q", e.kind, role, m.status, m.modelRetry)
 		}
 	}
+	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Mr. Code", Kind: "verify", Text: "Checking task 1"}})
+	m.ownChecks = 1
+	if label, _, _, _ := m.turnFact(); label != "Main · Responding" {
+		t.Errorf("a check beside Main's words shows %q", label)
+	}
+	m.ownChecks = 0
 	m.phaseStarted, m.status = time.Now().Add(-5*time.Minute), "Waiting for model"
 	m.turnStarted, m.teamHeardAt = m.phaseStarted, time.Now().UnixNano()
 	if label, _, _, silent := m.turnFact(); !silent || !strings.Contains(label, "main") {

@@ -44,25 +44,6 @@ func (m *model) prepareProjectFlow(work *agent.Agent, j *job, history []provider
 	return history, guard, nil
 }
 
-// toldOnce leaves a task's scope and files out of the board when this turn's
-// conversation already holds them. The board that told them stays as it was
-// sent, so nothing is sent again for it.
-func toldOnce(messages []provider.Message, from int, board, details string) string {
-	for i := len(messages) - 1; i >= from; i-- {
-		if messages[i].Summary {
-			break
-		}
-		if !messages[i].Note || !strings.Contains(messages[i].Content, details) {
-			continue
-		}
-		if strings.Contains(messages[i].Content, strings.TrimSpace(board)) {
-			return board
-		}
-		return strings.Replace(board, details, "Its scope and files: as told above.\n", 1)
-	}
-	return board
-}
-
 // labeled is one line of the card, or nothing when there is nothing to say.
 func labeled(name string, items []string) string {
 	if len(items) == 0 {
@@ -126,14 +107,10 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	justRan, ranAt := "", 0
 	heard := newOwnerHeard()
 	dataRead := false
-	turnFrom, details := -1, ""
 	work.Part = func() string { return task.ID }
 	work.Progress = func(ctx context.Context, messages []provider.Message) (string, bool, error) {
 		if !work.Drive {
 			return "", false, nil
-		}
-		if turnFrom < 0 {
-			turnFrom = len(messages)
 		}
 		if ranAt == 0 {
 			ranAt = len(messages)
@@ -192,7 +169,10 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		m.weighRest(plan, board)
 		if board.Pending {
-			details = fmt.Sprintf("Scope: %s\nAllowed files: %s\n", task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "))
+			details := "Its scope and files: in the locked blueprint.\n" // every request holds it
+			if reopened || len(addedFiles(approved, task)) > 0 || !strings.Contains(work.Lock, strings.TrimSpace(task.Scope)) {
+				details = fmt.Sprintf("Scope: %s\nAllowed files: %s\n", task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "))
+			}
 			report += fmt.Sprintf("\nCurrent task %s: %s\n%s%s%s%sExact check: %s\n%s",
 				task.ID, task.Name, details, labeled("Added since the approval", addedFiles(approved, task)), labeled("Upstream tasks", plan.Standing(task.ID)), labeled("Downstream tasks", plan.Depending(task.ID)), task.Check, seenBeside(task))
 			if m.coderModel == "" {
@@ -243,9 +223,6 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				still = "Still open: " + m.openGap(board.Open) + ".\n"
 			}
 			report = strings.Replace(report, "Still open: "+board.Open+"\n", still, 1)
-		}
-		if board.Pending {
-			report = toldOnce(messages, turnFrom, report, details)
 		}
 		return report, board.Pending, nil
 	}
@@ -557,7 +534,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				verdict = "it does not prove the task yet"
 			}
 			justRan, ranAt = task.ID, 0
-			return fmt.Sprintf("Mr. Code ran task %s's check: %s.\n%s", task.ID, verdict, tail(output, m.checkRoom(1))), nil
+			return fmt.Sprintf("Mr. Code ran task %s's check: %s.\n%s", task.ID, verdict, m.shorten(output, m.checkRoom(1))), nil
 		})
 		if !ended {
 			return "", true, nil // the owner's words come first
@@ -689,7 +666,7 @@ func (m *model) checkNeighbours(ctx context.Context, plan spec.Spec, task spec.T
 		}
 		held[strings.TrimSpace(t.Check)] = passed
 		if !passed {
-			fmt.Fprintf(&report, "\nTask %s (next to %s) broke and is open again:\n%s", id, task.ID, tail(output, m.checkRoom(len(plan.Tasks))))
+			fmt.Fprintf(&report, "\nTask %s (next to %s) broke and is open again:\n%s", id, task.ID, m.shorten(output, m.checkRoom(len(plan.Tasks))))
 		}
 	}
 	return report.String(), nil
@@ -779,7 +756,7 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 		}
 		if !passed {
 			failed = append(failed, t.ID)
-			fmt.Fprintf(&report, "\nFinal proof: task %s failed:\n%s", t.ID, tail(output, m.checkRoom(len(plan.Tasks))))
+			fmt.Fprintf(&report, "\nFinal proof: task %s failed:\n%s", t.ID, m.shorten(output, m.checkRoom(len(plan.Tasks))))
 		}
 	}
 	after, is, err := m.project.WorkspaceFiles(ctx)
@@ -1163,7 +1140,6 @@ func (m *model) say(text string) {
 	}
 }
 
-// tail keeps the end of a long output, where a failure usually explains itself.
 // checkRoom is how much of a failed check's output Main is shown, when as many
 // as among may come together.
 func (m *model) checkRoom(among int) int {
@@ -1174,11 +1150,18 @@ func (m *model) checkRoom(among int) int {
 	return min(16<<10, max(4<<10, room/max(1, among)))
 }
 
+// tail keeps the end of a long text, where a failure usually explains itself.
 func tail(text string, limit int) string {
 	if len(text) <= limit {
 		return text
 	}
 	return "[…]\n" + strings.ToValidUTF8(text[len(text)-limit:], "")
+}
+
+// shorten keeps the start and the end of a check's long output, and the whole
+// of it in a file.
+func (m *model) shorten(output string, limit int) string {
+	return (&agent.Agent{Spill: m.spillArtifact}).Shorten(output, limit)
 }
 
 // noteOutside keeps, for each file a command changed outside its task, how it
