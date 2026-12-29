@@ -124,6 +124,21 @@ func TestAPrivateTestSharesWordsWithThePage(t *testing.T) {
 	}
 }
 
+// A private list that names public files does not make their names secret.
+func TestAPrivateListNamesPublicFiles(t *testing.T) {
+	p, put := shippingProject(t)
+	put("policy.json", []byte("{\n  \"public\": [\n    \"src/client/api.ts\",\n    \"src/client/gone-and-secret.ts\"\n  ]\n}\n"))
+	for shipped, leaks := range map[string]bool{
+		"{\n    \"src/client/api.ts\",\n}":      false,
+		"x = \"src/client/gone-and-secret.ts\"": true,
+	} {
+		put("dist/list.json", []byte(shipped))
+		if got, _, err := p.Leaks(context.Background(), p.Root, []string{"dist"}, []string{"policy.json"}, nil, nil); err != nil || (len(got) > 0) != leaks {
+			t.Errorf("%s: found %q %v", shipped, got, err)
+		}
+	}
+}
+
 // A copy has the project's files, links to what a build only reads, and
 // neither the history nor the old build; a private file is not copied.
 func TestACopyOfTheProject(t *testing.T) {

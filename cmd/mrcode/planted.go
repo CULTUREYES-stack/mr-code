@@ -171,7 +171,7 @@ func languageOf(rel string) language {
 }
 
 // plantedLeaks says which of the two mistakes the release lets through.
-func (m *model) plantedLeaks(ctx context.Context, b spec.Blueprint, private, builders []string) ([]string, error) {
+func (m *model) plantedLeaks(ctx context.Context, planID string, b spec.Blueprint, private, builders []string) ([]string, error) {
 	files, err := m.project.Files(ctx)
 	if err != nil {
 		return nil, err
@@ -308,7 +308,7 @@ func (m *model) plantedLeaks(ctx context.Context, b spec.Blueprint, private, bui
 		if len(untried) > 4 {
 			more = fmt.Sprintf("; and %d more", len(untried)-4)
 		}
-		m.say("Not known here whether it could ship: " + strings.Join(untried[:min(4, len(untried))], "; ") + more + ".")
+		m.shipsUnknown(planID, "Not known here whether it could ship: "+strings.Join(untried[:min(4, len(untried))], "; ")+more+".")
 	}
 	return nil, nil
 }

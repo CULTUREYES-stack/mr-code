@@ -31,6 +31,10 @@ func (m *model) shellEnded(v tools.ShellView) tea.Cmd {
 	if m.lanes.tellCoder(v.Task, note) {
 		return nil // the Coder that started it reads it
 	}
+	if v.Asked && !m.busy {
+		m.shellNotes = append(m.shellNotes, note)
+		return nil // the owner stopped it: Main reads it with their next words
+	}
 	if m.busy && m.steer != nil {
 		select {
 		case m.steer <- note:

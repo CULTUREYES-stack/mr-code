@@ -52,11 +52,44 @@ func (m *model) releaseCopy(ctx context.Context, command string) (dir string, do
 	return dir, done, standIns, nil
 }
 
+// shipLines are a plan's lines on what ships, with full paths into the project
+// as the project's own: a copy holds those, never the full ones.
+func (m *model) shipLines(body string) spec.Blueprint {
+	b := spec.ReadBlueprint(body)
+	if m.project == nil {
+		return b
+	}
+	for _, names := range [][]string{b.Ships, b.NeverShips} {
+		for i, name := range names {
+			if names[i] = filepath.ToSlash(m.project.ProjectPath(name)); names[i] == "." {
+				names[i] = "**"
+			}
+		}
+	}
+	return b
+}
+
+// shipsUnknownPath keeps what the last look at what ships could not tell.
+func (m *model) shipsUnknownPath(planID string) string {
+	return filepath.Join(m.stateDir, "jobs", planID, "ships-unknown")
+}
+
+// shipsUnknown says what could not be told about what ships, and keeps it for
+// Main and for the end.
+func (m *model) shipsUnknown(planID, text string) {
+	m.say(text)
+	kept, _ := os.ReadFile(m.shipsUnknownPath(planID))
+	if err := writeState(m.shipsUnknownPath(planID), append(kept, "- "+text+"\n"...), false); err != nil {
+		logEvent("ships", "what is not known could not be kept", err)
+	}
+}
+
 // privateShipped says what private content ships, or could.
 func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, error) {
 	m.leaksWhy, m.leaksSaid = "", ""
+	_ = os.Remove(m.shipsUnknownPath(plan.ID))
 	text, _, _, _ := m.openPlan()
-	b := spec.ReadBlueprint(text)
+	b := m.shipLines(text)
 	private := m.project.PrivateFiles(b.NeverShips)
 	if len(private) == 0 {
 		if len(b.NeverShips) > 0 {
@@ -70,7 +103,7 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	doubtful := func(rel string) bool { return testFile(rel) || slices.Contains(builders, rel) }
 	if b.ShipsBy == "" {
 		leaks, unseen, err := m.project.Leaks(ctx, m.root, b.Ships, private, nil, doubtful)
-		m.sayUnseen(unseen)
+		m.sayUnseen(plan.ID, unseen)
 		return leaks, err
 	}
 	dir, done, standIns, err := m.releaseCopy(ctx, b.ShipsBy)
@@ -129,7 +162,7 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	if err != nil {
 		return nil, err
 	}
-	m.sayUnseen(unseen)
+	m.sayUnseen(plan.ID, unseen)
 	for standIn, files := range standIns {
 		// A key that public files hold openly too is no secret of these.
 		if slices.ContainsFunc(files, func(rel string) bool { return !slices.Contains(private, rel) }) {
@@ -150,7 +183,7 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 		return nil, err
 	}
 	if note != "" {
-		m.say(note)
+		m.shipsUnknown(plan.ID, note)
 	}
 	if why != "" {
 		return []string{notDelivered + why}, nil
@@ -165,13 +198,13 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	if len(builders) == 0 {
 		return nil, nil
 	}
-	return m.plantedLeaks(ctx, b, private, builders)
+	return m.plantedLeaks(ctx, plan.ID, b, private, builders)
 }
 
 // sayUnseen names what ships that nobody could look into.
-func (m *model) sayUnseen(files []string) {
+func (m *model) sayUnseen(planID string, files []string) {
 	if len(files) > 0 {
-		m.say("Too large or not readable, so not looked into for private things: " + someOf(files) + ".")
+		m.shipsUnknown(planID, "Too large or not readable, so not looked into for private things: "+someOf(files)+".")
 	}
 }
 
@@ -369,7 +402,7 @@ func (m *model) scriptText(command string) string {
 
 // shipsFault refuses a plan whose lines on what ships cannot be checked.
 func (m *model) shipsFault(body string, plan spec.Spec) error {
-	b := spec.ReadBlueprint(body)
+	b := m.shipLines(body)
 	if b.ShipsUnread != "" {
 		return fmt.Errorf("the Ships line names `%s` without saying it makes what ships: write '- Ships: <folder>, made by `<command>`', and only the paths and that command on the line", b.ShipsUnread)
 	}

@@ -124,6 +124,7 @@ func copyFile(from, to string, mode os.FileMode) error {
 // RunInCopy runs a command the owner already approved for the project in a
 // copy of it.
 func (p *Project) RunInCopy(ctx context.Context, dir, command string) (agent.ToolResult, error) {
+	command = p.inCopy(command, dir)
 	if p.SandboxImage == "" {
 		command = "cd " + shellQuote(dir) + "\n" + command
 	}

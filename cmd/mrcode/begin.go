@@ -282,7 +282,7 @@ const fixPlanShape = "\n\nChosen: a fix. Its plan, sent with propose_plan, has t
 	"\n      needs: —" +
 	"\n      touches: only files named under Located" +
 	"\n      scope: which lines change, and to what. Only the lines at fault; the rest stays." +
-	"\n      check: one command: the goal is met, and the project's own tests still pass" +
+	"\n      check: the command that passes only when the goal is met and the project's own tests still pass" +
 	"\n- When a person meets it, the last task walks only the part it changed."
 
 // choosePlanTool puts the kind of plan to the owner, with what Mr. Code

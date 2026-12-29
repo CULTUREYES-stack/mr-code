@@ -601,6 +601,36 @@ func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
 	}
 }
 
+// A reading cut off before its end is no reading: Main hears that nobody has
+// spoken, and the plan goes to them again.
+func TestAStoppedReadingIsNotAnAnswer(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	if err := m.closePlan("test"); err != nil {
+		t.Fatal(err)
+	}
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	m.setProjectKind("data", "owner", "")
+	chose(t, m, fullPlanKind)
+	asked := 0
+	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(ctx context.Context, what, body string) agent.Reading {
+		if asked++; asked == 1 {
+			m.stopLanes()
+			<-ctx.Done()
+			return agent.Reading{}
+		}
+		return agent.Reading{Said: "task 1 cannot be seen by the owner", Read: 1}
+	})
+	args, _ := json.Marshal(map[string]string{"plan": sampleDraft, "straight": "a small change"})
+	cut, err := readBeside(t, m, m.proposePlanTool(func(int) {}), ctx, args)
+	if err != nil || !strings.Contains(cut.Content, "stopped before its end") || strings.Contains(cut.Content, "From your advisors") {
+		t.Fatalf("a cut-off reading was told as one: %+v %v", cut, err)
+	}
+	again, err := readBeside(t, m, m.proposePlanTool(func(int) {}), ctx, args)
+	if err != nil || asked != 2 || !strings.Contains(again.Content, "cannot be seen by the owner") {
+		t.Fatalf("not read again: asked=%d %+v %v", asked, again, err)
+	}
+}
+
 func TestManualAndModelUseSameProofRules(t *testing.T) {
 	// A tip shown once would come between the result and the end, and whether
 	// it was shown depends on which tests ran first.

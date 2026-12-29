@@ -32,6 +32,13 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - **The work goes on by itself.** When a step or the final proof fails the same way again, Main is told to take another way before you are asked. When the design changed, he revises the plan without waiting for "continue".
 - **No circle at the end.** When a file changes while the last report is written, the final proof runs again by itself. Before, two steps could wait for each other, and the work stopped.
 - A step held back because you wrote something new no longer counts as the same failure.
+- **What people receive is always looked into.** A plan that wrote the folder with its full path skipped the search for private files. Now it is searched like any other.
+- **A leak is mended, not agreed away.** When something private is found in what ships, only you can take a name off the plan's "Never ships" line.
+- What could not be told about what people receive goes to Main at the end too, to try it or to say so in the report.
+- A private list that names public files is no longer taken for a leak.
+- **He says what he left out.** The closing report names what was skipped, what nobody tried, and what was found and not repaired.
+- A reading by the advisors that was cut off is no longer told as "nothing further". Main hears that nobody has spoken, and they read it again.
+- Stopping a command in the background yourself starts no new turn.
 
 ## 1.7.0
 

@@ -1557,14 +1557,17 @@ func (m *model) advisorsFirst(ctx context.Context, what, body, answer, then stri
 		if what == "design" {
 			read = m.ownViews(ctx)
 		}
-		read += m.adviseOnce(ctx, what, body)
-		if read == "" && ctx.Err() == nil {
+		said := m.adviseOnce(ctx, what, body)
+		if said == "" && ctx.Err() != nil {
+			return agent.ToolResult{Content: notYet + ": the reading was stopped before its end, so the advisors have said nothing about the " + what + ". Sent again as_read, they read it.", NotRun: true}, nil
+		}
+		if read += said; read == "" {
 			m.markAdvised(what + "-unread")
 			return agent.ToolResult{Content: notYet + ": no advisor could read the " + what + ". Sent again, its card opens and says so."}, nil
 		}
 		return agent.ToolResult{Content: notYet + ". From your advisors, to you alone:\n" + read + "\n\n" + weighAdvice + "\n" + then + m.roundsLeft(what), NotRun: true}, nil
 	})
-	return agent.ToolResult{Content: notYet + ": their advisors are reading it. What they say comes to you.", NotRun: true}, true
+	return agent.ToolResult{Content: notYet + ": their advisors are reading it. What they say comes to you. Nothing is needed from the owner for that: end your reply without NEEDS_OWNER.", NotRun: true}, true
 }
 
 // noteUnread keeps who could not read a piece, and why, beside it.

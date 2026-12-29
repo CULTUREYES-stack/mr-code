@@ -46,6 +46,8 @@ type ShellView struct {
 	Exit    int
 	// Failed says why it ended without an exit code of its own.
 	Failed string
+	// Asked: someone stopped it.
+	Asked  bool
 	Output string
 	// Input: a line can be typed into it.
 	Input bool
@@ -197,7 +199,7 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 func (p *Project) view(s *shell) ShellView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return ShellView{ID: s.id, Command: s.command, Started: s.started, Ended: s.ended, Running: s.ended.IsZero(), Exit: s.exit, Failed: s.failed, Output: p.secrets.hideOutput(s.out.String()), Origin: s.origin, Task: s.task, Input: s.in != nil}
+	return ShellView{ID: s.id, Command: s.command, Started: s.started, Ended: s.ended, Running: s.ended.IsZero(), Exit: s.exit, Failed: s.failed, Asked: s.asked, Output: p.secrets.hideOutput(s.out.String()), Origin: s.origin, Task: s.task, Input: s.in != nil}
 }
 
 // Shells lists this project's shells, the newest last.

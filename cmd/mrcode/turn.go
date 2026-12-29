@@ -647,7 +647,7 @@ const planFormat = "\n\nThe shape of a plan\n" +
 	"- The requirements cover all the owner asked, and what each person meets: screens, words, states.\n" +
 	"- Requirements weigh three: what the owner means, what was found, what can be done. Where they disagree, ask the owner.\n" +
 	"- The owner's clear rules hold. Only the owner gives an exception.\n" +
-	"- Ships and Never ships: only when something is built to hand over. The building command needs no real key and publishes nothing.\n" +
+	"- Ships and Never ships: only when something is built to hand over. The building command needs no real key and publishes nothing. Never ships names every file the owner's words or the project itself call private.\n" +
 	"- A check fails before its task's work and passes after it. Every step in it must succeed; write an expected failure as `! command`.\n" +
 	"- A check starts in the project's root, names no protected file (.env, keys) and leaves the files as they were.\n" +
 	"- What a person meets is checked by what they meet, not only by the logic.\n" +

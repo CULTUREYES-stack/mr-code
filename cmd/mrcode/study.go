@@ -398,7 +398,7 @@ func (m *model) tryInCopyTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        tryInCopy,
-			Description: "Run a command in a copy that is thrown away: how it is today, a fault, a measure.",
+			Description: "Run a command in a copy that is thrown away: how it is today, a fault, a measure.\n- A fault it shows goes into the findings, and ends in the work or before the owner. Changing the trial does not mend it.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"seconds":{"type":"integer","description":"The longest it may take"},"network":{"type":"boolean"}},"required":["command","seconds"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {

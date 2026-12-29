@@ -710,7 +710,7 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 		} else if leaks = m.letStay(ctx, leaks, "leaks-left", shipPrivateAction, m.leaksWhy+"Ships: ", &m.leaksTold); len(leaks) > 0 {
 			failed = append(failed, shipsPrivate)
 			found = "\n" + strings.SplitN(strings.SplitN(leaks[0], "\n", 2)[0], ". ", 2)[0] + "\n" + strings.TrimSuffix(m.leaksWhy, "\n")
-			fmt.Fprintf(&report, "\nFinal proof: what ships holds what never ships, or a way for it:\n- %s%s\n- Fix what makes the release, for every private file, not only these. It goes on without them.\n- One of them is meant for the people who get this: take just that name off the 'Never ships' line: propose_plan with changes.", strings.Join(leaks, "\n- "), "\n"+strings.TrimSuffix(m.leaksWhy, "\n")+m.leaksSaid)
+			fmt.Fprintf(&report, "\nFinal proof: what ships holds what never ships, or a way for it:\n- %s%s\n- Fix what makes the release, for every private file, not only these. It goes on without them.\n- No name comes off the 'Never ships' line to pass this. Only the owner takes one off, when they say people may have that file: then propose_plan with changes.", strings.Join(leaks, "\n- "), "\n"+strings.TrimSuffix(m.leaksWhy, "\n")+m.leaksSaid)
 		}
 		return nil
 	}
@@ -1339,6 +1339,9 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	if kept, _ := os.ReadFile(filepath.Join(dir, "notes")); len(kept) > 0 {
 		note += "\n\nNotes kept for the end:\n" + string(kept)
 	}
+	if unknown, _ := os.ReadFile(m.shipsUnknownPath(plan.ID)); len(unknown) > 0 {
+		note += "\n\nNot known about what people get. For each: try it now (try_to_break), or say in the report that it is not known.\n" + strings.TrimSpace(string(unknown))
+	}
 	note += m.unknownThen(plan.ID)
 	workspace := m.project.Workspace(ctx)
 	if workspace == "" {
@@ -1422,7 +1425,8 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		"\n- What would stop, mislead or cost someone, or keep it from being published, belongs in it too. Say which tasks go beyond the approved plan." +
 		"\n- \"Not in this plan\" is agreed. A choice of yours there that breaks one of their wishes is theirs to settle." +
 		"\n\nNothing missing: the closing report, short, in the owner's language" +
-		"\n- What they have and how to open it, what you saw yourself, what nobody tried, what waits for them, and one next step." +
+		"\n- What they have and how to open it, what you saw yourself, what waits for them, and one next step." +
+		"\n- What you skipped, what nobody tried, and what you found and did not repair, each with why." +
 		"\n- A push, a deploy or a store is that next step: suggested, not done." +
 		"\n- No file changes now."
 }
