@@ -42,7 +42,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - **Advisors speak to Main.** What an advisor says goes to Main, who weighs it and decides. Your chat shows one line for it; open it to read the whole.
 - **A plan whose proof is what a program prints can be saved.** It was refused each time, however it was written.
 - **Every provider's own facts.** What a model holds, its longest reply, its prices for long requests and whether it sees pictures are read from its provider's list each time Mr. Code opens, also for team members and backup models at other providers. Where a provider names no size, the model itself says when it is full, and that is remembered.
-- **A model that cannot go on hands over at once.** No credit, a used-up free allowance, a spending limit, a refused key or a model that is not offered: the next backup model goes on, and one line says why. A provider that is only busy is waited for as long as it says.
+- **A model that cannot go on hands over at once.** No credit, a used-up free allowance, a spending limit, a refused key or a model that is not offered: the next backup model goes on, and one line says why. Where a provider says "no money" and "too fast" in the same words, it is asked again a few times first. A provider that is only busy is waited for as long as it says.
 - **A summary is a summary.** When the model answers with a step of the work instead, it is asked again, and without one the conversation stays as it is.
 - **Advisors remember.** An advisor goes on from what it read for the study when the design and the plan come, and opens only what is new. When files change it is told which; the finished work it always reads again.
 - **Main decides on the form.** A missing label or a line in the wrong place no longer sends a study, a design or a plan back. Main hears it once, corrects that line or leaves it, and your yes is never refused for it. What you approved, your rules, private files, and a task with no files or no check are still held.
@@ -89,7 +89,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - The effort levels Anthropic, DeepSeek and Mistral list for each model are read and offered. A provider that lists none is said to list none.
 - Choosing a model says what its provider gives it, and where you set your own limits.
 - No limit of Mr. Code's own on how many tools a connected server brings.
-- A key nobody has seen yet is known by its shape: no commit takes it in, and a file a script wrote it into is put back.
+- A key nobody has seen yet is known by its shape: no commit takes it in, and Main is told which file a script wrote it into. A file that is moved keeps its place, whatever it holds.
 - A limit is waited for when the provider says how long, whatever words it uses for the limit. No money left is still no wait.
 - A command's time limit counts the command alone, not the looks for undo and keys around it.
 - The skill check also finds a file that is downloaded first and run after.

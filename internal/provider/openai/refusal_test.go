@@ -90,6 +90,24 @@ func TestHowLongAProviderSaysToWait(t *testing.T) {
 	}
 }
 
+func TestAWaitNamedInWords(t *testing.T) {
+	for said, want := range map[string]time.Duration{
+		"Please try again in 20s.":             20 * time.Second,
+		"Please try again in 1m20.5s. Visit":   80500 * time.Millisecond,
+		"try again in 250ms":                   250 * time.Millisecond,
+		"Please retry in 45 seconds":           45 * time.Second,
+		"retry after 2 minutes":                2 * time.Minute,
+		"try again in 3h":                      3 * time.Hour,
+		"try again later, limit 20 per minute": 0,
+	} {
+		err := (&Client{}).whyRefused(429, said, http.Header{}.Get, errors.New("429"))
+		var busy *provider.Busy
+		if !errors.As(err, &busy) || busy.Wait != want {
+			t.Errorf("%q: %v, want %s", said, err, want)
+		}
+	}
+}
+
 func jsonInt(n int64) string { data, _ := json.Marshal(n); return string(data) }
 
 // One set of facts, from each provider's own list.

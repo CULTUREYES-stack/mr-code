@@ -1395,11 +1395,11 @@ fi`
 		output.mu.Unlock()
 		seen.Output, seen.Cut = p.secrets.hideOutput(text), cut
 	}
-	var tookBack, ignored []string
+	var tookBack, moved, ignored []string
 	if start != nil && !errors.Is(runErr, errDetached) {
 		lost = p.keepLateStep(context.WithoutCancel(ctx), label, start)
 		if lost == nil {
-			tookBack = p.takeBackKeys(context.WithoutCancel(ctx), start, startedAt.Add(-time.Second))
+			tookBack, moved = p.takeBackKeys(context.WithoutCancel(ctx), start, startedAt.Add(-time.Second))
 		}
 		ignored = p.ignoredChanged(context.WithoutCancel(ctx), start.before)
 	}
@@ -1431,7 +1431,8 @@ fi`
 		result.Content += "\n\n" + ignoredSaid(ignored)
 	}
 	if !IsOwnerCommand(ctx) {
-		if stray := p.StrayKeys(startedAt.Add(-time.Second)); len(stray) > 0 {
+		stray := slices.DeleteFunc(p.StrayKeys(startedAt.Add(-time.Second)), func(one string) bool { return slices.Contains(moved, one) })
+		if len(stray) > 0 {
 			result.Content += "\n\n[Mr. Code] This command left a key where it does not belong: " + strings.Join(stray, ", ") + ". Take it out now, and change what put it there. " + keepKeyAdvice
 		}
 	}

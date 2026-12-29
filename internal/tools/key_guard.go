@@ -151,19 +151,24 @@ var plainSetting = regexp.MustCompile(`(?i)^(\w*_)?(NAME|ENV|MODE|LEVEL|REGION|L
 // garble every message that uses the same word.
 var everydayValue = regexp.MustCompile(`(?i)^([a-z]{1,11}([_-][a-z]{1,11})*|\w+://[^\s/@?]+(/([a-z]{1,11}|v\d{1,3}))*/?)$`)
 
-// takeBackKeys puts each file a command wrote a guarded key into back as it
-// was before the command, and says which. One that held the key already, or
-// that no copy was kept of, stays and is left for the model to mend. It is a
-// step of its own, so /undo brings back what was taken.
-func (p *Project) takeBackKeys(ctx context.Context, start *stepStart, since time.Time) (back []string) {
+// takeBackKeys puts each file a command wrote a known key into back as it was
+// before the command, and says which. One known by its shape alone, or that no
+// copy was kept of, stays and is left for the model to mend. moved are keys the
+// project's files held before the command. It is a step of its own, so /undo
+// brings back what was taken.
+func (p *Project) takeBackKeys(ctx context.Context, start *stepStart, since time.Time) (back, moved []string) {
+	p.secrets.learnEnv(p.Root)
+	known := p.secrets.guarded(true)
 	strays := p.StrayKeys(since)
 	keys := p.secrets.guarded(true)
 	for _, stray := range strays {
 		rel, name, _ := strings.Cut(stray, ": ")
-		if start.unheld[rel] || generatedPath(rel) {
+		line := slices.MaxFunc(strings.Split(keys[name], "\n"), func(a, b string) int { return len(a) - len(b) })
+		if _, err := p.shadowGit(ctx, []byte(line+"\n"), "grep", "-qF", "-f", "-", start.before); err == nil {
+			moved = append(moved, stray)
 			continue
 		}
-		if was, err := p.shadowGit(ctx, nil, "cat-file", "blob", start.before+":"+rel); err == nil && bytes.Contains(was, []byte(keys[name])) {
+		if known[name] == "" || start.unheld[rel] || generatedPath(rel) {
 			continue
 		}
 		_, _ = p.recordStep(ctx, "took back a key: "+rel, func() error {
@@ -178,7 +183,7 @@ func (p *Project) takeBackKeys(ctx context.Context, start *stepStart, since time
 			return err
 		}, rel)
 	}
-	return back
+	return back, moved
 }
 
 // guarded are the keys that belong in no file but the environment's: typed by

@@ -336,3 +336,31 @@ func TestAnAccountsIDIsNoKey(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A file that holds a sample key is moved, copied and added to like any other,
+// and a file with a key nobody has seen stays, with a word about it.
+func TestACommandKeepsTheFilesItMoves(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands here are for sh")
+	}
+	sample := "AKIA" + "Q7ZP4M2N8VB3KD1X"
+	p := gitProject(t, map[string]string{"a.test.js": "k = '" + sample + "'\n", "notes.txt": "one\n"})
+	p.StateDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(p.Root, "loose.txt"), []byte(sample+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := use(t, p, "run_command", map[string]any{"command": "mkdir tests && git mv a.test.js tests/a.test.js && mv loose.txt tests/loose.txt"})
+	for _, name := range []string{"tests/a.test.js", "tests/loose.txt"} {
+		if data, _ := os.ReadFile(filepath.Join(p.Root, name)); !strings.Contains(string(data), sample) {
+			t.Fatalf("%s is gone: %s", name, got)
+		}
+	}
+	if strings.Contains(got, "does not belong") {
+		t.Fatalf("a moved file is no new key: %s", got)
+	}
+	unseen := "AKIA" + "Z9XW3C5T7RL2HN6B"
+	got = use(t, p, "run_command", map[string]any{"command": "printf 'two\\n%s%s\\n' AKIAZ9XW 3C5T7RL2HN6B >> notes.txt"})
+	if data, _ := os.ReadFile(filepath.Join(p.Root, "notes.txt")); !strings.Contains(string(data), "two") || !strings.Contains(string(data), unseen) || !strings.Contains(got, "notes.txt") {
+		t.Fatalf("%q: %s", data, got)
+	}
+}

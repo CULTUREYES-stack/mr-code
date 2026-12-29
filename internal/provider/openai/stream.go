@@ -48,8 +48,9 @@ type Client struct {
 var DefaultOutputCap = 0
 
 // unnamedCap is more than any model writes. It goes only where the protocol
-// wants a number and the provider has named none: its refusal then names it.
-const unnamedCap = 1 << 20
+// wants a number and the provider has named none: its refusal then names it, or
+// half is asked for, which meets the usual 128,000 and 64,000.
+const unnamedCap = 1_024_000
 
 // effort is how hard the model thinks, as the owner set it with /effort:
 // one of AllEfforts. Empty sends nothing, so the model uses its own.
@@ -155,7 +156,7 @@ func outputCapFrom(message string) int {
 }
 
 func aboutOutput(message string) bool {
-	return strings.Contains(message, "max_tokens") || strings.Contains(message, "max_completion_tokens") || strings.Contains(message, "max_output_tokens") || strings.Contains(message, "maximum tokens you requested")
+	return strings.Contains(message, "max_tokens") || strings.Contains(message, "max_completion_tokens") || strings.Contains(message, "max_output_tokens") || strings.Contains(message, "maximum tokens you requested") || inCompletion.MatchString(message)
 }
 
 // What is said when the conversation and the longest reply together pass the
@@ -163,6 +164,9 @@ func aboutOutput(message string) bool {
 var (
 	sumOver  = regexp.MustCompile(`(\d+) \+ \d+ > (\d+)`)
 	overRest = regexp.MustCompile(`> (\d+) - (\d+)`)
+	// "maximum context length is 131072 tokens ... (6000 in the messages, 90 in
+	// the completion)"
+	inCompletion = regexp.MustCompile(`(?s)maximum context length is (\d+) tokens.*?\((\d+) in the messages.*?\d+ in the completion\)`)
 )
 
 // roomLeft is what such a refusal leaves for the reply of this one request.
@@ -173,6 +177,9 @@ func roomLeft(message string) (left int, said bool) {
 	}
 	if m := sumOver.FindStringSubmatch(message); m != nil {
 		return number(m[2]) - number(m[1]), true
+	}
+	if m := inCompletion.FindStringSubmatch(message); m != nil {
+		return number(m[1]) - number(m[2]), true
 	}
 	if m := overRest.FindStringSubmatch(message); m != nil {
 		return number(m[1]) - number(m[2]), true

@@ -21,7 +21,9 @@ var (
 	// used is an allowance used up: out, unless the refusal says when it is back.
 	used = regexp.MustCompile(`(?i)usage_limit_(?:exceeded|reached)|usage limits?\b.{0,40}(?:reached|exceeded)|reached your (?:specified )?.{0,20}usage limits`)
 	// soon is a limit that starts again by itself within minutes.
-	soon = regexp.MustCompile(`(?i)\bper[ -](?:second|minute)\b|\b(?:rpm|tpm|rps)\b|\b(?:retry|try again) (?:in|after) [\d.]+ ?(?:ms|s|sec|seconds?|m|min|minutes?)\b`)
+	soon = regexp.MustCompile(`(?i)\bper[ -](?:second|minute)\b|\b(?:rpm|tpm|rps)\b|\b(?:retry|try again) (?:in|after) \d`)
+	// inWords is a wait named in the refusal's words: "try again in 1m20.5s".
+	inWords = regexp.MustCompile(`(?i)\b(?:retry|try again) (?:in|after) (?:([\d.]+) ?h(?:ours?|rs?)?)? ?(?:([\d.]+) ?m(?:in(?:ute)?s?)?)? ?(?:([\d.]+) ?s(?:ec(?:ond)?s?)?)? ?(?:([\d.]+) ?(?:ms|milliseconds?))?(?:\W|$)`)
 	// closed is a model or an account that is not open to this key.
 	closed = regexp.MustCompile(`(?i)model_?not_?found|model_(?:decommissioned|deprecated|retired)|decommissioned|unpurchased|(?:does not|do not|don't) have access to (?:the |this )?model`)
 )
@@ -35,7 +37,11 @@ func (c *Client) whyRefused(status int, message string, header func(string) stri
 	case (spent.MatchString(message) || used.MatchString(message) && !c.saysWhen(status, message, header)) && status != http.StatusUnprocessableEntity:
 		return &provider.Out{Why: "has no credit or allowance left", Err: err}
 	case busyStatus(status) && !strings.EqualFold(header("X-Should-Retry"), "false"):
-		return c.refusal(header, err)
+		busy := c.refusal(header, err)
+		if busy.Wait == 0 {
+			busy.Wait = waitInWords(message)
+		}
+		return busy
 	case status == http.StatusPaymentRequired:
 		return &provider.Out{Why: "has no credit or allowance left", Err: err}
 	case status == http.StatusUnauthorized:
@@ -81,6 +87,18 @@ func (c *Client) refusal(header func(string) string, err error) *provider.Busy {
 		busy.Shared = c.cfg.BaseURL == openRouter
 	}
 	return busy
+}
+
+// waitInWords is the wait a refusal names in its words, or 0.
+func waitInWords(message string) time.Duration {
+	wait := 0.0
+	if m := inWords.FindStringSubmatch(message); m != nil {
+		for i, unit := range []time.Duration{time.Hour, time.Minute, time.Second, time.Millisecond} {
+			n, _ := strconv.ParseFloat(m[i+1], 64)
+			wait += n * float64(unit)
+		}
+	}
+	return time.Duration(min(wait, float64(24*time.Hour)))
 }
 
 // resetIn reads when an allowance starts again: 7.66s or 6m0s, seconds, a

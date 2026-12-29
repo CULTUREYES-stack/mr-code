@@ -150,7 +150,10 @@ func TestTheLongestReplyIsTheProviders(t *testing.T) {
 		{"named by the refusal", 0, 0, func(sent int) string {
 			return map[bool]string{true: "max_tokens: 1048576 > 32000, which is the maximum allowed number of output tokens"}[sent > 32000]
 		}, 32000, 2, 32000},
-		{"refused without a number", 0, 0, func(sent int) string { return map[bool]string{true: "max_tokens is too large"}[sent > 40000] }, 32768, 6, 32768},
+		{"refused without a number", 0, 0, func(sent int) string { return map[bool]string{true: "max_tokens is too large"}[sent > 64000] }, 64000, 5, 64000},
+		{"the room is named in words", 0, 0, func(sent int) string {
+			return map[bool]string{true: "This model's maximum context length is 131072 tokens. However, you requested 1030000 tokens (6000 in the messages, 1024000 in the completion)."}[sent > 125072]
+		}, 125072, 2, unnamedCap},
 		{"no room left beside a long chat", 64000, 0, func(sent int) string {
 			return map[bool]string{true: "input length and `max_tokens` exceed context limit: 188240 + 64000 > 200000"}[sent > 11760]
 		}, 11760, 2, 64000},
