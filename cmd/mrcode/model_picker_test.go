@@ -54,6 +54,7 @@ func TestModelPickerConnectsFirstThenShowsPricesAndSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.modelCatalog = append(m.modelCatalog, priced)
+	m.modelPickerIndex = m.activePickerProvider() // as the list opens once connected
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.modelPickerStage != 2 {
 		t.Fatal("a connected provider did not go directly to its catalog")
