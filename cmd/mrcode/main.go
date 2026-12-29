@@ -633,8 +633,12 @@ type model struct {
 	// ownChecks counts Mr. Code's own checks running now.
 	ownChecks int32
 	// heardAt is when the model last sent anything (Unix nanoseconds).
-	heardAt    int64
-	modelRetry string
+	heardAt     int64
+	teamHeardAt int64 // the same, of the team
+	// askedDirectly counts the members Main waits for outside a lane.
+	askedDirectly int32
+	streamBy      string // whose words the open block holds
+	modelRetry    string
 	// retryNow ends the wait before the next try, on Ctrl+R.
 	retryNow chan struct{}
 	// windowLock is held while this window is open; windowSaid is the state
@@ -1495,6 +1499,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			// Back to Main, which has no label of its own when it works alone.
 			m.memberEvent(msg.event)
+			if msg.event.Kind != "verify" && !m.teamWaitedFor() {
+				return m, m.waitStream() // beside Main: what Main does stays on the screen
+			}
 			m.lastPromptTokens = 0
 			m.status = "Waiting for model · Esc cancels"
 			m.checkStarted = time.Time{}
@@ -2593,6 +2600,10 @@ func (m *model) handleEvent(e uiEvent) {
 			m.blocks[n-1].toolState, m.blocks[n-1].ended = "Done", time.Now()
 		}
 	}
+	beside := m.beside(e)
+	if beside && (e.kind == "response" || e.kind == "retry") {
+		return
+	}
 	switch e.kind {
 	case "read":
 		m.messageRead()
@@ -2673,12 +2684,15 @@ func (m *model) handleEvent(e uiEvent) {
 				m.readingBuffer = ""
 			}
 		}
+		if m.streamBy != e.call.Role {
+			m.streamBlock, m.streamBy = 0, e.call.Role
+		}
 		if m.streamBlock == 0 {
 			title := "Mr. Code"
 			if m.coderModel != "" || m.orchestraRole != "" {
-				role, model := m.activeOrchestraRole()
-				if role != "Coder" { // an advisor's words come as one answer, never live
-					role, model = "Main", m.modelName
+				role, model := "Main", m.modelName
+				if e.call.Role != "" { // only a Coder's words come live
+					role, model = e.call.Role, e.call.Model
 				}
 				title = role + " · " + ansi.Strip(model)
 			}
@@ -2708,7 +2722,7 @@ func (m *model) handleEvent(e uiEvent) {
 		block := transcriptBlock{kind: "tool", title: toolTitle, toolID: e.call.ID, toolName: e.call.Name, detail: toolDetail(e.call.Name, e.call.Arguments), toolState: "Running", at: time.Now(), started: time.Now()}
 		if m.coderModel != "" || m.orchestraRole != "" || e.call.Role != "" {
 			m.stepBy(e.call)
-			role, model := m.activeOrchestraRole()
+			role, model := cmp.Or(m.orchestraRole, "Main"), cmp.Or(m.orchestraModel, m.modelName)
 			if e.call.Role == "Mr. Code" { // his own check, by no model
 				role, model = e.call.Role, "no model"
 			}
@@ -2717,7 +2731,9 @@ func (m *model) handleEvent(e uiEvent) {
 		}
 		m.blocks = append(m.blocks, block)
 		m.apiStatus = "Connected"
-		m.status = "Running " + m.mcpDisplay(e.call.Name)
+		if !beside {
+			m.status = "Running " + m.mcpDisplay(e.call.Name)
+		}
 	case "output", "result":
 		i := len(m.blocks) - 1
 		for i >= 0 {
@@ -2761,7 +2777,9 @@ func (m *model) handleEvent(e uiEvent) {
 			if e.call.Name == "fresh_start" && !e.failed && json.Unmarshal(e.call.Arguments, &fresh) == nil {
 				m.addBlock("notice", "Fresh context requested", "Mr. Code wants to start fresh with this note:\n"+strings.TrimSpace(fresh.Note)+"\n\n/fresh goes ahead with it, /fresh <note> with yours. The current session stays on disk.")
 			}
-			m.status = "Waiting for model · Esc cancels"
+			if !beside {
+				m.status = "Waiting for model · Esc cancels"
+			}
 		}
 	}
 	m.refreshTranscript()

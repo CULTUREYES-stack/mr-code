@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -376,10 +377,43 @@ func (m *model) stepBy(call provider.ToolCall) {
 }
 
 func (m *model) activeOrchestraRole() (string, string) {
-	if m.orchestraRole != "" {
+	if m.orchestraRole != "" && m.teamWaitedFor() {
 		return m.orchestraRole, m.orchestraModel
 	}
 	return "Main", m.modelName
+}
+
+// teamWaitedFor says whether Main waits for one of the team now. Work beside
+// Main never takes its place on the screen.
+func (m *model) teamWaitedFor() bool {
+	return atomic.LoadInt32(&m.askedDirectly) > 0 || slices.ContainsFunc(m.lanesActive(), (*bgLane).waitedFor)
+}
+
+// beside reports whether an event is of a member Main does not wait for.
+func (m *model) beside(e uiEvent) bool {
+	return e.call.Role != "" && e.call.Role != "Mr. Code" && !m.teamWaitedFor()
+}
+
+// memberScreen names the member in what the screen is told of its work, and
+// counts it while Main waits for it outside a lane. The result ends that.
+func (m *model) memberScreen(ctx context.Context, child *agent.Agent, role string) func() {
+	child.OnHeard = func() { atomic.StoreInt64(&m.teamHeardAt, time.Now().UnixNano()) }
+	if !m.headless && m.streamQueue != nil {
+		who := provider.ToolCall{Role: role, Model: child.Model}
+		if child.OnResponse != nil {
+			child.OnResponse = func() { m.streamQueue <- streamMsg{kind: "response", call: who} }
+		}
+		if child.OnRetry != nil {
+			child.OnRetry = func(reason string, attempt int) {
+				m.streamQueue <- streamMsg{kind: "retry", text: modelRetryMessage(reason, attempt), call: who}
+			}
+		}
+	}
+	if ctx.Value(laneKey{}) != nil {
+		return func() {}
+	}
+	atomic.AddInt32(&m.askedDirectly, 1)
+	return func() { atomic.AddInt32(&m.askedDirectly, -1) }
 }
 
 func modelRetryMessage(reason string, attempt int) string {

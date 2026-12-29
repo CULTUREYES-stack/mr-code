@@ -421,6 +421,11 @@ func TestEachStepNamesWhoTookIt(t *testing.T) {
 	if step := m.blocks[len(m.blocks)-1]; !strings.HasPrefix(step.title, "Mr. Code · ") {
 		t.Errorf("the program's own check is shown as %q", step.title)
 	}
+	if role, _ := m.activeOrchestraRole(); role != "Main" {
+		t.Errorf("Main waits for nobody, and the header says %s", role)
+	}
+	m.askedDirectly = 1
+	defer func() { m.askedDirectly = 0 }()
 	event("Advisor", "one", "ok")
 	if role, model := m.activeOrchestraRole(); role != "Advisor" || model != "two" {
 		t.Errorf("the second still reads, and the header says %s %s", role, model)
@@ -429,4 +434,44 @@ func TestEachStepNamesWhoTookIt(t *testing.T) {
 	if role, _ := m.activeOrchestraRole(); role != "Main" {
 		t.Errorf("nobody else is at work, and the header says %s", role)
 	}
+}
+
+// Work beside Main never takes Main's place: not its words, its state or its
+// silence. Only while Main waits for a member is the member shown.
+func TestWorkBesideMainKeepsMainOnTheScreen(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.coderModel, m.modelName, m.busy = "coder", "main", true
+	last := func() string { return m.blocks[len(m.blocks)-1].title }
+	coder := provider.ToolCall{ID: "c", Name: "read_file", Role: "Coder", Model: "coder"}
+	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Coder", Model: "coder", Kind: "start", Text: "Task 1"}})
+	m.handleEvent(uiEvent{kind: "text", text: "Main talks."})
+	if last() != "Main · main" {
+		t.Errorf("Main's words are shown as %q", last())
+	}
+	before := m.status
+	for _, e := range []uiEvent{{kind: "tool", call: coder}, {kind: "result", call: coder}, {kind: "response", call: coder}, {kind: "retry", text: "busy", call: coder}} {
+		m.handleEvent(e)
+		if role, _ := m.activeOrchestraRole(); role != "Main" || m.status != before || m.modelRetry != "" {
+			t.Errorf("the Coder's %s beside Main shows %s, %q, retry %q", e.kind, role, m.status, m.modelRetry)
+		}
+	}
+	m.phaseStarted, m.status = time.Now().Add(-5*time.Minute), "Waiting for model"
+	m.turnStarted, m.teamHeardAt = m.phaseStarted, time.Now().UnixNano()
+	if label, _, _, silent := m.turnFact(); !silent || !strings.Contains(label, "main") {
+		t.Errorf("a silent Main is hidden by the Coder's work: %q", label)
+	}
+	lane := &bgLane{id: "coder-1", claimed: true, doneCh: make(chan struct{})}
+	m.lanes.add(lane)
+	if label, _, _, silent := m.turnFact(); silent || !strings.HasPrefix(label, "Coder · ") {
+		t.Errorf("Main waits for the Coder, and the screen says %q", label)
+	}
+	m.handleEvent(uiEvent{kind: "text", text: "Coder talks.", call: coder})
+	if last() != "Coder · coder" {
+		t.Errorf("the Coder's words are shown as %q", last())
+	}
+	m.handleEvent(uiEvent{kind: "text", text: "Main again."})
+	if last() != "Main · main" || m.blocks[len(m.blocks)-1].body != "Main again." {
+		t.Errorf("Main's words ran into the Coder's: %q", last())
+	}
+	lane.done = true
 }

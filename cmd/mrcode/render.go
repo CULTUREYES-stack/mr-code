@@ -1411,7 +1411,11 @@ func (m *model) turnFact() (label string, warn bool, since time.Time, silent boo
 	}
 	role, active := m.activeOrchestraRole()
 	heard := since
-	if at := time.Unix(0, atomic.LoadInt64(&m.heardAt)); at.After(heard) {
+	last := &m.heardAt
+	if role != "Main" {
+		last = &m.teamHeardAt
+	}
+	if at := time.Unix(0, atomic.LoadInt64(last)); at.After(heard) {
 		heard = at
 	}
 	if label == "Thinking" && !since.IsZero() && time.Since(heard) >= time.Minute {

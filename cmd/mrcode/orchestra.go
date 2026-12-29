@@ -586,6 +586,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				return errors.New("report READY: with the changes made, or NEEDS_MAIN: with the obstacle")
 			}
 			observeOrchestraAgent(&coder, work, "Coder", prefix)
+			defer m.memberScreen(ctx, &coder, "Coder")()
 			coder.Yield = func() bool {
 				l, _ := ctx.Value(laneKey{}).(*bgLane)
 				return l != nil && l.held(ctx)
@@ -608,7 +609,14 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 						}
 					}
 				}
-				coder.OnText, coder.OnThinking = alone(role.OnText), alone(role.OnThinking)
+				live := func(kind string, say func(string)) func(string) {
+					if say == nil || m.headless || m.streamQueue == nil {
+						return say
+					}
+					who := provider.ToolCall{Role: "Coder", Model: coderID}
+					return func(text string) { m.streamQueue <- streamMsg{kind: kind, text: text, call: who} }
+				}
+				coder.OnText, coder.OnThinking = alone(live("text", role.OnText)), alone(live("thinking", role.OnThinking))
 			}
 			// A long build keeps the owner told, as Main does.
 			heard := newOwnerHeard()
@@ -1838,6 +1846,7 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 			}
 		}
 		observeOrchestraAgent(advisor, main, label, fmt.Sprintf("%s%d-", prefix, i+1))
+		defer m.memberScreen(ctx, advisor, label)()
 		team.Judges = append(team.Judges, advisor)
 	}
 	return team.Consult(context.WithValue(ctx, advisorRunKey{}, true), nil, question)

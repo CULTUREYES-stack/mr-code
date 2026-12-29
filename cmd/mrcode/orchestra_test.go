@@ -222,8 +222,14 @@ func TestCoderFailureGoesBackToMain(t *testing.T) {
 		t.Fatalf("the Coder's failure ended the turn: %v", err)
 	}
 	data, _ := os.ReadFile(filepath.Join(root, "a.txt"))
-	if !mainSawFailure || string(data) != "corrected\n" || !strings.Contains(shown.String(), "READY: written.") {
-		t.Fatalf("failure seen=%v, file=%q, shown=%q", mainSawFailure, data, shown.String())
+	coderSaid := "" // the Coder's words reach the screen under its own name
+	for len(m.streamQueue) > 0 {
+		if msg, ok := (<-m.streamQueue).(streamMsg); ok && msg.kind == "text" && msg.call.Role == "Coder" {
+			coderSaid += msg.text
+		}
+	}
+	if !mainSawFailure || string(data) != "corrected\n" || !strings.Contains(coderSaid, "READY: written.") || strings.Contains(shown.String(), "READY") {
+		t.Fatalf("failure seen=%v, file=%q, the Coder said %q, Main said %q", mainSawFailure, data, coderSaid, shown.String())
 	}
 }
 

@@ -41,6 +41,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Stopping a command in the background yourself starts no new turn.
 - **Mr. Code's own messages to the models are short.** Finished tasks are one line, repaired faults are not told again, and a task's details are told once. Long lists of servers and plugins are counted, not named.
 - An older copy of a study, design or plan no longer goes along once a newer whole one was sent.
+- **The screen names the one who is really speaking and working.** An advisor or Coder at work in the background no longer takes Main's place in the header, on Main's words, or in "No response from".
 - A long check output reaches Main as its start and end, with the rest in a file (`check_output_kb`).
 
 ## 1.7.0
