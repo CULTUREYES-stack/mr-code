@@ -526,7 +526,7 @@ func TestAFixIsFoundLocatedAndOnlyThatChanged(t *testing.T) {
 	chose(t, m, fixPlanKind)
 	for body, want := range map[string]string{
 		sampleDraft: "a fix was chosen",
-		strings.Replace(fix, "touches: days.go", "touches: main.go", 1):                                 "Located does not name",
+		strings.Replace(fix, "touches: days.go", "touches: main.go", 1): "Located does not name",
 	} {
 		if got := send(body); !got.IsError || !strings.Contains(got.Content, want) {
 			t.Fatalf("want a refusal with %q, got %+v", want, got)
