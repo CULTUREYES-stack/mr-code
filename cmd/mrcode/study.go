@@ -384,7 +384,16 @@ func (m *model) keepJudged(judged changeSize) error {
 			return err
 		}
 	}
-	return writeState(m.sizePath(), []byte(m.sizeText(judged)), false)
+	size := []byte(m.sizeText(judged))
+	if m.forNext("study") {
+		if err := writeState(m.factPath("size", true), size, false); err != nil {
+			return err
+		}
+	}
+	if m.nextWay() != "" {
+		return nil
+	}
+	return writeState(m.sizePath(), size, false)
 }
 
 // studyMethod fits how the study is made to what Main has shown and takes.

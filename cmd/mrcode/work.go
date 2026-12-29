@@ -395,7 +395,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			}
 			// The card says it when nobody studied this; an owner who already
 			// chose that is not asked twice.
-			straight := m.beginPath("straight")
+			straight := m.factPath("straight", m.forNext("plan"))
 			if unstudied && m.skipped() == "" {
 				err = writeState(straight, []byte(cmp.Or(straightWhy, m.builtOn(body, plan))), false)
 			} else if err = os.Remove(straight); errors.Is(err, os.ErrNotExist) {
@@ -407,7 +407,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if err := m.showJudged(ctx, body, old.ID, judged, data); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
-			if err := writeState(m.whyPath(), []byte(strings.TrimSpace(args.Why)), false); err != nil {
+			if err := writeState(m.factPath("why", m.forNext("plan")), []byte(strings.TrimSpace(args.Why)), false); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
 			// Last, so a plan said to be not saved has no card.
@@ -461,7 +461,8 @@ func (m *model) showJudged(ctx context.Context, body, oldPlan string, judged cha
 	if err != nil {
 		return err
 	}
-	return errors.Join(writeState(m.sizePath(), []byte(m.sizeText(judged)+dataLines), false), writeState(m.planChangePath(), change, false))
+	next := m.forNext("plan")
+	return errors.Join(writeState(m.factPath("size", next), []byte(m.sizeText(judged)+dataLines), false), writeState(m.factPath("change.json", next), change, false))
 }
 
 // planFileMsg is a plan the owner wrote by hand, judged for its card.

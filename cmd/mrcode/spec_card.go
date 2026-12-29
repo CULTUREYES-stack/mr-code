@@ -127,13 +127,14 @@ func (m *model) buildPlanCard() (specCard, error) {
 	card := specCard{blueprint: data, Tasks: parsed.Tasks, Next: path == m.beginPath("plan"+nextDraft)}
 	card.Parts = spec.ReadBlueprint(text)
 	card.Objective, card.Decisions, card.OutOfScope = readSpecSections(text)
-	if why, err := os.ReadFile(m.whyPath()); err == nil {
+	if why, err := os.ReadFile(m.factPath("why", card.Next)); err == nil {
 		card.Why = strings.TrimSpace(string(why))
 	}
-	if straight, err := os.ReadFile(m.beginPath("straight")); err == nil {
+	if straight, err := os.ReadFile(m.factPath("straight", card.Next)); err == nil {
 		card.Straight = strings.TrimSpace(string(straight))
 	}
-	card.Size, card.SizeFacts, _ = strings.Cut(m.beginText("size"), "\n")
+	size, _ := os.ReadFile(m.factPath("size", card.Next))
+	card.Size, card.SizeFacts, _ = strings.Cut(strings.TrimSpace(string(size)), "\n")
 	if current, old, record, ok := m.openPlan(); ok && current != text {
 		card.Changes = m.planChanges(old, parsed) + planDetails(old, parsed) + shipsChange(current, text)
 		if gone := conditionChanges(current, text); gone != "" {
@@ -381,7 +382,7 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 // studyFirst sets a plan aside that came without a map and design: the owner wants the
 // work understood and designed before it is planned.
 func (m *model) studyFirst() tea.Cmd {
-	paths := []string{m.draftPath(), m.beginPath("straight"), m.beginPath("skipped"), m.beginPath(chosenFile)}
+	paths := []string{m.draftPath(), m.factPath("straight", m.specCard.Next), m.beginPath("skipped"), m.beginPath(chosenFile)}
 	studied := false
 	if _, _, _, open := m.openPlan(); open {
 		paths = append(paths[:2:2], m.beginPath(nextSkipped))

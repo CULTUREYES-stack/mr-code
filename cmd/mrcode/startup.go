@@ -803,7 +803,10 @@ func run(args []string) error {
 		// The question which plan waits for the owner: the run stops for it as it does for a card.
 		if q := m.chooseQuestionWaiting(); q != nil && !startWork {
 			note := "Which plan waits for your answer: nothing is chosen yet. Open Mr. Code here with mrcode -c and answer its question, then run continue."
-			emit(map[string]interface{}{"type": "question", "question": q.Question, "options": q.Options, "status": note})
+			emit(map[string]interface{}{"type": "question", "question": q.Question, "options": q.Options, "text": turn.AssistantText, "status": note})
+			if !jsonOut && turn.AssistantText != "" {
+				fmt.Println(turn.AssistantText)
+			}
 			fmt.Fprintln(os.Stderr, note)
 			return exitCode(4)
 		}

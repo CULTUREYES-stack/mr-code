@@ -1223,3 +1223,120 @@ func TestAnotherPlanInItsPlaceStartsClean(t *testing.T) {
 		t.Fatal("its own study is not in place, or the old design stayed")
 	}
 }
+
+// The open plan and the next one each keep what their own card shows, and an
+// answer about the open plan never takes what the owner approved for the next.
+func TestTheNextPlanKeepsItsOwnFacts(t *testing.T) {
+	answer := fullPlanKind
+	setup := func() *model {
+		m := besideOpen(t, &answer)
+		if err := writeState(m.beginPath("design.md"), []byte("# Its own design"), false); err != nil {
+			t.Fatal(err)
+		}
+		judged(t, m)
+		yes(t, m, "study", sampleStudy)
+		return m
+	}
+	added := strings.Replace(fullPlan(twoTasks), "the second note", "a longer note", 1)
+
+	// What was judged for the next work stays once its study is approved, and a
+	// design for it waits for the choice.
+	m := setup()
+	if m.beginText("next.size") == "" || m.beginText("size") != "" {
+		t.Fatal("the next work's size went with its study, or became the open plan's")
+	}
+	m = besideOpen(t, &answer)
+	judged(t, m)
+	if got, bad := beginTool(t, m, "propose_design")(map[string]string{"text": sampleDesign}); !bad || !strings.Contains(got, "Study first") || m.beginText("design.draft.md") != "" {
+		t.Fatalf("a design for new work was taken as the open plan's: %s", got)
+	}
+
+	// Each card has its own reason; the open plan's approval leaves the next one's.
+	m = setup()
+	if got, bad := beginTool(t, m, "choose_plan")(chooseFull); bad {
+		t.Fatal(got)
+	}
+	next := strings.Replace(fullPlan(twoTasks), "the second note", "a spoken note", 1)
+	if err := errors.Join(writeState(m.factPath("why", m.forNext("plan")), []byte("the next one's reason"), false),
+		m.showJudged(t.Context(), next, "", changeSize{Size: largeChange, Unknown: true}, nil), m.keepDraft(next)); err != nil {
+		t.Fatal(err)
+	}
+	m.working = true
+	if err := errors.Join(writeState(m.factPath("why", m.forNext("plan")), []byte("the correction's reason"), false), m.keepDraft(added)); err != nil {
+		t.Fatal(err)
+	}
+	m.working = false
+	if card, _ := m.waitingDraft(); card.Next || card.Why != "the correction's reason" {
+		t.Fatalf("the open plan's correction shows another reason: %+v", card.Why)
+	}
+	if err := m.approveSpec([]byte(added)); err != nil {
+		t.Fatal(err)
+	}
+	if card, waits := m.waitingDraft(); !waits || !card.Next || card.Why != "the next one's reason" || card.Size == "" {
+		t.Fatalf("the next plan's card lost its facts: %v %q %q", waits, card.Why, card.Size)
+	}
+	if err := m.approveSpec([]byte(next)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, record, _ := m.openPlan(); record.Size != largeChange || record.Change == nil || !record.Change.Unknown {
+		t.Fatalf("the next plan was locked without its own facts: %+v", record)
+	}
+	if left, _ := filepath.Glob(m.beginPath("next*")); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
+	}
+
+	// An addition set aside, and a fault cancelled, leave the next study.
+	for _, own := range []string{"addition", "fault"} {
+		m := setup()
+		if own == "addition" {
+			if err := m.keepDraft(added); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := m.keepCause(m.readSpec().ID, faultCause{Task: "1", Where: "plan", Shown: "x", At: time.Now().Format(time.RFC3339Nano)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, said := m.cancelStart(); m.nextWay() != studiedWay || m.beginText("study"+nextPart) == "" || strings.Contains(said, "comes next") || len(m.toCancel()) == 0 {
+			t.Fatalf("%s: cancelling it took the next study: %s", own, said)
+		}
+		if m.cancelStart(); m.nextWay() != "" {
+			t.Fatalf("%s: the next study cannot be cancelled", own)
+		}
+	}
+
+	// A correction of a plan that is closed corrects nothing any more.
+	m = setup()
+	if err := writeState(m.beginPath("study.draft.md"), []byte("# An old correction"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(writeState(m.whyPath(), []byte("an old reason"), false), m.keepDraft(added)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.closePlan("unlocked by the owner"); err != nil {
+		t.Fatal(err)
+	}
+	filed, _ := filepath.Glob(filepath.Join(m.stateDir, "closed", "*", "revision.md"))
+	if _, waits := m.waitingDraft(); waits || len(filed) != 1 || m.beginText("why") != "" || m.beginText("size") == "" {
+		t.Fatalf("the closed plan's change still waits, was lost, or left its reason: %v %v", waits, filed)
+	}
+	if _, waits := m.waitingBegin(); waits || !strings.Contains(m.beginText("study.md"), strings.TrimSpace(sampleStudy)) {
+		t.Fatal("the closed plan's correction still waits")
+	}
+}
+
+// Closed from a window with no conversation yet, the next plan still waits in
+// the one that sent it.
+func TestTheNextPlanIsNotLostWithoutAConversation(t *testing.T) {
+	answer := fullPlanKind
+	m := besideOpen(t, &answer)
+	if err := errors.Join(m.setNextWay(fullPlanKind), writeState(m.beginPath("next.chat"), []byte("another.json"), false),
+		writeState(m.beginPath("plan"+nextDraft), []byte(fullPlan(twoTasks)), false)); err != nil {
+		t.Fatal(err)
+	}
+	m.sessionPath = ""
+	if err := m.closePlan("unlocked by the owner"); err != nil {
+		t.Fatal(err)
+	}
+	if !fileReadable(filepath.Join(m.stateDir, "another.json.draft.md")) || fileReadable(m.beginPath("plan"+nextDraft)) {
+		t.Fatal("the next plan was stranded")
+	}
+}

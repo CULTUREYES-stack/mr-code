@@ -650,4 +650,12 @@ func TestHeadlessBesideAnOpenPlan(t *testing.T) {
 	if card, waits := m.waitingBegin(); !waits || card.Next || card.Kind != "study" {
 		t.Fatalf("the study was lost as the plan closed: %v %+v", waits, card.Kind)
 	}
+	// A question that waits does not swallow the answer to another one.
+	data, _ := json.Marshal(chooseQuestion{Question: "Which plan?", Options: []string{planLabel(fixPlanKind)}})
+	if err := writeState(m.beginPath(chooseQuestionFile), data, false); err != nil {
+		t.Fatal(err)
+	}
+	if out = runProgram(t, root, model, nil, "run", "what does a.txt hold?"); out.code != 4 || !strings.Contains(out.stdout, "Done.") {
+		t.Fatalf("the answer was swallowed: %+v", out)
+	}
 }

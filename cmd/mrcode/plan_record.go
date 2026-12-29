@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -146,7 +147,19 @@ func (m *model) closePlanFiles(reason string) error {
 	// The study and design belong to the work, and outlive a revised plan.
 	if !strings.HasPrefix(reason, "replaced") {
 		m.clearBegin()
-		if err := errors.Join(m.takeNext(way), m.keepNextDrafts()); err != nil {
+		// A correction of a plan that is closed corrects nothing any more.
+		_ = os.Remove(m.beginPath("study.draft.md"))
+		_ = os.Remove(m.beginPath("design.draft.md"))
+		if revision, _ := m.ownDraft(); strings.HasPrefix(m.beginText("revision"), plan.ID+"\n") && fileReadable(revision) {
+			if err := os.Rename(revision, filepath.Join(dir, "revision.md")); err != nil {
+				return err
+			}
+		}
+		_ = os.Remove(m.beginPath("revision"))
+		for _, name := range append(slices.Clone(planFacts), workFacts...) {
+			_ = os.Remove(m.factPath(name, false))
+		}
+		if err := errors.Join(m.keepNextDrafts(), m.takeNext(way)); err != nil {
 			return err
 		}
 		// Its name tells a later plan for the same product from new work.

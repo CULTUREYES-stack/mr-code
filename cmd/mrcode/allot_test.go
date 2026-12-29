@@ -161,10 +161,10 @@ func TestTheAllotmentIsKeptWithThePlan(t *testing.T) {
 		m.seen, m.modelName = ownRecords(t), "main"
 		m.modelCatalog = []openai.Model{{ID: "main", Reasoning: levelsOf([]string{"low", "high"}, "medium")}}
 		data, _ := json.Marshal(change)
-		if err := writeState(m.planChangePath(), data, false); err != nil {
+		if err := m.closePlan("test"); err != nil {
 			t.Fatal(err)
 		}
-		if err := m.closePlan("test"); err != nil {
+		if err := writeState(m.planChangePath(), data, false); err != nil {
 			t.Fatal(err)
 		}
 		record, err := m.lockPlan([]byte(workerBlueprint))
