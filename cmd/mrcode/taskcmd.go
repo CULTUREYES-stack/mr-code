@@ -46,7 +46,11 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 				m.waitsForWork(command)
 			} else if card, waiting := m.waitingBegin(); waiting && (card.Next || card.Replaces != "") {
 				said := "The open plan stays as it was. Say continue, or type /work."
-				if err := m.setAside(); err != nil {
+				aside := m.setAside
+				if card.Next {
+					aside = m.setNextAside
+				}
+				if err := aside(); err != nil {
 					said = err.Error()
 				}
 				m.addBlock("notice", card.waits()+" is set aside", said)

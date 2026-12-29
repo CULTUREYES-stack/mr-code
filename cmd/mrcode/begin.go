@@ -546,6 +546,9 @@ func (m *model) choosePlanTool() agent.Tool {
 			if _, waiting := m.waitingDraft(); waiting {
 				return refuse("the owner has not answered what you already sent them. End your reply and let them read it in its card.")
 			}
+			if m.correcting() {
+				return refuse("a correction of the open plan comes first, up to the owner's yes; /plan cancel leaves the plan as it is.")
+			}
 			if open := m.studyOpen(); open != "" {
 				return refuse(open)
 			}
@@ -556,9 +559,6 @@ func (m *model) choosePlanTool() agent.Tool {
 					return refuse(err.Error())
 				}
 				return agent.ToolResult{Content: "Chosen: " + planLabel(kind) + "." + next}, nil
-			}
-			if m.correcting() {
-				return refuse("a correction of the open plan comes first, up to the owner's yes; /plan cancel leaves the plan as it is.")
 			}
 			chosen, beside := m.beginText(chosenFile), ""
 			if _, _, record, open := m.openPlan(); open {
@@ -1052,7 +1052,9 @@ func (m *model) approveBegin() tea.Cmd {
 	if corrects {
 		said, next = "Saved. Next: the plan follows it.", "The owner approved the corrected study. Correct what it changes: the design where there is one (propose_design), then the plan (propose_plan with changes)."
 	}
-	if card.Kind == "design" {
+	if beside && m.correcting() {
+		said, next = "Saved. The open plan's correction comes first.", "The owner approved this for what comes next. The correction of the open plan comes first; then go on with it."
+	} else if card.Kind == "design" {
 		said, next = "Saved. Next: the plan.", "The owner approved the map and design. The plan that builds all of it comes next (propose_plan)."+namesToPlan(string(card.blueprint))
 	}
 	m.addBlock("notice", beginParts[card.Kind].title+" approved", said)
@@ -1067,11 +1069,9 @@ func (m *model) setAside() error {
 	draft, _ := m.ownDraft()
 	// A correction of the open plan goes alone; what comes next stays.
 	if !m.correcting() {
-		if err := m.dropNext(); err != nil {
+		if err := m.setNextAside(); err != nil {
 			return err
 		}
-		m.dropNextPlan()
-		_ = os.Remove(m.beginPath("study" + nextDraft))
 	}
 	if plan := m.readSpec(); plan.ID != "" {
 		if err := m.settleCauses(plan.ID, plan.ID); err != nil {
@@ -1093,13 +1093,30 @@ func (m *model) setAside() error {
 			return err
 		}
 	}
+	m.asideDone()
+	return nil
+}
+
+// setNextAside drops what comes next, asked or agreed; the open plan stays, and
+// so does a correction of it.
+func (m *model) setNextAside() error {
+	if err := m.dropNext(); err != nil {
+		return err
+	}
+	m.dropNextPlan()
+	_ = os.Remove(m.beginPath("study" + nextDraft))
+	m.asideDone()
+	return nil
+}
+
+// asideDone clears the card, and what the advisors read of it.
+func (m *model) asideDone() {
 	// What comes next is new to the advisors.
 	for _, what := range []string{"study", "study-changed", "design", "design-changed", "plan", "plan-changed"} {
 		m.forgetAdvised(what)
 	}
 	m.dropDataCopies()
 	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
-	return nil
 }
 
 // cancelStart is the owner's order to throw away what is not approved yet:
@@ -1179,7 +1196,7 @@ func (m *model) skipBegin(why string) error {
 
 // goOn runs the next step of the start with Mr. Code's own note.
 func (m *model) goOn(note string) tea.Cmd {
-	if m.nextWay() != "" {
+	if m.wayBeside() != "" {
 		note += "\n\nThe open plan stays as it is until the owner approves a new one or a change to it."
 	} else if _, _, _, open := m.openPlan(); open {
 		note += "\n\nThe open plan was made for the earlier idea. Leave its work until the owner approves the revised plan."

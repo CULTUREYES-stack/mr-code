@@ -830,6 +830,9 @@ func run(args []string) error {
 			note := fmt.Sprintf("%s · %s. Nothing was changed. The plan waits for your approval: open Mr. Code here with mrcode -c and approve it in the plan card, and the work starts. After that, mrcode -p \"continue\" runs the work headless.", state, tasksWord(proposed))
 			if _, _, _, open := m.openPlan(); open {
 				note = fmt.Sprintf("A revised plan · %s. It waits for your approval: open Mr. Code here with mrcode -c and answer it in its card. What is built stays. After that, mrcode -p \"continue\" goes on with the work headless.", tasksWord(proposed))
+				if m.isNext(body) {
+					note = fmt.Sprintf("A new plan · %s. It waits for your approval: open Mr. Code here with mrcode -c and answer it in its card. Once you approve it, it takes the place of the open plan, which is kept with its proof.", tasksWord(proposed))
+				}
 			}
 			if jsonOut {
 				emit(map[string]interface{}{"type": "plan", "plan": string(body), "tasks": proposed, "status": note})

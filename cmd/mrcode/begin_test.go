@@ -1011,3 +1011,65 @@ func TestTheNextPlanAndTheOpenOneAreHeldApart(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// While the open plan is corrected, an answer about what comes next leaves the
+// correction alone, and nobody is sent to a step that is refused.
+func TestAnswersForTheNextPlanLeaveTheCorrection(t *testing.T) {
+	answer := fullPlanKind
+	fresh := func() *model {
+		m := besideOpen(t, &answer)
+		judged(t, m)
+		waitsFor(t, m, "study", sampleStudy)
+		if err := errors.Join(m.holdForDesign(), writeState(m.beginPath("design.md"), []byte("# Corrected\n- **K9** hers"), false)); err != nil {
+			t.Fatal(err)
+		}
+		if !m.correcting() || !m.planOutdated() {
+			t.Fatal("no correction is under way")
+		}
+		card, _ := m.waitingDraft()
+		m.specCard, m.draftReady, m.specReview = &card, true, true
+		return m
+	}
+	for _, way := range []string{"card", "command"} {
+		m := fresh()
+		if way == "command" {
+			m.runCommand("/plan skip")
+		} else {
+			m.specChoice = len(m.planChoices()) - 1
+			m.choosePlan()
+		}
+		if _, waits := m.waitingBegin(); waits || !m.planOutdated() || !strings.Contains(m.beginText("design.md"), "Corrected") {
+			t.Fatalf("%s: the correction went with the card: waits %v, design %q", way, waits, m.beginText("design.md"))
+		}
+	}
+	m := fresh()
+	m.approveBegin()
+	if got, bad := beginTool(t, m, "choose_plan")(chooseFull); !bad || !strings.Contains(got, "comes first") {
+		t.Fatalf("the reason is not the correction: %s", got)
+	}
+	m.cancelStart()
+	if got, bad := beginTool(t, m, "choose_plan")(chooseFull); bad {
+		t.Fatalf("the choice is lost with the correction: %s", got)
+	}
+}
+
+// Designed first, on the new plan's card: what the owner approved for it stays.
+func TestDesignedFirstKeepsTheNextStudy(t *testing.T) {
+	answer := fullPlanKind
+	m := besideOpen(t, &answer)
+	judged(t, m)
+	yes(t, m, "study", sampleStudy)
+	if got, bad := beginTool(t, m, "choose_plan")(chooseFull); bad {
+		t.Fatal(got)
+	}
+	if err := errors.Join(m.keepDraft(strings.Replace(fullPlan(twoTasks), "the second note", "a spoken note", 1)), writeState(m.beginPath("straight"), []byte("small"), false)); err != nil {
+		t.Fatal(err)
+	}
+	card, _ := m.waitingDraft()
+	m.specCard, m.draftReady = &card, true
+	m.studyFirst()
+	if _, waits := m.waitingDraft(); waits || m.beginStage() != "design" || m.beginText("study"+nextPart) == "" {
+		t.Fatalf("what they approved is gone: waits %v, stage %q", waits, m.beginStage())
+	}
+	ownKept(t, m, "after designing first")
+}

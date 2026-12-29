@@ -90,7 +90,7 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 		ToolSpec: provider.ToolSpec{
 			Name:        "start_work",
 			Description: "Start or go on with the approved plan, when the owner asks for it in any words. What waits for their yes: this opens its card.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"open_plan":{"type":"boolean","description":"Only when something for the next plan waits, and the owner asks for the work on the plan that is open already"}}}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"open_plan":{"type":"boolean","description":"true when the owner asks for the work on the plan that is open already, also while something for the next one waits"}}}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {

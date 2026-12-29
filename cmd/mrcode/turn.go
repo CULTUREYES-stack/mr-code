@@ -304,7 +304,11 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 					work.Here += "\n- Guided mode: talk, read and look. No file of the project changes here; /mode developer opens small orders."
 				}
 				if draftWaiting {
-					work.Here += "\n- A yes, start or go on from the owner: start_work, first and alone. It opens the card." +
+					yes := "\n- A yes, start or go on from the owner: start_work, first and alone. It opens the card."
+					if openPlan && !m.ownWaits() {
+						yes = "\n- A yes from the owner to what waits: start_work, first and alone. It opens the card."
+					}
+					work.Here += yes +
 						"\n- A change from them: send only what differs, as changes." + m.waitingShape()
 				}
 				if openPlan {
@@ -597,7 +601,7 @@ func ways(edits bool) string {
 }
 
 // openPlanWords is what can happen with a plan that is open.
-const openPlanWords = "\n- The owner asks for its work: start_work." +
+const openPlanWords = "\n- The owner asks for its work: start_work with open_plan." +
 	"\n- Something new: study it, then choose_plan. A full plan replaces this one, a fix goes into it, open leaves it." +
 	"\n- The owner adds to it: propose_plan with changes, only the lines that differ or are new. On their yes it replaces this one, which is kept with its proof." + changedIdea
 

@@ -382,12 +382,17 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 // work understood and designed before it is planned.
 func (m *model) studyFirst() tea.Cmd {
 	paths := []string{m.draftPath(), m.beginPath("straight"), m.beginPath("skipped"), m.beginPath(chosenFile)}
+	studied := false
 	if _, _, _, open := m.openPlan(); open {
-		paths = paths[:2]
-		if err := m.dropNext(); err != nil {
-			m.addBlock("notice", "Plan", err.Error())
-			return nil
+		paths = append(paths[:2:2], m.beginPath(nextSkipped))
+		// A study they approved for the new plan stays, and so does their choice.
+		if studied = m.beginText("study"+nextPart) != ""; m.specCard.Next && !studied {
+			if err := m.setNextWay(judgedWay); err != nil {
+				m.addBlock("notice", "Plan", err.Error())
+				return nil
+			}
 		}
+		studied = studied && m.specCard.Next
 	}
 	for _, path := range paths {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -396,6 +401,10 @@ func (m *model) studyFirst() tea.Cmd {
 		}
 	}
 	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
+	if studied {
+		m.addBlock("notice", "Design first", "The plan is set aside. The study you approved stays.")
+		return m.goOn("The owner set the plan aside: they want it designed with them first. The approved study stays. Begin with the design (propose_design).")
+	}
 	m.addBlock("notice", "Study first", "The plan is set aside. Mr. Code starts with you.")
 	return m.goOn("The owner set the plan aside: they want this studied and designed with them first. Begin with the study: say back what you understood and ask what you need to know.")
 }
@@ -999,7 +1008,11 @@ func (m *model) choosePlan() tea.Cmd {
 		if m.planOutdated() {
 			said = "The open plan goes on as it was, with the design it was made for."
 		}
-		if err := m.setAside(); err != nil {
+		aside := m.setAside
+		if m.specCard.Next {
+			said, aside = "The open plan goes on as it was.", m.setNextAside
+		}
+		if err := aside(); err != nil {
 			m.addBlock("notice", "Plan", err.Error())
 			return nil
 		}
