@@ -128,3 +128,30 @@ func TestTheCompanyChoiceIsSentToOpenRouterOnly(t *testing.T) {
 		}
 	}
 }
+
+// Each provider writes a model's levels its own way; all are read, in the
+// provider's own words, a new one too.
+func TestEveryProvidersOwnEffortLevels(t *testing.T) {
+	models, err := decodeModels([]byte(`[
+		{"id":"anthropic","capabilities":{"effort":{"supported":true,"max":{"supported":true},"low":{"supported":true},"high":{"supported":true},"medium":{"supported":true},"xhigh":null}}},
+		{"id":"anthropic without","capabilities":{"effort":{"supported":false,"low":{"supported":false}}}},
+		{"id":"deepseek","effort":{"supported_levels":["low","high","max"],"default_level":"high"}},
+		{"id":"mistral","capabilities":{"reasoning":true},"reasoning_efforts":["none","high"]},
+		{"id":"requesty","reasoning":{"supported_efforts":["none","min","low","ultra"]}},
+		{"id":"mistral silent","capabilities":{"reasoning":true},"reasoning_efforts":null}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"anthropic": "true [low medium high max] ", "anthropic without": "true [] ", "deepseek": "true [low high max] high",
+		"mistral": "true [none high] ", "requesty": "true [none min low ultra] ", "mistral silent": "false [] "}
+	for _, m := range models {
+		levels, listed := m.Efforts()
+		own := ""
+		if m.Reasoning != nil {
+			own = m.Reasoning.Default
+		}
+		if got := fmt.Sprint(listed, levels) + " " + own; got != want[m.ID] {
+			t.Errorf("%s: %q, want %q", m.ID, got, want[m.ID])
+		}
+	}
+}

@@ -16,7 +16,6 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
-	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
@@ -49,7 +48,8 @@ func (m *model) contextBytes(model string) int {
 }
 
 // roomFor is how much conversation goes to a model, in bytes: what it holds,
-// less its own longest reply, up to 32,000 tokens. 0 leaves it to the model.
+// less a quarter for the reply, or its longest one when that is shorter, up to
+// 32,000 tokens. 0 leaves it to the model.
 func roomFor(limit, longest int) int {
 	if limit <= 0 {
 		limit = contextTokensUnknown
@@ -57,7 +57,11 @@ func roomFor(limit, longest int) int {
 	if limit <= 0 {
 		return 0
 	}
-	return max(8<<10, (limit-min(openai.AnswerRoom(limit, longest), 32000))*3)
+	reply := min(limit/4, 32000)
+	if longest > 0 {
+		reply = min(reply, longest)
+	}
+	return max(8<<10, (limit-reply)*3)
 }
 
 func (m *model) runTurn(text string, action ...string) tea.Cmd {

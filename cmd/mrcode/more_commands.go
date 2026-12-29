@@ -211,13 +211,22 @@ func (m *model) keepInit() {
 	m.addBlock("notice", "Init", fmt.Sprintf("Kept %d lines in this project's MRCODE.md notes. The model reads them every turn; /memory shows them.", kept))
 }
 
-// effortLevels are every level a provider names; each model takes some.
-var effortLevels = append(slices.Clone(openai.AllEfforts), openai.OwnEffort)
+// effortLevels are Main's own levels as its provider lists them, or every
+// level providers name when it lists none.
+func (m *model) effortLevels() []string {
+	levels := openai.AllEfforts
+	if i := slices.IndexFunc(m.modelCatalog, func(entry openai.Model) bool { return entry.ID == m.modelName }); i >= 0 {
+		if own, listed := m.modelCatalog[i].Efforts(); listed && len(own) > 0 {
+			levels = own
+		}
+	}
+	return append(slices.Clone(levels), openai.OwnEffort)
+}
 
 // loadEffort sets this project's effort, or the models' own when it has none.
 func (m *model) loadEffort() {
 	openai.SetEffort("")
-	if data, err := os.ReadFile(filepath.Join(m.stateDir, "effort")); m.stateDir != "" && err == nil && slices.Contains(effortLevels, strings.TrimSpace(string(data))) {
+	if data, err := os.ReadFile(filepath.Join(m.stateDir, "effort")); m.stateDir != "" && err == nil && strings.TrimSpace(string(data)) != "" {
 		openai.SetEffort(strings.TrimSpace(string(data)))
 	}
 }
@@ -246,7 +255,7 @@ func (m *model) setEffort(level string) string {
 			}
 		}
 		return "Not set: each model keeps its own level, or gets the one the change calls for, as the card says."
-	case slices.Contains(effortLevels, level):
+	case slices.Contains(m.effortLevels(), level):
 		if path == "" {
 			return "No project is open: effort is kept per project."
 		}
@@ -257,9 +266,9 @@ func (m *model) setEffort(level string) string {
 		if level == openai.OwnEffort {
 			return "Effort: each model at its own level in this project, whatever the change."
 		}
-		return "Effort: " + level + " in this project, from the next message on. A model that does not take it may refuse the request: then /effort default."
+		return "Effort: " + level + " in this project, from the next message on. A model that refuses it answers at its own level."
 	}
-	return "Choose " + strings.Join(effortLevels, ", ") + " or default."
+	return "Choose " + strings.Join(m.effortLevels(), ", ") + " or default."
 }
 
 type loopTickMsg struct{ gen int }
@@ -423,11 +432,7 @@ func (m *model) effortMenu(entry openai.Model) tea.Cmd {
 	levels, listed := entry.Efforts()
 	source := "its own levels"
 	if !listed {
-		// The list says nothing: the levels this provider's docs name.
-		levels, source = []string{"low", "medium", "high"}, "the usual levels"
-		if m.protocol == openai.Messages || strings.Contains(m.baseURL, "anthropic.com") || strings.HasSuffix(m.baseURL, ".amazonaws.com") {
-			levels = []string{"low", "medium", "high", "xhigh", "max"}
-		}
+		levels, source = openai.AllEfforts, "its provider does not list its levels"
 	}
 	now := openai.CurrentEffort()
 	if len(levels) == 0 {

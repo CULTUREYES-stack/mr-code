@@ -85,7 +85,10 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - What you said counts as your yes only as a whole sentence of yours, so a "do not" is never left out.
 - `/unlock` takes the card of the change it filed with it, and the footer names the card that waits: a study is not called a plan.
 - `mrcode run` ends with code 4 also when a card from an earlier run still waits.
-- No limit of Mr. Code's own on a reply's length or on how many tools a connected server brings. Both can still be set in `/settings`.
+- A model's memory, longest reply, price and effort levels come from its provider's list, and the longest reply is no longer cut to a quarter of the memory. Where a provider names no longest reply but wants one, its own refusal gives it. In `/settings` you can set less.
+- The effort levels Anthropic, DeepSeek and Mistral list for each model are read and offered. A provider that lists none is said to list none.
+- Choosing a model says what its provider gives it, and where you set your own limits.
+- No limit of Mr. Code's own on how many tools a connected server brings.
 - A key nobody has seen yet is known by its shape: no commit takes it in, and a file a script wrote it into is put back.
 - A limit that starts again within a minute is waited for, whatever words the provider uses for it.
 - The skill check also finds a file that is downloaded first and run after.

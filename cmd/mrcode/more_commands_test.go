@@ -146,10 +146,10 @@ func TestEffortComesWithTheModel(t *testing.T) {
 	if m.menu != nil {
 		t.Fatal("a model with no choice of effort was offered one")
 	}
-	// A provider whose list says nothing: the levels its docs name.
+	// A provider whose list says nothing: every level there is, said as such.
 	m.baseURL = "https://api.together.ai/v1"
 	m.effortMenu(openai.Model{ID: "x/silent"})
-	if m.menu == nil || len(m.menu.items) != 5 || !strings.Contains(m.menu.title, "the usual levels") {
+	if m.menu == nil || len(m.menu.items) != 9 || !strings.Contains(m.menu.title, "does not list its levels") {
 		t.Fatalf("a silent provider's levels: %+v", m.menu)
 	}
 }
@@ -282,5 +282,30 @@ func TestTheDoctorSaysWhatToMend(t *testing.T) {
 	out := runProgram(t, root, localModel(t, func(int, string) []frame { return saysText("x") }), nil, "doctor")
 	if out.code != 0 || strings.Contains(out.stdout, "No model is connected") || !strings.Contains(out.stdout, "not tried here") {
 		t.Fatalf("%+v", out)
+	}
+}
+
+// Choosing a model says what its provider gives it, and where the owner sets
+// their own; a level only this model has can be typed too.
+func TestAChosenModelSaysItsProvidersLimits(t *testing.T) {
+	defer openai.SetEffort("")
+	m := testModel()
+	m.stateDir = t.TempDir()
+	entry := openai.Model{ID: "x/big", ContextLength: 1000000, MaxOutput: 128000, Reasoning: &openai.Reasoning{Listed: true, Efforts: []string{"low", "ultra"}}}
+	entry.Pricing.Prompt, entry.Pricing.Completion = "0.000004", "0.00002"
+	m.useCatalog([]openai.Model{entry, {ID: "x/silent"}})
+	m.selectModel("x/big")
+	if said := m.blocks[len(m.blocks)-1].body; !strings.Contains(said, "From its provider: 1,000,000 tokens of memory · replies up to 128,000 · $4 in / $20 out per 1M.") || !strings.Contains(said, "/settings") {
+		t.Fatal(said)
+	}
+	if said := m.setEffort("ultra"); openai.CurrentEffort() != "ultra" {
+		t.Fatal(said)
+	}
+	if said := m.setEffort("medium"); !strings.Contains(said, "Choose low, ultra, own or default") {
+		t.Fatal(said)
+	}
+	m.selectModel("x/silent")
+	if said := m.blocks[len(m.blocks)-1].body; !strings.Contains(said, "lists no limits") {
+		t.Fatal(said)
 	}
 }

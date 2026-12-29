@@ -47,9 +47,9 @@ type Client struct {
 // (max_output_tokens). 0 is none: the model's own.
 var DefaultOutputCap = 0
 
-// standardOutputCap is asked for only where the protocol wants a number and
-// nobody has named the model's own.
-const standardOutputCap = 64000
+// unnamedCap is more than any model writes. It goes only where the protocol
+// wants a number and the provider has named none: its refusal then names it.
+const unnamedCap = 1 << 20
 
 // effort is how hard the model thinks, as the owner set it with /effort:
 // one of AllEfforts. Empty sends nothing, so the model uses its own.
@@ -97,15 +97,15 @@ func (c *Client) outputCap(model string) int {
 	if room := c.ownCap(model); room > 0 {
 		return room
 	}
-	return standardOutputCap
+	return unnamedCap
 }
 
-// ownCap is the room the model named or the owner set. 0: none, and nothing
-// is sent where the protocol asks for none.
+// ownCap is the room the provider named, or less when the owner set less. 0:
+// neither did, and nothing is sent where the protocol asks for none.
 func (c *Client) ownCap(model string) int {
 	c.capsMu.Lock()
 	defer c.capsMu.Unlock()
-	if room, ok := c.caps[model]; ok {
+	if room, ok := c.caps[model]; ok && (DefaultOutputCap <= 0 || room < DefaultOutputCap) {
 		return room
 	}
 	return DefaultOutputCap
@@ -140,7 +140,7 @@ func (c *Client) setOutputCap(model string, cap int) {
 // 32000, which is the maximum allowed number of output tokens", or Bedrock's
 // "The maximum tokens you requested exceeds the model limit of 8192".
 func outputCapFrom(message string) int {
-	if !strings.Contains(message, "max_tokens") && !strings.Contains(message, "max_completion_tokens") && !strings.Contains(message, "max_output_tokens") && !strings.Contains(message, "maximum tokens you requested") {
+	if !aboutOutput(message) {
 		return 0
 	}
 	match := regexp.MustCompile(`>\s*(\d+)`).FindStringSubmatch(message)
@@ -152,6 +152,32 @@ func outputCapFrom(message string) int {
 	}
 	cap, _ := strconv.Atoi(match[1])
 	return cap
+}
+
+func aboutOutput(message string) bool {
+	return strings.Contains(message, "max_tokens") || strings.Contains(message, "max_completion_tokens") || strings.Contains(message, "max_output_tokens") || strings.Contains(message, "maximum tokens you requested")
+}
+
+// What is said when the conversation and the longest reply together pass the
+// model's room: "188240 + 21333 > 200000", or "21333 > 200000 - 188240".
+var (
+	sumOver  = regexp.MustCompile(`(\d+) \+ \d+ > (\d+)`)
+	overRest = regexp.MustCompile(`> (\d+) - (\d+)`)
+)
+
+// roomLeft is what such a refusal leaves for the reply of this one request.
+func roomLeft(message string) (left int, said bool) {
+	number := func(text string) int { n, _ := strconv.Atoi(text); return n }
+	if !aboutOutput(message) {
+		return 0, false
+	}
+	if m := sumOver.FindStringSubmatch(message); m != nil {
+		return number(m[2]) - number(m[1]), true
+	}
+	if m := overRest.FindStringSubmatch(message); m != nil {
+		return number(m[1]) - number(m[2]), true
+	}
+	return 0, false
 }
 
 // busyStatus is a refusal that passes: too many requests, a timeout, a
@@ -176,29 +202,17 @@ func retryAfter(value string) time.Duration {
 	return 0
 }
 
-// UseAnswerRooms takes each model's longest reply from the list, where the
-// protocol asks for a number with every request. What the owner set holds.
+// UseAnswerRooms takes each model's longest reply from the provider's list,
+// where the protocol asks for a number with every request.
 func (c *Client) UseAnswerRooms(models []Model) {
-	if c.cfg.Protocol != Messages || DefaultOutputCap > 0 {
+	if c.cfg.Protocol != Messages {
 		return
 	}
 	for _, m := range models {
-		if room := AnswerRoom(m.ContextLength, m.MaxOutput); m.MaxOutput > 0 && room > 0 {
-			c.setOutputCap(m.ID, room)
+		if m.MaxOutput > 0 {
+			c.setOutputCap(m.ID, m.MaxOutput)
 		}
 	}
-}
-
-// AnswerRoom is what a model's room keeps for its reply, in tokens: its own
-// longest one, and never more than a quarter of a room that is known.
-func AnswerRoom(context, longest int) int {
-	if context <= 0 {
-		return longest
-	}
-	if longest <= 0 {
-		return context / 4
-	}
-	return min(longest, context/4)
 }
 
 type Model struct {
@@ -341,6 +355,12 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 	return models, nil
 }
 func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Stream, error) {
+	return c.stream(ctx, req, 0, false)
+}
+
+// stream sends one request. room is the reply's when it has less than the
+// model's own; tried says it stands in for one the provider never named.
+func (c *Client) stream(ctx context.Context, req provider.Request, room int, tried bool) (provider.Stream, error) {
 	model := req.Model
 	if model == "" {
 		model = c.cfg.Model
@@ -353,6 +373,9 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	var body map[string]any
 	if c.cfg.Protocol != "" {
 		body, path = c.nativePayload(model, req)
+		if room > 0 {
+			body["max_tokens"] = room
+		}
 	} else {
 		messages := make([]map[string]any, 0, len(req.Messages))
 		for _, msg := range req.Messages {
@@ -469,16 +492,33 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 			message = strings.ReplaceAll(message, c.cfg.APIKey, "[redacted]")
 		}
 		err := fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, message)
-		if cap := outputCapFrom(message); resp.StatusCode == http.StatusBadRequest && (c.cfg.Protocol == Messages || c.cfg.Protocol == Converse || c.ownCap(model) > 0) && cap > 0 && cap < c.outputCap(model) {
-			// The model's real output limit is in the refusal: send again with it.
-			c.setOutputCap(model, cap)
-			return c.Stream(ctx, req)
+		if native := c.cfg.Protocol == Messages; resp.StatusCode == http.StatusBadRequest && (native || c.cfg.Protocol == Converse || c.ownCap(model) > 0) {
+			sent := c.outputCap(model)
+			if room > 0 {
+				sent = room
+			}
+			left, together := roomLeft(message)
+			own := outputCapFrom(message)
+			switch {
+			case together && native && left > 0 && left < sent:
+				return c.stream(ctx, req, left, false)
+			case together:
+			case own > 0 && own < sent:
+				// The model's real output limit is in the refusal: send again with it.
+				c.setOutputCap(model, own)
+				return c.stream(ctx, req, 0, false)
+			case own == 0 && native && aboutOutput(message) && c.ownCap(model) == 0 && sent >= 2048:
+				return c.stream(ctx, req, sent/2, true) // it refuses without a number
+			}
 		}
 		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusForbidden && c.cfg.Protocol == Converse) &&
 			(c.sendsLess(model, message, body) || c.sendsThinkingLess(model, message, req.Messages)) {
-			return c.Stream(ctx, req)
+			return c.stream(ctx, req, room, tried)
 		}
 		return nil, c.whyRefused(resp.StatusCode, message, resp.Header.Get, err)
+	}
+	if tried && c.ownCap(model) == 0 {
+		c.setOutputCap(model, room)
 	}
 	return &sseStream{body: resp.Body, reader: bufio.NewReader(resp.Body), ctx: requestCtx, cancel: cancel, apiKey: c.cfg.APIKey, protocol: c.cfg.Protocol, scope: scope, model: model, client: c}, nil
 }

@@ -44,7 +44,15 @@ func (c *Client) Search(ctx context.Context, model, query string) (string, error
 	default:
 		return "", ErrNoSearch
 	}
-	return c.search(ctx, model, path, body)
+	found, err := c.search(ctx, model, path, body)
+	if err != nil && body["max_tokens"] != nil {
+		if own := outputCapFrom(err.Error()); own > 0 && own < c.outputCap(model) {
+			c.setOutputCap(model, own)
+			body["max_tokens"] = own
+			return c.search(ctx, model, path, body)
+		}
+	}
+	return found, err
 }
 
 func (c *Client) search(ctx context.Context, model, path string, body map[string]any) (string, error) {

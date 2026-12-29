@@ -246,14 +246,14 @@ func TestABackgroundCommandAsks(t *testing.T) {
 	}
 }
 
-// Bedrock's own way names five levels of effort; its older address three.
+// Bedrock lists no levels, so every level is offered at both its addresses.
 func TestBedrockEffortLevels(t *testing.T) {
-	for base, want := range map[string]int{"https://bedrock-runtime.eu-west-1.amazonaws.com": 7, "https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1": 5} {
+	for _, base := range []string{"https://bedrock-runtime.eu-west-1.amazonaws.com", "https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1"} {
 		made := testModel()
 		m := &made
 		m.stateDir, m.baseURL = t.TempDir(), base
 		m.effortMenu(openai.Model{ID: "eu.anthropic.claude-opus-5-5"})
-		if m.menu == nil || len(m.menu.items) != want {
+		if m.menu == nil || len(m.menu.items) != 2+len(openai.AllEfforts) {
 			t.Errorf("%s: wrong levels", base)
 		}
 	}

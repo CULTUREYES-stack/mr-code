@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -303,12 +304,37 @@ func (m *model) selectModel(id string) {
 	if m.agent != nil {
 		m.agent.Model = id
 	}
-	m.addBlock("notice", "Model", "Switched model to "+id)
+	m.addBlock("notice", "Model", "Switched model to "+id+m.fromProvider(id))
 	if m.client != nil {
 		if err := m.saveProvider(); err != nil {
 			m.addBlock("notice", "Provider settings", err.Error())
 		}
 	}
+}
+
+// fromProvider says what the provider's list gives a model, and where the
+// owner sets their own.
+func (m *model) fromProvider(id string) string {
+	i := slices.IndexFunc(m.modelCatalog, func(entry openai.Model) bool { return entry.ID == id })
+	if i < 0 {
+		return ""
+	}
+	entry := m.modelCatalog[i]
+	var gives []string
+	if entry.ContextLength > 0 {
+		gives = append(gives, thousands(entry.ContextLength)+" tokens of memory")
+	}
+	if entry.MaxOutput > 0 {
+		gives = append(gives, "replies up to "+thousands(entry.MaxOutput))
+	}
+	if price := priceOf(entry.Pricing.Prompt, entry.Pricing.Completion, entry.Pricing.Request); price != "Price unknown" {
+		gives = append(gives, price)
+	}
+	says := "Its provider lists no limits; it says when one is reached."
+	if len(gives) > 0 {
+		says = "From its provider: " + strings.Join(gives, " · ") + "."
+	}
+	return "\n" + says + "\nYour own limits: /settings. How hard it thinks: /effort."
 }
 
 func (m *model) providerCredentialDir(endpoint string) string {

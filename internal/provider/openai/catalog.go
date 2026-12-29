@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -52,13 +53,18 @@ func (m Model) Efforts() (levels []string, listed bool) {
 		if m.Reasoning.Efforts == nil {
 			return AllEfforts, true
 		}
-		for _, level := range AllEfforts {
-			for _, own := range m.Reasoning.Efforts {
-				if own == level {
-					levels = append(levels, level)
-				}
+		// Every level it names, in its own words; one no other names goes last.
+		place := func(level string) int {
+			if level == "min" {
+				level = "minimal"
 			}
+			if at := slices.Index(AllEfforts, level); at >= 0 {
+				return at
+			}
+			return len(AllEfforts)
 		}
+		levels = slices.Clone(m.Reasoning.Efforts)
+		slices.SortStableFunc(levels, func(a, b string) int { return place(a) - place(b) })
 		return levels, true
 	}
 	if len(m.Supports) != 0 {
@@ -87,6 +93,7 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 			_ = json.Unmarshal(list, &m.Reasoning.Efforts)
 		}
 	}
+	m.efforts(raw)
 	_ = json.Unmarshal(raw["name"], &m.Name)
 	_ = json.Unmarshal(raw["display_name"], &m.DisplayName)
 	_ = json.Unmarshal(raw["architecture"], &m.Architecture)
@@ -150,6 +157,40 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 	m.steps(raw["pricing"])
 	m.takes(raw)
 	return nil
+}
+
+// efforts reads the levels where a list writes them its own way: Anthropic,
+// each level with yes or no; DeepSeek; Mistral.
+func (m *Model) efforts(raw map[string]json.RawMessage) {
+	if m.Reasoning != nil {
+		return
+	}
+	var able struct {
+		Effort map[string]json.RawMessage
+	}
+	if json.Unmarshal(raw["capabilities"], &able) == nil && able.Effort != nil {
+		m.Reasoning = &Reasoning{}
+		for level, data := range able.Effort {
+			var one struct{ Supported bool }
+			if json.Unmarshal(data, &one) == nil && one.Supported {
+				m.Reasoning.Listed = true
+				m.Reasoning.Efforts = append(m.Reasoning.Efforts, level)
+			}
+		}
+		slices.Sort(m.Reasoning.Efforts)
+		return
+	}
+	var own struct {
+		Levels  []string `json:"supported_levels"`
+		Default string   `json:"default_level"`
+	}
+	_ = json.Unmarshal(raw["effort"], &own)
+	if len(own.Levels) == 0 {
+		_ = json.Unmarshal(raw["reasoning_efforts"], &own.Levels)
+	}
+	if len(own.Levels) > 0 {
+		m.Reasoning = &Reasoning{Efforts: own.Levels, Listed: true, Default: own.Default}
+	}
 }
 
 // steps reads the prices of longer requests: Requesty's list of thresholds,
