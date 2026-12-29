@@ -164,7 +164,7 @@ func TestTheAllotmentIsKeptWithThePlan(t *testing.T) {
 		if err := m.closePlan("test"); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeState(m.planChangePath(), data, false); err != nil {
+		if err := writeState(m.beginPath("change.json"), data, false); err != nil {
 			t.Fatal(err)
 		}
 		record, err := m.lockPlan([]byte(workerBlueprint))

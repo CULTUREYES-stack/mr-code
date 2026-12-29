@@ -22,11 +22,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// startWork runs a work turn on the project's open plan. It is the one way in:
-// the owner approving the plan card, typing /work, or asking in plain words
-// and Mr. Code starting the work all come here. The turn runs until the whole
-// plan is proven or the owner is needed; the owner can keep typing, and what
-// they send reaches Mr. Code at its next step.
+// startWork runs a work turn on the open plan, from the plan card, /work or the
+// model's start_work. It runs until the plan is proven or the owner is needed;
+// what they type meanwhile reaches the next step.
 func (m *model) startWork(text string) tea.Cmd {
 	if !m.blueprintLocked {
 		m.addBlock("notice", "Work", "No plan is approved yet. Say what you want.")

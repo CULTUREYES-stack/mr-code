@@ -172,7 +172,7 @@ func TestAWrongStudyIsOpenedFromTheWork(t *testing.T) {
 	if got := callTool(t, m.nameCauseTool(), map[string]string{"task_id": "1", "fault": "study", "shown": "The mail job has its own readers."}); got.IsError {
 		t.Fatal(got.Content)
 	}
-	_ = os.Remove(m.sizePath())
+	_ = os.Remove(m.beginPath("size"))
 	if got := callTool(t, study, map[string]string{"text": sampleStudy}); got.IsError {
 		t.Fatal(got.Content)
 	}

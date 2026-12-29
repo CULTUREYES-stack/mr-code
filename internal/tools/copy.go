@@ -305,7 +305,7 @@ func (p *Project) sandboxFolders(ctx context.Context, folders []string) (string,
 		return dir, folders
 	}
 	// A check Mr. Code runs in a copy keeps the project's own folders (linked
-	// packages in it) writable, as before.
+	// packages in it) writable.
 	return p.Root, append(slices.Clone(folders), dir)
 }
 

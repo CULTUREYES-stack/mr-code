@@ -74,11 +74,10 @@ func (a *Agent) withHere(messages []provider.Message) []provider.Message {
 	return slices.Insert(slices.Clone(messages), at, card)
 }
 
-// stillTrue leaves out what no longer holds: the boards and corrections of
-// earlier turns, every list of servers but the newest, a refused step that
-// went through later in an earlier turn, and the older copies of a file read
-// again, or of a study, design or plan sent whole again. All of it stays saved. What it leaves out changes only
-// between turns, so a provider can reuse what it has read.
+// stillTrue leaves out what no longer holds: earlier turns' boards and
+// corrections, all lists of servers but the newest, refused steps that went
+// through later, and older copies of what was read or sent whole again. What it
+// leaves out changes only between turns, so the provider's cache holds.
 func stillTrue(messages []provider.Message, earlier int) []provider.Message {
 	earlier = min(earlier, len(messages))
 	starts := func(m provider.Message, words ...string) bool {
@@ -141,13 +140,13 @@ func stillTrue(messages []provider.Message, earlier int) []provider.Message {
 		case m.Role == "tool" && again[m.ToolCallID] && !m.Owner && !refused(m) && len(m.Content) > len(readAgain):
 			m.Content, m.Images = readAgain, nil
 		}
-		if i < earlier && slices.ContainsFunc(m.ToolCalls, func(call provider.ToolCall) bool { return longPiece(call) && whole[call.Name] > i }) {
+		if i < earlier && slices.ContainsFunc(m.ToolCalls, func(call provider.ToolCall) bool { return whole[call.Name] > i && longPiece(call) }) {
 			m.ToolCalls = slices.Clone(m.ToolCalls)
 			if m.Replay != nil && !m.Replay.Beside {
 				m.Replay = nil // it stands in place of the message, the old copy with it
 			}
 			for j, call := range m.ToolCalls {
-				if longPiece(call) && whole[call.Name] > i {
+				if whole[call.Name] > i && longPiece(call) {
 					m.ToolCalls[j].Arguments = json.RawMessage(sentAgain)
 				}
 			}

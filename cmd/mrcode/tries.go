@@ -145,9 +145,6 @@ func (m *model) runPoints(ctx context.Context, plan spec.Spec, ids []string) (ag
 	return agent.ToolResult{Content: strings.Join(out, "\n\n"), IsError: bad}, nil
 }
 
-// testFault is why a command could not serve as a test.
-type testFault struct{ why string }
-
 // runTry runs one try and records what it showed. left names the files an
 // earlier try left changed: then this run only puts them back.
 func (m *model) runTry(ctx context.Context, plan spec.Spec, try breakTry, command string, left []string) (agent.ToolResult, error) {
@@ -161,19 +158,19 @@ func (m *model) nobodyAllows(command string) bool {
 	return m.headless && m.decide("Run command", "Working directory: "+m.root+"\nCommand: "+command) != "allow"
 }
 
-func (m *model) tryCommand(ctx context.Context, plan spec.Spec, try breakTry, command string, left []string) (agent.ToolResult, *testFault, error) {
-	refuse := func(why string) (agent.ToolResult, *testFault, error) {
-		return agent.ToolResult{Content: why, IsError: true}, nil, nil
+func (m *model) tryCommand(ctx context.Context, plan spec.Spec, try breakTry, command string, left []string) (agent.ToolResult, string, error) {
+	refuse := func(why string) (agent.ToolResult, string, error) {
+		return agent.ToolResult{Content: why, IsError: true}, "", nil
 	}
-	unfit := func(why, told string) (agent.ToolResult, *testFault, error) {
-		return agent.ToolResult{Content: told, IsError: true}, &testFault{why: why}, nil
+	unfit := func(why, told string) (agent.ToolResult, string, error) {
+		return agent.ToolResult{Content: told, IsError: true}, why, nil
 	}
 	if m.nobodyAllows(command) {
 		return refuse("Nobody is here to allow this command, so nothing was tried.")
 	}
 	before, err := m.project.FileSums(ctx)
 	if err != nil {
-		return agent.ToolResult{}, nil, err
+		return agent.ToolResult{}, "", err
 	}
 	try.Command, try.Workspace = m.project.Hide(command), m.project.Workspace(ctx)
 	try.Cut = try.Command != command
@@ -193,17 +190,17 @@ func (m *model) tryCommand(ctx context.Context, plan spec.Spec, try breakTry, co
 	}
 	result, runErr := m.project.RunCommand(tools.ProofCommand(ctx), command, 0)
 	if ctx.Err() != nil {
-		return result, nil, ctx.Err()
+		return result, "", ctx.Err()
 	}
 	if runErr != nil {
 		result.Content += "\n" + runErr.Error()
 	}
 	result.Content = m.project.Hide(result.Content)
 	if after, err := m.project.FileSums(ctx); err != nil {
-		return agent.ToolResult{}, nil, err
+		return agent.ToolResult{}, "", err
 	} else if changed := tools.ChangedFiles(before, after); len(changed) > 0 {
 		if err := m.noteOutside(m.outsidePath(plan.ID), before, changed); err != nil {
-			return agent.ToolResult{}, nil, err
+			return agent.ToolResult{}, "", err
 		}
 		if len(left) == 0 {
 			result.Content += "\nThis try changed files of the project: " + strings.Join(wholeFolders(changed, before, after), ", ") + ". " + putBack
@@ -211,20 +208,20 @@ func (m *model) tryCommand(ctx context.Context, plan spec.Spec, try breakTry, co
 	}
 	if len(left) > 0 {
 		if left, err = m.stillOutside(ctx, plan.ID, nil); err != nil {
-			return agent.ToolResult{}, nil, err
+			return agent.ToolResult{}, "", err
 		}
 		if len(left) > 0 {
 			return refuse(result.Content + "\nNothing was tried. Not as they were when every check passed: " + strings.Join(left, ", ") + ". " + putBack)
 		}
 		result.Content += "\nThe files are as they were when every check passed. This run put them back and is no try: go on with the tries."
-		return result, nil, nil
+		return result, "", nil
 	}
 	run := result.Execution
 	if !completedCheck(run) {
 		result.IsError = true
 		why := "it did not run to its end: " + tail(strings.TrimSpace(result.Content), 400)
 		result.Content += "\nThis command did not run to its end, so nothing was tried."
-		return result, &testFault{why: why}, nil
+		return result, why, nil
 	}
 	try.Held = run.Status == "passed"
 	if try.Held && m.looksAtNothing(ctx, command) {
@@ -232,11 +229,11 @@ func (m *model) tryCommand(ctx context.Context, plan spec.Spec, try breakTry, co
 	}
 	if try.Held && advisorID.MatchString(try.For) {
 		if try.Before = m.beforeTheWork(ctx, plan, command); ctx.Err() != nil {
-			return result, nil, ctx.Err()
+			return result, "", ctx.Err()
 		}
 	}
 	if err := m.recordTry(plan.ID, try); err != nil {
-		return agent.ToolResult{}, nil, err
+		return agent.ToolResult{}, "", err
 	}
 	said := "It " + try.verdict() + "."
 	if tell := "Tried to break it: " + try.What + " " + said; try.Held {
@@ -245,7 +242,7 @@ func (m *model) tryCommand(ctx context.Context, plan spec.Spec, try breakTry, co
 		m.say(tell)
 	}
 	result.Content += "\n" + said
-	return result, nil, nil
+	return result, "", nil
 }
 
 // tryAgain runs the tries Main made earlier on the files as they are now: a repair is

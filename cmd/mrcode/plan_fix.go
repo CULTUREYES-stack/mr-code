@@ -270,11 +270,9 @@ func (m *model) rewritePlan(revised, said, note string) error {
 	return writeState(path, append(kept, []byte("- "+strings.Join(strings.Fields(note), " ")+"\n")...), false)
 }
 
-// carryProof keeps finished tasks finished under a newly approved plan: a
-// task as it was, or one left ticked with the same check in other words,
-// brings its receipt. The final proof still runs every check again.
-// ships says the plan now tells differently what is handed over: a task the
-// final proof opened for that alone has nothing to build, and stays finished.
+// carryProof brings the receipt of a finished task to a revised plan when the
+// task or its check is the same. The final proof still runs every check. ships
+// says what is handed over changed: a task opened for that alone stays finished.
 func (m *model) carryProof(old, plan spec.Spec, fallen map[string]string, ships ...bool) {
 	if old.ID == "" {
 		return
@@ -529,6 +527,3 @@ func shipsChange(old, body string) string {
 	}
 	return out.String()
 }
-
-// whyPath keeps the model's two lines on why the waiting plan was sent.
-func (m *model) whyPath() string { return filepath.Join(m.stateDir, "start", "why") }

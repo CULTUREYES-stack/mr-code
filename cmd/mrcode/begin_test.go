@@ -1306,7 +1306,7 @@ func TestTheNextPlanKeepsItsOwnFacts(t *testing.T) {
 	if err := writeState(m.beginPath("study.draft.md"), []byte("# An old correction"), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(writeState(m.whyPath(), []byte("an old reason"), false), m.keepDraft(added)); err != nil {
+	if err := errors.Join(writeState(m.beginPath("why"), []byte("an old reason"), false), m.keepDraft(added)); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.closePlan("unlocked by the owner"); err != nil {

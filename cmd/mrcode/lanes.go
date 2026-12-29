@@ -19,13 +19,10 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// lane is one background worker (a Coder, an advisor batch, a check or a long
-// command) while Main stays free to read the owner's words and answer.
-//
-// A lane finished while a tool waits for it fills result and closes doneCh,
-// and that waiting tool returns the result: no note goes out, so the result
-// arrives exactly once. A lane that finishes with nobody waiting sends its
-// note to the main loop instead. claim and claimed keep those two paths apart.
+// bgLane is one background worker: a Coder, a batch of advisors, a check or a
+// long command. Its result arrives once: through the tool that waits for it
+// (result, doneCh) or, with nobody waiting, as a note to the main loop. claim
+// and claimed keep the two apart.
 type bgLane struct {
 	id      string
 	label   string
@@ -574,10 +571,8 @@ func (msg laneDoneMsg) note() string {
 }
 
 // checkGate refuses a model's file-changing tool while Mr. Code's own check
-// runs, so the check sees stable files. The check's own command is marked
-// proof or plan check, and the owner's own command is theirs; neither is
-// refused. An owner command that changes files makes the running check not
-// count and it runs again, as assessCheck already records.
+// runs. The check's own command and the owner's are not refused; files the
+// owner changes make the check run again.
 func checkGate(ctx context.Context, m *model, call provider.ToolCall) error {
 	if atomic.LoadInt32(&m.ownChecks) == 0 && !m.checkLaneActive() || !changeTools[call.Name] {
 		return nil

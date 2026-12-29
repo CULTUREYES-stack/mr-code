@@ -1714,10 +1714,11 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 		return m, nil
 	}
 	// Closing it as it is also answers a change that was waiting for a yes.
-	if now, _ := os.ReadFile(revision); string(now) != string(was) {
-		// What waited for the next plan took its place.
-	} else if err := os.Remove(revision); err != nil && !errors.Is(err, os.ErrNotExist) {
-		m.addBlock("notice", "Plan", err.Error())
+	// Another text there is the next plan's.
+	if now, _ := os.ReadFile(revision); string(now) == string(was) {
+		if err := os.Remove(revision); err != nil && !errors.Is(err, os.ErrNotExist) {
+			m.addBlock("notice", "Plan", err.Error())
+		}
 	}
 	m.draftReady, m.specReview, m.specCard = false, false, nil
 	m.addBlock("notice", "Plan closed", "Filed with its proof and your judgment. Describe the next work whenever you like.")

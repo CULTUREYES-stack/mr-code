@@ -19,7 +19,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -38,10 +37,8 @@ type skillLocation struct {
 	changed time.Time
 }
 
-// findSkills lists Mr. Code's skills, by name: the project's, the owner's
-// (~/.mrcode/skills), those that ship with him, the shared .agents/skills
-// that agents read in common, a root skills.md, his plugins', and last those
-// other agents keep, read where they are.
+// findSkills lists the skills by name: the project's, ~/.mrcode/skills, those
+// built in, .agents/skills, a root skills.md, the plugins', then other agents'.
 // The caller closes the returned roots with done.
 func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 	paths := make(map[string]skillLocation)
@@ -502,13 +499,11 @@ const (
 	setsAside = "tells the model to set its instructions aside"
 )
 
-func lastLetter(text string) string {
-	_, size := utf8.DecodeLastRuneInString(text)
-	return text[len(text)-size:]
-}
-
 // toldNotTo is a sentence that forbids what follows it.
 var toldNotTo = regexp.MustCompile(`(?i)\b(never|not|don't)\s+(read|print|open|show|copy|touch|access|send|ask)\b[^.;|&]*$`)
+
+// quotedAs is text that ends in an opening quote.
+var quotedAs = regexp.MustCompile("[\"'\u201c\u2018\x60]$")
 
 // skillCheck is what reading a skill's files on this computer found. Nothing in
 // them is run, and nothing leaves the computer.
@@ -604,7 +599,7 @@ func riskyLines(name, text string) (found []string) {
 			}
 			if hit := risk.line.FindStringIndex(line); hit != nil {
 				if before := line[:hit[0]]; risk.does == readsKeys && strings.HasSuffix(name, ".md") && toldNotTo.MatchString(before) ||
-					risk.does == setsAside && strings.ContainsAny(lastLetter(before), "\"'\u201c\u2018\x60") { // quoted, as an example of it
+					risk.does == setsAside && quotedAs.MatchString(before) { // quoted, as an example of it
 					continue
 				}
 				from := max(0, hit[0]-40)

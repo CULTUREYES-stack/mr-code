@@ -1232,11 +1232,8 @@ func inside(folder, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// reconnectMCP starts the owner's servers when Mr. Code opens, in every
-// project and the home folder, as other agents do: each one saved in his list,
-// and the project's own. One the owner disconnected in a project stays off
-// there, and one they keep for the projects they connected it in starts there
-// only.
+// reconnectMCP starts the saved servers and the project's own when Mr. Code
+// opens, except those disconnected in this project or kept for others.
 func (m *model) reconnectMCP() tea.Cmd {
 	if m.stateDir == "" || m.mcpContext == nil {
 		return nil

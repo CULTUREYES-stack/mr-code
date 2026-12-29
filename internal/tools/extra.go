@@ -1387,11 +1387,9 @@ func (p *Project) gitTool() agent.Tool {
 			cmd := exec.CommandContext(ctx, "git", append(full, p.withIgnoredExcluded(withSecretsExcluded(action, args))...)...)
 			cmd.Dir = p.Root
 			cmd.Env = append(CommandEnv(os.Environ()), "GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0")
-			// The same protection as every other command. The repository's own
-			// folder may sit outside the project (a sub-folder of a repository,
-			// a worktree), so it is writable too. Git that talks to a remote
-			// needs the network the sandbox closes; the owner approved it and
-			// the result says it ran unprotected.
+			// Protected like every command. The repository may be outside the project (a
+			// sub-folder, a worktree), so it is writable too. Git that needs the network
+			// runs unprotected after the owner's yes, and the result says so.
 			mode := SandboxNone
 			if !gitNetwork[action] {
 				mode = sandboxGit(cmd, p.Root, !readOnly, p.gitDirs(ctx)...)

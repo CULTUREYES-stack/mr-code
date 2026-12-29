@@ -367,7 +367,7 @@ func (m *model) memberEvent(event agent.JudgeEvent) {
 // stepBy names the one who takes this step, as the step itself says.
 func (m *model) stepBy(call provider.ToolCall) {
 	role, _, _ := strings.Cut(call.Role, " · ")
-	if role == "Main" || role == "Mr. Code" {
+	if role == "Main" || role == ownName {
 		role = ""
 	}
 	m.orchestraRole, m.orchestraModel = role, ""
@@ -397,6 +397,14 @@ const ownName = "Mr. Code"
 // checkWaitedFor is Mr. Code's own check, while Main waits for it.
 func (m *model) checkWaitedFor() *teamMember {
 	if w := m.waitsFor(); w != nil && w.role == ownName {
+		return w
+	}
+	return nil
+}
+
+// memberWaitedFor is the model Main waits for, never Mr. Code's own check.
+func (m *model) memberWaitedFor() *teamMember {
+	if w := m.waitsFor(); w != nil && w.role != ownName {
 		return w
 	}
 	return nil
@@ -464,7 +472,7 @@ func (m *model) beside(e uiEvent) bool {
 }
 
 func (m *model) activeOrchestraRole() (string, string) {
-	if w := m.waitsFor(); w != nil && w.role != ownName {
+	if w := m.memberWaitedFor(); w != nil {
 		return w.role, w.model
 	}
 	return "Main", m.modelName
@@ -472,7 +480,7 @@ func (m *model) activeOrchestraRole() (string, string) {
 
 // promptUsed is the size of the last request of the one the screen shows.
 func (m *model) promptUsed() int {
-	if w := m.waitsFor(); w != nil && w.role != ownName {
+	if w := m.memberWaitedFor(); w != nil {
 		return int(w.tokens.Load())
 	}
 	return m.lastPromptTokens

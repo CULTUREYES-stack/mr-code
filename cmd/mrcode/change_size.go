@@ -355,8 +355,6 @@ func planAreas(plan spec.Spec) []string {
 }
 
 // sizePath keeps the judgement of what waits for the owner, for its card.
-func (m *model) sizePath() string { return m.beginPath("size") }
-
 // kindFirst reminds that part of the study follows from the project's kind.
 func kindFirst(kind string) string {
 	if kind != "" {

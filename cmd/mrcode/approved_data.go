@@ -68,7 +68,7 @@ func (m *model) copyData(ctx context.Context, kept *approvedData) {
 // dropDataCopies removes the copies no record needs any more.
 func (m *model) dropDataCopies() {
 	needed := map[string]bool{}
-	records := []string{m.waitingDataPath(), m.workPath("approved-data", true)}
+	records := []string{m.beginPath("approved-data"), m.workPath("approved-data", true)}
 	if _, plan, _, open := m.openPlan(); open {
 		records = append(records, m.approvedDataPath(plan.ID))
 	}
@@ -100,8 +100,6 @@ func (m *model) approvedDataPath(planID string) string {
 }
 
 // waitingDataPath is the data as the plan's card shows it, until the answer.
-func (m *model) waitingDataPath() string { return m.beginPath("approved-data") }
-
 func readApprovedData(path string) (approvedData, bool) {
 	var kept approvedData
 	data, err := os.ReadFile(path)
@@ -228,9 +226,9 @@ func (m *model) showData(ctx context.Context, body, oldPlan string, known map[st
 func (m *model) approveData(plan spec.Spec, body string) error {
 	names := spec.ReadBlueprint(body).Data
 	path := m.approvedDataPath(plan.ID)
-	shown, found := readApprovedData(m.waitingDataPath())
+	shown, found := readApprovedData(m.beginPath("approved-data"))
 	defer func() {
-		_ = os.Remove(m.waitingDataPath())
+		_ = os.Remove(m.beginPath("approved-data"))
 		m.dropDataCopies()
 	}()
 	switch {

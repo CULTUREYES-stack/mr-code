@@ -229,8 +229,8 @@ func (p *Project) commandFolders(names []string) ([]string, error) {
 	return folders, nil
 }
 
-// SetAdded keeps the folders the owner added with /add-dir: they are read
-// without asking. A change in one still asks as before.
+// SetAdded keeps the folders added with /add-dir: they are read without
+// asking. A change in one still asks.
 func (p *Project) SetAdded(folders []string) {
 	list := make([]string, 0, len(folders))
 	for _, folder := range folders {

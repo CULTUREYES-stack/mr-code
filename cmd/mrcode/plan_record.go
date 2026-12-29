@@ -12,14 +12,10 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 )
 
-// A plan has its own identity, kept beside its text: an id fixed when the
-// owner approves it, its name, and the project it belongs to. The text can
-// grow later (an approved addition) without losing the proof recorded against
-// the plan, and a plan can never be taken for another project's plan.
-//
-// One project has at most one open plan. Approving a new one files the open
-// plan with its proof; finishing or unlocking a plan files it the same way.
-// rewritePlan and openForTask also write the locked plan.
+// A plan's identity is kept beside its text: an id fixed at approval, its name
+// and its project, so an approved addition keeps the recorded proof. A project
+// has at most one open plan; approving, finishing or unlocking files it with
+// its proof. rewritePlan and openForTask also write the locked plan.
 
 type planRecord struct {
 	ID       string `json:"id"`

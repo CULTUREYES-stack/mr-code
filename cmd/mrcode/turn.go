@@ -93,11 +93,8 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	m.shellNotes = slices.Clone(m.shellNotes[fit:])
 	history, steer, review := m.messages, m.steer, m.reviewing
 	activeSkills := m.activeSkills
-	// A plain request is the normal path. The model reads the whole message and
-	// says what it is: a discussion, research, or permission to build. Nothing
-	// here greps for a keyword, and no mode decides for the owner. Only a work
-	// turn changes files; every way into work (the plan card, /work, the model
-	// starting it when the owner asks) comes through startWork.
+	// The model says what a request is: a discussion, research or work. No keyword
+	// decides. Only a work turn changes files, and every way into it is startWork.
 	draft, build := act == "plan", act == "work"
 	discuss := act == "discuss"
 	changeable := build && !review

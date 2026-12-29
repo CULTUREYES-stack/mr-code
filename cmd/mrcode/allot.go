@@ -80,8 +80,6 @@ func (m *model) mostFor(change changeSize) atOnce {
 	return tasksAtOnce(change, struggling)
 }
 
-func (m *model) planChangePath() string { return m.beginPath("change.json") }
-
 // plannedChange is the change as judged for the plan now being written.
 func (m *model) plannedChange() (change changeSize, found bool) {
 	err := json.Unmarshal([]byte(m.beginText("change.json")), &change)

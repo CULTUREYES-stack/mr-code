@@ -1356,8 +1356,7 @@ fi`
 			result.Content += "\n\n[Mr. Code] This command left a key where it does not belong: " + strings.Join(stray, ", ") + ". Take it out now, and change what put it there. " + keepKeyAdvice
 		}
 	}
-	// A command that succeeds quietly must say so. An empty result leaves the
-	// model to fill the silence, and it invents an error that never happened.
+	// A quiet success is said, or the model takes the empty result for an error.
 	if runErr == nil && strings.TrimSpace(result.Content) == "" {
 		result.Content = "(no output; the command succeeded)"
 	}

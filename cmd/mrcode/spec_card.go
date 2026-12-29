@@ -306,11 +306,9 @@ func (m *model) specPageSize() int {
 	return max(1, room)
 }
 
-// planChoices are the plan card's answers. As in other agents, the owner can
-// start and be asked before each change, or start with file changes allowed;
-// the second is offered only while changes still ask.
-//
-// Beside an open plan they can also leave the card and go on with that plan.
+// planChoices are the plan card's answers: start and be asked before each
+// change, start with file changes allowed while changes still ask or, beside
+// an open plan, go on with that plan.
 func (m *model) planChoices() []string {
 	if m.specCard != nil && (m.specCard.Next || m.specCard.Replaces != "") {
 		return append(m.cardAnswers(), "back")

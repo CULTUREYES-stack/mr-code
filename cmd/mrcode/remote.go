@@ -157,12 +157,9 @@ type remoteCardLine struct {
 	Text string `json:"text"`
 }
 
-// remoteAsk is the ask line mirrored from a pending approvalMsg. Every piece
-// of an approval card comes from approvalCard: the title, the plain tag, the
-// cleaned body lines, the where line, the question, all the options in the
-// terminal's order with the terminal's labels and values, and the
-// highlighted value. A secret carries only its name and its why text; never
-// its value.
+// remoteAsk is the ask line of a pending approval, made of approvalCard's
+// pieces in the terminal's order. A secret carries its name and why, never its
+// value.
 type remoteAsk struct {
 	Type         string           `json:"type"`
 	ID           string           `json:"id"`
@@ -502,12 +499,8 @@ func remoteNewID() string {
 	return "ask-" + hex.EncodeToString(buf)
 }
 
-// remoteAsk builds the ask line for a pending card. An approval card is the
-// terminal card's own pieces from approvalCard (cleaned body, where line,
-// every option in the terminal's order, plain tag, highlighted value), so the
-// phone and the terminal can never drift apart. A question carries its
-// prompt and options; a secret carries its key name and why, and the phone
-// may type the key.
+// remoteAsk builds the ask line for a pending card from approvalCard, so the
+// phone shows what the terminal shows. A secret carries its name and why.
 func (m *model) remoteAsk(id string, a *approvalMsg) remoteAsk {
 	ask := remoteAsk{
 		Type:         "ask",
@@ -796,11 +789,9 @@ func (m *model) remoteTask() remoteTask {
 	return remoteTask{}
 }
 
-// remoteApplyAnswer handles a phone's answer to the pending card: an
-// approval goes into the same answer channel the terminal keys use, a
-// question into its reply channel. First answer wins: with no matching
-// pending card the daemon is told already_answered. A key goes to the same
-// reply channel the terminal's hidden field uses, and is never shown.
+// remoteApplyAnswer sends the phone's answer where the terminal's would go. The
+// first answer wins: without a matching card the daemon is told
+// already_answered. A key is never shown.
 func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 	r := m.remote
 	if r == nil {
@@ -1515,11 +1506,8 @@ func remoteDial(dir string) (net.Conn, string, error) {
 	return daemon.DialBridge(dir)
 }
 
-// ensureNod starts the Nod daemon in the background and waits up to 10
-// seconds for it to answer. Nod is built into mrcode: the command is this
-// same executable in its hidden nod-daemon mode (`mrcode nod-daemon
-// --ensure --dir <state>`), so no separate nod program is needed. It
-// returns the plain reason when the daemon cannot run.
+// ensureNod starts the daemon, this same binary as `nod-daemon --ensure --dir`,
+// and waits up to 10 seconds for it. It returns why it cannot run.
 func ensureNod(sock, dir string) (string, bool) {
 	bin := nodBinary()
 	if bin == "" {

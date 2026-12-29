@@ -8,17 +8,12 @@ import (
 	"rsc.io/qr"
 )
 
-// qrBlock draws the QR code for url as terminal lines: square modules made
-// of the half-block characters █ ▀ ▄ and a space, with a 4-module quiet zone
-// on all four sides. Each line carries two module rows (a module is one
-// column wide and half a line tall). It is reverse video with the theme's
-// colours: the modules take the ground colour (colBack) and the card takes
-// the text colour (colText), so a dark theme draws dark modules on a light
-// card. The QR carries the address only, never the pairing code.
+// qrBlock draws url as terminal lines of half blocks with a 4-module quiet
+// zone: each line is two module rows. Modules take colBack and the card
+// colText. It holds the address only, never the pairing code.
 //
-// ok is false when err is non-nil (text too long to encode) or the terminal
-// is too narrow for the block plus its 4-column indent (width < n+4, where n
-// is the code's side plus the 8-module quiet zone).
+// ok is false when url is too long to encode or width is under n+4, where n is
+// the code's side plus the quiet zone.
 func qrBlock(url string, width int) (lines []string, ok bool) {
 	if width <= 0 {
 		width = 80

@@ -196,7 +196,7 @@ func discoverMCP(root, home, configDir string) (found map[string]discoveredMCP) 
 				if inProject {
 					profile.Approved = profile.print()
 				}
-				// A project's own config stays the project's, as before.
+				// A project's own config stays the project's.
 				foreign := source != ownProject && pluginName[source] == "" && !inProject
 				if first, exists := found[name]; exists {
 					later := discoveredMCP{mcpProfile: profile, source: source, plugin: pluginName[source], authRequired: profile.hasKeys(), inProject: inProject, foreign: foreign}

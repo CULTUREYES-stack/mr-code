@@ -725,10 +725,8 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				fatal = errors.Join(fatal, gate.RecordExecution(run))
 				return fatal
 			}
-			_, checked := m.starts(ctx, ownName, "")
-			atomic.AddInt32(&m.ownChecks, 1)
-			result, err := verifier.RunTool(taskCtx, provider.ToolCall{ID: prefix + "proof", Name: "run_command", Arguments: command, Role: "Mr. Code"})
-			atomic.AddInt32(&m.ownChecks, -1)
+			checked := m.startsCheck(ctx)
+			result, err := verifier.RunTool(taskCtx, provider.ToolCall{ID: prefix + "proof", Name: "run_command", Arguments: command, Role: ownName})
 			checked()
 			if run := result.Execution; run != nil && run.ExitCode != nil {
 				if err == nil && !result.IsError && *run.ExitCode == 0 {
@@ -1190,12 +1188,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			return result, err
 		}))
 	}
-	// A long command Main runs itself is a lane: the owner's words reach Main
-	// while it runs, and pause and stop work on it. The whole request goes
-	// through unchanged, so timeout_seconds, network, outside_sandbox, folders
-	// and reason all reach the project's run_command. A proof-marked command
-	// runs inline, so a locked check never becomes a nested lane; one the
-	// owner asked to go to the background returns at once.
+	// Main's long command is a lane, so the owner's words reach him meanwhile.
+	// The request passes unchanged. A proof runs inline; one the owner sent to
+	// the background returns at once.
 	tool := registry0(mainTools, "run_command")
 	if tool == nil && m.coderModel != "" && work.Tools != nil {
 		tool = work.Tools.Lookup("run_command")

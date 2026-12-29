@@ -3,6 +3,7 @@
 package tools
 
 import (
+	"cmp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,19 +11,13 @@ import (
 	"strings"
 )
 
-// wrapNative applies macOS's own sandbox. Reads stay broad because a build needs
-// the toolchain. Writes are limited to the project and the real temp folders —
-// and macOS puts temp files under /var/folders, not /tmp, which is why a build
-// failed inside an earlier version of this profile. The graphics chip is open,
-// since a command that computes on it is refused nothing else, and so is the
-// one name a browser needs to reach its own helpers.
+// wrapNative applies macOS's sandbox. Reads stay broad for toolchains; writes go
+// to the project and the temp folders, which macOS keeps under /var/folders.
+// The graphics chip and the name a browser needs for its helpers are open.
 func wrapNative(cmd *exec.Cmd, projectRoot, hiddenRoot string, network, keepSettings bool, writable []string) SandboxMode {
 	// The project's own state and private files follow the real project, even
 	// when the box is around a copy.
-	stateRoot := projectRoot
-	if hiddenRoot != "" {
-		stateRoot = hiddenRoot
-	}
+	stateRoot := cmp.Or(hiddenRoot, projectRoot)
 	exe, err := exec.LookPath("sandbox-exec")
 	if err != nil {
 		return SandboxNone

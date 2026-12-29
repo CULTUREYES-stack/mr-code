@@ -51,12 +51,10 @@ func (m *model) View() (frame string) {
 	if width < 24 || m.height < 12 {
 		return ansi.Truncate("Resize terminal to continue", width, "…")
 	}
-	// The board is kept current by refreshBoard, called when proof can change.
-	// It is never re-evaluated here: doing that on every frame ran git on every
-	// keystroke, which made typing feel slow.
-	// ---- Header: brand + workspace left, live status right ----
-	// On a narrow screen the name still leads, but the folder gives way first:
-	// the owner needs to know what is running more than where it is.
+	// refreshBoard keeps the board current; evaluated here it would run git on
+	// every key.
+	// Header: name and folder left, status right. On a narrow screen the folder
+	// gives way first.
 	brand := brandBlue.Render("C") + brandViolet.Render("✓") + " " + assistantStyle.Render("Mr. Code")
 	apiStatus := m.apiStatus
 	if m.checking {
@@ -678,11 +676,9 @@ func cutLongWords(body string, width int) string {
 
 var longWord = regexp.MustCompile(`\S{1000}\S*`)
 
-// The markdown library's line wrapping splits text wrongly in two cases: a
-// space inside `inline code`, and a hyphen inside a word or flag (it counts
-// the hyphen wrong, so a line runs one character long and a word lands alone
-// on the next line). Both stand in as private characters while the text is
-// laid out, and are restored after.
+// The markdown library wraps wrongly at a space inside `inline code` and at a
+// hyphen inside a word or flag. Private characters stand in for both while the
+// text is laid out.
 const (
 	codeSpace = "\uE000"
 	wordDash  = "\uE001"
@@ -1045,11 +1041,8 @@ func (m *model) drawChat() {
 		if diff {
 			body = colorizeDiff(body)
 		}
-		// A card with a QR block (the /remote-control guide card) is printed
-		// literally: every line of the body verbatim, in order, with the
-		// sentinel line left out. No markdown and no wrapping, so the QR
-		// modules stay square and the accent colours stay on the address and
-		// code.
+		// A card with a QR block is printed line by line, without markdown or wrapping,
+		// so its modules stay square.
 		hasQR := false
 		if b.kind == "notice" && !diff {
 			if _, _, _, ok := splitQRBody(body); ok {
@@ -1397,10 +1390,7 @@ func (m *model) turnFact() (label string, warn bool, since time.Time, silent boo
 	if check := m.checkWaitedFor(); check != nil {
 		since = check.started // a check has its own clock
 	}
-	member := m.waitsFor()
-	if member != nil && member.role == ownName {
-		member = nil
-	}
+	member := m.memberWaitedFor()
 	if member != nil && label == "Running tool" && member.steps.Load() == 0 {
 		label, warn = "Thinking", false // what runs is Main's waiting for it
 	}

@@ -3,6 +3,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"os/exec"
@@ -18,10 +19,7 @@ import (
 func wrapNative(cmd *exec.Cmd, projectRoot, hiddenRoot string, network, keepSettings bool, writable []string) SandboxMode {
 	// The project's own state and private files follow the real project, even
 	// when the box is around a copy.
-	stateRoot := projectRoot
-	if hiddenRoot != "" {
-		stateRoot = hiddenRoot
-	}
+	stateRoot := cmp.Or(hiddenRoot, projectRoot)
 	bwrap, err := exec.LookPath("bwrap")
 	if err != nil || !fullBoxStarts() {
 		return SandboxNone

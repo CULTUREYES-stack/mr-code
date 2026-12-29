@@ -421,7 +421,7 @@ func (m *model) restudyTool() agent.Tool {
 		if m.beginText("size") == "" {
 			// Judged before the plan was approved; the card shows it again.
 			if judged, found := m.judgedChange(false); found {
-				if err := writeState(m.sizePath(), []byte(m.sizeText(judged, false)), false); err != nil {
+				if err := writeState(m.beginPath("size"), []byte(m.sizeText(judged, false)), false); err != nil {
 					return agent.ToolResult{}, err
 				}
 			}

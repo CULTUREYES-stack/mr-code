@@ -56,13 +56,9 @@ func openAfter(row taskRow) string {
 	return "open · " + failedTimes(row.Tries)
 }
 
-// taskBoard is what the owner sees: every task, its state, and what still blocks
-// the plan. It is the single answer every screen reads, so the header, the
-// cards and /proof can never disagree.
-//
-// A task is built when its latest check passed. Built tasks stay built while
-// the rest of the work goes on; the plan is proven only by the final proof,
-// which runs every check on one set of files.
+// taskBoard is every task, its state and what still blocks the plan. Every
+// screen reads it. A task is built when its latest check passed; the plan is
+// proven only by the final proof, which runs every check on one set of files.
 type taskBoard struct {
 	SpecID      string
 	WorkspaceID string
@@ -366,10 +362,8 @@ func (m *model) readSpec() spec.Spec {
 	return plan
 }
 
-// refreshBoard re-evaluates the locked blueprint and stores the result. It is
-// called only at the moments proof can change — a check finished, a lock or
-// unlock, /proof — never from View(). Evaluating runs git and hashes files, so
-// doing it on every keystroke is what made the composer feel slow.
+// refreshBoard evaluates the locked plan and keeps the result. Call it when
+// proof can change, never from View: it runs git and hashes files.
 func (m *model) refreshBoard(ctx context.Context) {
 	if !m.blueprintLocked || m.project == nil {
 		return

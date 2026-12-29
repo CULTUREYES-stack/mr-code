@@ -11,11 +11,9 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 )
 
-// A design is shaped by what is being made. Screens, looks and languages are
-// asked for only where people meet screens; everything else is designed from
-// what goes in to what comes out. Every design says what must stay true and
-// what it rests on, so the plan can be held to it and a wrong decision can be
-// named.
+// A design is shaped by what is made: screens, looks and languages only where
+// people meet screens. Every design says what must stay true and what it rests
+// on, so the plan is held to it.
 
 const (
 	mustStay = "What must stay true"

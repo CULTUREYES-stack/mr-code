@@ -5,11 +5,9 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// init must run before bubbletea's own init. Bubbletea asks the terminal for
-// its background colour before main() and blocks for up to five seconds on
-// terminals that never answer — a pipe, tmux, CI, some SSH sessions. Setting
-// the answer explicitly means no question is ever sent, so nothing can block.
-// The theme decides the background, not the terminal.
+// init runs before bubbletea's, which asks the terminal for its background and
+// waits up to five seconds where nothing answers (a pipe, tmux, CI). The theme
+// decides the background, so it is set here and never asked.
 func init() {
 	lipgloss.SetHasDarkBackground(true)
 }

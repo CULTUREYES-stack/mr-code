@@ -1,13 +1,9 @@
 package main
 
-// Plugins come from marketplaces in the format Claude Code uses: a git
-// repository (or a folder) with .claude-plugin/marketplace.json listing
-// plugins, each a folder of skills/ and MCP servers (.mcp.json or the
-// mcpServers of .claude-plugin/plugin.json). A repository with no marketplace
-// file is read as one plugin. git runs with the person's own credentials, so
-// a private repository works the way it does for their other tools.
-// Mr. Code uses a plugin's skills and MCP servers; it says which other parts
-// (commands, agents, hooks) a plugin has that it does not use.
+// Plugins come from marketplaces in Claude Code's format: a git repository or
+// folder with .claude-plugin/marketplace.json, each plugin a folder of skills/
+// and MCP servers. A repository without that file is one plugin. git uses the
+// person's own credentials. Commands, agents and hooks are named, not used.
 
 import (
 	"context"
@@ -571,10 +567,15 @@ func updateMarketplace(ctx context.Context, configDir, name string) (string, err
 			careful = append(careful, p.Name+": "+check.found[0])
 		}
 	}
-	if len(careful) > 0 {
-		text += "\nSkill check · Be careful with:\n- " + strings.Join(careful, "\n- ") + "\nEach skill's own check is in /skills."
+	return text + carefulText(careful, "\nEach skill's own check is in /skills."), nil
+}
+
+// carefulText names the skills whose check found something.
+func carefulText(careful []string, more string) string {
+	if len(careful) == 0 {
+		return ""
 	}
-	return text, nil
+	return "\nSkill check · Be careful with:\n- " + strings.Join(careful, "\n- ") + more
 }
 
 // pluginParts says what a plugin brings: what Mr. Code uses and what it does not.
@@ -968,9 +969,7 @@ func (m *model) installAllStep(msg installAllMsg) tea.Cmd {
 	if len(msg.unused) > 0 {
 		text += "\n" + strings.Join(msg.unused, "\n")
 	}
-	if len(msg.careful) > 0 {
-		text += "\nSkill check · Be careful with:\n- " + strings.Join(msg.careful, "\n- ") + "\nEach skill's own check is in /skills."
-	}
+	text += carefulText(msg.careful, "\nEach skill's own check is in /skills.")
 	m.addBlock("notice", "Plugins installed", text)
 	return nil
 }

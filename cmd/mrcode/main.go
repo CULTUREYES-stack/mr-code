@@ -1286,9 +1286,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.updateVersion = msg.tag
 		}
 		if msg.requested {
-			m.updateTold = m.updateNews() // said below
-		}
-		if msg.requested {
+			m.updateTold = m.updateNews() // told here, so tellUpdate does not repeat it
 			body := "Mr. Code " + version + " is up to date."
 			switch {
 			case msg.err != nil:
@@ -1314,7 +1312,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		} else {
 			m.updateInstalled, m.updateReady = true, m.updateVersion
 			m.updateVersion = ""
-			m.updateTold = m.updateNews() // said here
+			m.updateTold = m.updateNews() // told here, so tellUpdate does not repeat it
 			body := "/restart opens the new version, on this same chat."
 			if strings.TrimSpace(msg.output) != "" {
 				body = strings.TrimSpace(msg.output) + "\n\n" + body
@@ -2734,7 +2732,7 @@ func (m *model) handleEvent(e uiEvent) {
 		if m.coderModel != "" || m.orchestraRole != "" || e.call.Role != "" {
 			m.stepBy(e.call)
 			role, model := cmp.Or(m.orchestraRole, "Main"), cmp.Or(m.orchestraModel, m.modelName)
-			if e.call.Role == "Mr. Code" { // his own check, by no model
+			if e.call.Role == ownName { // no model runs Mr. Code's checks
 				role, model = e.call.Role, "no model"
 			}
 			block.title = role + " · " + toolTitle

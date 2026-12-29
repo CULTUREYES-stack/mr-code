@@ -1248,12 +1248,10 @@ type Uses struct {
 	Notes   []string // where a language server could not look
 }
 
-// UsedBy reads the project's files and reports which of them name the changed
-// ones: by path, by an import, by a name declared beside them, or by a type
-// called as its file, or by using a name in its code that no other file of the
-// project declares. A changed file counts as a user of another one, so a
-// longer list never finds fewer. skip leaves files out as users. A language
-// server only adds to it: one that names nobody takes nobody away.
+// UsedBy reports the project's files that name the changed ones: by path,
+// import, a name declared beside them, a type called as its file, or a name no
+// other file declares. Changed files count as users of each other. skip leaves
+// files out. A language server only adds users.
 func (p *Project) UsedBy(ctx context.Context, changed []string, skip func(string) bool) (Uses, error) {
 	files, err := p.projectFiles(ctx, "")
 	if err != nil {

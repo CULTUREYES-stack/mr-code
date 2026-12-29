@@ -1027,6 +1027,16 @@ func (m *model) ruleStops(ctx context.Context, detail string) (bool, error) {
 
 // checkTask runs a task's exact check the way a proof is earned: on stable
 // files, with nothing outside a task left changed, and leaves its receipt.
+// startsCheck shows that one of Mr. Code's own checks runs, until it is called.
+func (m *model) startsCheck(ctx context.Context) (ends func()) {
+	_, leaves := m.starts(ctx, ownName, "")
+	atomic.AddInt32(&m.ownChecks, 1)
+	return func() {
+		atomic.AddInt32(&m.ownChecks, -1)
+		leaves()
+	}
+}
+
 // The owner approved the check with the plan; their deny rules still apply.
 func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by string) (bool, string, error) {
 	detail := fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, t.Check)
@@ -1036,10 +1046,7 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 	if err := m.dataHeld(ctx, plan, false); err != nil {
 		return false, "", err
 	}
-	atomic.AddInt32(&m.ownChecks, 1)
-	defer atomic.AddInt32(&m.ownChecks, -1)
-	_, checked := m.starts(ctx, ownName, "")
-	defer checked()
+	defer m.startsCheck(ctx)()
 	m.step(checkingLine(t.ID, t.Check))
 	before := m.project.Workspace(ctx)
 	checkCtx := tools.ProofCommand(ctx)

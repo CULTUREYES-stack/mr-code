@@ -17,9 +17,7 @@ import (
 	"time"
 )
 
-// SandboxMode says what protection a command actually had. It is reported to the
-// owner rather than guessed at: "we have a sandbox" is worthless if nobody can
-// say which kind is running.
+// SandboxMode is the protection a command had, as told to the owner.
 type SandboxMode string
 
 const (
@@ -29,14 +27,9 @@ const (
 	SandboxContainer  SandboxMode = "container"
 )
 
-// sandbox wraps an approved command in the strongest protection this machine can
-// give, and reports which one ran. One function, one decision: what is actually
-// available here, used on what actually ran.
-//
-// On by default. An approved command should not be able to rewrite the home
-// folder or reach the network merely because the owner pressed Y on something
-// else. `MRCODE_SANDBOX=off` is the owner's explicit way out, and the note then
-// says so plainly instead of implying protection that is not there.
+// sandbox wraps a command in the strongest protection available here and
+// reports which one ran. It is on by default; MRCODE_SANDBOX=off turns it off,
+// and the note then says so.
 func sandbox(cmd *exec.Cmd, projectRoot, image string, network bool, writable ...string) (SandboxMode, string) {
 	return sandboxWith(cmd, projectRoot, "", image, network, true, writable)
 }

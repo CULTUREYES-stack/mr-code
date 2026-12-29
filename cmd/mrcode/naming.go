@@ -42,11 +42,9 @@ func (m *model) nameFromPlan(blueprint []byte) {
 	m.nameChat(string(blueprint), "plan")
 }
 
-// nameChat asks the session's own model for the name, with the conversation,
-// the plan when one was just approved, and the names of the project's other
-// conversations, so each name says what sets its conversation apart. mark is
-// written under the name: "plan" keeps it until the next plan. Without a model
-// the plan's title is the name.
+// nameChat names the conversation with the session's model, apart from the
+// project's other names. mark is kept under the name: "plan" holds it until
+// the next plan. Without a model the plan's title is the name.
 func (m *model) nameChat(plan, mark string) {
 	if m.sessionPath == "" {
 		return

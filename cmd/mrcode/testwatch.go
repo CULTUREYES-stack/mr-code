@@ -15,12 +15,9 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 )
 
-// The weakened-test watch: a check passing proves a task only when the
-// project's tests are as strong as when the task started. A removed test, a
-// skip, a focus marker, a removed assertion or a mock added to a test that
-// was already there is shown to the owner, who accepts it or sends the task
-// back. At trusted the model puts it back first, and the owner is asked for
-// what it could not.
+// A passing check proves a task only when the tests are as strong as when it
+// started. A removed test or assertion, a skip, a focus or a mock added to an
+// existing test goes to the owner; at trusted the model puts it back first.
 
 // testMark is one line that matters in a test file. Owner is the test it
 // belongs to, or "" for the file itself (a helper, a hook, a top-level mock).
@@ -530,8 +527,8 @@ func (m *model) watchTests(ctx context.Context, plan spec.Spec, task spec.Task, 
 		return "The check passed, but the tests changed during this task, and the owner has not accepted them. Put back what was lost, or make the code pass the tests as they were:" + list, nil
 	}
 	if m.headless || m.testsTold != task.ID+list {
-		// Main looks first: the owner is asked only for what he did not put
-		// back; a run nobody watches never takes it as a yes.
+		// Main is told first; the owner is asked only about tests still weakened.
+		// An unwatched run never counts as a yes.
 		if m.testsTold == "" && m.headless {
 			m.say("Tests were weakened in task " + task.ID + ". Only you can accept that: open Mr. Code here with mrcode -c.")
 		}

@@ -448,7 +448,7 @@ func run(args []string) error {
 	m.workTool = m.startWorkTool(func() { m.workAfterTurn = true }, func() { m.reviewAfterTurn = true })
 	m.notify = func(text string) { m.streamQueue <- streamMsg{kind: "mrcode", text: text} }
 	m.passing = func(text string) {
-		// Decided now: by the time it is drawn, the check it is of may have ended.
+		// Decide now: the check may end before this is drawn.
 		if said := (streamMsg{kind: "step", text: text, call: provider.ToolCall{Role: ownName}}); !m.beside(uiEvent(said)) {
 			m.streamQueue <- said
 		}
@@ -652,8 +652,7 @@ func run(args []string) error {
 			}
 			a.OnText = func(s string) { emit(map[string]interface{}{"type": "text", "text": s}) }
 			a.OnToolCall = func(c provider.ToolCall) {
-				// A headless run must leave the same record as an interactive one,
-				// or nobody can say afterwards what actually ran.
+				// A headless run leaves the same record as a window.
 				logEvent("tool", "start "+c.Name, nil)
 				ev := who(a, c)
 				ev["type"], ev["arguments"] = "tool_call", project.Hide(string(c.Arguments))

@@ -16,11 +16,10 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
-// The mistakes a release has to survive, in any language: a private file
-// added tomorrow, and public code that uses a private file. Mr. Code makes
-// each in a copy, builds what ships and looks for the mark he planted. The
-// same is first done with a public file: if that mark does not ship either,
-// the plant proves nothing, and he says so.
+// Mistakes a release has to survive: a private file added later, and public
+// code that uses a private file. Each is made in a copy, built and searched for
+// its mark. The same is done with a public file first: if that mark does not
+// ship, the test proves nothing.
 
 // language is how one plants a text in a source file and uses it from another.
 type language struct {
@@ -341,11 +340,9 @@ func stoppedFor(b spec.Blueprint, what string) []string {
 	return []string{fmt.Sprintf(notDelivered+"`%s` stops when there is %s, though what ships works without that file. What makes the release must leave a private file out and go on", b.ShipsBy, what)}
 }
 
-// plant makes the mistake in a copy and builds what ships. sure says that
-// the same made with a public file does ship, so a clean answer means
-// something. A leak needs no such control. used is the private file that public
-// code uses, or "" when nothing uses it; stops says whether the release had to
-// stop for it.
+// plant makes the mistake in a copy and builds what ships. sure: the same with
+// a public file does ship. used: the private file public code uses, or "".
+// stops: the release had to stop for it.
 func (m *model) plant(ctx context.Context, b spec.Blueprint, used string, mistake func(planting, string) (bool, error), controls ...func(planting, string) (bool, error)) (leaks []string, stops string, sure bool, err error) {
 	try := func(make func(planting, string) (bool, error), without string) (leaks []string, stopped bool, err error) {
 		dir, done, _, err := m.releaseCopy(ctx, b.ShipsBy)

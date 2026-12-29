@@ -16,10 +16,9 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
-// Every study takes the same seven steps, whatever the project. How deep it
-// goes is not the model's choice: what it must find out follows from the kind
-// of project and from the facts of the change, the same with or without the
-// owner at the screen.
+// Every study takes the same seven steps. What it must find out follows from
+// the kind of project and the facts of the change, never from the model's
+// choice.
 
 const (
 	lookedInto = "How it was looked into"

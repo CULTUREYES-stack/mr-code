@@ -18,10 +18,8 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
-// The advisors, who built nothing, suggest tests of the finished work. Main
-// decides on each: nothing of theirs runs, changes or reaches the owner by
-// itself. One that broke is repaired, withdrawn by its author or left by the
-// owner; Main puts no softer one in its place.
+// Advisors suggest tests of the finished work; Main decides which run.
+// A broken one is repaired, withdrawn by its author or left by the owner.
 
 var (
 	// An answer's first line has the advisor's name before it.
@@ -303,7 +301,7 @@ func (m *model) suggestedTests(ctx context.Context, plan spec.Spec) string {
 func (t breakTry) of(point advisorPoint) bool { return t.For == point.ID && t.What == point.Text }
 
 // settles reports a try that answers an advisor's point: made for it, or the
-// very test they suggest, which Main ran on his own and which held.
+// same command run on its own, which held.
 func (m *model) settles(try breakTry, point advisorPoint) bool {
 	return try.of(point) || try.Held && point.Test != "" && try.Command == m.project.Hide(point.Test)
 }
@@ -339,12 +337,12 @@ func (m *model) runPoint(ctx context.Context, plan spec.Spec, point advisorPoint
 	}
 	result, fault, err := m.tryCommand(ctx, plan, breakTry{What: point.Text, For: point.ID}, command, nil)
 	result.Content = point.ID + ": " + m.project.Hide(command) + "\n" + result.Content
-	if fault == nil || err != nil || ctx.Err() != nil {
+	if fault == "" || err != nil || ctx.Err() != nil {
 		return result, err
 	}
 	answer := readAnswers(m.reviewPath(plan.ID, now) + ".answers")[point.ID]
-	answer.Unfit = fault.why
-	result.Content += "\nIt cannot be used: " + fault.why + "." + settle
+	answer.Unfit = fault
+	result.Content += "\nIt cannot be used: " + fault + "." + settle
 	return result, m.keepAnswer(plan.ID, now, point.ID, answer)
 }
 
@@ -401,7 +399,7 @@ func (m *model) unknownPath(planID string) string {
 
 // keepUnknown keeps what the card said was not known yet, for the last look.
 func (m *model) keepUnknown(planID string) error {
-	size, _ := os.ReadFile(m.sizePath())
+	size, _ := os.ReadFile(m.beginPath("size"))
 	var lines []string
 	for _, line := range strings.Split(string(size), "\n") {
 		if what, found := strings.CutPrefix(line, notKnown+": "); found {

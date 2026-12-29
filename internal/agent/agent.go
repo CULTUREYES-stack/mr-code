@@ -142,7 +142,7 @@ func retryableStreamErr(err error) bool {
 // long. It counts for a model whose provider declares no limit.
 var learnedRoom sync.Map
 
-// LearnRoom keeps it, also from an earlier day; 0 forgets it.
+// LearnRoom sets a model's learned room in bytes; 0 forgets it.
 func LearnRoom(model string, bytes int) {
 	if bytes <= 0 {
 		learnedRoom.Delete(model)
@@ -151,7 +151,7 @@ func LearnRoom(model string, bytes int) {
 	learnedRoom.Store(model, bytes)
 }
 
-// OnLearned hears of it, so it is still known tomorrow.
+// OnLearned, when set, is told of a newly learned room so it can be saved.
 var OnLearned func(model string, bytes int)
 
 // roomSaid is the room a refusal names, in tokens, or 0.
@@ -330,11 +330,9 @@ type Agent struct {
 	// Effort is how hard the model is asked to think in the next request.
 	Effort   func() string
 	Progress func(context.Context, []provider.Message) (string, bool, error)
-	// Closing runs once, when nothing is open any more: what it returns asks
-	// the model to look at the whole and report to the owner, and the model's
-	// next words end the turn. An empty note ends it at once.
-	// While it is prepared the owner can write: interrupted says so, and the
-	// model answers them first.
+	// Closing runs once, when nothing is open: its note asks the model to look at
+	// the whole and report, and the model's next words end the turn. An empty note
+	// ends it at once. interrupted: the owner wrote meanwhile and is answered first.
 	Closing func(context.Context) (note string, interrupted bool)
 	// Reopened reports, once, that a repair opened work again after Closing.
 	Reopened func() bool
@@ -1202,7 +1200,7 @@ func ResultRoom(ctx context.Context, ownKB int) int {
 // rest is. Reading that file is paged, so it can never loop.
 func (a *Agent) capResult(content string) string { return a.Shorten(content, a.resultRoom()) }
 
-// Shorten is capResult with a size of the caller's choosing.
+// Shorten keeps the start and end of long content and saves the whole with Spill.
 func (a *Agent) Shorten(content string, resultBytes int) string {
 	if len(content) <= resultBytes {
 		return content
@@ -1959,11 +1957,9 @@ func (a *Agent) endStep(step *toolStep) (ToolResult, error, error) {
 	return result, toolErr, stopErr
 }
 
-// writtenToolCall reports whether a reply is really a tool call written as text,
-// which some providers and every weak local model do. It returns the tool's name
-// so the error can name it. The shapes it looks for are the ones actually seen:
-// `!function_call:{"call": "name", ...}`, a fenced json block with a "name" and
-// "arguments" pair, and the older `{"name": ..., "arguments": ...}` object.
+// writtenToolCall names the tool of a call written as plain text:
+// `!function_call:{"call": "name", ...}`, a fenced json block with "name" and
+// "arguments", or that object alone.
 func writtenToolCall(text string) (string, bool) {
 	// Shown as code, a call is talk about one.
 	t := strings.TrimSpace(inlineCode.ReplaceAllString(text, ""))
@@ -2059,11 +2055,9 @@ func (a *Agent) room(bytes int) int { return max(bytes-a.toolBytes(), bytes/2) }
 // requestBytes is the size of the message text actually sent to the model.
 func requestBytes(messages []provider.Message) int { return provider.Size(messages) }
 
-// offloadOversized keeps a request inside the context budget by saving the
-// largest tool outputs to files and replacing them with a short pointer. Only
-// tool results are offloaded: the system instructions (the foundation) and the
-// owner's messages are never touched, and the stored conversation is unchanged
-// because this works on a copy. The session keeps going without switching models.
+// offloadOversized saves the largest tool results of a request to files, with a
+// pointer in their place, until it fits. It works on a copy; the instructions
+// and the owner's messages are never touched.
 func (a *Agent) offloadOversized(request []provider.Message) []provider.Message {
 	if a.Spill == nil || a.ContextBytes <= 0 || requestBytes(request) <= a.ContextBytes {
 		return request

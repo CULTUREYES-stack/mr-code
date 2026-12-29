@@ -179,11 +179,9 @@ func (o *steadyOutput) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// steady rewrites one drawing of the screen. The renderer draws a whole row
-// when anything in it changes, so a clock or a new state drew the name and the
-// folder again too: only the part of the header that changed is kept. A whole
-// drawing, which repairs the screen, stays whole. Terminals that can are told
-// to show each drawing at once, and no drawing ever wraps.
+// steady keeps only the part of the header that changed, since the renderer
+// draws a whole row. A whole drawing stays whole. Drawings never wrap, and
+// terminals that can show each one at once.
 func steady(header *string, b []byte) []byte {
 	frame, drawn := strings.CutPrefix(string(b), ansi.CursorHomePosition)
 	if !drawn {

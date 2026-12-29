@@ -15,11 +15,10 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
-// Each project keeps its record in its own root MRCODE.md, after the owner's
-// rules: the owner's notes, a log of what was approved, proven and closed, and
-// the open plan. Mr. Code writes it at those moments and never on opening a
-// project. The approved plan is also sealed in Mr. Code's folder: that sealed
-// copy is what every model follows, so editing the file never changes the plan.
+// A project's MRCODE.md holds the owner's rules and notes, a log of approved,
+// proven and closed plans, and the open plan. It is written at those moments,
+// never on opening. Models follow the sealed copy in Mr. Code's folder, so
+// editing the file never changes the plan.
 
 var recordMu sync.Mutex
 

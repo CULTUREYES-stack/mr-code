@@ -16,12 +16,9 @@ import (
 	"time"
 )
 
-// One fingerprint answers one question for every caller: has anything in the
-// project changed since a check ran? It reads the project's own files (the
-// list every tool shares), by every file's contents and permissions. A file is
-// read again when the system says anything was done to it, which it also says of
-// a change that keeps the file's size and time. The result is the same with or
-// without Git.
+// One fingerprint tells every caller whether the project changed since a check:
+// its own files, by contents and permissions. A file is read again when the
+// system reports any change to it. It is the same with or without Git.
 
 // Workspace is the project fingerprint recorded with every check. An empty
 // result means the state could not be read, so no proof is recorded against it.

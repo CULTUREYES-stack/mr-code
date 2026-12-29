@@ -281,11 +281,9 @@ func keepMCPKeys(name string, keys map[string]string) error {
 	return err
 }
 
-// adoptMCP makes a server found in another agent's settings Mr. Code's own:
-// his list keeps its address or program and setting names, the credential
-// store keeps its keys, and nothing ties it to that agent's file any more.
-// A plugin's server stays with its plugin, and a project's own with the
-// project.
+// adoptMCP copies a server from another agent's settings into Mr. Code's list,
+// its keys into the credential store. A plugin's or a project's server stays
+// where it is.
 func (m *model) adoptMCP(name string, profile mcpProfile, discovered map[string]discoveredMCP) (mcpProfile, error) {
 	if profile.Source == "" || !m.launch && inside(m.root, profile.Source) {
 		return profile, nil
@@ -297,8 +295,7 @@ func (m *model) adoptMCP(name string, profile mcpProfile, discovered map[string]
 	}
 	own, keys := splitKeys(profile)
 	if err := keepMCPKeys(name, keys); err != nil {
-		// It starts as before, read from where it was found, until the
-		// store can keep its key.
+		// It is read from where it was found until the store keeps its key.
 		m.mcpNotice("MCP servers", name+" is still read from "+profile.Source+": this computer's credential store did not keep its key ("+err.Error()+").")
 		return profile, nil
 	}
@@ -960,11 +957,9 @@ func (m *model) askMissingKeys(name string, profile *mcpProfile) error {
 
 const inDiscussion = "a discussion does not use them"
 
-// serversNote tells the model every server it has: those connected, with
-// their tools, those that did not connect and why, and those it can connect
-// itself, by where they come from; and the plugins installed. It is given
-// when it changes. In a discussion the servers are not used; where the turn
-// has no mcp_servers, the owner sets them up.
+// serversNote names the servers for the model: connected with their tools, not
+// connected and why, ready to connect, and the installed plugins. It is given
+// when it changes. Without mcp_servers in the turn, the owner sets them up.
 func (m *model) serversNote(discussing, setUp bool) string {
 	var lines []string
 	for _, name := range slices.Sorted(maps.Keys(m.mcpClients)) {

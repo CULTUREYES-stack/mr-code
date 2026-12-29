@@ -1176,11 +1176,9 @@ func (m *model) asideDone() {
 	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
 }
 
-// cancelStart is the owner's order to throw away what is not approved yet:
-// the drafted plan, the study and the design waiting for a yes and, when no
-// plan is open, the study and design agreed for a plan that never came, so
-// none of them steers the next idea. A plan that is open stays; /unlock files
-// it. The model is told, so it does not go back to what was cancelled.
+// cancelStart drops what is not approved yet: the drafted plan, the study and
+// the design that wait and, with no plan open, those agreed. An open plan
+// stays. It returns what the owner reads and what the model is told.
 func (m *model) cancelStart() (string, string) {
 	_, _, _, open := m.openPlan()
 	gone := m.toCancel()

@@ -516,7 +516,7 @@ func (m *model) importSkillsMenu() {
 					body += "\n- " + strings.Join(done, "\n- ")
 				}
 				if len(careful) > 0 {
-					body += "\nSkill check · Be careful with:\n- " + strings.Join(careful, "\n- ")
+					body += carefulText(careful, "")
 				} else {
 					body += "\nSkill check · Looks fine: nothing in the files stood out."
 				}
