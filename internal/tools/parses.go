@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -27,7 +28,7 @@ exec /bin/sh -n -c "$1"`
 			"', [ref]$null, [ref]$faults); if ($faults.Count) { [Console]::Error.WriteLine($faults[0].Message); exit 2 }"
 		cmd = exec.CommandContext(ctx, WindowsShell(), "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodedScript(script))
 	}
-	cmd.Env = CommandEnv(nil)
+	cmd.Env = CommandEnv(os.Environ())
 	said, err := cmd.CombinedOutput()
 	if _, ended := err.(*exec.ExitError); !ended || ctx.Err() != nil {
 		return ""
@@ -47,7 +48,7 @@ func (p *Project) NoProgram(ctx context.Context, command string) string {
 	ctx, stop := context.WithTimeout(ctx, 10*time.Second)
 	defer stop()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `command -v "$1" >/dev/null 2>&1`, "mrcode-check", first[1])
-	cmd.Env = CommandEnv(nil)
+	cmd.Dir, cmd.Env = p.Root, CommandEnv(os.Environ())
 	if _, ended := cmd.Run().(*exec.ExitError); !ended || ctx.Err() != nil {
 		return ""
 	}

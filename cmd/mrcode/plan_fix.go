@@ -116,7 +116,7 @@ func (m *model) planHints(plan spec.Spec, body string) string {
 	for _, task := range plan.Tasks {
 		if m.project != nil {
 			if word := m.project.NoProgram(context.Background(), task.Check); word != "" {
-				hints = append(hints, fmt.Sprintf("task %s's check begins with %q, and this computer has no such program: the line is only the command, as it is typed", task.ID, word))
+				hints = append(hints, fmt.Sprintf("task %s's check begins with %q, and this computer has no such program: the line is only the command, as it is typed. Right only when an earlier task installs it", task.ID, word))
 			}
 		}
 		for _, path := range namedFiles(task.Check) {

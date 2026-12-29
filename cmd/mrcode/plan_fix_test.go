@@ -715,7 +715,12 @@ func TestACheckThatIsASentenceIsTold(t *testing.T) {
 		t.Skip("the word is looked up by a Unix shell")
 	}
 	m, _ := workerModel(t, "")
-	for check, told := range map[string]bool{"oneword: git status": true, "git status": false, "cd . && git status": false, "A=1 git status": false, "! git status": false} {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "installed-later"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for check, told := range map[string]bool{"oneword: git status": true, "installed-later --all": false, "git status": false, "cd . && git status": false, "A=1 git status": false, "! git status": false} {
 		got := m.planHints(spec.Spec{Tasks: []spec.Task{{ID: "1", Check: check}}}, "")
 		if strings.Contains(got, "no such program") != told {
 			t.Errorf("%q: %s", check, got)
