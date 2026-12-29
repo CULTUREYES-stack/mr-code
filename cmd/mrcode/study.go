@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -369,6 +370,20 @@ func (m *model) sizeText(judged changeSize) string {
 // planSize is what was judged for the plan that waits, apart from what is
 // judged for anything else meanwhile.
 const planSize = "plan.size"
+
+// judgedFor names the chat whose drafted plan these facts are of. With no plan
+// open each chat has its own draft, and the facts are kept once.
+const judgedFor = "judged.for"
+
+// factsGone is whether what was judged for this chat's first plan is no longer
+// there: another chat drafted one since, or dropped it.
+func (m *model) factsGone() bool {
+	if _, _, _, open := m.openPlan(); open {
+		return false
+	}
+	of := m.beginText(judgedFor)
+	return of != "" && of != filepath.Base(m.sessionPath) || of == "" && m.planSizeText() == ""
+}
 
 func (m *model) planSizeText() string {
 	return cmp.Or(m.beginText(planSize), m.beginText("size"))

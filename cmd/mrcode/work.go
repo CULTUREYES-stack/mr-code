@@ -458,7 +458,7 @@ func (m *model) showJudged(ctx context.Context, body, oldPlan string, judged cha
 	if err != nil {
 		return err
 	}
-	return errors.Join(writeState(m.beginPath(planSize), []byte(m.sizeText(judged)+dataLines), false), writeState(m.beginPath("change.json"), change, false))
+	return errors.Join(writeState(m.beginPath(judgedFor), []byte(filepath.Base(m.sessionPath)), false), writeState(m.beginPath(planSize), []byte(m.sizeText(judged)+dataLines), false), writeState(m.beginPath("change.json"), change, false))
 }
 
 // planFileMsg is a plan the owner wrote by hand, judged for its card.

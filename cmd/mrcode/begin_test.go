@@ -1316,3 +1316,34 @@ func TestAFailedCloseNeverReachesTheNextPlan(t *testing.T) {
 		t.Fatalf("filed %v, design %q", filed, m.beginText("design.md"))
 	}
 }
+
+// Two chats can each have a first plan waiting; neither shows the other's facts.
+func TestTwoChatsNeverShareAPlansFacts(t *testing.T) {
+	m, _ := workerModel(t, "")
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	send := func(facts string) {
+		t.Helper()
+		if err := errors.Join(m.showJudged(t.Context(), fullPlan(twoTasks), "", changeSize{Size: "large", Facts: facts}, nil), m.keepDraft(fullPlan(twoTasks))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("Cannot be undone.")
+	first := m.sessionPath
+	m.sessionPath = filepath.Join(filepath.Dir(first), "second.json")
+	send("Can be undone.")
+	if card, _ := m.waitingPlan(); !strings.Contains(card.SizeFacts, "Can be undone") {
+		t.Fatalf("its own facts are not shown: %q", card.SizeFacts)
+	}
+	m.sessionPath = first
+	if card, _ := m.waitingPlan(); !strings.Contains(card.SizeFacts, "not kept any more") {
+		t.Fatalf("the other chat's facts are shown: %q", card.SizeFacts)
+	}
+	if err := m.approveSpec([]byte(fullPlan(twoTasks))); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, record, _ := m.openPlan(); record.SizeFacts != "" {
+		t.Fatalf("the other chat's facts are recorded: %q", record.SizeFacts)
+	}
+}

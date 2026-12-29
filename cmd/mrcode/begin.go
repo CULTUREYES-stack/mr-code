@@ -557,7 +557,7 @@ func (m *model) finishClosing() error {
 }
 
 // planFacts are what the card of a waiting plan shows beside it.
-var planFacts = []string{"why", planSize, "change.json", "straight", "approved-data"}
+var planFacts = []string{"why", judgedFor, planSize, "change.json", "straight", "approved-data"}
 
 // planKinds are their names on the owner's card, in the order they are shown.
 var planKinds = []struct{ kind, label string }{

@@ -123,6 +123,10 @@ func (m *model) buildPlanCard() (specCard, error) {
 	card.Objective, card.Decisions, card.OutOfScope = readSpecSections(text)
 	card.Why, card.Straight = m.beginText("why"), m.beginText("straight")
 	card.Size, card.SizeFacts, _ = strings.Cut(m.planSizeText(), "\n")
+	if m.factsGone() {
+		card.Why, card.Straight, card.Size = "", "", ""
+		card.SizeFacts = "What was judged for this plan, such as whether it can be undone, is not kept any more. Ask Mr. Code to send the plan again to see it."
+	}
 	if current, old, record, ok := m.openPlan(); ok && current != text {
 		card.Changes = m.planChanges(old, parsed) + planDetails(old, parsed) + shipsChange(current, text)
 		if gone := conditionChanges(current, text); gone != "" {
@@ -389,8 +393,10 @@ func (m *model) studyFirst() tea.Cmd {
 	if !studied {
 		paths = append(paths, m.beginPath(chosenFile))
 	}
-	for _, name := range planFacts {
-		paths = append(paths, m.beginPath(name))
+	if !m.factsGone() {
+		for _, name := range planFacts {
+			paths = append(paths, m.beginPath(name))
+		}
 	}
 	if err := removeState(paths...); err != nil {
 		m.addBlock("notice", "Plan", err.Error())
@@ -838,6 +844,13 @@ func (m *model) approveSpec(blueprint []byte) error {
 			openTask = board.NextID
 		}
 	}
+	if m.factsGone() {
+		for _, name := range append([]string{"size"}, planFacts...) {
+			if err := removeState(m.beginPath(name)); err != nil {
+				return err
+			}
+		}
+	}
 	record, err := m.lockPlan(blueprint)
 	if err != nil {
 		return err
@@ -852,7 +865,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 		return err
 	}
 	// The next plan, or a change to this one, is read by the advisors anew.
-	for _, name := range []string{"rounds.plan", "rounds.design", "read.plan", "read.design", "why", planSize, "change.json", "straight", "revision", "redesigned", "design.kept.md"} {
+	for _, name := range []string{"rounds.plan", "rounds.design", "read.plan", "read.design", "why", judgedFor, planSize, "change.json", "straight", "revision", "redesigned", "design.kept.md"} {
 		if err := removeState(m.beginPath(name)); err != nil {
 			return err
 		}
