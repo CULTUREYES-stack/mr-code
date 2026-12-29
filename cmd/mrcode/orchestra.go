@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -1261,7 +1260,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	work.Closed = m.closedTools(work)
 	if len(m.judgeModels) > 0 && m.reviewTools != nil {
 		ctx = context.WithValue(ctx, wholeReviewKey{}, func(ctx context.Context, what, body string) agent.Reading {
-			talk := m.roundsText(what, body)
+			talk := m.roundsText(what, body, readsNext(ctx))
 			question := wholeReview(what, body, ownerWords(history, said.Load().(string)))
 			if talk != "" {
 				// The same form each round; only the open point goes with it.
@@ -1270,7 +1269,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				question = wholeReview(what, body+talk, lastWords(history, said.Load().(string)))
 				question = question[:strings.LastIndex(question, askedLine)+len(askedLine)] + stillUnsettled
-			} else if before := m.approvedBefore(what); before != "" {
+			} else if before := m.approvedBefore(what, readsNext(ctx)); before != "" {
 				question += onlyChanged(what, before, body)
 			}
 			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), question, fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork || what == repairedWork, m.lacksOnFinished(what), emitRole)
@@ -1399,23 +1398,24 @@ func wholeWords(quote string) string {
 // it: then it does not count as read, and the owner's card says so.
 func (m *model) adviseOnce(ctx context.Context, what, body string) string {
 	ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading)
+	next := readsNext(ctx)
 	if !ok {
-		m.noteUnread(m.beginPath("unread."+what), nil)
+		m.noteUnread(m.workPath("unread."+what, next), nil)
 		return ""
 	}
-	if m.advised(what) {
+	if m.advised(what, next) {
 		return ""
 	}
 	reading := ask(ctx, what, body)
 	if ctx.Err() != nil {
 		return ""
 	}
-	m.noteUnread(m.beginPath("unread."+what), reading.Unread)
+	m.noteUnread(m.workPath("unread."+what, next), reading.Unread)
 	if reading.Read == 0 {
 		return ""
 	}
-	m.markAdvised(what)
-	if err := m.keepRounds(what, append(m.rounds(what), advisorRound{Said: reading.Said, Read: body})); err != nil {
+	m.markAdvised(what, next)
+	if err := m.keepRounds(what, next, append(m.rounds(what, next), advisorRound{Said: reading.Said, Read: body})); err != nil {
 		logEvent("advisors", "what they said could not be kept", err)
 	}
 	return reading.Said
@@ -1433,31 +1433,40 @@ const roundsMost = 3
 // answer.
 type advisorRound struct{ Read, Said, Answer string }
 
-func (m *model) rounds(what string) (all []advisorRound) {
-	_ = json.Unmarshal([]byte(m.beginText("rounds."+what)), &all)
+// besideKey carries whether a reading is about what comes next: it runs in the
+// background, and the open plan's work may begin meanwhile.
+type besideKey struct{}
+
+func readsNext(ctx context.Context) bool {
+	next, _ := ctx.Value(besideKey{}).(bool)
+	return next
+}
+
+func (m *model) rounds(what string, next bool) (all []advisorRound) {
+	_ = json.Unmarshal([]byte(m.workText("rounds."+what, next)), &all)
 	return all
 }
 
-func (m *model) keepRounds(what string, all []advisorRound) error {
+func (m *model) keepRounds(what string, next bool, all []advisorRound) error {
 	data, err := json.Marshal(all)
 	if err != nil {
 		return err
 	}
-	return writeState(m.beginPath("rounds."+what), data, false)
+	return writeState(m.workPath("rounds."+what, next), data, false)
 }
 
 // answered keeps Main's answer to the advisors and has them read again, while
 // a round is left.
-func (m *model) answered(what, answer string) error {
-	all := m.rounds(what)
-	if strings.TrimSpace(answer) == "" || len(all) == 0 || len(all) >= roundsMost || !m.advised(what) {
+func (m *model) answered(what, answer string, next bool) error {
+	all := m.rounds(what, next)
+	if strings.TrimSpace(answer) == "" || len(all) == 0 || len(all) >= roundsMost || !m.advised(what, next) {
 		return nil
 	}
 	all[len(all)-1].Answer = strings.TrimSpace(answer)
-	if err := m.keepRounds(what, all); err != nil {
+	if err := m.keepRounds(what, next, all); err != nil {
 		return err
 	}
-	m.readAgain(what)
+	m.readAgain(what, next)
 	return nil
 }
 
@@ -1468,8 +1477,8 @@ const stillUnsettled = "What is still not settled?" +
 
 // roundsText is what the advisors' next round is about: what Main settled
 // before, what they said last, Main's answer to it, and what changed since.
-func (m *model) roundsText(what, now string) string {
-	all := m.rounds(what)
+func (m *model) roundsText(what, now string, next bool) string {
+	all := m.rounds(what, next)
 	if len(all) == 0 || all[len(all)-1].Answer == "" {
 		return ""
 	}
@@ -1506,8 +1515,8 @@ func lastWords(history []provider.Message, text string) string {
 }
 
 // roundsLeft tells Main whether the talk can go on.
-func (m *model) roundsLeft(what string) string {
-	left := roundsMost - len(m.rounds(what))
+func (m *model) roundsLeft(what string, next bool) string {
+	left := roundsMost - len(m.rounds(what, next))
 	if left <= 0 {
 		return "\n- That was the last round."
 	}
@@ -1547,9 +1556,11 @@ func (m *model) advisorsFirst(ctx context.Context, what, body, answer, then stri
 		}
 		return m.readingOf(ctx, l, m.steer, notYet+": the advisors are still reading it."), true
 	}
-	if m.advised(what + "-unread") {
+	next := m.forNext(what)
+	ctx = context.WithValue(ctx, besideKey{}, next)
+	if m.advised(what+"-unread", next) {
 		// None of them could read it: the owner's card says so.
-		m.forgetAdvised(what + "-unread")
+		m.forgetAdvised(what+"-unread", next)
 		return agent.ToolResult{}, false
 	}
 	_, ask := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading)
@@ -1557,13 +1568,13 @@ func (m *model) advisorsFirst(ctx context.Context, what, body, answer, then stri
 		m.adviseOnce(ctx, what, body) // notes that nobody read it
 		return agent.ToolResult{}, false
 	}
-	if err := m.answered(what, answer); err != nil {
+	if err := m.answered(what, answer, next); err != nil {
 		return agent.ToolResult{Content: "Your answer to the advisors was not kept: " + err.Error(), IsError: true}, true
 	}
-	if m.advised(what) && (what != "design" || !m.viewsDue()) {
+	if m.advised(what, next) && (what != "design" || !m.viewsDue(next)) {
 		return agent.ToolResult{}, false
 	}
-	if err := writeState(m.beginPath("read."+what), []byte(body), false); err != nil {
+	if err := writeState(m.workPath("read."+what, next), []byte(body), false); err != nil {
 		logEvent("advisors", "what they read could not be kept", err)
 	}
 	m.openLane(context.WithoutCancel(ctx), label, "", false, func(ctx context.Context) (agent.ToolResult, error) {
@@ -1576,10 +1587,10 @@ func (m *model) advisorsFirst(ctx context.Context, what, body, answer, then stri
 			return agent.ToolResult{Content: notYet + ": the reading was stopped before its end, so the advisors have said nothing about the " + what + ". Sent again as_read, they read it.", NotRun: true}, nil
 		}
 		if read += said; read == "" {
-			m.markAdvised(what + "-unread")
+			m.markAdvised(what+"-unread", next)
 			return agent.ToolResult{Content: notYet + ": no advisor could read the " + what + ". Sent again, its card opens and says so."}, nil
 		}
-		return agent.ToolResult{Content: notYet + ". From your advisors, to you alone:\n" + read + "\n\n" + weighAdvice + "\n" + then + m.roundsLeft(what), NotRun: true}, nil
+		return agent.ToolResult{Content: notYet + ". From your advisors, to you alone:\n" + read + "\n\n" + weighAdvice + "\n" + then + m.roundsLeft(what, next), NotRun: true}, nil
 	})
 	return agent.ToolResult{Content: notYet + ": their advisors are reading it. What they say comes to you. Nothing is needed from the owner for that: end your reply without NEEDS_OWNER.", NotRun: true}, true
 }
@@ -1604,37 +1615,33 @@ const finishedWork = "finished work"
 // repairedWork is their reading after a repair: only what it changed.
 const repairedWork = "repair"
 
-func (m *model) advisedPath() string { return filepath.Join(m.stateDir, "start", "advised") }
-
-func (m *model) advised(what string) bool {
-	data, _ := os.ReadFile(m.advisedPath())
-	return slices.Contains(strings.Fields(string(data)), what)
+func (m *model) advised(what string, next bool) bool {
+	return slices.Contains(strings.Fields(m.workText("advised", next)), what)
 }
 
 // advisedMu: Main and the advisors beside it both write the one note.
 var advisedMu sync.Mutex
 
-func (m *model) markAdvised(what string) {
+func (m *model) markAdvised(what string, next bool) {
 	advisedMu.Lock()
 	defer advisedMu.Unlock()
-	data, _ := os.ReadFile(m.advisedPath())
-	_ = writeState(m.advisedPath(), append(data, []byte(what+"\n")...), false)
+	_ = writeState(m.workPath("advised", next), []byte(m.workText("advised", next)+"\n"+what), false)
 }
 
 // forgetAdvised lets the advisors be asked about this again, in a new talk.
-func (m *model) forgetAdvised(what string) {
-	_ = os.Remove(m.beginPath("rounds." + what))
-	_ = os.Remove(m.beginPath("noted." + what))
-	m.readAgain(what)
+func (m *model) forgetAdvised(what string, next bool) {
+	_ = removeState(m.workPath("rounds."+what, next), m.workPath("noted."+what, next))
+	m.readAgain(what, next)
 }
 
 // readAgain has the advisors read this once more, in the same talk.
-func (m *model) readAgain(what string) {
+func (m *model) readAgain(what string, next bool) {
 	advisedMu.Lock()
 	defer advisedMu.Unlock()
-	data, _ := os.ReadFile(m.advisedPath())
-	kept := slices.DeleteFunc(strings.Fields(string(data)), func(s string) bool { return s == what })
-	_ = writeState(m.advisedPath(), []byte(strings.Join(append(kept, ""), "\n")), false)
+	kept := strings.Fields(m.workText("advised", next))
+	if left := slices.DeleteFunc(slices.Clone(kept), func(s string) bool { return s == what }); len(left) < len(kept) {
+		_ = writeState(m.workPath("advised", next), []byte(strings.Join(left, "\n")), false)
+	}
 }
 
 // askedLine stands before the question itself, after its background.
@@ -1697,13 +1704,13 @@ func wholeReview(what, body, words string) string {
 
 // approvedBefore is the study, design or plan the owner approved, which the one
 // now sent corrects. "" is a first one.
-func (m *model) approvedBefore(what string) string {
-	switch what {
-	case "plan":
+func (m *model) approvedBefore(what string, next bool) string {
+	switch {
+	case what == "study" || what == "design":
+		return m.workText(what+".md", next)
+	case what == "plan" && !next:
 		text, _, _, _ := m.openPlan()
 		return text
-	case "study", "design":
-		return m.beginText(what + ".md")
 	}
 	return ""
 }
@@ -1836,7 +1843,7 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 			advisor.Instructions += "\n- No project file changed since you read them: what you read above still stands. Open only what you have not read and need."
 		}
 		if strings.Contains(question, wholeOf(finishedWork)) {
-			advisor.Instructions += viewsText(slices.DeleteFunc(m.viewPoints(), func(p advisorPoint) bool { return p.Author != id }))
+			advisor.Instructions += viewsText(slices.DeleteFunc(m.viewPoints(readsNext(ctx)), func(p advisorPoint) bool { return p.Author != id }))
 		}
 		if lacks != nil {
 			reminded := false

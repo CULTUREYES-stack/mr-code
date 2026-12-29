@@ -400,10 +400,8 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 	if after.planOutdated() || after.revisedPlanWaits() || after.beginText("design.md") != strings.TrimSpace(serviceDesign) {
 		t.Fatalf("cancelling did not bring back the design of the open plan:\n%s", after.beginText("design.md"))
 	}
-	for name, text := range map[string]string{after.beginPath("design.draft.md"): redone, after.sessionPath + ".draft.md": string(draft)} {
-		if err := writeState(name, []byte(text), false); err != nil {
-			t.Fatal(err)
-		}
+	if err := errors.Join(after.keepDraft(string(draft)), writeState(after.beginPath("design.draft.md"), []byte(redone), false)); err != nil {
+		t.Fatal(err)
 	}
 	begin, _ := after.waitingBegin()
 	after.specCard, after.draftReady = &begin, true

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -68,6 +67,9 @@ func (m *model) openPlan() (text string, plan spec.Spec, record planRecord, ok b
 	return text, plan, record, true
 }
 
+// replacedReason closes a plan for its own revision: the start stays.
+const replacedReason = "replaced by a newly approved plan"
+
 // lockPlan makes the reviewed text the project's open plan. An open plan with
 // different text is filed first, with its proof, so approving never fails
 // because something was there before.
@@ -83,7 +85,7 @@ func (m *model) lockPlan(blueprint []byte) (planRecord, error) {
 		if text == string(blueprint) {
 			return current, nil
 		}
-		if err := m.closePlan("replaced by a newly approved plan"); err != nil {
+		if err := m.closePlan(replacedReason); err != nil {
 			return planRecord{}, err
 		}
 	}
@@ -127,7 +129,6 @@ func (m *model) closePlanFiles(reason string) error {
 	if !ok {
 		return nil
 	}
-	way := m.wayBeside()
 	record.Closed = time.Now().UTC().Format(time.RFC3339)
 	record.Reason = reason
 	dir := filepath.Join(m.stateDir, "closed", fmt.Sprintf("%s-%s", time.Now().UTC().Format("20060102T150405"), plan.ID[:min(12, len(plan.ID))]))
@@ -145,21 +146,17 @@ func (m *model) closePlanFiles(reason string) error {
 		m.learnedMoves(plan.ID, spec.Spec{})
 	}
 	// The study and design belong to the work, and outlive a revised plan.
-	if !strings.HasPrefix(reason, "replaced") {
-		m.clearBegin()
+	if reason != replacedReason {
 		// A correction of a plan that is closed corrects nothing any more.
-		_ = os.Remove(m.beginPath("study.draft.md"))
-		_ = os.Remove(m.beginPath("design.draft.md"))
-		if revision, _ := m.ownDraft(); strings.HasPrefix(m.beginText("revision"), plan.ID+"\n") && fileReadable(revision) {
+		if revision, _ := m.ownDraft(); fileReadable(revision) {
 			if err := os.Rename(revision, filepath.Join(dir, "revision.md")); err != nil {
 				return err
 			}
 		}
-		_ = os.Remove(m.beginPath("revision"))
-		for _, name := range append(slices.Clone(planFacts), workFacts...) {
-			_ = os.Remove(m.factPath(name, false))
+		if err := m.clearBegin(); err != nil {
+			return err
 		}
-		if err := errors.Join(m.keepNextDrafts(), m.takeNext(way)); err != nil {
+		if err := m.takeNext(); err != nil {
 			return err
 		}
 		// Its name tells a later plan for the same product from new work.

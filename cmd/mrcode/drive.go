@@ -1399,7 +1399,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 			return ""
 		}
 		if review = []byte(earlier + reading.Said); earlier == "" {
-			review = []byte(withViews(reading.Said, m.viewPoints()))
+			review = []byte(withViews(reading.Said, m.viewPoints(false)))
 		}
 		if err := m.keepReading(plan.ID, workspace, string(review), earlier != "", files); err != nil {
 			m.say("Could not save the final review: " + err.Error())

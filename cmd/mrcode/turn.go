@@ -201,7 +201,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			if m.workTool != nil && !strings.HasPrefix(text, agent.NotePrefix) {
 				offered = append(offered, m.workTool)
 			}
-			offered = append(offered, m.setAsideTool(func(part string) { m.asideAfterTurn = part }))
+			offered = append(offered, m.setAsideTool(func(agreed agreedAside) { m.asideAfterTurn = agreed }))
 			offer := func(names ...string) {
 				for _, name := range names {
 					if m.agent.Tools == nil {
@@ -305,11 +305,11 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 					work.Here += "\n- Guided mode: talk, read and look. No file of the project changes here; /mode developer opens small orders."
 				}
 				if draftWaiting {
-					yes := "\n- A yes, start or go on from the owner: start_work, first and alone. It opens the card."
+					yes := "A yes, start or go on from the owner"
 					if openPlan && !m.ownWaits() {
-						yes = "\n- A yes from the owner to what waits: start_work, first and alone. It opens the card."
+						yes = "A yes from the owner to what waits"
 					}
-					work.Here += yes +
+					work.Here += "\n- " + yes + ": start_work, first and alone. It opens the card." +
 						"\n- A change from them: send only what differs, as changes." + m.waitingShape()
 				}
 				if openPlan {
@@ -511,7 +511,7 @@ func onlyNoted(err error) bool {
 // notesFor tells Main once what it may want to correct in a piece; what it
 // leaves after that was its decision.
 func (m *model) notesFor(kind string, notes ...string) string {
-	path := m.beginPath("noted." + kind)
+	path := m.workPath("noted."+kind, m.forNext(kind))
 	data, _ := os.ReadFile(path)
 	told := strings.Split(string(data), "\x00")
 	var fresh []string
@@ -681,7 +681,7 @@ func (m *model) workToolset() []agent.Tool {
 	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool(), m.nameCauseTool(), m.tryToBreakTool(), m.generalRuleTool()}
 	if m.beginText("study.md") != "" {
 		tools = append(tools, m.restudyTool())
-		if _, judged := m.judgedChange(); !judged {
+		if _, judged := m.judgedChange(false); !judged {
 			// Studied before changes were judged; a corrected study needs it.
 			tools = append(tools, m.judgeChangeTool())
 		}

@@ -42,32 +42,30 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 			m.addBlock("notice", title, said)
 			return m, nil
 		case "skip":
-			card, waiting := m.waitingBegin()
-			if waiting && card.Next && card.Kind == "design" && !m.busy && !m.working {
-				// The study and the choice stay: only the design is skipped.
-				m.dropNextPlan()
-				waiting = false
-			}
 			if m.busy || m.working {
 				m.waitsForWork(command)
-			} else if waiting && (card.Next || card.Replaces != "") {
+				return m, nil
+			}
+			card, waiting := m.waitingBegin()
+			_, _, _, open := m.openPlan()
+			if does := m.toSkip(); does == "" {
+				m.addBlock("notice", "Plan", "There is nothing to skip: the way to the plan is open.")
+			} else if waiting && strings.HasPrefix(does, "Set aside") {
 				said := "The open plan stays as it was. Say continue, or type /work."
-				aside := m.setAside
-				if card.Next {
-					aside = m.setNextAside
-				}
-				if err := aside(); err != nil {
+				if err := m.setCardAside(card); err != nil {
 					said = err.Error()
 				}
 				m.addBlock("notice", card.waits()+" is set aside", said)
-			} else if stage := m.beginStage(); stage == "" && m.nextWay() != judgedWay {
-				m.addBlock("notice", "Plan", "There is nothing to skip: the way to the plan is open.")
 			} else if err := m.skipBegin("The owner chose to go straight to the plan."); err != nil {
 				m.addBlock("notice", "Plan", err.Error())
 			} else {
 				m.specCard, m.draftReady, m.specReview = nil, false, false
-				said := "No study and no design this time. Say what you want and Mr. Code sends the plan."
-				if _, _, _, open := m.openPlan(); open {
+				said := "No study and no design this time."
+				if m.workText("study.md", open) != "" {
+					said = "No design this time. The study you approved stays."
+				}
+				said += " Say what you want and Mr. Code sends the full plan."
+				if open {
 					said += " Once you approve it, it takes the place of the open one; until then nothing of that changes."
 				}
 				m.addBlock("notice", "Straight to the plan", said)

@@ -587,7 +587,7 @@ func TestTheStudyHoldsWhatTheAdvisorsSaid(t *testing.T) {
 	m.setProjectKind("app", "owner", "")
 	judged(t, m)
 	choose, study := beginTool(t, m, "choose_plan"), beginTool(t, m, "propose_study")
-	m.markAdvised("study") // they read it, and it was not sent again yet
+	m.markAdvised("study", false) // they read it, and it was not sent again yet
 	if got, bad := choose(map[string]string{"kind": "fix", "found": "x", "why": "y"}); !bad || !strings.Contains(got, "not closed") {
 		t.Fatal(got)
 	}
@@ -687,11 +687,7 @@ func besideOpen(t *testing.T, answer *string) *model {
 // waitsFor saves a study or a design for its card, where the tool that sends one does.
 func waitsFor(t *testing.T, m *model, kind, text string) {
 	t.Helper()
-	draft := ".draft.md"
-	if m.forNext(kind) {
-		draft = nextDraft
-	}
-	if err := writeState(m.beginPath(kind+draft), []byte(text), false); err != nil {
+	if err := writeState(m.workPath(kind+".draft.md", m.forNext(kind)), []byte(text), false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -810,6 +806,8 @@ func TestThePlanChosenBesideAnOpenOne(t *testing.T) {
 			study, chosen = strings.TrimSpace(sampleStudy), fullPlanKind
 		} else if way == "own" {
 			left = fullPlanKind
+		} else if way == openPlanKind {
+			left = openPlanKind // the study they approved for what comes next stays
 		}
 		if m.beginText("study.md") != study || m.beginText(chosenFile) != chosen || m.nextWay() != left {
 			t.Fatalf("%s: %q, %q, still waits: %q", way, firstLineOf(m.beginText("study.md")), m.beginText(chosenFile), m.nextWay())
@@ -839,14 +837,14 @@ func TestSkippingBesideAnOpenPlan(t *testing.T) {
 	answer := fullPlanKind
 	m := besideOpen(t, &answer)
 	judged(t, m)
-	if err := writeState(m.beginPath(chooseQuestionFile), []byte(`{"question":"Which plan?","options":["x"]}`), false); err != nil {
+	if err := writeState(m.workPath(chooseQuestionFile, true), []byte(`{"question":"Which plan?","options":["x"]}`), false); err != nil {
 		t.Fatal(err)
 	}
 	if m.chooseQuestionWaiting() == nil {
 		t.Fatal("the question does not wait")
 	}
 	m.runCommand("/plan skip")
-	if m.beginStage() != "" || m.chosen() != fullPlanKind || m.beginText("skipped") != "" {
+	if m.beginStage() != "" || m.chosen() != fullPlanKind || m.beginText("skipped") != "" || m.chooseQuestionWaiting() != nil {
 		t.Fatalf("not skipped: %q %q", m.beginStage(), m.chosen())
 	}
 	ownKept(t, m, "after a skip")
@@ -921,7 +919,7 @@ func TestTheWorksCorrectionBesideWhatComesNext(t *testing.T) {
 	card, _ := m.waitingBegin()
 	m.specCard, m.draftReady = &card, true
 	m.approveBegin()
-	if m.beginText("study.md") != "# Its own study" || m.beginText("study"+nextPart) != strings.TrimSpace(sampleStudy) {
+	if m.beginText("study.md") != "# Its own study" || m.workText("study.md", true) != strings.TrimSpace(sampleStudy) {
 		t.Fatalf("the next study landed on the open plan: %q", m.beginText("study.md"))
 	}
 	if got, bad := beginTool(t, m, "choose_plan")(chooseFull); !bad {
@@ -932,7 +930,7 @@ func TestTheWorksCorrectionBesideWhatComesNext(t *testing.T) {
 	if err := m.approveSpec([]byte(changed)); err != nil {
 		t.Fatal(err)
 	}
-	if m.beginText("study.md") != "# Its own study" || m.nextWay() != studiedWay || m.beginText("study"+nextPart) == "" {
+	if m.beginText("study.md") != "# Its own study" || m.nextWay() != studiedWay || m.workText("study.md", true) == "" {
 		t.Fatalf("the correction took what comes next with it: %q, way %q", m.beginText("study.md"), m.nextWay())
 	}
 }
@@ -1069,7 +1067,7 @@ func TestDesignedFirstKeepsTheNextStudy(t *testing.T) {
 	card, _ := m.waitingDraft()
 	m.specCard, m.draftReady = &card, true
 	m.studyFirst()
-	if _, waits := m.waitingDraft(); waits || m.beginStage() != "design" || m.beginText("study"+nextPart) == "" {
+	if _, waits := m.waitingDraft(); waits || m.beginStage() != "design" || m.workText("study.md", true) == "" {
 		t.Fatalf("what they approved is gone: waits %v, stage %q", waits, m.beginStage())
 	}
 	ownKept(t, m, "after designing first")
@@ -1110,10 +1108,10 @@ func TestTheNextDesignIsItsOwn(t *testing.T) {
 		t.Fatalf("a plan for the design before still waits: %+v", card.Next)
 	}
 
-	_ = os.Remove(m.beginPath("design" + nextPart))
+	_ = os.Remove(m.workPath("design.md", true))
 	waitsFor(t, m, "design", sampleDesign)
 	m.runCommand("/plan skip")
-	if _, waits := m.waitingBegin(); waits || m.beginStage() != "" || m.nextWay() != fullPlanKind || m.beginText("study"+nextPart) == "" {
+	if _, waits := m.waitingBegin(); waits || m.beginStage() != "" || m.nextWay() != fullPlanKind || m.workText("study.md", true) == "" {
 		t.Fatalf("skipping the design took more with it: waits %v, stage %q, way %q", waits, m.beginStage(), m.nextWay())
 	}
 	ownKept(t, m, "after skipping the next design")
@@ -1126,8 +1124,8 @@ func TestSettingAsideCanBeSuggested(t *testing.T) {
 	for _, one := range []struct{ what, names string }{{"cancel", "study"}, {"skip", "design"}} {
 		m := besideOpen(t, &answer)
 		judged(t, m)
-		agreed, asked, says := "", "", "No, keep it"
-		tool := m.setAsideTool(func(what string) { agreed = what })
+		agreed, asked, says := agreedAside{}, "", "No, keep it"
+		tool := m.setAsideTool(func(a agreedAside) { agreed = a })
 		args := map[string]string{"what": one.what, "why": "It no longer fits."}
 		if one.what == "cancel" {
 			waitsFor(t, m, "study", sampleStudy)
@@ -1142,29 +1140,29 @@ func TestSettingAsideCanBeSuggested(t *testing.T) {
 			asked = question
 			return says, nil
 		}
-		if got := callTool(t, tool, args); agreed != "" || got.EndTurn || !strings.Contains(asked, one.names) || !strings.Contains(asked, "It no longer fits.") {
+		if got := callTool(t, tool, args); agreed.what != "" || got.EndTurn || !strings.Contains(asked, one.names) || !strings.Contains(asked, "It no longer fits.") {
 			t.Fatalf("%s: a no was taken for a yes, or the question hides what goes: %q %q", one.what, asked, got.Content)
 		}
-		if got := callTool(t, tool, map[string]string{"what": one.what, "why": "x", "owner_said": "never said"}); !got.IsError || agreed != "" {
+		if got := callTool(t, tool, map[string]string{"what": one.what, "why": "x", "owner_said": "never said"}); !got.IsError || agreed.what != "" {
 			t.Fatalf("%s: words the owner never wrote were taken: %s", one.what, got.Content)
 		}
 		if _, waits := m.waitingBegin(); !waits {
 			t.Fatalf("%s: it was gone before the yes", one.what)
 		}
 		says = "Yes, do it"
-		if got := callTool(t, tool, args); agreed != one.what || !got.EndTurn {
+		if got := callTool(t, tool, args); agreed.what != one.what || !got.EndTurn {
 			t.Fatalf("%s: the yes was not taken: %s", one.what, got.Content)
 		}
 		// The window runs the owner's own command as the turn ends.
 		m.asideAfterTurn = agreed
 		m.Update(turnDoneMsg{})
-		if _, waits := m.waitingBegin(); waits || m.asideAfterTurn != "" {
+		if _, waits := m.waitingBegin(); waits || m.asideAfterTurn.what != "" {
 			t.Fatalf("%s: it still waits after the yes", one.what)
 		}
 		ownKept(t, m, "after "+one.what)
 	}
 	m, _ := workerModel(t, "")
-	if got := callTool(t, m.setAsideTool(func(string) {}), map[string]string{"what": "cancel", "why": "x"}); !got.IsError {
+	if got := callTool(t, m.setAsideTool(func(agreedAside) {}), map[string]string{"what": "cancel", "why": "x"}); !got.IsError {
 		t.Fatalf("nothing waits, and it was offered: %s", got.Content)
 	}
 }
@@ -1242,7 +1240,7 @@ func TestTheNextPlanKeepsItsOwnFacts(t *testing.T) {
 	// What was judged for the next work stays once its study is approved, and a
 	// design for it waits for the choice.
 	m := setup()
-	if m.beginText("next.size") == "" || m.beginText("size") != "" {
+	if m.workText("size", true) == "" || m.beginText("size") != "" {
 		t.Fatal("the next work's size went with its study, or became the open plan's")
 	}
 	m = besideOpen(t, &answer)
@@ -1257,12 +1255,12 @@ func TestTheNextPlanKeepsItsOwnFacts(t *testing.T) {
 		t.Fatal(got)
 	}
 	next := strings.Replace(fullPlan(twoTasks), "the second note", "a spoken note", 1)
-	if err := errors.Join(writeState(m.factPath("why", m.forNext("plan")), []byte("the next one's reason"), false),
+	if err := errors.Join(writeState(m.workPath("why", m.forNext("plan")), []byte("the next one's reason"), false),
 		m.showJudged(t.Context(), next, "", changeSize{Size: largeChange, Unknown: true}, nil), m.keepDraft(next)); err != nil {
 		t.Fatal(err)
 	}
 	m.working = true
-	if err := errors.Join(writeState(m.factPath("why", m.forNext("plan")), []byte("the correction's reason"), false), m.keepDraft(added)); err != nil {
+	if err := errors.Join(writeState(m.workPath("why", m.forNext("plan")), []byte("the correction's reason"), false), m.keepDraft(added)); err != nil {
 		t.Fatal(err)
 	}
 	m.working = false
@@ -1281,7 +1279,7 @@ func TestTheNextPlanKeepsItsOwnFacts(t *testing.T) {
 	if _, _, record, _ := m.openPlan(); record.Size != largeChange || record.Change == nil || !record.Change.Unknown {
 		t.Fatalf("the next plan was locked without its own facts: %+v", record)
 	}
-	if left, _ := filepath.Glob(m.beginPath("next*")); len(left) != 0 {
+	if left, _ := filepath.Glob(m.beginPath(besideDir)); len(left) != 0 {
 		t.Fatalf("left behind: %v", left)
 	}
 
@@ -1295,7 +1293,7 @@ func TestTheNextPlanKeepsItsOwnFacts(t *testing.T) {
 		} else if err := m.keepCause(m.readSpec().ID, faultCause{Task: "1", Where: "plan", Shown: "x", At: time.Now().Format(time.RFC3339Nano)}); err != nil {
 			t.Fatal(err)
 		}
-		if _, said := m.cancelStart(); m.nextWay() != studiedWay || m.beginText("study"+nextPart) == "" || strings.Contains(said, "comes next") || len(m.toCancel()) == 0 {
+		if _, said := m.cancelStart(); m.nextWay() != studiedWay || m.workText("study.md", true) == "" || strings.Contains(said, "comes next") || len(m.toCancel()) == 0 {
 			t.Fatalf("%s: cancelling it took the next study: %s", own, said)
 		}
 		if m.cancelStart(); m.nextWay() != "" {
@@ -1328,15 +1326,162 @@ func TestTheNextPlanKeepsItsOwnFacts(t *testing.T) {
 func TestTheNextPlanIsNotLostWithoutAConversation(t *testing.T) {
 	answer := fullPlanKind
 	m := besideOpen(t, &answer)
-	if err := errors.Join(m.setNextWay(fullPlanKind), writeState(m.beginPath("next.chat"), []byte("another.json"), false),
-		writeState(m.beginPath("plan"+nextDraft), []byte(fullPlan(twoTasks)), false)); err != nil {
+	if err := errors.Join(writeState(m.workPath(chosenFile, true), []byte(fullPlanKind), false), writeState(m.workPath("chat", true), []byte("another.json"), false),
+		writeState(m.workPath("plan.draft.md", true), []byte(fullPlan(twoTasks)), false)); err != nil {
 		t.Fatal(err)
 	}
 	m.sessionPath = ""
 	if err := m.closePlan("unlocked by the owner"); err != nil {
 		t.Fatal(err)
 	}
-	if !fileReadable(filepath.Join(m.stateDir, "another.json.draft.md")) || fileReadable(m.beginPath("plan"+nextDraft)) {
+	if !fileReadable(filepath.Join(m.stateDir, "another.json.draft.md")) || fileReadable(m.workPath("plan.draft.md", true)) {
 		t.Fatal("the next plan was stranded")
+	}
+}
+
+// Every piece of work has its own notes: what is judged, tried, said and read
+// for the next one never reaches the open plan, and outlives it.
+func TestEachWorkKeepsItsOwnNotes(t *testing.T) {
+	answer := openPlanKind
+	m := besideOpen(t, &answer)
+	m.working = true
+	if err := errors.Join(m.keepJudged(changeSize{Size: smallChange, Facts: "the open plan's"}), m.keepRan(ranCommand{Command: "own", Ended: "exit 0"})); err != nil {
+		t.Fatal(err)
+	}
+	m.markAdvised("design", m.forNext("design"))
+	m.working = false
+	if err := writeState(m.beginPath("views.md"), []byte("early points"), false); err != nil {
+		t.Fatal(err)
+	}
+	own := func(when string) {
+		t.Helper()
+		got, _ := m.judgedChange(false)
+		if got.Facts != "the open plan's" || len(m.ran(false)) != 1 || !m.advised("design", false) || m.beginText("views.md") != "early points" {
+			t.Fatalf("%s, the open plan lost its notes: %+v %v", when, got, m.ran(false))
+		}
+	}
+	judged(t, m)
+	if err := m.keepRan(ranCommand{Command: "next", Ended: "exit 0"}); err != nil {
+		t.Fatal(err)
+	}
+	own("after judging the next")
+	yes(t, m, "study", sampleStudy)
+	own("after approving the next study")
+
+	// Chosen open, then judged again: nothing they approved goes, and what is
+	// new still needs a study of its own.
+	if got, bad := beginTool(t, m, "choose_plan")(map[string]string{"kind": "open", "found": "x", "why": "y"}); bad {
+		t.Fatal(got)
+	}
+	judged(t, m)
+	if m.workText("study.md", true) == "" || m.nextWay() != openPlanKind {
+		t.Fatal("judging took the approved study or the choice")
+	}
+	// The owner adds to the open plan: the next study stays.
+	if err := os.Remove(m.beginPath("design.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.approveSpec([]byte(strings.Replace(fullPlan(twoTasks), "the second note", "a longer note", 1))); err != nil {
+		t.Fatal(err)
+	}
+	if m.workText("study.md", true) == "" || m.nextWay() != openPlanKind {
+		t.Fatal("an addition to the open plan took the next study")
+	}
+
+	// The open plan closes: its notes go, and the next one's come along.
+	if err := errors.Join(writeState(m.beginPath("noted.plan"), []byte("told"), false), m.closePlan("proven")); err != nil {
+		t.Fatal(err)
+	}
+	got, found := m.judgedChange(false)
+	if ran := m.ran(false); !found || got.Facts == "the open plan's" || len(ran) != 1 || ran[0].Command != "next" || m.beginText("views.md")+m.beginText("noted.plan") != "" || m.advised("design", false) {
+		t.Fatalf("after the close: %+v %v", got, ran)
+	}
+}
+
+// A fix that goes into the open plan is held to its place like any fix.
+func TestAFixInTheOpenPlanStaysInItsPlace(t *testing.T) {
+	body := fullPlan(twoTasks)
+	before := spec.Parse(body)
+	added := body + "- [ ] **3** Mend it\n  touches: other.go\n  scope: one line\n  check: git hash-object other.go\n"
+	fault, notes := fixFault(added, spec.Parse(added), before)
+	if fault != "" || len(notes) != 3 {
+		t.Fatalf("what is missing is not told: %q %q", fault, notes)
+	}
+	placed := strings.Replace(added, "## Requirements", "## Findings\n- `go test` fails\n## Located\n- `mend.go:3`\n## Stays as it is\n- `go vet` passes\n## Requirements", 1)
+	if fault, notes = fixFault(placed, spec.Parse(placed), before); !strings.Contains(fault, "task 3 may change other.go") || strings.Contains(fault, "task 1") || len(notes) != 0 {
+		t.Fatalf("a fix outside its place: %q %q", fault, notes)
+	}
+	if card := (specCard{Parts: spec.ReadBlueprint("## Findings\n- x\n## Located\n- `a.go:1`\n")}); len(card.staysAsIs()) != 1 {
+		t.Fatal("the card of a fix hides that nothing says what stays")
+	}
+}
+
+// A yes, a question and a suggestion each hold only for what they showed.
+func TestAnAnswerIsForWhatWasShown(t *testing.T) {
+	answer := fullPlanKind
+	m := besideOpen(t, &answer)
+	judged(t, m)
+	waitsFor(t, m, "study", sampleStudy)
+	card, _ := m.waitingBegin()
+	m.specCard, m.draftReady, m.specReview = &card, true, true
+	waitsFor(t, m, "study", sampleStudy+"\nnewer")
+	m.choosePlan()
+	if m.workText("study.md", true) != "" || m.specCard == nil || !strings.HasSuffix(string(m.specCard.blueprint), "newer") {
+		t.Fatal("a yes to an older card was taken, or what waits now is not shown")
+	}
+	// Agreed to, then something else waits.
+	_, to := m.asideNow("cancel")
+	waitsFor(t, m, "study", sampleStudy+"\nnewest")
+	if note := m.runAside(agreedAside{"cancel", to}); !strings.Contains(note, "nothing was") || m.workText("study.draft.md", true) == "" {
+		t.Fatalf("more went than the owner agreed to: %s", note)
+	}
+	// The question's work is cancelled elsewhere before it is answered.
+	data, _ := json.Marshal(chooseQuestion{Question: "Which plan?", Options: []string{planLabel(fullPlanKind)}})
+	if err := writeState(m.workPath(chooseQuestionFile, true), data, false); err != nil {
+		t.Fatal(err)
+	}
+	m.approvalQueue = make(chan approvalMsg, 1)
+	m.askChooseQuestion(m.chooseQuestionWaiting())()
+	asked := <-m.approvalQueue
+	m.cancelStart()
+	asked.then(m, planLabel(fullPlanKind))
+	if m.wayBeside() != "" {
+		t.Fatal("an answer chose a plan for work that was cancelled")
+	}
+	// A first plan an earlier talk left is no change to the plan opened since.
+	if err := writeState(m.sessionPath+".draft.md", []byte(strings.Replace(fullPlan(twoTasks), "the second note", "an old idea", 1)), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, waits := m.waitingDraft(); waits || m.correcting() {
+		t.Fatal("an old first draft holds the open plan's work")
+	}
+}
+
+// What the owner approved stays when they skip or set aside what follows it.
+func TestSkippingKeepsWhatWasApproved(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"study.md": sampleStudy, chosenFile: fullPlanKind, "straight": "small"} {
+		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.keepDraft(fullPlan(twoTasks)); err != nil {
+		t.Fatal(err)
+	}
+	card, _ := m.waitingPlan()
+	m.specCard, m.draftReady = &card, true
+	if m.studyFirst(); m.beginStage() != "design" || m.beginText("study.md") == "" {
+		t.Fatalf("the approved study is asked for again: %q", m.beginStage())
+	}
+	if says := m.toSkip(); !strings.Contains(says, "study you approved stays") || strings.Contains(says, "the study and") {
+		t.Fatal(says)
+	}
+	m.runCommand("/plan skip")
+	if said := m.blocks[len(m.blocks)-1].body; !strings.Contains(said, "study you approved stays") || m.chosen() != fullPlanKind || m.beginStage() != "" {
+		t.Fatal(said)
 	}
 }

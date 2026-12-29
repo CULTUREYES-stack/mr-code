@@ -1315,6 +1315,9 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 		var body []byte
 		if file == "draft" {
 			names = []string{"Reviewed draft"}
+			if m.planReviewReady() && m.cardOutdated() {
+				return m, nil
+			}
 			if m.planReviewReady() && m.specCard.Kind != "" {
 				return m, m.approvePlanCard(false)
 			}

@@ -554,7 +554,7 @@ const (
 
 // observedShape is what the plan's format adds for this kind of project.
 func (m *model) observedShape() string {
-	judged, _ := m.judgedChange()
+	judged, _ := m.judgedChange(m.nextWay() != "")
 	switch m.seenBy(judged) {
 	case "runs":
 		return "\n- Beside its check, the task that finishes the work says how it is seen running. It is started, asked and stopped for you:" + runsLines

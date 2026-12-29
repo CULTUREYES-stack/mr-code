@@ -499,7 +499,7 @@ func orNone(test string) string {
 // a change whose study had to see it happen first.
 func (m *model) ownViews(ctx context.Context) string {
 	ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading)
-	if !ok || !m.viewsDue() {
+	if !ok || !m.viewsDue(readsNext(ctx)) {
 		return ""
 	}
 	m.step("Before they see the design, the advisors give their own answer and how they would test it.")
@@ -511,22 +511,22 @@ func (m *model) ownViews(ctx context.Context) string {
 		m.step("No advisor gave an answer of its own before seeing the design.")
 		return ""
 	}
-	if err := writeState(m.beginPath("views.md"), []byte(reading.Said), false); err != nil {
+	if err := writeState(m.workPath("views.md", readsNext(ctx)), []byte(reading.Said), false); err != nil {
 		logEvent("advisors", "cannot keep their own answers", err)
 	}
 	return "What each of them would do, said before seeing your design:\n" + reading.Said + "\n\n"
 }
 
 // viewsDue says whether their own answers are still to be asked for.
-func (m *model) viewsDue() bool {
-	judged, _ := m.judgedChange()
-	return judged.Consequential() && m.beginText("views.md") == ""
+func (m *model) viewsDue(next bool) bool {
+	judged, _ := m.judgedChange(next)
+	return judged.Consequential() && m.workText("views.md", next) == ""
 }
 
 // viewPoints are what the advisors said, before any design, would have to be
 // shown of the work.
-func (m *model) viewPoints() []advisorPoint {
-	points := slices.DeleteFunc(openPoints(m.beginText("views.md"), m.judgeModels), func(p advisorPoint) bool { return p.Author == "" })
+func (m *model) viewPoints(next bool) []advisorPoint {
+	points := slices.DeleteFunc(openPoints(m.workText("views.md", next), m.judgeModels), func(p advisorPoint) bool { return p.Author == "" })
 	for i := range points {
 		points[i].ID = fmt.Sprintf("E%d", i+1)
 	}

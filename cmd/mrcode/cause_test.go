@@ -165,6 +165,7 @@ func TestAWrongStudyIsOpenedFromTheWork(t *testing.T) {
 	if got := callTool(t, study, map[string]string{"text": sampleStudy}); !got.IsError || !strings.Contains(got.Content, causeTool) {
 		t.Fatalf("a study was opened without a reason: %+v", got)
 	}
+	m.working = true // as judged before the plan was approved
 	if err := m.keepJudged(changeSize{Size: "large", Facts: "Used by jobs/mail.py."}); err != nil {
 		t.Fatal(err)
 	}
@@ -317,6 +318,7 @@ func TestAnUnwatchedRunNamesTheFault(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			m.working = true // as judged before the plan was approved
 			if err := m.keepJudged(changeSize{Size: "large", Facts: "Used by jobs/mail.py."}); err != nil {
 				t.Fatal(err)
 			}
@@ -435,7 +437,7 @@ func TestTheApprovedPlanDropsWhatTheDecisionHeld(t *testing.T) {
 		}
 	}
 	revised := m.fromDesign(carry(fullPlan(strings.Replace(tasks, "the third", "the third, for callers", 1)), "K1", "F1"))
-	if err := writeState(m.sessionPath+".draft.md", []byte(revised), false); err != nil {
+	if err := m.keepDraft(revised); err != nil {
 		t.Fatal(err)
 	}
 	card, waiting := m.waitingPlan()
@@ -483,6 +485,7 @@ func TestAnOldStudyCanBeCorrected(t *testing.T) {
 	if !offered() {
 		t.Fatal("the study asks for a tool the work does not have")
 	}
+	m.working = true
 	if err := m.keepJudged(changeSize{Size: "large", Facts: "Used."}); err != nil {
 		t.Fatal(err)
 	}

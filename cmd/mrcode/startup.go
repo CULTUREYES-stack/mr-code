@@ -720,6 +720,8 @@ func run(args []string) error {
 			}
 		})}
 		tools = append(tools, m.proposeBeginTools(nil, func(kind string) { began = kind })...)
+		var aside agreedAside
+		tools = append(tools, m.setAsideTool(func(agreed agreedAside) { aside = agreed }))
 		for _, spec := range m.reviewTools.Specs() {
 			tool := m.reviewTools.Lookup(spec.Name)
 			if spec.Name == "shell_output" {
@@ -800,6 +802,10 @@ func run(args []string) error {
 			}
 			return ends(1, friendlyError(err))
 		}
+		if aside.what != "" {
+			m.messages = turn.Messages
+			fmt.Fprintln(os.Stderr, m.runAside(aside))
+		}
 		// The question which plan waits for the owner: the run stops for it as it does for a card.
 		if q := m.chooseQuestionWaiting(); q != nil && !startWork {
 			note := "Which plan waits for your answer: nothing is chosen yet. Open Mr. Code here with mrcode -c and answer its question, then run continue."
@@ -815,7 +821,7 @@ func run(args []string) error {
 			return ends(1, "the work stopped and needs you. Main's last words:\n"+strings.TrimSpace(strings.Replace(turn.Messages[len(turn.Messages)-1].Content, "NEEDS_OWNER:", "", 1)))
 		}
 		if began != "" {
-			text := cmp.Or(m.beginText(began+".draft.md"), m.beginText(began+nextDraft))
+			text := cmp.Or(m.beginText(began+".draft.md"), m.workText(began+".draft.md", true))
 			note := fmt.Sprintf("%s ready. Nothing was changed. It waits for your approval: open Mr. Code here with mrcode -c and answer it in its card.", beginParts[began].title)
 			if jsonOut {
 				emit(map[string]interface{}{"type": began, "text": text, "status": note})

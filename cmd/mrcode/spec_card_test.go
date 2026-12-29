@@ -143,7 +143,15 @@ func TestApproveThenStart(t *testing.T) {
 	m.draftReady = true
 	m.specReview = true
 
-	draftFor(t, &m, "newer draft")
+	// A newer one was sent since: the yes is for neither, and what waits is shown.
+	newer := strings.Replace(sampleDraft, "A slice of strings", "A list of strings", 1)
+	draftFor(t, &m, newer)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+	if _, _, _, ok := m.openPlan(); ok || m.specCard == nil || string(m.specCard.blueprint) != newer || !m.specReview {
+		t.Fatal("a yes to an outdated card was taken")
+	}
+	draftFor(t, &m, sampleDraft)
+	m.specCard = &card
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
 	reopened := testModel()
 	reopened.root, reopened.stateDir = m.root, m.stateDir

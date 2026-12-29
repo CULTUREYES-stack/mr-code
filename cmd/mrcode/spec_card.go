@@ -61,7 +61,7 @@ func (m *model) buildSpecCard() (specCard, error) {
 // filledCard adds what stands beside a study, a design or a plan. It is read
 // once, as the card is made, and not on every draw.
 func (m *model) filledCard(card specCard) specCard {
-	card.Unread = m.beginText("unread." + cmp.Or(card.Kind, "plan"))
+	card.Unread = m.workText("unread."+cmp.Or(card.Kind, "plan"), card.Next)
 	return card
 }
 
@@ -70,7 +70,7 @@ func (m *model) filledCard(card specCard) specCard {
 // whichever sent it. With none open each conversation has its own draft.
 func (m *model) draftPath() string {
 	own, _ := m.ownDraft()
-	if next := m.beginPath("plan" + nextDraft); m.wayBeside() == fullPlanKind && fileReadable(next) && !fileReadable(own) {
+	if next := m.workPath("plan.draft.md", true); m.wayBeside() == fullPlanKind && fileReadable(next) && !fileReadable(own) {
 		return next
 	}
 	return own
@@ -80,17 +80,16 @@ func (m *model) draftPath() string {
 const workDraft = "work"
 
 // ownDraft is where a change to the open plan waits, or a first plan with none
-// open, and whether the work sent it.
+// open, and whether the work sent it. A first plan left in a chat is no change
+// to a plan opened since.
 func (m *model) ownDraft() (string, bool) {
-	if marker := m.beginText("revision"); marker != "" {
-		if _, open, _, ok := m.openPlan(); ok {
-			plan, rest, _ := strings.Cut(marker, "\n")
-			name, by, _ := strings.Cut(rest, "\n")
-			if plan != open.ID || name == "" || filepath.Base(name) != name {
-				return "", false
-			}
-			return filepath.Join(m.stateDir, name), by == workDraft
+	if _, open, _, ok := m.openPlan(); ok {
+		plan, rest, _ := strings.Cut(m.beginText("revision"), "\n")
+		name, by, _ := strings.Cut(rest, "\n")
+		if plan != open.ID || name == "" || filepath.Base(name) != name {
+			return "", false
 		}
+		return filepath.Join(m.stateDir, name), by == workDraft
 	}
 	if m.sessionPath == "" {
 		return "", false
@@ -124,17 +123,11 @@ func (m *model) buildPlanCard() (specCard, error) {
 	}
 	text := string(data)
 	parsed := spec.Parse(text)
-	card := specCard{blueprint: data, Tasks: parsed.Tasks, Next: path == m.beginPath("plan"+nextDraft)}
+	card := specCard{blueprint: data, Tasks: parsed.Tasks, Next: path == m.workPath("plan.draft.md", true)}
 	card.Parts = spec.ReadBlueprint(text)
 	card.Objective, card.Decisions, card.OutOfScope = readSpecSections(text)
-	if why, err := os.ReadFile(m.factPath("why", card.Next)); err == nil {
-		card.Why = strings.TrimSpace(string(why))
-	}
-	if straight, err := os.ReadFile(m.factPath("straight", card.Next)); err == nil {
-		card.Straight = strings.TrimSpace(string(straight))
-	}
-	size, _ := os.ReadFile(m.factPath("size", card.Next))
-	card.Size, card.SizeFacts, _ = strings.Cut(strings.TrimSpace(string(size)), "\n")
+	card.Why, card.Straight = m.workText("why", card.Next), m.workText("straight", card.Next)
+	card.Size, card.SizeFacts, _ = strings.Cut(m.workText("size", card.Next), "\n")
 	if current, old, record, ok := m.openPlan(); ok && current != text {
 		card.Changes = m.planChanges(old, parsed) + planDetails(old, parsed) + shipsChange(current, text)
 		if gone := conditionChanges(current, text); gone != "" {
@@ -279,6 +272,14 @@ func headingLine(line, lower string, words ...string) bool {
 	})
 }
 
+// staysAsIs is what a plan keeps as it is. A fix that names nothing says so.
+func (c specCard) staysAsIs() []string {
+	if len(c.Parts.Stays) == 0 && c.Parts.IsFix() {
+		return []string{"Not said."}
+	}
+	return c.Parts.Stays
+}
+
 func (m *model) planReviewReady() bool {
 	return m.specCard != nil && m.draftReady
 }
@@ -382,24 +383,18 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 // studyFirst sets a plan aside that came without a map and design: the owner wants the
 // work understood and designed before it is planned.
 func (m *model) studyFirst() tea.Cmd {
-	paths := []string{m.draftPath(), m.factPath("straight", m.specCard.Next), m.beginPath("skipped"), m.beginPath(chosenFile)}
-	studied := false
-	if _, _, _, open := m.openPlan(); open {
-		paths = append(paths[:2:2], m.beginPath(nextSkipped))
-		// A study they approved for the new plan stays, and so does their choice.
-		if studied = m.beginText("study"+nextPart) != ""; m.specCard.Next && !studied {
-			if err := m.setNextWay(judgedWay); err != nil {
-				m.addBlock("notice", "Plan", err.Error())
-				return nil
-			}
-		}
-		studied = studied && m.specCard.Next
+	next := m.specCard.Next
+	studied := m.workText("study.md", next) != ""
+	paths := []string{m.draftPath(), m.workPath("chat", next), m.workPath("skipped", next)}
+	if !studied {
+		paths = append(paths, m.workPath(chosenFile, next))
 	}
-	for _, path := range paths {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			m.addBlock("notice", "Plan", err.Error())
-			return nil
-		}
+	for _, name := range planFacts {
+		paths = append(paths, m.workPath(name, next))
+	}
+	if err := removeState(paths...); err != nil {
+		m.addBlock("notice", "Plan", err.Error())
+		return nil
 	}
 	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
 	if studied {
@@ -531,7 +526,7 @@ func (m *model) phoneText(card specCard) string {
 	list("The short study", card.Parts.Study)
 	list("Findings", card.Parts.Findings)
 	list("Located", card.Parts.Located)
-	list("Stays as it is", card.Parts.Stays)
+	list("Stays as it is", card.staysAsIs())
 	if len(card.Parts.Requirements) > 0 {
 		text = append(text, "## Requirements")
 		for _, r := range card.Parts.Requirements {
@@ -651,7 +646,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 	bullets("The short study", "•", card.Parts.Study, plain)
 	bullets("Findings", "•", card.Parts.Findings, plain)
 	bullets("Located", "•", card.Parts.Located, plain)
-	bullets("Stays as it is", "•", card.Parts.Stays, plain)
+	bullets("Stays as it is", "•", card.staysAsIs(), plain)
 	if parts := card.Parts; len(parts.Requirements) > 0 {
 		lines = append(lines, section("Requirements"))
 		for _, r := range parts.Requirements {
@@ -792,7 +787,7 @@ func (m *model) isNext(blueprint []byte) bool {
 	if m.wayBeside() != fullPlanKind {
 		return false
 	}
-	sent, _ := os.ReadFile(m.beginPath("plan" + nextDraft))
+	sent, _ := os.ReadFile(m.workPath("plan.draft.md", true))
 	own, _ := m.ownDraft()
 	return string(sent) == string(blueprint) || !fileReadable(own)
 }
@@ -814,7 +809,8 @@ func (m *model) approveSpec(blueprint []byte) error {
 	if err := spec.Parse(string(blueprint)).Validate(); err != nil {
 		return err
 	}
-	if m.isNext(blueprint) && m.correcting() {
+	next := m.isNext(blueprint)
+	if next && m.correcting() {
 		return errors.New("A correction of the open plan comes first. Answer it, or type /plan cancel to leave that plan as it is; then approve this one.")
 	}
 	if fault := m.lockFault(string(blueprint), m.replacedBy(blueprint)); fault != "" {
@@ -830,10 +826,10 @@ func (m *model) approveSpec(blueprint []byte) error {
 			return err
 		}
 	}
-	if m.isNext(blueprint) {
+	if next {
 		// Another piece of work takes its place: the open plan closes as any
 		// plan does, and hands on no proof, spending or notes.
-		if err := writeState(m.beginPath("next.chat"), []byte(filepath.Base(m.sessionPath)), false); err != nil {
+		if err := writeState(m.workPath("chat", true), []byte(filepath.Base(m.sessionPath)), false); err != nil {
 			return err
 		}
 		if err := m.closePlan("the owner chose another plan in its place"); err != nil {
@@ -863,27 +859,22 @@ func (m *model) approveSpec(blueprint []byte) error {
 	m.sessionPlan = record.ID
 	removeDraft(draft, asked)
 	m.dropDraft(old.ID)
-	// The next plan, or a change to this one, is read by the advisors anew.
-	_ = os.Remove(m.advisedPath())
-	_ = os.Remove(m.whyPath())
 	if err := m.keepUnknown(record.ID); err != nil {
 		return err
 	}
-	_ = os.Remove(m.sizePath())
-	_ = os.Remove(m.planChangePath())
-	_ = os.Remove(m.beginPath("straight"))
-	switch {
-	case way == studiedWay || way != "" && work || way == fullPlanKind:
-		err = m.setNextWay(way) // the open plan was changed; what comes next still does
-	default:
-		err = m.dropNext()
+	// The next plan, or a change to this one, is read by the advisors anew.
+	for _, name := range []string{"advised", "rounds.plan", "why", "size", "change.json", "straight", "skipped", "revision", "redesigned", "design.kept.md"} {
+		if err := removeState(m.beginPath(name)); err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
+	// A fix or a small change judged in the talk went into this plan; what comes
+	// next stays.
+	if !work && (way == fixPlanKind || way == judgedWay && m.workText("study.draft.md", true) == "") {
+		if err := m.dropNext(); err != nil {
+			return err
+		}
 	}
-	_ = os.Remove(m.beginPath("skipped"))
-	_ = os.Remove(m.beginPath("redesigned"))
-	_ = os.Remove(m.beginPath("design.kept.md"))
 	m.carryProof(old, m.readSpec(), fallen, shipsChange(before, string(blueprint)) != "")
 	if err := m.approveData(m.readSpec(), string(blueprint)); err != nil {
 		// The plan is locked by now; dataHeld records the data as the work starts.
@@ -1000,10 +991,31 @@ func (m *model) answerPlan(words string) (cmd tea.Cmd, open bool) {
 	return withWords(cmd, m.sayWords(words)), false
 }
 
+// cardOutdated reports that what waits is no longer what this card shows, and
+// shows what waits now. Nothing is answered.
+func (m *model) cardOutdated() bool {
+	now, waiting := m.waitingDraft()
+	if waiting && now.Kind == m.specCard.Kind && now.Next == m.specCard.Next && string(now.blueprint) == string(m.specCard.blueprint) {
+		return false
+	}
+	m.specCard, m.draftReady, m.specReview, m.specChoice = nil, false, false, 0
+	said := "Nothing was answered: what this card showed is no longer waiting."
+	if waiting {
+		m.specCard, m.draftReady, m.specReview, m.approvalOffset = &now, true, true, 0
+		said = "Nothing was answered: this changed since the card opened. Here is what waits now."
+	}
+	m.addBlock("notice", "Plan", said)
+	return true
+}
+
 // choosePlan answers the plan card with its highlighted choice, from Enter at
 // the terminal or a tap on the phone.
 func (m *model) choosePlan() tea.Cmd {
-	switch m.planChoices()[min(m.specChoice, len(m.planChoices())-1)] {
+	choice := m.planChoices()[min(m.specChoice, len(m.planChoices())-1)]
+	if slices.Contains([]string{"start", "edits", "study", "back"}, choice) && m.cardOutdated() {
+		return nil
+	}
+	switch choice {
 	case "start":
 		return m.approvePlanCard(false)
 	case "edits":
@@ -1015,11 +1027,10 @@ func (m *model) choosePlan() tea.Cmd {
 		if m.planOutdated() {
 			said = "The open plan goes on as it was, with the design it was made for."
 		}
-		aside := m.setAside
 		if m.specCard.Next {
-			said, aside = "The open plan goes on as it was.", m.setNextAside
+			said = "The open plan goes on as it was."
 		}
-		if err := aside(); err != nil {
+		if err := m.setCardAside(*m.specCard); err != nil {
 			m.addBlock("notice", "Plan", err.Error())
 			return nil
 		}

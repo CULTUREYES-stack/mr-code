@@ -621,7 +621,7 @@ func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 func TestHeadlessBesideAnOpenPlan(t *testing.T) {
 	const plan = "# One file\n\n## Requirements\n\n- **R1** The file is there\n  - **C1** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\n\nOne plain file.\n- Approved data: —\n\n### Not in this plan\n- Not observed: there is nothing to measure.\n\n## Tasks\n\n- [ ] **1** Make a file\n  serves: R1\n  needs: —\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"
 	m, root := projectWithPlan(t, plan)
-	if err := errors.Join(m.setNextWay(judgedWay), writeState(m.beginPath("study"+nextDraft), []byte(sampleStudy), false)); err != nil {
+	if err := errors.Join(writeState(m.workPath("judged.json", true), []byte("{}"), false), writeState(m.workPath("study.draft.md", true), []byte(sampleStudy), false)); err != nil {
 		t.Fatal(err)
 	}
 	model := localModel(t, func(n int, body string) []frame {
@@ -657,5 +657,22 @@ func TestHeadlessBesideAnOpenPlan(t *testing.T) {
 	}
 	if out = runProgram(t, root, model, nil, "run", "what does a.txt hold?"); out.code != 4 || !strings.Contains(out.stdout, "Done.") {
 		t.Fatalf("the answer was swallowed: %+v", out)
+	}
+}
+
+// Without a screen the owner's own words set aside what waits.
+func TestHeadlessSetsAsideOnTheOwnersWords(t *testing.T) {
+	m, root := projectWithPlan(t, "")
+	if err := writeState(m.beginPath("study.draft.md"), []byte(sampleStudy), false); err != nil {
+		t.Fatal(err)
+	}
+	model := localModel(t, func(n int, body string) []frame {
+		if n == 1 {
+			return callsTool("a", "set_aside", frame{"what": "cancel", "why": "Not wanted.", "owner_said": "forget that study"})
+		}
+		return saysText("Done.")
+	})
+	if out := runProgram(t, root, model, nil, "run", "forget that study"); out.code != 0 || m.beginText("study.draft.md") != "" {
+		t.Fatalf("it still waits: %+v", out)
 	}
 }

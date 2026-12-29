@@ -34,7 +34,7 @@ func saysNone(body string) bool {
 // studyShape is the seven steps, in the words the owner reads, with a line for
 // each thing the study of this change must find out.
 func (m *model) studyShape() string {
-	judged, _ := m.judgedChange()
+	judged, _ := m.judgedChange(m.forNext("study"))
 	found := ""
 	for _, need := range studyNeeds(judged, m.projectKind()) {
 		found += "- **" + need.name + ":** " + need.ask
@@ -242,11 +242,9 @@ func studyFault(text string, needs []studyNeed, ran []ranCommand) error {
 	return nil
 }
 
-func (m *model) judgedPath() string { return m.beginPath("judged.json") }
-
-// judgedChange is the last judgement the study rests on.
-func (m *model) judgedChange() (judged changeSize, found bool) {
-	err := json.Unmarshal([]byte(m.beginText("judged.json")), &judged)
+// judgedChange is the last judgement of the work at hand, or of what comes next.
+func (m *model) judgedChange(next bool) (judged changeSize, found bool) {
+	err := json.Unmarshal([]byte(m.workText("judged.json", next)), &judged)
 	return judged, err == nil
 }
 
@@ -265,9 +263,9 @@ type ranHere struct {
 
 var ranLock sync.Mutex
 
-func (m *model) ran() []ranCommand {
+func (m *model) ran(next bool) []ranCommand {
 	var kept ranHere
-	if json.Unmarshal([]byte(m.beginText("ran.json")), &kept) != nil || kept.Chat != m.sessionPath {
+	if json.Unmarshal([]byte(m.workText("ran.json", next)), &kept) != nil || kept.Chat != m.sessionPath {
 		return nil
 	}
 	return kept.Ran
@@ -278,7 +276,8 @@ func (m *model) keepRan(run ranCommand) error {
 	ranLock.Lock()
 	defer ranLock.Unlock()
 	run.Command = strings.TrimSpace(m.project.Hide(run.Command))
-	kept := m.ran()
+	next := m.forNext("study")
+	kept := m.ran(next)
 	if slices.Contains(kept, run) {
 		return nil
 	}
@@ -286,7 +285,7 @@ func (m *model) keepRan(run ranCommand) error {
 	if err != nil {
 		return err
 	}
-	return writeState(m.beginPath("ran.json"), data, false)
+	return writeState(m.workPath("ran.json", next), data, false)
 }
 
 // noteRun records a command of Main's own that ran to an end here.
@@ -356,9 +355,9 @@ func ranNames(ran []ranCommand) string {
 
 // sizeText is what is kept of how big the change is, with what was tried in a
 // copy.
-func (m *model) sizeText(judged changeSize) string {
+func (m *model) sizeText(judged changeSize, next bool) string {
 	text := judged.card()
-	for _, run := range m.ran() {
+	for _, run := range m.ran(next) {
 		if run.InCopy {
 			text += "\nTried in a copy: `" + strings.Join(strings.Fields(run.Command), " ") + "`, " + run.Ended + "."
 		}
@@ -372,28 +371,8 @@ func (m *model) keepJudged(judged changeSize) error {
 	if err != nil {
 		return err
 	}
-	if err := writeState(m.judgedPath(), data, false); err != nil {
-		return err
-	}
-	// Judged in the talk, it is something new, unless a full plan is on its way.
-	if _, _, _, open := m.openPlan(); open && !m.working && !m.correcting() && slices.Contains([]string{"", openPlanKind, fixPlanKind}, m.wayBeside()) {
-		if err := m.dropNext(); err != nil {
-			return err
-		}
-		if err := m.setNextWay(judgedWay); err != nil {
-			return err
-		}
-	}
-	size := []byte(m.sizeText(judged))
-	if m.forNext("study") {
-		if err := writeState(m.factPath("size", true), size, false); err != nil {
-			return err
-		}
-	}
-	if m.nextWay() != "" {
-		return nil
-	}
-	return writeState(m.sizePath(), size, false)
+	next := m.forNext("study")
+	return errors.Join(writeState(m.workPath("judged.json", next), data, false), writeState(m.workPath("size", next), []byte(m.sizeText(judged, next)), false))
 }
 
 // studyMethod fits how the study is made to what Main has shown and takes.

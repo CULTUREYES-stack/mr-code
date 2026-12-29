@@ -105,7 +105,7 @@ func (m *model) effortOf(role, id string, work bool) func() string {
 		change := changeSize{}
 		if work {
 			change = m.workedChange()
-		} else if change, _ = m.judgedChange(); change.Size != largeChange {
+		} else if change, _ = m.judgedChange(m.forNext("study")); change.Size != largeChange {
 			return ""
 		}
 		return thinking(change.Size, m.capabilityOf(role, id))
