@@ -350,7 +350,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if err != nil {
 				return agent.ToolResult{}, err
 			}
-			if way != "" && (m.beginWaits() || unstudied && straightWhy == "" || way == notChosen) {
+			if way != "" && (m.beginWaits() || unstudied && straightWhy == "" || strings.HasPrefix(way, notChosen)) {
 				// What comes before the plan: its own words wait for it.
 				return unsaved(way + ".")
 			}

@@ -1087,6 +1087,9 @@ func TestTheNextDesignIsItsOwn(t *testing.T) {
 	if m.beginStage() != "choose" || m.stageOf(added, spec.Parse(added)) != "" || m.stageOf("# Another\n", spec.Spec{}) != "choose" {
 		t.Fatal("an addition to the open plan is held for the next one's choice")
 	}
+	if way, err := m.wayToPlan(t.Context(), "", spec.Spec{}, "# Another\n", changeSize{}, false); err != nil || !strings.Contains(way, "keeps its title: ") {
+		t.Fatalf("a renamed change to the open plan is not told how to go: %q %v", way, err)
+	}
 	if got, bad := beginTool(t, m, "choose_plan")(chooseFull); bad {
 		t.Fatal(got)
 	}

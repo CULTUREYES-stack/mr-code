@@ -962,6 +962,9 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 	stage := m.stageOf(body, plan)
 	switch {
 	case stage == "study" || stage == "choose":
+		if text, open, _, ok := m.openPlan(); ok {
+			return notChosen + ". A change to the open plan keeps its title: " + planName(text, open), nil
+		}
 		return notChosen, nil
 	case stage == "" && m.beginText(chosenFile) == openPlanKind:
 		return "open was chosen, which has no plan. When it grew into one: choose_plan again", nil
