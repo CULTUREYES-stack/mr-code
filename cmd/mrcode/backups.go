@@ -25,6 +25,8 @@ type backupModel struct {
 	Protocol       string      `json:",omitempty"`
 	Context        int         `json:",omitempty"`
 	In, Out, Each  json.Number `json:",omitempty"`
+	// Reread is the price of what the provider remembers from the request before.
+	Reread json.Number `json:",omitempty"`
 	// Supports and Inputs are what its provider's list says the model takes.
 	Supports, Inputs []string `json:",omitempty"`
 	MaxOutput        int      `json:",omitempty"`
@@ -387,7 +389,7 @@ func (m *model) addBackup(place, protocol string, entry openai.Model) {
 		m.backupMenu("")
 		return
 	}
-	m.saveBackups(append(append([]backupModel(nil), m.backupList...), backupModel{BaseURL: place, Protocol: protocol, Model: entry.ID, Context: entry.ContextLength, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion, Each: entry.Pricing.Request}))
+	m.saveBackups(append(append([]backupModel(nil), m.backupList...), backupModel{BaseURL: place, Protocol: protocol, Model: entry.ID, Context: entry.ContextLength, Reread: entry.Pricing.Cached, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion, Each: entry.Pricing.Request}))
 	m.backupMenu("")
 }
 

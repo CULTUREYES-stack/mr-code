@@ -17,18 +17,21 @@ import (
 
 type pickerProvider struct{ id, label, endpoint, protocol string }
 
+// pickerProviders are the makers and clouds first, then the services that pass
+// requests on to them, and last an address of the owner's own.
 var pickerProviders = []pickerProvider{
-	{"openrouter", "OpenRouter", openRouterURL, ""},
-	{"together", "Together AI", togetherURL, ""},
-	{"groq", "Groq", groqURL, ""},
-	{"requesty", "Requesty", requestyURL, ""},
-	{"requesty-eu", "Requesty EU", requestyEUURL, ""},
 	{"openai", "OpenAI Chat Completions", openAIURL, ""},
 	{"responses", "OpenAI Responses", openAIURL, openai.Responses},
 	{"anthropic", "Anthropic Messages", anthropicURL, openai.Messages},
-	{"ollama", "Ollama", "http://127.0.0.1:11434/v1", ""},
+	{"alibaba", "Alibaba Cloud Model Studio", openai.AlibabaURL, ""},
+	{"groq", "Groq", groqURL, ""},
 	{"bedrock", "Amazon Bedrock", "", ""},
 	{"azure", "Azure OpenAI", "", ""},
+	{"ollama", "Ollama", "http://127.0.0.1:11434/v1", ""},
+	{"together", "Together AI", togetherURL, ""},
+	{"requesty", "Requesty", requestyURL, ""},
+	{"requesty-eu", "Requesty EU", requestyEUURL, ""},
+	{"openrouter", "OpenRouter", openRouterURL, ""},
 	{"custom", "Custom OpenAI-compatible provider", "", ""},
 }
 
@@ -428,6 +431,9 @@ func (m *model) modelPickerView(width int) string {
 // what it has shown in the role it is being chosen for.
 func (m *model) pickerDetail(item openai.Model) string {
 	detail := priceOf(item.Pricing.Prompt, item.Pricing.Completion, item.Pricing.Request)
+	if len(item.Pricing.Above) > 0 {
+		detail = "from " + detail // a longer request costs more
+	}
 	if item.ContextLength > 0 {
 		detail += fmt.Sprintf(" · %d context", item.ContextLength)
 	}

@@ -41,6 +41,9 @@ func (m *model) startConnection(kind string, askKey bool) tea.Cmd {
 		if item.id == kind || kind == "local" && item.id == "ollama" {
 			kind = item.id
 			m.connectionDraft.BaseURL, m.connectionDraft.Protocol = item.endpoint, item.protocol
+			if kind == "alibaba" && openai.Alibaba(m.baseURL+"/") {
+				m.connectionDraft.BaseURL = m.baseURL // their own workspace or region
+			}
 			break
 		}
 	}
@@ -216,6 +219,8 @@ func cloudOf(address string) string {
 		return "bedrock"
 	case strings.Contains(address, ".openai.azure.com/"), strings.Contains(address, ".services.ai.azure.com/"):
 		return "azure"
+	case openai.Alibaba(address):
+		return "alibaba"
 	}
 	return ""
 }
@@ -542,6 +547,8 @@ func providerEnvKey(endpoint string) string {
 		return firstEnv("AWS_BEARER_TOKEN_BEDROCK")
 	case "azure":
 		return firstEnv("AZURE_OPENAI_API_KEY")
+	case "alibaba":
+		return firstEnv("DASHSCOPE_API_KEY")
 	}
 	if configured == "" {
 		return firstEnv("MR_CODE_API_KEY")

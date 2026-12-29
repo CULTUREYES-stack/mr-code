@@ -56,7 +56,7 @@ func TestProvidersOpensActionablePicker(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	view := m.View()
 	if m.modelPickerStage != 1 || !strings.Contains(view, "Choose a provider") ||
-		!strings.Contains(view, "OpenRouter") || !strings.Contains(view, "Together AI") || len(m.blocks) != 0 {
+		!strings.Contains(view, "Anthropic") || !strings.Contains(view, "Alibaba Cloud") || len(m.blocks) != 0 {
 		t.Fatalf("expected the supported provider picker, got %s", view)
 	}
 }

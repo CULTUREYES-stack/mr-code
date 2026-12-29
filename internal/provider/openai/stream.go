@@ -192,10 +192,11 @@ type Model struct {
 	// MaxOutput is the longest reply, when the provider's list says it.
 	MaxOutput int `json:"-"`
 	Pricing   struct {
-		Prompt     json.Number `json:"prompt"`
-		Completion json.Number `json:"completion"`
+		Price
 		// Request is a price for each request, whatever its length.
 		Request json.Number `json:"request"`
+		// Above are the dearer prices of longer requests.
+		Above []PriceAbove `json:"-"`
 	} `json:"pricing"`
 	Architecture struct {
 		InputModalities []string `json:"input_modalities"`
@@ -207,6 +208,20 @@ type Model struct {
 	Type string `json:"type"`
 	// Reasoning is what the provider's list says of the model's effort.
 	Reasoning *Reasoning `json:"reasoning"`
+}
+
+// Price is what one token costs, in dollars. Cached is one the provider still
+// has from the request before.
+type Price struct {
+	Prompt     json.Number `json:"prompt"`
+	Completion json.Number `json:"completion"`
+	Cached     json.Number `json:"input_cache_read"`
+}
+
+// PriceAbove is the price of a request with more than Over tokens.
+type PriceAbove struct {
+	Price
+	Over int
 }
 
 // Reasoning is a model's own effort levels, as its provider lists them.
@@ -301,6 +316,9 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 			}
 			models = append(models, model)
 		}
+	}
+	if Alibaba(c.cfg.BaseURL + "/") {
+		return c.alibabaFacts(ctx, models), nil
 	}
 	return models, nil
 }

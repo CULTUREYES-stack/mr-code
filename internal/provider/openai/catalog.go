@@ -112,6 +112,9 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 		if m.Pricing.Prompt == "" && inSaid && outSaid && inEach < 0.001 && outEach < 0.001 {
 			m.Pricing.Prompt = json.Number(strconv.FormatFloat(inEach, 'g', -1, 64))
 			m.Pricing.Completion = json.Number(strconv.FormatFloat(outEach, 'g', -1, 64))
+			if cached, ok := number(fields["cached_price"]); ok && cached < 0.001 {
+				m.Pricing.Cached = json.Number(strconv.FormatFloat(cached, 'g', -1, 64))
+			}
 		}
 		var pricing map[string]json.RawMessage
 		if json.Unmarshal(fields["pricing"], &pricing) != nil || m.Pricing.Prompt != "" {
@@ -126,6 +129,15 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 		out, outOK := tokenPrice(pricing, "completion", outName)
 		if inOK && outOK {
 			m.Pricing.Prompt, m.Pricing.Completion = in, out
+			// Remembered text: OpenRouter's name for it, and Together's.
+			for _, name := range []string{"input_cache_read", "cached_input"} {
+				if cached, ok := number(pricing[name]); ok && m.Pricing.Cached == "" {
+					if name == "cached_input" {
+						cached /= 1e6
+					}
+					m.Pricing.Cached = json.Number(strconv.FormatFloat(cached, 'g', -1, 64))
+				}
+			}
 			if each, ok := number(pricing["request"]); ok && each > 0 {
 				m.Pricing.Request = json.Number(strconv.FormatFloat(each, 'g', -1, 64))
 			}
