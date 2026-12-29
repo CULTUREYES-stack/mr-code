@@ -360,7 +360,8 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if way != "" && strings.Contains(way, gap) {
 				gap = ""
 			}
-			if why := allFaults(append(faults, way, dataWhy, gap)...); why != "" {
+			beyond, unseen := fixFault(body, plan)
+			if why := allFaults(append(faults, way, beyond, dataWhy, gap)...); why != "" {
 				return unsaved(why + "." + onlyThat("plan"))
 			}
 			if way, err = m.wayToPlan(ctx, straightWhy, plan, body, judged, true); err != nil {
@@ -368,7 +369,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			} else if way != "" {
 				return unsaved(way + ".")
 			}
-			notes = append(notes, fixFault(body, plan), m.observedFault(body, plan, judged), usersFault(spec.ReadBlueprint(body), judged), m.restsOnNothing(body))
+			notes = append(notes, unseen, m.observedFault(body, plan, judged), usersFault(spec.ReadBlueprint(body), judged), m.restsOnNothing(body))
 			// Advisors read each plan before the owner does, so one whose tasks
 			// changed since the owner saw it is read again.
 			if seen, waiting := m.waitingPlan(); waiting && !reflect.DeepEqual(spec.Parse(string(seen.blueprint)).Tasks, spec.Parse(body).Tasks) && !m.advised("plan-changed") {

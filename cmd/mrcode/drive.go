@@ -790,7 +790,9 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 		m.step("Final proof passed: " + strings.TrimSuffix(strings.ToLower(proven[:1])+proven[1:], "."))
 		return "\nFinal proof passed.", m.savePass(plan.ID, state)
 	}
-	stuck := state.LastFailed != nil && state.LastFailed.Workspace == result.Workspace && slices.Equal(state.LastFailed.Failed, result.Failed)
+	if last := state.LastFailed; last != nil && last.Workspace == result.Workspace && slices.Equal(last.Failed, result.Failed) {
+		result.Same = last.Same + 1
+	}
 	state.Final, state.LastFailed = nil, &result
 	state.Round++
 	state.RoundStarted = now
@@ -801,7 +803,11 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 		return report.String(), err
 	}
 	m.say("Final proof found breaks in: " + strings.Join(failed, ", ") + "." + found)
-	if stuck {
+	if result.Same == 1 {
+		// Main is told first; the owner is asked when that changed nothing.
+		report.WriteString("\nIt failed the same way on the same files as the last time: nothing was changed. Repair it now, another way than before. Only the owner can settle it: begin your reply with NEEDS_OWNER: and the question.")
+	}
+	if result.Same > 1 {
 		return report.String(), fmt.Errorf("%w: the final proof failed the same way on the same files as the last time (%s)%s", errNoProgress, strings.Join(failed, ", "), report.String())
 	}
 	return report.String(), nil

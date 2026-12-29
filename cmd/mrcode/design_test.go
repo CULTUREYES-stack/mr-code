@@ -245,13 +245,10 @@ func TestThePlanTestsWhatTheDesignPromised(t *testing.T) {
 	// Nothing accepted is missing at the lock, whatever road the text took.
 	whole := string(card.blueprint)
 	for want, broken := range map[string]string{
-		"no condition for K1":      regexp.MustCompile(`(?m)^.*\*\*K1\*\*.*\n`).ReplaceAllString(whole, ""),
-		"words a line":             strings.Replace(whole, "keeps it.", "may keep it.", 1),
-		"'proof:' and the task":    strings.Replace(whole, "proof: 1 (a user", "(a user", 1),
-		"K9 is not in an approved": strings.Replace(whole, "- **K1**", "- **K9** nobody approved this because: x proof: 1\n  - **K1**", 1),
-		"rests on D9":              strings.Replace(whole, "because: you asked for it", "because: D9", 1),
-		"task 4, which K1 names":   strings.Replace(whole, "proof: 1 (a user", "proof: 4 (a user", 1),
-		"because:' and the fact":   strings.Replace(whole, "because: you asked for it.", "", 1),
+		"no condition for K1":                regexp.MustCompile(`(?m)^.*\*\*K1\*\*.*\n`).ReplaceAllString(whole, ""),
+		"words a line":                       strings.Replace(whole, "keeps it.", "may keep it.", 1),
+		"K9 is not in an approved":           strings.Replace(whole, "- **K1**", "- **K9** nobody approved this because: x proof: 1\n  - **K1**", 1),
+		"of the approved design differently": strings.Replace(whole, "proof: 1 (a user", "(a user", 1),
 	} {
 		if broken == whole {
 			t.Fatalf("%s: nothing was taken away", want)
@@ -261,6 +258,19 @@ func TestThePlanTestsWhatTheDesignPromised(t *testing.T) {
 		}
 		if _, _, _, open := m.openPlan(); open {
 			t.Fatal("it was locked")
+		}
+	}
+	// What is only its form was Main's to weigh: the owner's yes is taken.
+	for form, broken := range map[string]string{
+		"rests on D9":            strings.Replace(whole, "because: you asked for it", "because: D9", 1),
+		"task 4, which K1 names": strings.Replace(whole, "proof: 1 (a user", "proof: 4 (a user", 1),
+		"because:' and the fact": strings.Replace(whole, "because: you asked for it.", "", 1),
+	} {
+		if broken == whole {
+			t.Fatalf("%s: nothing was taken away", form)
+		}
+		if fault := m.lockFault(broken, ""); fault != "" {
+			t.Fatalf("the yes was refused for form: %q", fault)
 		}
 	}
 	// On the card the owner is told, and Mr. Code mends it.
@@ -365,6 +375,12 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 	if _, err := again.RunTurn(context.Background(), nil, "go on"); !errors.Is(err, errRevisedPlan) {
 		t.Fatalf("the drive went on: %v", err)
 	}
+	// Main revises the plan himself: nobody is asked to say continue.
+	after.working, after.busy = true, false
+	if _, cmd := after.Update(turnDoneMsg{err: errRevisedPlan}); cmd == nil || !after.busy || after.working {
+		t.Fatalf("the work stopped and waits to be told to go on: busy %t", after.busy)
+	}
+	after.busy = false
 	if _, err := os.Stat(filepath.Join(root, "locale.json")); err == nil {
 		t.Fatal("something was built")
 	}
@@ -372,7 +388,7 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 		text := carry(fullPlan("- [ ] **1** Change it\n  touches: locale.json\n  scope: more\n  check: git hash-object locale.json\n  as a user: sign up\n"), names...)
 		return callTool(t, after.proposePlanTool(func(int) {}), map[string]any{"plan": text, "why": "The design changed.", "unknown": []string{}, "can_undo": true, "undo": "edit it back"})
 	}
-	if got := revise("K1", "F1"); !got.IsError || !strings.Contains(got.Content, "F1 in an approved design: there is none") {
+	if got := revise("K1", "F1"); !got.IsError || !strings.Contains(got.Content, "no condition for F2") {
 		t.Fatalf("the plan for the old design passed: %+v", got)
 	}
 	if got := revise("K1", "F2"); got.IsError {

@@ -160,6 +160,7 @@ type finalProof struct {
 	Workspace string   `json:"workspace"`
 	At        string   `json:"at"`
 	Failed    []string `json:"failed,omitempty"`
+	Same      int      `json:"same,omitempty"` // times in a row it failed alike on the same files
 	// ProofVersion is the rule this proof was earned under.
 	ProofVersion int `json:"proof_version,omitempty"`
 }

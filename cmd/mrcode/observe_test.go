@@ -369,8 +369,8 @@ func TestHowATaskIsSeenIsPartOfThePlan(t *testing.T) {
 }
 
 // Work judged as asked for speed stays so when its plan comes: sent without a
-// measurement it is not saved.
-func TestAPlanForSpeedIsNotSavedUnmeasured(t *testing.T) {
+// measurement it is saved, and Main is told.
+func TestMainIsToldAPlanForSpeedIsUnmeasured(t *testing.T) {
 	m, _ := workerModel(t, "")
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.setProjectKind("data", "owner", "")
@@ -380,10 +380,10 @@ func TestAPlanForSpeedIsNotSavedUnmeasured(t *testing.T) {
 		body := strings.Replace(fullPlan("- [ ] **1** Fix it\n  touches: a.txt\n  scope: sooner\n  check: git hash-object a.txt\n"+lines), "- Not observed: there is nothing to start or measure.", "- Nothing.", 1)
 		return callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": body, "straight": "a small change", "unknown": []string{}, "can_undo": true, "undo": "edit it back"}).Content
 	}
-	if got := send(""); !strings.Contains(got, "not saved: nothing compares") || !strings.Contains(got, "by how much") {
+	if got := send(""); !strings.Contains(got, "saved with") || !strings.Contains(got, "nothing compares") || !strings.Contains(got, "by how much") {
 		t.Fatal(got)
 	}
-	if got := send("  measure: cat a.txt\n  result: exactly, 10% faster\n"); !strings.Contains(got, "saved with") {
+	if got := send("  measure: cat a.txt\n  result: exactly, 10% faster\n"); !strings.Contains(got, "saved with") || strings.Contains(got, "nothing compares") {
 		t.Fatal(got)
 	}
 }

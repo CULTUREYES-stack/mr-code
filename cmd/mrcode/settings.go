@@ -60,7 +60,7 @@ var settings = func() []setting {
 		{"context_tokens", "conversation room for a model whose provider does not report its limit (a reported limit is always used); set it for a server that cuts a long conversation without saying so, such as Ollama", &contextTokensUnknown, 0, "the model says when it is full"},
 		{"max_output_tokens", "room asked for one reply until the provider names the model's own limit", &openai.DefaultOutputCap, 0, ""},
 		{"parallel_tasks", "tasks Coders may build at once, when they need nothing from each other and change different files; each is still checked alone, one after another", &parallelTasks, 0, "one at a time"},
-		{"same_step_pause", "times the same failing step or the same problem may come back in a row, with nothing changing, before the work pauses and asks you", &agent.Limits.SameStepPause, 0, "never pause"},
+		{"same_step_pause", "times the same failing step may come back in a row, with nothing changing, before Mr. Code is told to take another way; twice as many, or this many of the same problem in his replies, and the work pauses and asks you", &agent.Limits.SameStepPause, 0, "never pause"},
 		{"self_turns", "turns in a row Mr. Code starts by himself for commands that ended in the background, before the next one waits for you", &selfTurns, 0, "no limit"},
 		{"background_minutes", "minutes a command may hold the conversation before it goes on in the background", &backgroundMinutes, 0, "never by itself"},
 		{"mcp_tools", "tools one MCP server may bring", &mcpToolsMost, 0, ""},

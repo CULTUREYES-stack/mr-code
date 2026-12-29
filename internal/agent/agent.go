@@ -49,6 +49,8 @@ func (a *Agent) pausedTurn(result Turn, messages []provider.Message, save func([
 	return a.pauseFor(result, messages, save, fmt.Sprintf("Paused: the same thing came back %d times in a row with nothing changing (%s).", times, what), " Tell Mr. Code how to go on, or say continue. The count is same_step_pause in /settings.")
 }
 
+const sameStepNote = "The same step came back %d times with nothing changing.\n- Another way: take it now.\n- None left: end your reply with what stands in the way and what would settle it."
+
 // pauseFor ends the turn for the owner, saying why on screen and in the
 // conversation. help is for the owner alone: the screen has it, the
 // conversation does not.
@@ -1806,7 +1808,15 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		} else {
 			lastRound, sameRounds = round.String(), 1
 		}
-		if Limits.SameStepPause > 0 && sameRounds >= Limits.SameStepPause {
+		// The model is told first and takes another way; the owner is asked
+		// only when that changed nothing.
+		if Limits.SameStepPause > 0 && sameRounds == Limits.SameStepPause {
+			messages = append(messages, provider.Message{Role: "user", Note: true, Content: NotePrefix + fmt.Sprintf(sameStepNote, sameRounds)})
+			if err := save(messages); err != nil {
+				result.Messages = messages
+				return result, err
+			}
+		} else if Limits.SameStepPause > 0 && sameRounds >= 2*Limits.SameStepPause {
 			return a.pausedTurn(result, messages, save, sameRounds, assistantCalls[0].Name+": "+messages[resultsStart].Content)
 		}
 		if a.OnRoundComplete != nil {

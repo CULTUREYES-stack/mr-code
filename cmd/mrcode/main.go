@@ -1886,6 +1886,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			// owns the project.
 			m.sessionPlan, m.blueprintLocked = "", false
 		}
+		follows := false
 		if msg.err == nil && msg.turn.NeedsOwner {
 			// A spending pause opens the limit list, in talk as in work.
 			m.spendMenu()
@@ -1909,7 +1910,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case waiting:
 				m.addBlock("notice", "Waiting for you", "The "+card.Kind+" changes: its card says what and why. What is built stays.")
 			case !planWaits && m.planOutdated():
-				m.addBlock("notice", "Stopped", "The design changed and the plan does not follow it yet · say continue, and the plan is revised")
+				follows = len(m.queued) == 0 // what the owner wrote meanwhile goes first, and carries the same note
+				m.addBlock("notice", "The plan comes first", "The design changed, so Mr. Code revises the plan now. It waits for your yes; what is built stays.")
 			case msg.board.SpecID != "" && !msg.board.Pending:
 				m.addBlock("notice", "One more step before it is finished", "The last look found something to fix. The plan card says what. To leave it as it is, type /close.")
 			default:
@@ -1978,6 +1980,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					}
 					return m, tea.Batch(next, cmd)
 				}
+			}
+		}
+		if follows && !m.planReviewOpen() {
+			if cmd := m.goOn(followDesign); cmd != nil {
+				return m, tea.Batch(next, cmd)
 			}
 		}
 		if (msg.err == nil || sendNow) && !m.planReviewOpen() {

@@ -849,6 +849,9 @@ func TestFinalProofPausesOnlyWhenNothingMoved(t *testing.T) {
 	if _, err := m.finalProof(ctx, s); err != nil {
 		t.Fatalf("a first failing final proof opens a new round: %v", err)
 	}
+	if told, err := m.finalProof(ctx, s); err != nil || !strings.Contains(told, "nothing was changed") {
+		t.Fatalf("Main is told first: %q %v", told, err)
+	}
 	if _, err := m.finalProof(ctx, s); !errors.Is(err, errNoProgress) {
 		t.Fatalf("the same failure on the same files must pause: %v", err)
 	}
@@ -857,7 +860,7 @@ func TestFinalProofPausesOnlyWhenNothingMoved(t *testing.T) {
 		t.Fatalf("after a change the final proof gets another round: %v", err)
 	}
 	state, _ := m.readPass(s.ID)
-	if state.Round != 3 {
+	if state.Round != 4 {
 		t.Fatalf("round = %d", state.Round)
 	}
 }
@@ -1310,5 +1313,44 @@ func TestTheFinalProofRunsASharedCheckOnce(t *testing.T) {
 	}
 	if run, ran, err := m.lastCheck(m.readSpec().ID, "2"); err != nil || !ran || run.Status != "passed" || run.By != "final" {
 		t.Errorf("task 2 has no receipt: %+v %v", run, err)
+	}
+}
+
+// A file that changes while the report is written, from outside, makes the
+// final proof run again. Main is not held between two steps that wait for
+// each other.
+func TestAChangeDuringTheReportRunsTheFinalProofAgain(t *testing.T) {
+	m, root := workerModel(t, strings.ReplaceAll(strings.SplitN(workerBlueprint, "- [ ] **2**", 2)[0], "git hash-object a.txt", holdsCorrected))
+	m.project.ApproveCommand = approveAll
+	registry, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(name, args string) (provider.Stream, error) {
+		return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "c", Name: name, Arguments: json.RawMessage(args)}}}}}, nil
+	}
+	step, told := 0, ""
+	work := agent.Agent{Model: "worker", Tools: registry, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		switch step++; step {
+		case 1:
+			return call("write_file", `{"path":"a.txt","content":"corrected\n"}`)
+		case 2:
+			return sayStep("Task 1 is done.")
+		case 3: // the report is asked for now
+			putFile(t, root, "from-outside.txt", "new")
+			return call("run_command", `{"command":"git status"}`)
+		}
+		told = requestText(r)
+		return sayStep("a.txt is corrected.")
+	})}
+	j, err := m.loadJob()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.drivePlan(&work, j.Spec)
+	turn, err := m.runOrchestra(context.Background(), &work, nil, "finish the job", nil)
+	summary, _ := m.finishPlan(context.Background(), j, &turn, &err)
+	if err != nil || !strings.Contains(summary, "1/1 proven · closed") || !strings.Contains(told, "it runs again now") {
+		t.Fatalf("the work stopped between two steps: %q %v\n%s", summary, err, tail(told, 1500))
 	}
 }

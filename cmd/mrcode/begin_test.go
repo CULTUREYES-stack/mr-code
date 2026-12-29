@@ -103,7 +103,14 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	refused(study, map[string]string{"text": sampleStudy}, "has not answered what you found")
 	heard = true
 	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "- **Versions today:** None, plain HTML.", "", 1)}, "Versions today")
-	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "None, plain HTML.", "React 18", 1)}, "names no source")
+	// A finding with no source stops nothing: Main is told, once, and decides.
+	unsourced := map[string]string{"text": strings.Replace(sampleStudy, "None, plain HTML.", "React 18", 1)}
+	if got := callTool(t, study, unsourced); got.IsError || !strings.Contains(got.Content, "you decide") || !strings.Contains(got.Content, "names no source") {
+		t.Fatalf("%+v", got)
+	}
+	if got := callTool(t, study, unsourced); got.IsError || strings.Contains(got.Content, "names no source") {
+		t.Fatalf("told again what it had decided: %+v", got)
+	}
 	refused(design, map[string]string{"text": sampleDesign}, "no plan is chosen yet")
 
 	if got := callTool(t, study, map[string]string{"text": sampleStudy}); got.IsError || sent != "study" {
@@ -137,7 +144,9 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 		t.Fatalf("%s %q", got, m.beginStage())
 	}
 	refused(plan, map[string]string{"plan": sampleDraft}, "has not approved a design")
-	refused(design, map[string]string{"text": strings.Replace(sampleDesign, "  states: first time, saved\n", "", 1)}, "S2 does not say")
+	if got := callTool(t, design, map[string]string{"text": strings.Replace(sampleDesign, "  states: first time, saved\n", "", 1)}); got.IsError || !strings.Contains(got.Content, "S2 does not say") {
+		t.Fatalf("Main is not told what the design leaves unsaid: %+v", got)
+	}
 	if got := callTool(t, design, map[string]string{"text": sampleDesign}); got.IsError {
 		t.Fatal(got.Content)
 	}
@@ -518,11 +527,17 @@ func TestAFixIsFoundLocatedAndOnlyThatChanged(t *testing.T) {
 	for body, want := range map[string]string{
 		sampleDraft: "a fix was chosen",
 		strings.Replace(fix, "touches: days.go", "touches: main.go", 1):                                 "Located does not name",
-		strings.Replace(fix, "`days.go` holds six names", "it holds six names", 1):                      "nothing that showed the fault",
-		strings.Replace(fix, "## Located\n- `days.go:4` the list itself. Nothing else changes.", "", 1): "a Located part",
 	} {
 		if got := send(body); !got.IsError || !strings.Contains(got.Content, want) {
 			t.Fatalf("want a refusal with %q, got %+v", want, got)
+		}
+	}
+	for body, want := range map[string]string{
+		strings.Replace(fix, "`days.go` holds six names", "it holds six names", 1):                      "nothing that showed the fault",
+		strings.Replace(fix, "## Located\n- `days.go:4` the list itself. Nothing else changes.", "", 1): "a Located part",
+	} {
+		if got := send(body); got.IsError || !strings.Contains(got.Content, want) {
+			t.Fatalf("Main is not told %q: %+v", want, got)
 		}
 	}
 	if got := send(fix); got.IsError {

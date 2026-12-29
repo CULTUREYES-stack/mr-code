@@ -27,6 +27,11 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - **A model that cannot go on hands over at once.** No credit, a used-up free allowance, a spending limit, a refused key or a model that is not offered: the next backup model goes on, and one line says why. A provider that is only busy is waited for as long as it says.
 - **A summary is a summary.** When the model answers with a step of the work instead, it is asked again, and without one the conversation stays as it is.
 - **Advisors remember.** An advisor goes on from what it read for the study when the design and the plan come, and opens only what is new. When a file changes, and for the finished work, it reads again.
+- **Main decides on the form.** A missing label or a line in the wrong place no longer sends a study, a design or a plan back. Main hears it once, corrects that line or leaves it, and your yes is never refused for it. What you approved, your rules, private files, and a task with no files or no check are still held.
+- **A small fix stays in its place.** A task may not change a file that was not located first.
+- **The work goes on by itself.** When a step or the final proof fails the same way again, Main is told to take another way before you are asked. When the design changed, he revises the plan without waiting for "continue".
+- **No circle at the end.** When a file changes while the last report is written, the final proof runs again by itself. Before, two steps could wait for each other, and the work stopped.
+- A step held back because you wrote something new no longer counts as the same failure.
 
 ## 1.7.0
 

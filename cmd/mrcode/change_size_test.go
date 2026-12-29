@@ -71,8 +71,8 @@ func TestAChangeIsJudgedByFactsNotByItsTasks(t *testing.T) {
 			}
 			body := fullPlan(tc.tasks)
 			if strings.Contains(tc.facts[0], "name what changes") {
-				if got := callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": body, "straight": "a small edit", "unknown": tc.unknown, "can_undo": tc.can, "undo": tc.undo}); !got.IsError || !strings.Contains(got.Content, "keep getting (web/a.py, web/b.py)") {
-					t.Fatalf("a plan that forgets who uses it passed: %+v", got)
+				if got := callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": body, "straight": "a small edit", "unknown": tc.unknown, "can_undo": tc.can, "undo": tc.undo}); got.IsError || !strings.Contains(got.Content, "keep getting (web/a.py, web/b.py)") {
+					t.Fatalf("Main is not told the plan forgets who uses it: %+v", got)
 				}
 				body = strings.Replace(body, "\n\n## Design", "\n  - **C2** WHEN web/a.py reads it THEN it gets what it gets today. because: `web/a.py` uses it. proof: 1\n\n## Design", 1)
 			}
@@ -213,5 +213,37 @@ func TestGitThatOnlyReadsHoldsNothing(t *testing.T) {
 		if tools.GitReads([]byte(raw)) != reads {
 			t.Errorf("%s: reads is not %t", raw, reads)
 		}
+	}
+}
+
+// What is only the plan's form is a note for Main: the plan is saved, the
+// owner's yes is taken, and a plan nothing can check is still refused.
+func TestTheFormOfAPlanNeverStopsIt(t *testing.T) {
+	m, root := workerModel(t, "")
+	writeFiles(t, root, "notes/alone.csv")
+	m.setProjectKind("app", "owner", "")
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	chose(t, m, fullPlanKind)
+	m.project.ApproveCommand = approveAll
+	task := "- [ ] **1** Edit it\n  needs: —\n  touches: notes/alone.csv\n  check: git hash-object a.txt\n"
+	propose := func(tasks string) agent.ToolResult {
+		return callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": strings.Replace(fullPlan(tasks), "      serves: R1\n", "", 1), "straight": "a small edit", "unknown": []string{}, "can_undo": true, "undo": "undo it"})
+	}
+	if got := propose(strings.Replace(task, "  check: git hash-object a.txt\n", "", 1)); !got.IsError {
+		t.Fatalf("a task with no check was saved: %+v", got)
+	}
+	got := propose(task)
+	if got.IsError || !strings.Contains(got.Content, "you decide") || !strings.Contains(got.Content, "'scope:'") || !strings.Contains(got.Content, "a 'serves:' line on task 1") {
+		t.Fatalf("%+v", got)
+	}
+	card, waiting := m.waitingPlan()
+	if !waiting {
+		t.Fatal("no card waits")
+	}
+	m.specCard, m.draftReady, m.height = &card, true, 0
+	if err := m.approveSpec(card.blueprint); err != nil {
+		t.Fatalf("the owner's yes was refused for form: %v", err)
 	}
 }

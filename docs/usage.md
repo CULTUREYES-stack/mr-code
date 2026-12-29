@@ -83,7 +83,7 @@ A plan that changes an earlier one opens with why, in two plain lines, and with 
 
 When you change the idea itself, who it is for or how people use it, say so in the chat: Mr. Code corrects the study and the design with you first, and the new plan follows from them. While a plan is open, the card also has **No, set this aside and go on with the open plan**.
 
-Before you see a plan, Mr. Code tries it against the rules the work runs under: a check it would refuse to run, or a file list that names no real path or a protected file, goes back to the model. Once you approve a plan, only you can change it: a check that has to change or a different scope waits for your yes in the plan card, which shows the old check beside the new one, at every permission level. When the work needs a file the task does not list, a card asks you, and your yes adds it to the task; at trusted it is added and you are told. Individual file requests follow your scope permissions.
+Before you see a plan, Mr. Code tries it against the rules the work runs under: a check it would refuse to run, or a file list that names no real path or a protected file, goes back to the model. What is only the form of a study, a design or a plan, such as a missing label or a link between a task and a requirement, is a note: Main reads it once and decides, and your yes is never refused for it. Once you approve a plan, only you can change it: a check that has to change or a different scope waits for your yes in the plan card, which shows the old check beside the new one, at every permission level. When the work needs a file the task does not list, a card asks you, and your yes adds it to the task; at trusted it is added and you are told. Individual file requests follow your scope permissions.
 
 When you have already allowed file changes or more, the first two become one answer: **Yes, start the work.**
 
@@ -743,7 +743,7 @@ Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`,
 | `context_tokens` | 0 (the model says when it is full) | conversation room for a model whose provider does not report its limit (a reported limit is always used); set it for a server that cuts a long conversation without saying so, such as Ollama |
 | `max_output_tokens` | 64000 | room asked for one reply until the provider names the model's own limit |
 | `parallel_tasks` | 3; 0 = one at a time | tasks Coders may build at once, when they need nothing from each other and change different files; each is still checked alone, one after another |
-| `same_step_pause` | 3; 0 = never pause | times the same failing step or the same problem may come back in a row, with nothing changing, before the work pauses and asks you |
+| `same_step_pause` | 3; 0 = never pause | times the same failing step may come back in a row, with nothing changing, before Mr. Code is told to take another way; twice as many, or this many of the same problem in his replies, and the work pauses and asks you |
 | `self_turns` | 3; 0 = no limit | turns in a row Mr. Code starts by himself for commands that ended in the background, before the next one waits for you |
 | `background_minutes` | 1; 0 = never by itself | minutes a command may hold the conversation before it goes on in the background |
 | `mcp_tools` | 100 | tools one MCP server may bring |

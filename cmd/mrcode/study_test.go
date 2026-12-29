@@ -141,7 +141,7 @@ func TestAnApprovedStudyStaysClosed(t *testing.T) {
 	args := map[string]any{"plan": fullPlan(localeTask), "straight": "one edit", "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
 	plan := m.proposePlanTool(func(int) {})
 	m.project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
-	if got := callTool(t, plan, args); !got.IsError || !strings.Contains(got.Content, "api/users.py") {
+	if got := callTool(t, plan, args); got.IsError || !strings.Contains(got.Content, "api/users.py") {
 		t.Fatalf("the plan leaves out who uses it: %+v", got)
 	}
 	if m.beginText("study.md") == "" || m.beginStage() != "design" {
@@ -161,14 +161,14 @@ func TestAnApprovedStudyStaysClosed(t *testing.T) {
 		t.Fatalf("the corrected study may leave out who uses it: %s", got)
 	}
 	used := strings.Replace(full, "- **How it is today:**", "- **Who uses it:** `api/users.py` keeps its en.\n- **How it is today:**", 1)
-	if got, bad := study(map[string]string{"text": used}); !bad || !strings.Contains(got, "nothing was tried") {
-		t.Fatalf("what others use was not tried: %s", got)
+	if got, bad := study(map[string]string{"text": used}); bad || !strings.Contains(got, "nothing was tried") {
+		t.Fatalf("Main is not told nothing was tried: %s", got)
 	}
 	if got, bad := beginTool(t, m, tryInCopy)(map[string]any{"command": "git grep --no-index -n en locale.json", "seconds": 30}); bad {
 		t.Fatal(got)
 	}
-	if got, bad := study(map[string]string{"text": used}); !bad || !strings.Contains(got, "names no command you ran") {
-		t.Fatalf("the study does not say what showed it: %s", got)
+	if got, bad := study(map[string]string{"text": used}); bad || !strings.Contains(got, "names no command you ran") {
+		t.Fatalf("Main is not told the study does not say what showed it: %s", got)
 	}
 	approve(strings.Replace(used, "en, `locale.json`", "en, `git grep --no-index -n en locale.json`", 1))
 }

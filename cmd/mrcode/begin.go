@@ -422,16 +422,19 @@ func planKindOf(label string) string {
 	return ""
 }
 
-// fixFault holds a fix to what was found: it names its source, and no task
-// changes a file that is not located.
-func fixFault(body string, plan spec.Spec) string {
+// fixFault holds a fix to its place: no task changes a file that is not
+// located. note is what Main decides on: where the fault was seen.
+func fixFault(body string, plan spec.Spec) (fault, note string) {
 	b := spec.ReadBlueprint(body)
 	if !b.IsFix() {
-		return ""
+		return "", ""
 	}
 	var faults []string
 	if !sourceMark.MatchString(strings.Join(b.Findings, "\n")) {
-		faults = append(faults, "Findings names nothing that showed the fault: the `command`, `file` or address")
+		note = "Findings names nothing that showed the fault: the `command`, `file` or address"
+	}
+	if len(b.Located) == 0 {
+		return "", note // told as a part that is missing
 	}
 	located := strings.Join(b.Located, "\n")
 	for _, task := range plan.Tasks {
@@ -441,7 +444,7 @@ func fixFault(body string, plan spec.Spec) string {
 			}
 		}
 	}
-	return strings.Join(faults, ". Also, ")
+	return strings.Join(faults, ". Also, "), note
 }
 
 // proposeBeginTools hand the owner the study and the design, each in its own
