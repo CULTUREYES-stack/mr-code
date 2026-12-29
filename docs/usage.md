@@ -332,6 +332,8 @@ During a team run, the terminal shows the current role, tool activity, handoffs,
 
 ## Where commands run
 
+Mr. Code can run several commands in one step, such as every lookup or every test. Each has its own approval and its own undo, a failure stops none of them, and your no stops the rest. One report says which passed and which broke.
+
 The model's commands run in the system sandbox on macOS (sandbox-exec) and Linux (bubblewrap): writes stay in the project, the temp folders and the download caches (`~/Library/Caches`, `~/.cache`, `~/go/pkg`, cargo's registry, and the pnpm, yarn and bun stores).
 
 - Npm uses Mr. Code's own cache, so what npm fetches is never run later by your own `npx`, and `~/.npm`, cargo's settings and bin, and `~/go/bin` stay closed (the download caches are shared with your own builds).

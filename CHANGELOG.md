@@ -68,7 +68,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - When work is finished Mr. Code opens it in your browser, then suggests the way to live one step at a time: commit, push, deploy, and a look at the real address. Each step waits for your yes.
 - A folded line in the chat says who took the steps and what was read or searched, not only how many.
 - A second Mr. Code window opened beside the first has a browser of its own.
-- **He takes things whole.** He is told to ask in one step for every file and search he needs, and to put commands that belong together in one.
+- **He takes things whole.** He is told to ask in one step for every file and search he needs, and `run_command` takes several commands in one step: each has its own approval and undo, a failure stops none, and one report says which passed and which broke.
 - **One run for the whole work.** At the end of a plan one run goes through everything from start to end, the advisors' tests with it, and shows all that broke at once; before, every requirement needed a try of its own. The screens are seen in one walk too. A changed plan walks again only what changed and what that touches, and a fix stays a fix: anything else found is suggested, not added.
 - The question which plan you want is kept when Mr. Code closes with it open.
 - Two helpers working side by side no longer leave a finished task open with "was not kept".

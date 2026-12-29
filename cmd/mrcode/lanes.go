@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -692,13 +691,11 @@ func (m *model) besideCommand(ctx context.Context, call provider.ToolCall) bool 
 	if call.Name != "run_command" || m.project == nil || tools.IsOwnerCommand(ctx) || markedForCheck(ctx) {
 		return false
 	}
-	var args struct{ Command string }
-	if json.Unmarshal(call.Arguments, &args) != nil {
-		return false
-	}
-	command := strings.TrimSpace(m.project.PlainCommand(args.Command))
-	plan := m.readSpec()
-	return command != "" && !slices.ContainsFunc(plan.Tasks, func(t spec.Task) bool { return t.Check == command })
+	commands, plan := commandsFromArgs(call.Arguments), m.readSpec()
+	return len(commands) > 0 && !slices.ContainsFunc(commands, func(command string) bool {
+		command = strings.TrimSpace(m.project.PlainCommand(command))
+		return slices.ContainsFunc(plan.Tasks, func(t spec.Task) bool { return t.Check == command })
+	})
 }
 
 // mendWaits says which command of Main's still runs: a mend starts, or goes

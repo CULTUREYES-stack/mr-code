@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -200,15 +201,22 @@ type orchestraProofMsg struct {
 	turn  time.Time
 }
 
-// commandFromArgs reads the command out of a run_command call.
-func commandFromArgs(raw json.RawMessage) (string, bool) {
+// commandsFromArgs reads the commands out of a run_command call.
+func commandsFromArgs(raw json.RawMessage) []string {
 	var a struct {
-		Command string `json:"command"`
+		Command  string
+		Commands []string
 	}
-	if json.Unmarshal(raw, &a) != nil || strings.TrimSpace(a.Command) == "" {
-		return "", false
+	if json.Unmarshal(raw, &a) != nil {
+		return nil
 	}
-	return a.Command, true
+	return slices.DeleteFunc(append([]string{a.Command}, a.Commands...), func(c string) bool { return strings.TrimSpace(c) == "" })
+}
+
+// commandFromArgs is those commands as one text, a line for each.
+func commandFromArgs(raw json.RawMessage) (string, bool) {
+	commands := commandsFromArgs(raw)
+	return strings.Join(commands, "\n"), len(commands) > 0
 }
 
 // exitNote names how the step ended in the words the owner needs.

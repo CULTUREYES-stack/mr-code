@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -425,5 +426,36 @@ func TestAFileWrittenBesideIsNotLeftOut(t *testing.T) {
 		if data, _ := os.ReadFile(list); strings.Contains(string(data), "new-") || !strings.Contains(string(data), ".env") {
 			t.Fatalf("%s", data)
 		}
+	}
+}
+
+// Several commands go in one step: a failure stops none, each is approved on
+// its own, and the report says which broke. The owner's no stops the rest.
+func TestSeveralCommandsRunInOneStep(t *testing.T) {
+	p, _, read := keepProject(t, map[string]string{"a.txt": "one"})
+	asked := 0
+	p.ApproveCommand = func(_ context.Context, _, detail string) (bool, error) {
+		asked++
+		return !strings.Contains(detail, "never"), nil
+	}
+	got, err := p.runCommand(t.Context(), json.RawMessage(`{"commands":["echo first","exit 3","echo last > b.txt"]}`))
+	if err != nil || !got.IsError || asked != 3 || !strings.HasPrefix(got.Content, "1 of 3 broke: 2.") || !strings.Contains(got.Content, "first") || strings.TrimSpace(read("b.txt")) != "last" {
+		t.Fatalf("%v, asked %d: %s", err, asked, got.Content)
+	}
+	if run := got.Execution; run == nil || run.Status != "failed" || run.ExitCode == nil || *run.ExitCode != 3 {
+		t.Fatalf("%+v", run)
+	}
+	got, _ = p.runCommand(t.Context(), json.RawMessage(`{"commands":["echo never","echo after > c.txt"]}`))
+	if !got.IsError || read("c.txt") != "" || !strings.Contains(got.Content, "Not run after that: 2 to 2.") {
+		t.Fatal(got.Content)
+	}
+	got, err = p.runCommand(t.Context(), json.RawMessage(`{"background":true,"commands":["sleep 5","sleep 5"]}`))
+	p.StopShell(1)
+	p.StopShell(2)
+	if err != nil || got.Execution.Status != "running" || got.Execution.ExitCode != nil || !strings.HasPrefix(got.Content, "0 of 2 passed. Still running, no result yet: 1, 2.") {
+		t.Fatalf("%v %s", err, got.Content)
+	}
+	if got, err = p.runCommand(t.Context(), json.RawMessage(`{"command":"echo one","commands":["echo two"]}`)); err != nil || got.IsError || !strings.HasPrefix(got.Content, "All 2 passed.") {
+		t.Fatalf("%v %s", err, got.Content)
 	}
 }

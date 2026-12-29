@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -154,7 +155,7 @@ func (p *Project) Tools() []agent.Tool {
 		tool("write_file", "Make a new file. One that exists is replaced whole: to change it, edit_file.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one passage of a file, found by its exact text.\n- all true: every place it appears.", map[string]any{"type": "object", "required": []string{"path", "old", "new"}, "additionalProperties": false, "properties": map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema(), "all": map[string]any{"type": "boolean"}}}, p.edit),
 		tool("project_map", "What is declared where, and who uses it.\n- filter: a name or a file; empty shows the whole map, the most used files first.", map[string]any{"filter": strSchema()}, p.projectMap),
-		tool("run_command", "Run a command in the project.\n- What belongs together is one command. It carries on past a failure when you want to see all of it.\n- description: what it does, in a few words for the owner.\n"+sandboxTold(p.SandboxImage)+"- network true: installs, a dev server, tests with a server or a browser.\n- background true: servers, watchers, long builds. It goes on while you do.\n- outside_sandbox true, with reason (one plain sentence for the owner): when the sandbox refused what the work needs.\n- folders: each folder outside the project it changes, as a full path. Undo does not cover them.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "description": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema()}, "network": map[string]any{"type": "boolean"}, "outside_sandbox": map[string]any{"type": "boolean"}, "reason": strSchema(), "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Stop it after this long. Set it to wait in the turn for a long command"}, "background": map[string]any{"type": "boolean"}}}, p.runCommand),
+		tool("run_command", "Run a command in the project.\n- commands: several in one step, such as every lookup, or every test and build. Each runs to its end, a failure stops none, and the report says which passed and which broke. One that needs another's result goes in the same command, with &&.\n- description: what it does, in a few words for the owner.\n"+sandboxTold(p.SandboxImage)+"- network true: installs, a dev server, tests with a server or a browser.\n- background true: servers, watchers, long builds. It goes on while you do.\n- outside_sandbox true, with reason (one plain sentence for the owner): when the sandbox refused what the work needs.\n- folders: each folder outside the project it changes, as a full path. Undo does not cover them.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "commands": map[string]any{"type": "array", "items": strSchema()}, "description": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema()}, "network": map[string]any{"type": "boolean"}, "outside_sandbox": map[string]any{"type": "boolean"}, "reason": strSchema(), "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Stop it after this long. Set it to wait in the turn for a long command"}, "background": map[string]any{"type": "boolean"}}}, p.runCommand),
 		tool("shell_output", "Read a command in the background.\n- Without id: list them.\n- input, with id: a line to type into it; Enter is added.\n- wait_seconds: wait up to this long, then read.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}, "input": strSchema(), "wait_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 600}}}, p.shellOutput),
 		tool("stop_shell", "Stop a command in the background, and everything it started.", map[string]any{"type": "object", "required": []string{"id"}, "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}}}, p.stopShell),
 	}
@@ -866,8 +867,9 @@ func junkFile(name string) bool {
 func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var a struct {
 		Command        string `json:"command"`
-		Network        bool   `json:"network"`
-		TimeoutSeconds int    `json:"timeout_seconds"`
+		Commands       []string
+		Network        bool `json:"network"`
+		TimeoutSeconds int  `json:"timeout_seconds"`
 		Folders        []string
 		OutsideSandbox bool `json:"outside_sandbox"`
 		Reason         string
@@ -896,7 +898,70 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 	if len(folders) > 0 {
 		ctx = context.WithValue(ctx, foldersKey{}, folders)
 	}
-	return p.RunCommand(ctx, p.PlainCommand(a.Command), time.Duration(a.TimeoutSeconds)*time.Second)
+	timeout := time.Duration(a.TimeoutSeconds) * time.Second
+	if len(a.Commands) == 0 {
+		return p.RunCommand(ctx, p.PlainCommand(a.Command), timeout)
+	}
+	if strings.TrimSpace(a.Command) != "" {
+		a.Commands = slices.Insert(a.Commands, 0, a.Command)
+	}
+	return p.runCommands(ctx, a.Commands, timeout)
+}
+
+// runCommands runs several commands in one step, one after another: each with
+// its own approval, protection and undo. A failure stops none of them; the
+// owner's no, or Esc, stops the rest.
+func (p *Project) runCommands(ctx context.Context, commands []string, timeout time.Duration) (agent.ToolResult, error) {
+	var out strings.Builder
+	var broke, running []string
+	group := &provider.Execution{Command: fmt.Sprintf("%d commands: %s", len(commands), strings.Join(commands, "; ")), Status: "passed"}
+	code, done := 0, 0
+	for i, command := range commands {
+		result, err := p.RunCommand(ctx, p.PlainCommand(command), timeout)
+		if err != nil {
+			result.Content += "\n" + err.Error()
+		}
+		fmt.Fprintf(&out, "\n\n[%d] $ %s\n%s", i+1, command, strings.TrimSpace(result.Content))
+		run := result.Execution
+		if ctx.Err() != nil {
+			group.Status = "interrupted"
+			return agent.ToolResult{Content: strings.TrimSpace(out.String()), Execution: group}, ctx.Err()
+		}
+		if run != nil && run.Status == "not run" {
+			group.Status = "not run"
+			if done > 0 {
+				group.Status = "failed"
+			}
+			if i+1 < len(commands) {
+				fmt.Fprintf(&out, "\n\nNot run after that: %d to %d.", i+2, len(commands))
+			}
+			return agent.ToolResult{Content: strings.TrimSpace(out.String()), Execution: group, IsError: true}, nil
+		}
+		done++
+		if run != nil && run.Status == "running" {
+			running = append(running, strconv.Itoa(i+1))
+		} else if err != nil || result.IsError || run == nil {
+			broke = append(broke, strconv.Itoa(i+1))
+			group.Status = "failed"
+			if run != nil && run.ExitCode != nil && code == 0 {
+				code = *run.ExitCode
+			}
+		}
+	}
+	head := fmt.Sprintf("All %d passed.", len(commands))
+	if len(broke) > 0 {
+		head = fmt.Sprintf("%d of %d broke: %s.", len(broke), len(commands), strings.Join(broke, ", "))
+		code = max(code, 1)
+	} else if len(running) > 0 {
+		head, group.Status = fmt.Sprintf("%d of %d passed.", len(commands)-len(running), len(commands)), "running"
+	}
+	if len(running) > 0 {
+		head += " Still running, no result yet: " + strings.Join(running, ", ") + "."
+	}
+	if group.Status != "running" {
+		group.ExitCode = &code
+	}
+	return agent.ToolResult{Content: head + out.String(), Execution: group, IsError: len(broke) > 0}, nil
 }
 
 var leadingCD = regexp.MustCompile(`^\s*cd\s+("[^"]+"|'[^']+'|(?:\\.|[^\s\\;&|])+)\s*&&\s*(\S[\s\S]*)$`)

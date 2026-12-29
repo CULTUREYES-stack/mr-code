@@ -175,6 +175,13 @@ func stepTitle(name string, raw json.RawMessage) string {
 		_ = json.Unmarshal(raw, &s)
 		return "✦ Skill " + firstLineOf(cmp.Or(s.Name, s.Search))
 	}
+	if name == "run_command" {
+		if commands := commandsFromArgs(raw); len(commands) > 1 {
+			return stepIcons[name] + " " + cmp.Or(firstLineOf(a.Description), fmt.Sprintf("Run %d commands", len(commands)))
+		} else if len(commands) == 1 {
+			a.Command = commands[0]
+		}
+	}
 	if plain, ok := stepNames[name]; ok && a.Command == "" && a.Path == "" && a.Query == "" {
 		return plain
 	}

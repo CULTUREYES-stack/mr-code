@@ -943,7 +943,7 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 		"\n- What you do not know, you say."
 	note += "\n\nTake it whole" +
 		"\n- Ask in one step for every file, part and search you need: batch_read, and several calls together. Not piece by piece with grep, sed or cat." +
-		"\n- Commands that belong together are one command. What was read and has not changed is not read again."
+		"\n- Commands go together too: run_command with commands, one step for all the lookups, tests and builds you need now.\n- After a repair: what was broken first, then the whole once. What was read and has not changed is not read again."
 	note += m.aboutMrCode()
 	if j != nil {
 		note += lockedNote(j.blueprint)

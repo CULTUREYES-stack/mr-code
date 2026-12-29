@@ -552,3 +552,17 @@ func TestAFoldedRunNamesWhoAndWhat(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A step with several commands is titled by their number and opens to each.
+func TestAStepOfSeveralCommandsSaysSo(t *testing.T) {
+	args := []byte(`{"commands":["go vet ./...","go test ./..."]}`)
+	if got := stepTitle("run_command", args); got != "$ Run 2 commands" {
+		t.Fatal(got)
+	}
+	if got := toolDetail("run_command", args); !strings.Contains(got, "go vet ./...\ngo test ./...") {
+		t.Fatal(got)
+	}
+	if one, two := stepTitle("run_command", []byte(`{"commands":["go vet ./..."]}`)), stepTitle("run_command", []byte(`{"command":"go vet ./..."}`)); one != two {
+		t.Fatal(one, two)
+	}
+}
