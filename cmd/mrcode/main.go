@@ -2684,6 +2684,9 @@ func (m *model) handleEvent(e uiEvent) {
 		if m.coderModel != "" || m.orchestraRole != "" || e.call.Role != "" {
 			m.stepBy(e.call)
 			role, model := m.activeOrchestraRole()
+			if e.call.Role == "Mr. Code" { // his own check, by no model
+				role, model = e.call.Role, "no model"
+			}
 			block.title = role + " · " + toolTitle
 			block.actor = role + " · " + ansi.Strip(model) + "\nFolder " + ansi.Strip(m.root)
 		}

@@ -187,7 +187,7 @@ func TestOrchestraShowsWhichModelActedInWhichFolder(t *testing.T) {
 	m.root, m.modelName, m.coderModel = "/projects/orchestra-fixture", "provider/main", "provider/coder"
 	m.busy = true
 	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Coder", Model: m.coderModel, Kind: "start", Text: "Task 1"}})
-	m.Update(streamMsg{kind: "tool", call: provider.ToolCall{ID: "write-1", Name: "write_file", Arguments: []byte(`{"path":"answer.txt"}`)}})
+	m.Update(streamMsg{kind: "tool", call: provider.ToolCall{ID: "write-1", Role: "Coder", Model: m.coderModel, Name: "write_file", Arguments: []byte(`{"path":"answer.txt"}`)}})
 	last := &m.blocks[len(m.blocks)-1]
 	if !strings.Contains(last.title, "Coder") || !strings.Contains(last.actor, "provider/coder") || !strings.Contains(last.actor, m.root) {
 		t.Fatalf("missing model or folder on the edit: %+v", last)
@@ -416,6 +416,10 @@ func TestEachStepNamesWhoTookIt(t *testing.T) {
 	m.handleEvent(uiEvent{kind: "tool", call: provider.ToolCall{ID: "a", Name: "read_file", Role: "Advisor", Model: "one"}})
 	if step := m.blocks[len(m.blocks)-1]; !strings.HasPrefix(step.title, "Advisor · ") || !strings.Contains(step.actor, "one") {
 		t.Errorf("an advisor's step is shown as %q by %q", step.title, step.actor)
+	}
+	m.handleEvent(uiEvent{kind: "tool", call: provider.ToolCall{ID: "p", Name: "run_command", Role: "Mr. Code"}})
+	if step := m.blocks[len(m.blocks)-1]; !strings.HasPrefix(step.title, "Mr. Code · ") {
+		t.Errorf("the program's own check is shown as %q", step.title)
 	}
 	event("Advisor", "one", "ok")
 	if role, model := m.activeOrchestraRole(); role != "Advisor" || model != "two" {

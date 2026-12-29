@@ -292,7 +292,7 @@ func (m *model) suggestedTests(ctx context.Context, plan spec.Spec) string {
 	var out strings.Builder
 	now, tries := m.project.Workspace(ctx), m.readTries(plan.ID)
 	for _, point := range m.advisorPoints(plan.ID, now) {
-		if point.Decided == "" && !slices.ContainsFunc(tries, func(t breakTry) bool { return t.Workspace == now && t.of(point) }) {
+		if point.Decided == "" && !slices.ContainsFunc(tries, func(t breakTry) bool { return t.Workspace == now && m.settles(t, point) }) {
 			fmt.Fprintf(&out, "\n- %s: %s", point.ID, point.Text)
 		}
 	}
@@ -301,6 +301,12 @@ func (m *model) suggestedTests(ctx context.Context, plan spec.Spec) string {
 
 // of reports a try that Main made for an advisor's point.
 func (t breakTry) of(point advisorPoint) bool { return t.For == point.ID && t.What == point.Text }
+
+// settles reports a try that answers an advisor's point: made for it, or the
+// very test they suggest, which Main ran on his own and which held.
+func (m *model) settles(try breakTry, point advisorPoint) bool {
+	return try.of(point) || try.Held && point.Test != "" && try.Command == m.project.Hide(point.Test)
+}
 
 // brokeLast reports a point whose newest try broke.
 func (m *model) brokeLast(planID string, point advisorPoint) bool {

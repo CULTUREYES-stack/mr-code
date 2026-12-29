@@ -409,6 +409,12 @@ func (m *model) reviewEvidence(plan spec.Spec, now string) (gap, details string)
 		} else {
 			tried[try.For] = append(tried[try.For], verdict+": "+try.What)
 		}
+		for _, point := range points {
+			if point.ID != try.For && !held[point.ID] && m.settles(try, point) && !m.brokeLast(plan.ID, point) {
+				held[point.ID] = true
+				tried[point.ID] = append(tried[point.ID], verdict)
+			}
+		}
 	}
 	var out strings.Builder
 	line := func(id, what string, shown []string) {

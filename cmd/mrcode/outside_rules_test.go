@@ -188,7 +188,7 @@ func TestMovingBetweenProjectsAsksAndOffersTheChat(t *testing.T) {
 	next.menu.items[0].pick(next)
 	dir, _ := sessionDir(to)
 	data, err := os.ReadFile(filepath.Join(dir, next.openSession+".json"))
-	if err != nil || !strings.Contains(string(data), "build it") || !strings.Contains(strings.ReplaceAll(string(data), `\\`, `\`), "The owner opened "+to) || !next.openWaits {
+	if err != nil || !strings.Contains(string(data), "build it") || !strings.Contains(strings.ReplaceAll(string(data), `\\`, `\`), "The owner opened "+to) || next.openGoesOn {
 		t.Fatalf("the chat did not move with the owner's choice told: %v %s", err, data)
 	}
 }
