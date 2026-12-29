@@ -114,6 +114,31 @@ func TestConversationIsSummarizedNotDropped(t *testing.T) {
 	}
 }
 
+// The provider's own count decides when a conversation is full, for the model
+// that answered: text it counts light is not summarized early.
+func TestTheProvidersCountSaysWhenItIsFull(t *testing.T) {
+	var history []provider.Message
+	for i := 0; i < 40; i++ {
+		history = append(history, provider.Message{Role: "user", Content: fmt.Sprintf("request %d %s", i, strings.Repeat("x", 1000))},
+			provider.Message{Role: "assistant", Content: fmt.Sprintf("answer %d %s", i, strings.Repeat("y", 1000))})
+	}
+	size := requestBytes(history)
+	for model, want := range map[string]bool{"counted-light": false, "counted-heavy": true} {
+		weight := map[bool]int{false: 5, true: 2}[want]
+		// As if just asked something shorter: the provider counted it.
+		first := &eventProvider{responses: [][]provider.Event{{{TextDelta: "done", Usage: &provider.Usage{PromptTokens: size / 2 / weight}}}}}
+		a := &Agent{Provider: first, Model: model, Tools: &ToolRegistry{}, ContextBytes: size}
+		if _, err := a.RunTurn(context.Background(), history[40:], "short"); err != nil {
+			t.Fatal(err)
+		}
+		covered := 0
+		a.Provider, a.OnSummary = &eventProvider{responses: [][]provider.Event{{{TextDelta: "done"}}}}, func(n int) { covered = n }
+		if _, err := a.RunTurn(context.Background(), history, "next"); err != nil || (covered > 0) != want {
+			t.Errorf("%s: summarized %d, %v", model, covered, err)
+		}
+	}
+}
+
 type dropProvider struct{ drops, calls int }
 
 func (d *dropProvider) Stream(context.Context, provider.Request) (provider.Stream, error) {

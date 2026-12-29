@@ -29,15 +29,15 @@ var fileRefRe = regexp.MustCompile(`(^|[\s("'\[])@([^\s#]+)(?:#(\d+)(?:-(\d+))?)
 // follows. A name with spaces goes in quotes.
 var imageRefRe = regexp.MustCompile(`@(?:image\s+)?(?:'([^'\n]+\.(?i:png|jpe?g|gif|webp))'|"([^"\n]+\.(?i:png|jpe?g|gif|webp))"|([^\s@]+\.(?i:png|jpe?g|gif|webp))\b)`)
 
-// contextTokensUnknown is the conversation room for a model whose limit the
-// provider does not report (the context_tokens setting). A smaller model says
-// when it is full: the request is sent again with half, and that room is kept
-// for it. Zero leaves all of it to the model.
-var contextTokensUnknown = 0
+// contextTokensMost is the owner's own size for a conversation (the
+// context_tokens setting): less than a model holds, or the size of one whose
+// provider names none. Zero leaves it to the provider, and a model with no
+// size named says itself when it is full.
+var contextTokensMost = 0
 
 // contextBytes is how much of the conversation one request to a model can
-// carry: its real limit, less room for its answer, at about three bytes a
-// token. Every role and path asks here.
+// carry: its real limit, less room for its answer, at three bytes a token
+// until its provider's count says better. Every role and path asks here.
 func (m *model) contextBytes(model string) int {
 	limit := m.contextLimits[model]
 	room := roomFor(limit, m.answerLimits[model])
@@ -51,8 +51,8 @@ func (m *model) contextBytes(model string) int {
 // less a quarter for the reply, or its longest one when that is shorter, up to
 // 32,000 tokens. 0 leaves it to the model.
 func roomFor(limit, longest int) int {
-	if limit <= 0 {
-		limit = contextTokensUnknown
+	if limit <= 0 || contextTokensMost > 0 && contextTokensMost < limit {
+		limit = contextTokensMost
 	}
 	if limit <= 0 {
 		return 0
@@ -74,6 +74,9 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	}
 	logEvent("turn", fmt.Sprintf("start model=%s action=%s", m.modelName, act), nil)
 	m.loadBackups()
+	if said := settingsChanged(); said != "" {
+		m.addBlock("notice", "Settings", said)
+	}
 	m.steer, m.waiting, m.phoneWaiting = make(chan string, 16), nil, nil
 	// What ended in the background meanwhile is read at the first step, also
 	// what this chat started and ended while another chat was open.

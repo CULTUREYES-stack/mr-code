@@ -6,9 +6,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -292,5 +295,29 @@ func TestAMemberElsewhereAnswersAtFullLength(t *testing.T) {
 	}
 	if asked["max_tokens"] != float64(128000) {
 		t.Fatalf("asked for %v", asked["max_tokens"])
+	}
+}
+
+// The provider's size counts for every model; the owner's own counts when it
+// is less, and an open window takes one another window saved.
+func TestTheSizeIsTheProvidersUnlessTheOwnerSetsLess(t *testing.T) {
+	useHome(t.Setenv, t.TempDir())
+	t.Cleanup(func() { contextTokensMost, settingsRead = 0, time.Time{}; delete(chosen, "context_tokens") })
+	m := model{contextLimits: map[string]int{"small": 128000, "large": 1000000}, answerLimits: map[string]int{}}
+	small, large := m.contextBytes("small"), m.contextBytes("large")
+	if small != (128000-32000)*3 || large != (1000000-32000)*3 || m.contextBytes("no size named") != 0 {
+		t.Fatal(small, large, m.contextBytes("no size named"))
+	}
+	if err := os.MkdirAll(filepath.Dir(settingsPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settingsPath(), []byte(`{"context_tokens": 200000}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if said := settingsChanged(); said != "" {
+		t.Fatal(said)
+	}
+	if m.contextBytes("large") != (200000-32000)*3 || m.contextBytes("small") != small {
+		t.Fatal(m.contextBytes("large"), m.contextBytes("small"))
 	}
 }

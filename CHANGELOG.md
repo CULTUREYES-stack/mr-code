@@ -85,6 +85,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - What you said counts as your yes only as a whole sentence of yours, so a "do not" is never left out.
 - `/unlock` takes the card of the change it filed with it, and the footer names the card that waits: a study is not called a plan.
 - `mrcode run` ends with code 4 also when a card from an earlier run still waits.
+- A conversation is summarized when the model is nearly full, by its provider's own size and its provider's own count of tokens, the same for every provider. `context_tokens` in `/settings` sets less. A setting saved in one window counts in the others from their next message.
 - A model's memory, longest reply, price and effort levels come from its provider's list, and the longest reply is no longer cut to a quarter of the memory. Where a provider names no longest reply but wants one, its own refusal gives it. In `/settings` you can set less.
 - The effort levels Anthropic, DeepSeek and Mistral list for each model are read and offered. A provider that lists none is said to list none.
 - Choosing a model says what its provider gives it, and where you set your own limits.

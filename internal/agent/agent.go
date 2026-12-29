@@ -138,6 +138,27 @@ func retryableStreamErr(err error) bool {
 	return false
 }
 
+// A room is given in bytes, at tokenBytes a token, until the provider's own
+// count of a request says what a token of that model weighs.
+const tokenBytes = 3
+
+var weights sync.Map // model: bytes a token, float64
+
+// Weigh keeps what a token of a model weighs, as its provider counted it.
+func Weigh(model string, bytes float64) {
+	if bytes >= 1 && bytes <= 8 {
+		weights.Store(model, bytes)
+	}
+}
+
+// weighed is a declared room by the provider's count.
+func weighed(model string, room int) int {
+	if weight, ok := weights.Load(model); ok {
+		return int(float64(room) / tokenBytes * weight.(float64))
+	}
+	return room
+}
+
 // learnedRoom is the room a model showed by saying the conversation was too
 // long. It counts for a model whose provider declares no limit.
 var learnedRoom sync.Map
@@ -418,6 +439,9 @@ type ReplyEnd struct {
 	// Lost: the reply's step could not be used, as it came broken, as words,
 	// or not at all.
 	Lost bool
+	// TokenBytes is what a token of the request weighed by the provider's
+	// count, 0 when it did not say.
+	TokenBytes float64
 }
 
 // repeatWindow is how much of the newest thinking is looked at for a loop.
@@ -457,6 +481,7 @@ type streamResult struct {
 	thinkingFault string
 	// servedBy is the provider that served the reply, when it says.
 	servedBy string
+	answered string
 }
 
 // streamRound builds the request, trims to budget, streams one reply, and
@@ -692,6 +717,9 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 		}
 		if event.Usage != nil {
 			end.Usage = *event.Usage
+			if tokens := event.Usage.PromptTokens; tokens >= 2000 && !res.images {
+				end.TokenBytes = float64(requestBytes(request)+a.toolBytes()) / float64(tokens)
+			}
 			if a.OnUsage != nil {
 				a.OnUsage(*event.Usage)
 			}
@@ -744,6 +772,11 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 	res.calls = calls
 	res.order = order
 	res.servedBy = end.ServedBy
+	res.answered = a.Model
+	if end.StoodIn != nil {
+		res.answered = end.StoodIn.Model
+	}
+	Weigh(res.answered, end.TokenBytes)
 	if res.thinkingFault == "" && len(order) == 0 && strings.TrimSpace(res.text) == "" {
 		if name, ok := writtenToolCall(recent); ok {
 			res.thinkingFault = fmt.Sprintf("you wrote the %q tool call inside your thinking, where Mr. Code cannot run it. Send it as a real tool call.", name)
@@ -1014,7 +1047,7 @@ func lastSummary(messages []provider.Message) int {
 const summaryPrompt = "Write the running summary of this conversation between the owner and Mr. Code, a coding agent, so the work can continue without the original messages. Keep: every request and decision of the owner, in their own words where the wording matters; what was read and found (files, facts, numbers); what was done and its results (files changed, checks run, passed or failed); open questions; and what comes next. Write in the owner's language, as plain text with no preamble. Invent nothing."
 
 // summarize writes a running summary when the conversation since the last
-// one has outgrown three quarters of the model's room. The newest part stays
+// one has filled the model's room, a tenth kept for what comes with a request. The newest part stays
 // word for word; the rest is folded into a summary message placed before it.
 // Nothing is deleted: the saved conversation keeps every message. It returns
 // nil when nothing needed summarizing or the summary could not be written,
@@ -1028,7 +1061,7 @@ func (a *Agent) summarize(ctx context.Context, messages []provider.Message) []pr
 	// Copies that are no longer sent do not count.
 	sent := stillTrue(messages, a.earlier)
 	conversation := requestBytes(sent[lastSummary(sent):])
-	if len(a.Instructions)+conversation <= whole*3/4 || conversation < whole/2 {
+	if len(a.Instructions)+conversation <= whole/10*9 || conversation < whole/2 {
 		return nil
 	}
 	// Keep about a third of the room verbatim, cut where no tool result is
@@ -1331,6 +1364,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		a.ContextBytes, learned = room.(int), true
 	}
 	budgetBytes, ownRoom := a.ContextBytes, a.ContextBytes
+	// answered is the model the last reply came from; refused is the room left
+	// after it said the conversation was too long.
+	answered, refused := a.Model, 0
 	if learned {
 		ownRoom = 0
 	}
@@ -1442,14 +1478,22 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 		}
 		// A backup model that goes on may have less room, or more.
+		own := ownRoom
+		if own <= 0 {
+			own = LearnedRoom(a.Model) // no limit was declared for the one asked for
+		}
+		room := own
 		if backed, ok := a.Provider.(interface{ Room(string, int) int }); ok {
-			own := ownRoom
-			if own <= 0 {
-				own = LearnedRoom(a.Model) // no limit was declared for the one asked for
-			}
-			if room := backed.Room(a.Model, own); room != a.ContextBytes {
-				a.ContextBytes, budgetBytes = room, room
-			}
+			room = backed.Room(a.Model, own)
+		}
+		if ownRoom > 0 || room != own {
+			room = weighed(answered, room)
+		}
+		if refused > 0 {
+			room = min(room, refused)
+		}
+		if room > 0 && room != a.ContextBytes {
+			a.ContextBytes, budgetBytes = room, room
 		}
 		declared := 0
 		if ownRoom > 0 {
@@ -1535,6 +1579,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			// changes nothing.
 			if retry && (a.Lock == "" || budgetBytes <= 0 || budgetBytes > len(a.Instructions)) {
 				budgetBytes = newBudget
+				refused = budgetBytes
 				LearnRoom(a.Model, budgetBytes)
 				if OnLearned != nil {
 					OnLearned(a.Model, budgetBytes)

@@ -37,6 +37,7 @@ type modelRecord struct {
 	Thought, Largest   int            `json:",omitempty"`
 	Longest            int            `json:",omitempty"` // the longest reply, in tokens
 	Room               int            `json:",omitempty"` // what it held when it said it was full, in bytes
+	TokenBytes         float64        `json:",omitempty"` // bytes a token, by its provider's count
 	AtOnce, Cached     bool           `json:",omitempty"` // several calls in one reply; a price for text sent before
 	Failed             map[string]int `json:",omitempty"` // calls with no answer, by what stopped them
 	ServedBy, Reported map[string]int `json:",omitempty"`
@@ -178,6 +179,7 @@ func (r *modelRecords) usedTools(place, model string) bool {
 func (m *model) rememberRooms() {
 	m.seen.mu.Lock()
 	for _, record := range m.seen.list {
+		agent.Weigh(record.Model, record.TokenBytes)
 		if record.Room > 0 && record.Place == m.placeOf(record.Model) {
 			agent.LearnRoom(record.Model, record.Room)
 		}
@@ -224,6 +226,9 @@ func (m *model) heardReply(r agent.ReplyEnd) {
 			return
 		}
 		record.Answers++
+		if r.TokenBytes > 0 {
+			record.TokenBytes = r.TokenBytes
+		}
 		record.Calls += r.Calls
 		if r.Thinking > 0 {
 			record.Thought++

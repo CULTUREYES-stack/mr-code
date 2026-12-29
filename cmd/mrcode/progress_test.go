@@ -306,7 +306,7 @@ func TestTheProgramSendsThePlanWholeOrStops(t *testing.T) {
 			if err := errors.Join(setSetting("context_tokens", 2000), saveSettings()); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { contextTokensUnknown = 0 })
+			t.Cleanup(func() { contextTokensMost = 0 })
 		}
 		scope := "one file"
 		if small {

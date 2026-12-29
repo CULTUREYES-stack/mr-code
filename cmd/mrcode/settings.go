@@ -57,7 +57,7 @@ var chosen = map[string]bool{}
 var settings = func() []setting {
 	list := []setting{
 		{"tries_per_task", "times a task's check may fail before the work moves on to the other tasks; the final proof opens it again", &maxTries, 0, "never set aside"},
-		{"context_tokens", "conversation room for a model whose provider does not report its limit (a reported limit is always used); set it for a server that cuts a long conversation without saying so, such as Ollama", &contextTokensUnknown, 0, "the model says when it is full"},
+		{"context_tokens", "conversation size before it is summarized: less than the model holds, or the size of a model whose provider names none, such as a server that cuts a long conversation without saying so (Ollama)", &contextTokensMost, 0, "as much as the provider says the model holds"},
 		{"max_output_tokens", "longest reply asked for, in tokens", &openai.DefaultOutputCap, 0, "as long as the model can"},
 		{"parallel_tasks", "tasks Coders may build at once, when they need nothing from each other and change different files; each is still checked alone, one after another", &parallelTasks, 0, "one at a time"},
 		{"same_step_pause", "times the same failing step may come back in a row, with nothing changing, before Mr. Code is told to take another way; twice as many, or this many of the same problem in his replies, and the work pauses and asks you", &agent.Limits.SameStepPause, 0, "never pause"},
@@ -116,10 +116,29 @@ func settingsPath() string {
 	return filepath.Join(config, "mrcode", "settings.json")
 }
 
+// settingsRead is the settings file's time when it was last read here.
+var settingsRead time.Time
+
+func settingsTime() time.Time {
+	if info, err := os.Stat(settingsPath()); err == nil {
+		return info.ModTime()
+	}
+	return time.Time{}
+}
+
+// settingsChanged reads the settings again when another window saved them.
+func settingsChanged() string {
+	if settingsTime().Equal(settingsRead) {
+		return ""
+	}
+	return loadSettings()
+}
+
 // loadSettings applies the owner's saved values. A key it does not know or a
 // value that cannot be used is named in the returned note, never dropped
 // silently.
 func loadSettings() string {
+	settingsRead = settingsTime()
 	data, err := os.ReadFile(settingsPath())
 	if errors.Is(err, os.ErrNotExist) || settingsPath() == "" {
 		return ""

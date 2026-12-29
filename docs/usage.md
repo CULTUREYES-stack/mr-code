@@ -752,7 +752,7 @@ Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`,
 | Setting | Starts at | What it sets |
 |---|---|---|
 | `tries_per_task` | 0 (never set aside) | times a task's check may fail before the work moves on to the other tasks; the final proof opens it again |
-| `context_tokens` | 0 (the model says when it is full) | conversation room for a model whose provider does not report its limit (a reported limit is always used); set it for a server that cuts a long conversation without saying so, such as Ollama |
+| `context_tokens` | 0 (as much as the provider says the model holds) | conversation size before it is summarized: less than the model holds, or the size of a model whose provider names none, such as a server that cuts a long conversation without saying so (Ollama) |
 | `max_output_tokens` | 0 (as long as the model can) | longest reply asked for, in tokens |
 | `parallel_tasks` | 3; 0 = one at a time | tasks Coders may build at once, when they need nothing from each other and change different files; each is still checked alone, one after another |
 | `same_step_pause` | 3; 0 = never pause | times the same failing step may come back in a row, with nothing changing, before Mr. Code is told to take another way; twice as many, or this many of the same problem in his replies, and the work pauses and asks you |
