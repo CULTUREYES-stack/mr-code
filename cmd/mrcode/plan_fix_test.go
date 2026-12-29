@@ -343,7 +343,7 @@ func TestARevisionAnsweredWhereTheOldPlanWas(t *testing.T) {
 	if card, waits := m.waitingPlan(); !waits || !strings.Contains(string(card.blueprint), "session-y") || len(drafts()) != 1 {
 		t.Fatalf("the newer revision is not the one that waits: %v", drafts())
 	}
-	if err := m.setAside(); err != nil || m.draftWaits() || len(drafts()) != 0 {
+	if err := m.setAside(""); err != nil || m.draftWaits() || len(drafts()) != 0 {
 		t.Fatalf("a no left something waiting: %v %v", drafts(), err)
 	}
 }

@@ -28,8 +28,8 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 		switch part := strings.TrimSpace(strings.TrimPrefix(text, "/plan")); part {
 		case "study", "design":
 			body := m.beginText(part + ".md")
-			if _, _, record, open := m.openPlan(); open && part == "study" && body == "" {
-				if body = m.beginText("study.before.md"); body != "" && record.Study != "" {
+			if _, _, record, open := m.openPlan(); open && part == "study" && body == "" && record.Study != "" {
+				if body = m.beginText("study.before.md"); record.Study != notInProject {
 					body = "Its document: " + record.Study + "\n\n" + body
 				}
 			}
@@ -43,6 +43,12 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 				m.waitsForWork(command)
 				return m, nil
 			}
+			guard, err := m.lockWork()
+			if err != nil {
+				m.addBlock("notice", "Plan", err.Error())
+				return m, nil
+			}
+			defer guard.Close()
 			title, said := m.cancelStart()
 			m.addBlock("notice", title, said)
 			return m, nil
@@ -51,13 +57,19 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 				m.waitsForWork(command)
 				return m, nil
 			}
+			guard, err := m.lockWork()
+			if err != nil {
+				m.addBlock("notice", "Plan", err.Error())
+				return m, nil
+			}
+			defer guard.Close()
 			card, waiting := m.waitingBegin()
 			_, _, _, open := m.openPlan()
 			if does := m.toSkip(); does == "" {
 				m.addBlock("notice", "Plan", "There is nothing to skip: the way to the plan is open.")
 			} else if waiting && strings.HasPrefix(does, "Set aside") {
 				said := "The open plan stays as it was. Say continue, or type /work."
-				if err := m.setAside(); err != nil {
+				if err := m.setAside(card.Kind); err != nil {
 					said = err.Error()
 				}
 				m.addBlock("notice", card.waits()+" is set aside", said)

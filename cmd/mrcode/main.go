@@ -313,7 +313,7 @@ var slashCommands = []slashCommand{
 	{"schedule", "Run a task at set times, also while Mr. Code is closed: /schedule add daily 02:00 continue"},
 	{"plugins", "Add plugin marketplaces and install plugins: skills and MCP servers"},
 	{"btw", "Talk beside the work, which goes on; send it to the work if you want"},
-	{"goal", "Set a goal the team judges until it is met"},
+	{"goal", "Plan toward a goal, or work on the open plan toward it, until its checks pass"},
 	{"tui", "Toggle fullscreen or scrollback mode"},
 	{"alerts", "Choose how Mr. Code tells you that work finished or needs you"},
 	{"mouse", "Mouse on or off: scrolling, clicking rows, selecting text"},

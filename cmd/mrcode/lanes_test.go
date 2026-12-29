@@ -1227,7 +1227,7 @@ func TestHeadlessWaitsForLane(t *testing.T) {
 }
 
 // A result from the background never tells Main to leave the open plan; a
-// study approved over that plan still does.
+// corrected design of that plan does.
 func TestGoOnKeepsOpenPlan(t *testing.T) {
 	for _, fromWork := range []bool{true, false} {
 		m, _ := workerModel(t, laneBlueprint)
@@ -1247,7 +1247,10 @@ func TestGoOnKeepsOpenPlan(t *testing.T) {
 		if fromWork {
 			_, cmd = m.Update(laneDoneMsg{id: "x", label: "Command", result: agent.ToolResult{Content: "the build is ready"}})
 		} else {
-			cmd = m.goOn("The owner approved the study.")
+			if err := writeState(m.beginPath("redesigned"), []byte(m.readSpec().ID), false); err != nil {
+				t.Fatal(err)
+			}
+			cmd = m.goOn("The owner approved the design.")
 		}
 		if cmd == nil {
 			t.Fatalf("fromWork=%v: Main was not continued", fromWork)

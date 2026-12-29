@@ -1306,6 +1306,10 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 	}
 	var err error
 	if command == "unlock" {
+		if _, _, _, open := m.openPlan(); !open {
+			m.addBlock("notice", "Plan", "No plan is open.")
+			return m, nil
+		}
 		guard, lockErr := m.lockWork()
 		if lockErr != nil {
 			m.addBlock("notice", "Blueprint", lockErr.Error())

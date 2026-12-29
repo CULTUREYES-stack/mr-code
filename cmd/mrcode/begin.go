@@ -242,10 +242,14 @@ func (m *model) emptyBegin(but ...string) error {
 }
 
 // settleStart ends the start of a plan the owner approved: its study is filed,
-// and what is judged and chosen from now on is for something new.
+// and what was judged and chosen for it is done with. A study that still waits
+// is for something new, and stays.
 func (m *model) settleStart() error {
 	if err := m.fileOldStudy(); err != nil {
 		return err
+	}
+	if m.beginText("study.draft.md") != "" {
+		return removeState(m.beginPath(chosenFile), m.beginPath("skipped"), m.beginPath(studyPlace))
 	}
 	m.forgetAdvised("study")
 	for _, name := range unplanned {
@@ -270,6 +274,9 @@ func (m *model) fileOldStudy() error {
 const studyPlace = "study.at"
 
 const studiesDir = ".mrcode/studies"
+
+// notInProject stands for the place of a study that has no document.
+const notInProject = "/plan study"
 
 // fileStudy keeps an approved study as a document of the project. It belongs to
 // no plan, and nothing removes it. Git leaves it out unless the owner says so.
@@ -1008,9 +1015,11 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 			return "the plan of a fix was not chosen. A full plan begins with its requirements; for a fix: choose_plan again", nil
 		case !fix && m.beginText(chosenFile) == fixPlanKind:
 			return "a fix was chosen." + fixPlanShape, nil
-		case len(spec.ReadBlueprint(body).Study) > 0:
-			return "the study is no part of a plan. Take \"## Study\" out: a full plan begins with its requirements", nil
 		}
+	}
+	// A plan from before the study was apart may keep the one it has.
+	if len(spec.ReadBlueprint(body).Study) > 0 && !m.launch && len(spec.ReadBlueprint(openText).Study) == 0 {
+		return "the study is no part of a plan. Take \"## Study\" out: a full plan begins with its requirements", nil
 	}
 	if stage == "" {
 		if m.beginText("skipped") == "" && !m.launch {
@@ -1097,6 +1106,9 @@ func (m *model) approveBegin() tea.Cmd {
 		said, next = "Next: which plan it needs.", "The owner approved the study, and it is closed. Next, apart from it: propose which plan it needs (choose_plan)."
 		if place, err := m.fileStudy(string(card.blueprint)); err != nil {
 			said = "Its document could not be written in the project: " + err.Error() + "\n/plan study shows it. " + said
+			if err := writeState(m.beginPath(studyPlace), []byte(notInProject), false); err != nil {
+				return fail(err)
+			}
 		} else if err := writeState(m.beginPath(studyPlace), []byte(place), false); err != nil {
 			return fail(err)
 		} else {
@@ -1129,14 +1141,31 @@ func (m *model) approveBegin() tea.Cmd {
 // changedIdea is what to do when the owner's idea outgrows the open plan.
 const changedIdea = "\n- It changes who this is for, how it is used or what it does: say that back, ask, then judge_change, then a study of its own (propose_study, whole), then choose_plan."
 
-// setAside is the owner's order to leave what waits. An open plan stays, and so
-// does a study they closed.
-func (m *model) setAside() error {
+// setAside is the owner's order to leave what waits: "study" leaves only that,
+// "design" and "plan" what was sent for the plan, and "" everything. An open
+// plan stays, and so does a study they closed.
+func (m *model) setAside(what string) error {
+	closed := []string{"study.md", studyPlace}
+	if what == "study" {
+		m.forgetAdvised("study")
+		for _, name := range unplanned {
+			if name != "advised" && !slices.Contains(closed, name) {
+				if err := removeState(m.beginPath(name)); err != nil {
+					return err
+				}
+			}
+		}
+		m.asideDone()
+		return nil
+	}
 	_, plan, _, open := m.openPlan()
 	draft, _ := m.ownDraft()
-	keep := []string{"study.md", studyPlace}
+	keep := closed
+	if what != "" && m.beginText("study.draft.md") != "" {
+		keep = slices.DeleteFunc(slices.Clone(unplanned), func(name string) bool { return name == chosenFile })
+	}
 	if open {
-		keep = append(keep, "design.md")
+		keep = append(slices.Clone(keep), "design.md")
 		if err := m.settleCauses(plan.ID, plan.ID); err != nil {
 			return err
 		}
@@ -1192,7 +1221,7 @@ func (m *model) cancelStart() (string, string) {
 		}
 		return "Plan", "Nothing waits to be cancelled." + m.studyStays()
 	}
-	if err := m.setAside(); err != nil {
+	if err := m.setAside(""); err != nil {
 		return "Plan", err.Error()
 	}
 	stays := m.studyStays()
@@ -1219,7 +1248,7 @@ func (m *model) toCancel() []string {
 	}
 	if m.planOutdated() {
 		gone = append(gone, "the corrected design")
-	} else if !open && m.beginText("design.md") != "" {
+	} else if !open && m.beginText("design.md")+m.beginText(replacedDesign) != "" {
 		gone = append(gone, "the map and design you approved for it")
 	}
 	if cause, held := m.openCause(plan.ID, time.Time{}); open && held {
@@ -1238,7 +1267,11 @@ func (m *model) toSkip() string {
 	stage := m.beginStage()
 	switch {
 	case waiting && open:
-		return "Set aside: " + strings.ToLower(card.waits()) + ". The open plan stays as it was."
+		aside := strings.ToLower(card.waits())
+		if draft, _ := m.ownDraft(); card.Kind == "design" && fileReadable(draft) {
+			aside += ", the drafted plan"
+		}
+		return "Set aside: " + aside + ". The open plan stays as it was."
 	case stage == "study" || m.newWay() == judgedWay:
 		return "Skip the study and the design and go straight to a full plan."
 	case stage != "" || waiting:
@@ -1259,7 +1292,8 @@ func (m *model) asideNow(what string) (does, to string) {
 		does = "Throw away: " + strings.Join(gone, ", ") + "."
 	}
 	card, _ := m.waitingDraft()
-	return does, does + "\n" + string(card.blueprint)
+	begun, _ := m.waitingBegin()
+	return does, does + "\n" + string(card.blueprint) + "\n" + string(begun.blueprint)
 }
 
 // agreedAside is what the owner agreed to set aside as the turn ends.
@@ -1281,7 +1315,7 @@ func (m *model) setAsideTool(agreed func(agreedAside)) agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "set_aside",
-			Description: "Suggest to the owner what is no longer needed on the way to a plan. They decide.\n- cancel: throw away what is not approved yet, when it no longer fits what they want.\n- skip: go straight to the plan, when a study or design would add nothing.",
+			Description: "Suggest to the owner what is no longer needed on the way to a plan. They decide.\n- cancel: drop what waits and the way to a plan, when it no longer fits what they want. A closed study stays.\n- skip: go straight to the plan, when a study or design would add nothing.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"what":{"type":"string","enum":["cancel","skip"]},"why":{"type":"string","description":"For the owner: why, one plain line"},"owner_said":{"type":"string","description":"Only when the owner already asked for it: their words that say it, exactly as they wrote them"}},"required":["what","why"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {

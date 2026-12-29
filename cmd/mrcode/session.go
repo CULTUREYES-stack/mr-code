@@ -687,9 +687,12 @@ func (m *model) settleOld() error {
 	switch later := err == nil && study.ModTime().After(approved); {
 	case later:
 		err = removeState(m.beginPath(chosenFile), m.beginPath("skipped"))
-	case m.beginText("study.draft.md") != "":
-		err = errors.Join(removeState(m.beginPath(chosenFile), m.beginPath("skipped")), m.fileOldStudy())
 	default:
+		if text := m.beginText("study.md"); text != "" && record.Study == "" {
+			if record.Study, err = m.fileStudy(text); err != nil {
+				record.Study = notInProject
+			}
+		}
 		err = m.settleStart()
 	}
 	if err != nil {

@@ -44,14 +44,14 @@ type specCard struct {
 	Unread string
 }
 
-// buildSpecCard reads the draft the planner wrote and turns it into the card.
+// buildSpecCard is the card of what waits, or why there is none.
 func (m *model) buildSpecCard() (specCard, error) {
-	card, waiting := m.waitingBegin()
-	if !waiting {
-		var err error
-		if card, err = m.buildPlanCard(); err != nil {
-			return card, err
-		}
+	if card, waiting := m.waitingDraft(); waiting {
+		return card, nil
+	}
+	card, err := m.buildPlanCard()
+	if err != nil {
+		return card, err
 	}
 	return m.filledCard(card), nil
 }
@@ -137,8 +137,9 @@ func (m *model) buildPlanCard() (specCard, error) {
 // drafted plan.
 func (m *model) waitingDraft() (specCard, bool) {
 	card, waiting := m.waitingBegin()
-	if !waiting || card.Kind == "study" {
-		// The open plan's own comes before something new.
+	if _, _, _, open := m.openPlan(); !waiting || open && card.Kind == "study" {
+		// The open plan's own comes before something new. With none open a study
+		// comes before a plan drafted without it.
 		if plan, waits := m.waitingPlan(); waits {
 			card, waiting = plan, true
 		}
@@ -993,7 +994,7 @@ func (m *model) choosePlan() tea.Cmd {
 		if m.planOutdated() {
 			said = "The open plan goes on as it was, with the design it was made for."
 		}
-		if err := m.setAside(); err != nil {
+		if err := m.setAside(cmp.Or(m.specCard.Kind, "plan")); err != nil {
 			m.addBlock("notice", "Plan", err.Error())
 			return nil
 		}

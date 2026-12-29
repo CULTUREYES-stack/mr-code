@@ -1294,7 +1294,7 @@ func TestMainClosesTheAdvisorsTalk(t *testing.T) {
 		t.Fatalf("Main could not close it after one round: asked %d", asked)
 	}
 	m.markAdvised("design")
-	if err := m.setAside(); err != nil || m.advised("study") || m.advised("design") || len(m.rounds("study")) != 0 {
+	if err := m.setAside(""); err != nil || m.advised("study") || m.advised("design") || len(m.rounds("study")) != 0 {
 		t.Fatalf("what comes after a cancelled piece would go out unread: %v", err)
 	}
 }

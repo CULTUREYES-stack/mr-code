@@ -7,6 +7,7 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1011,7 +1012,7 @@ func TestSkippingKeepsWhatWasApproved(t *testing.T) {
 func TestAReadingFollowsItsPiece(t *testing.T) {
 	answer := fullPlanKind
 	for name, meanwhile := range map[string]func(*model) error{
-		"cancelled": func(m *model) error { return m.setAside() },
+		"cancelled": func(m *model) error { return m.setAside("") },
 		"closed":    func(m *model) error { return m.closePlan("proven") },
 	} {
 		m := besideOpen(t, &answer)
@@ -1093,5 +1094,108 @@ func TestAReplacedDesignIsNotTheWorkBefore(t *testing.T) {
 	yes(t, m, "design", sampleDesign)
 	if m.beginText(replacedDesign) != "" {
 		t.Fatal("a design that was replaced outlives the new one")
+	}
+}
+
+// revised is an open plan with a revision and the study of something new, both
+// waiting.
+func revised(t *testing.T) (*model, string) {
+	t.Helper()
+	answer := fullPlanKind
+	m := besideOpen(t, &answer)
+	if err := m.keepDraft(fullPlan(twoTasks) + "- [ ] **3** Added\n  touches: c.txt\n  scope: more\n  check: git hash-object c.txt\n"); err != nil {
+		t.Fatal(err)
+	}
+	judged(t, m)
+	waitsFor(t, m, "study", sampleStudy)
+	draft, _ := m.ownDraft()
+	return m, draft
+}
+
+// answerWith opens the card of what waits and gives it this choice.
+func answerWith(t *testing.T, m *model, kind, choice string) {
+	t.Helper()
+	m.runTaskCommand("plan", "/plan review")
+	if m.specCard == nil || m.specCard.Kind != kind {
+		t.Fatalf("the card shown is %+v, not %q", m.specCard, kind)
+	}
+	if m.specChoice = slices.Index(m.planChoices(), choice); m.specChoice < 0 {
+		t.Fatalf("no %q in %v", choice, m.planChoices())
+	}
+	m.choosePlan()
+}
+
+// The card shown is the one answered, and an answer reaches only that.
+func TestAnAnswerReachesOnlyItsOwnCard(t *testing.T) {
+	first, _ := workerModel(t, "")
+	first.setProjectKind("app", "owner", "")
+	if err := first.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.keepDraft(fullPlan(twoTasks)); err != nil {
+		t.Fatal(err)
+	}
+	judged(t, first)
+	waitsFor(t, first, "study", sampleStudy)
+	answerWith(t, first, "study", "start")
+	if first.beginText("study.md") == "" {
+		t.Fatal("the study shown was not approved")
+	}
+
+	m, draft := revised(t)
+	answerWith(t, m, "", "back")
+	if m.beginText("study.draft.md") == "" || fileReadable(draft) {
+		t.Fatal("back on the revision did not leave only the study")
+	}
+
+	m, draft = revised(t)
+	m.runTaskCommand("plan", "/plan skip")
+	if m.beginText("study.draft.md") != "" || !fileReadable(draft) {
+		t.Fatal("setting the study aside did not leave the revision")
+	}
+
+	m, _ = revised(t)
+	if err := removeState(m.beginPath("design.md")); err != nil {
+		t.Fatal(err)
+	}
+	card, _ := m.waitingDraft()
+	if err := m.approveSpec(card.blueprint); err != nil {
+		t.Fatal(err)
+	}
+	if m.beginText("study.draft.md") == "" {
+		t.Fatal("approving the revision dropped the waiting study")
+	}
+}
+
+// What a command drops or shows is what it says.
+func TestPlanCommandsSayWhatTheyDo(t *testing.T) {
+	last := func(m *model) string { return m.blocks[len(m.blocks)-1].body }
+	m, _ := workerModel(t, "")
+	m.runCommand("/unlock")
+	if !strings.Contains(last(m), "No plan is open") {
+		t.Fatal(last(m))
+	}
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{replacedDesign: sampleDesign, chosenFile: fullPlanKind, "study.before.md": sampleStudy} {
+		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.runTaskCommand("plan", "/plan cancel")
+	if !strings.Contains(last(m), "design you approved") {
+		t.Fatal(last(m))
+	}
+	if err := m.approveSpec([]byte(fullPlan(twoTasks))); err != nil {
+		t.Fatal(err)
+	}
+	m.runTaskCommand("plan", "/plan study")
+	if !strings.Contains(last(m), "None is approved yet") {
+		t.Fatalf("the study of an earlier build is shown as this one's: %s", last(m))
+	}
+	body := strings.Replace(fullPlan(twoTasks), "\n## ", "\n## Study\n- notes\n\n## ", 1)
+	if got := callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": body, "why": "adds a study", "unknown": []string{}, "can_undo": true, "undo": "git"}); !got.IsError || !strings.Contains(got.Content, "no part of a plan") {
+		t.Fatalf("a study was taken into the open plan: %s", got.Content)
 	}
 }
