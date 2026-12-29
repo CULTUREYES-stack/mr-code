@@ -9,6 +9,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Alibaba Cloud Model Studio is a provider of its own: `/connect alibaba`, with only your key. Its prices and context sizes show, also for a workspace's own address connected before.
 
 **Better**
+- Something new while a plan is open is studied and chosen like any work: a full plan replaces the open one, a fix goes into it, and open leaves it as it is. Before, the choice was refused as long as any plan was open. The open plan keeps its own study and design, and `/plan cancel` goes back to it.
 - An estimated cost counts what the provider still remembers at its own, lower price, where the provider names one, and a long request at the price of its length. Before, all of it counted as new, so long chats looked much dearer than they were.
 - The provider list begins with the makers and clouds; the services that pass requests on stand last.
 - Only Main gives orders. The advisors suggest tests of the finished work, and he decides on each: he runs it, uses his own, asks its author, or leaves it out with a reason you see. Before, their tests ran by themselves, and one that could not be used came to you without him.

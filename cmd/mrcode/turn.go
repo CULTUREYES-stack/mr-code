@@ -598,7 +598,8 @@ func ways(edits bool) string {
 
 // openPlanWords is what can happen with a plan that is open.
 const openPlanWords = "\n- The owner asks for its work: start_work." +
-	"\n- Something it does not cover: propose_plan with changes, only the lines that differ or are new. On their yes it replaces this one, which is kept with its proof." + changedIdea
+	"\n- Something new: study it, then choose_plan. A full plan replaces this one, a fix goes into it, open leaves it." +
+	"\n- The owner adds to it: propose_plan with changes, only the lines that differ or are new. On their yes it replaces this one, which is kept with its proof." + changedIdea
 
 // openPlanWay is openPlanWords, or what comes first when the design it was made
 // for changed.
@@ -606,7 +607,14 @@ func (m *model) openPlanWay() string {
 	if m.draftWaits() {
 		return "\n- Its work goes on after their yes or no to what waits."
 	}
-	if m.planOutdated() {
+	switch way := m.nextWay(); {
+	case m.beginStage() != "":
+		return m.beginRule()
+	case way == fullPlanKind:
+		return m.beginRule() + " It takes the place of the open one."
+	case way == openPlanKind:
+		return m.beginRule() + "\n- The owner asks for the open plan's work: start_work."
+	case m.planOutdated():
 		return "\n- " + followDesign
 	}
 	return openPlanWords

@@ -41,8 +41,19 @@ func (m *model) startWork(text string) tea.Cmd {
 		return nil
 	}
 	if !m.draftWaits() && m.planOutdated() {
-		m.addBlock("notice", "The plan comes first", "The design changed, so the plan is revised first and waits for your yes. To keep the plan as it is, type /plan cancel.")
-		return m.goOn(followDesign)
+		said := "The design changed, so the plan is revised first and waits for your yes."
+		if m.nextWay() == fullPlanKind {
+			said = "You chose a new plan in place of the open one, so it comes first and waits for your yes."
+		}
+		m.addBlock("notice", "The plan comes first", said+" To keep the plan as it is, type /plan cancel.")
+		return m.goOn(m.followNext())
+	}
+	if way := m.nextWay(); !m.draftWaits() && (way == studiedWay || way == openPlanKind) {
+		// The owner asks for the open plan: it goes on with what is its own.
+		if err := m.keepOpenPlan(); err != nil {
+			m.addBlock("notice", "Work", err.Error())
+			return nil
+		}
 	}
 	if text == "" {
 		text = agent.NotePrefix + "The owner asked for the work on the approved plan. Continue from the proof board."
@@ -106,7 +117,7 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 				return agent.ToolResult{Content: "No approved plan is open.", IsError: true}, nil
 			}
 			if m.planOutdated() {
-				return agent.ToolResult{Content: "Not started. " + followDesign, IsError: true}, nil
+				return agent.ToolResult{Content: "Not started. " + m.followNext(), IsError: true}, nil
 			}
 			board, err := m.evaluateSpec(ctx, plan)
 			if err != nil {
@@ -114,6 +125,11 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 			}
 			if !board.Pending && len(board.Judged) > 0 {
 				return agent.ToolResult{Content: "The approved plan is already proven: " + board.Summary() + " For more work, propose a new plan.", IsError: true}, nil
+			}
+			if way := m.nextWay(); way == studiedWay || way == openPlanKind {
+				if err := m.keepOpenPlan(); err != nil {
+					return agent.ToolResult{Content: "Not started: " + err.Error(), IsError: true}, nil
+				}
 			}
 			ready()
 			return agent.ToolResult{Content: "Starting the work on the approved plan.", EndTurn: true}, nil

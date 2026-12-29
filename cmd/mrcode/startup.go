@@ -745,6 +745,10 @@ func run(args []string) error {
 		if err == nil && startWork {
 			flow := *m.agent
 			wire(&flow)
+			// What is agreed can have changed as the work started.
+			if instructions, _, err = m.turnInstructions(ctx, nil, true); err != nil {
+				return err
+			}
 			flow.Instructions, flow.Here = instructions+m.planShape(), m.setNow()+m.projectLine()
 			// The same tools as work in an open window.
 			if flow.Tools, err = agent.NewToolRegistry(m.workToolset()...); err != nil {

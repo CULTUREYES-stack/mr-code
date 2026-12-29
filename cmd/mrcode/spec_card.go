@@ -749,8 +749,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 	if err := spec.Parse(string(blueprint)).Validate(); err != nil {
 		return err
 	}
-	open, _, _, _ := m.openPlan()
-	if fault := m.lockFault(string(blueprint), open); fault != "" {
+	if fault := m.lockFault(string(blueprint), m.planBefore()); fault != "" {
 		return errors.New("This plan cannot be locked: " + fault + ".")
 	}
 	guard, err := m.lockWork()
@@ -765,6 +764,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 	}
 	before, old, _, _ := m.openPlan()
 	fallen, _ := m.fallenDesign()
+	another := m.nextWay() == fullPlanKind
 	draft, asked := m.draftPath(), spec.Parse(string(blueprint)).ID
 	blueprint = []byte(openTicked(string(blueprint), m.tickedWrongly(old, spec.Parse(string(blueprint)))))
 	openPlan, openTask := m.sessionPlan, ""
@@ -795,6 +795,13 @@ func (m *model) approveSpec(blueprint []byte) error {
 	_ = os.Remove(m.beginPath("skipped"))
 	_ = os.Remove(m.beginPath("redesigned"))
 	_ = os.Remove(m.beginPath("design.kept.md"))
+	_ = os.Remove(m.beginPath("study.kept.md"))
+	_ = os.Remove(m.beginPath(nextFile))
+	if another {
+		if err := writeState(m.beginPath(chosenFile), []byte(fullPlanKind), false); err != nil {
+			return err
+		}
+	}
 	m.carryProof(old, m.readSpec(), fallen, shipsChange(before, string(blueprint)) != "")
 	if err := m.approveData(m.readSpec(), string(blueprint)); err != nil {
 		// The plan is locked by now; dataHeld records the data as the work starts.

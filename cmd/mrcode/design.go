@@ -452,6 +452,25 @@ func (m *model) planOutdated() bool {
 // followDesign is what comes after a corrected design.
 const followDesign = "The owner approved a corrected design, and the open plan was made for the one before. Correct the plan's lines that this changes, with propose_plan and changes; the work goes on after the owner's yes."
 
+// followNext is what the open plan waits for: the plan made for the corrected
+// design, or the new one the owner chose in its place.
+func (m *model) followNext() string {
+	if m.nextWay() == fullPlanKind {
+		return "The owner chose a full plan in place of the open one, which waits. The new one comes first: its design (propose_design), then the whole plan (propose_plan)."
+	}
+	return followDesign
+}
+
+// planBefore is the open plan a new one is held to: none when the owner chose
+// another in its place.
+func (m *model) planBefore() string {
+	if m.nextWay() == fullPlanKind {
+		return ""
+	}
+	open, _, _, _ := m.openPlan()
+	return open
+}
+
 // wrongDesign is how the work goes back to a design it shows wrong.
 func (m *model) wrongDesign() string {
 	if m.beginText("design.md") == "" {
@@ -462,7 +481,7 @@ func (m *model) wrongDesign() string {
 
 // planShape is the plan's format, with the lines the approved design adds.
 func (m *model) planShape() string {
-	if m.beginText(chosenFile) == fixPlanKind {
+	if m.chosen() == fixPlanKind {
 		return fixPlanShape
 	}
 	names, _ := designLines(m.heldDesign())
@@ -476,7 +495,7 @@ func (m *model) planShape() string {
 // planGap holds a drafted plan to the one the owner has open and to the one
 // waiting in front of them.
 func (m *model) planGap(body string) string {
-	open, _, _, _ := m.openPlan()
+	open := m.planBefore()
 	if fault := m.lockFault(body, open); fault != "" {
 		return fault
 	}
