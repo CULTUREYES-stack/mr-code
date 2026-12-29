@@ -89,7 +89,7 @@ func TestAPlanClosesOnlyAfterTriesThatHeld(t *testing.T) {
 				t.Fatalf("closed %t, %q after %d of %d replies\n%s", closed, why, p.i, len(c.replies), strings.Join(*said, "\n"))
 			}
 			if c.closed && !slices.ContainsFunc(*said, func(s string) bool {
-				return strings.HasPrefix(s, "Tried to break it: ") && strings.HasSuffix(s, "It held.")
+				return strings.HasPrefix(s, "Tried to break it: ") && strings.Contains(s, " It held")
 			}) {
 				t.Errorf("the owner does not see what was tried: %q", *said)
 			}

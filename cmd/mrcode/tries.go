@@ -463,7 +463,7 @@ func (m *model) reviewEvidence(plan spec.Spec, now string) (gap, details string)
 		}
 		fmt.Fprintf(&out, "%s %s · %s\n", id, what, strings.Join(append(shown, tried[id]...), " · "))
 	}
-	if len(needed) > 0 && len(tried[""]) > 0 {
+	if len(tried[""]) > 0 {
 		fmt.Fprintf(&out, "The whole work · %s\n", strings.Join(tried[""], " · "))
 	}
 	for _, r := range needed {
