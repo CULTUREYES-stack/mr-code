@@ -729,34 +729,40 @@ func TestAnAdvisorKeepsWhatItRead(t *testing.T) {
 	putFile(t, root, "code.txt", "THE CODE AS IT IS")
 	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
 	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
-	knew, began, told := false, true, ""
+	m.sessionPath = filepath.Join(m.stateDir, "session-one.json")
+	knew, began, told, opens, opened := false, true, "", false, false
 	main := &agent.Agent{Model: "main", Instructions: "RULES", Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
 		has := slices.ContainsFunc(r.Messages, func(one provider.Message) bool { return strings.Contains(one.Content, "THE CODE AS IT IS") })
 		if began {
-			knew, began, told = has, false, requestText(r)
+			knew, began, told = has, false, r.Messages[len(r.Messages)-1].Content
 		}
-		if !has {
+		if !has || opens && !opened {
+			opened = true
 			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "r", Name: "read_file", Arguments: json.RawMessage(`{"path":"code.txt"}`)}}}}}, nil
 		}
 		return sayStep("Fine.")
 	})}
 	for _, step := range []struct {
-		what         string
-		open, change bool
-		knows        bool
+		what                 string
+		open, change, closed bool
+		knows                bool
 	}{
 		{what: "study"},
 		{what: ownView, knows: true},
 		{what: "design", knows: true},
 		{what: "plan", knows: true},
-		{what: ownView}, // it knows the design now
-		{what: finishedWork, open: true},
-		{what: "plan", change: true, knows: true},
+		{what: ownView, knows: true},
+		{what: finishedWork, open: true, knows: true},
+		{what: repairedWork, open: true, change: true, knows: true},
+		{what: "plan", closed: true, knows: true},
 	} {
 		if step.change {
 			putFile(t, root, "other.txt", "new")
 		}
-		began = true
+		if step.closed {
+			m.advisorTalks = nil // the window was closed and opened again
+		}
+		began, opened, opens = true, false, step.open
 		reading := m.consult(context.Background(), main, "Advisor", []string{"one"}, wholeReview(step.what, "BODY", "- words"), "x", step.open, nil, func(string, string, string, string) {})
 		if reading.Read != 1 || knew != step.knows {
 			t.Fatalf("%+v: it came with what it read: %v; %+v", step, knew, reading)
@@ -765,6 +771,74 @@ func TestAnAdvisorKeepsWhatItRead(t *testing.T) {
 			t.Fatalf("%+v: %s", step, told)
 		}
 	}
+}
+
+// What an advisor said stays with it when its test is disputed, when it is
+// asked two things at once and in a copy of the chat; a new chat starts clean.
+func TestAnAdvisorIsTheSameOneEveryTime(t *testing.T) {
+	m, root := workerModel(t, oneNote)
+	putFile(t, root, "code.txt", "x")
+	m.messages = []provider.Message{{Role: "user", Content: "hello"}}
+	if err := m.saveSession(m.messages); err != nil {
+		t.Fatal(err)
+	}
+	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
+	var mu sync.Mutex
+	asked := ""
+	both := make(chan struct{})
+	waiting := 0
+	main := &agent.Agent{Model: "main", Instructions: "RULES", Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		mu.Lock()
+		asked = requestText(r)
+		last := r.Messages[len(r.Messages)-1].Content
+		if strings.Contains(last, "AT ONCE") {
+			if waiting++; waiting == 2 {
+				close(both)
+			}
+			mu.Unlock()
+			<-both
+			return sayStep("ANSWER " + last[strings.Index(last, "AT ONCE"):])
+		}
+		mu.Unlock()
+		if r.Messages[len(r.Messages)-1].Role == "user" && strings.Contains(last, "DISPUTED") {
+			return toolStep("read_file", `{"path":"code.txt"}`)
+		}
+		return sayStep("MY OBJECTION.")
+	})}
+	ask := func(question string, open bool) {
+		if got := m.consult(context.Background(), main, "Advisor", []string{"one"}, question, "test-", open, nil, func(string, string, string, string) {}); got.Read != 1 {
+			t.Errorf("%s: %+v", question, got)
+		}
+	}
+	ask("FIRST", false)
+	ask("DISPUTED", true)
+	if !strings.Contains(asked, "MY OBJECTION.") || !strings.Contains(asked, "Hold to them") {
+		t.Fatalf("its own objection was not there:\n%s", asked)
+	}
+	var wg sync.WaitGroup
+	for _, question := range []string{"AT ONCE 1", "AT ONCE 2"} {
+		wg.Go(func() { ask(question, false) })
+	}
+	wg.Wait()
+	has := func(when string, want bool) {
+		t.Helper()
+		ask("NOW", false)
+		for _, said := range []string{"ANSWER AT ONCE 1", "ANSWER AT ONCE 2", "MY OBJECTION."} {
+			if strings.Contains(asked, said) != want {
+				t.Fatalf("%s, %q there: %v", when, said, !want)
+			}
+		}
+	}
+	has("after two at once", true)
+	m.handleFork()
+	if err := m.saveSession(m.messages); err != nil {
+		t.Fatal(err)
+	}
+	has("in the copy", true)
+	m.newChatTalks("")
+	m.sessionPath = ""
+	has("in a new chat", false)
 }
 
 // The reader searches for Main: Main's own model, places and no advice, also

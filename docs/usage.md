@@ -320,7 +320,7 @@ For delegated work, the Coder edits through the existing project tools and repor
 
 Where the work stands is kept in plain words beside its proof: what is done, what failed and why, what is proven, what is open and what comes next. `/todo` shows it above the task list, the work shows it when it goes on, and a new chat or another model reads it. `/team status` prints the assignments, and `/orchestra off` returns editing to Main by default.
 
-Main can send a reader first: he searches the project on Main's own model and brings back only the places that matter, so long searches do not fill Main's memory. An advisor gets the files the question names together with it, so he can answer from one request. He keeps what he read during a chat, is told which files changed since, and gets those again when the question names them; the finished work he always opens himself, from the start.
+Main can send a reader first: he searches the project on Main's own model and brings back only the places that matter, so long searches do not fill Main's memory. An advisor gets the files the question names together with it, so he can answer from one request. He is the same advisor for the whole chat: what he read, said and objected to stays with him, also when his objection is answered, when the finished work is judged, and after you close Mr. Code and come back. He is told which files changed since, and holds to what he said unless a new fact changes it. The finished work he opens himself.
 
 A command or check that runs for a minute or more says how long it took. A long check that passed is not run again beside every task: the final proof runs it.
 

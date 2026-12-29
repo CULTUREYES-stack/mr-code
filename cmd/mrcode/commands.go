@@ -552,6 +552,7 @@ func (m *model) handleRewind(parts []string) (*model, tea.Cmd) {
 			}
 			draft := m.messages[i].Content
 			path := m.sessionPath
+			m.newChatTalks(path)
 			m.sessionPath = ""
 			if err := m.saveSession(m.messages[:i]); err != nil {
 				m.sessionPath = path
@@ -779,6 +780,7 @@ func (m *model) handleFork() (*model, tea.Cmd) {
 		return m, nil
 	}
 	oldPath := m.sessionPath
+	m.newChatTalks(oldPath)
 	m.sessionPath = ""
 	m.messages = append([]provider.Message(nil), m.messages...)
 	m.restoreSessionPlan()
@@ -1249,6 +1251,7 @@ func (m *model) handleProof(command, text string) (*model, tea.Cmd) {
 	carried := strings.TrimSpace(note + "\n\n" + body)
 	fresh := []provider.Message{{Role: "user", Content: "Context carried forward by the owner:\n" + carried}}
 	previous := m.sessionPath
+	m.newChatTalks("")
 	m.sessionPath = ""
 	if err := m.saveSession(fresh); err != nil {
 		m.sessionPath = previous

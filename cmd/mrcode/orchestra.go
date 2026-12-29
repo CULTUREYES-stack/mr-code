@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1785,52 +1786,117 @@ func noLane(name string) string {
 	return "No such lane now: " + name + "."
 }
 
-// advisorTalk is an advisor's reading so far, and the files it was made of.
+// advisorTalk is what an advisor read and said in one chat, and the files as
+// they were then.
 type advisorTalk struct {
-	files    map[string]string
-	messages []provider.Message
+	Files    map[string]string
+	Messages []provider.Message
 }
 
-// talkedMost is how many changed files a reading goes on over.
-const talkedMost = 60
+// changedNamed is how many changed files an advisor hears by name.
+const changedNamed = 60
 
 var advisorTalksMu sync.Mutex
 
-// talkedBefore is what an advisor has already read and said, and the files that
-// changed since. Its own answer to the study is given before it knows the
-// design, so a talk that went past the study is not brought to it.
-func (m *model) talkedBefore(key string, files map[string]string, alone bool) ([]provider.Message, []string) {
+func advisorTalksPath(chat string) string { return strings.TrimSuffix(chat, ".json") + ".advisors" }
+
+// talkedBefore is what an advisor (its role and model) read and said in this
+// chat so far. It is kept beside the chat, so it lasts when the window closes.
+func (m *model) talkedBefore(chat, who string) advisorTalk {
 	advisorTalksMu.Lock()
 	defer advisorTalksMu.Unlock()
-	talk := m.advisorTalks[key]
-	if files == nil || alone && slices.ContainsFunc(talk.messages, func(one provider.Message) bool {
-		return slices.ContainsFunc([]string{"design", "plan", finishedWork, repairedWork}, func(what string) bool { return strings.Contains(one.Content, wholeOf(what)) })
-	}) {
-		return nil, nil
-	}
-	changed := tools.ChangedFiles(talk.files, files)
-	if len(changed) > talkedMost {
-		return nil, nil // it reads the project new
-	}
-	return talk.messages, changed
+	return m.chatTalks(chat)[who]
 }
 
-func (m *model) keepTalked(key string, files map[string]string, messages []provider.Message) {
+// chatTalks needs advisorTalksMu.
+func (m *model) chatTalks(chat string) map[string]advisorTalk {
+	if m.advisorTalks == nil {
+		m.advisorTalks = map[string]map[string]advisorTalk{}
+	}
+	talks, known := m.advisorTalks[chat]
+	if !known {
+		talks = map[string]advisorTalk{}
+		if chat != "" {
+			if data, err := os.ReadFile(advisorTalksPath(chat)); err == nil {
+				if err := json.Unmarshal(data, &talks); err != nil {
+					logEvent("advisors", "their talk could not be read", err)
+				}
+			}
+		}
+		m.advisorTalks[chat] = talks
+	}
+	return talks
+}
+
+// newChatTalks sets what the advisors know in a chat not saved yet: nothing, or
+// what they knew in the chat it is a copy of.
+func (m *model) newChatTalks(copied string) {
 	advisorTalksMu.Lock()
 	defer advisorTalksMu.Unlock()
-	if m.advisorTalks == nil {
-		m.advisorTalks = map[string]advisorTalk{}
+	talks := m.chatTalks("")
+	clear(talks)
+	if copied != "" {
+		maps.Copy(talks, m.chatTalks(copied))
 	}
-	m.advisorTalks[key] = advisorTalk{files, messages}
+}
+
+// savedChatTalks gives a chat's talks their place once the chat has one.
+func (m *model) savedChatTalks(chat string) {
+	advisorTalksMu.Lock()
+	defer advisorTalksMu.Unlock()
+	talks := m.advisorTalks[""]
+	delete(m.advisorTalks, "")
+	if len(talks) > 0 {
+		m.advisorTalks[chat] = talks
+		m.writeTalks(chat, talks)
+	}
+}
+
+// keepTalked keeps an advisor's talk after a question. before is how many
+// messages it began with: when another question was answered meanwhile, both
+// stay.
+func (m *model) keepTalked(chat, who, question string, before int, talk advisorTalk) {
+	advisorTalksMu.Lock()
+	defer advisorTalksMu.Unlock()
+	talks := m.chatTalks(chat)
+	if now := talks[who]; len(now.Messages) != before {
+		from := slices.IndexFunc(talk.Messages, func(one provider.Message) bool { return one.Role == "user" && strings.HasSuffix(one.Content, question) })
+		if from < 0 {
+			return
+		}
+		same := maps.Clone(now.Files) // what differs between the two counts as changed
+		maps.DeleteFunc(same, func(name, sum string) bool { return talk.Files[name] != sum })
+		talk = advisorTalk{same, append(slices.Clone(now.Messages), talk.Messages[from:]...)}
+	}
+	for i := range talk.Messages {
+		if talk.Messages[i].Role != "assistant" {
+			talk.Messages[i].Content = m.project.Hide(talk.Messages[i].Content)
+		}
+	}
+	talks[who] = talk
+	m.writeTalks(chat, talks)
+}
+
+func (m *model) writeTalks(chat string, talks map[string]advisorTalk) {
+	if chat == "" || m.stateDir == "" {
+		return
+	}
+	data, err := json.Marshal(talks)
+	if err == nil {
+		err = writeState(advisorTalksPath(chat), data, false)
+	}
+	if err != nil {
+		logEvent("advisors", "their talk was not kept", err)
+	}
 }
 
 // readerRole searches the project for Main and brings back places, not views.
 const readerRole = "Reader"
 
 // consult asks the named models at once, each read-only and on its own, and
-// returns every answer, a failed one included. Each goes on
-// from what it read before and hears which files changed since; the finished
-// work is always read new.
+// returns every answer, a failed one included. Each goes on from what it read
+// and said before and hears which files changed since. With mustOpen it opens
+// the files itself.
 func (m *model) consult(ctx context.Context, main *agent.Agent, label string, ids []string, question, prefix string, mustOpen bool, lacks func(string) error, emitRole func(role, model, kind, text string)) agent.Reading {
 	team := agent.Team{MustOpen: mustOpen, Validate: lacks, OnJudgeEvent: func(event agent.JudgeEvent) {
 		emitRole(label, event.Model, event.Kind, event.Text)
@@ -1852,30 +1918,43 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 		}
 	}
 	var files map[string]string
-	if !mustOpen && m.project != nil {
+	if m.project != nil {
 		files, _ = m.project.FileSums(ctx)
 	}
-	talkOf := func(id string) string { return strings.Join([]string{label, id, m.sessionPath}, "\x00") }
-	team.Earlier = func(id string) []provider.Message {
-		said, _ := m.talkedBefore(talkOf(id), files, alone)
-		return said
+	chat, before := m.sessionPath, map[string]advisorTalk{}
+	who := func(id string) string { return label + "\x00" + id }
+	for _, id := range ids {
+		before[id] = m.talkedBefore(chat, who(id))
 	}
+	team.Earlier = func(id string) []provider.Message { return before[id].Messages }
 	if files != nil {
-		team.Keep = func(id string, messages []provider.Message) { m.keepTalked(talkOf(id), files, messages) }
+		team.Keep = func(id string, messages []provider.Message) {
+			m.keepTalked(cmp.Or(chat, m.sessionPath), who(id), question, len(before[id].Messages), advisorTalk{files, messages})
+		}
 	}
 	given := ""
-	if !mustOpen { // the finished work he opens himself
+	if !mustOpen {
 		given = "\n- Files that come with the question need no opening."
-		team.Enclose = func(ctx context.Context, id string) string {
-			said, changed := m.talkedBefore(talkOf(id), files, alone)
-			text := ""
-			if len(said) > 0 && len(changed) == 0 {
-				text = "No project file changed since you read them: what you read above still stands. Open only what you have not read and need.\n\n"
-			} else if len(said) > 0 {
-				text = "Changed since you read them: " + strings.Join(changed, ", ") + ". The rest of what you read above still stands.\n\n"
+	}
+	team.Enclose = func(ctx context.Context, id string) string {
+		text, changed := "", []string(nil)
+		if talk := before[id]; len(talk.Messages) > 0 {
+			text = "Your earlier readings and answers are above. Hold to them; where one changes, name the new fact.\n"
+			if changed = tools.ChangedFiles(talk.Files, files); len(changed) > 0 {
+				named, more := changed, ""
+				if len(changed) > changedNamed {
+					named, more = changed[:changedNamed], fmt.Sprintf(" and %d more", len(changed)-changedNamed)
+				}
+				text += "Changed since you read them: " + strings.Join(named, ", ") + more + ".\n"
+			} else {
+				text += "No project file changed since.\n"
 			}
-			return text + m.filesFor(agent.ForModel(ctx, m.orchestraBudget(id)), reads, question, files, said, changed)
+			text += "\n"
 		}
+		if mustOpen {
+			return text
+		}
+		return text + m.filesFor(agent.ForModel(ctx, m.orchestraBudget(id)), reads, question, files, before[id].Messages, changed)
 	}
 	duty := "- You advise Mr. Code's Main (" + label + "). You read, and change nothing. A closed file stays closed: name it and go on." +
 		"\n- You write no file and run no command. What should be changed, run or tried, you say in your answer."
@@ -1923,6 +2002,12 @@ func (m *model) filesFor(ctx context.Context, reads *agent.ToolRegistry, questio
 	tool := reads.Lookup("batch_read")
 	if tool == nil {
 		return ""
+	}
+	for i := len(said) - 1; i >= 0; i-- {
+		if said[i].Summary { // what stood before it, he no longer has word for word
+			said = said[i:]
+			break
+		}
 	}
 	var paths []string
 	for _, name := range namesIn(question) {

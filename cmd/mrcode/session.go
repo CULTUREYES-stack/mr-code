@@ -131,7 +131,7 @@ func holdFile(path string) (release func(), err error) {
 }
 
 // chatPieces are the files kept beside a chat's own .json, all of them.
-var chatPieces = []string{".json.plan", ".json.draft.md", ".json.team", ".name", ".spend", ".costs"}
+var chatPieces = []string{".json.plan", ".json.draft.md", ".json.team", ".name", ".spend", ".costs", ".advisors"}
 
 func (m *model) saveSession(messages []provider.Message, target ...string) error {
 	if m.stateDir == "" {
@@ -270,6 +270,9 @@ func (m *model) markSession(path string, encoded [][]byte) error {
 	}
 	if m.sessionPath == "" && m.loopChat == "" {
 		m.loopChat = path
+	}
+	if m.sessionPath == "" {
+		m.savedChatTalks(path)
 	}
 	m.sessionPath, m.sessionDigest = path, mark
 	m.spend.saved(path)

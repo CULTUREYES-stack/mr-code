@@ -75,6 +75,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - The design card shows the decisions under their own heading.
 - A second window at work on the same project is said in plain words.
 - **Faster, less reading twice.** A reader searches for Main and brings back only the places. Step after step for one thing each is pointed out, for every role.
+- **An advisor is the same one every time.** What he read, said and objected to stays with him through the whole chat, to the last look, and after Mr. Code was closed.
 - **An advisor gets the files with the question**, in one request, instead of opening them one after another. A file he has already comes again only when it changed. The finished work he still opens himself.
 - **The next plan knows which checks were slow.** A finished job leaves them for this project, on your computer, until a later job shows them quick.
 - **Slow checks are seen.** A check that takes a minute or more says so, and is left for the final proof instead of running beside every task.
