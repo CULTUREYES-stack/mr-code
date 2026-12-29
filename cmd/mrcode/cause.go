@@ -428,8 +428,7 @@ func (m *model) restudyTool() agent.Tool {
 		}
 		result, err := send.Call(ctx, raw)
 		if err == nil && !result.IsError && !result.NotRun {
-			err = errors.Join(writeState(m.beginPath(ownFile), []byte("work"), false),
-				writeState(m.beginPath("study.why"), []byte("Task "+open.Task+" showed it: "+open.Shown), false))
+			err = writeState(m.beginPath("study.why"), []byte("Task "+open.Task+" showed it: "+open.Shown), false)
 		}
 		return result, err
 	}}

@@ -1329,12 +1329,12 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 }
 
 func (m *model) revisedPlanWaits() bool {
-	if _, waiting := m.waitingPlan(); waiting || m.planOutdated() {
+	if card, waiting := m.waitingPlan(); waiting && !card.Next || m.planOutdated() {
 		return true
 	}
 	card, waiting := m.waitingBegin()
 	open, _ := m.openCause(m.readSpec().ID, time.Time{})
-	return waiting && (card.Kind == "design" || open.Where == "study")
+	return waiting && !card.Next && (card.Kind == "design" || open.Where == "study")
 }
 
 // closing is what the model gets once every check passed together: the

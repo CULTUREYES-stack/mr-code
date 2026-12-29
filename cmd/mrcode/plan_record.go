@@ -146,7 +146,7 @@ func (m *model) closePlanFiles(reason string) error {
 	// The study and design belong to the work, and outlive a revised plan.
 	if !strings.HasPrefix(reason, "replaced") {
 		m.clearBegin()
-		if err := m.takeNext(way); err != nil {
+		if err := errors.Join(m.takeNext(way), m.keepNextDrafts()); err != nil {
 			return err
 		}
 		// Its name tells a later plan for the same product from new work.

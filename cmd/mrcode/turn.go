@@ -604,7 +604,7 @@ const openPlanWords = "\n- The owner asks for its work: start_work." +
 // openPlanWay is openPlanWords, or what comes first when the design it was made
 // for changed.
 func (m *model) openPlanWay() string {
-	if m.draftWaits() {
+	if m.ownWaits() {
 		return "\n- Its work goes on after their yes or no to what waits."
 	}
 	if m.planOutdated() {
@@ -616,6 +616,8 @@ func (m *model) openPlanWay() string {
 		return fixIntoPlan + itsWork
 	case way == fullPlanKind && m.beginStage() == "":
 		return m.beginRule() + " Whole: it takes the place of the open one." + itsWork
+	case way == openPlanKind:
+		return m.beginRule() + " For something else: judge_change and its own study first." + itsWork
 	case way != "" && way != judgedWay:
 		return m.beginRule() + itsWork
 	}

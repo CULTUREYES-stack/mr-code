@@ -40,11 +40,10 @@ func (m *model) startWork(text string) tea.Cmd {
 		m.status = "Mr. Code is already working · Esc stops"
 		return nil
 	}
-	if !m.draftWaits() && m.planOutdated() {
+	if !m.ownWaits() && m.planOutdated() {
 		m.addBlock("notice", "The plan comes first", "The design changed, so the plan is revised first and waits for your yes. To keep the plan as it is, type /plan cancel.")
 		return m.goOn(followDesign)
 	}
-	m.ownSettled()
 	if text == "" {
 		text = agent.NotePrefix + "The owner asked for the work on the approved plan. Continue from the proof board."
 	}
@@ -58,14 +57,6 @@ func (m *model) startWork(text string) tea.Cmd {
 	m.busy = true
 	m.status = "Working · Esc stops"
 	return m.runTurn(text, "work")
-}
-
-// ownSettled ends a correction of the open plan that nothing waits for any more,
-// as its work goes on.
-func (m *model) ownSettled() {
-	if !m.working && !m.draftWaits() && !m.planOutdated() {
-		_ = os.Remove(m.beginPath(ownFile))
-	}
 }
 
 // workSummary is the line the header shows while work runs, so the owner
@@ -102,7 +93,8 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 			Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
 		},
 		Run: func(ctx context.Context, _ json.RawMessage) (agent.ToolResult, error) {
-			if card, waiting := m.waitingDraft(); waiting {
+			// What comes next waits beside the open plan's work, not before it.
+			if card, waiting := m.waitingDraft(); waiting && !card.Next {
 				review()
 				then := "the work then starts"
 				if card.Kind != "" {
@@ -124,7 +116,6 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 			if !board.Pending && len(board.Judged) > 0 {
 				return agent.ToolResult{Content: "The approved plan is already proven: " + board.Summary() + " For more work, propose a new plan.", IsError: true}, nil
 			}
-			m.ownSettled()
 			ready()
 			return agent.ToolResult{Content: "Starting the work on the approved plan.", EndTurn: true}, nil
 		},
@@ -184,8 +175,8 @@ func (m *model) keepSent(kind string, sent sentPiece) {
 // it, or the last one with only some words changed.
 func (m *model) pieceSent(kind, whole string, asRead bool, changes wordChanges) (string, error) {
 	_, open, _, _ := m.openPlan()
-	if m.nextWay() == fullPlanKind {
-		open.ID += "/next" // another plan's pieces, never the open one's
+	if m.forNext(kind) {
+		open.ID += "/next" // never the open plan's own
 	}
 	if strings.TrimSpace(whole) == "" && len(changes) > 0 {
 		whole = m.lastPiece(kind, open.ID)
@@ -290,22 +281,15 @@ func (m *model) lastPiece(kind, open string) string {
 	if sent := m.sentHere(kind, open); sent != "" {
 		return sent
 	}
-	way := m.nextWay()
+	if m.forNext(kind) {
+		return cmp.Or(m.beginText(kind+nextDraft), m.beginText(kind+nextPart))
+	}
 	if kind != "plan" {
-		waits := m.beginText(kind + ".draft.md")
-		if way != "" {
-			waits = cmp.Or(waits, m.beginText(kind+nextPart))
-		}
-		if waits != "" || way == fullPlanKind {
-			return waits
-		}
-		return cmp.Or(m.beginText(kind+".md"), m.beginText(kind+".before.md"))
+		return cmp.Or(m.beginText(kind+".draft.md"), m.beginText(kind+".md"), m.beginText(kind+".before.md"))
 	}
-	if draft, err := os.ReadFile(m.draftPath()); err == nil && len(draft) > 0 {
+	path, _ := m.ownDraft()
+	if draft, err := os.ReadFile(path); err == nil && len(draft) > 0 {
 		return string(draft)
-	}
-	if way == fullPlanKind {
-		return ""
 	}
 	text, _, _, _ := m.openPlan()
 	return text
@@ -440,14 +424,20 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 // where, so no conversation builds on what it replaces.
 func (m *model) keepDraft(body string) error {
 	path := m.sessionPath + ".draft.md"
+	if m.forNext("plan") {
+		return writeState(m.beginPath("plan"+nextDraft), []byte(body), false)
+	}
 	if _, open, _, ok := m.openPlan(); ok {
-		if err := m.markOwn(); err != nil {
-			return err
-		}
-		if before := m.draftPath(); before != path && before != "" {
+		before, work := m.ownDraft()
+		work = m.working || work && fileReadable(before)
+		if before != path && before != "" {
 			_ = os.Remove(before) // The newer revision takes its place.
 		}
-		if err := writeState(m.beginPath("revision"), []byte(open.ID+"\n"+filepath.Base(path)), false); err != nil {
+		marker := open.ID + "\n" + filepath.Base(path)
+		if work {
+			marker += "\n" + workDraft
+		}
+		if err := writeState(m.beginPath("revision"), []byte(marker), false); err != nil {
 			return err
 		}
 	}

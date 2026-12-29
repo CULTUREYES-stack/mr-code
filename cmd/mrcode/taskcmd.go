@@ -44,7 +44,7 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 		case "skip":
 			if m.busy || m.working {
 				m.waitsForWork(command)
-			} else if card, waiting := m.waitingBegin(); waiting && card.Replaces != "" {
+			} else if card, waiting := m.waitingBegin(); waiting && (card.Next || card.Replaces != "") {
 				said := "The open plan stays as it was. Say continue, or type /work."
 				if err := m.setAside(); err != nil {
 					said = err.Error()

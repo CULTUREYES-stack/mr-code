@@ -683,16 +683,26 @@ func besideOpen(t *testing.T, answer *string) *model {
 	return m
 }
 
+// waitsFor saves a study or a design for its card, where the tool that sends one does.
+func waitsFor(t *testing.T, m *model, kind, text string) {
+	t.Helper()
+	draft := ".draft.md"
+	if m.forNext(kind) {
+		draft = nextDraft
+	}
+	if err := writeState(m.beginPath(kind+draft), []byte(text), false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // yes is the owner's yes to a study or a design on its card.
 func yes(t *testing.T, m *model, kind, text string) {
 	t.Helper()
-	if err := writeState(m.beginPath(kind+".draft.md"), []byte(text), false); err != nil {
-		t.Fatal(err)
-	}
+	waitsFor(t, m, kind, text)
 	card, _ := m.waitingBegin()
 	m.specCard, m.draftReady = &card, true
 	m.approveBegin()
-	if _, waits := m.waitingBegin(); waits {
+	if left, waits := m.waitingBegin(); waits && left.Kind == kind {
 		t.Fatalf("the %s was not approved: %+v", kind, m.blocks[len(m.blocks)-1])
 	}
 }
@@ -845,18 +855,12 @@ func TestSkippingBesideAnOpenPlan(t *testing.T) {
 	}
 }
 
-// A correction the work sent, a study made again and a change to what was sent
-// each keep to their own plan.
+// A study made again and a change to what was sent each keep to their own plan.
 func TestNothingOfTheNextPlanLandsOnTheOpenOne(t *testing.T) {
 	answer := fullPlanKind
 	m := besideOpen(t, &answer)
-	// The work's correction was answered long ago, and nothing waits for it.
-	if err := writeState(m.beginPath(ownFile), []byte("work"), false); err != nil {
-		t.Fatal(err)
-	}
 	judged(t, m)
 	yes(t, m, "study", sampleStudy)
-	ownKept(t, m, "with an old correction's mark")
 	if got, bad := beginTool(t, m, "choose_plan")(chooseFull); bad {
 		t.Fatal(got)
 	}
@@ -869,12 +873,102 @@ func TestNothingOfTheNextPlanLandsOnTheOpenOne(t *testing.T) {
 		t.Fatal("a change would be made in the open plan's own words")
 	}
 	// The study is made again while the design for the first one still waits.
-	if err := writeState(m.beginPath("design.draft.md"), []byte(sampleDesign), false); err != nil {
-		t.Fatal(err)
-	}
+	waitsFor(t, m, "design", sampleDesign)
 	yes(t, m, "study", sampleStudy+"\n")
 	ownKept(t, m, "after a second study")
-	if m.beginStage() != "choose" {
-		t.Fatalf("stage %q", m.beginStage())
+	if _, waits := m.waitingBegin(); waits || m.beginStage() != "choose" {
+		t.Fatalf("the design for the first study still waits: %v, stage %q", waits, m.beginStage())
+	}
+	// Open or a fix is over once something else is judged: it has its own study.
+	answer = openPlanKind
+	if got, bad := beginTool(t, m, "choose_plan")(map[string]string{"kind": "open", "found": "x", "why": "y"}); bad {
+		t.Fatal(got)
+	}
+	judged(t, m)
+	if got, bad := beginTool(t, m, "choose_plan")(chooseFull); !bad {
+		t.Fatalf("something else was chosen on the study before it: %s", got)
+	}
+	ownKept(t, m, "after something else")
+}
+
+// The work corrects its own plan while what comes next waits on its card: each
+// answer reaches the plan its card is of.
+func TestTheWorksCorrectionBesideWhatComesNext(t *testing.T) {
+	answer := fullPlanKind
+	m := besideOpen(t, &answer)
+	if err := os.Remove(m.beginPath("design.md")); err != nil { // its conditions are not what this looks at
+		t.Fatal(err)
+	}
+	judged(t, m)
+	if _, err := m.pieceSent("study", "a study of what comes next", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitsFor(t, m, "study", sampleStudy)
+	changed := strings.Replace(fullPlan(twoTasks), "the second note", "a longer note", 1)
+	m.working = true
+	if text, _ := m.pieceSent("study", "", false, wordChanges{{Old: "Its own", New: "Its corrected"}}); text != "# Its corrected study" {
+		t.Fatalf("the work corrects another plan's study: %q", text)
+	}
+	if err := m.keepDraft(changed); err != nil {
+		t.Fatal(err)
+	}
+	m.working = false
+	if card, _ := m.waitingDraft(); card.Next || card.Kind != "" {
+		t.Fatalf("the open plan's own does not come first: %q", card.Kind)
+	}
+	// The study's card is answered first all the same.
+	card, _ := m.waitingBegin()
+	m.specCard, m.draftReady = &card, true
+	m.approveBegin()
+	if m.beginText("study.md") != "# Its own study" || m.beginText("study"+nextPart) != strings.TrimSpace(sampleStudy) {
+		t.Fatalf("the next study landed on the open plan: %q", m.beginText("study.md"))
+	}
+	if got, bad := beginTool(t, m, "choose_plan")(chooseFull); !bad {
+		t.Fatalf("chosen while the open plan is corrected: %s", got)
+	}
+	// A refused study from the talk changes nothing of the correction.
+	beginTool(t, m, "propose_study")(map[string]string{"text": "no"})
+	if err := m.approveSpec([]byte(changed)); err != nil {
+		t.Fatal(err)
+	}
+	if m.beginText("study.md") != "# Its own study" || m.nextWay() != studiedWay || m.beginText("study"+nextPart) == "" {
+		t.Fatalf("the correction took what comes next with it: %q, way %q", m.beginText("study.md"), m.nextWay())
+	}
+}
+
+// What waits for the next plan never holds the open one's work, nor its end.
+func TestWhatComesNextNeverHoldsTheOpenWork(t *testing.T) {
+	for _, kind := range []string{"design", "plan"} {
+		answer := fullPlanKind
+		m := besideOpen(t, &answer)
+		judged(t, m)
+		yes(t, m, "study", sampleStudy)
+		if got, bad := beginTool(t, m, "choose_plan")(chooseFull); bad {
+			t.Fatal(got)
+		}
+		other := strings.Replace(fullPlan(twoTasks), "the second note", "a spoken note", 1)
+		if kind == "plan" {
+			yes(t, m, "design", sampleDesign)
+			if err := m.keepDraft(other); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			waitsFor(t, m, "design", sampleDesign)
+		}
+		if card, waits := m.waitingDraft(); !waits || !card.Next || m.revisedPlanWaits() || m.ownWaits() {
+			t.Fatalf("%s: waits %v, next %v, holds the work %v", kind, waits, card.Next, m.revisedPlanWaits())
+		}
+		started := false
+		if got := callTool(t, m.startWorkTool(func() { started = true }, func() {}), map[string]string{}); got.IsError || !started {
+			t.Fatalf("%s holds the open plan's work: %s", kind, got.Content)
+		}
+		ownKept(t, m, "with a "+kind+" waiting")
+		if err := m.closePlan("proven"); err != nil {
+			t.Fatal(err)
+		}
+		card, waits := m.waitingDraft()
+		if want := map[string]string{"design": "design", "plan": ""}[kind]; !waits || card.Next || card.Kind != want {
+			t.Fatalf("%s: lost as the open plan closed: %v %+v", kind, waits, card.Kind)
+		}
 	}
 }

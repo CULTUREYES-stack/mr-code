@@ -29,6 +29,8 @@ type specCard struct {
 	Decisions  []string
 	OutOfScope []string
 	Tasks      []spec.Task
+	// Next is whether it is for what comes next beside the open plan.
+	Next bool
 	// Replaces names the open plan this one files away when approved.
 	Replaces string
 	// Why is why this plan was sent, in the model's two plain lines, and
@@ -67,19 +69,33 @@ func (m *model) filledCard(card specCard) specCard {
 // while a plan is open only its latest revision waits, in every conversation,
 // whichever sent it. With none open each conversation has its own draft.
 func (m *model) draftPath() string {
+	own, _ := m.ownDraft()
+	if next := m.beginPath("plan" + nextDraft); m.wayBeside() == fullPlanKind && fileReadable(next) && !fileReadable(own) {
+		return next
+	}
+	return own
+}
+
+// workDraft marks a revision its own work sent, on the way or at its end.
+const workDraft = "work"
+
+// ownDraft is where a change to the open plan waits, or a first plan with none
+// open, and whether the work sent it.
+func (m *model) ownDraft() (string, bool) {
 	if marker := m.beginText("revision"); marker != "" {
 		if _, open, _, ok := m.openPlan(); ok {
-			plan, name, _ := strings.Cut(marker, "\n")
+			plan, rest, _ := strings.Cut(marker, "\n")
+			name, by, _ := strings.Cut(rest, "\n")
 			if plan != open.ID || name == "" || filepath.Base(name) != name {
-				return ""
+				return "", false
 			}
-			return filepath.Join(m.stateDir, name)
+			return filepath.Join(m.stateDir, name), by == workDraft
 		}
 	}
 	if m.sessionPath == "" {
-		return ""
+		return "", false
 	}
-	return m.sessionPath + ".draft.md"
+	return m.sessionPath + ".draft.md", false
 }
 
 // dropDraft removes this conversation's draft of a plan already answered, so
@@ -108,7 +124,7 @@ func (m *model) buildPlanCard() (specCard, error) {
 	}
 	text := string(data)
 	parsed := spec.Parse(text)
-	card := specCard{blueprint: data, Tasks: parsed.Tasks}
+	card := specCard{blueprint: data, Tasks: parsed.Tasks, Next: path == m.beginPath("plan"+nextDraft)}
 	card.Parts = spec.ReadBlueprint(text)
 	card.Objective, card.Decisions, card.OutOfScope = readSpecSections(text)
 	if why, err := os.ReadFile(m.whyPath()); err == nil {
@@ -132,12 +148,22 @@ func (m *model) buildPlanCard() (specCard, error) {
 // drafted plan.
 func (m *model) waitingDraft() (specCard, bool) {
 	card, waiting := m.waitingBegin()
-	if !waiting {
-		if card, waiting = m.waitingPlan(); !waiting {
-			return specCard{}, false
+	if !waiting || card.Next {
+		// The open plan's own comes before what is for the next one.
+		if plan, waits := m.waitingPlan(); waits && (!waiting || !plan.Next) {
+			card, waiting = plan, true
 		}
 	}
+	if !waiting {
+		return specCard{}, false
+	}
 	return m.filledCard(card), true
+}
+
+// ownWaits is whether what waits is the open plan's own.
+func (m *model) ownWaits() bool {
+	card, waiting := m.waitingDraft()
+	return waiting && !card.Next
 }
 
 // draftWaits is whether one waits, without reading the project for its card.
@@ -358,7 +384,11 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 func (m *model) studyFirst() tea.Cmd {
 	paths := []string{m.draftPath(), m.beginPath("straight"), m.beginPath("skipped"), m.beginPath(chosenFile)}
 	if _, _, _, open := m.openPlan(); open {
-		paths = []string{m.draftPath(), m.beginPath("straight"), m.beginPath(nextSkipped), m.beginPath(nextFile)}
+		paths = paths[:2]
+		if err := m.dropNext(); err != nil {
+			m.addBlock("notice", "Plan", err.Error())
+			return nil
+		}
 	}
 	for _, path := range paths {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -437,9 +467,7 @@ func (m *model) cardParts(card specCard) (parts []cardPart) {
 		know = append(know, line)
 	}
 	add("Before you say yes", strings.Join(know, "\n"), true)
-	if card.Kind != "study" { // after a study, the owner still chooses
-		add("Replaces the open plan", card.Replaces, true)
-	}
+	add("Replaces the open plan", card.Replaces, true)
 	return parts
 }
 
@@ -770,8 +798,16 @@ func (m *model) approveSpec(blueprint []byte) error {
 	}
 	before, old, _, _ := m.openPlan()
 	fallen, _ := m.fallenDesign()
-	way, own := m.wayBeside(), fileReadable(m.beginPath(ownFile))
-	draft, asked := m.draftPath(), spec.Parse(string(blueprint)).ID
+	way := m.wayBeside()
+	draft, work := m.ownDraft()
+	work = work && fileReadable(draft)
+	next, asked := false, spec.Parse(string(blueprint)).ID
+	if way == fullPlanKind {
+		sent, _ := os.ReadFile(m.beginPath("plan" + nextDraft))
+		if next = string(sent) == string(blueprint) || !fileReadable(draft); next {
+			draft = m.beginPath("plan" + nextDraft)
+		}
+	}
 	blueprint = []byte(openTicked(string(blueprint), m.tickedWrongly(old, spec.Parse(string(blueprint)))))
 	openPlan, openTask := m.sessionPlan, ""
 	if openPlan != "" {
@@ -798,12 +834,12 @@ func (m *model) approveSpec(blueprint []byte) error {
 	_ = os.Remove(m.sizePath())
 	_ = os.Remove(m.planChangePath())
 	_ = os.Remove(m.beginPath("straight"))
-	_ = os.Remove(m.beginPath(ownFile))
 	switch {
-	case own && way != "":
-		err = m.setNextWay(way) // the work corrected its plan; what comes next still does
-	case way == fullPlanKind:
+	case next:
+		m.dropNextPlan()
 		err = m.takeNext(way)
+	case way == studiedWay || way != "" && work || way == fullPlanKind:
+		err = m.setNextWay(way) // the open plan was changed; what comes next still does
 	default:
 		err = m.dropNext()
 	}

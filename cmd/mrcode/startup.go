@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -786,7 +787,7 @@ func run(args []string) error {
 			}
 			if errors.Is(err, errRevisedPlan) {
 				what := "a revised plan"
-				if card, waiting := m.waitingBegin(); waiting {
+				if card, waiting := m.waitingBegin(); waiting && !card.Next {
 					what = "a corrected " + card.Kind
 				} else if m.planOutdated() {
 					return ends(4, "the design changed, and the plan does not follow it yet. mrcode -p \"continue\" writes the revised plan. What is built stays.")
@@ -811,7 +812,7 @@ func run(args []string) error {
 			return ends(1, "the work stopped and needs you. Main's last words:\n"+strings.TrimSpace(strings.Replace(turn.Messages[len(turn.Messages)-1].Content, "NEEDS_OWNER:", "", 1)))
 		}
 		if began != "" {
-			text := m.beginText(began + ".draft.md")
+			text := cmp.Or(m.beginText(began+".draft.md"), m.beginText(began+nextDraft))
 			note := fmt.Sprintf("%s ready. Nothing was changed. It waits for your approval: open Mr. Code here with mrcode -c and answer it in its card.", beginParts[began].title)
 			if jsonOut {
 				emit(map[string]interface{}{"type": began, "text": text, "status": note})

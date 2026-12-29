@@ -1902,7 +1902,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			card, waiting := m.waitingBegin()
 			_, planWaits := m.waitingPlan()
 			switch {
-			case waiting:
+			case waiting && !card.Next:
 				m.addBlock("notice", "Waiting for you", "The "+card.Kind+" changes: its card says what and why. What is built stays.")
 			case !planWaits && m.planOutdated():
 				follows = len(m.queued) == 0 // what the owner wrote meanwhile goes first, and carries the same note

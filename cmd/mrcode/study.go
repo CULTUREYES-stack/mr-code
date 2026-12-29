@@ -375,8 +375,11 @@ func (m *model) keepJudged(judged changeSize) error {
 	if err := writeState(m.judgedPath(), data, false); err != nil {
 		return err
 	}
-	m.ownSettled() // judged in the talk, it is something new
-	if _, _, _, open := m.openPlan(); open && !m.working && m.wayBeside() == "" {
+	// Judged in the talk, it is something new, unless a full plan is on its way.
+	if _, _, _, open := m.openPlan(); open && !m.working && !m.correcting() && slices.Contains([]string{"", openPlanKind, fixPlanKind}, m.wayBeside()) {
+		if err := m.dropNext(); err != nil {
+			return err
+		}
 		if err := m.setNextWay(judgedWay); err != nil {
 			return err
 		}
