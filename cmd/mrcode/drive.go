@@ -1453,10 +1453,21 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 var notesMu sync.Mutex
 
 func (m *model) keepNoteTool() agent.Tool {
-	return orchestraTool("keep_note", "Keep a point outside the current task for the closing report.", []string{"note"}, func(_ context.Context, raw json.RawMessage) (agent.ToolResult, error) {
-		var args struct{ Note string }
-		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Note) == "" {
+	return orchestraTool("keep_note", "Keep a point.\n- note: one outside the current task, for the closing report.\n- way_to_live: where the project stands on the way to live, in one line: what is done, what is next, what they put off. It replaces the last one and is read in every conversation here.", []string{"note?", "way_to_live?"}, func(_ context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		var args struct {
+			Note      string
+			WayToLive string `json:"way_to_live"`
+		}
+		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Note+args.WayToLive) == "" {
 			return agent.ToolResult{Content: "Send the note in one or two sentences.", IsError: true}, nil
+		}
+		if strings.TrimSpace(args.WayToLive) != "" {
+			if err := m.saveRecord("", liveNote+args.WayToLive); err != nil {
+				return agent.ToolResult{Content: "Not kept: MRCODE.md could not be written: " + err.Error(), IsError: true}, nil
+			}
+			if strings.TrimSpace(args.Note) == "" {
+				return agent.ToolResult{Content: "Kept with the project."}, nil
+			}
 		}
 		plan := m.readSpec()
 		if plan.ID == "" {

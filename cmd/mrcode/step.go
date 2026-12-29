@@ -67,7 +67,7 @@ var stepNames = map[string]string{
 	"ask_secret":          "⚿ A key from you",
 	"save_key":            "⚿ Keep a key in .env",
 	"find_team_models":    "⌕ Look for team models",
-	"keep_note":           "✎ Kept for the end",
+	"keep_note":           "✎ Kept a note",
 	causeTool:             "⚑ Found where the fault is",
 	tryTool:               "⚒ Try to break it",
 	"save_general_rule":   "✎ Rule for every project",

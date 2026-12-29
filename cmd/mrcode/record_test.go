@@ -287,3 +287,23 @@ func TestARecordThatQuotesItsMarksStaysOneCopy(t *testing.T) {
 		t.Fatalf("the log lost or merged lines it had to keep:\n%s", text)
 	}
 }
+
+// Where the project stands on its way to live is one line, read in every
+// conversation, beside the owner's own notes.
+func TestTheWayToLiveIsKeptWithTheProject(t *testing.T) {
+	m := testModel()
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	if err := m.saveRecord("", "Use tabs."); err != nil {
+		t.Fatal(err)
+	}
+	keep := m.keepNoteTool()
+	for _, at := range []string{"Preview seen. Next: push.", "Pushed. Deploy put off by the owner."} {
+		if got := callTool(t, keep, map[string]string{"way_to_live": at}); got.IsError {
+			t.Fatal(got.Content)
+		}
+	}
+	notes := m.projectNotes()
+	if strings.Contains(notes, "Next: push") || !strings.Contains(notes, liveNote+"Pushed. Deploy put off") || !strings.Contains(notes, "Use tabs.") {
+		t.Fatal(notes)
+	}
+}

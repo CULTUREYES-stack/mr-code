@@ -183,7 +183,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		draftWaiting := m.draftWaits()
 		proposed, began := 0, ""
 		if canPropose {
-			offered := append(m.proposeBeginTools(m.ownerHeard, func(kind string) { began = kind }), m.proposePlanTool(func(tasks int) { proposed = tasks }), m.generalRuleTool())
+			offered := append(m.proposeBeginTools(m.ownerHeard, func(kind string) { began = kind }), m.proposePlanTool(func(tasks int) { proposed = tasks }), m.generalRuleTool(), m.keepNoteTool())
 			if m.reviewTools != nil {
 				for _, one := range m.reviewTools.Specs() {
 					tool := m.reviewTools.Lookup(one.Name)
@@ -605,6 +605,7 @@ const toLive = "\n\nWhen work is finished, the way to live" +
 	"\n- Then suggest the next step this project still needs, one at a time: commit, push, deploy or store, live check. For something only they run, it ends at the preview." +
 	"\n- Going live the first time: ask what is not known and matters here, such as where it lives, its data and backup, keys, domain, cost a month." +
 	"\n- Their yes: do that step. Not now: leave it, and bring it up when they come back to this work." +
+	"\n- After each step, and at a not now: keep_note with way_to_live." +
 	"\n- Live: open the real address as a user, then say how to update it and how to go back."
 
 // openPlanWords is what can happen with a plan that is open.

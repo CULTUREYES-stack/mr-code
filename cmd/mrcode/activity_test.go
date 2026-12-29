@@ -321,10 +321,10 @@ func TestOwnStepsLeaveNoRow(t *testing.T) {
 	}
 	// Opened, the group lists the owner's steps only, on both.
 	m.navigateActivity(0)
-	if shown := ansi.Strip(m.transcript); strings.Contains(shown, "Kept for the end") || !strings.Contains(shown, "a.go") {
+	if shown := ansi.Strip(m.transcript); strings.Contains(shown, "Kept a note") || !strings.Contains(shown, "a.go") {
 		t.Errorf("the opened group:\n%s", shown)
 	}
-	if shown := phone(); strings.Contains(shown, "Kept for the end") || !strings.Contains(shown, "a.go") {
+	if shown := phone(); strings.Contains(shown, "Kept a note") || !strings.Contains(shown, "a.go") {
 		t.Errorf("the phone's group:\n%s", shown)
 	}
 	refused := provider.ToolCall{Name: "propose_study", ID: "9", Arguments: []byte(`{}`)}

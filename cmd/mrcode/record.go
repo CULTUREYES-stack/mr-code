@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -95,6 +96,10 @@ func once(lines []string) []string {
 	return kept
 }
 
+// liveNote begins the one note that says where the project stands on its way
+// to the people who use it.
+const liveNote = "Way to live: "
+
 // writeRecord adds a log line or a note to the record and writes the open
 // plan as approved. The owner's rules above the record stay byte for byte.
 func (m *model) writeRecord(logLine, note string) {
@@ -126,6 +131,9 @@ func (m *model) saveRecord(logLine, note string) error {
 	rules, record := tools.SplitRecord(string(data))
 	notes, log, _ := recordParts(record)
 	if note = strings.Join(strings.Fields(note), " "); note != "" {
+		if strings.HasPrefix(note, liveNote) { // where it stands now, not where it stood
+			notes = slices.DeleteFunc(notes, func(old string) bool { return strings.HasPrefix(old, "- "+liveNote) })
+		}
 		notes = append(notes, "- "+note)
 	}
 	if logLine = strings.Join(strings.Fields(logLine), " "); logLine != "" {
