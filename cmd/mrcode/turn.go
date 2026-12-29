@@ -607,15 +607,17 @@ func (m *model) openPlanWay() string {
 	if m.draftWaits() {
 		return "\n- Its work goes on after their yes or no to what waits."
 	}
-	switch way := m.nextWay(); {
-	case m.beginStage() != "":
-		return m.beginRule()
-	case way == fullPlanKind:
-		return m.beginRule() + " It takes the place of the open one."
-	case way == openPlanKind:
-		return m.beginRule() + "\n- The owner asks for the open plan's work: start_work."
-	case m.planOutdated():
+	if m.planOutdated() {
 		return "\n- " + followDesign
+	}
+	const itsWork = "\n- The owner asks for the open plan's work: start_work. What comes next stays for after it."
+	switch way := m.nextWay(); {
+	case way == fixPlanKind:
+		return fixIntoPlan + itsWork
+	case way == fullPlanKind && m.beginStage() == "":
+		return m.beginRule() + " Whole: it takes the place of the open one." + itsWork
+	case way != "" && way != judgedWay:
+		return m.beginRule() + itsWork
 	}
 	return openPlanWords
 }
@@ -694,7 +696,7 @@ func (m *model) workToolset() []agent.Tool {
 // straight plan) is not held to it.
 func (m *model) liveTestFault(body string, plan spec.Spec) error {
 	// A design approved before it had a live test is not held to one.
-	if !strings.Contains(strings.ToLower(m.beginText("design.md")), "## live test as a user") || len(plan.Tasks) == 0 {
+	if !strings.Contains(strings.ToLower(m.agreed("design")), "## live test as a user") || len(plan.Tasks) == 0 {
 		return nil
 	}
 	last := plan.Tasks[len(plan.Tasks)-1]

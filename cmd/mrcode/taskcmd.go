@@ -50,7 +50,7 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 					said = err.Error()
 				}
 				m.addBlock("notice", card.waits()+" is set aside", said)
-			} else if stage := m.beginStage(); stage == "" {
+			} else if stage := m.beginStage(); stage == "" && m.nextWay() != judgedWay {
 				m.addBlock("notice", "Plan", "There is nothing to skip: the way to the plan is open.")
 			} else if err := m.skipBegin("The owner chose to go straight to the plan."); err != nil {
 				m.addBlock("notice", "Plan", err.Error())

@@ -41,20 +41,10 @@ func (m *model) startWork(text string) tea.Cmd {
 		return nil
 	}
 	if !m.draftWaits() && m.planOutdated() {
-		said := "The design changed, so the plan is revised first and waits for your yes."
-		if m.nextWay() == fullPlanKind {
-			said = "You chose a new plan in place of the open one, so it comes first and waits for your yes."
-		}
-		m.addBlock("notice", "The plan comes first", said+" To keep the plan as it is, type /plan cancel.")
-		return m.goOn(m.followNext())
+		m.addBlock("notice", "The plan comes first", "The design changed, so the plan is revised first and waits for your yes. To keep the plan as it is, type /plan cancel.")
+		return m.goOn(followDesign)
 	}
-	if way := m.nextWay(); !m.draftWaits() && (way == studiedWay || way == openPlanKind) {
-		// The owner asks for the open plan: it goes on with what is its own.
-		if err := m.keepOpenPlan(); err != nil {
-			m.addBlock("notice", "Work", err.Error())
-			return nil
-		}
-	}
+	m.ownSettled()
 	if text == "" {
 		text = agent.NotePrefix + "The owner asked for the work on the approved plan. Continue from the proof board."
 	}
@@ -68,6 +58,14 @@ func (m *model) startWork(text string) tea.Cmd {
 	m.busy = true
 	m.status = "Working · Esc stops"
 	return m.runTurn(text, "work")
+}
+
+// ownSettled ends a correction of the open plan that nothing waits for any more,
+// as its work goes on.
+func (m *model) ownSettled() {
+	if !m.draftWaits() && !m.planOutdated() {
+		_ = os.Remove(m.beginPath(ownFile))
+	}
 }
 
 // workSummary is the line the header shows while work runs, so the owner
@@ -117,7 +115,7 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 				return agent.ToolResult{Content: "No approved plan is open.", IsError: true}, nil
 			}
 			if m.planOutdated() {
-				return agent.ToolResult{Content: "Not started. " + m.followNext(), IsError: true}, nil
+				return agent.ToolResult{Content: "Not started. " + followDesign, IsError: true}, nil
 			}
 			board, err := m.evaluateSpec(ctx, plan)
 			if err != nil {
@@ -126,11 +124,7 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 			if !board.Pending && len(board.Judged) > 0 {
 				return agent.ToolResult{Content: "The approved plan is already proven: " + board.Summary() + " For more work, propose a new plan.", IsError: true}, nil
 			}
-			if way := m.nextWay(); way == studiedWay || way == openPlanKind {
-				if err := m.keepOpenPlan(); err != nil {
-					return agent.ToolResult{Content: "Not started: " + err.Error(), IsError: true}, nil
-				}
-			}
+			m.ownSettled()
 			ready()
 			return agent.ToolResult{Content: "Starting the work on the approved plan.", EndTurn: true}, nil
 		},
@@ -246,7 +240,7 @@ func (m *model) stillSaid(kind, whole string, changes wordChanges) string {
 		return ""
 	}
 	plan, _, _, _ := m.openPlan()
-	pieces := map[string]string{"study": m.beginText("study.md"), "design": m.beginText("design.md"), "plan": plan}
+	pieces := map[string]string{"study": m.agreed("study"), "design": m.agreed("design"), "plan": plan}
 	pieces[kind] = whole
 	const most = 12
 	var out []string
@@ -399,7 +393,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			// The card says it when nobody studied this; an owner who already
 			// chose that is not asked twice.
 			straight := m.beginPath("straight")
-			if unstudied && m.beginText("skipped") == "" {
+			if unstudied && m.skipped() == "" {
 				err = writeState(straight, []byte(cmp.Or(straightWhy, m.builtOn(body, plan))), false)
 			} else if err = os.Remove(straight); errors.Is(err, os.ErrNotExist) {
 				err = nil
@@ -433,6 +427,9 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 func (m *model) keepDraft(body string) error {
 	path := m.sessionPath + ".draft.md"
 	if _, open, _, ok := m.openPlan(); ok {
+		if err := m.markOwn(); err != nil {
+			return err
+		}
 		if before := m.draftPath(); before != path && before != "" {
 			_ = os.Remove(before) // The newer revision takes its place.
 		}

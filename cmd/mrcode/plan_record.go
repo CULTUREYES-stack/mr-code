@@ -126,6 +126,7 @@ func (m *model) closePlanFiles(reason string) error {
 	if !ok {
 		return nil
 	}
+	way := m.wayBeside()
 	record.Closed = time.Now().UTC().Format(time.RFC3339)
 	record.Reason = reason
 	dir := filepath.Join(m.stateDir, "closed", fmt.Sprintf("%s-%s", time.Now().UTC().Format("20060102T150405"), plan.ID[:min(12, len(plan.ID))]))
@@ -145,6 +146,9 @@ func (m *model) closePlanFiles(reason string) error {
 	// The study and design belong to the work, and outlive a revised plan.
 	if !strings.HasPrefix(reason, "replaced") {
 		m.clearBegin()
+		if err := m.takeNext(way); err != nil {
+			return err
+		}
 		// Its name tells a later plan for the same product from new work.
 		_ = writeState(m.beginPath("plan.before"), []byte(record.Name), false)
 		// Failed checks and the owner's answers were for this work only.

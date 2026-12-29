@@ -356,7 +356,11 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 // studyFirst sets a plan aside that came without a map and design: the owner wants the
 // work understood and designed before it is planned.
 func (m *model) studyFirst() tea.Cmd {
-	for _, path := range []string{m.draftPath(), m.beginPath("straight"), m.beginPath("skipped"), m.beginPath(chosenFile)} {
+	paths := []string{m.draftPath(), m.beginPath("straight"), m.beginPath("skipped"), m.beginPath(chosenFile)}
+	if _, _, _, open := m.openPlan(); open {
+		paths = []string{m.draftPath(), m.beginPath("straight"), m.beginPath(nextSkipped), m.beginPath(nextFile)}
+	}
+	for _, path := range paths {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			m.addBlock("notice", "Plan", err.Error())
 			return nil
@@ -764,7 +768,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 	}
 	before, old, _, _ := m.openPlan()
 	fallen, _ := m.fallenDesign()
-	another := m.nextWay() == fullPlanKind
+	way, own := m.wayBeside(), fileReadable(m.beginPath(ownFile))
 	draft, asked := m.draftPath(), spec.Parse(string(blueprint)).ID
 	blueprint = []byte(openTicked(string(blueprint), m.tickedWrongly(old, spec.Parse(string(blueprint)))))
 	openPlan, openTask := m.sessionPlan, ""
@@ -792,16 +796,21 @@ func (m *model) approveSpec(blueprint []byte) error {
 	_ = os.Remove(m.sizePath())
 	_ = os.Remove(m.planChangePath())
 	_ = os.Remove(m.beginPath("straight"))
+	_ = os.Remove(m.beginPath(ownFile))
+	switch {
+	case own && way != "":
+		err = m.setNextWay(way) // the work corrected its plan; what comes next still does
+	case way == fullPlanKind:
+		err = m.takeNext(way)
+	default:
+		err = m.dropNext()
+	}
+	if err != nil {
+		return err
+	}
 	_ = os.Remove(m.beginPath("skipped"))
 	_ = os.Remove(m.beginPath("redesigned"))
 	_ = os.Remove(m.beginPath("design.kept.md"))
-	_ = os.Remove(m.beginPath("study.kept.md"))
-	_ = os.Remove(m.beginPath(nextFile))
-	if another {
-		if err := writeState(m.beginPath(chosenFile), []byte(fullPlanKind), false); err != nil {
-			return err
-		}
-	}
 	m.carryProof(old, m.readSpec(), fallen, shipsChange(before, string(blueprint)) != "")
 	if err := m.approveData(m.readSpec(), string(blueprint)); err != nil {
 		// The plan is locked by now; dataHeld records the data as the work starts.

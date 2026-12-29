@@ -375,7 +375,7 @@ func (m *model) keepJudged(judged changeSize) error {
 	if err := writeState(m.judgedPath(), data, false); err != nil {
 		return err
 	}
-	if _, _, _, open := m.openPlan(); open && m.nextWay() == "" {
+	if _, _, _, open := m.openPlan(); open && !m.working && m.nextWay() == "" {
 		if err := m.setNextWay(judgedWay); err != nil {
 			return err
 		}

@@ -512,7 +512,7 @@ func (m *model) seenBy(judged changeSize) string {
 	switch {
 	case judged.Faster:
 		return "measure"
-	case kind == "app" && strings.Contains(strings.ToLower(m.beginText("design.md")), "## live test as a user"):
+	case kind == "app" && strings.Contains(strings.ToLower(m.agreed("design")), "## live test as a user"):
 		return ""
 	}
 	return observedKinds[kind]

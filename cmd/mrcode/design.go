@@ -211,7 +211,7 @@ func (m *model) heldDesign() string {
 	if m.launch || m.beginText("skipped") != "" {
 		return ""
 	}
-	return m.beginText("design.md")
+	return m.agreed("design")
 }
 
 // fromDesign writes the approved words of the design into the plan: the model
@@ -345,7 +345,7 @@ func conditionChanges(old, text string) string {
 // is open, to its reason: which decision fell, and what stands there now.
 func (m *model) redesignFault(text, why string) error {
 	// After a corrected study there is none: the study is the reason.
-	old := m.beginText("design.md")
+	old := m.agreed("design")
 	if _, _, _, open := m.openPlan(); !open || old == "" {
 		return nil
 	}
@@ -423,7 +423,7 @@ func namesToPlan(design string) string {
 // designOfPlan is the design the owner approved last, also after a corrected
 // study took it away from an open plan.
 func (m *model) designOfPlan() string {
-	if text := m.beginText("design.md"); text != "" {
+	if text := m.agreed("design"); text != "" || m.nextWay() == fullPlanKind {
 		return text
 	}
 	return m.beginText("design.kept.md")
@@ -451,15 +451,6 @@ func (m *model) planOutdated() bool {
 
 // followDesign is what comes after a corrected design.
 const followDesign = "The owner approved a corrected design, and the open plan was made for the one before. Correct the plan's lines that this changes, with propose_plan and changes; the work goes on after the owner's yes."
-
-// followNext is what the open plan waits for: the plan made for the corrected
-// design, or the new one the owner chose in its place.
-func (m *model) followNext() string {
-	if m.nextWay() == fullPlanKind {
-		return "The owner chose a full plan in place of the open one, which waits. The new one comes first: its design (propose_design), then the whole plan (propose_plan)."
-	}
-	return followDesign
-}
 
 // planBefore is the open plan a new one is held to: none when the owner chose
 // another in its place.

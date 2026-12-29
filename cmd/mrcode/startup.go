@@ -745,10 +745,7 @@ func run(args []string) error {
 		if err == nil && startWork {
 			flow := *m.agent
 			wire(&flow)
-			// What is agreed can have changed as the work started.
-			if instructions, _, err = m.turnInstructions(ctx, nil, true); err != nil {
-				return err
-			}
+			m.working = true
 			flow.Instructions, flow.Here = instructions+m.planShape(), m.setNow()+m.projectLine()
 			// The same tools as work in an open window.
 			if flow.Tools, err = agent.NewToolRegistry(m.workToolset()...); err != nil {
@@ -760,7 +757,7 @@ func run(args []string) error {
 			}
 			defer guard.Close()
 			turn, err = m.runOrchestra(ctx, &flow, history, agent.NotePrefix+"The owner asked for the work on the approved plan. Continue from the proof board.", events)
-			work = flow
+			work, m.working = flow, false
 		}
 		if work.Drive {
 			proof, _ := m.finishPlan(ctx, j, &turn, &err)
@@ -803,7 +800,7 @@ func run(args []string) error {
 			return ends(1, friendlyError(err))
 		}
 		// The question which plan waits for the owner: the run stops for it as it does for a card.
-		if q := m.chooseQuestionWaiting(); q != nil {
+		if q := m.chooseQuestionWaiting(); q != nil && !startWork {
 			note := "Which plan waits for your answer: nothing is chosen yet. Open Mr. Code here with mrcode -c and answer its question, then run continue."
 			emit(map[string]interface{}{"type": "question", "question": q.Question, "options": q.Options, "status": note})
 			fmt.Fprintln(os.Stderr, note)
