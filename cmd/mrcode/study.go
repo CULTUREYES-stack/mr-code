@@ -234,7 +234,9 @@ func studyFault(text string, needs []studyNeed, ran []ranCommand) error {
 			faults = append(faults, "nothing was tried for: "+strings.Join(untried, "; ")+". Reproduce or measure it, with try_in_copy or a command, and name the `command`; or begin it with None and why it cannot be tried")
 		}
 	}
-	if len(faults) > 0 {
+	if len(faults) > 0 && len(missing) == 0 {
+		return noted{errors.New(strings.Join(faults, ". And "))}
+	} else if len(faults) > 0 {
 		return errors.New(strings.Join(faults, ". And "))
 	}
 	return nil

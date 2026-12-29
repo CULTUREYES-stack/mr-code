@@ -1607,6 +1607,7 @@ func (m *model) markAdvised(what string) {
 // forgetAdvised lets the advisors be asked about this again, in a new talk.
 func (m *model) forgetAdvised(what string) {
 	_ = os.Remove(m.beginPath("rounds." + what))
+	_ = os.Remove(m.beginPath("noted." + what))
 	m.readAgain(what)
 }
 

@@ -262,7 +262,8 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if !board.Pending {
 			return errors.New(noTaskOpen)
 		} else if task.ID == "" {
-			return errors.New("every task is built or left open; the final proof runs next, before anything else changes")
+			m.mending = true // also while the report is written: see Reopened
+			return errors.New("files changed since the final proof, so it runs again now. Take this step again after it, if it is still needed")
 		}
 		// A task is built further only once a check that keeps failing has a cause. A
 		// command may still run, to find it.
@@ -573,6 +574,12 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			return ""
 		}
 		reminded++
+		if len(m.judgeModels) > 0 {
+			if review, _ := os.ReadFile(m.reviewPath(plan.ID, m.project.Workspace(ctx))); len(review) == 0 {
+				m.mending = true // the program has them read it; Main has nothing to start
+				return "Not taken as the closing report yet: the advisors have not read these files. They read them now; what they say comes to you."
+			}
+		}
 		return "Not taken as the closing report yet: " + m.openGap(gap) + ". Use try_to_break, repair what broke; then report."
 	}
 	work.RecordExecution = func(run provider.Execution) error {

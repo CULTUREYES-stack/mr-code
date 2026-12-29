@@ -370,8 +370,14 @@ func (b Blueprint) IsFix() bool {
 // Complete says what a drafted blueprint lacks, or nil: every part written,
 // every requirement with criteria and served by a task, every task serving one.
 func Complete(text string) error {
+	must, notes := Gaps(text)
+	return missing(append(must, notes...))
+}
+
+// Gaps are what a drafted blueprint lacks: what it cannot be built or handed
+// out without, and what Main is told of and decides on.
+func Gaps(text string) (must, gaps []string) {
 	b, s := ReadBlueprint(text), Parse(text)
-	var gaps []string
 	fix := b.IsFix()
 	if fix && len(b.Findings) == 0 {
 		gaps = append(gaps, "a Findings part (what is wrong, and what showed it)")
@@ -386,10 +392,10 @@ func Complete(text string) error {
 		gaps = append(gaps, "a Design part (every decision taken and why, and what stays unchanged)")
 	}
 	if len(s.Tasks) == 0 {
-		gaps = append(gaps, "a Tasks part")
+		must = append(must, "a Tasks part")
 	}
 	if !b.SaysShips && slices.ContainsFunc(s.Tasks, func(t Task) bool { return handsOver.MatchString(strings.Join(t.Touches, "\n") + "\n" + t.Check) }) {
-		gaps = append(gaps, "what never ships: people are handed what this plan makes. One line in the Design: '- Never ships: ' and the private files, folders or patterns, or — when nothing is private. Above it: '- Ships: <folder>, made by `<the command that only builds it>`, used by `<what who gets it runs>`'")
+		must = append(must, "what never ships: people are handed what this plan makes. One line in the Design: '- Never ships: ' and the private files, folders or patterns, or — when nothing is private. Above it: '- Ships: <folder>, made by `<the command that only builds it>`, used by `<what who gets it runs>`'")
 	}
 	known := map[string]bool{}
 	for _, r := range b.Requirements {
@@ -421,6 +427,16 @@ func Complete(text string) error {
 			gaps = append(gaps, fmt.Sprintf("a task that serves %s", r.ID))
 		}
 	}
+	return must, gaps
+}
+
+// Lacks is the part of Complete that stops a plan.
+func Lacks(text string) error {
+	must, _ := Gaps(text)
+	return missing(must)
+}
+
+func missing(gaps []string) error {
 	if len(gaps) == 0 {
 		return nil
 	}

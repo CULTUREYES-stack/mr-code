@@ -1346,7 +1346,8 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 			// Files written by hand take the same road as a drafted plan:
 			// the same checks, then the plan card.
 			var draft string
-			if draft, _, err = m.proposedBlueprint(string(body), true); err == nil {
+			if draft, _, err = m.proposedBlueprint(string(body), true); onlyNoted(err) {
+				err = nil // the owner wrote it
 				if m.sessionPath == "" {
 					err = m.saveSession(m.messages)
 				}

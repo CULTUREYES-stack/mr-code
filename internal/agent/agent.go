@@ -868,6 +868,9 @@ func markedToolCall(text string, tools *ToolRegistry) (string, bool) {
 	return "", false
 }
 
+// notRunYet stands for a step that waited for something new. It is no repeat.
+const notRunYet = "Not run: something new came in first. Take the step again if it is still needed."
+
 // recoverWork builds the recovery note appended after a fault or context cut.
 func (a *Agent) recoverWork(owner, problem string, lastProblem *string, recoveryAttempt *int) string {
 	if a.OnRecovery != nil {
@@ -912,7 +915,7 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 	for i, call := range assistantCalls {
 		if i == next && (len(steer) > 0 || a.Yield != nil && a.Yield()) {
 			for j := resultsStart + i; j < len(messages); j++ {
-				messages[j].Content = "Not run: something new came in first. Take the step again if it is still needed."
+				messages[j].Content = notRunYet
 			}
 			if err := save(messages); err != nil {
 				return executed, ended, waits, err
@@ -1798,7 +1801,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 			lastProblem, recoveryAttempt = "", 0
 		}
-		if round.String() == lastRound {
+		if round.String() == lastRound && messages[resultsStart].Content != notRunYet {
 			sameRounds++
 		} else {
 			lastRound, sameRounds = round.String(), 1

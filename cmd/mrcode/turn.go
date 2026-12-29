@@ -441,12 +441,18 @@ func (m *model) proposedBlueprint(reply string, required bool) (string, int, err
 		return "", 0, nil
 	}
 	var faults []string
+	stops := false
 	found := func(err error) {
 		if err != nil {
 			faults = append(faults, err.Error())
+			stops = stops || !onlyNoted(err)
 		}
 	}
-	found(spec.Complete(body))
+	if err := spec.Complete(body); err != nil && spec.Lacks(body) == nil {
+		found(noted{err})
+	} else {
+		found(err)
+	}
 	if !m.launch && m.root != "" && m.projectTrusted {
 		found(checkRuleQuotes(m.root, body))
 	}
@@ -455,7 +461,7 @@ func (m *model) proposedBlueprint(reply string, required bool) (string, int, err
 		// Say exactly what is missing, so the next draft fixes that.
 		var missing []string
 		if task.Scope == "" {
-			missing = append(missing, "a 'scope:' line")
+			found(noted{fmt.Errorf("task %s has no 'scope:' line", task.ID)})
 		}
 		if len(task.Touches) == 0 {
 			missing = append(missing, "a 'touches:' line naming the files it may change")
@@ -478,10 +484,44 @@ func (m *model) proposedBlueprint(reply string, required bool) (string, int, err
 		}
 		found(fmt.Errorf("%s. A finished task keeps its number, scope, files and check word for word with `- [x]`; one that changed is written with `- [ ]` and is built again", strings.Join(why, "; ")))
 	}
-	if len(faults) > 0 {
-		return body, len(plan.Tasks), errors.New(allFaults(faults...))
+	if len(faults) == 0 {
+		return body, len(plan.Tasks), nil
 	}
-	return body, len(plan.Tasks), nil
+	fault := errors.New(allFaults(faults...))
+	if !stops {
+		fault = noted{fault}
+	}
+	return body, len(plan.Tasks), fault
+}
+
+// noted is a fault Main is told of and decides on: it stops nothing.
+type noted struct{ error }
+
+// onlyNoted reports a fault that stops nothing, and none.
+func onlyNoted(err error) bool {
+	var note noted
+	return err == nil || errors.As(err, &note)
+}
+
+// notesFor tells Main once what it may want to correct in a piece; what it
+// leaves after that was its decision.
+func (m *model) notesFor(kind string, notes ...string) string {
+	path := m.beginPath("noted." + kind)
+	data, _ := os.ReadFile(path)
+	told := strings.Split(string(data), "\x00")
+	var fresh []string
+	for _, note := range notes {
+		if note = strings.TrimPrefix(strings.TrimSpace(note), "- "); note != "" && !slices.Contains(told, note) {
+			fresh = append(fresh, note)
+		}
+	}
+	if len(fresh) == 0 {
+		return ""
+	}
+	if err := writeState(path, []byte(strings.Join(append(told, fresh...), "\x00")), false); err != nil {
+		logEvent("notes", "what was told could not be kept", err)
+	}
+	return "\n\nNotes on the " + kind + ". Nothing waits for them: you decide.\n- One is a mistake: correct only that line, propose_" + kind + " with changes.\n- It is right as it stands: leave it.\n\n- " + strings.Join(fresh, "\n- ")
 }
 
 // resetReading clears what the model said it understood, so a new turn starts

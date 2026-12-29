@@ -185,7 +185,7 @@ func (p beginPart) complete(text, kind string) error {
 	}
 	for _, fault := range faults {
 		if fault != nil {
-			return fault
+			return noted{fault}
 		}
 	}
 	return nil
@@ -253,10 +253,9 @@ func (m *model) fromDesign(plan string) string {
 var designName = regexp.MustCompile(`\b[SKFD]\d+\b`)
 
 // lockFault says why a plan cannot be locked: something of the approved
-// design or of the plan before it is gone without a word, or a condition has
-// nothing that shows it.
+// design or of the plan before it is gone without a word.
 func (m *model) lockFault(body, before string) string {
-	b, plan := spec.ReadBlueprint(body), spec.Parse(body)
+	b := spec.ReadBlueprint(body)
 	has := map[string]bool{}
 	for _, c := range b.Conditions() {
 		has[c.ID] = true
@@ -283,13 +282,6 @@ func (m *model) lockFault(body, before string) string {
 		if m.fromDesign(body) != body {
 			gaps = append(gaps, "it words a line of the approved design differently. Send it with propose_plan; the approved words are filled in")
 		}
-		for _, c := range b.Conditions() {
-			for _, name := range designName.FindAllString(c.Because, -1) {
-				if !slices.Contains(names, name) {
-					gaps = append(gaps, c.ID+" rests on "+name+", which the approved design does not have")
-				}
-			}
-		}
 	}
 	left := strings.Join(b.NotInPlan, "\n")
 	accepted := spec.ReadBlueprint(before).Conditions()
@@ -309,10 +301,26 @@ func (m *model) lockFault(body, before string) string {
 	if len(dropped) > 0 {
 		gaps = append(gaps, "it drops "+strings.Join(dropped, "; ")+". Keep each one. One the owner agreed to drop goes under \"Not in this plan\" with the reason")
 	}
-	if unproven := spec.Unproven(b, plan); len(unproven) > 0 {
-		gaps = append(gaps, "it is missing "+strings.Join(unproven, "; "))
-	}
 	return strings.Join(gaps, ". Also, ")
+}
+
+// restsOnNothing names the conditions that rest on a line the approved design
+// does not have.
+func (m *model) restsOnNothing(body string) string {
+	design := m.heldDesign()
+	if design == "" {
+		return ""
+	}
+	names, _ := designLines(design)
+	var gaps []string
+	for _, c := range spec.ReadBlueprint(body).Conditions() {
+		for _, name := range designName.FindAllString(c.Because, -1) {
+			if !slices.Contains(names, name) {
+				gaps = append(gaps, c.ID+" rests on "+name+", which the approved design does not have")
+			}
+		}
+	}
+	return strings.Join(gaps, "; ")
 }
 
 // conditionChanges are the conditions a new plan drops or changes.

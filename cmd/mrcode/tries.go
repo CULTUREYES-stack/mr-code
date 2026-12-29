@@ -102,6 +102,10 @@ func (m *model) tryToBreakTool() agent.Tool {
 			}
 		}
 		if len(plan.Tasks) == 0 || board.Pending && len(left) == 0 {
+			if board.FinalDue {
+				m.mending = true
+				return refuse("Files changed since the final proof, so it runs again now. Then try to break the whole.")
+			}
 			return refuse("Every check passes first; then try to break the whole.")
 		}
 		if theirs && len(left) == 0 {

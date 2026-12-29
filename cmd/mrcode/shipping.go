@@ -388,7 +388,7 @@ func (m *model) shipsFault(body string, plan spec.Spec) error {
 		name, _, _ = strings.Cut(strings.TrimPrefix(name, "./"), "*")
 		return strings.Contains(b.UsedBy, strings.TrimSuffix(name, "/")) && b.UsedBy != ""
 	}) {
-		return fmt.Errorf("the Ships line does not say how who gets it uses it: end it with ', used by `<command>`', one that uses %s in a folder that has nothing else, ends by itself, and fails when it does not work", strings.Join(b.Ships, ", "))
+		return noted{fmt.Errorf("the Ships line does not say how who gets it uses it: end it with ', used by `<command>`', one that uses %s in a folder that has nothing else, ends by itself, and fails when it does not work", strings.Join(b.Ships, ", "))}
 	}
 	if m.launch || m.project == nil {
 		return nil

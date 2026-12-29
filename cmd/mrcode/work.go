@@ -347,8 +347,10 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				return unsaved("its approved data could not be read: " + err.Error())
 			}
 			_, old, _, revising := m.openPlan()
-			var faults []string
-			if formErr != nil {
+			var faults, notes []string
+			if formErr != nil && onlyNoted(formErr) {
+				notes = strings.Split(strings.TrimPrefix(formErr.Error(), "\n- "), "\n- ")
+			} else if formErr != nil {
 				faults = append(faults, strings.TrimPrefix(formErr.Error(), "\n- "))
 			}
 			if revising && strings.TrimSpace(args.Why) == "" {
@@ -358,7 +360,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if way != "" && strings.Contains(way, gap) {
 				gap = ""
 			}
-			if why := allFaults(append(faults, way, fixFault(body, plan), m.observedFault(body, plan, judged), dataWhy, usersFault(spec.ReadBlueprint(body), judged), gap)...); why != "" {
+			if why := allFaults(append(faults, way, dataWhy, gap)...); why != "" {
 				return unsaved(why + "." + onlyThat("plan"))
 			}
 			if way, err = m.wayToPlan(ctx, straightWhy, plan, body, judged, true); err != nil {
@@ -366,6 +368,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			} else if way != "" {
 				return unsaved(way + ".")
 			}
+			notes = append(notes, fixFault(body, plan), m.observedFault(body, plan, judged), usersFault(spec.ReadBlueprint(body), judged), m.restsOnNothing(body))
 			// Advisors read each plan before the owner does, so one whose tasks
 			// changed since the owner saw it is read again.
 			if seen, waiting := m.waitingPlan(); waiting && !reflect.DeepEqual(spec.Parse(string(seen.blueprint)).Tasks, spec.Parse(body).Tasks) && !m.advised("plan-changed") {
@@ -373,6 +376,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				m.markAdvised("plan-changed")
 			}
 			if result, waits := m.advisorsFirst(ctx, "plan", body, args.Answer, "- Clear: you close it. propose_plan without \"answer\", as_read or with changes. Advice you leave out goes under \"Not in this plan\", with why."); waits {
+				result.Content += m.notesFor("plan", notes...)
 				return result, nil
 			}
 			// The card says it when nobody studied this; an owner who already
@@ -398,7 +402,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			}
 			m.forgetAdvised("plan-changed")
 			proposed(tasks)
-			hints := m.planHints(spec.Parse(body), body)
+			hints := m.planHints(spec.Parse(body), body) + m.notesFor("plan", notes...)
 			if revising {
 				return agent.ToolResult{Content: fmt.Sprintf("Revised plan saved with %s (%s). Its card opens for the owner, with your reason.\nSay what changed in two or three plain sentences; in the work, begin with NEEDS_OWNER:", tasksWord(tasks), cmp.Or(m.planChanges(old, spec.Parse(body)), "no task changes")) + planDetails(old, spec.Parse(body)) + m.unnamedDecisions() + hints, AwaitOwner: hints == ""}, nil
 			}

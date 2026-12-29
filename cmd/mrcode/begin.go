@@ -485,6 +485,10 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 					return refuse(noFolderYet)
 				}
 				text := strings.TrimSpace(args.Text)
+				note := ""
+				if form := m.beginFault(part, text); form != nil && onlyNoted(form) && (kind == "study" || m.projectKind() != "") {
+					note = form.Error()
+				}
 				if kind == "study" {
 					lacks, err := m.talkLacks(text, heard)
 					if err != nil {
@@ -506,7 +510,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 					}
 					var lacks []string
 					for _, err := range []error{form, m.redesignFault(text, args.Why)} {
-						if err != nil {
+						if !onlyNoted(err) {
 							lacks = append(lacks, err.Error())
 						}
 					}
@@ -538,6 +542,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 					m.markAdvised(kind + "-changed")
 				}
 				if result, waits := m.advisorsFirst(ctx, kind, text, args.Answer, "- Clear: you close it. propose_"+kind+" without \"answer\", "+again+ask+apart); waits {
+					result.Content += m.notesFor(kind, note)
 					return result, nil
 				}
 				if kind == "study" && m.advised(kind) && strings.TrimSpace(studyParts(text, append([]string{advisorsSaid}, part.sections...))[advisorsSaid]) == "" {
@@ -551,7 +556,8 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 				}
 				m.forgetAdvised(kind + "-changed")
 				saved(kind)
-				return agent.ToolResult{Content: part.title + " saved. Its card opens under your reply, where the owner approves it or keeps talking. End your reply now with two or three plain sentences: what matters most in it." + apart, AwaitOwner: true}, nil
+				notes := m.notesFor(kind, note)
+				return agent.ToolResult{Content: part.title + " saved. Its card opens under your reply, where the owner approves it or keeps talking. End your reply now with two or three plain sentences: what matters most in it." + apart + notes, AwaitOwner: notes == ""}, nil
 			},
 		})
 	}
@@ -746,7 +752,7 @@ func (m *model) approveBegin() tea.Cmd {
 		m.addBlock("notice", beginParts[card.Kind].title, "Not approved yet; Mr. Code is fixing it.")
 		return m.goOn("The owner said yes to the design, and it could not be approved: no project kind is recorded (set_project_kind). With the kind, the design goes to them again (propose_design).")
 	}
-	if err := m.beginFault(beginParts[card.Kind], string(card.blueprint)); err != nil {
+	if err := m.beginFault(beginParts[card.Kind], string(card.blueprint)); !onlyNoted(err) {
 		m.specReview = false
 		missing := err.Error()
 		if at := strings.Index(missing, ". The whole shape"); at > 0 {
@@ -992,7 +998,7 @@ func (m *model) talkLacks(text string, heard func() bool) (lacks []string, err e
 	}
 	// What the study must find out follows from both.
 	if kind && size {
-		if fault := m.beginFault(beginParts["study"], text); fault != nil {
+		if fault := m.beginFault(beginParts["study"], text); !onlyNoted(fault) {
 			lacks = append(lacks, fault.Error())
 		}
 	}
