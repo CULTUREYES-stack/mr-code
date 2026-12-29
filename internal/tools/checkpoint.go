@@ -53,6 +53,9 @@ type checkpointStep struct {
 
 var checkpointLock sync.Mutex
 
+// ErrInUse is a file another window has locked.
+var ErrInUse = errors.New("another Mr. Code window is using it")
+
 // holdHistory keeps the undo history to one step at a time, also between two
 // Mr. Code windows on one project.
 func (p *Project) holdHistory() (release func(), err error) {

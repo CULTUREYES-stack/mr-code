@@ -1431,22 +1431,21 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		live = ", through the design's live test as a user"
 	}
 	return note + "\n\nTry to break it (try_to_break)" +
-		"\n- One try for each requirement not held yet, and for each way it can be wrong that no check covers: what must never happen, wrong or empty input, the second use." +
-		"\n- What must never appear or leave: a new example, through the real build, in everything that ships." +
+		"\n- One try for each requirement not held yet, at what its check does not cover: what must not happen, wrong or empty input, the second use. One that holds is enough." +
+		"\n- Something private must stay out of what ships: one new example, through the real build." +
 		"\n- The plan closes when tries were made on these files and every one held." +
 		"\n\nSee it as the owner will" +
-		"\n- Live, the way a person gets it" + live + ". Screens: look_at_app, at the size they use." +
+		"\n- Live, the way a person gets it" + live + ". Screens: look_at_app, one look at each screen that changed, at the size they use." +
 		"\n\nMissing, broken or different from the owner's words or the approved plan" +
 		"\n- Broken in the code: try_to_break shows it, then repair only that, in the task it belongs to. The plan stays as it is." +
 		"\n- Missing from the plan: add its lines (propose_plan with changes), each task with its check." +
 		"\n- It is fixed, not only reported." +
-		"\n- What would stop, mislead or cost someone, or keep it from being published, belongs in it too. Say which tasks go beyond the approved plan." +
+		"\n- What would stop, mislead or cost someone, or keep it from being published, belongs in it too. Say which tasks go beyond the approved plan. After a fix it is only suggested, in the closing report." +
 		"\n- \"Not in this plan\" is agreed. A choice of yours there that breaks one of their wishes is theirs to settle." +
 		"\n\nNothing missing: the closing report, short, in the owner's language" +
-		"\n- What they have and how to open it, what you saw yourself, what waits for them, and one next step." +
+		"\n- What they have and how to open it, what you saw yourself, and what waits for them." +
 		"\n- What you skipped, what nobody tried, and what you found and did not repair, each with why." +
-		"\n- A push, a deploy or a store is that next step: suggested, not done." +
-		"\n- No file changes now."
+		"\n- No file changes now." + toLive
 }
 
 // keepNoteTool keeps a warning that belongs to no task now, so it is not lost

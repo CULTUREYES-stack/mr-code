@@ -139,9 +139,15 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 		if !strings.Contains(question, "Days, in order.") || len(options) != 3 || options[0] != planLabel(fixPlanKind) {
 			t.Fatalf("%q %q", question, options)
 		}
+		if m.chooseQuestionWaiting() == nil {
+			t.Fatal("closing Mr. Code now would lose the question")
+		}
+		if _, err := m.buildPlanCard(); err == nil || !strings.Contains(err.Error(), "which plan waits") {
+			t.Fatal(err)
+		}
 		return planLabel(fullPlanKind), nil // the owner has the last word
 	}
-	if got, bad := beginTool(t, m, "choose_plan")(map[string]string{"kind": "fix", "found": "Days, in order.", "why": "It is little."}); bad || m.beginStage() != "design" {
+	if got, bad := beginTool(t, m, "choose_plan")(map[string]string{"kind": "fix", "found": "Days, in order.", "why": "It is little."}); bad || m.beginStage() != "design" || m.chooseQuestionWaiting() != nil {
 		t.Fatalf("%s %q", got, m.beginStage())
 	}
 	refused(plan, map[string]string{"plan": sampleDraft}, "has not approved a design")
@@ -1445,5 +1451,13 @@ func TestCancelTakesTheSavedQuestion(t *testing.T) {
 	}
 	if title, said := m.cancelStart(); title != "Cancelled" || !strings.Contains(said, choiceLeft) || m.chooseQuestionWaiting() != nil || m.beginStage() == "choose" {
 		t.Fatalf("%s: %s %q", title, said, m.beginStage())
+	}
+}
+
+// A decision stays under its heading in the card's first part.
+func TestTheDesignCardKeepsItsDecisions(t *testing.T) {
+	short, rest := shortFirst("design", "# X\n## What must stay true\n- **K1** it holds.\n## What was decided\n- **D1** one file.\n- **D2** no page.\n## Live test as a user\n- Open it.")
+	if !strings.Contains(short, "D1") || !strings.Contains(short, "D2") || strings.Contains(rest, "D1") || !strings.Contains(rest, "K1") || !strings.Contains(rest, "Open it") {
+		t.Fatalf("%s\n---\n%s", short, rest)
 	}
 }

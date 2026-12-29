@@ -393,3 +393,37 @@ func TestATrialNamesTheCopy(t *testing.T) {
 		}
 	}
 }
+
+// A file another Coder writes while the files are being kept is new, never
+// one that could not be kept.
+func TestAFileWrittenBesideIsNotLeftOut(t *testing.T) {
+	p, _, _ := keepProject(t, map[string]string{"a.txt": "one", ".env": "KEY=x"})
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(2 * time.Millisecond):
+				_ = os.WriteFile(filepath.Join(p.Root, fmt.Sprintf("new-%d.txt", i)), []byte("x"), 0o600)
+			}
+		}
+	}()
+	for range 8 {
+		if p.KeepFiles(t.Context()) == "" {
+			t.Error("nothing was kept")
+		}
+	}
+	close(stop)
+	<-done
+	lists, _ := filepath.Glob(filepath.Join(p.plainDir(), "*.left"))
+	if len(lists) == 0 {
+		t.Fatal("the private file is named nowhere")
+	}
+	for _, list := range lists {
+		if data, _ := os.ReadFile(list); strings.Contains(string(data), "new-") || !strings.Contains(string(data), ".env") {
+			t.Fatalf("%s", data)
+		}
+	}
+}

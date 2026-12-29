@@ -111,6 +111,9 @@ func (m *model) buildPlanCard() (specCard, error) {
 	path := m.draftPath()
 	data, err := os.ReadFile(path)
 	if path == "" || errors.Is(err, os.ErrNotExist) {
+		if m.chooseQuestionWaiting() != nil {
+			return specCard{}, errors.New("no plan is written yet: which plan waits for your answer. Say full plan, fix or open")
+		}
 		return specCard{}, fmt.Errorf("no plan is waiting in this conversation; say what you want")
 	}
 	if err != nil {

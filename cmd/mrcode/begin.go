@@ -67,8 +67,7 @@ func removeState(paths ...string) error {
 	return nil
 }
 
-// chooseQuestionFile keeps the "which plan" question a run without a screen
-// left for the owner.
+// chooseQuestionFile keeps the "which plan" question until the owner answers.
 const chooseQuestionFile = "choose.q"
 
 type chooseQuestion struct {
@@ -670,6 +669,15 @@ func (m *model) choosePlanTool() agent.Tool {
 				}
 			}
 			question := args.Found + "\n\nMr. Code proposes the first: " + args.Why
+			// The question waits for the owner until it is answered, also when
+			// Mr. Code closes with it open.
+			wait := func() error {
+				data, err := json.Marshal(chooseQuestion{Question: question, Options: options})
+				if err != nil {
+					return err
+				}
+				return writeState(m.beginPath(chooseQuestionFile), data, false)
+			}
 			switch {
 			case said:
 				if !ownerWrote(ctx, args.OwnerSaid) {
@@ -680,17 +688,15 @@ func (m *model) choosePlanTool() agent.Tool {
 					return refuse("nobody is here to go on with. Choose full or fix; its card waits for the owner.")
 				}
 				if m.headless && m.project != nil {
-					// Nobody answers in the run: the question waits for the owner in the window, as on screen.
-					data, err := json.Marshal(chooseQuestion{Question: question, Options: options})
-					if err != nil {
-						return refuse(err.Error())
-					}
-					if err := writeState(m.beginPath(chooseQuestionFile), data, false); err != nil {
+					if err := wait(); err != nil {
 						return refuse(err.Error())
 					}
 					return agent.ToolResult{Content: "The owner chooses which plan: the question waits for them in the window. End your reply now and wait for their answer.", AwaitOwner: true}, nil
 				}
 			default:
+				if err := wait(); err != nil {
+					return refuse(err.Error())
+				}
 				answer, err := m.project.AskOwner(ctx, m.whichPlan(question), options)
 				if err != nil {
 					return agent.ToolResult{}, err
@@ -699,6 +705,7 @@ func (m *model) choosePlanTool() agent.Tool {
 					return agent.ToolResult{Content: "The owner closed the question without choosing. End your reply now, and let them say how to go on.", AwaitOwner: true}, nil
 				}
 				if kind = planKindOf(answer); kind == "" {
+					_ = os.Remove(m.beginPath(chooseQuestionFile))
 					return agent.ToolResult{Content: "Nothing is chosen yet. Owner answer: " + answer, Owner: true}, nil
 				}
 			}
@@ -1541,11 +1548,16 @@ var shortParts = map[string][]string{
 func shortFirst(kind, text string) (short, rest string) {
 	names := shortParts[kind]
 	lead, at := make([]string, len(names)), -1
+	headed := false // the part stands under a heading: a bold line in it is its own
 	for _, line := range strings.Split(text, "\n") {
+		heading := strings.HasPrefix(line, "## ")
 		if found := studyLine.FindStringSubmatch(line); found != nil {
-			at = slices.IndexFunc(names, func(name string) bool { return strings.EqualFold(name, strings.TrimSpace(found[1])) })
-		} else if strings.HasPrefix(line, "## ") {
-			at = -1
+			named := slices.IndexFunc(names, func(name string) bool { return strings.EqualFold(name, strings.TrimSpace(found[1])) })
+			if heading || named >= 0 || !headed {
+				at, headed = named, heading
+			}
+		} else if heading {
+			at, headed = -1, true
 		}
 		if at < 0 {
 			rest += line + "\n"

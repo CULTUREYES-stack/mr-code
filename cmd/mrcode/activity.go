@@ -61,9 +61,17 @@ func (m *model) activitySummary(start, end int) string {
 	if b := m.blocks[end-1]; b.toolState == "Running" {
 		now = " · now " + b.title + " " + time.Since(b.started).Truncate(time.Second).String()
 	}
+	var who, names []string
 	for _, b := range m.blocks[start:end] {
 		if ownSteps[b.toolName] {
 			continue
+		}
+		by, what := stepSubject(b)
+		if by != "" && !slices.Contains(who, by) {
+			who = append(who, by)
+		}
+		if what != "" && !slices.Contains(names, what) {
+			names = append(names, what)
 		}
 		switch b.toolName {
 		case "thinking":
@@ -108,7 +116,36 @@ func (m *model) activitySummary(start, end int) string {
 	} else if commands+changes+web+other == 0 {
 		label = "Explored project"
 	}
-	return label + " · " + strings.Join(parts, " · ") + now + " · click or Ctrl+O to open"
+	if len(who) > 0 {
+		label = strings.Join(who, ", ") + " · " + label
+	}
+	head, rest := label+" · "+strings.Join(parts, " · "), now+" · click or Ctrl+O to open"
+	// As many names as the line has room for: the counts and the way to open it stay.
+	for shown := min(3, len(names)); shown > 0; shown-- {
+		listed := " · " + strings.Join(names[:shown], ", ")
+		if more := len(names) - shown; more > 0 {
+			listed += fmt.Sprintf(", %d more", more)
+		}
+		if m.width == 0 || ansi.StringWidth(head+listed+rest)+6 <= m.width {
+			return head + listed + rest
+		}
+	}
+	return head + rest
+}
+
+// stepSubject is who took a step and what it read or looked for. A command
+// has no short name of its own and stays a count.
+func stepSubject(b transcriptBlock) (by, what string) {
+	title := b.title
+	if b.actor != "" {
+		by, _, _ = strings.Cut(b.actor, " · ")
+		title = strings.TrimPrefix(title, by+" · ")
+	}
+	if b.toolName == "thinking" || b.toolName == "run_command" {
+		return by, ""
+	}
+	_, what, _ = strings.Cut(title, " ") // its icon
+	return by, ansi.Truncate(strings.TrimPrefix(what, "Read "), 28, "…")
 }
 
 func toolDetail(name string, arguments []byte) string {

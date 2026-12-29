@@ -1191,7 +1191,7 @@ func (m *model) handleMode(parts []string) (*model, tea.Cmd) {
 		m.guided = parts[1] == "guided"
 		help := "Small orders are done right away; something to build gets a plan first. Use /discuss for read-only investigation."
 		if m.guided {
-			help = "Talk through your idea here. Use /plan to draft, /lock draft to approve, and /work to build."
+			help = "Talk your idea through; no file changes. /mode developer opens small orders again. A plan you approve in its card is built in either mode."
 		}
 		m.addBlock("notice", "Working mode", help)
 	default:

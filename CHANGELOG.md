@@ -65,6 +65,14 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - The tokens of your sign-ins never show in the chat, also when a service sends one back.
 - A sign-in page opens only at a secure web address, and Mr. Code names the site.
 - A service that is down for a moment no longer asks you to sign in again, and two windows share one renewal.
+- When work is finished Mr. Code opens it in your browser, then suggests the way to live one step at a time: commit, push, deploy, and a look at the real address. Each step waits for your yes.
+- A folded line in the chat says who took the steps and what was read or searched, not only how many.
+- A second Mr. Code window opened beside the first has a browser of its own.
+- The end of a plan asks for one try for each requirement and one look at each screen that changed. A changed plan walks again only what changed and what that touches, and a fix stays a fix: anything else found is suggested, not added.
+- The question which plan you want is kept when Mr. Code closes with it open.
+- Two helpers working side by side no longer leave a finished task open with "was not kept".
+- The design card shows the decisions under their own heading.
+- A second window at work on the same project is said in plain words.
 
 ## 1.7.0
 

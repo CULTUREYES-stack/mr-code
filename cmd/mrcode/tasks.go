@@ -78,7 +78,10 @@ func (m *model) lockWork() (io.Closer, error) {
 	}
 	if err := tools.LockFile(file.Fd()); err != nil {
 		file.Close()
-		return nil, fmt.Errorf("could not take ownership of the job; check other Mr. Code sessions: %w", err)
+		if errors.Is(err, tools.ErrInUse) {
+			return nil, errors.New("another Mr. Code window is working on this project; try again when it is done")
+		}
+		return nil, fmt.Errorf("the project's work cannot be locked: %w", err)
 	}
 	return workLock{file}, nil
 }

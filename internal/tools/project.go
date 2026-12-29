@@ -87,6 +87,8 @@ type Project struct {
 	Launch bool
 	// HideBrowser keeps Mr. Code's own browser without a window: no one is there.
 	HideBrowser bool
+	// ShowOwner opens a page in the owner's own browser.
+	ShowOwner func(page string)
 	// KeepsApp reports an app the owner keeps from Mr. Code on the screen.
 	KeepsApp func(program string) bool
 	// browsing is held while a browser step runs. browserFolder moves the

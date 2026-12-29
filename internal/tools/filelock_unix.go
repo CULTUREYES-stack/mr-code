@@ -3,6 +3,7 @@
 package tools
 
 import (
+	"errors"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -11,7 +12,11 @@ import (
 // LockFile takes a file for this window alone, or fails at once when another
 // window has it.
 func LockFile(fd uintptr) error {
-	return unix.Flock(int(fd), unix.LOCK_EX|unix.LOCK_NB)
+	err := unix.Flock(int(fd), unix.LOCK_EX|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return ErrInUse
+	}
+	return err
 }
 
 // UnlockFile lets go of the lock and closes the file. Closing alone is not

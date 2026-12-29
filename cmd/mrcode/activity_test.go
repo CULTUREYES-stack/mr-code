@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"testing"
@@ -14,7 +15,7 @@ import (
 
 func TestDiscoveryGroupsKeepCommandsAndFailuresVisible(t *testing.T) {
 	m := testModel()
-	m.busy = true
+	m.busy, m.width = true, 120
 	for _, step := range []struct{ name, id, args, result string }{
 		{"read_file", "1", `{"path":"first.go","offset":4}`, "first output"},
 		{"search_files", "2", `{"query":"TODO"}`, "second output"},
@@ -32,8 +33,8 @@ func TestDiscoveryGroupsKeepCommandsAndFailuresVisible(t *testing.T) {
 			t.Fatalf("missing %q in %s", want, m.transcript)
 		}
 	}
-	if strings.Contains(m.transcript, "first.go") {
-		t.Fatal("discovery group should start collapsed")
+	if !strings.Contains(m.transcript, "1 read · 1 search · first.go") || strings.Contains(m.transcript, "first output") {
+		t.Fatalf("a folded group names what was read and searched, and stays folded: %s", m.transcript)
 	}
 	for range 3 {
 		m.navigateActivity(-1)
@@ -535,5 +536,19 @@ func TestTwoSpeakersNeverShareAPiece(t *testing.T) {
 	}
 	if one, two := (<-out).(streamMsg), (<-out).(streamMsg); one.text != "ab" || one.call.Role != "" || two.text != "c" || two.call.Role != "Coder" {
 		t.Errorf("%+v, %+v", one, two)
+	}
+}
+
+// A folded run says who took the steps and what they read, not only how many.
+func TestAFoldedRunNamesWhoAndWhat(t *testing.T) {
+	m := testModel()
+	m.judgeModels, m.width = []string{"adviser/one"}, 140
+	for i, file := range []string{"a.go", "b.go", "c.go", "d.go", "e.go", "a.go"} {
+		call := provider.ToolCall{Name: "read_file", ID: fmt.Sprint(i), Role: "Advisor", Model: "adviser/one", Arguments: []byte(`{"path":"` + file + `"}`)}
+		m.handleEvent(uiEvent{kind: "tool", call: call})
+		m.handleEvent(uiEvent{kind: "result", call: call, text: "x"})
+	}
+	if got := m.activitySummary(0, len(m.blocks)); !strings.Contains(got, "Advisor · Explored project · 6 reads · a.go, b.go, c.go, 2 more") {
+		t.Fatal(got)
 	}
 }

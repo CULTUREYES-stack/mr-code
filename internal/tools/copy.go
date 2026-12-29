@@ -349,6 +349,15 @@ func (p *Project) KeepFiles(ctx context.Context) string {
 		}
 		return kept
 	}
+	if _, err := os.Stat(filepath.Join(p.checkpointDir(), "HEAD")); err != nil {
+		if _, _, err := p.snapshot(ctx); err != nil { // the first makes the store
+			return ""
+		}
+	}
+	before, err := p.unheldFiles(ctx)
+	if err != nil {
+		return ""
+	}
 	tree, _, err := p.snapshot(ctx)
 	if err != nil {
 		return ""
@@ -356,12 +365,19 @@ func (p *Project) KeepFiles(ctx context.Context) string {
 	if _, err := p.shadowGit(ctx, nil, "update-ref", startRefs+time.Now().Format("20060102")+"-"+tree, tree); err != nil {
 		return ""
 	}
-	// What the tree could not hold, so PutBack never takes it for absent.
+	// What the tree could not hold, so PutBack never takes it for absent. A
+	// file that was not there before the snapshot was written beside it, by
+	// another Coder: it is new, not left out.
 	unheld, err := p.unheldFiles(ctx)
 	if err != nil {
 		return ""
 	}
-	if len(unheld) > 0 {
+	maps.DeleteFunc(unheld, func(name string, _ bool) bool { return !before[name] })
+	if len(unheld) == 0 {
+		if err := os.Remove(filepath.Join(p.plainDir(), tree+".left")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return ""
+		}
+	} else {
 		data, err := json.Marshal(slices.Sorted(maps.Keys(unheld)))
 		if err == nil {
 			err = os.MkdirAll(p.plainDir(), 0o700)

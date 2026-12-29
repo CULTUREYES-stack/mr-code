@@ -251,3 +251,22 @@ func TestEveryProjectSharesHisBrowserProfile(t *testing.T) {
 		t.Fatalf("%q and %q", one.browserProfile(), two.browserProfile())
 	}
 }
+
+// Two Mr. Code windows each have a browser: the second takes its own profile.
+func TestTwoWindowsEachHaveABrowser(t *testing.T) {
+	if findBrowser() == "" {
+		t.Skip("no browser here")
+	}
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "<p>open here") }))
+	defer site.Close()
+	home := t.TempDir()
+	for _, window := range []string{"first", "second"} {
+		p, _ := lookProject(t)
+		p.HideBrowser, p.browserFolder = true, home
+		defer p.CloseBrowser()
+		result, err := p.browse(t.Context(), json.RawMessage(`{"address":"`+site.URL+`"}`))
+		if err != nil || result.IsError || !strings.Contains(result.Content, "open here") {
+			t.Fatalf("%s: %v %s", window, err, result.Content)
+		}
+	}
+}

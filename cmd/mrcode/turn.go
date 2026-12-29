@@ -595,8 +595,17 @@ func ways(edits bool) string {
 		"\n- A question: answer it." + order +
 		"\n- A fault: see it happen, find its cause. Then " + fault +
 		"\n- An experiment: try_in_copy, and say what it showed. Nothing is kept until the owner says." +
-		"\n- New, not known enough, or cannot be undone: the study goes to them (propose_study). Then choose_plan: full, fix or open."
+		"\n- New, not known enough, or cannot be undone: the study goes to them (propose_study). Then choose_plan: full, fix or open." + toLive
 }
+
+// toLive is how finished work reaches people: after a plan, a fix or a small
+// change. The owner says yes to each step but the preview.
+const toLive = "\n\nWhen work is finished, the way to live" +
+	"\n- It has a page to see: open it for them without asking (look_at_app with show)." +
+	"\n- Then suggest the next step this project still needs, one at a time: commit, push, deploy or store, live check. For something only they run, it ends at the preview." +
+	"\n- Going live the first time: ask what is not known and matters here, such as where it lives, its data and backup, keys, domain, cost a month." +
+	"\n- Their yes: do that step. Not now: leave it, and bring it up when they come back to this work." +
+	"\n- Live: open the real address as a user, then say how to update it and how to go back."
 
 // openPlanWords is what can happen with a plan that is open.
 const openPlanWords = "\n- The owner asks for its work: start_work with open_plan." +
@@ -669,7 +678,7 @@ const planFormat = "\n\nThe shape of a plan\n" +
 	"- A check starts in the project's root, names no protected file (.env, keys) and leaves the files as they were.\n" +
 	"- What a person meets is checked by what they meet, not only by the logic.\n" +
 	"- The last task runs the finished product as a person would, and serves every requirement. It also removes what the work made for itself.\n" +
-	"- A revised plan keeps every condition. One the owner agreed to drop stands under Not in this plan. A finished task keeps its words and its [x]; the last task walks the whole way again."
+	"- A revised plan keeps every condition. One the owner agreed to drop stands under Not in this plan. A finished task keeps its words and its [x]; the last task walks what changed and what that touches."
 
 // wrongPlan is how a work turn changes the plan it works on.
 const wrongPlan = "- The code is wrong: repair the code. The plan stays as it is.\n" +

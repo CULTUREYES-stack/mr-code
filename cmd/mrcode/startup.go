@@ -404,6 +404,7 @@ func run(args []string) error {
 	}
 	project.StateDir = m.stateDir
 	project.KeepPicture = m.keepPicture
+	project.ShowOwner = openBrowser
 	project.Launch = m.launch
 	if trusted {
 		m.permissionMode = "trusted"
