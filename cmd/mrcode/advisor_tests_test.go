@@ -223,7 +223,7 @@ func TestTheAdvisorsAnswerBeforeTheDesign(t *testing.T) {
 		if asked[0] != ownView+"|The approved study is in your instructions." || strings.Contains(wholeReview(ownView, "x", "y"), "design:") {
 			t.Errorf("%q", asked)
 		}
-		views := m.viewPoints(false)
+		views := m.viewPoints()
 		if len(views) != 1 || views[0].ID != "E1" || !strings.Contains(viewsText(views), "E1 (advisor): Two at once keep both.\n  Your test then: start two.") {
 			t.Fatalf("%+v", views)
 		}
@@ -237,7 +237,7 @@ func TestTheAdvisorsAnswerBeforeTheDesign(t *testing.T) {
 			}
 		}
 		m.clearBegin()
-		if len(m.viewPoints(false)) != 0 {
+		if len(m.viewPoints()) != 0 {
 			t.Error("the next work starts with these views")
 		}
 	}
@@ -419,7 +419,7 @@ func TestARepairIsReadAlone(t *testing.T) {
 // A corrected study or design is read for what changed, like a plan.
 func TestACorrectedPieceIsReadForWhatChanged(t *testing.T) {
 	m, _ := workerModel(t, "")
-	if got := m.approvedBefore("study", false); got != "" {
+	if got := m.approvedBefore("study"); got != "" {
 		t.Fatalf("a first study has one before it: %q", got)
 	}
 	for name, text := range map[string]string{"study.before.md": "old study", "design.md": "old design"} {
@@ -427,7 +427,7 @@ func TestACorrectedPieceIsReadForWhatChanged(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if m.approvedBefore("design", false) != "old design" || m.approvedBefore("study", false) != "" {
+	if m.approvedBefore("design") != "old design" || m.approvedBefore("study") != "" {
 		t.Error("the study of closed work was taken for this one's")
 	}
 	if got := onlyChanged("study", "a\nb", "a\nc"); !strings.Contains(got, "approved this study before") || !strings.Contains(got, "Taken out:\nb\nPut in:\nc") {

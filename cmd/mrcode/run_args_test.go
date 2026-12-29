@@ -621,7 +621,7 @@ func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 func TestHeadlessBesideAnOpenPlan(t *testing.T) {
 	const plan = "# One file\n\n## Requirements\n\n- **R1** The file is there\n  - **C1** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\n\nOne plain file.\n- Approved data: —\n\n### Not in this plan\n- Not observed: there is nothing to measure.\n\n## Tasks\n\n- [ ] **1** Make a file\n  serves: R1\n  needs: —\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"
 	m, root := projectWithPlan(t, plan)
-	if err := errors.Join(writeState(m.workPath("judged.json", true), []byte("{}"), false), writeState(m.workPath("study.draft.md", true), []byte(sampleStudy), false)); err != nil {
+	if err := errors.Join(writeState(m.beginPath("judged.json"), []byte("{}"), false), writeState(m.beginPath("study.draft.md"), []byte(sampleStudy), false)); err != nil {
 		t.Fatal(err)
 	}
 	model := localModel(t, func(n int, body string) []frame {
@@ -647,7 +647,7 @@ func TestHeadlessBesideAnOpenPlan(t *testing.T) {
 	if _, _, _, open := m.openPlan(); open {
 		t.Fatal("the proven plan did not close")
 	}
-	if card, waits := m.waitingBegin(); !waits || card.Next || card.Kind != "study" {
+	if card, waits := m.waitingBegin(); !waits || card.Kind != "study" {
 		t.Fatalf("the study was lost as the plan closed: %v %+v", waits, card.Kind)
 	}
 	// A question that waits does not swallow the answer to another one.

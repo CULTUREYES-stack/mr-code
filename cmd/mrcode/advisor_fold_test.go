@@ -63,6 +63,9 @@ func TestThePhoneFoldsAdvisorMessagesToo(t *testing.T) {
 	if asked := send("start", long+askedLine+"Is this safe?"); asked.Body != "" {
 		t.Fatalf("the phone shows the question: %.80q", asked.Body)
 	}
+	if asked := send("start", "You object to this test. Is it right?"); asked.Body != "" {
+		t.Fatalf("a question of Main's stands under the advisor's name: %q", asked.Body)
+	}
 	if said := send("say", long); said.Fold != toMain || len(said.Body) < 1000 {
 		t.Fatalf("the answer folds to %q", said.Fold)
 	}

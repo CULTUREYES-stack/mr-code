@@ -1264,7 +1264,7 @@ func TestMainClosesTheAdvisorsTalk(t *testing.T) {
 	asked, talk := 0, ""
 	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(_ context.Context, what, _ string) agent.Reading {
 		asked++
-		talk = m.roundsText(what, "x", false)
+		talk = m.roundsText(what, "x")
 		return agent.Reading{Said: fmt.Sprintf("question %d", asked), Read: 1}
 	})
 	send := func(answer string) (agent.ToolResult, bool) {
@@ -1286,15 +1286,15 @@ func TestMainClosesTheAdvisorsTalk(t *testing.T) {
 	if _, waits := send("Once more."); waits || asked != 3 {
 		t.Fatalf("the talk goes on: asked %d", asked)
 	}
-	m.forgetAdvised("study", false)
+	m.forgetAdvised("study")
 	if _, waits := send("Old words."); !waits || talk != "" {
 		t.Fatalf("a new talk begins with the old one: %q", talk)
 	}
 	if _, waits := send(""); waits || asked != 4 {
 		t.Fatalf("Main could not close it after one round: asked %d", asked)
 	}
-	m.markAdvised("design", false)
-	if err := m.setAside(); err != nil || m.advised("study", false) || m.advised("design", false) || len(m.rounds("study", false)) != 0 {
+	m.markAdvised("design")
+	if err := m.setAside(); err != nil || m.advised("study") || m.advised("design") || len(m.rounds("study")) != 0 {
 		t.Fatalf("what comes after a cancelled piece would go out unread: %v", err)
 	}
 }

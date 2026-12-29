@@ -298,7 +298,7 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 	m.width, m.height = 110, 60
 	m.project.ApproveCommand = approveAll
 	m.setProjectKind("service", "owner", "")
-	for name, text := range map[string]string{"study.md": sampleStudy, "design.md": serviceDesign} {
+	for name, text := range map[string]string{"study.before.md": sampleStudy, "design.md": serviceDesign} {
 		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
 			t.Fatal(err)
 		}

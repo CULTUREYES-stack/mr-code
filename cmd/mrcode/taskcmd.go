@@ -28,6 +28,11 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 		switch part := strings.TrimSpace(strings.TrimPrefix(text, "/plan")); part {
 		case "study", "design":
 			body := m.beginText(part + ".md")
+			if _, _, record, open := m.openPlan(); open && part == "study" && body == "" {
+				if body = m.beginText("study.before.md"); body != "" && record.Study != "" {
+					body = "Its document: " + record.Study + "\n\n" + body
+				}
+			}
 			if body == "" {
 				body = "None is approved yet. Say what you want to build and Mr. Code starts with you."
 			}
@@ -52,10 +57,8 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 				m.addBlock("notice", "Plan", "There is nothing to skip: the way to the plan is open.")
 			} else if waiting && strings.HasPrefix(does, "Set aside") {
 				said := "The open plan stays as it was. Say continue, or type /work."
-				if err := m.setCardAside(card); err != nil {
+				if err := m.setAside(); err != nil {
 					said = err.Error()
-				} else if card.Next {
-					said += m.staysBeside()
 				}
 				m.addBlock("notice", card.waits()+" is set aside", said)
 			} else if err := m.skipBegin("The owner chose to go straight to the plan."); err != nil {
@@ -63,12 +66,12 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 			} else {
 				m.specCard, m.draftReady, m.specReview = nil, false, false
 				said := "No study and no design this time."
-				if m.workText("study.md", open) != "" {
+				if m.beginText("study.md") != "" {
 					said = "No design this time. The study you approved stays."
 				}
 				said += " Say what you want and Mr. Code sends the full plan."
 				if open {
-					said += " Once you approve it, it takes the place of the open one; until then nothing of that changes."
+					said += " It goes into the open plan once you approve it; until then nothing of that changes."
 				}
 				m.addBlock("notice", "Straight to the plan", said)
 			}
@@ -104,7 +107,7 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 	if prompt == "" {
 		switch command {
 		case "plan":
-			m.addBlock("notice", "Planning", "Type /plan followed by what you want to build, or just say it.\nMr. Code says back what he understood, studies it and talks it through. Then you choose the plan it needs: full, a fix, or open. You approve each piece in its card.\n/plan review opens what waits for you · /plan study and /plan design show what you approved · /plan skip goes straight to the plan · /plan cancel throws away what is not approved yet.")
+			m.addBlock("notice", "Planning", "Type /plan followed by what you want to build, or just say it.\nMr. Code says back what he understood, studies it and talks it through. Then you choose the plan it needs: full, a fix, or open. You approve each piece in its card.\n/plan review opens what waits for you · /plan study and /plan design show what you approved · /plan skip goes straight to the plan · /plan cancel drops what waits and the way to a plan; a study you closed stays.")
 		case "discuss":
 			m.addBlock("notice", "Discuss", "Use /discuss followed by what you want to talk about.\nMr. Code will investigate using read-only tools and explain tradeoffs.")
 		case "work":

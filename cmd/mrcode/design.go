@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
@@ -209,7 +210,7 @@ func (m *model) heldDesign() string {
 	if m.launch || m.beginText("skipped") != "" {
 		return ""
 	}
-	return m.agreed("design")
+	return m.beginText("design.md")
 }
 
 // fromDesign writes the approved words of the design into the plan: the model
@@ -342,9 +343,8 @@ func conditionChanges(old, text string) string {
 // redesignFault holds a design that replaces an approved one, while its plan
 // is open, to its reason: which decision fell, and what stands there now.
 func (m *model) redesignFault(text, why string) error {
-	// After a corrected study there is none: the study is the reason.
-	old := m.agreed("design")
-	if _, _, _, open := m.openPlan(); !open || old == "" || m.forNext("design") {
+	old := m.beginText("design.md")
+	if _, _, _, open := m.openPlan(); !open || old == "" {
 		return nil
 	}
 	if strings.TrimSpace(why) == "" {
@@ -418,13 +418,9 @@ func namesToPlan(design string) string {
 	return said
 }
 
-// designOfPlan is the design the owner approved last, also after a corrected
-// study took it away from an open plan.
+// designOfPlan is the design the open plan or the next one is made for.
 func (m *model) designOfPlan() string {
-	if text := m.agreed("design"); text != "" || m.nextWay() == fullPlanKind {
-		return text
-	}
-	return m.beginText("design.kept.md")
+	return cmp.Or(m.beginText("design.md"), m.beginText("design.kept.md"))
 }
 
 // holdForDesign holds the open plan while the owner's new design has no plan
@@ -450,16 +446,6 @@ func (m *model) planOutdated() bool {
 // followDesign is what comes after a corrected design.
 const followDesign = "The owner approved a corrected design, and the open plan was made for the one before. Correct the plan's lines that this changes, with propose_plan and changes; the work goes on after the owner's yes."
 
-// planBefore is the open plan a new one is held to: none when the owner chose
-// another in its place.
-func (m *model) planBefore() string {
-	if m.nextWay() == fullPlanKind {
-		return ""
-	}
-	open, _, _, _ := m.openPlan()
-	return open
-}
-
 // wrongDesign is how the work goes back to a design it shows wrong.
 func (m *model) wrongDesign() string {
 	if m.beginText("design.md") == "" {
@@ -470,7 +456,7 @@ func (m *model) wrongDesign() string {
 
 // planShape is the plan's format, with the lines the approved design adds.
 func (m *model) planShape() string {
-	if m.chosen() == fixPlanKind {
+	if m.beginText(chosenFile) == fixPlanKind {
 		return fixPlanShape
 	}
 	names, _ := designLines(m.heldDesign())
@@ -484,7 +470,7 @@ func (m *model) planShape() string {
 // planGap holds a drafted plan to the one the owner has open and to the one
 // waiting in front of them.
 func (m *model) planGap(body string) string {
-	open := m.planBefore()
+	open, _, _, _ := m.openPlan()
 	if fault := m.lockFault(body, open); fault != "" {
 		return fault
 	}

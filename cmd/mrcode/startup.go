@@ -277,16 +277,16 @@ func run(args []string) error {
 	if carried {
 		_ = m.saveProvider()
 	}
-	if doctor {
-		fmt.Println(m.doctorReport())
-		return nil
-	}
 	_, _, _, m.blueprintLocked = m.openPlan()
 	var trustedNow, decided bool
 	trustedNow, decided = m.trustProject()
 	m.projectTrusted = trustedNow
 	level, set := m.savedLevel()
 	m.permissionMode = level
+	if doctor {
+		fmt.Println(m.doctorReport())
+		return nil
+	}
 	if openedSession != "" {
 		name := openedSession
 		openedSession = ""
@@ -584,16 +584,16 @@ func run(args []string) error {
 		// The provider's list, as an open window has it: what each model holds,
 		// costs and can do. A provider that does not answer changes nothing.
 		if m.client != nil {
-			listing, listed := context.WithTimeout(ctx, 8*time.Second)
-			if models, err := m.client.Models(listing); err == nil {
-				m.useCatalog(models)
-			}
-			listed()
 			asks := m.askPlaces()
 			said := make(chan tea.Msg, len(asks))
 			for _, ask := range asks {
 				go func() { said <- ask() }()
 			}
+			listing, listed := context.WithTimeout(ctx, 8*time.Second)
+			if models, err := m.client.Models(listing); err == nil {
+				m.useCatalog(models)
+			}
+			listed()
 			for range asks {
 				if facts, ok := (<-said).(factsMsg); ok {
 					m.useFacts(facts)
@@ -691,14 +691,12 @@ func run(args []string) error {
 				}
 				emit(map[string]interface{}{"type": kind, "role": event.Role, "model": event.Model, "folder": m.root, "state": event.Kind, "text": event.Text})
 			} else if strings.TrimSpace(event.Text) != "" {
-				role := event.Role
-				if role == "" {
-					role = "Advisor"
-					if event.Kind == "start" {
-						role = "Asked of advisor"
-					}
+				role, text := cmp.Or(event.Role, "Advisor"), event.Text
+				if event.Kind == "start" && !strings.HasPrefix(role, "Coder") {
+					role = "Asked of " + strings.ToLower(role)
+					text = text[max(0, strings.LastIndex(text, askedLine)):]
 				}
-				fmt.Fprintf(os.Stderr, "%s %s · %s\n", role, event.Model, event.Text)
+				fmt.Fprintf(os.Stderr, "%s %s · %s\n", role, event.Model, text)
 			}
 		}
 		work := *m.agent
@@ -789,7 +787,7 @@ func run(args []string) error {
 			}
 			if errors.Is(err, errRevisedPlan) {
 				what := "a revised plan"
-				if card, waiting := m.waitingBegin(); waiting && !card.Next {
+				if card, waiting := m.waitingBegin(); waiting && card.Kind == "design" {
 					what = "a corrected " + card.Kind
 				} else if m.planOutdated() {
 					return ends(4, "the design changed, and the plan does not follow it yet. mrcode -p \"continue\" writes the revised plan. What is built stays.")
@@ -821,7 +819,7 @@ func run(args []string) error {
 			return ends(1, "the work stopped and needs you. Main's last words:\n"+strings.TrimSpace(strings.Replace(turn.Messages[len(turn.Messages)-1].Content, "NEEDS_OWNER:", "", 1)))
 		}
 		if began != "" {
-			text := cmp.Or(m.beginText(began+".draft.md"), m.workText(began+".draft.md", true))
+			text := m.beginText(began + ".draft.md")
 			note := fmt.Sprintf("%s ready. Nothing was changed. It waits for your approval: open Mr. Code here with mrcode -c and answer it in its card.", beginParts[began].title)
 			if jsonOut {
 				emit(map[string]interface{}{"type": began, "text": text, "status": note})
@@ -839,9 +837,6 @@ func run(args []string) error {
 			note := fmt.Sprintf("%s · %s. Nothing was changed. The plan waits for your approval: open Mr. Code here with mrcode -c and approve it in the plan card, and the work starts. After that, mrcode -p \"continue\" runs the work headless.", state, tasksWord(proposed))
 			if _, _, _, open := m.openPlan(); open {
 				note = fmt.Sprintf("A revised plan · %s. It waits for your approval: open Mr. Code here with mrcode -c and answer it in its card. What is built stays. After that, mrcode -p \"continue\" goes on with the work headless.", tasksWord(proposed))
-				if m.isNext(body) {
-					note = fmt.Sprintf("A new plan · %s. It waits for your approval: open Mr. Code here with mrcode -c and answer it in its card. Once you approve it, it takes the place of the open plan, which is kept with its proof.", tasksWord(proposed))
-				}
 			}
 			if jsonOut {
 				emit(map[string]interface{}{"type": "plan", "plan": string(body), "tasks": proposed, "status": note})

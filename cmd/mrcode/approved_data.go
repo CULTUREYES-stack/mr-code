@@ -68,7 +68,7 @@ func (m *model) copyData(ctx context.Context, kept *approvedData) {
 // dropDataCopies removes the copies no record needs any more.
 func (m *model) dropDataCopies() {
 	needed := map[string]bool{}
-	records := []string{m.beginPath("approved-data"), m.workPath("approved-data", true)}
+	records := []string{m.beginPath("approved-data")}
 	if _, plan, _, open := m.openPlan(); open {
 		records = append(records, m.approvedDataPath(plan.ID))
 	}
@@ -201,7 +201,7 @@ const dataLine = ": \"- Approved data: `files, folders or patterns`\", or — wh
 // showData records the data for the plan's card and says what the card shows.
 func (m *model) showData(ctx context.Context, body, oldPlan string, known map[string]tools.Input) (string, error) {
 	defer m.dropDataCopies()
-	shown := m.workPath("approved-data", m.forNext("plan"))
+	shown := m.beginPath("approved-data")
 	names := spec.ReadBlueprint(body).Data
 	if len(names) == 0 || m.project == nil {
 		if err := os.Remove(shown); err != nil && !errors.Is(err, os.ErrNotExist) {

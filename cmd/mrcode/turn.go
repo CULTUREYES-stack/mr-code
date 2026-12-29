@@ -508,7 +508,7 @@ func onlyNoted(err error) bool {
 // notesFor tells Main once what it may want to correct in a piece; what it
 // leaves after that was its decision.
 func (m *model) notesFor(kind string, notes ...string) string {
-	path := m.workPath("noted."+kind, m.forNext(kind))
+	path := m.beginPath("noted." + kind)
 	data, _ := os.ReadFile(path)
 	told := strings.Split(string(data), "\x00")
 	var fresh []string
@@ -600,7 +600,7 @@ func ways(edits bool) string {
 
 // openPlanWords is what can happen with a plan that is open.
 const openPlanWords = "\n- The owner asks for its work: start_work with open_plan." +
-	"\n- Something new: study it, then choose_plan. A full plan replaces this one, a fix goes into it, open leaves it." +
+	"\n- Something new: study it, then choose_plan. A full plan and a fix go into this one, open leaves it." +
 	"\n- The owner adds to it: propose_plan with changes, only the lines that differ or are new. On their yes it replaces this one, which is kept with its proof." + changedIdea
 
 // openPlanWay is openPlanWords, or what comes first when the design it was made
@@ -614,18 +614,16 @@ func (m *model) openPlanWay() string {
 	}
 	if m.correcting() {
 		if due, err := m.causeDue(m.readSpec(), nil, time.Now()); err == nil && due != "" {
-			return "\n- " + due + "\n- What comes next waits for that. /plan cancel leaves the open plan as it is."
+			return "\n- " + due + "\n- /plan cancel leaves the open plan as it is."
 		}
 	}
-	const itsWork = "\n- The owner asks for the open plan's work: start_work with open_plan. What comes next stays for after it."
-	switch way := m.nextWay(); {
-	case way == fixPlanKind:
-		return fixIntoPlan + itsWork
-	case way == fullPlanKind && m.beginStage() == "":
-		return m.beginRule() + " Whole: it takes the place of the open one." + itsWork
-	case way == openPlanKind:
+	const itsWork = "\n- The owner asks for the open plan's work: start_work with open_plan. What is new stays for after it."
+	switch m.newWay() {
+	case fullPlanKind, fixPlanKind:
+		return m.intoPlan() + itsWork
+	case openPlanKind:
 		return m.beginRule() + " For something else: judge_change and its own study first." + itsWork
-	case way != "" && way != judgedWay:
+	case studiedWay:
 		return m.beginRule() + itsWork
 	}
 	return openPlanWords
@@ -681,13 +679,6 @@ const wrongPlan = "- The code is wrong: repair the code. The plan stays as it is
 // them: the one way to revise the plan.
 func (m *model) workToolset() []agent.Tool {
 	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool(), m.nameCauseTool(), m.tryToBreakTool(), m.generalRuleTool()}
-	if m.beginText("study.md") != "" {
-		tools = append(tools, m.restudyTool())
-		if _, judged := m.judgedChange(false); !judged {
-			// Studied before changes were judged; a corrected study needs it.
-			tools = append(tools, m.judgeChangeTool())
-		}
-	}
 	if m.beginText("design.md") != "" || m.beginText("design.kept.md") != "" {
 		// A decision the work shows wrong goes back to the design.
 		tools = append(tools, m.proposeBeginTools(nil, func(string) {})[1])
@@ -705,7 +696,7 @@ func (m *model) workToolset() []agent.Tool {
 // straight plan) is not held to it.
 func (m *model) liveTestFault(body string, plan spec.Spec) error {
 	// A design approved before it had a live test is not held to one.
-	if !strings.Contains(strings.ToLower(m.agreed("design")), "## live test as a user") || len(plan.Tasks) == 0 {
+	if !strings.Contains(strings.ToLower(m.beginText("design.md")), "## live test as a user") || len(plan.Tasks) == 0 {
 		return nil
 	}
 	last := plan.Tasks[len(plan.Tasks)-1]

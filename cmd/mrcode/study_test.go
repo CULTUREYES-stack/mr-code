@@ -362,10 +362,10 @@ func TestTheStudyNamesACommandThatRan(t *testing.T) {
 		writeTree(t, root, map[string]string{"a.txt": "one\n"})
 		m.project.ApproveCommand = approveAll
 		lacks := func(line string) string {
-			judged, _ := m.judgedChange(false)
+			judged, _ := m.judgedChange()
 			judged.Changes, judged.Unknown = true, true
 			text := strings.Replace(sampleStudy, "## What follows", "- **What it is for:** its notes, `a.txt`.\n- **What was not known:** it is read whole.\n- **How it is today:** "+line+"\n## What follows", 1)
-			if err := studyFault(text, studyNeeds(judged, ""), m.ran(false)); err != nil {
+			if err := studyFault(text, studyNeeds(judged, ""), m.ran()); err != nil {
 				return err.Error()
 			}
 			return ""
@@ -387,10 +387,10 @@ func TestTheStudyNamesACommandThatRan(t *testing.T) {
 		if _, err := m.runOrchestra(t.Context(), &work, nil, "look", nil); err != nil {
 			t.Fatal(err)
 		}
-		if ran := m.ran(false); len(ran) != 2 || !ran[0].InCopy || ran[1].InCopy || ran[1].Ended != "exit 0" {
+		if ran := m.ran(); len(ran) != 2 || !ran[0].InCopy || ran[1].InCopy || ran[1].Ended != "exit 0" {
 			t.Fatalf("%s: the record: %+v", name, ran)
 		}
-		if _, judged := m.judgedChange(false); judged {
+		if _, judged := m.judgedChange(); judged {
 			t.Fatalf("%s: what ran was taken for a judgement", name)
 		}
 		if got, bad := beginTool(t, m, "judge_change")(facts); bad {
@@ -414,11 +414,11 @@ func TestTheStudyNamesACommandThatRan(t *testing.T) {
 			}
 		}
 		chat := m.sessionPath
-		if m.sessionPath = "another"; len(m.ran(false)) != 0 {
+		if m.sessionPath = "another"; len(m.ran()) != 0 {
 			t.Errorf("%s: another chat's commands count", name)
 		}
 		m.sessionPath = chat
-		if m.clearBegin(); len(m.ran(false)) != 0 {
+		if m.settleStart(); len(m.ran()) != 0 {
 			t.Errorf("%s: closed work's commands count", name)
 		}
 	}
@@ -473,7 +473,7 @@ func TestTheStudysShapeComesBeforeIt(t *testing.T) {
 			t.Fatalf("half a shape: %s", early)
 		}
 		shape := last()
-		judged, _ := m.judgedChange(false)
+		judged, _ := m.judgedChange()
 		for _, need := range studyNeeds(judged, "mixed") {
 			if !strings.Contains(shape, "- **"+need.name+":** ") {
 				t.Errorf("kind last %t: the shape leaves out %q", kindLast, need.name)

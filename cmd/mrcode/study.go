@@ -33,7 +33,7 @@ func saysNone(body string) bool {
 // studyShape is the seven steps, in the words the owner reads, with a line for
 // each thing the study of this change must find out.
 func (m *model) studyShape() string {
-	judged, _ := m.judgedChange(m.forNext("study"))
+	judged, _ := m.judgedChange()
 	found := ""
 	for _, need := range studyNeeds(judged, m.projectKind()) {
 		found += "- **" + need.name + ":** " + need.ask
@@ -233,17 +233,19 @@ func studyFault(text string, needs []studyNeed, ran []ranCommand) error {
 			faults = append(faults, "nothing was tried for: "+strings.Join(untried, "; ")+". Reproduce or measure it, with try_in_copy or a command, and name the `command`; or begin it with None and why it cannot be tried")
 		}
 	}
-	if len(faults) > 0 && len(missing) == 0 {
-		return noted{errors.New(strings.Join(faults, ". And "))}
-	} else if len(faults) > 0 {
-		return errors.New(strings.Join(faults, ". And "))
+	if len(faults) == 0 {
+		return nil
 	}
-	return nil
+	err := errors.New(strings.Join(faults, ". And "))
+	if len(missing) == 0 {
+		return noted{err}
+	}
+	return err
 }
 
-// judgedChange is the last judgement of the work at hand, or of what comes next.
-func (m *model) judgedChange(next bool) (judged changeSize, found bool) {
-	err := json.Unmarshal([]byte(m.workText("judged.json", next)), &judged)
+// judgedChange is the last judgement of the work at hand.
+func (m *model) judgedChange() (judged changeSize, found bool) {
+	err := json.Unmarshal([]byte(m.beginText("judged.json")), &judged)
 	return judged, err == nil
 }
 
@@ -262,9 +264,9 @@ type ranHere struct {
 
 var ranLock sync.Mutex
 
-func (m *model) ran(next bool) []ranCommand {
+func (m *model) ran() []ranCommand {
 	var kept ranHere
-	if json.Unmarshal([]byte(m.workText("ran.json", next)), &kept) != nil || kept.Chat != m.sessionPath {
+	if json.Unmarshal([]byte(m.beginText("ran.json")), &kept) != nil || kept.Chat != m.sessionPath {
 		return nil
 	}
 	return kept.Ran
@@ -275,8 +277,7 @@ func (m *model) keepRan(run ranCommand) error {
 	ranLock.Lock()
 	defer ranLock.Unlock()
 	run.Command = strings.TrimSpace(m.project.Hide(run.Command))
-	next := m.forNext("study")
-	kept := m.ran(next)
+	kept := m.ran()
 	if slices.Contains(kept, run) {
 		return nil
 	}
@@ -284,7 +285,7 @@ func (m *model) keepRan(run ranCommand) error {
 	if err != nil {
 		return err
 	}
-	return writeState(m.workPath("ran.json", next), data, false)
+	return writeState(m.beginPath("ran.json"), data, false)
 }
 
 // noteRun records a command of Main's own that ran to an end here.
@@ -354,9 +355,9 @@ func ranNames(ran []ranCommand) string {
 
 // sizeText is what is kept of how big the change is, with what was tried in a
 // copy.
-func (m *model) sizeText(judged changeSize, next bool) string {
+func (m *model) sizeText(judged changeSize) string {
 	text := judged.card()
-	for _, run := range m.ran(next) {
+	for _, run := range m.ran() {
 		if run.InCopy {
 			text += "\nTried in a copy: `" + strings.Join(strings.Fields(run.Command), " ") + "`, " + run.Ended + "."
 		}
@@ -370,8 +371,7 @@ func (m *model) keepJudged(judged changeSize) error {
 	if err != nil {
 		return err
 	}
-	next := m.forNext("study")
-	return errors.Join(writeState(m.workPath("judged.json", next), data, false), writeState(m.workPath("size", next), []byte(m.sizeText(judged, next)), false))
+	return errors.Join(writeState(m.beginPath("judged.json"), data, false), writeState(m.beginPath("size"), []byte(m.sizeText(judged)), false))
 }
 
 // studyMethod fits how the study is made to what Main has shown and takes.

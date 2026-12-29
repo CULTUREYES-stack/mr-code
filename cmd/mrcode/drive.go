@@ -1336,12 +1336,11 @@ func (m *model) finishPlan(ctx context.Context, j *job, turn *agent.Turn, runErr
 }
 
 func (m *model) revisedPlanWaits() bool {
-	if card, waiting := m.waitingPlan(); waiting && !card.Next || m.planOutdated() {
+	if _, waiting := m.waitingPlan(); waiting || m.planOutdated() {
 		return true
 	}
 	card, waiting := m.waitingBegin()
-	open, _ := m.openCause(m.readSpec().ID, time.Time{})
-	return waiting && !card.Next && (card.Kind == "design" || open.Where == "study")
+	return waiting && card.Kind == "design"
 }
 
 // closing is what the model gets once every check passed together: the
@@ -1406,7 +1405,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 			return ""
 		}
 		if review = []byte(earlier + reading.Said); earlier == "" {
-			review = []byte(withViews(reading.Said, m.viewPoints(false)))
+			review = []byte(withViews(reading.Said, m.viewPoints()))
 		}
 		if err := m.keepReading(plan.ID, workspace, string(review), earlier != "", files); err != nil {
 			m.say("Could not save the final review: " + err.Error())

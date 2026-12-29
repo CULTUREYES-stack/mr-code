@@ -18,15 +18,31 @@ import (
 )
 
 // securityBrief is /security-review's ask: the same review, for security only.
-const securityBrief = `Review the current changes for security problems only, against %s.
+const securityBrief = `Review %s for security problems only, against %s.
 - Keys, tokens or passwords in code, logs or files that are sent or committed.
 - Input that reaches a shell, SQL, a file path, HTML or a template unchecked.
 - Sign-in, sessions, and who may do what.
 - Data that can be read by someone it does not belong to.
 - Unsafe defaults, open ports, outdated or risky packages.
-Each finding: the path and line, how it could be used, and the fix. No style, no other bugs. None found: say so, and what you checked.`
+%sEach finding: the path and line, how it could be used, and the fix. No style, no other bugs. None found: say so.
+End with what you read whole, what you only searched, and what you did not look at.`
 
-func (m *model) handleSecurityReview() (*model, tea.Cmd) {
+// securityWhole is how a whole project is gone through.
+const securityWhole = `- List every file first. Leave out only what others wrote (installed packages) and what is built from the rest.
+- Read whole each file that takes input, keeps data, signs people in, runs commands, uses the network or is published. Search all the others for each kind above.
+`
+
+// handleSecurityReview reviews the current changes, or with "all" the whole project.
+func (m *model) handleSecurityReview(of string) (*model, tea.Cmd) {
+	what, how := "the current changes", ""
+	switch of {
+	case "":
+	case "all":
+		what, how = "the whole project", securityWhole
+	default:
+		m.addBlock("notice", "Security review", "/security-review looks at the current changes, /security-review all at the whole project.")
+		return m, nil
+	}
 	if m.busy || m.working {
 		m.waitsForWork("security-review")
 		return m, nil
@@ -35,13 +51,17 @@ func (m *model) handleSecurityReview() (*model, tea.Cmd) {
 		m.addBlock("notice", "Security review", "Connect a model first: /connect, then /model.")
 		return m, nil
 	}
+	if m.launch || m.root == "" {
+		m.addBlock("notice", "Security review", "No project is open: open one first.")
+		return m, nil
+	}
 	reviewModel := m.reviewModel
 	if reviewModel == "" {
 		reviewModel = m.modelName
 	}
 	m.busy, m.reviewing = true, true
 	m.status = "Waiting for security review · " + reviewModel
-	return m, m.runTurn(fmt.Sprintf(securityBrief, m.reviewedAgainst()))
+	return m, m.runTurn(fmt.Sprintf(securityBrief, what, m.reviewedAgainst(), how))
 }
 
 // hookMoments are the moments a project hook can run at, in the guide's words.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -14,7 +15,7 @@ import (
 )
 
 func (m *model) doctorReport() string {
-	var checks []string
+	var checks, mend []string
 	home, _ := os.UserHomeDir()
 	configDir, _ := os.UserConfigDir()
 	checks = append(checks, fmt.Sprintf("Home: %s", home))
@@ -22,12 +23,29 @@ func (m *model) doctorReport() string {
 	if m.root != "" {
 		if info, err := os.Stat(m.root); err == nil && info.IsDir() {
 			checks = append(checks, fmt.Sprintf("Workspace: %s (writable: %v)", m.root, isWritable(m.root)))
+			if !isWritable(m.root) {
+				mend = append(mend, "Nothing can be written in "+m.root+". Give your account the right to write there.")
+			}
+		} else {
+			mend = append(mend, "The project folder is not there: "+m.root+". Open another with /project.")
 		}
 	}
-	if m.client != nil && m.modelName != "" {
-		checks = append(checks, fmt.Sprintf("Provider: %s · model %s · %s", m.baseURL, m.modelName, m.apiStatus))
-	} else {
-		checks = append(checks, "Provider: not connected (use /connect)")
+	switch {
+	case m.baseURL == "":
+		checks = append(checks, "Provider: not connected")
+		mend = append(mend, "No model is connected. /connect, then /model.")
+	case m.modelName == "":
+		checks = append(checks, "Provider: "+m.baseURL+" · no model chosen")
+		mend = append(mend, "No model is chosen. /model.")
+	default:
+		state := m.apiStatus
+		if m.client == nil {
+			state = "not tried here"
+		}
+		checks = append(checks, fmt.Sprintf("Provider: %s · model %s · %s", m.baseURL, m.modelName, state))
+		if strings.Contains(state, "failed") {
+			mend = append(mend, "The provider refused or did not answer: "+state+".")
+		}
 	}
 	if term := os.Getenv("TERM_PROGRAM"); term != "" {
 		checks = append(checks, "Terminal: "+term)
@@ -46,13 +64,16 @@ func (m *model) doctorReport() string {
 		checks = append(checks, "Sandbox: none — sandbox-exec not found; commands run with your full account")
 	case runtime.GOOS == "linux":
 		checks = append(checks, "Sandbox: none — bubblewrap (bwrap) is not installed, or this system refuses it; commands run with your full account")
+		mend = append(mend, "Commands are not locked inside the project. Install bubblewrap, or start with --sandbox-image=IMAGE.")
 	default:
 		checks = append(checks, "Sandbox: none built into this system — start with --sandbox-image=IMAGE to run commands in a Docker container")
+		mend = append(mend, "Commands are not locked inside the project. Read each before your yes, or start with --sandbox-image=IMAGE.")
 	}
 	if git, err := exec.LookPath("git"); err == nil {
 		checks = append(checks, "Git: "+git)
 	} else {
 		checks = append(checks, "Git: not found")
+		mend = append(mend, "Git is not installed. /undo and what changed need it.")
 	}
 	var langs, missing []string
 	for _, srv := range []struct{ name, label string }{
@@ -64,12 +85,15 @@ func (m *model) doctorReport() string {
 			missing = append(missing, srv.name)
 		}
 	}
-	checks = append(checks, "Code navigation: "+strings.Join(langs, ", "))
+	checks = append(checks, "Code navigation: "+cmp.Or(strings.Join(langs, ", "), "none"))
 	if len(missing) > 0 {
-		checks = append(checks, "Missing language servers: "+strings.Join(missing, ", "))
+		checks = append(checks, "Optional, not installed: "+strings.Join(missing, ", "))
 	}
 	checks = append(checks, fmt.Sprintf("Mr. Code %s on %s/%s", version, runtime.GOOS, runtime.GOARCH))
 	checks = append(checks, "\nInstructions\n"+m.instructionReport())
+	if !m.launch && !m.projectTrusted && m.root != "" && len(tools.RulesFiles(m.root)) > 0 {
+		mend = append(mend, "This project's own rules are not in use. /trust.")
+	}
 	if entries, err := os.ReadDir(m.stateDir); err == nil {
 		count, bytes := 0, int64(0)
 		for _, entry := range entries {
@@ -86,8 +110,16 @@ func (m *model) doctorReport() string {
 		steps, size := m.project.CheckpointUsage()
 		checks = append(checks, fmt.Sprintf("Undo history: %d steps · %s · kept %d days (/settings checkpoint_days) · clear it from /rewind", steps, humanSize(size), tools.Limits.CheckpointDays))
 	}
-	checks = append(checks, "\n"+leftoverReport(m.leftovers()))
-	return strings.Join(checks, "\n")
+	left := m.leftovers()
+	checks = append(checks, "\n"+leftoverReport(left))
+	if remove, size := removable(left); len(remove) > 0 {
+		mend = append(mend, fmt.Sprintf("Leftovers take %s. /doctor clean.", humanSize(size)))
+	}
+	first := "Nothing needs mending."
+	if len(mend) > 0 {
+		first = "To mend\n- " + strings.Join(mend, "\n- ")
+	}
+	return first + "\n\n" + strings.Join(checks, "\n")
 }
 
 func isWritable(path string) bool {

@@ -674,10 +674,40 @@ func (m *model) restoreSessionPlan() {
 	}
 }
 
+// settleOld clears the start of a plan 1.7.0 opened: its study and choice still
+// stand there as if they were for something new. A study closed after the plan
+// was approved is for something new, and stays.
+func (m *model) settleOld() error {
+	_, _, record, open := m.openPlan()
+	if !open || record.Settled {
+		return nil
+	}
+	approved, _ := time.Parse(time.RFC3339, record.Approved)
+	study, err := os.Stat(m.beginPath("study.md"))
+	switch later := err == nil && study.ModTime().After(approved); {
+	case later:
+		err = removeState(m.beginPath(chosenFile), m.beginPath("skipped"))
+	case m.beginText("study.draft.md") != "":
+		err = errors.Join(removeState(m.beginPath(chosenFile), m.beginPath("skipped")), m.fileOldStudy())
+	default:
+		err = m.settleStart()
+	}
+	if err != nil {
+		return err
+	}
+	record.Settled = true
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeState(m.planPath(), data, false)
+}
+
 // resumeClosing finishes a close that a stop cut short, unless another window
 // is at it.
 func (m *model) resumeClosing() {
-	if m.launch || m.beginText(closingFile) == "" {
+	_, _, record, open := m.openPlan()
+	if m.launch || m.beginText(closingFile) == "" && (!open || record.Settled) {
 		return
 	}
 	guard, err := m.lockWork()
@@ -687,6 +717,9 @@ func (m *model) resumeClosing() {
 	defer guard.Close()
 	if err := m.finishClosing(); err != nil {
 		m.addBlock("notice", "Plan", "The last plan could not be closed whole: "+err.Error())
+	}
+	if err := m.settleOld(); err != nil {
+		m.addBlock("notice", "Plan", "What an earlier version kept for the open plan could not be put in order: "+err.Error())
 	}
 }
 

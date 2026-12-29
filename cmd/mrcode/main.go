@@ -284,7 +284,7 @@ var slashCommands = []slashCommand{
 	{"undo", "See the latest step that changed files and undo it"},
 	{"redo", "See the latest undone step and redo it"},
 	{"rewind", "Rewind the chat, undo the last step, or clear the undo history"},
-	{"doctor", "Diagnose your environment"},
+	{"doctor", "What needs mending here and how, then the facts"},
 	{"instructions", "See your instruction files, clean them up or remove one"},
 	{"proof", "Show recorded command outcomes for this workspace"},
 	{"plan", "Draft a plan with acceptance checks before building"},
@@ -299,7 +299,7 @@ var slashCommands = []slashCommand{
 	{"discuss", "Discuss or investigate without editing the project"},
 	{"mode", "Choose Guided or Developer mode"},
 	{"review", "Ask the model to review the diff with read-only tools"},
-	{"security-review", "Review the changes for security holes only: keys, injection, sign-in, exposed data"},
+	{"security-review", "Review the changes for security holes only, or the whole project: /security-review all"},
 	{"hooks", "This project's hooks: each moment, whether it is set, and how to add one"},
 	{"fresh", "Start a fresh context with a note: yours, or the one Mr. Code asked with"},
 	{"handoff", "Export a portable session with its blueprint and command evidence"},
@@ -1484,7 +1484,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		// A new speaker starts a new block.
 		m.streamBlock = 0
 		switch event := &msg.event; {
-		case event.Kind == "start" && strings.Contains(event.Text, askedLine):
+		case event.Kind == "start" && !strings.HasPrefix(event.Role, "Coder"):
 			event.Text = "" // the question is between him and them; the header says who works
 		case event.Kind == "error" && !strings.HasPrefix(event.Role, "Coder"):
 			logEvent("advisors", event.Model+" could not answer: "+event.Text, nil)
@@ -1905,7 +1905,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			card, waiting := m.waitingBegin()
 			_, planWaits := m.waitingPlan()
 			switch {
-			case waiting && !card.Next:
+			case waiting && card.Kind == "design":
 				m.addBlock("notice", "Waiting for you", "The "+card.Kind+" changes: its card says what and why. What is built stays.")
 			case !planWaits && m.planOutdated():
 				follows = len(m.queued) == 0 // what the owner wrote meanwhile goes first, and carries the same note

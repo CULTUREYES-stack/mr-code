@@ -188,7 +188,7 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 	case "review":
 		return m.handleReview()
 	case "security-review":
-		return m.handleSecurityReview()
+		return m.handleSecurityReview(strings.TrimSpace(strings.TrimPrefix(text, "/security-review")))
 	case "hooks":
 		m.addBlock("notice", "Hooks", m.hooksText())
 		return m, nil
@@ -988,6 +988,14 @@ func (m *model) handleTUI() (*model, tea.Cmd) {
 func (m *model) handleHelper(parts []string) (*model, tea.Cmd) {
 	if len(parts) < 3 {
 		m.addBlock("notice", "Helper", "Use /helper <model-id> <task> to run one request with another model as Main. It works with the same team, plan and proof.")
+		return m, nil
+	}
+	if m.busy || m.working {
+		m.waitsForWork("helper")
+		return m, nil
+	}
+	if m.noModel() {
+		m.addBlock("notice", "Helper", "Connect a model first: /connect, then /model.")
 		return m, nil
 	}
 	modelID := parts[1]

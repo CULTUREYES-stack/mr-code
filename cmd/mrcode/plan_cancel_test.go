@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// /plan cancel throws away what is not approved yet (the drafted plan, a
-// study waiting, the study and design agreed for a plan that never came) and
-// tells the model, so none of it steers the next idea.
+// /plan cancel throws away the way to a plan (the drafted plan, a study
+// waiting, the design agreed for a plan that never came) and tells the model.
+// A closed study is no part of a plan and stays.
 func TestPlanCancelThrowsAwayWhatWaits(t *testing.T) {
 	base := testModel()
 	m := &base
@@ -28,7 +28,7 @@ func TestPlanCancelThrowsAwayWhatWaits(t *testing.T) {
 		}
 	}
 	m.runCommand("/plan cancel")
-	for _, name := range []string{"study.md", "design.md", "design.draft.md"} {
+	for _, name := range []string{"design.md", "design.draft.md"} {
 		if _, err := os.Stat(m.beginPath(name)); err == nil {
 			t.Errorf("%s is still there", name)
 		}
@@ -39,8 +39,8 @@ func TestPlanCancelThrowsAwayWhatWaits(t *testing.T) {
 	if m.specCard != nil || m.planReviewReady() || m.planReviewOpen() {
 		t.Error("the plan card stayed")
 	}
-	if strings.Contains(m.beginNote(), "old study") {
-		t.Error("the cancelled study still goes into every turn")
+	if m.beginText("study.md") != "old study" {
+		t.Error("the closed study went with the plan")
 	}
 	last := m.messages[len(m.messages)-1]
 	if !last.Note || !strings.Contains(last.Content, "cancelled") || !strings.Contains(last.Content, "the drafted plan") {

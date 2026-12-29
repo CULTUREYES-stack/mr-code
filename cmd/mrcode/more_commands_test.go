@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
@@ -168,5 +170,117 @@ func TestALoopStaysWithItsNewChat(t *testing.T) {
 	m.sessionPath = "another.json"
 	if m.loopTick(loopTickMsg{m.loopGen}) != nil || !strings.Contains(m.blocks[len(m.blocks)-1].body, "check the deploy") {
 		t.Fatal("it ended in silence")
+	}
+}
+
+// Each command does what its line in the list says when it is typed.
+func TestCommandsAsTyped(t *testing.T) {
+	ownSettings(t)
+	m, root := workerModel(t, "")
+	m.project.ApproveCommand = approveAll
+	m.width, m.height = 100, 40
+	m.messages = []provider.Message{{Role: "user", Content: "fix the receipts"}, {Role: "assistant", Content: "Done."}}
+	if err := m.saveSession(m.messages); err != nil {
+		t.Fatal(err)
+	}
+	typed := func(text string, wants ...string) tea.Cmd {
+		t.Helper()
+		m.menu, m.blocks = nil, nil
+		_, cmd := m.runCommand(text)
+		shown := m.status + "\n"
+		for _, b := range m.blocks {
+			shown += b.title + "\n" + b.body + "\n"
+		}
+		if m.menu != nil {
+			shown += m.menu.title + "\n"
+			for _, item := range m.menu.items {
+				shown += item.label + " " + item.detail + "\n"
+			}
+		}
+		for _, want := range wants {
+			if !strings.Contains(shown, want) {
+				t.Errorf("%s does not say %q:\n%s", text, want, shown)
+			}
+		}
+		return cmd
+	}
+	// With no model each says what is missing, and nothing runs.
+	for _, text := range []string{"/discuss the receipts", "/goal receipts add up", "/recap", "/init", "/security-review", "/helper other do it"} {
+		if typed(text, "/connect"); m.busy {
+			t.Errorf("%s runs without a model", text)
+		}
+	}
+	typed("/start", "Where things stand")
+	typed("/context", root, "Saved messages in context: 2")
+	typed("/remember", "Connect a provider first")
+	typed("/stop", "Nothing is running")
+	typed("/close", "No plan is open")
+	typed("/hooks", "not set", "Add one")
+	typed("/alerts", "Alerts when work finishes")
+	typed("/plugins", "Plugins")
+	typed("/effort high", "high")
+	typed("/route", "Which company answers", "fastest")
+	typed("/add-dir "+t.TempDir(), "Added: ")
+	if typed("/loop 10m check it", "Every 10m0s", "check it") == nil {
+		t.Error("/loop never comes round")
+	}
+	typed("/loop stop", "Stopped")
+	typed("/tui", "Applied on next launch")
+	if typed("/changelog", "Reading the releases") == nil {
+		t.Error("/changelog reads nothing")
+	}
+	typed("/handoff")
+	if before := m.sessionPath; true {
+		if typed("/fork"); m.sessionPath == before || !fileReadable(before) {
+			t.Error("/fork made no chat of its own, or lost the first")
+		}
+	}
+	defer openai.SetEffort("")
+
+	// With one, each starts the turn it promises.
+	m.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "test-model"})
+	m.modelName, m.apiKey = "test-model", "test-key"
+	for text, reviewing := range map[string]bool{"/discuss the receipts": false, "/goal receipts add up": false, "/init": true, "/security-review": true, "/security-review all": true, "/helper other do it": false} {
+		m.busy, m.reviewing = false, false
+		if typed(text) == nil || !m.busy || m.reviewing != reviewing {
+			t.Errorf("%s: busy %v, read only %v", text, m.busy, m.reviewing)
+		}
+	}
+	m.busy, m.reviewing, m.initing = false, false, false
+	typed("/security-review everything", "/security-review all")
+	stopped := false
+	m.cancelTurn = func() { stopped = true }
+	if typed("/stop", "Cancelling"); !stopped {
+		t.Error("/stop stopped nothing")
+	}
+	m.cancelTurn = nil
+
+	m, _ = workerModel(t, fullPlan(twoTasks))
+	m.width, m.height = 100, 40
+	typed("/close", "Not every check has passed yet")
+	if typed("/unlock", "filed with its proof"); m.readSpec().ID != "" {
+		t.Error("/unlock left the plan open")
+	}
+}
+
+// The doctor begins with what needs mending and how; the facts follow.
+func TestTheDoctorSaysWhatToMend(t *testing.T) {
+	ownSettings(t)
+	m, root := workerModel(t, "")
+	if said := m.doctorReport(); !strings.HasPrefix(said, "To mend\n") || !strings.Contains(said, "No model is connected. /connect") {
+		t.Fatal(said)
+	}
+	m.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "local"})
+	m.baseURL, m.modelName, m.apiStatus = "http://127.0.0.1", "local", "Connected"
+	if said := m.doctorReport(); strings.Contains(said, "/connect") {
+		t.Fatalf("a connected model is called missing:\n%s", said)
+	}
+	writeTree(t, root, map[string]string{"MRCODE.md": "Use tabs.\n"})
+	if said := m.doctorReport(); !strings.Contains(said, "own rules are not in use. /trust") {
+		t.Fatal(said)
+	}
+	out := runProgram(t, root, localModel(t, func(int, string) []frame { return saysText("x") }), nil, "doctor")
+	if out.code != 0 || strings.Contains(out.stdout, "No model is connected") || !strings.Contains(out.stdout, "not tried here") {
+		t.Fatalf("%+v", out)
 	}
 }

@@ -49,6 +49,25 @@ func providerKeychain(stateDir string, profile *providerProfile) (providerProfil
 	return result, nil
 }
 
+// dropSecret takes dir's emptied entry out of the operating system's store. One
+// that stays holds nothing.
+func dropSecret(dir string) {
+	if !keychainOn {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	switch account := filepath.Base(dir); runtime.GOOS {
+	case "darwin":
+		_ = exec.CommandContext(ctx, "/usr/bin/security", "delete-generic-password", "-s", secretService, "-a", account).Run()
+	case "linux":
+		_ = exec.CommandContext(ctx, "secret-tool", "clear", "service", secretService, "project", account).Run()
+	}
+}
+
+// secretService names Mr. Code's entries in the operating system's store.
+const secretService = "MrCode.Provider"
+
 // keepSecret stores value in the operating system's credential store under
 // dir's name, or reads it back when value is nil. dir holds only a marker
 // (and on Windows the sealed value), never the secret in the clear.
@@ -63,7 +82,6 @@ func keepSecret(stateDir, label string, value []byte) ([]byte, error) {
 		}
 	}
 	account := filepath.Base(stateDir)
-	const service = "MrCode.Provider"
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 
@@ -77,21 +95,21 @@ func keepSecret(stateDir, label string, value []byte) ([]byte, error) {
 	case "darwin":
 		if value != nil {
 			cmd := exec.CommandContext(ctx, "/usr/bin/security", "-i")
-			cmd.Stdin = strings.NewReader("add-generic-password -U -s " + service + " -a " + account + " -w " + encoded + "\n")
+			cmd.Stdin = strings.NewReader("add-generic-password -U -s " + secretService + " -a " + account + " -w " + encoded + "\n")
 			if err := cmd.Run(); err != nil {
 				return nil, errors.New("could not save it in macOS Keychain")
 			}
 		}
-		saved, err = exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", service, "-a", account, "-w").Output()
+		saved, err = exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", secretService, "-a", account, "-w").Output()
 	case "linux":
 		if value != nil {
-			cmd := exec.CommandContext(ctx, "secret-tool", "store", "--label="+label, "service", service, "project", account)
+			cmd := exec.CommandContext(ctx, "secret-tool", "store", "--label="+label, "service", secretService, "project", account)
 			cmd.Stdin = strings.NewReader(encoded)
 			if err := cmd.Run(); err != nil {
 				return nil, errors.New("Linux credential storage requires secret-tool and an active Secret Service; you can use an environment variable instead")
 			}
 		}
-		saved, err = exec.CommandContext(ctx, "secret-tool", "lookup", "service", service, "project", account).Output()
+		saved, err = exec.CommandContext(ctx, "secret-tool", "lookup", "service", secretService, "project", account).Output()
 	case "windows":
 		secretPath := filepath.Join(stateDir, "provider.dpapi")
 		const protect = `$ErrorActionPreference='Stop'; $secret=[Console]::In.ReadToEnd(); ConvertTo-SecureString -String $secret -AsPlainText -Force | ConvertFrom-SecureString`

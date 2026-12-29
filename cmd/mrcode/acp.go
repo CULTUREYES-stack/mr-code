@@ -656,6 +656,7 @@ func (e *editorLink) opened() {
 		e.out.result(e.opening, map[string]any{"sessionId": e.session})
 	}
 	e.opening, e.open = nil, true
+	e.asked = e.asked || e.load // what waits in a reopened chat is shown at once
 	e.tellCommands()
 }
 
@@ -741,8 +742,9 @@ func (e *editorLink) status(st remoteStatus) {
 			e.show(*e.ask)
 		}
 	}
-	// A card to answer by message ends the turn: the next message answers it.
-	if approving := e.ask != nil && isStep(*e.ask); approving || st.Busy && e.ask == nil {
+	// A card to answer by message ends the turn: the next message answers it. A
+	// plan can wait on its card while a message is answered.
+	if approving := e.ask != nil && isStep(*e.ask); approving || st.Busy && (e.ask == nil || e.ask.Kind == "plan") {
 		return
 	}
 	reason := "end_turn"

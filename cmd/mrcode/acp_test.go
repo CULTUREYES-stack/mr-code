@@ -263,6 +263,14 @@ func TestAnEditorNeverApprovesAPlan(t *testing.T) {
 	if !heard("2 files would be better") {
 		t.Fatal("the message did not reach the model")
 	}
+	// Opened again with the plan waiting: the card shows by itself, and a message
+	// is answered in its own turn.
+	e.call("session/close", map[string]any{"sessionId": id})
+	if a, _ := e.call("session/load", map[string]any{"sessionId": id, "cwd": root, "mcpServers": []any{}}); a["error"] != nil {
+		t.Fatalf("%v", a)
+	}
+	next(saysText("Two it is."))
+	holds(t, e.says(id, "two files, please", "end_turn"), "Approve this plan?", "Two it is.")
 	holds(t, e.says(id, "/plan review", "end_turn"), "Write a.txt", "Answer with a number")
 	time.AfterFunc(4*time.Second, func() { // the work itself is not this test's
 		e.send(map[string]any{"method": "session/cancel", "params": map[string]any{"sessionId": id}})

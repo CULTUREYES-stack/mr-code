@@ -153,6 +153,7 @@ func forgetLogin(address, account string) error {
 	if _, err := secretStore(dir, signInLabel, []byte("{}")); err != nil {
 		return err
 	}
+	dropSecret(dir)
 	_ = os.Remove(filepath.Join(dir, "provider.dpapi"))
 	err := os.Remove(filepath.Join(dir, "remembered-provider"))
 	_ = os.Remove(dir) // the main one stays while it names other accounts

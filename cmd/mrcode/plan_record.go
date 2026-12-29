@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,10 @@ type planRecord struct {
 	// Change is the judgement itself, and Allotted how it is worked on.
 	Change   *changeSize `json:"change,omitempty"`
 	Allotted []string    `json:"allotted,omitempty"`
+	// Study is the document it came from, and Settled that the start was cleared
+	// of it when the plan was approved.
+	Study   string `json:"study,omitempty"`
+	Settled bool   `json:"settled,omitempty"`
 	// Closed and Reason are set when the plan is filed.
 	Closed string `json:"closed,omitempty"`
 	Reason string `json:"reason,omitempty"`
@@ -77,7 +82,8 @@ func (m *model) lockPlan(blueprint []byte) (planRecord, error) {
 	if err := plan.Validate(); err != nil {
 		return planRecord{}, err
 	}
-	if text, _, current, ok := m.openPlan(); ok {
+	text, _, current, open := m.openPlan()
+	if open {
 		if text == string(blueprint) {
 			return current, nil
 		}
@@ -85,7 +91,7 @@ func (m *model) lockPlan(blueprint []byte) (planRecord, error) {
 			return planRecord{}, err
 		}
 	}
-	record := planRecord{ID: plan.ID, Name: planName(string(blueprint), plan), Project: m.root, Approved: time.Now().UTC().Format(time.RFC3339)}
+	record := planRecord{ID: plan.ID, Name: planName(string(blueprint), plan), Project: m.root, Approved: time.Now().UTC().Format(time.RFC3339), Study: cmp.Or(m.beginText(studyPlace), current.Study), Settled: true}
 	record.Size, record.SizeFacts, _ = strings.Cut(m.beginText("size"), "\n")
 	if change, found := m.plannedChange(); found {
 		record.Change, record.Allotted = &change, m.allotted(change)
@@ -147,7 +153,6 @@ func (m *model) closePlanFiles(reason string) error {
 		if revision != "" {
 			revision = filepath.Base(revision)
 		}
-		_ = os.Remove(m.beginPath(movingDir)) // only an empty one, left by a stop
 		if err := writeState(m.beginPath(closingFile), []byte(filepath.Base(dir)+"\n"+revision+"\n"+record.Name), false); err != nil {
 			return err
 		}

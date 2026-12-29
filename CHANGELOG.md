@@ -12,10 +12,15 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - `/plugins` offers the marketplaces of Anthropic, Cloudflare, Google Gemini, Hugging Face, Microsoft, NVIDIA and Stripe from the start, one press each. Nothing is fetched before you pick one.
 
 **Better**
-- Something new while a plan is open is studied and chosen like any work: a full plan replaces the open one, a fix goes into it, and open leaves it as it is. Before, the choice was refused as long as any plan was open. The open plan keeps its own study and design, and `/plan cancel` goes back to it.
+- **The study and the plan are two things.** A study is research. Your yes keeps it as a document in the project (`.mrcode/studies`), and cancelling a plan never touches it. What the work is held to are the plan's requirements.
+- **Each build has a blueprint of its own.** Once it is proven, it is closed and nothing follows it any more.
+- **One plan at a time.** Something new while a plan is open is studied and chosen like any work. A full plan and a fix both go into the open plan, and what is built stays; open leaves it as it is. When the plan is proven first, the idea becomes a new build. Before, the choice was refused as long as any plan was open.
+- `/security-review all` goes through the whole project and says what was read, only searched, and not looked at.
+- `/doctor` begins with what needs mending and how. Typed as `mrcode doctor`, it no longer says that no model is connected when one is.
+- In an editor, a message is answered in its own turn while a plan waits, and a chat opened again shows the plan that waits.
+- What Main asks an advisor no longer stands under the advisor's name.
 - Mr. Code can suggest `/plan cancel` and `/plan skip` himself. He names what goes and why, and only your yes does it.
 - The plan of a fix says what must stay as it is, on its card too, and its check proves that as well.
-- A plan for other work that takes the open one's place starts clean. The old plan is closed with its own proof, spending and notes. Before, the new one began with them.
 - An estimated cost counts what the provider still remembers at its own, lower price, where the provider names one, and a long request at the price of its length. Before, all of it counted as new, so long chats looked much dearer than they were.
 - The provider list begins with the makers and clouds; the services that pass requests on stand last.
 - Only Main gives orders. The advisors suggest tests of the finished work, and he decides on each: he runs it, uses his own, asks its author, or leaves it out with a reason you see. Before, their tests ran by themselves, and one that could not be used came to you without him.
