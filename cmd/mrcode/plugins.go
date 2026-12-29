@@ -562,6 +562,18 @@ func updateMarketplace(ctx context.Context, configDir, name string) (string, err
 	if len(left) > 0 {
 		text += " Not updated:\n" + strings.Join(left, "\n")
 	}
+	var careful []string
+	for _, p := range loadPlugins(configDir).Installed {
+		if p.Marketplace != name {
+			continue
+		}
+		if check, _ := pluginSkillCheck(p); len(check.found) > 0 {
+			careful = append(careful, p.Name+": "+check.found[0])
+		}
+	}
+	if len(careful) > 0 {
+		text += "\nSkill check · Be careful with:\n- " + strings.Join(careful, "\n- ") + "\nEach skill's own check is in /skills."
+	}
 	return text, nil
 }
 
@@ -738,6 +750,9 @@ func (m *model) installCmd(market marketplaceRecord, entry marketEntry) tea.Cmd 
 		}
 		if unused := pluginUnused(plugin.Path); unused != "" {
 			text += " " + unused
+		}
+		if check, skills := pluginSkillCheck(plugin); skills {
+			text += "\n" + check.String()
 		}
 		return pluginsMsg{title: "Plugin installed", text: text}
 	}
@@ -916,6 +931,7 @@ type installAllMsg struct {
 	done    int
 	failed  []string
 	unused  []string
+	careful []string
 }
 
 func installAllCmd(configDir string, msg installAllMsg) tea.Cmd {
@@ -931,6 +947,9 @@ func installAllCmd(configDir string, msg installAllMsg) tea.Cmd {
 			msg.done++
 			if unused := pluginUnused(plugin.Path); unused != "" {
 				msg.unused = append(msg.unused, plugin.Name+": "+unused)
+			}
+			if check, _ := pluginSkillCheck(plugin); len(check.found) > 0 {
+				msg.careful = append(msg.careful, plugin.Name+": "+check.found[0])
 			}
 		}
 		msg.next++
@@ -955,6 +974,9 @@ func (m *model) installAllStep(msg installAllMsg) tea.Cmd {
 	}
 	if len(msg.unused) > 0 {
 		text += "\n" + strings.Join(msg.unused, "\n")
+	}
+	if len(msg.careful) > 0 {
+		text += "\nSkill check · Be careful with:\n- " + strings.Join(msg.careful, "\n- ") + "\nEach skill's own check is in /skills."
 	}
 	m.addBlock("notice", "Plugins installed", text)
 	return nil

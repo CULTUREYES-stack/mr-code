@@ -479,19 +479,27 @@ func (m *model) importSkillsMenu() {
 	}
 	bring := func(picked []otherSkill) func(m *model) tea.Cmd {
 		return func(m *model) tea.Cmd {
-			var done, failed []string
+			var done, failed, careful []string
 			for _, s := range picked {
 				if err := m.bringSkill(s); err != nil {
 					failed = append(failed, s.name+": "+err.Error())
 					continue
 				}
 				done = append(done, s.name)
+				if check := checkSkill(s.dir); len(check.found) > 0 {
+					careful = append(careful, s.name+": "+check.found[0])
+				}
 			}
 			body := ""
 			if len(done) > 0 {
 				body = "Brought in " + tasksWordAs(len(done), "skill") + ", Mr. Code's own now: the model loads one when a task calls for it."
 				if len(done) <= 12 {
 					body += "\n- " + strings.Join(done, "\n- ")
+				}
+				if len(careful) > 0 {
+					body += "\nSkill check · Be careful with:\n- " + strings.Join(careful, "\n- ")
+				} else {
+					body += "\nSkill check · Looks fine: nothing in the files stood out."
 				}
 			}
 			if len(failed) > 0 {

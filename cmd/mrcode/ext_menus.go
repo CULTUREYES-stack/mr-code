@@ -298,8 +298,13 @@ func (m *model) skillsMenu() {
 			mark, label = "connected", "on for this session · "+label
 		}
 		all = append(all, menuItem{label: name, detail: label, group: skillGroup(name, location, groups), state: mark, pick: func(m *model) tea.Cmd {
+			check := location.check()
 			m.openMenu(name, []menuItem{
 				{label: "Turn it on for this session", detail: "otherwise the model loads it itself when a task calls for it", pick: runChoice("/skills use " + name)},
+				{label: "Skill check: " + check.rating(), detail: "what its files hold", pick: func(m *model) tea.Cmd {
+					m.addBlock("notice", name, check.String())
+					return nil
+				}},
 				{label: "Read it", detail: strings.TrimPrefix(clipRunes(skillAbout(location), 160)+" · "+source, " · "), pick: runChoice("/skills show " + name)},
 			})
 			return nil

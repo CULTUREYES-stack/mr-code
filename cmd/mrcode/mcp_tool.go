@@ -335,6 +335,10 @@ func (m *model) installPluginStep(ctx context.Context, id string, approve askFun
 	if unused := pluginUnused(plugin.Path); unused != "" {
 		text += " " + unused
 	}
+	if check, skills := pluginSkillCheck(plugin); skills {
+		m.say(plugin.Name + "\n" + check.String())
+		text += "\n" + check.String()
+	}
 	return agent.ToolResult{Content: text}, nil
 }
 
